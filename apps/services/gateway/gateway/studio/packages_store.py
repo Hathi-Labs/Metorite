@@ -255,6 +255,14 @@ and :func:`approve_version` take a version whose files are all module files
 reads the flag ``STUDIO_CODE_APPROVAL_ORGS``, and this store reads no flag.
 A version with any other file keeps :data:`SCREEN_REVIEW_WAITS`.
 
+**Approve and read a screen (L1b, task 4877).** ``ai_studio_rows/L1.md``,
+section L1b, decisions D3 and D4. With *code_approval* and *code_screens*
+both True, the approve also takes a version whose files are each a module
+file or a screen file (:func:`is_screen_path`), under the same CE-4a hash
+rule. The route reads ``STUDIO_CODE_SCREENS_ORGS``. :func:`approved_screen_files`
+is the viewer read: the screen files and the stored hash of ONE approved
+version, with no owner filter.
+
 **The approval at each scope (SBX-6c, ``agent_sandbox.md`` §12.7 decisions
 7 and 11).** :func:`lock_for_install` also reads the review state of the
 live version, and whether it holds files (:class:`InstallTarget`). A package
@@ -284,6 +292,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
@@ -294,6 +303,7 @@ from acb_common.secret_shapes import (
 )
 from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import (
+    SCREEN_NAME,
     ManifestError,
     held_targets,
     manifest_hash,
@@ -304,6 +314,8 @@ from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
 from gateway.studio import code_right, objects_store, tool_gaps
+
+_log = get_logger("gateway.studio.packages_store")
 
 #: The value of ``apps.format`` for a Studio package.
 FORMAT = "manifest"
@@ -329,6 +341,11 @@ MODULES_DIR = "modules"
 MODULE_FILES = ("SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json")
 #: CE-3a. The name of one module: the second part of a module path.
 MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
+#: L1b D3. The first folder of a screen path: ``screens/<name>/<path>``.
+SCREENS_DIR = "screens"
+#: L1b D1. The name of one screen: the second part of a screen path, and the
+#: ``screen`` of a ``code`` view. ``acb_common.studio_manifest`` owns the grammar.
+SCREEN_NAME_RE = re.compile(SCREEN_NAME, re.ASCII)
 #: CE-3a. The refusal of a path under ``modules/`` that is not a module file,
 #: and of a bad module name. ``filePaths.ts`` gives the same sentence.
 MODULE_PATH_TEXT = ("Each path under modules/ is a module file, modules/<name>/<file>. The name "
@@ -1725,6 +1742,47 @@ def only_module_files(paths: object) -> bool:
     return len(listed) > 0 and all(is_module_path(p) for p in listed)
 
 
+def is_screen_path(path: object) -> bool:
+    """True when *path* is ``screens/<name>/<path>`` and ends in ``.tsx`` or
+    ``.ts`` with a name before it (L1b D3). ``<name>`` matches
+    :data:`SCREEN_NAME_RE`, the ``screen`` of a ``code`` view. The path keeps
+    the caps of :func:`check_file_paths`: at most
+    :data:`MAX_FILE_PATH_CHARS` characters and :data:`MAX_FILE_PATH_DEPTH`
+    segments, and each segment passes its segment rule. The ONE predicate of a
+    screen file: the approve and the viewer read both read it."""
+    if not isinstance(path, str) or not path or len(path) > MAX_FILE_PATH_CHARS:
+        return False
+    if any(ch in path for ch in "\\:") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        return False
+    parts = path.split("/")
+    if not 3 <= len(parts) <= MAX_FILE_PATH_DEPTH or parts[0] != SCREENS_DIR:
+        return False
+    if SCREEN_NAME_RE.fullmatch(parts[1]) is None:
+        return False
+    try:
+        for segment in parts:
+            _check_path_segment(segment)
+    except PackageStoreError:
+        return False
+    last = parts[-1]
+    return any(last.endswith(e) and len(last) > len(e) for e in FILE_EXTENSIONS)
+
+
+def only_code_files(paths: object, *, screens: bool) -> bool:
+    """True when *paths* hold one file or more, and each path is a module
+    file, or a screen file when *screens* is exactly True (L1b D3). With
+    *screens* False it is :func:`only_module_files`."""
+    if screens is not True:
+        return only_module_files(paths)
+    if paths is None or isinstance(paths, str | bytes):
+        return False
+    try:
+        listed = list(paths)  # type: ignore[call-overload]
+    except TypeError:
+        return False
+    return len(listed) > 0 and all(is_module_path(p) or is_screen_path(p) for p in listed)
+
+
 def check_file_paths(files: object) -> None:
     """Refuse a draft file path that is not safe (G8a). Raises
     :class:`PackageStoreError` at ``$.files``. The refusal names the rule,
@@ -2636,7 +2694,8 @@ SELF_APPROVAL = ("The member who published this version, or the owner of the pac
 #: route answers 409 ``review_conflict`` with it. SBX-6c built the reader
 #: (:func:`tool_version_for_review`), and it shows each file of a version.
 #: CE-4a lifts the refusal only for a version of modules, behind its flag.
-#: The screen lift waits for L1b. The text is true in each case.
+#: L1b lifts it for a version of screen and module files, behind both flags
+#: (:func:`only_code_files`). The text is true in each case that keeps it.
 SCREEN_REVIEW_WAITS = branded(
     "This version holds code files. A version with screen files cannot be "
     "approved yet, and a version of modules needs Studio code approval. "
@@ -2721,25 +2780,30 @@ async def _move_review(db: Any, actor: str, pid: str, current: _ReviewRow, move:
     return _version(rows[0])
 
 
-def _review_waits(paths: object, code_approval: bool) -> bool:
+def _review_waits(paths: object, code_approval: bool, code_screens: bool = False) -> bool:
     """True when a version with *paths* must keep :data:`SCREEN_REVIEW_WAITS`.
     A version with TS files waits. CE-4a: a version whose files are all
-    module files opens only when *code_approval* is exactly True."""
+    module files opens only when *code_approval* is exactly True. L1b D3: a
+    version whose files are each a module file or a screen file opens only
+    when *code_approval* and *code_screens* are both exactly True."""
     if not holds_screen_files(paths):
         return False
-    return not (code_approval is True and only_module_files(paths))
+    return not (code_approval is True
+                and only_code_files(paths, screens=code_screens is True))
 
 
 def _check_code_approve(found: Any, state: str, code_approval: bool,
-                        files_sha256: str | None) -> None:
+                        files_sha256: str | None, code_screens: bool = False) -> None:
     """The file rules of an approve, under the row lock (G8b, CE-4a).
 
     *found* is the row of :data:`_REVIEW_FILE_PATHS_SQL`. A version that
     must wait raises :data:`SCREEN_REVIEW_WAITS`. A version of modules needs
     *files_sha256* equal to the stored hash, or :data:`FILES_NOT_READ` raises.
-    A tool version and a version with no files pass."""
+    A tool version and a version with no files pass. L1b: *code_screens*
+    also opens a version of screen and module files, under the same hash
+    rule."""
     paths = found[0]
-    if _review_waits(paths, code_approval):
+    if _review_waits(paths, code_approval, code_screens):
         raise ApprovalConflict(SCREEN_REVIEW_WAITS, state)
     if not holds_screen_files(paths):
         return
@@ -2749,7 +2813,8 @@ def _check_code_approve(found: Any, state: str, code_approval: bool,
 
 
 async def request_org_approval(db: Any, member: str, package_id: str, version: int, *,
-                               code_approval: bool = False) -> PackageVersion | None:
+                               code_approval: bool = False,
+                               code_screens: bool = False) -> PackageVersion | None:
     """Ask for the approval of *version* for the org: ``auto`` to ``pending``.
 
     Only the owner of the package asks. Answers None when the bound org holds
@@ -2769,7 +2834,8 @@ async def request_org_approval(db: Any, member: str, package_id: str, version: i
     CE-4a: with *code_approval* True, a version whose files are all module
     files (:func:`only_module_files`) is asked as any other version. The
     route reads the flag and passes it. A version with a screen file keeps
-    the refusal."""
+    the refusal, unless *code_screens* is True too (L1b D3) and each file is
+    a module file or a screen file."""
     m = _member(member)
     pid = _package_id(package_id)
     v = _version_number(version)
@@ -2777,7 +2843,7 @@ async def request_org_approval(db: Any, member: str, package_id: str, version: i
     if current is None or not _same(current.owner_email, m):
         return None
     found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
-    if found is not None and _review_waits(found[0], code_approval):
+    if found is not None and _review_waits(found[0], code_approval, code_screens):
         # current None: the refusal does not hang on the state. The route
         # answers 404 for an ``auto`` state, and the owner must get the 409.
         raise ApprovalConflict(SCREEN_REVIEW_WAITS, None)
@@ -2795,7 +2861,8 @@ async def _requester(db: Any, pid: str, current: _ReviewRow) -> str:
 
 async def approve_version(db: Any, approver: str, package_id: str, version: int, *,
                           can_publish: bool, code_approval: bool = False,
-                          files_sha256: str | None = None) -> PackageVersion | None:
+                          files_sha256: str | None = None,
+                          code_screens: bool = False) -> PackageVersion | None:
     """Approve *version* for the org: ``pending`` to ``approved``.
 
     *can_publish* is the check of ``studio:publish`` that the caller made for
@@ -2814,7 +2881,10 @@ async def approve_version(db: Any, approver: str, package_id: str, version: int,
     all module files approves only when *files_sha256* equals the stored
     hash, read under the row lock. A missing or another hash raises
     :class:`ApprovalConflict` with :data:`FILES_NOT_READ`, and nothing is
-    written. Each other version ignores *files_sha256*."""
+    written. Each other version ignores *files_sha256*.
+
+    L1b D3: with *code_screens* True too, a version whose files are each a
+    module file or a screen file follows the same rule."""
     a = _member(approver)
     pid = _package_id(package_id)
     v = _version_number(version)
@@ -2827,7 +2897,8 @@ async def approve_version(db: Any, approver: str, package_id: str, version: int,
     if current.review_status == "pending":
         found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
         if found is not None:
-            _check_code_approve(found, current.review_status, code_approval, files_sha256)
+            _check_code_approve(found, current.review_status, code_approval, files_sha256,
+                                code_screens)
     return await _move_review(db, a, pid, current, "approve", await _requester(db, pid, current))
 
 
@@ -3080,6 +3151,71 @@ async def tool_version_for_review(db: Any, package_id: str, version: int,
         published_by=str(row[4]), published_at=row[5], files=files,
         files_sha256=None if row[7] is None else str(row[7]), read_scopes=reads,
         write_scopes=writes, packages=_package_pins(row[8]), runs=tuple(runs))
+
+
+# --- the viewer read of a screen (L1b) ----------------------------------------
+
+#: L1b D4. The files and the stored hash of ONE approved version of a package
+#: of the bound org. Like :data:`_REVIEW_VERSION_SQL`, it does not filter on
+#: the member, because a viewer is not the owner. RLS and the bound org scope
+#: it. The caller passes the version of the install that the viewer sees
+#: (``package_host/viewer.installed_app``), never request input. A version in
+#: another state, a paused or archived package and a package of another org
+#: give no row. A read only: no lock.
+_APPROVED_SCREEN_SQL = (
+    "SELECT v.files, v.files_sha256 "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL "
+    "AND a.id = CAST(:id AS uuid) AND v.version = :v AND v.review_status = 'approved'"
+)
+
+
+@dataclass(frozen=True)
+class ScreenFiles:
+    """The screen files of one approved version (L1b D4).
+
+    ``files`` holds only the paths of :func:`is_screen_path`. ``files_sha256``
+    is the stored hash of the version, the hash that the approver read. It
+    covers each file of the version, so it is an opaque id."""
+
+    files: dict[str, str]
+    files_sha256: str | None
+
+
+async def screen_paused(db: Any) -> bool:
+    """True when the code switch of the bound org is paused, for the viewer
+    read of a screen (L1b D4). A fault of the read answers True too, so the
+    route fails closed. It reads ``code_right.read_setting`` only: a viewer is
+    not a writer, so it never asks ``code_refusal``."""
+    try:
+        return (await code_right.read_setting(db)).paused
+    except Exception as exc:  # a fault of the read fails closed
+        _log.warning("studio.packages.screen_pause_read_failed", error=type(exc).__name__)
+        return True
+
+
+async def approved_screen_files(db: Any, package_id: str, version: int) -> ScreenFiles | None:
+    """The screen files of *version* of *package_id*, for a viewer (L1b D4).
+
+    *db* is a session that the caller opened with ``tenant_session()``. The
+    caller checks first that the viewer sees an install of this version.
+    Answers None when the bound org holds no such approved version, or when
+    the version holds no screen file. A value that is not text never shows.
+    A tool version (:func:`is_tool_version`) is never a screen, even when it
+    holds ``screens/`` paths, because its approve takes no files hash."""
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    row = (await db.execute(text(_APPROVED_SCREEN_SQL), {"id": pid, "v": v})).first()
+    if row is None:
+        return None
+    files = _loaded(row[0])
+    if not isinstance(files, dict) or is_tool_version(files):
+        return None
+    shown = {k: t for k, t in files.items() if is_screen_path(k) and isinstance(t, str)}
+    if not shown:
+        return None
+    return ScreenFiles(files=shown, files_sha256=None if row[1] is None else str(row[1]))
 
 
 # --- the save history of a draft (WS-STU G17) --------------------------------

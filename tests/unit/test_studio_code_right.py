@@ -734,7 +734,10 @@ _MODULE_MERGE = "merge_module_files"
 #: The names that the scan watches as a draft-files function.
 _WATCHED_FILES = _DRAFT_FILES | {_FILE_WRITER, _MODULE_MERGE}
 #: The store scopes that name the gate.
-_STORE_GATE = frozenset({"get_draft_files", _FILE_WRITER}) | _PUBLISH_GATE
+#: L1b (task 4877) widens the store gate by ONE scope: ``screen_paused``, the
+#: pause read of the viewer screen route. It reads ``read_setting`` only and
+#: never ``code_refusal``, and no draft save or publish calls it.
+_STORE_GATE = frozenset({"get_draft_files", _FILE_WRITER, "screen_paused"}) | _PUBLISH_GATE
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
 _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"

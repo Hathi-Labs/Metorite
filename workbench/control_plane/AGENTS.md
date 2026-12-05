@@ -118,6 +118,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `paneOpenHref` in `lib/nav.ts` is the one rule of the href that the
    sidebar opens. Fences: `components/appHome/appHome.test.tsx` and
    `lib/nav.test.ts`.
+   **The Projects Home is `app/projects/home/page.tsx`** (AH-3).
+   `app/projects/lib/projectsHome.ts` holds each rule of its figures, and the
+   page computes nothing. Fences: `projectsHome.test.ts` and
+   `home/page.test.tsx`.
    **A report section draws with its Analytics panel** (WS-27bn R2b).
    `app/projects/lib/reportPanels.ts` maps a section to the panel's props
    and computes nothing. `Stat` in `AnalyticsPanels.tsx` is the one tile.

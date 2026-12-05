@@ -1007,7 +1007,7 @@ def _handlers(tree: ast.Module) -> list[ast.AsyncFunctionDef]:
     return out
 
 
-def test_there_are_thirty_two_handlers():
+def test_there_are_thirty_three_handlers():
     """A5 holds six, A5c-1 adds the delete preview and the delete, WS-PKG PKG-8b
     adds the org and group install, and G5 adds one version read. STU-K1a adds the
     template list and the one-step create from a template. WS-PKG PKG-10d adds Keep
@@ -1021,12 +1021,13 @@ def test_there_are_thirty_two_handlers():
     the member of a run with no viewer, and its withdraw. STU-B6c-3b adds the
     list of the installs that name the session member. WS-STU I9b-2 adds the
     approval of the org account. WS-STU G16c-1 adds the save and the read of
-    the compile results of the draft screens."""
+    the compile results of the draft screens. STU-L1b adds the viewer read of
+    the screen files (``get_screen_files``)."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_account_approval", "approve_approval", "consent_run_as", "create_from_template",
                      "create_package",
                      "delete_package", "delete_preview", "get_draft_files", "get_package",
-                     "get_screen_checks", "get_version",
+                     "get_screen_checks", "get_screen_files", "get_version",
                      "install_consent", "install_package", "keep_package",
                      "list_app_templates",
                      "list_approvals", "list_packages", "list_run_as_consent", "list_versions",
