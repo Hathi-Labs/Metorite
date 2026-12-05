@@ -76,7 +76,6 @@ export default function ConnectionList({
   onClearFilters,
   rowExtra,
   footer,
-  testState = false,
 }: {
   rows: Connection[];
   /** Rows before the filters. Zero means there are none at all. */
@@ -88,8 +87,6 @@ export default function ConnectionList({
   onClearFilters?: () => void;
   rowExtra?: (row: Connection) => ReactNode;
   footer?: ReactNode;
-  /** INT-WALK-2: `MCP_TEST_STATE_ORGS` holds the org. An MCP row then says its last Test. */
-  testState?: boolean;
 }) {
   if (loading) {
     return (
@@ -129,7 +126,7 @@ export default function ConnectionList({
         {rows.map((row) => {
           // LNK-4: a local connector row says its state in plain words.
           const linkLine = linkStateLine(row, now);
-          const error = linkLine ? "" : errorMessage(row.last_error) || testStateLine(row, testState);
+          const error = linkLine ? "" : errorMessage(row.last_error) || testStateLine(row);
           // IN-8c (D98): who an OAuth MCP connection acts as. React draws it
           // as text, so a name with markup in it stays text.
           const actsAs = actsAsLine(row);
@@ -159,7 +156,7 @@ export default function ConnectionList({
                   ) : null}
                   {error ? <span className="block truncate text-xs text-destructive">{error}</span> : null}
                 </span>
-                <ConnectionState status={row.status} test={mcpTestState(row, testState)} />
+                <ConnectionState status={row.status} test={mcpTestState(row)} />
                 <span className="hidden w-20 shrink-0 text-right text-xs text-muted-foreground sm:block">
                   {lastSyncLabel(row.last_sync_at, now)}
                 </span>

@@ -41,6 +41,7 @@ import {
   rowLabel,
   scopeLabel,
   testStateLine,
+  TEST_HINT,
   tickSwitch,
   type Connection,
   type McpSwitches,
@@ -141,8 +142,6 @@ export interface SheetBodyProps {
   onConnect?: () => void;
   /** True while the consent starts, before the browser leaves. */
   connecting?: boolean;
-  /** INT-WALK-2: `MCP_TEST_STATE_ORGS` holds the org. An MCP row then says its last Test. */
-  testState?: boolean;
 }
 
 export function SheetBody({
@@ -162,12 +161,11 @@ export function SheetBody({
   savingDescription,
   onConnect,
   connecting,
-  testState = false,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
-  const error = errorMessage(row.last_error) || testStateLine(row, testState);
+  const error = errorMessage(row.last_error) || testStateLine(row);
   // API-5 (IN-10): an API connection lists what uses it.
   const uses = usedBy(row);
   const fields = [
@@ -179,7 +177,7 @@ export function SheetBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
       <div className="flex items-center gap-2">
-        <ConnectionState status={row.status} test={mcpTestState(row, testState)} />
+        <ConnectionState status={row.status} test={mcpTestState(row)} />
         <span className="text-xs text-muted-foreground">{row.provider}</span>
       </div>
       {plan.actsAs ? (
@@ -196,6 +194,11 @@ export function SheetBody({
       {error ? (
         <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {error}
+        </p>
+      ) : null}
+      {plan.test && mcpTestState(row) === "untested" ? (
+        <p className="text-xs text-muted-foreground" data-test-hint="">
+          {TEST_HINT}
         </p>
       ) : null}
       <dl className="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-2 text-sm">

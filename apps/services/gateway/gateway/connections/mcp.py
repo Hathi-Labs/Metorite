@@ -76,7 +76,9 @@ and §7.3. The shape follows :mod:`gateway.connections.github`.
   of ``mcp_probe.CODES`` or ``token_expired``, and the UTC time. It holds no
   header, no token and no message. A :func:`save` of a header row replaces
   ``provider_meta``, so a new URL or new headers drop the key. A new consent
-  drops it too (``routes/integrations_mcp_oauth.py``). The console reads it
+  drops it too, and writes a new :data:`CONSENT_KEY`
+  (``routes/integrations_mcp_oauth.py``). A Test that began before that
+  consent then writes nothing. The console reads it
   through ``StoredServer.last_test``. Fence: ``test_mcp_last_test.py``.
 """
 
@@ -132,6 +134,11 @@ _LINK_DROPPED = frozenset({"url", "auth"})
 
 #: INT-WALK-2: the key of ``provider_meta`` that holds the last console Test.
 LAST_TEST_KEY = "last_test"
+#: INT-WALK-2: the key of ``provider_meta`` that names the OAuth consent of an
+#: OAuth row. Each new consent writes a new random value. It is not a secret
+#: and it opens nothing. :func:`record_test` compares it, so the result of a
+#: Test with an old token never lands on a row with a new consent.
+CONSENT_KEY = "consent_id"
 
 #: The lock of one server name of one org, for the length of the transaction
 #: (LNK-1a). :func:`store.lock_row` cannot lock a row that does not exist yet,
@@ -250,6 +257,8 @@ class StoredServer:
     #: INT-WALK-2: the last console Test, as :func:`_last_test` reads it.
     #: ``None`` when no Test ran since the last save.
     last_test: dict[str, Any] | None = field(default=None, compare=False)
+    #: INT-WALK-2: ``provider_meta.consent_id`` of an OAuth row, or empty.
+    consent: str = field(default="", compare=False)
 
 
 def provider_for(name: str) -> str:
@@ -370,6 +379,7 @@ def _server(
         connection_id=str(conn.id or ""),
         organization_id=str(conn.organization_id or ""),
         last_test=_last_test(meta),
+        consent=str(meta.get(CONSENT_KEY) or ""),
     )
 
 
@@ -1425,10 +1435,12 @@ async def record_test(
     *tested* is the server that :func:`get_one` gave the Test. The write
     runs in ``tenant_session(org)``, under the row lock, and merges one key.
     The row must still be the server that the Test reached: the same URL,
-    the same transport, the same kind (OAuth or header), and for a header
-    row the same header map. A save during the Test changed one of them,
-    and then nothing is written, so an old result never covers a new
-    server. A ``link`` row takes no result.
+    the same transport, the same kind (OAuth or header), for a header row
+    the same header map, and for an OAuth row the same consent
+    (:data:`CONSENT_KEY`). A save or a new consent during the Test changed
+    one of them, and then nothing is written, so an old result never covers
+    a new server or a new credential. A token refresh keeps the consent, so
+    it keeps the result. A ``link`` row takes no result.
 
     The key holds ``ok``, a known code or ``None``, and the UTC time. It
     holds no header, no token and no message of the server.
@@ -1450,7 +1462,8 @@ async def record_test(
         meta = conn.provider_meta or {}
         if (_is_link(conn) or _is_oauth(conn) != tested.oauth
                 or str(meta.get("url") or "") != tested.url
-                or str(meta.get("transport") or "http-sse") != tested.transport):
+                or str(meta.get("transport") or "http-sse") != tested.transport
+                or str(meta.get(CONSENT_KEY) or "") != tested.consent):
             return False
         if not tested.oauth:
             sealed = (await store.load_headers_by_prefix(db, org, PREFIX, OWNING_APP)).get(provider)

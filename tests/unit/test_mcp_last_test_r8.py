@@ -12,6 +12,7 @@ on.
 * A save with a new URL clears the result. The list returns the result.
 * A write as org A with the server of org B finds no row in A, and writes
   nothing in B.
+* A new consent id on an OAuth row during the Test drops the old result.
 
 Run::
 
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -175,7 +177,7 @@ async def test_the_test_writes_its_own_org_row_only(ns) -> None:
     assert listed.status_code == 200, listed.text
     row = next(r for r in listed.json()["connections"] if r["id"] == f"mcp:{name}")
     assert row["last_test"] == stored
-    assert listed.json()["mcp_test_state"] is False  # the flag is off by default
+    assert row["test_state"] is False  # the flag is off by default
     assert "sentinel" not in listed.text
 
 
@@ -197,6 +199,38 @@ async def test_a_save_with_a_new_url_clears_the_result(ns) -> None:
     assert _last_test(ns, ns.org_a, name)["ok"] is True
     await seed_registry(ns.org_a, name, url="https://other.example.com/mcp")
     assert _last_test(ns, ns.org_a, name) is None
+
+
+async def test_a_new_consent_during_the_test_drops_the_result(ns) -> None:
+    """The guard reads ``consent_id`` under the row lock on a real row. The
+    row is made an OAuth row by the admin, as a consent leaves it."""
+    from gateway.connections import mcp
+
+    name = _name()
+    await seed_registry(ns.org_a, name)
+    with ns.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE integration_connections SET provider_meta = provider_meta "
+            "|| '{\"auth\": \"oauth\", \"consent_id\": \"c1\"}'::jsonb "
+            "WHERE organization_id = CAST(:o AS uuid) AND provider = :p"),
+            {"o": ns.org_a, "p": f"mcp:{name}"})
+    token = bind_tenant(ns.org_a)
+    try:
+        tested = await mcp.get_one(ns.org_a, name)
+    finally:
+        release_tenant(token)
+    assert tested is not None and tested.oauth and tested.consent == "c1"
+    with ns.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE integration_connections SET provider_meta = provider_meta "
+            "|| '{\"consent_id\": \"c2\"}'::jsonb "
+            "WHERE organization_id = CAST(:o AS uuid) AND provider = :p"),
+            {"o": ns.org_a, "p": f"mcp:{name}"})
+    clear_tenant()
+    assert await mcp.record_test(ns.org_a, tested, ok=True) is False
+    assert _last_test(ns, ns.org_a, name) is None
+    assert await mcp.record_test(ns.org_a, replace(tested, consent="c2"), ok=True) is True
+    assert _last_test(ns, ns.org_a, name)["ok"] is True
 
 
 async def test_a_write_as_org_a_never_reaches_the_row_of_org_b(ns) -> None:

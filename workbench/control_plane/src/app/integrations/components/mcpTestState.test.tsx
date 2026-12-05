@@ -1,16 +1,18 @@
 // INT-WALK-2 (task 5187): an MCP row says "Connected" only after a Test passed.
 //
-// The Test writes its result on the row (`last_test`). With
-// MCP_TEST_STATE_ORGS on, the console reads it: "Not tested yet" with no
-// result, "Test failed" with the reason after a failed Test, and "Connected"
-// after a pass. With the flag off, the row says what it said before.
+// The Test writes its result on the row (`last_test`). The gateway sends the
+// flag MCP_TEST_STATE_ORGS on each MCP row (`test_state`), in the same read.
+// With it on, the console says "Not tested yet" with no result, "Test failed"
+// with the reason after a failed Test, and "Connected" after a pass. With the
+// flag off, the row says what it said before.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { mcpTestState, mcpTestStateOf, testStateLine, type Connection } from "../lib/connections";
+import * as api from "../lib/api";
+import { TEST_HINT, mcpTestState, testStateLine, type Connection } from "../lib/connections";
 import ConnectionList, { ConnectionState } from "./ConnectionList";
 import { SheetBody } from "./ConnectionSheet";
 
@@ -41,18 +43,19 @@ const UNTESTED = mcpRow(null);
 const FAILED = mcpRow({ ok: false, code: "unauthorized", at: "2026-12-05T09:00:00+00:00" });
 const PASSED = mcpRow({ ok: true, code: null, at: "2026-12-05T09:00:00+00:00" });
 
-const list = (row: Connection, testState: boolean) =>
-  html(createElement(ConnectionList, { rows: [row], total: 1, loading: false, onOpen: noop, testState }));
+const flagged = (row: Connection, on: boolean): Connection => ({ ...row, test_state: on });
 
-const sheet = (row: Connection, testState: boolean) =>
+const list = (row: Connection, on: boolean) =>
+  html(createElement(ConnectionList, { rows: [flagged(row, on)], total: 1, loading: false, onOpen: noop }));
+
+const sheet = (row: Connection, on: boolean, canManage = true) =>
   html(
     createElement(SheetBody, {
-      row,
-      canManage: true,
+      row: flagged(row, on),
+      canManage,
       onNavigate: noop,
       onDisconnect: noop,
       onTest: noop,
-      testState,
     }),
   );
 
@@ -63,6 +66,13 @@ describe("the state of an MCP row with the flag on", () => {
       expect(out).toContain('data-test-state="untested"');
       expect(out).not.toContain(">Connected<");
     }
+  });
+
+  it("gives the next step in the panel, only to a member who can run the Test", () => {
+    expect(sheet(UNTESTED, true)).toContain(TEST_HINT);
+    expect(sheet(UNTESTED, true, false)).not.toContain(TEST_HINT);
+    expect(sheet(PASSED, true)).not.toContain(TEST_HINT);
+    expect(sheet(UNTESTED, false)).not.toContain(TEST_HINT);
   });
 
   it("says Test failed, with the reason of the code", () => {
@@ -81,14 +91,14 @@ describe("the state of an MCP row with the flag on", () => {
   });
 
   it("leaves a row that is not connected, a link row and another kind as they were", () => {
-    expect(mcpTestState(mcpRow(null, { status: "needs_reconnect" }), true)).toBeNull();
-    expect(mcpTestState(mcpRow(null, { detail: { transport: "link" } }), true)).toBeNull();
-    expect(mcpTestState(mcpRow(null, { kind: "oauth" }), true)).toBeNull();
+    expect(mcpTestState(flagged(mcpRow(null, { status: "needs_reconnect" }), true))).toBeNull();
+    expect(mcpTestState(flagged(mcpRow(null, { detail: { transport: "link" } }), true))).toBeNull();
+    expect(mcpTestState(flagged(mcpRow(null, { kind: "oauth" }), true))).toBeNull();
   });
 
   it("gives a sentence for an unknown code, and never the code", () => {
     const odd = mcpRow({ ok: false, code: "<b>x</b>", at: "t" });
-    expect(testStateLine(odd, true)).toBe("The test failed.");
+    expect(testStateLine(flagged(odd, true))).toBe("The test failed.");
   });
 });
 
@@ -104,24 +114,25 @@ describe("the state of an MCP row with the flag off", () => {
     }
   });
 
-  it("is the default of the chip, the list and the sheet", () => {
+  it("is the reading of a row with no test_state, as an old gateway sends it", () => {
     expect(html(createElement(ConnectionState, { status: "connected" }))).toContain("Connected");
     const out = html(createElement(ConnectionList, { rows: [FAILED], total: 1, loading: false, onOpen: noop }));
     expect(out).not.toContain("Test failed");
+    expect(mcpTestState(FAILED)).toBeNull();
   });
 });
 
 describe("the flag", () => {
-  it("is on only for a real true in the connections read", () => {
-    expect(mcpTestStateOf({ mcp_test_state: true })).toBe(true);
-    expect(mcpTestStateOf({ mcp_test_state: "true" })).toBe(false);
-    expect(mcpTestStateOf({})).toBe(false);
-    expect(mcpTestStateOf(null)).toBe(false);
+  it("is on only for a real true on the row", () => {
+    expect(mcpTestState({ ...UNTESTED, test_state: true })).toBe("untested");
+    expect(mcpTestState({ ...UNTESTED, test_state: "true" as unknown as boolean })).toBeNull();
+    expect(mcpTestState({ ...UNTESTED, test_state: false })).toBeNull();
   });
 
-  it("is read by the view, and a Test reads the list again while it is on", () => {
+  it("comes in the one connections read, with no second fetch", () => {
+    expect((api as unknown as Record<string, unknown>).getMcpTestStateFlag).toBeUndefined();
     const src = readFileSync(join(__dirname, "ConnectionsView.tsx"), "utf-8");
-    expect(src).toMatch(/useCachedResource\([^)]*getMcpTestStateFlag/);
-    expect(src).toMatch(/r\.error === "token_expired" \|\| testState\) invalidateConnections\(\)/);
+    expect(src).not.toMatch(/mcp-test-state-flag/);
+    expect(src).toMatch(/r\.error === "token_expired" \|\| open\.test_state === true\) invalidateConnections\(\)/);
   });
 });

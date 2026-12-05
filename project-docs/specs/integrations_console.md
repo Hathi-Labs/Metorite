@@ -436,13 +436,20 @@ so (task 4721). Fence: `tests/unit/test_integrations_mcp_handshake.py`.
 write runs in the tenant session of the org, under the row lock. It holds no
 header, no token and no message. A save of a header row replaces
 `provider_meta`, so a new URL or new headers clear the result. A new OAuth
-consent clears it too. A row that changed during the Test takes no result.
+consent clears it too, and writes a new `consent_id` on the row.
 
-`GET /integrations/connections` returns the result as `last_test`. With
-`MCP_TEST_STATE_ORGS` on, the console says "Not tested yet" for a connected MCP
-row with no result. It says "Test failed" and the reason after a failed Test.
-It says "Connected" only after a Test that passed. A local connector row keeps
-its own state. Fences: `tests/unit/test_mcp_last_test.py`,
+A row that changed during the Test takes no result. For an OAuth row, that
+includes a new `consent_id`. So the answer of an old token never lands after a
+new consent.
+
+`GET /integrations/connections` returns the result as `last_test`. Each MCP row
+also carries `test_state`, which is true when `MCP_TEST_STATE_ORGS` holds the
+org. So the flag comes in the same read as the rows.
+
+With the flag on, the console says "Not tested yet" for a connected MCP row
+with no result, and the panel adds "Run Test to check this server." It says
+"Test failed" and the reason after a failed Test. It says "Connected" only
+after a Test that passed. A local connector row keeps its own state. Fences: `tests/unit/test_mcp_last_test.py`,
 `tests/unit/test_mcp_last_test_r8.py` (R8) and `mcpTestState.test.tsx`.
 
 ### 3.6 MCP OAuth for an org connection (IN-8)

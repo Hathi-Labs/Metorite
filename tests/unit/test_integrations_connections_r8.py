@@ -283,8 +283,9 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
             "last_sync_at", "last_error", "setup_href", "can_disconnect", "detail",
             # IN-8c (D98): the admin an OAuth MCP row acts as, and the offer.
             "acts_as", "can_connect",
-            # INT-WALK-2: the last Test of an MCP row, null on every other row.
-            "last_test"}
+            # INT-WALK-2: the last Test of an MCP row, null on every other row,
+            # and the flag of the console, false on every other row.
+            "last_test", "test_state"}
     assert all(set(r) == keys for r in rows)
     assert [(r["owning_app"], r["label"].lower()) for r in rows] == sorted(
         (r["owning_app"], r["label"].lower()) for r in rows)

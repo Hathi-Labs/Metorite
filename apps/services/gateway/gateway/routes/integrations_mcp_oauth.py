@@ -57,6 +57,7 @@ code. Fences: ``tests/unit/test_mcp_oauth_*.py``.
 from __future__ import annotations
 
 import json
+import secrets
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router, require_permission
@@ -405,9 +406,14 @@ async def mcp_oauth_callback(
         )
         if attached is not None:
             # INT-WALK-2: a new consent is a new credential. An old Test result
-            # does not cover it, so the key goes in the same commit.
+            # does not cover it, so the key goes in the same commit. A new
+            # consent id stops a Test that is still running with the old token
+            # from writing its result later (``mcp.record_test``).
             await store.remove_meta_keys(
                 db, org, attached.after.id, [mcp_registry.LAST_TEST_KEY])
+            await store.merge_meta_by_key(
+                db, org, provider, mcp_registry.OWNING_APP,
+                {mcp_registry.CONSENT_KEY: secrets.token_hex(8)})
     if attached is None:
         _log.info("mcp.oauth_revoke", why="server_gone",
                   outcome=await mcp_oauth.revoke(credential))

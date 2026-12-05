@@ -56,6 +56,11 @@ export interface Connection {
    * ran since the last save. A short code, never a message.
    */
   last_test?: LastTest | null;
+  /**
+   * INT-WALK-2: `MCP_TEST_STATE_ORGS` holds the org. The gateway sends it on
+   * each MCP row, so the flag comes in the same read as the rows.
+   */
+  test_state?: boolean;
 }
 
 export interface LastTest {
@@ -121,13 +126,17 @@ export const TEST_STATE_COLOR: Record<Exclude<McpTestState, "passed">, string> =
   failed: "red",
 };
 
+/** The next step of a row that no Test reached yet. */
+export const TEST_HINT = "Run Test to check this server.";
+
 /**
- * The Test state of a row, or `null` when the status alone speaks. Only with
- * `MCP_TEST_STATE_ORGS` on (`on`), only for a connected MCP row, and never
- * for a local connector row, whose link says its state.
+ * The Test state of a row, or `null` when the status alone speaks. Only when
+ * the row says that `MCP_TEST_STATE_ORGS` is on (`test_state`), only for a
+ * connected MCP row, and never for a local connector row, whose link says
+ * its state.
  */
-export function mcpTestState(row: Connection, on: boolean): McpTestState | null {
-  if (!on || row.kind !== "mcp" || row.status !== "connected") return null;
+export function mcpTestState(row: Connection): McpTestState | null {
+  if (row.test_state !== true || row.kind !== "mcp" || row.status !== "connected") return null;
   if (row.detail?.transport === "link") return null;
   const last = row.last_test;
   if (!last) return "untested";
@@ -135,14 +144,9 @@ export function mcpTestState(row: Connection, on: boolean): McpTestState | null 
 }
 
 /** The reason of a failed Test, in the words of the Test toast. Empty otherwise. */
-export function testStateLine(row: Connection, on: boolean): string {
-  if (mcpTestState(row, on) !== "failed") return "";
+export function testStateLine(row: Connection): string {
+  if (mcpTestState(row) !== "failed") return "";
   return testMessage({ ok: false, error: row.last_test?.code ?? null });
-}
-
-/** INT-WALK-2: `MCP_TEST_STATE_ORGS` holds the org. The boolean of the connections read. */
-export function mcpTestStateOf(body: unknown): boolean {
-  return (body as { mcp_test_state?: unknown } | null)?.mcp_test_state === true;
 }
 
 /** A human line for a stored error code. Unknown codes still get a sentence. */

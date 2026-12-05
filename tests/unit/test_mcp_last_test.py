@@ -101,11 +101,12 @@ def _meta(url: str = URL_A, **extra: Any) -> dict[str, Any]:
 
 
 def _tested(url: str = URL_A, headers: dict[str, str] | None = None, *,
-            oauth: bool = False, transport: str = "http-sse") -> mcp.StoredServer:
+            oauth: bool = False, transport: str = "http-sse",
+            consent: str = "") -> mcp.StoredServer:
     return mcp.StoredServer(
         name=NAME, label=NAME, description="", transport=transport, url=url,
         agent_scope=("*",), enabled=True, header_names=tuple(headers or {}),
-        headers=dict(headers or {}), oauth=oauth)
+        headers=dict(headers or {}), oauth=oauth, consent=consent)
 
 
 # ── record_test ─────────────────────────────────────────────────────────────
@@ -149,6 +150,35 @@ async def test_a_save_during_the_test_takes_no_result(rows: _Rows, label: str,
     rows.put(NAME, _meta(), {})
     assert not await mcp.record_test(ORG, tested, ok=True), label
     assert "last_test" not in rows.meta(NAME)
+
+
+async def test_an_oauth_row_takes_the_result_of_its_own_consent(rows: _Rows) -> None:
+    rows.put(NAME, _meta(auth="oauth", consent_id="c1"), None)
+    assert await mcp.record_test(ORG, _tested(oauth=True, consent="c1"), ok=True)
+    assert rows.meta(NAME)["last_test"]["ok"] is True
+
+
+async def test_a_consent_during_the_test_drops_the_result(rows: _Rows) -> None:
+    # The Test read the row with consent c1. A new consent wrote c2 and
+    # removed the old result before the old token's answer came back.
+    rows.put(NAME, _meta(auth="oauth", consent_id="c2"), None)
+    assert not await mcp.record_test(ORG, _tested(oauth=True, consent="c1"), ok=True)
+    assert "last_test" not in rows.meta(NAME)
+    # An old OAuth row with no consent id cannot take a result from a Test
+    # that began after a consent wrote one.
+    rows.put(NAME, _meta(auth="oauth"), None)
+    assert not await mcp.record_test(ORG, _tested(oauth=True, consent="c1"), ok=True)
+
+
+def test_the_row_reads_its_consent_id() -> None:
+    conn = store.Connection(
+        id="00000000-0000-0000-0000-0000000000b1", organization_id=ORG,
+        provider=mcp.provider_for(NAME), owning_app=mcp.OWNING_APP, scope_kind="org",
+        member_email=None, status=store.STATUS_CONNECTED,
+        provider_meta=_meta(auth="oauth", consent_id="c9"), scopes=(),
+        connected_by=None, last_sync_at=None, last_error=None,
+        created_at=None, updated_at=None)
+    assert mcp._server(conn, {}, with_headers=False).consent == "c9"
 
 
 async def test_a_link_row_and_a_missing_row_take_no_result(rows: _Rows) -> None:
@@ -280,6 +310,7 @@ async def test_the_list_returns_the_result_and_no_other_key(monkeypatch: pytest.
     user = UserContext(email="admin@example.test", role=UserRole.EMPLOYEE,
                        organization_id=ORG, access=build_access(["integrations:manage"]))
     out = {r.detail["name"]: r for r in await routes._mcp_rows(ORG, user)}
+    assert all(r.test_state is False for r in out.values())  # the flag is off by default
     assert out[NAME].last_test is not None
     assert out[NAME].last_test.model_dump() == {
         "ok": False, "code": "timeout", "at": T0.isoformat()}
@@ -298,3 +329,25 @@ def test_the_flag_reads_the_org_of_the_session(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(get_settings(), "mcp_test_state_orgs", value, raising=False)
     assert routes.mcp_test_state_allowed(ORG) is want
     assert routes.mcp_test_state_allowed(None) is False
+
+
+async def test_the_flag_rides_on_each_mcp_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One read gives the rows and the flag, so the console never draws a
+    row before it knows the flag."""
+    async def _list(org: str) -> list[Any]:
+        return [_tested()]
+
+    monkeypatch.setattr(mcp, "list_servers", _list)
+    monkeypatch.setattr(get_settings(), "mcp_test_state_orgs", ORG, raising=False)
+    user = UserContext(email="admin@example.test", role=UserRole.EMPLOYEE,
+                       organization_id=ORG, access=build_access(["integrations:manage"]))
+    (row,) = await routes._mcp_rows(ORG, user)
+    assert row.test_state is True
+    assert "mcp_test_state" not in routes.ConnectionsOut.model_fields
+
+
+def test_only_the_operator_writes_the_flag() -> None:
+    from acb_common import env_guard
+
+    assert env_guard.is_platform_env("MCP_TEST_STATE_ORGS")
+    assert env_guard.is_platform_env("mcp_test_state_orgs")

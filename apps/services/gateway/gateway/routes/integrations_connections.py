@@ -27,8 +27,9 @@ of a run (``mcp.oauth_test_header``).
 
 **The last Test (INT-WALK-2, task 5187).** The Test of an MCP row writes its
 result on the row (``mcp.record_test``), and the list returns it as
-``last_test``. ``mcp_test_state`` says whether ``MCP_TEST_STATE_ORGS`` holds
-the org. Only then does the console say "Not tested yet" or "Test failed".
+``last_test``. ``test_state`` on each MCP row says whether
+``MCP_TEST_STATE_ORGS`` holds the org. The flag comes with the rows in one
+read. Only with it does the console say "Not tested yet" or "Test failed".
 
 **Tenancy (R5).** The organization comes from the server-side ``UserContext``,
 never from the request. the registry table, ``email_accounts`` and
@@ -199,6 +200,10 @@ class Row(BaseModel):
     #: ``mcp.StoredServer.last_test`` reads it. ``None`` on every other row,
     #: and on an MCP row that no Test reached since its last save.
     last_test: LastTestOut | None = None
+    #: INT-WALK-2: ``MCP_TEST_STATE_ORGS`` holds the org of the session. On an
+    #: MCP row only. The console then reads ``last_test`` for the state chip.
+    #: The flag rides on the row, so the console needs no second read.
+    test_state: bool = False
 
 
 class ConnectionsOut(BaseModel):
@@ -211,9 +216,6 @@ class ConnectionsOut(BaseModel):
     #: LNK-5: ``LINK_DOWNLOAD_ON`` is on. The pairing dialog shows its Download
     #: button only when this is true.
     link_download: bool = False
-    #: INT-WALK-2: ``MCP_TEST_STATE_ORGS`` holds the org of the session. The
-    #: console then says "Not tested yet" or "Test failed" on an MCP row.
-    mcp_test_state: bool = False
 
 
 class McpTestOut(BaseModel):
@@ -416,6 +418,7 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
     from gateway.connections import mcp as mcp_registry
 
     oauth_on = _mcp_oauth_on()
+    test_on = mcp_test_state_allowed(org)
     out: list[Row] = []
     for srv in await mcp_registry.list_servers(org):
         detail = {
@@ -459,6 +462,7 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             acts_as=(srv.connected_by or None) if oauth_on and srv.oauth else None,
             can_connect=_mcp_can_connect(srv, user, oauth_on),
             last_test=LastTestOut(**srv.last_test) if srv.last_test else None,
+            test_state=test_on,
         ))
     return out
 
@@ -578,7 +582,6 @@ async def list_connections(
         connections=rows, unavailable=unavailable,
         link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
         link_download=connector_download.download_on(),
-        mcp_test_state=mcp_test_state_allowed(user.organization_id),
     )
 
 
