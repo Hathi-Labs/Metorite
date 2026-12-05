@@ -133,7 +133,9 @@ class IntakeIn(BaseModel):
 #: that ``gateway/github_issues.py`` captured (§4.2), and ``whatsapp`` marks a
 #: WhatsApp hand-over (``whatsapp_bots.md`` §14.3 WB-5). The daily cap of WB-5
 #: counts the rows of ``whatsapp``, so a request cannot claim either source.
-SERVER_INTAKE_SOURCES: frozenset[str] = frozenset({"github", "whatsapp"})
+#: ``mail_health`` marks a finding of ``gateway/mail_health.py`` (D254). Its
+#: dedupe reads that source, so a member's capture must not hide a finding.
+SERVER_INTAKE_SOURCES: frozenset[str] = frozenset({"github", "mail_health", "whatsapp"})
 
 
 class AcceptIn(BaseModel):

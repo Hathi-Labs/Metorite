@@ -23,6 +23,7 @@ The owner said yes to D-CSY-2 on 2026-11-20 (task 3403). D-CSY-4 is open.
 | CSY-11 | 5298 | 2026-12-05 | this change | `MCP_CONNECT_RETRY_ORGS` |
 | CSY-12 | 5300 | 2026-12-05 | this change | `MCP_SERVER_HEALTH_ORGS` |
 | CSY-14 | 5297 | 2026-12-05 | this change | none |
+| CSY-13 | 5299 | 2026-12-05 | this change | `CONNECTED_SYSTEMS_ORGS` |
 
 **CSY-3 (task 3402) is BUILT, 2026-11-27.** It is the scripted set `mcp` of
 `evals/one_assistant_measure`. It reads the block of §3.2. It has no live arm,
@@ -601,7 +602,13 @@ server. With `MCP_SERVER_HEALTH_ORGS` on for the org, these rules apply:
    The CSY-11 retry never retries the guard refusal or the tool cap.
 4. After 3 failed turns in a row within 15 minutes, the breaker opens. For 2
    minutes, a turn does not contact the server. The §3.6 line then says: "This
-   system has not answered since HH:MM UTC, so this message did not try it."
+   system has not answered since HH:MM UTC, so this message did not try it.
+   Say so, and do not guess its data. Do not give it as the cause of a message
+   before HH:MM UTC unless a tool result here shows that." This line wins
+   over the CSY-13 line, because this message made no try. The CSY-13 words
+   "could not reach this system ... in this message" would then be false. The
+   last sentence keeps the CSY-13 rule in its breaker form. The outage started
+   at HH:MM, so an earlier message gets no blame without a tool result.
 5. After the 2 minutes, ONE try of all the processes contacts the server. A
    Redis `SET NX EX 120` lock (`mcp-health-probe:<server>`) holds that. Two
    callers can take the lock:
@@ -671,6 +678,40 @@ before the `finally` of the run clears the active flag, as `RUN_FINISHED`
 does. The detached drain of `stream_relay` adds no end. An end from the
 drain would come after the flag clears. It could also land in the stream of
 a new run of the thread. Fence: `test_stream_relay_inner_cancel.py`.
+
+**CSY-13 (task 5299): the `unreachable` line says when and what.** The run
+adds the time of this failure and the last chat tool call. An example:
+
+> Shaurrya App (shaurrya-app): Metorite could not reach this system at
+> 08:23 UTC, in this message. Its last tool call from a chat was at 13:30 UTC
+> on 2026-12-04. Metorite does not know whether that call worked. Say so,
+> and do not guess its data. This failure is about this message only. Do
+> not give it as the cause of an earlier message unless a tool result here
+> shows that.
+
+The reason `unreachable` holds no kind of fault. A timeout, a refused
+connection, a DNS fault and an outbound refusal all give it. So the line says
+"could not reach", and it names no time budget.
+
+The CSY-8 counter, read through `mcp_use.read_use`, gives the last tool call.
+It keeps the last chat tool call of each outcome, and it keeps no connect. So
+the line states only that a call was made. It never says that the server
+answered, or since when it was down.
+
+The counter keeps 7 days. With no call in them, the line says "Metorite has no
+tool call of it on record in the last 7 days." When the read fails, it says
+"Metorite cannot read when it last had a tool call from a chat."
+
+**Follow-up.** A line that names the last good connect needs the kind of
+fault and the connect result from `_maf_mcp`. CSY-11 (PR 3849) has
+merged, so a later slice can add them.
+
+**The shadow rule `earlier_turn_cause`** (`answer_claims.py`) counts each
+answer that gives a cause for an earlier turn with no tool result before it.
+It reads words only. A known false positive is the cause of a fact, such as
+"because the report was due yesterday". A known false negative is a run with
+any tool result before the sentence, also a result that holds no cause.
+`test_answer_claims_earlier_cause.py` pins both cases.
 
 ### 3.7 The console
 
@@ -801,6 +842,7 @@ model, so they ship with no flag.
 | **CSY-7** | 3407 | 3 | The description half is BUILT, 2026-11-16. `words` is held by D-CSY-4. `PATCH /integrations/mcp/{name}` takes `description` and `words`. The Add form's hint (§3.7) | An admin with `integrations:manage` edits both. A member without it gets 403. Org B cannot touch org A's row | `test_integrations_connections.py`, `test_integrations_connections_r8.py`, extended | STANDARD · AGENT-SAFE | none |
 | **CSY-8** | 3408 | 3 | The daily use counter (§3.7), and its read for the panel | Each call adds one to its org and server. A key holds the tenant prefix. The read gives 7 days | `test_mcp_use_counter.py`, new | STANDARD · AGENT-SAFE | CSY-2 · **BUILT 2026-11-20.** Keys: `mcp-use:<server>:<date>`, `mcp-use-last:<server>`, `mcp-left-out:<server>:<reason>:<date>`. Read: `GET /integrations/mcp/{name}/use` |
 | **CSY-9** | 3409 | 3 | The panel: what the chat reads, chat use, the left-out turns, the read-only nudge | Visual review in light and dark, compact density, a changed accent, and phone width. The nudge shows only for a destructive tool with no switch on | Vitest for `ConnectionSheet.tsx`, extended | STANDARD UI · the owner sees the captures before the merge | CSY-7, CSY-8 |
+| **CSY-13** | 5299 | 2 | BUILT dark, 2026-12-05. The `unreachable` line of §3.6 names the time and the last chat tool call. The shadow rule `earlier_turn_cause` | The line names the time and the last chat tool call, and says that its outcome is unknown, or that none is on record. It claims no timeout and no answer. The flag off gives the CSY-5 bytes. The scripted case `csy_timeout` names the failure and gives no cause for the earlier question | `test_mcp_failure_line.py`, new. `test_answer_claims_earlier_cause.py`, new. `test_one_assistant_measure_mcp.py` and `test_answer_claims.py`, extended | STANDARD · AGENT-SAFE dark | CSY-5, CSY-8 |
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
 | **CSY-11** | 5298 | 0 | BUILT dark, 2026-12-05. The servers of a turn connect at the same time, with one retry in a 15 s step (§3.6), behind `MCP_CONNECT_RETRY_ORGS` | A server that takes 12 s on the first connect and 1 s on the second attaches. Two servers that each take 6 s cost about 6 s. A ninth server gets no call while the first 8 can attach. A 401 marks `reconnect` and makes no retry. A refused URL makes no retry. A Stop closes every client. With the flag off, the path of main | `test_maf_mcp_connect_retry.py`, new. Kept green: `test_maf_mcp_lifecycle.py` and each `test_maf_mcp_*.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip` | none |
 | **CSY-12** | 5300 | 0 | BUILT dark, 2026-12-05. The health of each server, a breaker of 2 minutes after 3 failed turns, one bell row for each outage, and the health line on the Integrations row and panel (§3.6, §3.7), behind `MCP_SERVER_HEALTH_ORGS` | 3 failed turns open the breaker, and the next turn contacts nothing. After 2 minutes, one try of a turn or of a read (a background probe that no response waits on) contacts the server, and a good try closes the breaker. Two processes write one bell row. An answer arms the next row. Each key goes through `tenant_redis`. A 401, a refusal, a guard refusal, the tool cap and a Stop count nothing. The status pills count a down row as "Not answering". With the flag off, no Redis read or write, but `sources.mcp_health` reads `"absent"` and `MAX_KINDS` is 37 | `test_mcp_server_health.py`, new. `mcpHealth.test.tsx`, new. `needs.test.ts`, extended. Kept green: `test_maf_mcp_connect_retry.py`, `test_shell_needs.py`, `test_shell_feed.py`, `test_redis_key_sites.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip`, after the owner sees the captures | CSY-11, CSY-8 |

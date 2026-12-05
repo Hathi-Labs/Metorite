@@ -575,7 +575,16 @@ def test_the_line_says_not_answering_since():
     at = int(datetime(2026, 12, 5, 9, 30, tzinfo=UTC).timestamp())
     line = server_brief.reason_line("Shop App", "shop", "unreachable", since=at)
     assert line == ("- Shop App (shop): This system has not answered since 09:30 UTC, so this "
-                    "message did not try it. Say so, and do not guess its data.")
+                    "message did not try it. Say so, and do not guess its data. Do not give it "
+                    "as the cause of a message before 09:30 UTC unless a tool result here "
+                    "shows that.")
+    # CSY-13: the breaker line wins over the detail of this message, because
+    # this message made no try. The detail alone gives the CSY-13 line.
+    detail = server_brief.Unanswered(failed_at=datetime(2026, 12, 5, 11, 0, tzinfo=UTC))
+    assert server_brief.reason_line("Shop App", "shop", "unreachable", detail, since=at) == line
+    assert server_brief.reason_line("Shop App", "shop", "unreachable", detail) == (
+        "- Shop App (shop): " + server_brief.unanswered_text(detail))
+    assert "could not reach this system at 11:00 UTC" in server_brief.unanswered_text(detail)
     # With no breaker, the line of CSY-5 stays byte-equal.
     assert server_brief.reason_line("Shop App", "shop", "unreachable") == (
         "- Shop App (shop): " + server_brief.REASON_TEXT["unreachable"])
@@ -592,6 +601,20 @@ def test_the_briefs_carry_the_breaker_time():
     _tool_injection._note_mcp_briefs(rows, [], None, {"shop": "unreachable"}, since={"shop": at})
     try:
         assert "has not answered since 09:30 UTC" in server_brief.attached_block()
+        # CSY-13 merged: with its detail of this run as well, the breaker line
+        # still wins. With no breaker, the CSY-13 line shows.
+        detail = server_brief.Unanswered(failed_at=datetime(2026, 12, 5, 11, 0, tzinfo=UTC))
+        token = _tool_injection._UNANSWERED.set({"shop": detail})
+        try:
+            _tool_injection._note_mcp_briefs(rows, [], None, {"shop": "unreachable"},
+                                             since={"shop": at})
+            block = server_brief.attached_block()
+            assert "has not answered since 09:30 UTC" in block
+            assert "could not reach this system" not in block
+            _tool_injection._note_mcp_briefs(rows, [], None, {"shop": "unreachable"}, since={})
+            assert "could not reach this system at 11:00 UTC" in server_brief.attached_block()
+        finally:
+            _tool_injection._UNANSWERED.reset(token)
     finally:
         _tool_injection._note_mcp_briefs([], [], None)
 

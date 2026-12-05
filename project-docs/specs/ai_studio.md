@@ -1487,7 +1487,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G14** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G14.md) |
 | **G15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G15.md) |
 | **G16** | 🔨 G16a BUILT, dark (2026-12-02, task 4787). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
-| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
+| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390). Routes BUILT, dark (2026-12-05, task 5293) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
 | **G17b** | 🔨 BUILT, dark (2026-12-02, task 4866) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17b.md) |
 | **G18** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G18.md) |
 | **G19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G19.md) |
@@ -1539,7 +1539,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
 | **I9b-2** | 🔨 BUILT, dark (2026-12-04), task 3357 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
-| **I10a** | 🔨 I10a-1 BUILT, dark (2026-12-04), task 3300. I10a-2a BUILT, dark (2026-12-05), task 5180. I10a-2b BUILT, dark (2026-12-05), task 5288. I10a-3 open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
+| **I10a** | 🔨 I10a-1, I10a-2a, I10a-2b BUILT, dark (2026-12-05). I10a-3 open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
 | **I10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
 | **I10c** | 🔨 I10c-1 BUILT, dark (2026-12-05), task 3302. I10c-2 blocked until skills can meet org needs | STD | AGENT-SAFE | [row](ai_studio_rows/I10c.md) |
 | **I11-0** | 🔨 BUILT, test only (2026-11-14, task 3235) | STD | AGENT-SAFE | [row](ai_studio_rows/I11-0.md) |

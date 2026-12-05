@@ -715,8 +715,24 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   if (!PACKAGE_ID.test(id)) throw new StudioOff();
   const body = await getJson(`/api/studio/packages/${id}`, fetchImpl);
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
-  const manifest = isObject(pkg.manifest) ? pkg.manifest : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
+  const access = packageAccess(pkg);
+  const detail = manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects);
+  // LOOK-4c-2: the owner's frame names the hash of its manifest. The draft pane (ONE-2) mounts no probe.
+  const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
+    ? pkg.manifest_hash : null;
+  return hash ? { ...detail, draftHash: hash } : detail;
+}
+
+/**
+ * The detail of a package from its manifest and its object rows. Pure. `getPackage` gives the rows of
+ * the store. The app pane of the Studio IDE (ONE-2, `lib/studio/draftFrame.ts`) gives rows that it
+ * makes from the DRAFT manifest, so both read the manifest the same way.
+ */
+export function manifestDetail(
+  id: string, name: string, access: PackageAccess, raw: unknown, objects: readonly ObjectRow[],
+): PackageDetail {
+  const manifest = isObject(raw) ? raw : {};
   const actions = Array.isArray(manifest.actions) ? (manifest.actions.filter(isObject) as unknown as DeclaredAction[]) : [];
   const views = Array.isArray(manifest.views) ? (manifest.views.filter(isObject) as unknown as ViewDef[]) : [];
   const pages = Array.isArray(manifest.pages) ? (manifest.pages.filter(isObject) as unknown as PageDef[]) : [];
@@ -735,13 +751,7 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
     const record = records.get(row.name);
     return record ? { ...row, record } : row;
   });
-  const access = packageAccess(pkg);
-  const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
-    ? pkg.manifest_hash : null;
-  return {
-    id, name: String(pkg.name ?? ""), access, actions, objects: rows, views, pages, nav, objectAccess, objectNames,
-    ...(hash ? { draftHash: hash } : {}),
-  };
+  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames };
 }
 
 /**
