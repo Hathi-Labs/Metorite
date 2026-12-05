@@ -14,10 +14,10 @@ registers here.
 
 **Who registers.** ``routes/crm/form_targets.py`` registers ``lead`` and
 ``deal`` when the CRM routes import. S2 registers the fields and the dedupe
-keys and no ``create``. S3 adds the lead ``create`` and S7 the deal
-``create``. ``publish_ready`` says whether a form of the target may go live
-now. S2 sets it for ``lead`` only, so a deal form gives 422
-``target_not_ready`` on publish until S7.
+keys and no ``create``. S3 adds the lead ``create`` and S7 (task 4940) the
+deal ``create``. ``publish_ready`` says whether a form of the target may go
+live now. Both CRM targets are ready since S7. A later target that is not
+ready gives 422 ``target_not_ready`` on publish.
 
 **The create contract (S3).** The submit pipeline
 (``routes/crm/public_form.py``) calls ``create(ctx)`` with one
@@ -156,6 +156,10 @@ class SubmitContext:
     #: ``recent(kind, record_id)``: the same answers reached this record
     #: from this form within 10 minutes.
     recent: Callable[[str, str], Awaitable[bool]]
+    #: The deal pipeline and stage of the form (S7, B1). The deal target reads
+    #: them, and the lead target does not.
+    deal_pipeline_id: str | None = None
+    deal_stage_id: str | None = None
 
 
 _TARGETS: dict[str, FormTarget] = {}
