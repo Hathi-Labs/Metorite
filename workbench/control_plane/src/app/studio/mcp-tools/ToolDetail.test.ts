@@ -7,13 +7,15 @@
 //  - draw Approve while `changed`           -> "withdraws Approve when the text changed" fails.
 //  - drop whyNotApprovable from canApprove       -> the three "draws no Approve" tests fail.
 //  - give the schema box no max height           -> "a schema scrolls inside a bounded box" fails.
-//  - drop schemaOverflow note                    -> "a long schema shows the line count note" fails.
+//  - drop the long-line rule of schemaMayScroll    -> "a short schema with a very long line" fails.
+//  - drop the row-count rule of schemaMayScroll  -> "a 15 line schema" fails.
+//  - drop the always-on count                    -> "a short schema shows its count" fails.
 //  - ignore `waiting`                       -> "turns Approve off while the page reads" fails.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { CHANGED_UNDER, COVERS_NOTE, MAX_DESCRIPTION_CHARS, WHY_HIDDEN, WHY_NO_INPUT_SCHEMA, WHY_TOO_LARGE, scrollNote, SHOW_NEW, WAIT_TO_APPROVE, mcpTools } from "@/lib/studio/mcpToolsModel";
+import { CHANGED_UNDER, COVERS_NOTE, MAX_DESCRIPTION_CHARS, WHY_HIDDEN, WHY_NO_INPUT_SCHEMA, WHY_TOO_LARGE, SCROLL_SENTENCE, scrollNote, SHOW_NEW, WAIT_TO_APPROVE, mcpTools } from "@/lib/studio/mcpToolsModel";
 
 import { ToolDetail } from "./ToolDetail";
 
@@ -91,13 +93,28 @@ describe("ToolDetail", () => {
     expect(html).not.toContain(">Approve</button>");
     expect(html).toContain(WHY_TOO_LARGE);
   });
-  it("a long schema shows the line count note, and a short one shows none", () => {
+  it("a long schema shows the line count note", () => {
     const props: Record<string, unknown> = {};
     for (let i = 0; i < 30; i++) props[`p${i}`] = { type: "string" };
     const schema = { type: "object", properties: props };
     const n = JSON.stringify(schema, null, 2).split("\n").length;
     expect(draw("x", true, {}, { input_schema: schema })).toContain(scrollNote(n));
-    expect(draw("x")).not.toContain("Scroll in the box");
+  });
+  it("a 15 line schema shows the scroll sentence", () => {
+    const schema = { a: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] };
+    expect(JSON.stringify(schema, null, 2).split("\n").length).toBe(15);
+    expect(draw("x", true, {}, { input_schema: schema })).toContain(`15 lines. ${SCROLL_SENTENCE}`);
+  });
+  it("a short schema with a very long line shows the scroll sentence", () => {
+    const schema = { type: "object", description: "w".repeat(300), properties: { q: { type: "string" } } };
+    const n = JSON.stringify(schema, null, 2).split("\n").length;
+    expect(n).toBeLessThan(10);
+    expect(draw("x", true, {}, { input_schema: schema })).toContain(scrollNote(n, true));
+  });
+  it("a short schema shows its count and no scroll sentence", () => {
+    const html = draw("x", true, {}, { input_schema: { a: 1, b: 2 } });
+    expect(html).toContain("4 lines.");
+    expect(html).not.toContain(SCROLL_SENTENCE);
   });
   it("the title keeps its white space, and an empty title reads as no title", () => {
     expect(draw("x", true, {}, { tool_title: "a  b" })).toMatch(/whitespace-pre-wrap[^>]*>a  b</);

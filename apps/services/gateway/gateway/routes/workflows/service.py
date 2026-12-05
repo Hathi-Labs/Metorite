@@ -916,6 +916,41 @@ async def load_version_serialized(
     return parse_jsonb(row.serialized, None) if row is not None else None
 
 
+def _change_link(link_record: str | None, change_id: Any) -> int | None:
+    """The history row of the write that caused a run (D22c-1 fix round 3),
+    or None. It raises ``ValueError`` for a change with no record link, or for
+    a value that is not a positive int (a bool is refused). Pure."""
+    if change_id is None:
+        return None
+    if link_record is None:
+        raise ValueError("a run names a change only with its record")
+    if type(change_id) is not int or change_id <= 0:
+        raise ValueError("the change of a run must be a positive whole number")
+    return change_id
+
+
+def _record_link(package_id: str | None, record_id: str | None) -> tuple[str | None, str | None]:
+    """The link of a run to a Studio record (STU-D22c-1): both ids in their
+    lower-case UUID form, or ``(None, None)``. It raises ``ValueError`` for
+    one id with no other, or for a value that is not a UUID. Pure."""
+    if package_id is None and record_id is None:
+        return None, None
+    if package_id is None or record_id is None:
+        raise ValueError("a run links to a record by its package and its record, or by neither")
+    out: list[str] = []
+    for value in (package_id, record_id):
+        if not isinstance(value, str):
+            raise ValueError("the link of a run must be two UUIDs")
+        try:
+            canon = str(uuid.UUID(value))
+        except ValueError:
+            raise ValueError("the link of a run must be two UUIDs") from None
+        if canon != value.lower():
+            raise ValueError("the link of a run must be two UUIDs")
+        out.append(canon)
+    return out[0], out[1]
+
+
 async def start_run(
     *,
     workflow_id: str,
@@ -929,6 +964,9 @@ async def start_run(
     organization_id: str | None = None,
     delivery_key: str | None = None,
     test_run: bool = False,
+    package_id: str | None = None,
+    record_id: str | None = None,
+    change_id: int | None = None,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -951,8 +989,22 @@ async def start_run(
 
     *test_run* is True only for a Test of the draft (``runs.run_workflow``).
     A disable never stops that run (STU-J3c-1).
+
+    *package_id* and *record_id* link the run to the Studio record that
+    started it (STU-D22c-1, migration 625). Server code passes both or
+    neither, never a value of request input. Only two callers pass them:
+    ``scheduler.scan_due_timers`` (from its own read) and
+    ``triggers.dispatch_event`` (from the ContextVar of ``studio/preview.py``).
+    ``tests/unit/test_workflow_runs_record_link.py`` names them. A bad link
+    raises ``ValueError`` before the INSERT.
+
+    *change_id* is the history row of the write that caused the run (fix
+    round 3), from the same two callers: the door's write, or the last row
+    that the timer scan read. It needs the record link.
     """
     global _ACTIVE_TOTAL
+    link_package, link_record = _record_link(package_id, record_id)
+    link_change = _change_link(link_record, change_id)
     if _ACTIVE_TOTAL >= MAX_CONCURRENT_RUNS:
         raise RunRejected("the platform run concurrency limit is reached — retry shortly")
     if _ACTIVE_BY_WORKFLOW.get(workflow_id, 0) >= MAX_CONCURRENT_RUNS_PER_WORKFLOW:
@@ -964,9 +1016,12 @@ async def start_run(
             text(
                 """INSERT INTO workflow_runs
                    (id, workflow_id, workflow_name, version, trigger_kind,
-                    trigger_payload, status, started_by, delivery_key)
+                    trigger_payload, status, started_by, delivery_key,
+                    package_id, record_id, change_id)
                    VALUES (:id, :wid, :name, :v, :tk,
-                           :tp ::jsonb, 'running', :by, :dk)
+                           :tp ::jsonb, 'running', :by, :dk,
+                           CAST(:pkg AS uuid), CAST(:rec AS uuid),
+                           CAST(:chg AS bigint))
                    ON CONFLICT DO NOTHING
                    RETURNING id"""
             ),
@@ -979,6 +1034,9 @@ async def start_run(
                 "tp": json.dumps(trigger_payload, default=str),
                 "by": started_by,
                 "dk": delivery_key,
+                "pkg": link_package,
+                "rec": link_record,
+                "chg": link_change,
             },
         )
         # Only a set key can conflict: the partial unique index of migration
