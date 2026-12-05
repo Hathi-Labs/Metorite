@@ -603,7 +603,8 @@ class TestTheQueue:
                 "SELECT (SELECT count(*) FROM pg_constraint WHERE conname LIKE 'crm_form_mails%' "
                 "OR conname = 'crm_forms_confirmation_mail') AS checks, "
                 "(SELECT count(*) FROM pg_indexes WHERE tablename = 'crm_form_mails') AS idx, "
-                "(SELECT count(*) FROM pg_policies WHERE tablename = 'crm_form_mails') AS pol"))[0])
+                "(SELECT count(*) FROM pg_policies WHERE tablename = 'crm_form_mails' "
+                "AND policyname <> 'r8_owner_parity') AS pol"))[0])
 
         before = shape()
         with mail.admin_engine.connect() as c:
