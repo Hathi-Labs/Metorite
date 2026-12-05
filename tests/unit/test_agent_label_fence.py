@@ -211,6 +211,20 @@ run read names it. :data:`_TOPOLOGY` is the word. The R8 half is
 * L48. ``claim_gate.py``: read ``topology``. ``test_only_the_writer_and_the_map_name_it``.
 * L49. ``E`` ``tools.py``: let a second tool take ``topology``.
   ``test_only_set_run_plan_takes_the_topology``.
+
+**FLEET-9c asks for one exemption** (task 5160). The machine read of
+``box_health.py`` finds the last switch of each machine by ``switch_box IS
+NOT NULL``. The partial index ``pm_agent_runs_switch_box`` serves that read,
+so it scans no run table. The index fence takes this one index, word for word
+(:data:`_SWITCH_INDEX`), in one migration. The exemption waits for the
+owner's answer on task 5160 (asked 2026-12-05). The R8 half is
+``test_agent_switch_index_r8.py``.
+
+* L50. A migration: a second index that names a switch column.
+  ``test_no_index_names_the_switch_record``.
+* L51. The migration: change the name, a key, the predicate, or add UNIQUE
+  or INCLUDE. ``test_no_index_names_the_switch_record`` and
+  ``test_the_switch_exemption_takes_only_its_exact_text``.
 """
 
 from __future__ import annotations
@@ -1335,6 +1349,18 @@ _SWITCH = re.compile(r"\bswitch_(?:box|from|to|test)\b|\baccount_switch\b")
 #: FLEET-9. The four columns only.
 _SWITCH_COLUMNS = re.compile(r"\bswitch_(?:box|from|to|test)\b")
 
+#: FLEET-9c (task 5160), the ONE exemption of the switch index fence. It waits
+#: for the owner's answer on task 5160 (asked 2026-12-05). The owner has not
+#: allowed it yet. The machine read of ``box_health.py`` finds the last switch
+#: of each machine by ``switch_box IS NOT NULL``, and without this index each
+#: read scans the run table. The index serves only that read, so it grants
+#: nothing. The fence takes it only with this exact text: this name, these
+#: keys and this predicate, with no UNIQUE and no INCLUDE.
+_SWITCH_INDEX = (
+    "CREATE INDEX CONCURRENTLY IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
+    " (organization_id, member_email, lower(btrim(switch_box)),"
+    " ended_at DESC NULLS LAST, id DESC) WHERE switch_box IS NOT NULL;")
+
 
 class TestTheSwitchRecordGrantsNothing:
     """FLEET-9 (``agent_coordination.md`` §3.14 rules F4 and F7). The record
@@ -1413,15 +1439,68 @@ class TestTheSwitchRecordGrantsNothing:
             "apps/services/gateway/gateway/routes/projects/agent_runs.py"], found
 
     def test_no_index_names_the_switch_record(self) -> None:
+        """One exemption: :data:`_SWITCH_INDEX`, word for word, in one file
+        (FLEET-9c, task 5160)."""
+        bad, exempt = [], []
         for path in sorted(_MIGRATIONS.glob("[0-9]*_*.sql")):
             for found in _RUNS_INDEX.finditer(_read(path)):
-                assert not _SWITCH.search(found.group(0)), (path.name, found.group(0))
+                if not _SWITCH.search(found.group(0)):
+                    continue
+                if _squash(found.group(0)) == _SWITCH_INDEX:
+                    exempt.append(path.name)
+                else:
+                    bad.append((path.name, found.group(0)))
+        assert not bad, bad
+        assert len(exempt) <= 1, f"FLEET-9c: the switch index exists once: {exempt}"
+
+    def test_the_switch_exemption_takes_only_its_exact_text(self) -> None:
+        """FLEET-9c. A change of the name, a key, the predicate, UNIQUE or
+        INCLUDE is a new statement, and the fence above refuses it."""
+        assert _squash(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS pm_agent_runs_switch_box\n"
+            "    ON pm_agent_runs (organization_id, member_email,\n"
+            "    lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC)\n"
+            "    WHERE switch_box IS NOT NULL;") == _SWITCH_INDEX
+        head = "CREATE INDEX CONCURRENTLY IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
+        keys = (" (organization_id, member_email, lower(btrim(switch_box)),"
+                " ended_at DESC NULLS LAST, id DESC)")
+        where = " WHERE switch_box IS NOT NULL;"
+        for other in (
+            # Another name.
+            head.replace("_switch_box ON", "_switch ON") + keys + where,
+            # Another key, a dropped key and an added key.
+            head + keys.replace("organization_id, ", "") + where,
+            head + keys.replace("member_email", "switch_to") + where,
+            head + keys.replace("id DESC)", "id DESC, switch_from)") + where,
+            # Another predicate, and no predicate.
+            head + keys + " WHERE switch_box IS NOT NULL AND switch_test = 'passed';",
+            head + keys + ";",
+            # UNIQUE and INCLUDE.
+            head.replace("CREATE INDEX", "CREATE UNIQUE INDEX") + keys + where,
+            head + keys + " INCLUDE (switch_to)" + where,
+            # A plain build of the same index is a new statement too.
+            head.replace(" CONCURRENTLY", "") + keys + where,
+        ):
+            [found] = _RUNS_INDEX.finditer(other)
+            assert _SWITCH.search(found.group(0)), other
+            assert _squash(found.group(0)) != _SWITCH_INDEX, other
 
     def test_only_its_own_migration_names_the_record(self) -> None:
+        """617 adds the record. The FLEET-9c file holds the one exempt index
+        and nothing else that names a switch column."""
         found = [p.name for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
                  if _SWITCH_COLUMNS.search(_read(p))]
-        assert len(found) == 1, found
-        assert "ADD COLUMN IF NOT EXISTS switch_box TEXT NULL" in _read(_MIGRATIONS / found[0])
+        assert len(found) == 2, found
+        record = [n for n in found
+                  if "ADD COLUMN IF NOT EXISTS switch_box TEXT NULL" in _read(_MIGRATIONS / n)]
+        index = [n for n in found if _SWITCH_INDEX in _squash(_read(_MIGRATIONS / n))]
+        assert len(record) == 1 and len(index) == 1 and record != index, found
+        # The index file names a switch column only in its comments, its
+        # leftover drop and the one exempt statement.
+        code = "\n".join(line for line in _read(_MIGRATIONS / index[0]).splitlines()
+                         if not line.lstrip().startswith("--"))
+        rest = _squash(code).replace(_SWITCH_INDEX, "")
+        assert not _SWITCH_COLUMNS.search(rest.replace("pm_agent_runs_switch_box", "")), rest
 
 
 class TestTheJobMigration:
