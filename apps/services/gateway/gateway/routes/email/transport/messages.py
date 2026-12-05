@@ -444,7 +444,7 @@ async def list_messages(
         # (review of #1014: the chat pages this route).
         # DIG-3 (task 5254): a DESC order says NULLS LAST. Postgres puts NULL
         # first in a plain DESC, so a mail with no date took the top of each
-        # folder (incident 5248). Migration 628 holds the matching index.
+        # folder (incident 5248). Migration 631 holds the matching index.
         # tests/unit/test_order_nulls_last.py is the fence.
         if thread_id or sort == "oldest":
             order_sql, order_plain = "em.received_at ASC, em.id ASC", "received_at ASC, id ASC"
