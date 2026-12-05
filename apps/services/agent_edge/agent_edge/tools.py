@@ -11799,14 +11799,56 @@ async def _start_answer(ctx: Context, task_id: str, key: str,
 
 
 async def _post_activity(ctx: Context, run_id: str, payload: Mapping[str, Any], *,
-                         conflict: str = TEXT_RUN_CONFLICT) -> dict[str, Any]:
+                         conflict: str = TEXT_RUN_CONFLICT,
+                         audience: bool = False) -> dict[str, Any]:
     """POST one activity. The body of the answer: ``activity``, ``run`` and
-    ``created``."""
+    ``created``. Task 5270: with *audience*, also :data:`ASK_AUDIENCE_KEY`
+    when the gateway names who sees a question with no ``for``."""
     status, body = await _write(
         ctx, "POST", RUN_ACTIVITIES_ROUTE, TEXT_RUN_NOT_FOUND,
         path_params={"run_id": run_id}, json_body=payload, texts={409: conflict},
         coded=ACTIVITY_TEXTS)
-    return _activity_result(status, body)
+    result = _activity_result(status, body)
+    line = audience_line(body.get(FOR_ME_KEY)) if audience else None
+    if line is not None:
+        result[ASK_AUDIENCE_KEY] = line
+    return result
+
+
+#: Task 5270. The key of the gateway answer that lists who sees a question
+#: with no ``for`` in For me (``agent_runs.FOR_ME_KEY``).
+FOR_ME_KEY = "for_me"
+#: Task 5270. The key of the ``ask_on_task`` result that holds the line.
+ASK_AUDIENCE_KEY = "audience"
+#: Task 5270. The line of a question with no ``for``. ``{who}`` is the list
+#: of addresses that the gateway read.
+TEXT_NO_DECIDER = (
+    "No decider named: only {who} {verb} this question in For me. When the"
+    " decision belongs to another person, name that person in for.")
+#: An address that the line may hold: no space, one @, and at most 254
+#: characters. Any other value drops out, so the line holds no free text.
+_LINE_ADDRESS = re.compile(r"[^\s@]{1,64}@[^\s@]{1,189}")
+
+
+def audience_line(for_me: Any) -> str | None:
+    """Task 5270. The audience line of ``ask_on_task``, or ``None``.
+
+    The gateway sends ``for_me`` only for a question with no ``for``, in an
+    organization with For me on. Each value must look like an address, so
+    the line is server text with data in it and never a person's words."""
+    if not isinstance(for_me, list):
+        return None
+    seen: list[str] = []
+    for value in for_me:
+        if (isinstance(value, str) and _LINE_ADDRESS.fullmatch(value)
+                and value.lower() not in {s.lower() for s in seen}):
+            seen.append(value)
+    if not seen:
+        return None
+    if len(seen) == 1:
+        return TEXT_NO_DECIDER.format(who=seen[0], verb="sees")
+    who = ", ".join(seen[:-1]) + " and " + seen[-1]
+    return TEXT_NO_DECIDER.format(who=who, verb="see")
 
 
 def _activity_result(status: int, body: Any) -> dict[str, Any]:
@@ -12003,6 +12045,19 @@ ASK_AUDIENCE_TEXT = (
     " off, For me is off. The notification then goes to the member, the"
     " assignees and the watchers of the task and of its projects."
 )
+#: Task 5270 (owner ask). The rule of ``for`` in the ``ask_on_task`` text. On
+#: production, 123 of 477 questions in 5 days named nobody, and many were
+#: owner gates that only an org owner can answer. Fence:
+#: ``test_mcp_edge_agent_runs.py`` ``TestTheForOfAnAsk``.
+ASK_FOR_RULE = (
+    " Name the decider in for: the email of the person that the decision"
+    " belongs to. A question on an owner gate names an org owner in for. An"
+    " owner gate is a merge approval, a flag flip, a deploy, production,"
+    " secrets, money, or a member or role write. For a review, name the"
+    " reviewer. With For me on, a question with no for reaches only the task"
+    " creator, the assignees and the member of the run in For me, and the"
+    " answer names them in audience. "
+)
 #: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
 #: gateway wrote no question, so the call released a run that it started.
 TEXT_ASK_FOR_REFUSED = (
@@ -12051,6 +12106,9 @@ _POST_ACTIVITY_INPUT: dict[str, Any] = {
 _ACTIVITY_OUTPUT: dict[str, Any] = _object({
     "activity": _RUN_ACTIVITY_SCHEMA, "run": _RUN_SCHEMA, "created": {"type": "boolean"},
 })
+#: Task 5270. ``ask_on_task`` adds :data:`ASK_AUDIENCE_KEY` for a question
+#: with no ``for``. The key is absent when the question names a person.
+_ASK_OUTPUT: dict[str, Any] = _optional(_ACTIVITY_OUTPUT, ASK_AUDIENCE_KEY, {"type": "string"})
 
 
 def _activity_payload(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -12148,11 +12206,11 @@ _ASK_INPUT: dict[str, Any] = {
         "for": {
             "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
             "description": (
-                "Optional. The email of the person that the decision belongs to."
-                " When the decision belongs to another person, such as the owner"
-                " for a merge approval, a flip or money, or a reviewer for a"
-                " review, set for to that person's email. The person must be the"
-                " creator, an assignee, a watcher or the lead of the task, or an"
+                "The decider: the email of the person that the decision belongs to."
+                " Name an org owner for an owner gate, and the reviewer for a"
+                " review. With no for, only the task creator, the assignees and the"
+                " member of the run see the question in For me. The person must be"
+                " the creator, an assignee, a watcher or the lead of the task, or an"
                 " owner, admin or manager, and must be able to open the task."),
         },
     },
@@ -12231,7 +12289,8 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     waits = run.get("status") == "awaiting"
     try:
         return await _post_activity(
-            ctx, run_id, payload, conflict=TEXT_QUESTION_WAITS if waits else TEXT_RUN_CONFLICT)
+            ctx, run_id, payload, conflict=TEXT_QUESTION_WAITS if waits else TEXT_RUN_CONFLICT,
+            audience=True)
     except ToolError as error:
         if created and _refused(error):
             # The release route of `release_task`. A failed release still
@@ -12266,16 +12325,14 @@ ASK_ON_TASK = Tool(
         " Send external_link, an https link to your session, when you have one."
         " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
-        " record_outside_decision at once. When the decision belongs to another"
-        " person, such as the owner for a merge approval, a flip or money, or a"
-        " reviewer for a review, set for to that person's email. "
-        + ASK_AUDIENCE_TEXT
+        " record_outside_decision at once."
+        + ASK_FOR_RULE + ASK_AUDIENCE_TEXT
         + " The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_ASK_INPUT,
-    output_schema=_ACTIVITY_OUTPUT,
+    output_schema=_ASK_OUTPUT,
     route=RUN_ACTIVITIES_ROUTE,
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",

@@ -5411,11 +5411,16 @@ async def post_agent_activity(
             response.status_code = 200
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
         out_activity = _activity_out(written.activity)
+        # Task 5270: after the write, because the audience reads the question.
+        # A replay reads the state of now, not of the write, so it gets none.
+        for_me = (await no_decider_audience(db, run, payload)
+                  if written.created else None)
     if written.commented:
         await emit("pm.task.comment_added", {"task_id": out_run["task_id"]})
     # AP-BUG-3: an answer closed the question, so its bell rows are read.
     await _bump_cleared(user, written.cleared)
-    return {"activity": out_activity, "run": out_run, "created": written.created}
+    return {"activity": out_activity, "run": out_run, "created": written.created,
+            FOR_ME_KEY: for_me}
 
 
 async def _refuse_an_outside_answer(
@@ -5966,6 +5971,32 @@ async def question_audience(db: Any, run: Any, pool: list[str | None]) -> list[s
     if row is None:
         return keep
     return keep + [a for i, a in enumerate(offered) if getattr(row, f"a{i}")]
+
+
+#: Task 5270. The key of the activity answer that names who sees a question
+#: with no ``for`` in For me. ``ask_on_task`` turns it into its audience line.
+FOR_ME_KEY = "for_me"
+
+
+async def no_decider_audience(db: Any, run: Any, payload: ActivityIn) -> list[str] | None:
+    """Task 5270. Who sees a question with no ``for`` in For me: the run's
+    member, the creator and the assignees, as :func:`question_audience` reads
+    them. The text is the one of the bell, so the line and For me cannot
+    drift.
+
+    ``None`` for each other write: an activity that is not a question, a
+    question that names a person in ``for``, and an organization off
+    ``AGENT_QUESTIONS_ORGS``, where For me is off. So a question with ``for``
+    costs no query here. The question row must exist first, because
+    :func:`question_audience` reads the open question.
+    """
+    if payload.type != "elicitation" or payload.ask_for is not None:
+        return None
+    if not agent_questions_allowed(getattr(run, "organization_id", None)):
+        return None
+    task_id = str(run.task_id)
+    return await question_audience(db, run, [
+        *await _task_assignees(db, task_id), await _task_creator(db, task_id)])
 
 
 # ── The lane of a released task (task 3648) ─────────────────────────────────
