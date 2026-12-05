@@ -1255,6 +1255,17 @@ class ListResponse(BaseModel):
     total: int
 
 
+#: A uuid in the one form that both Python and Postgres read the same way
+#: (task 4513). ASCII hex only, so no full-width digit and no newline passes.
+_PLAIN_UUID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+#: The largest row offset that a paged read sends (task 4513). Far past any
+#: real table, and inside a Postgres bigint.
+MAX_OFFSET = 2**62
+
+
 class Page:
     """Pagination, declared once and bound by every paginated route.
 
@@ -1284,7 +1295,10 @@ class Page:
 
     @property
     def offset(self) -> int:
-        return (self.page - 1) * self.page_size
+        """A page past the last one is empty. The cap keeps the offset in a
+        Postgres bigint, so a huge ``page`` is an empty page and not a 500
+        (task 4513)."""
+        return min((self.page - 1) * self.page_size, MAX_OFFSET)
 
 
 #: The deterministic tail EVERY sort ends with (WS-27w item 4, P-6). Without
@@ -2109,7 +2123,17 @@ async def load_visible_project(
     404 and not 403 (R5): "no such project" and "not yours" must be the same
     answer, or the error code becomes an oracle for what exists in another
     department.
+
+    An id that is not a uuid names no project, so it is 404 too (task 4513).
+    Without this check the database refuses the cast, and the answer is 500.
+    The check is stricter than ``UUID()``, which also takes "urn:uuid:", a
+    trailing newline, full-width digits and "0x". Postgres refuses those, so
+    only the plain ASCII 8-4-4-4-12 form passes here.
     """
+    if isinstance(project_id, UUID):
+        project_id = str(project_id)
+    if not isinstance(project_id, str) or not _PLAIN_UUID.fullmatch(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
     row = (await db.execute(
         text(
             f"SELECT * FROM pm_projects "

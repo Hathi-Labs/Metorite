@@ -2644,6 +2644,12 @@ _CREDENTIAL_READS: dict[str, str] = {
         " the select list, for the box name of a run. It chooses no run."),
 }
 
+#: SW-50. The one text that is skipped whole. ``_RUN_BOX_SQL`` is the box name
+#: of a run, a correlated subselect of ``_RUN_SELECT`` (``AS box``). Its inner
+#: WHERE picks the connection of the run, never a run. Each text that embeds it
+#: must carry it as ``<_RUN_BOX_SQL> AS box``, or the helper flags that text.
+_CREDENTIAL_SUBSELECT_TEXTS: frozenset[str] = frozenset({"agent_runs._RUN_BOX_SQL"})
+
 
 def _sql_texts_naming_the_credential() -> list[str]:
     """Each module-level ``*_SQL`` string of ``gateway/routes/projects`` whose
@@ -2657,6 +2663,7 @@ def _sql_texts_naming_the_credential() -> list[str]:
     import importlib
 
     item = f"{filters.box_checked_sql('r')} AS box_checked"
+    box_item = f"{agent_runs._RUN_BOX_SQL} AS box"
     bad = []
     for path in sorted(_GATEWAY.glob("*.py")):
         module = importlib.import_module(f"gateway.routes.projects.{path.stem}")
@@ -2664,7 +2671,9 @@ def _sql_texts_naming_the_credential() -> list[str]:
             if not (name.endswith("_SQL") or name == "_RUN_SELECT") or not isinstance(value, str):
                 continue
             key = f"{path.stem}.{name}"
-            rest = value.replace(item, "")
+            if key in _CREDENTIAL_SUBSELECT_TEXTS:
+                continue
+            rest = value.replace(item, "").replace(box_item, "")
             if key in _CREDENTIAL_READS:
                 rest = " ".join(_where_clauses(rest))
             if "credential" in rest:
@@ -2752,6 +2761,7 @@ class TestTheHostSourceGrantsNothing:
             # A run read may SELECT the proof (``_RUN_SELECT``). Outside that
             # one text, no part names the credential, and no WHERE names the proof.
             rest = sql.replace(filters.box_checked_sql("r"), "")
+            rest = rest.replace(f"{agent_runs._RUN_BOX_SQL} AS box", "")
             assert "credential" not in rest, sql
             assert not [c for c in _where_clauses(rest) if _HOST_SOURCE.search(c)], sql
 

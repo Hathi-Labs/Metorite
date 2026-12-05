@@ -3518,6 +3518,10 @@ _RUN_SCHEMA = _object({
     # Task 3887. Whether a box token proved the machine. A fixed word that the
     # gateway derives, so (S). It is null when the run has no machine.
     "host_source": {"type": ["string", "null"], "enum": [*HOST_SOURCES, None]},
+    # SW-50. The box that the run runs on: the name of its box token
+    # connection, from the server's own record, or null. A person named the
+    # connection, so (U). Display data only.
+    "box": _UNTRUSTED_OR_NULL,
     # SW-59a. The role of the session. A value of a database CHECK, so (S).
     "role": {"type": ["string", "null"], "enum": [*RUN_ROLES, None]},
     # SW-107. The run that dispatched this one. The column is a uuid that the
@@ -3743,11 +3747,13 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
     ``agent_host_kind`` leaves only as one of :data:`HOST_KINDS`, and
     ``host_source`` only as one of :data:`HOST_SOURCES` (task 3887). SW-59a:
     ``role`` leaves only as one of :data:`RUN_ROLES`. SW-107:
-    ``dispatched_by_run_id`` leaves only in the shape of an id.
+    ``dispatched_by_run_id`` leaves only in the shape of an id. SW-50:
+    ``box`` is the name of the box token connection, so (U).
     """
     label = row.get("agent_label")
     host, model = row.get("agent_host"), row.get("agent_model")
     kind, role = row.get("agent_host_kind"), row.get("role")
+    box = row.get("box")
     out = {
         "id": str(row.get("id")),
         "task_id": str(row.get("task_id")),
@@ -3768,6 +3774,7 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
         "agent_host_kind": kind if kind in HOST_KINDS else None,
         "host_source": source if (source := row.get("host_source")) in HOST_SOURCES
         else None,
+        "box": untrusted(box) if isinstance(box, str) else None,
         "role": role if role in RUN_ROLES else None,
         "dispatched_by_run_id": _id(row.get("dispatched_by_run_id")),
         "waiting": _waiting(row.get("waiting")),

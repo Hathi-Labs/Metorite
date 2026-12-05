@@ -148,9 +148,15 @@ def test_the_chat_tool_scope_is_the_three_owners_less_email_setup() -> None:
 #: It may only SHRINK. F10b removes an entry when its button gets a tool.
 #: A new unserved button in a shipped template fails the test, and so does an
 #: entry that is served now (delete it from the list). F10b-2b served the
-#: last entry (``close_visit`` of ``field_visits``), so the list is empty. It
-#: stays as the shrink-only fence: never add an entry.
-_SHIPPED_UNSERVED_DEBT: frozenset[tuple[str, str, str, str]] = frozenset()
+#: last entry (``close_visit`` of ``field_visits``). It stays as the
+#: shrink-only fence: never add an entry without the owner's answer.
+#: One entry, by the owner's answer 5f03c947 (2026-12-05, task 4729): the
+#: movement form of ``operations`` submits to ``logic:ops_post_stock``, and no
+#: chat tool serves a logic action yet. Task 5285 builds that tool and
+#: removes this entry.
+_SHIPPED_UNSERVED_DEBT: frozenset[tuple[str, str, str, str]] = frozenset({
+    ("operations", "movement", "post_stock", "logic"),
+})
 
 
 def _m(actions: list[dict[str, Any]], views: list[dict[str, Any]]) -> dict[str, Any]:

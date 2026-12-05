@@ -100,6 +100,7 @@ RUN_PASSED: dict[str, str] = {
     "agent_model": "agent_model",
     "agent_host_kind": "agent_host_kind",
     "host_source": "host_source",
+    "box": "box",
     "role": "role",
     "dispatched_by_run_id": "dispatched_by_run_id",
     "waiting": "waiting",

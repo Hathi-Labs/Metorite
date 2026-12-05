@@ -18,10 +18,13 @@ import {
   APP_LABEL,
   EMPTY_MCP_FORM,
   mcpName,
+  RULE_GOES_TOO,
+  RULE_MAY_GO,
   testMessage,
   type Connection,
   type McpForm,
   type OwningApp,
+  type RuleKnown,
 } from "./connections";
 import { viewHref } from "./views";
 
@@ -403,10 +406,19 @@ export const REPLACED_NOT_CONNECTED =
   "The server is replaced, but its sign-in is not on yet for your company. Open Connected to manage it.";
 
 /** The words of the confirm before the panel removes the server that it added. */
-export function removeCopy(name: string): { title: string; body: string; confirmLabel: string } {
+/**
+ * The confirm of the panel's remove. Task 5189: the remove deletes the access
+ * rule of the server too. The panel does not read the rules, so the default
+ * line says that a rule may go.
+ */
+export function removeCopy(
+  name: string,
+  rule: RuleKnown = "unknown",
+): { title: string; body: string; confirmLabel: string } {
+  const line = rule === "ruled" ? RULE_GOES_TOO : rule === "unknown" ? RULE_MAY_GO : "";
   return {
     title: `Remove the server ${name}?`,
-    body: "Agents lose its tools. Its address and its saved header are deleted.",
+    body: `Agents lose its tools. Its address and its saved header are deleted.${line ? ` ${line}` : ""}`,
     confirmLabel: "Remove the server",
   };
 }

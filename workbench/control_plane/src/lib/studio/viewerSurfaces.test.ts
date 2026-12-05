@@ -134,6 +134,11 @@ describe("each workbench caller of a package path", () => {
       .map((f) => relative(SRC, f).replace(/\\/g, "/"));
     // STU-AF1: the app frame (behind NEXT_PUBLIC_STUDIO_APP_FRAME) mounts it too, behind the same owner guard.
     expect(users.sort()).toEqual(["app/studio/package-preview/AppFrame.tsx", "app/studio/package-preview/page.tsx"]);
+    // Task 5280: the library card (the member's own list) and the IDE (the owner's draft) share the hook.
+    const hooked = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("usePackageDelete("))
+      .map((f) => relative(SRC, f).replace(/\\/g, "/"));
+    expect(hooked.sort()).toEqual(["app/studio/build/page.tsx", "app/studio/components/AppsGallery.tsx",
+      "components/studio/DeletePackageButton.tsx", "components/studio/usePackageDelete.tsx"]);
     const frame = readFileSync(join(SRC, "app/studio/package-preview/AppFrame.tsx"), "utf8");
     expect(frame.slice(frame.indexOf("controls.owner ? ("), frame.indexOf("<DeletePackageButton"))).not.toContain(": ");
   });

@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import os
 import re
 import uuid
 from contextlib import asynccontextmanager
@@ -42,7 +41,10 @@ from sqlalchemy import text
 REPO = Path(__file__).resolve().parents[2]
 MODULE = REPO / "apps/services/gateway/gateway/routes/projects/analytics_dataset.py"
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("analytics_dataset")
+_projects_clone = module_clone("analytics_dataset")
 _needs_db = pytest.mark.skipif(
     not _TENANT_URL,
     reason=(
@@ -279,11 +281,8 @@ def _ladder():
         pytest.skip("TENANT_LADDER_DATABASE_URL unset")
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     eng.dispose()
 
 

@@ -614,7 +614,9 @@ def test_the_view_and_the_route_share_one_grant_and_one_row_read() -> None:
 
 
 async def test_a_new_op_set_asks_for_a_new_connect(world) -> None:
-    world.api["zoho_books"].provider_meta["ops_hash"] = "sha256:old"
+    # D-API-10: for Zoho Books only a change of a write asks again.
+    world.api["zoho_books"].provider_meta.update(
+        ops_hash="sha256:old", write_ops_hash="sha256:old")
     admin = _rows(await _call(_user(build_access(ADMIN_PERMS))))["api-zoho_books"]
     assert (admin["allowed"], admin["reason"]) == (False, "operations-changed")
     assert set(admin) == KEYS
