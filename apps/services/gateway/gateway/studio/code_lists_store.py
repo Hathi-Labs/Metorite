@@ -34,6 +34,17 @@ The LIKE wildcards of the query are escaped. Each answer carries the
 leakproof, so under FORCE RLS no index could serve it as the app role
 (``docs/rls_and_indexes.md``). It reads the rows of one list and tests each
 one. The R8 suite measures it on 50,000 codes.
+
+**The favourites (C23c, task 3349).** ``studio_code_favourites`` (619 at
+build) holds the codes that one member marked in one list. Spec:
+``project-docs/specs/ai_studio_rows/C23c.md``. Each function takes ``member``
+as a keyword, and the caller gives it from the authenticated session, never
+from a request body. RLS checks the org only, so each statement names the
+member too. A search with a member shows the favourites that match first.
+:func:`add_favourite` holds the cap :data:`MAX_FAVOURITES` under an advisory
+lock of the org, the list and the member. A favourite whose code left the
+list stays, and the search does not show it. The R8 suite is
+``tests/unit/test_studio_code_favourites_r8.py``.
 """
 
 from __future__ import annotations
@@ -61,6 +72,12 @@ MAX_LIMIT = 50
 MAX_QUERY = 100
 #: The codes of one INSERT statement.
 _CHUNK = 5000
+#: The most favourites of one member in one list. The store holds it under an
+#: advisory lock, because a CHECK cannot count rows.
+MAX_FAVOURITES = 200
+#: The most characters of the address of a member. The CHECK
+#: ``studio_code_favourites_email`` holds it too.
+MAX_MEMBER = 320
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
@@ -130,6 +147,74 @@ _DISPLAY_SQL = (
     "char_length(display), code LIMIT :n"
 )
 
+# ── The favourites (C23c) ──────────────────────────────────────────────────
+
+#: The lock of the favourites of one member in one list, until the
+#: transaction ends. The first column is false when no tenant is bound. It
+#: makes the count and the insert of :func:`add_favourite` one step, so two
+#: concurrent adds cannot pass the cap.
+_FAV_LOCK_SQL = (
+    f"SELECT {_BOUND_ORG} IS NOT NULL, pg_advisory_xact_lock(hashtextextended("
+    f"'studio_code_favourites:' || CAST({_BOUND_ORG} AS text) || ':' || :lid "
+    "|| ':' || :member, 0))"
+)
+
+#: The rows of one member in one list. ``member_email`` is the address of the
+#: session, because RLS checks the org only.
+_FAV_OF_MEMBER = (
+    f"organization_id = {_BOUND_ORG} AND list_id = CAST(:lid AS uuid) "
+    "AND member_email = :member"
+)
+
+#: Does the list hold the code, is it a favourite already, and how many
+#: favourites does the member hold in the list.
+_FAV_STATE_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM studio_codes "
+    f"WHERE organization_id = {_BOUND_ORG} AND list_id = CAST(:lid AS uuid) "
+    "AND code = :code), "
+    f"EXISTS (SELECT 1 FROM studio_code_favourites WHERE {_FAV_OF_MEMBER} "
+    "AND code = :code), "
+    f"(SELECT count(*) FROM studio_code_favourites WHERE {_FAV_OF_MEMBER})"
+)
+
+_FAV_INSERT_SQL = (
+    "INSERT INTO studio_code_favourites (organization_id, list_id, member_email, code) "
+    f"VALUES ({_BOUND_ORG}, CAST(:lid AS uuid), :member, :code) "
+    "ON CONFLICT (organization_id, list_id, member_email, code) DO NOTHING"
+)
+
+_FAV_DELETE_SQL = (
+    f"DELETE FROM studio_code_favourites WHERE {_FAV_OF_MEMBER} AND code = :code"
+)
+
+#: Each favourite of the member in the list. A favourite whose code left the
+#: list has no display text (NULL).
+_FAV_LIST_SQL = (
+    "SELECT f.code, c.display, f.created_at FROM studio_code_favourites f "
+    "LEFT JOIN studio_codes c ON c.organization_id = f.organization_id "
+    "AND c.list_id = f.list_id AND c.code = f.code "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.list_id = CAST(:lid AS uuid) "
+    "AND f.member_email = :member "
+    'ORDER BY lower(f.code) COLLATE "C", f.code'
+)
+
+#: The favourites of the member that match the query: the code starts with
+#: it, or the display text holds it. The inner join hides a favourite whose
+#: code left the list. Each comparison on the keys is leakproof, so the app
+#: role reads the favourites by ``studio_code_favourites_pkey`` and each code
+#: by ``studio_codes_pkey`` under FORCE RLS. An empty query matches each
+#: favourite.
+_FAV_SEARCH_SQL = (
+    "SELECT c.code, c.display FROM studio_code_favourites f "
+    "JOIN studio_codes c ON c.organization_id = f.organization_id "
+    "AND c.list_id = f.list_id AND c.code = f.code "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.list_id = CAST(:lid AS uuid) "
+    "AND f.member_email = :member "
+    f"AND c.organization_id = {_BOUND_ORG} AND c.list_id = CAST(:lid AS uuid) "
+    f"AND ({_IN_PREFIX} OR lower(c.display) LIKE {_INSIDE} ESCAPE '\\') "
+    "ORDER BY c.code_key, c.code LIMIT :n"
+)
+
 #: SQLSTATE of a CHECK and of a unique key.
 _CHECK = "23514"
 _UNIQUE = "23505"
@@ -154,10 +239,22 @@ class CodeList:
 
 @dataclass(frozen=True)
 class Code:
-    """One code of a list and its display text."""
+    """One code of a list and its display text. ``favourite`` is true when
+    the code is a favourite of the member of the search (C23c)."""
 
     code: str
     display: str
+    favourite: bool = False
+
+
+@dataclass(frozen=True)
+class Favourite:
+    """One favourite of a member. ``display`` is None when the code left the
+    list, so a search does not show it."""
+
+    code: str
+    display: str | None
+    created_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -213,6 +310,22 @@ def _importer(address: Any) -> str:
     if "@" not in clean or not storable_text(clean):
         raise CodeListError("The importer is the address of the session.")
     return clean
+
+
+def _member(address: Any) -> str:
+    clean = address.strip().lower() if isinstance(address, str) else ""
+    if ("@" not in clean or len(clean) > MAX_MEMBER or not storable_text(clean)
+            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in clean)):
+        raise CodeListError("The member is the address of the session.")
+    return clean
+
+
+def _code(code: Any) -> str:
+    if not is_code(code):
+        raise CodeListError(
+            f"A code is 1 to {MAX_CODED_CHARS} characters, with no control character "
+            "and no space at either end.")
+    return str(code)
 
 
 def check_rows(rows: Iterable[Sequence[Any]]) -> tuple[list[str], list[str]]:
@@ -293,28 +406,106 @@ async def import_list(db: Any, *, system: str, name: str, licence_note: str | No
     return head
 
 
-async def search(db: Any, *, system: str, q: str, limit: int = 20) -> SearchResult | None:
+async def search(db: Any, *, system: str, q: str, limit: int = 20,
+                 member: str | None = None) -> SearchResult | None:
     """The codes of the list of *system* that match *q*: the codes that start
     with *q* first, then the codes whose display text holds *q*. Case does
     not count. At most *limit* codes, and *limit* is 1 to :data:`MAX_LIMIT`.
-    None when the bound org holds no list of *system*."""
+    None when the bound org holds no list of *system*.
+
+    With *member* (the address of the session, never a value of a request
+    body), the favourites of the member that match *q* come first, in the
+    order of the code key, with ``favourite`` true. A code shows once. An
+    empty *q* with a member answers the favourites of the member."""
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_LIMIT:
         raise CodeListError(f"A search returns 1 to {MAX_LIMIT} codes.")
     clean = q.strip() if isinstance(q, str) else ""
     if (len(clean) > MAX_QUERY or not storable_text(clean)
             or any(ord(c) < 0x20 or ord(c) == 0x7F for c in clean)):
         raise CodeListError(f"A search query is text of at most {MAX_QUERY} characters.")
+    who = None if member is None else _member(member)
     head = await get_list(db, system)
     if head is None:
         return None
+    binds: dict[str, Any] = {"lid": head.id, "p": clean, "q": escape_like(clean), "n": limit}
     found: list[Code] = []
+    if who is not None:
+        found = [Code(str(r[0]), str(r[1]), favourite=True)
+                 for r in (await db.execute(
+                     text(_FAV_SEARCH_SQL), {**binds, "member": who})).all()]
+    seen = {c.code for c in found}
+    # A favourite can come back from the two statements below. Each one asks
+    # for len(seen) more rows, and the loop drops the ones in ``seen``.
     if clean:
-        binds = {"lid": head.id, "p": clean, "q": escape_like(clean), "n": limit}
-        found = [Code(str(r[0]), str(r[1]))
-                 for r in (await db.execute(text(_PREFIX_SQL), binds)).all()]
-        if len(found) < limit:
-            binds["n"] = limit - len(found)
-            found += [Code(str(r[0]), str(r[1]))
-                      for r in (await db.execute(text(_DISPLAY_SQL), binds)).all()]
+        for sql in (_PREFIX_SQL, _DISPLAY_SQL):
+            want = limit - len(found)
+            if want <= 0:
+                break
+            binds["n"] = want + len(seen)
+            rows = (await db.execute(text(sql), binds)).all()
+            found += [Code(str(r[0]), str(r[1])) for r in rows
+                      if str(r[0]) not in seen][:want]
     return SearchResult(system=head.system, name=head.name,
                         licence_note=head.licence_note, codes=tuple(found))
+
+
+async def add_favourite(db: Any, *, system: str, code: str, member: str) -> bool:
+    """Mark *code* of the list of *system* as a favourite of *member*. True
+    when the mark is new, false when it was there already. *member* is the
+    address of the session, never a value of a request body. Refuses a code
+    that the list does not hold, and a favourite past :data:`MAX_FAVOURITES`
+    for the member in the list. Raises :class:`CodeListError`."""
+    sys_name = _system(system)
+    clean = _code(code)
+    who = _member(member)
+    head = await get_list(db, sys_name)
+    if head is None:
+        raise CodeListError("The org holds no list of this code system.")
+    binds = {"lid": head.id, "member": who, "code": clean}
+    lock = (await db.execute(text(_FAV_LOCK_SQL), binds)).first()
+    if lock is None or not lock[0]:
+        raise CodeListError("No tenant is bound.")
+    in_list, marked, count = (await db.execute(text(_FAV_STATE_SQL), binds)).one()
+    if not in_list:
+        raise CodeListError("The list does not hold this code.")
+    if marked:
+        return False
+    if int(count) >= MAX_FAVOURITES:
+        raise CodeListError(
+            f"A member holds at most {MAX_FAVOURITES} favourites in one list.")
+    try:
+        await db.execute(text(_FAV_INSERT_SQL), binds)
+    except DBAPIError as exc:
+        if _sqlstate(exc) in (_CHECK, _UNIQUE):
+            raise CodeListError("The favourite does not fit the rules of the store.") from None
+        raise
+    return True
+
+
+async def remove_favourite(db: Any, *, system: str, code: str, member: str) -> bool:
+    """Remove *code* from the favourites of *member* in the list of
+    *system*. True when a row went. The code need not be in the list now."""
+    sys_name = _system(system)
+    clean = _code(code)
+    who = _member(member)
+    head = await get_list(db, sys_name)
+    if head is None:
+        return False
+    result = await db.execute(text(_FAV_DELETE_SQL),
+                              {"lid": head.id, "member": who, "code": clean})
+    return bool(result.rowcount)
+
+
+async def list_favourites(db: Any, *, system: str,
+                          member: str) -> tuple[Favourite, ...] | None:
+    """Each favourite of *member* in the list of *system*, in the order of
+    the code key. A favourite whose code left the list has ``display`` None.
+    None when the bound org holds no list of *system*."""
+    sys_name = _system(system)
+    who = _member(member)
+    head = await get_list(db, sys_name)
+    if head is None:
+        return None
+    rows = (await db.execute(text(_FAV_LIST_SQL), {"lid": head.id, "member": who})).all()
+    return tuple(Favourite(code=str(r[0]), display=None if r[1] is None else str(r[1]),
+                           created_at=r[2]) for r in rows)

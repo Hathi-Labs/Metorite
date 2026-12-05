@@ -843,6 +843,12 @@ overdue tasks or a latest update at risk or off track. It says "among the
 projects listed", because the rows hold only what the member can open. Fence:
 `tests/unit/test_projects_summary_r8.py` (R8).
 
+**AH-3 (task 5130) adds `home_totals`** to the same route, additively. It
+holds `projects_active`, `overdue` and `due_next_7d`, over the tasks of the
+old totals plus the tasks under a project row with `space_id` null. The old
+`overdue` key does not change. Fence: `TestTheHomeTotals` in
+`tests/unit/test_projects_summary_r8.py` (R8).
+
 **Space Settings** changes the name, the icon and the icon colour. Open it
 with a right-click on the space. `pm_projects.icon` holds a themed icon
 NAME, and `pm_projects.icon_slot` holds a slot from 1 to 8 on the

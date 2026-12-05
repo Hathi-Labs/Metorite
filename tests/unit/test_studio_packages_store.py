@@ -1225,3 +1225,58 @@ def test_only_persist_tool_writes_files() -> None:
         todo.extend(n for n in uses.get(name, ()) if n in uses)
     assert {"start_run", "stored_run", "_run_step", "_watch"} <= reached, reached
     assert "_persist" not in reached and "persist_tool" not in reached
+
+
+# ── L1b D3. The screen path and the review rule (task 4877) ────────────────
+
+
+@pytest.mark.parametrize("path", [
+    "screens/kiosk/index.tsx", "screens/kiosk/parts/Tile.tsx", "screens/k_1-a/util.ts",
+    "screens/" + "k" * 48 + "/index.tsx",
+])
+def test_l1b_is_screen_path_takes_a_file_of_a_screen_folder(path: str) -> None:
+    assert store.is_screen_path(path)
+
+
+@pytest.mark.parametrize("path", [
+    "screens/App.tsx", "screens/kiosk/.tsx", "screens/kiosk/index.js", "screens/Kiosk/index.tsx",
+    "screens/1kiosk/index.tsx", "screens/" + "k" * 49 + "/index.tsx", "Screens/kiosk/index.tsx",
+    "screens/kiosk/../x.tsx", "screens/kiosk//x.tsx", "screens/kiosk/a:b.tsx",
+    "screens/kiosk/con.tsx", "/screens/kiosk/index.tsx", "lib/util.ts",
+    "modules/count/main.py", "screens/kiosk/" + "a/" * 6 + "x.tsx",
+    "screens/kiosk/" + "a" * 200 + ".tsx", None, 7,
+])
+def test_l1b_is_screen_path_refuses_each_other_path(path: Any) -> None:
+    assert not store.is_screen_path(path)
+
+
+_MOD = ["modules/count/SKILL.md", "modules/count/main.py"]
+_SCR = ["screens/kiosk/index.tsx"]
+
+
+@pytest.mark.parametrize("paths,approval,screens,waits", [
+    (_SCR, True, True, False),
+    (_SCR + _MOD, True, True, False),
+    (_SCR + _MOD, True, False, True),
+    (_SCR + _MOD, False, True, True),
+    (_SCR, 1, True, True),
+    (_SCR, True, 1, True),
+    (_MOD, True, False, False),
+    ([*_SCR, "lib/util.ts"], True, True, True),
+    ([*_SCR, "screens/App.tsx"], True, True, True),
+])
+def test_l1b_review_waits_opens_a_screen_version_only_with_both_flags(
+        paths: list[str], approval: Any, screens: Any, waits: bool) -> None:
+    assert store._review_waits(paths, approval, screens) is waits
+
+
+def test_l1b_check_code_approve_needs_the_stored_hash_for_a_screen_version() -> None:
+    found = (_SCR, "a" * 64)
+    store._check_code_approve(found, "pending", True, "a" * 64, True)
+    for sent in (None, "b" * 64):
+        with pytest.raises(store.ApprovalConflict) as err:
+            store._check_code_approve(found, "pending", True, sent, True)
+        assert str(err.value) == store.FILES_NOT_READ
+    with pytest.raises(store.ApprovalConflict) as err:
+        store._check_code_approve(found, "pending", True, "a" * 64, False)
+    assert str(err.value) == store.SCREEN_REVIEW_WAITS

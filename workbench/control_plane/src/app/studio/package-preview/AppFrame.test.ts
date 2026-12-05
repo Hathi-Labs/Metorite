@@ -56,6 +56,23 @@ vi.mock("@/components/studio/DeletePackageButton", stub("data-stub-delete-app"))
 vi.mock("@/components/studio/StudioRecord", stub("data-stub-record"));
 vi.mock("@/components/studio/StudioNewButton", stub("data-stub-new"));
 vi.mock("@/components/studio/StudioForm", stub("data-stub-form"));
+/** The props of each code cell that the frame drew (L1b). */
+const codeCells = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+/** The client flag of the code view, as `CodeScreenCell.CODE_SCREENS_ON` reads it at build time. */
+const codeFlag = vi.hoisted(() => ({ on: false }));
+vi.mock("@/components/studio/CodeScreenCell", async () => {
+  const react = await import("react");
+  return {
+    // The real module reads `NEXT_PUBLIC_STUDIO_CODE_SCREENS` once (`CodeScreenCell.tsx`).
+    get CODE_SCREENS_ON() {
+      return codeFlag.on;
+    },
+    default: (props: Record<string, unknown>) => {
+      codeCells.push(props);
+      return react.createElement("i", { "data-stub-code": String(props.screen) });
+    },
+  };
+});
 vi.mock("@/components/ui/SelectButton", async () => {
   const react = await import("react");
   return {
@@ -120,6 +137,7 @@ function draw(query: string, owner = true, detail: PackageDetail = DETAIL): stri
 }
 
 beforeEach(() => {
+  codeCells.length = 0;
   nav.query = "";
   nav.pushed.length = 0;
   picks.length = 0;
@@ -381,5 +399,64 @@ describe("Previous and Next of the queue item (STU-LY-6b)", () => {
     // With a search the list reads another key, which is not in the cache, so the list and the item load.
     expect(drawQueue("pkg=p1&page=q&q=belt", ROWS)).not.toContain("data-queue-position");
     expect(drawQueue("pkg=p1&page=q", [])).not.toContain("data-queue-position");
+  });
+});
+
+
+// L1b (task 4877): the code view. Mutations, each turns a named case red:
+//   - drop `if (!CODE_SCREENS_ON) return null` -> "with the client flag off, the code cell is the not built card".
+//   - pass `access="owner"` to the cell -> "passes the access of the package answer".
+//   - draw `CustomScreen` or a frame in AppFrame -> "draws through CodeScreenCell, with no second compile".
+describe("the code view (L1b)", () => {
+  const CODE: PackageDetail = {
+    ...DETAIL,
+    views: [...DETAIL.views, { id: "kiosk", block: "code", screen: "kiosk", title: "Kiosk" }],
+    pages: [{ id: "today", title: "Today", cells: [{ view: "jobs" }, { view: "kiosk" }] }],
+  };
+
+  function drawFlagged(owner: boolean): string {
+    codeFlag.on = true;
+    try {
+      return draw("", owner, CODE);
+    } finally {
+      codeFlag.on = false;
+    }
+  }
+
+  it("with the client flag off, the code cell is the not built card, and the other cells draw", () => {
+    const html = draw("", true, CODE);
+    expect(codeCells).toEqual([]);
+    expect(html).toContain("This block is not built yet");
+    expect(html).toContain("data-stub-node");
+  });
+
+  it("passes the access of the package answer, the screen, the package and the door of the app", () => {
+    const owned = drawFlagged(true);
+    expect(owned).toContain('data-stub-code="kiosk"');
+    expect(owned).not.toContain("This block is not built yet");
+    expect(codeCells).toHaveLength(1);
+    expect(codeCells[0]).toMatchObject({ pkg: "p1", access: "owner", screen: "kiosk" });
+    expect(codeCells[0].door).toBe(DOOR);
+    codeCells.length = 0;
+    drawFlagged(false);
+    expect(codeCells).toHaveLength(1);
+    expect(codeCells[0]).toMatchObject({ pkg: "p1", access: "viewer", screen: "kiosk" });
+  });
+
+  it("draws through CodeScreenCell, with no second compile, bridge, door or frame", async () => {
+    const { readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const src = (rel: string) => readFileSync(path.resolve(__dirname, "../../..", rel), "utf8");
+    const frame = src("app/studio/package-preview/AppFrame.tsx");
+    const cell = src("components/studio/CodeScreenCell.tsx");
+    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} screen=\{model\.screen\} door=\{door\} \/>/);
+    for (const text of [frame, cell]) {
+      expect(text).not.toMatch(/SandboxedHtml|<iframe|srcDoc|useCcBridge|screenDispatcher|screenCompile"|esbuild|createRealDoor|createDoorKeeper/);
+    }
+    expect(cell).toMatch(/<ScreenCellBoundary>[\s\S]*<ScreenRead/);
+    expect(cell).toMatch(/<CustomScreen screenId=/);
+    expect(cell).toContain('export const CODE_SCREENS_ON = process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "1";');
+    expect(frame).toContain("if (!CODE_SCREENS_ON) return null;");
+    expect(frame).not.toMatch(/<CustomScreen\b/);
   });
 });

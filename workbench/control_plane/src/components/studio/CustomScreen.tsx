@@ -36,6 +36,11 @@
  * block stops the dispatcher, drops each later reply, unmounts the frame and shows
  * `frame_left`. Each frame gets its own dispatcher, and the dispatcher stops when
  * its frame goes (P1-2).
+ *
+ * The beat (L1b D6). The SDK posts `beat` every 2 s, and the block checks each
+ * second. A frame with no `beat` for longer than `BEAT_LIMIT_MS` dies the same way,
+ * so it goes within 10 s of its last `beat`. While the tab is hidden the browser
+ * slows the timers, so the block restarts the clock and kills nothing.
  */
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -53,9 +58,9 @@ import {
 } from "@/app/build/apps/lib/ccBridge";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
-import { createFrameWatch } from "@/lib/studio/frameWatch";
+import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
 import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
-import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS } from "@/lib/studio/screenErrors";
+import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS, screenFailureHint } from "@/lib/studio/screenErrors";
 
 export interface CustomScreenProps {
   /** The id of the screen. The broker answers only a message that names it. */
@@ -91,7 +96,7 @@ interface ScreenJob {
 }
 
 /** The words of a failed screen. The code and its sentence come from `codeErrors.ts`. */
-function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
+export function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
   // A second try helps only for a fact of the time or the network, never of the source.
   const retryable = RETRYABLE_SCREEN_ERRORS.has(error.code);
   return (
@@ -105,6 +110,7 @@ function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; aut
         rows={0}
         filtersActive={false}
         retryable={retryable}
+        refusedHint={screenFailureHint(author)}
         onRetry={retryable ? onRetry : undefined}
       />
       {author ? (
@@ -198,7 +204,31 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     const f = frameRef.current;
     if (f && watch.left(f)) die();
   };
-  useCcBridge(screenId, { mode: "live", nonce, getFrame, dispatcher: slot.dispatcher, onConsoleEvent, onFrameLeft });
+  const onFrameBeat = () => {
+    const f = frameRef.current;
+    if (f) watch.beat(f, Date.now());
+  };
+  useCcBridge(screenId, { mode: "live", nonce, getFrame, dispatcher: slot.dispatcher, onConsoleEvent, onFrameLeft, onFrameBeat });
+  // L1b D6: a frame that stops its beat goes, and its queue stops with it.
+  const liveJob = frameJob && deadJob !== frameJob ? frameJob : null;
+  useEffect(() => {
+    if (!liveJob) return;
+    // The clock starts at the mount, so a frame that moves before its first load still goes.
+    if (frameRef.current) watch.mount(frameRef.current, Date.now());
+    const timer = setInterval(() => {
+      const f = frameRef.current;
+      if (!f) return;
+      const now = Date.now();
+      watch.mount(f, now);
+      if (typeof document !== "undefined" && document.hidden) {
+        watch.rest(f, now);
+      } else if (watch.stale(f, now)) {
+        slot.dispose();
+        setDeadJob(liveJob);
+      }
+    }, BEAT_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [liveJob, watch, slot]);
 
   useEffect(() => {
     let live = true;
@@ -290,6 +320,7 @@ export class ScreenCellBoundary extends Component<BoundaryProps, { failed: boole
           rows={0}
           filtersActive={false}
           retryable={false}
+          refusedHint={screenFailureHint(false)}
         />
       </div>
     );

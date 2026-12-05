@@ -7,13 +7,14 @@
  * Mutation 3: map a 409 to "saved". "409 draft_changed" turns red.
  * Mutation 4: drop the `safeSentence` call in the 422 branch. "never shows file text" turns red.
  * Mutation 5: show the branch for a member who may not write and has no files. "the Files branch rule" turns red.
+ * Mutation 6 (G16c-2): send the check with another verb or path. "sendScreenCheck PUTs one body" turns red.
  */
 import { describe, expect, it, vi } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import {
   FILES_BIG, FILES_CHANGED, FILE_EXISTS, FILE_MISSING, MODULE_READ_ONLY_LINE, addFile, moduleEntries, deleteFile, filesBranchShown, filesBytes, limitRefusal,
-  loadFiles, readOnlyLine, renameFile, safeSentence, saveFiles, setText, sortedPaths, type LoadedFiles,
+  loadFiles, readOnlyLine, renameFile, safeSentence, saveFiles, sendScreenCheck, setText, sortedPaths, type LoadedFiles,
 } from "./draftFiles";
 import { MODULE_PATH_TEXT } from "./filePaths";
 
@@ -101,6 +102,26 @@ describe("loadFiles", () => {
     expect(await loadFiles(PKG, (async () => json(404, {})) as unknown as typeof fetch)).toEqual({ kind: "off" });
     expect((await loadFiles(PKG, (async () => json(500, {})) as unknown as typeof fetch)).kind).toBe("failed");
     expect((await loadFiles(PKG, (async () => { throw new Error("net"); }) as unknown as typeof fetch)).kind).toBe("failed");
+  });
+});
+
+describe("sendScreenCheck (G16c-2)", () => {
+  it("sendScreenCheck PUTs one body to /files/check, and names each answer", async () => {
+    const fetchImpl = vi.fn(async (..._a: unknown[]) => json(200, { ok: true }));
+    const body = { based_on: "a".repeat(64), entry: "screens/A.tsx", compiler: "c1", runtime: null, ok: true, errors: [] };
+    expect(await sendScreenCheck(PKG, body, fetchImpl as unknown as typeof fetch)).toBe("stored");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`/api/studio/packages/${PKG}/files/check`);
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(String(init.body))).toEqual(body);
+    const answer = async (status: number) => sendScreenCheck(PKG, body, (async () => json(status, {})) as unknown as typeof fetch);
+    expect(await answer(403)).toBe("refused");
+    expect(await answer(409)).toBe("stale");
+    expect(await answer(422)).toBe("invalid");
+    expect(await answer(404)).toBe("off");
+    expect(await answer(503)).toBe("failed");
+    expect(await sendScreenCheck(PKG, body, (async () => { throw new Error("net"); }) as unknown as typeof fetch)).toBe("failed");
   });
 });
 

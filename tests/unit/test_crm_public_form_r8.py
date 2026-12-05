@@ -124,7 +124,8 @@ def ns(promoted, monkeypatch):  # noqa: F811 — a fixture
     with promoted.admin_engine.begin() as c:
         for org in (promoted.org_a, promoted.org_b):
             o = {"o": org}
-            for table in ("crm_form_submissions", "crm_forms", "public_doors", "crm_activities",
+            for table in ("crm_consents", "crm_form_submissions", "crm_forms", "public_doors",
+                          "crm_activities",
                           "crm_leads", "crm_contacts", "crm_lead_pipeline_stages",
                           "crm_pipeline_stages", "crm_pipelines", "crm_lead_statuses",
                           "crm_field_defs", "crm_settings"):
@@ -192,8 +193,19 @@ def _ft(p: Any, form: dict[str, Any], age: float = 10.0) -> str:
     return public_form.issue_ft(_door_id(p, form["id"]), now=time.time() - age)
 
 
+def _notice_version(p: Any, form: dict[str, Any]) -> str:
+    """The consent version that the page of *form* shows now (S4, B3)."""
+    from gateway.routes.crm import form_consent
+
+    row = _q(p, "SELECT o.display_name, f.privacy_contact FROM crm_forms f "
+                "JOIN organization o ON o.id = f.organization_id WHERE f.id = CAST(:f AS uuid)",
+             f=form["id"])[0]
+    return form_consent.render(row.display_name, row.privacy_contact or "").notice_version
+
+
 def _post_body(p: Any, form: dict[str, Any], fields: dict[str, Any], **over: Any) -> dict[str, Any]:
     body = {"fields": fields, "tag": "stall", "hp": "", "ft": _ft(p, form),
+            "consent": {"marketing": False, "notice_version": _notice_version(p, form)},
             "context": {"page_url": "https://shop.test/contact", "referrer": "https://ads.test/",
                         "utm": {"utm_source": "poster"}}}
     body.update(over)

@@ -1,0 +1,40 @@
+{
+  "hooks": {
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "metorite",
+            "tool": "report_subagent",
+            "input": {
+              "agent_id": "${agent_id}",
+              "agent_type": "${agent_type}",
+              "event": "start"
+            },
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "metorite",
+            "tool": "report_subagent",
+            "input": {
+              "agent_id": "${agent_id}",
+              "agent_type": "${agent_type}",
+              "event": "stop"
+            },
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ]
+  }
+}
