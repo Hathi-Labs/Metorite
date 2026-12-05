@@ -46,6 +46,9 @@ RANGE="${AROH_SQL_RANGE:-10.41.0.0/16}"
 TIER="${AROH_SQL_TIER:-db-custom-1-3840}"
 DISK_GB="${AROH_SQL_DISK_GB:-10}"
 SHARDS="${AROH_SQL_SHARDS:-4}"
+# A proof of one slice (task 5228): the R8 files to run, by path, in place of
+# the whole list of affected_tests.py --r8. Empty means the whole list.
+R8_FILES="${AROH_SQL_R8_FILES:-}"
 SECRET="${AROH_SQL_SECRET:-aroh-sql-test-postgres}"
 # The Private Service Connect route (--psc, task 4267). It needs no VPC
 # peering, so no servicenetworking role. The subnet and the endpoint address
@@ -90,6 +93,17 @@ guard_config() {
     [ "$RANGE" = "10.41.0.0/16" ] \
         || die "the range is '$RANGE'. docs/gcp_aroh.md §3 keeps 10.41.0.0/16 for Cloud SQL." 2
     case "$SHARDS" in [1-8]) ;; *) die "AROH_SQL_SHARDS must be 1 to 8, not '$SHARDS'." 2 ;; esac
+    local f
+    # No glob: each file is named in full, so the list is exactly what the
+    # caller wrote, whatever the current directory holds.
+    case "$R8_FILES" in
+        *[\*\?\[]*) die "AROH_SQL_R8_FILES holds a glob character. Name each file tests/unit/<name>.py in full." 2 ;;
+    esac
+    for f in $R8_FILES; do
+        [[ "$f" =~ ^tests/unit/[A-Za-z0-9_]+\.py$ ]] \
+            || die "AROH_SQL_R8_FILES holds '$f'. Each entry is a file tests/unit/<name>.py." 2
+        [ -f "$REPO_ROOT/$f" ] || die "AROH_SQL_R8_FILES names '$f', which does not exist." 2
+    done
     # The PSC subnet must sit in 10.41.0.0/16, and the endpoint address in it.
     python3 - "$SUBNET_RANGE" "$PSC_ADDR" <<'PY' || die "the PSC subnet '$SUBNET_RANGE' must be a /24 to /28 in 10.41.0.0/16, and the address '$PSC_ADDR' must be a host in it." 2
 import ipaddress, sys
@@ -588,10 +602,16 @@ cmd_r8() {
     pg_env "$host"
     mkdir -p "$OUT/r8"
     rm -f "$OUT"/r8/*.xml "$OUT"/r8/*.log
-    ( cd "$REPO_ROOT" && python3 scripts/affected_tests.py --r8 ) > "$OUT/r8/files.txt"
     local count
-    count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
-    [ "$count" -ge 100 ] || die "affected_tests.py --r8 found $count files. The gate expects over 400."
+    if [ -n "$R8_FILES" ]; then
+        # A proof of named files. The gate of the full list does not apply.
+        printf '%s\n' $R8_FILES > "$OUT/r8/files.txt"
+        count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
+    else
+        ( cd "$REPO_ROOT" && python3 scripts/affected_tests.py --r8 ) > "$OUT/r8/files.txt"
+        count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
+        [ "$count" -ge 100 ] || die "affected_tests.py --r8 found $count files. The gate expects over 400."
+    fi
     say "R8 files: $count, in $SHARDS shards"
 
     local pids=() i
