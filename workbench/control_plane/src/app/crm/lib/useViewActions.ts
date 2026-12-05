@@ -25,7 +25,7 @@ import {
   type SavedView,
   type ViewEntity,
 } from "./savedViews";
-import { hasLinked, type CrmView } from "./urlState";
+import { listOnly, type CrmView } from "./urlState";
 import { invalidateViews, useCrmViews } from "./useSavedViews";
 
 export type ViewActionsInput = {
@@ -116,7 +116,8 @@ export function useViewActions({
       go(saved ? applyView(saved) : defaultViewOf(view));
     },
     save: async (name, shared) => {
-      if (!scope || hasLinked(view)) return;
+      // A relation filter or a CRM Home filter (AH-5): a view cannot hold it.
+      if (!scope || listOnly(view)) return;
       await run(async () => {
         const state = captureView(view, columns, pipelineId);
         const made = await api.createView({ entity: scope, name, shared, ...state });
@@ -127,7 +128,7 @@ export function useViewActions({
       }, "The view was not saved.");
     },
     update: async () => {
-      if (!active || hasLinked(view)) return;
+      if (!active || listOnly(view)) return;
       await run(async () => {
         await api.patchView(active.id, captureView(view, columns, pipelineId));
         invalidateViews();

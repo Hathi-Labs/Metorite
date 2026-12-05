@@ -17,6 +17,10 @@
  *
  * MIR-2a: the `api:salesforce` row of an admin shows the Salesforce copy
  * (`SalesforceMirror`). The section draws nothing while its flag is off.
+ *
+ * IN-10a: a registry or MCP row shows "Used by": each app, workflow and skill
+ * that the member may open, the count sentence, and a count of the rest. It
+ * draws nothing new while the used-by route is dark.
  */
 
 import { useState } from "react";
@@ -33,6 +37,7 @@ import {
   MCP_DESCRIPTION_MAX,
   mcpDescription,
   detailRows,
+  approvalLine,
   errorMessage,
   lastSyncLabel,
   mcpSwitches,
@@ -45,7 +50,8 @@ import {
 } from "../lib/connections";
 import { Textarea } from "@/components/ui/Input";
 
-import { SALESFORCE_PROVIDER, usedBy } from "../lib/apiConnect";
+import { ASK_ADMIN_LINE, RECONNECT_LABEL, SALESFORCE_PROVIDER, reconnectOffer, usedBy } from "../lib/apiConnect";
+import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
 import { linkStateLine } from "../lib/connectorLink";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
@@ -139,6 +145,16 @@ export interface SheetBodyProps {
   onConnect?: () => void;
   /** True while the consent starts, before the browser leaves. */
   connecting?: boolean;
+  /**
+   * IN-10a: what uses this connection, from the used-by route. `null` or
+   * absent while the route is dark: the panel shows what it showed before.
+   */
+  users?: ConnectionUsers | null;
+  usersStatus?: UsersStatus;
+  /** INT-RECON: start the sign-in of a T1 API row again. */
+  onApiReconnect?: () => void;
+  /** True while that sign-in starts. */
+  reconnecting?: boolean;
 }
 
 export function SheetBody({
@@ -158,13 +174,24 @@ export function SheetBody({
   savingDescription,
   onConnect,
   connecting,
+  users,
+  usersStatus,
+  onApiReconnect,
+  reconnecting,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
-  const error = errorMessage(row.last_error);
-  // API-5 (IN-10): an API connection lists what uses it.
-  const uses = usedBy(row);
+  const offer = reconnectOffer(row, canManage);
+  const approve = approvalLine(row);
+  const error = approve ? "" : errorMessage(row.last_error);
+  // IN-10a: a registry or MCP row lists what uses it, from the route. While
+  // the route is dark, an API connection keeps its line of API-5.
+  const uses = usersUnknown(row, usersStatus)
+    ? { names: [], line: USERS_UNREAD_LINE }
+    : users && hasUsersList(row)
+      ? usedByView(users)
+      : usedBy(row);
   const fields = [
     { label: "App", value: APP_LABEL[row.owning_app] },
     { label: "Scope", value: scopeLabel(row) },
@@ -186,6 +213,11 @@ export function SheetBody({
       {plan.link && linkStateLine(row, now) ? (
         <p className="text-xs text-muted-foreground" data-link-state="">
           {linkStateLine(row, now)}
+        </p>
+      ) : null}
+      {approve ? (
+        <p className="text-xs text-muted-foreground" data-approve-again="">
+          {approve}
         </p>
       ) : null}
       {error ? (
@@ -229,7 +261,16 @@ export function SheetBody({
       {plan.memberNote ? (
         <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">{plan.memberNote}</p>
       ) : null}
+      {offer === "ask" ? (
+        <p className="text-xs text-muted-foreground" data-api-reconnect="ask">{ASK_ADMIN_LINE}</p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
+        {offer === "button" ? (
+          <Button variant="primary" size="sm" icon="LogIn" loading={reconnecting} disabled={reconnecting}
+            onClick={onApiReconnect} data-api-reconnect="button">
+            {RECONNECT_LABEL}
+          </Button>
+        ) : null}
         {plan.connect && onConnect ? (
           <Button
             variant={plan.connect === "reconnect" && row.status !== "needs_reconnect" ? "secondary" : "primary"}
@@ -242,7 +283,7 @@ export function SheetBody({
             {CONNECT_LABEL[plan.connect]}
           </Button>
         ) : null}
-        {plan.reconnect && plan.reconnectHref ? (
+        {!offer && plan.reconnect && plan.reconnectHref ? (
           <Button variant="primary" size="sm" icon="RefreshCw" onClick={() => onNavigate(plan.reconnectHref!)}>
             Connect again
           </Button>

@@ -58,13 +58,27 @@ ME = f"home-me-{TAG}@ah4.test"
 NYC = f"home-ny-{TAG}@ah4.test"
 COLL = f"home-coll-{TAG}@ah4.test"
 
-#: The one instant of the suite. ``home._now`` reads it.
-NOW = datetime.now(UTC).replace(microsecond=0)
+#: The one instant of the suite, and ``home._now`` reads it. The ``_instant``
+#: fixture pins it at run time, never at import: CI runs a file up to 30
+#: minutes after import (#951). A fixed date cannot work, because the SQL of
+#: the read also uses ``now()``.
+NOW: datetime
 #: The member zone and the CRM zone of a Native CRM are both UTC here.
-TODAY = NOW.date()
-MONTH_START = TODAY.replace(day=1)
-MONTH_END = TODAY.replace(day=calendar.monthrange(TODAY.year, TODAY.month)[1])
-MONTH_START_AT = datetime.combine(MONTH_START, time.min, tzinfo=UTC)
+TODAY: date
+MONTH_START: date
+MONTH_END: date
+MONTH_START_AT: datetime
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _instant() -> None:
+    global NOW, TODAY, MONTH_START, MONTH_END, MONTH_START_AT
+    NOW = datetime.now(UTC).replace(microsecond=0)
+    TODAY = NOW.date()
+    MONTH_START = TODAY.replace(day=1)
+    MONTH_END = TODAY.replace(day=calendar.monthrange(TODAY.year, TODAY.month)[1])
+    MONTH_START_AT = datetime.combine(MONTH_START, time.min, tzinfo=UTC)
+
 
 _TABLES = (
     "crm_status_changes", "crm_deal_contacts", "crm_activities", "crm_deals",
@@ -170,7 +184,7 @@ def _seed_org(c: Any, org: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def seeded(promoted):  # noqa: F811
+def seeded(promoted, _instant):  # noqa: F811
     """The rows, seeded as the superuser."""
     from gateway.routes.crm import seed as crm_seed
 
@@ -409,6 +423,8 @@ class TestTheNumbers:
         n = body["numbers"]
         assert body["month_start"] == MONTH_START.isoformat()
         assert body["today"] == TODAY.isoformat()
+        # AH-5: the Won link sends `closed_to` = today in the CRM zone.
+        assert body["crm_today"] == TODAY.isoformat()
         closing = n["closing_this_month"]
         # Pump order closes at the month end. The lost deal is closed.
         assert (closing["count"], closing["currency"], closing["amount"], closing["others"]) \
@@ -430,8 +446,9 @@ class TestTheNumbers:
 
         assert await total("/crm/deals", state="open", close_from=MONTH_START.isoformat(),
                            close_to=MONTH_END.isoformat()) == n["closing_this_month"]["count"]
-        assert await total("/crm/deals", state="won", closed_from=MONTH_START.isoformat(),
-                           closed_to=TODAY.isoformat()) == n["won_this_month"]["count"]
+        # The range of the Won link of the page: `month_start` to `crm_today`.
+        assert await total("/crm/deals", state="won", closed_from=body["month_start"],
+                           closed_to=body["crm_today"]) == n["won_this_month"]["count"]
         assert await total("/crm/leads") == places["leads"] == 3
         assert await total("/crm/contacts") == places["contacts"] == 4
         assert await total("/crm/organizations") == places["companies"] == 1

@@ -19,8 +19,8 @@ FX-51 and FX-56. Task 4936, epic 4933. migration 612.
     GET    /crm/forms/{form_id}/preview         text/html (S3)
 
 S3 (task 4937) adds ``/preview``: the page of ``form_page.render_form`` with
-submit off, no script, and a CSP with ``sandbox``. S6 adds ``/embed`` and
-``/qr.svg``. The hosted page and the submit route are
+submit off, no script, and a CSP with ``sandbox``. S6 (task 4939) adds
+``/embed`` and ``/qr.svg`` in ``routes/crm/form_embed.py``. The hosted page and the submit route are
 ``routes/crm/public_form.py``.
 
 **The gates, in order.** The CRM router runs the kill switch (404),
@@ -64,7 +64,9 @@ A refusal is 422 with a code: ``unknown_target``, ``bad_origin``,
 ``privacy_contact_required`` (a ``privacy_contact`` that is not an email
 address). Publish adds ``target_not_ready``, ``required_unmapped`` (FX-1)
 and ``privacy_contact_required`` for a form with no ``privacy_contact``
-(S4, B4). The server never uses the address of a member in its place.
+(S4, B4). A deal form needs its pipeline (``pipeline_not_found``) and a
+stage (``stage_not_in_pipeline``) on publish, and a won or lost stage is
+``stage_closed`` (S7, B2). The server never uses the address of a member in its place.
 
 **The consent wording** (S4, task 1439). Each ``Form`` answer carries
 ``consent_wording`` ``{version, note, notice, box}`` from
@@ -116,6 +118,7 @@ from gateway.routes.crm import flags, form_consent, form_page
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
+    CLOSING_TYPES,
     _conflict,
     _tenant_session,
     current_tenant,
@@ -526,6 +529,7 @@ _STAGE_SQL = (
     "SELECT 1 FROM crm_pipeline_stages "
     "WHERE pipeline_id = CAST(:p AS uuid) AND status_id = CAST(:s AS uuid)"
 )
+_STAGE_TYPE_SQL = "SELECT type FROM crm_deal_statuses WHERE id = CAST(:s AS uuid)"
 _MEMBERS_SQL = (
     "SELECT lower(email) AS email FROM app_user "
     f"WHERE {ACTIVE_MEMBER_RULE} AND lower(email) = ANY(CAST(:emails AS text[]))"
@@ -544,6 +548,19 @@ async def check_pipelines(db: Any, body: FormIn) -> None:
     if body.deal_stage_id and (not body.deal_pipeline_id or (await db.execute(text(_STAGE_SQL), {
             "p": body.deal_pipeline_id, "s": body.deal_stage_id})).first() is None):
         raise _refused("stage_not_in_pipeline", "The stage is not in the deal pipeline.")
+
+
+async def check_deal_place(db: Any, body: FormIn) -> None:
+    """A deal form goes live with a pipeline and an open stage (S7, B2). The
+    save checks of :func:`check_pipelines` ran first, so a given pipeline is
+    in the org and a given stage is in it."""
+    if not body.deal_pipeline_id:
+        raise _refused("pipeline_not_found", "Pick the deal pipeline of this form.")
+    if not body.deal_stage_id:
+        raise _refused("stage_not_in_pipeline", "Pick the stage of this form.")
+    row = (await db.execute(text(_STAGE_TYPE_SQL), {"s": body.deal_stage_id})).first()
+    if row is not None and row.type in CLOSING_TYPES:
+        raise _refused("stage_closed", "The stage is won or lost. Pick an open stage.")
 
 
 def owner_emails(rule: dict[str, Any]) -> list[str]:
@@ -646,6 +663,8 @@ async def check_publish(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         raise _refused("target_not_ready",
                        f"A {target.label} form cannot go live yet.", target=body.target)
     values = await check_form(db, body, member)
+    if body.target == "deal":
+        await check_deal_place(db, body)
     if not values["privacy_contact"]:
         raise _privacy_contact_required()
     by_key = await check_mappings(db, target, body.fields)

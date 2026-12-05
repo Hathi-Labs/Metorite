@@ -3,6 +3,7 @@
 Spec: ``project-docs/specs/integrations_console.md`` §3.2, §3.5, §4 and §7.2.
 
     GET   /integrations/connections
+    GET   /integrations/connections/{id}/users      (IN-10a, dark)
     POST  /integrations/connections/{id}/disconnect
     POST  /integrations/mcp/{name}/test
 
@@ -232,6 +233,48 @@ def _host_only(url: str | None) -> str:
         return urlsplit(url).hostname or ""
     except ValueError:
         return ""
+
+
+# ── API-10a-ui: an API connection whose template gained ops ────────────────
+
+#: ``last_error`` of an API row that the admin must approve again (§2.2).
+_ERR_OPS_CHANGED = "operations_changed"
+#: ``last_error`` of an API row whose template does not load.
+_ERR_NO_TEMPLATE = "template_unavailable"
+
+
+async def _approvals(db: Any, org: str, conns: list[store.Connection]) -> dict[str, str]:
+    """``{row id: code}`` for each connected API row that serves no call.
+
+    The call route answers 409 ``operations_changed`` when the row did not
+    approve the ops of its template, and 404 when the template does not load.
+    The list must not read such a row as usable, so it fails closed.
+    """
+    api_rows = [c for c in conns
+                if c.provider.startswith("api:") and c.status == store.STATUS_CONNECTED]
+    if not api_rows:
+        return {}
+    from gateway.connections import api_org_templates
+    from gateway.routes.api_connections import ops_approved
+
+    names = [c.provider.removeprefix("api:") for c in api_rows]
+    templates = await api_org_templates.load_many(db, org, names)
+    out: dict[str, str] = {}
+    for conn, name in zip(api_rows, names, strict=True):
+        template = templates.get(name)
+        if template is None:
+            out[conn.id] = _ERR_NO_TEMPLATE
+        elif not ops_approved(conn, template):
+            out[conn.id] = _ERR_OPS_CHANGED
+    return out
+
+
+def _unapproved(row: Row, code: str | None) -> Row:
+    """*row* as the console shows it when *code* says that no call works."""
+    if code is None:
+        return row
+    status = store.STATUS_NEEDS_RECONNECT if code == _ERR_OPS_CHANGED else "error"
+    return row.model_copy(update={"status": status, "last_error": code})
 
 
 # ── The five sources ────────────────────────────────────────────────────────
@@ -520,8 +563,10 @@ async def build_rows(org: str, user: UserContext) -> tuple[list[Row], list[str]]
     async def _registry() -> list[Row]:
         async with tenant_session(org) as db:
             conns = await store.list_all(db, org)
+            stale = await _approvals(db, org, conns)
         # An MCP server is listed by ``_mcp`` in its own row shape (H).
-        return [_registry_row(c, user) for c in conns if not _is_mcp(c)]
+        return [_unapproved(_registry_row(c, user), stale.get(c.id))
+                for c in conns if not _is_mcp(c)]
 
     async def _mailboxes() -> list[Row]:
         async with tenant_session(org) as db:
@@ -569,6 +614,86 @@ async def list_connections(
         link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
         link_download=connector_download.download_on(),
     )
+
+
+# ── Used by (IN-10a) ────────────────────────────────────────────────────────
+
+#: The row kinds that carry no connection name: no list exists for them.
+_NO_NAME_PREFIXES = frozenset({"mailbox", "whatsapp", "key"})
+
+
+def _users_out(found: Any | None) -> dict[str, Any]:
+    """The answer of the used-by read. *found* is a ``used_by.UsedBy``, or
+    None for a row with no connection name (``listable`` false)."""
+    from gateway.connections import used_by
+
+    if found is None:
+        zero = dict.fromkeys(used_by.KINDS, 0)
+        return {"available": True, "listable": False, "items": [],
+                "total": zero, "hidden": dict(zero)}
+    return {
+        "available": True, "listable": True,
+        "items": [{"kind": i.kind, "id": i.id, "name": i.name} for i in found.items],
+        "total": dict(found.total), "hidden": dict(found.hidden),
+    }
+
+
+async def _named_row(db: Any, org: str, connection_id: str) -> Any | None:
+    """The registry row of *connection_id* in *org*, as the list shows it, or
+    None. An MCP row is ``mcp:<name>``. Each other row is
+    ``<provider>:<uuid>``, and an MCP row never answers to that form."""
+    provider, key = _split_id(connection_id)
+    if provider == "mcp":
+        from gateway.connections import mcp as mcp_registry
+
+        rows = await store.list_by_prefix(db, org, mcp_registry.PREFIX, mcp_registry.OWNING_APP)
+        return next((c for c in rows if c.provider == connection_id), None)
+    conn = await store.get_by_id(db, org, key)
+    if conn is None or conn.provider != provider or _is_mcp(conn):
+        return None
+    return conn
+
+
+@router.get(
+    "/connections/{connection_id}/users",
+    dependencies=[require_permission(READ_PERMISSION)],
+)
+async def connection_users(
+    connection_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Each app, workflow and skill of the org that names this connection
+    (IN-10a, spec §3.7 rule 2).
+
+    Dark: while ``STUDIO_CONNECTION_GATE_ORGS`` does not hold the org, it
+    answers ``{"available": false}`` and reads nothing. A mailbox, a WhatsApp
+    number and a key row have no connection name, so ``listable`` is false.
+    The caller sees the name of an item only when the reader of that item
+    lets the caller open it. Each other item is a count in ``hidden``
+    (``connections/used_by.py``). An id of another org is 404.
+    """
+    from acb_common.studio_flags import connection_gate_on
+    from gateway.connections import used_by
+
+    org = _org(user)
+    if not connection_gate_on(org):
+        return {"available": False}
+    provider, _key = _split_id(connection_id)
+    if provider in _NO_NAME_PREFIXES:
+        return _users_out(None)
+    async with tenant_session(org) as db:
+        conn = await _named_row(db, org, connection_id)
+        if conn is None:
+            raise _not_found()
+        kind = "mcp" if _is_mcp(conn) else "oauth"
+        name = used_by.connection_name_of(
+            {"id": connection_id, "kind": kind, "provider": conn.provider})
+        if name is None:
+            return _users_out(None)
+        found = await used_by.read_used_by(
+            db, name, viewer=user.email,
+            can_open_workflows=bool(user.can_use_feature(used_by.WORKFLOWS_FEATURE)))
+    return _users_out(found)
 
 
 # ── Disconnect ──────────────────────────────────────────────────────────────

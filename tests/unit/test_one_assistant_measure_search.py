@@ -322,7 +322,9 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_files" in names and "studio_file_save" in names
     # WS-STU G16c-1 (task 4902): the check of the screens joins studio-code (50 to 51).
     assert "studio_check_screen" in names
-    assert len(names) == 51
+    # WS-STU LOOK-4c-1 (task 5074): the look check in studio-look (51 to 52).
+    assert "studio_check_look" in names
+    assert len(names) == 52
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA
@@ -346,6 +348,8 @@ def test_the_studio_names_come_from_the_skill_families() -> None:
         | frozenset(SKILL_FAMILIES["studio-views"]["tools"])
         # WS-STU G16a: the dark code pack of the same owner.
         | frozenset(SKILL_FAMILIES["studio-code"]["tools"])
+        # WS-STU LOOK-4c-1: the dark look pack of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-look"]["tools"])
     )
     assert pack.STUDIO not in pack.OWNERS  # no specialist, no config.json
 

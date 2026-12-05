@@ -85,17 +85,18 @@ RECORD_OPS: tuple[str, ...] = ("list", "get", "create", "update", "delete")
 
 #: Each verb of an ``object:<name>.<op>`` action: the record verbs, the
 #: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a), the change
-#: history of one record (C4a-2) and the render of one record into a PDF in its
-#: ``file`` field (STU-D13c). No action is added for the aggregate, the tree,
-#: the history or the render by itself, so a package declares it.
+#: history of one record (C4a-2), the render of one record into a PDF in its
+#: ``file`` field (STU-D13c) and the workflow runs of one record (STU-D22c-1).
+#: No action is added for the aggregate, the tree, the history, the render or
+#: the runs by itself, so a package declares it.
 #: :data:`RENDER_OP` names the render, so the door and the catalog read one name.
 RENDER_OP = "render"
-OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history", RENDER_OP)
+OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history", RENDER_OP, "runs")
 
 #: The class of each object verb (STU-B2a, ``ai_studio.md`` §3.2). It is the
 #: one source of the class of an ``object:<name>.<op>`` action. The B1 catalog
 #: (``catalog_rows``) gives the class of each other source. A read is A, and an
-#: aggregate, a tree and a history are reads. A create or an update is B, because the app can undo
+#: aggregate, a tree, a history and the runs (D22c-1) are reads. A create or an update is B, because the app can undo
 #: it. A delete is C. A render (D13c) is B: it reads one record and writes one
 #: field of that record. ``test_studio_action_door.py`` holds these keys equal to
 #: :data:`OBJECT_OPS`.
@@ -109,6 +110,7 @@ OBJECT_OP_CLASSES: dict[str, str] = {
     "tree": "A",
     "history": "A",
     "render": "B",
+    "runs": "A",
 }
 
 #: The head of the refusal of a view source that writes (STU-B2c-1, fix round 1).
@@ -524,6 +526,9 @@ ROW_RESERVED_NAMES: frozenset[str] = frozenset({
 #: STU task 4849. The one shape of a row action arg: ``row.<field>``. The
 #: button sends the value of that field of the row that the member sees.
 ROW_BINDING_RE = re.compile(rf"row\.({_NAME})")
+#: OPM-1e-4. The longest question text of a row action. `manifest.ts` holds
+#: the same number.
+MAX_CONFIRM_TEXT_CHARS = 160
 
 
 class RowActionDef(_Strict):
@@ -541,6 +546,13 @@ class RowActionDef(_Strict):
         default_factory=dict, max_length=MAX_ROW_FIXED)
     #: The button asks before it runs. An action that writes must set it.
     confirm: bool = False
+    #: OPM-1e-4. The field that names the row in the question, as
+    #: ``row.<field>``. A relation names its record by its title, never its id.
+    subject: str | None = None
+    #: OPM-1e-4. The question text, in place of the default sentence. It says
+    #: what the act changes, such as the whole posting of a row. Plain text.
+    confirm_text: str | None = Field(default=None, min_length=1,
+                                     max_length=MAX_CONFIRM_TEXT_CHARS, pattern=r"\S")
 
 
 def _plain_text(v: str) -> str:
@@ -1532,6 +1544,27 @@ def _check_row_fixed(rp: str, ra: RowActionDef, out: list[ManifestError]) -> Non
             out.append(_err(f"{fp}.{name}", "A constant number must be finite."))
 
 
+def _check_row_words(rp: str, ra: RowActionDef, fields: set[str] | None, obj: str,
+                     asks: bool, out: list[ManifestError]) -> None:
+    """OPM-1e-4. ``subject`` is ``row.<field>`` of the object. ``confirm_text``
+    is one line of plain text, on a button that asks first."""
+    if ra.subject is not None:
+        m = ROW_BINDING_RE.fullmatch(ra.subject)
+        if m is None:
+            out.append(_err(f"{rp}.subject", "The subject of a row action is row.<field>, a "
+                            "field of the row." + _got(ra.subject)))
+        elif fields is not None and m.group(1) != "id" and m.group(1) not in fields:
+            out.append(_err(f"{rp}.subject", f"Field `{_short(m.group(1))}` is not a field "
+                            f"of object `{_short(obj)}`."))
+    if ra.confirm_text is not None:
+        if not ra.confirm_text.isprintable():
+            out.append(_err(f"{rp}.confirm_text", "The question text is one line of plain "
+                            "text. Remove the line breaks and the control characters."))
+        elif not asks:
+            out.append(_err(f"{rp}.confirm_text", "Only a button that asks first shows a "
+                            "question. Set `confirm` to true, or remove the text."))
+
+
 def _check_row_actions(vi: int, v: ViewDef, objects: dict[str, set[str]],
                        uses_by_id: Mapping[str, str], catalog: Mapping[str, str] | None,
                        out: list[ManifestError]) -> None:
@@ -1562,6 +1595,8 @@ def _check_row_actions(vi: int, v: ViewDef, objects: dict[str, set[str]],
         if not ra.args:
             out.append(_err(f"{rp}.args", "A row action binds at least one arg to a field "
                             "of the row, as row.<field>."))
+        asks = ra.confirm or uses is None or _row_action_writes(uses, catalog)
+        _check_row_words(rp, ra, fields, obj, asks, out)
         for arg, binding in ra.args.items():
             ap = f"{rp}.args"
             if not _row_name_ok(ap, arg, out):

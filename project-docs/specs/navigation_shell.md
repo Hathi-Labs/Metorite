@@ -10,6 +10,13 @@ every page scrolls its last line clear of the floating Ask bar (§7.1, "The last
 line of a page scrolls clear of the Ask bar"). It has no flag, and it ships
 live.
 
+**BUILT 2026-12-05 (task 4807):** a page keeps its state when the window
+crosses the phone width. `AppShell` renders the page through one portal at
+one place in the React tree. Only the chrome around the page changes. Before
+this fix, a turn of a tablet mounted the page again, and a box token that
+shows once was lost. It has no flag. Fence:
+`e2e/shell-breakpoint-keeps-page.spec.ts`.
+
 Email (2026-10-29, task #914): its own `CommandPalette`, its ⌘K listener and its
 `⌘K` button are gone. Its "Write an email" job is the one command that the shell
 carries. Fence: `src/app/email/emailShellSeam.test.ts`.
@@ -1117,6 +1124,20 @@ AH-4 adds the deal list filters that these links need. A test proves that each l
 - The tiles read the default deal pipeline once, not once for each tile.
 - When a module plays the deal slot, `header.pipelines` and `places.pipelines_total` are null too. The pipelines of the core table name no board of that module.
 - The kind `home` changes the description of `crm_report`. So AH-4 writes `tests/unit/golden/specialists_retired_off.json` again. Only the hash of each tool list changed, and the system hashes stayed.
+
+**Built (AH-5, task 5136, dark).** `app/crm/home/page.tsx` draws the page, and `app/crm/lib/crmHome.ts` holds each rule. The CRM manifest names `home: { href: "/crm/home" }`, and `/crm` keeps its route (R6).
+
+- The page reads `GET /crm/home` once, through `useCachedResource`. The key holds the member and the organization (`crmHomeKey`), and it starts with `crm:`, so a CRM write reads it again.
+- With `APP_HOME_ORGS` off, the page reads nothing and sends the member to `/crm`. A 404 `app_home_off` of the read sends the member to `/crm` too.
+- The header says "₹42 L in 18 open or ongoing deals. 6 close this month." The words name the rule of `header.open_deals_types`. A pipeline tile says "20 not won or lost", the rule of `places.open_count_excludes`. So the two open counts have two labels.
+- The deal list takes `state`, `closed_from` and `closed_to` from the URL, and it sends each one (`listOnly` in `lib/urlState.ts`). A list with one of them draws no board, and it covers every pipeline, as the tile does. Each filter shows as a fixed chip. A saved view does not store them, because `views.FILTER_KEYS` refuses them. So such a list offers no Save view and no update, its view chips show no count, and an empty list offers Clear. In Mirror mode the page drops a `closed_*` range before the read.
+- The read adds `crm_today`, additively (R6). The "Won this month" link sends `closed_to` = `crm_today`, the day that the read counts to. With no `crm_today`, the tile is no link.
+- A null part, or a part in `hidden`, draws no tile and no row. Mirror mode shows three numbers. When a Zoho module plays the deal slot, the page shows My overdue follow-ups alone. The CRM's names of its records apply (D238.6).
+- Recent has a door, "Full reports", in each state. The frame takes it as `recent.door`.
+- Needs me shows my deals past their close date, then my deals past their stage limit, then my follow-ups due today, then my new leads. A deal on two lists shows once. "See all" opens My Day.
+- `homeGate` moved to `components/appHome/model.ts`, and `projectsHome.ts` re-exports it.
+- Limit: the read sends no stored stage colour. So the stage bar of a tile takes its hue from the type and the name, as a Mirror stage does. A Native stage with a stored colour can differ from its board lane.
+- Fences: `app/crm/lib/crmHome.test.ts` and `app/crm/home/page.test.tsx`. `tests/unit/test_crm_home_r8.py` proves that the Won list with `crm_today` equals its tile.
 
 #### 4.6.10 Open questions, each with the default that an agent builds to
 
@@ -2957,7 +2978,7 @@ NS-8.
 NS-1 to NS-3 change nothing about AI or cost. They give the product its shell
 first.
 
-### AH · App Home — AGENT-SAFE (build), OWNER-GATE (turn on) · Rung 1 built dark, not on (D253, epic 5126)
+### AH · App Home — AGENT-SAFE (build), OWNER-GATE (turn on) · Rung 1 built dark, Rung 2 built dark on a branch, not on (D253, epic 5126)
 
 §4.6 owns the design. The slice tables of §4.6.9 and §4.6.9a hold the scope, the done-when,
 the verification and the fence of each slice.
@@ -2969,8 +2990,8 @@ the verification and the fence of each slice.
 | AH-2, the wider `GET /projects/summary` | 5129 | Merged (PR 3668) |
 | AH-3, the Projects Home page | 5130 | Built dark, merged (PR 3728). Owner preview next |
 | Rung 1 demo | 5131 | Backlog |
-| AH-4, the `GET /crm/home` read (§4.6.9a) | 5135 | Built 2026-12-04 on `crm-ah4-mt-9e5326dd`, not merged. Dark behind `APP_HOME_ORGS` |
-| AH-5, the CRM Home page (§4.6.9a) | 5136 | Backlog |
+| AH-4, the `GET /crm/home` read (§4.6.9a) | 5135 | Built dark, merged (PR 3698) |
+| AH-5, the CRM Home page (§4.6.9a) | 5136 | Built 2026-12-05 on `crm-ah5-mt-c12cd259`, not merged. Dark behind `APP_HOME_ORGS`. Owner preview next |
 | Rung 2 demo | 5137 | Backlog |
 
 ---

@@ -568,8 +568,11 @@ def test_a_connected_org_row_clears_the_asks_of_its_provider_in_a_savepoint(
     db = _Db()
     _run(conn_store._clear_asks(db, _conn()))
     assert db.events[0] == "savepoint"
-    assert len(db.events) == 2 and db.events[1].startswith(f"DELETE FROM {TABLE} ")
-    assert db.params == [{"org": ORG, "provider": "mcp:tally"}]
+    # I10a-1: the clear takes the lock of the break first, then deletes the
+    # asks and the ``broken`` row of the provider in one statement.
+    assert len(db.events) == 3 and "pg_advisory_xact_lock" in db.events[1]
+    assert db.events[2].startswith(f"DELETE FROM {TABLE} ")
+    assert db.params == [{"provider": "mcp:tally"}, {"org": ORG, "provider": "mcp:tally"}]
 
 
 def test_a_failed_clear_never_raises_and_logs_the_class_only(
@@ -690,11 +693,14 @@ def test_the_route_module_runs_no_sql() -> None:
 def test_each_statement_of_the_store_names_the_org() -> None:
     sql = [v for k, v in vars(attention).items() if k.endswith("_SQL") and isinstance(v, str)]
     # The lock of the asks is ``_ASK_LOCK``. It names the bound org and no kind.
-    assert len(sql) == 8
+    # I10a-1 adds ``_BROKEN_SQL``, and ``_CLEAR_SQL`` deletes both kinds.
+    assert len(sql) == 9
     assert "app.tenant_id" in attention._ASK_LOCK and "pg_advisory_xact_lock" in attention._ASK_LOCK
+    kinds = (f"kind = '{attention.KIND_ASK}'", f"kind = '{attention.KIND_BROKEN}'",
+             f"kind IN ('{attention.KIND_ASK}', '{attention.KIND_BROKEN}')")
     for statement in sql:
         assert "organization_id = " in statement or "(organization_id, " in statement, statement
-        assert f"kind = '{attention.KIND_ASK}'" in statement, statement
+        assert any(k in statement for k in kinds), statement
 
 
 def test_the_conflict_target_is_the_partial_unique_index() -> None:

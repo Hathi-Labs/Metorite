@@ -16,7 +16,15 @@ import { hasCapability } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
-import { apiDisconnectCopy } from "./apiConnect";
+import { OPS_CHANGED_CODE, apiDisconnectCopy, newReadsLine } from "./apiConnect";
+import {
+  USERS_UNREAD_LINE,
+  disconnectUsersText,
+  hasUsersList,
+  usersUnknown,
+  type ConnectionUsers,
+  type UsersStatus,
+} from "./usedBy";
 import { productName } from "@/lib/brand";
 
 export type ConnectionKind = "oauth" | "mailbox" | "whatsapp" | "mcp" | "api_key";
@@ -91,12 +99,23 @@ const ERROR_TEXT: Record<string, string> = {
   unreachable: "The server did not answer.",
   timeout: "The server took too long to answer.",
   sync_failed: "The last sync failed.",
+  template_unavailable: "This connection has no setup that can run. Nothing reads it.",
 };
 
 /** A human line for a stored error code. Unknown codes still get a sentence. */
 export function errorMessage(code: string | null | undefined): string {
   if (!code) return "";
   return ERROR_TEXT[code] ?? `The last sync failed (${code}).`;
+}
+
+/**
+ * The muted line of an API row whose template gained ops, or "" (API-10a). It
+ * takes the place of the error line, because nothing failed.
+ */
+export function approvalLine(row: Pick<Connection, "provider" | "label" | "last_error">): string {
+  return row.provider.startsWith("api:") && row.last_error === OPS_CHANGED_CODE
+    ? newReadsLine(row.label)
+    : "";
 }
 
 /** "Org" or the member's address. */
@@ -269,8 +288,10 @@ export function panelPlan(row: Connection, canManage: boolean, viewer = ""): Pan
     href: row.setup_href,
     // An MCP consent replaces the link: it would only open this page again.
     // A WhatsApp row offers no "Connect again": no page connects one (D241.18).
+    // API-10a: only a manager can connect an API again.
     reconnect:
-      !link && Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp",
+      !link && Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp" &&
+      (canManage || !row.provider.startsWith("api:")),
     reconnectHref: reconnectHref(row),
     disconnect: canManage && row.can_disconnect,
     test: canManage && !link && row.kind === "mcp" && mcpName(row) !== null,
@@ -569,8 +590,31 @@ export interface ConfirmCopy {
   confirmLabel: string;
 }
 
-/** What Disconnect does, as it really happens. The caller shows these words. */
-export function disconnectCopy(row: Connection): ConfirmCopy {
+/**
+ * What Disconnect does, as it really happens. The caller shows these words.
+ * IN-10a: `users` is the answer of the used-by route. When something uses the
+ * connection, the body ends with the count and the names, so the one dialog
+ * names them. `null` or absent (the route is dark, or nothing uses it) keeps
+ * the words of each kind as they were.
+ */
+export function disconnectCopy(
+  row: Connection,
+  users?: ConnectionUsers | null,
+  status?: UsersStatus,
+): ConfirmCopy {
+  // The read is loading or failed: an API row says so and never claims "nothing stops".
+  const extra = usersUnknown(row, status)
+    ? USERS_UNREAD_LINE
+    : hasUsersList(row)
+      ? disconnectUsersText(users ?? null)
+      : null;
+  // API-5 (IN-10): an API connection names what uses it in its own words, and asks once.
+  if (row.provider.startsWith("api:") && row.kind !== "mcp") return apiDisconnectCopy(row, extra);
+  const base = baseDisconnectCopy(row);
+  return extra ? { ...base, body: `${base.body} ${extra}` } : base;
+}
+
+function baseDisconnectCopy(row: Connection): ConfirmCopy {
   // LNK-4: a local connector ends its link. The machine must pair again.
   if (row.kind === "mcp" && row.detail?.transport === "link") {
     return {
@@ -594,8 +638,6 @@ export function disconnectCopy(row: Connection): ConfirmCopy {
       confirmLabel: "Remove",
     };
   }
-  // API-5 (IN-10): an API connection names what uses it, and asks once.
-  if (row.provider.startsWith("api:")) return apiDisconnectCopy(row);
   if (row.provider === "zoho") {
     return {
       title: "Disconnect Zoho?",

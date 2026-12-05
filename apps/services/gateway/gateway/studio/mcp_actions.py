@@ -146,10 +146,6 @@ def action_id(server: str, tool: str) -> str | None:
     return uses
 
 
-def _description(raw: Any) -> str:
-    return raw[:DESCRIPTION_CHARS] if isinstance(raw, str) else ""
-
-
 def clean_description_cut(raw: Any) -> tuple[str, bool]:
     """The clean, capped description, and whether the page shows all of it.
 
@@ -526,8 +522,11 @@ def mcp_rows(servers: Iterable[Server],
                 # B1b-3: a changed tool is B, whatever its hints say.
                 "class": "B" if changed else mcp_tool_class(
                     hints, always_confirm=server.always_confirm),
-                "input_schema": None,
-                "output_schema": None,
+                # B1b-6 S3: the canonical schemas that the hash covers, so the
+                # admin reads what they approve. A marker names a schema that
+                # is too large or unreadable.
+                "input_schema": view.inp,
+                "output_schema": view.out,
                 "connection": f"{MCP_SOURCE}:{server.name}",
                 "app": None,
                 # The ONE map from an action to a chat tool. It gives None for
@@ -536,9 +535,16 @@ def mcp_rows(servers: Iterable[Server],
                 "tool": action_tool(uses),
                 "server": server.name,
                 "mcp_tool": name,
-                "description": _description(item.get("description")),
-                # B1b-6 S1: the server's own word that the text was cut.
-                "description_cut": clean_description_cut(item.get("description"))[1],
+                # B1b-6 S3: the FULL cleaned description that the hash covers
+                # (up to the approve cap), not the first 1,000 characters.
+                "description": view.description or "",
+                # B1b-6 S1, S3: True when the text shown is cut at the cap.
+                "description_cut": view.description_big,
+                # B1b-6 S3: the title of the tool (the row `title` is its name),
+                # and the two reasons that make a tool not approvable.
+                "tool_title": view.title,
+                "hidden_text": view.hidden,
+                "too_large": view.too_large,
                 "hints": hints,
                 "changed": changed,
                 "text_hash": text_hash,

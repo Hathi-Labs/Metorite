@@ -236,8 +236,12 @@ async def test_read_runs_class_a_only_and_write_refuses_every_call(ns, monkeypat
     r = await _call(ns, admin, "POST", WRITE, body=f.read("list_invoices"))
     assert (r.status_code, r.json()["detail"]["code"]) == (403, "wrong_class")
     found = await _call(ns, admin, "GET", FIND)
-    assert [o["op"] for o in found.json()["operations"]] == [
-        "get_invoice", "list_contacts", "list_invoices"]
+    # The class A reads of the catalog, and never the class B writer. Derived
+    # from the template, so a new read in the catalog does not turn this red
+    # (task 5234, after PR 3791 added three reads).
+    class_a = sorted(o.name for o in ZOHO_BOOKS.operations if o.cls == "A")
+    assert {"get_invoice", "list_contacts", "list_invoices"} <= set(class_a)
+    assert [o["op"] for o in found.json()["operations"]] == class_a
     described = await _call(ns, admin, "GET", "/connections/api/zoho_books/ops/create_invoice")
     assert described.status_code == 404
     assert ns.wire.sent == []

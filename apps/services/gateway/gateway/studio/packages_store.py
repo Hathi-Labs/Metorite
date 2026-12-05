@@ -2682,6 +2682,63 @@ async def approved_module_names(db: Any, member: str,
         if is_module_path(f"{MODULES_DIR}/{r[1]}/tool.json"))
     return ModuleNames(rows=rows, truncated=truncated)
 
+
+@dataclass(frozen=True)
+class RunnableModuleFiles:
+    """The version of one module that a member runs (CE-4c-2). ``files`` and
+    ``files_sha256`` are of the WHOLE version, as the row holds them, so the
+    caller checks the hash of the whole version first. ``refusal`` is None or
+    :data:`TOOL_NOT_APPROVED`. The row names no owner and no author, so no
+    caller can mint for the author."""
+
+    package_id: str
+    name: str
+    version: int
+    files: Any = None
+    files_sha256: str | None = None
+    refusal: str | None = None
+
+
+async def runnable_module_files(db: Any, member: str, package_id: str,
+                                name: str) -> RunnableModuleFiles | None:
+    """The version that holds the module *name* of *package_id* for *member*,
+    or None for ``not_found`` (CE-4c-2).
+
+    The reach is the reach of CE-4b (``routes/studio/actions.module_rows``):
+    ``resolve.reaching_installs``, then ``widest_per_app``. A widest install
+    whose version is not ``approved`` gives :data:`TOOL_NOT_APPROVED`. Then
+    :func:`approved_module_names` must name the module in that version.
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``,
+    with the org of the run binding. *member* is the member of the run
+    binding, the viewer, never request input (R5). RLS binds each table."""
+    from gateway.package_host.resolve import reaching_installs, widest_per_app
+
+    who = _member(member)
+    pid = _package_id(package_id)
+    if "@" not in who or not _good_module_name(name):
+        return None
+    seen, _groups = await reaching_installs(db, viewer=who)
+    chosen = next((i for i in widest_per_app(seen)
+                   if i.app_id == pid and i.version is not None), None)
+    if chosen is None:
+        return None
+    version = int(chosen.version or 0)
+    if chosen.review_status != "approved":
+        return RunnableModuleFiles(package_id=pid, name=name, version=version,
+                                   refusal=TOOL_NOT_APPROVED)
+    found = await approved_module_names(db, who, [(pid, version)])
+    if not any(m.package_id == pid and m.name == name for m in found.rows):
+        return None
+    row = (await db.execute(text(_VERSION_FILES_SQL), {"id": pid, "v": version})).first()
+    if row is None or row[3] != "approved":
+        return RunnableModuleFiles(package_id=pid, name=name, version=version,
+                                   refusal=TOOL_NOT_APPROVED)
+    return RunnableModuleFiles(
+        package_id=pid, name=name, version=version, files=_loaded(row[0]),
+        files_sha256=None if row[1] is None else str(row[1]))
+
+
 # --- the approval for the org (J2, PKG-11b-2) --------------------------------
 
 

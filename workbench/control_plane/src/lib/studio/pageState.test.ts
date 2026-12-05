@@ -178,3 +178,20 @@ describe("the tile keys", () => {
     expect(s.tile).toBe("open");
   });
 });
+
+/** STU-LY-7c-2: the group of a chart tile. Mutation: keep `bucket` with no tile. "needs a tile" turns red. */
+describe("the bucket key", () => {
+  it("round-trips with a tile", () => {
+    const s = decodePageState("page=list&tile=byst&tpage=home&bucket=v.won");
+    expect(s).toMatchObject({ tile: "byst", tpage: "home", bucket: "v.won" });
+    expect(decodePageState(encodePageState(s))).toEqual(s);
+    expect(decodePageState("tile=byst&tpage=home&bucket=e").bucket).toBe("e");
+  });
+  it("needs a tile, and drops a value that is not `e` or `v.` and at most 200 characters", () => {
+    expect(decodePageState("bucket=v.won").bucket).toBeUndefined();
+    for (const b of ["x", "v.", "ee", `v.${"a".repeat(201)}`, "v.a%07b"]) {
+      expect(decodePageState(`tile=byst&tpage=home&bucket=${b}`).bucket).toBeUndefined();
+    }
+    expect(decodePageState(`tile=byst&tpage=home&bucket=v.${"a".repeat(200)}`).bucket).toHaveLength(202);
+  });
+});
