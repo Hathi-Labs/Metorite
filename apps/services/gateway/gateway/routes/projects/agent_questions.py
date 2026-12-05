@@ -53,7 +53,6 @@ from gateway.routes.projects.agent_runs import (
     with_image_urls,
 )
 from gateway.routes.projects.analytics import scope_clause, scope_params
-from gateway.routes.projects.analytics_waiting import _member_name
 from gateway.routes.projects.core import (
     _tenant_session,
     from_jsonb,
@@ -117,15 +116,12 @@ def questions_sql(scope_sql: str, vis: Any) -> str:
     text, so the two reads cannot drift. For each row that the list keeps,
     ``why`` is the reason of ``question_reason_sql``, as before.
 
-    Task 3911. ``run_member_name`` is the directory name of the run's member,
-    by ``analytics_waiting._member_name``, the one name text of the runs
-    reads. ``app_user`` has FORCE RLS, so the name comes from the reader's org
-    only. ``run_is_yours`` is true when the reader is that member.
+    Task 3911. ``member_email`` is a plain column. The name of the member is
+    read later, for the rows of one page only (:func:`question_rows`), so the
+    60 s badge count reads no name.
     """
     return (
-        f"SELECT r.id AS run_id, r.client_via, r.agent_label,"
-        f"       {_member_name('r.member_email')} AS run_member_name,"
-        f"       (lower(r.member_email) = :me) AS run_is_yours,"
+        f"SELECT r.id AS run_id, r.client_via, r.agent_label, r.member_email,"
         f"       COALESCE(r.started_at, r.created_at) AS run_started_at,"
         f"       t.id AS task_id, t.task_number, t.title AS task_title, t.project_id,"
         f"       (CASE WHEN {waits_on_sql('r')}"
@@ -172,22 +168,8 @@ async def read_questions(
     return found
 
 
-#: Task 3911. The directory name of each address of a page, by the one name
-#: text (``analytics_waiting._member_name``). It runs in the reader's tenant
-#: session, and ``app_user`` has FORCE RLS, so an address of another org reads
-#: no name.
-_NAMES_SQL = (
-    f"SELECT e.email, {_member_name('e.email')} AS name"
-    " FROM unnest(CAST(:emails AS text[])) AS e(email)"
-)
-
-
-async def names_of(db: Any, emails: set[str]) -> dict[str, str | None]:
-    """``{address in lower case: directory name or None}`` for *emails*."""
-    if not emails:
-        return {}
-    found = (await db.execute(text(_NAMES_SQL), {"emails": sorted(emails)})).fetchall()
-    return {str(r.email).lower(): (r.name or None) for r in found}
+def _lower(email: Any) -> str:
+    return str(email or "").strip().lower()
 
 
 def _person(name: Any, is_you: bool) -> dict[str, Any]:
@@ -230,11 +212,13 @@ def question_row(
         # Task 3911. The member that the run acts for, and the member that the
         # question names in `for` (AP-16), or None with no `for`. Names only:
         # the reader sees no address that the row did not show before.
-        "run_member": _person(getattr(run, "run_member_name", None),
-                              bool(getattr(run, "run_is_yours", False))),
+        "run_member": _person(
+            (names or {}).get(_lower(getattr(run, "member_email", None))),
+            bool(me) and _lower(getattr(run, "member_email", None)) == _lower(me),
+        ),
         "addressee": (
             None if named is None
-            else _person((names or {}).get(named), bool(me) and named == me.lower())
+            else _person((names or {}).get(named), bool(me) and named == _lower(me))
         ),
         "asked_at": wire(question.created_at),
         "run_started_at": wire(run.run_started_at),
@@ -259,7 +243,15 @@ async def question_rows(
 ) -> list[dict[str, Any]]:
     """The rows of one page: the whole question and the project path of each.
     A question answered between the two reads leaves the page. *me* is the
-    reader's address in lower case, for ``is_you`` of the addressee."""
+    reader's address in lower case, for ``is_you`` of each person.
+
+    Task 3911. The names of the run's member and of the addressee come from
+    ``people.core.names_of``, the one query of a name. ``/people/names`` reads
+    it too, and that route gives the "Answered by" name of the card. It runs in
+    this tenant session, so RLS binds the org. It reads the page rows only."""
+    # Imported here, as ``assignees`` does, for the cycle with ``routes.people``.
+    from gateway.routes.people.core import names_of
+
     if not page:
         return []
     whole = {
@@ -269,7 +261,9 @@ async def question_rows(
         )).fetchall()
     }
     paths = await visible_project_paths(db, vis, [run.project_id for run, _ in page])
-    names = await names_of(db, {a for a in map(addressee_of, whole.values()) if a})
+    wanted = {a for a in map(addressee_of, whole.values()) if a}
+    wanted |= {_lower(run.member_email) for run, _ in page if getattr(run, "member_email", None)}
+    names = await names_of(db, wanted)
     return [
         question_row(run, whole[str(run.run_id)], paths.get(str(run.project_id), []),
                      review=review, me=me, names=names)
@@ -358,7 +352,6 @@ __all__ = [
     "KIND_QUESTION",
     "MAX_LIMIT",
     "list_agent_questions",
-    "names_of",
     "question_row",
     "question_rows",
     "questions_sql",

@@ -242,18 +242,29 @@ function personWord(p: RowPerson): string {
   return p.is_you ? "you" : p.name || NO_NAME;
 }
 
+/** Task 3911. The To line of a question with no `for`, for the people who may answer it. */
+export const TO_TASK_PEOPLE = "To the task's people";
+
 /**
  * The "To" line of a card: whom the question is for. AP-16 slice 2 said
  * "Asks you" for the reader only. Task 3911: the wire names the addressee, so
- * each card that has one says "To <name>", and "To you" for the reader. A
- * question with no `for` has no line. An older gateway sends no addressee, so
- * `why` still gives "To you".
+ * each card that has one says "To <name>", and "To you" for the reader.
+ *
+ * A question with no `for` goes to the answer set of D-EA-14: the creator, the
+ * assignees, the run's member, and an owner, admin or manager. That is "To the
+ * task's people". A typed archive request goes to the run's member only (§12.1).
+ * An older gateway sends no run member, so only `why` gives a line there.
  */
 export function asksLine(
-  r: Pick<QuestionRow, "why" | "addressee">,
+  r: Pick<QuestionRow, "why" | "addressee" | "run_member"> & {
+    question?: Pick<QuestionBody, "kind">;
+  },
 ): string | null {
   if (r.addressee) return `To ${personWord(r.addressee)}`;
-  return r.why === "asked_you" ? "To you" : null;
+  if (r.why === "asked_you") return "To you";
+  if (!r.run_member) return null;
+  if (r.question?.kind === "archive_request") return `To ${personWord(r.run_member)}`;
+  return TO_TASK_PEOPLE;
 }
 
 /** "Showing the oldest 200", or "the newest 200" under the other sort. */

@@ -100,7 +100,7 @@ Task 3911 (the asker and the addressee of a row), on a committed tree:
 * M21. ``Q`` ``question_row``: ``run_member`` reads the address, not the name.
   ``test_everyone_names_the_member_of_the_run_and_the_addressee`` and
   ``test_a_row_carries_names_and_no_address``.
-* M22. ``Q`` ``names_of``: the read runs on the admin engine, so RLS does not
+* M22. ``people.core.names_of`` runs on the admin engine, so RLS does not
   bind it. ``test_a_name_of_another_org_never_comes_back``.
 """
 
@@ -239,11 +239,11 @@ class TestThePeopleOfARow:
 
     @staticmethod
     def _row(*, content: dict, me: str = "c@x.test", names: dict | None = None,
-             run_name: str | None = "Bina", yours: bool = False) -> dict:
+             member: str = "B@x.test") -> dict:
         run = SimpleNamespace(
             run_id="r", task_id="t", task_number=1, task_title="T", client_via=VIA,
             agent_label="lane-x", run_started_at=None, why=None, may_answer=False,
-            run_member_name=run_name, run_is_yours=yours)
+            member_email=member)
         question = SimpleNamespace(
             id="q", created_at=None, content=content, signal_metadata={},
             content_metadata=None)
@@ -252,38 +252,38 @@ class TestThePeopleOfARow:
 
     def test_the_row_names_the_run_member_and_the_addressee(self) -> None:
         row = self._row(content={"body": "Merge?", "for": "a@x.test"},
-                        names={"a@x.test": "Asha"})
+                        names={"a@x.test": "Asha", "b@x.test": "Bina"})
         assert row["run_member"] == {"name": "Bina", "is_you": False}
         assert row["addressee"] == {"name": "Asha", "is_you": False}
 
     def test_the_reader_is_you(self) -> None:
         row = self._row(content={"for": "A@X.test"}, me="a@x.test",
-                        names={"a@x.test": "Asha"}, yours=True)
+                        names={"a@x.test": "Asha"}, member="A@x.test")
         assert row["addressee"] == {"name": "Asha", "is_you": True}
-        assert row["run_member"]["is_you"] is True
+        assert row["run_member"] == {"name": "Asha", "is_you": True}
 
     def test_no_for_gives_no_addressee_and_a_missing_name_reads_none(self) -> None:
-        row = self._row(content={"body": "Merge?"}, run_name="")
+        row = self._row(content={"body": "Merge?"}, names={})
         assert row["addressee"] is None
         assert row["run_member"] == {"name": None, "is_you": False}
         row = self._row(content={"for": "a@x.test"}, names={})
         assert row["addressee"] == {"name": None, "is_you": False}
 
     def test_a_row_carries_no_address_of_a_person(self) -> None:
-        row = self._row(content={"body": "Merge?", "for": "a@x.test"},
-                        names={"a@x.test": None})
-        assert "a@x.test" not in repr(row)
+        row = self._row(content={"body": "Merge?", "for": "a@x.test"}, names={})
+        assert "a@x.test" not in repr(row) and "b@x.test" not in repr(row.values())
 
-    def test_the_names_read_the_one_name_text(self) -> None:
-        """One name text (``analytics_waiting._member_name``), no second lookup."""
-        from gateway.routes.projects.analytics_waiting import _member_name
-
-        assert _member_name("r.member_email") in agent_questions.questions_sql(
+    def test_the_names_read_the_one_name_query(self) -> None:
+        """``people.core.names_of`` is the one query of a name. The list and its
+        60 s badge count read no name: only the page rows do."""
+        listed = agent_questions.questions_sql(
             "TRUE", core.Visibility(unrestricted=True, email="x", groups=(),
                                     organization_id="o"))
-        assert _member_name("e.email") in agent_questions._NAMES_SQL
+        assert "display_name" not in listed and "FROM people" not in listed
+        rows = inspect.getsource(agent_questions.question_rows)
+        assert "from gateway.routes.people.core import names_of" in rows
         source = inspect.getsource(agent_questions)
-        assert "FROM app_user" not in source
+        assert "FROM app_user" not in source and "def names_of" not in source
 
 
 class TestTheOneText:
@@ -845,8 +845,9 @@ async def _ask_of(w: Any, call: Any, named: str) -> str:
 
 
 def _display(w: Any, email: str, name: str) -> None:
+    """The directory name (``people.name``), as ``people.core.names_of`` reads it."""
     with w.p.admin_engine.begin() as c:
-        c.execute(text("UPDATE app_user SET display_name = :n WHERE email = :e"),
+        c.execute(text("UPDATE people SET name = :n WHERE lower(email) = lower(:e)"),
                   {"n": name, "e": email})
 
 
@@ -892,7 +893,7 @@ class TestThePeopleOfARowR8:
             await _ask(w, call)
             [row] = await _rows(call, w.admin, scope="everyone")
             assert row["addressee"] is None
-            # b.member writes the address as the display name.
+            # The trigger of migration 206 copies the display name (the address) to `people`.
             assert row["run_member"] == {"name": MEMBER, "is_you": False}
 
     async def test_a_name_of_another_org_never_comes_back(self, w):
@@ -905,14 +906,16 @@ class TestThePeopleOfARowR8:
                 assert [r["run_id"] for r in got.json()["rows"]] == [run_a]
                 assert "Bo Other" not in got.text
                 # The name read itself, in the tenant session of org A: FORCE
-                # RLS on app_user hides the member of org B.
+                # RLS on `people` hides the member of org B.
                 scope = bind_tenant(w.org)
                 try:
+                    from gateway.routes.people.core import names_of
+
                     async with core._tenant_session() as db:
-                        names = await agent_questions.names_of(db, {B_MEMBER, ASSIGNEE})
+                        names = await names_of(db, {B_MEMBER, ASSIGNEE})
                 finally:
                     release_tenant(scope)
-                assert names == {B_MEMBER: None, ASSIGNEE: ASSIGNEE}
+                assert names == {ASSIGNEE: ASSIGNEE}
                 [row_b] = await _rows(call, w.b_admin, scope="everyone")
                 assert row_b["run_member"] == {"name": "Bo Other", "is_you": False}
         finally:

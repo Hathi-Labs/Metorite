@@ -409,10 +409,31 @@ describe("the asker and the addressee (task 3911)", () => {
     expect(asksLine(row)).toBe("To a member");
   });
 
-  it("keeps the old lines for an older gateway and a question with no for", () => {
+  it("keeps the old lines for an older gateway", () => {
     const row = questionsPage({ rows: [wire({ addressee: null })] }).rows[0];
     expect(row.run_member).toBeNull();
     expect(askedLine(row, NOW)).toBe("Claude Code asked 3 h ago");
     expect(asksLine(row)).toBeNull();
+  });
+
+  it("says To the task's people for a question with no for", () => {
+    const row = questionsPage({
+      rows: [wire({ why: null, run_member: { name: "Bina", is_you: false }, addressee: null })],
+    }).rows[0];
+    expect(asksLine(row)).toBe("To the task's people");
+  });
+
+  it("sends a typed archive request to the run's member", () => {
+    const row = questionsPage({
+      rows: [
+        wire({
+          why: "my_agent",
+          run_member: { name: "Bina", is_you: true },
+          addressee: null,
+          question: { kind: "archive_request", body: "Archive it?", options: [], allow_multiple: false },
+        }),
+      ],
+    }).rows[0];
+    expect(asksLine(row)).toBe("To you");
   });
 });
