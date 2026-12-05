@@ -3428,6 +3428,154 @@ html[data-look="glass"] nav[data-more-above][data-more-below] {
   }
 }
 
+/* ── DESIGN REFRESH, stage 8c: the CRM page (AROH-8, task 4947) ──────────
+   `crm/page.tsx` sets `data-design-refresh="crm"` on its page root, and
+   marks the body row and the rail of views. `FilterBar.tsx` marks its root.
+   `KanbanBoard.tsx` marks the board and each lane at its own call of the
+   shared `Board` and `BoardColumn`. `RecordList.tsx` marks the list and each
+   row. `RecordShell.tsx` marks the head of the record card. All of them only
+   when NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts with
+   `html[data-refresh]` and the CRM page mark, so Projects, Tasks and Studio
+   keep the look of the shared lane, chip and card shell.
+   Fence: crm/designRefresh.test.ts.
+
+   The feel is the 8b feel: a warm parchment canvas, and the cards are the
+   only light. The stage chips, the status pills, the overdue edge, the age
+   of a stage and the warnings keep their colours, because they carry a
+   state. No list or board here is virtual, and the drag measures no card.
+   The record card measures only widths, so no rule here sets a width. */
+html[data-refresh] [data-design-refresh="crm"],
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-body],
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-rail] {
+  background: var(--rf-canvas);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-rail] {
+  border-right-color: transparent;
+}
+
+/* The head: the app's name is bold and reads first. The bars of the views
+   and of the filters sit on the canvas, with no band and no rule. */
+html[data-refresh] [data-design-refresh="crm"] [data-app-bar] h1 {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-testid="crm-view-chips"],
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-filters] {
+  background: transparent;
+  border-bottom-color: transparent;
+}
+
+/* The board: each lane is a calm sage band on the canvas, with no frame
+   line. The drop ring keeps its look. The head chip keeps the stage colour,
+   and its name is 14 px bold. The money totals are 12 px. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--rf-card-line) 30%, transparent);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] > header > span[title] {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [data-testid="lane-stat-block"] {
+  font-size: 0.75rem;
+}
+
+/* The card: the warm card, a 1 px sage line, the 8b radius and shadow. The
+   hover lift, the cursor ring and the red edge of an overdue card stay. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable] {
+  border-radius: calc(var(--radius) * 2);
+  background-color: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable]:not(:hover) {
+  --tw-shadow: var(--rf-card-shadow);
+  border-top-color: var(--rf-card-line);
+  border-right-color: var(--rf-card-line);
+  border-bottom-color: var(--rf-card-line);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable]:not(:hover):not(.border-l-2) {
+  border-left-color: var(--rf-card-line);
+}
+/* The record name is 15 px bold ink. The amount is 14 px ink. The meta lines
+   (company, owner, facts, the age of a stage) are 13 px. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable] .text-\[13px\].font-medium {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable] .text-xs.font-medium.text-foreground {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-lane] [role="button"][draggable] .text-\[10px\] {
+  font-size: 0.8125rem;
+}
+
+/* The list: a warm card on the canvas, with its head on the card. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] {
+  margin: 0.25rem 0.75rem 0.75rem;
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] thead {
+  background: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] thead th {
+  font-weight: 600;
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-list] > footer {
+  border-top-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+  font-size: 0.75rem;
+}
+
+/* A row: the record name is 15 px bold ink. The values, the dates and the
+   owners are 13 px quiet ink. A status pill keeps its own colour. */
+html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] {
+  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+}
+html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] > td {
+  font-size: 0.8125rem;
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="crm"] tr[data-rf-crm-row] > td:first-child {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] button[data-rf-crm-row] > :first-child {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="crm"] button[data-rf-crm-row] > :last-child {
+  font-size: 0.8125rem;
+}
+/* The open row takes a soft fill of the accent. Hover is the ink at 5 %. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-row=""]:hover {
+  background-color: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-row="selected"],
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-row="selected"]:hover {
+  background-color: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+/* The head of the record card: the warm card, a sage rule, and the record
+   name 18 px bold in the ink. */
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] {
+  border-bottom-color: var(--rf-card-line);
+  background: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="crm"] [data-rf-crm-record-head] > h2 {
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--rf-ink);
+}
+
 /* ── GL-6, app group B: Projects, Tasks, People, Knowledge, Approvals,
    Organisation, Integrations, Settings ──────────────────────────────────
    Two floors that glass sets for the whole look. They live here because the
