@@ -28,7 +28,6 @@ from gateway.routes.projects import core as pm_core
 from gateway.routes.projects import tasks as pm_tasks
 from gateway.routes.projects import tree as pm_tree
 from gateway.routes.projects.core import (
-    CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
     Visibility,
 )
@@ -47,29 +46,20 @@ USER = projects_user()
 ASYNC = pytest.mark.asyncio
 
 
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("tree_progress")
+_projects_clone = module_clone("tree_progress")
+
+
 @pytest.fixture(scope="module")
 def laddered() -> None:
-    """Lay the tenant ladder on the shared R8 database before a real query.
+    """The tenant schema comes from the H3 template clone (``_projects_clone``).
 
-    The two R8 tests below used to read whatever an earlier test had left, so
-    they passed only when an earlier test of the same CI shard had built the
-    schema. pytest-split cuts the suite in collection order by measured time,
-    so new tests in another file can move the cut. Then `pm_tasks` does not
-    exist (H-328 part (b), shard 6). `apply_ladder` is idempotent, so this is
-    safe on every run.
+    The two R8 tests below once read whatever an earlier test had left, so they
+    passed only when an earlier test of the same CI shard had built the schema
+    (H-328 part (b), shard 6). The clone is whole before the first test.
     """
-    from sqlalchemy import create_engine
-    from sqlalchemy.pool import NullPool
-
-    from tests.unit._tenant_ladder import apply_ladder
-
-    eng = create_engine(os.environ["TENANT_LADDER_DATABASE_URL"], future=True,
-                        poolclass=NullPool)
-    try:
-        with eng.begin() as conn:
-            apply_ladder(conn)
-    finally:
-        eng.dispose()
 
 
 @pytest.fixture
@@ -255,7 +245,7 @@ async def test_the_count_query_runs_on_asyncpg(unrestricted: bool):
     assert params["done"] == [COMPLETED_CATEGORY]
     assert "cancelled" not in params["done"]
 
-    url = os.environ["TENANT_LADDER_DATABASE_URL"].replace("+psycopg", "+asyncpg")
+    url = _TENANT_URL.replace("+psycopg", "+asyncpg")
     engine = create_async_engine(url, future=True, poolclass=NullPool)
     try:
         async with engine.begin() as conn:
@@ -294,7 +284,7 @@ async def test_a_cancelled_task_is_counted_apart_from_a_done_one():
         organization_id="00000000-0000-0000-0000-000000000001",
     )
     sql, params = pm_tree.progress_statement(vis)
-    url = os.environ["TENANT_LADDER_DATABASE_URL"].replace("+psycopg", "+asyncpg")
+    url = _TENANT_URL.replace("+psycopg", "+asyncpg")
     engine = create_async_engine(url, future=True, poolclass=NullPool)
     try:
         async with engine.begin() as conn:

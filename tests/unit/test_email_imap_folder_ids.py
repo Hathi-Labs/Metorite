@@ -101,7 +101,8 @@ async def _synced(server: FakeImap) -> dict[str, Any]:
 # ── Gap 1: the folder backfill keeps the INBOX row ────────────────────────────
 
 
-@pytest.mark.parametrize("folder", ["drafts", "sent"])
+# Task 5225: an IMAP backfill of Drafts is refused, so only Sent runs here.
+@pytest.mark.parametrize("folder", ["sent"])
 async def test_a_folder_backfill_keeps_the_inbox_row(monkeypatch, folder):
     server = _server()
     store = await _synced(server)
