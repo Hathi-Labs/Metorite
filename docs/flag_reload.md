@@ -898,6 +898,20 @@ restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
 Only the owner flips it (`--owner-approved`), because a pairing gives a
 program on a customer's machine read access to the books.
 
+`MAIL_HEALTH_ORGS` turns on the hourly mail health check
+(`email_app_master_plan.md` §24, DIG-2, task 5253). For each listed org, the
+job reads each mailbox for six classes of broken row. It files one task for
+each finding on the operator's board in My Email. `*` lists every org, and the
+default is empty. Empty seeds no job, and a job that is already queued reads
+nothing.
+
+Its readers are `gateway.mail_health.health_orgs` and
+`gateway.mail_health.org_enabled`. The seed and each job ask them, so a reload
+applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
+`MAIL_HEALTH_PROJECT_ID`. They are not `*_ORGS` keys, so a change to them needs
+a restart. With either one empty, the job files nothing. The owner answers
+DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step
