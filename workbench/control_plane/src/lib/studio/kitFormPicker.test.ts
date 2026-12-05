@@ -101,3 +101,103 @@ describe("the waiting line of a frame save (STU-L1c)", () => {
     expect(view({ ok: false, text: "No" })).toContain('<span role="alert" class="text-xs text-destructive">No</span>');
   });
 });
+
+describe("a read-only relation shows what the save sends (fix round, P1)", () => {
+  // `StudioForm` keeps the drafts of the first mount. A new `initial` changes the stored links, and
+  // not the draft. So the field must name the ids of the draft. Mutation: show `links.stored` -> red.
+  it("names the ids of the draft, and not the stored links of a newer initial", () => {
+    const html = renderToStaticMarkup(createElement(FormView, {
+      fields: FIELDS, formId: "f", errors: {},
+      drafts: { title: "T", customer: NAMED, sites: `${NAMED}\n${OTHER}`, account: "", product: "" },
+      links: {
+        customer: { stored: [OTHER], known: new Set([OTHER]) },
+        sites: { stored: [OTHER], known: new Set([OTHER]) },
+        account: { stored: [NAMED], known: new Set([NAMED]) },
+      },
+      names: { [NAMED]: "Acme Plant", [OTHER]: "North yard" },
+      onDraft: () => undefined, onBlur: () => undefined, onSubmit: () => undefined,
+    }));
+    expect(row(html, "customer")).toContain(">Acme Plant</div>");
+    expect(row(html, "sites")).toContain(">Acme Plant, North yard</div>");
+    expect(row(html, "account")).toContain(">—</div>");
+  });
+
+  it("shows a name only for the same id, and the general words for an id that names do not hold", () => {
+    const html = renderToStaticMarkup(createElement(FormView, {
+      fields: FIELDS, formId: "f", errors: {}, drafts: { customer: OTHER },
+      names: { [NAMED]: "Acme Plant" },
+      onDraft: () => undefined, onBlur: () => undefined, onSubmit: () => undefined,
+    }));
+    expect(row(html, "customer")).not.toContain("Acme Plant");
+    expect(row(html, "customer")).toContain(">Linked record</div>");
+  });
+});
+
+describe("the fields of a frame form are locked while a save waits (fix round, P1)", () => {
+  const view = (submitting: boolean) => renderToStaticMarkup(createElement(FormView, {
+    fields: [...FIELDS, { key: "stage", type: "select", label: "Stage", options: ["A"] },
+      { key: "urgent", type: "checkbox", label: "Urgent" }, { key: "notes", type: "richText", label: "Notes" }],
+    drafts: {}, errors: {}, formId: "f", submitting,
+    onDraft: () => undefined, onBlur: () => undefined, onSubmit: () => undefined,
+  }));
+
+  // Mutation: draw no fieldset, or leave it enabled -> red. The browser half is the e2e spec.
+  it("puts every control in one disabled fieldset, and the submit row outside it", () => {
+    const html = view(true);
+    const open = html.indexOf("<fieldset disabled=\"\"");
+    const close = html.indexOf("</fieldset>");
+    expect(open).toBeGreaterThan(0);
+    const inside = html.slice(open, close);
+    for (const tag of ['data-field="title"', 'data-field="stage"', 'data-field="urgent"', 'data-field="notes"']) {
+      expect(inside).toContain(tag);
+    }
+    expect(inside).toMatch(/<input[^>]*type="checkbox"/);
+    expect(inside).toContain("<textarea");
+    expect(html.slice(close)).toContain(">Save</button>");
+    expect(html).toContain('aria-busy="true"');
+  });
+
+  it("leaves the fieldset open when no save waits", () => {
+    const html = view(false);
+    expect(html).toContain("<fieldset");
+    expect(html).not.toMatch(/<fieldset[^>]*disabled/);
+    expect(html).not.toContain("aria-busy");
+  });
+});
+
+describe("Enter that commits an IME text submits nothing (fix round)", () => {
+  // `FormView` has no hook, so a call gives its `<form>` element and the key handler of the frame.
+  type Handler = (e: unknown) => void;
+  const g = globalThis as unknown as { HTMLInputElement?: unknown };
+  const before = g.HTMLInputElement;
+  class FakeInput {}
+  const press = (native: { isComposing?: boolean; keyCode?: number }) => {
+    g.HTMLInputElement = FakeInput;
+    try {
+      let sent = 0;
+      const form = FormView({
+        fields: FIELDS, drafts: {}, errors: {}, formId: "f",
+        onDraft: () => undefined, onBlur: () => undefined, onSubmit: () => { sent += 1; },
+      }) as unknown as { props: { onKeyDown?: Handler } };
+      let stopped = false;
+      form.props.onKeyDown?.({
+        key: "Enter", defaultPrevented: false, target: new FakeInput(),
+        currentTarget: { contains: () => true }, nativeEvent: { isComposing: false, keyCode: 13, ...native },
+        preventDefault: () => { stopped = true; },
+      });
+      return { sent, stopped };
+    } finally {
+      g.HTMLInputElement = before;
+    }
+  };
+
+  it("submits on a plain Enter in a box of the form", () => {
+    expect(press({})).toEqual({ sent: 1, stopped: true });
+  });
+
+  // Mutation: drop either half of the IME guard -> red.
+  it("submits nothing while the IME composes, or on the key code 229", () => {
+    expect(press({ isComposing: true })).toEqual({ sent: 0, stopped: false });
+    expect(press({ keyCode: 229 })).toEqual({ sent: 0, stopped: false });
+  });
+});

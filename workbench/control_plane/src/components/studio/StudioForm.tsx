@@ -317,10 +317,14 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
  * types an id. So the form shows the name of each stored link as text, with no input and no
  * button. A field with no stored link shows a dash. The element takes the focus, so a submit
  * that fails on this field still moves there.
+ *
+ * It shows the draft, because the draft is what a save sends. A new `initial` does not change
+ * the draft, so the stored links of `initial` can differ from it. A name shows only when `names`
+ * holds the same id (`relationText`). Fence: `kitFormPicker.test.ts`.
  */
-function ReadOnlyRelation({ field, id, errorId, onBlur, links, names }: ControlProps) {
-  const stored = links?.stored ?? [];
-  const words = stored.map((rid) => relationText(field, rid, names)).join(", ") || "—";
+function ReadOnlyRelation({ field, draft, id, errorId, onBlur, names }: ControlProps) {
+  const ids = draftIds(String(draft ?? ""));
+  const words = ids.map((rid) => relationText(field, rid, names)).join(", ") || "—";
   return (
     <div id={id} role="group" tabIndex={-1} onBlur={onBlur} data-linked-record="" data-read-only=""
       aria-label={`${labelOf(field)}: ${words}`} aria-describedby={errorId}
@@ -573,6 +577,23 @@ function formEvents(onSubmit: () => void) {
   };
 }
 
+/**
+ * STU-L4b-2. The fields of a form in the frame of a custom screen. While a save waits for the card
+ * of the member (up to 300 s), `locked` disables each control in it: the boxes, the selects, the
+ * ticks and the line buttons. The answer of the card writes back the drafts of the press, so an
+ * edit in that time would be lost or not saved. The app form has no wait, so it draws no fieldset
+ * and its markup does not change. Fence: `kitFormPicker.test.ts` and `e2e/studio-kit-frame.spec.ts`.
+ */
+function FieldsLock({ locked, children }: { locked: boolean; children: ReactNode }) {
+  if (!SAVE_WAITS_FOR_APPROVAL) return <>{children}</>;
+  return (
+    <fieldset disabled={locked} aria-busy={locked || undefined} data-fields-lock=""
+      className="m-0 min-w-0 space-y-3 border-0 p-0">
+      {children}
+    </fieldset>
+  );
+}
+
 /** The submit button and the line beside it. Both forms draw it. */
 function SubmitRow({ submitLabel, submitting, status, onSubmit }: {
   submitLabel: string; submitting: boolean; status?: FormStatus | null; onSubmit: () => void;
@@ -599,12 +620,14 @@ export function FormView({
   return (
     <form noValidate aria-label={title ?? "Record form"} className="space-y-3" {...formEvents(onSubmit)}>
       {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
-      {fields.map((f) => (
-        <FieldRow key={f.key} field={f} draft={drafts[f.key]} id={controlId(formId, f.key)}
-          errId={errorIdOf(formId, f.key)} message={errors[f.key]} fieldAction={fieldAction}
-          linked={f.type === "relation" ? links?.[f.key] : undefined} names={names} pick={pick}
-          onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
-      ))}
+      <FieldsLock locked={submitting}>
+        {fields.map((f) => (
+          <FieldRow key={f.key} field={f} draft={drafts[f.key]} id={controlId(formId, f.key)}
+            errId={errorIdOf(formId, f.key)} message={errors[f.key]} fieldAction={fieldAction}
+            linked={f.type === "relation" ? links?.[f.key] : undefined} names={names} pick={pick}
+            onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
+        ))}
+      </FieldsLock>
       <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} onSubmit={onSubmit} />
     </form>
   );
@@ -709,6 +732,9 @@ export function StudioForm({
       submitLabel={submitLabel} submitting={submitting} status={status}
       links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets, declared } : undefined}
       onDraft={(key, d) => {
+        // STU-L4b-2. The fields are locked while a frame save waits. A control that the lock
+        // missed still changes nothing, so the screen never shows an edit that the save drops.
+        if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.
         if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
@@ -750,43 +776,45 @@ export function LogicFormView({
   return (
     <form noValidate aria-label={title ?? "Form"} className="space-y-3" {...formEvents(onSubmit)}>
       {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
-      {shownFields(spec, state.drafts, state.drafts).map((f) => (
-        <FieldRow key={f.key} field={f} draft={state.drafts[f.key]} id={controlId(formId, f.key)}
-          errId={errorIdOf(formId, f.key)} message={errors[f.key]} pick={pick}
-          onDraft={(d) => onInput(f.key, d)} onBlur={() => onBlur(f.key)} />
-      ))}
-      {lines ? (
-        <fieldset className="min-w-0 space-y-2" data-lines={lines.key}>
-          <legend className="text-xs font-medium text-foreground">{lines.label}</legend>
-          {state.rows.map((row, i) => (
-            <div key={row.id} role="group" aria-label={`${lines.label}, line ${i + 1}`} data-line={i}
-              className="min-w-0 space-y-3 rounded-md border border-border p-3">
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">Line {i + 1}</span>
-                {state.rows.length > 1 ? (
-                  <Button type="button" variant="ghost" size="icon-xs" icon="X"
-                    aria-label={`Remove line ${i + 1}`} onClick={() => onRemoveRow(i)} />
-                ) : null}
+      <FieldsLock locked={submitting}>
+        {shownFields(spec, state.drafts, state.drafts).map((f) => (
+          <FieldRow key={f.key} field={f} draft={state.drafts[f.key]} id={controlId(formId, f.key)}
+            errId={errorIdOf(formId, f.key)} message={errors[f.key]} pick={pick}
+            onDraft={(d) => onInput(f.key, d)} onBlur={() => onBlur(f.key)} />
+        ))}
+        {lines ? (
+          <fieldset className="min-w-0 space-y-2" data-lines={lines.key}>
+            <legend className="text-xs font-medium text-foreground">{lines.label}</legend>
+            {state.rows.map((row, i) => (
+              <div key={row.id} role="group" aria-label={`${lines.label}, line ${i + 1}`} data-line={i}
+                className="min-w-0 space-y-3 rounded-md border border-border p-3">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">Line {i + 1}</span>
+                  {state.rows.length > 1 ? (
+                    <Button type="button" variant="ghost" size="icon-xs" icon="X"
+                      aria-label={`Remove line ${i + 1}`} onClick={() => onRemoveRow(i)} />
+                  ) : null}
+                </div>
+                {shownFields(lines, row.drafts, state.drafts).map((f) => {
+                  const k = rowFieldKey(lines.key, i, f.key);
+                  return (
+                    <FieldRow key={f.key} field={f} draft={row.drafts[f.key]} id={controlId(formId, k)}
+                      errId={errorIdOf(formId, k)} message={errors[k]} pick={pick}
+                      onDraft={(d) => onRow(i, f.key, d)} onBlur={() => onRowBlur(i, f.key)} />
+                  );
+                })}
               </div>
-              {shownFields(lines, row.drafts, state.drafts).map((f) => {
-                const k = rowFieldKey(lines.key, i, f.key);
-                return (
-                  <FieldRow key={f.key} field={f} draft={row.drafts[f.key]} id={controlId(formId, k)}
-                    errId={errorIdOf(formId, k)} message={errors[k]} pick={pick}
-                    onDraft={(d) => onRow(i, f.key, d)} onBlur={() => onRowBlur(i, f.key)} />
-                );
-              })}
+            ))}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="button" variant="secondary" size="sm" icon="Plus"
+                disabled={state.rows.length >= lines.max} onClick={onAddRow}>
+                Add line
+              </Button>
+              <span className="text-xs text-muted-foreground">{state.rows.length} of {lines.max} lines</span>
             </div>
-          ))}
-          <div className="flex flex-wrap items-center gap-3">
-            <Button type="button" variant="secondary" size="sm" icon="Plus"
-              disabled={state.rows.length >= lines.max} onClick={onAddRow}>
-              Add line
-            </Button>
-            <span className="text-xs text-muted-foreground">{state.rows.length} of {lines.max} lines</span>
-          </div>
-        </fieldset>
-      ) : null}
+          </fieldset>
+        ) : null}
+      </FieldsLock>
       <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} onSubmit={onSubmit} />
     </form>
   );

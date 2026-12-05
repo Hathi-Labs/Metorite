@@ -16,7 +16,11 @@
  * The browser half (one `door.run` for each submit, none on a second Enter while it waits) is
  * `e2e/studio-kit-frame.spec.ts`.
  */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
+
+import { FormView } from "@/components/studio/StudioForm";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import { WAITING_SENTENCE } from "./doorWords";
@@ -132,5 +136,19 @@ describe("a send from the frame never wipes or changes a stored relation", () =>
   it("a create sends no relation key, so it links nothing", () => {
     const check = checkForm(FIELDS, { ...initialDrafts(FIELDS), title: "New visit" });
     expect(check.ok && check.value).toEqual({ title: "New visit" });
+  });
+});
+
+describe("the app form keeps its markup (fix round)", () => {
+  // The app module of `formPicker.ts` has no wait, so the lock of the frame draws nothing here.
+  it("draws no fieldset and no disabled control while it sends", () => {
+    const html = renderToStaticMarkup(createElement(FormView, {
+      fields: FIELDS, drafts: initialDrafts(FIELDS), errors: {}, formId: "f", submitting: true,
+      onDraft: () => undefined, onBlur: () => undefined, onSubmit: () => undefined,
+    }));
+    expect(html).not.toContain("<fieldset");
+    expect(html).not.toContain("aria-busy");
+    expect(html).toMatch(/<input id="f-title"(?![^>]*disabled="")[^>]*>/);
+    expect(html).toContain('type="submit"');
   });
 });
