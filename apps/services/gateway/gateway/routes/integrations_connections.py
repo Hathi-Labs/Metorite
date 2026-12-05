@@ -41,6 +41,12 @@ and only the owner of the number gets the link (D241.18, QW-4). An org number
 (WS-WB) has no member owner. Its 409 has the code ``org_number`` and a
 message, because its full disconnect is WB-3.
 
+**The state of an API row (FLOW-1, §3.11.3).** Each ``api:`` row carries
+``attention``, ``reasons`` and ``missing`` from ``connect.attention``, the
+one function. Each other row has ``attention`` ``None``. The list never
+sends ``finishing``, and never a pick choice. ``status`` and ``last_error``
+stay as they were (R6).
+
 **Audit (§4.4).** A disconnect writes one audit event through ``acb_audit``:
 who, what, when, which organization. Fence:
 ``tests/unit/test_integrations_connections.py`` and
@@ -190,6 +196,15 @@ class Row(BaseModel):
     #: is a secret.
     connection_id: str | None = None
     consent_id: str | None = None
+    #: FLOW-1 (§3.11.3): the state of an ``api:`` row, from
+    #: ``connect.attention``. ``None`` on each other row. Never ``finishing``.
+    attention: str | None = None
+    #: The reason codes of the closed list. Empty for ``none`` and ``None``.
+    reasons: list[str] = Field(default_factory=list)
+    #: ``{"scopes": [{id, title}], "operations": [{id, title}]}``. Both
+    #: lists are empty unless ``attention`` is ``more_access``.
+    missing: dict[str, list[dict[str, str]]] = Field(default_factory=lambda: {
+        "scopes": [], "operations": []})
 
 
 class ConnectionsOut(BaseModel):
@@ -243,30 +258,60 @@ _ERR_OPS_CHANGED = "operations_changed"
 _ERR_NO_TEMPLATE = "template_unavailable"
 
 
-async def _approvals(db: Any, org: str, conns: list[store.Connection]) -> dict[str, str]:
+async def _api_templates_of(db: Any, org: str,
+                            conns: list[store.Connection]) -> dict[str, Any]:
+    """``{template id: template or None}`` for each ``api:`` row, with ONE
+    read (``api_org_templates.load_many``)."""
+    names = sorted({c.provider.removeprefix("api:") for c in conns
+                    if c.provider.startswith("api:")})
+    if not names:
+        return {}
+    from gateway.connections import api_org_templates
+
+    return await api_org_templates.load_many(db, org, names)
+
+
+async def _approvals(db: Any, org: str, conns: list[store.Connection],
+                     templates: dict[str, Any] | None = None) -> dict[str, str]:
     """``{row id: code}`` for each connected API row that serves no call.
 
     The call route answers 409 ``operations_changed`` when the row did not
     approve the ops of its template, and 404 when the template does not load.
     The list must not read such a row as usable, so it fails closed.
+    *templates* is the answer of :func:`_api_templates_of`, when the caller
+    has read it already.
     """
     api_rows = [c for c in conns
                 if c.provider.startswith("api:") and c.status == store.STATUS_CONNECTED]
     if not api_rows:
         return {}
-    from gateway.connections import api_org_templates
     from gateway.routes.api_connections import ops_approved
 
-    names = [c.provider.removeprefix("api:") for c in api_rows]
-    templates = await api_org_templates.load_many(db, org, names)
+    if templates is None:
+        templates = await _api_templates_of(db, org, api_rows)
     out: dict[str, str] = {}
-    for conn, name in zip(api_rows, names, strict=True):
-        template = templates.get(name)
+    for conn in api_rows:
+        template = templates.get(conn.provider.removeprefix("api:"))
         if template is None:
             out[conn.id] = _ERR_NO_TEMPLATE
         elif not ops_approved(conn, template):
             out[conn.id] = _ERR_OPS_CHANGED
     return out
+
+
+def _with_attention(row: Row, conn: store.Connection, templates: dict[str, Any]) -> Row:
+    """*row* with the three keys of §3.11.3 when *conn* is an ``api:`` row.
+
+    ``connect.attention`` is the one rule. The list never passes
+    ``finishing``. Each other row keeps ``attention`` ``None``."""
+    if not conn.provider.startswith("api:"):
+        return row
+    from gateway.connections.api import connect
+
+    found = connect.attention(conn.status, conn.last_error,
+                              templates.get(conn.provider.removeprefix("api:")),
+                              conn.provider_meta, conn.scopes)
+    return row.model_copy(update=found.keys())
 
 
 def _unapproved(row: Row, code: str | None) -> Row:
@@ -579,9 +624,10 @@ async def build_rows(org: str, user: UserContext) -> tuple[list[Row], list[str]]
     async def _registry() -> list[Row]:
         async with tenant_session(org) as db:
             conns = await store.list_all(db, org)
-            stale = await _approvals(db, org, conns)
+            templates = await _api_templates_of(db, org, conns)
+            stale = await _approvals(db, org, conns, templates)
         # An MCP server is listed by ``_mcp`` in its own row shape (H).
-        return [_unapproved(_registry_row(c, user), stale.get(c.id))
+        return [_with_attention(_unapproved(_registry_row(c, user), stale.get(c.id)), c, templates)
                 for c in conns if not _is_mcp(c)]
 
     async def _mailboxes() -> list[Row]:
@@ -821,7 +867,11 @@ async def _disconnect_registry(org: str, provider: str, key: str, user: UserCont
             after = await store.disconnect(db, org, conn.id)
     if after is None:
         raise _not_found()
-    return _registry_row(after, user)
+    # FLOW-1: a T1 template loads with no read. The row is disconnected now,
+    # so the state does not depend on an org template.
+    name = after.provider.removeprefix("api:")
+    return _with_attention(_registry_row(after, user), after,
+                           {name: _api_templates().template(name)})
 
 
 async def _disconnect_keys(org: str, service: str, user: UserContext) -> dict[str, Any]:

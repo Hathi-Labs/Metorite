@@ -284,8 +284,12 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
             # IN-8c (D98): the admin an OAuth MCP row acts as, and the offer.
             "acts_as", "can_connect",
             # WS-STU I9b-2: the id and the consent of an org row of the registry.
-            "connection_id", "consent_id"}
+            "connection_id", "consent_id",
+            # FLOW-1 (§3.11.3): the state of an api: row. None on each other row.
+            "attention", "reasons", "missing"}
     assert all(set(r) == keys for r in rows)
+    assert all(r["attention"] is None and r["reasons"] == [] for r in rows
+               if not r["provider"].startswith("api:"))
     assert [(r["owning_app"], r["label"].lower()) for r in rows] == sorted(
         (r["owning_app"], r["label"].lower()) for r in rows)
     by_id = {r["id"]: r for r in rows}

@@ -161,7 +161,13 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
         "acts_as", "can_connect",
         # WS-STU I9b-2: the id and the consent of an org row. Two UUIDs, never a secret.
         "connection_id", "consent_id",
+        # FLOW-1 (§3.11.3): a state word, codes of a closed list, and ids and
+        # titles of the template. None can hold a secret.
+        "attention", "reasons", "missing",
     }
+    assert mod.Row.model_fields["attention"].annotation == str | None
+    assert mod.Row.model_fields["reasons"].annotation == list[str]
+    assert mod.Row.model_fields["missing"].annotation == dict[str, list[dict[str, str]]]
     assert mod.Row.model_fields["connection_id"].annotation == str | None
     assert mod.Row.model_fields["consent_id"].annotation == str | None
     assert mod.Row.model_fields["detail"].annotation == dict[str, str]
@@ -420,3 +426,252 @@ async def test_an_api_row_that_serves_no_call_never_reads_connected() -> None:
     assert (shown["gone"].status, shown["gone"].last_error) == ("error", "template_unavailable")
     assert shown["old"].can_disconnect is True
     assert (shown["dead"].status, shown["dead"].last_error) == ("needs_reconnect", None)
+
+
+# ── FLOW-1 (task 5240): the one state of an API connection ─────────────────
+#
+# Spec: ``integrations_console.md`` §3.11.2 and §3.11.3. ``connect.attention``
+# is the one function. Mutations made by hand on 2026-12-05, each killed by
+# the named test:
+#
+# | # | Mutation | Test that fails |
+# |---|---|---|
+# | S1 | ``_ORDER`` puts ``reconnect`` before ``disconnected`` | ``test_the_order_of_the_states`` |
+# | S2 | ``_ORDER`` puts ``more_access`` before ``reconnect`` | ``test_the_order_of_the_states`` |
+# | S3 | ``attention`` fills ``missing`` for each state | ``test_the_order_of_the_states`` |
+# | S4 | ``_row_reasons`` reads ``ops_approved`` and not ``ops_verdict`` | ``test_the_state_reads_the_verdict_and_logs_nothing`` |
+# | S5 | an ``error`` row with a template reads ``none`` | ``test_one_case_for_each_state_and_reason`` |
+# | S6 | ``_with_attention`` skips the ``api:`` rows | ``test_the_list_carries_the_state_and_never_finishing`` |
+# | S7 | ``missing.scopes`` takes the title of the scope id | ``test_one_case_for_each_state_and_reason`` |
+
+_ZB_SETTINGS = "ZohoBooks.settings.READ"
+_ZB_INVOICES = "ZohoBooks.invoices.READ"
+_ZB_CONTACTS = "ZohoBooks.contacts.READ"
+_TWO = (_ZB_SETTINGS, _ZB_INVOICES)
+_SECRET = "SENTINEL-FLOW1-SECRET-3c9e"
+_EMPTY = {"scopes": [], "operations": []}
+
+
+def _templates() -> tuple[Any, Any, Any]:
+    import dataclasses
+
+    from gateway.connections.api.salesforce import SALESFORCE
+    from gateway.connections.api.template import Operation
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    with_write = dataclasses.replace(ZOHO_BOOKS, operations=(*ZOHO_BOOKS.operations, Operation(
+        name="create_invoice", method="POST", path="/books/v3/invoices", cls="B",
+        title="Make an invoice.", always_confirm=True)))
+    return ZOHO_BOOKS, with_write, SALESFORCE
+
+
+def _meta(template: Any, **extra: str) -> dict[str, str]:
+    from gateway.connections.api import connect
+
+    return {**connect.provider_meta(template, {}, organization_id="60001"), **extra}
+
+
+def _cases() -> list[tuple[str, dict[str, Any], str, list[str]]]:
+    from gateway.connections.api import connect
+
+    zb, zb_write, sf = _templates()
+    full = connect.ZOHO_BOOKS_SCOPES
+    ok = _meta(zb)
+    return [
+        ("no row", dict(status=None, template=zb), "none", []),
+        ("no row, pick waits", dict(status=None, template=zb, finishing=True),
+         "finishing", ["pick_organization"]),
+        ("connected", dict(status="connected", template=zb, meta=ok, scopes=full), "none", []),
+        ("connected, the mark only", dict(status="connected", template=zb, scopes=full, meta={
+            **ok, connect.META_SCOPES_UNCONFIRMED: "1"}), "none", []),
+        ("disconnected", dict(status="disconnected", template=zb, meta=ok, scopes=full),
+         "disconnected", ["disconnected"]),
+        ("token refused", dict(status="needs_reconnect", template=zb, meta=ok, scopes=full),
+         "reconnect", ["token_refused"]),
+        ("operations changed", dict(status="connected", template=zb_write, meta=ok, scopes=full),
+         "reconnect", ["operations_changed"]),
+        ("missing scope", dict(status="connected", template=zb, meta=ok, scopes=_TWO),
+         "more_access", ["missing_scope"]),
+        ("template unavailable, by the row",
+         dict(status="error", last_error="template_unavailable", template=zb, meta=ok,
+              scopes=full), "reconnect", ["template_unavailable"]),
+        ("template unavailable, no template", dict(status="connected", template=None, meta=ok),
+         "reconnect", ["template_unavailable"]),
+        ("salesforce error", dict(status="error", last_error="sync_failed", template=sf,
+                                  meta={connect.META_OPS_HASH: connect.ops_hash(sf)}),
+         "reconnect", ["connection_error"]),
+        ("zoho books error", dict(status="error", template=zb, meta=ok, scopes=full),
+         "reconnect", ["connection_error"]),
+        ("an unknown status", dict(status="paused", template=zb, meta=ok, scopes=full),
+         "reconnect", ["connection_error"]),
+    ]
+
+
+def _attention(status: str | None, template: Any, *, meta: Any = None, scopes: Any = (),
+               last_error: str | None = None, finishing: bool = False) -> Any:
+    from gateway.connections.api import connect
+
+    return connect.attention(status, last_error, template, meta, scopes, finishing=finishing)
+
+
+@pytest.mark.parametrize(("name", "kw", "state", "reasons"), _cases(),
+                         ids=[c[0] for c in _cases()])
+def test_one_case_for_each_state_and_reason(
+    name: str, kw: dict[str, Any], state: str, reasons: list[str],
+) -> None:
+    from gateway.connections.api import connect
+
+    found = _attention(kw.pop("status"), kw.pop("template"), **kw)
+    assert (found.attention, list(found.reasons)) == (state, reasons), name
+    assert set(found.reasons) <= set(connect.REASONS)
+    assert "new_operations" not in found.reasons, "FLOW-2 owns new_operations"
+    if state == "more_access":
+        assert found.missing() == {
+            "scopes": [{"id": _ZB_CONTACTS, "title": "Contacts"}],
+            "operations": [{"id": "list_contacts",
+                            "title": "List the contacts: the customers and the vendors, "
+                                     "one page at a time."}],
+        }
+    else:
+        assert found.missing() == _EMPTY
+
+
+def test_two_of_fifteen_scopes_names_each_missing_scope_of_the_template() -> None:
+    """Two of the 15 granted: ``missing`` names each scope that an op of the
+    template needs and the row lacks, with its title, and each op of those
+    scopes, sorted by id. A scope that no op needs is never ``missing``."""
+    from gateway.connections.api import connect
+
+    zb, _, _ = _templates()
+    found = _attention("connected", zb, meta=_meta(zb),
+                       scopes=("ZohoBooks.estimates.READ", "ZohoBooks.bills.READ"))
+    assert found.attention == "more_access"
+    assert [s["id"] for s in found.missing()["scopes"]] == sorted(
+        {_ZB_CONTACTS, _ZB_INVOICES, _ZB_SETTINGS})
+    assert {s["title"] for s in found.missing()["scopes"]} == {"Contacts", "Invoices", "Settings"}
+    ops = [o["id"] for o in found.missing()["operations"]]
+    assert ops == sorted(op.name for op in zb.operations)
+    assert all(s["id"] in connect.ZOHO_BOOKS_SCOPES for s in found.missing()["scopes"])
+
+
+def test_the_order_of_the_states() -> None:
+    from gateway.connections.api import connect
+
+    # The order of §3.11.3. A disconnected row has no other reason, so the
+    # pin of the order is the fence of disconnected before reconnect.
+    assert connect._ORDER == ("finishing", "disconnected", "reconnect", "more_access", "none")
+    zb, zb_write, _ = _templates()
+    ok = _meta(zb)
+    finishing = _attention("disconnected", zb, meta=ok, finishing=True)
+    assert (finishing.attention, finishing.reasons) == (
+        "finishing", ("pick_organization", "disconnected"))
+    dead = _attention("needs_reconnect", zb, meta=ok, scopes=_TWO)
+    assert (dead.attention, dead.reasons) == ("reconnect", ("token_refused", "missing_scope"))
+    assert dead.missing() == _EMPTY, "missing is empty unless the state is more_access"
+    both = _attention("connected", zb_write, meta=ok, scopes=_TWO)
+    assert (both.attention, both.reasons) == ("reconnect", ("operations_changed", "missing_scope"))
+    assert both.missing() == _EMPTY
+    pick_first = _attention("connected", zb, meta=ok, scopes=_TWO, finishing=True)
+    assert (pick_first.attention, pick_first.reasons) == (
+        "finishing", ("pick_organization", "missing_scope"))
+    assert pick_first.missing() == _EMPTY
+
+
+def test_the_state_reads_the_verdict_and_logs_nothing(monkeypatch) -> None:
+    """A soft change of Books reads ``none``, and ``attention`` writes no
+    line of ``ops_approved``."""
+    import dataclasses
+
+    from gateway.connections.api import connect
+
+    zb, _, _ = _templates()
+    first = dataclasses.replace(zb, operations=zb.operations[:2])
+    lines: list[Any] = []
+
+    class _Log:
+        def info(self, *a: Any, **k: Any) -> None:
+            lines.append((a, k))
+
+    monkeypatch.setattr(connect, "_log", _Log())
+    monkeypatch.setattr(connect, "_soft_seen", set())
+    found = _attention("connected", zb, meta=_meta(first), scopes=connect.ZOHO_BOOKS_SCOPES)
+    assert found.attention == "none" and lines == []
+
+
+def test_each_scope_has_one_title() -> None:
+    from gateway.connections.api import connect
+
+    assert set(connect.ZOHO_BOOKS_SCOPE_TITLES) == set(connect.ZOHO_BOOKS_SCOPES)
+    assert all(t and t[0].isupper() for t in connect.ZOHO_BOOKS_SCOPE_TITLES.values())
+    assert set(connect.ZOHO_BOOKS_SCOPE_OF_MODULE.values()) <= set(connect.ZOHO_BOOKS_SCOPE_TITLES)
+
+
+class _NoDb:
+    async def execute(self, *a: Any, **k: Any) -> Any:
+        raise RuntimeError("no table here")
+
+
+async def test_the_list_carries_the_state_and_never_finishing(monkeypatch) -> None:
+    """Each ``api:`` row of the list carries the three keys. Each other row
+    has ``attention`` None. ``status`` and ``last_error`` stay (R6). The
+    list never sends ``finishing`` or a pick choice, and no key holds a
+    secret, a non-public meta value or a provider text."""
+    import contextlib
+    import json
+
+    from gateway.connections import store
+    from gateway.connections.api import connect
+
+    zb, _, _ = _templates()
+    current = connect.ops_hash(zb)
+
+    def conn(row_id: str, provider: str, *, status: str = "connected",
+             scopes: Any = connect.ZOHO_BOOKS_SCOPES, last_error: str | None = None) -> Any:
+        return store.Connection(
+            id=row_id, organization_id="o-1", provider=provider, scope_kind="org",
+            member_email=None, created_at=None, updated_at=None, owning_app="integrations",
+            status=status, provider_meta={
+                **_meta(zb), "access_token": _SECRET, connect.META_OPS_HASH: current},
+            scopes=scopes, connected_by="dana@fracktal.test", last_sync_at=None,
+            last_error=last_error, consent_id="c-1")
+
+    conns = [
+        conn("full", "api:zoho_books"),
+        conn("two", "api:zoho_books", scopes=(*_TWO, f"ZohoBooks.{_SECRET[:8]}.READ")),
+        conn("gone", "api:zoho_books", status="disconnected"),
+        conn("dead", "api:zoho_books", status="needs_reconnect", last_error=f"x {_SECRET}"),
+        conn("lost", "api:no_such_template"),
+        conn("crm", "zoho"),
+    ]
+
+    @contextlib.asynccontextmanager
+    async def _session(org: str) -> Any:
+        yield _NoDb()
+
+    async def _list_all(db: Any, org: str) -> list[Any]:
+        return list(conns)
+
+    async def _none(*a: Any, **k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(mod, "tenant_session", _session)
+    monkeypatch.setattr(store, "list_all", _list_all)
+    monkeypatch.setattr(mod, "_mcp_rows", _none)
+    monkeypatch.setattr(mod, "_key_names", _none)
+    rows, _ = await mod.build_rows("00000000-0000-0000-0000-000000000001",
+                                   _user("admin:members:read"))
+    by_id = {r.id.rsplit(":", 1)[1]: r for r in rows}
+    assert (by_id["full"].attention, by_id["full"].reasons) == ("none", [])
+    assert (by_id["two"].attention, by_id["two"].reasons) == ("more_access", ["missing_scope"])
+    assert by_id["two"].missing["scopes"] == [{"id": _ZB_CONTACTS, "title": "Contacts"}]
+    assert by_id["two"].status == "needs_reconnect", "status stays as it was (R6)"
+    assert (by_id["gone"].attention, by_id["gone"].reasons) == ("disconnected", ["disconnected"])
+    assert (by_id["dead"].attention, by_id["dead"].reasons) == ("reconnect", ["token_refused"])
+    assert (by_id["lost"].attention, by_id["lost"].reasons) == (
+        "reconnect", ["template_unavailable"])
+    assert (by_id["lost"].status, by_id["lost"].last_error) == ("error", "template_unavailable")
+    crm = by_id["crm"]
+    assert (crm.attention, crm.reasons, crm.missing) == (None, [], _EMPTY)
+    dumped = json.dumps([r.model_dump() for r in rows])
+    assert "finishing" not in dumped and "choices" not in dumped
+    assert _SECRET not in dumped and _SECRET[:8] not in dumped
