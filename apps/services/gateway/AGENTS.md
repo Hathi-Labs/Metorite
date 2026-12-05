@@ -301,12 +301,20 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - The door binds the org of the row (`bind_tenant`) for the time of the handler, so a CRM helper that reads `current_tenant()` sees it. A handler RETURNS its answer. A raise becomes the flat 404 and rolls the transaction back.
    - `_door_for_token` is the one unbound read (`H2_TENANT_DISCOVERY_SITES`). The table keeps only the SHA-256 of a token.
    - The door reads no cookie. `finish` strips each `Set-Cookie` and sets `Cache-Control: no-store`. A handler gets no headers.
-   - While `PUBLIC_DOOR_ORGS` is empty, the door gives the flat 404 with no lookup.
+   - While `PUBLIC_DOOR_ORGS` is empty, every kind gives the flat 404, except the kinds of `FLAG_EXEMPT_KINDS`. The lookup runs first, because only the row names the kind (CRM-FORMS S13a, B7).
    - The Origin of the serving host always passes. `allowed_origins` decides only for other origins, and `null` fails against a list.
    - `X-Real-IP` counts only from a loopback peer or a peer in `PUBLIC_DOOR_TRUSTED_PROXIES` (empty by default). Uvicorn listens on `0.0.0.0` on Hostinger.
    - The limiter is `acb_common.door_limiter`. It counts IPv6 by its /64 and an IPv4-mapped address as IPv4.
-   - Only `public_door.py` runs SQL on `public_doors`. `create_door`, `rotate_door`, `close_door` and `set_door_origins` take the caller's `tenant_session`, and the caller commits (CRM-FORMS S2). A rotate writes a new hash, so the old token gives the flat 404 at once.
+   - Only `public_door.py` runs SQL on `public_doors`. `create_door`, `rotate_door`, `close_door`, `set_door_origins` and `standing_door` take the caller's `tenant_session`. The caller commits (CRM-FORMS S2). A rotate writes a new hash, so the old token gives the flat 404 at once.
    - Fences: `test_public_door.py`, `test_public_door_r8.py` (R8), `test_default_deny_auth.py`, `test_crm_forms_r8.py` (R8).
+5d1a. mail_suppression.py and mail_optout.py -- **The suppression gate and the opt-out door** (CRM-FORMS S13a, task 5348, `crm_conversational.md` "S13 build notes" B5 to B7, migration 633). It sends no mail.
+   - `mail_suppression.py` is the ONE gate of every unattended or bulk send to an outside person. A member's own reply never calls it. Do not add a second list or a second check.
+   - It keeps the SHA-256 of `mail-suppression:v1:<org>:<address>`, never the address (FX-70). The tables `mail_suppressions` and `mail_optout_links` have no `crm_` name and no member column. So the CRM start over and the purge of a member keep them. Only an org purge removes a row.
+   - `mint_optout_link` gives `<forms base>/f/<token>?u=<u>`. The token is the standing `mail_optout` door of the org (`public_door.standing_door`, `ref_id` the org id). `u` is 256 random bits, and only its hash is kept.
+   - `mail_optout.py` is the surface of the kind. GET shows one button and changes nothing, because a scanner follows links. POST suppresses at once and ignores the body. Only a known `u` gets the done page. A missing, cut or unknown `u` gets the page "This link is not complete". A refusal of the door gives the HTML `error_page` of the kind, never JSON.
+   - 🔴 The kind is in `public_door.FLAG_EXEMPT_KINDS`. It reads no `PUBLIC_DOOR_ORGS` and no `CRM_FORMS_*` flag, so a link works when the forms are off. A rotate and a close never touch its door.
+   - `routes/public_door.py` imports `mail_optout`, so each process that serves the door registers the kind.
+   - Fences: `test_crm_suppression.py` (R8, and the static list of callers), `test_public_door.py`.
 5d2. form_targets.py -- **The registry of form targets** (CRM-FORMS S2, task 4936, `crm_conversational.md` CRM-M10).
    - A module registers each target of a web form as one `FormTarget`: `target_id`, `fields`, `dedupe_keys`, `owner_rule`, `create` and `publish_ready`. Do not add a second list of targets.
    - `routes/crm/form_targets.py` registers `lead` and `deal`. S3 gives `lead` its `create` (`routes/crm/form_lead.py`). Set it where `LEAD` is built, because the dataclass `FormTarget` has `frozen=True`. Only `lead` is `publish_ready`, so a deal form gives 422 `target_not_ready` until S7.

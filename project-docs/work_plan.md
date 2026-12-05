@@ -7284,6 +7284,20 @@ and one thing that cannot be written until a second person exists.
 
 ### 6.1 The acts themselves
 
+> **CRM-FORMS S13 — the thank-you mail of a web form (tasks 5348 to 5351).**
+> Two acts stay the owner's in every window (CLAUDE.md §3a rule 3). The
+> `enforcement-flip` grant does not open them.
+
+> 1. A value of `CRM_FORMS_MAIL_ORGS` on any box. The flag is in
+>    `OWNER_ONLY_FLAGS`, and `scripts/flag_flip.py` refuses it without an
+>    owner answer.
+> 2. The first real send to a person outside the org.
+
+> A lawyer reads the mail footer and the opt-out words before the first real
+> send (D175.4). The opt-out door `mail_optout` is not a gate. It reads no
+> flag, so the opt-out link of a mail works at all times.
+> `specs/crm_conversational.md` "S13 build notes" owns the rest.
+
 > **WS-29 / MT-0c-2 — un-parking the WS-3 T2 container tier.** Still OWNER-GATE, and
 > **still parked** — narrowed by **D16** (2026-08-08). `saas_multitenancy.md` §0.9.3's
 > *conditions* (no raw-SQL tool; no agent-reachable `app.tenant_id` write) are satisfied
