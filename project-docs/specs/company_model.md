@@ -1,8 +1,8 @@
 # The company model: one ontology of each company, built with its members, used by every AI surface
 
-> **Product:** Metorite · **Workstream:** WS-ONT · **Updated:** 2026-12-05 · **Owner:** vjvarada
+> **Product:** Metorite · **Workstream:** WS-ONT · **Updated:** 2026-12-06 · **Owner:** vjvarada
 
-> **Status: ACTIVE (D257, 2026-12-05), accepted by inference.** In chat, the owner wrote "okay, set up the plan on Metorite" as the answer to the plan of task 5296. The agent metorite-78 read that as a yes to the seven recommendations O-1 to O-7. The owner confirms or changes each point on epic task 5304. No build row starts before that answer.
+> **Status: ACTIVE (D257). The owner confirmed it in chat on 2026-12-06.** The owner first answered the plan of task 5296 with "okay, set up the plan on Metorite". Then the owner wrote "confirm all seven, go ahead". That confirms the seven recommendations O-1 to O-7. The answer is recorded on epic task 5304.
 
 > **Built:** nothing yet. ONT-0 (task 5311) writes this spec.
 
@@ -109,7 +109,9 @@ Each part carries its basis (pack, website, data, or a named member), a confiden
 2. **Pack types, as data.** An industry pack adds types such as item, supplier, purchase order and BOM. A pack type names the core type it is a kind of, or none. A Supplier is a kind of company. A Work order is a kind of task.
 3. **Company types, certified.** A company adds its own type, such as "Site" or "Dealer". A person certifies it. A rule or a detector that needs a type it does not know skips the record.
 
-**SEM-20 v1** maps a source to the core types and to the types of the pack that the admin chose. It does not read company types. A company type exists only after a certify (ONT-1g), and ONT-1g waits on SEM-21 and SEM-20. ONT-5b adds the certified company types to the map. A table that fits no type stays unmapped, and its gap becomes a question (§4.3).
+**SEM-20 v1** maps a source to the core types and to the types of the pack that the admin chose. It does not read company types. A company type exists only after a certify (ONT-1g), and ONT-1g waits on SEM-21 and SEM-20. ONT-5b adds the certified company types to the map.
+
+With no pack chosen, SEM-20 maps to the core types only. When the admin picks a pack (ONT-1f), SEM-20 proposes a new map for each source, and an admin certifies it again (SEM-21). A table that fits no type stays unmapped, and its gap becomes a question (§4.3).
 
 ### 3.4 Bindings
 
@@ -190,7 +192,7 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 1. A certified part outranks a learned one.
 2. For a number (a lead time, a count), the data outranks a claim. The review shows both, and a person picks (HX-6).
 3. A company type outranks a pack type of the same name in that org.
-4. A retired part is never deleted. A record reads with the version of its time (ONT-5d).
+4. A part that leaves the model is archived, and never deleted. A record reads with the version of its time (ONT-5d).
 
 ---
 
@@ -283,7 +285,7 @@ This table answers the owner's ask that other blocks change so that they work wi
 | Actions and the door | Amended: the resource `app://company-model` and a typed `get_entity`. Each new chat tool has its chat-parity row | ONT-3f, ONT-1e |
 | Proposals and approvals | Amended: the waiting kind `company_model_changes`, one row for each batch | ONT-1g |
 | Signals and delivery | Amended: pack patterns are finding kinds, `ENTITY_TYPES` takes company types, and a My Day card for each holder | ONT-4b, ONT-2d |
-| Connections | Amended: SEM-20 maps a source to company types | SEM-20 (task 4186) |
+| Connections | Amended: SEM-20 v1 maps a source to core and pack types. ONT-5b adds company types | SEM-20 (task 4186), ONT-5b |
 | Machines and accounts | No change | none |
 | Import and mapping | Amended: the plan step asks "is this the same as your <type>?" | ONT-3e |
 | AI calls and credits | Amended: new usage names for the seed and the interview, each under one budget key | ONT-1d, ONT-2b |
@@ -375,7 +377,7 @@ Code computes each one in `compute_run`, with no model. Each forecast kind runs 
 
 1. Proposal first. Nothing changes the certified model in silence (D235.4).
 2. The impact check runs before each certify (ONT-5c).
-3. Each version has a valid-from date. A part retires and is never deleted (ONT-5d).
+3. Each version has a valid-from date. A part that leaves the model is archived, and never deleted (ONT-5d).
 4. One change log in plain words, on the one change-record shape (ONT-2f).
 
 ---
@@ -395,7 +397,7 @@ ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 | Row | Task | Outcome | Tier · gate | Flag | Fence (R7) | Depends on |
 |---|---|---|---|---|---|---|
 | ONT-0 | 5311 | This spec, its INDEX row, D257, the research note, the cohesion-map rows, the pointer lines | LOW docs · AGENT-SAFE · spec-auditor | none | `test_index_completeness.py`, `test_decision_ids.py`, `test_cohesion_map.py`, and ste-lint on the added lines | none |
-| ONT-1a | 5312 | Core, pack and company types in `company_types.py`, with one validator (§3.3) | STANDARD · AGENT-SAFE | none | `test_company_types.py` (new) | ONT-0, CI rungs 1, 2, 4 |
+| ONT-1a | 5312 | The core types in `company_types.py`, and one validator for core, pack and company types (§3.3) | STANDARD · AGENT-SAFE | none | `test_company_types.py` (new) | ONT-0, CI rungs 1, 2, 4 |
 | ONT-1b | 5313 | The store `company_models` and its one writer (§3.5) | HIGH (migration, tenancy) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_store_r8.py` (new) | ONT-1a |
 | ONT-1c | 5314 | The Manufacturer pack as data (§3.6) | STANDARD · AGENT-SAFE | none | `test_company_packs.py` (new) | ONT-1a |
 | ONT-1d | 5315 | The seed job `company_model.seed` (§4.1) | HIGH (model calls, credits) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_seed_r8.py` (new) | ONT-1b, ONT-1c, SEM-20 |
@@ -405,7 +407,7 @@ ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 
 **Rows of other specs inside ONT Rung 1.** SEM-16 (task 3746), SEM-20 (task 4186) and SEM-21 (task 4187) keep their rows in `semantic_model.md` and their tasks. Their own blockers come with them, and the board links each one:
 
-- SEM-20 waits on SEM-19 (task 4185), which needs a design section first, and on ONT-1a (task 5312) for the core list. SEM-20 v1 maps to core and pack types only (§3.3).
+- SEM-20 waits on SEM-19 (task 4185), which needs a design section first. It also waits on ONT-1a (task 5312) for the core list and on ONT-1c (task 5314) for the pack data. SEM-20 v1 maps to core and pack types only (§3.3).
 - SEM-16 waits on SEM-13 (task 3743), CSY-9 (task 3409) and the repair task 4573.
 - SEM-21 waits on SEM-16 and SEM-20, and it blocks ONT-1g.
 
@@ -452,7 +454,7 @@ So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source sto
 | ONT-5a | 5338 | The design section of rung 5 in §11 | LOW docs · spec-auditor | the Rung 4 demo |
 | ONT-5b | 5339 | Drift, company events, "still true?" questions, and the certified company types in the source map of SEM-20 | STANDARD · dark | ONT-5a, ONT-2d |
 | ONT-5c | 5340 | The impact check at company level | HIGH · dark | ONT-5a, SEM-HX2 |
-| ONT-5d | 5341 | Versions in time, retire and never delete | HIGH (possibly a migration) · dark | ONT-5a, ONT-1b |
+| ONT-5d | 5341 | Versions in time, archive and never delete | HIGH (possibly a migration) · dark | ONT-5a, ONT-1b |
 | ONT-5e | 5342 | Coverage gaps as setup items | STANDARD · dark | ONT-5a, ONT-2a |
 
 ### 9.6 ONT Rung 6: forecasts and opportunities (demo task 5310)
@@ -510,7 +512,7 @@ Not written.
 
 ### 12.1 D257: the seven answers of 2026-12-05
 
-`work_plan.md` §3 records D257. The owner's answer was "okay, set up the plan", read as a yes to all seven. The owner confirms on epic task 5304. In short:
+`work_plan.md` §3 records D257. The owner confirmed all seven in chat on 2026-12-06 ("confirm all seven, go ahead"). The answer is recorded on epic task 5304. In short:
 
 | Id | The answer |
 |---|---|
@@ -534,6 +536,7 @@ Not written.
 | Id | Question or gate | Recommended default |
 |---|---|---|
 | ONT-Q1 | The hit-rate floor of a forecast kind before it goes live | 70% |
+| Closed | The owner confirms D257 (O-1 to O-7) before ONT-1a | Confirmed in chat on 2026-12-06, recorded on task 5304 |
 | Gate | The nav entry of the model view (owner preview, D145) | at ONT-1f |
 | Gate | The Studio store change of ONT-3e (shared seam) | at ONT-3e |
 | Gate | The `compute:` flip (KG-25) and the `compute_run` production flip | at ONT-3d, ONT-6c |
@@ -556,6 +559,10 @@ Not written.
 ```bash
 # ONT-0 (this spec). pr-check runs them. A skip is not a pass.
 uv run pytest tests/unit/test_index_completeness.py tests/unit/test_decision_ids.py tests/unit/test_cohesion_map.py -q
+
+# ONT-0 ste-lint: the two new files whole, then the added lines of the changed files
+node .claude/hooks/ste-lint.mjs project-docs/specs/company_model.md project-docs/research/company_ontology_2026-12.md
+git diff origin/main...HEAD -U0 -- project-docs ':!project-docs/specs/company_model.md' ':!project-docs/research/company_ontology_2026-12.md' | grep '^+[^+]' | cut -c2- | node .claude/hooks/ste-lint.mjs --text --tier strict
 
 # ONT-1a, ONT-1c (hermetic)
 uv run pytest tests/unit/test_company_types.py tests/unit/test_company_packs.py -q
