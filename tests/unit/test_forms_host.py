@@ -1,4 +1,4 @@
-"""CRM-FORMS S5 A (task 4938): the forms host of the brand, and the local host.
+"""CRM-FORMS S5 (task 4938): the forms host of the brand, the local host and the Caddy sites.
 
 Spec: ``project-docs/specs/crm_conversational.md`` "CRM-M10. Forms", the
 "S5 build notes". Code: ``acb_common/brand.py`` (``forms_host``,
@@ -17,6 +17,11 @@ Fences (R7):
    session secret that the fill token accepts. The secret comes from the
    random token of the stack, and the repo holds no value of it. Mutation:
    drop the secret line. The ``ft`` test fails.
+4. S5 B: the forms site of ``deploy/hostinger/caddy/Caddyfile`` and of
+   ``deploy/gcp/caddy/Caddyfile.template`` sends only ``/f/<token>`` to the
+   gateway, strips the cookie, ``Authorization`` and each identity header of
+   the api site, and strips ``Set-Cookie``. Mutation: drop a strip line. The
+   pin of the site fails.
 """
 from __future__ import annotations
 
@@ -189,3 +194,107 @@ def test_the_fill_token_takes_the_local_secret(tmp_path, monkeypatch):
     ft = public_form.issue_ft("door-1", now=1_800_000_000.0)
     assert ft
     assert public_form.check_ft("door-1", ft, now=1_800_000_010.0) is None
+
+
+# ── 4. The Caddy sites (S5 B) ───────────────────────────────────────────────
+# Spec: the "S5 build notes", part B, rules 1 to 4. Mutation: drop one strip
+# line, or widen the matcher, or remove the catch-all 404. The pin of the
+# site lines fails.
+
+CADDY_PROD = ROOT / "deploy" / "hostinger" / "caddy" / "Caddyfile"
+CADDY_GCP = ROOT / "deploy" / "gcp" / "caddy" / "Caddyfile.template"
+CADDY_STAGING = ROOT / "deploy" / "hostinger" / "caddy" / "Caddyfile.staging"
+
+# The site lines, comments and blanks dropped, whitespace folded.
+FORMS_SITE = [
+    "@notform not path_regexp ^/f/[^/]",
+    "respond @notform 404",
+    "encode zstd gzip",
+    "reverse_proxy 127.0.0.1:8080 {",
+    "header_up X-Real-IP {remote_host}",
+    "header_up -Cookie",
+    "header_up -Authorization",
+    "header_up -X-User-Email",
+    "header_up -X-User-Role",
+    "header_up -X-Actor-Via",
+    "header_up -X-Agent-Connection",
+    "header_up -X-Agent-Timestamp",
+    "header_up -X-Agent-Signature",
+    "header_down -Set-Cookie",
+    "lb_try_duration 30s",
+    "lb_try_interval 250ms",
+    "}",
+]
+
+
+def _caddy_site(path: Path, host: str) -> list[str]:
+    """The lines of one top-level site block, comments and blanks dropped."""
+    out: list[str] = []
+    depth = 0
+    inside = False
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = " ".join(re.split(r"(?:^|\s)#", raw, maxsplit=1)[0].split())
+        if not line:
+            continue
+        if depth == 0 and line == f"{host} {{":
+            inside, depth = True, 1
+            continue
+        depth += line.count("{") - line.count("}")
+        if inside:
+            if depth == 0:
+                return out
+            out.append(line)
+    raise AssertionError(f"{path.name} has no site {host}")
+
+
+def _proxy_strips(lines: list[str]) -> set[str]:
+    return {ln.split("-", 1)[1] for ln in lines if ln.startswith("header_up -")}
+
+
+def test_the_production_forms_site_holds_the_pinned_lines():
+    assert BRANDS["metorite"].forms_host == "forms.metorite.com"
+    assert _caddy_site(CADDY_PROD, "forms.metorite.com") == FORMS_SITE
+
+
+def test_the_gcp_forms_site_is_the_same_site_on_its_own_host():
+    assert BRANDS["aroh"].forms_host.split(".", 1)[0] == "forms"
+    assert _caddy_site(CADDY_GCP, "forms.{{BASE}}") == ["{{TLS}}", *FORMS_SITE]
+
+
+def test_the_forms_site_strips_every_identity_header_of_the_api_site():
+    """Rule 2. A new strip on the api site must reach the forms site too."""
+    for path, host in ((CADDY_PROD, "api.metorite.com"), (CADDY_GCP, "api.{{BASE}}")):
+        api = _proxy_strips(_caddy_site(path, host))
+        assert api, host
+        assert api | {"Cookie", "Authorization"} == _proxy_strips(FORMS_SITE)
+
+
+def test_only_the_form_paths_reach_the_gateway():
+    """Rule 1. Every path that is not /f/<token> gets 404 before the proxy.
+
+    The live check (2026-12-04, caddy 2.11.4, a stub upstream) gave 404 for
+    /, /health, /f/, /F/abc, /f/../health, /f/%2e%2e/health, /f/..%2fhealth
+    and //f/../health, and the stub saw none of them.
+    """
+    site = FORMS_SITE
+    assert [ln for ln in site if ln.startswith("reverse_proxy")] == ["reverse_proxy 127.0.0.1:8080 {"]
+    assert site.index("respond @notform 404") < site.index("reverse_proxy 127.0.0.1:8080 {")
+    # Caddy's `path` matcher ignores case. `path_regexp` holds the case, and
+    # it refuses /f/ with no token.
+    pattern = re.compile(site[0].rsplit(" ", 1)[1])
+    for good in ("/f/abc", "/f/embed.js"):
+        assert pattern.search(good), good
+    for bad in ("/F/abc", "/f/", "/f", "/health", "/x/f/abc"):
+        assert not pattern.search(bad), bad
+
+
+def test_the_staging_caddyfile_has_no_forms_site():
+    assert "forms." not in CADDY_STAGING.read_text(encoding="utf-8")
+
+
+def test_the_gcp_stack_sets_its_own_forms_address():
+    """Rule 4. The test VM gives its own forms host, not the brand host."""
+    env = (ROOT / "deploy" / "gcp" / "env" / "app.env.template").read_text(encoding="utf-8")
+    assert re.search(r"^FORMS_PUBLIC_BASE_URL=\{\{var:FORMS_URL\}\}$", env, re.M)
+    render = (ROOT / "deploy" / "gcp" / "render_env.sh").read_text(encoding="utf-8")
+    assert '  [FORMS_URL]="https://forms.$base"' in render.splitlines()

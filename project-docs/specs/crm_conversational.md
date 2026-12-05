@@ -19,7 +19,7 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 The door gives one static HTML 404 page to a page read. The CRM agent fences the text of a form record, a note and a task (FX-62). Do not flip `CRM_FORMS_ORGS` for a real site before S4 and S5 merge.
 
-**Task 4938 (CRM-FORMS slice S5 part A) is built (2026-12-04, in review, no migration, no flag).** It adds `forms_host` to the brand table, the setting `FORMS_PUBLIC_BASE_URL` and the one reader `brand.forms_base_url()`. The local stack serves the forms on its gateway port with a local session secret. Part B, the Caddy sites, waits for the owner's `CADDY-AUTH-APPROVED` line. See "S5 build notes".
+**Task 4938 (CRM-FORMS slice S5 part A) is built (2026-12-04, in review, no migration, no flag).** It adds `forms_host` to the brand table, the setting `FORMS_PUBLIC_BASE_URL` and the one reader `brand.forms_base_url()`. The local stack serves the forms on its gateway port with a local session secret. Part B, the Caddy sites, is built (2026-12-04, task 4938, no migration). It cannot merge until the owner adds its `CADDY-AUTH-APPROVED` line. See "S5 build notes".
 
 Verified against code on 2026-11-02 at `main` `930839f2e`. The research notes are the comment "Research notes, 2026-11-02" on Metorite epic #477. They were made at `fc1b5edb6`.
 
@@ -863,6 +863,10 @@ These rules split slice S5 into two pull requests. They win over the text above 
 
 **Done when (S5 A).** `brand.py` and both `brand.ts` copies hold `forms_host` for both brands. `forms_base_url()` gives the override, the brand host or `""`. A local post of a published form through the gateway makes a lead, and does not answer `too_fast`. `tests/unit/test_forms_host.py` passes and is in `tests/fences.json`.
 
+**S5 B as built (2026-12-04).** The forms site is `forms.metorite.com` in `deploy/hostinger/caddy/Caddyfile` and `forms.{{BASE}}` in `deploy/gcp/caddy/Caddyfile.template`. Each site uses the one-line matcher `@notform not path_regexp ^/f/[^/]` and `respond @notform 404`, as the api site does for `/internal/*`. The regexp keeps the case and reads the cleaned, decoded path. A live check with Caddy 2.11.4 and a stub upstream gave 404 for `/f/../health`, `/f/%2e%2e/health`, `/f/..%2fhealth` and `/F/abc`. The stub saw none of them. The GCP render sets `FORMS_PUBLIC_BASE_URL` to `https://forms.<base>`. On aroh-prod that is `forms.aroh.si`, and it needs a DNS record before it serves. `Caddyfile.staging` has no forms site.
+
+**Owner steps for S5 B.** (1) Add the `CADDY-AUTH-APPROVED` line that `tests/unit/test_caddy_auth_gate.py` prints. (2) Merge, and the next release installs the site. `forms.metorite.com` resolves already, so the release gets its certificate. (3) For Aroh, confirm the name `forms.aroh.si`, then add its DNS record to the static IP.
+
 **Done when (S5 B).** The owner's line covers the new Caddyfile. A request to the forms host for a path outside `/f/` gets 404. A request to `/f/<token>` reaches the gateway with no cookie, no `Authorization` and no identity header.
 
 **Demo of S5 A.** On the local stack, a visitor opens `http://localhost:<gateway port>/f/<token>`, sends the form, and the lead shows in the CRM.
@@ -878,7 +882,7 @@ These rules split slice S5 into two pull requests. They win over the text above 
 | S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits (see S3 build notes). BUILT 2026-12-04, in review, no migration |
 | S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6) |
-| S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
+| S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B BUILT 2026-12-04, waits for the owner's `CADDY-AUTH-APPROVED` line |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG |
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |

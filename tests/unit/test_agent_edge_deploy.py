@@ -13,7 +13,8 @@ These tests read the repo, never the box. They hold four things:
    against a stub ``systemctl`` and ``sudo``. A unit that is not enabled stays
    off. The BO-23 unit loop installs the file and enables no service.
 4. The Caddyfile: the site ``mcp.metorite.com`` with its body cap, and the six
-   ``header_up -X-...`` strips on ``api.metorite.com``.
+   ``header_up -X-...`` strips on ``api.metorite.com`` and on the forms site,
+   which also proxies to the gateway.
 
 ``tests/unit/test_caddy_auth_gate.py`` is the owner gate of the Caddy half
 (gate (a)). This file proves the shape. That file proves the owner saw it.
@@ -566,10 +567,23 @@ def test_the_api_site_strips_each_identity_header(header: str) -> None:
 
 
 def test_the_strips_sit_in_the_proxy_to_the_gateway_only() -> None:
-    """A strip outside the gateway's reverse_proxy block protects nothing."""
-    text = _read(CADDYFILE)
+    """A strip outside the gateway's reverse_proxy block protects nothing.
+
+    Each block that proxies to the gateway holds each strip once: the api site,
+    and the forms site of CRM-FORMS S5 B (task 4938). No strip sits outside
+    those blocks.
+    """
+    lines = [re.split(r"(?:^|\s)#", raw, maxsplit=1)[0].strip() for raw in _read(CADDYFILE).splitlines()]
+    blocks: list[list[str]] = []
+    for i, line in enumerate(lines):
+        if line == "reverse_proxy 127.0.0.1:8080 {":
+            end = lines.index("}", i)
+            blocks.append(lines[i + 1:end])
+    assert len(blocks) == 2, "the api site and the forms site proxy to the gateway"
     for header in STRIPS:
-        assert len(re.findall(rf"^\s*header_up -{header}\s*$", text, re.MULTILINE)) == 1, header
+        strip = f"header_up -{header}"
+        assert all(b.count(strip) == 1 for b in blocks), header
+        assert lines.count(strip) == len(blocks), header
 
 
 def test_the_h303_check_counts_three_or_more() -> None:

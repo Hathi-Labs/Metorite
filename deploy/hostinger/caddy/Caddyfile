@@ -65,6 +65,38 @@ api.metorite.com {
 	}
 }
 
+# --- Public forms (CRM-FORMS S5 B, task 4938) ---
+# crm_conversational.md "S5 build notes", part B. The wildcard *.metorite.com
+# record already sends this host to the box. A visitor here is anonymous, so
+# the site sends ONLY /f/* to the gateway, and every other path gets 404.
+# Upstream, the site removes the cookie, the Authorization header and the six
+# identity headers of the api site. Downstream, it removes Set-Cookie, so no
+# answer here can set a cookie on the forms host (D246.4).
+# The gateway's own public door caps the body (16 KiB), so no request_body.
+# Fence: tests/unit/test_forms_host.py (section 4).
+forms.metorite.com {
+	# Only /f/<token> passes. `path_regexp` keeps the case, and it matches the
+	# cleaned, decoded path, so /F/, /f/../health and %2e%2e get 404. One line,
+	# so tests/unit/test_caddy_auth_gate.py hashes it.
+	@notform not path_regexp ^/f/[^/]
+	respond @notform 404
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up -Cookie
+		header_up -Authorization
+		header_up -X-User-Email
+		header_up -X-User-Role
+		header_up -X-Actor-Via
+		header_up -X-Agent-Connection
+		header_up -X-Agent-Timestamp
+		header_up -X-Agent-Signature
+		header_down -Set-Cookie
+		lb_try_duration 30s
+		lb_try_interval 250ms
+	}
+}
+
 # --- MCP edge for outside agents (WS-55 EA-10b) ---
 # external_agent_access.md §15.3. The wildcard *.metorite.com record already
 # sends this host to the box. 6MiB is 6291456 bytes, the edge's own cap of
