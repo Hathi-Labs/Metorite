@@ -3,7 +3,8 @@
  *
  * The rule of this screen: the member sees ALL of the text that they approve.
  * So the description draws whole, on the page, with no height limit and no
- * scroll box of its own. Approve sits BELOW the text, the hints and the notes,
+ * scroll box of its own. B1b-6 S3: the title and both schemas show too. A
+ * schema can be 32 KB, so each one scrolls inside a bounded box. Approve sits BELOW the text, the hints and the notes,
  * so a member passes all of it before they reach the button. The confirm
  * dialog then holds only the names.
  *
@@ -18,7 +19,7 @@ import { PageHeader } from "@/components/PageHeader";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import {
-  CHANGED_UNDER, SHOW_NEW, WAIT_TO_APPROVE, clip, descriptionNotes, hintWords, shownDescription, stateWords, type McpTool,
+  CHANGED_UNDER, SHOW_NEW, WAIT_TO_APPROVE, clip, descriptionNotes, hintWords, shownDescription, stateWords, whyNotApprovable, NO_INPUT_SCHEMA, NO_OUTPUT_SCHEMA, NO_TITLE, schemaNote, type McpTool,
 } from "@/lib/studio/mcpToolsModel";
 
 export function ToolDetail({ tool, mayApprove, changed, waiting, onApprove, onShowNew }: {
@@ -32,6 +33,7 @@ export function ToolDetail({ tool, mayApprove, changed, waiting, onApprove, onSh
   /** The member asks to read the new text. */
   onShowNew: () => void;
 }) {
+  const why = whyNotApprovable(tool);
   return (
     <section aria-label="The tool to read" className="flex flex-col gap-3 p-3 sm:p-4">
       <PageHeader wrapTitle title={tool.tool} subtitle={`Server ${clip(tool.server, 60)}`} />
@@ -50,17 +52,42 @@ export function ToolDetail({ tool, mayApprove, changed, waiting, onApprove, onSh
         <p key={n} className="break-words text-xs text-muted-foreground">{n}</p>
       ))}
       <div className="flex flex-col gap-1">
+        <h3 className="text-xs font-bold text-foreground">The title</h3>
+        <p dir="ltr" className="whitespace-pre-wrap break-words text-xs text-foreground [unicode-bidi:isolate]">{tool.title ? tool.title : NO_TITLE}</p>
+      </div>
+      <div className="flex flex-col gap-1">
         <h3 className="text-xs font-bold text-foreground">The text of the tool</h3>
         <pre dir="ltr" className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [unicode-bidi:isolate] rounded-md border border-border bg-secondary/50 p-2 text-xs text-foreground">
           {shownDescription(tool)}
         </pre>
       </div>
-      {mayApprove && !changed ? (
+      <Schema heading="The input schema" text={tool.inputSchema} none={NO_INPUT_SCHEMA} />
+      <Schema heading="The output schema" text={tool.outputSchema} none={NO_OUTPUT_SCHEMA} />
+      {why ? <p role="status" className="break-words text-xs text-destructive">{why}</p> : null}
+      {mayApprove && !changed && !why ? (
         <div className="flex flex-col items-start gap-1">
           <Button variant="primary" size="sm" icon="Check" disabled={waiting} onClick={onApprove}>Approve</Button>
           {waiting ? <p className="text-xs text-muted-foreground">{WAIT_TO_APPROVE}</p> : null}
         </div>
       ) : null}
     </section>
+  );
+}
+
+/** One schema as pretty JSON, plain text. It scrolls inside a bounded box, so 32 KB never pushes Approve out of reach. */
+function Schema({ heading, text, none }: { heading: string; text: string | null; none: string }) {
+  const note = schemaNote(text);
+  return (
+    <div className="flex flex-col gap-1">
+      <h3 className="text-xs font-bold text-foreground">{heading}</h3>
+      {text === null ? (
+        <p className="text-xs text-muted-foreground">{none}</p>
+      ) : (
+        <pre dir="ltr" tabIndex={0} aria-label={heading} className="max-h-64 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] [unicode-bidi:isolate] rounded-md border border-border bg-secondary/50 p-2 font-mono text-xs text-foreground">
+          {text}
+        </pre>
+      )}
+      {note !== null ? <p className="text-xs text-muted-foreground">{note}</p> : null}
+    </div>
   );
 }

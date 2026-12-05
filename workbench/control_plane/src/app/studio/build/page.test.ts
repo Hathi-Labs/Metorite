@@ -274,11 +274,41 @@ describe("/studio/build", () => {
     expect(tab).toMatch(/icon="Eraser" disabled=\{saving \|\|/);
     expect(tab).not.toMatch(/icon="Eraser" disabled=\{locked/);
   });
-  it("sends a file path or text nowhere but the one PUT of draftFiles.ts (G8c)", () => {
+  it("sends a file path or text nowhere but the two PUTs of draftFiles.ts (G8c, G16c-2)", () => {
     const lib = (f: string) => readFileSync(new URL(`../../../lib/studio/${f}`, here), "utf8");
     const calls = lib("draftFiles.ts");
-    expect(calls.match(/method:\s*["'](?:POST|PUT|PATCH|DELETE)["']/g)).toEqual(['method: "PUT"']);
+    // Two writes, and no third. The first is the save of the whole map (G8c), with `?based_on=`.
+    expect(calls.match(/method:\s*["'](?:POST|PUT|PATCH|DELETE)["']/g)).toEqual(['method: "PUT"', 'method: "PUT"']);
     expect(calls).toContain("?based_on=");
+    const save = calls.slice(calls.indexOf("export async function saveFiles("), calls.indexOf("export function filesAsk("));
+    expect(save.match(/method:/g)).toHaveLength(1);
+    // The second is the compile result of one draft screen (G16c-2, `sendScreenCheck`), to
+    // `/files/check` of the same package and nowhere else. It sends no file map. Its body is a
+    // `CheckBody` from `checkBody` of `draftScreens.ts`: based_on, entry, compiler, runtime, ok and
+    // errors. ⚠️ The error lines of a compile can quote pieces of file text, such as the code near
+    // an error. `checkBody` strips hidden characters and caps them at 20 lines of 300 code points.
+    // The gateway keeps them only for the owner, in the tenant Redis, for 7200 s.
+    const sender = calls.slice(calls.indexOf("export async function sendScreenCheck("), calls.indexOf("export type SaveFilesResult"));
+    expect(sender).toMatch(/^export async function sendScreenCheck\(pkg: string, body: CheckBody, /);
+    expect(sender).toMatch(/fetchImpl\(`\/api\/studio\/packages\/\$\{encodeURIComponent\(pkg\)\}\/files\/check`, \{\s*method: "PUT"/);
+    expect(sender.match(/method:/g)).toHaveLength(1);
+    expect(sender.match(/fetchImpl\(/g)).toHaveLength(1);
+    expect(sender).toContain("body: JSON.stringify(body)");
+    // The one caller is the screen preview, and it sends only a body that `checkBody` made.
+    // The sweep reads every source file, so a caller in a new file turns this red. It counts the name,
+    // not the call, so an import under a second name turns it red too.
+    const src = new URL("../../../", here);
+    const users = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .map((f) => f.replaceAll("\\", "/"))
+      .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && f !== "lib/studio/draftFiles.ts")
+      .filter((f) => {
+        const code = readFileSync(new URL(f, src), "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+        return /\bsendScreenCheck\b/.test(code);
+      });
+    expect(users).toEqual(["app/studio/screen-preview/page.tsx"]);
+    const preview = readFileSync(new URL("../screen-preview/page.tsx", here), "utf8");
+    expect(preview.match(/sendScreenCheck\(/g)).toHaveLength(1);
+    expect(preview).toMatch(/const body = checkBody\(outcome\.entry, basedOn, outcome\);/);
     for (const f of ["useDraftFiles.ts", "draftFilesState.ts", "filePaths.ts"]) expect(lib(f)).not.toMatch(/\bfetch\(|XMLHttpRequest|sendBeacon|localStorage|sessionStorage/);
     expect(lib("useDraftFiles.ts")).toContain("useLeaveGuard(dirty");
     // No token and no secret in the client state.

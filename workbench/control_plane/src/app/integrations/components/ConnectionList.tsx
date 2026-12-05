@@ -9,6 +9,7 @@
 
 import type { ReactNode } from "react";
 
+import { providerLabel } from "../lib/providerLabel";
 import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import { SkeletonRows } from "@/components/ui/Skeleton";
@@ -142,7 +143,7 @@ export default function ConnectionList({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-foreground">{rowLabel(row)}</span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {row.provider} · {APP_LABEL[row.owning_app]} · {scopeLabel(row)}
+                    {providerLabel(row.provider)} · {APP_LABEL[row.owning_app]} · {scopeLabel(row)}
                   </span>
                   {actsAs ? (
                     <span className="block truncate text-xs text-muted-foreground" data-acts-as="">

@@ -17,6 +17,10 @@
  *
  * MIR-2a: the `api:salesforce` row of an admin shows the Salesforce copy
  * (`SalesforceMirror`). The section draws nothing while its flag is off.
+ *
+ * IN-10a: a registry or MCP row shows "Used by": each app, workflow and skill
+ * that the member may open, the count sentence, and a count of the rest. It
+ * draws nothing new while the used-by route is dark.
  */
 
 import { useState } from "react";
@@ -49,6 +53,7 @@ import {
 import { Textarea } from "@/components/ui/Input";
 
 import { SALESFORCE_PROVIDER, usedBy } from "../lib/apiConnect";
+import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
 import { linkStateLine } from "../lib/connectorLink";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
@@ -142,6 +147,12 @@ export interface SheetBodyProps {
   onConnect?: () => void;
   /** True while the consent starts, before the browser leaves. */
   connecting?: boolean;
+  /**
+   * IN-10a: what uses this connection, from the used-by route. `null` or
+   * absent while the route is dark: the panel shows what it showed before.
+   */
+  users?: ConnectionUsers | null;
+  usersStatus?: UsersStatus;
 }
 
 export function SheetBody({
@@ -161,13 +172,20 @@ export function SheetBody({
   savingDescription,
   onConnect,
   connecting,
+  users,
+  usersStatus,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
   const error = errorMessage(row.last_error) || testStateLine(row);
-  // API-5 (IN-10): an API connection lists what uses it.
-  const uses = usedBy(row);
+  // IN-10a: a registry or MCP row lists what uses it, from the route. While
+  // the route is dark, an API connection keeps its line of API-5.
+  const uses = usersUnknown(row, usersStatus)
+    ? { names: [], line: USERS_UNREAD_LINE }
+    : users && hasUsersList(row)
+      ? usedByView(users)
+      : usedBy(row);
   const fields = [
     { label: "App", value: APP_LABEL[row.owning_app] },
     { label: "Scope", value: scopeLabel(row) },

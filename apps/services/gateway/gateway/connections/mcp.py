@@ -259,6 +259,9 @@ class StoredServer:
     last_test: dict[str, Any] | None = field(default=None, compare=False)
     #: INT-WALK-2: ``provider_meta.consent_id`` of an OAuth row, or empty.
     consent: str = field(default="", compare=False)
+    #: WS-STU I9b-2: the consent of the row, not a secret. The console shows
+    #: it, so an admin can approve this account for an app.
+    consent_id: str = field(default="", compare=False)
 
 
 def provider_for(name: str) -> str:
@@ -380,6 +383,7 @@ def _server(
         organization_id=str(conn.organization_id or ""),
         last_test=_last_test(meta),
         consent=str(meta.get(CONSENT_KEY) or ""),
+        consent_id=str(getattr(conn, "consent_id", None) or ""),
     )
 
 

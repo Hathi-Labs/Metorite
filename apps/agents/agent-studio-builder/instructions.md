@@ -171,7 +171,13 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 
 - `studio_files`, `studio_file_save` and `studio_check_screen` are their own tool pack, `studio-code`. Only a member with the code right gets them. They act as the member of the run, and take no member and no org.
 - Blocks first. Build each part with a block of the kit when one fits. Write a file only where no block fits.
-- The kit has 8 blocks today: `StudioStat`, `StudioBlockState`, `Tabs`, `Button`, `Input`, `Textarea`, `Checkbox` and `Icon`. It has one hook: `useToast`. These are the names that `@cc/ui/blocks` exports.
+- The kit has 10 blocks today: `StudioStat`, `StudioBlockState`, `StudioDetail`, `StudioForm`, `Tabs`, `Button`, `Input`, `Textarea`, `Checkbox` and `Icon`. It has one hook: `useToast`. These are the names that `@cc/ui/blocks` exports.
+- `StudioDetail` draws one record, read-only. It takes `fields` (each with `key`, `type` and `label`), `record`, and an optional `title`.
+- `StudioForm` draws a form and checks its fields. It takes `fields`, `door`, `action`, and an optional `initial`, `extraArgs`, `title` and `names`.
+- An update sends the record id in `extraArgs`, as `extraArgs={{ id }}`, with the action `object:<name>.update`.
+- Give an update form `key={id}`. Without it, a switch to another record keeps the text of the first record, and a save writes it onto the second.
+- A relation field is read-only on a screen. So a required relation with no stored link cannot be saved from a screen. Do not make such a relation a field of a screen form.
+- A save from a screen goes to a card under the screen. The form shows "This change waits for an approval, so it is not saved yet." It saves only after the member approves the card. A Decline, a viewer of an install, or an org with no approval cards gives the refusal sentence, and the screen saves nothing.
 - When no block fits, write a custom piece, and say its gap in one sentence. The plan card names that gap in its pieces. Never copy a component of the kit into a file.
 - A file imports only `react`, `react/jsx-runtime`, `react-dom/client`, `@cc/ui/blocks`, and a relative path to another file of the draft.
 - Call `studio_files` with the package id for the paths, the sizes, `based_on` and `writable`. Call it with a path for the text of one file. A long file comes in pages. Call it again with `next_offset`.

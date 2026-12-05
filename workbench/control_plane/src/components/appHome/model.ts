@@ -30,6 +30,12 @@ export const HOME_LIMITS = Object.freeze({
 
 export type HomeRegion = keyof typeof HOME_LIMITS;
 
+/**
+ * The anchor of the optional list under the places (AH-3). A number tile that
+ * opens the list links to it, as `/projects/home#app-home-list`.
+ */
+export const HOME_LIST_ANCHOR = "app-home-list";
+
 /** The spec order of the regions after the header (§4.6.2, and §4.6.3 rule 9). */
 export const REGION_ORDER: readonly HomeRegion[] = Object.freeze(["numbers", "places", "needs", "recent"]);
 
@@ -44,6 +50,12 @@ export interface RegionRead<T> {
   error: string | null;
   hasMore?: boolean;
   refresh?: () => void;
+  /**
+   * A part of the read failed, but the rest answered (AH-3). The region draws
+   * its rows and this line under them. With no rows, the app passes the line
+   * as `error` instead, so an empty answer never reads as "All clear".
+   */
+  note?: string | null;
 }
 
 /** What one region draws. */
@@ -86,8 +98,12 @@ export interface HomeNumber {
   /** "down" when a fall is the good news. */
   good?: "up" | "down";
   icon?: string;
-  /** The list behind the number (§4.6.3 rule 3). */
-  href: string;
+  /**
+   * The list behind the number (§4.6.3 rule 3). Absent when no page lists
+   * exactly the set of the number: then the tile is no link, never a link
+   * to a list of another set (AH-3).
+   */
+  href?: string;
 }
 
 /** One place tile (the Places region). */
@@ -108,6 +124,11 @@ export interface HomeRow {
   title: string;
   /** One short fact, such as "Overdue 2 days" or "Updated by Ana". */
   meta?: string;
+  /**
+   * A second muted line under the title, such as the space and the lead of a
+   * project (AH-3). Optional. The row stays one link.
+   */
+  sub?: string;
   icon?: string;
   href: string;
 }
@@ -124,6 +145,34 @@ export const NEEDS_CLEAR: HomeEmpty = Object.freeze({
   message: "All clear",
   hint: "Nothing in this app waits for you now.",
 });
+
+/**
+ * Whether an App Home draws (§4.6.6, D253.6). `APP_HOME_ORGS` arrives through
+ * the shell read (`useAppHomeOn`). A failed read reads as off. AH-3 wrote it
+ * for the Projects Home, and AH-5 moved it here, so each Home reads one rule.
+ *
+ * - `wait`: the shell read has not answered yet. Draw no data, and read none.
+ * - `on`: the flag holds the org. Draw the Home.
+ * - `off`: the flag leaves the org out, or the shell does not read at all.
+ *   The page sends the member to the first page of the app, so nothing a
+ *   member sees changes while the flag is off.
+ */
+export type HomeGate = "wait" | "on" | "off";
+
+export function homeGate(a: {
+  /** The shell read runs for this member (`useShellPrefs().enabled`). */
+  enabled: boolean;
+  /** The shell read of this page answered (`useShellPrefs().answered`). */
+  answered: boolean;
+  /** The flag, as the shell read said (`useAppHomeOn`). */
+  appHome: boolean;
+  /** The session or the access read still loads, so `enabled` can change. */
+  settling: boolean;
+}): HomeGate {
+  if (a.appHome) return "on";
+  if (a.enabled) return a.answered ? "off" : "wait";
+  return a.settling ? "wait" : "off";
+}
 
 /** The words of a failed read. What happened, and what to do next (§10). */
 export function regionError(what: string): string {

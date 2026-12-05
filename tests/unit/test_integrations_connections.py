@@ -91,6 +91,8 @@ def test_the_route_walk_every_writer_needs_manage_and_the_read_needs_admin() -> 
             seen[(method, route.path)] = _permissions_of(route)
     assert seen == {
         ("GET", "/integrations/connections"): {"admin:members:read"},
+        # IN-10a: the used-by read is a read, so it takes the read floor.
+        ("GET", "/integrations/connections/{connection_id}/users"): {"admin:members:read"},
         ("POST", "/integrations/connections/{connection_id}/disconnect"): {"integrations:manage"},
         ("POST", "/integrations/mcp/{name}/test"): {"integrations:manage"},
     }
@@ -160,8 +162,12 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
         # INT-WALK-2: the last Test, a boolean, a short code and a time, and
         # the flag of the console as a boolean.
         "last_test", "test_state",
+        # WS-STU I9b-2: the id and the consent of an org row. Two UUIDs, never a secret.
+        "connection_id", "consent_id",
     }
     assert set(mod.LastTestOut.model_fields) == {"ok", "code", "at"}
+    assert mod.Row.model_fields["connection_id"].annotation == str | None
+    assert mod.Row.model_fields["consent_id"].annotation == str | None
     assert mod.Row.model_fields["detail"].annotation == dict[str, str]
     assert mod.Row.model_fields["acts_as"].annotation == str | None
     assert mod.Row.model_fields["can_connect"].annotation is bool

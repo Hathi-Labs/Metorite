@@ -40,6 +40,10 @@ router:
     checks of a publish: 422 ``required_unmapped``, and nothing changes.
 15. A door row that is gone is 409 ``door_missing``, and the form row does
     not change.
+16. The codes and the QR image (CRM-FORMS S6, task 4939): a live and a
+    paused form answer with the stored token, a draft is 409
+    ``form_not_live``, a closed form is 409 ``form_closed``, an unknown tag
+    is 422, the flag off is 404, and an empty forms base is 503.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -169,6 +173,7 @@ def ns(promoted, monkeypatch):  # noqa: F811 — a fixture
     with promoted.admin_engine.begin() as c:
         for org in (promoted.org_a, promoted.org_b):
             o = {"o": org}
+            c.execute(text("DELETE FROM crm_consents WHERE organization_id = CAST(:o AS uuid)"), o)
             c.execute(text("DELETE FROM crm_form_submissions WHERE organization_id = CAST(:o AS uuid)"), o)
             c.execute(text("DELETE FROM crm_forms WHERE organization_id = CAST(:o AS uuid)"), o)
             c.execute(text("DELETE FROM public_doors WHERE organization_id = CAST(:o AS uuid)"), o)
@@ -195,6 +200,8 @@ def _body(**over: Any) -> dict[str, Any]:
         ],
         "allowed_origins": ["https://www.shop.example/"],
         "source_tags": ["website", "stall"],
+        # CRM-FORMS S4 (B4): a publish needs the address for privacy requests.
+        "privacy_contact": "privacy@shop.example",
     }
     body.update(over)
     return body
@@ -286,6 +293,10 @@ class TestTheDraft:
             (admin_b, "POST", f"/forms/{fid}/rotate-token", None),
             (b, "DELETE", f"/forms/{fid}", None),
             (b, "GET", f"/forms/{fid}/submissions", None),
+            # CRM-FORMS S6 (task 4939): the codes and the QR image.
+            (b, "GET", f"/forms/{fid}/embed", None),
+            (b, "GET", f"/forms/{fid}/qr.svg", None),
+            (b, "GET", f"/forms/{fid}/qr.svg?tag=website", None),
         ):
             res = await _call(ns, user, method, path, body)
             assert res.status_code == 404, (method, path, res.text)
@@ -844,3 +855,75 @@ def test_the_four_record_tables_take_the_source_form(ns) -> None:
     with pytest.raises(DBAPIError), ns.admin_engine.begin() as c:
         c.execute(text("INSERT INTO crm_companies (organization_id, name, source) VALUES "
                        "(CAST(:o AS uuid), 'Bad', 'bogus')"), {"o": ns.org_a})
+
+
+# ── 16. The codes and the QR image (CRM-FORMS S6) ───────────────────────────
+
+_BASE = "https://forms.shop.test"
+
+
+@_DB_GATE
+class TestTheEmbed:
+
+    @pytest.fixture(autouse=True)
+    def _base(self, monkeypatch) -> None:
+        monkeypatch.setattr(get_settings(), "forms_public_base_url", _BASE + "/", raising=False)
+
+    async def test_a_live_form_gives_its_codes_links_and_qr(self, ns) -> None:
+        form = await _live(ns, ns.org_a)
+        token, fid = form["token"], form["id"]
+        res = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{fid}/embed")
+        assert res.status_code == 200, res.text
+        out = res.json()
+        url = f"{_BASE}/f/{token}"
+        assert out["hosted_url"] == url
+        assert out["script_snippet"] == (
+            f'<script src="{_BASE}/f/embed.js" data-form="{token}" async></script>')
+        assert f'src="{url}"' in out["iframe_snippet"] and 'height="' in out["iframe_snippet"]
+        assert out["links"] == [{"tag": None, "url": url},
+                                {"tag": "website", "url": f"{url}?tag=website"},
+                                {"tag": "stall", "url": f"{url}?tag=stall"}]
+        assert [q["svg_url"] for q in out["qr"]] == [
+            f"/crm/forms/{fid}/qr.svg", f"/crm/forms/{fid}/qr.svg?tag=website",
+            f"/crm/forms/{fid}/qr.svg?tag=stall"]
+        for path in (f"/forms/{fid}/qr.svg", f"/forms/{fid}/qr.svg?tag=stall"):
+            qr = await _call(ns, _rep(ns.org_a), "GET", path)
+            assert qr.status_code == 200, qr.text
+            assert qr.headers["content-type"] == "image/svg+xml"
+            assert qr.headers["x-content-type-options"] == "nosniff"
+            assert qr.headers["content-security-policy"] == "default-src 'none'"
+            assert qr.content.startswith(b"<svg") and b"<script" not in qr.content
+        bad = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{fid}/qr.svg?tag=poster")
+        assert (bad.status_code, _code(bad)) == (422, "unknown_tag")
+
+    async def test_a_paused_form_keeps_its_code(self, ns) -> None:
+        form = await _live(ns, ns.org_a)
+        res = await _call(ns, _admin(ns.org_a), "POST", f"/forms/{form['id']}/pause")
+        assert res.status_code == 200 and res.json()["token"] is None
+        out = (await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/embed")).json()
+        assert out["hosted_url"] == f"{_BASE}/f/{form['token']}"
+        qr = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/qr.svg")
+        assert qr.status_code == 200
+
+    async def test_a_draft_and_a_closed_form_have_no_code(self, ns) -> None:
+        draft = await _draft(ns, ns.org_a)
+        closed = await _live(ns, ns.org_a, name="Closed one")
+        res = await _call(ns, _admin(ns.org_a), "POST", f"/forms/{closed['id']}/close")
+        assert res.status_code == 200
+        for fid, code in ((draft["id"], "form_not_live"), (closed["id"], "form_closed")):
+            for path in (f"/forms/{fid}/embed", f"/forms/{fid}/qr.svg"):
+                res = await _call(ns, _rep(ns.org_a), "GET", path)
+                assert (res.status_code, _code(res)) == (409, code), (path, res.text)
+
+    async def test_the_flag_off_is_404_and_an_empty_base_is_503(self, ns, monkeypatch) -> None:
+        from acb_common import brand
+
+        form = await _live(ns, ns.org_a)
+        monkeypatch.setattr(brand, "forms_base_url", lambda b=None: "")
+        for path in (f"/forms/{form['id']}/embed", f"/forms/{form['id']}/qr.svg"):
+            res = await _call(ns, _rep(ns.org_a), "GET", path)
+            assert (res.status_code, _code(res)) == (503, "forms_host_missing"), res.text
+        monkeypatch.setattr(get_settings(), "crm_forms_orgs", "", raising=False)
+        for path in (f"/forms/{form['id']}/embed", f"/forms/{form['id']}/qr.svg"):
+            res = await _call(ns, _rep(ns.org_a), "GET", path)
+            assert res.status_code == 404, res.text

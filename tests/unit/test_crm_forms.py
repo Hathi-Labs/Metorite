@@ -69,10 +69,13 @@ def _migration() -> str:
 # ── The routes ──────────────────────────────────────────────────────────────
 
 
-def test_the_router_serves_the_routes_of_s2_and_s3_and_no_other() -> None:
+#: CRM-FORMS S6 (task 4939): the codes and the QR image, in ``form_embed.py``.
+S6_ROUTES = {("GET", "/crm/forms/{form_id}/embed"), ("GET", "/crm/forms/{form_id}/qr.svg")}
+
+
+def test_the_router_serves_the_routes_of_s2_s3_and_s6_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
-    assert served == S2_ROUTES | S3_ROUTES
-    assert not any(p.endswith(("/embed", "/qr.svg")) for _, p in served)
+    assert served == S2_ROUTES | S3_ROUTES | S6_ROUTES
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:
