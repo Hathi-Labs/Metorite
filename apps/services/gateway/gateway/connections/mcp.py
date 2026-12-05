@@ -1010,7 +1010,9 @@ async def _link_recheck_due(org: str, connection_id: str) -> bool:
     (LNK-4b part c). One ``SET NX EX`` through the tenant wrapper under the
     ``lnk`` namespace, so two gateway processes read the credential once. The
     act takes a link slot. A Redis fault gives ``False``: no read this time,
-    and the row stays as it is."""
+    and the row stays as it is. The marker is set before the credential read,
+    so a DB fault in that read makes the next read of the connection wait
+    60 s. That is inside the bound of the spec."""
     from acb_auth import connector_link
     from acb_common import tenant_redis
 
@@ -1075,7 +1077,10 @@ async def _write_link_state(org: str, conn: store.Connection, health: Any,
     nothing changes, it returns and takes no lock (LNK-4b part c). Else it
     locks the row (``FOR NO KEY UPDATE``), so a re-pair (``save_link``) and a
     Disconnect (``remove``) wait or win. Under the lock it reads the status
-    and the credential again, and decides again.
+    and the credential again, and decides again. The check before the lock
+    decides on the row of the run's list. A writer that changed only
+    ``last_error`` after that list read is corrected by the next run read,
+    not by this one.
 
     ``last_sync_at`` takes the time of the last poll. The row that the
     statement returned, or ``None`` when nothing changed."""
