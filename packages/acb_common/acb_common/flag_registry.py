@@ -1410,6 +1410,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_maf_mcp_injection.py.
     maf_mcp_orgs: str = ""
 
+    # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
+    # the organization ids whose chat connects the MCP servers of a turn at
+    # the same time, 8 at a time in name order, within 15 s for the whole
+    # step. A timeout or a transport fault gets one more try in the time left. A 401, a 403, a guard refusal
+    # and a Stop get none. Comma list, `*` for all, empty (default) for none.
+    # Empty keeps the path of main: one server after another, 10 s each, no
+    # retry. The reader is `orchestrator._maf_mcp.connect_retry_org_allowed`,
+    # on the run's org. A reload of the gateway applies a change. A flip on a
+    # box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_maf_mcp_connect_retry.py.
+    mcp_connect_retry_orgs: str = ""
+
     # CIV-14b (external_agent_access.md §12.9): the organizations where an
     # outside agent may upload an image to a task (`upload_task_image`) and
     # put up to 4 images on a question or an activity (`attachment_ids`). The
@@ -1932,6 +1944,15 @@ class FlagRegistry(BaseSettings):
     # a change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio.md section 14 B2b-2.
     studio_door_ops_orgs: str = ""
+
+    # STU-ONE-3: STUDIO_FOLDER_ORGS lists the org ids where the owner of a
+    # Studio draft reads and saves it as a folder (GET and PUT
+    # /studio/packages/{id}/tree). `*` opens every org. Empty opens none, and
+    # both routes answer 404. Reader: `gateway.routes.studio.flags.folder_allowed`,
+    # which also needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio.md section 6.5.
+    studio_folder_orgs: str = ""
 
     # STU-I11a: STUDIO_LIVE_PREVIEW_ORGS lists the org ids where a preview of
     # the Studio action door reads a class A `mcp:` action live. The read
