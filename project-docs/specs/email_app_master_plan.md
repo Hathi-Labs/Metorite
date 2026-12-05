@@ -24537,7 +24537,19 @@ The module is `gateway/mail_health.py`. Its tuple `CHECKS` holds one entry for e
 
 **The words of a task.** The title is "Mail health: <count> `<provider>` rows break `<class>`". The description gives the rule of the class, the count, the date, the `ref`, a link to this section, and one line: "Fix production rows with a migration or a job, never by hand (epic 5250)." Every word comes from this module.
 
-**The cost.** Each predicate reads by `account_id`, which the UNIQUE index `(account_id, provider_message_id)` leads. DIG-2 runs `EXPLAIN` on the R8 database for each class. A plan that scans more than 100,000 rows gets a partial index in a migration (R6, `CREATE INDEX CONCURRENTLY`).
+**The cost.** Each predicate reads by `account_id`, which the UNIQUE index `(account_id, provider_message_id)` leads. DIG-2 ran `EXPLAIN (ANALYZE)` of each statement on the R8 database on 2026-12-05, with 80,000 rows in 10 mailboxes:
+
+| Statement | Plan | Time |
+|---|---|---|
+| mailboxes | index scan | 2 ms |
+| folders | parallel seq scan | 43 ms |
+| `no_date`, `empty_shell` | index scan on `received_at` | 1 ms |
+| `no_sender` | parallel seq scan | 33 ms |
+| `bad_id_form` | bitmap index scan | 97 ms |
+| `duplicate` (a) | index scan on the org, all rows | 105 ms |
+| `duplicate` (b) | parallel seq scan | 41 ms |
+
+Four plans read every row of the org. The slowest leaves about 75 times the 10 s timeout, so an org of about 7 million rows fits. An index costs a write on each synced mail, so DIG-2 adds none. The trigger for a partial index (R6, `CREATE INDEX CONCURRENTLY`) is a log line, not a row count: `mail_health.class_failed` with a timeout, or a class that runs past 1 s. A failed folder read skips only the classes that need it (`mail_health.class_skipped`), and the other classes still file.
 
 ### 24.4 The guards at write and in the list
 

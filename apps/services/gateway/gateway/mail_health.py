@@ -176,11 +176,12 @@ class _Ctx:
 
     ids: list[str]
     providers: dict[str, str]
-    folders: list[tuple[str, str, int]]
+    #: None when the folder read failed. The classes that need it then skip.
+    folders: list[tuple[str, str, int]] | None
 
     def draft_pairs(self) -> tuple[list[str], list[str]]:
         """The (account, folder) pairs whose folder maps to ``drafts``."""
-        pairs = [(a, f) for a, f, _ in self.folders if canonical_folder(f) == "drafts"]
+        pairs = [(a, f) for a, f, _ in self.folders or () if canonical_folder(f) == "drafts"]
         return [a for a, _ in pairs], [f for _, f in pairs]
 
 
@@ -246,6 +247,10 @@ _DUP_TWIN_SQL = (
 )
 
 
+class _NeedsFolders(Exception):
+    """A class that needs the folder read, after that read failed."""
+
+
 async def _agg(db: Any, ctx: _Ctx, klass: str, sql: str,
                extra: dict[str, Any] | None = None) -> list[Finding]:
     rows = (await db.execute(text(sql), {"ids": ctx.ids, **(extra or {})})).fetchall()
@@ -258,6 +263,8 @@ async def _no_date(db: Any, ctx: _Ctx) -> list[Finding]:
 
 
 async def _no_sender(db: Any, ctx: _Ctx) -> list[Finding]:
+    if ctx.folders is None:  # no draft list: a draft would read as broken
+        raise _NeedsFolders
     da, df = ctx.draft_pairs()
     return await _agg(db, ctx, "no_sender", _NO_SENDER_SQL, {"da": da, "df": df})
 
@@ -272,8 +279,12 @@ async def _bad_id_form(db: Any, ctx: _Ctx) -> list[Finding]:
 
 async def _duplicate(db: Any, ctx: _Ctx) -> list[Finding]:
     groups: dict[tuple[str, str, str], list[str]] = {}
-    for r in (await db.execute(text(_DUP_MID_SQL),
-                               {"ids": ctx.ids, "cap": DUPLICATE_ROWS})).fetchall():
+    rows = (await db.execute(text(_DUP_MID_SQL),
+                             {"ids": ctx.ids, "cap": DUPLICATE_ROWS})).fetchall()
+    if len(rows) >= DUPLICATE_ROWS:
+        # The count of this run is a lower bound, and later mailboxes drop out.
+        _log.warning("mail_health.duplicate_cap", rows=len(rows))
+    for r in rows:
         key = (str(r.account_id), canonical_folder(r.folder), str(r.internet_message_id))
         groups.setdefault(key, []).append(str(r.id))
     broken: dict[str, set[str]] = {}
@@ -288,6 +299,8 @@ async def _duplicate(db: Any, ctx: _Ctx) -> list[Finding]:
 
 
 async def _folder_key(db: Any, ctx: _Ctx) -> list[Finding]:
+    if ctx.folders is None:
+        raise _NeedsFolders
     counts: dict[str, int] = {}
     for account, folder, n in ctx.folders:
         if folder != canonical_folder(folder):
@@ -319,18 +332,32 @@ async def scan(org: str) -> list[Finding]:
                                      {"cap": MAX_MAILBOXES})).fetchall()
         if not accounts:
             return findings
+        if len(accounts) >= MAX_MAILBOXES:
+            # The same first mailboxes each hour: the rest wait for a later slice.
+            _log.warning("mail_health.mailbox_cap", org=org, read=len(accounts))
         ids = [str(a.id) for a in accounts]
-        folders = [(str(r.account_id), str(r.folder), int(r.n)) for r in (
-            await db.execute(text(_FOLDERS_SQL), {"ids": ids})).fetchall()]
+        folders: list[tuple[str, str, int]] | None = None
+        try:
+            async with db.begin_nested():
+                folders = [(str(r.account_id), str(r.folder), int(r.n)) for r in (
+                    await db.execute(text(_FOLDERS_SQL), {"ids": ids})).fetchall()]
+        except Exception as exc:  # the class only: a DB message can echo a value
+            _log.warning("mail_health.class_failed", org=org, **{"class": "folders"},
+                         error=type(exc).__name__)
         ctx = _Ctx(ids=ids, providers={str(a.id): str(a.provider) for a in accounts},
                    folders=folders)
         for klass, read in CHECKS:
             try:
                 async with db.begin_nested():
                     findings.extend(await read(db, ctx))
+            except _NeedsFolders:
+                _log.warning("mail_health.class_skipped", org=org, **{"class": klass},
+                             reason="folders")
             except Exception as exc:  # the class only: a DB message can echo a value
                 _log.warning("mail_health.class_failed", org=org, **{"class": klass},
                              error=type(exc).__name__)
+    # One order, so two runs take the advisory locks in the same order.
+    findings.sort(key=lambda f: (f.account_id, f.klass))
     return findings
 
 
@@ -382,6 +409,7 @@ class FileResult:
     filed: int = 0
     open: int = 0
     skipped: int = 0
+    failed: int = 0
     refused: str | None = None
 
 
@@ -411,6 +439,7 @@ async def file_findings(tgt: Target, org: str, findings: list[Finding],
                     result.skipped += 1
                     continue
                 ref = finding_ref(org, f.account_id, f.klass)
+                # The lock lives to the end of the transaction, past the savepoint.
                 await db.execute(text(_LOCK_SQL), {"k": f"mail_health:{ref}"})
                 number = (await db.execute(text(_OPEN_SQL), {
                     "src": SOURCE, "ref": ref, "actor": ACTOR})).scalar()
@@ -418,11 +447,19 @@ async def file_findings(tgt: Target, org: str, findings: list[Finding],
                     _log.info("mail_health.finding_open", task=int(number), ref=ref)
                     result.open += 1
                     continue
-                task, _wrapper = await capture_task_in(
-                    db, target=project, org=tgt.org, title=task_title(f),
-                    description=task_description(f, ref, now), created_by=ACTOR,
-                    source=SOURCE, source_ref=ref,
-                )
+                try:
+                    # One finding must not hide the others (github_issues).
+                    async with db.begin_nested():
+                        task, _wrapper = await capture_task_in(
+                            db, target=project, org=tgt.org, title=task_title(f),
+                            description=task_description(f, ref, now), created_by=ACTOR,
+                            source=SOURCE, source_ref=ref,
+                        )
+                except Exception as exc:  # the class only
+                    _log.warning("mail_health.capture_failed", ref=ref,
+                                 error=type(exc).__name__)
+                    result.failed += 1
+                    continue
                 result.filed += 1
                 events.append({"task_id": str(task.id), "project_id": tgt.project,
                                "source": SOURCE})

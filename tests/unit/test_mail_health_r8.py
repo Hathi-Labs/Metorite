@@ -23,12 +23,16 @@ each ``file`` finding. 3 a second run files none. 4 a done task files again.
 10 no target. 11 a failed class. 12 decline and snooze. 13 a member cannot
 write the source.
 
+**Cost.** The `EXPLAIN (ANALYZE)` of each statement at 80,000 rows is in
+§24.3 "The cost" (2026-12-05). The slowest took 105 ms.
+
 **Mutations (R7).** Run on 2026-12-05, each one red.
 
 * M1. ``seed`` drops the ``queue.seen_key`` check -> ``test_8_...``.
 * M2. ``_OPEN_SQL`` drops ``created_by`` -> ``test_a_forged_wrapper_...``.
 * M3. ``scan`` drops ``db.begin_nested()`` -> ``test_11_...``.
 * M4. ``file_findings`` drops the advisory lock -> ``test_8_...`` (3 of 3 runs).
+* M5. ``file_findings`` drops the savepoint of a capture -> ``test_one_failed_capture_...``.
 """
 
 from __future__ import annotations
@@ -55,6 +59,7 @@ from sqlalchemy import text
 from tests.unit import _github_r8 as g
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
     app_engine,
     promoted,
 )
@@ -306,6 +311,7 @@ def _table_hash(w: W) -> str:
     return hashlib.sha256(repr([tuple(r) for r in rows]).encode()).hexdigest()
 
 
+@_DB_GATE
 def test_2_each_file_class_files_one_task_and_6_no_mail_row_changes(world) -> None:
     w = world
     expected = _seed_file_classes(w)
@@ -322,6 +328,7 @@ def test_2_each_file_class_files_one_task_and_6_no_mail_row_changes(world) -> No
     assert _table_hash(w) == before
 
 
+@_DB_GATE
 def test_3_a_second_run_files_no_task(world) -> None:
     w = world
     expected = _seed_file_classes(w)
@@ -332,6 +339,7 @@ def test_3_a_second_run_files_no_task(world) -> None:
     assert len(w.log.events("mail_health.finding_open")) == len(expected)
 
 
+@_DB_GATE
 def test_4_a_task_moved_to_done_files_again(world) -> None:
     w = world
     _mail(w, _account(w, "nodate"), received=None)
@@ -344,6 +352,7 @@ def test_4_a_task_moved_to_done_files_again(world) -> None:
     assert len({t.source_ref for t in _tasks(w)}) == 1 and len(_tasks(w)) == 2
 
 
+@_DB_GATE
 def test_5_a_log_class_files_no_task_and_writes_its_line(world) -> None:
     w = world
     _mail(w, _account(w, "gmail", provider="gmail"), pmid="NOT-HEX")
@@ -354,6 +363,7 @@ def test_5_a_log_class_files_no_task_and_writes_its_line(world) -> None:
     assert ("bad_id_form", mh.LOG) in found and ("folder_key", mh.LOG) in found
 
 
+@_DB_GATE
 def test_7_a_filed_task_holds_no_id_and_no_mail_field(world) -> None:
     w = world
     a = _account(w, "nosender")
@@ -368,6 +378,7 @@ def test_7_a_filed_task_holds_no_id_and_no_mail_field(world) -> None:
     assert "Zeta" not in repr(w.log.lines)
 
 
+@_DB_GATE
 def test_8_one_job_each_hour_and_two_runs_at_once_file_one_task(world) -> None:
     w = world
     _mail(w, _account(w, "nodate"), received=None)
@@ -392,6 +403,7 @@ def test_8_one_job_each_hour_and_two_runs_at_once_file_one_task(world) -> None:
     assert len(_tasks(w)) == 1
 
 
+@_DB_GATE
 def test_9_one_run_files_at_most_ten_tasks(world) -> None:
     w = world
     for n in range(mh.MAX_NEW_TASKS + 1):
@@ -402,6 +414,7 @@ def test_9_one_run_files_at_most_ten_tasks(world) -> None:
     assert w.log.events("mail_health.cap") == [{"filed": 10, "skipped": 1}]
 
 
+@_DB_GATE
 def test_10_no_target_files_nothing(world, monkeypatch) -> None:
     w = world
     _mail(w, _account(w, "nodate"), received=None)
@@ -417,6 +430,7 @@ def test_10_no_target_files_nothing(world, monkeypatch) -> None:
                         "CAST(:proj AS uuid)", proj=other)) == 0
 
 
+@_DB_GATE
 def test_11_a_class_that_times_out_lets_the_others_file(world, monkeypatch) -> None:
     w = world
     _mail(w, _account(w, "nodate"), received=None)
@@ -432,6 +446,7 @@ def test_11_a_class_that_times_out_lets_the_others_file(world, monkeypatch) -> N
     assert failed["class"] == "slow"
 
 
+@_DB_GATE
 def test_12_a_declined_task_files_again_and_a_snoozed_one_does_not(world) -> None:
     w = world
     _mail(w, _account(w, "nodate"), received=None)
@@ -451,6 +466,7 @@ def test_12_a_declined_task_files_again_and_a_snoozed_one_does_not(world) -> Non
     assert len(_tasks(w)) == 2
 
 
+@_DB_GATE
 def test_a_forged_wrapper_of_another_author_does_not_hide_a_finding(world) -> None:
     """The dedupe reads ``created_by``, so a wrapper of a member with the same
     source and ref (a write before SERVER_INTAKE_SOURCES held the source)
@@ -465,3 +481,77 @@ def test_a_forged_wrapper_of_another_author_does_not_hide_a_finding(world) -> No
             "organization_id) VALUES (:t, 'pending', 'mail_health', :r, :e, CAST(:o AS uuid))"),
             {"t": task, "r": mh.finding_ref(w.b, a, "no_date"), "e": OWNER, "o": w.a})
     assert _check(w).filed == 1
+
+
+@_DB_GATE
+def test_a_mailbox_of_drafts_with_no_sender_files_nothing(world) -> None:
+    w = world
+    a = _account(w, "drafts")
+    _mail(w, a, sender=None, folder="drafts")
+    _mail(w, a, sender=None, folder="Drafts")
+    _check(w)
+    assert _tasks(w) == []
+    assert not [f for f in w.log.events("mail_health.finding") if f["class"] == "no_sender"]
+
+
+@_DB_GATE
+def test_one_message_id_in_two_folder_kinds_is_no_duplicate(world) -> None:
+    w = world
+    a = _account(w, "twofolders")
+    _mail(w, a, imid="<one@dig2.test>", folder="inbox")
+    _mail(w, a, imid="<one@dig2.test>", folder="sent")
+    _check(w)
+    assert _tasks(w) == []
+    assert not w.log.events("mail_health.finding")
+
+
+@_DB_GATE
+def test_the_worker_claims_the_seeded_job_and_settles_it_done(world) -> None:
+    w = world
+    _mail(w, _account(w, "nodate"), received=None)
+
+    async def go() -> Any:
+        await mh.seed(w.b, NOW)
+        token = mh.bind_tenant(w.b)
+        try:
+            return await worker.run_one(w.b, NOW)
+        finally:
+            mh.release_tenant(token)
+
+    assert _run(w, go) == "done"
+    assert len(_tasks(w)) == 1
+    assert g.scalar(w.p, "SELECT state FROM jobs WHERE kind = :k", k=mh.KIND) == "done"
+
+
+@_DB_GATE
+def test_a_failed_folder_read_skips_its_classes_and_the_rest_still_file(world, monkeypatch) -> None:
+    w = world
+    _mail(w, _account(w, "nodate"), received=None)
+    monkeypatch.setattr(mh, "_FOLDERS_SQL", "SELECT no_such_column FROM email_messages")
+    assert _check(w).filed == 1
+    assert [f["class"] for f in w.log.events("mail_health.class_failed")] == ["folders"]
+    skipped = {f["class"] for f in w.log.events("mail_health.class_skipped")}
+    assert skipped == {"no_sender", "folder_key"}
+
+
+@_DB_GATE
+def test_one_failed_capture_does_not_hide_the_other_findings(world, monkeypatch) -> None:
+    w = world
+    for n in range(3):
+        _mail(w, _account(w, f"cap{n}"), received=None)
+    from gateway.routes.projects import intake
+
+    real = intake.capture_task_in
+    calls = {"n": 0}
+
+    async def flaky(db: Any, **kw: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            await db.execute(text("SELECT 1/0"))
+        return await real(db, **kw)
+
+    monkeypatch.setattr(intake, "capture_task_in", flaky)
+    result = _check(w)
+    assert result.filed == 2 and result.failed == 1
+    assert len(_tasks(w)) == 2
+    assert len(w.log.events("mail_health.capture_failed")) == 1
