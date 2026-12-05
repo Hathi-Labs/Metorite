@@ -1,6 +1,6 @@
 # PyInstaller spec of the Tally bridge (TLY-5 PR B). One folder, two programs:
-# tally_bridge.exe (the command line) and tally_bridge_service.exe (the
-# Windows service). Python and every library are bundled (brief §6.7 item 3).
+# tally_bridge.exe (the command line), tally_bridge_service.exe (the Windows
+# service) and tally_bridge_tray.exe (the tray icon, TLY-3, no console). Python and every library are bundled (brief §6.7 item 3).
 # Run it through installer/build.ps1.
 from pathlib import Path
 
@@ -22,10 +22,16 @@ cli = Analysis(["cli_entry.py"], pathex=[str(ROOT)], datas=DATAS, hiddenimports=
 svc = Analysis(["service_entry.py"], pathex=[str(ROOT)], datas=DATAS,
                hiddenimports=HIDDEN + ["win32timezone"])
 
+tray = Analysis(["tray_entry.py"], pathex=[str(ROOT)], datas=DATAS,
+                hiddenimports=HIDDEN + ["pystray._win32"])
+
 cli_exe = EXE(PYZ(cli.pure), cli.scripts, [], exclude_binaries=True,
               name="tally_bridge", console=True)
 svc_exe = EXE(PYZ(svc.pure), svc.scripts, [], exclude_binaries=True,
               name="tally_bridge_service", console=True)
 
+tray_exe = EXE(PYZ(tray.pure), tray.scripts, [], exclude_binaries=True,
+               name="tally_bridge_tray", console=False)
+
 COLLECT(cli_exe, cli.binaries, cli.datas, svc_exe, svc.binaries, svc.datas,
-        name="TallyBridge")
+        tray_exe, tray.binaries, tray.datas, name="TallyBridge")

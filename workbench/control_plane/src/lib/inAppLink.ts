@@ -33,6 +33,13 @@ export function announcedHref(event: Event): string | null {
 /** The origin a link is read against on the server, where no page exists. */
 const SERVER_ORIGIN = "https://in-app.invalid";
 
+/** The origin of the page, or the fixed one where the page has none. A
+ *  `srcdoc` frame (the frame of a custom screen) names its origin `"null"`. */
+function pageOrigin(): string {
+  const own = typeof window !== "undefined" ? window.location.origin : "null";
+  return own === "null" ? SERVER_ORIGIN : own;
+}
+
 /**
  * The host of a link that leaves the app, else `null`.
  *
@@ -44,13 +51,12 @@ const SERVER_ORIGIN = "https://in-app.invalid";
  * (review round 2, P2). A link that resolves to the app's origin, such as
  * `foo`, is not external. Only `http(s)` counts.
  *
- * `origin` is the app's origin. It defaults to the page's own, and on the
- * server to a fixed origin no link can name.
+ * `origin` is the app's origin. It defaults to the page's own. On the server,
+ * and in a frame with an opaque origin, it is a fixed origin no link can name.
  */
 export function externalHost(href: string | undefined, origin?: string): string | null {
   if (!href) return null;
-  const base = origin
-    ?? (typeof window !== "undefined" ? window.location.origin : SERVER_ORIGIN);
+  const base = origin ?? pageOrigin();
   let url: URL;
   try {
     url = new URL(href, base);

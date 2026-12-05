@@ -1,0 +1,85 @@
+"use client";
+
+/**
+ * CodeScreenCell — the `code` view of a Studio app page (L1b, task 4877,
+ * `ai_studio_rows/L1.md`).
+ *
+ * It reads the files of one screen (`lib/studio/screenFiles.ts`) and draws them through
+ * the one code block, `CustomScreen`, inside `ScreenCellBoundary`. It adds no compile
+ * path, no bridge, no door and no frame (`seams.test.ts`): `CustomScreen` owns all four,
+ * and each `cc.door.read` runs on the door of the app page.
+ *
+ * A viewer reads the APPROVED installed version through `/screen` (D4). The owner reads
+ * the draft files of G8a and sees the file, the line and the column of a failed compile.
+ * A refusal, a missing screen and a failed read each draw the state of the kit in the
+ * cell, and each other cell still draws.
+ *
+ * STU-L1c D4. A `cc.door.run` of the screen opens ONE request through the door (`ask=1`), and
+ * the cell draws the one card, `AppRequestCard`, under the frame (`useScreenAsk`). Approve
+ * spends the request once, and the screen gets the answer. A viewer of an install gets
+ * `read_only` from the gateway, as a built-in block does.
+ */
+import { useRouter } from "next/navigation";
+import { useMemo } from "react";
+
+import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
+import { useScreenAsk } from "@/components/studio/ScreenAskCard";
+import StudioBlockState from "@/components/studio/StudioBlockState";
+import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import type { PackageAccess } from "@/lib/studio/realDoor";
+import { type ScreenLoad, loadScreen } from "@/lib/studio/screenFiles";
+import { useCachedResource } from "@/lib/useCachedResource";
+
+/**
+ * L1b: the code view draws only when `NEXT_PUBLIC_STUDIO_CODE_SCREENS` is `1` at build time. Off, the
+ * app page draws the "not built" card in the cell. The literal read lets Next inline it (`publicFlags.test.ts`).
+ */
+export const CODE_SCREENS_ON = process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "1";
+
+export interface CodeScreenCellProps {
+  pkg: string;
+  access: PackageAccess;
+  /** The `screen` of the view: the folder `screens/<name>/` of the files. */
+  screen: string;
+  door: StudioDataDoor;
+}
+
+function ScreenRead({ pkg, access, screen, door }: CodeScreenCellProps) {
+  const router = useRouter();
+  const ask = useScreenAsk(door);
+  const read = useCachedResource<ScreenLoad>(`studio:screen:${access}:${pkg}:${screen}`,
+    () => loadScreen(pkg, access, screen), { revalidateOnFocus: false });
+  const load = read.data;
+  // A revalidation that gives the same files keeps the same map, so the frame does not mount again.
+  const text = load?.kind === "ok" ? JSON.stringify(load.files) : null;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const files = useMemo(() => (load?.kind === "ok" ? load.files : null), [text]);
+  if (files) {
+    return (
+      <div data-code-screen-cell="">
+        <CustomScreen screenId={`screen:${screen}`} files={files} door={door} author={access === "owner"}
+          onNavigate={(href) => router.push(href)} onAsk={ask.onAsk} />
+        {ask.card}
+      </div>
+    );
+  }
+  // The kit draws each state. A refusal is no permission, a missing screen and the one 404 are not found,
+  // and a failed read gets Retry. The viewer words of each state are L1d.
+  const failed = load?.kind === "failed" || (!load && !!read.error);
+  return (
+    <div data-screen-state={load?.kind ?? (read.error ? "failed" : "loading")}>
+      <StudioBlockState shape="tile" noun="screen" loading={!load && !read.error}
+        error={failed ? (load?.kind === "failed" ? load.message : read.error) : null}
+        forbidden={load?.kind === "refused"} missing={load?.kind === "missing" || load?.kind === "off"}
+        rows={0} filtersActive={false} retryable={failed} onRetry={failed ? read.refresh : undefined} />
+    </div>
+  );
+}
+
+export default function CodeScreenCell(props: CodeScreenCellProps) {
+  return (
+    <ScreenCellBoundary>
+      <ScreenRead {...props} />
+    </ScreenCellBoundary>
+  );
+}

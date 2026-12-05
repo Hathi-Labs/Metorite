@@ -135,7 +135,7 @@ class _Store:
             published_by=self.owner, published_at=WHEN, review_status=state)
 
     async def ask(self, db: Any, member: str, pid: str, v: int, *,
-                  code_approval: bool = False) -> Any:
+                  code_approval: bool = False, code_screens: bool = False) -> Any:
         self.calls.append(("ask", member, pid, v))
         self._check()
         current = self.state.get((pid, v))
@@ -162,7 +162,8 @@ class _Store:
         return self._version(pid, v, self.state[(pid, v)])
 
     async def approve(self, db: Any, who: str, pid: str, v: int, *, can_publish: Any,
-                      code_approval: bool = False, files_sha256: str | None = None) -> Any:
+                      code_approval: bool = False, files_sha256: str | None = None,
+                      code_screens: bool = False) -> Any:
         return await self._move("approve", who, pid, v, can_publish)
 
     async def reject(self, db: Any, who: str, pid: str, v: int, *, can_publish: Any) -> Any:

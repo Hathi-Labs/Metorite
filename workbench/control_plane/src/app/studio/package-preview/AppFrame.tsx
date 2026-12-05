@@ -14,8 +14,12 @@
  *
  * With `?floor=1` the frame draws the floor view (STU-D23a). `lib/studio/floorView.ts` decides
  * which part stays, and each part below reads its flag there.
+ *
+ * LOOK-4b-3. In the hidden frame of the layout probe, `?layout_probe=empty` gives the one empty pass:
+ * the frame reads through `emptyDoor`, so each view draws its own empty state with no rows, and each
+ * view gets a `data-probe-view` mark. A page at the top of the window ignores the key.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 
@@ -28,6 +32,7 @@ import InstallConsent from "@/components/studio/InstallConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
+import CodeScreenCell, { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
 import StudioCalendar from "@/components/studio/StudioCalendar";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioFilterBar from "@/components/studio/StudioFilterBar";
@@ -47,6 +52,7 @@ import Badge from "@/components/ui/Badge";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { type Row, type StudioDataDoor, canRetryRead, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
 import { homeGreeting } from "@/lib/studio/homeGreeting";
+import { emptyDoor, emptyProbeOn } from "@/lib/studio/layoutProbe";
 import { floorPages, floorSubtitle, floorView, isFloor, recordFull } from "@/lib/studio/floorView";
 import { buildHref } from "@/lib/studio/packageDraft";
 import {
@@ -278,10 +284,18 @@ function HeaderCount({ object, label, door }: { object: string; label: string; d
   return n === null ? null : <span data-header-count>{`${n} ${label}`}</span>;
 }
 
-export default function AppFrame({ pkg, detail, door, controls, onDeleted, above: setupCard }: AppFrameProps) {
+/** True inside a frame. The server and the first render say false. */
+export const framedNow = (): boolean => window.top !== window;
+const noSubscribe = () => () => {};
+
+export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard }: AppFrameProps) {
   const params = useSearchParams();
   const pageParam = params.get("page");
   const search = params.toString();
+  // LOOK-4b-3: the empty pass of the layout probe. Only its hidden frame honours the key.
+  const framed = useSyncExternalStore(noSubscribe, framedNow, () => false);
+  const probeEmpty = emptyProbeOn(search, framed);
+  const door = useMemo(() => (probeEmpty ? emptyDoor(liveDoor) : liveDoor), [probeEmpty, liveDoor]);
   // STU-D23a: the parts of the frame for the floor view, or for the usual view.
   const parts = floorView(isFloor(search));
   const above = parts.setupCard ? setupCard : undefined;
@@ -608,6 +622,15 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         );
       case "tree":
         return <div className={PANEL}><StudioTree model={model} door={door} /></div>;
+      case "code":
+        // L1b: one cell, over the door of the app. The route follows the `access` of the package answer (D4).
+        // With the client flag off, `renderView` gives null and the cell is the "not built" card.
+        if (!CODE_SCREENS_ON) return null;
+        return (
+          <div className={PANEL} data-code-view={view!.id}>
+            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} />
+          </div>
+        );
       case "recordPdf":
         // The block acts on the picked record of the page, and never on the first record (STU-D13d).
         return (
@@ -638,6 +661,14 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       }
     }
   };
+
+  // The empty pass marks each view, so the probe finds the empty state of each one. `contents` adds no box.
+  const drawView = probeEmpty
+    ? (id: string) => {
+      const node = renderView(id);
+      return node == null ? node : <div data-probe-view={id} className="contents">{node}</div>;
+    }
+    : renderView;
 
   // "New <Object>" (STU-AF6): one button for each object that the page lists and the app can create.
   const adds = useMemo(() => newButtons(
@@ -699,7 +730,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           return <HeaderCount object={c.object} door={door} label={c.label || pluralOf(o?.label || o?.name || c.object)} />;
         }}
         homeGreeting={homeGreeting(session?.user?.name, hour)}
-        onCloseSide={() => setSelected(null)} renderView={renderView} toolbar={toolbarShown ? toolbar : undefined}
+        onCloseSide={() => setSelected(null)} renderView={drawView} toolbar={toolbarShown ? toolbar : undefined}
         tableHeader={tableHeader} layoutHeader={periodControl}
         record={opened && recordObject ? {
           title: titled && titled.id === opened.id ? titled.text : recordObject.label || recordObject.name,

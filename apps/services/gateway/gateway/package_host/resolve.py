@@ -49,7 +49,10 @@ PKG-5b row of §10. The route is ``GET /shell/manifest`` in
    WS-STU I9a: a need has an account, ``org`` or ``member`` (``as``). A
    ``member`` need is met only by a ``connected`` member row of THIS viewer.
    An ``org`` need is met only by a ``connected`` org row AND an ``approved``
-   version of an ORG install (:func:`org_install_approved`). A private
+   version of an ORG install (:func:`org_install_approved`). WS-STU I9b-2:
+   AND an approval of the org account of that version and provider
+   (``studio/account_approvals.py``) whose ``connection_id`` and
+   ``consent_id`` equal those of a connected org row now. A private
    install, a group install and a draft fail closed. A ``connections`` value
    of a wrong shape fails closed. With the
    org off the list, ``connections`` makes no need, as before I1a. ``needs``
@@ -230,24 +233,53 @@ def connection_names(manifest: Any) -> tuple[str, ...] | None:
 
 
 class Met(NamedTuple):
-    """The connections that a viewer may use (WS-STU I9a, I9b-1): ``org`` holds
-    each provider with a ``connected`` org row, and ``member`` each provider
-    with a ``connected`` row of the viewer. The two never mix.
+    """The connections that a viewer may use (WS-STU I9a, I9b-1, I9b-2):
+    ``org`` holds each provider with a ``connected`` org row, and ``member``
+    each provider with a ``connected`` row of the viewer. The two never mix.
 
-    A value is a set of names (no scope known: each row holds none), or a map
-    from a provider to the scope set of EACH of its rows
-    (``connections/store.met_providers``)."""
+    ``member`` is a set of names (no scope known: each row holds none), or a
+    map from a provider to the scope set of EACH of its rows. ``org`` is a map
+    from a provider to EACH of its org rows, as
+    ``connections/store.OrgAccount`` (the id, the ``consent_id`` and the
+    scopes, ``connections/store.met_providers``). An org entry with no id (a
+    plain set of names, or a scope set) never meets an org need, because the
+    rule of I9b-2 compares the id of the row with the approval."""
 
     org: Mapping[str, Any] | frozenset[str] = frozenset()
     member: Mapping[str, Any] | frozenset[str] = frozenset()
+
+
+class AccountPin(NamedTuple):
+    """The org account that an admin approved for one provider of one version
+    (WS-STU I9b-2, ``studio/account_approvals.py``): the id of the org row and
+    its ``consent_id`` at the approval."""
+
+    connection_id: str
+    consent_id: str
+
+
+#: The approved accounts of one version: a provider to its :class:`AccountPin`.
+Pins = Mapping[str, AccountPin]
 
 
 def org_install_approved(scope_kind: str | None, review_status: str | None) -> bool:
     """True when an install is an ORG install of an ``approved`` version
     (WS-STU I9a, J2b-1). THE one test that an admin approved the version that
     runs. A private install, a group install, a draft and a preview give
-    False, so an ``org`` need fails closed there until I9b."""
+    False, so an ``org`` need fails closed there."""
     return scope_kind == "org" and review_status == "approved"
+
+
+def org_approval(scope_kind: str | None, review_status: str | None,
+                 pins: Pins | None) -> Pins | bool:
+    """The ``org_approved`` argument of :func:`need_reason` for one install
+    (WS-STU I9b-2): its *pins* when it is an approved ORG install
+    (:func:`org_install_approved`), else False. THE one place that joins the
+    two tests, so no caller passes the pins of an install that is not
+    approved. None, or no pin of a provider, leaves its org need unmet."""
+    if not org_install_approved(scope_kind, review_status):
+        return False
+    return dict(pins or {})
 
 
 def owns(install: InstallRow, viewer: str | None) -> bool:
@@ -272,38 +304,73 @@ def _rows_of(group: Mapping[str, Any] | frozenset[str], name: str) -> tuple[froz
     return (frozenset(),) if name in group else ()
 
 
-def need_reason(name: str, whose: str, scopes: tuple[str, ...] | None, met: Met,
-                org_approved: bool = False) -> str | None:
-    """Why one connection need is unmet, or None when it is met (WS-STU I9b-1).
+def _pinned_rows(group: Mapping[str, Any] | frozenset[str], name: str,
+                 pin: AccountPin) -> tuple[frozenset[str], ...]:
+    """The scope set of each org row of *name* whose id AND ``consent_id``
+    equal those of *pin* (WS-STU I9b-2). A row with no id never matches, and
+    neither does a ``consent_id`` of None."""
+    if not isinstance(group, Mapping):
+        return ()
+    return tuple(frozenset(row.scopes) for row in group.get(name, ())
+                 if getattr(row, "id", None) == pin.connection_id
+                 and getattr(row, "consent_id", None) is not None
+                 and getattr(row, "consent_id", None) == pin.consent_id)
 
-    ``org_approval``: an ``org`` need of an install that is no approved ORG
-    install (private, group, draft, preview). It comes FIRST and for every such
-    need, whatever the rows hold, so a caller who is no admin learns nothing of
-    the org account (not that a row exists, not its scopes). Then ``missing``:
-    no connected row of the right account. ``reconnect``: a row exists, and NO
-    single row holds every scope of the need (a subset test, case-sensitive,
-    exact strings). A need with no scopes is met by any row, a need WITH scopes
-    is never met by a row whose scopes are empty, and a ``scopes`` of a wrong
-    shape (None) is never met. Pure."""
-    if whose != "member" and not org_approved:
-        return REASON_ORG_APPROVAL
-    rows = _rows_of(met.member if whose == "member" else met.org, name)
-    if not rows:
-        return REASON_MISSING
+
+def _scope_reason(scopes: tuple[str, ...] | None,
+                  rows: tuple[frozenset[str], ...]) -> str | None:
+    """``reconnect`` when NO single row of *rows* holds every scope of the
+    need, else None (I9b-1). *rows* holds at least one row."""
     if scopes is None or (scopes and not any(set(scopes) <= row for row in rows)):
         return REASON_RECONNECT
     return None
 
 
-def first_unmet_need(manifest: Any, met: Met, org_approved: bool = False,
+def need_reason(name: str, whose: str, scopes: tuple[str, ...] | None, met: Met,
+                org_approved: Pins | bool = False) -> str | None:
+    """Why one connection need is unmet, or None when it is met (WS-STU I9b-1,
+    the account by I9b-2).
+
+    ``org_approval``: an ``org`` need of an install that is no approved ORG
+    install (private, group, draft, preview), OR an approved one with no
+    account approval for the provider, OR one whose approved account is not a
+    connected org row now. *org_approved* is :func:`org_approval` of the
+    install: False, or the pins of its version. A bool True holds no pin, so
+    it never meets an org need. The pin is met only by an org row whose id
+    AND ``consent_id`` equal those of the approval, so a second org row, a
+    connect of another account and a reconnect of the same account each ask
+    again. The test comes FIRST and for every such need, whatever the rows
+    hold, so a caller who is no admin learns nothing of the org account (not
+    that a row exists, not its scopes). Then, for a ``member`` need,
+    ``missing``: no connected row of the viewer. ``reconnect``: a row exists
+    (for an org need, the approved row), and NO single row holds every scope
+    of the need (a subset test, case-sensitive, exact strings). A need with
+    no scopes is met by any row, a need WITH scopes is never met by a row
+    whose scopes are empty, and a ``scopes`` of a wrong shape (None) is never
+    met. Pure."""
+    if whose != "member":
+        pin = org_approved.get(name) if isinstance(org_approved, Mapping) else None
+        if pin is None:
+            return REASON_ORG_APPROVAL
+        rows = _pinned_rows(met.org, name, pin)
+        if not rows:
+            return REASON_ORG_APPROVAL
+        return _scope_reason(scopes, rows)
+    rows = _rows_of(met.member, name)
+    if not rows:
+        return REASON_MISSING
+    return _scope_reason(scopes, rows)
+
+
+def first_unmet_need(manifest: Any, met: Met, org_approved: Pins | bool = False,
                      ) -> tuple[str | None, str | None, str] | None:
     """The first connection need of *manifest* that is not met, as
     ``(provider, as, reason)``, or None when each is met (WS-STU I9b-1).
 
     THE one rule of a connection need, :func:`need_reason` for each item. A
     ``member`` need is met only by a member row of the viewer, never by an org
-    row. An ``org`` need is met only by an org row AND when *org_approved*
-    (:func:`org_install_approved`). A ``connections`` value of a wrong shape
+    row. An ``org`` need is met only by the org row that *org_approved* pins
+    (:func:`org_approval`, I9b-2). A ``connections`` value of a wrong shape
     gives ``(None, None, "missing")``: it fails closed with no name. Pure."""
     items = manifest.get("connections", []) if isinstance(manifest, Mapping) else []
     if not isinstance(items, list):
@@ -319,7 +386,7 @@ def first_unmet_need(manifest: Any, met: Met, org_approved: bool = False,
     return None
 
 
-def first_unmet_connection(manifest: Any, met: Met, org_approved: bool = False,
+def first_unmet_connection(manifest: Any, met: Met, org_approved: Pins | bool = False,
                            ) -> tuple[str | None, str | None] | None:
     """:func:`first_unmet_need` without the reason: ``(provider, as)``, or None
     (WS-STU I9a). Kept for the callers that need no reason."""
@@ -327,7 +394,7 @@ def first_unmet_connection(manifest: Any, met: Met, org_approved: bool = False,
     return None if found is None else (found[0], found[1])
 
 
-def connections_met(manifest: Any, met: Met, org_approved: bool = False) -> bool:
+def connections_met(manifest: Any, met: Met, org_approved: Pins | bool = False) -> bool:
     """True when each connection that *manifest* names is met (WS-STU I1a,
     I9a): :func:`first_unmet_connection` finds none. :func:`needs_met` and the
     action door (``routes/studio/invoke.py``) both call it. *met* is the answer
@@ -336,7 +403,7 @@ def connections_met(manifest: Any, met: Met, org_approved: bool = False) -> bool
 
 
 def needs_met(manifest: Any, can_use: CanUse, packages: frozenset[str] | set[str],
-              met: Met | None = None, org_approved: bool = False) -> bool:
+              met: Met | None = None, org_approved: Pins | bool = False) -> bool:
     """True when each need of *manifest* is met (§5.2 step 4).
 
     A manifest that is not an object, a ``needs`` that is not a list, and a
@@ -345,8 +412,8 @@ def needs_met(manifest: Any, can_use: CanUse, packages: frozenset[str] | set[str
     ``extends`` of the manifest adds one package need (:func:`host_met`).
     WS-STU I1a: when *met* is a set, each name of ``connections`` adds one
     connection need, and *met* holds the connections of the viewer
-    (:func:`connections_met`). *org_approved* is :func:`org_install_approved`
-    of the install (I9a). None, the default, is the gate off:
+    (:func:`connections_met`). *org_approved* is :func:`org_approval` of the
+    install (I9a, I9b-2). None, the default, is the gate off:
     ``connections`` then makes no need, as before I1a.
     """
     if not isinstance(manifest, Mapping):
@@ -405,21 +472,25 @@ def resolve(
     can_use: CanUse,
     met: Met | None = None,
     viewer: str | None = None,
+    pins: Mapping[str, Pins] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """The entries of each point for one viewer, in order (§5.2 steps 1 to 4).
 
     *installs* are the installs that the viewer sees. *claims* are their
     claims. *can_use* is ``user.can_use_feature`` of the viewer. *met* holds
     the connections of the viewer (WS-STU I1a, :func:`met_connections`), or
-    None while the gate is off for the org (:func:`needs_met`).
+    None while the gate is off for the org (:func:`needs_met`). *pins* holds
+    the approved org accounts of each install, by install id (WS-STU I9b-2,
+    :func:`read_install_pins`). An install with no entry has no approved
+    account, so each of its org needs is unmet.
     """
     kept = widest_per_app(installs)
     by_id = {i.id: i for i in kept}
     packages = system_package_ids(system, can_use) | {
         mid for i in kept if (mid := manifest_id(i.manifest)) is not None}
     setup = {i.id: not needs_met(i.manifest, can_use, packages, met,
-                                 org_install_approved(i.scope_kind, i.review_status)
-                                 and not owns(i, viewer))
+                                 False if owns(i, viewer) else org_approval(
+                                     i.scope_kind, i.review_status, (pins or {}).get(i.id)))
              for i in kept}
 
     out: dict[str, list[dict[str, Any]]] = {}
@@ -796,6 +867,44 @@ async def met_connections(db: Any, *, viewer: str) -> Met:
     return Met(org=org_met, member=member_met)
 
 
+async def account_pins(db: Any, *, app_id: str, version: int | None) -> dict[str, AccountPin]:
+    """The approved org accounts of ONE version of the bound org, by provider
+    (WS-STU I9b-2). It asks ``studio/account_approvals.pins_of``, the one
+    reader of the table. A draft (no version) has none."""
+    if version is None:
+        return {}
+    from gateway.studio import account_approvals
+
+    return await account_approvals.pins_of(db, app_id=app_id, version=version)
+
+
+async def install_org_approval(db: Any, *, scope_kind: str | None, review_status: str | None,
+                               app_id: str, version: int | None) -> Pins | bool:
+    """:func:`org_approval` of one install, with its pins read only when it is
+    an approved ORG install (WS-STU I9b-2). The action door calls it, so the
+    door and the resolve read the same rule."""
+    if not org_install_approved(scope_kind, review_status):
+        return False
+    return org_approval(scope_kind, review_status,
+                        await account_pins(db, app_id=app_id, version=version))
+
+
+async def read_install_pins(db: Any, installs: Iterable[InstallRow]) -> dict[str, Pins]:
+    """The approved org accounts of each approved ORG install of *installs*
+    that names a connection, by install id, in ONE read (WS-STU I9b-2). An
+    install of another kind reads nothing."""
+    wanted = [i for i in installs if i.version is not None and connection_names(i.manifest)
+              and org_install_approved(i.scope_kind, i.review_status)]
+    if not wanted:
+        return {}
+    from gateway.studio import account_approvals
+
+    found = await account_approvals.pins_of_many(
+        db, [(i.app_id, int(i.version)) for i in wanted if i.version is not None])
+    return {i.id: found.get((i.app_id, int(i.version)), {})
+            for i in wanted if i.version is not None}
+
+
 async def resolve_for(db: Any, *, viewer: str, can_use: CanUse) -> dict[str, Any]:
     """The answer of ``GET /shell/manifest`` for *viewer*.
 
@@ -807,13 +916,18 @@ async def resolve_for(db: Any, *, viewer: str, can_use: CanUse) -> dict[str, Any
     it reads the connections of the viewer ONCE, and only when a kept install
     names one. ``/auth/me`` calls this function, so an install with no
     connection costs no statement more. With the org off the list, nothing
-    reads the registry and ``connections`` makes no need.
+    reads the registry and ``connections`` makes no need. WS-STU I9b-2: then
+    it reads the approved org accounts of the approved org installs that name
+    a connection, in ONE more read (:func:`read_install_pins`).
     """
     kept = await visible_installs(db, viewer=viewer)
     claims = await read_claims(db, [i.id for i in kept])
     met: Met | None = None
+    pins: dict[str, Pins] = {}
     if connection_gate_on(current_tenant()):
         met = Met()
         if any(connection_names(i.manifest) for i in kept):
             met = await met_connections(db, viewer=viewer)
-    return manifest_body(resolve(system_contributions(), kept, claims, can_use, met, viewer))
+            pins = await read_install_pins(db, kept)
+    return manifest_body(resolve(system_contributions(), kept, claims, can_use, met, viewer,
+                                 pins))

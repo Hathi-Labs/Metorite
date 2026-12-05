@@ -38,9 +38,13 @@ most, and ``truncated`` says that the server listed more.
 
 **Each tool is data** (:func:`clean_tools`). A name that the ``uses``
 grammar refuses is left out, so a name with a dot or with more than 64
-characters gives no row (fail closed, trap 4). A description goes through
-``acb_skills.hidden_text.strip_hidden``, so a lone surrogate or a hidden
-character never reaches the cache or a row (trap 1). Annotations of the SDK
+characters gives no row (fail closed, trap 4). A title, a description and
+each string of a schema go through ``acb_skills.hidden_text.strip_hidden``,
+so a lone surrogate or a hidden character never reaches the cache or a row
+(trap 1). B1b-6 S2: the cache keeps the title, the full clean description
+and the canonical input and output schemas, each under the approve cap of
+``mcp_actions``. A text over the cap is cut and flagged, and a schema over
+the cap is a marker, so the hash and the approval refuse it. Annotations of the SDK
 come as an object, and this seam makes a mapping of them (trap 3). A
 duplicate name takes the stricter class through
 ``gateway.studio.mcp_actions.unique_tools`` (trap 2).
@@ -89,7 +93,7 @@ holds ``*``. Each read that calls the network passes a rate limit
 
 **A changed tool (STU-B1b-3).** An admin approves the text of a tool with
 :func:`approve_tool`. The approval holds the hash of the CURRENT cached item
-(``mcp_actions.tool_text_hash``) and needs a list that is fresh and of the
+(``mcp_actions.tool_text_hash_v2``, B1b-6 S2) and needs a list that is fresh and of the
 identity of now. :func:`catalog_tools` reads the approvals of the org in ONE
 query, and a tool with no approval or another hash is ``changed: true`` and
 class B. :func:`call_read_tool` reads them before any network step, and it
@@ -107,9 +111,9 @@ stay as they are. Fence: ``tests/unit/test_failure_capture_sites.py``.
 entry of the profiler of ``connections/profiler.py``. It keeps each check of
 :func:`call_read_tool` that names no member, and it counts each network step
 in the org window only (:func:`_spend_org`). :func:`live_tool_schemas` is the
-one live list that also gives the raw input schemas. It shares the one raw
-read of :func:`_list_stored`, so the cache and :func:`clean_tools` keep no
-schema. Fence: ``tests/unit/test_connection_profiler.py``.
+one live list that also gives the RAW input schemas. It shares the one raw
+read of :func:`_list_stored`. The cache keeps the canonical schemas only
+(B1b-6 S2). Fence: ``tests/unit/test_connection_profiler.py``.
 
 Fences: ``tests/unit/test_studio_mcp_tools.py``,
 ``tests/unit/test_studio_mcp_tools_r8.py`` (R8),
@@ -189,11 +193,14 @@ MAX_LISTED = 1000
 MAX_ANSWER_BYTES = 1024 * 1024
 #: The most bytes of all the answers of one read.
 MAX_READ_BYTES = 4 * 1024 * 1024
-#: The longest description that the cache keeps.
+#: The longest description that a catalog row shows. B1b-6 S2: the cache
+#: keeps more, up to ``mcp_actions.APPROVE_DESCRIPTION_MAX``.
 DESCRIPTION_CHARS = mcp_actions.DESCRIPTION_CHARS
 #: The version of the shape of a cached value. A value of another version
-#: reads as cold.
-CACHE_VERSION = 3
+#: reads as cold. B1b-6 S2 made it 4: a value of 3 holds no schema and a cut
+#: description, so it must never be hashed as a tool with no schema. The
+#: catalog reads it as stale, and the approval asks for a refresh.
+CACHE_VERSION = 4
 
 _TOOL_NAME = re.compile(MCP_TOOL_NAME)
 
@@ -335,17 +342,19 @@ def _annotations(raw: Any) -> dict[str, bool] | None:
     return hints or None
 
 
-def _description(raw: Any) -> str:
-    """The description as clean, capped text: ``mcp_actions.clean_description``,
-    the one cleaning that the approved hash of B1b-3 reads too."""
-    return mcp_actions.clean_description(raw)
-
-
 def clean_tools(items: Iterable[Any]) -> ToolList:
     """The cleaned list of one server: one mapping for each tool.
 
-    Each mapping holds ``name``, ``description`` and ``annotations``, and
-    nothing else. A name that the ``uses`` grammar refuses is left out.
+    Each mapping holds ``name``, ``title``, ``description``, ``annotations``,
+    ``inputSchema`` and ``outputSchema``, and nothing else but the two flags
+    of B1b-6 S2. The title and the description are
+    ``mcp_actions.approve_text``: clean and whole up to the approve cap. A
+    text over the cap is cut there, and ``title_too_large`` or
+    ``description_too_large`` is True. Each schema is
+    ``mcp_actions.canonical_schema``, so a schema over the cap is a marker.
+    A hidden character in a raw text or schema adds ``hidden_text``
+    (``mcp_actions.cache_fields``).
+    A name that the ``uses`` grammar refuses is left out.
     Two items of one name give one, with the stricter class. The list keeps
     :data:`MAX_TOOLS` items at most. It reads :data:`MAX_LISTED` raw items
     at most, and more than that sets ``truncated``."""
@@ -356,11 +365,12 @@ def clean_tools(items: Iterable[Any]) -> ToolList:
         name = _field(item, "name")
         if not isinstance(name, str) or not _TOOL_NAME.fullmatch(name):
             continue
-        cleaned.append({
-            "name": name,
-            "description": _description(_field(item, "description")),
-            "annotations": _annotations(_field(item, "annotations")),
-        })
+        fields = mcp_actions.cache_fields(
+            title=_field(item, "title"), description=_field(item, "description"),
+            input_schema=_field(item, "inputSchema"),
+            output_schema=_field(item, "outputSchema"))
+        cleaned.append({"name": name, "annotations": _annotations(_field(item, "annotations")),
+                        **fields})
     unique = [dict(t) for t in mcp_actions.unique_tools(cleaned)]
     return ToolList(tools=unique[:MAX_TOOLS], truncated=cut or len(unique) > MAX_TOOLS)
 
@@ -753,7 +763,7 @@ async def refresh(org: str, server: str, *, may_use: Callable[[str], bool],
         return Refreshed(server=server, ok=False, reason=failed.reason)
     await _store(org, server, listed)
     approved = await _approvals_or_none(org)
-    items = tuple({"tool": t["name"], "text_hash": mcp_actions.tool_text_hash(t),
+    items = tuple({"tool": t["name"], "text_hash": mcp_actions.tool_text_hash_v2(t),
                    "changed": mcp_actions.tool_changed(approved, server, t)}
                   for t in listed.tools)
     return Refreshed(server=server, ok=True, tools=len(listed.tools),
@@ -773,6 +783,17 @@ class ToolNotListed(LookupError):
 class TextChanged(Exception):
     """The text of the tool in the fresh list is not the text that the admin
     read: its hash is not ``expected_hash``. Nothing is written."""
+
+
+class ToolTooLarge(Exception):
+    """B1b-6 S2: the title, the description or a schema of the tool is over
+    the approve cap of ``mcp_actions`` (``tool_too_large``). Nothing is
+    written."""
+
+
+class ToolHiddenText(Exception):
+    """B1b-6 S2 review P1: the title, the description or a schema of the tool
+    holds a hidden character (``tool_hidden_text``). Nothing is written."""
 
 
 class ListNotFresh(Exception):
@@ -825,6 +846,10 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
        the ``_identity`` of the server of now, else :class:`ListNotFresh`.
        The approval never reads a server itself.
     4. The tool is in that list (``unique_tools``), else :class:`ToolNotListed`.
+    4b. B1b-6 S2: the tool is not over the approve cap
+       (``mcp_actions.tool_too_large``), else :class:`ToolTooLarge`. It
+       holds no hidden character (``mcp_actions.tool_hidden_text``), else
+       :class:`ToolHiddenText`.
     4a. Compare and approve (B1b-3 review): the hash of THAT item equals
        *expected_hash*, the ``text_hash`` of the row that the admin read.
        Else :class:`TextChanged`, and nothing is written. So a server that
@@ -832,8 +857,9 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
        text approved.
     5. One slot of :data:`APPROVE_INTERVAL_S` holds for each tool, else
        :class:`RefreshTooSoon`.
-    6. The hash of THAT item (``mcp_actions.tool_text_hash``) is written for
-       the member. A Redis or database fault reaches the caller."""
+    6. The hash of THAT item (``mcp_actions.tool_text_hash_v2``) is written
+       for the member, with hash version 2. A Redis or database fault
+       reaches the caller."""
     if not _server_key(server) or not isinstance(tool, str) or not _TOOL_NAME.fullmatch(tool):
         raise ServerNotFound(server)
     meta = next((s for s in await mcp_registry.enabled_meta(org)
@@ -851,7 +877,11 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
     item = next((t for t in mcp_actions.unique_tools(tools) if t.get("name") == tool), None)
     if item is None:
         raise ToolNotListed(tool)
-    text_hash = mcp_actions.tool_text_hash(item)
+    if mcp_actions.tool_too_large(item):
+        raise ToolTooLarge(tool)
+    if mcp_actions.tool_hidden_text(item):
+        raise ToolHiddenText(tool)
+    text_hash = mcp_actions.tool_text_hash_v2(item)
     if not isinstance(expected_hash, str) or text_hash != expected_hash:
         raise TextChanged(tool)
     await _claim_approval(org, server, tool)
@@ -1289,13 +1319,13 @@ async def live_tool_schemas(org: str, meta: Any, load: Callable[[], Awaitable[An
     of each tool (WS-SEM SEM-13a, ``semantic_model.md`` §10.5 "The schema
     source").
 
-    The cache holds no schema, so this read is always live. It calls *load*
+    The cache holds the canonical schema only (B1b-6 S2), and the profiler
+    reads the raw one, so this read is always live. It calls *load*
     and refuses a server of another identity with :data:`LIVE_CHANGED`, as
     :func:`fresh_tool_list` does. It shares the ONE raw read of
     :func:`_list_stored`: the closure ``_keep_raw`` calls
-    ``(lister or _sdk_list)(stored)`` once and keeps the raw items. So
-    ``_list_stored``, :func:`clean_tools` and ``tool_text_hash`` do not
-    change, and no second client exists.
+    ``(lister or _sdk_list)(stored)`` once and keeps the raw items. So no
+    second client exists.
 
     It gives the cleaned :class:`ToolList` and a map from a tool name to its
     raw ``inputSchema``. Only a name of the cleaned list gets a schema. A

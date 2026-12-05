@@ -65,6 +65,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_auth import agent_oauth
 from acb_common import get_settings
 from agent_edge import app as edge_app_module
 from agent_edge import gateway_client, mcp, prompts, tools
@@ -1318,11 +1319,12 @@ class TestTheOpenSessionRule:
 # ═══════════════════════════════════════════════════════════════════════════
 
 PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro",
-                  "choose_topology", "factory_protocol"]
+                  "choose_topology", "factory_protocol",
+                  "run_my_fleet"]
 
 
 class TestThePlaybookPrompts:
-    """The seven playbook prompts. Dark behind ``playbook_orgs``, read scope only.
+    """The eight playbook prompts. Dark behind ``playbook_orgs``, read scope only.
 
     Mutations (R7), each turned the named test red:
 
@@ -1345,6 +1347,7 @@ class TestThePlaybookPrompts:
     @pytest.fixture
     def on(self, armed, monkeypatch):
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
         return armed
 
     async def test_the_prompts_are_dark_while_playbook_orgs_is_empty(self, armed):
@@ -1355,11 +1358,11 @@ class TestThePlaybookPrompts:
         monkeypatch.setattr(get_settings(), "playbook_orgs", "00000000-0000-4000-8000-000000000001")
         assert await _listed(READ_ONLY) == []
 
-    async def test_a_read_only_token_lists_the_seven_in_order(self, on):
+    async def test_a_read_only_token_lists_the_eight_in_order(self, on):
         listed = await _listed(READ_ONLY)
         assert [p["name"] for p in listed] == PLAYBOOK_NAMES
 
-    async def test_a_writer_lists_work_on_task_and_the_seven(self, on):
+    async def test_a_writer_lists_work_on_task_and_the_eight(self, on):
         assert [p["name"] for p in await _listed()] == ["work_on_task", *PLAYBOOK_NAMES]
 
     async def test_the_writes_flag_does_not_hide_a_read_prompt(self, on, monkeypatch):
@@ -1437,10 +1440,37 @@ class TestThePlaybookPrompts:
     def test_the_steps_name_only_tools_of_the_edge(self):
         from agent_edge import playbook_prompts as pp
         allowed = set(tools.TOOLS) | {"untrusted_text"}
+        # FLEET-10a: the fleet prompt also names result fields of
+        # list_agent_machines. Each one must be a real key of its schema.
+        fields = set(tools._MACHINE_SCHEMA["properties"]) | set(agent_oauth.BOX_LIMIT_KEYS) \
+            | set(agent_oauth.BOX_LIMIT_KINDS)
         for prompt in pp.PROMPTS.values():
             text = pp.wrapper(prompt, "#42")
             named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", text))
-            assert not (named - allowed), (prompt.name, named - allowed)
+            extra = fields if prompt.name == "run_my_fleet" else set()
+            assert not (named - allowed - extra), (prompt.name, named - allowed - extra)
+
+    def test_the_fleet_prompt_and_page_name_only_real_tools(self):
+        """FLEET-10a. The page and the prompt promise no tool that is not
+        built (FLEET-8 and FLEET-9) and no script of one repository."""
+        from acb_playbook import load_topic
+        from agent_edge import playbook_prompts as pp
+
+        prompt = pp.PROMPTS["run_my_fleet"]
+        assert prompt.topics == ("fleet",) and prompt.argument is None
+        steps = " ".join(prompt.steps)
+        assert "list_agent_machines" in steps
+        assert "offers a switch command" in steps
+        for field in ("account_state", "limits", "sign_in"):
+            assert field in steps
+        body = load_topic("fleet").body
+        assert "A reader with no switch command skips the switch steps." in body
+        for banned in ("account_switch", "wake_box.sh", "report_job"):
+            assert banned not in pp.text(prompt, None), banned
+        fields = set(tools._MACHINE_SCHEMA["properties"]) | set(agent_oauth.BOX_LIMIT_KEYS) \
+            | set(agent_oauth.BOX_LIMIT_KINDS) | {"creator_critic"}
+        named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", body))
+        assert not (named - set(tools.TOOLS) - fields), named - set(tools.TOOLS) - fields
 
     def test_each_prompt_reads_only(self):
         from agent_edge import playbook_prompts as pp
@@ -1474,6 +1504,71 @@ class TestThePlaybookPrompts:
         assert prompts.logged_name({"name": "work_on_task"}) == "work_on_task"
         assert prompts.logged_name({"name": "x\ninjected"}) == "unknown"
         assert prompts.logged_name(None) == "unknown"
+
+
+_ORG_ELSE = "00000000-0000-4000-8000-000000000001"
+
+
+class TestTheFleetGate:
+    """FLEET-10a. The fleet page and ``run_my_fleet`` need BOTH flags.
+
+    Mutations (R7): ``fleet_playbook_allowed`` drops either flag, or
+    ``playbook_gate.topics`` returns every topic.
+    """
+
+    @pytest.fixture(params=[("*", ""), ("*", _ORG_ELSE), ("", "*"), (_ORG_ELSE, "*")],
+                    ids=["fleet-empty", "fleet-other-org", "playbook-empty", "playbook-other-org"])
+    def dark(self, request, armed, monkeypatch):
+        playbook, fleet = request.param
+        monkeypatch.setattr(get_settings(), "playbook_orgs", playbook)
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", fleet)
+        return armed
+
+    async def test_the_prompt_is_not_listed_and_not_served(self, dark):
+        assert "run_my_fleet" not in [p["name"] for p in await _listed(READ_ONLY)]
+        error = _error(await _send(_get({}, name="run_my_fleet"), READ_ONLY))
+        assert error == {"code": -32602, "message": "Unknown prompt"}
+
+    async def test_read_playbook_does_not_serve_the_page(self, dark):
+        r = await _call_playbook({"topic": "fleet"})
+        assert "Run your machines" not in r.text
+        for arguments in ({}, {"topic": "index"}):
+            assert "fleet`" not in (await _call_playbook(arguments)).text
+            assert '"slug":"fleet"' not in (await _call_playbook(arguments)).text.replace(" ", "")
+
+    async def test_both_flags_open_each_door(self, armed, monkeypatch):
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
+        assert "run_my_fleet" in [p["name"] for p in await _listed(READ_ONLY)]
+        page = (await _call_playbook({"topic": "fleet"})).json()["result"]["structuredContent"]
+        assert page["topic"]["slug"] == "fleet"
+        index = (await _call_playbook({"topic": "index"})).json()["result"]["structuredContent"]
+        assert "- `fleet`" in index["topic"]["body"]["untrusted_text"]
+
+    async def test_the_other_prompts_need_the_playbook_flag_only(self, armed, monkeypatch):
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "")
+        assert [p["name"] for p in await _listed(READ_ONLY)] == PLAYBOOK_NAMES[:-1]
+
+    def test_only_the_gate_names_the_topic_as_open(self):
+        """The kit zip holds no copy of the page."""
+        from acb_playbook import CLIENTS, load_topic
+        from acb_playbook.kit_zip import build_files
+
+        marker = load_topic("fleet").title.encode()
+        for client in CLIENTS:
+            files = build_files(client, "https://mcp.example.test/mcp")
+            assert not any(marker in data for data in files.values()), client
+
+    def test_each_edge_module_reads_topics_through_the_gate(self):
+        """A new door that calls the loader directly would skip the second flag.
+        ``playbook_prompts.text`` is the one other caller: ``offered`` gates it."""
+        from pathlib import Path
+
+        source = Path(tools.__file__).parent
+        found = {p.name for p in source.glob("*.py")
+                 if re.search(r"\bload_(all|topic)\b", p.read_text(encoding="utf-8"))}
+        assert found == {"playbook_gate.py", "playbook_prompts.py"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1510,6 +1605,7 @@ class TestReadPlaybook:
     @pytest.fixture
     def on(self, armed, monkeypatch):
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
         return armed
 
     async def _names(self, token: str = READ_ONLY) -> list[str]:

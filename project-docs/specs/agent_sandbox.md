@@ -41,8 +41,8 @@
   sends one hold beat each minute, so the idle watchdog of the native run
   does not stop it. The Tier 2 shim does not cut it either
   (`chat_run_continuity.md` §4.11). The rest of SBX-20 is not built.
-  SBX-21a is merged dark (PR 3434), and SBX-21b is built dark on a branch
-  (2026-12-04, §12.11).
+  SBX-21a is merged dark (PR 3434), and SBX-21b is merged dark (PR 3673).
+  SBX-21c is built dark on a branch (2026-12-04, §12.11).
   §12.12 holds the spec of SBX-12, in SBX-12a (task 3427), SBX-12b (task
   4888) and SBX-12c (task 4889). SBX-12 is not built. Its entry and its
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
@@ -552,7 +552,7 @@ reading.
 | SBX-15c, three follow-ups of 15a | Built, dark (PR 2839, merged 2026-11-26) | Merge `e8b692f04`. Its §12 row |
 | SBX-15b, the tools half | Not built | Needs SBX-4 and WS-43g |
 | SBX-18, SBX-19, the compute run | Built, dark (PRs 2616 and 2623, 2026-11-19). No production flip. `compute_run` writes no `usage_event` yet | `acb_skills/compute_run.py`, `COMPUTE_TARGET` in `sandbox_broker.py`. Tests `test_compute_run.py` and `test_sandbox_broker_compute.py` |
-| BH-3, the broker unit (WS43-G1) | BH-3a and BH-3b built dark (tasks 5066, 5067). BH-3b covers the `tools` target. Its `code_task` half, BH-3c and BH-3d are open. The install on the box is an owner gate, not verified | `orchestrator/sandbox_broker_server.py`, `orchestrator/sandbox_broker_client.py`, `tests/unit/test_sandbox_broker_socket.py`. `git ls-files` lists no `acb-sandbox-broker` unit (BH-3c). `box_hardening.md` §5 BH-3 holds the slices |
+| BH-3, the broker unit (WS43-G1) | BH-3a, BH-3b and BH-3b2 built dark (tasks 5066, 5067, 5138). BH-3b covers the `tools` target, and BH-3b2 covers `code_task` and `projects`. BH-3c and BH-3d are open. The install on the box is an owner gate, not verified | `orchestrator/sandbox_broker_server.py`, `orchestrator/sandbox_broker_client.py`, `tests/unit/test_sandbox_broker_socket.py`. `git ls-files` lists no `acb-sandbox-broker` unit (BH-3c). `box_hardening.md` §5 BH-3 holds the slices |
 | WS43-G2 | Owner gate. Image code built, box build not verified | WS-43b and WS-43y1a are on `main` |
 | WS43-G4 | Owner gate. Not verified | `maf_coding_engine.md` line 827 |
 | WS43-G5 | Owner gate. Task 3912 installed `runsc` on `aroh-sandbox-1` (2026-11-23). Production use is not verified | `maf_coding_engine.md` line 1677. `docs/gcp_aroh.md` §4a |
@@ -783,7 +783,7 @@ row is rebuilt.
 | The egress proxy and the grant | `maf_coding_engine.md` §7.3, slice WS-43g | An approved per-host grant, one network for each run (WS-43g2a) and one proxy. `request_network_access` is live behind `sandbox_egress_enabled` from WS-43g2b | **WS-43g1 merged dark** (task 4009, PR 2887, `d2bffe963`). WS-43g2a (task 4070) merged dark (`a95d58d09`, PR 2924). WS-43g2b (task 4092) built dark, not merged. WS-43g3 not built |
 | The sandbox image and its CI | `apps/services/orchestrator/Dockerfile.coding-sandbox`, `.github/workflows/sandbox-docker.yml` | A pinned image with pandas, PDF and Office libraries and no secret. The workflow runs `pytest -m sandbox_docker` on each pull request and fails on a skip | Built (WS-43b). Not on any box (WS43-G2) |
 | BH-2, the gateway unit sandbox | `deploy/hostinger/acb-gateway.service.d/50-hardening.conf:45` | systemd hardening of the gateway. It makes `/run/docker.sock` inaccessible to the gateway, so the broker cannot be healthy on production | Live (WS-49, #758) |
-| BH-3, the broker's own unit | `box_hardening.md` §5 BH-3 | A separate `acb-sandbox-broker.service` with its own user and a local socket | **BH-3a and BH-3b built dark (tasks 5066, 5067). BH-3b covers the `tools` target. Its `code_task` half, BH-3c and BH-3d are open.** Gate WS43-G1 |
+| BH-3, the broker's own unit | `box_hardening.md` §5 BH-3 | A separate `acb-sandbox-broker.service` with its own user and a local socket | **BH-3a, BH-3b and BH-3b2 built dark (tasks 5066, 5067, 5138). BH-3b covers the `tools` target, and BH-3b2 covers `code_task` and `projects`. BH-3c and BH-3d are open.** Gate WS43-G1 |
 | The app sandbox | `workbench/control_plane/src/components/SandboxedHtml.tsx`, `src/lib/theme/sandbox-frame.ts` | A browser iframe with `sandbox="allow-scripts"`, an opaque origin and `connect-src 'none'`. Custom Apps call the API through a parent bridge as the viewer. No server code runs | Live. Not reused here: it runs no server code |
 | Self-mutation | `orchestrator/mutation.py:356` | Platform code changes in their own container, first-party org only, with a person's approval before a push | Live for the first-party org. Not reused here: it changes platform code, not tenant tools |
 | The confirmation card | `acb_skills/ask_tools.py:845`, `request_confirmation` | One card, many rows if needed, `non_interactive_default="deny"`. It fails closed with no channel. "Not now" is a decline | Live |
@@ -6255,10 +6255,12 @@ copy of record, so CE-3 works the same on both backends.
 
 ### 12.11 SBX-21 — the progress-line contract
 
-**Status:** SBX-21a is merged dark (PR 3434). SBX-21b is built dark on a
-branch (2026-12-04, task 3982). The executor filter `_quiet_pack_calls` takes
-its names from `_quiet_names`. It covers the native, Copilot and Tier 2 paths.
-SBX-21c and SBX-21d are not built. The spec audit of 2026-12-02 (Opus, task
+**Status:** SBX-21a is merged dark (PR 3434). SBX-21b is merged dark (PR
+3673). The executor filter `_quiet_pack_calls` takes its names from
+`_quiet_names`. It covers the native, Copilot and Tier 2 paths. SBX-21c is
+built dark on a branch (2026-12-04, task 3982, branch `sbx21c`). The run row
+shows `QUIET_STEP_WORDS` while `quietStep` is set, and the fence is
+`src/lib/quietStep.test.ts`. SBX-21d is not built. The spec audit of 2026-12-02 (Opus, task
 3982) wrote this section. Tier HIGH. Every part ships dark behind `USER_TOOL_INLINE_ORGS`
 (§12.8 decision 9), and SBX-21 adds no flag. §12.12 and later are free for
 SBX-12.
@@ -6296,6 +6298,14 @@ that is on seamless and off inline (STL-7 owns those).
    client ignores each other key and never draws a server string. **Member
    copy:** "Working on your request. This can take a few minutes." An open card
    shows `WAITING_LABEL` first, and a terminal event or a Stop clears the line.
+   **No second line in the trail (SBX-21c verify, 2026-12-04).** While a
+   quiet step runs, the header of the thinking trail says only "Thinking…".
+   It shows no step label, no reasoning tail and no phase words. The flag is
+   `ChatMessage.quietStep`, live only and never saved. The trail starts
+   closed, so the member sees no body without a click. With no quiet step,
+   the header does not change. The status row keeps the spec words. At
+   390 px it cuts them, with the full words in its `title`. A wrap would
+   change the shared row, so this slice leaves it.
 4. **No second line.** Inside `quiet_step`, the §4.11 timer of the call stops,
    as `member_wait` does. The quiet call takes the "showing" slot and sends no
    event, so a parallel slow call gets its line only after "off". The PR writes
@@ -6379,7 +6389,9 @@ for task 4230 (a model key on a dev stack).
 `chat_run_continuity.md` §4.11 and the new test file (21a). `executor.py`,
 `test_seamless_tools.py` (21b). `lib/runStep.ts`, `lib/runStatus.ts`,
 `hooks/useAgentChat.ts`, `lib/chatStream.ts`, `app/api/agent/chat/route.ts`,
-`lib/toolSteps.ts` and `src/lib/quietStep.test.ts` (21c). `sandbox_batch.py` and
+`lib/toolSteps.ts`, `lib/chatStore.ts`, `components/ThinkingContainer.tsx`,
+`components/MarkdownMessage.tsx`, `components/MessageBubble.tsx` and
+`src/lib/quietStep.test.ts` (21c). `sandbox_batch.py` and
 `test_sandbox_held_card.py` (21d).
 
 ```bash

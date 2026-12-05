@@ -1,5 +1,5 @@
 -- ============================================================================
--- 619_integration_attention_broken_uq.sql — one `broken` row for each org and
+-- 626_integration_attention_broken_uq.sql — one `broken` row for each org and
 -- provider (WS-STU I10a-1, task 3300).
 --
 -- What: one partial unique index on `integration_attention`. It holds one
@@ -19,7 +19,7 @@
 -- Tenant-scoped (R5): the index starts with `organization_id`. The table
 -- keeps the RLS of 449.
 --
--- The number is taken at build time (R1): 619 was booked for this task.
+-- The number is taken at build time (R1): 619 was booked for this task, and 626 replaced it on 2026-12-05 because main took 619 first.
 -- Check it again at merge. Pinned by tests/unit/test_studio_connection_break.py,
 -- which finds this file by CONTENT, never by number (R1).
 -- ============================================================================
