@@ -57,6 +57,7 @@ import {
   DELETE_ONE_BODY,
   deleteAllBody,
   deleteAllSummaries,
+  deleteConcern,
   deleteFact,
   deleteSummary,
   errorText,
@@ -75,8 +76,10 @@ import {
   languagesToAdd,
   mergeStyle,
   moveLanguage,
+  factCount,
   nearCap,
   patchAlias,
+  patchConcern,
   patchFact,
   reconcileDraft,
   removeLanguage,
@@ -100,6 +103,7 @@ import {
   type Alias,
   type CelebrationsGate,
   type ChatSummary,
+  type Concern,
   type ProfileBlock,
   type SummariesPage,
   type SummaryGate,
@@ -120,6 +124,10 @@ export interface PaneHandlers {
   onAddFact: (text: string, kind: FactKind, area?: InterviewAreaId) => Promise<boolean>;
   onEditFact: (id: string, patch: { text: string } | { kind: FactKind }) => Promise<boolean>;
   onDeleteFact: (id: string) => Promise<boolean>;
+  /** Change the text of a topic of "What I watch" (PZ-55). */
+  onEditConcern?: (id: string, text: string) => Promise<boolean>;
+  /** Ask to delete a topic of "What I watch". A confirm dialog follows (PZ-55). */
+  onDeleteConcern?: (id: string) => void;
   onAddAlias: (alias: string, email: string) => Promise<boolean>;
   onEditAlias: (id: string, patch: { alias: string } | { email: string }) => Promise<boolean>;
   onDeleteAlias: (id: string) => Promise<boolean>;
@@ -192,6 +200,12 @@ export interface AssistantPaneViewProps extends PaneHandlers {
   block?: BlockState;
   /** "Celebrations" (PZ-43). Without it, the section does not draw (the flag is off). */
   celebrations?: CelebrationsGate;
+  /** "What I watch" (PZ-55). False or missing: the section does not draw (the flag is off). */
+  concernsOn?: boolean;
+  /** The topic whose delete waits on its confirm, or null (PZ-55). */
+  confirmDeleteConcernId?: string | null;
+  onCancelDeleteConcern?: () => void;
+  onConfirmDeleteConcern?: () => void;
   /** The language the member speaks to the chat mic. Missing means `auto`. */
   voiceLanguage?: VoiceLanguage;
   /** "Recent chats". Without it, the section does not draw (the flag is off). */
@@ -244,12 +258,16 @@ const JUMPS = [
 ] as const;
 
 
-/** The jump links of the sections that draw. "Celebrations" and "Recent chats" come only with their flags. */
-function jumpsFor(v: { summaries?: unknown; celebrations?: unknown }) {
+/** The jump links of the sections that draw. "Celebrations", "What I watch" and "Recent chats" come only with their flags. */
+function jumpsFor(v: { summaries?: unknown; celebrations?: unknown; concernsOn?: boolean }) {
   const out: { id: string; label: string }[] = [...JUMPS];
   if (v.celebrations) {
     const at = out.findIndex((j) => j.id === "assistant-facts");
     out.splice(at, 0, { id: "assistant-celebrations", label: "Celebrations" });
+  }
+  if (v.concernsOn) {
+    const at = out.findIndex((j) => j.id === "assistant-facts");
+    out.splice(at + 1, 0, { id: "assistant-watch", label: "What I watch" });
   }
   if (v.summaries) {
     const at = out.findIndex((j) => j.id === "assistant-download");
@@ -1129,7 +1147,9 @@ function FactRow({ f, v }: { f: Fact; v: AssistantPaneViewProps }) {
 function FactsSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
   const [text, setText] = useDraft<string>("", v.epoch ?? 0);
   const [kind, setKind] = useDraft<FactKind>("about", v.epoch ?? 0);
-  const full = p.facts.length >= CAPS.facts;
+  // A concern counts in the cap of 40 too (PZ-54, §20.1 item 5).
+  const used = factCount(p);
+  const full = used >= CAPS.facts;
   const busy = v.busy["new-fact"];
   return (
     <Section
@@ -1137,9 +1157,9 @@ function FactsSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
       title="What the assistant remembers"
       description="Each fact shows where it came from and when. Edit or delete any of them."
     >
-      {nearCap(p.facts.length, CAPS.facts) ? (
+      {nearCap(used, CAPS.facts) ? (
         <div className="flex justify-end">
-          <Counter used={p.facts.length} cap={CAPS.facts} unit="facts" />
+          <Counter used={used} cap={CAPS.facts} unit="facts" />
         </div>
       ) : null}
       {p.facts.length === 0 ? (
@@ -1187,6 +1207,92 @@ function FactsSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
       </div>
       {full ? <p className="text-xs text-muted-foreground">You have {CAPS.facts} facts. Delete one to add another.</p> : null}
       <RowError text={v.errors["new-fact"]} />
+    </Section>
+  );
+}
+
+// ── What I watch (PZ-55, `personalization.md` §20.1 item 4) ───────────────
+
+function ConcernRow({ c, v }: { c: Concern; v: AssistantPaneViewProps }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useDraft(c.text, v.epoch ?? 0);
+  const busy = v.busy[c.id];
+  const when = shortDate(c.at);
+  return (
+    <li className="space-y-1.5 rounded-lg border border-border bg-card px-3 py-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 flex-1 space-y-1">
+          {editing ? (
+            <div className="space-y-2">
+              <Textarea
+                inputSize="sm"
+                rows={2}
+                value={text}
+                maxLength={CAPS.fact}
+                onChange={(e) => setText(e.target.value)}
+                className="w-full"
+                aria-label="Topic text"
+              />
+              <div className="flex items-center gap-2">
+                <Counter used={text.length} cap={CAPS.fact} unit="characters" />
+                <Button
+                  size="sm"
+                  loading={busy}
+                  disabled={busy || !text.trim() || text.trim() === c.text}
+                  onClick={async () => {
+                    if (await v.onEditConcern?.(c.id, text.trim())) setEditing(false);
+                  }}
+                >
+                  Save
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    setText(c.text);
+                    setEditing(false);
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p className="break-words text-sm text-foreground">{c.text}</p>
+          )}
+          {when ? <p className="text-[11px] text-muted-foreground">Watching since {when}</p> : null}
+        </div>
+        {editing ? null : (
+          <div className="flex items-center gap-1 sm:shrink-0">
+            <Button size="icon" variant="ghost" icon="Pencil" aria-label="Edit topic" disabled={busy} onClick={() => setEditing(true)} />
+            <Button size="icon" variant="ghost" icon="Trash2" aria-label="Delete topic" disabled={busy} onClick={() => v.onDeleteConcern?.(c.id)} />
+          </div>
+        )}
+      </div>
+      <RowError text={v.errors[c.id]} />
+    </li>
+  );
+}
+
+function ConcernsSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
+  return (
+    <Section
+      id="assistant-watch"
+      title="What I watch"
+      description="Topics you asked the assistant to watch. They change the order of My Day and the start of an answer in your own chats. Only you see them."
+    >
+      {p.concerns.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="watch-empty">
+          Nothing yet. In chat, ask the assistant to watch a topic for you, then say yes on its card.
+        </p>
+      ) : (
+        <ul className="space-y-2" data-testid="watch-list">
+          {p.concerns.map((c) => (
+            <ConcernRow key={c.id} c={c} v={v} />
+          ))}
+        </ul>
+      )}
     </Section>
   );
 }
@@ -1433,6 +1539,7 @@ export function AssistantPaneView(v: AssistantPaneViewProps) {
       <StyleSection p={p} v={v} />
       {v.celebrations ? <CelebrationsSection p={p} gate={v.celebrations} v={v} /> : null}
       <FactsSection p={p} v={v} />
+      {v.concernsOn ? <ConcernsSection p={p} v={v} /> : null}
       <InterviewSection p={p} v={v} />
       <AliasesSection p={p} v={v} />
       {v.block ? <BlockSection block={v.block} onRetry={v.onRetryBlock} /> : null}
@@ -1508,6 +1615,18 @@ export function AssistantPaneView(v: AssistantPaneViewProps) {
           onCancel={v.onCancelDeleteSummary ?? (() => {})}
         />
       ) : null}
+      {v.concernsOn ? (
+        <ConfirmDialog
+          open={!!v.confirmDeleteConcernId}
+          title="Stop watching this topic?"
+          body="The assistant forgets this topic. To watch it again, ask in chat and say yes on the card."
+          confirmLabel="Delete topic"
+          confirmVariant="destructive"
+          busy={v.confirmDeleteConcernId ? v.busy[v.confirmDeleteConcernId] : false}
+          onConfirm={v.onConfirmDeleteConcern ?? (() => {})}
+          onCancel={v.onCancelDeleteConcern ?? (() => {})}
+        />
+      ) : null}
       <ConfirmDialog
         open={v.confirmResetInterview}
         title="Reset the interview?"
@@ -1543,6 +1662,9 @@ export default function AssistantPane() {
   const [gate, setGate] = useState<SummaryGate>({ enabled: false, keep: true });
   // Celebrations (PZ-43): the flag of the organization and the festival list.
   const [celeb, setCeleb] = useState<CelebrationsGate>(celebrationsGate(null));
+  // What I watch (PZ-55): the flag of the organization, and the topic that waits on its confirm.
+  const [concernsOn, setConcernsOn] = useState(false);
+  const [confirmDeleteConcernId, setConfirmDeleteConcernId] = useState<string | null>(null);
   // The language of the chat mic (VLANG-1). It sits in `apps.chat`, beside the summaries switch.
   const [voice, setVoice] = useState<VoiceLanguage>("auto");
   const [summaries, setSummaries] = useState<SummariesList>({ status: "loading" });
@@ -1605,6 +1727,7 @@ export default function AssistantPane() {
       setProfile(read.profile);
       setGate(read.gate);
       setCeleb(read.celebrations);
+      setConcernsOn(read.concerns);
       setVoice(read.voiceLanguage);
       setStatus("ready");
     } catch (e) {
@@ -1638,7 +1761,7 @@ export default function AssistantPane() {
 
   const cur = profile;
   if (status === "ready" && !cur) return null;
-  const base: Profile = cur ?? { v: 1, learning: true, address: {}, style: {}, aliases: [], facts: [] };
+  const base: Profile = cur ?? { v: 1, learning: true, address: {}, style: {}, aliases: [], facts: [], concerns: [] };
 
   const handlers: PaneHandlers = {
     onLearning: (value) => run("learning", async () => setProfile(await saveLearning(value))),
@@ -1676,6 +1799,12 @@ export default function AssistantPane() {
       }
       return ok;
     },
+    onEditConcern: (id, text) =>
+      run(id, async () => {
+        const c = await patchConcern(id, text);
+        if (c) setProfile((p) => (p ? { ...p, concerns: p.concerns.map((x) => (x.id === id ? c : x)) } : p));
+      }),
+    onDeleteConcern: (id) => setConfirmDeleteConcernId(id),
     onAddAlias: (alias, email) =>
       run("new-alias", async () => {
         const a = await addAlias(alias, email);
@@ -1758,6 +1887,19 @@ export default function AssistantPane() {
       fallbackName={fallbackName}
       block={block}
       celebrations={celeb.enabled ? celeb : undefined}
+      concernsOn={concernsOn}
+      confirmDeleteConcernId={confirmDeleteConcernId}
+      onCancelDeleteConcern={() => setConfirmDeleteConcernId(null)}
+      onConfirmDeleteConcern={async () => {
+        const id = confirmDeleteConcernId;
+        if (!id) return;
+        const ok = await run(id, async () => {
+          await deleteConcern(id);
+          setProfile((p) => (p ? { ...p, concerns: p.concerns.filter((x) => x.id !== id) } : p));
+        });
+        setConfirmDeleteConcernId(null);
+        if (ok) toast.show({ variant: "success", title: "The topic is deleted" });
+      }}
       voiceLanguage={voice}
       summaries={gate.enabled ? { keep: gate.keep, list: summaries } : undefined}
       confirmDeleteSummaryId={confirmDeleteSummaryId}
