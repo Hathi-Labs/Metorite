@@ -10,6 +10,10 @@
  *  - No native submit. The sandbox of the frame is `allow-scripts` only. Without `allow-forms`
  *    the browser blocks a submission before the `submit` event. So the button and Enter call the
  *    form themselves.
+ *  - A save waits for the member (STU-L1c). `run` of the frame door goes through `cc.door.run`,
+ *    and the parent asks the member on a card under the frame. The answer comes after Approve,
+ *    a Decline or the 300 s end. While it waits, the form shows `WAITING_SENTENCE`, and a second
+ *    Enter or click sends nothing and clears nothing.
  *
  * Fence: `studioKitClosure.test.ts`, `kitFormPicker.test.ts` and `e2e/studio-kit-frame.spec.ts`.
  */
@@ -24,3 +28,5 @@ export const pickerOf: typeof App.pickerOf = () => {
 export const RELATIONS_READ_ONLY: boolean = true;
 
 export const NATIVE_SUBMIT: boolean = false;
+
+export const SAVE_WAITS_FOR_APPROVAL: boolean = true;

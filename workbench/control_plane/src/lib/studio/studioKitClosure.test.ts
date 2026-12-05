@@ -139,5 +139,8 @@ describe("the closure of @cc/ui/blocks holds the Form with the frame picker", ()
     expect(shim.RELATIONS_READ_ONLY).toBe(true);
     expect(app.NATIVE_SUBMIT).toBe(true);
     expect(shim.NATIVE_SUBMIT).toBe(false);
+    // STU-L1c: only the frame form waits for a card, so the app form keeps its submit.
+    expect(app.SAVE_WAITS_FOR_APPROVAL).toBe(false);
+    expect(shim.SAVE_WAITS_FOR_APPROVAL).toBe(true);
   });
 });

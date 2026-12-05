@@ -18,8 +18,11 @@
  *     renderer. A click on an in-app link posts `nav.open` through the real
  *     screen SDK of `ccBridge.ts`, and does not move the frame;
  *  6. STU-L4b-2 (task 5070): a `StudioForm` checks its fields in the frame. A
- *     relation is read-only. A submit shows the refusal of the real frame door.
- *     The sandbox has no `allow-forms`, so the browser must run this case.
+ *     relation is read-only. A submit goes through the real screen SDK as ONE
+ *     `door.run` (STU-L1c), and the page answers it as the parent does: after the
+ *     card, with the answer of the spend or a refusal. While it waits, the form
+ *     shows the waiting sentence, and a second Enter sends nothing. The sandbox has
+ *     no `allow-forms`, so the browser must run this case.
  *
  * Set `KIT_FRAME_SHOTS=<dir>` to write the captures of the visual review.
  */
@@ -216,7 +219,10 @@ function host(srcDoc: string, width: number, height = 420): string {
     `srcdoc="${srcDoc.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"></iframe>` +
     `<script>window.__msgs=[];window.__sdk=[];addEventListener("message",e=>{` +
     `if(e.data&&e.data.__cc)window.__msgs.push(e.data);` +
-    `if(e.data&&e.data.__ccsdk)window.__sdk.push(e.data)});<` + `/script></body></html>`
+    `if(e.data&&e.data.__ccsdk)window.__sdk.push(e.data)});` +
+    // The page answers a call of the screen SDK as the parent does, with the id of the call.
+    `window.__reply=(id,part)=>document.getElementById("f").contentWindow.postMessage(Object.assign({__ccsdk:true,id},part),"*");<` +
+    `/script></body></html>`
   );
 }
 
@@ -481,10 +487,34 @@ async function openForm(page: Page, mode: ThemeMode, width = 720): Promise<{ fra
   return { frame, errors };
 }
 
-/** The sentence of `frameDoor().run` (`screenRuntime.ts`). */
-const REFUSAL = "A screen reads records. It cannot change them.";
+/** `WAITING_SENTENCE` of `lib/studio/doorWords.ts`: the line of a save that waits for the card. */
+const WAITING = "This change waits for an approval, so it is not saved yet.";
+/** `DECLINED_SENTENCE` of `components/studio/screenAskModel.ts`. */
+const DECLINED = "The member declined this change.";
+/** `READ_ONLY_SENTENCE` of `lib/studio/realDoor.ts`: a viewer of an install. */
+const READ_ONLY = "You can read this app. Only its owner can change it.";
+/** `STUDIO_CODE_ERRORS.timeout`: the end of the 300 s wait, or of the call. */
+const TIMEOUT = "The call ran too long, so make it do less work and run it again.";
 
-test("a Form checks its fields in the frame, and a submit shows the refusal of the frame door", async ({ page }) => {
+type SdkCall = { id: string; method?: string; args?: unknown[] };
+
+/** Each `door.run` that the screen SDK posted to the page. */
+async function runs(page: Page): Promise<SdkCall[]> {
+  const all = await page.evaluate(() => (window as unknown as { __sdk: SdkCall[] }).__sdk);
+  return all.filter((m) => m.method === "door.run");
+}
+
+/** The page answers the last `door.run`, as the parent does after the card. */
+async function answer(page: Page, part: Record<string, unknown>): Promise<void> {
+  const last = (await runs(page)).at(-1);
+  if (!last) throw new Error("no door.run to answer");
+  await page.evaluate(([id, p]) => (window as unknown as { __reply: (i: string, x: unknown) => void }).__reply(id, p), [last.id, part] as const);
+}
+
+/** A refusal, as `bridgeErrorReply` of `ccBridge.ts` sends it. */
+const refusal = (code: string, error: string, reason?: string) => ({ error, code, ...(reason ? { reason } : {}) });
+
+test("a Form checks its fields in the frame, and a submit waits for the card of the member", async ({ page }) => {
   const { frame, errors } = await openForm(page, "light");
   // A relation is read-only: the name of each link as text, with no input and no button.
   for (const [key, words] of [["customer", "Acme Plant"], ["sites", "North yard, Block C"], ["account", "—"]]) {
@@ -496,6 +526,7 @@ test("a Form checks its fields in the frame, and a submit shows the refusal of t
   // A bad field shows its sentence, and the focus moves to it.
   const title = frame.getByRole("textbox", { name: /^Title/ });
   const email = frame.getByRole("textbox", { name: "Contact email" });
+  const save = frame.getByRole("button", { name: "Save" });
   await title.fill("");
   await email.fill("not-an-email");
   // Leave the box first. Its blur sentence moves the button down, so a press with the focus
@@ -503,29 +534,74 @@ test("a Form checks its fields in the frame, and a submit shows the refusal of t
   await email.blur();
   await expect(frame.locator('[data-field="email"] [role="alert"]')).toBeVisible();
   // The press itself runs the check: it moves the focus to the first bad control.
-  await frame.getByRole("button", { name: "Save" }).click();
+  await save.click();
   await expect(frame.locator('[data-field="title"] [role="alert"]')).toContainText("required");
   await expect(frame.locator('[data-field="email"] [role="alert"]')).toBeVisible();
   await expect(title).toBeFocused();
   await expect(title).toHaveAttribute("aria-invalid", "true");
-  await expect(frame.getByText(REFUSAL)).toHaveCount(0);
+  // A form that fails its check sends nothing.
+  expect(await runs(page)).toEqual([]);
   // The select of the app opens in the frame, with its arrow glyph from the map of the bridge.
   const glyph = frame.locator('[data-field="stage"] svg[data-cc-glyph="ChevronsUpDown"]');
   await expect.poll(() => glyph.evaluate((el) => el.childElementCount)).toBeGreaterThan(0);
   await frame.getByRole("button", { name: /Stage/ }).click();
   await frame.getByRole("option", { name: "Won" }).click();
   await expect(frame.locator('[data-field="stage"] button')).toContainText("Won");
-  // Enter in a box submits too. A good form goes to the door, and the door refuses.
+
+  // Enter in a box submits. A good form posts ONE door.run, and waits for the card.
   await email.fill("asha@example.com");
   await title.fill("Pump service, Block C");
   await title.press("Enter");
-  await expect(frame.getByRole("alert")).toHaveText(REFUSAL);
+  await expect.poll(async () => (await runs(page)).length).toBe(1);
+  const status = frame.locator('[data-form] [role="status"]').filter({ hasText: WAITING });
+  await expect(status).toBeVisible();
+  await expect(save).toBeDisabled();
+  // The record carries the stored links as they came, and no key for a relation with no link.
+  const [action, args] = (await runs(page))[0].args as [string, { data: Record<string, unknown> }];
+  expect(action).toBe("object:visit.create");
+  expect(args.data).toMatchObject({
+    title: "Pump service, Block C", email: "asha@example.com", stage: "Won",
+    customer: { id: "rec-acme" }, sites: [{ id: "rec-north" }, { id: "rec-block" }],
+  });
+  expect(args.data).not.toHaveProperty("account");
+  // A second Enter and a press while it waits send nothing, and they clear nothing.
+  await title.press("Enter");
+  await save.click({ force: true });
+  await page.waitForTimeout(400);
+  expect(await runs(page)).toHaveLength(1);
+  await expect(status).toBeVisible();
+  await expect(save).toBeDisabled();
+  await expect(frame.getByRole("alert")).toHaveCount(0);
+
+  // The member declines on the card. The form says so and keeps the values.
+  await answer(page, refusal("door_refused", "The door refused the call.", DECLINED));
+  await expect(frame.getByRole("alert")).toHaveText(DECLINED);
+  await expect(status).toHaveCount(0);
+  await expect(save).toBeEnabled();
   await expect(title).toHaveValue("Pump service, Block C");
-  // The button submits a good form too. An edit clears nothing, so the door refuses again.
-  await title.fill("Pump service, Block D");
-  await title.blur();
-  await frame.getByRole("button", { name: "Save" }).click();
-  await expect(frame.getByRole("alert")).toHaveText(REFUSAL);
+
+  // The button sends again: one more door.run. The 300 s end gives the timeout sentence.
+  await save.click();
+  await expect.poll(async () => (await runs(page)).length).toBe(2);
+  await expect(status).toBeVisible();
+  await answer(page, refusal("timeout", TIMEOUT));
+  await expect(frame.getByRole("alert")).toHaveText(TIMEOUT);
+
+  // A viewer of an install gets the sentence of the door.
+  await title.press("Enter");
+  await expect.poll(async () => (await runs(page)).length).toBe(3);
+  await answer(page, refusal("door_refused", "The door refused the call.", READ_ONLY));
+  await expect(frame.getByRole("alert")).toHaveText(READ_ONLY);
+  await expect(frame.getByText("Saved", { exact: true })).toHaveCount(0);
+
+  // After Approve the spend ran, and only then the member reads "Saved".
+  await title.press("Enter");
+  await expect.poll(async () => (await runs(page)).length).toBe(4);
+  await answer(page, { result: { ok: true, data: { record: { id: "v1" } } } });
+  await expect(frame.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(frame.getByRole("alert")).toHaveCount(0);
+  await expect(status).toHaveCount(0);
+  expect(await runs(page)).toHaveLength(4);
   expect(frame.url()).toBe("about:srcdoc");
   const msgs = await page.evaluate(() => (window as unknown as { __msgs: { kind: string }[] }).__msgs);
   expect(msgs.filter((m) => m.kind.startsWith("kit-")), "an error inside the frame").toEqual([]);
@@ -534,7 +610,7 @@ test("a Form checks its fields in the frame, and a submit shows the refusal of t
 
 test("captures of the Form for the visual review", async ({ page }) => {
   test.skip(!SHOTS, "set KIT_FRAME_SHOTS to write the captures");
-  // 14 captures from 9 frames do not fit in the default limit of one case.
+  // 18 captures from 9 frames do not fit in the default limit of one case.
   test.setTimeout(240_000);
   const dir = SHOTS as string;
   fs.mkdirSync(dir, { recursive: true });
@@ -549,9 +625,14 @@ test("captures of the Form for the visual review", async ({ page }) => {
     await frame.getByRole("button", { name: "Save" }).click();
     await expect(frame.getByRole("textbox", { name: /^Title/ })).toBeFocused();
   };
-  const refused = async (frame: Frame) => {
+  const waiting = async (frame: Frame) => {
+    const before = (await runs(page)).length;
     await frame.getByRole("button", { name: "Save" }).click();
-    await expect(frame.getByRole("alert")).toHaveText(REFUSAL);
+    await expect.poll(async () => (await runs(page)).length).toBe(before + 1);
+    await expect(frame.getByText(WAITING)).toBeVisible();
+  };
+  const declined = async () => {
+    await answer(page, refusal("door_refused", "The door refused the call.", DECLINED));
   };
   for (const mode of ["light", "dark"] as const) {
     for (const width of [720, 390]) {
@@ -560,8 +641,11 @@ test("captures of the Form for the visual review", async ({ page }) => {
       await bad(frame);
       await shot(`form-bad-${mode}-${width}`);
       ({ frame } = await openForm(page, mode, width));
-      await refused(frame);
-      await shot(`form-refused-${mode}-${width}`);
+      await waiting(frame);
+      await shot(`form-waiting-${mode}-${width}`);
+      await declined();
+      await expect(frame.getByRole("alert")).toHaveText(DECLINED);
+      await shot(`form-declined-${mode}-${width}`);
     }
     const { frame } = await openForm(page, mode);
     await frame.evaluate(() => {

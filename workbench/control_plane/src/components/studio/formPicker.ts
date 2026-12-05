@@ -14,3 +14,9 @@ export const RELATIONS_READ_ONLY: boolean = false;
 
 /** True when the browser may submit the `<form>` itself. */
 export const NATIVE_SUBMIT: boolean = true;
+
+/**
+ * True when a save waits for the member to approve a card (STU-L1c). While it waits, the form
+ * shows the waiting line, and a second press sends nothing and clears nothing.
+ */
+export const SAVE_WAITS_FOR_APPROVAL: boolean = false;

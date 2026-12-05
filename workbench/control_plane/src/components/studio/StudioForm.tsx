@@ -13,7 +13,10 @@
  *
  * STU-L4b-2: the kit of a custom screen exports this file too. The record picker comes from
  * `formPicker.ts`, which the kit build swaps. There a relation is read-only, and the form
- * submits itself, because the sandbox of the frame blocks a native submission.
+ * submits itself, because the sandbox of the frame blocks a native submission. In the frame a
+ * save goes through `cc.door.run` (STU-L1c): the parent asks the member on a card, and nothing
+ * is saved before Approve. While the save waits, the form shows `WAITING_SENTENCE`, and a second
+ * press sends nothing and clears nothing. The app form keeps its behaviour.
  */
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
@@ -31,7 +34,10 @@ import {
 import { MAX_CODED_CHARS, MAX_QR_CHARS, ratingRange } from "@/lib/studio/fieldCheck";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 // The kit build of a custom screen swaps this module (`frameBuild.ts`, STU-L4b-2).
-import { NATIVE_SUBMIT, RELATIONS_READ_ONLY, pickTarget, pickerOf } from "@/components/studio/formPicker";
+import {
+  NATIVE_SUBMIT, RELATIONS_READ_ONLY, SAVE_WAITS_FOR_APPROVAL, pickTarget, pickerOf,
+} from "@/components/studio/formPicker";
+import { WAITING_SENTENCE } from "@/lib/studio/doorWords";
 import { draftIds, idsDraft } from "@/lib/studio/relationDraft";
 // Types only: the build erases them, so the frame bundle holds no part of the app picker.
 import type { PickTarget, RelationTargets } from "@/lib/studio/relationPick";
@@ -43,6 +49,19 @@ import {
 } from "@/lib/studio/formModel";
 
 type Parts = Record<string, string>;
+
+/**
+ * The line under the button: a saved note, or a refusal with no field. `waiting` is the line of a
+ * save that waits for the member to approve a card (STU-L1c). Only the frame form sets it.
+ */
+export interface FormStatus {
+  ok: boolean;
+  text: string;
+  waiting?: boolean;
+}
+
+/** STU-L1c. The line of a frame save that waits for the card of the member. It is not a save. */
+const WAITING_STATUS: FormStatus = { ok: true, waiting: true, text: WAITING_SENTENCE };
 
 interface ControlProps {
   field: FieldSpec;
@@ -446,7 +465,7 @@ export interface FormViewProps {
   submitLabel?: string;
   submitting?: boolean;
   /** The line under the button: a saved note, or a refusal with no field. */
-  status?: { ok: boolean; text: string } | null;
+  status?: FormStatus | null;
   /**
    * WFC-4a-2b-1. A control beside the label of each field, such as the remove
    * button of a field that a workflow step changes. Absent: the label stands
@@ -538,13 +557,14 @@ function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, na
 /**
  * The submit events of a `<form>`. With no native submit (STU-L4b-2), Enter in a box of the form
  * submits, as the browser does it. A box in a portal, such as the search of a select, is not in
- * the form element, so its Enter stays its own.
+ * the form element, so its Enter stays its own. The Enter that commits an IME text submits
+ * nothing: `isComposing`, or the key code 229 on a browser that does not set it (`recordNav.ts`).
  */
 function formEvents(onSubmit: () => void) {
   return {
     onSubmit: (e: { preventDefault: () => void }) => { e.preventDefault(); onSubmit(); },
     onKeyDown: NATIVE_SUBMIT ? undefined : (e: KeyboardEvent<HTMLFormElement>) => {
-      if (e.key !== "Enter" || e.defaultPrevented || e.nativeEvent.isComposing) return;
+      if (e.key !== "Enter" || e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
       const box = e.target;
       if (!(box instanceof HTMLInputElement) || !e.currentTarget.contains(box)) return;
       e.preventDefault();
@@ -555,7 +575,7 @@ function formEvents(onSubmit: () => void) {
 
 /** The submit button and the line beside it. Both forms draw it. */
 function SubmitRow({ submitLabel, submitting, status, onSubmit }: {
-  submitLabel: string; submitting: boolean; status?: { ok: boolean; text: string } | null; onSubmit: () => void;
+  submitLabel: string; submitting: boolean; status?: FormStatus | null; onSubmit: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -563,7 +583,7 @@ function SubmitRow({ submitLabel, submitting, status, onSubmit }: {
         variant="primary" size="md" loading={submitting}>{submitLabel}</Button>
       {status && (
         <span role={status.ok ? "status" : "alert"}
-          className={`text-xs ${status.ok ? "text-success" : "text-destructive"}`}>
+          className={`text-xs ${status.waiting ? "text-muted-foreground" : status.ok ? "text-success" : "text-destructive"}`}>
           {status.text}
         </span>
       )}
@@ -634,7 +654,7 @@ export function StudioForm({
   const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(fields, initial));
   const [opened] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [status, setStatus] = useState<FormStatus | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // The ref blocks a second press before the state commits (M3).
   const busy = useRef(false);
@@ -656,6 +676,10 @@ export function StudioForm({
     });
 
   const submit = async () => {
+    // STU-L1c. In the frame a save can wait 300 s for the card of the member. A second Enter or
+    // click in that time sends nothing, and it keeps the errors, the waiting line and the busy
+    // button. `sendRecord` would only answer `busy`, after this code had cleared them.
+    if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
     const check = checkForm(fields, drafts, initial);
     if (!check.ok) {
       setErrors(check.errors);
@@ -664,7 +688,7 @@ export function StudioForm({
       return;
     }
     setErrors({});
-    setStatus(null);
+    setStatus(SAVE_WAITS_FOR_APPROVAL ? WAITING_STATUS : null);
     setSubmitting(true);
     const out = await sendRecord(door, action, check.value, busy, extraArgs, view ? { view } : undefined);
     setSubmitting(false);

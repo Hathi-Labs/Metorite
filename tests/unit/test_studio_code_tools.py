@@ -365,6 +365,9 @@ def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None
             "package id. The card names each file. Publish only after the member approves "
             "it.") in rules
     assert "A chat cannot publish" not in rules
+    # STU-L1c: a screen writes through the one card. The old "A screen cannot save." is false.
+    assert "A screen write runs only after Approve on a card. With no cards, it fails." in rules
+    assert "cannot save" not in rules
     assert len(tp.PACKS["studio-code"].rules) < 2600, "keep the token cost of the pack small"
 
 

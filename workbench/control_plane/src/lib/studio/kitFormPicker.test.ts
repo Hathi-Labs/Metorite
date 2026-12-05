@@ -11,7 +11,8 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/components/studio/formPicker", () => import("@/lib/studio/kitFormPicker"));
 
-import StudioForm, { MORE_LINKS_HINT, PICK_PLACEHOLDER } from "@/components/studio/StudioForm";
+import StudioForm, { FormView, MORE_LINKS_HINT, PICK_PLACEHOLDER } from "@/components/studio/StudioForm";
+import { WAITING_SENTENCE } from "./doorWords";
 import type { StudioDataDoor } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 
@@ -82,5 +83,21 @@ describe("a form in the frame does not wait for a native submit", () => {
     const html = draw();
     expect(html).not.toContain('type="submit"');
     expect(html).toMatch(/<button type="button"[^>]*>Save<\/button>/);
+  });
+});
+
+describe("the waiting line of a frame save (STU-L1c)", () => {
+  // `StudioForm` sets it while a frame save waits for the card of the member. It is no save, so it
+  // takes the muted ink of a hint, not the success ink.
+  it("draws as a polite status in the muted ink, and the app lines keep their ink", () => {
+    const view = (status: { ok: boolean; text: string; waiting?: boolean }) => renderToStaticMarkup(createElement(FormView, {
+      fields: FIELDS, drafts: {}, errors: {}, formId: "f", submitting: status.waiting === true, status,
+      onDraft: () => undefined, onBlur: () => undefined, onSubmit: () => undefined,
+    }));
+    const waiting = view({ ok: true, waiting: true, text: WAITING_SENTENCE });
+    expect(waiting).toContain(`<span role="status" class="text-xs text-muted-foreground">${WAITING_SENTENCE}</span>`);
+    expect(waiting).toMatch(/<button type="button"[^>]*disabled=""/);
+    expect(view({ ok: true, text: "Saved" })).toContain('<span role="status" class="text-xs text-success">Saved</span>');
+    expect(view({ ok: false, text: "No" })).toContain('<span role="alert" class="text-xs text-destructive">No</span>');
   });
 });

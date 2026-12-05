@@ -18,7 +18,8 @@ export { default as StudioBlockState } from "@/components/studio/StudioBlockStat
 export type { BlockShape, StudioBlockStateProps } from "@/components/studio/StudioBlockState";
 export { default as StudioDetail } from "@/components/studio/StudioDetail";
 export type { StudioDetailProps } from "@/components/studio/StudioDetail";
-// A screen cannot save, and a relation is read-only in the frame (task 5070).
+// In the frame a save waits for the member to approve a card (STU-L1c), and a relation is
+// read-only (task 5070).
 export { default as StudioForm } from "@/components/studio/StudioForm";
 export type { StudioFormProps } from "@/components/studio/StudioForm";
 export type { FieldSpec } from "@/lib/studio/fieldCheck";
