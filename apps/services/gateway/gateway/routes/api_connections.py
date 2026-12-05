@@ -21,8 +21,8 @@ that it does not name.
 
 1. and 2. :func:`_resolve`: the grant and the row, in ONE code path. A
    refused name, a missing grant and an unknown name give the same 404, and
-   each one reads the row (§2.3a, decision a). Then the approved ops: the
-   ``ops_hash`` of the row must equal the hash of the template now.
+   each one reads the row (§2.3a, decision a). Then the approved ops:
+   ``connect.ops_approved`` (§2.2, D-API-10).
 3. The class of the op comes from the template. ``read`` refuses B and C.
    ``write`` refuses A, and then refuses every other call with
    :data:`WRITES_OFF`. No setting opens it (D-API-4).
@@ -278,8 +278,9 @@ async def _resolve(user: Caller, name: str) -> _Found:
             template = await api_org_templates.load(db, org, name)
     if template is None or row is None or not served(row) or not _granted(user, name, row):
         raise _not_found()
-    if row.provider_meta.get(connect.META_OPS_HASH) != connect.ops_hash(template):
-        # §2.2: a changed template asks the admin again. No op is approved.
+    if not connect.ops_approved(template, row.provider_meta):
+        # §2.2 and D-API-10: a changed template asks the admin again. No op
+        # is approved. A scoped template asks only for a change of a write.
         raise _refused(409, "operations_changed")
     return _Found(org=org, member=member, template=template, row=row)
 
@@ -617,7 +618,7 @@ async def chat_connections(user: Caller) -> list[ChatConnection]:
         if template is None or row is None or not served(row) or not _granted(user, name, row):
             continue
         usable = (row.status == store.STATUS_CONNECTED
-                  and row.provider_meta.get(connect.META_OPS_HASH) == connect.ops_hash(template))
+                  and connect.ops_approved(template, row.provider_meta))
         out.append(ChatConnection(
             name=name, label=template.label, summary=template.summary,
             ops=tuple(op.name for op in template.operations

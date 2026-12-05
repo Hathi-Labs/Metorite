@@ -238,6 +238,25 @@ call.
   `connections/store.py` seals them today.
 - A template change that adds or changes an operation asks the admin again.
   STU-B1b-3 does this for a changed MCP tool. This spec reuses that rule.
+- **Amended by D-API-10 (API-10c, task 5219, 2026-12-05).** One function,
+  `connect.ops_approved`, holds the rule. The read route, the chat list, the
+  org read and the two status routes call it. A template is *scoped* when
+  each operation maps to a scope that the consent asks for. Today only Zoho
+  Books is scoped. For a scoped template, a new or changed class A operation
+  asks nothing. The connect stores `write_ops_hash`, the hash of the class B
+  and C operations, and only a change of that set answers 409
+  `operations_changed`. A row with no `write_ops_hash` stays approved while the
+  template has no class B or C operation. Salesforce and each org template
+  keep the strict `ops_hash`. A soft change logs one line,
+  `api.ops_soft_change`, with the template id only. Fence:
+  `tests/unit/test_api_ops_approval.py`.
+- **The scopes of a row (API-10c).** The connect stores the scopes of the
+  consent (`credential.scopes`). A refresh never writes the column. When the
+  stored scopes lack the scope of an operation, the status route and the
+  connection list read `needs_reconnect`, so the console shows "Connect
+  again". Only the operations of the missing scopes refuse, with 409
+  `needs_reconnect` and no request (`api_egress.ready`). The other operations
+  keep working.
 
 ### 2.3 The gateway routes
 
@@ -1768,3 +1787,15 @@ list after it holds the answers.
 7. **D-API-7.** Accepted. The data notice is the same as for MCP and LNK-Q2.
 8. **D-API-8.** Accepted. The flag is `API_CONNECTIONS_ORGS`.
 9. **D-API-9.** Accepted. An API answer does not mark the chat as untrusted, the same as an MCP answer today. The open risk of §2.5 stays: text in an answer can try to steer another tool of the chat.
+
+**D-API-10 (task 5219, owner 2026-12-05, owner top priority).** A new read
+operation of a scoped template asks no new approval. The owner asked for
+every Zoho Books read, and each connected org would otherwise answer
+`operations_changed` until an admin connects again. The rule is in §2.2:
+only a change of the class B and C operations asks again. Salesforce and the
+org templates keep the strict hash. A missing scope refuses only its own
+operations, with `needs_reconnect`.
+
+**Open owner question:** no Zoho Books
+operation of API-10c has had a live read. The owner decides who runs the
+first live read of each new operation, and on which org.

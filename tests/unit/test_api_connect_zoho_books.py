@@ -1003,11 +1003,14 @@ async def _describe(who: UserContext, op: str) -> httpx.Response:
 async def test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it(
     world: World, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An org that approved the op set of API-1 (no ``list_contacts``) gets
-    ``operations_changed`` for each call. The status says so. After the admin
-    connects again (the approve path of §2.2), the call resolves."""
+    """An org that approved another WRITE op set gets ``operations_changed``
+    for each call. The status says so. After the admin connects again (the
+    approve path of §2.2), the call resolves. API-10c (D-API-10): a new read
+    op of Zoho Books asks nothing (``test_api_ops_approval.py``), so the row
+    here approved one write more than the template has."""
     import dataclasses
 
+    from gateway.connections.api.template import Operation
     from gateway.routes import api_connections
 
     async def _no_spend(found: Any) -> None:
@@ -1015,15 +1018,17 @@ async def test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it(
 
     monkeypatch.setattr(api_connections, "tenant_session", world.registry.session)
     monkeypatch.setattr(api_connections, "_spend_limiter", _no_spend)
-    old = dataclasses.replace(ZOHO_BOOKS, operations=tuple(
-        op for op in ZOHO_BOOKS.operations if op.name != "list_contacts"))
+    old = dataclasses.replace(ZOHO_BOOKS, operations=(*ZOHO_BOOKS.operations, Operation(
+        name="create_invoice", method="POST", path="/books/v3/invoices", cls="B",
+        title="Make an invoice.", always_confirm=True)))
     assert connect.ops_hash(old) != connect.ops_hash(ZOHO_BOOKS)
 
     # The org connected while the template had the old op set.
     assert (await _callback(await _start())).status_code == 302
     row = world.registry.rows[ORG_A]
     row["credential"] = dataclasses.replace(row["credential"], provider_meta={
-        **row["credential"].provider_meta, connect.META_OPS_HASH: connect.ops_hash(old)})
+        **row["credential"].provider_meta, connect.META_OPS_HASH: connect.ops_hash(old),
+        connect.META_WRITE_OPS_HASH: connect.write_ops_hash(old)})
 
     member = _user(perms=["integrations:manage", "integrations:use:api-zoho_books"])
     for op in ("list_contacts", "list_invoices"):
