@@ -1078,6 +1078,41 @@ async def test_s4fu_a_clean_page_after_a_record_fault_does_not_clear_it(monkeypa
     assert f"{S4_SERVER}_list_deals" in _s4_functions(tool)
 
 
+async def test_s4fu_a_clean_reload_after_a_faulted_load_attaches_the_pinned_tool(
+        monkeypatch, offline):
+    """One tool, two loads. Load N faults in the record, so the pinned tool is
+    refused with ``record_failed``. Load N+1 starts at the page with no cursor
+    and records the approved text, so the tool attaches again.
+    Mutation: no flag clear at the no-cursor page → red."""
+    from mcp import types
+
+    tool, _logs, _state = await _s4_attach(monkeypatch, [S4_TOOL, S4_PLAIN],
+                                           {S4_SERVER: {S4_LOCAL: _s4_pin()}})
+    real = _maf_mcp._record_tool_list
+    calls = {"n": 0}
+
+    def _first_raises(*a: Any, **k: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("record fault")
+        return real(*a, **k)
+
+    monkeypatch.setattr(_maf_mcp, "_record_tool_list", _first_raises)
+
+    async def _empty() -> Any:
+        return types.ListToolsResult(tools=[])
+
+    tool.session = _S4Pages([S4_TOOL, S4_PLAIN], _empty)
+    with structlog.testing.capture_logs() as logs:
+        await tool.load_tools()
+    assert S4_LOCAL not in _s4_functions(tool), "non-vacuity: load N is refused"
+    assert [e["reason"] for e in _s4_refused(logs)] == ["record_failed"]
+
+    tool.session = _S4Pages([S4_TOOL, S4_PLAIN], _empty)
+    await tool.load_tools()
+    assert S4_LOCAL in _s4_functions(tool), "the clean reload clears the fault"
+
+
 async def test_s4fu_a_second_load_on_the_same_session_does_not_see_a_false_duplicate(
         monkeypatch, offline):
     """One session, two loads (a ``list_changed`` reload). Each starts at the
