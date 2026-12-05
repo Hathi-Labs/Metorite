@@ -94,6 +94,16 @@ export function replacedServer(name: string, existing: readonly string[]): strin
   return wanted && existing.includes(wanted) ? wanted : null;
 }
 
+/**
+ * The names of the form's list, with the name that the gateway said is taken
+ * (task 5186). The list can be stale, so a 409 `name_taken` adds the name,
+ * and the form then shows the replace ask of task 4624. Null stays null.
+ */
+export function withTakenName(existing: readonly string[] | null, taken: string | null): readonly string[] | null {
+  if (existing === null || !taken || existing.includes(taken)) return existing;
+  return [...existing, taken];
+}
+
 export function replaceWarning(name: string): string {
   return (
     `A server named ${name} exists. Adding it again replaces its address, ` +

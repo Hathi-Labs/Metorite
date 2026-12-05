@@ -40,19 +40,20 @@ def private_db():
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine import make_url
 
-    from tests.unit._tenant_ladder import apply_ladder
+    from tests.unit._tenant_ladder import apply_ladder, create_scratch_db, owner_parity
 
     admin_url = make_url(_URL)
     name = f"{admin_url.database}_fromnul_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
     eng = create_engine(admin_url.set(database=name), future=True)
     try:
         with eng.begin() as conn:
             apply_ladder(conn)
+            owner_parity(conn)  # the login seeds and reads below with no tenant bound
         with eng.begin() as conn:
             org = str(conn.execute(text(
                 "INSERT INTO organization (slug, display_name) "
