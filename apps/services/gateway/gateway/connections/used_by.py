@@ -93,7 +93,7 @@ def connection_name_of(row: Mapping[str, Any]) -> str | None:
 
     *row* holds ``id``, ``kind`` and ``provider`` of a row of
     ``GET /integrations/connections``. A registry row (``oauth``) is its
-    provider, the value of ``integration_connections.provider``. An MCP row is
+    provider, the value of the ``provider`` column of the connections store. An MCP row is
     its id, ``mcp:<name>``. A mailbox, a WhatsApp number and a key row give
     None. A name that breaks ``CONNECTION_NAME_RE`` gives None too. Pure."""
     from acb_common.studio_manifest import CONNECTION_NAME_RE

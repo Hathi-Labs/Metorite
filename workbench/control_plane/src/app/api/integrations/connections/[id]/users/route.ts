@@ -8,7 +8,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { refuseBadSegment } from "@/app/api/integrations/safeSegment";
+import { refuseUnsafePath } from "@/lib/gatewayPath";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
 
 export const dynamic = "force-dynamic";
@@ -20,8 +20,8 @@ export async function GET(
   const me = await requireIdentity();
   if (me instanceof NextResponse) return me;
   const { id } = await params;
-  const bad = refuseBadSegment(id);
-  if (bad) return bad;
+  const refused = refuseUnsafePath([id]);
+  if (refused) return refused;
   try {
     const res = await gatewayFetch(
       `${GATEWAY_URL}/integrations/connections/${encodeURIComponent(id)}/users`,
