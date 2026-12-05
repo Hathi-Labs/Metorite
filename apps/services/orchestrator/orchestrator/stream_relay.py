@@ -699,39 +699,6 @@ async def parked_end_of(thread_id: str, run_id: str) -> str | None:
     return str(end_id) if part_one_at_head(head, run_id) else None
 
 
-async def _stream_ended(thread_id: str) -> bool:
-    """True when the newest entry of *thread_id*'s stream is a terminal event.
-
-    CSY-14 (task 5297). It reads the stream through :func:`replay_events`,
-    so it adds no Redis site (R5). Only a run that a cancel from inside ended
-    reads it, and the save of the run reads the whole stream too. A Redis
-    fault reads True, so a fault never adds an end after a park."""
-    try:
-        events = await replay_events(thread_id, drain=True)
-    except Exception:
-        return True
-    return bool(events) and events[-1].get("type") in _TERMINAL_EVENTS
-
-
-async def _end_inner_cancel(
-    thread_id: str, record: dict[str, Any] | None, organization_id: str | None,
-) -> None:
-    """End a run that a cancel from inside ended, with a RUN_ERROR (CSY-14).
-
-    The code is ``unknown``, so the chat offers Retry. *organization_id* is
-    the server-side org of the run. Never raises."""
-    run_id = str((record or {}).get("runId") or "") or None
-    _log.warning("stream_relay.detached_run_inner_cancel", thread_id=thread_id[:12])
-    with contextlib.suppress(Exception):
-        from acb_llm.run_errors import run_error_event
-
-        await push_event(thread_id, run_error_event(
-            code="unknown", run_id=run_id,
-            message="The run stopped, but no member stopped it.",
-            where="stream_relay.detached_run_inner_cancel",
-        ), organization_id=organization_id)
-
-
 def part_one_at_head(events: list[dict[str, Any]], run_id: str) -> bool:
     """True when the first ``RUN_STARTED`` in the head of *events* is part
     one's own start: the run *run_id*, with no ``resumed`` mark (RESUME-2b,
@@ -2272,18 +2239,6 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                 # The canceller already awaits a shielded timeout on this
                 # task, so the `finally` (mark_inactive + pop) will still
                 # execute; the new run takes over cleanly.
-                #
-                # CSY-14 (task 5297): a cancel that NO caller sent is not a
-                # Stop and not a new run. It came from inside the run, for
-                # example an SDK task group. With no terminal event in the
-                # stream, the chat waits for ever, so the run ends with a
-                # RUN_ERROR that offers Retry (code ``unknown``). A park
-                # raises such a cancel too, after its own RUN_FINISHED, so
-                # the stream check keeps a park as it is.
-                current = asyncio.current_task()
-                if (current is not None and not current.cancelling()
-                        and not await _stream_ended(thread_id)):
-                    await _end_inner_cancel(thread_id, record, organization_id)
                 raise
             except Exception as exc:  # noqa: BLE001
                 _log.exception(

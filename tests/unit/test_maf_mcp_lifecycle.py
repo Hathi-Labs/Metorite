@@ -638,8 +638,9 @@ async def test_a_cancel_from_inside_the_server_leaves_it_out(monkeypatch, retry_
     assert _live_owner_tasks() == [], "the lifecycle task of MAF outlived the attach"
 
 
-async def test_a_stop_after_an_inner_cancel_still_reaches_the_run() -> None:
-    """A cancel request on the caller's own task stays a Stop (CSY-14)."""
+async def test_is_stop_reads_only_a_new_cancel_request_of_the_caller() -> None:
+    """``_is_stop`` (CSY-14): a bare ``CancelledError`` and any other fault
+    are no Stop. A new cancel request on the caller's own task is one."""
     before = _maf_mcp._cancel_count()
     inner = asyncio.CancelledError()
     assert not _maf_mcp._is_stop(inner, before)

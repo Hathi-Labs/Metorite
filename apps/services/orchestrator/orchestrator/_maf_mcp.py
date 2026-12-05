@@ -24,8 +24,8 @@ The rules:
    timeout or any connect fault leaves that one server out, and the run goes
    on. The log names the host and a short reason, never a header or a path.
    A ``CancelledError`` that the task group of the server raises inside MAF
-   is a connect fault too. Only a cancel request on the run's own task is a
-   Stop (:func:`_is_stop`, CSY-14).
+   is a connect fault too. Only a new cancel request on the task that runs
+   the connect is a Stop (:func:`_is_stop`, CSY-14).
 4. **The run closes what it opened.** Each tool and its client go into the
    ``opened`` list of the run. The executor calls :func:`close_mcp_tools` in
    the ``finally`` of the run.
