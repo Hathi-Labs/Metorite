@@ -1594,7 +1594,7 @@ def test_skill_tool_map_needs_the_hash_of_the_cached_text() -> None:
     from gateway.studio import mcp_actions as ma
 
     tool = _mcp_tool()
-    good = {("crm-srv", "lookup_deal"): ma.tool_text_hash(tool)}
+    good = {("crm-srv", "lookup_deal"): ma.tool_text_hash_v2(tool)}
     lists = {"crm-srv": [tool]}
     ids = [_MCP_ID, "mcp:crm-srv.gone", "mcp:far-srv.x"]
     assert ma.skill_tool_map(ids, lists, approved=good) == (

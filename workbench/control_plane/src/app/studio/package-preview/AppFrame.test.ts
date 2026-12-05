@@ -11,6 +11,9 @@
  * side panel" turns red.
  * Mutation 4 (STU-D23a-2): draw the page picker in the usual view too (`floorView(false)` with
  * `pagePicker: true`). "draws no picker in the usual view" turns red.
+ * Mutation 5 (LOOK-4b-3): pass `liveDoor` and not `door` to the cells. "reads through the empty door" turns red.
+  * Mutation 6 (LOOK-4b-3): mark the views when the empty pass is off. "marks no view" turns red.
+ * Mutation 7 (LOOK-4b-3): make `framedNow` always true. "framedNow is false at the top of the window" turns red.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -30,6 +33,15 @@ vi.mock("next-auth/react", () => ({
 }));
 vi.mock("@/components/AppShell", () => ({ useMobileDrawer: () => ({ open: () => {}, close: () => {} }) }));
 vi.mock("@/lib/studio/useRailCounts", () => ({ useRailCounts: () => new Map() }));
+/**
+ * The server render always says "not in a frame". This switch stands for the hidden frame of the
+ * layout probe (LOOK-4b-3). The real `emptyProbeOn` still reads the key.
+ */
+const frame = vi.hoisted(() => ({ framed: false }));
+vi.mock("@/lib/studio/layoutProbe", async (orig) => {
+  const real = await orig<typeof import("@/lib/studio/layoutProbe")>();
+  return { ...real, emptyProbeOn: (search: string, framed: boolean) => real.emptyProbeOn(search, framed || frame.framed) };
+});
 
 /** A stand-in component that draws one marker attribute. */
 const stub = vi.hoisted(() => (marker: string) => async () => {
@@ -83,7 +95,7 @@ vi.mock("@/components/ui/SelectButton", async () => {
   };
 });
 
-import AppFrame from "./AppFrame";
+import AppFrame, { framedNow } from "./AppFrame";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { PackageDetail } from "@/lib/studio/realDoor";
 import { sourceKey, withMeta } from "@/lib/studio/dataDoor";
@@ -137,6 +149,7 @@ function draw(query: string, owner = true, detail: PackageDetail = DETAIL): stri
 }
 
 beforeEach(() => {
+  frame.framed = false;
   codeCells.length = 0;
   nav.query = "";
   nav.pushed.length = 0;
@@ -458,5 +471,60 @@ describe("the code view (L1b)", () => {
     expect(cell).toContain('export const CODE_SCREENS_ON = process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "1";');
     expect(frame).toContain("if (!CODE_SCREENS_ON) return null;");
     expect(frame).not.toMatch(/<CustomScreen\b/);
+  });
+});
+
+describe("the empty pass of the layout probe (LOOK-4b-3)", () => {
+  const CODE: PackageDetail = {
+    ...DETAIL,
+    views: [...DETAIL.views, { id: "kiosk", block: "code", screen: "kiosk", title: "Kiosk" }],
+    pages: [{ id: "today", title: "Today", cells: [{ view: "jobs" }, { view: "log" }, { view: "kiosk" }] }],
+  };
+  function drawCode(query: string): string {
+    codeFlag.on = true;
+    try {
+      return draw(query, true, CODE);
+    } finally {
+      codeFlag.on = false;
+    }
+  }
+
+  it("in the probe frame, marks each view and reads through the empty door", async () => {
+    frame.framed = true;
+    const html = drawCode("pkg=p1&layout_probe=empty");
+    for (const id of ["jobs", "log", "kiosk"]) expect(html).toContain(`data-probe-view="${id}"`);
+    expect(codeCells).toHaveLength(1);
+    const door = codeCells[0].door as StudioDataDoor;
+    expect(door).not.toBe(DOOR);
+    expect(door.scope).not.toBe(DOOR.scope);
+    expect(await door.read({ action: "object:job.list" })).toEqual([]);
+  });
+
+  it("marks no view and keeps the real door without the key, even in a frame", () => {
+    frame.framed = true;
+    const html = drawCode("pkg=p1");
+    expect(html).not.toContain("data-probe-view");
+    expect(codeCells[0].door).toBe(DOOR);
+  });
+
+  it("a page at the top of the window ignores the key", () => {
+    const html = drawCode("pkg=p1&layout_probe=empty");
+    expect(html).not.toContain("data-probe-view");
+    expect(codeCells[0].door).toBe(DOOR);
+  });
+});
+
+describe("framedNow (LOOK-4b-3)", () => {
+  it("framedNow is false at the top of the window and true inside a frame", () => {
+    const top: { top?: unknown } = {};
+    top.top = top;
+    vi.stubGlobal("window", top);
+    try {
+      expect(framedNow()).toBe(false);
+      vi.stubGlobal("window", { top: {} });
+      expect(framedNow()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

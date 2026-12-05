@@ -15273,12 +15273,15 @@ def _playbook_entry(topic: Any) -> dict[str, Any]:
 async def _read_playbook(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``read_playbook``: the topics of the playbook, or one topic with its body.
 
-    No gateway request. The text is the playbook of ``acb_playbook``, the same
-    for every organization, and it leaves as untrusted text (§9.4).
+    No gateway request. The text is the playbook of ``acb_playbook``, and it
+    leaves as untrusted text (§9.4). It is the same for every organization,
+    except a topic behind a second flag (``playbook_gate``).
     """
-    from acb_playbook import kit_version, kit_versions, load_all
+    from acb_playbook import kit_version, kit_versions
 
-    topics = load_all()
+    from agent_edge import playbook_gate
+
+    topics = playbook_gate.topics(ctx.caller.lookup.organization_id)
     wanted = args.get("topic")
     if wanted is None:
         return {"topics": [_playbook_entry(t) for t in topics], "topic": None,

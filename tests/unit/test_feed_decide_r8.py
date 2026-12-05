@@ -381,10 +381,11 @@ class TestTheAffinityCounts:
     async def test_the_predicate_alone_holds_the_org_for_an_owner_role(
             self, promoted, counted):  # noqa: F811
         p = promoted
+        # No check of the role's name (task 5229): on Cloud SQL no role holds
+        # BYPASSRLS, and the R8 owner-parity policy (task 5058) gives the login
+        # the same unfiltered view. The non-vacuity line below asks what the
+        # session SEES, and it fails if RLS filters the session.
         with p.admin_engine.begin() as c:
-            assert c.execute(text(
-                "SELECT rolsuper OR rolbypassrls FROM pg_roles "
-                "WHERE rolname = current_user")).scalar() is True
             c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": p.org_b})
             mine = c.execute(text(feed_decide._HABITS_SQL), {"m": counted.email}).all()
             bare = feed_decide._HABITS_SQL.replace(

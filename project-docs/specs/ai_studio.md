@@ -861,7 +861,7 @@ The owner asked on 2026-11-14 (task 3164). Studio apps, workflows and skills bui
 
 A member who may not connect an org connection presses "Ask an admin" on the line of I8a (§8.1 rule 2). I8b-1a builds the store and the two routes, dark. I8b-1b shows the open asks to the admins as Needs-you items, one item for each provider. I8b-2 adds the buttons in the IDE.
 
-**The store.** `integration_attention` holds one row for each item that needs an admin. The kind `ask` is the ask of one member for one provider. The kind `broken` is for I10a, and no code writes it yet. The table has the tenant `organization_id` and FORCE RLS. `connections/attention.py` is the one module that runs SQL on it, and it never names the credential column.
+**The store.** `integration_attention` holds one row for each item that needs an admin. The kind `ask` is the ask of one member for one provider. The kind `broken` is an org connection that broke (I10a-1). `connections/attention.on_break` writes it, and a connect at org scope deletes it. The table has the tenant `organization_id` and FORCE RLS. `connections/attention.py` is the one module that runs SQL on it, and it never names the credential column.
 
 **The routes.** `POST /studio/packages/{id}/connections/ask` takes `{"name": "<connection>"}`. `DELETE` on the same path with `?name=<connection>` withdraws the ask. Both ride `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS`. With either flag off, each route answers 404 and sends no SQL. Only the owner of the draft asks, and the org and the member come from the session.
 
@@ -953,7 +953,7 @@ The WS-PKG research of 2026-10-31 read `github.com/deepseek-ai/deepseek-harness`
 | Each registration returns a disposer, so a removed plugin leaves nothing | WS-PKG PKG-9 | Each trigger (E3), schedule, skill pack (F3) and job (H2) of a package registers as a contribution of its install. The removal of the install stops each one |
 | A plugin with an unmet need waits in `PENDING` | WS-PKG `needs_setup`, Studio I1 | A package with a missing connection installs and runs no action |
 | The model reads the live config schema before it writes (`tool-cordis`) | Studio G1b | Mira reads the manifest schema, the field types and the block catalog before she drafts |
-| Replay tests: a recorded turn replays with a stubbed model | WS-WEB WEB-12 | G6 runs its regression cases on the WEB-12 harness, with no model and no cost. The live eval is the quality gate only |
+| Replay tests: a recorded turn replays with a stubbed model | WS-WEB WEB-12 | G6 replays its recorded turns on the WEB-12 harness, with no model and no cost. Scripted regression cases may use `evals/trajectories`. The live eval is the quality gate only |
 | A goal record: a round cap, a block code, and a stale update refused | WS-WEB WEB-10 | A build session (G3, G4) and a long workflow run each keep one goal record |
 | Model-visible means logged | WS-CHAT | Each skill that F3 loads, and each builder result that Mira reads, is a session event |
 | Each plugin states its token effect and its prompt-cache effect | Studio F3 | Each skill pack states its token cost and whether it changes the prompt prefix. Packs load in a fixed order |
@@ -1089,7 +1089,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **B1b-3** | 🔨 BUILT (2026-11-15, task 3280) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-3.md) |
 | **B1b-4** | 🔨 BUILT (2026-11-15, task 3374) | STD | UI D145 | [row](ai_studio_rows/B1b-4.md) |
 | **B1b-5** | 🔨 BUILT (2026-12-04, task 3380) | STD | AGENT-SAFE | [row](ai_studio_rows/B1b-5.md) |
-| **B1b-6** | open (task 4269, S1 built) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-6.md) |
+| **B1b-6** | open (task 4269, S1-S4 built) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-6.md) |
 | **B2a** | 🔨 BUILT, dark (2026-11-01) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2a.md) |
 | **B2b-1** | 🔨 BUILT, dark (2026-11-02) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-1.md) |
 | **B2b-2** | 🔨 BUILT, dark (2026-11-11) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-2.md) |
@@ -1240,7 +1240,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D19c** | open | STD | see row | [row](ai_studio_rows/D19c.md) |
 | **D20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D20.md) |
 | **D21** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D21.md) |
-| **D22** | 🔨 PART BUILT, dark (2026-11-15, task 3086): D22a only | STD | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
+| **D22** | 🔨 PART BUILT, dark: D22a (2026-11-15, task 3086) and D22c-1 (2026-12-04, task 2366) | STD, D22c-1 HIGH | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
 | **D23a** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a.md) |
 | **D23a-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a-2.md) |
 | **D23b** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/D23b.md) |
@@ -1442,9 +1442,9 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I8f** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8f.md) |
 | **I9** | 🔨 I9a BUILT, dark (2026-11-14, task 3169) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9.md) |
 | **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
-| **I9b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
+| **I9b-2** | 🔨 BUILT, dark (2026-12-04), task 3357 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
-| **I10a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
+| **I10a** | 🔨 I10a-1 BUILT, dark (2026-12-04), task 3300 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
 | **I10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
 | **I10c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10c.md) |
 | **I11-0** | 🔨 BUILT, test only (2026-11-14, task 3235) | STD | AGENT-SAFE | [row](ai_studio_rows/I11-0.md) |
@@ -1519,10 +1519,10 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
-| **L1** | 🔨 L1a and L1b BUILT, dark. L1c and L1d open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1** | 🔨 L1a, L1b, L1c and L1d BUILT, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
-| **L4** | 🔨 L4a, L4b, L4c-1, L4d-1 BUILT, dark (4784, 4882, 4883, 4884). L4b-2, L4c-2, L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
+| **L4** | 🔨 L4a, L4b, L4b-2, L4c-1, L4d-1 BUILT, dark (4784, 4882, 5070, 4883, 4884). L4c-2, L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
 | **L5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L5.md) |
 | **L6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L6.md) |
 | **L7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L7.md) |
@@ -1536,7 +1536,7 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 |---|---|---|---|---|
 | **CE-1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-1.md) |
 | **CE-3** | 🔨 CE-3a, 3b-1, 3b-2 BUILT, dark. CE-3c BUILT, its case rule live (tasks 4957, 4958, 5020, 5021) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
-| **CE-4** | split into CE-4a to CE-4e (tasks 5044 to 5048), CE-4d waits on an owner decision | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
+| **CE-4** | split into CE-4a to CE-4e (5044 to 5048), CE-4a to CE-4c built dark, CE-4d waits on the owner | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
 | **CE-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-5.md) |
 | **CE-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-6.md) |
 | **CE-7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-7.md) |

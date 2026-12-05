@@ -148,6 +148,7 @@ import {
   closeRecord,
   hasBoard,
   hasLinked,
+  listOnly,
   isBoardView,
   isEntity,
   openRecord,
@@ -300,8 +301,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const boardOn = isBoardView(view);
   /** CRM-UI-4: the list holds the records of one company or contact only. */
   const linked = hasLinked(view);
+  /** CRM-UI-4 and AH-5: a list that no board draws, over every pipeline. */
+  const onlyList = listOnly(view);
   // Stable keys for the filters that are objects: the load effect watches them.
   const rangesKey = JSON.stringify(loadView.ranges);
+  const closedKey = JSON.stringify(loadView.closed ?? {});
   const customKey = JSON.stringify(loadView.custom);
   // Saved views (CRM-Q8, CRM-U8): chips in row 1 of each list. A link that
   // carries only `?view=<id>` needs the views of all four lists to find its tab.
@@ -448,6 +452,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     view.source,
     view.linked?.company_id,
     view.linked?.contact_id,
+    view.state,
+    closedKey,
     rangesKey,
     customKey,
     waitingForDefs,
@@ -1088,11 +1094,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 me={access.email}
                 counts={viewCounts}
                 // CRM-UI-4: a related list covers every pipeline, and a
-                // board cannot filter by a relation. Both come back when the
-                // member removes the chip.
-                picker={linked ? null : picker}
+                // board cannot filter by a relation. AH-5: so does a deal
+                // filter of a Home link. Both come back when the member
+                // removes the chip.
+                picker={onlyList ? null : picker}
                 layout={
-                  !linked && hasBoard(view.tab)
+                  !onlyList && hasBoard(view.tab)
                     ? {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
