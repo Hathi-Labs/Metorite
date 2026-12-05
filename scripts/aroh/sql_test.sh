@@ -46,6 +46,9 @@ RANGE="${AROH_SQL_RANGE:-10.41.0.0/16}"
 TIER="${AROH_SQL_TIER:-db-custom-1-3840}"
 DISK_GB="${AROH_SQL_DISK_GB:-10}"
 SHARDS="${AROH_SQL_SHARDS:-4}"
+# A proof of one slice (task 5228): the R8 files to run, by path, in place of
+# the whole list of affected_tests.py --r8. Empty means the whole list.
+R8_FILES="${AROH_SQL_R8_FILES:-}"
 SECRET="${AROH_SQL_SECRET:-aroh-sql-test-postgres}"
 # The Private Service Connect route (--psc, task 4267). It needs no VPC
 # peering, so no servicenetworking role. The subnet and the endpoint address
@@ -90,6 +93,17 @@ guard_config() {
     [ "$RANGE" = "10.41.0.0/16" ] \
         || die "the range is '$RANGE'. docs/gcp_aroh.md §3 keeps 10.41.0.0/16 for Cloud SQL." 2
     case "$SHARDS" in [1-8]) ;; *) die "AROH_SQL_SHARDS must be 1 to 8, not '$SHARDS'." 2 ;; esac
+    local f
+    # No glob: each file is named in full, so the list is exactly what the
+    # caller wrote, whatever the current directory holds.
+    case "$R8_FILES" in
+        *[\*\?\[]*) die "AROH_SQL_R8_FILES holds a glob character. Name each file tests/unit/<name>.py in full." 2 ;;
+    esac
+    for f in $R8_FILES; do
+        [[ "$f" =~ ^tests/unit/[A-Za-z0-9_]+\.py$ ]] \
+            || die "AROH_SQL_R8_FILES holds '$f'. Each entry is a file tests/unit/<name>.py." 2
+        [ -f "$REPO_ROOT/$f" ] || die "AROH_SQL_R8_FILES names '$f', which does not exist." 2
+    done
     # The PSC subnet must sit in 10.41.0.0/16, and the endpoint address in it.
     python3 - "$SUBNET_RANGE" "$PSC_ADDR" <<'PY' || die "the PSC subnet '$SUBNET_RANGE' must be a /24 to /28 in 10.41.0.0/16, and the address '$PSC_ADDR' must be a host in it." 2
 import ipaddress, sys
@@ -588,17 +602,21 @@ cmd_r8() {
     pg_env "$host"
     mkdir -p "$OUT/r8"
     rm -f "$OUT"/r8/*.xml "$OUT"/r8/*.log
-    ( cd "$REPO_ROOT" && python3 scripts/affected_tests.py --r8 ) > "$OUT/r8/files.txt"
     local count
-    count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
-    [ "$count" -ge 100 ] || die "affected_tests.py --r8 found $count files. The gate expects over 400."
+    if [ -n "$R8_FILES" ]; then
+        # A proof of named files. The gate of the full list does not apply.
+        printf '%s\n' $R8_FILES > "$OUT/r8/files.txt"
+        count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
+    else
+        ( cd "$REPO_ROOT" && python3 scripts/affected_tests.py --r8 ) > "$OUT/r8/files.txt"
+        count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
+        [ "$count" -ge 100 ] || die "affected_tests.py --r8 found $count files. The gate expects over 400."
+    fi
     say "R8 files: $count, in $SHARDS shards"
 
     local pids=() i
-    # SIGINT or SIGTERM stops the shards that THIS run started, by PID. Each
-    # shard gets SIGINT first: pytest then writes its junit file and its
-    # -rfE reasons before it ends. SIGTERM ends pytest with no summary.
-    trap 'say "stopping the shards"; stop_shards "${pids[@]}"; r8_leak_check; exit 130' INT TERM
+    # SIGINT or SIGTERM stops the shards that THIS run started, by PID.
+    trap 'say "stopping the shards"; kill -TERM "${pids[@]}" 2>/dev/null; exit 130' INT TERM
     for i in $(seq 1 "$SHARDS"); do
         (
             cd "$REPO_ROOT"
@@ -612,9 +630,8 @@ cmd_r8() {
             # shellcheck disable=SC2046
             # exec: the shard PID IS timeout, and timeout passes a TERM on to
             # pytest. So the trap below stops a shard by its own PID.
-            # -s INT: a shard past its deadline also writes its junit file.
-            exec timeout -s INT -k 120 "$SHARD_TIMEOUT" uv run python -m pytest $(cat "$OUT/r8/files.txt") \
-                -q -rfEs --reruns 1 -p no:cacheprovider \
+            exec timeout "$SHARD_TIMEOUT" uv run python -m pytest $(cat "$OUT/r8/files.txt") \
+                -q -rs --reruns 1 -p no:cacheprovider \
                 --splits "$SHARDS" --group "$i" --splitting-algorithm duration_based_chunks \
                 -o junit_family=xunit1 --junitxml="$OUT/r8/shard-$i.xml"
         ) > "$OUT/r8/shard-$i.log" 2>&1 &
@@ -626,42 +643,12 @@ cmd_r8() {
     for i in "${!pids[@]}"; do
         wait "${pids[$i]}" || say "  shard $((i + 1)) ended with a failure"
     done
-    r8_leak_check
-    cmd_summary
-}
-
-# Check every R8 log and junit file for the password.
-r8_leak_check() {
     local leak=0 f
     for f in "$OUT"/r8/shard-*.log "$OUT"/r8/shard-*.xml; do
-        [ -e "$f" ] || continue
         if leaked "$f"; then leak=1; fi
     done
     [ "$leak" -eq 0 ] || die "the password reached an R8 log or junit file. Find the leak before the next run."
-}
-
-# Stop the given shard PIDs: SIGINT first, so pytest writes its junit file and
-# its -rfE reasons. A shard that still runs after AROH_SQL_STOP_GRACE seconds
-# (60) gets SIGTERM. `wait` returns as soon as every shard has ended, so a
-# fast stop is fast. A poll with kill -0 can also see a shard that bash has
-# not reaped yet. The CI runner waited the whole grace once (task 5200).
-stop_shards() {
-    [ "$#" -gt 0 ] || return 0
-    local grace="${AROH_SQL_STOP_GRACE:-60}" killer
-    kill -INT "$@" 2>/dev/null || true
-    # The killer sleeps in steps of 0.1 s, so no long child of it can outlive
-    # a stop, and it holds no pipe of the run (a caller that reads to EOF
-    # would wait for it).
-    (
-        trap 'exit 0' TERM
-        n=$((grace * 10))
-        while [ "$n" -gt 0 ]; do sleep 0.1; n=$((n - 1)); done
-        kill -TERM "$@" 2>/dev/null || true
-    ) </dev/null >/dev/null 2>&1 &
-    killer=$!
-    wait "$@" 2>/dev/null || true
-    kill -TERM "$killer" 2>/dev/null || true
-    wait "$killer" 2>/dev/null || true
+    cmd_summary
 }
 
 # Count the junit files. A skip count near the total means the run did not

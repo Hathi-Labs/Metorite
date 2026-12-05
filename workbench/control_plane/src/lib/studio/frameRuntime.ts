@@ -50,17 +50,27 @@ export const KIT_MARKDOWN_MODULE = "@/components/studio/detailMarkdown";
 export const KIT_MARKDOWN_SHIM = "src/lib/studio/kitMarkdown.tsx";
 
 /**
+ * The record picker of the Form block (task 5070). The app resolves this module to the picker of
+ * `relationPick.ts`, which reaches the network. The kit build resolves it to `KIT_PICKER_SHIM`,
+ * which picks nothing, so a relation is read-only in the frame.
+ */
+export const KIT_PICKER_MODULE = "@/components/studio/formPicker";
+export const KIT_PICKER_SHIM = "src/lib/studio/kitFormPicker.ts";
+
+/**
  * The icon names that the kit blocks draw by themselves: the spinner of `Button`,
  * the arrows of `StudioStat`, the states of `StudioBlockState`, the arrow of the
- * `Select` in `Input.tsx`, the glyphs of a toast and the marks of a `StudioDetail`
- * (its links, task lists, images, and its tag and agent pills). The parent adds
+ * `Select` in `Input.tsx`, the glyphs of a toast, the marks of a `StudioDetail`
+ * (its links, task lists, images, and its tag and agent pills) and the marks of a
+ * `StudioForm` (the arrow of its `SelectButton`, "Add line" and the picker box). The parent adds
  * them to the icon map of each screen. `frameRuntime.test.ts` holds the list
- * equal to the names in the kit closure, plus the pill names of the Detail.
+ * equal to the names in the kit closure, plus the names that a table or a function picks.
  */
 export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
   "Loader2", "ArrowUp", "ArrowDown", "CircleCheck", "CalendarX", "Inbox", "SearchX", "Lock", "TriangleAlert",
   "ChevronDown", "CheckCircle2", "AlertCircle", "X",
   "ExternalLink", "SquareCheck", "Square", "ImageOff", "Tag", "Bot",
+  "Plus", "Search", "ChevronsUpDown",
 ]);
 
 const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
@@ -140,6 +150,10 @@ export const FRAME_COLOUR_ALIASES: Readonly<Record<string, string>> = Object.fre
   "--info-foreground": "--cc-info-fg",
   "--violet": "--cc-violet",
   "--violet-foreground": "--cc-violet-fg",
+  // The tip surface of `AnchoredPanel`, which `SelectButton` of the Form brings (task 5070).
+  // The `--cc-*` contract has no tooltip pair, so a tip is the inverted page: ink as the fill.
+  "--tooltip": "--cc-fg",
+  "--tooltip-foreground": "--cc-bg",
   // The category ramp (`categorical.ts`), which a tag pill of the Detail reads.
   // The `--cc-*` contract has no category hue, so in the frame each slot reads
   // the muted ink. The word of the tag stays the signal (task 4884).

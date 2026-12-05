@@ -319,7 +319,8 @@ def test_the_get_and_the_history_share_one_gate() -> None:
     callers = sorted(n for n, f in funcs.items() if any(
         isinstance(x, ast.Call) and getattr(x.func, "id", "") == "_read_record"
         for x in ast.walk(f)))
-    assert callers == ["get_record", "list_record_changes"]
+    # D22c-1 adds ``record_gate``, the same gate for the runs of a record.
+    assert callers == ["get_record", "list_record_changes", "record_gate"]
 
 
 def test_one_function_reads_the_history() -> None:
