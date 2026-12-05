@@ -49,7 +49,7 @@ describe("/studio/package-preview", () => {
   it("hands the app to AppFrame only under NEXT_PUBLIC_STUDIO_APP_FRAME, off by default", () => {
     expect(page).toContain('import AppFrame from "./AppFrame"');
     expect(page).toContain('process.env.NEXT_PUBLIC_STUDIO_APP_FRAME === "1"');
-    expect(page).toMatch(/if \(APP_FRAME\) \{\s*return <AppFrame /);
+    expect(page).toMatch(/if \(APP_FRAME\) \{\s*return <>\s*<LayoutProbe \/>\s*<AppFrame /);
     // The flag-off path is the object preview: its sections are still in the page.
     for (const section of ['aria-label="Table"', 'aria-label="Board"', 'aria-label="Form"', 'aria-label="Detail"']) {
       expect(page).toContain(section);

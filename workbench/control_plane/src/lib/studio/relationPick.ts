@@ -154,12 +154,5 @@ export function pickFailed(error: unknown): string {
   return error instanceof DoorReadError && error.message ? error.message : PICK_FAILED;
 }
 
-/** The ids of a picked relation draft, one on each line. */
-export function draftIds(draft: string): string[] {
-  return draft.split("\n").map((s) => s.trim()).filter(Boolean);
-}
-
-/** The draft of a list of ids. */
-export function idsDraft(ids: readonly string[]): string {
-  return [...new Set(ids)].join("\n");
-}
+/** The ids of a picked relation draft, and the draft of a list of ids. They are pure (`relationDraft.ts`). */
+export { draftIds, idsDraft } from "./relationDraft";

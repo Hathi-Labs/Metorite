@@ -114,6 +114,13 @@ the numbers in each write tool. Set both units to the same values. Then
 restart `acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_WRITE_MOVE_ROWS` (MCP-G28e, task 4124, default off) makes the row
+counter of that cap bind on a bulk move. On, `POST /projects/tasks/move` costs
+one row for each distinct task of its body, and its preview costs no row. It is
+not a `*_ORGS` or `*_MODES` key, so a reload does NOT apply it. Restart
+`acb-gateway`. It tightens a live cap, so a flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AI_TURN_KIND_NOWAIT_ORGS` stops the turn-kind wait of a delegated run
 (`ai_tier_routing.md` §4.3, task 3592). For each listed org, a delegated run
 asks no turn-kind question. It starts at once on the `chat` kind, and it does
@@ -778,6 +785,13 @@ Its one reader is `gateway.retrieval.find.find_allowed`, and each search
 asks it. A reload applies a change. The flip is AGENT-SAFE under the
 `enforcement-flip` grant, after the FIND-1 eval.
 
+`FLEET_PLAYBOOK_ORGS` is the second flag of the fleet page and of the prompt
+`run_my_fleet` (`orchestration_playbook.md` §6f, FLEET-10a). Both need
+`PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
+reader is `acb_auth.agent_oauth.fleet_playbook_allowed`, and only the edge
+calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge.
+The flip is owner-only.
+
 `FOCUS_LOG_ORGS` opens the focus-session log of My Day for an org
 (`my_day_command_centre.md` §9.3). With the org off the list, each
 `/projects/my/focus-sessions` route answers 404 before any database work. A
@@ -1015,6 +1029,9 @@ flat 404 as a forged token. Its one reader is `gateway.public_door.door_allowed`
 and it reads the settings on each request, so a reload applies a change. The
 flip is owner-only, because it opens a surface with no sign-in to the internet.
 
+`GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
+binds no org.
+
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
 list and `API_CONNECTIONS_ORGS` hold the org. `*` lists every org, and the
@@ -1146,6 +1163,18 @@ modules keeps the 409 of today. Its one reader is
 `gateway.routes.studio.flags.code_approval_allowed`, and each request asks it.
 The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_CODE_SCREENS_ORGS` opens the custom screens of a viewer
+(`ai_studio_rows/L1.md`, L1b). For each listed org, a viewer reads the screen
+files of an approved installed version through
+`GET /studio/packages/{id}/screen`. With `STUDIO_CODE_APPROVAL_ORGS` too, the
+owner may ask for the approval of a version of screen and module files.
+Another holder of `studio:publish` approves it with its `files_sha256`. The client cell also needs `NEXT_PUBLIC_STUDIO_CODE_SCREENS`.
+
+`*` lists every org, and the default is empty. Empty means the route answers
+404, and a version with a screen file keeps 409 `SCREEN_REVIEW_WAITS`. Its one
+reader is `gateway.routes.studio.flags.code_screens_allowed`. A reload applies
+a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the

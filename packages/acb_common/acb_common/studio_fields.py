@@ -363,6 +363,22 @@ def storable_text(value: str) -> bool:
     return True
 
 
+def is_code_system(value: Any) -> bool:
+    """C23a. True when *value* names a code system: 1 to
+    :data:`MAX_CODE_SYSTEM_CHARS` characters from ``A-Z a-z 0-9 . _ -``."""
+    return isinstance(value, str) and _CODE_SYSTEM_RE.fullmatch(value) is not None
+
+
+def is_code(value: Any) -> bool:
+    """C23a. True when *value* is a code: text of 1 to :data:`MAX_CODED_CHARS`
+    characters, with no control character and no space at either end. The
+    value check of a coded field and the code list store (C23b) share it."""
+    return (isinstance(value, str) and 1 <= len(value) <= MAX_CODED_CHARS
+            and storable_text(value)
+            and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)
+            and value == value.strip())
+
+
 def _type_list() -> str:
     return f"{', '.join(FIELD_TYPES[:-1])} or {FIELD_TYPES[-1]}"
 
@@ -1107,8 +1123,7 @@ def _coded(f: FieldSpec, v: Any) -> dict[str, str]:
     if v["system"] != f.system:
         raise FieldError(f.key, f"Field `{f.key}` takes the code system `{f.system}`.")
     code = v["code"]
-    if (not isinstance(code, str) or not 1 <= len(code) <= MAX_CODED_CHARS or not storable_text(code)
-            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in code) or code != code.strip()):
+    if not is_code(code):
         raise FieldError(
             f.key, f"Field `{f.key}` takes a code of 1 to {MAX_CODED_CHARS} characters, "
             "with no control character and no space at either end.")

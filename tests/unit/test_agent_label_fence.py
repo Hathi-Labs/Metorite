@@ -211,6 +211,22 @@ run read names it. :data:`_TOPOLOGY` is the word. The R8 half is
 * L48. ``claim_gate.py``: read ``topology``. ``test_only_the_writer_and_the_map_name_it``.
 * L49. ``E`` ``tools.py``: let a second tool take ``topology``.
   ``test_only_set_run_plan_takes_the_topology``.
+
+**FLEET-9c asks for one exemption** (task 5160). The machine read of
+``box_health.py`` finds the last switch of each machine by ``switch_box IS
+NOT NULL``. The partial index ``pm_agent_runs_switch_box`` serves that read,
+so it scans no run table. The index fence takes this one index, word for word
+(:data:`_SWITCH_INDEX`), in one migration. The owner allowed this
+one exact index (task 5160, 2026-12-05). The R8 half is
+``test_agent_switch_index_r8.py``.
+
+* L50. A migration: a second index that names a switch column.
+  ``test_no_index_names_the_switch_record``.
+* L51. The migration: change the name, a key, the predicate, or add UNIQUE,
+  INCLUDE or ``CONCURRENTLY``. ``test_no_index_names_the_switch_record`` and
+  ``test_the_switch_exemption_takes_only_its_exact_text``. The build is plain,
+  as the owner decided for SW-107b (2026-11-23): a plain partial index with a
+  lock_timeout, not CONCURRENTLY.
 """
 
 from __future__ import annotations
@@ -1329,6 +1345,169 @@ class TestTheReviewRecordGrantsNothing:
             assert not _REVIEW.search(index.group(0)), index.group(0)
 
 
+#: FLEET-9. The switch record of an account switch job, as code reads it:
+#: the four columns, and the kind as a quoted value or a name.
+_SWITCH = re.compile(r"\bswitch_(?:box|from|to|test)\b|\baccount_switch\b")
+#: FLEET-9. The four columns only.
+_SWITCH_COLUMNS = re.compile(r"\bswitch_(?:box|from|to|test)\b")
+
+#: FLEET-9c (task 5160), the ONE exemption of the switch index fence. The owner
+#: allowed it (task 5160, 2026-12-05). The machine read of ``box_health.py`` finds the last switch
+#: of each machine by ``switch_box IS NOT NULL``, and without this index each
+#: read scans the run table. The index serves only that read, so it grants
+#: nothing. The fence takes it only with this exact text: this name, these
+#: keys and this predicate, with no UNIQUE, no INCLUDE and no CONCURRENTLY.
+#: A plain build follows the owner's decision for SW-107b (2026-11-23).
+_SWITCH_INDEX = (
+    "CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
+    " (organization_id, member_email, lower(btrim(switch_box)),"
+    " ended_at DESC NULLS LAST, id DESC) WHERE switch_box IS NOT NULL;")
+
+
+class TestTheSwitchRecordGrantsNothing:
+    """FLEET-9 (``agent_coordination.md`` §3.14 rules F4 and F7). The record
+    of an account switch is display data. No visibility seam, run slot, claim
+    gate, merge gate or limit rule reads the kind ``account_switch`` or a
+    column of the record. The writer is the job code of ``agent_runs.py``.
+    The one reader is the machine read of ``box_health.py``, and it finds a
+    record by ``switch_box``, never by ``job_kind``."""
+
+    def test_the_pattern_sees_each_reader(self) -> None:
+        for hit in ("s.switch_box", "switch_to = NULL", "'account_switch'", "switch_test"):
+            assert _SWITCH.search(hit), hit
+        for miss in ("switch", "switch_record", "SWITCH_KIND", "last_switch"):
+            assert not _SWITCH.search(miss), miss
+
+    def test_no_visibility_seam_reads_the_switch_record(self) -> None:
+        whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
+                 _ACB_COMMON / "tenant_redis.py", *sorted(_ACB_AUTH.rglob("*.py"))]
+        bad = [p.relative_to(_REPO).as_posix() for p in whole if _SWITCH.search(_read(p))]
+        for name in ("core.py", "filters.py", "claim_gate.py", "claim_scope.py",
+                     "refs.py", "tasks.py", "agent_summary.py", "notifications.py"):
+            if _SWITCH.search(_read(_GATEWAY / name)):
+                bad.append(name)
+        assert not bad, f"FLEET-9: a switch record grants nothing. Remove it from: {bad}"
+
+    def test_no_run_slot_rule_reads_the_switch_record(self) -> None:
+        names = (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_LOAD_TASK_RUN_SQL", "_LOCK_TASK_RUN_SQL", "_RUN_SELECT",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection", "_move_run",
+            "may_end_run", "person_may_end_sql", "may_answer_run",
+            "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "_release_locked", "start_agent_run",
+            "_parent_for_child", "_check_open_parent", "_child_writes_on",
+            "_OPEN_JOBS_SQL", "_OPEN_CHILDREN_SQL", "_END_CHILDREN_SQL")
+        bad = [name for name, body in
+               _named_sources(_GATEWAY / "agent_runs.py", names).items()
+               if _SWITCH.search(body)]
+        assert not bad, bad
+        # The intended writers do name it.
+        for sql in (agent_runs._MOVE_JOB_SQL, agent_runs._INSERT_CHILD_SQL):
+            assert _SWITCH_COLUMNS.search(sql), sql
+
+    def test_no_gate_reads_the_switch_record(self) -> None:
+        """The claim gate, the reference writer, the needs read, the questions
+        and the limit pause decide on their own rows, never on a switch. No
+        such module names ``job_kind`` or a switch column either."""
+        for name in ("claim_gate.py", "claim_scope.py", "refs.py", "tasks.py",
+                     "needs_attention.py", "agent_questions.py", "limit_pause.py"):
+            body = _read(_GATEWAY / name)
+            assert not _SWITCH.search(body), name
+            assert not _JOB.search(body), name
+        from gateway.routes import box_health
+
+        # The machine read never names the kind, and no write of the box
+        # record names the switch record.
+        source = _read(Path(box_health.__file__))
+        assert not _JOB.search(source)
+        assert "switch_box IS NOT NULL" in box_health._MACHINES_SQL
+        assert "account_switch" not in box_health._MACHINES_SQL
+        for name in ("_UPSERT_SQL", "_SET_LIMITS_SQL", "_CLEAR_LIMITS_SQL",
+                     "_LOCK_LIMITS_SQL", "_STORED_LIMITS_SQL"):
+            assert not _SWITCH.search(getattr(box_health, name)), name
+
+    def test_only_the_switch_code_names_the_record(self) -> None:
+        found = []
+        for top in ("apps", "packages"):
+            for path in sorted((_REPO / top).rglob("*.py")):
+                if "tests" in path.parts or ".venv" in path.parts:
+                    continue
+                if _SWITCH_COLUMNS.search(_read(path)):
+                    found.append(path.relative_to(_REPO).as_posix())
+        assert found == [
+            "apps/services/gateway/gateway/routes/box_health.py",
+            "apps/services/gateway/gateway/routes/projects/agent_runs.py"], found
+
+    def test_no_index_names_the_switch_record(self) -> None:
+        """One exemption: :data:`_SWITCH_INDEX`, word for word, in one file
+        (FLEET-9c, task 5160)."""
+        bad, exempt = [], []
+        for path in sorted(_MIGRATIONS.glob("[0-9]*_*.sql")):
+            for found in _RUNS_INDEX.finditer(_read(path)):
+                if not _SWITCH.search(found.group(0)):
+                    continue
+                if _squash(found.group(0)) == _SWITCH_INDEX:
+                    exempt.append(path.name)
+                else:
+                    bad.append((path.name, found.group(0)))
+        assert not bad, bad
+        assert len(exempt) <= 1, f"FLEET-9c: the switch index exists once: {exempt}"
+
+    def test_the_switch_exemption_takes_only_its_exact_text(self) -> None:
+        """FLEET-9c. A change of the name, a key, the predicate, UNIQUE,
+        INCLUDE or CONCURRENTLY is a new statement, and the fence above
+        refuses it."""
+        assert _squash(
+            "CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box\n"
+            "    ON pm_agent_runs (organization_id, member_email,\n"
+            "    lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC)\n"
+            "    WHERE switch_box IS NOT NULL;") == _SWITCH_INDEX
+        head = "CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
+        keys = (" (organization_id, member_email, lower(btrim(switch_box)),"
+                " ended_at DESC NULLS LAST, id DESC)")
+        where = " WHERE switch_box IS NOT NULL;"
+        for other in (
+            # Another name.
+            head.replace("_switch_box ON", "_switch ON") + keys + where,
+            # Another key, a dropped key and an added key.
+            head + keys.replace("organization_id, ", "") + where,
+            head + keys.replace("member_email", "switch_to") + where,
+            head + keys.replace("id DESC)", "id DESC, switch_from)") + where,
+            # Another predicate, and no predicate.
+            head + keys + " WHERE switch_box IS NOT NULL AND switch_test = 'passed';",
+            head + keys + ";",
+            # UNIQUE and INCLUDE.
+            head.replace("CREATE INDEX", "CREATE UNIQUE INDEX") + keys + where,
+            head + keys + " INCLUDE (switch_to)" + where,
+            # A CONCURRENTLY build of the same index is a new statement too.
+            # The owner decided a plain build for this table (SW-107b).
+            head.replace("CREATE INDEX", "CREATE INDEX CONCURRENTLY") + keys + where,
+        ):
+            [found] = _RUNS_INDEX.finditer(other)
+            assert _SWITCH.search(found.group(0)), other
+            assert _squash(found.group(0)) != _SWITCH_INDEX, other
+
+    def test_only_its_own_migration_names_the_record(self) -> None:
+        """617 adds the record. The FLEET-9c file holds the one exempt index
+        and nothing else that names a switch column."""
+        found = [p.name for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+                 if _SWITCH_COLUMNS.search(_read(p))]
+        assert len(found) == 2, found
+        record = [n for n in found
+                  if "ADD COLUMN IF NOT EXISTS switch_box TEXT NULL" in _read(_MIGRATIONS / n)]
+        index = [n for n in found if _SWITCH_INDEX in _squash(_read(_MIGRATIONS / n))]
+        assert len(record) == 1 and len(index) == 1 and record != index, found
+        # The index file names a switch column only in its comments and
+        # the one exempt statement, and it has no CONCURRENTLY build.
+        code = "\n".join(line for line in _read(_MIGRATIONS / index[0]).splitlines()
+                         if not line.lstrip().startswith("--"))
+        rest = _squash(code).replace(_SWITCH_INDEX, "")
+        assert not _SWITCH_COLUMNS.search(rest.replace("pm_agent_runs_switch_box", "")), rest
+        assert rest.strip() == "SET lock_timeout = '5s';", rest
+
+
 class TestTheJobMigration:
     """SW-116. Found by CONTENT, never by number (R1)."""
 
@@ -1358,7 +1537,8 @@ class TestTheJobMigration:
         assert [p.name for p in _MIGRATIONS.glob(f"{number}_*.sql")] == [self._file().name]
 
     def test_the_kinds_are_one_list(self) -> None:
-        kinds = ("github_action", "ci_local", "merge_queue", "release", "review")
+        kinds = ("github_action", "ci_local", "merge_queue", "release", "review",
+                 "account_switch")
         assert agent_runs.JOB_KINDS == kinds == tools.JOB_KINDS
         assert agent_runs.JOB_STATES == tools.JOB_STATES
         assert (agent_runs.JOB_ID_MAX, agent_runs.JOB_ID_PATTERN) == (

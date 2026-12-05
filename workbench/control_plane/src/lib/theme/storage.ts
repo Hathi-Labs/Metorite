@@ -176,11 +176,22 @@ export const MODE_CHOICE_PAINTED_KEY = "cc-mode-choice-painted";
  */
 export const MODE_ASKED_PREFIX = "cc-mode-asked:";
 
+/**
+ * THEME-1b (task 5163): the mode that the last bind PAINTED for an account
+ * with no saved mode. The boot script paints it on the next load, so a new
+ * member who has not answered opens in light on the first frame, and not
+ * dark for the 0.6 s until `/auth/me` brings `joined_at`. It is a cache of a
+ * default, never a choice: only the bind writes it, from `defaultModeFor`.
+ * An existing member's default is dark, so the key never holds light for one.
+ * It is a scoped key, so a sign-out clears it with the account.
+ */
+export const MODE_FALLBACK_KEY = "cc-mode-fallback";
+
 /** Joins a key and its scope. The boot script takes it from here. */
 export const SCOPE_SEPARATOR = ":";
 
 /** Every key that has a copy for each scope. */
-export const SCOPED_KEYS = [...Object.values(STORAGE_KEYS), MODE_STORAGE_KEY] as const;
+export const SCOPED_KEYS = [...Object.values(STORAGE_KEYS), MODE_STORAGE_KEY, MODE_FALLBACK_KEY] as const;
 
 /** The key of `key` in `scope`, or the bare key when there is no scope. */
 export function scopedKey(key: string, scope: string | null): string {
@@ -274,6 +285,7 @@ export function __newAppearanceTabForTests(): void {
   tab.passive = false;
   tab.externalMode = null;
   tab.paintOnly = null;
+  mirroredOnce = false;
 }
 
 /** The key of `key` in this tab's scope. */
@@ -301,6 +313,9 @@ function write(key: string, value: string | null): void {
 function tabWrite(key: string, value: string | null): void {
   if (!tab.passive) write(inTab(key), value);
 }
+
+/** True after the first `mirrorMode` of this page load (THEME-1b). */
+let mirroredOnce = false;
 
 /**
  * Every read and write goes to THIS TAB's scope (see above), never to the
@@ -333,6 +348,10 @@ export const themeStorage = {
    * the mirror below would write nothing then.
    */
   setMode: (mode: ThemeMode) => tabWrite(MODE_STORAGE_KEY, mode),
+  /** THEME-1b: the default that the bind painted for this scope, or null. */
+  getFallbackMode: () => read(inTab(MODE_FALLBACK_KEY)) as ThemeMode | null,
+  /** THEME-1b: remember the painted default, or forget it with null. */
+  setFallbackMode: (mode: ThemeMode | null) => tabWrite(MODE_FALLBACK_KEY, mode),
   /**
    * THEME-1: the next change of next-themes to `mode` is a paint of a
    * default, not a choice. The mirror below does not save it. Call it only
@@ -360,6 +379,11 @@ export const themeStorage = {
     if (external !== null && external === mode) return;
     if (painted !== null && painted === mode) return;
     if (opts?.choiceOnly && read(MODE_STORAGE_KEY) === null) return;
+    // THEME-1b: the first mirror of a page load sees the light default that
+    // the boot script painted from `MODE_FALLBACK_KEY`. It is no choice.
+    const first = !mirroredOnce;
+    mirroredOnce = true;
+    if (first && opts?.choiceOnly && read(inTab(MODE_STORAGE_KEY)) === null && read(inTab(MODE_FALLBACK_KEY)) === mode) return;
     const scope = tabAppearanceScope();
     if (scope && !tab.passive) {
       write(scopedKey(MODE_STORAGE_KEY, scope), mode);

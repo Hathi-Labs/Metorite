@@ -39,7 +39,7 @@ import {
 } from "@/lib/liveRuns";
 import { foldFailedTurns, isFailedTurn } from "@/lib/chatRunFailed";
 import { isLivePhase, isRestingPhase, restConfirmed, serverHoldsRun, type RunStatus } from "@/lib/runStatus";
-import { phaseWordOf, stepOfMessage } from "@/lib/runStep";
+import { phaseWordOf, QUIET_STEP_WORDS, stepOfMessage } from "@/lib/runStep";
 import { fetchMessagesFromDb } from "@/lib/sessions";
 import { planReplay, rejectFor, replayIdOf } from "@/lib/runReplay";
 import { mergePolledRows, placeReplayRows } from "@/lib/chatOrder";
@@ -50,7 +50,7 @@ import { emitAgentEvent } from "@/lib/agentEvents";
 import { noteToolEnd, noteToolStart } from "@/lib/assistantWrites";
 import { agentAuthor } from "@/lib/projectsAgent";
 import { applyStateSnapshot, applyStateDelta } from "@/hooks/useAgentState";
-import { applyStreamEvent, applySubAgentEvent, nanoid, parseReasoning, PROGRESS_EVENT, RUN_PHASE_EVENT, withCustomEvent, withProgressNotice, type StreamFold } from "@/lib/chatStream";
+import { applyStreamEvent, applySubAgentEvent, nanoid, parseReasoning, PROGRESS_EVENT, QUIET_STEP_EVENT, quietStepOf, RUN_PHASE_EVENT, withCustomEvent, withProgressNotice, type StreamFold } from "@/lib/chatStream";
 import { isInterruptedReply } from "@/lib/chatInterrupted";
 import {
   RUN_CAP_NOTICE_ID,
@@ -880,6 +880,16 @@ export function useAgentChat({
                   // A phase proves nothing moved: no run event follows it.
                   continue;
                 }
+                // SBX-21c: a quiet step shows fixed words on the run row. Only
+                // the boolean `on` is read, and the event is never kept.
+                if (evtName === QUIET_STEP_EVENT) {
+                  const on = quietStepOf(evt.value ?? evt.data);
+                  if (on !== null) {
+                    dispatchRun(threadId, { type: "quiet", at: Date.now(), word: on ? QUIET_STEP_WORDS : null });
+                    upd((m) => (!!m.quietStep === on ? m : { ...m, quietStep: on }));
+                  }
+                  break;
+                }
                 // HRD-6: the line of a slow step shows under that step. Live
                 // loop ONLY, and never kept on the message's custom events.
                 if (evtName === PROGRESS_EVENT) {
@@ -1302,6 +1312,8 @@ export function useAgentChat({
         firstLine: undefined,
         // CS-3b: nor a phase. A joined run has none until a new one arrives.
         phaseWord: undefined,
+        // SBX-21c: nor a quiet step. The replay sets it again, in order.
+        quietStep: undefined,
         streaming: true,
       } : null;
       const hasBody = (m: ChatMessage | null | undefined) =>
@@ -1432,6 +1444,16 @@ export function useAgentChat({
                   }
                   // A phase proves nothing moved: no run event follows it.
                   continue;
+                }
+                // SBX-21c: the replay brings each quiet "on" and "off" in order,
+                // so the row ends in the true state. Never kept on the message.
+                if (evtName === QUIET_STEP_EVENT) {
+                  const on = quietStepOf(evt.value ?? evt.data);
+                  if (on !== null) {
+                    dispatchRun(threadId, { type: "quiet", at: Date.now(), word: on ? QUIET_STEP_WORDS : null });
+                    updLast((m) => (!!m.quietStep === on ? m : { ...m, quietStep: on }));
+                  }
+                  break;
                 }
                 // A replayed `navigate` moves no page (WS-62 CF-3 done-when 6),
                 // and it draws nothing either. CS-3a: nor does a run phase.

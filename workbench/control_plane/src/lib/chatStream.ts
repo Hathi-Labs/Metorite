@@ -228,6 +228,8 @@ export function withCustomEvent(m: ChatMessage, name: string, value: unknown): C
   if (name === PROGRESS_EVENT) return m;
   // CS-3a: the phase of the run is live only too.
   if (name === RUN_PHASE_EVENT) return m;
+  // SBX-21c: the quiet step of a run is live only too.
+  if (name === QUIET_STEP_EVENT) return m;
   const event = { name, value, segmentCutoff: m.segments?.length ?? 0 };
   return { ...m, customEvents: [...(m.customEvents ?? []), event] };
 }
@@ -246,6 +248,25 @@ export const PROGRESS_EVENT = "progress";
  * turns it into fixed words (`phaseWordOf`).
  */
 export const RUN_PHASE_EVENT = "run_phase";
+
+/**
+ * SBX-21c (`agent_sandbox.md` §12.11 decision 3): the CUSTOM event of a quiet
+ * step (`acb_skills.progress_notice.quiet_step`). Its value is `{"on": bool}`.
+ * The BFF route forwards only that boolean, and no loop keeps the event on
+ * the message. The run row draws fixed words for it (`QUIET_STEP_WORDS`).
+ */
+export const QUIET_STEP_EVENT = "quiet_step";
+
+/**
+ * The state of a `quiet_step` value: true or false, or null when the value
+ * holds no boolean `on`. It reads only `on`, so no other key (a text, a tool
+ * name) can reach the screen.
+ */
+export function quietStepOf(value: unknown): boolean | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const on = (value as { on?: unknown }).on;
+  return typeof on === "boolean" ? on : null;
+}
 
 /** The longest line the chat draws. The server sends one line. */
 const NOTICE_MAX = 300;

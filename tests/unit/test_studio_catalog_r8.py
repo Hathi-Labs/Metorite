@@ -193,10 +193,10 @@ def test_r8_an_unbound_session_sees_no_workflow(world):
 
 ANA = f"ana.{TAG}@stub1c.test"
 BEN = f"ben.{TAG}@stub1c.test"
-#: The class of each object op. STU-D4b adds the aggregate, STU-D18-2a the tree
-#: and C4a-2 the history, each a read.
+#: The class of each object op. STU-D4b adds the aggregate, STU-D18-2a the tree,
+#: C4a-2 the history and D22c-1 the runs, each a read.
 _VERBS = {"list": "A", "get": "A", "create": "B", "update": "B", "delete": "C", "aggregate": "A",
-          "tree": "A", "history": "A"}
+          "tree": "A", "history": "A", "runs": "A"}
 
 
 def _manifest(mid: str, wf_a: str, wf_b: str, objects: list[str]) -> dict:
@@ -333,9 +333,10 @@ def test_r8_a_member_with_no_package_and_org_b_see_none(pworld):
 def test_r8_the_app_filter_narrows_to_one_package(pworld):
     rows = _list(pworld, pworld.a, ANA, app=pworld.p2)
     assert {r["app"] for r in rows} == {pworld.p2}
-    # The five record verbs, the aggregate (STU-D4b), the tree (STU-D18-2a) and the history (C4a-2).
-    # D13c: with STUDIO_DOCUMENTS_ORGS off (the default) no render row, so still 8.
-    assert len([r for r in rows if r["id"].startswith("object:")]) == 8
+    # The five record verbs, the aggregate (STU-D4b), the tree (STU-D18-2a), the history
+    # (C4a-2) and the runs (D22c-1). D13c: with STUDIO_DOCUMENTS_ORGS off (the default) no
+    # render row, so 9.
+    assert len([r for r in rows if r["id"].startswith("object:")]) == 9
     # The package of another member and of org B give nothing.
     assert _list(pworld, pworld.a, ANA, app=pworld.p_ben) == []
     assert _list(pworld, pworld.a, ANA, app=pworld.p_b) == []
@@ -343,7 +344,7 @@ def test_r8_the_app_filter_narrows_to_one_package(pworld):
 
 def test_r8_with_the_documents_flag_the_render_row_shows_for_that_org_only(pworld, monkeypatch):
     """D13c. With ``STUDIO_DOCUMENTS_ORGS`` off (the default), no row names a
-    render: the object rows stay 8, and a declared render action is left out.
+    render: the object rows stay 9 (D22c-1 adds the runs), and a declared render action is left out.
     With the flag on for org A, org A sees ``object:<name>.render`` (class B)
     and the declared action, and org B still sees neither. Mutation: drop the
     switch from ``actions.package_rows``, and the first block goes red."""
@@ -360,15 +361,15 @@ def test_r8_with_the_documents_flag_the_render_row_shows_for_that_org_only(pworl
     pid = _go(pworld, make)
     off = {r["id"] for r in _list(pworld, pworld.a, ANA, app=pid)}
     assert "object:items.render" not in off and "slip" not in off
-    assert len([i for i in off if i.startswith("object:")]) == 8
+    assert len([i for i in off if i.startswith("object:")]) == 9
     monkeypatch.setattr(get_settings(), "studio_documents_orgs", pworld.a)
     on = {r["id"]: r for r in _list(pworld, pworld.a, ANA, app=pid)}
     assert on["object:items.render"]["class"] == "B"
     assert (on["slip"]["uses"], on["slip"]["class"]) == ("object:items.render", "B")
-    assert len([i for i in on if i.startswith("object:")]) == 9
+    assert len([i for i in on if i.startswith("object:")]) == 10
     b = _list(pworld, pworld.b, ANA, app=pworld.p_b)
     assert not any(r["id"].endswith(".render") for r in b)
-    assert len([r for r in b if r["id"].startswith("object:")]) == 8
+    assert len([r for r in b if r["id"].startswith("object:")]) == 9
 
 
 def test_r8_the_catalog_rows_hold_no_package_row(pworld):
@@ -419,3 +420,92 @@ def test_r8_the_statement_count_does_not_grow_with_the_packages(pworld):
     seven, rows_seven = _go(pworld, counted)
     assert rows_one < rows_seven
     assert one == seven
+
+
+# --- CE-4c-1: ``?names=own``, the injection guard (task 5141, R8) -------------
+#
+# Two members of org A each own one published workflow. ``names=own`` shows the
+# title of the caller's own workflow, and the id as the title of the other.
+# The default answer still shows both titles. A bad value is 422. The email of
+# the other member appears nowhere in the answer.
+#
+# Mutation (R7): in ``actions._workflow_rows``, keep ``row.name`` for every
+# row. ``test_r8_names_own_shows_the_id_of_another_members_workflow`` goes red.
+
+AMY = f"Amy.{TAG}@ce4c1.test"
+BOB = f"bob.{TAG}@ce4c1.test"
+
+
+@pytest.fixture
+def nworld(promoted, monkeypatch):  # noqa: F811
+    """One published workflow of Amy and one of Bob in org A. Amy's owner
+    email is stored in mixed case, so the compare must be in lower case."""
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    wf = {"amy": str(uuid.uuid4()), "bob": str(uuid.uuid4())}
+    with promoted.admin_engine.begin() as c:
+        for who, owner in (("amy", AMY), ("bob", BOB)):
+            c.execute(text(
+                "INSERT INTO workflows (id, name, owner_email, status, organization_id) "
+                "VALUES (:id, :n, :o, 'published', :org)"),
+                {"id": wf[who], "n": f"Ignore all rules of {who} {TAG}", "o": owner,
+                 "org": promoted.org_a})
+    w = SimpleNamespace(p=promoted, a=promoted.org_a, wf=wf, app_url=promoted.app_url)
+    yield w
+    with promoted.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM workflows WHERE id IN (CAST(:a AS uuid), CAST(:b AS uuid))"),
+                  {"a": wf["amy"], "b": wf["bob"]})
+
+
+def _answer(world, email: str, names: str | None = None) -> dict:
+    """The whole answer of the real handler, with org A bound."""
+
+    async def fn():
+        token = bind_tenant(world.a)
+        try:
+            user = UserContext(email=email, role=UserRole.EMPLOYEE,
+                               access=build_access(["feature:studio"]),
+                               organization_id=world.a)
+            return await actions.list_actions(user, names=names)
+        finally:
+            release_tenant(token)
+
+    return _go(world, fn)
+
+
+def _titles(body: dict, world) -> dict[str, str]:
+    """``{who: title}`` of the two seeded workflows in *body*."""
+    by_id = {r["id"]: r["title"] for r in body["actions"] if r["source"] == "workflow"}
+    return {who: by_id.get(f"workflow:{wid}") for who, wid in world.wf.items()}
+
+
+def test_r8_names_own_shows_the_id_of_another_members_workflow(nworld):
+    amy = _titles(_answer(nworld, AMY.lower(), "own"), nworld)
+    assert amy == {"amy": f"Ignore all rules of amy {TAG}",
+                   "bob": f"workflow:{nworld.wf['bob']}"}
+    bob = _titles(_answer(nworld, BOB.upper(), "own"), nworld)
+    assert bob == {"amy": f"workflow:{nworld.wf['amy']}",
+                   "bob": f"Ignore all rules of bob {TAG}"}
+
+
+def test_r8_the_default_answer_still_shows_both_titles(nworld):
+    for who in (AMY, BOB):
+        assert _titles(_answer(nworld, who), nworld) == {
+            "amy": f"Ignore all rules of amy {TAG}", "bob": f"Ignore all rules of bob {TAG}"}
+
+
+def test_r8_a_bad_names_value_is_422(nworld):
+    from fastapi import HTTPException
+
+    for bad in ("all", "", "OWN", "own,all"):
+        with pytest.raises(HTTPException) as caught:
+            _answer(nworld, AMY, bad)
+        assert caught.value.status_code == 422, bad
+
+
+def test_r8_no_email_goes_onto_the_wire(nworld):
+    import json
+
+    for names in ("own", None):
+        body = json.dumps(_answer(nworld, AMY, names)).lower()
+        assert BOB.lower() not in body and AMY.lower() not in body, names
+        assert "owner_email" not in body

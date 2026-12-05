@@ -1,0 +1,150 @@
+/**
+ * The layout of the one Studio IDE (ONE-1a, dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE`).
+ *
+ * Interaction: the member opens an app. The Files pane is on the left, the middle shows the App, and
+ * Mira is in the shell's dock on the right. A click on a file opens it as a tab after App. Close on a
+ * file tab gives the App back. A click on the Files branch opens the Files tab, with Add file and
+ * Clear all, so a draft with no files can get its first one. The tabs follow the file actions: a new
+ * file opens its tab, a rename keeps the tab in its place, and a delete closes it. Ctrl+B (Cmd+B on a Mac) or the rail button folds the Files pane, and
+ * the browser keeps that fold for this member. A Problems line shows only when a problem exists.
+ *
+ * Pure, with the storage and the key passed in, so a test reads each rule with no DOM. The page and
+ * `useIdeFoldKey.ts` are the two callers.
+ */
+import { chatKey } from "@/lib/sessions";
+
+/** The id of the App tab. A file tab id is `file:<path>`, so no file path can take this id. */
+export const APP_TAB = "app";
+/** The id of the Files tab: the file actions with no file open. No file tab can take this id. */
+export const FILES_VIEW = "files";
+const FILE_PREFIX = "file:";
+
+/** The open tabs: the Files tab when open, the files in the order of opening, and the tab in front. */
+export interface IdeTabs {
+  files: string[];
+  active: string;
+  filesView?: boolean;
+}
+
+export interface IdeTabDef {
+  id: string;
+  label: string;
+  icon: string;
+}
+
+export const initialTabs = (): IdeTabs => ({ files: [], active: APP_TAB });
+
+export const fileTabId = (path: string): string => `${FILE_PREFIX}${path}`;
+
+/** The file of a tab id, or null for the App tab. */
+export function tabFile(id: string): string | null {
+  return id.startsWith(FILE_PREFIX) ? id.slice(FILE_PREFIX.length) : null;
+}
+
+/** Open a file: a new tab at the end, or the tab that is open already. It comes to the front. */
+export function openFile(s: IdeTabs, path: string): IdeTabs {
+  const files = s.files.includes(path) ? s.files : [...s.files, path];
+  return { ...s, files, active: fileTabId(path) };
+}
+
+/** Open the Files tab, or bring it to the front. */
+export function openFilesView(s: IdeTabs): IdeTabs {
+  return { ...s, filesView: true, active: FILES_VIEW };
+}
+
+/** Close a tab: the Files tab or a file tab. The App comes to the front when the closed tab was in front. */
+export function closeTab(s: IdeTabs, id: string): IdeTabs {
+  if (id === FILES_VIEW) return { ...s, filesView: false, active: s.active === FILES_VIEW ? APP_TAB : s.active };
+  const f = tabFile(id);
+  return f === null ? s : closeFile(s, f);
+}
+
+/** Close a file tab. The App comes to the front when the closed tab was in front. */
+export function closeFile(s: IdeTabs, path: string): IdeTabs {
+  const files = s.files.filter((f) => f !== path);
+  return { ...s, files, active: s.active === fileTabId(path) ? APP_TAB : s.active };
+}
+
+/** Bring a tab to the front. An unknown id gives the App. */
+export function showTab(s: IdeTabs, id: string): IdeTabs {
+  const f = tabFile(id);
+  const known = id === APP_TAB || (id === FILES_VIEW && s.filesView === true) || (f !== null && s.files.includes(f));
+  return { ...s, active: known ? id : APP_TAB };
+}
+
+/**
+ * The tabs follow a change of the picked file that a file action made (`draftFilesState.ts`).
+ * `prev` and `next` are the picked file before and after, and `existing` the paths after.
+ * A new pick opens its tab and brings it to the front. A rename (the old path is gone, the new one
+ * has no tab) puts the new path in the place of the old tab. A delete (no pick, and the old path is
+ * gone) closes the tab, and the App comes to the front.
+ */
+export function followSelected(s: IdeTabs, prev: string | null, next: string | null, existing: readonly string[]): IdeTabs {
+  if (next === prev) return s;
+  const prevGone = prev !== null && !existing.includes(prev) && s.files.includes(prev);
+  if (next === null) return prevGone ? closeFile(s, prev as string) : s;
+  if (prevGone && !s.files.includes(next)) {
+    return { ...s, files: s.files.map((f) => (f === prev ? next : f)), active: fileTabId(next) };
+  }
+  return openFile(s, next);
+}
+
+/** Close the tabs of the files that are gone, such as after a rename, a delete or a reload. */
+export function keepFiles(s: IdeTabs, existing: readonly string[]): IdeTabs {
+  const files = s.files.filter((f) => existing.includes(f));
+  if (files.length === s.files.length) return s;
+  const f = tabFile(s.active);
+  return { ...s, files, active: f !== null && !files.includes(f) ? APP_TAB : s.active };
+}
+
+/** The tab bar: App first, then the Files tab when open, then one tab for each open file, named by its last segment. */
+export function tabList(s: IdeTabs): IdeTabDef[] {
+  return [
+    { id: APP_TAB, label: "App", icon: "Eye" },
+    ...(s.filesView ? [{ id: FILES_VIEW, label: "Files", icon: "FolderOpen" }] : []),
+    ...s.files.map((f) => ({ id: fileTabId(f), label: f.split("/").pop() || f, icon: "FileCode" })),
+  ];
+}
+
+/** The Problems line shows only when a problem exists. */
+export const problemsLineShown = (count: number): boolean => count > 0;
+
+/** The Problems line words. */
+export const problemsLineText = (count: number): string => (count === 1 ? "1 problem" : `${count} problems`);
+
+// ── The Files fold, kept per member ──
+
+const FOLD_KIND = "studioIde" as const;
+
+const local = (): Storage | undefined => (typeof localStorage === "undefined" ? undefined : localStorage);
+
+/**
+ * Is the Files pane open? Open by default. The key is the member's own (`chatKey`), so a second
+ * member on the same browser gets the default and not the fold of the first.
+ */
+export function readFilesOpen(s: Storage | undefined = local(), key: string | null = chatKey(FOLD_KIND)): boolean {
+  if (!s || !key) return true;
+  try {
+    const raw = s.getItem(key);
+    if (!raw) return true;
+    const p = JSON.parse(raw) as { filesOpen?: unknown };
+    return p.filesOpen !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** Keep the fold. With no member bound, or with the storage off, the fold lasts this page only. */
+export function writeFilesOpen(open: boolean, s: Storage | undefined = local(), key: string | null = chatKey(FOLD_KIND)): void {
+  if (!s || !key) return;
+  try {
+    s.setItem(key, JSON.stringify({ filesOpen: open }));
+  } catch {
+    /* storage off: the fold lasts this page only */
+  }
+}
+
+/** The key that folds the Files pane: Ctrl+B, or Cmd+B on a Mac, with no other modifier. */
+export function isFoldKey(e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
+  return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b";
+}
