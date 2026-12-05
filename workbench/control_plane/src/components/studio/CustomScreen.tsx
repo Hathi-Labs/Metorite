@@ -320,6 +320,7 @@ export class ScreenCellBoundary extends Component<BoundaryProps, { failed: boole
           rows={0}
           filtersActive={false}
           retryable={false}
+          refusedHint={screenFailureHint(false)}
         />
       </div>
     );

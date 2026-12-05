@@ -1,12 +1,12 @@
 // A failed screen cell gives a true reason (task 5197).
 // Mutation: drop `refusedHint` in ScreenFailure. The first two cases turn red.
-import { createElement } from "react";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { codeError } from "@/lib/studio/screenCompile";
 
-import { ScreenFailure } from "./CustomScreen";
+import { ScreenCellBoundary, ScreenFailure } from "./CustomScreen";
 
 const REFUSED_READ = "cannot read";
 
@@ -27,6 +27,14 @@ describe("ScreenFailure", () => {
     const html = draw(false);
     expect(html).toContain("This screen has a fault. Tell the owner of the app.");
     expect(html).not.toContain("screens/Home.tsx");
+    expect(html).not.toContain(REFUSED_READ);
+  });
+
+  it("gives a cell that stopped while it drew the same true reason", () => {
+    const boundary = new ScreenCellBoundary({ children: null });
+    boundary.state = ScreenCellBoundary.getDerivedStateFromError();
+    const html = renderToStaticMarkup(boundary.render() as ReactElement);
+    expect(html).toContain("This screen has a fault. Tell the owner of the app.");
     expect(html).not.toContain(REFUSED_READ);
   });
 });
