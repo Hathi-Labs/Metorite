@@ -28,15 +28,15 @@
    }
   },
   {
-   "name": "zoho books chat off",
-   "provider": "api:zoho_books",
+   "name": "salesforce chat off",
+   "provider": "api:salesforce",
    "apps": [],
    "templates": [],
    "expect": {
-    "label": "Zoho Books",
+    "label": "Salesforce",
     "apps": [],
     "templates": [],
-    "mira": "The chat cannot read Zoho Books yet. That comes in a later release.",
+    "mira": "The chat cannot read Salesforce yet. That comes in a later release.",
     "build_offer": false
    }
   },
