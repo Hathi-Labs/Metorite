@@ -279,3 +279,20 @@ def test_a_file_not_yet_on_the_seam_still_needs_it(name: str) -> None:
     assert path.exists(), f"{name} is gone: take it out of _NOT_YET"
     assert unwrapped_replays(path.read_text(encoding="utf-8-sig")), (
         f"{name} is on the seam now: take it out of _NOT_YET")
+
+
+#: The names in _NOT_YET when the fence came (task 5226). The list may only
+#: shrink, so a new name fails here.
+_NOT_YET_AT_THE_FENCE = frozenset({
+    "test_tool_failure_tasks_r8.py",
+    "test_notes_live_wanted_r8.py",
+    "test_wac_bot_link_r8.py",
+    "test_whatsapp_webhook_under_rls.py",
+})
+
+
+def test_the_not_yet_list_only_shrinks() -> None:
+    grown = set(_NOT_YET) - _NOT_YET_AT_THE_FENCE
+    assert not grown, (
+        f"{sorted(grown)} joined _NOT_YET. Put the replay on "
+        "r8_roles.replay_as_owners instead")
