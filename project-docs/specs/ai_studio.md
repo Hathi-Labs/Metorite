@@ -1256,7 +1256,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D30** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D30.md) |
 | **D31** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D31.md) |
 | **D32** | 🔨 BUILT, dark (2026-12-02, task 4848) | STD | AGENT-SAFE | [row](ai_studio_rows/D32.md) |
-| **D33** | 🔨 BUILT, dark (2026-12-03, task 4849) | STD | AGENT-SAFE | [row](ai_studio_rows/D33.md) |
+| **D33** | 🔨 BUILT, dark (2026-12-03, task 4849). The keys of task 5174 are built (2026-12-04) | STD | AGENT-SAFE | [row](ai_studio_rows/D33.md) |
 
 ### Group AF — The app frame (D219, §5.5)
 
@@ -1522,7 +1522,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **L1** | 🔨 L1a, L1b, L1c and L1d BUILT, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
-| **L4** | 🔨 L4a, L4b, L4b-2, L4c-1, L4d-1 BUILT, dark (4784, 4882, 5070, 4883, 4884). L4c-2, L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
+| **L4** | 🔨 L4a to L4d-1 BUILT, dark (4784, 4882, 5070, 4883, 5076, 4884). L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
 | **L5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L5.md) |
 | **L6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L6.md) |
 | **L7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L7.md) |

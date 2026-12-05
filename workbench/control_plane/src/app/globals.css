@@ -3573,6 +3573,33 @@ aside[data-design-refresh] .text-muted-foreground {
   color: var(--rf-ink-3);
 }
 
+/* THEME-1f (tasks 5170, 5171, owner: Ishaan, "clear text, high contrast"):
+   under the refresh, small text keeps a 12 px floor at compact density, and a
+   dimmed muted ink reads at the full second ink.
+   • The floor. `text-[9px]`, `text-[10px]`, `text-[11px]` and `text-xs` are
+     12 px or less. The glass floor above sets 0.75rem, and compact density
+     scales the root, so there it fell to about 11 px. `max(12px, ...)` changes
+     nothing at default and comfortable density for a plain `text-xs`.
+     It skips (a) an element with a size variant (`glass:text-footnote`,
+     `md:text-sm`), because this rule would beat the larger size and shrink it,
+     (b) a fixed-height pill or count (`h-3`, `h-4`, `h-5`) and (c) a
+     `leading-none` line, so no badge grows past its box.
+   • The dim. `text-muted-foreground/50`, `/60` and `/70` paint the muted ink
+     over the page, and the small rail descriptions and captions lost
+     contrast to it. Under the refresh they take the second ink (`--rf-ink-3`,
+     4.5 : 1 or more on each surface: `refreshTextFloor.test.ts`). An element
+     with a `hover:text-*` keeps its hover colour, so a delete button still
+     turns red.
+   The scope is the rail, the main card and the desktop title bar. The chat
+   rows keep their own rules below, which are more specific. Without the
+   flag no element carries `data-refresh`, so these rules match nothing. */
+html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-\[9px\], .text-\[10px\], .text-\[11px\], .text-xs):not([class*=":text-"], [class*="h-3"], [class*="h-4"], [class*="h-5"], .leading-none) {
+  font-size: max(12px, var(--text-caption));
+}
+html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-muted-foreground\/50, .text-muted-foreground\/60, .text-muted-foreground\/70):not([class*="hover:text-"], [class*="group-hover:text-"]) {
+  color: var(--rf-ink-3);
+}
+
 /* The Ask bar is plain under the refresh: no spectrum, no bloom, no turning
    ring. The field keeps a quiet hairline, and focus lifts it to the accent.
    The working state still shows in the run itself, not in a glow. */

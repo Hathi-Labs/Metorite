@@ -82,6 +82,9 @@ WHEN = {
         "Load to list, save, rename, share or delete the saved views of a Studio app."),
     # WS-STU G16a (task 4787): the two-tool pack of the code files, of the studio owner.
     "studio-code": "Load to read or change the code files of a custom screen of a Studio app.",
+    # WS-STU LOOK-4c-1 (task 5074): the one-tool pack of the look check, of the studio owner.
+    "studio-look": (
+        "Load to check the look of the first page of a Studio app against the look rubric."),
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.

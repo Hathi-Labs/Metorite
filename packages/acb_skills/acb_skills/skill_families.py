@@ -1292,6 +1292,31 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # WS-STU LOOK-4c-1 (specs/studio_layouts.md §11.7, task 5074): the tool that
+    # checks the look of the first page of a draft against the look rubric. A
+    # pack of the same owner, before studio-share. It has no surface, and it is
+    # NOT in tool_packs.FOLLOWS: it ships dark, and only the owner's pack list
+    # turns it on. It needs no code right, because a block page holds no code.
+    # Fence: test_studio_look_tool.py.
+    "studio-look": {
+        "label": "AI Studio look check",
+        "summary": (
+            "Check the look of the first page of a Studio app against the look rubric."
+        ),
+        "description": (
+            "A tool pack: the one tool that checks the look of the first page of the draft "
+            "of an app, from the layout report that the browser of the member measured. It "
+            "changes nothing. A run loads a pack only where tool packs are on, so until then "
+            "this switch has no effect."
+        ),
+        "tools": (
+            "studio_check_look",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-STU J2d (TOF-4b): the share of a skill with the org is one tool, in a
     # small pack of the same owner. It has no surface, so a plain Studio turn
     # holds no new tool. It is not in FOLLOWS: only the owner's pack list turns it
