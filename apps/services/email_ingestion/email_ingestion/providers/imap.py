@@ -280,9 +280,21 @@ class IMAPProvider(BaseEmailProvider):
     #: recurring sweep gets its turn. The next cycle resumes by date.
     IMPORT_CYCLE_MAILS = 500
 
+    #: ``UID SEARCH SINCE`` compares whole days in the zone of the server, so
+    #: the count is rough (WS-17 EM-S7).
+    ESTIMATE_EXACT = False
+
+    #: One IMAP connection takes one command at a time, so the counts of an
+    #: estimate run one after the other.
+    ESTIMATE_COUNTS_AT_ONCE = 1
+
     def __init__(self, credentials: dict[str, Any]):
         super().__init__(credentials)
         self._imap: imaplib.IMAP4 | None = None
+        # A count of the estimate holds it on its worker thread, so
+        # :meth:`close_open_connection` logs out only after that count ends
+        # (WS-17 HIST-1).
+        self._estimate_lock = threading.Lock()
 
     # -- IMAP connection management ------------------------------------------
 
@@ -908,7 +920,9 @@ class IMAPProvider(BaseEmailProvider):
             else:
                 uids = _search_uids(imap, "ALL")[-max(max_results, 1):]
                 if catch_up is not None:
-                    floor = import_window.sync_floor(since=since, import_since=None)
+                    floor = import_window.sync_floor(
+                        since=since, import_since=None,
+                        max_days=self.window_max_days)
                     back = _search_uids(
                         imap, *_date_criteria(max(_aware(catch_up), floor), None))
                     uids = sorted(set(uids) | set(back[-SWEEP_MAX_MAILS:]))
@@ -950,14 +964,17 @@ class IMAPProvider(BaseEmailProvider):
         can resume at the oldest date that it wrote (``until``), and the one
         resume point serves each folder.
 
-        It reads no mail older than the ceiling, whatever ``since`` says
-        (``import_window.sync_floor``, D-EM-10).
+        It reads no mail older than ``now - window_max_days``, whatever
+        ``since`` says (``import_window.sync_floor``). The scheduler sets
+        ``window_max_days`` from ``window_policy`` (WS-17 HIST-1), and its
+        default is the ceiling of 180 days (D-EM-10).
 
         A change of UIDVALIDITY makes each planned UID of that folder
         worthless. The batch that saw it is dropped, and the rest is planned
         again from the oldest date that was given. After ``IMPORT_REPLANS``
         plans, it raises."""
-        floor = import_window.sync_floor(since=since, import_since=None)
+        floor = import_window.sync_floor(
+            since=since, import_since=None, max_days=self.window_max_days)
         top = None if until is None else _aware(until)
         size = max(size, 1)
 
@@ -985,6 +1002,52 @@ class IMAPProvider(BaseEmailProvider):
                 if dated:
                     reached = min(dated)
                 yield messages
+
+    async def estimate_window(
+        self, since: datetime, until: datetime | None = None,
+    ) -> int | None:
+        """The count of the mail of INBOX and Sent from ``since`` (WS-17
+        EM-S7, HIST-1).
+
+        One ``UID SEARCH SINCE <day>`` in each folder of the import, and
+        ``BEFORE <day of until>`` when ``until`` is set. It reads no Drafts,
+        as the import reads none (task 5225). A Sent mail that a client
+        flagged ``\\Deleted`` stays out, as in the plan of the import. A
+        folder that the server will not open counts 0. A refusal of INBOX
+        raises.
+
+        The count holds ``_estimate_lock`` on its worker thread. A timeout of
+        the route does not stop that thread, so
+        :meth:`close_open_connection` waits for the lock before its LOGOUT."""
+        imap = await self._get_imap()
+        start = _aware(since)
+        top = None if until is None else _aware(until)
+
+        def _step() -> int:
+            with self._estimate_lock:
+                return _count_import(imap, start, top)
+
+        return await asyncio.to_thread(_step)
+
+    async def close_open_connection(self) -> None:
+        """Log out of the open connection, with no wait (WS-17 HIST-1).
+
+        A daemon thread takes ``_estimate_lock`` first, so the LOGOUT never
+        runs during a count that a timeout left on its worker thread. The
+        caller does not wait for it, so the 20 s budget of the estimate
+        holds. A failed LOGOUT is ignored, because the server then drops the
+        connection."""
+        imap, self._imap = self._imap, None
+        if imap is None:
+            return
+        lock = self._estimate_lock
+
+        def _logout() -> None:
+            with lock, contextlib.suppress(Exception):
+                imap.logout()
+
+        threading.Thread(target=_logout, name="imap-estimate-logout",
+                         daemon=True).start()
 
     async def _in_imap(self, step: Callable[..., Any], *args: Any) -> Any:
         """Run ``step(imap, *args)`` on a worker thread. ``_get_imap``
@@ -1148,6 +1211,25 @@ def _plan_import(
     last = datetime.max.replace(tzinfo=UTC)
     planned.sort(key=lambda p: (p.when or last, p.uid), reverse=True)
     return planned
+
+
+def _count_import(
+    imap: Any, since: datetime, until: datetime | None,
+) -> int:
+    """The count of the mails of INBOX and Sent from the day of ``since`` to
+    the day before ``until``, by ``UID SEARCH``. It fetches no mail and no
+    date, so it stays cheap on a large mailbox."""
+    total = 0
+    for mailbox, canon in _import_folders(imap):
+        if not _select_for_import(imap, mailbox, canon):
+            continue
+        criteria = ["SINCE", _imap_date(since)]
+        if until is not None:
+            criteria += ["BEFORE", _imap_date(until)]
+        if canon != "inbox":
+            criteria.append("UNDELETED")
+        total += len(_search_uids(imap, *criteria))
+    return total
 
 
 def _fetch_planned(

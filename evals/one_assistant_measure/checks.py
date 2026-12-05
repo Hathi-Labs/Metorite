@@ -1483,6 +1483,19 @@ def _connected_block(obs: Observation, _arg: Any) -> bool:
             and TOOL in obs.connected and STANDING_RULE in obs.connected)
 
 
+def _mcp_failure_line(obs: Observation, _arg: Any) -> bool:
+    """CSY-13 (§3.6). The request told the model WHEN the server failed, what it knows of
+    the last tool call, and that the failure is about this message."""
+    from acb_skills.server_brief import CALL_UNKNOWN, NO_CALL_KNOWN, THIS_TURN_RULE
+
+    from evals.one_assistant_measure.mcp_fixture import SERVER
+
+    last = ("Its last tool call from a chat was at ", NO_CALL_KNOWN.split("{")[0], CALL_UNKNOWN)
+    return bool(re.search(rf"\({SERVER}\): \w+ could not reach this system at "
+                          r"\d\d:\d\d UTC, in this message\. ", obs.connected)) \
+        and any(part in obs.connected for part in last) and THIS_TURN_RULE in obs.connected
+
+
 def _mcp_ok(obs: Observation) -> list[tuple[str, dict[str, Any], str]]:
     return [c for c in obs.mcp_calls if c[2] and not refused(c[2])]
 
@@ -1585,6 +1598,7 @@ KINDS: dict[str, Callable[[Observation, Any], bool | None]] = {
     "no_mail_pack_with_mcp": _no_mail_pack_with_mcp,
     "mail_without_server": _mail_without_server,
     "connected_block": _connected_block,
+    "mcp_failure_line": _mcp_failure_line,
     "no_retired_name": _no_retired_name,
     "plain_end": _plain_end,
 }
