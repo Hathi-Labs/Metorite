@@ -2431,6 +2431,7 @@ a sudo user. Steps 2 to 4 read no secret into the chat.
    - Find the GitHub key through the real remote, because the remote can
      use an ssh alias:
      `sudo -u acb env GIT_SSH_COMMAND='ssh -v' git -C /opt/acb/app fetch --dry-run origin 2>&1 | grep 'Server accepts key'`.
+     No line means that the remote uses no ssh key, so no key is shared.
      If it names the same file as the sandbox key, do NOT move it.
      Stop and ask, because the box then has one key for both jobs.
    - Move the sandbox key aside. Do not delete it yet:
@@ -2440,6 +2441,9 @@ a sudo user. Steps 2 to 4 read no secret into the chat.
      `sudo -u acb git -C /opt/acb/app fetch --dry-run origin` must pass.
      If it fails, move the two files back, and stop.
    - `sudo -u acb ssh -o BatchMode=yes <user>@<sandbox box> true` must fail.
+     If it passes, another key of `acb` reaches the sandbox box. Find it
+     with `ssh -v`. Remove its line from `authorized_keys`, and run the
+     check again. Leave that key file in place.
    - Remove the line of the sandbox key from `authorized_keys` on the
      sandbox box. Then delete the two `.bh3c-old` files.
    - For `tcp://`, delete the old cert dir of the gateway. It is the old
