@@ -31,6 +31,7 @@ import {
   STALE_CHAT_MS,
   STRIP_TEXT_MAX,
   __resetAssistantForTests,
+  sheetIsFull,
   MAX_ASK_OUTCOMES,
   askOutcome,
   joinOnlyTakes,
@@ -1243,5 +1244,24 @@ describe("a draft that asks for a new chat (BETA-1 fix, owner report of the lost
     const dock = read("lib/shell/AssistantDock.tsx");
     expect(dock).toContain("draftFor(st.draft, active.id)?.text");
     expect(dock).not.toContain("st.draft?.text");
+  });
+});
+
+describe("sheetIsFull (the useSheetFull snapshot, ONE-1b)", () => {
+  afterEach(() => __resetAssistantForTests());
+  it("is true only while the sheet is open in its full form", () => {
+    expect(sheetIsFull(assistantState())).toBe(false);
+    openAssistant({ mode: "full" });
+    expect(sheetIsFull(assistantState())).toBe(true);
+    setAssistantMode("peek");
+    expect(assistantState().open).toBe(true);
+    expect(sheetIsFull(assistantState())).toBe(false);
+    closeAssistant();
+    expect(sheetIsFull(assistantState())).toBe(false);
+  });
+  it("useSheetFull reads this predicate, not the open flag alone", () => {
+    const src = read("lib/shell/assistant.ts");
+    expect(src).toMatch(/const getSheetFull = \(\): boolean => sheetIsFull\(_state\);/);
+    expect(src).toMatch(/useSyncExternalStore\(subscribe, getSheetFull, getServerSheetFull\)/);
   });
 });
