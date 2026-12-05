@@ -30,6 +30,18 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py`` and ``F`` is
 * M5. ``G`` ``take_key``: a key that changes on each call.
   ``test_a_repeat_writes_one_row``.
 * M6. Migration 638 removed. ``test_the_check_takes_addressed``.
+* M7. ``G`` ``_stamp_answer``: select ``a.*``, not ``question_cols``.
+  ``test_the_answer_of_the_taker_is_stamped_as_the_addressee``.
+* M8. ``gateway/routes/projects/analytics_waiting.py`` ``_questions``: read
+  the raw ``for``. ``test_the_waiting_report_names_the_taker``.
+* M9. ``G`` ``_write_take``: let the named person take their own question.
+  ``test_the_named_decider_cannot_take_their_own_question``.
+* M10. ``G`` ``ask_for_of``: drop the active member test, and let
+  ``_member_who_sees`` pass every address. ``test_a_member_who_left_is_refused``.
+  Each check alone refuses a suspended member, so one mutation alone stays
+  green.
+* M11. ``G`` ``take_agent_question``: emit ``pm.task.comment_added``.
+  ``test_a_take_emits_no_comment_event``.
 """
 
 from __future__ import annotations
@@ -375,3 +387,96 @@ class TestSendToMe:
                 " AND meta ->> 'agent_kind' = 'addressed'")).scalar()
         assert bells == 0
         assert line == agent_runs.TAKEN_BODY.format(name=ADMIN)
+
+
+class TestTheFencesOfATake:
+    """Fix round 1 (R7). Each read of "the person a question is for" that a
+    take changes holds a test here, so a read of the raw ``for`` goes red."""
+
+    async def test_the_answer_of_the_taker_is_stamped_as_the_addressee(self, w, monkeypatch):
+        """M7. ``_stamp_answer`` reads ``question_cols``. With the flag on, the
+        watcher takes the question and answers it: ``answered_as`` is
+        ``addressee`` and ``rule_bound`` is true. A read of the raw ``for``
+        stamps no right and no bind."""
+        monkeypatch.setattr(get_settings(), "agent_answer_addressee_orgs", "*")
+        async with _session(w.p) as call:
+            run, question = await _ask(w, call)
+            took = await _take(call, w.people[WATCHER], run, question)
+            answered = await _act(call, w.people[WATCHER], run, type="prompt", selected=["pg"])
+        assert took.status_code == 201, took.text
+        assert answered.status_code == 201, answered.text
+        with w.p.admin_engine.connect() as c:
+            stamp = c.execute(text(
+                "SELECT content FROM pm_agent_run_activities"
+                " WHERE in_reply_to = CAST(:q AS uuid) AND type = 'prompt'"),
+                {"q": question}).scalar()
+        assert stamp["answered_as"] == "addressee"
+        assert stamp["rule_bound"] is True
+
+    async def test_the_waiting_report_names_the_taker(self, w, monkeypatch):
+        """M8. ``analytics_waiting._questions`` reads ``addressee_of``. With the
+        flag on, the row of the question names the person who took it."""
+        monkeypatch.setattr(get_settings(), "agent_answer_addressee_orgs", "*")
+        async with _session(w.p) as call:
+            run, question = await _ask(w, call)
+            took = await _take(call, w.people[ADMIN], run, question)
+            got = await call(w.people[ADMIN], "POST", "/projects/reports/preview", {
+                "project_id": w.proj["id"],
+                "config": {"sections": ["waiting"], "weeks": 12, "skip_current_week": False}})
+        assert took.status_code == 201, took.text
+        assert got.status_code == 200, got.text
+        (row,) = got.json()["sections"]["waiting"]["questions"]
+        assert row["run_id"] == run
+        assert row["person"] == ADMIN
+
+    async def test_the_named_decider_cannot_take_their_own_question(self, w):
+        """M9. The question names the assignee. The assignee's own take is a
+        409 too, and its text says "you". Nothing is written."""
+        async with _session(w.p) as call:
+            run, question = await _ask(w, call, named=ASSIGNEE)
+            got = await _take(call, w.people[ASSIGNEE], run, question)
+        assert got.status_code == 409, got.text
+        assert got.json()["detail"]["error"] == agent_runs.TAKE_HAS_DECIDER
+        assert got.json()["detail"]["message"] == agent_runs.TAKE_HAS_DECIDER_TEXT.format(
+            named="you")
+        assert _addressed(w) == []
+
+    async def test_a_member_who_left_is_refused(self, w):
+        """M10. ``ask_for_of`` takes only an active member. The watcher is in
+        the circle, but their status is ``suspended``. An agent cannot name
+        them (422), and their own take finds no run (404). Nothing is
+        written."""
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE app_user SET status = 'suspended' WHERE lower(email) = :e"),
+                      {"e": WATCHER})
+        try:
+            async with _session(w.p) as call:
+                run = await _start(w, call, user=w.agent, task=w.task)
+                named = await _act(call, w.agent, run["id"], **_select("Merge it?"),
+                                   **{"for": WATCHER})
+                asked = await _act(call, w.agent, run["id"], **_select("Merge it?"))
+                question = asked.json()["activity"]["id"]
+                got = await _take(call, w.people[WATCHER], run["id"], question)
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE app_user SET status = 'active' WHERE lower(email) = :e"),
+                          {"e": WATCHER})
+        assert named.status_code == 422, named.text
+        assert named.json()["detail"]["error"] == agent_runs.ASK_FOR_REFUSED
+        assert got.status_code == 404, got.text
+        assert _addressed(w) == []
+
+    async def test_a_take_emits_no_comment_event(self, w, monkeypatch):
+        """M11. The take line is not a comment to people, so it fires no
+        ``pm.task.comment_added`` (as Resume)."""
+        sent: list[str] = []
+
+        async def _spy(name: str, *_a: Any, **_k: Any) -> None:
+            sent.append(name)
+
+        async with _session(w.p) as call:
+            run, question = await _ask(w, call)
+            monkeypatch.setattr(agent_runs, "emit", _spy)
+            got = await _take(call, w.people[ADMIN], run, question)
+        assert got.status_code == 201, got.text
+        assert "pm.task.comment_added" not in sent
