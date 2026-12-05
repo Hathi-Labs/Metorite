@@ -54,6 +54,7 @@ from acb_auth.integration_access import (
 )
 from fastapi import Depends, HTTPException, Request
 from gateway.routes.admin._common import (
+    ORG_RULE_LOCKS,
     _log,
     _tenant_session,
     get_org_id,
@@ -90,6 +91,25 @@ REMOVE_RULE_SQL = """
                COALESCE(settings -> 'integration_access', '{}'::jsonb) - CAST(:svc AS text))
      WHERE id = CAST(:org AS uuid)
 """
+
+#: The removal of the rule of a removed MCP server (task 5189). It writes
+#: only when the key exists, so a remove with no rule changes no settings.
+#: A value that is not an object stays. It already means admins only.
+FORGET_RULE_SQL = """
+    UPDATE organization
+       SET settings = jsonb_set(
+               settings, '{integration_access}',
+               (settings -> 'integration_access') - CAST(:svc AS text))
+     WHERE id = CAST(:org AS uuid)
+       AND jsonb_typeof(settings -> 'integration_access') = 'object'
+       AND (settings -> 'integration_access') ? CAST(:svc AS text)
+"""
+
+#: The org row lock of a rule write, with no read of the value. The remove of
+#: an MCP server takes it (:func:`lock_rules`).
+LOCK_RULES_SQL = (
+    "SELECT 1 FROM organization WHERE id = CAST(:org AS uuid)" + ORG_RULE_LOCKS["update"]
+)
 
 #: The write of the scrub of a member purge (:func:`scrub_member_rules`). It
 #: sets the whole value that the scrub read under its row lock. The key exists,
@@ -410,6 +430,47 @@ async def write_rule(
     return WrittenRule(subjects=subjects, item=_item(
         service, services.get(service, ""), _decoded(raw).get(service),
         after.get(service), listed=service in services, readable=True))
+
+
+async def lock_rules(db: Any, org_id: str) -> None:
+    """Take the ``update`` row lock of the rules of *org_id* (task 5189).
+
+    ``mcp.remove`` calls it before its first row lock, so the order stays the
+    org row first (``_common.ORG_RULE_LOCKS``). The lock holds to the end of
+    the caller's transaction.
+    """
+    await db.execute(text(LOCK_RULES_SQL), {"org": org_id})
+
+
+async def forget_rule(db: Any, org_id: str, service: str) -> bool:
+    """Delete the rule of *service* in *org_id*, in the caller's session *db*.
+
+    ``mcp.remove`` calls it in the transaction of the delete, after
+    :func:`lock_rules` (task 5189). The rule is keyed by the server name. If
+    it stayed, it would apply to a new server of the same name, and no admin
+    would see why. True when a rule was there. The caller clears the access
+    cache after its commit.
+    """
+    result = await db.execute(text(FORGET_RULE_SQL), {"svc": service, "org": org_id})
+    return bool(getattr(result, "rowcount", 0))
+
+
+#: The ``cause`` of the audit line of a rule that a server remove deleted.
+FORGOT_WITH_SERVER = "mcp_server_removed"
+
+
+def record_rule_forgotten(actor: str | None, org_id: str, service: str) -> None:
+    """The audit line of a rule that :func:`forget_rule` deleted (task 5189).
+
+    ``mcp.remove`` calls it after its commit, as the PUT records after its
+    own. The action and the shape are the PUT's for ``everyone``, plus a
+    ``cause``. The org comes from the remove, never from the request (R5).
+    Best effort, as :func:`record_admin_change` is.
+    """
+    record_admin_change(
+        actor, "org.integration_access_set", f"integration:{service}",
+        organization_id=org_id, mode="everyone", subjects=[], cause=FORGOT_WITH_SERVER,
+    )
 
 
 async def scrub_member_rules(db: Any, org_id: str, email: str) -> int:

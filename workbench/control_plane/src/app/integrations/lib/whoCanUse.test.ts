@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { getAccessGroups, getAccessPeople, getIntegrationAccess, setIntegrationAccess } from "./api";
+import { GRANT_REFUSED, GRANT_CHANGED_CODE } from "./connections";
 import { row } from "./testRows";
 import {
   LOAD_FAILED,
@@ -339,13 +340,21 @@ describe("the calls", () => {
   it.each([
     [422, "Not a member of this organization: ['old@x.test']."],
     [409, "A rule of who can use an integration names the team 'sales'. Change that rule first."],
-    [403, "Forbidden: missing permission 'integrations:manage'."],
     [500, "The rule was not saved."],
   ])("keeps the words of a %i", async (status, detail) => {
     reply(status, { detail });
     await expect(setIntegrationAccess("mcp-tally", ruleBody("admins", [], []))).rejects.toMatchObject({
       message: detail,
       status,
+    });
+  });
+
+  it("gives a 403 of a permission check plain words (task 5189)", async () => {
+    reply(403, { detail: "Forbidden: missing permission 'integrations:manage'." });
+    await expect(setIntegrationAccess("mcp-tally", ruleBody("admins", [], []))).rejects.toMatchObject({
+      message: GRANT_REFUSED,
+      code: GRANT_CHANGED_CODE,
+      status: 403,
     });
   });
 

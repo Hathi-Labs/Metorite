@@ -97,6 +97,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.url_mask import holds_mask, mask_server_url
 from sqlalchemy import text
 
 from gateway.connections import shared_token, store
@@ -183,6 +184,13 @@ class LinkRowConflict(ValueError):
     """A URL register named a server whose row is a local connector (§3.8.7
     rule a). A ``link`` row never takes a URL, so the row stays as it was. The
     register route answers 409."""
+
+
+class MaskedUrlRefused(ValueError):
+    """A register sent a URL that holds the display mask, and it is not the
+    mask of the stored URL (task 5154, G6). The form held an old mask, or a
+    person changed one. The mask is never stored as a URL, so the row stays
+    as it was. The register route answers 409."""
 
 
 class McpNameTaken(ValueError):
@@ -338,6 +346,25 @@ def _read_only_key(meta: dict[str, Any], *, oauth: bool) -> bool:
     value that is not a real ``true``, and a row with both switches on all
     read as false: a damaged row asks for the card."""
     return meta.get("read_only_key") is True and not oauth and not _always_confirm(meta)
+
+
+def _unmasked_url(name: str, url: str, existing: store.Connection | None) -> str:
+    """The URL that a save of *name* stores (task 5154).
+
+    The list shows the mask of a stored URL (``acb_common.url_mask``). A form
+    that sends that mask back keeps the stored URL, so a save never writes
+    the mask over the key. A URL that holds the mask in a masked place, and
+    that is not the mask of the stored URL, raises :class:`MaskedUrlRefused`
+    (G6). That is an old mask after the stored URL changed, a changed mask, or
+    a mask with no stored row. Any other URL replaces the stored one."""
+    stored = ""
+    if existing is not None:
+        stored = str((existing.provider_meta or {}).get("url") or "")
+    if stored and url == mask_server_url(stored):
+        return stored
+    if holds_mask(url):
+        raise MaskedUrlRefused(name)
+    return url
 
 
 def _check_switches(*, always_confirm: bool, read_only_key: bool, oauth: bool) -> None:
@@ -1313,6 +1340,12 @@ async def save(
     tokens, ``auth`` and ``connected_by`` stay. A new *url* for it raises
     :class:`OAuthUrlChange`: the admin disconnects first (review of #931).
 
+    Task 5154: a *url* that is the display mask of the stored URL keeps the
+    stored URL (:func:`_unmasked_url`), under the row lock. So the URL that the
+    list shows can come back in a save, and the key stays. Any other *url*
+    that holds the mask raises :class:`MaskedUrlRefused`, and nothing is
+    written.
+
     LNK-1a (§3.8.7 rule a): the transport ``link`` raises ``ValueError``, and
     a row of that name that is a local connector raises
     :class:`LinkRowConflict`. The check runs under the name lock and the row
@@ -1336,6 +1369,7 @@ async def save(
         if create_only and locked is not None:
             # Task 5186: the add asked for a new name only. Nothing is written.
             raise McpNameTaken(name)
+        url = _unmasked_url(name, url, locked[0] if locked is not None else None)
         if always_confirm is None:
             # MCP-NC1 review (F7): keep the stored switch, under the row lock.
             always_confirm = locked is not None and _always_confirm(
@@ -1559,7 +1593,7 @@ async def record_test(
     return True
 
 
-async def remove(org: str, name: str) -> bool:
+async def remove(org: str, name: str, *, actor: str | None = None) -> bool:
     """Delete the server of *org*, and its old ``mcp_servers`` row.
 
     ``True`` when either existed. The old row goes too, or the next read
@@ -1583,16 +1617,30 @@ async def remove(org: str, name: str) -> bool:
     (``connector_pairing.lock_org``), as the approval and a claiming poll
     do. Without it, a poll that holds a pairing record and waits for the key
     share of this row deadlocks with the cascade that waits for that record.
+
+    Task 5189: the access rule of the server goes in the same transaction.
+    The rule is keyed by the name (``mcp-<name>``), so a rule that stayed
+    would apply to a new server of the same name. The org row lock of the
+    rules comes next after the pairing lock, as in the approval. So the org
+    row is the first ROW lock (``_common.ORG_RULE_LOCKS``). After the commit,
+    the access cache clears, and the admin audit log records the removal of
+    the rule with *actor*, the member who removed the server. The audit
+    payload holds the service name only, never a header or a URL.
     """
-    from acb_auth import connector_pairing
+    from acb_auth import connector_pairing, invalidate_access
+
+    from gateway.connections.mcp_tools import mcp_service
+    from gateway.routes.admin import integration_access
 
     if not NAME_RE.match(name or ""):
         return False
     org = _org(org)
     removed = False
     credential = None
+    rule_gone = False
     async with tenant_session(org) as db:
         await connector_pairing.lock_org(db, org)
+        await integration_access.lock_rules(db, org)
         try:
             async with db.begin_nested():
                 result = await db.execute(
@@ -1611,6 +1659,12 @@ async def remove(org: str, name: str) -> bool:
             removed = True
         else:
             link_id = None
+        if removed:
+            rule_gone = await integration_access.forget_rule(db, org, mcp_service(name))
+    if rule_gone:
+        invalidate_access()
+        integration_access.record_rule_forgotten(actor, org, mcp_service(name))
+        _log.info("mcp.access_rule_removed", name=name)
     if removed and credential is not None:
         await _revoke_after_delete(name, credential)
     if link_id is not None:

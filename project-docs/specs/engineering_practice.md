@@ -507,6 +507,12 @@ that is *currently running*:
 - The contract half (drop, tighten) is a **separate, later** migration. Two
   releases, never one.
 
+**Seed an RLS table one org at a time** (owner 2026-12-05, task 5207, answer
+a372dadf). A migration that seeds rows for every org into an RLS table loops
+over `organization` in a `DO` block. Each pass calls
+`set_config('app.tenant_id', org::text, true)` before its `INSERT ... SELECT`.
+The fence is `tests/unit/test_migration_backfill_binds_tenant.py`.
+
 **Rollback: we cannot, and should stop implying we can.** A forward-only numbered
 ladder with no blue/green means recovery is **roll forward or restore from
 backup** — not `git revert`. That is an acceptable choice at this scale, and it

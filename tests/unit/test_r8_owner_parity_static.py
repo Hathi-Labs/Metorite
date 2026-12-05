@@ -19,6 +19,14 @@ the "uncovered" test. Do not add a name to make this pass. Call
 ``owner_parity`` (after ``mark_scratch`` on a dedicated database), or use the
 template.
 
+``_BUILDS_ON_CLONE`` (slice 2d-3, task 5147) names a file that uses a build
+name but builds no schema, and runs on a template clone (``module_clone``).
+Each entry has a reason. The entry covers the file only while ``ladder`` is
+its only build name and it uses ``module_clone``. A stale entry fails its own
+test. ``_KEPT_ON_BASE`` names a file that stays on the shared base on purpose,
+because it tests the ladder itself. Each entry has a reason, and it must stay
+an uncovered builder.
+
 ``_SAFE_WITHOUT_PARITY`` lists the uncovered files that do not need parity
 (slice 2e, task 5148): no path through them writes or reads a row of an RLS
 table through the owner login with no tenant bound. They read SQL text only,
@@ -55,6 +63,7 @@ class _Facts(NamedTuple):
     covered: bool         # the template or an owner_parity call covers it
     reads_policies: bool  # code reads pg_policies or pg_policy
     leaves_out: bool      # code leaves the harness policy out
+    lists_on_clone: bool  # uses module_clone, and ladder() is its only build name
 
 
 def _docstrings(tree: ast.AST) -> set[int]:
@@ -103,7 +112,12 @@ def _facts(path: Path) -> _Facts:
             strings.append(node.value)
     built = any(n in _BUILD_NAMES and local in used for n, local in from_ladder.items())
     built = built or any(m in ladder_modules and a in _BUILD_NAMES for m, a in attrs)
-    builds = built or any("04_policies" in t for t in strings)
+    policies_text = any("04_policies" in t for t in strings)
+    builds = built or policies_text
+    # The build names that the file really uses. ladder() alone only lists files.
+    names = {n for n, local in from_ladder.items() if n in _BUILD_NAMES and local in used}
+    names |= {a for m, a in attrs if m in ladder_modules and a in _BUILD_NAMES}
+    lists_on_clone = names == {"ladder"} and not policies_text and "module_clone" in used
     parity_call = "owner_parity" in used
     template = "promoted" in from_h3 or (
         "_clone_promoted_database" in from_h3 and from_h3["_clone_promoted_database"] in used)
@@ -118,7 +132,7 @@ def _facts(path: Path) -> _Facts:
     reads = any(_POLICY_CATALOG.search(t) for t in strings)
     leaves_out = (any("r8_owner_parity" in t for t in strings)
                   or "product_policies" in used or "HARNESS_POLICY" in used)
-    return _Facts(builds, covered, reads, leaves_out)
+    return _Facts(builds, covered, reads, leaves_out, lists_on_clone)
 
 
 def _files() -> list[Path]:
@@ -128,37 +142,43 @@ def _files() -> list[Path]:
 def _scan() -> tuple[set[str], set[str]]:
     """(the files that build a tenant schema, the ones of those that are not covered)."""
     builders = {p.name for p in _files() if _facts(p).builds}
-    uncovered = {p.name for p in _files() if _facts(p).builds and not _facts(p).covered}
+    uncovered = {
+        p.name for p in _files()
+        if _facts(p).builds and not _facts(p).covered
+        and not (p.name in _BUILDS_ON_CLONE and _facts(p).lists_on_clone)}
     return builders, uncovered
 
 
+#: Files that name a build helper but build no schema, and that run on a clone
+#: of the H3 template (``module_clone``). Each entry needs a reason. A file here
+#: counts as covered only while ``ladder`` is its only build name and it uses
+#: ``module_clone``. A later ``apply_ladder`` call makes it uncovered again.
+_BUILDS_ON_CLONE = {
+    "test_org_provisioning.py": (
+        "It calls ladder() to list the migration files and builds no schema. "
+        "Its R8 half runs on a clone of the H3 template."),
+}
+
+#: Files that stay on the shared ladder base on purpose (slice 2d-3, task 5147).
+#: Each one tests the ladder itself, so the promoted template cannot hold it.
+#: Each one writes or reads an RLS table with no tenant. It passes on Cloud SQL
+#: only because the base never applies 04_policies. An entry must stay an
+#: uncovered builder, or its stale test fails.
+_KEPT_ON_BASE = {
+    "test_app_user_upserts.py": (
+        "It replays the ladder to prove replay safety. Migration 130 seeds "
+        "org_role_permission with no organization, so a replay on the template fails."),
+    "test_billing_purchase_capability.py": (
+        "It replays the ladder to prove replay safety. Migration 130 seeds "
+        "org_role_permission with no organization, so a replay on the template fails."),
+    "test_people_from_membership.py": (
+        "It tests the no-column arm of migration 206. On the template, "
+        "people.organization_id always exists, so that arm cannot run."),
+}
+
 #: Frozen. May only shrink.
 _FROZEN = frozenset({
-    "test_app_user_upserts.py",
-    "test_auth_sql_asyncpg.py",
-    "test_background_ai_member.py",
-    "test_billing_purchase_capability.py",
-    "test_console_bootstrap.py",
-    "test_crm_upsert_from_source.py",
     "test_dev_up_prod_r8.py",
-    "test_email_otp_token.py",
-    "test_every_app_by_default.py",
-    "test_gtd_rename_upgrade.py",
-    "test_h6_identity_shadow.py",
-    "test_invited_member_promotion.py",
-    "test_org_provisioning.py",
-    "test_org_provisioning_rls.py",
-    "test_org_provisioning_tenancy.py",
-    "test_org_purge_tenant.py",
-    "test_owner_bootstrap.py",
-    "test_people_email_per_tenant.py",
-    "test_people_from_membership.py",
-    "test_people_status_follows_member.py",
-    "test_people_tenant_fences.py",
-    "test_project_watchers.py",
-    "test_projects_report_schedule.py",
-    "test_projects_report_scope_r5.py",
-    "test_signup_provision_route.py",
 })
 
 
@@ -186,6 +206,8 @@ _SAFE_WITHOUT_PARITY: dict[str, str] = {
         "uses a fake database plus SQL and source text only",
     "test_provider_key_r8.py":
         "seeds through provision_organization, which binds; provider_keys has no RLS",
+    "test_r8_shared_base_replay.py":
+        "calls the ladder helpers on a fake connection, with no database",
     "test_signup_reconciler.py":
         "touches organization, org_membership and user_identity only, through the binding provisioner",
     "test_studio_autonumber.py":
@@ -200,7 +222,7 @@ _SAFE_WITHOUT_PARITY: dict[str, str] = {
 def test_each_file_that_builds_the_tenant_schema_is_covered_or_listed() -> None:
     builders, uncovered = _scan()
     assert builders, "the scan found no file: the fence reads nothing"
-    new = sorted(uncovered - _FROZEN - set(_SAFE_WITHOUT_PARITY))
+    new = sorted(uncovered - _FROZEN - set(_SAFE_WITHOUT_PARITY) - set(_KEPT_ON_BASE))
     assert new == [], (
         "these files build the tenant schema with no owner parity: use the H3 "
         f"template, or call owner_parity (after mark_scratch): {new}")
@@ -336,3 +358,44 @@ def test_a_database_of_its_own_needs_its_own_parity_call(tmp_path: Path) -> None
         facts = _facts(path)
         assert facts.builds, name
         assert facts.covered is covered, name
+
+
+def test_the_builds_on_clone_list_has_no_stale_entry() -> None:
+    """Each entry names a file that still names a build helper and still uses
+    ``module_clone``, and it is not also frozen."""
+    builders = {p.name for p in _files() if _facts(p).builds}
+    clones = {p.name for p in _files() if _facts(p).lists_on_clone}
+    assert sorted(set(_BUILDS_ON_CLONE) - (builders & clones)) == []
+    assert sorted(set(_BUILDS_ON_CLONE) & _FROZEN) == []
+    assert all(_BUILDS_ON_CLONE.values()), "each entry needs a reason"
+
+
+def test_the_kept_on_base_list_has_no_stale_entry() -> None:
+    """Each entry is still an uncovered builder, has a reason, and is not frozen."""
+    _, uncovered = _scan()
+    assert sorted(set(_KEPT_ON_BASE) - uncovered) == []
+    assert sorted(set(_KEPT_ON_BASE) & _FROZEN) == []
+    assert sorted(set(_KEPT_ON_BASE) & set(_SAFE_WITHOUT_PARITY)) == []
+    assert all(_KEPT_ON_BASE.values()), "each entry needs a reason"
+
+
+def test_a_clone_file_that_calls_apply_ladder_is_not_exempt(tmp_path: Path) -> None:
+    """Mutation check of _BUILDS_ON_CLONE. Listing files with ladder() on a clone
+    is exempt. A real build (apply_ladder, INIT_SCHEMA or 04_policies) is not."""
+    head = ("from tests.unit._tenant_ladder import ladder, apply_ladder, INIT_SCHEMA\n"
+            "from tests.unit._projects_clone import module_clone\n"
+            "_c = module_clone('x')\n")
+    cases = {
+        "lists_only": ("def f():\n    return ladder()\n", True),
+        "lists_and_builds": ("def f(conn):\n    ladder()\n    apply_ladder(conn)\n", False),
+        "lists_and_schema": ("def f():\n    ladder()\n    return INIT_SCHEMA\n", False),
+        "lists_and_policies": ("def f():\n    ladder()\n    return '04_policies.sql'\n", False),
+    }
+    for name, (body, exempt) in cases.items():
+        path = tmp_path / f"test_{name}.py"
+        path.write_text(head + body, encoding="utf-8")
+        assert _facts(path).lists_on_clone is exempt, name
+    path = tmp_path / "test_no_clone.py"
+    path.write_text("from tests.unit._tenant_ladder import ladder\n"
+                    "def f():\n    return ladder()\n", encoding="utf-8")
+    assert _facts(path).lists_on_clone is False

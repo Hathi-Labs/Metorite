@@ -33,6 +33,8 @@ rule, or a listed member passes with it.
 | M5 | the purge does not call ``scrub_member_rules`` | ``test_fix1_a_purge_takes_the_address_off_and_a_reinvite_is_refused`` |
 | M6 | the group gate reads with no ``FOR SHARE`` | ``test_fix1_a_put_waits_for_a_member_write_that_passed_the_gate``, ``test_fix1_the_gate_waits_for_a_rule_write_and_reads_the_new_rule`` |
 | M7 | the PUT takes its row lock after the checks | ``test_fix1_a_group_delete_waits_for_a_put_that_names_the_group`` |
+| M8 | ``mcp.remove`` does not call ``forget_rule`` (task 5189) | ``test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own`` |
+| M9 | ``FORGET_RULE_SQL`` drops its org predicate | ``test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own`` |
 """
 
 from __future__ import annotations
@@ -1073,3 +1075,71 @@ async def test_fix1_a_group_delete_waits_for_a_put_that_names_the_group(
     with ns.p.admin_engine.connect() as c:
         assert c.execute(text("SELECT count(*) FROM org_group WHERE slug = :s"),
                          {"s": empty}).scalar() == 1
+
+
+# ── Task 5189: the remove of an MCP server takes its rule ───────────────────
+
+
+def _seed_server(ns: Any, org: str, name: str) -> None:
+    with ns.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+            "scope_kind, status) VALUES (CAST(:o AS uuid), :p, 'integrations', 'org', "
+            "'connected')"), {"o": org, "p": f"mcp:{name}"})
+
+
+def _drop_server(ns: Any, name: str) -> None:
+    with ns.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM integration_connections WHERE provider = :p"),
+                  {"p": f"mcp:{name}"})
+
+
+async def test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own(ns, flag_on) -> None:
+    """INT-WALK-4 (task 5189). The rule is keyed by the server name. A rule
+    that outlived its server would bind a new server of the same name, and
+    no admin would see why. So ``mcp.remove`` deletes it in the same
+    transaction. The rule of the same name in org B stays, and so does each
+    other key of org A."""
+    from gateway.connections import mcp
+
+    name = f"gone{TAG}"
+    service = f"mcp-{name}"
+    member = _email("member")
+    org_a = {"theme": {"accent": "x"}, "integration_access": {
+        service: {"subjects": [_email("listed")], "set_by": "a@acc1.test",
+                  "set_at": "2026-12-05T00:00:00+00:00"},
+        "mcp-x": {"subjects": []}}}
+    org_b = {"integration_access": {service: {"subjects": [LISTED_B]}}}
+    _seed_server(ns, ns.a, name)
+    _seed_server(ns, ns.b, name)
+    try:
+        _settings(ns, ns.a, org_a)
+        _settings(ns, ns.b, org_b)
+        # The positive control: the rule binds before the remove.
+        assert not (await _resolve(ns, member)).has(_use(service))
+        assert not (await _resolve(ns, MEMBER_B, ns.b)).has(_use(service))
+
+        async with tenant_engine_scope(ns.dsn):
+            assert await mcp.remove(ns.a, name, actor=_email("admin")) is True
+        # The audit line of the deleted rule: the PUT's action, the remover, org A.
+        assert [(a[0], a[1], a[2], a[3]) for a in flag_on] == [
+            (_email("admin"), "org.integration_access_set", f"integration:{service}",
+             {"organization_id": ns.a, "mode": "everyone", "subjects": [],
+              "cause": "mcp_server_removed"})]
+        after = _stored(ns, ns.a)
+        assert after["integration_access"] == {"mcp-x": {"subjects": []}}, after
+        assert after["theme"] == {"accent": "x"}, "the remove changed another setting"
+        assert _stored(ns, ns.b) == org_b, "the remove in org A changed org B"
+        assert not (await _resolve(ns, MEMBER_B, ns.b)).has(_use(service))
+
+        # A new server of the same name is open to each member, as any new server is.
+        _seed_server(ns, ns.a, name)
+        assert (await _resolve(ns, member)).has(_use(service))
+
+        # A remove with no rule writes no settings, and still removes the server.
+        async with tenant_engine_scope(ns.dsn):
+            assert await mcp.remove(ns.a, name) is True
+        assert _stored(ns, ns.a) == after
+        assert len(flag_on) == 1, "a remove with no rule records no audit line"
+    finally:
+        _drop_server(ns, name)

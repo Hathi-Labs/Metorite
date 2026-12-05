@@ -211,6 +211,8 @@ from urllib.parse import unquote
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded, product_name
 from acb_common.secret_shapes import REDACTION_SHAPES
+from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
+from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
 
 if TYPE_CHECKING:
@@ -223,6 +225,13 @@ ALL_ORGS = "*"
 #: Seconds to connect to ONE server and list its tools. A slow server costs
 #: the run this much, and then the run goes on without it.
 CONNECT_BUDGET_S = 10.0
+#: CSY-11: seconds for the whole MCP step of a turn when
+#: ``MCP_CONNECT_RETRY_ORGS`` holds the org. The servers connect at the same
+#: time, and a retry gets only the time that is left of this budget.
+MCP_STEP_BUDGET_S = 15.0
+#: CSY-11: the shortest time left for which a retry starts. The p50 of a
+#: handshake on production was 2.5 s, so a shorter retry only costs time.
+RETRY_MIN_S = 1.0
 #: Seconds for one MCP request after the connect.
 REQUEST_TIMEOUT_S = 30
 #: Seconds to close ONE tool. A close that runs past it is abandoned, and its
@@ -334,6 +343,20 @@ def connected_systems_org_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     orgs = connected_systems_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def connect_retry_orgs() -> frozenset[str]:
+    """The organization ids in ``MCP_CONNECT_RETRY_ORGS`` (CSY-11). Empty means none."""
+    return _parse_orgs(str(getattr(get_settings(), "mcp_connect_retry_orgs", "") or ""))
+
+
+def connect_retry_org_allowed(organization_id: str | None) -> bool:
+    """True when ``MCP_CONNECT_RETRY_ORGS`` allows *organization_id*. No org is false."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    orgs = connect_retry_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -1515,6 +1538,381 @@ async def _report_unauthorized(
         _log.warning("mcp.oauth_mark_failed", name=server.name, error=type(exc).__name__)
 
 
+@dataclass
+class _Connect:
+    """One connect of one server (CSY-11). The caller closes ``tool`` and ``client``.
+
+    ``error`` is the fault of a connect that failed, and None when the server
+    connected. ``refused`` says that the guard refused the client, so nothing
+    opened."""
+
+    server: McpServer
+    host: str
+    tool: Any = None
+    client: Any = None
+    codes: list[int] = field(default_factory=list)
+    #: Each fault that a request of the client raised (:func:`_watch_faults`).
+    faults: list[BaseException] = field(default_factory=list)
+    error: Exception | None = None
+    refused: bool = False
+    #: The step had no time left when the server's turn came, so nothing
+    #: contacted it. It is left out, as a server past the cap is.
+    skipped: bool = False
+
+
+async def _connect_server(
+    server: McpServer, budget: float, *, tool_cls: type, guard: Any,
+    quiet: type[Warning], skill_pins: Mapping[str, Mapping[str, SkillPin]] | None,
+    watch_faults: bool = False,
+) -> _Connect:
+    """Open the client of *server*, build its tool, and connect it within *budget*.
+
+    Raises nothing but a Stop. A Stop first closes what this server opened.
+    *watch_faults* (CSY-11) keeps each request fault of the connect in
+    ``faults``, for the retry check. The watch ends with the connect."""
+    # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
+    # ``link`` row the link transport with the fixed link URL (§3.8.3).
+    url = guard.url_for(server)
+    out = _Connect(server=server, host=_host(url))
+    try:
+        out.client = await guard.client_for(server)
+    except Exception as exc:  # a lookup fault is a refusal too
+        out.error, out.refused = exc, True
+        return out
+    # IN-8b, rule 9: the answers of each server, so a 401 is seen. An OAuth
+    # row acts on it below. Each row logs it, because MAF wraps the HTTP
+    # error and drops it from the chain (2026-11-20, Shaurrya's Zoho Books).
+    out.codes = _watch_status(out.client)
+    if watch_faults:
+        out.faults = _watch_faults(out.client)
+    try:
+        # WS-8c item 30: progressive disclosure is experimental in MAF, and
+        # its constructor raises ExperimentalWarning. Only that class is
+        # ignored, and only here. Nothing filters it for the process. The
+        # block holds no await, so a connect on another task cannot see it.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", quiet)
+            out.tool = tool = tool_cls(
+                name=server.name,
+                url=url,
+                tool_name_prefix=server.name,
+                http_client=out.client,
+                static_headers=dict(server.headers) or None,
+                load_prompts=False,
+                request_timeout=REQUEST_TIMEOUT_S,
+                use_progressive_disclosure=True,
+            )
+        # H-300: the gate reads the server's flag from the tool.
+        tool.__dict__[_ALWAYS_CONFIRM_KEY] = server.always_confirm is True
+        # MCP-C2: the admin's read-only key, as the registry parsed it.
+        tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
+        # LNK-3c, rule d: each answer of a ``link`` row marks the session.
+        tool.__dict__[_LINK_KEY] = guard.is_link_server(server)
+        # IN-8c (D98): the card names the admin that an OAuth row acts as.
+        if server.oauth and server.acts_as and out.host:
+            tool.__dict__[_ACTS_AS_KEY] = (str(server.acts_as), out.host)
+        # B1b-6 S4: the pins of this server, before the first load.
+        _arm_skill_pins(tool, (skill_pins or {}).get(server.name))
+        async with asyncio.timeout(budget):
+            await tool.connect()
+        # B1b-6 S4: again after the connect, also when no load ran.
+        _hold_skill_pins(tool)
+    except asyncio.CancelledError:
+        # A Stop. Close what this server opened, then let the run see it.
+        await _close_one(out.tool, out.client, client_first=True)
+        raise
+    except Exception as exc:
+        out.error = exc
+    finally:
+        if watch_faults:  # the class method again: no call of the run is watched
+            with contextlib.suppress(Exception):
+                vars(out.client).pop("send", None)
+    return out
+
+
+async def _take_connect(
+    c: _Connect, *, held: set[str], tools: list[Any], opened: Opened, guard: Any,
+    failures: dict[str, str] | None,
+    on_unauthorized: Callable[[McpServer], Awaitable[Any]] | None,
+    on_needs_signin: Callable[[McpServer], Awaitable[Any]] | None,
+) -> bool:
+    """Attach the server of *c*, or log why it is left out and close it.
+
+    True when the server attached. A server that the step never contacted
+    (``skipped``) logs ``mcp.server_no_time`` only. It gets no failure reason
+    and no failure record, as a server past the cap gets none."""
+    server, tool, client, codes = c.server, c.tool, c.client, c.codes
+    if c.skipped:
+        _log.warning("mcp.server_no_time", name=server.name)
+        return False
+    if c.refused:
+        exc = c.error
+        if isinstance(exc, guard.OutboundRefused):
+            _log.warning("mcp.refused", name=server.name, host=exc.host, reason=exc.reason)
+        else:  # a lookup fault is a refusal too
+            _log.warning("mcp.refused", name=server.name, host=c.host, reason=_reason(exc))
+        if failures is not None:
+            failures[server.name] = "unreachable"
+        _record_mcp_failure(exc, server.name)  # TOF-2d, C6
+        return False
+    if c.error is not None:
+        exc = c.error
+        if server.oauth and 401 in codes:
+            # Rule 9. The name only: no host, no reason, no header.
+            _log.warning("mcp.oauth_unauthorized", name=server.name)
+            if failures is not None:
+                failures[server.name] = "reconnect"
+            await _close_one(tool, client, client_first=True)
+            if on_unauthorized is not None:
+                await _report_unauthorized(on_unauthorized, server)
+            return False
+        _note_unreachable(server.name, c.host, exc, codes, failures)
+        _record_mcp_failure(exc, server.name)  # TOF-2d, C6
+        await _close_one(tool, client, client_first=True)
+        if (on_needs_signin is not None and not server.oauth and not server.headers
+                and not guard.is_link_server(server)
+                and getattr(codes, "challenged", False)
+                and _refused_status(codes) in (401, 403)):
+            await _report_unauthorized(on_needs_signin, server)
+        return False
+    _choose_disclosure(tool)
+    # WS-8c item 29: with disclosure on, ``functions`` holds the loaders
+    # only. So the check reads every tool of the server, and the names of
+    # the loaders, which the budget below may still turn on.
+    exposed = {getattr(f, "name", "") for f in (
+        *tool._functions, *tool.functions, *tool._progressive_loader_tools())}
+    exposed.discard("")
+    clash = exposed & held
+    if clash:
+        _log.warning("mcp.name_collision", name=server.name, tools=sorted(clash)[:5])
+        await _close_one(tool, client)
+        return False
+    held |= exposed
+    opened.append((tool, client))
+    tools.append(tool)
+    _log_tool_hints(tool)
+    return True
+
+
+def _now() -> float:
+    """The clock of the event loop. A fence replaces it (CSY-11)."""
+    return asyncio.get_running_loop().time()
+
+
+def _watch_faults(client: Any) -> list[BaseException]:
+    """Each fault that a request of *client* raises, in order (CSY-11).
+
+    MAF wraps a transport fault of the handshake in a ``ToolException`` whose
+    chain holds only a cancel, so the chain cannot name it. This wrap of
+    ``send`` keeps the fault itself. It changes no request and no answer. A
+    client that refuses the wrap gives an empty list."""
+    faults: list[BaseException] = []
+    send = getattr(client, "send", None)
+    if send is None:
+        return faults
+
+    async def _send(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await send(*args, **kwargs)
+        except Exception as exc:
+            faults.append(exc)
+            raise
+
+    try:
+        client.send = _send
+    except Exception:  # a client that refuses the wrap: no fault is seen
+        return []
+    return faults
+
+
+def _connect_retryable(exc: BaseException, codes: list[int],
+                       faults: Iterable[BaseException] = ()) -> bool:
+    """True when one more try can help the connect that raised *exc* (CSY-11).
+
+    A timeout and a transport fault can, in *exc* or in the *faults* of the
+    client (:func:`_watch_faults`). An answer with an error status cannot: a
+    401 or a 403 stays ``reconnect``. A guard refusal and a list cap cannot
+    either. A Stop never reaches this check."""
+    import httpx
+    from gateway.outbound_guard import OutboundRefused
+
+    if _refused_status(codes) is not None or _http_status(exc) is not None:
+        return False
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc, *faults]
+    transient = False
+    while stack and len(seen) < 32:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, OutboundRefused | McpListTooLong):
+            return False
+        # A TimeoutError is an OSError too. So is a refused socket.
+        if isinstance(cur, OSError | httpx.TransportError):
+            transient = True
+        nested = list(getattr(cur, "exceptions", None) or [])
+        for nxt in (cur.__cause__, cur.__context__, *nested):
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return transient
+
+
+def _left_out_host(server: McpServer) -> str:
+    """The host of *server* for a log line, as the connect would use it."""
+    from gateway import outbound_guard
+
+    return _host(outbound_guard.url_for(server))
+
+
+async def _try_within(
+    server: McpServer, rest: float, budget: float,
+    connect: Callable[[McpServer, float], Awaitable[_Connect]],
+) -> _Connect:
+    """One try of *server* inside the wall of the step: *rest* seconds (CSY-11).
+
+    The wall covers the whole try: the URL check, the client, the tool and
+    the connect. The connect keeps its own *budget* inside it. When the wall
+    fires, the try closed what it opened, and the result is a timeout."""
+    try:
+        async with asyncio.timeout(rest):
+            return await connect(server, budget)
+    except TimeoutError as exc:
+        return _Connect(server=server, host=_left_out_host(server), error=exc)
+
+
+async def _close_between_tries(c: _Connect) -> None:
+    """Close the first try before the second (CSY-11).
+
+    The close runs on its own task. A Stop during it waits until the close
+    ends, and then goes up. So a Stop never leaves the first try open."""
+    close = asyncio.ensure_future(_close_one(c.tool, c.client, client_first=True))
+    try:
+        await asyncio.shield(close)
+    except asyncio.CancelledError:
+        with contextlib.suppress(Exception):
+            await close
+        raise
+
+
+async def _connect_with_retry(
+    server: McpServer, deadline: float,
+    connect: Callable[[McpServer, float], Awaitable[_Connect]],
+) -> _Connect:
+    """Connect *server*, and try ONCE more in the time left before *deadline*.
+
+    CSY-11. Each try runs inside the wall of the step (:func:`_try_within`).
+    Only a timeout or a transport fault gets the second try
+    (:func:`_connect_retryable`). The first try closes before the second
+    starts. One ``mcp.connect_retry`` line names the server, the reason of
+    the first fault and the outcome: ``connected``, ``failed`` or ``no_time``.
+    A server whose turn comes with less than :data:`RETRY_MIN_S` left is not
+    contacted. Its result is ``skipped``, not a fault."""
+    rest = deadline - _now()
+    if rest < RETRY_MIN_S:
+        return _Connect(server=server, host=_left_out_host(server), skipped=True)
+    first = await _try_within(server, rest, CONNECT_BUDGET_S, connect)
+    if (first.error is None or first.refused
+            or not _connect_retryable(first.error, first.codes, first.faults)):
+        return first
+    reason = _reason(first.error)
+    # The client closes first, so a connect that still runs fails at once.
+    await _close_between_tries(first)
+    rest = deadline - _now()
+    if rest < RETRY_MIN_S:
+        _log.warning("mcp.connect_retry", name=server.name, reason=reason, outcome="no_time")
+        # The tool and the client are closed, so the caller closes nothing.
+        return _Connect(server=server, host=first.host, codes=first.codes,
+                        faults=first.faults, error=first.error)
+    second = await _try_within(server, rest, min(CONNECT_BUDGET_S, rest), connect)
+    if second.error is None:
+        _log.info("mcp.connect_retry", name=server.name, reason=reason, outcome="connected")
+    else:
+        _log.warning("mcp.connect_retry", name=server.name, reason=reason, outcome="failed")
+    return second
+
+
+async def _connect_window(
+    servers: list[McpServer],
+    connect: Callable[[McpServer, float], Awaitable[_Connect]],
+    settle: Callable[[McpServer, _Connect | None], Awaitable[bool]],
+) -> None:
+    """Connect the servers in name order, :data:`MAX_SERVERS` at a time (CSY-11).
+
+    Each connect runs on a task of its own in one task group, within
+    :data:`MCP_STEP_BUDGET_S`. At most :data:`MAX_SERVERS` servers that can
+    still attach are open at once. When one fails, is refused or clashes, the
+    next server in name order starts. So a server past the cap is never
+    contacted while servers before it can still fill the cap.
+
+    *settle* takes each result in name order, as soon as the servers before
+    it are taken, and gives True when the server attached. A connect task
+    that a cancel ended with no Stop gives None. That task closed what it
+    opened.
+
+    A Stop of the run cancels each connect, and each one closes what it
+    opened. Then this call closes each connect that ended and was not taken,
+    and raises."""
+    deadline = _now() + MCP_STEP_BUDGET_S
+    count = len(servers)
+    done: list[_Connect | None] = [None] * count
+    ended = [False] * count
+    lost = [False] * count
+    wake = asyncio.Event()
+    started = taken = attached = 0
+
+    async def _one(index: int) -> None:
+        try:
+            done[index] = await _connect_with_retry(servers[index], deadline, connect)
+        finally:
+            ended[index] = True
+            wake.set()
+
+    def _can_attach(index: int) -> bool:
+        if index < taken:
+            return not lost[index]
+        result = done[index]
+        return not ended[index] or (
+            result is not None and result.error is None and not result.skipped)
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            while taken < count and attached < MAX_SERVERS:
+                wake.clear()
+                while (started < count
+                       and sum(map(_can_attach, range(started))) < MAX_SERVERS):
+                    group.create_task(_one(started), name=f"mcp-connect:{servers[started].name}")
+                    started += 1
+                if taken < started and ended[taken]:
+                    result, done[taken] = done[taken], None  # taken: settle closes it
+                    ok = await settle(servers[taken], result)
+                    lost[taken] = not ok
+                    attached += ok
+                    taken += 1
+                    continue
+                await wake.wait()
+            if taken < count:
+                _log.warning("mcp.server_cap", cap=MAX_SERVERS,
+                             left_out=[s.name for s in servers[taken:]])
+            # Each server past the cap that connected is a failed connect.
+            rest, done[taken:] = done[taken:], [None] * (count - taken)
+            await _close_connects(rest)
+    except BaseException:
+        await _close_connects(done, stop=True)
+        raise
+
+
+async def _close_connects(connects: Iterable[_Connect | None], *, stop: bool = False) -> None:
+    """Close each open connect of *connects* at the same time (CSY-11).
+
+    A failed connect closes its client first (:func:`_close_one`). So does
+    each connect on a *stop*, as the Stop path of a single server does.
+    Raises nothing but a cancel."""
+    await asyncio.gather(*(
+        _close_one(c.tool, c.client, client_first=stop or c.error is not None)
+        for c in connects if c is not None), return_exceptions=True)
+
+
 async def attach_mcp_tools(
     agent: Any, servers: list[McpServer], opened: Opened,
     *, member_present: bool = False,
@@ -1523,6 +1921,7 @@ async def attach_mcp_tools(
     failures: dict[str, str] | None = None,
     reserved: Iterable[str] = (),
     skill_pins: Mapping[str, Mapping[str, SkillPin]] | None = None,
+    organization_id: str | None = None,
 ) -> list[str]:
     """Connect each server and add its tool to ``agent.mcp_tools``.
 
@@ -1573,7 +1972,18 @@ async def attach_mcp_tools(
     a skill of the turn brings, by local name (:class:`SkillPin`). Each
     pinned tool runs only when its LIVE item hashes to the approval, and then
     with the cleaned cached text (:func:`_hold_skill_pins`). A tool with no
-    pin attaches as before. None, the default, pins none."""
+    pin attaches as before. None, the default, pins none.
+
+    *organization_id* (CSY-11) is the org of the run, never request input.
+    When ``MCP_CONNECT_RETRY_ORGS`` holds it, the servers connect at the
+    same time, :data:`MAX_SERVERS` at a time in name order
+    (:func:`_connect_window`). The whole step, each URL check, client and
+    connect included, ends within :data:`MCP_STEP_BUDGET_S`. A timeout or a
+    transport fault gets ONE more try in the time left
+    (:func:`_connect_with_retry`). A 401, a 403, a guard refusal and a Stop
+    get none. None, the default, keeps the
+    old path: one server after another, :data:`CONNECT_BUDGET_S` each, and no
+    retry."""
     try:
         tool_cls = _run_scoped_tool_class()
         from agent_framework._feature_stage import ExperimentalWarning
@@ -1588,104 +1998,37 @@ async def attach_mcp_tools(
     servers = sorted(servers, key=lambda s: s.name)
     held = _names_held(agent)
     tools: list[Any] = []
-    for index, server in enumerate(servers):
-        if len(tools) >= MAX_SERVERS:
-            _log.warning("mcp.server_cap", cap=MAX_SERVERS,
-                         left_out=[s.name for s in servers[index:]])
-            break
-        # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
-        # ``link`` row the link transport with the fixed link URL (§3.8.3).
-        url = outbound_guard.url_for(server)
-        host = _host(url)
-        try:
-            client = await outbound_guard.client_for(server)
-        except outbound_guard.OutboundRefused as exc:
-            _log.warning("mcp.refused", name=server.name, host=exc.host, reason=exc.reason)
+    # CSY-11: with the flag on, the servers connect at the same time, and the
+    # cap and the clash check read the results in name order. With the flag
+    # off, each server connects in turn, as before.
+    retry = connect_retry_org_allowed(organization_id)
+    connect = functools.partial(_connect_server, tool_cls=tool_cls, guard=outbound_guard,
+                                quiet=ExperimentalWarning, skill_pins=skill_pins,
+                                watch_faults=retry)
+    take = functools.partial(_take_connect, held=held, tools=tools, opened=opened,
+                             guard=outbound_guard, failures=failures,
+                             on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin)
+    if retry:
+        async def _settle(server: McpServer, c: _Connect | None) -> bool:
+            if c is not None:
+                return await take(c)
+            # CSY-11: a cancel from inside the server ended its connect task,
+            # and the run has no Stop. The task closed what it opened.
+            _log.warning("mcp.unreachable", name=server.name,
+                         host=_left_out_host(server), reason="CancelledError")
             if failures is not None:
                 failures[server.name] = "unreachable"
-            _record_mcp_failure(exc, server.name)  # TOF-2d, C6
-            continue
-        except Exception as exc:  # a lookup fault is a refusal too
-            _log.warning("mcp.refused", name=server.name, host=host, reason=_reason(exc))
-            if failures is not None:
-                failures[server.name] = "unreachable"
-            _record_mcp_failure(exc, server.name)  # TOF-2d, C6
-            continue
-        # IN-8b, rule 9: the answers of each server, so a 401 is seen. An OAuth
-        # row acts on it below. Each row logs it, because MAF wraps the HTTP
-        # error and drops it from the chain (2026-11-20, Shaurrya's Zoho Books).
-        codes = _watch_status(client)
-        tool = None
-        try:
-            # WS-8c item 30: progressive disclosure is experimental in MAF, and
-            # its constructor raises ExperimentalWarning. Only that class is
-            # ignored, and only here. Nothing filters it for the process.
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", ExperimentalWarning)
-                tool = tool_cls(
-                    name=server.name,
-                    url=url,
-                    tool_name_prefix=server.name,
-                    http_client=client,
-                    static_headers=dict(server.headers) or None,
-                    load_prompts=False,
-                    request_timeout=REQUEST_TIMEOUT_S,
-                    use_progressive_disclosure=True,
-                )
-            # H-300: the gate reads the server's flag from the tool.
-            tool.__dict__[_ALWAYS_CONFIRM_KEY] = server.always_confirm is True
-            # MCP-C2: the admin's read-only key, as the registry parsed it.
-            tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
-            # LNK-3c, rule d: each answer of a ``link`` row marks the session.
-            tool.__dict__[_LINK_KEY] = outbound_guard.is_link_server(server)
-            # IN-8c (D98): the card names the admin that an OAuth row acts as.
-            if server.oauth and server.acts_as and host:
-                tool.__dict__[_ACTS_AS_KEY] = (str(server.acts_as), host)
-            # B1b-6 S4: the pins of this server, before the first load.
-            _arm_skill_pins(tool, (skill_pins or {}).get(server.name))
-            async with asyncio.timeout(CONNECT_BUDGET_S):
-                await tool.connect()
-            # B1b-6 S4: again after the connect, also when no load ran.
-            _hold_skill_pins(tool)
-        except asyncio.CancelledError:
-            # A Stop. Close what this server opened, then let the run see it.
-            await _close_one(tool, client, client_first=True)
-            raise
-        except Exception as exc:
-            if server.oauth and 401 in codes:
-                # Rule 9. The name only: no host, no reason, no header.
-                _log.warning("mcp.oauth_unauthorized", name=server.name)
-                if failures is not None:
-                    failures[server.name] = "reconnect"
-                await _close_one(tool, client, client_first=True)
-                if on_unauthorized is not None:
-                    await _report_unauthorized(on_unauthorized, server)
-                continue
-            _note_unreachable(server.name, host, exc, codes, failures)
-            _record_mcp_failure(exc, server.name)  # TOF-2d, C6
-            await _close_one(tool, client, client_first=True)
-            if (on_needs_signin is not None and not server.oauth and not server.headers
-                    and not outbound_guard.is_link_server(server)
-                    and getattr(codes, "challenged", False)
-                    and _refused_status(codes) in (401, 403)):
-                await _report_unauthorized(on_needs_signin, server)
-            continue
-        _choose_disclosure(tool)
-        # WS-8c item 29: with disclosure on, ``functions`` holds the loaders
-        # only. So the check reads every tool of the server, and the names of
-        # the loaders, which the budget below may still turn on.
-        exposed = {getattr(f, "name", "") for f in (
-            *tool._functions, *tool.functions, *tool._progressive_loader_tools())}
-        exposed.discard("")
-        clash = exposed & held
-        if clash:
-            _log.warning("mcp.name_collision", name=server.name, tools=sorted(clash)[:5])
-            await _close_one(tool, client)
-            continue
-        held |= exposed
-        opened.append((tool, client))
-        tools.append(tool)
-        _log_tool_hints(tool)
+            _record_mcp_failure(asyncio.CancelledError(), server.name)  # TOF-2d, C6
+            return False
+
+        await _connect_window(servers, connect, _settle)
+    else:
+        for index, server in enumerate(servers):
+            if len(tools) >= MAX_SERVERS:
+                _log.warning("mcp.server_cap", cap=MAX_SERVERS,
+                             left_out=[s.name for s in servers[index:]])
+                break
+            await take(await connect(server, CONNECT_BUDGET_S))
 
     if not tools:
         return []
@@ -2055,8 +2398,10 @@ ERROR_RETRY_MAX = 3
 #: cut to :data:`ERROR_TEXT_MAX` comes after the redaction.
 _ERROR_SCAN_MAX = 4_000
 #: The shortest value of a header part or a URL part that the redaction masks
-#: as it is. A shorter part is a word such as ``mcp`` or ``Bearer``.
-_HELD_MIN = 8
+#: as it is. A shorter part is a word such as ``mcp`` or ``Bearer``. It is the
+#: value of ``acb_common.url_mask``, so the key rule agrees (task 5154). The
+#: length rule on each query value is of this scrub only.
+_HELD_MIN = _SHARED_HELD_MIN
 #: The shortest password of a Basic header or of the URL's user info that the
 #: redaction masks. A password is a secret even when it is short.
 _PASSWORD_MIN = 4
@@ -2146,11 +2491,8 @@ def server_tool_error(exc: BaseException) -> ServerToolError | None:
         return None
 
 
-def _key_like(part: str) -> bool:
-    """True for a URL part that can be a key: long, or letters with digits."""
-    return len(part) >= 16 or (
-        len(part) >= _HELD_MIN and any(c.isdigit() for c in part)
-        and any(c.isalpha() for c in part))
+# ``_key_like`` is ``acb_common.url_mask.key_like``, the ONE rule of a
+# key-like URL part. The display mask of a server URL reads it too (task 5154).
 
 
 def _basic_parts(value: str) -> list[str]:
