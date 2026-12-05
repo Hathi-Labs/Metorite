@@ -32,7 +32,7 @@ persist.py         — the message upsert
 reconcile.py       — the reconcile of rows that the provider deleted
 post_sync.py       — the hooks after a sync, and their flag readers
 import_window.py   — the import floor: the ceiling, the range and the floor
-window_policy.py   — the one owner of `max_days`, and the one reader of `EMAIL_SYNC_WINDOW_CHOICE`
+window_policy.py   — the one owner of `max_days`, and the one reader of `EMAIL_SYNC_WINDOW_CHOICE` and `EMAIL_HISTORY_EXTEND`
 storage.py         — the storage meter, the limit, and the removal of older mail
 html_tier.py       — the HTML hot window and its two flags
 llm_cap.py         — the cap and the daily budget of the email model calls
@@ -149,6 +149,7 @@ persists them directly to `email_messages`. The gateway lifespan starts and stop
 - ⚠️ **The import floor binds every sync, and the ceiling binds every path.** `import_window.py` is the one owner of the ceiling (180 days), the range and the floor. Do not write a second date rule. Fence: `test_email_import_floor.py`.
   - **The window of a mailbox (WS-17 HIST-1).** `window_policy.window_max_days(row)` is the one source of `max_days` for `sync_floor`. It gives 180 days while `EMAIL_SYNC_WINDOW_CHOICE` is off, while `html_tier.hot_only()` is false, or for a row with `window_chosen_at` NULL. Else it gives the chosen window, at most `MAX_WINDOW_DAYS` (730).
   - The scheduler passes it to `sync_floor` and sets `provider.window_max_days`, which the IMAP import reads. Never pass a literal `max_days`. Fence: `test_email_import_floor.py` (section 10 and the R8 section 11).
+  - **The history run (WS-17 HIST-2).** A cycle in the phase `history` reads one share below `import_reached_at` with `history=True`, then sweeps new mail. Each statement of the run holds `WHERE import_phase = 'history'`, so Stop wins. ⚠️ The recurring sweep takes `import_window.sweep_floor`, never a floor below `history_before`. The run never writes `initial_sync_done` or the phase `limit`. Fences: `test_email_history_extend.py`, `test_email_history_extend_r8.py` (R8).
 - ⚠️ **The import runs in batches.** `_write_messages` is the one write of phase (c). A failure never stops new mail: the recurring sweep runs after each import. Fence: `test_email_import_batches.py`.
 - ⚠️ **A sweep folder that stops short keeps the watermark.** Only a cycle of the loop (`from_loop=True`) counts a miss. After `CATCH_UP_MAX_MISSES` misses the watermark moves on.
 - ⚠️ `_skips_folder` in `providers/outlook.py` is the one rule for a 403 or a 404 on a folder. An Outlook import pages by time, never by `$skip`.

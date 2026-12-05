@@ -2811,12 +2811,17 @@ async def _maybe_classify_threads(
             # enabled rule the floor is NULL, so neither kind is selected.
             # The filed rows keep no floor: they get a fixed FYI, with no
             # model call and no provider write.
+            #
+            # WS-17 HIST-2 (D-EM-74): an INBOX or a SENT thread whose latest
+            # message is history is not selected either, through the one
+            # predicate `import_window.history_sql`.
+            from email_ingestion.import_window import history_sql
             from gateway.routes.email.automation.rules import NEW_MAIL_FLOOR_SQL
             rows = (await db.execute(text(
                 f"""WITH latest AS (
                      SELECT DISTINCT ON (thread_id) thread_id, id, subject,
                             from_address, to_addresses, cc_addresses, body_text,
-                            snippet, folder, received_at
+                            snippet, folder, received_at, account_id, created_at
                      FROM email_messages
                      WHERE account_id = :aid AND thread_id IS NOT NULL
                      ORDER BY thread_id, received_at DESC
@@ -2826,7 +2831,8 @@ async def _maybe_classify_threads(
                             ON s.account_id = :aid AND s.thread_id = l.thread_id
                     WHERE {_NEEDS_STATUS_SQL}
                       AND (LOWER(COALESCE(l.folder, '')) NOT IN ('inbox', 'sent')
-                           OR l.received_at >= {NEW_MAIL_FLOOR_SQL})
+                           OR (l.received_at >= {NEW_MAIL_FLOOR_SQL}
+                               AND NOT {history_sql("l")}))
                     -- Inbox first. Those are the threads that might still need a
                     -- reply, so they must not queue behind a filed backlog that is
                     -- both larger and already dealt with — ordering by date alone

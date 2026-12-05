@@ -1112,9 +1112,12 @@ _IMPORT_RANGE_CLAUSES: tuple[str, ...] = (
 
 
 def _account_set_clauses(
-    updates: AccountUpdateModel,
+    updates: AccountUpdateModel, *, extended: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
-    """The SET clauses of one account update, and their values."""
+    """The SET clauses of one account update, and their values.
+
+    ``extended`` is true when the extend act of HIST-2 wrote the new range
+    already, so the range writes no clause here."""
     set_clauses: list[str] = []
     params: dict[str, Any] = {}
     if updates.label is not None:
@@ -1133,10 +1136,28 @@ def _account_set_clauses(
     if updates.in_all_inboxes is not None:
         set_clauses.append("in_all_inboxes = :in_all_inboxes")
         params["in_all_inboxes"] = updates.in_all_inboxes
-    if updates.import_months is not None:
+    if updates.import_months is not None and not extended:
         set_clauses.extend(_IMPORT_RANGE_CLAUSES)
         params["import_since"] = since_for_months(updates.import_months)
     return set_clauses, params
+
+
+async def _extend_if_on(
+    account_id: str, owner: str, user: UserContext, months: int,
+    lock: AbstractAsyncContextManager[None],
+) -> tuple[AbstractAsyncContextManager[None], bool]:
+    """WS-17 HIST-2: while ``EMAIL_HISTORY_EXTEND`` is on, a new range is an
+    extend. It calls ``import_history.extend_window``, the one extend
+    function, and returns no lock and True. With the flag off, it returns
+    ``lock`` and False, and the PATCH writes the range of today (§14.4.5b)."""
+    from email_ingestion import window_policy
+
+    if not window_policy.history_on():
+        return lock, False
+    from gateway.routes.email.transport.import_history import extend_window
+
+    await extend_window(account_id, owner, user.organization_id, months=months)
+    return nullcontext(), True
 
 
 @router.patch("/accounts/{account_id}", response_model=EmailAccountModel)
@@ -1166,6 +1187,11 @@ async def update_account(
     mailbox lock of the sync, so a running import cannot write its progress
     over the new range (409 when a sync holds it). The first import then runs
     again from now, with progress, and the loop starts at once.
+
+    WS-17 HIST-2: while ``EMAIL_HISTORY_EXTEND`` is on, ``import_months``
+    calls ``import_history.extend_window``, the one extend function, after
+    the refusals above. It then starts the history run, and no longer
+    restarts the first import (§14.4.5b).
     """
     if updates.color_slot is not None and not valid_slot(updates.color_slot):
         raise HTTPException(status_code=400, detail="color_slot is a whole number from 1 to 12.")
@@ -1193,15 +1219,18 @@ async def update_account(
     from email_ingestion.scheduler import MailboxBusy
 
     lock: AbstractAsyncContextManager[None] = nullcontext()
+    extended = False
     if months is not None:
         account_id, lock = await _check_import_range(account_id, owner)
+        # The extend holds the mailbox lock itself, and restarts the loop.
+        lock, extended = await _extend_if_on(account_id, owner, user, months, lock)
     try:
         # The lock first, so no session waits for it.
         async with lock, _tenant_session() as db:
             account_id = await resolve_account_filter(
                 db, account_id, user.email or "anonymous", required=True)
-            set_clauses, params = _account_set_clauses(updates)
-            if not set_clauses:
+            set_clauses, params = _account_set_clauses(updates, extended=extended)
+            if not set_clauses and not extended:
                 raise HTTPException(status_code=400, detail="No fields to update")
             set_clauses.append("updated_at = now()")
 
@@ -1254,7 +1283,7 @@ async def update_account(
     # reads. A restart cancels a sync in flight, so a rename, a colour, the
     # guided setup or "Keep separate" does not restart it (EM-T8b, EM-T8g-1;
     # before, a rename did).
-    if updates.sync_enabled is None and months is None:
+    if extended or (updates.sync_enabled is None and months is None):
         return model
     if months is not None:
         _log.info("email.import_range.set", account_id=account_id, months=months)
