@@ -175,6 +175,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval"),
     ("GET", "/studio/approvals"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/approve"),
+    # WS-STU I9b-2: the approval of the org account of one version.
+    ("POST", "/studio/packages/{package_id}/versions/{version}/approval/account"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
     # SBX-6c, the approver's read of one pending version.
     ("GET", "/studio/approvals/{package_id}/versions/{version}"),

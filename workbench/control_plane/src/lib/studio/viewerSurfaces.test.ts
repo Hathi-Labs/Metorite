@@ -84,9 +84,13 @@ function packagePaths(): Map<string, string[]> {
  * `install/consent` and `install` (J6b-2) need `_require_owned` and `studio:publish`. `InstallConsent`
  * draws only under `controls.owner`, so a viewer sees no consent screen. `files` (G8c) holds the draft
  * files. Only the owner reads them (G8a): each other caller gets the one 404, and the Files branch is
- * part of the IDE, which a viewer never opens.
+ * part of the IDE, which a viewer never opens. `files/check` (G16c-1) keeps the compile result of a
+ * draft screen. The PUT and the GET read the draft through `_checked_draft` of
+ * `routes/studio/packages.py`: the owner only, and each other caller gets the one 404 of
+ * `get_draft_files`. The screen preview sends it only for a files read with `writable: true`, which a
+ * viewer never gets, because a viewer reads no file (G16c-2).
  */
-const OWNER_ROUTES = /^\/(draft\?|files$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
+const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the

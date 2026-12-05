@@ -991,7 +991,7 @@ async def start_run(
     A disable never stops that run (STU-J3c-1).
 
     *package_id* and *record_id* link the run to the Studio record that
-    started it (STU-D22c-1, migration 621). Server code passes both or
+    started it (STU-D22c-1, migration 623). Server code passes both or
     neither, never a value of request input. Only two callers pass them:
     ``scheduler.scan_due_timers`` (from its own read) and
     ``triggers.dispatch_event`` (from the ContextVar of ``studio/preview.py``).

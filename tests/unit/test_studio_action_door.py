@@ -2716,6 +2716,18 @@ NEEDS_TALLY: dict[str, Any] = {
 NEEDS_TALLY_ORG: dict[str, Any] = {**MANIFEST, "connections": ["mcp:tally"]}
 
 
+def _org_row(scopes: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """WS-STU I9b-2: one connected org row of ``mcp:tally`` with an id and a
+    consent id. :data:`_TALLY_PIN` approves it."""
+    from gateway.connections.store import OrgAccount
+
+    return {"mcp:tally": (OrgAccount(id="row-t", consent_id="consent-t", scopes=scopes),)}
+
+
+_ORG_ROW = _org_row()
+_TALLY_PIN = {"mcp:tally": invoke._resolve.AccountPin("row-t", "consent-t")}
+
+
 @pytest.fixture
 def cw(world, monkeypatch):
     """The world of the door, with the gate on for every org and the one read
@@ -2723,13 +2735,22 @@ def cw(world, monkeypatch):
     ``met_reads`` holds the viewer of each read."""
     world.met = invoke._resolve.Met()
     world.met_reads = []
+    #: WS-STU I9b-2: the approved org accounts of the installed version.
+    world.pins = {}
+    world.pin_reads = []
 
     async def _met(db: Any, *, viewer: str) -> invoke._resolve.Met:
         assert db.org == ORG, "the read runs in the session of the check"
         world.met_reads.append(viewer)
         return world.met
 
+    async def _pins(db: Any, *, app_id: str, version: int | None) -> dict[str, Any]:
+        assert db.org == ORG, "the read runs in the session of the check"
+        world.pin_reads.append((app_id, version))
+        return dict(world.pins)
+
     monkeypatch.setattr(invoke._resolve, "met_connections", _met)
+    monkeypatch.setattr(invoke._resolve, "account_pins", _pins)
     monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "*")
     return world
 
@@ -2866,7 +2887,8 @@ class TestTheConnections:
         """I9a: the installed version meets an `org` need only when the install
         is an org install and the version is `approved`."""
         pid = _package(cw, owner=BEN, manifest=MANIFEST)
-        cw.met = invoke._resolve.Met(org=frozenset({"mcp:tally"}))
+        cw.met = invoke._resolve.Met(org=_ORG_ROW)
+        cw.pins = _TALLY_PIN
         state: dict[str, Any] = {}
 
         async def _installed(db: Any, *, viewer: str, app_id: str) -> Any:
@@ -2885,6 +2907,16 @@ class TestTheConnections:
         state = {"scope_kind": "org", "review_status": "approved"}
         r = _call(_client(cw), pid, "find", {})
         assert r.status_code != 409, r.text
+        # I9b-2: the pins of the installed version, read once for the approved install.
+        assert cw.pin_reads[-1] == (pid, 2)
+        # I9b-2: an approved install with no approval of the account, or a pin of
+        # another row or another consent, says org_approval.
+        for pins in ({}, {"mcp:tally": invoke._resolve.AccountPin("row-other", "consent-t")},
+                     {"mcp:tally": invoke._resolve.AccountPin("row-t", "consent-old")}):
+            cw.pins = pins
+            r = _call(_client(cw), pid, "find", {})
+            assert (r.status_code, _code(r)) == (409, invoke.NEEDS_CONNECTION), pins
+            assert r.json()["detail"]["reason"] == "org_approval", pins
 
     def test_the_owners_draft_never_meets_an_org_need(self, cw):
         """I9a, the known limit until I9b: the draft of the owner is no install."""
@@ -2923,10 +2955,11 @@ class TestTheConnections:
              "org_approval", "An admin must approve this app before it can use the org account."),
             (org_scoped, "pending", invoke._resolve.Met(),
              "org_approval", "An admin must approve this app before it can use the org account."),
-            # An approved install whose org row lacks scopes: the viewer asks an admin.
-            (org_scoped, "approved", invoke._resolve.Met(org={"mcp:tally": (frozenset({"x"}),)}),
+            # An approved install whose approved org row lacks scopes: the viewer asks an admin.
+            (org_scoped, "approved", invoke._resolve.Met(org=_org_row(frozenset({"x"}))),
              "reconnect", "Ask an admin to reconnect tally with the scopes this app needs."),
         ]
+        cw.pins = _TALLY_PIN
         for manifest, review, met, reason, text in cases:
             state.update(manifest=manifest, review=review)
             cw.met = met

@@ -33,6 +33,7 @@ _STAMP = (1980, 1, 1, 0, 0, 0)
 
 #: ``{client: {zip path: file name in packs/<client>/}}``. README.md never ships as is.
 PACK_PATHS: dict[str, dict[str, str]] = {
+    "claude": {".claude/settings.json.example": "settings.json.example"},
     "codex": {".codex/config.toml.example": "config.toml.example"},
     "copilot": {
         ".github/copilot-instructions.md": "copilot-instructions.md",
