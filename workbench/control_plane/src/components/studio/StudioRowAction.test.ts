@@ -84,6 +84,7 @@ describe("the model", () => {
     expect(rowActionWrites("object:entry.delete")).toBe(true);
     expect(rowActionWrites("object:entry.update")).toBe(true);
     expect(rowActionWrites("object:entry.get")).toBe(false);
+    expect(rowActionWrites("object:entry.runs")).toBe(false);
   });
 });
 

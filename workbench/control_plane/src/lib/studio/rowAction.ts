@@ -49,7 +49,7 @@ function constants(raw: unknown, args: Readonly<Record<string, string>>): Record
 }
 const BINDING = /^row\.([a-z][a-z0-9_]{0,47})$/;
 /** The object ops of class A (`OBJECT_OP_CLASSES` of `studio_manifest.py`). Each other op writes. */
-const READ_OBJECT_OP = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history)$/;
+const READ_OBJECT_OP = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history|runs)$/;
 const OBJECT_OP = /^object:/;
 const LOGIC = /^logic:/;
 
