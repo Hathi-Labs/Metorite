@@ -196,6 +196,13 @@ describe("the page uses the shared shell", () => {
     expect(view).toContain("ConfirmDialog");
     expect(view).not.toMatch(/window\.confirm|confirm\(/);
   });
+  it("offers Undo on the Disconnect toast, which starts the same sign-in (INT-RECON)", () => {
+    // The runner has no DOM, so this reads the source of the success toast.
+    const view = read(join(DIR, "components/ConnectionsView.tsx"));
+    const body = view.slice(view.indexOf("async function disconnect()"), view.indexOf("async function test()"));
+    expect(body).toContain('{ label: "Undo", onClick: () => void reconnectApi(provider) }');
+    expect(body).toContain("hasConsent(provider)");
+  });
   it("keeps the READ_DENIED words", async () => {
     const { READ_DENIED } = await import("../lib/connections");
     expect(READ_DENIED).toBe("Only admins can see your company's connections.");
