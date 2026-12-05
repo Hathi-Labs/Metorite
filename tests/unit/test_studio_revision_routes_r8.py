@@ -40,6 +40,13 @@ h. A ``seq`` of app X sent through app Y gives 404.
 i. A revert that removes a published record type with records gives 409
    ``revert_drops_live`` and writes nothing. A revert that brings back a
    type that the draft lacks passes (the rule of the G5 undo).
+
+**The mutations (R7), run on 2026-12-05.** Each is in the hermetic half too.
+
+* Drop the ``revisions_allowed`` check of the revert. ``test_r8_e`` goes red.
+* Make ``based_on`` optional on a revert. ``test_r8_g`` goes red.
+* Drop the ``_check_keeps_live`` call of ``revert_to_revision``.
+  ``test_r8_i`` goes red. No hermetic test sees this one.
 """
 
 from __future__ import annotations
@@ -284,7 +291,7 @@ def test_r8_a_three_saves_list_newest_first_with_their_authors(world, app_engine
             ACTOR_VIA.reset(token)
         return pid, await _list(ana, pid), await _list(ana, pid, before="3"), await _read(ana, pid, 3)
 
-    pid, page, older, one = _run(world, go)
+    _pid, page, older, one = _run(world, go)
     rows = page["revisions"]
     assert [r["seq"] for r in rows] == [4, 3, 2, 1]
     assert [r["author_kind"] for r in rows] == ["mira", "member", "member", "member"]
