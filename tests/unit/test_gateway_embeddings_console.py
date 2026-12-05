@@ -131,33 +131,37 @@ def _box(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(deps, "_with_resolved_access", _identity)
 
-    def _vendor(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("the embeddings door reached a vendor")
+    def _stub() -> Any:
+        def _vendor(*_a: Any, **_k: Any) -> Any:
+            raise AssertionError("the embeddings door reached a vendor")
 
-    real: dict[str, Any] = {}
+        return _vendor
+
+    # One stub per name, so the teardown knows which real value each copy stands for.
+    stubs: dict[str, tuple[Any, Any]] = {}
     try:
         import openai
 
-        real.update(OpenAI=openai.OpenAI, AsyncOpenAI=openai.AsyncOpenAI)
-        monkeypatch.setattr(openai, "OpenAI", _vendor)
-        monkeypatch.setattr(openai, "AsyncOpenAI", _vendor)
+        for name in ("OpenAI", "AsyncOpenAI"):
+            stubs[name] = (_stub(), getattr(openai, name))
+            monkeypatch.setattr(openai, name, stubs[name][0])
     except ImportError:  # pragma: no cover - openai ships with the gateway
         pass
     try:
         import litellm
 
-        real.update(aembedding=litellm.aembedding, embedding=litellm.embedding)
-        monkeypatch.setattr(litellm, "aembedding", _vendor)
-        monkeypatch.setattr(litellm, "embedding", _vendor)
+        for name in ("aembedding", "embedding"):
+            stubs[name] = (_stub(), getattr(litellm, name))
+            monkeypatch.setattr(litellm, name, stubs[name][0])
     except ImportError:  # pragma: no cover - litellm ships with the gateway
         pass
     yield
     get_settings.cache_clear()
-    _unleak(_vendor, real)
+    _unleak(stubs)
 
 
-def _unleak(stub: Any, real: dict[str, Any]) -> None:
-    """Put the real vendor names back in each module that copied the stub.
+def _unleak(stubs: dict[str, tuple[Any, Any]]) -> None:
+    """Put the real vendor names back in each module that copied a stub.
 
     monkeypatch restores ``openai.AsyncOpenAI`` itself, and nothing else. A
     module that the test imports for the first time while the stub is in
@@ -167,13 +171,21 @@ def _unleak(stub: Any, real: dict[str, Any]) -> None:
     Task 5035 found it in the gw1 order of pr-check shard 8:
     test_mcp_oauth_refresh failed 11 cases after this file. Mutation: drop
     this call, and that order fails the same 11 cases again.
+
+    Each name has its own stub, so a copy under another name (``import
+    AsyncOpenAI as OpenAI``) gets the value it stood for. The scan reads each
+    module's own dict, so a lazy ``__getattr__`` never runs here.
     """
     import sys
 
+    real = {id(stub): value for stub, value in stubs.values()}
     for module in list(sys.modules.values()):
-        for name, value in real.items():
-            if getattr(module, name, None) is stub:
-                setattr(module, name, value)
+        namespace = getattr(module, "__dict__", None)
+        if not isinstance(namespace, dict):
+            continue
+        for name, held in list(namespace.items()):
+            if id(held) in real and any(held is s for s, _ in stubs.values()):
+                setattr(module, name, real[id(held)])
 
 
 def _client() -> TestClient:
