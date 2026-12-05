@@ -17,8 +17,9 @@ This file pins the shapes that need no database:
 * The checks of a save: the origin rule, the redirect rule, the field spec
   (``textarea`` as ``longText``, no ``placeholder`` and no ``maps_to``), the
   mapping rules (FX-2) and the required rule of publish (FX-1).
-* The registry of form targets: ``lead`` is ready to publish and ``deal`` is
-  not, a second target of one id raises, and a bad id raises.
+* The registry of form targets: ``lead`` and ``deal`` are ready to publish
+  (``deal`` since S7, task 4940), a second target of one id raises, and a bad
+  id raises.
 * Migration 612 (found by content): FORCE RLS on both tables, ``lock_timeout``,
   the NOT VALID and VALIDATE steps, and no DROP of a table.
 * ``core.SOURCES`` holds ``form``, and the start over keeps the two tables.
@@ -300,12 +301,13 @@ def test_the_body_refuses_a_server_key_and_a_bad_tag() -> None:
 # ── The registry ────────────────────────────────────────────────────────────
 
 
-def test_lead_is_ready_to_publish_and_deal_is_not() -> None:
+def test_lead_and_deal_are_ready_to_publish() -> None:
     assert [t.target_id for t in form_targets.targets()][:2] == ["lead", "deal"]
     lead, deal = form_targets.target_for("lead"), form_targets.target_for("deal")
-    assert lead.publish_ready and not deal.publish_ready
-    # S3 (task 4937) gives the lead its create. S7 gives the deal its create.
-    assert lead.create is not None and deal.create is None
+    assert lead.publish_ready and deal.publish_ready
+    # S3 (task 4937) gives the lead its create. S7 (task 4940) gives the deal its create.
+    assert lead.create is not None and deal.create is not None
+    assert deal.name_keys == ("contact.email", "contact.phone", "contact.mobile")
     assert lead.dedupe_keys == ("email", "phone", "mobile")
     assert deal.dedupe_keys == ("contact.email", "contact.phone", "contact.mobile")
 

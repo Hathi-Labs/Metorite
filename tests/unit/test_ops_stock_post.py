@@ -42,6 +42,9 @@ M3: in ``invoke._run_logic`` drop the deadline check after the run.
 ``test_an_org_off_the_flag_gets_source_not_open_in_run_logic`` goes red.
 M5 (OPM-1e-1): in ``ops_post_stock._same_posting`` return True. The test
 ``test_a_key_with_other_lines_or_another_source_refuses`` goes red.
+M6 (OPM-1e-3, run 2026-12-04): in ``apply.run_module`` raise ``bad_input``
+with no fields. ``test_a_receipt_with_no_rate_names_the_rate_of_its_line`` and
+each case of ``test_each_bad_input_of_the_form_names_its_input`` go red.
 """
 
 from __future__ import annotations
@@ -592,6 +595,65 @@ def test_each_module_code_is_a_422_with_its_code_and_a_fixed_text() -> None:
         assert out.fail is not None and out.fail.error.status_code == 422
         assert out.fail.error.detail["code"] == code
         assert out.fail.error.detail["message"] == logic_apply._TEXTS[code]
+
+
+def _refusal_detail(body: dict[str, Any], mem: Mem) -> dict[str, Any]:
+    """The 422 body that the door sends for a refused *body* (OPM-1e-3)."""
+    async def go() -> Any:
+        return await logic_apply.run_module(
+            None, module=ops.MODULE, body=body, package_id="p", viewer=Viewer("a@ops.test"),
+            store=_MemStore(mem))
+
+    with pytest.raises(logic_apply.LogicRefused) as err:
+        asyncio.run(go())
+    out = invoke._Outcome(action="post_stock")
+    invoke._logic_refused(out, err.value)
+    assert out.fail is not None and out.fail.error.status_code == 422
+    detail = out.fail.error.detail
+    assert detail["code"] == "bad_input"
+    return detail
+
+
+def test_a_receipt_with_no_rate_names_the_rate_of_its_line() -> None:
+    """OPM-1e-3. Mutation M6: raise a plain ValueError in ``PostInput._fits`` for
+    the rate. The field list goes empty, and this test goes red."""
+    mem, (item,), (loc, _) = _world()
+    good = {"item": item, "location": loc, "qty": 1, "rate": _rate(100)}
+    detail = _refusal_detail({"kind": "receipt", "lines": [
+        good, {"item": item, "location": loc, "qty": 2}]}, mem)
+    text = "This line brings stock in, so it needs a rate. Enter the rate."
+    assert detail["fieldErrors"] == [{"field": "lines.1.rate", "message": text}]
+    assert detail["message"] == f"Line 2: {text}"
+    assert detail["message"] != logic_apply._TEXTS["bad_input"]
+
+
+@pytest.mark.parametrize("body,field", [
+    ({"kind": "transfer", "lines": [{"qty": 1, "to_location": "SAME"}]}, "lines.0.to_location"),
+    ({"kind": "receipt", "lines": [{"qty": "1.2345", "rate": _rate(1)}]}, "lines.0.qty"),
+    ({"kind": "receipt", "source": "s" * 201, "lines": [{"qty": 1, "rate": _rate(1)}]},
+     "source"),
+    ({"kind": "receipt", "lines": [{"qty": 1, "rate": {"minor": 1, "currency": "USD"}}]},
+     "lines.0.rate"),
+    ({"kind": "adjustment", "lines": [{"qty": 1, "direction": "out", "rate": _rate(1)}]},
+     "lines.0.rate"),
+    ({"kind": "adjustment", "lines": [{"qty": 1}]}, "lines.0.direction"),
+    ({"kind": "transfer", "lines": [{"qty": 1}]}, "lines.0.to_location"),
+    ({"kind": "issue", "lines": [{"qty": 1, "rate": _rate(1)}]}, "lines.0.rate"),
+    ({"kind": "receipt", "lines": []}, "lines"),
+    ({"kind": "reversal"}, "reverses"),
+], ids=["same-location", "four-places", "long-source", "usd", "rate-on-adjust-out",
+        "no-direction", "no-to", "rate-on-issue", "no-lines", "no-reverses"])
+def test_each_bad_input_of_the_form_names_its_input(body: dict[str, Any], field: str) -> None:
+    """OPM-1e-3. Each case that sent the one fixed sentence now names its input. The
+    text is fixed and never holds a value of the body."""
+    mem, (item,), (loc, _) = _world()
+    lines = [{"item": item, "location": loc, **{k: (loc if v == "SAME" else v)
+                                                for k, v in ln.items()}}
+             for ln in body.get("lines", [])]
+    detail = _refusal_detail({**body, **({"lines": lines} if "lines" in body else {})}, mem)
+    assert [e["field"] for e in detail["fieldErrors"]] == [field]
+    for value in (item, loc, "1.2345", "s" * 201, "USD"):
+        assert value not in str(detail)
 
 
 def test_the_module_is_registered_with_its_lock_and_flag() -> None:
