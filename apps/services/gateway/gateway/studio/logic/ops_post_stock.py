@@ -15,6 +15,8 @@ arithmetic, with no I/O.
 1. The input model checks the shape. Each refusal of it is ``bad_input``: a
    qty of 0 or less, a receipt with no rate, a currency other than INR, an
    adjustment with no ``direction``, a transfer with no ``to_location``.
+   OPM-1e-3: ``PostInput._fits`` raises ``InputProblem``, so the refusal names
+   the input of the line and gives the next step.
 2. ``reader.get`` reads each item and each location by id. A missing item is
    ``unknown_item`` and a missing location ``unknown_location``. A location
    whose kind is not ``own`` is ``location_kind``: v1 posts at own locations only.
@@ -72,6 +74,7 @@ from gateway.studio.logic import (
     REVERSAL_BLOCKED,
     UNKNOWN_ITEM,
     UNKNOWN_LOCATION,
+    InputProblem,
     LogicModule,
     ModuleRefused,
     ModuleResult,
@@ -136,28 +139,55 @@ class PostInput(BaseModel):
 
     @model_validator(mode="after")
     def _fits(self) -> PostInput:
+        """OPM-1e-3: each refusal names its input and gives the next step."""
         if self.kind == "reversal":
-            if self.reverses is None or self.lines:
-                raise ValueError("A reversal takes reverses and no lines.")
+            if self.reverses is None:
+                raise InputProblem(("reverses",), "A reversal needs the posting that it reverses.")
+            if self.lines:
+                raise InputProblem(("lines",), "A reversal takes no lines. Remove the lines.")
             if self.key is not None:
-                raise ValueError("A reversal takes no key.")
+                raise InputProblem(("key",), "A reversal takes no key. Send it with no key.")
             return self
-        if self.reverses is not None or not self.lines:
-            raise ValueError("A posting takes at least one line and no reverses.")
-        for line in self.lines:
-            adjustment = self.kind == "adjustment"
-            inward = self.kind in sm.IN_KINDS or (adjustment and line.direction == "in")
-            if adjustment != (line.direction is not None):
-                raise ValueError("Only an adjustment takes a direction, and it needs one.")
-            if inward != (line.rate is not None):
-                raise ValueError("Each inward line takes a rate, and no other line does.")
-            if (self.kind == "transfer") != (line.to_location is not None):
-                raise ValueError("Only a transfer takes to_location, and it needs one.")
-            if line.to_location == line.location:
-                raise ValueError("A transfer goes to another location.")
-            if line.serial is not None:
-                raise ValueError("Serial numbers post from a later slice.")
+        if self.reverses is not None:
+            raise InputProblem(("reverses",), "Only a reversal names a posting to reverse. "
+                                              "Remove it.")
+        if not self.lines:
+            raise InputProblem(("lines",), "A posting needs at least one line. Add a line.")
+        for i, line in enumerate(self.lines):
+            _check_line(self.kind, i, line)
         return self
+
+
+def _check_line(kind: str, i: int, line: PostLine) -> None:
+    """OPM-1e-3: raise ``InputProblem`` for the first input of line *i* that does
+    not fit the posting *kind*. The path names the input of the line."""
+    adjustment = kind == "adjustment"
+    inward = kind in sm.IN_KINDS or (adjustment and line.direction == "in")
+    if adjustment and line.direction is None:
+        raise InputProblem(("lines", i, "direction"),
+                           "An adjustment line needs a direction. Choose in or out.")
+    if not adjustment and line.direction is not None:
+        raise InputProblem(("lines", i, "direction"),
+                           "Only an adjustment line takes a direction. Clear it.")
+    if inward and line.rate is None:
+        raise InputProblem(("lines", i, "rate"),
+                           "This line brings stock in, so it needs a rate. Enter the rate.")
+    if not inward and line.rate is not None:
+        raise InputProblem(("lines", i, "rate"),
+                           "This line takes stock out, so it takes no rate. Clear the rate.")
+    if kind == "transfer" and line.to_location is None:
+        raise InputProblem(("lines", i, "to_location"),
+                           "A transfer line needs a location to move the stock to.")
+    if kind != "transfer" and line.to_location is not None:
+        raise InputProblem(("lines", i, "to_location"),
+                           "Only a transfer line takes a location to move to. Clear it.")
+    if line.to_location == line.location:
+        raise InputProblem(("lines", i, "to_location"),
+                           "A transfer moves stock to another location. "
+                           "Choose a different location.")
+    if line.serial is not None:
+        raise InputProblem(("lines", i, "serial"),
+                           "Serial numbers do not post yet. Clear the serial number.")
 
 
 def _id(value: uuid.UUID | str) -> str:

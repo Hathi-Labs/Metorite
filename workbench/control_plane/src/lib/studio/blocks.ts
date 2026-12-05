@@ -357,7 +357,7 @@ export function tableBlock(
         // The record link of a row (STU-AF5): the grid appends the id of the record.
         ...(opts?.openBase ? { openBase: opts.openBase } : {}),
         ...(opts?.editable ? { editable: true, computed: [...(opts.computed ?? [])] } : {}),
-        ...(opts?.rowActions?.length ? { rowActions: opts.rowActions.map((a) => ({ ...a, args: { ...a.args }, fixed: { ...a.fixed } })) } : {}),
+        ...(opts?.rowActions?.length ? { rowActions: opts.rowActions.map((a) => ({ ...a, args: { ...a.args }, fixed: { ...a.fixed }, ...(a.subject ? { subject: { ...a.subject } } : {}) })) } : {}),
         ...(opts?.bulk?.length ? { bulk: opts.bulk.map((a) => ({ ...a })), ...(opts.bulkScope ? { bulkScope: opts.bulkScope } : {}) } : {}),
       },
     },

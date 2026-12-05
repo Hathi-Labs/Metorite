@@ -38,6 +38,10 @@ import { useViewMode } from "@/components/ViewModeProvider";
 import type { Connector } from "@/lib/connectors";
 
 import * as api from "../lib/api";
+import type { Connection } from "../lib/connections";
+import { cardWithApps } from "../lib/connectResult";
+import { appNames, hasUsersList, usersKey } from "../lib/usedBy";
+import { useCachedResource } from "@/lib/useCachedResource";
 import {
   API_CONNECT_LABEL,
   BOOKS_PROVIDER,
@@ -538,15 +542,26 @@ export function ConnectResultCardView({
   onNext,
   onDismiss,
   className = "mx-4 mt-3",
+  connection = null,
 }: {
   card: ResultCard;
+  /**
+   * IN-10c: the row that the connect made. With it, the card reads what uses
+   * the connection and lists the apps. Without it, or with the route dark, a
+   * mailbox row or a failed read, the card stays as it was made.
+   */
+  connection?: Pick<Connection, "id" | "kind"> | null;
   onNext: (href: string) => void;
   /** Absent in a panel that closes by itself: then no close button draws. */
   onDismiss?: () => void;
   /** The outer spacing. The console view uses the default. */
   className?: string;
 }) {
-  const view = resultCardView(card);
+  const usersId = connection && hasUsersList(connection) ? connection.id : null;
+  const users = useCachedResource(usersId ? usersKey(usersId) : null, () =>
+    api.getConnectionUsers(usersId ?? ""),
+  );
+  const view = resultCardView(cardWithApps(card, appNames(users.data)));
   return (
     <section
       role="status"
@@ -609,7 +624,14 @@ export function UsedBySection({ usedBy }: { usedBy: UsedBy }) {
  * the gateway status decides: a link that names a return does nothing for an
  * org that the flag does not hold, because the status route is then 404.
  */
-export function ApiConnectReturn({ onConnected }: { onConnected: () => void }) {
+export function ApiConnectReturn({
+  onConnected,
+  rows = [],
+}: {
+  onConnected: () => void;
+  /** IN-10c: the connection list, so the card finds the row of its provider. */
+  rows?: readonly Connection[];
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -713,7 +735,12 @@ export function ApiConnectReturn({ onConnected }: { onConnected: () => void }) {
   return (
     <>
       {card ? (
-        <ConnectResultCardView card={card} onNext={(href) => router.push(href)} onDismiss={() => setCard(null)} />
+        <ConnectResultCardView
+          card={card}
+          onNext={(href) => router.push(href)}
+          onDismiss={() => setCard(null)}
+          connection={rows.find((r) => r.provider === card.provider) ?? null}
+        />
       ) : null}
       {pick ? (
         <Modal

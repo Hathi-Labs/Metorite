@@ -482,13 +482,16 @@ export default function ConnectionsView({
       {/* WS-54 GH-3: GitHub sends the browser back here after the install. */}
       <GitHubAppReturn onConnected={invalidateConnections} />
       {/* API-5: Zoho sends the browser back here after the Books consent. */}
-      <ApiConnectReturn onConnected={invalidateConnections} />
+      <ApiConnectReturn onConnected={invalidateConnections} rows={all} />
       {/* IN-9b: the card of an MCP sign-in. It is never a modal. */}
       {returnCard ? (
         <ConnectResultCardView
           card={returnCard}
           onNext={(href) => router.push(href)}
           onDismiss={() => setReturnCard(null)}
+          connection={
+            all.find((r) => r.kind === "mcp" && mcpName(r) === returnCard.provider.slice("mcp:".length)) ?? null
+          }
         />
       ) : null}
       {/* CE-10c (D96.1): the calendar connections, read-only, with a link to Calendar settings. */}
