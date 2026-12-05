@@ -58,6 +58,15 @@ export const PART_FAILED: Readonly<Record<FeedStream, string>> = {
   runs: "The workflow runs of this record did not load, so the list shows only the changes.",
 };
 
+/** The words when a later read of a stream fails and the cache still holds its rows. */
+export const PART_STALE: Readonly<Record<FeedStream, string>> = {
+  changes: "The newest changes did not load, so the list can be out of date.",
+  runs: "The newest workflow runs did not load, so the list can be out of date.",
+};
+
+export const partFailedWords = (stream: FeedStream, hasRows: boolean): string =>
+  (hasRows ? PART_STALE : PART_FAILED)[stream];
+
 /** The words of a "Load more" that failed, by the stream that it read. */
 export const MORE_FAILED: Readonly<Record<FeedStream, string>> = {
   changes: "The next changes did not load. Try again.",
@@ -184,7 +193,7 @@ export default function StudioActivity({ object, recordId, door, reads }: Studio
         noun={activityNoun(shown, allFailed)} onRetry={retry} />
       {partFailed && !loading ? (
         <div role="alert" className="flex flex-wrap items-center gap-2">
-          <p className="text-xs text-destructive">{PART_FAILED[partFailed]}</p>
+          <p className="text-xs text-destructive">{partFailedWords(partFailed, (partFailed === "changes" ? changes : runs) !== null)}</p>
           <Button variant="secondary" size="sm" onClick={retry}>Retry</Button>
         </div>
       ) : null}

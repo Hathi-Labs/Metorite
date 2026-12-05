@@ -239,6 +239,11 @@ describe("mergeFeed: the two streams and the frontier (STU-D22c-2)", () => {
     expect(onlyRuns.items.map((i) => i.key)).toEqual(["run:a"]);
     expect(mergeFeed(null, null)).toEqual({ items: [], more: null, waiting: 0 });
   });
+  it("holds back every item while an open stream has no item yet", () => {
+    const feed = mergeFeed(changes([], 5), runs([["a", "2026-11-15T10:00:00Z"]], null));
+    expect(feed.items).toEqual([]);
+    expect(feed).toMatchObject({ more: "changes", waiting: 1 });
+  });
   it("sorts a run with no start time last, as the door does", () => {
     expect(itemTime("")).toBe(Number.POSITIVE_INFINITY);
     expect(itemTime("not a time")).toBe(Number.POSITIVE_INFINITY);

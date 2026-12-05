@@ -14,7 +14,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import StudioActivity, { ActivityEntry, RunLine, activityNoun } from "@/components/studio/StudioActivity";
+import StudioActivity, { ActivityEntry, RunLine, activityNoun, partFailedWords } from "@/components/studio/StudioActivity";
 import { clearAll, put } from "@/lib/dataCache";
 import { type StudioDataDoor, sourceKey } from "@/lib/studio/dataDoor";
 import { historySource, parseHistory, parseRuns, runsSource } from "@/lib/studio/historyFeed";
@@ -110,6 +110,19 @@ describe("StudioActivity", () => {
     const empty = draw();
     expect(empty).toContain("No runs yet.");
     expect(empty).not.toContain("No changes or runs yet.");
+  });
+  it("does not say that the list hides a stream when the cache still holds its rows", () => {
+    expect(partFailedWords("changes", false)).toContain("shows only the workflow runs");
+    expect(partFailedWords("runs", false)).toContain("shows only the changes");
+    for (const stream of ["changes", "runs"] as const) {
+      expect(partFailedWords(stream, true)).toContain("can be out of date");
+      expect(partFailedWords(stream, true)).not.toContain("only");
+    }
+    expect(src).toContain('partFailedWords(partFailed, (partFailed === "changes" ? changes : runs) !== null)');
+  });
+  it("starts a read for a declared stream only", () => {
+    expect(src).toContain("reads.history ? sourceKey(door, firstChanges) : null");
+    expect(src).toContain("reads.runs ? sourceKey(door, firstRuns) : null");
   });
   it("names both reads when both fail", () => {
     seed("history", { records: [] });
