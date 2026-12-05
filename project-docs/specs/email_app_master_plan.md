@@ -19215,6 +19215,7 @@ text.
 - While `EMAIL_HISTORY_EXTEND` is off, the POST answers 404 and the PATCH behaves as it does today. With the flag on, the PATCH starts the history run and no longer restarts the first import.
 - The owner check runs first. A stranger gets 404.
 - It accepts only a start earlier than the current start (`import_since`). Another start answers 422. A row with `import_since` NULL accepts each start inside the bound.
+  - *Agent decision, 2026-12-05, task 5263 (review):* a row with `import_since` NULL holds the floor of `sync_floor` already, 180 days or its chosen window. Its current start is that floor (`import_history.current_start`). A start that is not earlier answers 422, so an extend never makes the window smaller. The bullet above no longer binds for such a row.
 - The bound is 24 months back (D-EM-56). A start before the bound answers 422.
 - Until HIST-1 lands, a start more than `CEILING_DAYS` (180) back answers 409. After HIST-1, `window_policy.window_max_days(None)` gives the bound.
 - It answers 409 for each of these: the first import is not done, the phase is `awaiting_range`, a history run is open, the mailbox is at the storage limit, or a sync holds the mailbox lock.
@@ -19224,6 +19225,7 @@ text.
 - A row with `import_since` NULL has a different old start. It is `last_synced_at` less `CATCH_UP_MARGIN`, or `now()` when the mailbox never synced. So mail that is not yet synced is not lost, and it is not history. `import_reached_at` is NULL for such a row.
 - It never writes `initial_sync_done`. It keeps the guided setup rule of §10.4.18 for a row with `import_since` NULL.
 - Then it restarts the sync loop of the mailbox.
+  - *Agent decision, 2026-12-05, task 5263 (review):* it restarts the loop only when `sync_enabled` is true. A paused mailbox stays paused, and its run starts when the member turns the sync on.
 
 **The history run.**
 
@@ -19333,28 +19335,31 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 | Each 409 case | `test_extend_refuses_a_busy_or_full_mailbox` |
 | The PATCH and the POST use one function | `test_patch_import_months_calls_the_extend_function` |
 | With the flag off, nothing changes | `test_flag_off_keeps_the_behaviour_of_today` |
-| The run never changes `initial_sync_done` | `test_history_run_keeps_initial_sync_done` (R8) |
+| The run never changes `initial_sync_done` | `test_extend_from_one_to_twelve_months_imports_the_older_mail_once` (R8) |
 | Newest first from the old start, and a resume | `test_history_run_reads_newest_first_and_resumes` |
 | Stop wins over a batch in flight | `test_stop_is_not_overwritten_by_a_batch` (R8) |
 | The limit ends the run without the phase `limit` | `test_history_run_ends_at_the_storage_limit` |
 | The one UPDATE of the extend act, `history_before` takes the later value, and `history_set_at` only when NULL | `test_extend_writes_one_update_and_keeps_history_marks` (R8) |
-| Remove, then extend: connect with a start of 1 June, extend, remove mail before 1 September, extend again. The returned mail is history | `test_mail_returned_after_removal_is_history` (R8) |
+| Remove, then extend: connect with a start of 1 June, extend, remove mail before 1 September, extend again. The returned mail is history | `test_extend_writes_one_update_and_keeps_history_marks` (R8) |
 | A row with `import_since` NULL takes the last sync less the margin, or `now()` when never synced. Unsynced mail lands and is not history | `test_extend_of_a_row_with_no_start` (R8) |
 | The extend act restarts the sync loop | `test_extend_restarts_the_sync_loop` |
 | New mail syncs between shares | `test_new_mail_syncs_between_history_shares` |
 | No calendar invite and no label learner | `test_history_run_marks_no_invite_and_learns_no_label` |
 | A Resync writes no progress in the phase `history` | `test_resync_writes_no_progress_during_history` (R8) |
 | A removal writes `done` and ends the run | `test_removal_ends_the_history_run` (R8) |
-| One predicate, with no second copy | `test_history_predicate_has_one_owner` |
+| One predicate, with no second copy. No code in `apps/` or `packages/` names `history_before` or `history_set_at` outside its five owners | `test_history_predicate_has_one_owner` and `test_the_fence_sees_a_copy_that_names_only_history_before` |
+| A paused mailbox stays paused after an extend | `test_a_paused_mailbox_stays_paused_after_an_extend` (both files) |
+| An extend never makes the window smaller | `test_extend_never_shrinks_a_row_with_no_start` and `test_an_extend_never_shrinks_a_row_with_no_start` (R8) |
+| A row that changed under the lock gets the answer of its case | `test_a_row_that_changed_under_the_lock_names_the_case` |
 | The predicate itself | `test_history_sql_marks_only_later_arrivals_below_the_mark` (R8) |
 | The sweep inserts nothing below `history_before` | `test_sweep_floor_stops_at_history_before` (R8) |
-| A purge Resync keeps the mark | `test_purge_resync_rows_stay_history` (R8) |
-| The automatic rules run skips history, with an older rule | `test_auto_rules_skip_history` (R8) |
+| A purge Resync keeps the mark | `test_history_sql_marks_only_later_arrivals_below_the_mark` (R8) |
+| The automatic rules run skips history, with an older rule | `test_history_sql_marks_only_later_arrivals_below_the_mark` (R8) |
 | Reply Zero asks no model for history | `test_reply_zero_skips_history` (R8) |
-| The automatic cleanup skips history, and the member sweep reaches it | `test_cleanup_skips_history_unless_member_starts` (R8) |
-| Auto-archive skips history | `test_auto_archive_skips_history` (R8) |
-| The automatic sender categories leave history out | `test_sender_categories_skip_history` (R8) |
-| Process past reaches history | `test_process_past_reaches_history` (R8) |
+| The automatic cleanup skips history, and the member sweep reaches it | `test_cleanup_skips_history_unless_member_starts` (R8), HIST-2b, not built |
+| Auto-archive skips history | `test_auto_archive_skips_history` (R8), HIST-2b, not built |
+| The automatic sender categories leave history out | `test_sender_categories_skip_history` (R8), HIST-2b, not built |
+| Process past reaches history | `test_process_past_reaches_history` (R8), HIST-2b, not built |
 | The Insights job skips history | `test_insights_skips_mail_before_history`, in the PR of EM-T14b-2 |
 | IMAP imports no Drafts | `tests/unit/test_email_imap_import.py` (task 5287 changes it) |
 | One dialog for both doors, one estimate | `workbench/control_plane/src/app/email/lib/mailHistory.test.ts` (HIST-3) |

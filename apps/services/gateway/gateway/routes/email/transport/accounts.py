@@ -1283,7 +1283,8 @@ async def update_account(
     # reads. A restart cancels a sync in flight, so a rename, a colour, the
     # guided setup or "Keep separate" does not restart it (EM-T8b, EM-T8g-1;
     # before, a rename did).
-    if extended or (updates.sync_enabled is None and months is None):
+    # The extend restarted the loop itself, when the sync is on (HIST-2).
+    if updates.sync_enabled is None and (months is None or extended):
         return model
     if months is not None:
         _log.info("email.import_range.set", account_id=account_id, months=months)

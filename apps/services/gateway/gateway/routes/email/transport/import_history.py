@@ -34,11 +34,11 @@ Fences: ``tests/unit/test_email_history_extend.py`` and
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, NoReturn
 
 from acb_auth import UserContext, get_current_user
 from email_ingestion import window_policy
-from email_ingestion.import_window import DAYS_PER_MONTH, MAX_WINDOW_DAYS
+from email_ingestion.import_window import DAYS_PER_MONTH, MAX_WINDOW_DAYS, sync_floor
 from email_ingestion.storage import at_limit
 from fastapi import Depends, HTTPException
 from gateway.routes.email.account_ref import resolve_account_filter
@@ -66,6 +66,7 @@ NOT_READY_DETAIL = "The first import of this mailbox is not done yet."
 OPEN_RUN_DETAIL = "Older mail is still coming in. Stop it first."
 FULL_DETAIL = "This mailbox is at its storage limit. Remove older mail first."
 NO_RUN_DETAIL = "No import of older mail is running."
+CHANGED_DETAIL = "The mailbox changed while it was busy. Try again."
 
 
 class ExtendRequest(BaseModel):
@@ -112,14 +113,25 @@ def _check_bound(start: datetime, now: datetime) -> None:
         raise HTTPException(status_code=409, detail=NOT_YET_DETAIL)
 
 
-def _check_state(row: Any, start: datetime) -> None:
+def current_start(row: Any, now: datetime) -> datetime:
+    """The start of the mail that the mailbox holds today: ``import_since``,
+    or for a row with ``import_since`` NULL the floor of its sync
+    (``sync_floor``, 180 days or the chosen window). An extend must start
+    earlier than this, so it never makes the window smaller (agent decision
+    2026-12-05, task 5263, review)."""
+    if row.import_since is not None:
+        return row.import_since
+    return sync_floor(since=None, import_since=None, now=now,
+                      max_days=window_policy.window_max_days(row))
+
+
+def _check_state(row: Any, start: datetime, now: datetime) -> None:
     """The refusals that read the account row (§14.4.5b).
 
     The phase ``limit`` is a first import that the storage limit stopped, and
     ``awaiting_range`` waits for the confirm of EM-S6. Both count as a first
     import that is not done. ``history`` is a run that is open."""
-    current = row.import_since
-    if current is not None and start >= current:
+    if start >= current_start(row, now):
         raise HTTPException(status_code=422, detail=NOT_EARLIER_DETAIL)
     if not row.initial_sync_done or row.import_phase in ("awaiting_range", "limit"):
         raise HTTPException(status_code=409, detail=NOT_READY_DETAIL)
@@ -166,7 +178,8 @@ _RETURNING = (
 )
 
 _OWNED_SQL = (
-    "SELECT id, import_since, initial_sync_done, import_phase, stored_bytes "
+    "SELECT id, import_since, initial_sync_done, import_phase, stored_bytes, "
+    "window_chosen_at, sync_enabled "
     "FROM email_accounts WHERE id = :id AND "
 )
 
@@ -208,7 +221,7 @@ async def extend_window(
     now = datetime.now(UTC)
     start = _start_of(months, since, now)
     _check_bound(start, now)
-    _check_state(row, start)
+    _check_state(row, start, now)
 
     try:
         # The lock first, with no session open, so no session waits for it.
@@ -218,16 +231,31 @@ async def extend_window(
                 text(_EXTEND_SQL + pred + _RETURNING),
                 {**params, "start": start, "margin": CATCH_UP_MARGIN},
             )).fetchone()
+            again = None if done is not None else (await db.execute(
+                text(_OWNED_SQL + pred), params)).fetchone()
     except MailboxBusy:
         _log.info("email.history.extend_busy", account_id=account_id)
         raise HTTPException(status_code=409, detail=REMOVAL_BUSY_DETAIL) from None
     if done is None:
-        # The row changed between the read and the lock.
-        raise HTTPException(status_code=409, detail=OPEN_RUN_DETAIL)
+        _refuse_changed(again, start, now)
     _log.info("email.history.extended", account_id=account_id,
               days=(now - start).days)
-    await _restart(account_id, organization_id)
+    # A paused mailbox stays paused. Its history run starts when the member
+    # turns the sync on again (review, 2026-12-05).
+    if row.sync_enabled:
+        await _restart(account_id, organization_id)
     return _state(done)
+
+
+def _refuse_changed(row: Any, start: datetime, now: datetime) -> NoReturn:
+    """The answer when the guarded UPDATE found no row: the row changed
+    between the read and the lock. The checks run again on the new row, so
+    the answer names the real case, such as an open run or a start that a
+    removal moved. Else a neutral 409."""
+    if row is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    _check_state(row, start, now)
+    raise HTTPException(status_code=409, detail=CHANGED_DETAIL)
 
 
 async def _restart(account_id: str, organization_id: str | None) -> None:

@@ -196,7 +196,8 @@ class _Mailbox:
         raise RuntimeError("no body backfill here")
 
 
-async def _sync(m: SimpleNamespace, monkeypatch, provider: _Mailbox) -> dict:
+async def _sync(m: SimpleNamespace, monkeypatch, provider: _Mailbox,
+                **kw: Any) -> dict:
     from acb_llm import key_store
 
     monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())
@@ -204,7 +205,7 @@ async def _sync(m: SimpleNamespace, monkeypatch, provider: _Mailbox) -> dict:
     token = clear_tenant()
     try:
         async with tenant_engine_scope(_dsn(m.p)):
-            res = await sched._sync_account(m.aid, organization_id=m.org)
+            res = await sched._sync_account(m.aid, organization_id=m.org, **kw)
     finally:
         release_tenant(token)
     assert "error" not in res, res
@@ -431,7 +432,8 @@ async def test_extend_writes_one_update_and_keeps_history_marks(
         set_at = row.history_set_at
         assert _near(set_at, _now())
 
-        # test_removal_ends_the_history_run, then remove and extend again.
+        # A removal ends the run (test_removal_ends_the_history_run), then
+        # an extend again.
         async with _as_member(m), core._tenant_session() as db:
             await storage.advance_import_since(db, m.aid, _ago(10))
         row = _row(m)
@@ -465,19 +467,116 @@ async def test_extend_of_a_row_with_no_start(
         c.execute(text("UPDATE email_accounts SET created_at = :at "
                        "WHERE id = CAST(:a AS uuid)"), {"a": m.aid, "at": connected})
     try:
-        await _extend(m, months=2)
+        await _extend(m, months=12)
         row = _row(m)
         # The catch-up watermark of the sweep: the last sync less the
         # margin, else the connect.
         want = connected if synced is None else synced - sched.CATCH_UP_MARGIN
         assert _near(row.history_before, want)
         assert row.import_reached_at is None and row.onboarding_done_at is not None
-        assert _near(row.import_since, _ago(60))
+        assert _near(row.import_since, _ago(12 * DAYS_PER_MONTH))
         # Unsynced mail that lands now is not history.
         _seed(m, "unsynced", _now() - timedelta(minutes=30))
         assert await _ids(m, "AND " + import_window.history_sql("em")) == set()
         # Stop with no point reached gives the row no start again.
         assert (await _stop(m)).import_since is None
         assert _row(m).history_before == row.history_before
+    finally:
+        _drop(m)
+
+
+async def test_an_extend_never_shrinks_a_row_with_no_start(
+        promoted, app_engine):  # noqa: F811
+    """Review item 5: a row with ``import_since`` NULL holds 180 days. An
+    extend to 1 month answers 422 and writes nothing."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=None, synced=_ago(0.01))
+    try:
+        before = _row(m)
+        for months in (1, 6):
+            with pytest.raises(HTTPException) as caught:
+                await _extend(m, months=months)
+            assert caught.value.status_code == 422
+        assert _row(m) == before
+    finally:
+        _drop(m)
+
+
+async def test_a_paused_mailbox_stays_paused_after_an_extend(
+        promoted, app_engine, _env):  # noqa: F811
+    """Review item 4: the extend restarts no sync loop of a paused mailbox."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    try:
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_accounts SET sync_enabled = false "
+                           "WHERE id = CAST(:a AS uuid)"), {"a": m.aid})
+        assert (await _extend(m, months=3)).import_phase == "history"
+        assert _env == [], "no loop started"
+        with m.admin.connect() as c:
+            assert c.execute(text(
+                "SELECT sync_enabled FROM email_accounts WHERE id = "
+                "CAST(:a AS uuid)"), {"a": m.aid}).scalar_one() is False
+    finally:
+        _drop(m)
+
+
+async def test_removal_ends_the_history_run(
+        promoted, app_engine):  # noqa: F811
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b)
+    try:
+        await _extend(m, months=3)
+        async with _as_member(m), core._tenant_session() as db:
+            await storage.advance_import_since(db, m.aid, _ago(10))
+        row = _row(m)
+        assert row.import_phase == "done" and _near(row.import_since, _ago(10))
+    finally:
+        _drop(m)
+
+
+async def test_resync_writes_no_progress_during_history(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """A Resync (a deep sync of a member act) in the phase ``history`` reads
+    to ``import_since`` and writes no progress of the run."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    try:
+        await _extend(m, months=6)
+        before = _row(m)
+        box = _Mailbox({"new": _ago(0.01), "old": _ago(100)})
+        await _sync(m, monkeypatch, box, deep=True)
+        after = _row(m)
+        assert (after.import_phase, after.import_count, after.import_reached_at,
+                after.initial_sync_done) == ("history", 0,
+                                             before.import_reached_at, True)
+        assert set(_stored(m)) == {"new", "old"}
+        assert box.calls[0][0] == "import" and box.calls[0][2] is None
+    finally:
+        _drop(m)
+
+
+async def test_reply_zero_skips_history(promoted, app_engine):  # noqa: F811
+    """The Reply Zero backfill selects a new thread and leaves out a thread
+    whose latest message is history, also with a rule older than the mark
+    (replyzero ``_backfill_candidates_sql``)."""
+    from gateway.routes.email.automation import replyzero
+
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b)
+    try:
+        with m.admin.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_rules (account_id, name, enabled, created_at, "
+                "organization_id) VALUES (CAST(:a AS uuid), 'r', true, :at, "
+                "CAST(:o AS uuid))"), {"a": m.aid, "at": _ago(400), "o": m.org})
+        _seed(m, "held", _ago(60))  # stored before the first extend
+        await _extend(m, months=3)
+        _seed(m, "hist", _ago(50))
+        _seed(m, "new", _ago(0.01))
+        async with _as_member(m), core._tenant_session() as db:
+            rows = (await db.execute(text(replyzero._backfill_candidates_sql()),
+                                     {"aid": m.aid})).fetchall()
+        assert {r.thread_id for r in rows} == {"t-held", "t-new"}
     finally:
         _drop(m)

@@ -68,7 +68,8 @@ def history_flag(monkeypatch: pytest.MonkeyPatch):
 
 def _owned(**over: Any) -> SimpleNamespace:
     row = {"import_since": _now() - timedelta(days=30), "initial_sync_done": True,
-           "import_phase": "done", "stored_bytes": 0}
+           "import_phase": "done", "stored_bytes": 0, "window_chosen_at": None,
+           "sync_enabled": True}
     row.update(over)
     return SimpleNamespace(**row)
 
@@ -78,11 +79,22 @@ def test_extend_refuses_a_start_that_is_not_earlier(days: int) -> None:
     row = _owned()
     start = row.import_since + timedelta(days=days)
     with pytest.raises(HTTPException) as caught:
-        import_history._check_state(row, start)
+        import_history._check_state(row, start, _now())
     assert caught.value.status_code == 422
-    import_history._check_state(row, row.import_since - timedelta(days=1))
-    # A row with no start takes each start inside the bound.
-    import_history._check_state(_owned(import_since=None), _now())
+    import_history._check_state(row, row.import_since - timedelta(days=1), _now())
+
+
+@pytest.mark.parametrize("days", [30, 120, CEILING_DAYS])
+def test_extend_never_shrinks_a_row_with_no_start(days: int) -> None:
+    """A row with ``import_since`` NULL holds 180 days already (``sync_floor``
+    with no start). A start inside that floor answers 422 (review item 5)."""
+    now = _now()
+    row = _owned(import_since=None)
+    with pytest.raises(HTTPException) as caught:
+        import_history._check_state(row, now - timedelta(days=days), now)
+    assert caught.value.status_code == 422
+    import_history._check_state(row, now - timedelta(days=CEILING_DAYS + 1), now)
+    assert import_history.current_start(row, now) == now - timedelta(days=CEILING_DAYS)
 
 
 def test_extend_binds_the_window(monkeypatch) -> None:
@@ -123,7 +135,7 @@ def test_a_start_in_the_future_is_refused() -> None:
 def test_extend_refuses_a_busy_or_full_mailbox(over) -> None:
     row = _owned(**over)
     with pytest.raises(HTTPException) as caught:
-        import_history._check_state(row, row.import_since - timedelta(days=30))
+        import_history._check_state(row, row.import_since - timedelta(days=30), _now())
     assert caught.value.status_code == 409
 
 
@@ -211,15 +223,13 @@ async def test_flag_off_keeps_the_behaviour_of_today(monkeypatch, history_flag) 
     assert [c for c in provider.calls if c.get("import")] == []
 
 
-async def test_extend_restarts_the_sync_loop(monkeypatch, history_flag) -> None:
-    row = _owned()
-    done = SimpleNamespace(id=AID, import_since=_now(), import_phase="history",
-                           import_reached_at=row.import_since, import_count=0)
-    answers = iter([row, done])
+def _extend_db(monkeypatch, answers: list[Any]) -> list[tuple[str, str | None]]:
+    """A session that answers each read in turn, and a recorded restart."""
+    it = iter(answers)
 
     class _Db:
         async def execute(self, *_a, **_k):
-            got = next(answers)
+            got = next(it)
             return SimpleNamespace(fetchone=lambda: got)
 
     @asynccontextmanager
@@ -233,10 +243,48 @@ async def test_extend_restarts_the_sync_loop(monkeypatch, history_flag) -> None:
 
     monkeypatch.setattr(import_history, "_tenant_session", _session)
     monkeypatch.setattr(sched, "refresh_account_sync", _refresh)
+    return restarted
+
+
+def _written(row: SimpleNamespace) -> SimpleNamespace:
+    return SimpleNamespace(id=AID, import_since=_now(), import_phase="history",
+                           import_reached_at=row.import_since, import_count=0)
+
+
+async def test_extend_restarts_the_sync_loop(monkeypatch, history_flag) -> None:
+    row = _owned()
+    restarted = _extend_db(monkeypatch, [row, _written(row)])
     state = await import_history.extend_window(
         AID, ME.email, ME.organization_id, months=3)
     assert state.import_phase == "history"
     assert restarted == [(AID, ME.organization_id)]
+
+
+async def test_a_paused_mailbox_stays_paused_after_an_extend(
+        monkeypatch, history_flag) -> None:
+    row = _owned(sync_enabled=False)
+    restarted = _extend_db(monkeypatch, [row, _written(row)])
+    await import_history.extend_window(AID, ME.email, ME.organization_id, months=3)
+    assert restarted == [], "an extend never starts a paused mailbox"
+
+
+@pytest.mark.parametrize(("again", "status", "detail"), [
+    ({"import_phase": "history"}, 409, import_history.OPEN_RUN_DETAIL),
+    # Another extend moved the start earlier than this one.
+    ({"import_since": _now() - timedelta(days=120)}, 422,
+     import_history.NOT_EARLIER_DETAIL),
+    ({}, 409, import_history.CHANGED_DETAIL),
+])
+async def test_a_row_that_changed_under_the_lock_names_the_case(
+        monkeypatch, history_flag, again, status, detail) -> None:
+    """Review item 6: the guarded UPDATE found no row. The answer comes from
+    the checks on the row as it is now."""
+    restarted = _extend_db(monkeypatch, [_owned(), None, _owned(**again)])
+    with pytest.raises(HTTPException) as caught:
+        await import_history.extend_window(
+            AID, ME.email, ME.organization_id, months=3)
+    assert (caught.value.status_code, caught.value.detail) == (status, detail)
+    assert restarted == []
 
 
 # ── 3. The history run (each provider) ──────────────────────────────────────
@@ -444,18 +492,76 @@ async def test_history_run_marks_no_invite_and_learns_no_label(monkeypatch) -> N
 # ── 5. One predicate, and the migration ─────────────────────────────────────
 
 
+#: The only code that may name ``history_before`` or ``history_set_at``:
+#: (file, top-level definition). Comments and docstrings do not count.
+_HISTORY_COLUMN_OWNERS = {
+    ("apps/services/email_ingestion/email_ingestion/import_window.py", "history_sql"),
+    ("apps/services/email_ingestion/email_ingestion/import_window.py", "sweep_floor"),
+    ("apps/services/email_ingestion/email_ingestion/scheduler.py", "_ACCOUNT_ROW"),
+    ("apps/services/email_ingestion/email_ingestion/scheduler.py", "_sync_cycle"),
+    ("apps/services/gateway/gateway/routes/email/transport/import_history.py",
+     "_EXTEND_SQL"),
+}
+_HISTORY_COLUMNS = ("history_before", "history_set_at")
+
+
+def _top_name(node: ast.stmt) -> str:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name
+    targets = (node.targets if isinstance(node, ast.Assign)
+               else [node.target] if isinstance(node, ast.AnnAssign) else [])
+    names = [t.id for t in targets if isinstance(t, ast.Name)]
+    return names[0] if names else f"<line {node.lineno}>"
+
+
+def history_column_sites(path: Path) -> set[tuple[str, str]]:
+    """Each (file, top-level definition) whose code names a history column.
+    A docstring, a bare string statement and a comment are not code."""
+    text_ = path.read_text(encoding="utf-8")
+    if not any(c in text_ for c in _HISTORY_COLUMNS):
+        return set()
+    tree = ast.parse(text_)
+    skip = {id(n.value) for n in ast.walk(tree)
+            if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    rel = str(path.relative_to(REPO))
+    sites: set[tuple[str, str]] = set()
+    for top in tree.body:
+        for n in ast.walk(top):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str):
+                word = id(n) not in skip and n.value
+            elif isinstance(n, ast.Name):
+                word = n.id
+            elif isinstance(n, ast.Attribute):
+                word = n.attr
+            elif isinstance(n, ast.arg):
+                word = n.arg
+            else:
+                continue
+            if word and any(c in word for c in _HISTORY_COLUMNS):
+                sites.add((rel, _top_name(top)))
+    return sites
+
+
+def _all_history_column_sites() -> set[tuple[str, str]]:
+    sites: set[tuple[str, str]] = set()
+    for root in (REPO / "apps", REPO / "packages"):
+        for p in root.rglob("*.py"):
+            parts = set(p.relative_to(REPO).parts)
+            if parts & {"tests", "node_modules", ".venv", "__pycache__"}:
+                continue
+            sites |= history_column_sites(p)
+    return sites
+
+
 def test_history_predicate_has_one_owner() -> None:
-    """Only ``import_window.history_sql`` holds the predicate. Each consumer
-    calls it, and no other source reads ``history_set_at``."""
-    roots = [REPO / "apps/services/email_ingestion/email_ingestion",
-             REPO / "apps/services/gateway/gateway"]
-    readers = sorted({str(p.relative_to(REPO)) for root in roots
-                      for p in root.rglob("*.py")
-                      if "history_set_at" in p.read_text(encoding="utf-8")})
-    assert readers == [
-        "apps/services/email_ingestion/email_ingestion/import_window.py",
-        "apps/services/gateway/gateway/routes/email/transport/import_history.py",
-    ], readers
+    """Only ``import_window.history_sql`` holds the predicate (§14.4.5b).
+
+    No code in ``apps/`` or ``packages/`` names ``history_before`` or
+    ``history_set_at``, except the predicate, ``sweep_floor``, the row read
+    and the sweep call of the scheduler, and the one write of the extend.
+    Each consumer calls ``history_sql``."""
+    sites = _all_history_column_sites()
+    assert sites == _HISTORY_COLUMN_OWNERS, sorted(sites ^ _HISTORY_COLUMN_OWNERS)
     pred = import_window.history_sql("em")
     assert "em.received_at < hist_ea.history_before" in pred
     assert "em.created_at >= hist_ea.history_set_at" in pred
@@ -464,6 +570,20 @@ def test_history_predicate_has_one_owner() -> None:
     automation = REPO / "apps/services/gateway/gateway/routes/email/automation"
     for name, alias in (("runner.py", "em"), ("replyzero.py", "l")):
         assert f'history_sql("{alias}")' in (automation / name).read_text(encoding="utf-8")
+
+
+def test_the_fence_sees_a_copy_that_names_only_history_before(tmp_path) -> None:
+    """A copy of half the predicate, in code, is a site. A comment and a
+    docstring are not."""
+    probe = REPO / "apps" / f"_hist2_probe_{tmp_path.name}.py"
+    probe.write_text(
+        '"""Names history_before in a docstring."""\n'
+        "# history_before in a comment\n"
+        'COPY = "em.received_at < ea.history_before"\n', encoding="utf-8")
+    try:
+        assert history_column_sites(probe) == {(str(probe.relative_to(REPO)), "COPY")}
+    finally:
+        probe.unlink()
 
 
 def _history_migration() -> Path:
