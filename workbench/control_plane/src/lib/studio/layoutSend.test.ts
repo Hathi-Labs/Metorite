@@ -16,11 +16,13 @@
  * Mutation 10: let firstPagePackage take any key. "another page sends nothing" turns red.
  * Mutation 11: send from a frame (drop `window.top !== window`), or drop the span or its prop.
  *   "the component" turns red.
+ * Mutation 12: give `hash: null` in the resolve of openFrame. "openFrame gives the hash" turns red.
+ * Mutation 13: count `body.length` and not the bytes. "counts bytes, not characters" turns red.
  */
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { DRAFT_HASH_ATTR, frameHash, probeAndSend, type ProbeRun } from "./layoutProbe";
+import { DRAFT_HASH_ATTR, frameHash, openFrame, probeAndSend, type ProbeRun } from "./layoutProbe";
 import {
   capReport, MAX_EMPTY_STATES, MAX_FIRST_TEXT_CHARS, MAX_REPORT_BODY_BYTES, type LayoutReport, type Measure,
   type ViewportReport,
@@ -149,6 +151,27 @@ describe("the send of the layout report", () => {
   });
 });
 
+describe("openFrame", () => {
+  it("openFrame gives the hash of the draft that the frame drew", async () => {
+    const body = { textContent: "Plant 4 visit" };
+    const doc = {
+      querySelector: (s: string) => (s === `[${DRAFT_HASH_ATTR}]` ? { getAttribute: () => HASH }
+        : s === "[data-page-scroller]" ? body : null),
+    };
+    const frame = { style: {}, setAttribute: () => {}, remove: () => {}, contentDocument: doc };
+    vi.useFakeTimers();
+    vi.stubGlobal("document", { createElement: () => frame, body: { appendChild: () => {} } });
+    try {
+      const opened = openFrame(390, false, HREF);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect((await opened).hash).toBe(HASH);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("the draft hash of getPackage", () => {
   const answer = (pkg: Record<string, unknown>) => (async () => ({
     ok: true, status: 200, json: async () => ({ package: { name: "Visits", manifest: {}, ...pkg }, objects: [] }),
@@ -188,6 +211,18 @@ describe("the caps", () => {
     for (const v of [big.mobile_390, big.desktop]) v.empty_states.forEach((e) => { e.view_id = "v".repeat(300); });
     const net = fetchStub();
     expect(await sendLayoutReport(PKG, HASH, big, net.impl)).toBe("skipped");
+    expect(net.calls).toEqual([]);
+  });
+
+  it("counts bytes, not characters, at the body cap", async () => {
+    const wide = report(40);
+    for (const v of [wide.mobile_390, wide.desktop]) v.empty_states.forEach((e) => { e.view_id = "\u00e9".repeat(100); });
+    // The premise: under the cap in characters, and over it in bytes.
+    const body = JSON.stringify({ based_on: HASH, report: wide });
+    expect(body.length).toBeLessThan(MAX_REPORT_BODY_BYTES);
+    expect(new TextEncoder().encode(body).length).toBeGreaterThan(MAX_REPORT_BODY_BYTES);
+    const net = fetchStub();
+    expect(await sendLayoutReport(PKG, HASH, wide, net.impl)).toBe("skipped");
     expect(net.calls).toEqual([]);
   });
 
