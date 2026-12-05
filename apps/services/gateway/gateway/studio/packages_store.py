@@ -3715,6 +3715,39 @@ async def get_revision(db: Any, member: str, package_id: str, seq: int) -> Draft
     return None if row is None else _revision(row)
 
 
+#: The refusal of a revert that would remove a published part.
+REVERT_DROPS_LIVE_TEXT = ("This revert would remove a published record type or field, and a "
+                          "published part cannot be removed yet. Nothing was written.")
+
+
+class RevertDropsLive(Exception):
+    """A revert would remove a published record type or field that the draft
+    holds now (G17 routes, task 5293). ``problems`` names each part, as the
+    ``objects_store.SyncProblem`` of the sync plan. Nothing was written."""
+
+    def __init__(self, problems: Sequence[objects_store.SyncProblem]) -> None:
+        super().__init__(REVERT_DROPS_LIVE_TEXT)
+        self.problems: list[objects_store.SyncProblem] = list(problems)
+
+
+async def _check_keeps_live(db: Any, pid: str, now: Mapping[str, Any],
+                            back: Mapping[str, Any]) -> None:
+    """The rule of the G5 undo, for a revert: a revert must not remove a
+    published record type or field that the draft *now* holds. The sync plan
+    of ``objects_store`` names the removals (:func:`objects_store.removed_parts`)
+    of each draft. A removal of *back* that *now* already has is no new
+    removal, and neither is a field of an object that *now* already lacks. So
+    a part that the draft lacks never blocks. A new removal raises
+    :class:`RevertDropsLive`. The caller holds the package row lock and calls
+    this before any write."""
+    had = {(p.object, p.field)
+           for p in await objects_store.removed_parts(db, pid, now.get("objects"))}
+    lost = [p for p in await objects_store.removed_parts(db, pid, back.get("objects"))
+            if (p.object, p.field) not in had and (p.object, None) not in had]
+    if lost:
+        raise RevertDropsLive(lost)
+
+
 async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
                              author: Author, expected_hash: str | None = None,
                              message: str = "",
@@ -3746,11 +3779,16 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     :func:`_check_restored_files` refuses a module under a live tool version,
     and writes nothing.
 
+    **The published parts (G17 routes, task 5293).** Then
+    :func:`_check_keeps_live` runs the rule of the G5 undo: a revert that
+    would remove a published record type or field that the draft holds now
+    raises :class:`RevertDropsLive`, and writes nothing.
+
     Answers None for a missing package or a missing revision. Raises
     :class:`PackageStoreError` (:data:`REVERT_SAME`) when the draft holds that
     manifest and those files now, and :class:`DraftChanged` for a stale
-    *expected_hash*. Each refusal writes nothing. No route calls this
-    function today.
+    *expected_hash*. Each refusal writes nothing. The route
+    ``POST /studio/packages/{id}/revisions/{seq}/revert`` calls this function.
     """
     m = _member(member)
     pid = _package_id(package_id)
@@ -3784,6 +3822,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         await _check_restored_files(db, m, pid, current.live_version, back.doc)
         files_encoded, files_sha = check_draft_files(back.doc)
         back = _Files(back.doc, files_encoded, files_sha)
+    await _check_keeps_live(db, pid, current.manifest, old.manifest)
     row = (await db.execute(text(_UPDATE_SQL), {
         "m": m, "id": pid, "manifest": encoded, "name": old.manifest["name"],
         "desc": old.manifest["purpose"]})).first()

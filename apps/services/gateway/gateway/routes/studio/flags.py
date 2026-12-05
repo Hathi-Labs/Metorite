@@ -121,6 +121,13 @@ list, the door ignores the view id, and the call stays a direct call as before.
 run of a workflow also needs ``WORKFLOW_UNATTENDED_ORGS``. A flip in
 production is the gate ``enforcement-flip``.
 
+``STUDIO_REVISIONS_ORGS`` (G17 routes, task 5293, ``ai_studio_rows/G17.md``)
+has the same grammar and the same default. It opens the three routes of the
+save history of a draft: the list, the read of one revision and the revert.
+With the org off the list, each of the three answers 404.
+:func:`revisions_allowed` is its one reader, and it also needs
+``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``.
+
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
 it answers None for an unset or a bad value. The runner then refuses with
@@ -282,6 +289,17 @@ def press_allowed(organization_id: str | None) -> bool:
     if not organization_id or not studio_allowed(organization_id):
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_press_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def revisions_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_REVISIONS_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (G17 routes, task 5293). Default OFF. The one
+    reader of the setting. The org comes from the session, never from request
+    input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_revisions_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

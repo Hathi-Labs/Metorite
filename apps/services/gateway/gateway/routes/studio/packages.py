@@ -15,6 +15,9 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /packages/{id}/versions``         publish the draft, project its objects
 ``GET /packages/{id}/versions``          a page of 100 versions, no manifest
 ``GET /packages/{id}/versions/{n}``      one version, its manifest and hash
+``GET /packages/{id}/revisions``         a page of 100 draft revisions (G17)
+``GET /packages/{id}/revisions/{seq}``   one revision, its manifest and diff
+``POST .../revisions/{seq}/revert``      revert the draft to a revision (G17)
 ``GET /packages/{id}/delete-preview``    what a delete removes, and its token
 ``DELETE /packages/{id}``                delete the package (200 or 202)
 ``GET /packages/{id}/install/consent``   what an install at a scope asks the
@@ -398,6 +401,21 @@ measured, and ``GET`` of the same path gives the report of the current
 necessary. The store is ``studio/layout_reports.py``, a key in the tenant
 Redis. ``studio_layouts.md`` §11.7 owns it.
 
+**The save history of a draft (G17 routes, task 5293,
+``ai_studio_rows/G17.md``).** Three routes read the revisions of
+``store.list_revisions`` and ``store.get_revision``, and call
+``store.revert_to_revision``. Each handler reads ``STUDIO_ORGS`` first, then
+``STUDIO_REVISIONS_ORGS`` (``flags.revisions_allowed``), and answers 404 with
+no session when either is off. Only the owner reaches them, and each other
+caller gets the one 404 body. The cursor ``before`` and ``seq`` are whole
+numbers from 1, else 422. A revert needs ``?based_on`` (422
+``based_on_required`` without it, 409 ``draft_changed`` when stale). It
+takes the author from ``_draft_author``, and asks ``members_holding_studio``
+before its session (``studio_held``). A revert that would remove a published
+record type or field is 409 ``revert_drops_live``. A revert that passes writes
+one ``app_audit`` row (op ``package.revert``) through
+``record_app_audit_bound``.
+
 **Create.** There is no idempotency key. A second create with the same
 manifest id by the same member answers 409 ``package_exists`` with the id of
 the first. Two creates at the same moment can both pass, and that is
@@ -543,6 +561,11 @@ CATALOG_UNAVAILABLE = "catalog_unavailable"
 STORE_BUSY = "store_busy"
 BODY_TOO_LARGE = "body_too_large"
 DRAFT_CHANGED = "draft_changed"
+#: G17 routes (task 5293): the 422 of a revert with no ``?based_on``.
+BASED_ON_REQUIRED = "based_on_required"
+#: G17 routes: the 409 of a revert that would remove a published record type
+#: or field (``store.RevertDropsLive``, the rule of the G5 undo).
+REVERT_DROPS_LIVE = "revert_drops_live"
 #: The ``reason`` of a 409 ``draft_changed`` when a publish of a draft with
 #: files names no ``files_based_on`` (G16a, task 4887). The code stays
 #: ``draft_changed``. A race has no ``reason``.
@@ -692,15 +715,16 @@ def _origin(raw: object) -> str:
     raise _unprocessable(BAD_ORIGIN, [{"path": "$.origin", "message": BAD_ORIGIN}])
 
 
-def _cursor(raw: str | None) -> int | None:
-    """The ``before`` cursor of the versions list: a version number from 1 to
-    the most that the store holds, or None. Any other value is 422, before a
-    read of the database. It says nothing about the package."""
+def _cursor(raw: str | None, message: str = BAD_CURSOR) -> int | None:
+    """The ``before`` cursor of the versions list, or of the revisions list
+    (G17): a number from 1 to the most that the store holds, or None. Any
+    other value is 422 with *message*, before a read of the database. It says
+    nothing about the package."""
     if raw is None:
         return None
     if _DIGITS.fullmatch(raw) and 1 <= int(raw) <= store.MAX_VERSION:
         return int(raw)
-    raise _unprocessable(BAD_CURSOR, [{"path": "before", "message": BAD_CURSOR}])
+    raise _unprocessable(message, [{"path": "before", "message": message}])
 
 
 @contextlib.contextmanager
@@ -734,6 +758,13 @@ def _store_errors() -> Iterator[None]:
     except store.ModuleReadOnly as exc:  # CE-3a: a member save keeps each module
         raise HTTPException(status_code=409, detail={
             "code": exc.code, "message": str(exc)}) from None
+    except store.RevertDropsLive as exc:  # G17 routes: the rule of the G5 undo
+        raise HTTPException(status_code=409, detail={
+            "code": REVERT_DROPS_LIVE, "message": str(exc),
+            "problems": [
+                {"kind": p.kind, "object": p.object, "field": p.field, "message": p.message}
+                for p in exc.problems[:MAX_PROBLEMS]],
+        }) from None
     except store.CodeRefused as exc:  # G8a: the code-right gate, nothing written
         raise HTTPException(status_code=403, detail={
             "code": exc.code, "message": ERROR_CODES[exc.code]}) from None
@@ -1572,6 +1603,136 @@ async def get_version(
         raise _not_found()
     return {"version": {**_version_out(found), "manifest": found.manifest},
             "manifest_hash": manifest_hash(found.manifest)}
+
+
+# ── The save history of a draft (G17 routes, task 5293) ────────────────────
+
+#: The most revisions in one page of the revisions list.
+REVISIONS_PAGE = store.MAX_REVISIONS_PAGE
+BAD_REVISION_CURSOR = ("The cursor before is a revision number, so send a whole number "
+                       "from 1.")
+BAD_REVISION = ("The revision is a whole number from 1, so send a revision that the list "
+                "names.")
+NO_BASED_ON = ("A revert needs based_on: the manifest_hash of the draft that you read. Read "
+               "the draft, then send its hash.")
+
+
+def _revisions_off() -> HTTPException:
+    return HTTPException(status_code=404, detail=NOT_FOUND)
+
+
+def _revision_seq(raw: str) -> int:
+    """The revision number of the path: a whole number from 1. Any other
+    value is 422, before a read of the database."""
+    if _DIGITS.fullmatch(raw) and 1 <= int(raw) <= store.MAX_VERSION:
+        return int(raw)
+    raise _unprocessable(BAD_REVISION, [{"path": "seq", "message": BAD_REVISION}])
+
+
+def _revision_out(found: store.DraftRevision) -> dict[str, Any]:
+    """The metadata of one revision. No manifest, no diff and no files."""
+    return {
+        "seq": found.seq, "manifest_hash": found.manifest_hash, "message": found.message,
+        "author_kind": found.author_kind, "author": found.author,
+        "on_behalf_of": found.on_behalf_of, "restores": found.restores,
+        "created_at": found.created_at, "files_sha256": found.files_sha256,
+    }
+
+
+@router.get("/packages/{package_id}/revisions")
+async def list_draft_revisions(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+    before: str | None = None,
+) -> dict[str, Any]:
+    """One page of the draft revisions of a package of the caller, newest
+    first, with no manifest: at most :data:`REVISIONS_PAGE`. The cursor
+    ``before`` is a revision number, and the page holds the revisions older
+    than it. ``next_before`` is the cursor of the next page, or None."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.revisions_allowed(user.organization_id):
+        raise _revisions_off()
+    pid = _package_id(package_id)
+    cursor = _cursor(before, BAD_REVISION_CURSOR)
+    async with _tenant_session() as db:
+        if await store.get_package(db, user.email, pid) is None:
+            raise _not_found()
+        found = await store.list_revisions(db, user.email, pid, limit=REVISIONS_PAGE,
+                                           before=cursor)
+    # Revision 1 is the oldest, so a full page that ends at it has no next page.
+    more = len(found) == REVISIONS_PAGE and found[-1].seq > 1
+    return {"revisions": [_revision_out(r) for r in found],
+            "next_before": found[-1].seq if more else None}
+
+
+@router.get("/packages/{package_id}/revisions/{seq}")
+async def get_draft_revision(
+    package_id: str,
+    seq: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """One draft revision of a package of the caller, with its manifest, its
+    diff and its files. It writes nothing. A revision of another package, of
+    another member or of another org answers 404."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.revisions_allowed(user.organization_id):
+        raise _revisions_off()
+    pid = _package_id(package_id)
+    number = _revision_seq(seq)
+    async with _tenant_session() as db:
+        if await store.get_package(db, user.email, pid) is None:
+            raise _not_found()
+        found = await store.get_revision(db, user.email, pid, number)
+    if found is None or found.manifest is None:
+        raise _not_found()
+    return {"revision": {**_revision_out(found), "manifest": found.manifest,
+                         "diff": found.diff, "files": found.files}}
+
+
+@router.post("/packages/{package_id}/revisions/{seq}/revert",
+             dependencies=[Depends(capture_actor_via)])
+async def revert_draft_revision(
+    package_id: str,
+    seq: str,
+    user: UserContext = Depends(get_current_user),
+    based_on: str | None = None,
+) -> dict[str, Any]:
+    """Set the draft of a package of the caller to revision *seq*, as a NEW
+    revision that ``restores`` *seq*. ``?based_on=`` is the ``manifest_hash``
+    of the draft that the caller read, and it is required (422
+    ``based_on_required``). A stale hash is 409 ``draft_changed``. A revision
+    with files asks the code-right gate (403). A revert that would remove a
+    published record type or field is 409 ``revert_drops_live``. Each refusal
+    writes nothing."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.revisions_allowed(user.organization_id):
+        raise _revisions_off()
+    pid = _package_id(package_id)
+    number = _revision_seq(seq)
+    if based_on is None:
+        raise HTTPException(status_code=422, detail={
+            "code": BASED_ON_REQUIRED, "message": NO_BASED_ON,
+            "errors": [{"path": "?based_on", "message": NO_BASED_ON}]})
+    expected = _based_on(based_on, "?based_on")
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            # The author comes from the session and the bound stamp (G17, R5).
+            done = await store.revert_to_revision(db, user.email, pid, number,
+                                                  author=_draft_author(user),
+                                                  expected_hash=expected, studio_held=held)
+        if done is None:
+            raise _not_found()
+    package, revision = done
+    await record_app_audit_bound(
+        app_id=pid, user_email=user.email, kind="action",
+        detail={"op": "package.revert", "restores": number, "revision": revision.seq,
+                "manifest_hash": revision.manifest_hash,
+                "files_sha256": revision.files_sha256})
+    return {"package": _package_out(package), "revision": _revision_out(revision)}
 
 
 # ── The delete (A5c-1) ─────────────────────────────────────────────────────

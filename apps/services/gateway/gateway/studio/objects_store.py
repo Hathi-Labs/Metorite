@@ -1983,6 +1983,31 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject],
     return items, problems
 
 
+#: The two kinds of a sync problem that remove a published part (G17 routes).
+REMOVED_KINDS = frozenset({OBJECT_REMOVED, FIELD_REMOVED})
+
+
+async def removed_parts(db: Any, package_id: str, objects: Any) -> list[SyncProblem]:
+    """The stored objects and fields of the package *package_id* that the
+    list *objects* does not hold: the problems of kind ``object_removed`` and
+    ``field_removed`` of the plan of :func:`sync_objects`. A publish makes
+    each stored part, so each one is live. The revert of a draft revision
+    asks it (``packages_store.revert_to_revision``, G17 routes, task 5293).
+
+    It runs the one plan, :func:`_plan_sync`, so the rule of a removal stays
+    in one place. It reads only, takes no lock and writes nothing. A
+    package with no stored object answers an empty list. *objects* that is
+    not a list reads as no objects."""
+    pid = _uuid(package_id, "package_id")
+    rows = await list_objects(db, pid)
+    if not rows:
+        return []
+    if isinstance(objects, str | bytes | Mapping) or not isinstance(objects, Sequence):
+        objects = []
+    _, problems = await _plan_sync(db, rows, objects)
+    return [p for p in problems if p.kind in REMOVED_KINDS]
+
+
 def _plan_rollup_parent(item: _Item, problems: list[SyncProblem]) -> None:
     """OPM-1a repair round 1. A roll-up writes its parent record at each write
     of a line (:func:`_derive_parent`). So a parent that is append-only, or

@@ -1989,6 +1989,17 @@ class FlagRegistry(BaseSettings):
     # production is the gate `enforcement-flip`. Spec: ai_studio_rows/E3.md.
     studio_press_orgs: str = ""
 
+    # G17 routes (task 5293): STUDIO_REVISIONS_ORGS lists the org ids where
+    # the owner of a Studio draft reads its save history and reverts to a
+    # revision (GET .../revisions, GET .../revisions/{seq} and POST
+    # .../revisions/{seq}/revert). `*` opens every org. Empty opens none, and
+    # each of the three routes answers 404. Reader:
+    # `gateway.routes.studio.flags.revisions_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/G17.md.
+    studio_revisions_orgs: str = ""
+
     # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
     # stays in India. `*` opens every org. Empty opens none (no change for
     # any org). It only adds refusals: a listed org's health app may use a
