@@ -216,14 +216,27 @@ export function setMapping(m: FormModel, key: string, maps_to: FieldMapping | nu
   return patchField(m, key, { maps_to });
 }
 
-/** The pipeline and its first stage for a Deal form. */
+type DealPipelines = FormsLists["pipelines"];
+
+/**
+ * The stages that a Deal form may start a deal in, by position. A won or a
+ * lost stage is not one: publish refuses it with `stage_closed` (CRM-FORMS
+ * S7, B2), so the picker never offers it.
+ */
+export function openStages(pipeline: DealPipelines[number] | undefined): DealPipelines[number]["stages"] {
+  return [...(pipeline?.stages ?? [])]
+    .filter((s) => s.type !== "won" && s.type !== "lost")
+    .sort((a, b) => a.position - b.position);
+}
+
+/** The pipeline and its first open stage for a Deal form. */
 export function dealPlace(
   lists: Pick<FormsLists, "pipelines">,
   pipelineId?: string | null,
 ): { deal_pipeline_id: string | null; deal_stage_id: string | null } {
   const sorted = [...lists.pipelines].sort((a, b) => a.position - b.position);
   const pipeline = sorted.find((p) => p.id === pipelineId) ?? sorted.find((p) => p.is_default) ?? sorted[0];
-  const stage = pipeline ? [...pipeline.stages].sort((a, b) => a.position - b.position)[0] : undefined;
+  const stage = openStages(pipeline)[0];
   return { deal_pipeline_id: pipeline?.id ?? null, deal_stage_id: stage?.id ?? null };
 }
 
