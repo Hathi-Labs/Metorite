@@ -136,6 +136,11 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-STU G16c-1, the compile results of the draft screens.
     ("GET", "/studio/packages/{package_id}/files/check"),
     ("PUT", "/studio/packages/{package_id}/files/check"),
+    # L1b D4: the screen files of the approved installed version that the caller sees.
+    ("GET", "/studio/packages/{package_id}/screen"),
+    # WS-STU LOOK-4c-1, the layout report of the first page of a draft.
+    ("GET", "/studio/packages/{package_id}/layout-report"),
+    ("PUT", "/studio/packages/{package_id}/layout-report"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
@@ -173,6 +178,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval"),
     ("GET", "/studio/approvals"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/approve"),
+    # WS-STU I9b-2: the approval of the org account of one version.
+    ("POST", "/studio/packages/{package_id}/versions/{version}/approval/account"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
     # SBX-6c, the approver's read of one pending version.
     ("GET", "/studio/approvals/{package_id}/versions/{version}"),

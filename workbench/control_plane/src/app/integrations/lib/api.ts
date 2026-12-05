@@ -38,6 +38,7 @@ import {
   type RuleBody,
 } from "./whoCanUse";
 import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
+import { parseConnectionUsers, type ConnectionUsers } from "./usedBy";
 import { productName } from "@/lib/brand";
 
 export class IntegrationsError extends Error {
@@ -116,6 +117,17 @@ export async function getLinkDownloadFlag(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * IN-10a: what uses one connection. `null` when the route is dark or the row has
+ * no list. A failed read throws.
+ */
+export async function getConnectionUsers(id: string): Promise<ConnectionUsers | null> {
+  const res = await fetch(`/api/integrations/connections/${encodeURIComponent(id)}/users`);
+  // A failed read throws, so the caller tells it from a dark route (`null`).
+  if (!res.ok) throw new Error("The list of what uses this connection did not load.");
+  return parseConnectionUsers(await res.json().catch(() => null));
 }
 
 export async function disconnect(id: string): Promise<void> {

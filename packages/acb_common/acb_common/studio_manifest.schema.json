@@ -993,6 +993,21 @@
           "title": "Confirm",
           "type": "boolean"
         },
+        "confirm_text": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirm Text"
+        },
         "fixed": {
           "additionalProperties": {
             "anyOf": [
@@ -1021,6 +1036,18 @@
           "pattern": "\\S",
           "title": "Label",
           "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
         }
       },
       "required": [
@@ -1433,7 +1460,8 @@
             "map",
             "markdown",
             "tree",
-            "recordPdf"
+            "recordPdf",
+            "code"
           ],
           "title": "Block",
           "type": "string"
@@ -1611,6 +1639,19 @@
           "maxItems": 3,
           "title": "Row Actions",
           "type": "array"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Screen"
         },
         "sort": {
           "anyOf": [

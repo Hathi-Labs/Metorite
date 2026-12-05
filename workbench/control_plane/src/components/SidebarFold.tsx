@@ -36,6 +36,7 @@ import {
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import { isMacPlatform } from "@/lib/keyboard";
 import {
   HINT_DISMISS_MS,
   isPlainNavClick,
@@ -75,16 +76,24 @@ export function useSidebarFold(): SidebarFold {
   return fold;
 }
 
-/** The fold, or null where no provider is mounted (the phone layout). */
+/** The fold, or null where no provider is mounted, or the provider is `off` (the phone layout). */
 export function useOptionalSidebarFold(): SidebarFold | null {
   return useContext(FoldContext);
 }
 
 export function SidebarFoldProvider({
   placement,
+  off = false,
   children,
 }: {
   placement: FoldPlacement;
+  /**
+   * The phone layout has no rail, so the provider gives `null` and takes no
+   * keys. AppShell keeps the provider mounted in both layouts, so the page
+   * under it keeps its state when the window crosses the phone width (task
+   * 4807). Fence: `e2e/shell-breakpoint-keeps-page.spec.ts`.
+   */
+  off?: boolean;
   children: ReactNode;
 }) {
   // ⚠️ Read in the initializer, not in an effect. AppShell mounts this
@@ -136,15 +145,18 @@ export function SidebarFoldProvider({
   // Ctrl+\ (Cmd+\ on a Mac) folds and opens the sidebar (owner, 2026-11-01).
   // The fold button's tooltip names it.
   useEffect(() => {
+    if (off) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "\\" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         toggle();
       }
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [toggle]);
+    // `window` in the capture phase, as the ShellFrame keys do. The page draws
+    // in a portal host, so a page handler that stops a key must not hide it.
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [off, toggle]);
 
   // The pulse runs three times (`.sidebar-beacon`, about 3.7s), then ends.
   useEffect(() => {
@@ -184,12 +196,11 @@ export function SidebarFoldProvider({
     [placement, collapsed, arm, toggle, foldForWork, beacon, pulsing, tipOpen, closeTip, keepOpen],
   );
 
-  return <FoldContext.Provider value={value}>{children}</FoldContext.Provider>;
+  return <FoldContext.Provider value={off ? null : value}>{children}</FoldContext.Provider>;
 }
 
 /** The fold's keys, in the member's own keyboard words. */
-const FOLD_KEYS =
-  typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform) ? "⌘\\" : "Ctrl+\\";
+const FOLD_KEYS = isMacPlatform() ? "⌘\\" : "Ctrl+\\";
 
 /**
  * The fold control, and its tip. One component for both places.

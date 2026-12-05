@@ -15,4 +15,13 @@ describe("the frame headers", () => {
     expect(byKey["Content-Security-Policy"]).toContain("frame-ancestors 'none'");
     expect(byKey["X-Frame-Options"]).toBe("DENY");
   });
+
+  it("/studio/package-preview carries frame-ancestors 'self' and SAMEORIGIN (task 5202)", async () => {
+    const rules = (await nextConfig.headers?.()) ?? [];
+    const rule = rules.find((r) => r.source === "/studio/package-preview/:path*");
+    expect(rule).toBeDefined();
+    const byKey = Object.fromEntries(rule!.headers.map((h) => [h.key, h.value]));
+    expect(byKey["Content-Security-Policy"]).toBe("frame-ancestors 'self'");
+    expect(byKey["X-Frame-Options"]).toBe("SAMEORIGIN");
+  });
 });

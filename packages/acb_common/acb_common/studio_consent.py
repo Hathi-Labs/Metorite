@@ -125,6 +125,8 @@ NO_REACH: dict[str, str] = {
     "ViewDef.target": "the number that a stat tile draws a bar against, display only",
     "ViewDef.emphasis": "draws the rows of a table view as cards, display only",
     "ViewDef.cover": "a file field of the object that the view already reads, display only",
+    "ViewDef.screen": ("names the folder of a code view. The screen reads only the read actions "
+                       "that the manifest declares (realDoor), and each action carries its own part"),
     # STU task 4848: a form of a logic action sends what a member types only
     # through its `submit`, a counted action. These keys add no read and no write.
     "ViewDef.inputs": "the inputs of a form, sent only through its counted submit action",
@@ -152,6 +154,9 @@ NO_REACH: dict[str, str] = {
     "RowActionDef.args": "values of a row that the member reads, sent only through the counted action",
     "RowActionDef.confirm": "the button asks before it runs, inside the app",
     "RowActionDef.fixed": "constant values of the manifest, sent only through the counted action",
+    # OPM-1e-4: the words of the question of a row button. They send nothing.
+    "RowActionDef.subject": "names the row in the question by a field that the member reads, display only",
+    "RowActionDef.confirm_text": "display text",
     "Card.title": "a field of a counted read",
     "Card.meta": "fields of a counted read",
     "PageDef.id": "layout", "PageDef.title": "layout", "PageDef.cols": "layout",
@@ -217,11 +222,13 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "target": "none", "inputs": "none", "lines": "none", "row_actions": "sends",
         "steps": "none",
         "emphasis": "none", "cover": "none",
+        # STU-L1b: the screen of a code view reads only through the door as the viewer.
+        "screen": "none",
     },
     "StepDef": {"title": "none", "fields": "none"},
     # STU task 4849: a row button names an action, as `ViewDef.actions` does.
     "RowActionDef": {"action": "sends", "label": "none", "args": "none", "fixed": "none",
-                     "confirm": "none"},
+                     "confirm": "none", "subject": "none", "confirm_text": "none"},
     # STU task 4848: the own inputs of a form of a logic action.
     "FormInputDef": {"key": "none", "type": "none", "label": "none", "required": "none",
                      "options": "none", "to": "none", "when": "none"},

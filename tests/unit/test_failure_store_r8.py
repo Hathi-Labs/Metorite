@@ -52,6 +52,7 @@ from sqlalchemy import text
 
 from tests.unit import _definer_lookups as definer_mig
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.r8_roles import replay_as_owners
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _APP_ROLE,
     _DB_GATE,
@@ -110,8 +111,10 @@ def world(promoted, app_engine):  # noqa: F811
     """The grants of production for the app role, and a third org."""
     p = promoted
     body = _migration().replace("acb_app", _APP_ROLE)
-    with p.admin_engine.begin() as c, c.connection.dbapi_connection.cursor() as cur:
-        cur.execute(body)
+    # acb_definer owns failure_org_band (550). A login that does not inherit
+    # it replaces the function as that owner (AROH-1i 2c-e).
+    with p.admin_engine.begin() as c:
+        replay_as_owners(c, body)
     # The old file put its old guard back on a lookup that acb_definer owns.
     # The ladder runs 550 after it, so the replay does too (AROH-1c).
     definer_mig.reapply(p.admin_engine)

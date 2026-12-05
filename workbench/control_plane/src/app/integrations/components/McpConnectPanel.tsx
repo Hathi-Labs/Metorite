@@ -243,7 +243,12 @@ export function McpConnectResult({
         {result.text}
       </p>
       {result.ok && card ? (
-        <ConnectResultCardView card={card} onNext={(href) => onStudio?.(href)} className="mt-0 mx-0" />
+        <ConnectResultCardView
+          card={card}
+          onNext={(href) => onStudio?.(href)}
+          className="mt-0 mx-0"
+          connection={result.rowId ? { id: result.rowId, kind: "mcp" } : null}
+        />
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         {!result.ok && result.rowId ? (

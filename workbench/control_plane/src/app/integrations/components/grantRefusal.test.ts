@@ -39,6 +39,8 @@ const hooks = vi.hoisted(() => ({
   effects: [] as Array<() => void>,
   rules: null as unknown,
   rows: [] as unknown,
+  // IN-10a: the answer of the used-by route. null reads as a dark route.
+  users: null as unknown,
   toasts: [] as Array<{ variant?: string; title: string }>,
   refreshes: 0,
   invalidated: [] as string[],
@@ -87,9 +89,16 @@ vi.mock("@/components/AccessProvider", () => ({
 }));
 vi.mock("@/components/ViewModeProvider", () => ({ useViewMode: () => ({ isMobile: false }) }));
 vi.mock("@/lib/useCachedResource", () => ({
-  useCachedResource: (key: string) => {
+  useCachedResource: (key: string | null) => {
     // The teams and the people of the editor read as empty lists.
-    const data = key === "integrations:access" ? hooks.rules : key === "integrations:connections" ? hooks.rows : [];
+    const data =
+      key === "integrations:access"
+        ? hooks.rules
+        : key === "integrations:connections"
+          ? hooks.rows
+          : key?.endsWith(":users")
+            ? hooks.users
+            : [];
     return { data, loading: data === undefined, error: null, refresh: () => undefined };
   },
 }));
@@ -191,6 +200,7 @@ beforeEach(() => {
   hooks.cells = [];
   hooks.rules = null;
   hooks.rows = [MCP];
+  hooks.users = null;
   hooks.toasts = [];
   hooks.refreshes = 0;
   hooks.invalidated = [];
@@ -343,12 +353,28 @@ describe("the remove confirm of an MCP server names its rule", () => {
     expect(removeConfirm(view())!.body).toBe(`Agents stop using it. ${RULE_MAY_GO}`);
   });
 
+  it("one confirm carries the rule line and the users text together (IN-10a)", () => {
+    hooks.rules = { services: [item({ mode: "chosen", people: ["b@x.test"] })], readable: true };
+    hooks.users = {
+      available: true,
+      listable: true,
+      items: [{ kind: "app", id: "a1", name: "Board" }],
+      total: { app: 1, workflow: 0, skill: 0 },
+      hidden: { app: 0, workflow: 0, skill: 0 },
+    };
+    openRow().onDisconnect();
+    const body = removeConfirm(view())!.body;
+    expect(body).toContain(`Agents stop using it. ${RULE_GOES_TOO}`);
+    expect(body).toContain("1 app stops working.");
+    expect(body).toContain("These stop: Board.");
+  });
+
   it("names the rule of a local connector too, and never of another kind", () => {
     const link = { ...MCP, detail: { name: "tally", transport: "link" } };
-    expect(disconnectCopy(link, { rule: "ruled" }).body).toContain(RULE_GOES_TOO);
-    expect(disconnectCopy(link, { rule: "unknown" }).body).toContain(RULE_MAY_GO);
+    expect(disconnectCopy(link, null, undefined, { rule: "ruled" }).body).toContain(RULE_GOES_TOO);
+    expect(disconnectCopy(link, null, undefined, { rule: "unknown" }).body).toContain(RULE_MAY_GO);
     for (const rule of ["ruled", "unknown"] as const) {
-      expect(disconnectCopy(row(), { rule }).body).not.toMatch(/rule/);
+      expect(disconnectCopy(row(), null, undefined, { rule }).body).not.toMatch(/rule/);
     }
   });
 });

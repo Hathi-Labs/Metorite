@@ -410,8 +410,9 @@ describe("the list that a tile opens", () => {
     expect(q.has("tperiod")).toBe(false);
   });
   it("a page change takes the tile away", () => {
-    hist.reset("/studio/package-preview?pkg=abc&page=list&tile=open&tpage=home&tperiod=7d");
+    hist.reset("/studio/package-preview?pkg=abc&page=list&tile=open&tpage=home&tperiod=7d&bucket=v.won");
     mount().setPage("other");
+    expect(keys().has("bucket")).toBe(false);
     expect(keys().has("tile")).toBe(false);
     expect(keys().has("tpage")).toBe(false);
     expect(keys().has("tperiod")).toBe(false);

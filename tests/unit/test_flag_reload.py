@@ -296,6 +296,24 @@ def test_the_reader_table_is_sorted_by_flag_name() -> None:
     assert list(_READERS) == sorted(_READERS), "put a new line at its sorted place"
 
 
+def test_fleet_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FLEET-10a. The reader takes an organization id, so it is not in the
+    table above. It needs PLAYBOOK_ORGS too."""
+    from acb_auth.agent_oauth import fleet_playbook_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FLEET_PLAYBOOK_ORGS")
+    monkeypatch.setenv("FLEET_PLAYBOOK_ORGS", "")
+    monkeypatch.setenv("PLAYBOOK_ORGS", "*")
+    get_settings.cache_clear()
+    assert not fleet_playbook_allowed(org)
+    env(**{**_START, "PLAYBOOK_ORGS": "*", "FLEET_PLAYBOOK_ORGS": org})
+    assert "FLEET_PLAYBOOK_ORGS" in fr.reload_flags().applied
+    assert fleet_playbook_allowed(org)
+    assert not fleet_playbook_allowed(other)
+
+
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:
     """HRD-17e-1, chat_failure_modes.md §6. The reload list holds both keys,
     and the one reader of the guard sees each change with no restart."""

@@ -24,9 +24,11 @@ export interface ExplorerProps {
   /** The draft file that shows as picked: its path (G8c). */
   selectedFile?: string | null;
   onPick: (pick: { object: string | null; tab: OutlineTab | null; reveal?: Reveal; page?: string; file?: string }) => void;
+  /** ONE-1a: each row carries its full name as a tooltip, so a cut name can still be read. */
+  fullNames?: boolean;
 }
 
-export default function Explorer({ outline, selectedObject, selectedFile = null, onPick }: ExplorerProps) {
+export default function Explorer({ outline, selectedObject, selectedFile = null, onPick, fullNames = false }: ExplorerProps) {
   // A branch is open until the member closes it, so a new part shows without a click.
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const toggle = (id: string) =>
@@ -57,7 +59,7 @@ export default function Explorer({ outline, selectedObject, selectedFile = null,
           meta={n.hint}
           selected={picked}
           expand={kids?.length && !isNone ? { expanded: open, onToggle: () => toggle(n.id) } : undefined}
-          buttonProps={isNone ? { disabled: true } : undefined}
+          buttonProps={fullNames ? { title: n.label, ...(isNone ? { disabled: true } : {}) } : isNone ? { disabled: true } : undefined}
           onSelect={isNone ? undefined : () => {
             if (kids?.length && (n.kind === "branch" || n.kind === "app")) toggle(n.id);
             onPick({ object: n.object ?? null, tab: n.tab ?? null, reveal: n.reveal, page: n.page, file: n.file });

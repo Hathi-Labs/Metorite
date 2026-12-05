@@ -29,6 +29,7 @@ import { describe, expect, it, vi } from "vitest";
 import AppRequestCard, { AppRequestCardView } from "@/components/AppRequestCard";
 import {
   AGENT_TEXT_MARK,
+  APP_TEXT_MARK,
   askLine,
   canDecide,
   clientHost,
@@ -287,5 +288,30 @@ describe("Approve and Decline", () => {
     const out = renderToStaticMarkup(createElement(AppRequestCard, { request: request(), onDecide: () => {}, now: NOW }));
     expect(out).toContain("data-app-request-approve");
     expect(out).toContain('aria-disabled="true"');
+  });
+});
+
+// STU-L1d D3 (task 4879). Mutation: ignore `asker` in the card -> the first case fails. Mutation: make
+// `app` the default -> the second case fails.
+describe("who asks (STU-L1d D3)", () => {
+  const studio = request({ source: "studio", app: "studio", client_via: "studio:door", card: { app_name: "Visits", title: "Add a visit", client: "Studio" } });
+
+  it("with asker app, shows the app's words, the Studio app icon and the app mark", () => {
+    const out = html({ request: studio, asker: "app" });
+    expect(out).toContain("This app asks to change Visits.");
+    expect(out).toContain(APP_TEXT_MARK);
+    expect(out).toContain("lucide-hammer");
+    expect(out).not.toContain(AGENT_TEXT_MARK);
+    expect(out).not.toContain("lucide-bot");
+    expect(out).not.toContain("Studio asks to change");
+  });
+
+  it("with no asker, keeps the agent words, the Bot and the agent mark", () => {
+    const out = html({ request: studio });
+    expect(out).toContain("Studio asks to change Visits.");
+    expect(out).toContain(AGENT_TEXT_MARK);
+    expect(out).toContain("lucide-bot");
+    expect(out).not.toContain(APP_TEXT_MARK);
+    expect(out).not.toContain("lucide-hammer");
   });
 });

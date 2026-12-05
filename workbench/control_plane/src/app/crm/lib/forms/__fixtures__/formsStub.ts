@@ -6,7 +6,7 @@
 // runs against it through `stub.fetch`, and the browser rig calls `handle`.
 // It holds only what the builder needs. It is no second server.
 
-import type { Form, FormIn, FormStatus, FormSummary, FormTargetDef } from "../types";
+import type { ConsentWording, Form, FormEmbed, FormIn, FormStatus, FormSummary, FormTargetDef } from "../types";
 import type { DealPipeline } from "../../types";
 import type { CrmOwner } from "../../filterBar";
 
@@ -38,6 +38,25 @@ export const OWNERS: CrmOwner[] = [
   { email: "dev@example.com", name: "Dev Menon", member: true },
   { email: "isha@example.com", name: "Isha Nair", member: true },
 ];
+
+/** The templates of `form_consent.WORDINGS`. `serverParity.test.ts` holds them equal. */
+export const WORDING = {
+  version: "v1",
+  note: "Not read by a lawyer",
+  notice:
+    "{org} uses your name, email and phone to answer this request. We keep them in our customer records. To see, correct or delete them, write to {contact}. You can also complain to the Data Protection Board of India.",
+  box: "Send me news and offers from {org} by email. I can stop them at any time with the link in each email.",
+};
+export const ORG_NAME = "Example Company";
+/** `form_consent.EMAIL_RE`. */
+export const CONTACT_PATTERN = /^[^@\s]{1,64}@[^@\s]{1,253}\.[^@\s.]{2,63}$/;
+
+/** `form_consent.wording_out`. */
+export function wordingOf(contact: string | null): ConsentWording {
+  const who = (contact ?? "").trim();
+  const fill = (t: string) => t.replace("{org}", ORG_NAME).replace("{contact}", who);
+  return { version: WORDING.version, note: WORDING.note, notice: who ? fill(WORDING.notice) : null, box: fill(WORDING.box) };
+}
 
 type Types = FormTargetDef["fields"][number]["types"];
 const f = (field_key: string, label: string, types: Types, required = false) => ({ field_key, label, types, required });
@@ -73,6 +92,8 @@ export const TARGETS: FormTargetDef[] = [
     ],
   },
 ];
+
+const HOST = "https://forms.example.test";
 
 const base: FormIn = {
   name: "",
@@ -144,7 +165,7 @@ export function seedForms(): Form[] {
 export type StubReply = { status: number; contentType: string; body: string };
 export type StubOptions = {
   forms?: Form[];
-  /** False: publish, pause and close answer 403 `not_crm_admin`. */
+  /** False: publish, pause, close and rotate answer 403 `not_crm_admin`. */
   admin?: boolean;
   /** True: each write answers 409 `mirror_mode_create`. */
   mirror?: boolean;
@@ -157,6 +178,7 @@ const refuse = (status: number, code: string, extra: Record<string, unknown> = {
   json(status, { detail: { code, ...extra } });
 const NOT_FOUND = () => json(404, { detail: "Not found" });
 const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** The 422 of a save, or null. */
 function check(input: FormIn): StubReply | null {
@@ -177,6 +199,8 @@ function check(input: FormIn): StubReply | null {
   if (input.thank_you.kind === "redirect" && !input.thank_you.url.startsWith("https://")) return refuse(422, "bad_redirect");
   const emails = input.owner_rule.kind === "member" ? [input.owner_rule.email] : input.owner_rule.emails;
   if (emails.some((e) => !OWNERS.some((o) => o.email === e))) return refuse(422, "owner_not_member");
+  const contact = input.privacy_contact?.trim();
+  if (contact && (contact.length > 254 || !CONTACT_PATTERN.test(contact))) return refuse(422, "privacy_contact_required");
   return null;
 }
 
@@ -186,8 +210,12 @@ export function createFormsStub(options: StubOptions = {}) {
   const pageSize = options.pageSize ?? 50;
   const calls: { method: string; path: string; body: unknown }[] = [];
   let next = 1;
+  let rotations = 0;
   const now = () => new Date().toISOString();
   const tokenOf = (id: string) => `demo_form_${id.replace(/-/g, "_")}`;
+
+  /** One `Form` answer: each carries `consent_wording`. */
+  const answer = (status: number, x: Form) => json(status, { ...x, consent_wording: wordingOf(x.privacy_contact) });
 
   const summary = (x: Form): FormSummary => ({
     id: x.id,
@@ -197,6 +225,21 @@ export function createFormsStub(options: StubOptions = {}) {
     submissions_7d: Math.min(x.submissions_total, 12),
     updated_at: x.updated_at,
   });
+
+  /** The shape of `GET /crm/forms/{id}/embed` of S6 (`routes/crm/form_embed.py`). */
+  function embedOf(x: Form): FormEmbed {
+    const token = x.token ?? tokenOf(x.id);
+    const url = `${HOST}/f/${token}`;
+    const tags: (string | null)[] = [null, ...x.source_tags];
+    const withTag = (tag: string | null) => (tag ? `${url}?tag=${tag}` : url);
+    return {
+      hosted_url: url,
+      script_snippet: `<script src="${HOST}/f/embed.js" data-form="${esc(token)}" async></script>`,
+      iframe_snippet: `<iframe src="${url}" title="${esc(x.name)}" width="100%" height="640" style="border:0" loading="lazy"></iframe>`,
+      links: tags.map((tag) => ({ tag, url: withTag(tag) })),
+      qr: tags.map((tag) => ({ tag, svg_url: `/crm/forms/${x.id}/qr.svg${tag ? `?tag=${tag}` : ""}` })),
+    };
+  }
 
   /** `path` is the address after the origin, for example `/api/crm/forms?cursor=2`. */
   function handle(method: string, path: string, body?: unknown): StubReply {
@@ -224,7 +267,7 @@ export function createFormsStub(options: StubOptions = {}) {
           updated_at: now(),
         };
         forms.unshift(made);
-        return json(201, made);
+        return answer(201, made);
       }
       const start = Number(url.searchParams.get("cursor") ?? 0);
       const status = url.searchParams.get("status");
@@ -232,7 +275,7 @@ export function createFormsStub(options: StubOptions = {}) {
       const end = start + pageSize;
       return json(200, { items: rows.slice(start, end).map(summary), next_cursor: end < rows.length ? String(end) : null });
     }
-    const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close))?$/.exec(p);
+    const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close|rotate-token|embed|qr\.svg))?$/.exec(p);
     if (!hit) return NOT_FOUND();
     const form = forms.find((x) => x.id === decodeURIComponent(hit[1]));
     if (!form) return NOT_FOUND();
@@ -240,21 +283,47 @@ export function createFormsStub(options: StubOptions = {}) {
     const move = (status: FormStatus) => {
       Object.assign(form, { status, version: form.version + 1, updated_at: now() });
       form.token = status === "live" ? (form.token ?? tokenOf(form.id)) : null;
-      return json(200, form);
+      return answer(200, form);
     };
     if (method === "POST" && action) {
       if (!admin) return refuse(403, "not_crm_admin");
       if (form.status === "closed") return refuse(409, "form_closed");
+      if (action === "rotate-token") {
+        if (form.status === "draft") return refuse(409, "form_not_live");
+        const token = `${tokenOf(form.id)}_${++rotations}`;
+        if (form.status === "live") form.token = token;
+        return json(200, { token });
+      }
       if (action === "publish") {
-        if (form.status === "live") return json(200, form);
-        return form.target === "deal" ? refuse(422, "target_not_ready") : move("live");
+        if (form.status === "live") return answer(200, form);
+        if (form.target === "deal") {
+          // CRM-FORMS S7 (B2): a deal form needs its pipeline and an open stage.
+          const pipeline = PIPELINES.find((p) => p.id === form.deal_pipeline_id);
+          if (!pipeline) return refuse(422, "pipeline_not_found");
+          const stage = pipeline.stages.find((s) => s.id === form.deal_stage_id);
+          if (!stage) return refuse(422, "stage_not_in_pipeline");
+          if (stage.type === "won" || stage.type === "lost") return refuse(422, "stage_closed");
+        }
+        return form.privacy_contact?.trim() ? move("live") : refuse(422, "privacy_contact_required");
       }
       if (form.status === "draft") return refuse(409, "form_not_live");
       if (action === "close") return move("closed");
-      return form.status === "paused" ? json(200, form) : move("paused");
+      return form.status === "paused" ? answer(200, form) : move("paused");
+    }
+    if (method === "GET" && (action === "embed" || action === "qr.svg")) {
+      if (form.status === "closed") return refuse(409, "form_closed");
+      if (form.status === "draft") return refuse(409, "form_not_live");
+      if (action === "embed") return json(200, embedOf(form));
+      const tag = url.searchParams.get("tag");
+      if (tag && !form.source_tags.includes(tag)) return refuse(422, "unknown_tag");
+      return {
+        status: 200,
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 5 5"><rect width="5" height="5" fill="white"/><path d="M1 1h1v1H1zM3 1h1v1H3zM2 2h1v1H2zM1 3h1v1H1zM3 3h1v1H3z"/></svg>',
+      };
     }
     if (action) return NOT_FOUND();
-    if (method === "GET") return json(200, form);
+    if (method === "GET") return answer(200, form);
     if (method === "PATCH") {
       const { version, ...input } = body as FormIn & { version: number };
       if (version !== form.version) return refuse(409, "version_conflict");
@@ -262,8 +331,12 @@ export function createFormsStub(options: StubOptions = {}) {
       if (form.status === "live" && moved) return refuse(409, "form_live");
       const bad = check(input);
       if (bad) return bad;
+      // A live or paused form takes the checks of a publish.
+      if ((form.status === "live" || form.status === "paused") && !input.privacy_contact?.trim()) {
+        return refuse(422, "privacy_contact_required");
+      }
       Object.assign(form, copy(input), { version: form.version + 1, updated_at: now() });
-      return json(200, form);
+      return answer(200, form);
     }
     if (method === "DELETE") {
       if (form.status === "live" || form.status === "paused") return refuse(409, "form_live");
