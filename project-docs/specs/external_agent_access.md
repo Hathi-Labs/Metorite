@@ -4,6 +4,8 @@
 
 **Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). Updated 2026-12-04 (task 5120: the Claude Code command uses `--scope project` and a name for each organization, §17.1). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
 
+**Task 3911 is BUILT 2026-12-05 and not merged (branch `q3911-asker`). It needs no flag.** Each row of the Questions list names the member that the run acts for and the member that the question names in `for` (§12.8).
+
 **MCP task 1095 is BUILT 2026-12-04 and not merged (branch `t1095-linked-email`). It needs no flag.** `get_task`, `get_task_context` and `set_task_status` return `linked_email`, and only the tick marks the email thread Done (owner choice A, §19.10a.4).
 
 **D-EA-11 is BUILT 2026-10-30 and not merged (branch `mt-8f6a0f39-aroh-first-party`, Metorite task 1109). It ships dark.** A first-party client signs a member in again with no consent click, and a new approval of it replaces the old connection (§10.7). The list `agent_first_party_client_ids` is empty by default, so nothing changes until an operator names a client. The fence is `tests/unit/test_agent_first_party.py`.
@@ -2729,6 +2731,7 @@ The role test adds no third rule to `may_end_run`. "Manager" means the organizat
 - A question on a closed task does not show. It is a `dangling` row of Needs attention, and the sweep closes it.
 - A typed archive request on an open task shows to the run's member only, with `why` `my_agent` and `can_answer` true. `why` stays `my_agent` when that member also created the task or is an assignee (`question_reason_sql`). A free question keeps the order created, assigned, own agent. Only that member approves it, through `archive-approval` (§12.1). The creator, an assignee and an owner, admin or manager do not see it, in "For me" or in "Everyone".
 - `question.kind` is `archive_request` for a typed archive request, and `question` for any other question. The server takes it from `archive_request_of`, so the browser never derives it. EA-18b sends Approve and Decline of an `archive_request` row to `archive-approval`, and not to `/activities`.
+- Task 3911 (built 2026-12-05, not merged). Each row names two people: `run_member`, the member that the run acts for, and `addressee`, the member that the question names in `for`. `addressee` is null for a question with no `for`. Each is `{name, is_you}`, and the row sends no address. The name comes from `analytics_waiting._member_name` in the reader's tenant session, so a member of another org reads no name. The card head reads "lane-x on Claude Code asked 3 h ago · for Bina", and a second line reads "To Asha" or "To you". A missing name reads "a member".
 - `listed_question_sql` in `agent_runs.py` is the one text of these two rules. With the flag on, "Waiting on me" reads it too, so both count the same questions.
 
 **ONE text for "who may answer".** A function `person_may_answer_sql(run)` sits in `agent_runs.py` beside `person_may_end_sql`. It holds the created, assigned and run-member tests. A second function, `may_answer_run(db, run, user)`, adds the role test from the context. The list calls the SQL for `why` and `can_answer`. `POST /projects/agent-runs/{id}/activities` calls `may_answer_run`.

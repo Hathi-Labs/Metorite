@@ -57,6 +57,16 @@ export interface QuestionBody {
   attachments?: AgentImage[];
 }
 
+/**
+ * Task 3911. A person of a row: the member that the run acts for, or the member
+ * that the question names in `for`. The wire carries the name only, never the
+ * address. `name` is null when the directory holds no name.
+ */
+export interface RowPerson {
+  name: string | null;
+  is_you: boolean;
+}
+
 /** One row of `GET /projects/agent-questions`. */
 export interface QuestionRow {
   run_id: string;
@@ -72,6 +82,10 @@ export interface QuestionRow {
    */
   agent_label?: string | null;
   client_via: string | null;
+  /** Task 3911. The member that the run acts for. An older gateway sends no key. */
+  run_member?: RowPerson | null;
+  /** Task 3911. The member that the question names in `for`, or null with no `for`. */
+  addressee?: RowPerson | null;
   asked_at: string | null;
   run_started_at: string | null;
   project_path: PathStep[];
@@ -103,10 +117,19 @@ function isRow(value: unknown): value is QuestionRow {
   );
 }
 
+function person(raw: unknown): RowPerson | null {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw as Partial<RowPerson>;
+  const name = typeof p.name === "string" && p.name.trim() ? p.name.trim() : null;
+  return { name, is_you: p.is_you === true };
+}
+
 function row(raw: QuestionRow): QuestionRow {
   const q = raw.question as Partial<QuestionBody>;
   return {
     ...raw,
+    run_member: person(raw.run_member),
+    addressee: person(raw.addressee),
     task_title: typeof raw.task_title === "string" ? raw.task_title : "",
     project_path: Array.isArray(raw.project_path)
       ? raw.project_path.filter((s) => s && typeof s.id === "string")
@@ -211,13 +234,26 @@ export function whyTag(why: QuestionWhy | null | undefined): string | null {
   return why ? WHY_TAG[why] : null;
 }
 
+/** Task 3911. The word for a person whose name the directory does not hold. */
+export const NO_NAME = "a member";
+
+/** "you", the name, or "a member". */
+function personWord(p: RowPerson): string {
+  return p.is_you ? "you" : p.name || NO_NAME;
+}
+
 /**
- * AP-16 slice 2. The card line for a question that names the reader. The wire
- * carries no display name of the addressee, so a row for anybody else has no
- * line and its render does not change.
+ * The "To" line of a card: whom the question is for. AP-16 slice 2 said
+ * "Asks you" for the reader only. Task 3911: the wire names the addressee, so
+ * each card that has one says "To <name>", and "To you" for the reader. A
+ * question with no `for` has no line. An older gateway sends no addressee, so
+ * `why` still gives "To you".
  */
-export function asksLine(why: QuestionWhy | null | undefined): string | null {
-  return why === "asked_you" ? "Asks you" : null;
+export function asksLine(
+  r: Pick<QuestionRow, "why" | "addressee">,
+): string | null {
+  if (r.addressee) return `To ${personWord(r.addressee)}`;
+  return r.why === "asked_you" ? "To you" : null;
 }
 
 /** "Showing the oldest 200", or "the newest 200" under the other sort. */
@@ -300,11 +336,18 @@ export function agentName(r: Pick<QuestionRow, "agent_name" | "agent_label">): s
   return r.agent_name ? `${label} on ${r.agent_name}` : label;
 }
 
-/** "Claude Code asked 3 h ago", or "lane-devx on Box metorite-home asked 3 h ago". */
-export function askedLine(r: Pick<QuestionRow, "agent_name" | "agent_label" | "asked_at">, now: number): string {
+/**
+ * "Claude Code asked 3 h ago", or "lane-devx on Box metorite-home asked 3 h ago".
+ * Task 3911: with the run's member, " · for Bina" follows, or " · for you".
+ */
+export function askedLine(
+  r: Pick<QuestionRow, "agent_name" | "agent_label" | "asked_at" | "run_member">,
+  now: number,
+): string {
   const agent = agentName(r) || "An agent";
   const age = ageText(r.asked_at, now);
-  return age === "just now" ? `${agent} asked just now` : age ? `${agent} asked ${age} ago` : `${agent} asked`;
+  const head = age === "just now" ? `${agent} asked just now` : age ? `${agent} asked ${age} ago` : `${agent} asked`;
+  return r.run_member ? `${head} · for ${personWord(r.run_member)}` : head;
 }
 
 /** "Run started 3 h ago · waiting 2 h 41 m". */

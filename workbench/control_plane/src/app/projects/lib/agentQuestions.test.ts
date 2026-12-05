@@ -135,12 +135,13 @@ describe("the wire", () => {
     expect(row.can_answer).toBe(true);
   });
 
-  it("keeps the asked_you reason, and the card says Asks you only for it (AP-16)", () => {
+  it("keeps the asked_you reason, and an older gateway still says To you (AP-16)", () => {
     const row = questionsPage({ rows: [wire({ why: "asked_you" })] }).rows[0];
     expect(row.why).toBe("asked_you");
-    expect(asksLine(row.why)).toBe("Asks you");
-    expect(asksLine("created")).toBeNull();
-    expect(asksLine(null)).toBeNull();
+    expect(row.addressee).toBeNull();
+    expect(asksLine(row)).toBe("To you");
+    expect(asksLine({ why: "created" })).toBeNull();
+    expect(asksLine({ why: null })).toBeNull();
   });
 
   it("treats a missing can_answer as false", () => {
@@ -363,5 +364,55 @@ describe("agentName (task 4071)", () => {
     expect(askedLine({ agent_name: "Box metorite-home", agent_label: "lane-merge", asked_at: null }, NOW)).toBe(
       "lane-merge on Box metorite-home asked",
     );
+  });
+});
+
+describe("the asker and the addressee (task 3911)", () => {
+  // A question asked of member A by a run of member B, read by member C in
+  // "Everyone". C is neither, so both lines name a person.
+  const everyone = wire({
+    agent_label: "lane-x",
+    why: null,
+    run_member: { name: "Bina", is_you: false },
+    addressee: { name: "Asha", is_you: false },
+  });
+
+  it("names the label, the client and the member B in the head line", () => {
+    const row = questionsPage({ rows: [everyone] }).rows[0];
+    expect(askedLine(row, NOW)).toBe("lane-x on Claude Code asked 3 h ago · for Bina");
+  });
+
+  it("names the member A in the To line", () => {
+    const row = questionsPage({ rows: [everyone] }).rows[0];
+    expect(asksLine(row)).toBe("To Asha");
+  });
+
+  it("says you when the reader is the member or the addressee", () => {
+    const row = questionsPage({
+      rows: [
+        wire({
+          why: "asked_you",
+          run_member: { name: "Bina", is_you: true },
+          addressee: { name: "Asha", is_you: true },
+        }),
+      ],
+    }).rows[0];
+    expect(askedLine(row, NOW)).toBe("Claude Code asked 3 h ago · for you");
+    expect(asksLine(row)).toBe("To you");
+  });
+
+  it("says a member when the directory holds no name", () => {
+    const row = questionsPage({
+      rows: [wire({ run_member: { name: null, is_you: false }, addressee: { name: "  ", is_you: false } })],
+    }).rows[0];
+    expect(askedLine(row, NOW)).toBe("Claude Code asked 3 h ago · for a member");
+    expect(asksLine(row)).toBe("To a member");
+  });
+
+  it("keeps the old lines for an older gateway and a question with no for", () => {
+    const row = questionsPage({ rows: [wire({ addressee: null })] }).rows[0];
+    expect(row.run_member).toBeNull();
+    expect(askedLine(row, NOW)).toBe("Claude Code asked 3 h ago");
+    expect(asksLine(row)).toBeNull();
   });
 });
