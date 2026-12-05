@@ -140,7 +140,7 @@ MANAGE_RIGHT = "integrations:manage"
 
 #: The kinds of :func:`read_integrations` and :func:`read_agent_access`.
 INTEGRATION_KINDS = ("connections", "status", "plugins", "github", "github_repos",
-                     "skills")
+                     "skills", "used_by")
 AGENT_KINDS = ("mine", "org", "requests")
 #: The kinds of :func:`disconnect_integration`.
 DISCONNECT_KINDS = ("connection", "plugin", "github")
@@ -191,6 +191,14 @@ _NOT_DONE = "Nothing changed. The decision was {decision}."
 _WONT_FIT = ("This change does not fit on one card, so nothing changed. Do it on the "
              "Integrations page.")
 _BAD_KIND = "kind is one of: {kinds}. Nothing was read."
+#: IN-10a: the words of the used-by read of one connection.
+_USED_BY_OFF = "The list of what uses a connection is not on for your organization yet."
+_USED_BY_NONE = ("A mailbox, a WhatsApp number and a stored key have no list of what uses "
+                 "them.")
+_USED_BY_HIDDEN = ("The counts in hidden are the apps, workflows and skills that you cannot "
+                   "open. Their names stay hidden.")
+#: The kinds of a user of a connection, as the gateway counts them.
+_USED_BY_KINDS = ("app", "workflow", "skill")
 _BAD_ID = "Send the {what} as the list shows it. Nothing changed."
 _NOT_FOUND = ("No {what} has the id {id} {where}. Nothing changed. Read the list for the "
               "ids.")
@@ -638,6 +646,37 @@ async def _read_account() -> dict[str, Any]:
     return {"ok": True, "rows": block, "note": said}
 
 
+def _used_by_counts(raw: Any) -> dict[str, int]:
+    found = raw if isinstance(raw, dict) else {}
+    return {k: v if isinstance(v := found.get(k), int) else 0 for k in _USED_BY_KINDS}
+
+
+async def _read_used_by(target: str) -> dict[str, Any]:
+    """IN-10a: the apps, workflows and skills that name one connection. The
+    gateway shows a name only for what the member may open, and counts the
+    rest. It answers ``available`` false while its flag is off."""
+    if not _CONNECTION_ID.fullmatch(target) or len(target) > 200:
+        return _refusal(_BAD_ID.format(what="connection id"))
+    reply = await _get(f"/integrations/connections/{quote(target, safe=':')}/users")
+    if not reply.ok:
+        return _fail(reply)
+    data = reply.data
+    if not isinstance(data, dict):
+        return _refusal(_SHAPE)
+    if data.get("available") is not True:
+        return {"ok": True, "connection_id": target, "available": False, "note": _USED_BY_OFF}
+    if data.get("listable") is not True:
+        return {"ok": True, "connection_id": target, "available": True, "listable": False,
+                "note": _USED_BY_NONE}
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+    rows = [{"kind": _text(i.get("kind")), "id": _text(i.get("id")), "name": _text(i.get("name"))}
+            for i in items if isinstance(i, dict)]
+    block, said = _frame("CONNECTION USERS", rows, f"{_LIST_NOTE} {_USED_BY_HIDDEN}")
+    return {"ok": True, "connection_id": target, "available": True, "listable": True,
+            "rows": block, "note": said, "total": _used_by_counts(data.get("total")),
+            "hidden": _used_by_counts(data.get("hidden"))}
+
+
 async def _read_kind(kind: str, offset: Any, limit: Any) -> dict[str, Any]:
     if kind == "connections":
         reply = await _get(CONNECTIONS_PATH)
@@ -690,14 +729,17 @@ async def _read_kind(kind: str, offset: Any, limit: Any) -> dict[str, Any]:
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def read_integrations(
     kind: Literal["connections", "status", "plugins", "github", "github_repos",
-                  "skills"] = "connections",
+                  "skills", "used_by"] = "connections",
     offset: int = 0, limit: int = MAX_ROWS,
+    connection_id: str = "",
 ) -> dict[str, Any]:
-    """Read the Integrations of your organization: connections, services, plugins, the GitHub account, the GitHub repositories, or the skill catalog."""
+    """Read the Integrations of your organization: connections, services, plugins, the GitHub account, the GitHub repositories, the skill catalog, or what uses one connection (used_by, with the connection_id from the list)."""
     want = str(kind or "").strip().lower()
     if want not in INTEGRATION_KINDS:
         return _refusal(_BAD_KIND.format(kinds=", ".join(INTEGRATION_KINDS)))
     try:
+        if want == "used_by":
+            return await _read_used_by(str(connection_id or "").strip())
         return await _read_kind(want, offset, limit)
     except _Refused as exc:
         return _refusal(str(exc))
