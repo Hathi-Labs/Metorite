@@ -1913,6 +1913,137 @@ async def _close_connects(connects: Iterable[_Connect | None], *, stop: bool = F
         for c in connects if c is not None), return_exceptions=True)
 
 
+def _health_on(organization_id: str | None) -> bool:
+    """``MCP_SERVER_HEALTH_ORGS`` holds the run's org (CSY-12). Never raises."""
+    try:
+        from acb_common import mcp_health
+
+        return mcp_health.health_org_allowed(organization_id)
+    except Exception:  # an import fault: the path of main
+        return False
+
+
+async def _gate_servers(servers: list[McpServer], org: str, failures: dict[str, str] | None,
+                        breaker: dict[str, int] | None) -> list[McpServer]:
+    """The servers that this turn contacts (CSY-12, §3.6).
+
+    A server whose breaker is open is left out. It logs ``mcp.breaker_open``,
+    gets the reason ``unreachable``, and *breaker* gets the first failed turn
+    of its outage. A server in ``probe`` is the one try of the window
+    (``mcp_health.gate``). It logs ``mcp.breaker_probe`` and connects under the
+    normal budget. A fault of the read lets each server connect."""
+    from acb_common import mcp_health
+
+    gates = await mcp_health.gate(org, [s.name for s in servers])
+    kept: list[McpServer] = []
+    for server in servers:
+        found = gates.get(server.name, mcp_health.CLOSED)
+        if found.state == "open":
+            _log.warning("mcp.breaker_open", name=server.name)
+            if failures is not None:
+                failures[server.name] = "unreachable"
+            if breaker is not None and found.since:
+                breaker[server.name] = int(found.since)
+            continue
+        if found.state == "probe":
+            _log.info("mcp.breaker_probe", name=server.name)
+        kept.append(server)
+    return kept
+
+
+#: The outcome of a connect that the health does not count (CSY-12).
+_NOT_COUNTED = "-"
+
+
+def _health_outcome(c: _Connect, attached: bool) -> str | None:
+    """The health outcome of one taken connect (CSY-12): None when the server
+    answered, a code of ``mcp_health.REASONS`` for a failed turn, or
+    :data:`_NOT_COUNTED`.
+
+    A server that attached, or that answered and then clashed, answered. A
+    server that the step never contacted, a guard refusal, a 401 and a 403
+    are not counted: no server was asked, or the server answered and wants a
+    sign-in, which is the ``reconnect`` state. Every other fault of the connect
+    is a failed turn."""
+    from acb_common import mcp_health
+
+    if attached or (c.error is None and not c.skipped and not c.refused):
+        return None
+    if c.skipped or c.refused or c.error is None:
+        return _NOT_COUNTED
+    status = _refused_status(c.codes) or _http_status(c.error)
+    if status in (401, 403):
+        return _NOT_COUNTED
+    if status and status >= 500:
+        return "server_error"
+    return _fault_code(c.error, c.faults) or mcp_health.reason_code(_reason(c.error))
+
+
+def _fault_code(exc: BaseException, faults: Iterable[BaseException]) -> str | None:
+    """``timeout`` or ``connect_failed`` from the chain of *exc* and the
+    *faults* of the client (:func:`_watch_faults`), or None (CSY-12). MAF wraps
+    a transport fault in a ``ToolException`` whose chain drops it, so the
+    faults that the client kept name it. A timeout anywhere wins."""
+    import httpx
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc, *faults]
+    found: str | None = None
+    while stack and len(seen) < 32:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, TimeoutError | httpx.TimeoutException):
+            return "timeout"
+        if isinstance(cur, OSError | httpx.TransportError):
+            found = "connect_failed"
+        for nxt in (cur.__cause__, cur.__context__, *list(getattr(cur, "exceptions", None) or [])):
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return found
+
+
+async def _take_noting(c: _Connect, *, take: Callable[[_Connect], Awaitable[bool]],
+                       outcomes: dict[str, str | None]) -> bool:
+    """Take *c* with *take*, and keep its health outcome (CSY-12)."""
+    attached = await take(c)
+    outcome = _health_outcome(c, attached)
+    if outcome != _NOT_COUNTED:
+        outcomes[c.server.name] = outcome
+    return attached
+
+
+async def _record_health(org: str, outcomes: dict[str, str | None]) -> None:
+    """Write the outcomes of one turn (``mcp_health.record``). Never raises
+    but a cancel. ``record`` logs one ``mcp.server_down_noted`` line for each
+    note that it claims."""
+    try:
+        from acb_common import mcp_health
+
+        await mcp_health.record(org, outcomes)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only
+        _log.warning("mcp_health.fault", op="record_turn", error=type(exc).__name__)
+
+
+async def note_server_answer(server: str) -> None:
+    """CSY-12: a call of *server* that ran ``ok`` proves that it answers. It
+    clears its row of failed turns, in the org of this run. Never raises but
+    a cancel. With ``MCP_SERVER_HEALTH_ORGS`` off it writes nothing."""
+    try:
+        from acb_common import mcp_health
+        from acb_common.tenant_redis import current_organization, organization_bound
+
+        if server and organization_bound():
+            await mcp_health.answered(current_organization(), server)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only
+        _log.warning("mcp_health.fault", op="call_answer", error=type(exc).__name__)
+
+
 async def attach_mcp_tools(
     agent: Any, servers: list[McpServer], opened: Opened,
     *, member_present: bool = False,
@@ -1922,6 +2053,7 @@ async def attach_mcp_tools(
     reserved: Iterable[str] = (),
     skill_pins: Mapping[str, Mapping[str, SkillPin]] | None = None,
     organization_id: str | None = None,
+    breaker: dict[str, int] | None = None,
 ) -> list[str]:
     """Connect each server and add its tool to ``agent.mcp_tools``.
 
@@ -1983,7 +2115,15 @@ async def attach_mcp_tools(
     (:func:`_connect_with_retry`). A 401, a 403, a guard refusal and a Stop
     get none. None, the default, keeps the
     old path: one server after another, :data:`CONNECT_BUDGET_S` each, and no
-    retry."""
+    retry.
+
+    CSY-12: when ``MCP_SERVER_HEALTH_ORGS`` holds *organization_id*, a server
+    whose breaker is open is not contacted (:func:`_gate_servers`). It gets
+    the reason ``unreachable``, and *breaker*, when a caller passes a dict,
+    gets ``{server name: the epoch seconds of its first failed turn}``. After
+    the connect, the outcome of each server that the step contacted goes to
+    ``acb_common.mcp_health`` (:func:`_health_outcome`). A Stop writes
+    nothing. With the flag off, nothing reads or writes the health."""
     try:
         tool_cls = _run_scoped_tool_class()
         from agent_framework._feature_stage import ExperimentalWarning
@@ -1996,18 +2136,26 @@ async def attach_mcp_tools(
     # servers that attach, so a server that fails takes no slot. The rest
     # never open.
     servers = sorted(servers, key=lambda s: s.name)
+    # CSY-12: the breaker of each server, on the run's org. Off: no read.
+    health = _health_on(organization_id)
+    outcomes: dict[str, str | None] = {}
+    if health:
+        servers = await _gate_servers(servers, str(organization_id), failures, breaker)
     held = _names_held(agent)
     tools: list[Any] = []
     # CSY-11: with the flag on, the servers connect at the same time, and the
     # cap and the clash check read the results in name order. With the flag
     # off, each server connects in turn, as before.
     retry = connect_retry_org_allowed(organization_id)
+    # CSY-12: the health reads the kept faults too, to name a transport fault.
     connect = functools.partial(_connect_server, tool_cls=tool_cls, guard=outbound_guard,
                                 quiet=ExperimentalWarning, skill_pins=skill_pins,
-                                watch_faults=retry)
+                                watch_faults=retry or health)
     take = functools.partial(_take_connect, held=held, tools=tools, opened=opened,
                              guard=outbound_guard, failures=failures,
                              on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin)
+    if health:  # CSY-12: each result that a take settles, on both paths
+        take = functools.partial(_take_noting, take=take, outcomes=outcomes)
     if retry:
         async def _settle(server: McpServer, c: _Connect | None) -> bool:
             if c is not None:
@@ -2030,6 +2178,8 @@ async def attach_mcp_tools(
                 break
             await take(await connect(server, CONNECT_BUDGET_S))
 
+    if outcomes:  # CSY-12: only with the flag on
+        await _record_health(str(organization_id), outcomes)
     if not tools:
         return []
     # SBX-20c (agent_sandbox.md §12.8): the model reads each server's
@@ -3376,6 +3526,9 @@ def _make_gate_class() -> type:
                                  ms=int((time.monotonic() - started) * 1000), kind=kind)
                     # CSY-8: the count follows the line, after the call ran.
                     await count_mcp_call(rec.get("server", ""), kind)
+                    if rec["outcome"] == "ok" and kind == "mcp":
+                        # CSY-12: a good call says that the server answers.
+                        await note_server_answer(str(rec.get("server", "")))
 
         async def _gate(self, context: Any, call_next: Callable[[], Any], rec: dict[str, Any]) -> None:
             from acb_skills.egress import _from_mcp

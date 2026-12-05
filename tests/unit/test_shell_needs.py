@@ -353,7 +353,7 @@ class TestTheFeatureGate:
                                       "approvals": "absent", "projects": "absent",
                                       "email": "absent", "providers": "absent",
                                       "integrations": "absent", "studio_timers": "absent",
-                                      "studio_connections": "absent"}}
+                                      "studio_connections": "absent", "mcp_health": "absent"}}
         assert fakes.calls == []
 
     def test_a_member_without_approvals_gets_no_pending_action(self, fakes):
@@ -575,7 +575,7 @@ class TestTheAnswer:
                                      "approvals": "absent", "projects": "ok",
                                      "email": "ok", "providers": "absent",
                                      "integrations": "absent", "studio_timers": "absent",
-                                     "studio_connections": "absent"}
+                                     "studio_connections": "absent", "mcp_health": "absent"}
 
 
 class TestTheClock:
@@ -849,6 +849,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("studio_timers") == "absent"
         # I10a-2b: `studio_connections` is absent for a member without `feature:studio`.
         assert answer["sources"].pop("studio_connections") == "absent"
+        # CSY-12: `mcp_health` is absent without `integrations:manage`.
+        assert answer["sources"].pop("mcp_health") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
 
     def test_one_deadline_for_all_apps(self, fakes, monkeypatch):
@@ -859,6 +861,7 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("integrations") == "absent"
         assert answer["sources"].pop("studio_timers") == "absent"
         assert answer["sources"].pop("studio_connections") == "absent"
+        assert answer["sources"].pop("mcp_health") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
 
@@ -1596,7 +1599,9 @@ class TestTheConnectionAskSource:
         assert order.index("integrations") == order.index("email") + 1
         # WS-STU I10a-2b: `studio_connections` sits between the asks and `studio`.
         assert order.index("integrations") == order.index("studio_connections") - 1
-        assert order.index("studio_connections") == order.index("studio") - 1
+        # CSY-12: `mcp_health` sits between `studio_connections` and `studio`.
+        assert order.index("studio_connections") == order.index("mcp_health") - 1
+        assert order.index("mcp_health") == order.index("studio") - 1
         assert order[-1] == "approvals"
 
 

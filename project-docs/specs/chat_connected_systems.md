@@ -21,6 +21,7 @@ The owner said yes to D-CSY-2 on 2026-11-20 (task 3403). D-CSY-4 is open.
 | CSY-8 | 3408 | 2026-11-21 | `cdedfb514` | none |
 | CSY-10 | 3410 | 2026-11-16 | `f19ed4135` | none |
 | CSY-11 | 5298 | 2026-12-05 | this change | `MCP_CONNECT_RETRY_ORGS` |
+| CSY-12 | 5300 | 2026-12-05 | this change | `MCP_SERVER_HEALTH_ORGS` |
 
 **CSY-3 (task 3402) is BUILT, 2026-11-27.** It is the scripted set `mcp` of
 `evals/one_assistant_measure`. It reads the block of §3.2. It has no live arm,
@@ -577,6 +578,36 @@ another, with no retry. About 1 turn in 50 lost the server. With
 With the flag off, the attach keeps the old path: one server after another,
 10 s each, and no retry. Fence: `test_maf_mcp_connect_retry.py`.
 
+**A server that stops answering gets a short breaker (CSY-12, task 5300).**
+Before CSY-12, only the member saw a failed connect. The admin was not told,
+the Integrations row still read Connected, and each turn waited on the dead
+server. With `MCP_SERVER_HEALTH_ORGS` on for the org, these rules apply:
+
+1. `acb_common.mcp_health` keeps one hash for each server in the tenant Redis,
+   beside the CSY-8 counter: `mcp-health:<server>`. It holds the last answer,
+   the last failed turn, its reason code, and the failed turns in a row. The
+   TTL is 8 days. No migration.
+2. A connect that attaches, a call that runs `ok`, and a console Test that
+   passes each count as an answer. An answer clears the row.
+3. A failed turn is a server that the step contacted and that did not attach.
+   A 401 and a 403 are not failed turns, because `reconnect` is their state. A
+   guard refusal, a server with no time left and a Stop are not failed turns.
+4. After 3 failed turns in a row within 15 minutes, the breaker opens. For 2
+   minutes, a turn does not contact the server. The §3.6 line then says: "This
+   system has not answered since HH:MM UTC, so this message did not try it."
+5. After the 2 minutes, ONE turn of all the processes tries the server, under
+   the normal budget. A Redis `SET NX` lock of 2 minutes holds that. A good try
+   closes the breaker. A failed try opens it for 2 more minutes. This is a
+   half-open breaker. No background job probes, because the job queue seeds
+   only each 15 minutes (`docs/job_queue.md` §5c).
+6. The breaker opens with ONE bell row for each outage. An atomic `HINCRBY`
+   claim makes it one in all processes. An answer deletes the row and arms the
+   claim again. The row goes to the admin in `connected_by`, and it opens the
+   server's panel, where the Test button is. No mail and no push.
+
+A Redis fault lets each server connect, as with the flag off. With the flag
+off, nothing reads or writes the health. Fence: `test_mcp_server_health.py`.
+
 **Two reads that CSY-5 adds.** The mail skip returns before the registry
 read (`_tool_injection.py:4536`). So the `mail` line needs one
 `enabled_meta` read in a run that skips the servers. That read holds no
@@ -602,6 +633,13 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
   on, the panel says: "Each call of this tool asks the member to approve it.
   If this key can only read, tick This key can only read." The tick stays the
   admin's act.
+- **The health (CSY-12).** With `MCP_SERVER_HEALTH_ORGS` on, the row and the
+  side panel of a server that a turn reached say "Not answering since HH:MM
+  (timed out)", or "Answering. Last answer at HH:MM". The time is the
+  member's local time. The chip says "Not answering" in the red of
+  `statusAccent.ts`. `GET /integrations/connections` carries the health on
+  the row (`health`), so the console makes no second read. A Test that passes
+  closes the breaker and the bell row (§3.6).
 
 ### 3.8 The chat names the system
 
@@ -649,8 +687,9 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
 | `CONNECTED_SYSTEMS_ORGS` | The block of §3.2, its reasons line (§3.6) and the server's instructions in it (§3.5) | empty | `enforcement-flip`, after the owner's preview |
 | `MCP_MAIL_PRECEDENCE_ORGS` | The rule of §3.4 | empty | OWNER-GATE: it moves a security rule's precedence. The flip waits for task 3604 (§3.4) |
 | `MCP_CONNECT_RETRY_ORGS` | The connect at the same time and the one retry of §3.6 (CSY-11) | empty | `enforcement-flip` |
+| `MCP_SERVER_HEALTH_ORGS` | The health, the breaker and the bell row of §3.6, and the health line of §3.7 (CSY-12) | empty | `enforcement-flip`, after the owner sees the captures |
 
-All three are `*_ORGS` flags, so they reload with no restart
+All four are `*_ORGS` flags, so they reload with no restart
 (`docs/flag_reload.md`). Each one has its paragraph at its sorted place in
 that file. `tests/fences.json` lists test files, not flags. The fence file of
 a slice goes there, at its sorted place. The call line
@@ -664,6 +703,8 @@ model, so they ship with no flag.
 - **Each flag on a live org.** `CONNECTED_SYSTEMS_ORGS` after the owner sees
   the preview. `MCP_MAIL_PRECEDENCE_ORGS` only by the owner.
   `MCP_CONNECT_RETRY_ORGS` under the `enforcement-flip` grant.
+  `MCP_SERVER_HEALTH_ORGS` under the `enforcement-flip` grant, after the
+  owner sees the captures of the row.
 - **A live eval run** past USD 0.50 needs its own owner OK and cap. Wait for
   PR 2379 (the cap reads the real bill), and read `stopped` in the out file
   after each run.
@@ -703,6 +744,7 @@ model, so they ship with no flag.
 | **CSY-9** | 3409 | 3 | The panel: what the chat reads, chat use, the left-out turns, the read-only nudge | Visual review in light and dark, compact density, a changed accent, and phone width. The nudge shows only for a destructive tool with no switch on | Vitest for `ConnectionSheet.tsx`, extended | STANDARD UI · the owner sees the captures before the merge | CSY-7, CSY-8 |
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
 | **CSY-11** | 5298 | 0 | BUILT dark, 2026-12-05. The servers of a turn connect at the same time, with one retry in a 15 s step (§3.6), behind `MCP_CONNECT_RETRY_ORGS` | A server that takes 12 s on the first connect and 1 s on the second attaches. Two servers that each take 6 s cost about 6 s. A ninth server gets no call while the first 8 can attach. A 401 marks `reconnect` and makes no retry. A refused URL makes no retry. A Stop closes every client. With the flag off, the path of main | `test_maf_mcp_connect_retry.py`, new. Kept green: `test_maf_mcp_lifecycle.py` and each `test_maf_mcp_*.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip` | none |
+| **CSY-12** | 5300 | 0 | BUILT dark, 2026-12-05. The health of each server, a breaker of 2 minutes after 3 failed turns, one bell row for each outage, and the health line on the Integrations row and panel (§3.6, §3.7), behind `MCP_SERVER_HEALTH_ORGS` | 3 failed turns open the breaker, and the next turn contacts nothing. After 2 minutes, one turn tries, and a good try closes the breaker. Two processes write one bell row. An answer arms the next row. Each key goes through `tenant_redis`. A 401, a refusal and a Stop count nothing. With the flag off, no Redis read or write | `test_mcp_server_health.py`, new. `mcpHealth.test.tsx`, new. `needs.test.ts`, extended. Kept green: `test_maf_mcp_connect_retry.py`, `test_shell_needs.py`, `test_shell_feed.py`, `test_redis_key_sites.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip`, after the owner sees the captures | CSY-11, CSY-8 |
 
 **The order.** CSY-R0 first, because it needs no code. Then CSY-2 and CSY-1
 in parallel, as soon as PR 2369 merges, then CSY-3 and demo 3396. In rung 2,
@@ -789,6 +831,10 @@ uv run pytest tests/unit/test_maf_mcp_org_scope_r8.py tests/unit/test_integratio
 
 # CSY-11
 uv run pytest tests/unit/test_maf_mcp_connect_retry.py tests/unit/test_maf_mcp_lifecycle.py -q
+
+# CSY-12
+uv run pytest tests/unit/test_mcp_server_health.py tests/unit/test_shell_needs.py \
+  tests/unit/test_redis_key_sites.py -q
 
 # CSY-4
 uv run pytest tests/unit/test_pack_choose_server_words.py tests/unit/test_loader_replaces_handoff.py \

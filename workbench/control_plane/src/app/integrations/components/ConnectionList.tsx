@@ -20,6 +20,8 @@ import { ASK_ADMIN_LINE, RECONNECT_LABEL, reconnectOffer } from "../lib/apiConne
 import { linkStateLine } from "../lib/connectorLink";
 import {
   APP_LABEL,
+  NOT_ANSWERING_COLOR,
+  NOT_ANSWERING_LABEL,
   STATUS_COLOR,
   STATUS_LABEL,
   TEST_STATE_COLOR,
@@ -27,7 +29,9 @@ import {
   actsAsLine,
   approvalLine,
   errorMessage,
+  healthLine,
   lastSyncLabel,
+  mcpDown,
   rowLabel,
   mcpTestState,
   scopeLabel,
@@ -49,23 +53,44 @@ const KIND_ICON: Record<ConnectionKind, string> = {
  * The state chip of a row. INT-WALK-2: `test` is the Test state of a
  * connected MCP row (`mcpTestState`). "untested" and "failed" replace
  * "Connected", in the same chip, with a colour of the one vocabulary.
+ * CSY-12: `down` says that the chat cannot reach the server now (`mcpDown`).
+ * "Not answering" then replaces each other word, because it is the newest fact.
  */
 export function ConnectionState({
   status,
   test = null,
+  down = false,
 }: {
   status: Connection["status"];
   test?: McpTestState | null;
+  down?: boolean;
 }) {
-  const shown = test === "untested" || test === "failed" ? test : null;
-  const accent = statusAccent({ color: shown ? TEST_STATE_COLOR[shown] : STATUS_COLOR[status] });
+  const shown = !down && (test === "untested" || test === "failed") ? test : null;
+  const color = down ? NOT_ANSWERING_COLOR : shown ? TEST_STATE_COLOR[shown] : STATUS_COLOR[status];
+  const accent = statusAccent({ color });
   return (
     <span
       className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${accent.chip}`}
       data-test-state={shown ?? undefined}
+      data-health={down ? "down" : undefined}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${accent.dot}`} aria-hidden />
-      {shown ? TEST_STATE_LABEL[shown] : STATUS_LABEL[status]}
+      {down ? NOT_ANSWERING_LABEL : shown ? TEST_STATE_LABEL[shown] : STATUS_LABEL[status]}
+    </span>
+  );
+}
+
+/**
+ * CSY-12: the health line of an MCP row (`healthLine`), or nothing. It wraps,
+ * so the reason stays whole at phone width.
+ */
+export function HealthLine({ row, now }: { row: Connection; now?: number }) {
+  const line = healthLine(row, now);
+  if (!line) return null;
+  const tone = line.down ? "text-destructive" : "text-muted-foreground";
+  return (
+    <span className={`block break-words text-xs ${tone}`} data-health-line={line.down ? "down" : "up"}>
+      {line.text}
     </span>
   );
 }
@@ -176,8 +201,9 @@ export default function ConnectionList({
                     </span>
                   ) : null}
                   {error ? <span className="block truncate text-xs text-destructive">{error}</span> : null}
+                  <HealthLine row={row} now={now} />
                 </span>
-                <ConnectionState status={row.status} test={mcpTestState(row)} />
+                <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />
                 <span className="hidden w-20 shrink-0 text-right text-xs text-muted-foreground sm:block">
                   {lastSyncLabel(row.last_sync_at, now)}
                 </span>

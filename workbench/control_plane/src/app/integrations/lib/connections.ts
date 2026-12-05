@@ -70,6 +70,22 @@ export interface Connection {
    * each MCP row, so the flag comes in the same read as the rows.
    */
   test_state?: boolean;
+  /**
+   * CSY-12 (task 5300): the health of an MCP server, as the chat's turns saw it.
+   * The gateway sends it only while `MCP_SERVER_HEALTH_ORGS` holds the org, and
+   * only for a server that a turn reached. Times are epoch seconds.
+   */
+  health?: McpHealth | null;
+}
+
+/** CSY-12: the health of an MCP row (`HealthOut` of the gateway). */
+export interface McpHealth {
+  state: "up" | "down";
+  since: number | null;
+  reason: string | null;
+  last_ok_at: number | null;
+  fails_in_row: number;
+  breaker_open: boolean;
 }
 
 export interface LastTest {
@@ -157,6 +173,57 @@ export function mcpTestState(row: Connection): McpTestState | null {
 export function testStateLine(row: Connection): string {
   if (mcpTestState(row) !== "failed") return "";
   return testMessage({ ok: false, error: row.last_test?.code ?? null });
+}
+
+// ── The health of an MCP row (CSY-12, task 5300) ───────────────────────
+
+/** The words of each reason code of the gateway (`mcp_health.REASONS`). */
+export const HEALTH_REASON: Record<string, string> = {
+  timeout: "timed out",
+  connect_failed: "connection failed",
+  server_error: "server error",
+  no_answer: "no answer",
+};
+
+/** The chip word and its colour NAME of a server that stopped answering. */
+export const NOT_ANSWERING_LABEL = "Not answering";
+export const NOT_ANSWERING_COLOR = "red";
+
+/**
+ * A time as "14:05" in the member's local time, or "3 Dec, 14:05" when it is
+ * not today. `timeZone` is for a test only. The browser's zone is the member's.
+ */
+export function clockLabel(epochS: number, nowMs = Date.now(), timeZone?: string): string {
+  const at = new Date(epochS * 1000);
+  const clock = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone });
+  const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone });
+  return day(at) === day(new Date(nowMs)) ? clock : `${day(at)}, ${clock}`;
+}
+
+/** True when the chat cannot reach this connected MCP row now. */
+export function mcpDown(row: Connection): boolean {
+  return row.kind === "mcp" && row.status === "connected" && row.health?.state === "down";
+}
+
+/**
+ * The health line of an MCP row, or `null` when the gateway sent no health.
+ * Down: "Not answering since 14:05 (timed out)". Up: "Answering. Last answer
+ * at 14:05". A row that is not connected says its status, so it gets no line.
+ */
+export function healthLine(
+  row: Connection,
+  nowMs = Date.now(),
+  timeZone?: string,
+): { down: boolean; text: string } | null {
+  const health = row.health;
+  if (row.kind !== "mcp" || row.status !== "connected" || !health) return null;
+  if (health.state === "down") {
+    const since = health.since ? ` since ${clockLabel(health.since, nowMs, timeZone)}` : "";
+    const why = HEALTH_REASON[health.reason ?? ""] ?? HEALTH_REASON.no_answer;
+    return { down: true, text: `${NOT_ANSWERING_LABEL}${since} (${why})` };
+  }
+  if (!health.last_ok_at) return null;
+  return { down: false, text: `Answering. Last answer at ${clockLabel(health.last_ok_at, nowMs, timeZone)}` };
 }
 
 /** A human line for a stored error code. Unknown codes still get a sentence. */

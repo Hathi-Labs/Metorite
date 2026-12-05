@@ -1456,6 +1456,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_mcp_oauth_own_client.py.
     mcp_oauth_own_client_orgs: str = ""
 
+    # `MCP_SERVER_HEALTH_ORGS` (CSY-12, task 5300, chat_connected_systems.md
+    # §3.6 and §3.7) lists the organization ids where the chat keeps the health
+    # of each MCP server in the tenant Redis: the last answer, the last failed
+    # turn and its reason, and the failed turns in a row. After 3 failed turns
+    # in a row within 15 minutes, the turn skips the connect for 2 minutes, and
+    # the admin who connected the server gets ONE bell row. Comma list, `*` for
+    # all, empty (default) for none. Empty writes and reads nothing, as main.
+    # The one reader is `acb_common.mcp_health.health_org_allowed`, on the
+    # run's org or the session's org. A SIGHUP reload applies a change. A flip
+    # on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_mcp_server_health.py.
+    mcp_server_health_orgs: str = ""
+
     # `MCP_TEST_STATE_ORGS` (INT-WALK-2, task 5187, integrations_console.md
     # §3.5) lists the organization ids where the console says "Not tested
     # yet" or "Test failed" on an MCP row, from the last Test that the row

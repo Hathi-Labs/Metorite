@@ -93,6 +93,11 @@ BASE: dict[str, int] = {
     # between `connection_ask` and `due_today`, as in KIND_ORDER. It gives no
     # feed signal, so no card holds it today.
     "connection_broken": 56,
+    # CSY-12: an MCP server that stopped answering the chat. It sits between
+    # `connection_broken` and `due_today`, as in KIND_ORDER. It gives no feed
+    # signal, so no card holds it today. The rank of `due_today` is 55, so it
+    # shares 56 with `connection_broken`, and KIND_ORDER keeps the order.
+    "server_down": 56,
     "due_today": 55,
     "notification": 51,
     "needs_reply": 47,
@@ -283,13 +288,14 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
                 "waiting_quiet", "source_sync_failed", "absent_on_due", "no_answer",
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
                 "provider_alert", "connection_ask", "idle_work", "timer_soon",
-                "connection_broken"):
+                "connection_broken", "server_down"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
         # WS-STU I8b-1b: a connection ask waits on an admin of the org.
         # IDLE-6d: the idle work of the machines waits on a person.
         # STU-E9c-1: a timer that ends soon waits on the member it names.
         # WS-STU I10a-2b: a broken connection waits on its owner and the app owners.
+        # CSY-12: an MCP server that stopped answering waits on its admin.
         return "needs_you"
     if kind == "unblocked":
         return "ready"

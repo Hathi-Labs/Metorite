@@ -32,6 +32,12 @@ result on the row (``mcp.record_test``), and the list returns it as
 ``MCP_TEST_STATE_ORGS`` holds the org. The flag comes with the rows in one
 read. Only with it does the console say "Not tested yet" or "Test failed".
 
+**The health (CSY-12, task 5300).** With ``MCP_SERVER_HEALTH_ORGS`` on for the
+org, each MCP row that a chat turn reached carries ``health``, from
+``acb_common.mcp_health``: up with the last answer, or down since the first
+failed turn, with a reason code. A Test that passes closes the breaker and the
+bell note of the server. Off, ``health`` is ``None`` and nothing reads Redis.
+
 **Tenancy (R5).** The organization comes from the server-side ``UserContext``,
 never from the request. the registry table, ``email_accounts`` and
 ``wa_accounts`` are read inside ``tenant_session(org)`` (FORCE RLS binds the
@@ -174,6 +180,21 @@ class LastTestOut(BaseModel):
     at: str
 
 
+class HealthOut(BaseModel):
+    """CSY-12 (task 5300): the health of an MCP server, as the chat saw it.
+
+    ``state`` is ``up`` or ``down``. A down server names the first failed turn
+    of its outage (``since``) and a reason code of ``mcp_health.REASONS``.
+    Times are epoch seconds. No message, no URL and no member."""
+
+    state: str
+    since: int | None = None
+    reason: str | None = None
+    last_ok_at: int | None = None
+    fails_in_row: int = 0
+    breaker_open: bool = False
+
+
 class Row(BaseModel):
     """One connection. It holds no credential, ever (spec §3.2)."""
 
@@ -212,6 +233,10 @@ class Row(BaseModel):
     #: is a secret.
     connection_id: str | None = None
     consent_id: str | None = None
+    #: CSY-12 (task 5300): the health of an MCP row, from the chat's turns
+    #: (``acb_common.mcp_health``). Only while ``MCP_SERVER_HEALTH_ORGS`` holds
+    #: the org, and only for a server that a turn reached. ``None`` otherwise.
+    health: HealthOut | None = None
 
 
 class ConnectionsOut(BaseModel):
@@ -488,7 +513,10 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
     oauth_on = _mcp_oauth_on()
     test_on = mcp_test_state_allowed(org)
     out: list[Row] = []
-    for srv in await mcp_registry.list_servers(org):
+    servers = await mcp_registry.list_servers(org)
+    # CSY-12: one read of the health of each server. Off, no read.
+    health = await _mcp_health(org, [srv.name for srv in servers])
+    for srv in servers:
         detail = {
             "name": srv.name,
             "transport": srv.transport,
@@ -533,8 +561,20 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             test_state=test_on,
             connection_id=srv.connection_id or None,
             consent_id=srv.consent_id or None,
+            health=HealthOut(**health[srv.name]) if srv.name in health else None,
         ))
     return out
+
+
+async def _mcp_health(org: str, names: list[str]) -> dict[str, dict[str, Any]]:
+    """CSY-12: the health of each server of *names*, for an org with
+    ``MCP_SERVER_HEALTH_ORGS`` on. Empty with the flag off, and on a fault
+    (``mcp_health.read_health`` never raises but a cancel)."""
+    from acb_common import mcp_health
+
+    if not mcp_health.health_org_allowed(org):
+        return {}
+    return await mcp_health.read_health(org, names)
 
 
 #: The names of one org's stored keys. No ``encrypted`` column, so no value.
@@ -1000,6 +1040,11 @@ async def run_stored_mcp_test(
         await _record_test(org, srv, ok=False, code=code)
         return McpTestOut(ok=False, error=code)
     await _record_test(org, srv, ok=True)
+    # CSY-12: a Test that passed is an answer. It closes the breaker and the
+    # note of the server. With MCP_SERVER_HEALTH_ORGS off it writes nothing.
+    from acb_common import mcp_health
+
+    await mcp_health.answered(org, srv.name)
     return McpTestOut(ok=True, tools=tools)
 
 

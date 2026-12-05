@@ -38,6 +38,7 @@ import contextvars
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 
 from acb_common.brand import BRANDS, branded
 
@@ -312,12 +313,22 @@ MIRROR_LINE = (
 )
 
 
-def reason_line(label: str, name: str, reason: str) -> str:
+#: CSY-12 (§3.6): the text of ``unreachable`` for a server whose breaker is open.
+#: ``{since}`` is the time of its first failed turn, ``HH:MM`` in UTC.
+NOT_ANSWERING_TEXT = ("This system has not answered since {since} UTC, so this message did not "
+                      "try it. Say so, and do not guess its data.")
+
+
+def reason_line(label: str, name: str, reason: str, *, since: int | None = None) -> str:
     """One line for a server that is out of reach: its label and the fixed text of
-    its reason. An unknown reason gives no line."""
+    its reason. An unknown reason gives no line. CSY-12: *since*, the epoch seconds
+    of the first failed turn of a server whose breaker is open, turns the
+    ``unreachable`` text into :data:`NOT_ANSWERING_TEXT`."""
     text = REASON_TEXT.get(reason)
     if text is None:
         return ""
+    if reason == "unreachable" and isinstance(since, int) and since > 0:
+        text = NOT_ANSWERING_TEXT.format(since=datetime.fromtimestamp(since, UTC).strftime("%H:%M"))
     shown = escape(" ".join(str(label or name or "").split())) or escape(name)
     return f"- {shown} ({escape(name)}): {text}"
 

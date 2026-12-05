@@ -220,8 +220,8 @@ class TestTheLimits:
         # 32 since AO-2 added `provider_alert`, 33 since WS-STU I8b-1b added
         # `connection_ask`, and 34 since IDLE-6d added `idle_work`.
         # 35 since STU-E9c-1 added `timer_soon`, and 36 since WS-STU I10a-2b
-        # added `connection_broken`.
-        assert prefs.MAX_KINDS == 36 == len(prefs.feed_kinds())
+        # added `connection_broken`. 37 since CSY-12 added `server_down`.
+        assert prefs.MAX_KINDS == 37 == len(prefs.feed_kinds())
 
     def test_a_list_keeps_its_order_and_loses_its_repeats(self, fake: _FakeDB) -> None:
         res = _put({"key": "mutes", "value": ["block_soon", "overdue", "block_soon"]})

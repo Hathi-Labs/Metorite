@@ -225,11 +225,15 @@ KIND_ORDER = {
     # org install names broke. It comes right after the asks, the oldest
     # first, and it is not a yielding kind: a broken app is the member's own work.
     "connection_broken": 7,
-    "due_today": 8, "notification": 9,
-    "needs_reply": 10,
+    # CSY-12 (chat_connected_systems.md §3.6): an MCP server that stopped
+    # answering the chat, for the admin who connected it. It comes right after
+    # the broken connections, the oldest first, and it is not a yielding kind.
+    "server_down": 8,
+    "due_today": 9, "notification": 10,
+    "needs_reply": 11,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6): a reminder that Metorite
     # stopped checking is the last of the needs kinds.
-    "reminder_unconfirmed": 11}
+    "reminder_unconfirmed": 12}
 #: The kinds that take only the room the member's own rows leave inside the
 #: limit. An admin's approvals and connection asks must never push out their
 #: own work.
@@ -240,7 +244,7 @@ NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "reminder_due": False, "reminder_check": False,
                 "reminder_unconfirmed": False, "provider_alert": True,
                 "connection_ask": False, "timer_soon": False,
-                "connection_broken": False}
+                "connection_broken": False, "server_down": False}
 
 Item = dict[str, Any]
 Act = dict[str, Any]
@@ -1575,6 +1579,78 @@ async def _connection_breaks(user: UserContext) -> Found:
                  capped=len(items) > PER_APP or len(breaks) >= attention.OPEN_BREAKS_LIMIT)
 
 
+# ── CSY-12: an MCP server that stopped answering the chat ──────────────────
+#
+# chat_connected_systems.md §3.6 and §3.7. After 3 failed turns in a row, the
+# chat writes ONE note for the server in the tenant Redis of the org
+# (`acb_common.mcp_health`, the claim is atomic in all processes). This source
+# gives one row for each open note, kind `server_down`, app `integrations`, to
+# the admin in the `connected_by` of the registry row. A row that names no
+# member (empty, or the move of an old row) goes to each member who holds
+# `integrations:manage`, the gate of the source. Any other member gets no row.
+# The row opens the server's panel, where the Test button is. A good turn, a
+# good call or a Test that passes deletes the note, so the row goes, and the
+# next outage writes a new one.
+#
+# The source writes no SQL and opens no session. It reads the notes first. Only
+# when one is open does `mcp.enabled_meta` read the rows, under its own
+# `tenant_session(org)`, with no header. A server that left the registry, or is
+# off, gets no row. The org comes from the session (R5). `MCP_SERVER_HEALTH_ORGS`
+# gates it inside (SourceAbsent). It gives no feed signal. Its Reach class is
+# `none`: no mail and no push. The client `NEEDS_SOURCE_APP` does not map it,
+# so it never overwrites the count of the `integrations` asks.
+# Fence: `TestTheServerDownSource` in `tests/unit/test_mcp_server_health.py`.
+
+SERVER_DOWN_KINDS = frozenset({"server_down"})
+#: The words of each reason code of ``mcp_health.REASONS``.
+SERVER_DOWN_REASON = {
+    "timeout": "it timed out",
+    "connect_failed": "the connection failed",
+    "server_error": "the server gave an error",
+    "no_answer": "it did not answer",
+}
+
+
+def server_href(name: str) -> str:
+    """The panel of one MCP server in the console, where the Test button is."""
+    return "/integrations?" + urlencode({"view": "connections", "server": name})
+
+
+async def _servers_down(user: UserContext) -> Found:
+    from acb_common import mcp_health
+    from gateway.connections import mcp as mcp_registry
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not mcp_health.health_org_allowed(org):
+        raise SourceAbsent("MCP_SERVER_HEALTH_ORGS does not hold the org")
+    me = str(getattr(user, "email", None) or "").strip().lower()
+    if "@" not in me:
+        return Found([], 0, capped=False)
+    notes = await mcp_health.open_notes(org)
+    if not notes:
+        return Found([], 0, capped=False)
+    rows = {srv.name: srv for srv in await mcp_registry.enabled_meta(org)}
+    items: list[Item] = []
+    for note in notes:
+        srv = rows.get(note.server)
+        if srv is None:
+            continue
+        owner = str(srv.connected_by or "").strip().lower()
+        if "@" in owner and owner != me:
+            continue
+        label = str(srv.label or srv.name)
+        why = SERVER_DOWN_REASON.get(note.reason, SERVER_DOWN_REASON["no_answer"])
+        items.append(_item(
+            id=f"mcp_health:{note.server}", app="integrations", kind="server_down",
+            title=f"{label} is not answering the chat",
+            detail=f"The chat skips it for now, because {why} in 3 turns in a row. "
+                   "Open it and run Test.",
+            href=server_href(note.server),
+            at=datetime.fromtimestamp(note.at, UTC)))
+    shown = _sort(items)[:PER_APP]
+    return Found(shown, len(items), capped=len(items) > PER_APP)
+
+
 # Approvals runs LAST of the needs providers (the module note). Three of them
 # also carry a Handled read (MD-2c). Projects has none: a closed task is
 # My Tasks' row, and a read notification closed nothing.
@@ -1594,6 +1670,12 @@ register(Provider("integrations", ("integrations",), _connection_asks, CONNECTIO
 # The two flags live inside (SourceAbsent).
 register(Provider("studio_connections", ("studio",), _connection_breaks,
                   CONNECTION_BROKEN_KINDS, app="integrations"))
+# CSY-12: the MCP servers that stopped answering register right after the
+# broken connections. The gate is `feature:integrations` and the right
+# `integrations:manage` (`permission`), the right of the Test. The flag lives
+# inside (SourceAbsent).
+register(Provider("mcp_health", ("integrations",), _servers_down, SERVER_DOWN_KINDS,
+                  permission=CONNECT_RIGHT, app="integrations"))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
 # flags live inside. STU-B6c-3b: the right `studio:publish` chooses the app and
 # skill rows inside the run (`hash_permission`), so a member with no right
