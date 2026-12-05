@@ -288,13 +288,34 @@ async def test_a_key_that_is_no_key_of_a_form_never_shows_the_token(
     assert out.startswith("Nothing was changed.")
 
 
-async def test_an_unknown_key_beside_a_form_key_is_not_sent_or_shown(monkeypatch) -> None:
+@pytest.mark.parametrize("extra", [{"token": "x"}, {"closes_on": "2027-01-01"}])
+async def test_an_unknown_key_beside_a_form_key_refuses_the_change(
+    extra: dict[str, Any], monkeypatch,
+) -> None:
+    """A key that is no key of a form (a typo such as closes_on, or the
+    token) refuses the whole change in words. Nothing is dropped in silence.
+    Mutation: filter the unknown key and send the rest -> a card -> red."""
     cards = approve(monkeypatch)
     calls = _gateway(monkeypatch)
-    out = await _M.crm_update_form(FORM_ID, {"name": "Demo requests", "token": "x"})
-    shown = _card_text(cards[0])
-    assert TOKEN not in shown and TOKEN not in out and "token" not in shown
+    out = await _M.crm_update_form(FORM_ID, {"name": "Demo requests", **extra})
+    assert cards == [] and writes(calls) == []
+    assert TOKEN not in out and out.startswith("Nothing was changed. Give only keys")
+
+
+async def test_a_model_version_is_dropped_and_the_read_version_is_sent(monkeypatch) -> None:
+    approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    await _M.crm_update_form(FORM_ID, {"name": "Demo requests", "version": 99})
     assert writes(calls)[0]["json"] == {"name": "Demo requests", "version": 3}
+
+
+def test_the_form_keys_of_the_tool_are_the_keys_of_the_route() -> None:
+    """R7 fence: the tool keeps only the keys of _FORM_KEY_WORDS. A new key
+    of FormIn with no words here would be refused, so the two lists must be
+    one. Mutation: add a key to FormIn only -> red."""
+    from gateway.routes.crm import forms
+
+    assert set(_M._FORM_KEY_WORDS) == set(forms.FORM_KEYS)
 
 
 @pytest.mark.parametrize("value", ["false", "true", 0, 1, None])

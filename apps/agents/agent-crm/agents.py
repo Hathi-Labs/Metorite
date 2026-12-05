@@ -9524,8 +9524,8 @@ def _form_key_card(key: str, value: Any) -> str:
 
 
 def _form_card_key(key: str) -> str:
-    """The card key of a key of a form. A key that is no key of a form keeps
-    its card line, so the card shows what the route refuses."""
+    """The card key of a key of a form. crm_update_form refuses any other key
+    before the card, so the last branch is only a safe default."""
     words = _FORM_KEY_WORDS.get(key)
     return f"field {words}" if words else "field Key that is not a key of a form"
 
@@ -9668,12 +9668,14 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         return refusal
     title = str(row.get("name") or form)
     # Only a key of a form goes on. The version is the one of this read, and
-    # a key such as the token is never read back onto a card.
-    asked = {k: v for k, v in (changes if isinstance(changes, dict) else {}).items()
-             if k in _FORM_KEY_WORDS}
-    if not asked:
-        return (f"Nothing was changed. Give a key of a form to change the form "
+    # a key such as the token is never read back onto a card. Any other key
+    # refuses the whole change, so a typo is never dropped in silence.
+    given = dict(changes) if isinstance(changes, dict) else {}
+    given.pop("version", None)
+    if not given or any(k not in _FORM_KEY_WORDS for k in given):
+        return (f"Nothing was changed. Give only keys of a form to change the form "
                 f"{data(title)}: " + ", ".join(_FORM_KEY_WORDS) + ".")
+    asked = given
     sent = {k: v for k, v in asked.items() if k not in row or row.get(k) != v}
     if not sent:
         return f"The form {data(title)} has those values already. Nothing was changed."
