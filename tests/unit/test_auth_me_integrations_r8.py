@@ -339,6 +339,42 @@ async def test_org_b_names_never_appear_for_org_a_and_its_rule_changes_nothing(m
     await _parity(me, MEMBER_B, b_rows, me.b)
 
 
+# ── ACC-3b: a disabled MCP server ────────────────────────────────────────────
+
+
+async def test_a_disabled_mcp_server_shows_no_row_and_the_console_keeps_it(me) -> None:
+    """The chat attaches only a ``connected`` MCP row. The view follows it, and
+    the console list (``closed_list`` with no flag) keeps the disabled row.
+
+    Mutation: drop ``connected_only=True`` from ``my_integrations``, and this
+    test fails on the first assert of the loop."""
+    from acb_common.db import tenant_session
+    from gateway.connections import mcp
+    from gateway.routes.admin import integration_access as routes
+
+    with me.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE integration_connections SET status = 'disconnected' "
+                       "WHERE organization_id = CAST(:o AS uuid) AND provider = 'mcp:y'"),
+                  {"o": me.a})
+    try:
+        for key in ("member", "admin", "owner"):
+            rows = await _case(me, key)
+            assert "mcp-y" not in rows, key
+            assert "mcp-x" in rows, "the positive control"
+        async with tenant_engine_scope(me.dsn):
+            chat = {s.name for s in await mcp.enabled_meta(me.a)}
+            async with tenant_session(me.a) as db:
+                console = await routes.closed_list(db, me.a)
+        assert "y" not in chat, "the chat attaches no disabled server"
+        assert console.get("mcp-y") == "mcp", "an admin may still set a rule on it"
+    finally:
+        with me.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE integration_connections SET status = 'connected' "
+                           "WHERE organization_id = CAST(:o AS uuid) AND provider = 'mcp:y'"),
+                      {"o": me.a})
+    assert "mcp-y" in await _case(me, "member"), "the row is back when it reconnects"
+
+
 # ── An API row: the call route's grant, for a connection the org holds ───────
 
 

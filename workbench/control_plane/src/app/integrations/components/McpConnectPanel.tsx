@@ -37,7 +37,7 @@ import {
   testOutcome,
 } from "../lib/catalog";
 import { mcpBody, mcpName, tickFormSwitch, type Connection } from "../lib/connections";
-import { NAMES_UNKNOWN, addServerBlocked, replacedServer } from "../lib/honest";
+import { NAMES_UNKNOWN, addServerBlocked, replacedServer, withTakenName } from "../lib/honest";
 import type { ResultCard } from "../lib/apiConnect";
 import { connectResultCard, mcpCardProvider, resultCardEnabled } from "../lib/connectResult";
 import { AlwaysConfirmField, Field, ReplaceServerNotice } from "./AddMcpModal";
@@ -303,6 +303,9 @@ export default function McpConnectPanel({
   // The name that this panel added. A second try replaces it with no question.
   const [mine, setMine] = useState<string | null>(null);
   const [agreed, setAgreed] = useState<string | null>(null);
+  // Task 5186: a name that the gateway said is taken, though the list did not hold it.
+  const [taken, setTaken] = useState<string | null>(null);
+  const names = withTakenName(existingNames, taken);
   const [result, setResult] = useState<PanelResult | null>(null);
 
   // §3.10.4 rule 1: the own app is checked before the add.
@@ -337,9 +340,17 @@ export default function McpConnectPanel({
     if (alwaysConfirm !== null) form = tickFormSwitch(form, "always_confirm", alwaysConfirm);
     setBusy(true);
     setError(null);
-    const replaced = replacedOld || (form.name !== mine && (existingNames ?? []).includes(form.name));
+    const replaced = replacedOld || (form.name !== mine && (names ?? []).includes(form.name));
+    // A second try of this panel's own add replaces it with no question. A
+    // server of the org is replaced only after the tick. Every other add is
+    // create-only (task 5186).
+    const replacing = form.name === mine || ((names ?? []).includes(form.name) && agreed === form.name);
     try {
-      await api.addMcp(mcpBody(form));
+      if ((await api.addMcpServer(mcpBody(form), { replacing })) === "taken") {
+        // The list was stale. The form now shows the replace ask, and nothing was written.
+        setTaken(form.name);
+        return;
+      }
       // A new add ends any pass of this name. Only its own Test proves it.
       onTested(form.name, false);
       setMine(form.name);
@@ -449,7 +460,7 @@ export default function McpConnectPanel({
             off={off}
             checking={checking}
             error={error}
-            existingNames={existingNames === null ? null : existingNames.filter((n) => n !== mine)}
+            existingNames={names === null ? null : names.filter((n) => n !== mine)}
             agreed={agreed}
             onVariant={pickVariant}
             onName={setName}

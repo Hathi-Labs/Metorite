@@ -141,9 +141,9 @@ export function selectPanelReducer(
  * closes it from a `window` listener. One Escape on an open Status list
  * closed the list AND the panel. Now the open control takes the key first.
  *
- * ⚠️ **What `stopPropagation` reaches.** Next hydrates the whole `document`,
- * so React runs a key from the main tree at `document`, and a key from a
- * portal (a dialog, the filter box) at the portal node. The native stop then
+ * ⚠️ **What `stopPropagation` reaches.** The shell draws the page in a portal
+ * host (`div[data-shell-page]`), so React runs a page key at that host, and a
+ * key from a portal (a dialog, the filter box) at the portal node. The native stop then
  * keeps the key from each node after that one: `window`, so the page and
  * `CardPanel`, and from a portal also Base UI's dialog listener on
  * `document`. React's own stop keeps it from the panel's `onKeyDown`.
