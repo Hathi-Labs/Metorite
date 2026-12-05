@@ -9777,8 +9777,9 @@ async def crm_new_form_link(form: str) -> str:
         await _post(f"/crm/forms/{record}/rotate-token")
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
-    return _form_done(row, record, f"The form {data(title)} has a new link. Each old code, "
-                                   "share link and QR image stops now.")
+    # The read before the card is stale now, so the answer gives no version.
+    return _form_done({}, record, f"The form {data(title)} has a new link. Each old code, "
+                                  "share link and QR image stops now.")
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
