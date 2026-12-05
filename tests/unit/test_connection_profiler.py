@@ -490,6 +490,8 @@ async def test_the_entry_refuses_a_server_that_is_not_http(pw, transport) -> Non
                                           caller=pw.caller) as run:
             await run.tool_list()
     assert no.value.reason == mcp_tools.LIVE_NO_SERVER
+    # The proof: no list and no call ran, so no network step happened. The
+    # entry refuses before the run takes a slot, so no slot stays held.
     assert pw.lists == [] and pw.calls == []
     assert mcp_tools._LIVE_IN_FLIGHT == {}
 
