@@ -316,7 +316,8 @@ export default function ConnectionsView({
       });
       // IN-8c: the Test of an OAuth server refreshes as a run does, and a
       // dead token turns the row to `needs_reconnect`. Read the list again.
-      if (r.error === "token_expired") invalidateConnections();
+      // INT-WALK-2: the row now holds the result of this Test, so read it again.
+      if (r.error === "token_expired" || open.test_state === true) invalidateConnections();
     } catch (err) {
       toast.show({
         key: "integrations-test",

@@ -8,6 +8,8 @@
 
 > The list order (task 5254) and the refusal for each provider (DIG-1, task 5252) are separate tasks.
 
+> **Dated 2026-12-05, IMAP imports by date (task 5225, §10.4.18).** Built on branch `imap-mt-34faf4e6`, not merged. No flag and no migration. Before it, an IMAP mailbox read the newest 100 INBOX mails only, and no control loaded older mail. The import now reads INBOX and Sent. Drafts is deferred.
+>
 > **Dated 2026-12-05, mail data integrity guards (epic 5250, task 5251, §24, D254).** Specified, not built. Six invariants of a stored mail row, an hourly health check behind `MAIL_HEALTH_ORGS` (off) that files one board task for each finding, and the done rule for every synced store. DIG-1 to DIG-7 build from it.
 
 > **Dated 2026-12-01, a click in Notes sends once, and only to an attendee (task 4778, §12.3.13.7 item 1).** Built on branch `fix-4778-notes-rls` (PR 3344), not merged. No flag and no migration. The owner answered on 2026-12-01 (2e1a8c31): "Fix the two send risks before 3344 merges." A dispatch claims the item before the send, so two tabs, a retry or approve-all send one mail. A member's click sends only to an attendee of the meeting or to the owner. Any other address gets a draft.
@@ -3359,7 +3361,7 @@ The R8 tests must show PASSED, not SKIPPED. After the deploy, read the ledger li
 **As built.**
 
 - `import_batches` takes the keyword `on_estimate`. Outlook awaits it once, before the first batch. The core then writes the estimate in a block of its own.
-- The default import of the base class does not call `on_estimate`. So IMAP shows a count and no estimate.
+- The default import of the base class does not call `on_estimate`. So IMAP shows a count and no estimate. Task 5225 gives IMAP its own import with an estimate (§10.4.18).
   EM-G5a gives Gmail its own import with an estimate (built 2026-10-05, not merged, §12.3.6.1).
 - Outlook counts only the folders whose first page opened. A missing folder adds no count and does not make the estimate NULL.
 - A resume writes the count so far plus the new count as the estimate. The import writes the message at the resume point again, and the count and the estimate both include it.
@@ -3904,7 +3906,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
   - **The log.** `sync.storage_resume account=<id> stored=<bytes> limit=<bytes>`. A mailbox that waits for its turn logs `sync.storage_resume_waits`.
   - **The UI.** `GET /email/accounts` sends `import_phase`, and `storageNoticeKind` draws the D2 gap line only for the phase `limit`. After the resume, the phase is `importing` and `initial_sync_done` is false. So the gap line goes, and the sync banner shows "Importing mail" until the import ends. A comment in `lib/storage.ts` now names EM-T6f.
   - **The admin tile (review P3b).** `first_sync_pending` counts each mailbox whose import has not ended, and a resumed mailbox is one of them. So its tile in Settings, Organization, Email now says "Importing mail", not "Waiting for first sync". The count does not change.
-  - **IMAP.** The IMAP import is the default of `BaseEmailProvider`. It reads the newest 100 messages of INBOX only (`imap.py`, the UID SEARCH of `sync_messages`), and it keeps those at or older than `import_reached_at`. So an IMAP resume reads those 100 once, fills no gap, and ends `done`.
+  - **IMAP.** At this build, IMAP used the default import and read the newest 100 INBOX mails only. Task 5225 replaced it with an import by date, so an IMAP resume now fills the gap (§10.4.18).
   - **The fences.** `tests/unit/test_email_storage_limit.py`: `email-storage-t6f-rule`, `-resume`, `-stays`, `-once`, `-no-flap`, `-pace`, `-meter-bound`, `-cap` and `-margin`. `emailConnections.test.ts` holds the words of the admin tile. The R8 half ran on a private pgvector database with the full ladder. Ten mutants each turn a fence red: no phase test (rule and SQL), no meter test, no null test, a resume from now, no gap, a resume outside the loop, no bound of the full meters, no cap and no margin.
   - **Open points.** A mailbox whose guided setup is still open shows the stage `importing` again until the import ends. Each share of a resume counts the mail below its point again (the estimate of the provider), and the banner shows `counting` for a moment. Measure the full meter on the box (R-4).
 
@@ -6865,6 +6867,75 @@ The ruff run on the changed files must find no more than the base finds.
 **Migration.** EM-T16 needs no migration. If a later change needs one, the
 next free number is 235 today (R1). Check the number again at merge.
 
+#### 10.4.18 IMAP imports by date, loads older mail and takes a range (task 5225)
+
+**Status.** BUILT 2026-12-05 on branch `imap-mt-34faf4e6`, not merged. No flag, because it repairs a broken live feature. No migration, because migration 225 holds each column.
+
+**The defect.** An IMAP mailbox imported the newest 100 INBOX mails only. Four causes made it.
+
+1. The IMAP connect form sent no range, so `import_since` stayed NULL.
+2. IMAP used the default import of the base class. That read the last 100 UIDs and ignored `since`.
+3. `list_messages` ignored `page_token` and gave no next token, so "Load older" gave nothing older.
+4. "Clean older mail" and "Process past emails" passed a `since` that IMAP ignored.
+
+A fifth defect was in the recurring sweep. It sent a bare set `n:*` to `UID SEARCH`, and a bare set names sequence numbers. It also moved its cursor past the new mails that it did not read.
+
+**The import.** `IMAPProvider.import_batches` owns it.
+
+- The floor is `import_window.sync_floor`. So the ceiling of 180 days binds (D-EM-10).
+- It reads INBOX and Sent. The range, the ceiling, the storage limit and the resume point bind both.
+- `UID SEARCH SINCE` gives the UIDs. `SINCE` compares days, so the search takes one day of margin. The exact test uses the internal date.
+- A `FETCH` of `INTERNALDATE` orders the mails of both folders by date. A client can move old mail into a folder, so a UID order is not a date order.
+- It reads the mails newest first, in batches. So the resume point `import_reached_at` is true.
+- It gives an estimate, so the progress bar shows a share.
+- It pauses after 500 mails in a cycle (`IMPORT_CYCLE_MAILS`), so new mail lands between the shares.
+- The storage limit stops it through the one rule of the core (EM-T6c).
+- A change of UIDVALIDITY drops the batch that saw it. The rest is planned again from the date that it reached. After 3 plans in one run, the run fails, and the next cycle resumes it.
+- Each read uses `BODY.PEEK[]`, so a mail stays unread at the server.
+
+**The sweep.** It searches `UID <last+1>:*` and reads the oldest new mail first, at most 500 in a cycle. The cursor stops at the last UID that it read. With no cursor, it reads the newest mails and the mail since the catch-up point (D-EM-13).
+
+**Folder names.** The folder list read the wrong name when a server sent a name with no quotes, as Dovecot does. `list_folders` now reads each form with `_list_entry`, so "Load older" opens the real folder.
+
+**Load older.** `list_messages` gives pages down to the ceiling. The token `u:<uidvalidity>:<uid>` holds the lowest UID that it read. A token of another UIDVALIDITY starts at the newest page. With no token, the backfill route starts at the date of the stored row with the lowest UID (`folders._first_page_token`).
+
+**The range.**
+
+- A new IMAP mailbox gets the range step before its form, 0 to 6 months, with a default of 1 (D-EM-11). It is the step of Gmail and Outlook (`ImportRangeStep`).
+- `POST /email/accounts` takes `import_months`. `import_window.first_connect_columns` writes the columns, for this route and for the OAuth callback.
+- A connected IMAP mailbox has "Import older mail" in its menu, with 1 to 6 months.
+- That act is `PATCH /email/accounts/{id}` with `import_months` alone. The chat tool `update_account` takes the same field, with a card.
+- The route refuses a stranger (404), another provider (400) and a mailbox at its storage limit (409). It holds the mailbox lock, so a running sync answers 409.
+- It writes the new `import_since` and starts the first import again, with progress. An upsert makes a mail that it reads again harmless. A mailbox from before EM-T6 also closes its guided setup, which it never saw.
+- A new IMAP mailbox with a range now shows the guided setup, as Gmail and Outlook do.
+
+**Sent (decision, 2026-12-05).** The IMAP import reads INBOX and Sent. A scope addition to task 5225 replaced the first decision of the build, which was INBOX only.
+
+- The `\\Sent` flag of RFC 6154 finds the folder. A server with no flag gives it by a known name (`IMPORT_FOLDERS`).
+- A Sent mail has the id `<mailbox>:<uid>` (task 4100). "Load older" gives the same id, so the two make one row.
+- A Sent mail that a client flagged `\\Deleted` stays out.
+- A folder that the server will not open is skipped, with a warning. INBOX still imports.
+- The recurring sweep stays on INBOX. Its cursor holds one UIDVALIDITY and one UID, so Sent needs its own cursor.
+
+**Drafts is deferred (2026-12-05, from the review).** The IMAP import reads no Drafts folder. "Load older" in IMAP Drafts loads nothing: no provider call, no write, and `exhausted`. The three reasons are these.
+
+1. A draft that the member sends from another mail app stays in Metorite, so the member can send it twice.
+2. A send of an IMAP draft from Metorite drops the files and the HTML of the draft.
+3. An edit of an IMAP draft can delete the local row of another draft.
+
+A later slice must repair the three before it imports Drafts. So "Load older" also no longer runs the task 4100 re-key of old IMAP draft rows.
+
+**Known limits.**
+
+- After the import, new Sent mail from another mail app does not arrive, because the sweep reads INBOX only. "Load older" or "Import older mail" reads it again. A later slice must add the sweep of Sent.
+- A Sent row that "Load older" stored before task 4100 has a bare id, so the import can add that mail a second time.
+- IMAP names a row by its UID. After a change of UIDVALIDITY, a new UID can equal an old one, and the upsert then writes over that row. This is older than this task.
+- The new window choices of §14.4.5 (EM-S6) are not built. This task keeps the choices of 0 to 6 months.
+- After "Load older", the list can skip some stored mail when its last page was part full. A reload shows it. This is older than this task, in `emailStore.backfillOlder`, and it affects each provider.
+- On a phone, the "Connect a mailbox" dialog opens behind the mailbox drawer. This is older than this task.
+
+**Fences.** `tests/unit/test_email_imap_import.py`: `email-imap-import-by-date`, `email-imap-import-uidvalidity`, `email-imap-import-resume`, `email-imap-sweep-by-uid`, `email-imap-load-older` and `email-imap-import-range`. `tests/unit/test_email_imap_import_r8.py` holds the SQL (R8). `workbench/control_plane/src/app/email/lib/imapImportRange.test.ts` holds the UI.
+
 ### 10.5 Owner runbook — register the Metorite Microsoft app (D-EM-1 to D-EM-3)
 
 These are one-time owner acts. No customer ever repeats them.
@@ -9113,7 +9184,8 @@ and the UI can manage more than one inbox.
   lists the rules that will copy and the rules that stay behind. It asks before it copies. Fence:
   `email-rules-tab-copy`.
 - **IMAP.** The connect choices have an IMAP and SMTP form. IMAP uses SSL/TLS only. SMTP uses
-  STARTTLS on port 587 or SSL/TLS. Fence: `email-imap-connect`.
+  STARTTLS on port 587 or SSL/TLS. Fence: `email-imap-connect`. Since task 5225, the range step
+  comes before the form (§10.4.18).
 - **Not changed, by design.** The Email Cleaner, the Dashboard and the digest stay in one mailbox.
   D-EM-18 makes the digest a one-mailbox act, and §11.0 rule 5 says a setting names one mailbox.
   The header of these views names the mailbox and has a picker. The pooled `/senders` route

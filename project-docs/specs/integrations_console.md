@@ -7,6 +7,10 @@
 > 🔨 **INT-WALK-1 is BUILT** (2026-12-04, task 5186). An add of an MCP server
 > is create-only. A name that the org has answers 409 `name_taken`, and the
 > console then shows the replace ask of task 4624.
+> 🔨 **INT-WALK-2 is BUILT** (2026-12-05, task 5187, dark behind
+> `MCP_TEST_STATE_ORGS`). The MCP Test stores its result on the row. With the
+> flag on, a connected MCP row says "Not tested yet" or "Test failed" until a
+> Test passes.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
 > 🔨 **LNK-3a is BUILT** (2026-12-01, task 3660, repair round 1 on
@@ -434,6 +438,27 @@ with the stored headers. It answers the tool count, or a short code. The
 deadline is hard, and the MCP SDK logs nothing during a Test. A 400 that
 names `invalid_token` reads `unauthorized`, because GitHub answers a bad token
 so (task 4721). Fence: `tests/unit/test_integrations_mcp_handshake.py`.
+
+**The last Test on the row** (INT-WALK-2, task 5187). The Test writes
+`provider_meta.last_test` of the row: `ok`, a short code and the UTC time. The
+write runs in the tenant session of the org, under the row lock. It holds no
+header, no token and no message. A save of a header row replaces
+`provider_meta`, so a new URL or new headers clear the result. A new OAuth
+consent clears it too, and writes a new `consent_id` on the row.
+
+A row that changed during the Test takes no result. For an OAuth row, that
+includes a new `consent_id`. So the answer of an old token never lands after a
+new consent.
+
+`GET /integrations/connections` returns the result as `last_test`. Each MCP row
+also carries `test_state`, which is true when `MCP_TEST_STATE_ORGS` holds the
+org. So the flag comes in the same read as the rows.
+
+With the flag on, the console says "Not tested yet" for a connected MCP row
+with no result, and the panel adds "Run Test to check this server." It says
+"Test failed" and the reason after a failed Test. It says "Connected" only
+after a Test that passed. A local connector row keeps its own state. Fences: `tests/unit/test_mcp_last_test.py`,
+`tests/unit/test_mcp_last_test_r8.py` (R8) and `mcpTestState.test.tsx`.
 
 ### 3.6 MCP OAuth for an org connection (IN-8)
 

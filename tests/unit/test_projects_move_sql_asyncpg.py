@@ -24,18 +24,18 @@ hermetic fake agreed with whatever SQL it was handed.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "")
+_URL = clone_url("move_sql_asyncpg")
+_projects_clone = module_clone("move_sql_asyncpg")
 
 #: The async cases carry the asyncio mark individually. A module-level one
 #: would also mark the synchronous completeness test, which pytest warns about.
@@ -64,13 +64,9 @@ def built():
     ⚠️ Without it, this file passed only when an earlier module in the same
     shard had built the schema. A new test file moved the shard split, and all
     eight cases failed with "relation pm_task_statuses does not exist".
-    `apply_ladder` is idempotent, so a second call does nothing.
+    The H3 template clone (``_projects_clone``) now builds it.
     """
-    eng = create_engine(_URL, future=True)
-    with eng.begin() as connection:
-        apply_ladder(connection)
     yield
-    eng.dispose()
 
 
 @pytest.fixture

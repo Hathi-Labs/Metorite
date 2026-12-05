@@ -26,6 +26,12 @@ consent. With the flag off, both keep their defaults, so the row is the row
 of IN-4. The Test of an OAuth row refreshes a token that is due, by the rule
 of a run (``mcp.oauth_test_header``).
 
+**The last Test (INT-WALK-2, task 5187).** The Test of an MCP row writes its
+result on the row (``mcp.record_test``), and the list returns it as
+``last_test``. ``test_state`` on each MCP row says whether
+``MCP_TEST_STATE_ORGS`` holds the org. The flag comes with the rows in one
+read. Only with it does the console say "Not tested yet" or "Test failed".
+
 **Tenancy (R5).** The organization comes from the server-side ``UserContext``,
 never from the request. the registry table, ``email_accounts`` and
 ``wa_accounts`` are read inside ``tenant_session(org)`` (FORCE RLS binds the
@@ -60,7 +66,7 @@ from acb_auth import (
     require_feature_router,
     require_permission,
 )
-from acb_common import get_logger
+from acb_common import get_logger, get_settings
 from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException
 from gateway.connections import store
@@ -160,6 +166,14 @@ def _row_href(app: str, owner: str | None, user: UserContext) -> str | None:
     return _SETUP_HREF[app]
 
 
+class LastTestOut(BaseModel):
+    """The last console Test of an MCP server. A short code, never a message."""
+
+    ok: bool
+    code: str | None = None
+    at: str
+
+
 class Row(BaseModel):
     """One connection. It holds no credential, ever (spec §3.2)."""
 
@@ -183,6 +197,14 @@ class Row(BaseModel):
     #: IN-8c: the caller may start an OAuth consent for this MCP row. Only
     #: with the flag on, and only for ``integrations:manage``.
     can_connect: bool = False
+    #: INT-WALK-2 (task 5187): the last console Test of an MCP row, as
+    #: ``mcp.StoredServer.last_test`` reads it. ``None`` on every other row,
+    #: and on an MCP row that no Test reached since its last save.
+    last_test: LastTestOut | None = None
+    #: INT-WALK-2: ``MCP_TEST_STATE_ORGS`` holds the org of the session. On an
+    #: MCP row only. The console then reads ``last_test`` for the state chip.
+    #: The flag rides on the row, so the console needs no second read.
+    test_state: bool = False
     #: WS-STU I9b-2: the registry id and the consent of an ORG row of the
     #: registry, which the body of an account approval names
     #: (``POST /studio/packages/{id}/versions/{n}/approval/account``).
@@ -464,6 +486,7 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
     from gateway.connections import mcp as mcp_registry
 
     oauth_on = _mcp_oauth_on()
+    test_on = mcp_test_state_allowed(org)
     out: list[Row] = []
     for srv in await mcp_registry.list_servers(org):
         detail = {
@@ -506,6 +529,8 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             # IN-8c (D98): who the connection acts as. Dark with the flag.
             acts_as=(srv.connected_by or None) if oauth_on and srv.oauth else None,
             can_connect=_mcp_can_connect(srv, user, oauth_on),
+            last_test=LastTestOut(**srv.last_test) if srv.last_test else None,
+            test_state=test_on,
             connection_id=srv.connection_id or None,
             consent_id=srv.consent_id or None,
         ))
@@ -630,6 +655,20 @@ async def list_connections(
         link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
         link_download=connector_download.download_on(),
     )
+
+
+def mcp_test_state_allowed(organization_id: object) -> bool:
+    """``MCP_TEST_STATE_ORGS`` holds the org, or ``*`` (INT-WALK-2).
+
+    The ONE reader of the flag. Default off. The org comes from the session,
+    never from the request (R5). It reads the value on each call, so a SIGHUP
+    reload applies a change."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "mcp_test_state_orgs", "") or "")
+    listed = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return "*" in listed or org in listed
 
 
 # ── Used by (IN-10a) ────────────────────────────────────────────────────────
@@ -947,6 +986,7 @@ async def run_stored_mcp_test(
             _log.warning("mcp.test_read_failed", name=name, error=type(exc).__name__)
             return McpTestOut(ok=False, error="request_failed")
         if bearer == mcp_registry.TEST_BEARER_EXPIRED:
+            await _record_test(org, srv, ok=False, code=mcp_registry.TEST_BEARER_EXPIRED)
             return McpTestOut(ok=False, error="token_expired")
         headers.update(extra)
     # Task 4625: a real MCP handshake through the pinned client. A plain GET
@@ -957,5 +997,21 @@ async def run_stored_mcp_test(
         code = mcp_probe.failure_code(exc)
         _log.warning("mcp.test_failed", name=name, code=code, error=type(exc).__name__,
                      actor=user.email)
+        await _record_test(org, srv, ok=False, code=code)
         return McpTestOut(ok=False, error=code)
+    await _record_test(org, srv, ok=True)
     return McpTestOut(ok=True, tools=tools)
+
+
+async def _record_test(org: str, srv: Any, *, ok: bool, code: str | None = None) -> None:
+    """INT-WALK-2 (task 5187): keep the result on the row, for the console.
+
+    A failed write logs the class only and never changes the answer of the
+    Test. A read failure, a stdio row and a row with no URL record nothing,
+    because no Test of the server ran."""
+    from gateway.connections import mcp as mcp_registry
+
+    try:
+        await mcp_registry.record_test(org, srv, ok=ok, code=code)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.test_record_failed", name=srv.name, error=type(exc).__name__)

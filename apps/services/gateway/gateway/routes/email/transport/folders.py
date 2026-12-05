@@ -375,6 +375,42 @@ async def _rekey_legacy_imap_rows(db: Any, account_id: str, canon: str,
                      {"aid": account_id, "canon": canon, "mailbox": mailbox})
 
 
+#: Task 5225: the date of the stored row with the LOWEST IMAP UID of a folder.
+#: INBOX rows hold a bare UID, and each other folder holds ``<mailbox>:<uid>``
+#: (task 4100). It reads the lowest UID and not the oldest date, because one
+#: old mail that a client moved in later has a high UID, and a start at its
+#: date would skip every mail between.
+_IMAP_OLDER_START_SQL = text(
+    """SELECT received_at FROM email_messages
+        WHERE account_id = CAST(:aid AS uuid)
+          AND lower(folder) = :canon
+          AND received_at IS NOT NULL
+          AND provider_message_id ~ :pattern
+        ORDER BY CAST(substring(provider_message_id from '[0-9]+$') AS numeric)
+        LIMIT 1""")
+
+
+async def _first_page_token(
+    db: Any, account_id: str, canon: str, kind: str, provider: Any,
+    page_token: str | None,
+) -> str | None:
+    """The first page token of a "Load older" request.
+
+    ``page_token`` when the client sends one, and for each provider that is
+    not IMAP. For IMAP with no token (task 5225), the pages start at the mail
+    that is stored, and not at the newest mail, so the first click loads older
+    mail. None, so the newest page, when the folder holds no row with a UID."""
+    if page_token or kind != "imap":
+        return page_token
+    pattern = "^[0-9]+$" if canon == "inbox" else "^.*:[0-9]+$"
+    row = (await db.execute(
+        _IMAP_OLDER_START_SQL,
+        {"aid": account_id, "canon": canon, "pattern": pattern},
+    )).fetchone()
+    oldest = getattr(row, "received_at", None)
+    return None if oldest is None else provider.older_than_token(oldest)
+
+
 @router.post("/accounts/{account_id}/backfill")
 async def backfill_folder(
     account_id: str,
@@ -399,6 +435,11 @@ async def backfill_folder(
     error. Under the limit, it can load again mail that a removal took out,
     down to the ceiling. That is an agent decision that the owner can
     reverse (§10.4.7, EM-T6c).
+
+    IMAP (task 5225): with no ``page_token``, the pages start at the stored
+    mail (``_first_page_token``), and each next token is the lowest UID read.
+    The Drafts folder of an IMAP mailbox gives nothing: no provider call, no
+    write, and ``exhausted`` (§10.4.18).
     """
     from email_ingestion.providers.base import canonical_folder
 
@@ -419,6 +460,12 @@ async def backfill_folder(
             row = result.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Account not found")
+            # Task 5225: no IMAP Drafts mail comes in, because the send and the
+            # edit of such a row can lose data (§10.4.18). The answer is that of
+            # the storage limit, so the list stops and shows no error.
+            if row.provider == "imap" and canonical_folder(req.folder) == "drafts":
+                _log.info("backfill.imap_drafts_refused", account_id=account_id)
+                return {"synced": 0, "next_page_token": None, "exhausted": True}
             if ingest_storage.at_limit(getattr(row, "stored_bytes", None)):
                 _log.info("backfill.storage_limit", account_id=account_id,
                           stored_bytes=row.stored_bytes)
@@ -461,7 +508,8 @@ async def backfill_folder(
                                               provider_folder)
 
             ceiling = import_window.ceiling()
-            token = req.page_token
+            token = await _first_page_token(
+                db, account_id, canon_req, row.provider, provider, req.page_token)
             synced = 0
             for _ in range(req.max_pages):
                 msgs, token = await provider.list_messages(

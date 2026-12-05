@@ -41,9 +41,12 @@ import {
   errorMessage,
   lastSyncLabel,
   mcpSwitches,
+  mcpTestState,
   panelPlan,
   rowLabel,
   scopeLabel,
+  testStateLine,
+  TEST_HINT,
   tickSwitch,
   type Connection,
   type McpSwitches,
@@ -184,7 +187,7 @@ export function SheetBody({
   const switchLocked = !onSwitches || savingSwitches;
   const offer = reconnectOffer(row, canManage);
   const approve = approvalLine(row);
-  const error = approve ? "" : errorMessage(row.last_error);
+  const error = approve ? "" : errorMessage(row.last_error) || testStateLine(row);
   // IN-10a: a registry or MCP row lists what uses it, from the route. While
   // the route is dark, an API connection keeps its line of API-5.
   const uses = usersUnknown(row, usersStatus)
@@ -201,7 +204,7 @@ export function SheetBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
       <div className="flex items-center gap-2">
-        <ConnectionState status={row.status} />
+        <ConnectionState status={row.status} test={mcpTestState(row)} />
         <span className="text-xs text-muted-foreground">{row.provider}</span>
       </div>
       {plan.actsAs ? (
@@ -223,6 +226,11 @@ export function SheetBody({
       {error ? (
         <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {error}
+        </p>
+      ) : null}
+      {plan.test && mcpTestState(row) === "untested" ? (
+        <p className="text-xs text-muted-foreground" data-test-hint="">
+          {TEST_HINT}
         </p>
       ) : null}
       <dl className="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-2 text-sm">
