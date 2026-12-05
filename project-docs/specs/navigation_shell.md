@@ -1019,7 +1019,7 @@ With `APP_HOME_ORGS` off, the page reads nothing and sends the member to `/proje
 
 #### 4.6.8 Later rungs, one line each (plan them after the Rung 1 demo)
 
-- **Rung 2, CRM Home:** pipeline value, deals that close this month, a tile for each pipeline, and the deals that need the member. The slice audit names the reads, starting from `/crm/reports/pipeline`.
+- **Rung 2, CRM Home:** pipeline value, deals that close this month, a tile for each pipeline, and the deals that need the member. §4.6.9a holds the read and the slices.
 - **Rung 3, People, Knowledge and Studio** on the frame. LOOK-1 draws L0 through the frame.
 - **Rung 4, the admin Home:** seats, credits, setup health (WS-SH), invites and approvals.
 - **Rung 5, the company Home** shows one card for each App Home (NS-5).
@@ -1037,11 +1037,92 @@ With `APP_HOME_ORGS` off, the page reads nothing and sends the member to `/proje
 
 **Fences (R7).** `src/components/appHome/appHome.test.tsx` (AH-1) fails when a region draws past its limit or when the page derives a number. `src/lib/nav.test.ts` (AH-1) fails when a `home.href` is no route, or when the sidebar opens it with the flag off. `tests/unit/test_projects_summary_r8.py` (AH-2) fails when a row that the member may not open counts. Until each slice builds its fence, its rule is advisory.
 
+#### 4.6.9a Rung 2 — the CRM Home
+
+The orchestrator started this rung on 2026-12-04, before the Rung 1 demo. The audit of task 5135 names the reads.
+
+**The read.** `GET /crm/home` is one read on the CRM router, so the CRM gate applies. It also answers 404 when `APP_HOME_ORGS` does not hold the organization. This section owns the read, and `crm_platform.md` owns the CRM rules that it reuses.
+
+**The page.**
+
+- **Numbers:** open pipeline with its weighted value, deals that close this month, won this month, and my overdue follow-ups.
+- **Places:** one tile for each deal pipeline, with its count, its amount and its deals by stage. Then Leads, Contacts and Companies with their counts. A pipeline tile shows no weighted value.
+- **Needs me:** my overdue deals, my deals past their close date, my activities due today, and my new leads. At most 5 rows of each kind.
+- **Recent:** deals that moved stage, were won or were lost in the last 7 days, and the newest leads. At most 6 rows.
+
+**The rules.**
+
+1. The open pipeline comes from the same function as `GET /crm/reports/pipeline`, so the two numbers are equal.
+2. Money never adds two currencies. Each money figure uses the shape of the pipeline report.
+3. "Today" uses the zone of the member. "This month" for a won deal uses the CRM zone. Won counts `closed_at` from the month start to now.
+4. "My new leads" are leads that I own and that were created in the last 7 days. No column records the time of assignment.
+5. Stage moves come from `crm_status_changes`. The CRM change log holds set-up changes only.
+6. In mirror mode the sync writes `expected_close_date`, but no `closed_at` and no stage move. The read says so. The page then hides won this month, my overdue deals, the stage moves, and the won and lost rows. It never shows a false zero. The other tiles stay.
+7. Each new statement of the read names `organization_id`, on both sides of each join. The reused pipeline report statements keep their row level security scope. The member comes from the session, never from the request.
+8. Converted leads do not count, so the Leads number equals the Leads page.
+9. A member who passes the CRM gate sees the CRM rows of the organization. D165.1 keeps Everyone as the default, and it replaced D-CRM-3. CRM-M6 is not built. When it lands, this read is one of its read seams (D165.7). This answers AH-Q3.
+10. The chat answers from the same read, through a `home` kind of `crm_report`. No new tool.
+
+**Where each number links.** The linked page shows the same number (D253.5, §4.6.3 rules 1 and 3).
+
+| Number or tile | What it counts | Links to |
+|---|---|---|
+| Open pipeline | The totals of the pipeline report | CRM Reports, pipeline |
+| Closing this month | Open deals, not won or lost, with `expected_close_date` in this month. The CRM zone names the month | The deal list, filtered to open deals with `close_from` and `close_to` |
+| Won this month | Won deals by `closed_at`, from the month start to now | The deal list, filtered to won deals with new `closed_from` and `closed_to` filters |
+| My overdue follow-ups | My open activities due before today | My Day |
+| Pipeline tile | Open count and amount | That pipeline board |
+| Leads, Contacts, Companies | The default count of each list | That list |
+
+AH-4 adds the deal list filters that these links need. A test proves that each list count equals its tile.
+
+**The code to reuse.** Write no second copy of these:
+
+- `routes/crm/aggregate.py`: `my_overdue_deals`, `my_close_passed_deals` and the session pattern of `my_day_rows`.
+- `routes/crm/activities.py`: `my_due_activities` and `due_bounds`. The overdue count needs a count form of `_MY_DUE_SQL`.
+- `routes/projects/personal.py`: `stored_zone` and `zone_name`.
+- `routes/crm/field_sql.py`: `crm_zone`.
+- `routes/crm/core.py`: `OPEN_LEAD_SQL` and `is_mirror_mode`.
+- `routes/crm/reports.py`: the totals of `pipeline_report`.
+- `gateway/app_home_flag.py` (AH-1): `app_home_allowed`.
+
+| Slice | What | Tier | Gate | Needs | Done when | Verify |
+|---|---|---|---|---|---|---|
+| **AH-4** (5135) | `GET /crm/home` as above, its app manifest route, and the chat answer | HIGH | AGENT-SAFE | AH-1 (the flag) | An R8 test with two organizations proves that no row of the other counts. A member without CRM access gets 403. With `APP_HOME_ORGS` off, the read answers 404. In mirror mode the read marks the hidden tiles. The open total equals the pipeline report in two currencies | `uv run pytest tests/unit/test_crm_home_r8.py tests/unit/test_crm_reports.py tests/unit/test_crm_ui_actions.py tests/unit/test_chat_parity.py tests/unit/test_reports_by_code.py tests/unit/test_crm_answer_check.py` on a real database (R8) |
+| **AH-5** (5136) | The CRM Home page on AH-1 and AH-4, at `/crm/home`. The cache key holds the organization and the member. Owner preview (D145) | STANDARD, UI gate | AGENT-SAFE (build), OWNER-GATE (flip) | AH-1, AH-4 | The page draws the five regions with captures on the task | `npx tsc --noEmit && npx vitest run src/components/appHome src/app/crm`, and the visual-review skill |
+| **Demo** (5137) | The CRM opens on its Home on production for Hathi Labs | — | OWNER-GATE (`APP_HOME_ORGS`) | AH-5 merged and released | The owner says so on the demo task | — |
+
+**Fence (R7).** `tests/unit/test_crm_home_r8.py` (AH-4) fails when a row of another organization counts. Until AH-4 builds it, rules 1 to 10 are advisory.
+
+**AH-4 build note (2026-12-04, task 5135).** `routes/crm/home.py` serves `GET /crm/home`. The CRM router gates run first, and then the handler answers 404 `app_home_off` while `APP_HOME_ORGS` does not hold the organization.
+
+- The answer holds `mode`, `hidden`, `zone`, `crm_zone`, `today`, `month_start`, `header`, `numbers`, `places`, `needs_me` and `recent`. Each Needs me row and each Recent row carries `record_id`.
+- `reports.pipeline_totals` is the body of the pipeline report, and Home calls it. So the open totals are equal by construction (rule 1).
+- "Closing this month" and "Won this month" take their filter from `records.list_query`. The deal list takes three new filters: `state` (`open` or `won`), `closed_from` and `closed_to`.
+- A pipeline tile reads the lanes of the board. With fewer than 2 deal pipelines, one tile counts the whole board, and `scoped` is false. A tile has no weighted value.
+- "My overdue follow-ups" is `activities.my_overdue_followup_count`, the count form of `_MY_DUE_SQL`. The two reads use the same filter.
+- In mirror mode, `won_this_month` and `needs_me.overdue_deals` are null, Recent holds leads only, and `hidden` names the four parts.
+- `crm_report` takes the kind `home`, which reads `GET /crm/home`. The app manifest has its route row.
+- The R8 fence runs as the app role and as a role that RLS does not hold. It proves that each list count equals its tile.
+- Limit: in mirror mode, `created_at` of a lead is the time of its first import. So in the first week after an import, "my new leads" shows imported leads.
+
+**AH-4 review repairs (2026-12-04).**
+
+- The CSV export takes `state`, `closed_from` and `closed_to`, so the file of a Home link holds the rows of the list.
+- In mirror mode, a `closed_*` range answers 422 `closed_range_mirror`, as a `created_*` range does. The sync writes no `closed_at`.
+- When a module plays the deal slot, the read refuses `state` and the `closed_*` range with 422 `overlay_filter` (`field_sql.OVERLAY_REFUSED`).
+- In mirror mode, an approved plan can make a Zoho module play a core slot (CRM-Q20-3). The core table of that slot then holds no record. So the read names the slot in `overlays`, and it sets each part that counts that slot to null. `hidden` names each of those parts, and AH-5 shows no zero for them. The chat answer of the kind `home` names the module and states no zero.
+- Two open counts differ, and the answer names the rule of each. `header.open_deals` is the count of the pipeline report: the stage types of `header.open_deals_types`, open and ongoing. A tile `open_count` is the deal list with `state=open`: each stage type except those of `places.open_count_excludes`, won and lost. So a tile counts an on-hold deal, and the header does not.
+- "My overdue follow-ups" counts the records that My Day shows as overdue. Each record counts by its first open follow-up, as My Day picks it. In a zone behind UTC, a task of today can sort before a call of yesterday. My Day then shows the record as due today, and the count leaves it out.
+- The tiles read the default deal pipeline once, not once for each tile.
+- When a module plays the deal slot, `header.pipelines` and `places.pipelines_total` are null too. The pipelines of the core table name no board of that module.
+- The kind `home` changes the description of `crm_report`. So AH-4 writes `tests/unit/golden/specialists_retired_off.json` again. Only the hash of each tool list changed, and the system hashes stayed.
+
 #### 4.6.10 Open questions, each with the default that an agent builds to
 
 1. **AH-Q1. Is Home the default for every member?** Default: yes, behind the flag, with "Open on" for each member (D253.6).
 2. **AH-Q2. Does the Projects Home show Goals?** Default: not in Rung 1. Goals join Places when the Goal type is live (`project_management_app.md` §13).
-3. **AH-Q3. Does a plain sales member see the team pipeline value on the CRM Home?** Default: only what the CRM visibility rules already show that member. Rung 2 asks it again.
+3. **AH-Q3. Does a plain sales member see the team pipeline value on the CRM Home?** Answered by rule 9 of §4.6.9a.
 
 #### 4.6.11 Research (2026-12-04) and links
 
@@ -2878,7 +2959,7 @@ first.
 
 ### AH · App Home — AGENT-SAFE (build), OWNER-GATE (turn on) · Rung 1 built dark, not on (D253, epic 5126)
 
-§4.6 owns the design. The slice table of §4.6.9 holds the scope, the done-when,
+§4.6 owns the design. The slice tables of §4.6.9 and §4.6.9a hold the scope, the done-when,
 the verification and the fence of each slice.
 
 | Slice | Task | State on 2026-12-04 |
@@ -2888,6 +2969,9 @@ the verification and the fence of each slice.
 | AH-2, the wider `GET /projects/summary` | 5129 | Merged (PR 3668) |
 | AH-3, the Projects Home page | 5130 | Built dark, merged (PR 3728). Owner preview next |
 | Rung 1 demo | 5131 | Backlog |
+| AH-4, the `GET /crm/home` read (§4.6.9a) | 5135 | Built 2026-12-04 on `crm-ah4-mt-9e5326dd`, not merged. Dark behind `APP_HOME_ORGS` |
+| AH-5, the CRM Home page (§4.6.9a) | 5136 | Backlog |
+| Rung 2 demo | 5137 | Backlog |
 
 ---
 
