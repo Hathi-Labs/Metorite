@@ -1200,9 +1200,10 @@ def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
         sites = _start_build_sites(tree)
         if sites != ["build_tool"]:
             found.append(f"start_build is named in {sites}")
-        # SBX-5b4: only run_tool starts a run of a stored tool.
+        # SBX-5b4: only run_tool starts a run of a stored tool. CE-4c-2:
+        # run_module starts the run of a module through start_run too.
         runs = _start_build_sites(tree, "start_run")
-        if runs not in ([], ["run_tool"]):
+        if sorted(runs) not in ([], ["run_tool"], ["run_module", "run_tool"]):
             found.append(f"start_run is named in {runs}")
         for fn in ast.walk(tree):
             if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "build_tool" and not (

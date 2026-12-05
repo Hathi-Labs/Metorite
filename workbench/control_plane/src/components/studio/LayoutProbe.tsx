@@ -4,6 +4,7 @@
  * LOOK-4b-2. Draws nothing. With `?layout_report=1` on the app page, it builds the layout report in
  * this browser and sets it on `window.__studioLayoutReport` (`lib/studio/layoutProbe.ts`).
  * On a failure it sets `window.__studioLayoutReportError`. It makes no request.
+ * LOOK-4b-3: each width opens twice, once with no rows, to read the empty state of each view.
  */
 import { useSearchParams } from "next/navigation";
 import { useEffect } from "react";
@@ -20,7 +21,7 @@ export default function LayoutProbe() {
   useEffect(() => {
     if (!on || window.top !== window) return;
     let live = true;
-    runLayoutReport((w) => openFrame(w)).then(
+    runLayoutReport((w, empty) => openFrame(w, empty)).then(
       (r) => { if (live) window.__studioLayoutReport = r; },
       (e: unknown) => { if (live) window.__studioLayoutReportError = String(e); },
     );

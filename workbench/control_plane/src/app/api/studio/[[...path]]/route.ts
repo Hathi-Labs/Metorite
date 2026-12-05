@@ -23,6 +23,11 @@
  * proof. No other browser header reaches the gateway. It forwards `Retry-After`, so
  * a 503 of a busy org keeps its wait.
  *
+ * STU-L1c D1: it signs NO call whose query holds the key `ask` or the key
+ * `request_id`, with any value (`askedCall`). It still forwards the query. So the
+ * gateway treats the call as delegated (a card, B2c-2a), or refuses it with
+ * `approval_required`. A member's own Save holds neither key, so it keeps the proof.
+ *
  * ⚠️ It signs only a request from a page of this ORIGIN (`sameOrigin`). The
  * session cookie is `SameSite=Lax`, so a page of another host of the same site
  * can make the browser send this POST. Such a POST goes on unsigned, and the
@@ -64,6 +69,16 @@ function ifMatchOf(method: string, path: string[], req: NextRequest): Record<str
   return method === "PUT" && code && token ? { "If-Match": token } : {};
 }
 
+/**
+ * STU-L1c D1. True when the query names the ask marker or a request, with any value.
+ * Such a call asks for a card or spends one, so the proxy must not make it direct.
+ * `URLSearchParams` decodes each key as the gateway does, so `a%73k` counts too.
+ */
+function askedCall(req: NextRequest): boolean {
+  const q = req.nextUrl.searchParams;
+  return q.has("ask") || q.has("request_id");
+}
+
 async function forward(
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   req: NextRequest,
@@ -89,7 +104,7 @@ async function forward(
             ? {}
             : { "Content-Type": "application/json" }
         )),
-        ...(sameOrigin(req)
+        ...(sameOrigin(req) && !askedCall(req)
           ? studioDirectHeaders(me.email, method, path, undefined, req.headers.get(STUDIO_VIEW_HEADER))
           : {}),
         ...ifMatchOf(method, path, req),

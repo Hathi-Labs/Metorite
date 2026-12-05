@@ -6,6 +6,7 @@ import {
   addEvent,
   cleanTriggers,
   eventIndexes,
+  eventSourceOptions,
   patchAt,
   removeAt,
   setEventType,
@@ -107,5 +108,61 @@ describe("TriggerPanel", () => {
   it("shows the refusal of a save in full", () => {
     const msg = "Only the author of this workflow can add or change a Studio trigger.";
     expect(html([studio], msg)).toContain(msg);
+  });
+});
+
+describe("CRM forms source (CRM-FORMS S3b)", () => {
+  const crm: TriggerSpec = {
+    kind: "event", enabled: true, config: { source: "crm", event_type: "crm.form.submitted" },
+  };
+  const labels = (source: string, on: boolean) => eventSourceOptions(source, on).map((o) => o.label);
+  const html = (triggers: TriggerSpec[], error: string | undefined, crmForms: boolean) =>
+    renderToStaticMarkup(
+      createElement(TriggerPanel, {
+        triggers, published: true, onChange: () => {}, onClose: () => {}, error, crmForms,
+      }),
+    );
+
+  it("offers CRM forms only when the org takes forms", () => {
+    expect(labels("zoho", true)).toContain("CRM forms");
+    expect(labels("zoho", false)).not.toContain("CRM forms");
+  });
+
+  it("always shows a stored CRM row, and never as retired", () => {
+    expect(labels("crm", false)).toContain("CRM forms");
+    expect(labels("crm", false).some((l) => l.includes("retired"))).toBe(false);
+    expect(labels("crm", true).filter((l) => l === "CRM forms")).toHaveLength(1);
+  });
+
+  it("takes the one CRM type when the source moves to CRM", () => {
+    expect(setSource([zoho], 0, "crm")[0].config).toEqual({
+      source: "crm", event_type: "crm.form.submitted",
+    });
+    const s = setSource([{ ...studio, config: { source: "studio", event_type: "studio.record.created", filter: { op: "create" } } }], 0, "crm");
+    expect(s[0].config).toEqual({ source: "crm", event_type: "crm.form.submitted" });
+  });
+
+  it("drops the CRM type when the source leaves CRM", () => {
+    expect(setSource([crm], 0, "studio")[0].config).toEqual({ source: "studio" });
+    expect(setSource([crm], 0, "zoho")[0].config).toEqual({ source: "zoho" });
+  });
+
+  it("keeps a provider type between two provider sources", () => {
+    expect(setSource([zoho], 0, "gmail")[0].config).toEqual({ source: "gmail", event_type: "Contacts.edit" });
+  });
+
+  it("draws the CRM row with its type and help line, with the flag off too", () => {
+    for (const on of [true, false]) {
+      const out = html([crm], undefined, on);
+      expect(out).toContain("CRM forms");
+      expect(out).toContain("Form submitted");
+      expect(out).toContain("{{trigger.form_id}}");
+      expect(out).not.toContain("(retired)");
+    }
+  });
+
+  it("draws a stored CRM row with no type as Form submitted", () => {
+    const out = html([{ ...crm, config: { source: "crm" } }], undefined, false);
+    expect(out).toContain("Form submitted");
   });
 });
