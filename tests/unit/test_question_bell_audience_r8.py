@@ -247,6 +247,20 @@ class TestTheNoDeciderLine:
             answer = await self._asked(w, call, None)
         assert answer[agent_runs.FOR_ME_KEY] is None
 
+    async def test_a_replay_has_no_line(self, w):
+        """A replay with the same key reads the state of now, not of the first
+        write, so it gets no line. Mutation: drop the ``written.created`` test
+        in ``post_agent_activity``."""
+        async with _session(w.p) as call:
+            run = await _start(w, call, user=w.agent, task=w.task)
+            body = {**_select("Merge it?"), "idempotency_key": "k-5270-replay"}
+            first = await _act(call, w.agent, run["id"], **body)
+            again = await _act(call, w.agent, run["id"], **body)
+        assert first.status_code == 201, first.text
+        assert first.json()[agent_runs.FOR_ME_KEY]
+        assert again.json()["created"] is False, again.text
+        assert again.json()[agent_runs.FOR_ME_KEY] is None
+
     async def test_a_thought_has_no_line(self, w):
         async with _session(w.p) as call:
             run = await _start(w, call, user=w.agent, task=w.task)

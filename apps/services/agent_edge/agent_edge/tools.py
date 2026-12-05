@@ -11823,7 +11823,7 @@ ASK_AUDIENCE_KEY = "audience"
 #: Task 5270. The line of a question with no ``for``. ``{who}`` is the list
 #: of addresses that the gateway read.
 TEXT_NO_DECIDER = (
-    "No decider named: only {who} see this question in For me. When the"
+    "No decider named: only {who} {verb} this question in For me. When the"
     " decision belongs to another person, name that person in for.")
 #: An address that the line may hold: no space, one @, and at most 254
 #: characters. Any other value drops out, so the line holds no free text.
@@ -11840,12 +11840,15 @@ def audience_line(for_me: Any) -> str | None:
         return None
     seen: list[str] = []
     for value in for_me:
-        if isinstance(value, str) and _LINE_ADDRESS.fullmatch(value) and value not in seen:
+        if (isinstance(value, str) and _LINE_ADDRESS.fullmatch(value)
+                and value.lower() not in {s.lower() for s in seen}):
             seen.append(value)
     if not seen:
         return None
-    who = seen[0] if len(seen) == 1 else ", ".join(seen[:-1]) + " and " + seen[-1]
-    return TEXT_NO_DECIDER.format(who=who)
+    if len(seen) == 1:
+        return TEXT_NO_DECIDER.format(who=seen[0], verb="sees")
+    who = ", ".join(seen[:-1]) + " and " + seen[-1]
+    return TEXT_NO_DECIDER.format(who=who, verb="see")
 
 
 def _activity_result(status: int, body: Any) -> dict[str, Any]:
@@ -12051,9 +12054,9 @@ ASK_FOR_RULE = (
     " belongs to. A question on an owner gate names an org owner in for. An"
     " owner gate is a merge approval, a flag flip, a deploy, production,"
     " secrets, money, or a member or role write. For a review, name the"
-    " reviewer. A question with no for reaches only the task creator, the"
-    " assignees and the member of the run in For me, and the answer names"
-    " them in audience. "
+    " reviewer. With For me on, a question with no for reaches only the task"
+    " creator, the assignees and the member of the run in For me, and the"
+    " answer names them in audience. "
 )
 #: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
 #: gateway wrote no question, so the call released a run that it started.

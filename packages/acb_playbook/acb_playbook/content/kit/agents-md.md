@@ -70,7 +70,7 @@ A loop of links, a hidden slice or a gap shows in the answer in words. Report it
 
 Call `ask_on_task` for each question. Name the decider in `for`: the member who must answer. State the choice and your advice.
 
-A question on an owner gate names an org owner in `for`. An owner gate is a merge approval, a flag flip, a deploy, production, secrets, money, or a member or role write. A question with no `for` reaches only the task creator, the assignees and the member of the run in For me.
+A question on an owner gate names an org owner in `for`. An owner gate is a merge approval, a flag flip, a deploy, production, secrets, money, or a member or role write. With For me on, a question with no `for` reaches only the task creator, the assignees and the member of the run in For me.
 
 Do not ask only in the terminal. A terminal question does not reach the person.
 

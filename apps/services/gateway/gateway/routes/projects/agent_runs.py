@@ -5412,7 +5412,9 @@ async def post_agent_activity(
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
         out_activity = _activity_out(written.activity)
         # Task 5270: after the write, because the audience reads the question.
-        for_me = await no_decider_audience(db, run, payload)
+        # A replay reads the state of now, not of the write, so it gets none.
+        for_me = (await no_decider_audience(db, run, payload)
+                  if written.created else None)
     if written.commented:
         await emit("pm.task.comment_added", {"task_id": out_run["task_id"]})
     # AP-BUG-3: an answer closed the question, so its bell rows are read.
