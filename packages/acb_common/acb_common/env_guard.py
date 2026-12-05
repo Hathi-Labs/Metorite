@@ -344,6 +344,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the last Test of an MCP row. It changes what an admin reads about each
     # server, so only the operator writes it.
     "MCP_TEST_STATE_ORGS",
+    # INT-SEC-1 release 1 (integrations_console.md §3.4): the orgs whose MCP
+    # writers seal the full server URL in the credential blob. It changes where
+    # a secret is stored, so only the operator writes it.
+    "MCP_URL_SEALED_ORGS",
     # WS-63 PZ-34: the orgs whose chat opens with the briefing block. It puts
     # the member's other chats into a run, so only the operator writes it. The
     # `ASSISTANT_PROFILE_` prefix below does not cover it.
