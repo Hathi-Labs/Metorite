@@ -32,7 +32,9 @@ Writes, each after ONE card:
 * :func:`disconnect_integration` disconnects one org connection
   (``POST /integrations/connections/{id}/disconnect``), removes one plugin
   (``DELETE /integrations/plugins/{id}``) or disconnects GitHub
-  (``DELETE /integrations/github``).
+  (``DELETE /integrations/github``). IN-10b (task 5215): before the card of a
+  connection, it reads ``GET /integrations/connections/{id}/users``. The card
+  then names what stops working, with the words of the console dialog.
 * :func:`set_mcp_server` turns the always-confirm switch of one MCP server on,
   turns its read-only-key switch off, or sets its description
   (``PATCH /integrations/mcp/{name}``).
@@ -199,6 +201,16 @@ _USED_BY_HIDDEN = ("The counts in hidden are the apps, workflows and skills that
                    "open. Their names stay hidden.")
 #: The kinds of a user of a connection, as the gateway counts them.
 _USED_BY_KINDS = ("app", "workflow", "skill")
+#: IN-10b: the words that the disconnect card adds. They are the words of the
+#: console dialog (``src/app/integrations/lib/usedBy.ts``: ``stopLine``,
+#: ``disconnectUsersText``, ``hiddenLine`` and ``USERS_UNREAD_LINE``). The
+#: fence ``test_in10b_the_card_words_are_the_console_words`` pins each one.
+_USERS_STOP = "{parts} {verb} working."
+_USERS_NAMES = "These stop: {names}."
+_USERS_MORE = "{n} more that you cannot open."
+_USERS_UNREAD = "The list of what uses this connection did not load."
+#: The row kinds that carry a connection name (``hasUsersList`` of the console).
+_USERS_LIST_KINDS = ("oauth", "mcp")
 _BAD_ID = "Send the {what} as the list shows it. Nothing changed."
 _NOT_FOUND = ("No {what} has the id {id} {where}. Nothing changed. Read the list for the "
               "ids.")
@@ -651,13 +663,18 @@ def _used_by_counts(raw: Any) -> dict[str, int]:
     return {k: v if isinstance(v := found.get(k), int) else 0 for k in _USED_BY_KINDS}
 
 
+async def _users_reply(target: str) -> _Reply:
+    """The answer of ``GET /integrations/connections/{id}/users`` (IN-10a)."""
+    return await _get(f"/integrations/connections/{quote(target, safe=':')}/users")
+
+
 async def _read_used_by(target: str) -> dict[str, Any]:
     """IN-10a: the apps, workflows and skills that name one connection. The
     gateway shows a name only for what the member may open, and counts the
     rest. It answers ``available`` false while its flag is off."""
     if not _CONNECTION_ID.fullmatch(target) or len(target) > 200:
         return _refusal(_BAD_ID.format(what="connection id"))
-    reply = await _get(f"/integrations/connections/{quote(target, safe=':')}/users")
+    reply = await _users_reply(target)
     if not reply.ok:
         return _fail(reply)
     data = reply.data
@@ -733,7 +750,7 @@ async def read_integrations(
     offset: int = 0, limit: int = MAX_ROWS,
     connection_id: str = "",
 ) -> dict[str, Any]:
-    """Read the Integrations of your organization: connections, services, plugins, the GitHub account, the GitHub repositories, the skill catalog, or what uses one connection (used_by, with the connection_id from the list)."""
+    """Read the Integrations of your organization: connections, services, plugins, the GitHub account, the GitHub repositories, the skill catalog, or what uses one connection (used_by, with the connection_id from the list). Use used_by to answer "what uses this connection?"."""
     want = str(kind or "").strip().lower()
     if want not in INTEGRATION_KINDS:
         return _refusal(_BAD_KIND.format(kinds=", ".join(INTEGRATION_KINDS)))
@@ -937,6 +954,58 @@ _DISCONNECT_NOTE = (branded("Approve to disconnect this connection. Metorite sto
                     "an admin connects it again to undo this. Reject to keep it."))
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _join_and(parts: list[str]) -> str:
+    if len(parts) <= 1:
+        return "".join(parts)
+    return f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+async def _users_rows(target: str) -> tuple[list[tuple[str, str]], dict[str, Any]]:
+    """IN-10b: ``(rows, extra)``. The card rows that name what uses a connection,
+    and the framed list for the answer of the tool.
+
+    The words are those of the console dialog. A name shows only for an item
+    that the gateway put in ``items``, so only for an item the member may open.
+    The rest is a count. The route off, or a row with no list, adds nothing,
+    so the card is as before. A failed read says that the list did not load,
+    and never that nothing stops. A failed read never stops the disconnect."""
+    try:
+        reply = await _users_reply(target)
+    except _Refused:
+        return [("users", _USERS_UNREAD)], {}
+    data = reply.data
+    if not reply.ok or not isinstance(data, dict):
+        return [("users", _USERS_UNREAD)], {}
+    if data.get("available") is not True or data.get("listable") is not True:
+        return [], {}
+    total = _used_by_counts(data.get("total"))
+    hidden = _used_by_counts(data.get("hidden"))
+    parts = [_plural(total[k], k) for k in _USED_BY_KINDS if total[k] > 0]
+    if not parts:
+        return [], {}
+    verb = "stops" if sum(total.values()) == 1 else "stop"
+    rows = [("users", _USERS_STOP.format(parts=_join_and(parts), verb=verb))]
+    items = [i for i in data.get("items") or () if isinstance(i, dict)
+             and i.get("kind") in _USED_BY_KINDS and _text(i.get("name"))]
+    if items:
+        # A name is the text of a member, so it shows between « and ». It is
+        # long text, so a long list is cut and never blocks the card.
+        rows.append(("notes", _USERS_NAMES.format(
+            names=_join_and([_fence(i.get("name")) for i in items]))))
+    more = sum(hidden.values())
+    if more:
+        rows.append(("hidden", _USERS_MORE.format(n=more)))
+    block, said = _frame("CONNECTION USERS",
+                         [{"kind": _text(i.get("kind")), "name": _text(i.get("name"))}
+                          for i in items], f"{_LIST_NOTE} {_USED_BY_HIDDEN}")
+    return rows, {"used_by": block, "used_by_note": said, "used_by_total": total,
+                  "used_by_hidden": hidden}
+
+
 async def _disconnect_connection(target: str) -> dict[str, Any]:
     if not _CONNECTION_ID.fullmatch(target) or len(target) > 200:
         return _refusal(_BAD_ID.format(what="connection id"))
@@ -962,10 +1031,14 @@ async def _disconnect_connection(target: str) -> dict[str, Any]:
     ]
     if row.get("owner"):
         rows.append(("owner", f"Connected by: {_text(row.get('owner'), 254)}"))
+    users: dict[str, Any] = {}
+    if kind in _USERS_LIST_KINDS:
+        more, users = await _users_rows(target)
+        rows += more
     decision = await _decide(f"Disconnect {_fence(row.get('label'))}?", "disconnect",
                              _DISCONNECT_NOTES.get(kind, _DISCONNECT_NOTE), rows)
     if decision != "approved":
-        return _not_done(decision)
+        return {**_not_done(decision), **users}
     again, problem = await _row(CONNECTIONS_PATH, "connections", "id", target)
     if problem is not None:
         return {**problem, "decision": decision}
@@ -976,7 +1049,7 @@ async def _disconnect_connection(target: str) -> dict[str, Any]:
     if not sent.ok:
         return _fail(sent, write=True, decision=decision)
     return {"ok": True, "decision": decision, "connection_id": target, "disconnected": True,
-            "note": "The connection is disconnected."}
+            "note": "The connection is disconnected.", **users}
 
 
 def _plugin_snap(row: dict[str, Any]) -> tuple[Any, ...]:
@@ -1094,7 +1167,7 @@ async def _disconnect_github() -> dict[str, Any]:
 async def disconnect_integration(
     kind: Literal["connection", "plugin", "github"], target: str = "",
 ) -> dict[str, Any]:
-    """Disconnect one org connection, remove one plugin, or disconnect GitHub, after one card."""
+    """Disconnect one org connection, remove one plugin, or disconnect GitHub, after one card. The card of a connection names the apps, workflows and skills that stop working."""
     want = str(kind or "").strip().lower()
     if want not in DISCONNECT_KINDS:
         return _refusal(_BAD_KIND.format(kinds=", ".join(DISCONNECT_KINDS)))
