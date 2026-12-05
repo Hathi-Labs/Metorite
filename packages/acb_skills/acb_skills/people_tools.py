@@ -269,6 +269,11 @@ _MONTH_DAY = re.compile(r"\d\d-\d\d")
 
 _NO_MEMBER = "There is no member for this run, so the people tools cannot read."
 _SHARED_ROOM = "A shared room cannot use the people tools. Ask in your own chat."
+#: Task 5249: a read acts as the VERIFIED member of the member's own chat.
+_READ_NO_VERIFIED = ("This run has no verified member, so the people tools cannot read "
+                     "here. Nothing was read.")
+_READ_NOT_SOLO = ("Other people can read this chat, so the people tools do not read here. "
+                  "Ask in your own chat. Nothing was read.")
 _BAD_ID = ("person_id is me, or the id of one person as the directory shows it. "
            "Nothing was read.")
 _BAD_FILTER = ("Each filter is one line of at most {n} characters. Nothing was read.")
@@ -294,6 +299,7 @@ _REACH_NOTE = ("The block holds what Reach would send you now. It can hold the s
                "an outside mail.")
 _W_NO_MEMBER = "There is no member for this run, so nothing was saved."
 _W_SHARED = "A shared room cannot change a People record. Ask in your own chat."
+_W_NO_VERIFIED = "This run has no verified member, so nothing was saved."
 _W_NONE = ("Name at least one field to change. Nothing was saved. The fields are: "
            + ", ".join(SELF_PROFILE_FIELDS) + ".")
 _W_SAME = "Your record holds these values already. Nothing was saved."
@@ -439,14 +445,28 @@ class _Reply:
 
 
 def _headers() -> dict[str, str]:
-    """The bearer and the acting member. With no member, or in a shared
-    room, refuse before any request."""
+    """The bearer and the acting member of a read. Refuse before any request.
+
+    Task 5249. The memory id (``executor._payload_user``) names only the
+    room: a run with none, or a shared room, refuses first. The member who
+    acts is the VERIFIED member of the run (:func:`_run_member`), never the
+    memory id, because a caller that holds the internal token can name the
+    memory id in the body of a run, and ``gateway.routes.agent.
+    _drop_identity_claims`` keeps that claim for a service caller. Each read
+    prints the member's own data or what the member's rights unlock (the HR
+    fields of the directory, private tasks), so the run must also be the
+    member's own solo chat (:func:`_solo`, task 4017)."""
     user = _current_user_email()
     if not user:
         raise _Refused(_NO_MEMBER)
     if run_member_address(user) is None:
         raise _Refused(_SHARED_ROOM)
-    return {**internal_auth_headers(), "X-User-Email": user}
+    member = _run_member()
+    if not member:
+        raise _Refused(_READ_NO_VERIFIED)
+    if not _solo():
+        raise _Refused(_READ_NOT_SOLO)
+    return _as_member(member)
 
 
 def _as_member(member: str) -> dict[str, str]:
@@ -647,12 +667,6 @@ async def people_directory(
     }
 
 
-_ME_NO_VERIFIED = ("This run has no verified member, so your people row cannot be read "
-                   "here. Nothing was read.")
-_ME_NOT_SOLO = ("Other people can read this chat, so your people row is not shown here. "
-                "Ask in your own chat. Nothing was read.")
-
-
 def _solo() -> bool:
     """True only when this run is the member's own solo chat
     (``home_tools._solo_run``, ``executor.run_is_solo``). Never raises: a
@@ -664,36 +678,11 @@ def _solo() -> bool:
     return _solo_run()
 
 
-def _own_row_reader() -> tuple[str, str | None]:
-    """``(the verified member, None)``, or ``("", the refusal)``. Task 5249.
-
-    ``people_me`` prints the member's own row, so it acts as the VERIFIED
-    member of the run (:func:`_run_member`), never the memory id. A caller
-    that holds the internal token can name the memory id in the body of a
-    run (``executor._payload_user``), and ``gateway.routes.agent.
-    _drop_identity_claims`` keeps that claim for a service caller. A shared
-    room is refused by its memory id first. A room of one that other members
-    can read is refused by :func:`_solo` (task 4017,
-    ``memory_tools.run_member_address``)."""
-    memory = _current_user_email()
-    if memory and run_member_address(memory) is None:
-        return "", _SHARED_ROOM
-    member = _run_member()
-    if not member:
-        return "", _ME_NO_VERIFIED
-    if not _solo():
-        return "", _ME_NOT_SOLO
-    return member, None
-
-
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def people_me() -> dict[str, Any]:
     """Read your own row of the people directory, or the reason why the directory has no row for you."""
-    member, refused = _own_row_reader()
-    if refused:
-        return _refusal(refused)
     try:
-        reply = await _get(ME_PATH, member=member)
+        reply = await _get(ME_PATH)
     except _Refused as exc:
         return _refusal(str(exc))
     if not reply.ok:
@@ -1008,13 +997,19 @@ def _answer(exc: _Refused) -> dict[str, Any]:
 
 def _member_headers() -> dict[str, str]:
     """The headers of a write. With no member, or in a shared room, refuse
-    before any request, with the words of a write."""
+    before any request, with the words of a write. The member who acts is
+    the VERIFIED member of the run (:func:`_run_member`), never the memory
+    id, as for a read (:func:`_headers`, task 5249). A write shows its card
+    to the member first, so it needs no solo chat."""
     user = _current_user_email()
     if not user:
         raise _Refused(_W_NO_MEMBER)
     if run_member_address(user) is None:
         raise _Refused(_W_SHARED)
-    return {**internal_auth_headers(), "X-User-Email": user}
+    member = _run_member()
+    if not member:
+        raise _Refused(_W_NO_VERIFIED)
+    return _as_member(member)
 
 
 async def _send(method: str, path: str, body: Any = None, act: str = "") -> _Reply:

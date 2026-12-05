@@ -49,6 +49,9 @@ MEMBER = "mel@example.test"
 ORG = "0a0a0a0a-0000-4000-8000-0000000003b1"
 PERSON = "3f2c9a5e-1b7d-4c2e-9a4f-6d8e0b1c2a3f"
 _REAL_CLIENT = httpx.AsyncClient
+#: Task 5249: the fixtures bind a verified member. A test of the real rule
+#: puts this back.
+_REAL_RUN_MEMBER = pt._run_member
 
 
 def _person(n: int, **extra: Any) -> dict[str, Any]:
@@ -124,15 +127,10 @@ def gw(monkeypatch) -> _Gateway:
     monkeypatch.setattr(pt.httpx, "AsyncClient",
                         lambda **kw: _REAL_CLIENT(transport=transport, **kw))
     monkeypatch.setattr(pt, "_current_user_email", lambda: MEMBER)
-    return g
-
-
-@pytest.fixture
-def mgw(gw, monkeypatch) -> _Gateway:
-    """Task 5249: people_me reads as the VERIFIED member of a solo chat."""
+    # Task 5249: a read acts as the VERIFIED member of a solo chat.
     monkeypatch.setattr(pt, "_run_member", lambda: MEMBER)
     monkeypatch.setattr(pt, "_solo", lambda: True)
-    return gw
+    return g
 
 
 @pytest.fixture
@@ -161,10 +159,10 @@ async def test_the_directory_sends_get_people_with_the_filters(gw) -> None:
     assert out["total"] == 2 and out["shown"] == 2 and out["self_person_id"] == PERSON
 
 
-async def test_me_sends_get_people_me(mgw) -> None:
+async def test_me_sends_get_people_me(gw) -> None:
     out = await pt.people_me()
     assert out["ok"] is True and out["state"] == "resolved"
-    assert mgw.paths() == ["/people/me"] and "Mel" in out["person"]
+    assert gw.paths() == ["/people/me"] and "Mel" in out["person"]
 
 
 async def test_work_of_me_and_of_a_uuid_send_their_routes(gw) -> None:
@@ -500,6 +498,10 @@ def wgw(monkeypatch) -> _Writes:
     monkeypatch.setattr(pt.httpx, "AsyncClient",
                         lambda **kw: _REAL_CLIENT(transport=transport, **kw))
     monkeypatch.setattr(pt, "_current_user_email", lambda: MEMBER)
+    # Task 5249: a write acts as the VERIFIED member. A write that reads the
+    # list first (skills, credentials, absences) reads in a solo chat.
+    monkeypatch.setattr(pt, "_run_member", lambda: MEMBER)
+    monkeypatch.setattr(pt, "_solo", lambda: True)
     monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: True)
     return g
 
@@ -1339,11 +1341,12 @@ async def test_a_run_with_no_card_channel_sends_no_request(send, cards, monkeypa
 @pytest.mark.parametrize(("verified", "bound", "sends"), [
     (True, MEMBER, True), (False, MEMBER, False), (True, "other@example.test", False),
     (True, "", False)])
-async def test_the_send_needs_the_verified_member_of_the_run(gw, cards, verified, bound,
-                                                             sends) -> None:
+async def test_the_send_needs_the_verified_member_of_the_run(gw, cards, monkeypatch, verified,
+                                                             bound, sends) -> None:
     """The real ``_run_member``: the run member must be verified, and the
     artifact member must be the same. Mutation: read the memory id in place
     of the verified member -> the unverified rows send -> red."""
+    monkeypatch.setattr(pt, "_run_member", _REAL_RUN_MEMBER)
     with _run(verified=verified, member=bound):
         out = await pt.reach_send_brief()
     if sends:
@@ -1596,20 +1599,20 @@ def test_no_test_of_this_slice_calls_an_unstubbed_provider() -> None:
 
 
 async def test_people_me_sends_as_the_verified_member_and_never_the_memory_id(
-        mgw, monkeypatch) -> None:
+        gw, monkeypatch) -> None:
     """A caller that holds the internal token can name the memory id in the
     body of a run (``executor._payload_user``), and the gateway keeps that
-    claim for a service caller. Mutation: send ``_get(ME_PATH)`` with no
-    member -> the fake sees the claimed address -> red."""
+    claim for a service caller. Mutation: send the memory id in ``_headers``
+    -> the fake sees the claimed address -> red."""
     monkeypatch.setattr(pt, "_current_user_email", lambda: "claimed@example.test")
     out = await pt.people_me()
-    assert out["ok"] is True and mgw.emails == [MEMBER]
+    assert out["ok"] is True and gw.emails == [MEMBER]
 
 
 async def test_people_me_reads_with_the_real_verified_member(gw, monkeypatch) -> None:
     """Non-vacuity of the refusals below: the real ``_run_member`` passes a
     verified run. Mutation: ``_run_member`` returns "" always -> red."""
-    monkeypatch.setattr(pt, "_solo", lambda: True)
+    monkeypatch.setattr(pt, "_run_member", _REAL_RUN_MEMBER)
     with _run(verified=True, member=MEMBER):
         out = await pt.people_me()
     assert out["ok"] is True and gw.emails == [MEMBER]
@@ -1621,20 +1624,20 @@ async def test_people_me_with_no_verified_member_reads_nothing(gw, monkeypatch, 
                                                               bound) -> None:
     """The real ``_run_member``. Mutation: read the memory id in place of the
     verified member -> a request goes out -> red."""
-    monkeypatch.setattr(pt, "_solo", lambda: True)
+    monkeypatch.setattr(pt, "_run_member", _REAL_RUN_MEMBER)
     with _run(verified=verified, member=bound):
         out = await pt.people_me()
-    assert out == {"ok": False, "error": pt._ME_NO_VERIFIED}
+    assert out == {"ok": False, "error": pt._READ_NO_VERIFIED}
     assert gw.calls == []
 
 
-async def test_people_me_in_a_chat_that_others_can_read_reads_nothing(mgw, monkeypatch) -> None:
+async def test_people_me_in_a_chat_that_others_can_read_reads_nothing(gw, monkeypatch) -> None:
     """A room of one that other members can read binds the member's own
     address (task 4017). Mutation: drop the solo check -> red."""
     monkeypatch.setattr(pt, "_solo", lambda: False)
     out = await pt.people_me()
-    assert out == {"ok": False, "error": pt._ME_NOT_SOLO}
-    assert mgw.calls == []
+    assert out == {"ok": False, "error": pt._READ_NOT_SOLO}
+    assert gw.calls == []
 
 
 def test_the_solo_check_is_the_one_of_home(monkeypatch) -> None:
@@ -1646,3 +1649,65 @@ def test_the_solo_check_is_the_one_of_home(monkeypatch) -> None:
         monkeypatch.setattr(ht, "_solo_run", lambda v=value: v)
         assert pt._solo() is value
 
+
+
+#: Task 5249 (orchestrator, 13:21 IST): every read of the pack, not only people_me.
+READ_CALLS = {
+    "people_directory": lambda: pt.people_directory(),
+    "people_me": lambda: pt.people_me(),
+    "people_work_me": lambda: pt.people_work(),
+    "people_work_other": lambda: pt.people_work(PERSON),
+    "reach_preview": lambda: pt.reach_preview(),
+}
+
+
+@pytest.mark.parametrize("name", sorted(READ_CALLS))
+async def test_each_read_sends_as_the_verified_member_not_the_body_id(gw, monkeypatch,
+                                                                      name) -> None:
+    """A body-set memory id is ignored by every read. Mutation: send the
+    memory id in ``_headers`` -> red, for each row."""
+    monkeypatch.setattr(pt, "_current_user_email", lambda: "claimed@example.test")
+    out = await READ_CALLS[name]()
+    assert out.get("ok") is not False, out
+    assert gw.emails and set(gw.emails) == {MEMBER}, gw.emails
+
+
+@pytest.mark.parametrize("name", sorted(READ_CALLS))
+async def test_each_read_in_a_chat_that_others_can_read_reads_nothing(gw, monkeypatch,
+                                                                      name) -> None:
+    """The reviewer's ruling: each read prints the member's own data, or
+    what the member's rights unlock (the HR fields of the directory, private
+    tasks). Mutation: drop the solo check in ``_headers`` -> red."""
+    monkeypatch.setattr(pt, "_solo", lambda: False)
+    out = await READ_CALLS[name]()
+    assert out == {"ok": False, "error": pt._READ_NOT_SOLO}
+    assert gw.calls == []
+
+
+@pytest.mark.parametrize("name", sorted(READ_CALLS))
+async def test_each_read_with_no_verified_member_reads_nothing(gw, monkeypatch, name) -> None:
+    """Mutation: fall back to the memory id when no member is verified -> red."""
+    monkeypatch.setattr(pt, "_run_member", lambda: "")
+    out = await READ_CALLS[name]()
+    assert out == {"ok": False, "error": pt._READ_NO_VERIFIED}
+    assert gw.calls == []
+
+
+@pytest.mark.parametrize("name", sorted(WRITE_CALLS))
+async def test_each_write_acts_as_the_verified_member_not_the_body_id(wgw, card, monkeypatch,
+                                                                      name) -> None:
+    """The fake write gateway asserts ``X-User-Email == MEMBER`` on every
+    request. Mutation: send the memory id in ``_member_headers`` -> red."""
+    monkeypatch.setattr(pt, "_current_user_email", lambda: "claimed@example.test")
+    out = await WRITE_CALLS[name]()
+    assert out.get("ok") is True, out
+
+
+@pytest.mark.parametrize("name", sorted(WRITE_CALLS))
+async def test_each_write_with_no_verified_member_saves_nothing(wgw, card, monkeypatch,
+                                                                name) -> None:
+    """Mutation: fall back to the memory id when no member is verified -> red."""
+    monkeypatch.setattr(pt, "_run_member", lambda: "")
+    out = await WRITE_CALLS[name]()
+    assert out["ok"] is False and out["error"] == pt._W_NO_VERIFIED, out
+    assert card.shown == []
