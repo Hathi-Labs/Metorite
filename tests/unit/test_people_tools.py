@@ -1721,7 +1721,7 @@ def test_the_reason_words_are_the_words_of_the_ui_and_the_codes_of_the_route() -
         encoding="utf-8")
     block = ts.split("export const REASON_WORDS", 1)[1].split("};", 1)[0]
     ui = dict(re.findall(r'^\s*"?([a-z-]+)"?:\s*"([^"]+)",\s*$', block, re.M))
-    assert len(ui) == 11 and ui == pt.INTEGRATION_REASON_WORDS
+    assert len(ui) == 12 and ui == pt.INTEGRATION_REASON_WORDS  # #3803 added operations-changed
     line = re.search(r'SHARED_CHAT_LINE =\s*"([^"]+)"', ts)
     assert line and line.group(1) == pt.SHARED_CHAT_LINE
     route = ast.parse((REPO / "apps/services/gateway/gateway/routes/admin/my_integrations.py")
