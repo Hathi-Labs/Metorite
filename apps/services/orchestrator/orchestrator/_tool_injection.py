@@ -7846,7 +7846,7 @@ _UNANSWERED: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Context
 
 async def _note_unanswered(org: str, names: list[str]) -> None:
     """CSY-13: for each server in *names* (each one ``unreachable`` in this run),
-    keep the time of this failure and the last chat call of the CSY-8 counter. The counter read is ``mcp_use.read_use``: one Redis read
+    keep the time of this failure and the last chat tool call of the CSY-8 counter. The counter read is ``mcp_use.read_use``: one Redis read
     with its own deadline, through the tenant wrapper, with no call to the
     server. A fault gives ``known`` False. Never raises."""
     from datetime import UTC, datetime
@@ -7865,13 +7865,13 @@ async def _note_unanswered(org: str, names: list[str]) -> None:
         found: dict[str, Any] = {}
         for name, read in zip(names, reads, strict=True):
             ok = isinstance(read, dict) and bool(read.get("available"))
-            # The counter keeps the last chat call of ANY outcome, and no last
-            # ``ok``. A chat call runs only on a tool that attached, and a tool
-            # attaches only after its connect worked in that run. So a recorded
-            # call means the server answered a connect in that run.
+            # The counter keeps the last chat TOOL CALL of any outcome (a
+            # timeout too), and no connect. So the line states the call only,
+            # and says that its outcome is unknown. A real last good connect
+            # needs the fault kind from ``_maf_mcp`` first (PR 3849).
             last = read.get("last_call_at") if ok else None
             found[name] = server_brief.Unanswered(
-                failed_at=now, last_ok_at=datetime.fromtimestamp(int(last), UTC) if last else None,
+                failed_at=now, last_call_at=datetime.fromtimestamp(int(last), UTC) if last else None,
                 known=ok, days=mcp_use.DAYS)
         _UNANSWERED.set(found)
     except Exception as exc:  # the class only
@@ -8003,7 +8003,7 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
                 (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
-        # CSY-13: a server that did not answer gets its time and last answer.
+        # CSY-13: a server that did not answer gets its time and last tool call.
         unanswered = (_UNANSWERED.get() or {}) if reasons else {}
         notes = [
             (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)],

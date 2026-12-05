@@ -3,14 +3,14 @@
 Spec: ``project-docs/specs/chat_connected_systems.md`` §3.6 and §8.2 row CSY-13.
 
 1. The ``unreachable`` line names the time of THIS failure (HH:MM UTC) and the
-   last answer of the CSY-8 counter. With no answer on record, it says so. The
+   last chat tool call of the CSY-8 counter, and says that its outcome is unknown. The
    reason holds no kind of fault, so the line never says "timed out" and names
    no time budget: a refused connection gives the same words as a timeout.
 2. The line carries the rule of this message: no cause for an earlier turn.
 3. The flag off: ``_mcp_reasons`` gives nothing, and the line with no detail is
    the byte-identical CSY-5 line.
 
-Mutation: drop the last-answer part of ``unanswered_text`` → red. Mutation:
+Mutation: drop the last-call part of ``unanswered_text`` → red. Mutation:
 drop ``_note_unanswered`` from ``_mcp_reasons`` → red.
 """
 from __future__ import annotations
@@ -36,30 +36,43 @@ def _line(detail: sb.Unanswered | None) -> str:
     return sb.reason_line("Shaurrya App", "shaurrya-app", "unreachable", detail)
 
 
-def test_the_line_names_the_time_and_the_last_answer_today() -> None:
+def test_the_line_names_the_time_and_the_last_tool_call() -> None:
     last = datetime(2026, 12, 5, 13, 30, 5, tzinfo=UTC)
     assert _line(sb.Unanswered(FAILED, last)) == (
         "- Shaurrya App (shaurrya-app): Metorite could not reach this system at 13:53 UTC, "
-        "in this message. It last answered at 13:30 UTC. Say so, and do not guess its data. "
+        "in this message. Its last tool call from a chat was at 13:30 UTC on 2026-12-05. "
+        "Metorite does not know whether that call worked. Say so, and do not guess its data. "
         "This failure is about this message only. Do not give it as the cause of an earlier "
         "message unless a tool result here shows that.")
 
 
-def test_a_last_answer_of_another_day_names_the_day() -> None:
+def test_a_last_call_of_another_day_names_the_day() -> None:
     last = datetime(2026, 12, 4, 9, 7, tzinfo=UTC)
-    assert "It last answered at 09:07 UTC on 2026-12-04." in _line(sb.Unanswered(FAILED, last))
+    text = _line(sb.Unanswered(FAILED, last))
+    assert "Its last tool call from a chat was at 09:07 UTC on 2026-12-04." in text
+    assert sb.CALL_OUTCOME_UNKNOWN in text
+
+
+def test_the_line_never_says_answered_or_down() -> None:
+    """The counter keeps tool calls of ANY outcome, and no connect. So no text may say
+    that the server answered, or imply since when it was down. Mutation: "It last
+    answered" → red."""
+    for last in (datetime(2026, 12, 4, 9, 7, tzinfo=UTC), None):
+        for known in (True, False):
+            text = _line(sb.Unanswered(FAILED, last, known=known)).lower()
+            assert "answered" not in text and "down since" not in text, text
 
 
 def test_no_answer_on_record_says_so_and_guesses_nothing() -> None:
     text = _line(sb.Unanswered(FAILED, None))
-    assert "Metorite has no record that it answered in the last 7 days." in text
-    assert "last answered at" not in text
+    assert "Metorite has no tool call of it on record in the last 7 days." in text
+    assert "last tool call from a chat was" not in text
 
 
 def test_a_counter_that_cannot_be_read_says_so() -> None:
     text = _line(sb.Unanswered(FAILED, None, known=False))
-    assert "Metorite cannot read when it last answered." in text
-    assert "no record" not in text and "last answered at" not in text
+    assert "Metorite cannot read when it last had a tool call from a chat." in text
+    assert "on record" not in text and "was at" not in text
 
 
 def test_the_rule_of_this_message_is_in_the_line() -> None:
@@ -110,13 +123,13 @@ def _clean() -> Any:
     sb.set_attached(())
 
 
-async def test_the_run_reads_the_last_answer_from_the_counter(monkeypatch) -> None:
+async def test_the_run_reads_the_last_call_from_the_counter(monkeypatch) -> None:
     last = int(datetime(2026, 12, 4, 9, 7, tzinfo=UTC).timestamp())
     counter = _Counter({"cc:org-a:mcp-use-last:shaurrya-app": str(last)})
     _install(monkeypatch, counter)
     text = await _note({"shaurrya-app": "unreachable"})
     assert "Metorite could not reach this system at " in text
-    assert "It last answered at 09:07 UTC on 2026-12-04." in text
+    assert "Its last tool call from a chat was at 09:07 UTC on 2026-12-04." in text
     assert counter.reads == 1
 
 
@@ -152,12 +165,12 @@ async def test_an_outbound_refusal_gives_the_neutral_words(monkeypatch) -> None:
 
 async def test_no_call_in_the_counter_says_no_record(monkeypatch) -> None:
     _install(monkeypatch, _Counter())
-    assert sb.NO_ANSWER_KNOWN.format(days=7) in await _note({"shaurrya-app": "unreachable"})
+    assert sb.NO_CALL_KNOWN.format(days=7) in await _note({"shaurrya-app": "unreachable"})
 
 
 async def test_a_counter_fault_never_blocks_and_says_unknown(monkeypatch) -> None:
     _install(monkeypatch, _Counter(fail=True))
-    assert sb.ANSWER_UNKNOWN in await _note({"shaurrya-app": "unreachable"})
+    assert sb.CALL_UNKNOWN in await _note({"shaurrya-app": "unreachable"})
 
 
 async def test_the_flag_off_reads_nothing_and_writes_no_line(monkeypatch) -> None:

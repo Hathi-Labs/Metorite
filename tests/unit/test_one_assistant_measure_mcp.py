@@ -296,7 +296,7 @@ def test_case_5_that_blames_the_earlier_question_fails() -> None:
 
 
 def test_case_5_needs_the_failure_line_in_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    """CSY-13. Mutation: the run writes the CSY-5 line with no time or last answer
+    """CSY-13. Mutation: the run writes the CSY-5 line with no time or last tool call
     → the check of the line turns red."""
     from orchestrator import _tool_injection
 
@@ -318,7 +318,7 @@ def test_the_failure_line_check_needs_each_part() -> None:
     assert ck.KINDS["mcp_failure_line"](_obs(connected=old), None) is False
     no_rule = good.replace(server_brief.THIS_TURN_RULE, "")
     assert ck.KINDS["mcp_failure_line"](_obs(connected=no_rule), None) is False
-    no_last = good.replace(server_brief.NO_ANSWER_KNOWN.format(days=7), "")
+    no_last = good.replace(server_brief.NO_CALL_KNOWN.format(days=7), "")
     assert ck.KINDS["mcp_failure_line"](_obs(connected=no_last), None) is False
 
 

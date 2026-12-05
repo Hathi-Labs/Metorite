@@ -315,16 +315,18 @@ MIRROR_LINE = (
 
 
 #: CSY-13 (task 5299, §3.6): the parts of the line of a server that did not
-#: answer, when the run knows when the connect failed. The last answer comes
-#: from the CSY-8 counter (``mcp_use.read_use``). Pinned texts.
+#: answer, when the run knows when the connect failed. The last tool call comes
+#: from the CSY-8 counter (``mcp_use.read_use``). That counter keeps the last
+#: chat tool call of ANY outcome, and no connect. So the line says only that a
+#: call was made, never that the server answered or was down. Pinned texts.
 #: The CSY-5 reason ``unreachable`` holds no kind of fault: a timeout, a refused
 #: connection, a DNS fault and an outbound refusal all give it. So the line
 #: names no time budget, and it never says "timed out".
 UNANSWERED_AT = branded("Metorite could not reach this system at {at} UTC, in this message.")
-LAST_ANSWER = "It last answered at {at} UTC."
-LAST_ANSWER_DAY = "It last answered at {at} UTC on {day}."
-NO_ANSWER_KNOWN = branded("Metorite has no record that it answered in the last {days} days.")
-ANSWER_UNKNOWN = branded("Metorite cannot read when it last answered.")
+LAST_CALL = "Its last tool call from a chat was at {at} UTC on {day}."
+CALL_OUTCOME_UNKNOWN = branded("Metorite does not know whether that call worked.")
+NO_CALL_KNOWN = branded("Metorite has no tool call of it on record in the last {days} days.")
+CALL_UNKNOWN = branded("Metorite cannot read when it last had a tool call from a chat.")
 UNANSWERED_TAIL = "Say so, and do not guess its data."
 #: CSY-13: the standing rule of a failure. It binds the cause to THIS message.
 THIS_TURN_RULE = ("This failure is about this message only. Do not give it as the cause of "
@@ -334,12 +336,12 @@ THIS_TURN_RULE = ("This failure is about this message only. Do not give it as th
 @dataclass(frozen=True)
 class Unanswered:
     """CSY-13: what the run knows of ONE connect that failed. *failed_at* is the
-    time of this failure. *last_ok_at* is the last chat call of the counter, or
-    None. *known* is False when the counter
+    time of this failure. *last_call_at* is the last chat tool call of the
+    counter, of any outcome, or None. *known* is False when the counter
     read failed. *days* is the window of the counter."""
 
     failed_at: datetime
-    last_ok_at: datetime | None = None
+    last_call_at: datetime | None = None
     known: bool = True
     days: int = 7
 
@@ -350,18 +352,17 @@ def _hhmm(moment: datetime) -> str:
 
 def unanswered_text(detail: Unanswered) -> str:
     """CSY-13: the text of the ``unreachable`` line: when it failed, the last
-    answer, and the rule of this message. Pure."""
+    chat tool call, and the rule of this message. Pure."""
     failed = detail.failed_at.astimezone(UTC)
     parts = [UNANSWERED_AT.format(at=_hhmm(failed))]
     if not detail.known:
-        parts.append(ANSWER_UNKNOWN)
-    elif detail.last_ok_at is None:
-        parts.append(NO_ANSWER_KNOWN.format(days=detail.days))
+        parts.append(CALL_UNKNOWN)
+    elif detail.last_call_at is None:
+        parts.append(NO_CALL_KNOWN.format(days=detail.days))
     else:
-        last = detail.last_ok_at.astimezone(UTC)
-        day = last.strftime("%Y-%m-%d")
-        parts.append(LAST_ANSWER.format(at=_hhmm(last)) if day == failed.strftime("%Y-%m-%d")
-                     else LAST_ANSWER_DAY.format(at=_hhmm(last), day=day))
+        last = detail.last_call_at.astimezone(UTC)
+        parts += [LAST_CALL.format(at=_hhmm(last), day=last.strftime("%Y-%m-%d")),
+                  CALL_OUTCOME_UNKNOWN]
     parts += [UNANSWERED_TAIL, THIS_TURN_RULE]
     return " ".join(parts)
 
@@ -369,7 +370,7 @@ def unanswered_text(detail: Unanswered) -> str:
 def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = None) -> str:
     """One line for a server that is out of reach: its label and the fixed text of
     its reason. An unknown reason gives no line. CSY-13: *detail* gives the
-    ``unreachable`` line the time and the last answer. With no
+    ``unreachable`` line the time and the last chat tool call. With no
     *detail*, the bytes are those of CSY-5."""
     text = REASON_TEXT.get(reason)
     if text is None:

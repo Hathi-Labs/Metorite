@@ -80,3 +80,18 @@ def test_the_claim_takes_no_kind() -> None:
     """The log holds closed names only: the rule adds no kind."""
     line = check_run([(0, BAD)], []).fields("orchestrator")
     assert line["kinds"] == []
+
+
+def test_a_known_false_positive_is_pinned() -> None:
+    """A cause of a fact, not of a turn: "because the report was due yesterday". The
+    rule reads words only, so it flags this sentence. Shadow mode keeps the cost at one
+    count. The spec (§3.6) lists it as a known false positive. A narrower rule moves
+    this test in the same change."""
+    assert _flags("I moved the task to today, because the report was due yesterday.") == 1
+
+
+def test_a_known_false_negative_is_pinned() -> None:
+    """Any tool result before the sentence passes it, also one that holds no cause. The
+    spec (§3.6) lists it as a known false negative."""
+    calls = [RunCall("my_work", 1, ac.ACTED)]
+    assert _flags(BAD, calls, at=1) == 0
