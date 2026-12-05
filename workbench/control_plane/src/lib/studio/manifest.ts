@@ -179,6 +179,8 @@ export interface FieldDef {
   reset?: string | null;
   // C23a. The code system of a `coded` field.
   system?: string | null;
+  // D22b-1. The store fills the field on a create: a person with the author, a datetime with the clock.
+  fill?: "author" | "created" | null;
 }
 
 export interface RecordDef {
@@ -200,6 +202,8 @@ export interface ObjectDef {
   append_only?: boolean;
   // OPM-1a. The one logic module that writes records of the object. No `writer` means any path.
   writer?: string | null;
+  // D22b-1. The object holds the comments of the object that it names. `draftProblems.ts` checks its shape.
+  notes_of?: string | null;
 }
 
 export interface ActionDef {

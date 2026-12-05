@@ -599,6 +599,7 @@
       "tests/unit/test_studio_module_action_r8.py",
       "tests/unit/test_studio_module_actions_r8.py",
       "tests/unit/test_studio_module_merge_r8.py",
+      "tests/unit/test_studio_notes_r8.py",
       "tests/unit/test_studio_objects_batch_r8.py",
       "tests/unit/test_studio_objects_r8.py",
       "tests/unit/test_studio_org_caps_r8.py",
