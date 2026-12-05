@@ -4,12 +4,30 @@
 // - drop `asker="app"` from the card of `useScreenAsk`: the first case fails;
 // - pass `asker="app"` from another host, such as "Waiting for you" or the chat: the second case fails;
 // - use `useScreenAsk` outside `CodeScreenCell`: the third case fails;
-// - draw a refusal of the read as no permission again: the fourth case fails.
+// - draw a refusal of the read as no permission again: "a code_paused refusal draws the D1 words" fails;
+// - give a refusal a Retry: the same case fails.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+
+import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import { STUDIO_CODE_ERRORS } from "@/lib/studio/codeErrors";
+import { SCREEN_VIEWER_WORDS } from "@/lib/studio/screenErrors";
+import type { ScreenLoad } from "@/lib/studio/screenFiles";
+
+import CodeScreenCell from "./CodeScreenCell";
+
+/** The load that the stubbed read gives. */
+const current: { load: ScreenLoad | undefined } = { load: undefined };
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }));
+vi.mock("@/lib/useCachedResource", () => ({
+  useCachedResource: () => ({ data: current.load, error: null, refresh: () => undefined }),
+}));
 
 const SRC = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -40,9 +58,34 @@ describe("the asker of the card of a screen", () => {
     expect(users.map(rel)).toEqual(["components/studio/CodeScreenCell.tsx"]);
   });
 
-  it("a refused read draws the words of its code (L1d D2)", () => {
-    const cell = read("components/studio/CodeScreenCell.tsx");
-    expect(cell).toMatch(/load\?\.kind === "refused"\) \{\s*return <ScreenFailure error=\{\{ code: load\.code, message: load\.message \}\}/);
-    expect(cell).not.toMatch(/forbidden=\{load/);
+});
+
+// L1d D2: the cell draws a refused read in the words of its code. A stub of the read gives each load.
+describe("the cell over a stubbed screen read", () => {
+  const draw = (load: ScreenLoad, access: "viewer" | "owner" = "viewer") => {
+    current.load = load;
+    return renderToStaticMarkup(createElement(CodeScreenCell, { pkg: "p1", access, screen: "kiosk", door: {} as StudioDataDoor }));
+  };
+
+  it("a code_paused refusal draws the D1 words and no Retry", () => {
+    const html = draw({ kind: "refused", code: "code_paused", message: STUDIO_CODE_ERRORS.code_paused });
+    expect(html).toContain('data-screen-code="code_paused"');
+    expect(html).toContain(SCREEN_VIEWER_WORDS.code_paused.message);
+    expect(html).toContain(SCREEN_VIEWER_WORDS.code_paused.hint);
+    expect(html).not.toMatch(/>Retry</);
+    expect(html).not.toContain("You cannot open");
+  });
+
+  it("a not_approved refusal draws its own words", () => {
+    const html = draw({ kind: "refused", code: "not_approved", message: STUDIO_CODE_ERRORS.not_approved });
+    expect(html).toContain(SCREEN_VIEWER_WORDS.not_approved.message);
+    expect(html).toContain("Ask a publisher to approve it.");
+  });
+
+  it("a 404 (off) still draws the not-found state", () => {
+    const html = draw({ kind: "off" });
+    expect(html).toContain('data-screen-state="off"');
+    expect(html).toContain("This screen was not found, or you cannot open it.");
+    expect(html).not.toContain("data-screen-code");
   });
 });

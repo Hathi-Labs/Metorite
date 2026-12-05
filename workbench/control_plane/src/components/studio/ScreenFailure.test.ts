@@ -64,6 +64,18 @@ describe("ScreenFailure", () => {
     }
   });
 
+  // Review P3 (fix round): the author of a screen reads the reason below, never "Tell the owner of the app."
+  it("an author and a member of one code read the same message and their own hint", () => {
+    const member = drawCode("frame_left", false);
+    const author = drawCode("frame_left", true);
+    for (const html of [member, author]) expect(html).toContain(SCREEN_VIEWER_WORDS.frame_left.message);
+    expect(member).toContain("Tell the owner of the app.");
+    expect(member).not.toContain("The reason is below.");
+    expect(author).toContain("Your data is safe. The reason is below.");
+    expect(author).not.toContain("Tell the owner of the app.");
+    expect(author).toContain(esc(SCREEN_ERRORS.frame_left));
+  });
+
   it("gives a cell that stopped while it drew the same true reason", () => {
     const boundary = new ScreenCellBoundary({ children: null });
     boundary.state = ScreenCellBoundary.getDerivedStateFromError();

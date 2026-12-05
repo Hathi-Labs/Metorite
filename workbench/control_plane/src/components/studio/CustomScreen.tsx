@@ -112,8 +112,8 @@ interface ScreenJob {
 export function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
   // A second try helps only for a fact of the time or the network, never of the source.
   const retryable = RETRYABLE_SCREEN_ERRORS.has(error.code);
-  // L1d D2: the tile says what happened and who can act, in the words of the code. The golden
-  // sentence stays for the author, under the tile.
+  // L1d D2: the tile says what happened and who can act, in the words of the code. The author
+  // reads the D1 message with the hint "The reason is below.", and the golden sentence under the tile.
   const words = screenViewerWords(error.code);
   return (
     <div data-screen-state="failed" data-screen-code={error.code} className="flex flex-col gap-2">
@@ -127,7 +127,7 @@ export function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeErr
         filtersActive={false}
         retryable={retryable}
         refusedHint={screenFailureHint(author)}
-        errorWords={words ? { message: words.message, hint: words.hint } : undefined}
+        errorWords={words ? { message: words.message, hint: author ? screenFailureHint(true) : words.hint } : undefined}
         onRetry={retryable ? onRetry : undefined}
       />
       {author ? (
