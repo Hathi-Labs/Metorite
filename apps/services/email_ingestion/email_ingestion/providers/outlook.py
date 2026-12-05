@@ -2635,18 +2635,77 @@ class OutlookProvider(BaseEmailProvider):
         window = _received_filter(since, until)
         total = 0
         for stream in streams:
-            params: dict[str, Any] = {"$count": "true", "$top": 1, "$select": "id"}
-            if window:
-                params["$filter"] = window
             try:
-                resp = await client.get(
-                    f"/me/mailFolders/{_folder_path(stream.folder)}/messages",
-                    params=params, headers={"ConsistencyLevel": "eventual"})
-                resp.raise_for_status()
-                count = resp.json().get("@odata.count")
+                count = await self._folder_count(client, stream.folder, window)
             except Exception:
                 return None
-            if not isinstance(count, int) or isinstance(count, bool):
+            if count is None:
+                return None
+            total += count
+        return total
+
+    @staticmethod
+    async def _folder_count(
+        client: Any, folder: str, window: str | None,
+    ) -> int | None:
+        """The ``$count`` of one folder in *window*, or None when the answer
+        has no count. A failed request raises.
+
+        The one count of a folder, for the import estimate and for
+        :meth:`estimate_window` (WS-17 EM-S7). It sends ``$count=true``,
+        ``$top=1``, ``$select=id`` and ``ConsistencyLevel: eventual``."""
+        params: dict[str, Any] = {"$count": "true", "$top": 1, "$select": "id"}
+        if window:
+            params["$filter"] = window
+        resp = await client.get(
+            f"/me/mailFolders/{_folder_path(folder)}/messages",
+            params=params, headers={"ConsistencyLevel": "eventual"})
+        resp.raise_for_status()
+        count = resp.json().get("@odata.count")
+        if not isinstance(count, int) or isinstance(count, bool):
+            return None
+        return count
+
+    async def _estimate_folders(self) -> list[tuple[str, str | None]] | None:
+        """The folders of an import, read once for each provider object.
+
+        ``SWEEP_SYSTEM_FOLDERS`` and ``_user_sweep_folders()``, as
+        :meth:`import_batches` reads them. None when the folder list failed
+        or was partial, because a count without some folders is wrong. The
+        lock makes the counts of one estimate share one folder list."""
+        lock = self.__dict__.setdefault("_estimate_lock", asyncio.Lock())
+        async with lock:
+            if "_estimate_folder_list" not in self.__dict__:
+                users, complete = await self._user_sweep_folder_list()
+                self._estimate_folder_list = (
+                    [(f, None) for f in SWEEP_SYSTEM_FOLDERS] + list(users)
+                    if complete else None)
+            return self._estimate_folder_list
+
+    async def estimate_window(
+        self, since: datetime, until: datetime | None = None,
+    ) -> int | None:
+        """The sum of ``$count`` over the folders of an import (WS-17 EM-S7).
+
+        The folders are ``SWEEP_SYSTEM_FOLDERS`` and the user folders, and
+        the window is the filter of the import (``_received_filter``). A 403
+        or a 404 skips Archive or a user folder, as the import does
+        (``_skips_folder``). Any other failure raises. A folder answer with
+        no count, or a failed folder list, gives None."""
+        folders = await self._estimate_folders()
+        if folders is None:
+            return None
+        client = await self._get_client()
+        window = _received_filter(since, until)
+        total = 0
+        for folder, canon in folders:
+            try:
+                count = await self._folder_count(client, folder, window)
+            except Exception as exc:
+                if _skips_folder(folder, canon, exc):
+                    continue
+                raise
+            if count is None:
                 return None
             total += count
         return total

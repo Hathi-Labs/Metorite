@@ -21,6 +21,8 @@ from urllib.parse import unquote
 
 import httpx
 
+from ..import_window import CEILING_DAYS
+
 logger = logging.getLogger(__name__)
 
 
@@ -769,6 +771,23 @@ class BaseEmailProvider(ABC):
     #: the trash through :func:`trash_checked`, which reads this flag.
     TRASH_CHECKS_MESSAGE_ID: bool = False
 
+    #: The ``max_days`` of the floor of this mailbox (WS-17 HIST-1). The
+    #: scheduler sets it from ``window_policy.window_max_days(row)`` before
+    #: each sync. A provider that clamps a floor again, such as the IMAP
+    #: import, passes it to ``import_window.sync_floor``. The default is the
+    #: floor of a mailbox with no chosen window.
+    window_max_days: int = CEILING_DAYS
+
+    #: False when :meth:`estimate_window` gives a rough count, so the step
+    #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
+    #: with ``getattr``.
+    ESTIMATE_EXACT: bool = True
+
+    #: The most counts of :meth:`estimate_window` that may run at once on one
+    #: provider. The route runs at most 4. A provider with one connection that
+    #: takes one command at a time sets 1.
+    ESTIMATE_COUNTS_AT_ONCE: int = 4
+
     def __init__(self, credentials: dict[str, Any]):
         self.credentials = credentials
 
@@ -1282,6 +1301,20 @@ class BaseEmailProvider(ABC):
         kept.sort(key=received_key, reverse=True)
         for start in range(0, len(kept), size):
             yield kept[start:start + size]
+
+    async def estimate_window(
+        self, since: datetime, until: datetime | None = None,
+    ) -> int | None:
+        """The count of the mail that an import from ``since`` would read.
+
+        WS-17 EM-S7 and HIST-1 (``email_app_master_plan.md`` §14.4.5 item 3,
+        §14.6.7). It counts the folders of the import, from ``since``, and
+        below ``until`` when ``until`` is set. So a count can cover only the
+        new history of an extend (§14.4.5b). It reads and writes no database
+        row. A failed request raises. This default knows no count and gives
+        None, and the route then answers ``messages: null``.
+        """
+        return None
 
     @abstractmethod
     async def get_attachment(
