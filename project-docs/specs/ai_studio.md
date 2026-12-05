@@ -707,7 +707,7 @@ The rules of the contract:
 8. **The author.** A revision that a tool saves names the member as its author, as a save in the IDE does. The audit row of the edge names the connection.
 9. **The caps.** The caps of ONE-3 hold: 256 KiB for the joined manifest, and the file caps of L6. The write cap of branch 0 counts each push and each check.
 10. **The text is data.** Each file text that `studio_pull` gives and each `message` of `studio_check` is `untrusted_text`.
-11. **The scope** is the owner's decision on task 5277 (2026-12-05). Until it is recorded here, the builder does not start.
+11. **The scope is `studio:write`** (owner decision on task 5277, answer 0b9c93d6, 2026-12-05). It is a new resource scope of `acb_auth/agent_oauth.py`, beside `projects:write`, and it gates all three tools. No other scope gives it: `projects:write` does not imply it, and it does not imply `projects:read`. A connection gets it only when the member grants it on the consent page, so a connection granted before ONE-5 sees none of the three tools. Branch 0 refuses each route of the three tools without it. The scope list, the consent page, the metadata and the pinned branch-0 digest change together. `tests/unit/test_mcp_edge_studio_folder.py` holds `test_a_connection_without_studio_write_sees_no_studio_tool`.
 
 The fence commands of ONE-5:
 
