@@ -460,20 +460,22 @@ async def find_for(user: Caller, name: str, q: str) -> dict[str, Any]:
     found = await _resolve(user, name)
     await _spend_limiter(found)
     wanted = _words(q)
-    scored: list[tuple[int, Operation]] = []
-    for op in found.template.operations:
+    scored: list[tuple[int, int, Operation]] = []
+    for place, op in enumerate(found.template.operations):
         if _visible_op(found.template, op.name) is None:
             continue
         hits = len(wanted & (_words(op.name) | _words(op.title)))
         if hits or not wanted:
-            scored.append((hits, op))
-    scored.sort(key=lambda pair: (-pair[0], pair[1].name))
+            scored.append((hits, place, op))
+    # API-10c: ties keep the order of the template, which puts the most used
+    # ops first, so the cut at MAX_FIND keeps them.
+    scored.sort(key=lambda row: (-row[0], row[1]))
     return {
         "connection": found.template.id,
         "label": found.template.label,
         "summary": found.template.summary,
         "operations": [{"op": op.name, "class": op.cls, "title": op.title}
-                       for _, op in scored[:MAX_FIND]],
+                       for _, _, op in scored[:MAX_FIND]],
     }
 
 
