@@ -157,7 +157,11 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
         "last_sync_at", "last_error", "setup_href", "can_disconnect", "detail",
         # IN-8c (D98): an admin email and a flag. Neither can hold a secret.
         "acts_as", "can_connect",
+        # WS-STU I9b-2: the id and the consent of an org row. Two UUIDs, never a secret.
+        "connection_id", "consent_id",
     }
+    assert mod.Row.model_fields["connection_id"].annotation == str | None
+    assert mod.Row.model_fields["consent_id"].annotation == str | None
     assert mod.Row.model_fields["detail"].annotation == dict[str, str]
     assert mod.Row.model_fields["acts_as"].annotation == str | None
     assert mod.Row.model_fields["can_connect"].annotation is bool

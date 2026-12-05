@@ -72,6 +72,20 @@ from tests.unit.test_studio_action_door import (  # noqa: F401
     world,
 )
 
+
+def _approve_every_org_row(manifest: Any, met: Any) -> Any:
+    """A STAND-IN for the live rule: ``resolve.first_unmet_need`` as for an
+    approved install whose admin approved each org row (WS-STU I9b-2)."""
+    from gateway.connections.store import OrgAccount
+
+    resolve = invoke._resolve
+    names = sorted(met.org)
+    rows = {n: (OrgAccount(id=f"row-{n}", consent_id=f"consent-{n}", scopes=frozenset()),)
+            for n in names}
+    pins = {n: resolve.AccountPin(f"row-{n}", f"consent-{n}") for n in names}
+    return resolve.first_unmet_need(manifest, resolve.Met(org=rows, member=met.member), pins)
+
+
 TRIPWIRE = "outbound call in a preview"
 
 #: Each public function of ``outbound_guard`` that opens or resolves a network
@@ -521,7 +535,7 @@ def lp(pw, monkeypatch):
     # ``test_with_the_real_rule_a_draft_sends_nothing`` holds that.
     pw.real_live_unmet = invoke._live_unmet
     monkeypatch.setattr(invoke, "_live_unmet", lambda manifest, met: (
-        invoke._resolve.first_unmet_connection(manifest, met, True)))
+        _approve_every_org_row(manifest, met)))
     monkeypatch.setattr(outbound_guard, "client_for", _client_for)
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     pw.raw, pw.server, pw.stacks = raw, server, stacks
