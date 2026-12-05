@@ -198,6 +198,11 @@ SPEC_PARTS: dict[str, tuple[str, ...]] = {
     "coded": ("system",),
 }
 
+#: D22b-1. The one value of ``fill`` that each type takes. The store fills the
+#: field on a create: a ``person`` with the session viewer, a ``datetime`` with
+#: the database clock. A caller never writes it.
+FILL_KINDS: dict[str, str] = {"person": "author", "datetime": "created"}
+
 #: C14. One sentence for each new type: what a caller sends. ``studio_describe fields``
 #: serves them, so a model sends basis points for a percent and not a fraction.
 VALUE_SHAPES: dict[str, str] = {
@@ -218,7 +223,7 @@ VALUE_SHAPES: dict[str, str] = {
 _SPEC_KEYS = frozenset({
     "key", "type", "label", "required", "many", "options", "to", "hot",
     "min", "max", "units", "format", "lines", "normal", "critical", "conversions",
-    "prefix", "pad", "reset", "system",
+    "prefix", "pad", "reset", "system", "fill",
 })
 
 _NAME_RE = re.compile(NAME_PATTERN, re.ASCII)
@@ -326,12 +331,15 @@ class FieldSpec:
     reset: str | None = None
     #: C23a. The code system of a coded field.
     system: str | None = None
+    #: D22b-1. What the store fills the field with on a create (:data:`FILL_KINDS`).
+    fill: str | None = None
 
     def stored_spec(self) -> dict[str, Any]:
         """The ``spec`` column: every part but the key, the type and ``hot``,
         which have their own columns."""
         out: dict[str, Any] = {"required": self.required, "many": self.many}
-        for name in ("label", "to", "min", "max", "format", "lines", "prefix", "pad", "reset", "system"):
+        for name in ("label", "to", "min", "max", "format", "lines", "prefix", "pad", "reset", "system",
+                     "fill"):
             if getattr(self, name) is not None:
                 out[name] = getattr(self, name)
         if self.options is not None:
@@ -648,6 +656,24 @@ def _check_extras(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) ->
             "format", f"A barcode field needs a `format`: {', '.join(BARCODE_FORMATS)}."))
 
 
+def _check_fill(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> None:
+    """D22b-1. ``fill`` names what the store writes on a create. A ``person``
+    takes ``author`` and a ``datetime`` takes ``created``. The store fills the
+    field, so it is never required and never a list."""
+    fill = spec.get("fill")
+    if fill is None:
+        return
+    if FILL_KINDS.get(kind) != fill:
+        out.append(SpecProblem(
+            "fill", 'Only a person field takes `"fill": "author"`, and only a datetime field '
+            'takes `"fill": "created"`.'))
+        return
+    for flag in ("required", "many"):
+        if spec.get(flag) is True:
+            out.append(SpecProblem(
+                flag, f"A filled field takes no `{flag}`. The store fills it."))
+
+
 def _check_flags(kind: str, spec: Mapping[str, Any], out: list[SpecProblem]) -> None:
     for flag in ("required", "many", "hot"):
         value = spec.get(flag, False)
@@ -720,6 +746,62 @@ def lines_problem(parent: str, field: FieldSpec, child: str | None,
     return None
 
 
+#: D22b-1. The four fields of a notes object, by key: the type, and the parts
+#: that each must hold. :func:`notes_problem` holds the rule.
+NOTES_FIELDS: dict[str, tuple[str, dict[str, Any]]] = {
+    "on": ("relation", {"hot": True, "required": True, "many": False, "lines": None}),
+    "body": ("longText", {"required": True, "many": False}),
+    "author": ("person", {"hot": True, "fill": "author", "many": False}),
+    "at": ("datetime", {"hot": True, "fill": "created", "many": False}),
+}
+
+
+def notes_problem(parent: str, fields: Sequence[FieldSpec]) -> str | None:
+    """The one shape rule of a notes object (D22b-1), or None. *parent* is the
+    object that ``notes_of`` names, and *fields* the parsed fields of the notes
+    object. It holds exactly the four fields of :data:`NOTES_FIELDS`, and
+    ``on`` is a relation to *parent* by its bare name. A2 calls it."""
+    by_key = {f.key: f for f in fields}
+    if set(by_key) != set(NOTES_FIELDS) or len(fields) != len(NOTES_FIELDS):
+        return ("A notes object holds exactly four fields: `on`, `body`, `author` and `at`. "
+                "Remove each other field.")
+    for key, (kind, parts) in NOTES_FIELDS.items():
+        f = by_key[key]
+        if f.type != kind or any(getattr(f, name) != want for name, want in parts.items()):
+            return f"Field `{key}` of a notes object must be {_NOTES_TEXT[key]}."
+    if by_key["on"].to != parent:
+        return f"Field `on` of a notes object must name `{parent}` by its name."
+    return None
+
+
+_NOTES_TEXT = {
+    "on": "a required hot relation to the parent, with no `many` and no `lines`",
+    "body": "a required longText, with no `many`",
+    "author": 'a hot person with `"fill": "author"`',
+    "at": 'a hot datetime with `"fill": "created"`',
+}
+
+
+def filled_fields(fields: Sequence[FieldSpec]) -> list[FieldSpec]:
+    """D22b-1. The fields of *fields* that the store fills, in order."""
+    return [f for f in fields if f.fill is not None]
+
+
+def notes_parent(fields: Sequence[FieldSpec]) -> str | None:
+    """D22b-1. The parent object of a stored notes object, or None. A2 lets
+    only a notes object hold a filled field, and a publish cannot change
+    ``fill``. So an object with a filled field is a notes object, and the
+    ``to`` of its ``on`` relation is its parent. The store reads it, so it
+    needs no column of its own. None also for a filled object whose ``on``
+    is not a bare relation, which A2 never lets through."""
+    if not filled_fields(fields):
+        return None
+    on = next((f for f in fields if f.key == "on"), None)
+    if on is None or on.type != "relation" or not isinstance(on.to, str) or "." in on.to:
+        return None
+    return on.to
+
+
 def check_can_be_hot(field: FieldSpec) -> None:
     """Raise :class:`FieldError` when *field* cannot turn hot. The store calls it
     when a stored field turns hot, so no other rule of the spec runs again."""
@@ -766,6 +848,7 @@ def validate_field_spec(spec: Mapping[str, Any], *,
     _check_extras(kind, spec, out)
     _check_flags(kind, spec, out)
     _check_lines(kind, spec, out)
+    _check_fill(kind, spec, out)
     return out
 
 
@@ -797,7 +880,7 @@ def parse_field_spec(spec: Mapping[str, Any], *,
         conversions=conversions_of(spec.get("conversions")),
         format=spec.get("format"), lines=spec.get("lines"),
         prefix=spec.get("prefix"), pad=spec.get("pad"), reset=spec.get("reset"),
-        system=spec.get("system"))
+        system=spec.get("system"), fill=spec.get("fill"))
 
 
 def stored_field(key: str, kind: str, spec: Mapping[str, Any], hot: bool) -> FieldSpec:
@@ -826,7 +909,8 @@ def stored_field(key: str, kind: str, spec: Mapping[str, Any], hot: bool) -> Fie
         prefix=spec["prefix"] if isinstance(spec.get("prefix"), str) else None,
         pad=spec["pad"] if _int(spec.get("pad")) else None,
         reset=spec["reset"] if isinstance(spec.get("reset"), str) else None,
-        system=spec["system"] if isinstance(spec.get("system"), str) else None)
+        system=spec["system"] if isinstance(spec.get("system"), str) else None,
+        fill=spec["fill"] if spec.get("fill") in FILL_KINDS.values() else None)
 
 
 # --- the values -------------------------------------------------------------

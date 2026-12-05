@@ -406,10 +406,12 @@ from acb_common.studio_fields import (
     autonumber_text,
     check_can_be_hot,
     entry_bytes,
+    filled_fields,
     hot_value,
     is_blank,
     lines_problem,
     max_entry_bytes,
+    notes_parent,
     off_list_target,
     parse_field_spec,
     record_json,
@@ -845,6 +847,11 @@ _CREATE_RECORD_SQL = (
     "SELECT r.id::text, r.object_id::text, r.data, r.created_by, r.updated_by, "
     "r.created_at, r.updated_at FROM r"
 )
+
+#: D22b-1. The database clock of the batch: the start of the transaction, the
+#: same value that ``studio_records.created_at`` takes by default. It reads no
+#: table. :func:`_fill_notes` reads it once for each batch.
+_NOW_SQL = "SELECT now()"
 
 #: C15a. The next number of one autonumber field, in ONE atomic statement: an
 #: insert that starts at 1, and on a second call an increment of the stored
@@ -1729,7 +1736,7 @@ OPTION_CHANGED = "option_changed"
 #: The parts of a field that a sync cannot change. ``hot`` is not one of them.
 _FIELD_ATTRS = (
     "type", "many", "options", "to", "required", "label", "lines", "min", "max", "units", "format",
-    "normal", "critical", "conversions", "system")
+    "normal", "critical", "conversions", "system", "fill")
 
 
 #: C15a. The parts of an autonumber field that a sync cannot change, each read
@@ -4370,6 +4377,9 @@ class _Batch:
         #: C15a. The day of the batch in the zone of the org, as YYYY-MM-DD. It
         #: is read once, under the org lock, by :func:`_batch_day`.
         self.day: str | None = None
+        #: D22b-1. The database clock of the batch, as a ``datetime`` value. It
+        #: is read once, by :func:`_fill_notes`.
+        self.now: str | None = None
         #: The sources, the deadline and the count of the lookups (C19).
         self.lookups: _Lookups = _Lookups()
 
@@ -4878,6 +4888,58 @@ async def _check_cross_relations(db: Any, batch: _Batch, deadline: float) -> Non
                     raise _no_target(key, app, name)
 
 
+# --- the parent of a note (D22b-1) ---------------------------------------------
+#
+#   4b'. `_check_note_parents` runs after the cross-package check, under the one
+#        deadline of the batch. Each new note names in `on` a record of the
+#        parent object, of this package and this org. A missing, malformed,
+#        other-package and other-org id gets one text. A parent object with
+#        `access` refuses each note, so the check fails closed.
+
+
+def _no_note_parent(parent: str) -> FieldError:
+    """D22b-1. The one text of a note whose ``on`` names no record of its
+    parent. It never holds the id."""
+    return FieldError("on", f"Field `on` names no `{parent}` record of this app.")
+
+
+async def _check_note_parents(db: Any, batch: _Batch, deadline: float) -> None:
+    """Step 4b' (D22b-1). Each note that the batch creates names a record of
+    its parent object (:func:`studio_fields.notes_parent`). An update of a
+    note never comes here, because a notes object is append-only. A batch
+    with no note runs no statement. Each other batch runs two statements for
+    each notes object: the parent object, then its records."""
+    notes = {oid: notes_parent(held.fields) for oid, held in batch.objects.items()
+             if filled_fields(held.fields)}
+    if not notes:
+        return
+    wanted: dict[str, dict[str, int]] = {}
+    for (oid, _rid), mark in sorted(batch.marks.items(), key=lambda kv: kv[1].index):
+        if oid not in notes or mark.before is not None or mark.after is None:
+            continue
+        parent = notes[oid]
+        ids = _relation_ids(FieldSpec("on", "relation"), mark.after.get("on"))
+        key = relation_key(ids[0]) if len(ids) == 1 else ""
+        if parent is None or not _plain_id(key):
+            batch.index = mark.index
+            raise _no_note_parent(parent or "parent")
+        wanted.setdefault(oid, {}).setdefault(key, mark.index)
+    async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
+        for oid, ids in sorted(wanted.items()):
+            parent = str(notes[oid])
+            row = (await timed.execute(text(_OBJECT_BY_NAME_SQL), {
+                "pid": batch.pid, "name": parent})).first()
+            found: set[str] = set()
+            if row is not None and _json(row[8]) is None:
+                read = {"oid": str(row[0]), "pid": batch.pid, "ids": sorted(ids)}
+                found = {str(r[0]) for r in (await timed.execute(
+                    text(_LINE_PARENTS_SQL), read)).all()}
+            for rid, index in sorted(ids.items(), key=lambda kv: kv[1]):
+                if rid not in found:
+                    batch.index = index
+                    raise _no_note_parent(parent)
+
+
 def _refuse_hidden_write(held: _Held, data: Any, *, create: bool = False) -> None:
     """C8a. A write that names a key hidden from the viewer is refused: the
     viewer cannot read the value back, and a refusal of it would show it.
@@ -5152,6 +5214,44 @@ async def _fill_autonumbers(db: Any, batch: _Batch, oid: str, held: _Held, data:
     return out
 
 
+def _refuse_filled_keys(held: _Held, data: Any) -> None:
+    """D22b-1. A caller never writes a filled field (``fill``): the store fills
+    the author and the time of a note. A body that names the key is refused,
+    on a create and on an update, whatever the value. The refusal names the
+    field and shows no value. A hidden key gets no refusal of its own, as in
+    :func:`_refuse_autonumber_keys`. A2 lets no notes object take ``access``."""
+    if not isinstance(data, Mapping):
+        return
+    hidden = (held.scope.maybe_hidden()
+              if held.scope is not None and not held.scope.open else frozenset())
+    for f in filled_fields(held.fields):
+        if f.key in data and f.key not in hidden:
+            raise FieldError(
+                f.key, f"Field `{f.key}` is filled by the store, from who writes and when. "
+                "Write no value for it.")
+
+
+async def _fill_notes(db: Any, batch: _Batch, held: _Held, data: Any) -> Any:
+    """D22b-1. The record *data* of a create with each filled field: the email
+    of the session viewer for ``author``, and the database clock for
+    ``created``. It never reads a value from the body, which
+    :func:`_refuse_filled_keys` refused first."""
+    fields = filled_fields(held.fields)
+    if not fields or not isinstance(data, Mapping):
+        return data
+    out = dict(data)
+    for f in fields:
+        if f.fill == "author":
+            out[f.key] = batch.viewer.email
+        elif f.fill == "created":
+            if batch.now is None:
+                when = (await db.execute(text(_NOW_SQL))).scalar_one()
+                utc = when.astimezone(UTC).replace(tzinfo=None)
+                batch.now = utc.isoformat(timespec="microseconds") + "Z"
+            out[f.key] = batch.now
+    return out
+
+
 #: D13b-2. The one sentence of a file id that an update may not set. It is the
 #: same for each cause: a file of another org, package, object, record or field,
 #: or an id that names no file. So a refusal tells nothing of a file elsewhere.
@@ -5219,6 +5319,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     if step.op == "create":
         _refuse_hidden_write(held, step.data, create=True)
         _refuse_autonumber_keys(held, step.data)
+        _refuse_filled_keys(held, step.data)
         if linked is not None and isinstance(step.data, Mapping):
             # C13: the line takes its parent from the batch, never from its data.
             step = replace(step, data={**step.data, linked[0].via: {"id": linked[1]}})
@@ -5228,6 +5329,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         data = with_rollup_zero(held.plan, data)
         # C15a: the number comes in this SAVEPOINT, so a refusal below rolls it back.
         data = await _fill_autonumbers(db, batch, oid, held, data)
+        # D22b-1: the author and the time of a note come from the session and the clock.
+        data = await _fill_notes(db, batch, held, data)
         checked = validate_record(plain, data)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked, _sent(held, step.data) | _lookup_pins(held, checked))
@@ -5270,6 +5373,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         _check_line_of(held, linked[0], linked[1], mark.after)
     _refuse_hidden_write(held, changes)
     _refuse_autonumber_keys(held, changes)
+    _refuse_filled_keys(held, changes)
     refuse_computed_keys(held.plan, held.name, changes)
     refuse_lookup_keys(held.rules, held.name, changes)
     merged = without_targets(held.plan, {**(mark.after or {}), **changes})
@@ -5691,6 +5795,7 @@ async def _run_steps(db: Any, batch: _Batch) -> list[Record | bool]:
     deadline = _clock() + studio_query.TIMEOUT_MS / 1000
     await _check_line_parents(db, batch, deadline)
     await _check_cross_relations(db, batch, deadline)
+    await _check_note_parents(db, batch, deadline)
     await _recompute_parents(db, batch, deadline)
     _check_org_caps(batch, usage, await _org_usage(db))
     keys = _check_records(batch)

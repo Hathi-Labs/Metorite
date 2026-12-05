@@ -57,6 +57,7 @@ from acb_common.studio_fields import (
     FieldError,
     FieldSpec,
     lines_problem,
+    notes_problem,
     off_list_target,
     parse_field_spec,
     validate_field_spec,
@@ -388,6 +389,9 @@ class FieldDef(_Strict):
     reset: str | None = None
     #: C23a. The code system of a `coded` field, as `ICD-10`.
     system: str | None = None
+    #: D22b-1. The store fills the field on a create: a `person` with the author,
+    #: a `datetime` with the database clock. `studio_fields._check_fill` holds the rule.
+    fill: Literal["author", "created"] | None = None
 
 
 #: The cap of the tabs of a record page (STU-AF5b, §5.5). `lib/studio/manifest.ts` holds the same
@@ -424,6 +428,9 @@ class ObjectDef(_Strict):
     #: of the object. None means any path. The store checks it, and the
     #: database does not.
     writer: str | None = Field(default=None, pattern=rf"^{LOGIC_NAME}$")
+    #: D22b-1. The object holds the comments of the object that it names.
+    #: `_check_notes` holds the rules, with `studio_fields.notes_problem`.
+    notes_of: str | None = Field(default=None, pattern=rf"^{_NAME}$")
 
 
 class ActionDef(_Strict):
@@ -1862,6 +1869,61 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
         _check_rules(o, f"$.objects[{oi}].rules", out, parsed[oi], pairs)
     _check_lines(m, parsed, out)
     _check_access(m, parsed, out)
+    _check_notes(m, parsed, out)
+
+
+def _check_notes(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:
+    """D22b-1. A notes object names another object of the app in `notes_of`.
+    It is append-only, it holds no rules, and neither it nor its parent holds
+    `access` (owner answer 744a80e5). Its four fields have the one shape of
+    `studio_fields.notes_problem`. Only a notes object holds a filled field.
+    *parsed* is the result of :func:`_object_fields`."""
+    index = {o.name: i for i, o in enumerate(m.objects)}
+    for oi, o in enumerate(m.objects):
+        base = f"$.objects[{oi}]"
+        if o.notes_of is None:
+            for fi, f in enumerate(o.fields):
+                if f.fill is not None:
+                    out.append(_err(f"{base}.fields[{fi}].fill",
+                                    "Only a notes object takes `fill`. Add `notes_of`, or remove it."))
+            continue
+        parent = index.get(o.notes_of)
+        if parent is None or o.notes_of == o.name:
+            out.append(_err(f"{base}.notes_of",
+                            "A notes object names another object of this app." + _got(o.notes_of)))
+            continue
+        if o.access is not None or m.objects[parent].access is not None:
+            out.append(_err(f"{base}.notes_of",
+                            "A notes object and its parent take no `access` yet. Remove the access."))
+        if not o.append_only:
+            out.append(_err(f"{base}.append_only",
+                            'A notes object is append-only. Set `"append_only": true`.'))
+        if o.rules:
+            out.append(_err(f"{base}.rules", "A notes object takes no rules. Remove them."))
+        specs = parsed[oi]
+        problem = notes_problem(o.notes_of, specs) if specs is not None else None
+        if problem is not None:
+            out.append(_err(f"{base}.fields", problem))
+
+
+def _check_notes_actions(m: Manifest, out: list[ManifestError]) -> None:
+    """D22b-1. A note never changes and never goes, so no action updates or
+    deletes a record of a notes object. A `set` names no filled field, because
+    the store fills it and refuses a sent value."""
+    notes = {o.name for o in m.objects if o.notes_of is not None}
+    filled = {o.name: {f.key for f in o.fields if f.fill is not None} for o in m.objects}
+    for ai, a in enumerate(m.actions):
+        ref = parse_uses(a.uses)
+        if ref is None or ref.source != "object" or ref.object is None:
+            continue
+        if ref.object in notes and ref.op in ("update", "delete"):
+            out.append(_err(f"$.actions[{ai}].uses",
+                            f"Records of notes object `{ref.object}` never change or go. "
+                            "Remove this action."))
+        for key in a.set or {}:
+            if key in filled.get(ref.object, ()):
+                out.append(_err(f"$.actions[{ai}].set.{key}",
+                                f"Field `{key}` is filled by the store. Remove it from `set`."))
 
 
 def _check_writers(m: Manifest, out: list[ManifestError]) -> None:
@@ -2232,6 +2294,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
     _dupes([w.id for w in m.workflows], "$.workflows", "workflow id", out)
     _check_objects(m, objects, out, held)
     _check_writers(m, out)
+    _check_notes_actions(m, out)
     for ai, a in enumerate(m.actions):
         bad = _check_uses(a, f"$.actions[{ai}].uses", objects, catalog)
         if bad:
