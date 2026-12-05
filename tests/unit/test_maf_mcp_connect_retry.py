@@ -27,6 +27,7 @@ connects is proved by the order of the events.
 | R8 | The step is a wall: the URL check and the client of a try are inside it | ``test_the_wall_of_the_step_bounds_a_slow_client_on_the_retry`` |
 | R9 | A Stop in the close between the tries still closes the first try | ``test_a_stop_in_the_close_between_tries_still_closes_the_first_try`` |
 | R10 | A server that the step never contacts gets no failure reason and no record | ``test_a_server_that_the_step_never_contacts_is_not_blamed`` |
+| R11 | CSY-14: the wall of the step during a handshake is a timeout, not a fault from inside the server | ``test_the_wall_during_a_handshake_is_a_timeout`` |
 """
 from __future__ import annotations
 
@@ -707,6 +708,33 @@ async def test_the_wall_of_the_step_bounds_a_slow_client_on_the_retry(monkeypatc
     assert _connect_budgets(clock) == [15.0, HELD_S, 5.0], clock.made
     assert [e["outcome"] for e in _retries(logs)] == ["failed"]
     assert _live("mcp-lifecycle") == []
+
+
+@pytest.mark.usefixtures("long_closes")
+async def test_the_wall_during_a_handshake_is_a_timeout(monkeypatch):
+    """CSY-14 (task 5297). The wall of the step fires while the handshake
+    hangs. The wall cancels the connect task, so ``_connect_server`` sees a
+    Stop of that task, closes, and raises. The wall makes it a timeout, and
+    no time is left for the retry. A cancel from inside a server would give
+    ``CancelledError`` and no retry line."""
+    clock = _Clock(HELD_S, 15.0).install(monkeypatch)
+    monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", HELD_S)
+    _scripted_now(monkeypatch, 0.0, 0.0, 15.0)
+    _retry_on(monkeypatch)
+    fleet = _Fleet({"slow": ["hang"]}, on_hang=lambda _h: clock.fire(15.0)).install(monkeypatch)
+    agent, opened, failures = native_agent(), [], {}
+    with structlog.testing.capture_logs() as logs:
+        # A guard against a hang only: with no wall, the handshake never ends.
+        names = await asyncio.wait_for(_maf_mcp.attach_mcp_tools(
+            agent, _servers("slow"), opened, failures=failures, organization_id=ORG), LONG_S)
+    assert names == [] and failures == {"slow": "unreachable"}
+    assert fleet.inits == {"slow": 1} and fleet.events == ["slow.start", "slow.cancelled"]
+    assert [(e["reason"], e["outcome"]) for e in _retries(logs)] == [
+        ("TimeoutError", "no_time")], logs
+    down = [e for e in logs if e["event"] == "mcp.unreachable"]
+    assert [(e["name"], e["reason"]) for e in down] == [("slow", "TimeoutError")], logs
+    assert asyncio.current_task().cancelling() == 0
+    assert _live("mcp-lifecycle") == [] and _live("mcp-connect") == []
 
 
 # ── R6: the flag off is main ────────────────────────────────────────────────
