@@ -60,7 +60,7 @@ import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
 import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
 import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
-import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS } from "@/lib/studio/screenErrors";
+import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS, screenFailureHint } from "@/lib/studio/screenErrors";
 
 export interface CustomScreenProps {
   /** The id of the screen. The broker answers only a message that names it. */
@@ -96,7 +96,7 @@ interface ScreenJob {
 }
 
 /** The words of a failed screen. The code and its sentence come from `codeErrors.ts`. */
-function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
+export function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
   // A second try helps only for a fact of the time or the network, never of the source.
   const retryable = RETRYABLE_SCREEN_ERRORS.has(error.code);
   return (
@@ -110,6 +110,7 @@ function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; aut
         rows={0}
         filtersActive={false}
         retryable={retryable}
+        refusedHint={screenFailureHint(author)}
         onRetry={retryable ? onRetry : undefined}
       />
       {author ? (
@@ -319,6 +320,7 @@ export class ScreenCellBoundary extends Component<BoundaryProps, { failed: boole
           rows={0}
           filtersActive={false}
           retryable={false}
+          refusedHint={screenFailureHint(false)}
         />
       </div>
     );

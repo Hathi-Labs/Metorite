@@ -38,8 +38,8 @@ Limits, which a reviewer must still check:
 - one bind anywhere in a DO body clears the whole body;
 - a read hidden in a view, a function or a ``USING`` clause is not seen;
 - the DISABLE way out does not check the order of the statements, nor FORCE;
-- ``SELECT ... INTO <new table>``, ``REFRESH MATERIALIZED VIEW`` and
-  ``UPDATE <plain table> ... FROM <rls table>`` (183 has one) are not counted;
+- ``SELECT ... INTO <new table>`` and ``REFRESH MATERIALIZED VIEW`` are not
+  counted;
 - a ``;`` inside a string literal splits a statement.
 
 Task 5184 adds the read side. An unbound ``INSERT ... SELECT``, or a
@@ -47,6 +47,11 @@ Task 5184 adds the read side. An unbound ``INSERT ... SELECT``, or a
 0 rows on aroh and copies nothing, with no error. The same bind or the same
 marker is the way out. ``_READS_BEFORE_THE_FENCE`` lists the files that had
 this shape when that check came. It may only shrink.
+
+Task 5185 adds the join side. An ``UPDATE ... FROM``, a ``DELETE ... USING`` or
+a ``MERGE ... USING`` that reads an RLS table beside its own target finds 0 rows
+on aroh, even when the target has no RLS (183 has one). The same ways out
+apply, and ``_JOINS_BEFORE_THE_FENCE`` may only shrink.
 """
 from __future__ import annotations
 
@@ -68,8 +73,8 @@ _DO_HEAD = re.compile(r"^\s*DO\b", re.IGNORECASE)
 _WRITE = re.compile(
     r"\b(UPDATE|DELETE\s+FROM|MERGE\s+INTO)\s+(?:ONLY\s+)?(?:public\.)?\"?([a-z_][a-z0-9_]*)\"?",
     re.IGNORECASE)
-# The word before UPDATE or DELETE in a trigger, a lock or a privilege.
-_NOT_A_WRITE = frozenset({"on", "for", "before", "after", "or", "of", "instead", "no", "key"})
+# The word before UPDATE or DELETE in a trigger, a lock, a privilege or ON CONFLICT DO.
+_NOT_A_WRITE = frozenset({"on", "for", "before", "after", "or", "of", "instead", "no", "key", "do"})
 _BIND = re.compile(r"set_config\s*\(\s*'app\.tenant_id'", re.IGNORECASE)
 # The other way out of a DO body: the owner turns RLS off on the very table,
 # runs the statement and turns RLS on again, as 206 and 233 do.
@@ -148,6 +153,26 @@ def _copies(code: str) -> list[str]:
     return out
 
 
+_USING_LIST = re.compile(r"\bUSING\s+(?!\()(.*?)(?=\bWHERE\b|\bRETURNING\b|$)", re.IGNORECASE | re.DOTALL)
+
+
+def _joins(code: str) -> list[str]:
+    """The tables that an UPDATE ... FROM, a DELETE ... USING or a MERGE ... USING
+    reads beside its own target, one entry per statement and table (task 5185)."""
+    out = []
+    for stmt in code.split(";"):
+        targets = _writes(stmt)
+        if not targets:
+            continue
+        names = _sources(stmt)
+        for m in _USING_LIST.finditer(stmt):
+            for item in m.group(1).split(","):
+                if (t := _LIST_ITEM.match(item)):
+                    names.append(t.group(1))
+        out.extend(dict.fromkeys(n.lower() for n in names if n.lower() not in targets))
+    return out
+
+
 def _writes(code: str) -> list[str]:
     out = []
     for m in _WRITE.finditer(code):
@@ -204,6 +229,26 @@ def unbound_copies(sql: str, rls: frozenset[str]) -> list[str]:
     """The RLS tables that this migration reads into a copy at migration time
     with no tenant bound (task 5184)."""
     return _unbound(sql, rls, _copies)
+
+
+def unbound_joins(sql: str, rls: frozenset[str]) -> list[str]:
+    """The RLS tables that an UPDATE, DELETE or MERGE reads beside its target
+    at migration time with no tenant bound (task 5185)."""
+    return _unbound(sql, rls, _joins)
+
+
+@functools.cache
+def _scan_joins() -> dict[str, list[str]]:
+    rls = _rls_tables()
+    out: dict[str, list[str]] = {}
+    for path in _migrations():
+        sql = path.read_text(encoding="utf-8-sig")
+        if _marker_reason(sql) is not None:
+            continue
+        hits = unbound_joins(sql, rls)
+        if hits:
+            out[path.name] = hits
+    return out
 
 
 @functools.cache
@@ -285,6 +330,22 @@ _READS_BEFORE_THE_FENCE: frozenset[str] = frozenset({
 })
 
 
+#: The files whose UPDATE, DELETE or MERGE read an RLS table beside the target
+#: with no tenant bound when the join check came (task 5185). May only shrink.
+_JOINS_BEFORE_THE_FENCE: frozenset[str] = frozenset({
+    "139_room_authorship_and_agents.sql",
+    "156_projects_tags.sql",
+    "164_projects_intake.sql",
+    "183_org_membership_status_reconcile.sql",
+    "184_rbac_user_identity_rekey_expand.sql",
+    "209_people_email_unique_per_tenant.sql",
+    "216_pm_tasks_estimate_backfill.sql",
+    "217_gtd_task_store_drop.sql",
+    "218_pm_tasks_shared_matrix.sql",
+    "223_email_accounts_unique_per_tenant.sql",
+})
+
+
 def test_the_scan_reads_the_tree() -> None:
     assert len(_migrations()) > 300, "the scan found too few migrations"
     rls = _rls_tables()
@@ -320,6 +381,21 @@ def test_no_new_migration_copies_from_an_rls_table_unbound() -> None:
 def test_the_read_list_before_the_fence_has_no_stale_entry() -> None:
     stale = sorted(_READS_BEFORE_THE_FENCE - set(_scan_copies()))
     assert stale == [], f"remove these from _READS_BEFORE_THE_FENCE: {stale}"
+
+
+def test_no_new_migration_joins_an_rls_table_unbound() -> None:
+    new = {f: t for f, t in _scan_joins().items() if f not in _JOINS_BEFORE_THE_FENCE}
+    assert new == {}, (
+        "these migrations run an UPDATE ... FROM, a DELETE ... USING or a MERGE "
+        "that reads an RLS table at migration time with no tenant bound. On Cloud "
+        "SQL the owner is bound by RLS, so the join finds 0 rows. Bind the tenant "
+        "in a DO loop, turn RLS off and on for that table, or add "
+        f"'-- rls-backfill-ok: <reason>': {new}")
+
+
+def test_the_join_list_before_the_fence_has_no_stale_entry() -> None:
+    stale = sorted(_JOINS_BEFORE_THE_FENCE - set(_scan_joins()))
+    assert stale == [], f"remove these from _JOINS_BEFORE_THE_FENCE: {stale}"
 
 
 def test_each_marker_gives_a_reason() -> None:
@@ -437,3 +513,30 @@ def test_a_do_block_that_turns_rls_off_passes() -> None:
       INSERT INTO a SELECT id FROM pm_tasks;
       ALTER TABLE pm_tasks ENABLE ROW LEVEL SECURITY; END $$;"""
     assert unbound_copies(sql, _RLS) == []
+
+
+def test_an_update_from_an_rls_table_is_caught() -> None:
+    sql = "UPDATE org_membership m SET status = u.status FROM pm_tasks u WHERE u.id = m.id;"
+    assert unbound_joins(sql, _RLS) == ["pm_tasks"]
+    assert unbound_writes(sql, _RLS) == []
+
+
+def test_delete_using_and_a_subquery_are_caught() -> None:
+    assert unbound_joins("DELETE FROM a USING pm_tasks t WHERE t.id = a.id;", _RLS) == ["pm_tasks"]
+    sql = "UPDATE a SET x = 1 WHERE id IN (SELECT id FROM email_accounts);"
+    assert unbound_joins(sql, _RLS) == ["email_accounts"]
+
+
+def test_a_self_update_and_a_plain_join_are_not_joins() -> None:
+    assert unbound_joins("UPDATE pm_tasks t SET x = 1 FROM pm_tasks p WHERE p.id = t.id;", _RLS) == []
+    assert unbound_joins("UPDATE a SET x = 1 FROM organization o WHERE o.id = a.org;", _RLS) == []
+    bound = """DO $$ DECLARE org uuid; BEGIN FOR org IN SELECT id FROM organization LOOP
+      PERFORM set_config('app.tenant_id', org::text, true);
+      UPDATE a SET x = 1 FROM pm_tasks t WHERE t.id = a.id; END LOOP; END $$;"""
+    assert unbound_joins(bound, _RLS) == []
+
+
+def test_on_conflict_do_update_is_not_a_join() -> None:
+    sql = "INSERT INTO a (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET x = 1;"
+    assert unbound_joins(sql, _RLS) == []
+    assert unbound_writes(sql, _RLS) == []

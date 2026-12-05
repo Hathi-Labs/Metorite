@@ -1103,6 +1103,9 @@ def _head(tool: str, text: str, arguments: Any) -> str | None:
         data = _as_mapping(arguments)
         kind = str(data.get("kind") or "").replace("-", " and ") if isinstance(
             data, Mapping) else ""
+        if kind.strip().lower() == "home":
+            # AH-4: the read of the CRM Home page, not a report of deals only.
+            return "The CRM Home"
         return f"The {kind} report of deals".replace("  ", " ")
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     if not lines or lines[0][:1] in "-*":

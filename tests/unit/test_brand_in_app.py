@@ -80,6 +80,7 @@ def test_no_jsx_entity_text_right_after_a_brand_expression(path):
 # a reason on this table.
 _TREE_KEPT = {
     "lib/brand.ts": "the brand table: the master of the names",
+    "lib/machineHealthNames.ts": "the install folder and task names that machine_health_report.py reads on every brand (MCAP-5a)",
     "lib/emailOtp.ts": "the sender default; an Aroh deployment sets EMAIL_OTP_FROM",
     "lib/ownerTurn.fixture.ts": "a test fixture for a prompt of the backend",
 }

@@ -364,6 +364,63 @@ def _percent(part: int, whole: int) -> float:
 
 # ── 1 · Pipeline by stage ───────────────────────────────────────────────────
 
+async def pipeline_totals(db: Any) -> PipelineReport:
+    """The forecast of the bound tenant, in the session *db*.
+
+    The one body of ``GET /crm/reports/pipeline``. The CRM Home
+    (``routes/crm/home.py``, ``navigation_shell.md`` §4.6.9a rule 1) calls it
+    too, so the open pipeline on Home and the report are equal by
+    construction. Its statements keep the row level security scope of the
+    session.
+    """
+    lanes = [
+        lane for lane in await _deal_stages(db)
+        if getattr(lane, "type", "open") in WEIGHTED_TYPES
+    ]
+    currencies = await _currencies(db)
+    grid = {
+        code: [await _lane_totals(db, lane, currency=code) for lane in lanes]
+        for code in currencies
+    }
+    # Only a currency with a deal in these lanes is reported, so a CRM whose
+    # USD deals are all closed shows no "plus USD 0".
+    live = [c for c in currencies if any(t.count for t in grid[c])]
+    primary = live[0] if live else currencies[0]
+    stages: list[StageTotals] = []
+    for index, lane in enumerate(lanes):
+        main = grid[primary][index]
+        stages.append(StageTotals(
+            status=status_wire(lane),
+            count=sum(grid[c][index].count for c in currencies),
+            currency=primary,
+            amount=main.amount,
+            weighted=main.weighted,
+            others=[
+                MoneyTotals(
+                    currency=c,
+                    amount=grid[c][index].amount,
+                    weighted=grid[c][index].weighted,
+                )
+                for c in live if c != primary and grid[c][index].count
+            ],
+        ))
+    return PipelineReport(
+        stages=stages,
+        count=sum(s.count for s in stages),
+        currency=primary,
+        amount=sum(t.amount for t in grid[primary]),
+        weighted=sum(t.weighted for t in grid[primary]),
+        others=[
+            MoneyTotals(
+                currency=c,
+                amount=sum(t.amount for t in grid[c]),
+                weighted=sum(t.weighted for t in grid[c]),
+            )
+            for c in live if c != primary
+        ],
+    )
+
+
 @router.get("/reports/pipeline", response_model=PipelineReport)
 async def pipeline_report(
     user: UserContext = Depends(get_current_user),
@@ -375,55 +432,10 @@ async def pipeline_report(
     can only ever say the same thing. ``on_hold`` is absent for the sharper
     reason — a deal nobody is working is not a forecast, and counting it at its
     stage's prior is how a pipeline number stays high while the quarter empties
-    (``core.WEIGHTED_TYPES``).
+    (``core.WEIGHTED_TYPES``). The body is :func:`pipeline_totals`.
     """
     async with _tenant_session() as db:
-        lanes = [
-            lane for lane in await _deal_stages(db)
-            if getattr(lane, "type", "open") in WEIGHTED_TYPES
-        ]
-        currencies = await _currencies(db)
-        grid = {
-            code: [await _lane_totals(db, lane, currency=code) for lane in lanes]
-            for code in currencies
-        }
-        # Only a currency with a deal in these lanes is reported, so a CRM whose
-        # USD deals are all closed shows no "plus USD 0".
-        live = [c for c in currencies if any(t.count for t in grid[c])]
-        primary = live[0] if live else currencies[0]
-        stages: list[StageTotals] = []
-        for index, lane in enumerate(lanes):
-            main = grid[primary][index]
-            stages.append(StageTotals(
-                status=status_wire(lane),
-                count=sum(grid[c][index].count for c in currencies),
-                currency=primary,
-                amount=main.amount,
-                weighted=main.weighted,
-                others=[
-                    MoneyTotals(
-                        currency=c,
-                        amount=grid[c][index].amount,
-                        weighted=grid[c][index].weighted,
-                    )
-                    for c in live if c != primary and grid[c][index].count
-                ],
-            ))
-        return PipelineReport(
-            stages=stages,
-            count=sum(s.count for s in stages),
-            currency=primary,
-            amount=sum(t.amount for t in grid[primary]),
-            weighted=sum(t.weighted for t in grid[primary]),
-            others=[
-                MoneyTotals(
-                    currency=c,
-                    amount=sum(t.amount for t in grid[c]),
-                    weighted=sum(t.weighted for t in grid[c]),
-                )
-                for c in live if c != primary
-            ],
-        )
+        return await pipeline_totals(db)
 
 
 # ── 2 · Funnel ──────────────────────────────────────────────────────────────
