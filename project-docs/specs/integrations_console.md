@@ -4,6 +4,9 @@
 > **Status:** ✅ **IN-0, IN-1, IN-2 and IN-7 are MERGED** (2026-10-11: #859,
 > #878, #880 and #891). Part (e) of IN-0 is held behind H-244.
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
+> 🔨 **INT-WALK-1 is BUILT** (2026-12-04, task 5186). An add of an MCP server
+> is create-only. A name that the org has answers 409 `name_taken`, and the
+> console then shows the replace ask of task 4624.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
 > 🔨 **LNK-3a is BUILT** (2026-12-01, task 3660, repair round 1 on
@@ -1727,7 +1730,10 @@ URL. The fixed endpoints of Zoho Projects ship.
 6. The result reads "Connected" with the tool count, or the cause and the next
    step. The panel offers the retry.
 
-A name that the org already uses shows the replace warning of task 4624. The
+A name that the org already uses shows the replace warning of task 4624. Each
+add sends `create_only: true`, so a stale list never replaces a server (task
+5186). The gateway answers 409 `name_taken`, and the panel then shows the same
+warning. Only a confirmed replace sends the register with no flag. The
 "Custom MCP server" card opens the add form of today, empty.
 
 **A way that is off.** When a way is off for the org, the card or the panel says
