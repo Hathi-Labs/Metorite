@@ -1040,6 +1040,71 @@ The encoded context has a byte bound, so it cannot push a long form past the 16 
 
 **Verification.** `tests/unit/test_crm_form_embed.py` (new, in `tests/fences.json`), `test_public_door.py`, `test_public_door_r8.py`, `test_crm_forms.py`, `test_crm_forms_r8.py`, `test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_default_deny_auth.py`, `test_crm_ui_actions.py`, `test_chat_parity.py`, `test_forms_host.py` and `test_doc_names_resolve.py`. Also the `tests/unit/*_scan.py` files, `scripts/sort_fence_lists.py --check`, and vitest for `src/app/crm` and `src/lib`. The R8 suites must not skip.
 
+#### S7 build notes (task 4940, 2026-12-05)
+
+These rules close the open points of slice S7, the Deal target. They win over the text above where they differ. S7 adds no migration and no flag. It ships dark behind `CRM_FORMS_ORGS`.
+
+**Scope of S7.** The `create` of the `deal` target, in the new module `routes/crm/form_deal.py`. The publish checks of a deal form. The words of the new code in the builder. S7 does not call `create_record`, because that function opens its own session.
+
+**B1. The form row.** `public_form._FORM_COLUMNS` reads `deal_pipeline_id` and `deal_stage_id`. `SubmitContext` carries both.
+
+**B2. Publish of a deal form.** Publish, resume and a PATCH of a live or paused deal form need a pipeline and a stage.
+
+- No pipeline, or a pipeline that is not in the org, gives 422 `pipeline_not_found`.
+- No stage, or a stage of another pipeline, gives 422 `stage_not_in_pipeline`.
+- A stage of the type `won` or `lost` gives 422 `stage_closed`. The builder shows words for it.
+- A draft save keeps the S2 checks only.
+
+**B3. The publish rule of a deal.** `name_keys` of `DEAL` is `contact.email`, `contact.phone` and `contact.mobile`. A deal form needs a required form field mapped to one of them. `contact.first_name` stays a required field of the target.
+
+**B4. A stage or a pipeline that is gone at post time.** A post is never lost.
+
+- A stage that is gone or closed: the deal starts in the start stage of the form's pipeline.
+- A pipeline that is gone: the deal starts in the start stage of the default deal pipeline.
+- Each of these gives the outcome `needs_fix`.
+
+**B5. The rule of a live form.** The PATCH rule `form_live` stays. So an admin cannot change the stage of a live form. When B4 applies, the first task names the missing stage and tells the owner to make a copy of the form.
+
+**B6. The contact and the company.**
+
+- The contact locks are the locks of the lead target: the email key, then the phone key. So a lead post and a deal post for one person run one after the other.
+- The match is the email first, then the phone key, on contacts only, newest first.
+- A matched contact never changes. A lead is never converted or changed, and `deals.lead_id` stays empty. When an open lead matches the person, the task body names it.
+- The company is the one with the same `lower(btrim(name))`, oldest first. An advisory lock on the org and the name keeps two posts from making two companies.
+- With no company text, the deal takes the company of the matched contact, or none.
+- `core.link_deal_contact(is_primary=True)` links the contact to the deal.
+
+**B7. A duplicate.** For a matched contact, `recent("deal", d)` runs over each deal linked to the contact. A hit is `duplicate`, and the post writes nothing.
+
+Else a new deal goes in, with `record_kind` `deal`. The outcome is `linked` when the contact existed, `created` when it is new, or `needs_fix` (B4 or a broken mapping).
+
+**B8. The owner and the first task.**
+
+- `form_lead.add_activity` takes `deal` as a record kind. There is one helper.
+- The deal owner comes from the form rule. A round robin moves once for each new deal.
+- A matched contact keeps its owner. A new contact and a new company take the deal owner.
+- The first task goes on the deal, due today at 00:00 UTC, with the summary as its body.
+
+**B9. The values.**
+
+- The deal name is `deal.name`, else the company name, else the contact name, else the phone or the email.
+- The win chance is `entry_probability()` of the stage in the pipeline.
+- The source of each new record is `form`.
+- The currency is `currency.DEFAULT_CURRENCY`, because the app holds no org currency.
+- `custom_for_create(system=True)` runs for the deal, the contact and the company.
+
+**B10. A failed write.** The full write runs in a savepoint. When it fails, a minimal write runs in a new savepoint. It writes the contact, the deal and the task. The deal holds every answer in `description`, at most 8000 letters.
+
+The minimal write makes no company, and its outcome is `needs_fix`. When that fails too, the pipeline stores `failed`, as for a lead. S7 builds no retry job.
+
+**Tenancy (R5).** Each statement runs in the session of the door, bound to the org of the token row. No body key names an org. The thank-you bytes are the same for each outcome. A Mirror org keeps the flat 404. The consent rows and the event `crm.form.submitted` carry `record_kind` `deal`.
+
+**Done when (S7).** Done-when 12 holds. A post that is not a duplicate makes one deal. A second post of the same person reuses the contact. Two posts at the same time make one contact and one company. Company B matches nothing under the app role.
+
+**Demo of S7.** On the local stack, an admin publishes a deal form. A visitor posts it, and the deal shows in the chosen stage with its contact, its company and its task.
+
+**Verification.** `tests/unit/test_crm_public_form_deal.py` (new, R8, in `tests/fences.json`), `test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_crm_forms.py`, `test_crm_forms_r8.py`, `test_crm_consent.py`, `test_crm_consent_r8.py`, `test_core_app_events.py`, `test_crm_ui_actions.py`, `test_chat_parity.py`, `test_db_engine_seam.py`, `test_tenant_coverage.py` and `test_doc_names_resolve.py`. Also the `tests/unit/*_scan.py` files, `scripts/sort_fence_lists.py --check`, and vitest for `src/app/crm`. The R8 suites must not skip.
+
 **Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
 
 **Slice ladder (D211).** Each slice ships dark behind `CRM_FORMS_ORGS` (read in `routes/crm/flags.py`). Each slice has one task under task 4933. The slice tasks are in the table.
@@ -1074,7 +1139,7 @@ The encoded context has a byte bound, so it cannot push a long form past the 16 
 9. A Mirror org gives 409 on a form write. The flag off gives 404.
 10. A second org reads no form (R8). A non-admin publish gives 403.
 11. The script embed stores `page_url`, `referrer` and five utm keys. A parent origin that is not on the list gets no resize message.
-12. The Deal target makes one contact, at most one company and one deal in the chosen stage. A second post reuses the contact. A stage of another pipeline gives 422 at save time.
+12. The Deal target makes one contact, at most one company and one deal in the chosen stage. "One deal" means one deal for each post that is not a duplicate. A second post reuses the contact. A stage of another pipeline gives 422 at save time.
 
 **Fence.** `tests/unit/test_public_door.py` and `tests/unit/test_public_door_r8.py` (S1), `tests/unit/test_crm_forms.py` and `tests/unit/test_crm_forms_r8.py` (S2), `tests/unit/test_crm_public_form.py` and `tests/unit/test_crm_public_form_r8.py` (S3), `tests/unit/test_crm_form_embed.py` (S6), `tests/unit/test_crm_public_form_deal.py` (S7). All are planned. The R8 suites use a second org and a forged token.
 
