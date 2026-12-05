@@ -91,3 +91,62 @@ test("a refused delete keeps the dialog and shows the reason of the server", asy
   // The open dialog hides the page from the roles, so read the card by its mark.
   await expect(page.locator('[data-workflow-card="wf1"]')).toHaveCount(1);
 });
+
+/**
+ * The widest footer of a Workshop card: a template, a usage figure, the
+ * Archived label and both links. Nothing may leave its card, and each control
+ * must be on top at its own centre. Mutation: take `flex-wrap` off the footer.
+ */
+const WORST = ["one", "two", "three", "four"].map((n) => ({
+  slug: `loans-${n}`, name: `Demo unit loans ${n}`, icon: "L", description: "Track loans", status: "archived",
+  visibility: "org", live_version: 12, owner_email: "admin@example.com", updated_at: "2026-12-01T10:00:00Z",
+  role: "own", pinned: true, is_template: true, month_calls: 40, month_cost_usd: 123.45,
+}));
+
+for (const width of [1280, 1440, 390]) {
+  test(`the worst-case app card fits at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    const pins: string[] = [];
+    await page.route(/\/api\/apps(\/[^?]*)?(\?.*)?$/, (route) => {
+      if (route.request().url().endsWith("/pin")) {
+        pins.push(route.request().method());
+        return route.fulfill({ json: {} });
+      }
+      return route.fulfill({ json: WORST });
+    });
+    await page.reload();
+    const first = page.getByRole("button", { name: "More for Demo unit loans one" });
+    await expect(first).toBeVisible({ timeout: 90_000 });
+
+    for (const app of WORST) {
+      const bad = await page.locator(`[data-app-card="${app.slug}"]`).evaluate((root) => {
+        const box = root.getBoundingClientRect();
+        const out: string[] = [];
+        for (const el of root.querySelectorAll<HTMLElement>("*")) {
+          const r = el.getBoundingClientRect();
+          // The `sr-only` text is 1 px wide and out of the flow.
+          if (r.width > 1 && (r.right > box.right + 0.5 || r.left < box.left - 0.5)) {
+            out.push(`outside: ${el.textContent?.trim()} by ${Math.round(r.right - box.right)}`);
+          }
+        }
+        for (const el of root.querySelectorAll<HTMLElement>('button, [role="link"], [role="button"]')) {
+          el.scrollIntoView({ block: "center" });
+          const r = el.getBoundingClientRect();
+          // The card is a button with controls on it, so read a point near its left edge.
+          const x = el.querySelector("[data-card-footer]") ? r.left + 6 : r.left + r.width / 2;
+          const hit = document.elementFromPoint(x, r.top + r.height / 2);
+          if (!hit || !el.contains(hit)) out.push(`covered: ${el.getAttribute("aria-label") ?? el.textContent?.trim()}`);
+        }
+        return out;
+      });
+      expect(bad, app.slug).toEqual([]);
+    }
+
+    await first.scrollIntoViewIfNeeded();
+    await first.click();
+    await expect(page.getByRole("menuitem", { name: "Remove from templates" })).toBeVisible();
+    await page.getByRole("menuitem", { name: "Unpin" }).click();
+    await expect.poll(() => pins).toEqual(["DELETE"]);
+  });
+}

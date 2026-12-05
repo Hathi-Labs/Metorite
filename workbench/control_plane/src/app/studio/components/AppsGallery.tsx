@@ -112,10 +112,14 @@ function AppCard({
   const menu: CardMenuItem[] = [
     { label: "Open", icon: "ExternalLink", onSelect: () => open?.() },
     { label: "Duplicate", icon: "Copy", onSelect: onUseTemplate },
+    { label: app.pinned ? "Unpin" : "Pin to sidebar", icon: app.pinned ? "PinOff" : "Pin", onSelect: onTogglePin },
+    ...(canEdit
+      ? [{ label: app.is_template ? "Remove from templates" : "Mark as template", icon: "LayoutTemplate", onSelect: onToggleTemplate }]
+      : []),
     ...(canDeleteWorkshopApp(app) ? [{ label: "Delete", icon: "Trash2", onSelect: remove.ask, danger: true }] : []),
   ];
   return (
-    <div className="relative flex">
+    <div className="relative flex min-w-0" data-app-card={app.slug}>
     <button
       onClick={open}
       className="group relative text-left w-full p-3 sm:p-4 rounded-xl border tech-transition flex flex-col gap-2.5 border-border bg-card hover:border-primary/40 hover:bg-secondary/30"
@@ -126,11 +130,17 @@ function AppCard({
         >
           {app.icon || "▦"}
         </div>
-        <div className="min-w-0 flex-1 pr-8">
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold text-foreground truncate">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pr-6">
+            <h3 title={app.name} className="max-w-full text-sm font-semibold text-foreground truncate">
               {app.name}
             </h3>
+            {app.pinned && (
+              <span title="Pinned to sidebar" className="shrink-0 text-primary">
+                <Icon name="Pin" className="w-3 h-3 fill-current" />
+                <span className="sr-only">Pinned to sidebar</span>
+              </span>
+            )}
             {app.role !== "use" && (
               <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground shrink-0">
                 {app.role === "own" ? "owner" : "editor"}
@@ -143,14 +153,14 @@ function AppCard({
             <span className="truncate">by {app.owner_email.split("@")[0]}</span>
             <span>·</span>
             <Icon name="Clock" className="w-3 h-3 shrink-0" />
-            <span>{formatRelative(app.updated_at)}</span>
+            <span className="shrink-0 whitespace-nowrap">{formatRelative(app.updated_at)}</span>
           </div>
         </div>
       </div>
       <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2 min-h-[2rem]">
         {app.description || "No description yet."}
       </p>
-      <div className="flex items-center gap-2 mt-auto pt-1">
+      <div data-card-footer className="flex flex-wrap items-center gap-2 mt-auto pt-1">
         {isArchived ? (
           <span className="text-[9px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full text-muted-foreground bg-secondary">
             Archived
@@ -178,99 +188,48 @@ function AppCard({
             {formatCost(app.month_cost_usd ?? 0)}
           </span>
         )}
-        <div className="flex-1" />
-        <div className="flex items-center gap-0.5">
-          {canEdit && (
+        <span className="ml-auto flex items-center gap-2">
+          {app.is_template && (
             <span
-              role="button"
+              role="link"
               tabIndex={0}
-              title={app.is_template ? "Remove from templates gallery" : "Mark as template"}
+              title="Start a new app from this template"
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleTemplate();
+                onUseTemplate();
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.stopPropagation();
-                  onToggleTemplate();
+                  onUseTemplate();
                 }
               }}
-              className={`p-1.5 rounded-lg tech-transition ${
-                app.is_template
-                  ? "text-accent opacity-100"
-                  : "text-muted-foreground reveal-on-hover hover:text-foreground"
-              }`}
+              className="flex items-center gap-1 text-[11px] font-semibold text-accent hover:opacity-80 tech-transition"
             >
-              <Icon name="LayoutTemplate" className="w-3.5 h-3.5" />
+              <Icon name="GitFork" className="w-3 h-3" />
+              Use
             </span>
           )}
-          <span
-            role="button"
-            tabIndex={0}
-            title={app.pinned ? "Unpin" : "Pin to sidebar"}
-            onClick={(e) => {
-              e.stopPropagation();
-              onTogglePin();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.stopPropagation();
-                onTogglePin();
-              }
-            }}
-            className={`p-1.5 rounded-lg tech-transition ${
-              app.pinned
-                ? "text-primary opacity-100"
-                : "text-muted-foreground reveal-on-hover hover:text-foreground"
-            }`}
-          >
-            {app.pinned ? (
-              <Icon name="Pin" className="w-3.5 h-3.5 fill-current" />
-            ) : (
-              <Icon name="PinOff" className="w-3.5 h-3.5" />
-            )}
-          </span>
-        </div>
-        {app.is_template && (
-          <span
-            role="link"
-            tabIndex={0}
-            title="Start a new app from this template"
-            onClick={(e) => {
-              e.stopPropagation();
-              onUseTemplate();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.stopPropagation();
-                onUseTemplate();
-              }
-            }}
-            className="flex items-center gap-1 text-[11px] font-semibold text-accent hover:opacity-80 tech-transition"
-          >
-            <Icon name="GitFork" className="w-3 h-3" />
-            Use
-          </span>
-        )}
-        {showWorkshop && (
-          <span
-            role="link"
-            tabIndex={0}
-            onClick={(e) => {
-              e.stopPropagation();
-              onWorkshop();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
+          {showWorkshop && (
+            <span
+              role="link"
+              tabIndex={0}
+              onClick={(e) => {
                 e.stopPropagation();
                 onWorkshop();
-              }
-            }}
-            className="text-[11px] font-semibold text-primary hover:opacity-80 tech-transition"
-          >
-            Workshop →
-          </span>
-        )}
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.stopPropagation();
+                  onWorkshop();
+                }
+              }}
+              className="text-[11px] font-semibold text-primary hover:opacity-80 tech-transition"
+            >
+              Workshop →
+            </span>
+          )}
+        </span>
       </div>
     </button>
       <CardMenu name={app.name} items={menu} className="absolute top-2 right-2" />
