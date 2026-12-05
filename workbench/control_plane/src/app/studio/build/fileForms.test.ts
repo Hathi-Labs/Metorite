@@ -6,11 +6,16 @@
  * through the one reducer (`draftEditor.ts`) and the one save (`commitSave`). The PUT bodies match.
  *
  * Mutation 1: make `replaceItem` append the item, not replace it. "a code edit of an object" turns red.
- * Mutation 2: let `partCode` accept a new name. "refuses a code edit that changes the name" turns red.
+ * Mutation 2: let `partCode` accept a new name. "holds a code edit that changes the name" turns red.
  * Mutation 3: send a text that does not parse to the draft. "holds a text that does not parse" turns red.
  * Mutation 4: let `tabForm` read a file tab. "opens a TSX file in code only" turns red.
  * Mutation 5: draw a copy of a form in `FileFormTab.tsx`, not DataTab, ViewsTab or PagesTab. "reuses the three forms" turns red.
  * Mutation 6: add a second save or a fetch to the form tab. "writes only through the one save" turns red.
+ * Fix round 1 (review of ac036e5061):
+ * Mutation 7: drop the fault check at the top of `commitSave`. "holds a code edit that changes the name" turns red.
+ * Mutation 8: keep the held text in the tab state again. "takes the held text from the editor" turns red.
+ * Mutation 9: drop `only` from the page form. "the form of one page shows that page alone" turns red.
+ * Mutation 10: make `editTextOf` give `state.code` for a held part. "copies the whole working manifest" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
@@ -19,8 +24,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { stableJson } from "@/lib/studio/dataDoor";
 import { removeObject, updateField, updateView } from "@/lib/studio/draftEdit";
-import { CLEAN, commitSave, editLocked, isDirty, reduce, shownManifest, type EditState } from "@/lib/studio/draftEditor";
-import { partCode, partItem, partKeys, partText, type FormPart } from "@/lib/studio/fileForms";
+import { CLEAN, commitSave, editLocked, editTextOf, heldPart, isDirty, reduce, shownManifest, type EditState } from "@/lib/studio/draftEditor";
+import { partCode, partItem, partKey, partKeys, partText, type FormPart } from "@/lib/studio/fileForms";
 import { renamePage } from "@/lib/studio/frameEdit";
 import {
   APP_TAB, closeTab, dropFiles, fileTabId, formSide, formTabId, initialTabs, keepForms, openFile, openForm, setFormSide, tabForm, tabList,
@@ -116,37 +121,81 @@ describe("ONE-4: a visual edit and a code edit of one file give the same saved d
     expect(isDirty(s, draft())).toBe(false);
   });
 
+  /** Hold a text of a part, as the page does for a `held` answer of `partCode`. */
+  const hold = (s0: EditState, part: FormPart, text: string): EditState => {
+    const r = partCode(m0, part, text);
+    expect(r.kind).toBe("held");
+    if (r.kind !== "held") return s0;
+    return reduce(s0, { type: "hold", part: partKey(part), text: r.text, fault: r.fault, draft: draft() });
+  };
+
   it("holds a text that does not parse, with the line of the member's own text, and saves nothing", async () => {
     const part: FormPart = { kind: "view", name: "stations" };
     const text = (partText(m0, part) as string).replace('"title": "All stations",', '"title": "All stations"');
-    const r = partCode(m0, part, text);
-    expect(r).toEqual({ kind: "broken", text });
-    const s = reduce(CLEAN, { type: "code", text: r.kind === "broken" ? r.text : "", draft: draft() });
-    // The forms lock and the page counts an edit.
+    const s = hold(CLEAN, part, text);
+    // The forms lock, the page counts an edit, and the editor names the part that holds the text.
     expect(editLocked(s)).toBe(true);
     expect(isDirty(s, draft())).toBe(true);
+    expect(heldPart(s)).toBe("view:stations");
+    expect(s.code).toBe(text);
     // The line is the line of the part text, not of the whole manifest.
     const lineOfFault = text.split("\n").findIndex((l) => l.includes('"fields"')) + 1;
     expect(s.fault?.line).toBe(lineOfFault);
     const fetchImpl = vi.fn();
     const out = await commitSave("p1", s, draft(), fetchImpl as unknown as typeof fetch);
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(out.action).toMatchObject({ type: "settled", notice: { kind: "json" } });
+    expect(out.action).toMatchObject({ type: "settled", notice: { kind: "json", text: s.fault?.message } });
     // A fixed text clears the fault and gives the edit.
     const fixed = partCode(m0, part, text.replace('"All stations"', '"All stations",'));
     expect(fixed.kind).toBe("draft");
     const s2 = reduce(s, { type: "code", text: fixed.kind === "draft" ? fixed.text : "", draft: draft() });
     expect(s2.fault).toBeNull();
+    expect(heldPart(s2)).toBeNull();
   });
 
-  it("refuses a code edit that changes the name, or that is not one object", () => {
+  it("holds a code edit that changes the name: Save refuses it with a sentence, and Revert drops it", async () => {
     const part: FormPart = { kind: "object", name: "station" };
     const renamed = (partText(m0, part) as string).replace('"name": "station"', '"name": "stop"');
-    expect(partCode(m0, part, renamed)).toMatchObject({ kind: "refused" });
-    expect(partCode(m0, part, "[1, 2]")).toMatchObject({ kind: "refused" });
-    expect(partCode(m0, part, "5")).toMatchObject({ kind: "refused" });
-    // A part that the draft no longer holds takes no code edit.
-    expect(partCode(removeObject(m0, "train"), { kind: "object", name: "train" }, '{"name": "train"}')).toMatchObject({ kind: "refused" });
+    const s = hold(CLEAN, part, renamed);
+    expect(isDirty(s, draft())).toBe(true);
+    expect(editLocked(s)).toBe(true);
+    expect(s.fault?.message).toContain('stays "station"');
+    expect(s.fault?.line).toBe(renamed.split("\n").findIndex((l) => l.includes('"name": "stop"')) + 1);
+    // Save is never a silent no-op: it refuses with the sentence, and sends nothing.
+    const fetchImpl = vi.fn();
+    const out = await commitSave("p1", s, draft(), fetchImpl as unknown as typeof fetch);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(out.action).toMatchObject({ type: "settled", notice: { kind: "json", text: s.fault?.message } });
+    // Revert drops the held text, the fault and the part.
+    const back = reduce(s, { type: "revert" });
+    expect(back).toEqual(CLEAN);
+    expect(isDirty(back, draft())).toBe(false);
+    // A held text after a form edit keeps that edit under it, and Revert drops both.
+    const edited = reduce(visual(updateField(m0, "station", "code", { label: "Code" })), { type: "hold", part: "object:station", text: renamed, fault: s.fault!, draft: draft() });
+    expect(shownManifest(edited, draft())).not.toBe(m0);
+    expect(reduce(edited, { type: "revert" })).toEqual(CLEAN);
+  });
+
+  it("holds a text that is not one object, or a part that is gone", () => {
+    const part: FormPart = { kind: "object", name: "station" };
+    expect(partCode(m0, part, "[1, 2]")).toMatchObject({ kind: "held", fault: { line: 1 } });
+    expect(partCode(m0, part, "5")).toMatchObject({ kind: "held" });
+    expect(partCode(removeObject(m0, "train"), { kind: "object", name: "train" }, '{"name": "train"}')).toMatchObject({ kind: "held" });
+  });
+
+  it("copies the whole working manifest, with the held part as the member typed it", () => {
+    const part: FormPart = { kind: "view", name: "stations" };
+    const text = (partText(m0, part) as string).replace('"title": "All stations",', '"title": "Typed",');
+    const broken = text.replace('"Typed",', '"Typed"');
+    const s = hold(CLEAN, part, broken);
+    const copy = editTextOf(s, draft());
+    expect(copy).toContain('"title": "Typed"');
+    expect(copy).toContain('"name": "train"');
+    expect(copy).toContain('"id": "trains"');
+    expect(copy).not.toContain('"All stations"');
+    expect(copy.startsWith("{")).toBe(true);
+    // With no held part the copy is the working manifest, as before.
+    expect(JSON.parse(editTextOf(visual(updateView(m0, "trains", { title: "X" })), draft())).views[1].title).toBe("X");
   });
 
   it("lists the parts that the draft holds", () => {
@@ -190,9 +239,10 @@ describe("ONE-4: the form tabs of the one IDE", () => {
     expect(tabForm(APP_TAB)).toBeNull();
   });
 
+  const props = { side: "visual" as const, onSide: () => {}, manifest: m0, onChange: () => {}, onCode: () => {}, onSave: () => {},
+    onHold: () => {}, held: null, otherHeld: false, locked: false, saving: false, live: [], onObject: () => {} };
+
   it("draws the switch and the form of each kind", () => {
-    const props = { side: "visual" as const, onSide: () => {}, manifest: m0, onChange: () => {}, onCode: () => {}, onSave: () => {},
-      locked: false, saving: false, fault: null, live: [], onObject: () => {} };
     const object = renderToStaticMarkup(createElement(FileFormTab, { ...props, part: station }));
     expect(object).toContain(">Visual<");
     expect(object).toContain(">Code<");
@@ -206,6 +256,26 @@ describe("ONE-4: the form tabs of the one IDE", () => {
     expect(page).toContain('id="pages-tab-home"');
     const gone = renderToStaticMarkup(createElement(FileFormTab, { ...props, part: { kind: "object", name: "nope" } }));
     expect(gone).toContain("The draft no longer holds the object");
+  });
+
+  it("the form of one page shows that page alone, with no Add page, no move and no rail", () => {
+    const two = { ...m0, pages: [...m0.pages, { id: "about", title: "About", cells: [{ view: "trains" }] }] };
+    const page = renderToStaticMarkup(createElement(FileFormTab, { ...props, manifest: two, part: { kind: "page", name: "home" } }));
+    expect(page).toContain('id="pages-tab-home"');
+    expect(page).not.toContain('id="pages-tab-about"');
+    expect(page).not.toContain("Delete the about page");
+    expect(page).not.toContain("Add page");
+    expect(page).not.toContain("Move the home page");
+    expect(page).not.toContain('aria-label="Rail"');
+  });
+
+  it("shows the held text with its fault line on every return to the Code side", () => {
+    const fault = { line: 3, message: "The JSON does not parse. Line 3: unexpected \"}\". Fix it, then press Save again." };
+    const code = renderToStaticMarkup(createElement(FileFormTab, { ...props, side: "code", part: station, held: { text: "{", fault } }));
+    expect(code).toContain('data-json-fault="3"');
+    expect(code).toContain("Line 3: unexpected");
+    const plain = renderToStaticMarkup(createElement(FileFormTab, { ...props, side: "code", part: station }));
+    expect(plain).not.toContain("data-json-fault");
   });
 });
 
@@ -227,6 +297,16 @@ describe("ONE-4: the wiring", () => {
     expect(tab).not.toMatch(/\bfetch\(|method:\s*["'](?:POST|PUT|PATCH|DELETE)/);
     // The page hands the form the edit, the Code action and the save of the one editor.
     expect(page).toContain("onChange={editor.edit} onCode={editor.typeCode} onSave={editor.save}");
+  });
+
+  it("takes the held text from the editor, and locks the Code side of each other part", () => {
+    // Major 2: the held text lives in the editor state, never in the tab, so a remount shows it.
+    expect(page).toContain("held={heldKey === partKey(ideForm) && editor.state.fault && editor.state.code !== null ? { text: editor.state.code, fault: editor.state.fault } : null}");
+    expect(page).toContain("otherHeld={editor.state.fault !== null && heldKey !== partKey(ideForm)}");
+    expect(page).toContain("onHold={(text, fault) => editor.hold(partKey(ideForm), text, fault)}");
+    expect(tab).toContain("readOnly={saving || otherHeld}");
+    expect(tab).toContain("const value = held ? held.text :");
+    expect(tab).not.toMatch(/usePendingText|useEffect/);
   });
 
   it("draws the form tab only in the one IDE", () => {

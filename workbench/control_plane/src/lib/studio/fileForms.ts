@@ -15,6 +15,7 @@
  * Pure. The page and `FileFormTab.tsx` are the callers.
  */
 import { ITEM_KEYS, replaceItem, type ItemList } from "./draftEdit";
+import { parseManifestText, type JsonFault } from "./draftSave";
 
 /** The kinds of part that open as a form. */
 export type FormKind = "object" | "view" | "page";
@@ -80,34 +81,41 @@ export function partText(manifest: unknown, p: FormPart): string | null {
 export type PartCode =
   /** The text parses: the new draft, as the text that the one Code action of the editor takes. */
   | { kind: "draft"; manifest: unknown; text: string }
-  /** The text does not parse. The editor holds it as a fault with its line, and a save is refused. */
-  | { kind: "broken"; text: string }
-  /** The text parses, but the draft cannot take it. Nothing changes, and the sentence says why. */
-  | { kind: "refused"; message: string };
+  /**
+   * The draft cannot take the text: it does not parse, it is not one object, or it changes the name.
+   * The editor holds it as a fault with its line (`hold`). The forms lock, a save is refused, and Revert drops it.
+   */
+  | { kind: "held"; text: string; fault: JsonFault };
 
 const NAME_WORD: Record<FormKind, string> = { object: "name", view: "id", page: "id" };
 
+/** The 1-based line of the first `"<key>":` in a text, or 1. */
+function lineOfKey(text: string, key: string): number {
+  const at = text.indexOf(`"${key}"`);
+  return at < 0 ? 1 : text.slice(0, at).split("\n").length;
+}
+
 /**
- * Read a typed text of the code side. A text that parses goes into the draft with `replaceItem`. A
- * text that does not parse goes to the editor as is, so the editor refuses the save with the line of
- * the member's own text. A text that is not one JSON object, or that changes the name, is refused.
+ * Read a typed text of the code side. A text that parses goes into the draft with `replaceItem`. Each
+ * other text is held as a fault with the line of the member's own text, so the save refuses it: a text
+ * that does not parse, a text that is not one JSON object, and a text that changes the name.
  */
 export function partCode(manifest: unknown, p: FormPart, text: string): PartCode {
+  const held = (line: number, message: string): PartCode => ({ kind: "held", text, fault: { line, message } });
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return { kind: "broken", text };
+    const parsed = parseManifestText(text);
+    return parsed.ok ? held(1, "The JSON does not parse.") : { kind: "held", text, fault: parsed.fault };
   }
   const key = ITEM_KEYS[LIST[p.kind]];
-  if (!isObj(value)) return { kind: "refused", message: `The ${p.kind} is one JSON object, in curly braces. Nothing changed.` };
+  if (!isObj(value)) return held(1, `Line 1: the ${p.kind} is one JSON object, in curly braces. Fix it, then press Save again.`);
   if (str(value[key]) !== p.name) {
-    return {
-      kind: "refused",
-      message: `The ${NAME_WORD[p.kind]} stays "${p.name}", because other parts use it. Put it back to apply your edit. Nothing changed.`,
-    };
+    const line = lineOfKey(text, key);
+    return held(line, `Line ${line}: the ${NAME_WORD[p.kind]} stays "${p.name}", because other parts use it. Put it back, then press Save again.`);
   }
-  if (partItem(manifest, p) === null) return { kind: "refused", message: `The draft no longer holds the ${p.kind} "${p.name}". Nothing changed.` };
+  if (partItem(manifest, p) === null) return held(1, `The draft no longer holds the ${p.kind} "${p.name}". Press Revert.`);
   const next = replaceItem(manifest, LIST[p.kind], p.name, value);
   return { kind: "draft", manifest: next, text: JSON.stringify(next, null, 2) };
 }

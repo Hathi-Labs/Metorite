@@ -75,7 +75,8 @@ import { publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
 import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, formSide, initialTabs, keepFiles, keepForms, openFile, openFilesView, openForm, problemsLineShown, problemsLineText, readFilesOpen, setFormSide, showTab, tabFile, tabForm, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
-import { partKeys, type FormPart } from "@/lib/studio/fileForms";
+import { partKey, partKeys, partOfKey, type FormPart } from "@/lib/studio/fileForms";
+import { heldPart } from "@/lib/studio/draftEditor";
 import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
 import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import { buildHref, draftHash, type PackageDraft } from "@/lib/studio/packageDraft";
@@ -349,12 +350,15 @@ function Ide({ pkg }: { pkg: string }) {
     </>
   );
   const locked = editor.locked || change.undoing;
-  // ONE-4: the code side of a form shows its own fault line, so the page line stays off there.
-  const formCode = ideForm !== null && formSide(ideTabs, ideForm) === "code";
-  const lockedLine = editor.state.fault !== null && tab !== "code" && tab !== "files" && !formCode ? (
+  // ONE-4: the form part whose code text the editor holds as a fault. Its Code side shows the fault line,
+  // so the page line stays off there, and names the part everywhere else.
+  const heldKey = editor.state.fault !== null ? heldPart(editor.state) : null;
+  const heldForm = heldKey !== null ? partOfKey(heldKey) : null;
+  const formHeldHere = ideForm !== null && heldKey === partKey(ideForm) && formSide(ideTabs, ideForm) === "code";
+  const lockedLine = editor.state.fault !== null && tab !== "code" && tab !== "files" && !formHeldHere ? (
     <p role="status" className="border-b border-border px-3 py-1 text-xs text-warning">
-      {ONE_IDE
-        ? "The code of a form holds JSON that does not parse. Fix it there, or press Revert, before you edit here."
+      {heldForm
+        ? `The code of ${heldForm.name} holds a text that the draft cannot take. Fix it there, or press Revert, before you edit here.`
         : "The Code tab holds JSON that does not parse. Fix it there, or press Revert, before you edit here."}
     </p>
   ) : null;
@@ -368,7 +372,10 @@ function Ide({ pkg }: { pkg: string }) {
       {tab === "form" && ideForm ? (
         <FileFormTab part={ideForm} side={formSide(ideTabs, ideForm)} onSide={(side) => setIdeTabs((s) => setFormSide(s, ideForm, side))}
           manifest={manifest} onChange={editor.edit} onCode={editor.typeCode} onSave={editor.save} locked={locked}
-          saving={editor.state.saving || change.undoing} fault={editor.state.fault} live={liveRows}
+          onHold={(text, fault) => editor.hold(partKey(ideForm), text, fault)}
+          held={heldKey === partKey(ideForm) && editor.state.fault && editor.state.code !== null ? { text: editor.state.code, fault: editor.state.fault } : null}
+          otherHeld={editor.state.fault !== null && heldKey !== partKey(ideForm)}
+          saving={editor.state.saving || change.undoing} live={liveRows}
           onObject={(name) => setIdeTabs((s) => openForm(s, { kind: "object", name }))} />
       ) : null}
       {tab === "files" && files.branch ? <FilesTab draft={files} languageOf={ONE_IDE ? monacoLanguage : undefined} /> : null}

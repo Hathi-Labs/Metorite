@@ -573,7 +573,9 @@ With the flag of the one IDE off, the edits below live in the Data, Views and Pa
 
 **The code side of a form (ONE-4).** The Code side shows the JSON of that one part of the draft: the object, the view or the page. It does not show the folder text of ONE-3, because only the server split makes that text, and the IDE holds no copy. A code edit puts the part back with `replaceItem` of `draftEdit.ts`. It goes through the same editor state and the same save as a form edit. `lib/studio/fileForms.ts` holds these rules.
 
-The tab refuses two texts. For a text that does not parse, the tab shows its line, locks the forms, and the save refuses it. For a text that changes the name of the part, the tab shows one sentence and changes nothing, because other parts use the name.
+The editor holds three texts as a fault of the part. These are a text that does not parse, a text that is not one object, and a text that changes the name. Other parts use the name, so it stays. The Code side shows the held text and its line each time it opens. The forms lock, and the Code side of each other part is read only. The save refuses the text with its sentence, and Revert drops it.
+
+The form of a page shows that one page. It does not move the page or change the rail.
 
 The Data tab adds, labels and deletes an object. It adds, labels, retypes and deletes a field. It changes the required flag and the options of a select field. It offers only the types that need no more than a label.
 
