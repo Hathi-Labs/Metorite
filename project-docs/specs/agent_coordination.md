@@ -3775,7 +3775,7 @@ They keep their own gates.
 - **Fence.** `lib/agentGraphLines.test.ts`, `lib/agentMapRoutes.test.ts` and `lib/agentLines.test.ts`.
 - **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. D200 captures on the task. **Depends on.** AMR-23, AMR-24.
 - **Built, 2026-12-04.** Built, client only, with the team rows, the rings and the loops. The owner review is open.
-- **Round 3, 2026-12-05.** A test reads the probe fixtures of the verifier, with "Group by machine" on and off. It fails on a run that two groups share for more than 2px, and on a line through a node. On these fixtures, no cell of the line crossings is above `origin/main`. The test runs at the default density and at compact density (unit 0.92).
+- **Round 3, 2026-12-05.** A test reads the probe fixtures of the verifier, with "Group by machine" on and off. It fails on a run that two groups share for more than 2px, and on a line through a node. On these fixtures at the default density, no cell of the line crossings is above `origin/main`. At compact density, two small cells are above it: fleetOf 12 with the grouping off (dispatch lines only) and kinds with the grouping on. The rules about shared runs and nodes hold on the fixtures. A rare random swarm can still break one of them. The test runs at the default density and at compact density (unit 0.92).
 
 #### SW-39 · Child runs
 
