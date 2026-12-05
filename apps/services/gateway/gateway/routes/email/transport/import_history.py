@@ -177,9 +177,14 @@ _RETURNING = (
     " RETURNING id, import_since, import_phase, import_reached_at, import_count"
 )
 
+#: The extend also returns ``sync_enabled`` as the UPDATE saw it, under the
+#: lock. The restart reads it from here, never from the read before the lock,
+#: so a pause that commits in between is kept (review, 2026-12-05).
+_EXTEND_RETURNING = _RETURNING + ", sync_enabled"
+
 _OWNED_SQL = (
     "SELECT id, import_since, initial_sync_done, import_phase, stored_bytes, "
-    "window_chosen_at, sync_enabled "
+    "window_chosen_at "
     "FROM email_accounts WHERE id = :id AND "
 )
 
@@ -228,7 +233,7 @@ async def extend_window(
         async with hold_mailbox(account_id, wait_secs=REMOVAL_LOCK_WAIT_S), \
                 _tenant_session() as db:
             done = (await db.execute(
-                text(_EXTEND_SQL + pred + _RETURNING),
+                text(_EXTEND_SQL + pred + _EXTEND_RETURNING),
                 {**params, "start": start, "margin": CATCH_UP_MARGIN},
             )).fetchone()
             again = None if done is not None else (await db.execute(
@@ -241,8 +246,9 @@ async def extend_window(
     _log.info("email.history.extended", account_id=account_id,
               days=(now - start).days)
     # A paused mailbox stays paused. Its history run starts when the member
-    # turns the sync on again (review, 2026-12-05).
-    if row.sync_enabled:
+    # turns the sync on again (review, 2026-12-05). The value comes from the
+    # guarded UPDATE, under the lock.
+    if done.sync_enabled:
         await _restart(account_id, organization_id)
     return _state(done)
 

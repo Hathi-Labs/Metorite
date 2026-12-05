@@ -68,8 +68,7 @@ def history_flag(monkeypatch: pytest.MonkeyPatch):
 
 def _owned(**over: Any) -> SimpleNamespace:
     row = {"import_since": _now() - timedelta(days=30), "initial_sync_done": True,
-           "import_phase": "done", "stored_bytes": 0, "window_chosen_at": None,
-           "sync_enabled": True}
+           "import_phase": "done", "stored_bytes": 0, "window_chosen_at": None}
     row.update(over)
     return SimpleNamespace(**row)
 
@@ -246,9 +245,11 @@ def _extend_db(monkeypatch, answers: list[Any]) -> list[tuple[str, str | None]]:
     return restarted
 
 
-def _written(row: SimpleNamespace) -> SimpleNamespace:
+def _written(row: SimpleNamespace, sync_enabled: bool = True) -> SimpleNamespace:
+    """The row that the guarded UPDATE returns, under the lock."""
     return SimpleNamespace(id=AID, import_since=_now(), import_phase="history",
-                           import_reached_at=row.import_since, import_count=0)
+                           import_reached_at=row.import_since, import_count=0,
+                           sync_enabled=sync_enabled)
 
 
 async def test_extend_restarts_the_sync_loop(monkeypatch, history_flag) -> None:
@@ -262,10 +263,22 @@ async def test_extend_restarts_the_sync_loop(monkeypatch, history_flag) -> None:
 
 async def test_a_paused_mailbox_stays_paused_after_an_extend(
         monkeypatch, history_flag) -> None:
-    row = _owned(sync_enabled=False)
-    restarted = _extend_db(monkeypatch, [row, _written(row)])
+    row = _owned()
+    restarted = _extend_db(monkeypatch, [row, _written(row, sync_enabled=False)])
     await import_history.extend_window(AID, ME.email, ME.organization_id, months=3)
     assert restarted == [], "an extend never starts a paused mailbox"
+
+
+@pytest.mark.parametrize("returned", [True, False])
+async def test_the_restart_follows_the_value_that_the_update_returned(
+        monkeypatch, history_flag, returned) -> None:
+    """Review race: a pause can commit between the read and the lock. The
+    restart reads ``sync_enabled`` from the UPDATE, never from the read."""
+    row = SimpleNamespace(**{k: v for k, v in vars(_owned()).items()
+                             if k != "sync_enabled"})
+    restarted = _extend_db(monkeypatch, [row, _written(row, sync_enabled=returned)])
+    await import_history.extend_window(AID, ME.email, ME.organization_id, months=3)
+    assert bool(restarted) is returned
 
 
 @pytest.mark.parametrize(("again", "status", "detail"), [
@@ -514,7 +527,7 @@ def _top_name(node: ast.stmt) -> str:
     return names[0] if names else f"<line {node.lineno}>"
 
 
-def history_column_sites(path: Path) -> set[tuple[str, str]]:
+def history_column_sites(path: Path, root: Path = REPO) -> set[tuple[str, str]]:
     """Each (file, top-level definition) whose code names a history column.
     A docstring, a bare string statement and a comment are not code."""
     text_ = path.read_text(encoding="utf-8")
@@ -523,7 +536,7 @@ def history_column_sites(path: Path) -> set[tuple[str, str]]:
     tree = ast.parse(text_)
     skip = {id(n.value) for n in ast.walk(tree)
             if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
-    rel = str(path.relative_to(REPO))
+    rel = str(path.relative_to(root))
     sites: set[tuple[str, str]] = set()
     for top in tree.body:
         for n in ast.walk(top):
@@ -574,16 +587,13 @@ def test_history_predicate_has_one_owner() -> None:
 
 def test_the_fence_sees_a_copy_that_names_only_history_before(tmp_path) -> None:
     """A copy of half the predicate, in code, is a site. A comment and a
-    docstring are not."""
-    probe = REPO / "apps" / f"_hist2_probe_{tmp_path.name}.py"
+    docstring are not. The probe lives in ``tmp_path``, never in the tree."""
+    probe = tmp_path / "probe.py"
     probe.write_text(
         '"""Names history_before in a docstring."""\n'
         "# history_before in a comment\n"
         'COPY = "em.received_at < ea.history_before"\n', encoding="utf-8")
-    try:
-        assert history_column_sites(probe) == {(str(probe.relative_to(REPO)), "COPY")}
-    finally:
-        probe.unlink()
+    assert history_column_sites(probe, tmp_path) == {("probe.py", "COPY")}
 
 
 def _history_migration() -> Path:
