@@ -14,7 +14,7 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import type { PackageDraft } from "@/lib/studio/packageDraft";
 import {
-  LIST_FAILED, appendPage, listIsStale, listRevisions, relativeTime, restoreCopy, restoreRevision, revisionLine, whoLine,
+  LIST_FAILED, appendPage, isLatest, listIsStale, listRevisions, relativeTime, restoreCopy, restoreRevision, revisionLine, whoLine,
   type Revision,
 } from "@/lib/studio/revisions";
 
@@ -40,9 +40,13 @@ export default function RevisionsPanel({ pkg, draft, dirty, onRestored }: Revisi
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
+  // Each read takes a number. Only the newest read may draw, and a reload ends a load more.
+  const seq = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++seq.current;
+    setMore(false);
     const got = await listRevisions(pkg, null);
-    if (!alive.current) return;
+    if (!alive.current || !isLatest(mine, seq.current)) return;
     if (got.kind === "off") setView({ kind: "off" });
     else if (got.kind === "failed") setView({ kind: "failed" });
     else setView({ kind: "rows", rows: got.page.revisions, next: got.page.nextBefore });
@@ -53,17 +57,20 @@ export default function RevisionsPanel({ pkg, draft, dirty, onRestored }: Revisi
   const busyRef = useRef(false);
   busyRef.current = busy;
   useEffect(() => {
-    if (listIsStale(seen.current, draft.manifestHash, busyRef.current)) void load();
+    // While a restore runs, `seen` stays, so the render after it ends sees a hash that moved meanwhile.
+    if (busy) return;
+    if (listIsStale(seen.current, draft.manifestHash, false)) void load();
     seen.current = draft.manifestHash;
-  }, [draft.manifestHash, load]);
+  }, [draft.manifestHash, busy, load]);
 
   async function loadMore() {
     if (view.kind !== "rows" || view.next === null || more) return;
     setMore(true);
+    const mine = seq.current;
     const got = await listRevisions(pkg, view.next);
-    if (!alive.current) return;
+    if (!alive.current || !isLatest(mine, seq.current)) return;
     setMore(false);
-    if (got.kind === "page") setView({ kind: "rows", rows: appendPage(view.rows, got.page), next: got.page.nextBefore });
+    if (got.kind === "page") setView((v) => (v.kind === "rows" ? { kind: "rows", rows: appendPage(v.rows, got.page), next: got.page.nextBefore } : v));
   }
 
   function close() { if (!busy) { setAsked(null); setProblem(null); setLines([]); } }

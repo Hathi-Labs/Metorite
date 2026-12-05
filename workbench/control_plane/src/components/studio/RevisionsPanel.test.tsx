@@ -22,6 +22,11 @@ describe("RevisionsPanel", () => {
     expect(SRC).toMatch(/\[draft\.manifestHash, load\]/);
     expect(SRC).toContain('<Badge tone="success" size="xs">Current</Badge>');
   });
+  it("drops an answer that is not the newest, and holds `seen` while busy", () => {
+    expect(SRC).toContain("isLatest(mine, seq.current)");
+    expect(SRC).toMatch(/if \(busy\) return;/);
+    expect(SRC).toContain("[draft.manifestHash, busy, load]");
+  });
   it("the page restores through applyRestored and warns for an unsaved file edit", () => {
     const page = readFileSync(new URL("../../app/studio/build/page.tsx", import.meta.url), "utf-8");
     expect(page).toContain("applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload })");

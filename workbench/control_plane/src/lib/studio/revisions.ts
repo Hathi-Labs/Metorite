@@ -173,3 +173,8 @@ export function applyRestored(
 export function listIsStale(seen: string | null | undefined, hash: string | null, busy: boolean): boolean {
   return seen !== undefined && seen !== hash && !busy;
 }
+
+/** True when no newer read started since read `mine`. Only the newest read may draw. */
+export function isLatest(mine: number, current: number): boolean {
+  return mine === current;
+}

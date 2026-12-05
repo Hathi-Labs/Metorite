@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PackageDraft } from "./packageDraft";
 import {
-  RESTORE_CHANGED, RESTORE_CODE_OFF, RESTORE_DROPS_LIVE, appendPage, applyRestored, listIsStale, listRevisions, parsePage, restoreCopy, restoreRevision,
+  RESTORE_CHANGED, RESTORE_CODE_OFF, RESTORE_DROPS_LIVE, appendPage, applyRestored, isLatest, listIsStale, listRevisions, parsePage, restoreCopy, restoreRevision,
   revisionLine, whoLine,
 } from "./revisions";
 
@@ -117,5 +117,17 @@ describe("the page wiring of a restore", () => {
     expect(listIsStale("a", "a", false)).toBe(false);
     expect(listIsStale("a", "b", false)).toBe(true);
     expect(listIsStale("a", "b", true)).toBe(false);
+  });
+});
+
+describe("the order of reads", () => {
+  it("only the newest read is latest", () => {
+    expect(isLatest(2, 2)).toBe(true);
+    expect(isLatest(1, 2)).toBe(false);
+  });
+  it("a hash that moved while busy still reads when busy ends", () => {
+    // The effect leaves `seen` at "a" while busy. The render after busy ends compares "a" with "b".
+    expect(listIsStale("a", "b", true)).toBe(false);
+    expect(listIsStale("a", "b", false)).toBe(true);
   });
 });
