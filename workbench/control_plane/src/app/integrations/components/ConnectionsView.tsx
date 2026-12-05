@@ -80,12 +80,12 @@ import {
   waitsForRules,
   type AccessItem,
 } from "../lib/whoCanUse";
-import type { ResultCard } from "../lib/apiConnect";
+import { SALESFORCE_PROVIDER, hasConsent, startErrorText, type ResultCard } from "../lib/apiConnect";
 import { connectResultCard, mcpCardProvider, resultCardEnabled } from "../lib/connectResult";
 import { mcpCatalog } from "@/lib/connectors";
-import { ApiConnectReturn, ConnectResultCardView } from "./ApiConnect";
+import { ApiConnectReturn, ConnectApiModal, ConnectResultCardView } from "./ApiConnect";
 import { McpOwnAppFields } from "./McpOwnApp";
-import ApiKeysView from "./ApiKeysView";
+import ApiKeysView, { BOOKS_STATUS_KEY } from "./ApiKeysView";
 import CalendarConnectionsGroup from "./CalendarConnectionsGroup";
 import ConnectionList from "./ConnectionList";
 import ConnectionSheet from "./ConnectionSheet";
@@ -186,6 +186,32 @@ export default function ConnectionsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, router, loadedRows, catalog, canManage]);
 
+  // INT-RECON (task 5232): "Connect again" of a T1 API starts the sign-in that
+  // "Connect an API" starts. Salesforce has a form, so its dialog opens.
+  const [apiAgain, setApiAgain] = useState<string | null>(null);
+  const [reconnecting, setReconnecting] = useState<string | null>(null);
+  const books = useCachedResource(apiAgain ? BOOKS_STATUS_KEY : null, api.getBooksStatus);
+
+  async function reconnectApi(provider: string) {
+    if (provider === SALESFORCE_PROVIDER) {
+      setOpenId(null);
+      setApiAgain(provider);
+      return;
+    }
+    setReconnecting(provider);
+    try {
+      // The URL is the gateway's, checked by the BFF: https, no user info.
+      window.location.assign(await api.startBooks());
+    } catch (err) {
+      toast.show({
+        key: "integrations-reconnect",
+        variant: "error",
+        title: err instanceof Error ? err.message : startErrorText(null),
+      });
+      setReconnecting(null);
+    }
+  }
+
   // ACC-2: the access rules. `null` for an org off the flag, and for a viewer
   // with no right: then no control draws.
   const rules = useCachedResource(ACCESS_KEY, api.getIntegrationAccess);
@@ -245,7 +271,16 @@ export default function ConnectionsView({
     setBusy(true);
     try {
       await api.disconnect(open.id);
-      toast.show({ key: "integrations-disconnect", variant: "success", title: `${rowLabel(open)} is disconnected.` });
+      // INT-RECON: the token is revoked, so Undo starts the sign-in again.
+      const provider = open.provider;
+      toast.show({
+        key: "integrations-disconnect",
+        variant: "success",
+        title: `${rowLabel(open)} is disconnected.`,
+        action: hasConsent(provider) ? { label: "Undo", onClick: () => void reconnectApi(provider) } : undefined,
+        // A longer window, so the member can reach Undo.
+        timeout: hasConsent(provider) ? 15_000 : undefined,
+      });
       setConfirming(false);
       setOpenId(null);
       invalidateConnections();
@@ -447,13 +482,16 @@ export default function ConnectionsView({
       {/* WS-54 GH-3: GitHub sends the browser back here after the install. */}
       <GitHubAppReturn onConnected={invalidateConnections} />
       {/* API-5: Zoho sends the browser back here after the Books consent. */}
-      <ApiConnectReturn onConnected={invalidateConnections} />
+      <ApiConnectReturn onConnected={invalidateConnections} rows={all} />
       {/* IN-9b: the card of an MCP sign-in. It is never a modal. */}
       {returnCard ? (
         <ConnectResultCardView
           card={returnCard}
           onNext={(href) => router.push(href)}
           onDismiss={() => setReturnCard(null)}
+          connection={
+            all.find((r) => r.kind === "mcp" && mcpName(r) === returnCard.provider.slice("mcp:".length)) ?? null
+          }
         />
       ) : null}
       {/* CE-10c (D96.1): the calendar connections, read-only, with a link to Calendar settings. */}
@@ -469,6 +507,9 @@ export default function ConnectionsView({
         total={all.length}
         loading={res.loading || holding}
         selectedId={openId}
+        canManage={canManage}
+        onApiReconnect={(row) => void reconnectApi(row.provider)}
+        reconnecting={reconnecting}
         onOpen={setOpenId}
         onClearFilters={() => {
           setApp("all");
@@ -554,8 +595,25 @@ export default function ConnectionsView({
           savingDescription={savingDescription}
           onConnect={() => void askConnect()}
           connecting={connecting}
+          onApiReconnect={() => void reconnectApi(open.provider)}
+          reconnecting={reconnecting === open.provider}
         />
       )}
+      {/* The dialog waits for the status, so its row never reads "Connect" first. */}
+      {apiAgain && (books.data !== undefined || books.error) ? (
+        <ConnectApiModal
+          focus={apiAgain === SALESFORCE_PROVIDER ? apiAgain : null}
+          status={books.data ?? null}
+          onClose={() => {
+            setApiAgain(null);
+            invalidateConnections();
+          }}
+          onCustom={() => {
+            setApiAgain(null);
+            router.push(viewHref("keys", {}, catalog), { scroll: false });
+          }}
+        />
+      ) : null}
       {open && connectCopy && (
         <ConfirmDialog
           open={askingConnect}

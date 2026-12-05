@@ -49,8 +49,10 @@ from gateway import build_info
 from gateway.failures import sync
 from sqlalchemy import text
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit import _github_r8 as g
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.r8_roles import replay_as_owners
 from tests.unit.test_failure_store_r8 import _migration
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _APP_ROLE,
@@ -98,8 +100,13 @@ def test_p1_no_marker_reaches_a_platform_row_or_a_task(promoted, app_engine,  # 
                                                         monkeypatch) -> None:
     p = promoted
     body = _migration().replace("acb_app", _APP_ROLE)
-    with p.admin_engine.begin() as c, c.connection.dbapi_connection.cursor() as cur:
-        cur.execute(body)
+    # acb_definer owns failure_org_band (550). A login that does not inherit
+    # it replaces the function as that owner (AROH-1i 2c-e).
+    with p.admin_engine.begin() as c:
+        replay_as_owners(c, body)
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(p.admin_engine)
     project, _ = seed_failure_project(p, p.org_a)
     s = get_settings()
     # Org B is a customer. Org A is the internal org, and its own failures

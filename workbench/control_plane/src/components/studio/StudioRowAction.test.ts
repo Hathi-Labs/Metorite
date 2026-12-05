@@ -11,6 +11,10 @@
  * Mutation 3: show `ACTION_FAILED` in place of the door's words. "a refusal shows the message" turns red.
  * Mutation 4: drop `rowEnd={rowEnd}` from `StudioTable`. "draws one button on each row" turns red.
  * Mutation 5: drop `...(spec.fixed ?? {})` from `rowArgs`. "a Reverse button sends exactly" turns red.
+ * Mutation 6 (OPM-1e-4): drop `confirmText` from the body of `rowActionCopy`. "the ledger Reverse
+ * says the whole posting" turns red.
+ * Mutation 7 (OPM-1e-4): return `String(row[key])` from `rowActionSubject`. "names the item by its
+ * title" turns red.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -32,7 +36,11 @@ import { StudioDataContext } from "@/lib/studio/dataContext";
 import { type ActionResult, type StudioDataDoor, sourceKey } from "@/lib/studio/dataDoor";
 import { createAskFlow } from "@/lib/studio/deleteRecord";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
-import { parseRowActions, rowActionWrites, rowArgs, type RowAction } from "@/lib/studio/rowAction";
+import { withMeta } from "@/lib/studio/dataDoor";
+import type { DeclaredAction } from "@/lib/studio/realDoor";
+import {
+  parseRowActions, rowActionCopy, rowActionSubject, rowActionsFor, rowActionWrites, rowArgs, type RowAction,
+} from "@/lib/studio/rowAction";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 beforeEach(() => clearAll());
@@ -84,6 +92,7 @@ describe("the model", () => {
     expect(rowActionWrites("object:entry.delete")).toBe(true);
     expect(rowActionWrites("object:entry.update")).toBe(true);
     expect(rowActionWrites("object:entry.get")).toBe(false);
+    expect(rowActionWrites("object:entry.runs")).toBe(false);
   });
 });
 
@@ -189,5 +198,89 @@ describe("the Table", () => {
     expect(src).not.toMatch(/<button\b/);
     expect(src).not.toMatch(/window\.confirm|(?<![.\w])confirm\(/);
     expect(src).toContain('from "@/components/ui/ConfirmDialog"');
+  });
+});
+
+// OPM-1e-4: the question of the ledger Reverse names the item and says that the whole posting reverses.
+describe("the words of the question (OPM-1e-4)", () => {
+  const ITEM = "0b9e5a52-6f1c-4d0e-9a51-6f3a1c2d4e5f";
+  const POSTING = "7c2f0a9e-1b3d-4c5e-8f60-123456789abc";
+  const SCOPE = "This reverses the whole posting: every line with this posting id, not only this row.";
+  /** The ledger row action of `operations.json` (PR 3705), with the two new keys. */
+  const LEDGER_DEF = {
+    action: "post_stock", label: "Reverse", args: { reverses: "row.posting_id" }, fixed: { kind: "reversal" },
+    confirm: true, subject: "row.item", confirm_text: SCOPE,
+  };
+  const SPECS: FieldSpec[] = [
+    { key: "item", type: "relation", label: "Item", to: "item_stock" },
+    { key: "item_key", type: "text", label: "Item id" },
+    { key: "posting_id", type: "text", label: "Posting id" },
+  ];
+  const KEYS = SPECS.map((f) => f.key);
+  const ACTIONS: DeclaredAction[] = [{ id: "post_stock", uses: "logic:ops_post_stock" } as DeclaredAction];
+  const ROW = { id: "e1", item: { id: ITEM }, item_key: ITEM, posting_id: POSTING };
+  const ctx = { actions: ACTIONS, owner: true };
+
+  it("the ledger Reverse says the whole posting, and names the item by its title, not a UUID", () => {
+    const [a] = rowActionsFor({ row_actions: [LEDGER_DEF] }, ctx, KEYS, SPECS);
+    expect(a.subject).toMatchObject({ key: "item", type: "relation", to: "item_stock" });
+    expect(a.confirmText).toBe(SCOPE);
+    // The action reaches the Table as node data and back.
+    const [read] = parseRowActions((tableBlock(SPECS, SOURCE, "Ledger", { rowActions: [a] }).props.data as { rowActions?: unknown }).rowActions);
+    expect(read).toMatchObject({ action: a.action, args: a.args, fixed: a.fixed, confirm: true, confirmText: SCOPE });
+    expect(read.subject).toMatchObject({ key: "item", type: "relation", to: "item_stock" });
+    const subject = rowActionSubject(read, ROW, { [ITEM]: "Steel bolt M8" });
+    const copy = rowActionCopy(read.label, subject, read.confirmText);
+    expect(copy).toEqual({ heading: "Reverse?", subject: "Steel bolt M8", body: SCOPE, confirmLabel: "Reverse" });
+    expect(JSON.stringify(copy)).not.toContain(ITEM);
+    expect(JSON.stringify(copy)).not.toContain(POSTING);
+  });
+
+  it("names the item by its title, and a missing title by words, never by its id", () => {
+    const [a] = rowActionsFor({ row_actions: [LEDGER_DEF] }, ctx, KEYS, SPECS);
+    expect(rowActionSubject(a, ROW, { [ITEM]: "Steel bolt M8" })).toBe("Steel bolt M8");
+    expect(rowActionSubject(a, ROW, { [ITEM]: null })).toBe("Restricted");
+    expect(rowActionSubject(a, ROW)).toBe("Linked record");
+    expect(rowActionSubject(a, { id: "e2", item: null })).toBeNull();
+    expect(rowActionSubject(REVERSAL, ROW)).toBeNull();
+  });
+
+  it("keeps the default words with no new keys", () => {
+    const [a] = rowActionsFor({ row_actions: [{ ...LEDGER_DEF, subject: undefined, confirm_text: undefined }] }, ctx, KEYS, SPECS);
+    expect(a).not.toHaveProperty("subject");
+    expect(a).not.toHaveProperty("confirmText");
+    expect(rowActionCopy("Reverse", "p-1").body).toBe("This runs “Reverse” on this row. The app checks the change before it keeps it.");
+    expect(rowActionCopy("Reverse", "p-1", " ").body).toContain("on this row");
+  });
+
+  it("draws no button for a subject or a text that it cannot read", () => {
+    const drop = (patch: Record<string, unknown>) => rowActionsFor({ row_actions: [{ ...LEDGER_DEF, ...patch }] }, ctx, KEYS, SPECS);
+    expect(drop({ subject: "row.nope" })).toEqual([]);
+    expect(drop({ subject: "item" })).toEqual([]);
+    expect(drop({ confirm_text: "Two\nlines." })).toEqual([]);
+    expect(drop({ confirm_text: "x".repeat(161) })).toEqual([]);
+    // The cap counts code points, as the server does: 155 letters and 5 emoji are 160, not 165.
+    expect(drop({ confirm_text: "x".repeat(155) + "\u{1F4E6}".repeat(5) })).toHaveLength(1);
+    expect(drop({ confirm_text: "x".repeat(156) + "\u{1F4E6}".repeat(5) })).toEqual([]);
+    expect(parseRowActions([{ action: "a", label: "Go", args: { x: "id" }, subject: { key: "x" } }])).toEqual([]);
+    expect(parseRowActions([{ action: "a", label: "Go", args: { x: "id" }, confirmText: 7 }])).toEqual([]);
+    // With no field specs, the type of the field is unknown, so the default subject stays.
+    expect(rowActionsFor({ row_actions: [LEDGER_DEF] }, ctx, KEYS)[0]).not.toHaveProperty("subject");
+  });
+
+  it("the Table names the row by the subject of the action, and the dialog takes the text", () => {
+    const table = readFileSync(resolve(__dirname, "StudioTable.tsx"), "utf-8");
+    expect(table).toContain("subject={rowActionSubject(a, row, names) ?? subject}");
+    expect(table).toContain("const names = rowsMeta(rows)?.names;");
+    const row = readFileSync(resolve(__dirname, "StudioRowAction.tsx"), "utf-8");
+    expect(row).toContain("rowActionCopy(spec.label, subject, spec.confirmText)");
+    // The rows of a ledger read carry the names, and the Table still draws a button on each row.
+    const rows = withMeta([ROW], { names: { [ITEM]: "Steel bolt M8" } });
+    const door = fakeDoor(async () => ({ ok: true }));
+    const [a] = rowActionsFor({ row_actions: [LEDGER_DEF] }, ctx, KEYS, SPECS);
+    const html = renderToStaticMarkup(createElement(StudioTable, {
+      data: { title: "Ledger", fields: SPECS, filterable: true, rowActions: [a] }, rows, door, source: SOURCE,
+    }));
+    expect((html.match(/data-row-action="post_stock"/g) ?? []).length).toBe(1);
   });
 });
