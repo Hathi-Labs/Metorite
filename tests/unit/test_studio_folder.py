@@ -431,7 +431,7 @@ def test_no_second_join_of_the_folder_exists() -> None:
         if path == _ONE_JOIN:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        rel = str(path.relative_to(_ROOT))
+        rel = path.relative_to(_ROOT).as_posix()
         if _DEF.search(text) or (
             path.suffix == ".py" and rel not in _PY_ALLOWED and _LAYOUT.search(text)
         ):
