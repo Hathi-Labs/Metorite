@@ -1333,6 +1333,15 @@ class OutlookProvider(BaseEmailProvider):
         for msg_data in data.get("value", []):
             msg = self._parse_graph_message(msg_data)
             msg.folder = canon
+            if msg.update_only:
+                # Task 5248: names the read that sent a stub. It logs the key
+                # names and the id alphabet, and no value of the mail.
+                logger.warning(
+                    "email.outlook_partial_item folder=%s reason=%s keys=%s "
+                    "id_form=%s page=%s", canon, partial_item_reason(msg_data),
+                    ",".join(sorted(str(k) for k in msg_data)),
+                    _id_form(msg.provider_message_id),
+                    "next" if page_token else "first")
             messages.append(msg)
 
         # The page cursor is the full @odata.nextLink URL (None when exhausted),
@@ -2894,7 +2903,50 @@ class OutlookProvider(BaseEmailProvider):
             received_at=self._parse_received_datetime(raw.get("receivedDateTime")),
             raw=raw,
             has_invite_part=raw.get("@odata.type") in _INVITE_TYPES,
+            update_only=partial_item_reason(raw) is not None,
+            known_state=_known_state(raw),
         )
+
+
+def partial_item_reason(raw: dict[str, Any]) -> str | None:
+    """Why the Graph item *raw* may not add a row, or None (task 5248).
+
+    * ``id_not_rest``: the id holds ``/`` or ``+``. A Graph REST id uses the
+      URL-safe alphabet (``-`` and ``_``). An id in the standard alphabet is
+      the EWS form, and ``/me/messages/{id}`` answers 400 for it. The code
+      does not convert it, because no Graph contract says that the two forms
+      name one item.
+    * ``no_date_no_message_id``: the item has no ``receivedDateTime`` and no
+      ``internetMessageId``. The read selects both, and Graph sets both on a
+      real mail and on a draft (the draft gets its creation time). So such
+      an item is a stub of a message, not a message.
+    """
+    pid = str(raw.get("id") or "")
+    if "/" in pid or "+" in pid:
+        return "id_not_rest"
+    if not raw.get("receivedDateTime") and not raw.get("internetMessageId"):
+        return "no_date_no_message_id"
+    return None
+
+
+def _known_state(raw: dict[str, Any]) -> dict[str, bool]:
+    """The state fields that the Graph item *raw* carries (task 5248)."""
+    out: dict[str, bool] = {}
+    if isinstance(raw.get("isRead"), bool):
+        out["is_read"] = raw["isRead"]
+    flag = raw.get("flag")
+    if isinstance(flag, dict) and flag.get("flagStatus"):
+        out["is_flagged"] = flag.get("flagStatus") == "flagged"
+    return out
+
+
+def _id_form(pid: str) -> str:
+    """The alphabet of a Graph id, for a log line. It never logs the id."""
+    if "/" in pid or "+" in pid:
+        return "standard"
+    if "-" in pid or "_" in pid:
+        return "urlsafe"
+    return "plain"
 
 
 #: The Graph types of a part that holds no bytes of its own: an attached

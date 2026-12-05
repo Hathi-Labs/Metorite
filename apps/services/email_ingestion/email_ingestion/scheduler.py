@@ -794,6 +794,12 @@ async def _write_messages(
             await db.execute(_TRASH_DELETED, params)
             continue
         old_categories = None
+        if getattr(msg, "update_only", False):
+            # Task 5248: a stub carries no categories. So it never feeds the
+            # label learner, which would read it as a member who cleared them.
+            if await upsert_message(db, account_id, msg, reclaim=reclaim) is not False:
+                changed += 1
+            continue
         if learn_labels and repeat:
             stored = (await db.execute(_STORED_CATEGORIES, {
                 "aid": account_id, "pid": pid})).fetchone()

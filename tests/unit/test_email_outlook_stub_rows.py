@@ -1,0 +1,417 @@
+"""Task 5248: the Outlook sync never stores an empty stub row.
+
+The defect. Production held 213 rows in Microsoft mailboxes with no
+``received_at``, the subject ``(no subject)``, no sender, no body and no
+``internet_message_id``. Each id held ``/`` or ``+``, and a real row of the
+same folder held the same id in the URL-safe alphabet. The list sorts
+``received_at DESC``, so the stubs came first.
+
+The writer. Every Microsoft row comes from ``OutlookProvider.list_messages``
+through ``_parse_graph_message`` and ``persist.upsert_message``. The subject
+``(no subject)`` is the default of ``raw.get("subject", "(no subject)")``.
+The read selects ``subject``, so Graph sends the key even when it is empty.
+So each stub came from a Graph item that held the id and no selected field.
+``test_old_parse_made_the_stub_row`` shows that such an item gives exactly
+the stub row. Why Graph sent the item is not proved here.
+
+The rule (R7):
+* ``outlook.partial_item_reason`` marks an item with an id in the EWS
+  alphabet, or with no ``receivedDateTime`` and no ``internetMessageId``.
+* ``persist.upsert_message`` inserts no marked item. It updates only the
+  state fields that the item carries, on a row that is already stored.
+* Migration 627 deletes the old stubs that have a twin, and keeps the rest.
+
+Mutation: drop the ``update_only`` branch in ``upsert_message``, and the R8
+tests ``test_a_stub_inserts_no_row`` and the list repro fail.
+
+R8: a private database with the whole tenant ladder, on the server that
+``TENANT_LADDER_DATABASE_URL`` names. It is dropped at the end.
+"""
+from __future__ import annotations
+
+import os
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from email_ingestion.persist import upsert_message
+from email_ingestion.providers import outlook
+from email_ingestion.providers.outlook import OutlookProvider, partial_item_reason
+
+_ROOT = Path(__file__).resolve().parents[2]
+_MIGRATION = _ROOT / "infra" / "postgres" / "627_email_outlook_stub_rows_repair.sql"
+_GENERATED = _ROOT / "infra" / "postgres" / "generated"
+_PHASES = ("01_add_columns.sql", "02_backfill.sql", "03_constraints.sql",
+           "04_policies.sql")
+
+_REST_ID = "AAMkAGI2-THIS_is-REST_id="
+_EWS_ID = "AAMkAGI2/THIS+is/REST+id="  # translate(_EWS_ID, '/+', '-_') == _REST_ID
+
+#: A real Graph draft, in the shape of the Graph "create message" answer. The
+#: draft carries receivedDateTime (its creation time) and internetMessageId.
+_GRAPH_DRAFT = {
+    "id": "AAMkDraft-1_x=", "subject": "", "receivedDateTime": "2026-12-01T10:00:00Z",
+    "internetMessageId": "<draft-1@example.prod.outlook.com>", "isRead": True,
+    "from": None, "toRecipients": [], "bodyPreview": "", "isDraft": True,
+}
+
+
+def _provider() -> OutlookProvider:
+    return OutlookProvider({"access_token": "x", "refresh_token": "y"})
+
+
+# ── the rule, DB-free ───────────────────────────────────────────────────────
+
+
+def test_translate_pair_is_the_production_shape():
+    assert _EWS_ID.translate(str.maketrans("/+", "-_")) == _REST_ID
+
+
+@pytest.mark.parametrize(("raw", "reason"), [
+    ({"id": _EWS_ID}, "id_not_rest"),
+    ({"id": _EWS_ID, "receivedDateTime": "2026-12-01T10:00:00Z"}, "id_not_rest"),
+    ({"id": _REST_ID}, "no_date_no_message_id"),
+    ({"id": _REST_ID, "isRead": True}, "no_date_no_message_id"),
+    ({"id": _REST_ID, "receivedDateTime": "2026-12-01T10:00:00Z"}, None),
+    ({"id": _REST_ID, "internetMessageId": "<a@b>"}, None),
+    (_GRAPH_DRAFT, None),
+])
+def test_partial_item_reason(raw, reason):
+    assert partial_item_reason(raw) == reason
+
+
+def test_a_real_draft_is_not_marked():
+    msg = _provider()._parse_graph_message(dict(_GRAPH_DRAFT))
+    assert msg.update_only is False
+    assert msg.received_at is not None
+
+
+def test_a_draft_with_a_message_id_and_no_date_is_kept():
+    raw = {k: v for k, v in _GRAPH_DRAFT.items() if k != "receivedDateTime"}
+    assert _provider()._parse_graph_message(raw).update_only is False
+
+
+def test_old_parse_made_the_stub_row():
+    """A Graph item with only an id parses to the exact stub of production."""
+    msg = _provider()._parse_graph_message({"id": _EWS_ID})
+    assert (msg.subject, msg.received_at, msg.internet_message_id,
+            msg.from_address, msg.body_text, msg.body_html, msg.snippet) == (
+        "(no subject)", None, None, None, "", None, "")
+    assert msg.update_only is True
+    assert msg.known_state == {}
+
+
+def test_known_state_holds_only_the_sent_fields():
+    msg = _provider()._parse_graph_message(
+        {"id": _REST_ID, "isRead": True, "flag": {"flagStatus": "notFlagged"}})
+    assert msg.update_only is True
+    assert msg.known_state == {"is_read": True, "is_flagged": False}
+
+
+class _Resp:
+    def __init__(self, body: dict[str, Any]) -> None:
+        self._body = body
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return self._body
+
+
+class _Client:
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+
+    async def get(self, *_a: Any, **_k: Any) -> _Resp:
+        return _Resp(self.body)
+
+
+async def _listed(body: dict[str, Any]):
+    p = _provider()
+
+    async def _client():
+        return _Client(body)
+
+    p._get_client = _client  # type: ignore[method-assign]
+    return await p.list_messages(folder="inbox")
+
+
+async def test_list_logs_a_stub_with_no_mail_values(caplog):
+    page = {"value": [{"id": _EWS_ID, "@odata.etag": "W/x"},
+                      {"id": _REST_ID, "subject": "Secret plan",
+                       "receivedDateTime": "2026-12-01T10:00:00Z",
+                       "from": {"emailAddress": {"address": "boss@corp.test"}}}]}
+    with caplog.at_level("WARNING", logger=outlook.__name__):
+        msgs, _ = await _listed(page)
+    assert [m.update_only for m in msgs] == [True, False]
+    lines = [r.getMessage() for r in caplog.records
+             if "email.outlook_partial_item" in r.getMessage()]
+    assert len(lines) == 1
+    assert "reason=id_not_rest" in lines[0] and "id_form=standard" in lines[0]
+    assert "keys=@odata.etag,id" in lines[0]
+    for secret in (_EWS_ID, "Secret", "boss@corp.test"):
+        assert secret not in lines[0]
+
+
+class _NoInsertDb:
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    async def execute(self, stmt: Any, params: Any = None) -> Any:
+        self.sql.append(str(stmt))
+        return SimpleNamespace(first=lambda: None)
+
+
+async def test_a_stub_with_no_state_runs_no_sql():
+    db = _NoInsertDb()
+    msg = _provider()._parse_graph_message({"id": _EWS_ID})
+    assert await upsert_message(db, "acc", msg, reclaim=True) is False
+    assert db.sql == []
+
+
+async def test_a_stub_with_state_never_inserts():
+    db = _NoInsertDb()
+    msg = _provider()._parse_graph_message({"id": _REST_ID, "isRead": True})
+    await upsert_message(db, "acc", msg, reclaim=True)
+    assert db.sql and all("INSERT" not in s for s in db.sql)
+
+
+def test_migration_carries_every_condition_and_the_bind():
+    sql = _MIGRATION.read_text(encoding="utf-8")
+    for term in ("a.provider = 'microsoft'", "m.received_at IS NULL",
+                 "m.subject = '(no subject)'", "m.internet_message_id IS NULL",
+                 "translate(m.provider_message_id, '/+', '-_')",
+                 "t.folder = m.folder", "set_config('app.tenant_id'",
+                 "RAISE NOTICE '627:"):
+        assert term in sql, term
+
+
+# ── R8: a real database ─────────────────────────────────────────────────────
+
+_SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
+_URL = (_SNAPSHOT if _SNAPSHOT is not None
+        else os.environ.get("TENANT_LADDER_DATABASE_URL", "")).strip()
+_DB_GATE = pytest.mark.skipif(
+    not _URL,
+    reason="TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres "
+           "with pgvector. A skip here is not a pass.")
+
+
+@pytest.fixture(scope="module")
+def private_db():
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    from tests.unit._tenant_ladder import apply_ladder
+
+    admin_url = make_url(_URL)
+    name = f"{admin_url.database}_stub5248_{uuid.uuid4().hex[:8]}"
+    maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    with maint.connect() as c:
+        c.execute(text(f'CREATE DATABASE "{name}"'))
+    maint.dispose()
+    eng = create_engine(admin_url.set(database=name), future=True)
+    try:
+        with eng.begin() as conn:
+            apply_ladder(conn)
+            # The tenancy phases add `organization_id` and FORCE RLS, as on
+            # production (the same steps as test_h3_rls_promotion_rehearsal).
+            with conn.connection.dbapi_connection.cursor() as cur:
+                for phase in _PHASES:
+                    cur.execute((_GENERATED / phase).read_text(encoding="utf-8"))
+        yield SimpleNamespace(engine=eng)
+    finally:
+        eng.dispose()
+        maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+        with maint.connect() as c:
+            c.execute(text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": name})
+            c.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
+        maint.dispose()
+
+
+def _tenant(db, provider: str = "microsoft") -> SimpleNamespace:
+    from sqlalchemy import text
+
+    with db.engine.begin() as conn:
+        org = str(conn.execute(text(
+            "INSERT INTO organization (slug, display_name) VALUES (:s, :s) "
+            "RETURNING id"), {"s": f"stub-{uuid.uuid4().hex[:10]}"}).scalar())
+        aid = str(uuid.uuid4())
+        conn.execute(text(
+            "INSERT INTO email_accounts (id, user_id, provider, email_address, "
+            " credentials_encrypted, organization_id) "
+            "VALUES (:id, 'me@stub.test', :p, :e, 'x', :org)"),
+            {"id": aid, "org": org, "p": provider,
+             "e": f"{uuid.uuid4().hex[:8]}@stub.test"})
+    return SimpleNamespace(org=org, account=aid)
+
+
+def _add_row(db, t, pmid: str, *, folder: str = "inbox", received: bool = True,
+             subject: str = "Hello", sender: str = "a@b.test", body: str = "x",
+             imid: str | None = "<m@x>") -> str:
+    from sqlalchemy import text
+
+    with db.engine.begin() as conn:
+        conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                     {"o": t.org})
+        return str(conn.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, "
+            " folder, from_address, to_addresses, subject, body_text, snippet, "
+            " internet_message_id, received_at, organization_id) "
+            "VALUES (:a, :p, :f, jsonb_build_object('name', '', 'email', CAST(:s AS text)), "
+            " '[]'::jsonb, :subj, :b, :b, :imid, "
+            " CASE WHEN CAST(:r AS boolean) THEN now() END, :o) RETURNING id"),
+            {"a": t.account, "p": pmid, "f": folder, "s": sender, "subj": subject,
+             "b": body, "imid": imid, "r": received, "o": t.org}).scalar())
+
+
+def _stub(db, t, pmid: str, folder: str = "inbox") -> str:
+    return _add_row(db, t, pmid, folder=folder, received=False,
+                    subject="(no subject)", sender="", body="", imid=None)
+
+
+def _ids(db, t) -> set[str]:
+    from sqlalchemy import text
+
+    with db.engine.connect() as c:
+        return {r[0] for r in c.execute(text(
+            "SELECT provider_message_id || '@' || folder FROM email_messages "
+            "WHERE account_id = :a"), {"a": t.account})}
+
+
+def _run_migration(db, role: str | None = None) -> None:
+    """Run 627 on a raw psycopg connection, as *role* when one is given."""
+    raw = db.engine.raw_connection()
+    try:
+        cur = raw.cursor()
+        if role:
+            cur.execute(f'SET ROLE "{role}"')
+        cur.execute(_MIGRATION.read_text(encoding="utf-8"))
+        raw.commit()
+        cur.execute("RESET ROLE")
+        raw.commit()
+    finally:
+        raw.close()
+
+
+def _pid() -> str:
+    h = uuid.uuid4().hex[:10]
+    return f"AAMk{h}-a_b="
+
+
+def _ews(pid: str) -> str:
+    return pid.translate(str.maketrans("-_", "/+"))
+
+
+@_DB_GATE
+class TestRepairMigration:
+    def test_deletes_only_a_twinned_unlinked_stub(self, private_db):
+        from sqlalchemy import text
+
+        db = private_db
+        t = _tenant(db)
+        twin, lone, linked, other_folder = _pid(), _pid(), _pid(), _pid()
+        _add_row(db, t, twin)
+        _stub(db, t, _ews(twin))                      # deleted
+        _stub(db, t, _ews(lone))                      # no twin: stays
+        _add_row(db, t, linked)
+        linked_stub = _stub(db, t, _ews(linked))      # a link: stays
+        _add_row(db, t, other_folder, folder="sent")
+        _stub(db, t, _ews(other_folder))              # twin in another folder: stays
+        draft = _pid()
+        _add_row(db, t, draft, folder="drafts", received=False,
+                 subject="(no subject)", sender="", body="", imid=None)  # REST id: stays
+        with db.engine.begin() as conn:
+            conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                         {"o": t.org})
+            conn.execute(text(
+                "INSERT INTO email_attachments (message_id, filename, mime_type, "
+                " size_bytes, provider_attachment_id, organization_id) "
+                "VALUES (:m, 'f', 'x/y', 1, 'att', :o)"),
+                {"m": linked_stub, "o": t.org})
+        g = _tenant(db, provider="gmail")
+        gpid = _pid()
+        _add_row(db, g, gpid)
+        _stub(db, g, _ews(gpid))                      # not Microsoft: stays
+        before, gbefore = _ids(db, t), _ids(db, g)
+
+        _run_migration(db)
+
+        assert _ids(db, t) == before - {f"{_ews(twin)}@inbox"}
+        assert _ids(db, g) == gbefore
+        assert f"{twin}@inbox" in _ids(db, t)
+
+        again = _ids(db, t)
+        _run_migration(db)
+        assert _ids(db, t) == again
+
+    def test_runs_bound_for_a_role_that_rls_binds(self, private_db):
+        """A role with no BYPASSRLS sees rows only through the tenant bind,
+        as the owner does on Cloud SQL."""
+        from sqlalchemy import text
+
+        db = private_db
+        t = _tenant(db)
+        twin = _pid()
+        _add_row(db, t, twin)
+        _stub(db, t, _ews(twin))
+        role = f"stub_rls_{uuid.uuid4().hex[:6]}"
+        with db.engine.begin() as conn:
+            conn.execute(text(f'CREATE ROLE "{role}" NOSUPERUSER NOBYPASSRLS'))
+            conn.execute(text(f'GRANT SELECT, DELETE ON ALL TABLES IN SCHEMA public TO "{role}"'))
+            conn.execute(text(f'GRANT SELECT ON pg_catalog.pg_constraint TO "{role}"'))
+        _run_migration(db, role=role)
+        assert f"{_ews(twin)}@inbox" not in _ids(db, t)
+        assert f"{twin}@inbox" in _ids(db, t)
+
+
+@_DB_GATE
+class TestTheWriterOnARealDatabase:
+    async def _upsert(self, db, t, msg) -> bool:
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        aeng = create_async_engine(db.engine.url.set(drivername="postgresql+asyncpg"))
+        try:
+            async with aeng.connect() as conn, conn.begin():
+                await conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                                   {"o": t.org})
+                return await upsert_message(conn, t.account, msg, reclaim=True)
+        finally:
+            await aeng.dispose()
+
+    async def test_a_stub_inserts_no_row(self, private_db):
+        """The repro of the defect: the list item with only an id."""
+        t = _tenant(private_db)
+        msg = _provider()._parse_graph_message({"id": _ews(_pid())})
+        msg.folder = "inbox"
+        assert await self._upsert(private_db, t, msg) is False
+        assert _ids(private_db, t) == set()
+
+    async def test_a_stub_updates_the_read_state_of_a_stored_row(self, private_db):
+        from sqlalchemy import text
+
+        t = _tenant(private_db)
+        pid = _pid()
+        _add_row(private_db, t, pid)
+        msg = _provider()._parse_graph_message({"id": pid, "isRead": True})
+        assert await self._upsert(private_db, t, msg) is True
+        with private_db.engine.connect() as c:
+            row = c.execute(text(
+                "SELECT is_read, subject, received_at FROM email_messages "
+                "WHERE account_id = :a"), {"a": t.account}).one()
+        assert row.is_read is True
+        assert row.subject == "Hello" and row.received_at is not None
+        assert await self._upsert(private_db, t, msg) is False
+
+    async def test_a_real_draft_still_inserts(self, private_db):
+        t = _tenant(private_db)
+        msg = _provider()._parse_graph_message(dict(_GRAPH_DRAFT))
+        msg.folder = "drafts"
+        assert await self._upsert(private_db, t, msg) is True
+        assert _ids(private_db, t) == {f"{_GRAPH_DRAFT['id']}@drafts"}
