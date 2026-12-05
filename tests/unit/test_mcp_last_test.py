@@ -144,6 +144,8 @@ async def test_the_record_holds_no_secret(rows: _Rows) -> None:
     ("a new URL", _tested(url=URL_B)),
     ("new headers", _tested(headers={"Authorization": "Bearer other"})),
     ("a header row that became OAuth", _tested(oauth=True)),
+    # Only the transport differs: the URL, the headers and the kind match.
+    ("a new transport", _tested(transport="http")),
 ])
 async def test_a_save_during_the_test_takes_no_result(rows: _Rows, label: str,
                                                       tested: mcp.StoredServer) -> None:
@@ -183,7 +185,10 @@ def test_the_row_reads_its_consent_id() -> None:
 
 async def test_a_link_row_and_a_missing_row_take_no_result(rows: _Rows) -> None:
     assert not await mcp.record_test(ORG, _tested(), ok=True)
-    rows.put(NAME, {"name": NAME, "transport": "link"}, None)
+    # The link row matches the Test in every other fact: no URL, the same
+    # transport, no OAuth and the same (empty) header map. Only the link
+    # check can refuse it.
+    rows.put(NAME, {"name": NAME, "transport": "link"}, {})
     assert not await mcp.record_test(ORG, _tested(url="", transport="link"), ok=True)
     assert "last_test" not in rows.meta(NAME)
 
