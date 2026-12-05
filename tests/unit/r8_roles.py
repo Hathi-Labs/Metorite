@@ -96,7 +96,10 @@ def member_of(engine, role: str):
 
 #: The statements on a function that need its owner.
 _OWNED_STATEMENT = re.compile(
-    r"(?P<kind>CREATE\s+OR\s+REPLACE\s+FUNCTION|COMMENT\s+ON\s+FUNCTION|ALTER\s+FUNCTION)"
+    r"(?P<kind>CREATE\s+OR\s+REPLACE\s+FUNCTION|COMMENT\s+ON\s+FUNCTION|ALTER\s+FUNCTION"
+    # GRANT and REVOKE too (task 5247): run as the login, which holds X* from
+    # the owner, a GRANT adds a second grantor and the ACL no longer matches.
+    r"|(?:GRANT|REVOKE)\s+(?:GRANT\s+OPTION\s+FOR\s+)?[\w\s,]+?\s+ON\s+FUNCTION)"
     r"\s+(?:\"?(?P<schema>\w+)\"?\s*\.\s*)?\"?(?P<name>\w+)\"?\s*\(",
     re.IGNORECASE)
 _SET_ROLE = re.compile(r"SET\s+(?P<local>LOCAL\s+)?(?:SESSION\s+)?ROLE\s+(?!NONE\b)",

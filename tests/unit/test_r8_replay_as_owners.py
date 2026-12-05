@@ -88,6 +88,7 @@ $fn$;
 COMMENT ON FUNCTION public.look(text) IS 'it; reads';
 CREATE OR REPLACE FUNCTION public.mine() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
 REVOKE ALL ON FUNCTION public.look(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.look(text) TO acb_app;
 COMMIT;
 """
 
@@ -100,7 +101,7 @@ def test_a_superuser_gets_the_text_unchanged() -> None:
 
 def test_the_statements_split_at_the_top_level_only() -> None:
     spans = split_statements(_FILE)
-    assert [_FILE[e - 1] for _, e in spans] == [";"] * 7
+    assert [_FILE[e - 1] for _, e in spans] == [";"] * 8
     assert "RETURN 1; -- a ; in the body" in _FILE[spans[2][0]:spans[2][1]]
     assert "'it; reads'" in _FILE[spans[3][0]:spans[3][1]]
 
@@ -108,8 +109,10 @@ def test_the_statements_split_at_the_top_level_only() -> None:
 def test_only_the_statements_on_a_foreign_function_switch_role() -> None:
     conn = _Conn([("public", "look", "acb_definer", False, True)])
     out = as_owners(conn, _FILE)
-    assert out.count('SET ROLE "acb_definer";') == 2
-    assert out.count("RESET ROLE;") == 2
+    # CREATE, COMMENT, REVOKE and GRANT on the function of acb_definer. A
+    # GRANT run as the login would add the login as a second grantor (5247).
+    assert out.count('SET ROLE "acb_definer";') == 4
+    assert out.count("RESET ROLE;") == 4
     # Only the CREATE needs CREATE on the schema, and it is taken back.
     assert out.count('GRANT CREATE ON SCHEMA "public" TO "acb_definer";') == 1
     assert out.count('REVOKE CREATE ON SCHEMA "public" FROM "acb_definer";') == 1
@@ -117,10 +120,14 @@ def test_only_the_statements_on_a_foreign_function_switch_role() -> None:
     comment = out.index("COMMENT ON FUNCTION public.look")
     assert out.rindex('SET ROLE "acb_definer"', 0, create) > out.index("CREATE TABLE")
     assert out.index("RESET ROLE", create) < comment < out.index("RESET ROLE", comment)
-    # The table, the function of the login and the REVOKE stay as the login.
+    # The table and the function of the login stay as the login.
     mine = out.index("CREATE OR REPLACE FUNCTION public.mine")
+    revoke = out.index("REVOKE ALL ON FUNCTION public.look")
+    grant = out.index("GRANT EXECUTE ON FUNCTION public.look")
     assert out.rindex("RESET ROLE", 0, mine) > comment
-    assert "SET ROLE" not in out[mine:]
+    assert "SET ROLE" not in out[mine:out.rindex('SET ROLE "acb_definer"', 0, revoke)]
+    assert out.rindex('SET ROLE "acb_definer"', 0, grant) > revoke
+    assert out.index("RESET ROLE", grant) < out.index("COMMIT")
     # Nothing of the file is lost: take the additions out and get the file back.
     back = re.sub(r'(GRANT CREATE ON SCHEMA|SET ROLE|REVOKE CREATE ON SCHEMA)[^;]*"acb_definer";\n?'
                   r"|\nRESET ROLE;", "", out)
@@ -129,7 +136,7 @@ def test_only_the_statements_on_a_foreign_function_switch_role() -> None:
 
 def test_an_owner_that_may_create_needs_no_grant() -> None:
     out = as_owners(_Conn([("public", "look", "acb_definer", True, True)]), _FILE)
-    assert "GRANT CREATE" not in out and out.count('SET ROLE "acb_definer";') == 2
+    assert "GRANT CREATE" not in out and out.count('SET ROLE "acb_definer";') == 4
 
 
 def test_a_text_under_its_own_set_role_is_not_changed() -> None:
