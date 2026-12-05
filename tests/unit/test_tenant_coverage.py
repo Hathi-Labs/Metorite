@@ -562,7 +562,7 @@ def test_the_crm_forms_tables_are_tenant_scoped(table: str) -> None:
 
 def test_the_crm_consents_table_is_tenant_scoped() -> None:
     """CRM-FORMS S4 (task 1439, ``crm_conversational.md`` S4 build notes,
-    migration 620). A consent row holds what an outside person agreed to,
+    migration 622). A consent row holds what an outside person agreed to,
     and their address. It may never be exempt, and the committed policy
     phase must carry it (R5). Mutation: remove the table from
     ``generated/04``, and this fails."""

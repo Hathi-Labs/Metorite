@@ -1,5 +1,5 @@
 -- ============================================================================
--- 620_crm_consents.sql — the consent record of a web form (CRM-FORMS slice S4,
+-- 622_crm_consents.sql — the consent record of a web form (CRM-FORMS slice S4,
 -- task 1439, CRM-M11 items 1, 2 and 6).
 --
 -- What:

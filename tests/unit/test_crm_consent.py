@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/crm_conversational.md`` "S4 build notes" (B1 to
 B8) and CRM-M11 "Consent wording v1" (D175.4). Code:
 ``gateway/routes/crm/form_consent.py``, ``public_form.py``,
-``form_page.py`` and ``forms.py``. Migration 620.
+``form_page.py`` and ``forms.py``. Migration 622.
 
 What it pins:
 

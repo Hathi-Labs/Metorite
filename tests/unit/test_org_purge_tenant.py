@@ -172,7 +172,7 @@ _FORM_TABLES = ("crm_forms", "crm_form_submissions", "crm_consents")
 
 def _seed_form(conn, org: str) -> None:
     """One draft form, one submission and its two consent rows (CRM-FORMS
-    S4, migration 620). Both keys of a consent row are ON DELETE NO ACTION,
+    S4, migration 622). Both keys of a consent row are ON DELETE NO ACTION,
     and they hold the org purge only if NO ACTION checked before the
     cascade."""
     p = {"o": org}
@@ -204,7 +204,7 @@ def _form_counts(conn, org: str) -> dict[str, int]:
 
 class TestThePurge:
     async def test_an_org_holding_form_consents_purges_whole(self, eng):
-        """CRM-FORMS S4 (task 1439, migration 620). A consent row names its
+        """CRM-FORMS S4 (task 1439, migration 622). A consent row names its
         submission and its form with ON DELETE NO ACTION. The one cascading
         DELETE of the org still completes, and the neighbour keeps its rows."""
         from acb_auth.offboard import purge_tenant_organization
@@ -438,7 +438,7 @@ class TestTheExclusionCannotGoStale:
             # CRM-FORMS S2 (task 4936, migration 612): the web forms and their
             # submissions.
             "crm_form_submissions", "crm_forms",
-            # CRM-FORMS S4 (task 1439, migration 620): the consent records.
+            # CRM-FORMS S4 (task 1439, migration 622): the consent records.
             "crm_consents",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
