@@ -1877,6 +1877,22 @@ class Settings(FlagRegistry):
     email_html_from_provider: bool = False
     email_html_hot_only: bool = False
 
+    # ── The sync window of a mailbox (WS-17 HIST-1, D-EM-54, D-EM-56) ───────
+    #
+    # `email_sync_window_choice` lets a mailbox with a chosen window sync past
+    # 180 days, up to 730 days, and opens
+    # `GET /email/accounts/{id}/import/estimate`. With it false, each mailbox
+    # keeps the floor of 180 days and the route answers 404. A window past
+    # 180 days also needs `html_tier.hot_only()`. The one reader is
+    # `email_ingestion.window_policy`.
+    #
+    # 🔴 The value `true` on a box is OWNER ONLY (Flip C, work_plan.md §6 row
+    # D4), because a longer window costs AI compute. Spec:
+    # email_app_master_plan.md §14.4.5 and §14.6.6. Fences:
+    # tests/unit/test_email_import_floor.py,
+    # tests/unit/test_email_import_estimate.py.
+    email_sync_window_choice: bool = False
+
     # ── The shared mailbox (WS-65 SM-2, 2026-10-23) ─────────────────────────
     #
     # `email_shared_mailbox` opens the shared arm of the one mailbox access
