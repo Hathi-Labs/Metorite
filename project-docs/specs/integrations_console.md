@@ -1877,12 +1877,45 @@ Books and `SalesforceStatusOut`) hold three keys.
 | Key | On the list `Row` | On a status response |
 |---|---|---|
 | `attention` | `none`, `reconnect`, `more_access` or `disconnected`. `null` on a row that is not `api:` | Never `null`. `none` with no row. It can be `finishing` |
-| `reasons` | A list of the codes of §3.11.2. Empty for `none` and for `null` | The same |
-| `missing` | `{"scopes": [...], "operations": [...]}`, always present. Both lists are empty unless `attention` is `more_access` | The same |
+| `reasons` | A list of codes of the closed list below. Empty for `none` and for `null` | The same |
+| `missing` | `{"scopes": [{"id", "title"}], "operations": [{"id", "title"}]}`, always present. Both lists are empty unless `attention` is `more_access` | The same |
 
-- `missing.scopes` holds the scope names that the row lacks
-  (`connect.missing_scopes`). `missing.operations` holds the template operation
-  ids that need one of those scopes (`connect.scope_missing`), sorted.
+- `missing.scopes` holds one item for each scope that the row lacks
+  (`connect.missing_scopes`). `id` is the scope name. `title` is the name of the
+  module for a person, such as "Contacts".
+- The scope titles come from one gateway table in `connections/api/connect.py`,
+  beside `ZOHO_BOOKS_SCOPE_OF_MODULE`. It has one title for each scope of
+  `ZOHO_BOOKS_SCOPES`. The UI keeps no second map.
+- `missing.operations` holds one item for each template operation that needs one
+  of those scopes (`connect.scope_missing`), sorted by `id`. `id` is the
+  operation name. `title` is the title of the template operation
+  (`Operation.title`).
+**`reasons` is a closed list.** The gateway sends no other code. A new code
+needs a change of this table first.
+
+| Code | Meaning |
+|---|---|
+| `pick_organization` | The consent is done, and the admin has not picked the organization |
+| `token_refused` | The sign-in expired or the provider revoked it |
+| `operations_changed` | The actions of the connection changed or the template added some. An admin approves them again |
+| `new_operations` | The template added or changed actions that need an approval. Only those actions refuse (FLOW-2) |
+| `missing_scope` | The connection needs new access |
+| `template_unavailable` | The template of the connection does not load |
+| `connection_error` | The row is in `error` for another cause |
+| `disconnected` | An admin disconnected the connection |
+
+**Who reads the three keys.**
+
+- Each member who can read the connections list gets `attention`, `reasons` and
+  `missing` on those rows. The list needs the feature `integrations` and the
+  permission `admin:members:read` (`routes/integrations_connections.py` lines
+  74 to 80 and 616). FLOW-1 changes neither.
+- So a reader without `integrations:manage` sees the state and "Ask an admin to
+  connect it again." A member who cannot read the list gets none of the keys.
+- The two status routes keep their gate, `integrations:manage`
+  (`routes/integrations_api_connect.py` lines 736 and 968).
+- No key holds a token, a secret or a credential value.
+
 - FLOW-1 never sends `new_operations`. FLOW-2 owns that code. Until FLOW-2
   merges, a changed write reads `reconnect` with `operations_changed`.
 
