@@ -104,7 +104,9 @@ export type AgentActivityType =
   | "action"
   | "response"
   | "elicitation"
-  | "error";
+  | "error"
+  /** Task 5284. A person took a question that named nobody (`content.for`). */
+  | "addressed";
 
 export type AgentSignal = "continue" | "stop" | "select";
 
