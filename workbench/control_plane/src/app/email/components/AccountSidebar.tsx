@@ -8,6 +8,7 @@ import Button from "@/components/ui/Button";
 import OverflowTip from "@/components/ui/OverflowTip";
 import RailRow from "@/components/ui/RailRow";
 import { shellChatOn } from "@/lib/shell/chatFlag";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { useState } from "react";
 import { EmailAccount, EmailFolder, AutomationFeature } from "../lib/types";
 import { MailboxAvatar, mailboxLabel } from "./MailboxChip";
@@ -183,7 +184,7 @@ export function AccountSidebar({
   const [menu, setMenu] = useState<{ account: EmailAccount; x: number; y: number } | null>(null);
 
   return (
-    <div className="flex flex-col h-full bg-sidebar text-sidebar-foreground overflow-hidden">
+    <div className="flex flex-col h-full bg-sidebar text-sidebar-foreground overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-mail-rail": "" } : {})}>
       {showMailbox && (
       <>
       {/* Header */}
