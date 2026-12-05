@@ -2,7 +2,8 @@
  * WS-55 EA-14a — one AI for each task: the holder line, stale, and Release.
  *
  * Mutations caught, by test:
- * - the panel line loses the client, or the time ("since", task 3913);
+ * - the panel line loses the client, or the time ("since", task 3913), or
+ *   reads no time for a queued run where the card reads created_at;
  * - the panel line ignores a display name from `labels` or `member_name`;
  * - the panel line words the hold differently from the card (`holderLine`);
  * - the panel line drops the SW-7b session label;
@@ -85,6 +86,13 @@ describe("heldByLine", () => {
       "Worked by Claude Code for Priya Rao since 20 Nov",
     );
     expect(line({ ...run, started_at: null })).toBe("Worked by Claude Code for Priya Rao");
+  });
+
+  it("falls back to created_at as the card does, for a queued run with no start", () => {
+    // held_by_of reads COALESCE(started_at, created_at) of the same run.
+    expect(line({ ...run, started_at: null, created_at: "2026-11-22T08:05:00Z" })).toBe(
+      "Worked by Claude Code for Priya Rao since 08:05",
+    );
   });
 });
 

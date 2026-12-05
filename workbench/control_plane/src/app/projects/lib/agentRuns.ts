@@ -226,6 +226,8 @@ export interface AgentRun {
   status: AgentRunStatus;
   /** The derived state (`AGENT_RUN_STATE_SQL`). A closed run reads its status. */
   state?: AgentRunState | null;
+  /** When the run row was made. A queued run has it before `started_at`. */
+  created_at?: string | null;
   started_at?: string | null;
   ended_at?: string | null;
   external_link?: string | null;
@@ -1583,6 +1585,7 @@ export function heldByLine(
     | "client_host"
     | "agent_label"
     | "started_at"
+    | "created_at"
   >,
   labels?: ReadonlyMap<string, string>,
   nowMs: number = Date.now(),
@@ -1594,7 +1597,9 @@ export function heldByLine(
       member_name: run.member_name,
       client_via: run.client_via,
       client_name: run.client_name,
-      since: run.started_at,
+      // The card's `held_by.since` is COALESCE(started_at, created_at) of the
+      // same run (`held_by_of`), so a queued run with no start reads the same.
+      since: run.started_at ?? run.created_at ?? null,
     },
     labels,
     nowMs,
