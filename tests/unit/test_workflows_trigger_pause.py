@@ -36,6 +36,9 @@ j. An org need gives the same sentence with and without a connected org row.
   ``test_an_org_need_pauses_with_one_sentence`` here, and
   ``test_the_org_account_is_not_approved`` of
   ``test_workflows_connections.py``.
+* M5: ``trigger_pause`` calls ``is_active_member`` without ``strict=True``.
+  Red: the four ``test_a_read_error_of_the_real_reader_*`` tests, and
+  ``test_a_paused_schedule_claims_its_tick_and_writes_no_row``.
 * M4: the timer scan skips ``_timer_paused``. Red:
   ``test_a_paused_timer_is_disarmed_and_not_armed_again``, the fault test of
   the timer, and the timer test of the R8 half.
@@ -135,6 +138,7 @@ class _World:
         self.inactive = False
         self.member_fault: Exception | None = None
         self.member_asks: list[tuple[str, str]] = []
+        self.strict: list[bool] = []
         self.met_asks: list[str] = []
         self.started: list[dict[str, Any]] = []
         self.skipped: list[dict[str, Any]] = []
@@ -175,7 +179,8 @@ def w(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(unattended, "get_settings",
                         lambda: SimpleNamespace(workflow_unattended_orgs=ORG))
 
-    async def active(member: str, org: str) -> bool:
+    async def active(member: str, org: str, *, strict: bool = False) -> bool:
+        world.strict.append(strict)
         world.member_asks.append((member, org))
         if world.member_fault is not None:
             raise world.member_fault
@@ -373,6 +378,7 @@ def test_a_paused_schedule_claims_its_tick_and_writes_no_row(w) -> None:
     assert any("SET last_fired_at = :due" in s for s in w.statements)  # claimed
     assert w.started == [] and w.skipped == []
     assert w.member_asks == [(PUB, ORG)] and w.met_asks == [PUB]
+    assert w.strict == [True], "the pause check must ask the strict reader"
 
 
 def test_a_met_schedule_runs(w) -> None:
@@ -483,6 +489,63 @@ def test_a_fault_of_the_timer_check_keeps_the_arm(w, monkeypatch) -> None:
     breaches = _timer_setup(w, monkeypatch, last=w.now)
     assert _timer(w) == 0 and breaches == []
     assert not any("SET last_fired_at = NULL" in s for s in w.statements)
+
+
+# ── g2. A read error of the REAL member reader is a fault, not a "left" ────
+
+
+class _BrokenSession:
+    """Stands in for ``acb_auth.access.tenant_session``: each read fails with
+    a plain error, which is no pool timeout."""
+
+    def __call__(self, organization_id: str | None = None) -> _BrokenSession:
+        return self
+
+    async def __aenter__(self) -> _BrokenSession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def execute(self, *_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("relation does not exist")
+
+
+@pytest.fixture
+def real_reader(w, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The REAL ``is_active_member``, whose session read fails."""
+    import acb_auth.access as access_mod
+
+    monkeypatch.setattr(publish, "is_active_member", access_mod.is_active_member)
+    monkeypatch.setattr(access_mod, "tenant_session", _BrokenSession())
+    monkeypatch.setattr(access_mod.db_busy, "is_db_timeout", lambda exc: False)
+
+
+def test_a_read_error_of_the_real_reader_is_a_fault(w, real_reader) -> None:
+    facts = publish.PauseFacts([("start", {"connections": [MEMBER_NEED]})], PUB)
+    with pytest.raises(publish.PauseUnchecked):
+        asyncio.run(publish.trigger_pause(ORG, facts))
+    assert w.met_asks == []
+
+
+def test_a_read_error_of_the_real_reader_writes_one_cancelled_row(w, real_reader) -> None:
+    assert _schedule(w) == 0 and w.started == []
+    [row] = w.skipped
+    assert row["reason"] == publish.PAUSE_CHECK_SKIPPED
+
+
+def test_a_read_error_of_the_real_reader_keeps_the_timer_arm(w, real_reader,
+                                                              monkeypatch) -> None:
+    breaches = _timer_setup(w, monkeypatch, last=w.now)
+    assert _timer(w) == 0 and breaches == []
+    assert not any("SET last_fired_at = NULL" in s for s in w.statements)
+
+
+def test_a_read_error_of_the_real_reader_answers_503_at_the_manual_door(
+        w, real_reader, monkeypatch) -> None:
+    out = _manual(w, monkeypatch)
+    assert isinstance(out, HTTPException) and out.status_code == 503
+    assert out.detail == publish.PAUSE_CHECK_UNAVAILABLE and w.started == []
 
 
 # ── h. A publisher who left ─────────────────────────────────────────────────

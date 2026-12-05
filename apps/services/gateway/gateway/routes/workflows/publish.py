@@ -472,7 +472,9 @@ async def trigger_pause(org: str, facts: PauseFacts | None) -> str | None:
     if any(trigger_connection_issues(nid, cfg) for nid, cfg in triggers):
         return PAUSED_INVALID_TEXT
     try:
-        active = await is_active_member(facts.published_by, org)
+        # strict: a read error is a fault (PauseUnchecked), never "the
+        # publisher left".
+        active = await is_active_member(facts.published_by, org, strict=True)
         async with _tenant_session(org) as db:
             found = await _first_unmet_trigger(db, triggers, facts.published_by,
                                                active=active)
