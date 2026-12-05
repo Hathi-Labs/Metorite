@@ -16,13 +16,20 @@
  *   - send the remembered pipeline with a Home filter -> "covers every pipeline".
  *   - draw the won tile when `won_this_month` is null -> "Mirror mode hides".
  *   - label the tile with `open_deals_types` -> "two open rules".
+ *   - test `hasLinked` in `screenDirtyState`, or in the save and update of
+ *     `useViewActions` -> "offers no Save view".
+ *   - test `hasLinked` in `countTargets` -> "shows no view counts".
+ *   - drop `hasHomeFilter` from `isFiltered` -> "reads as filtered".
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { exportQuery, listQuery } from "./filters";
 import { pruneFilters } from "./filterBar";
 import { activeFilterChips, anyFilter, removeFilter } from "./filterFields";
-import { clearFilters, captureFilters } from "./savedViews";
+import { clearFilters, captureFilters, isFiltered, screenDirtyState, type SavedView } from "./savedViews";
 import {
   CRM_HOME_HREF,
   HOME_OFF,
@@ -44,7 +51,8 @@ import {
   type CrmHomeBody,
   type HomeWords,
 } from "./crmHome";
-import { listOnly, parseView, selectLayout, selectTab, serializeView } from "./urlState";
+import { DEFAULT_VIEW, listOnly, parseView, selectLayout, selectTab, serializeView } from "./urlState";
+import { countTargets, type CountContext } from "./viewCounts";
 
 const words: HomeWords = {
   money: (amount, currency = "INR") => `${currency === "INR" ? "₹" : `${currency} `}${amount}`,
@@ -325,5 +333,56 @@ describe("the rows", () => {
     expect(placeTiles(body(), named).find((t) => t.key === "contacts")?.title).toBe("Patients");
     expect(homeSentence(body(), named)).toContain("open or ongoing cases");
     expect(needsRows(body(), named)[1].title).toBe("Case with no name");
+  });
+});
+
+describe("AH-5 a list from a Home link is not a saved view", () => {
+  const won = () => parseView(wonHref(body())!.split("?")[1]);
+  const closedOnly = () => parseView("tab=deals&closed_from=2026-12-01&closed_to=2026-12-05");
+  const savedDeals: SavedView = {
+    id: "v1",
+    entity: "deals",
+    name: "Mine",
+    owner_email: "ann@x.test",
+    shared: false,
+    mine: true,
+    position: 0,
+    layout: "list",
+    filters: { owner: "me" },
+    sort: null,
+    columns: null,
+    pipeline_id: null,
+  };
+
+  it("offers no Save view and no update, because a view cannot hold the filters", () => {
+    expect(screenDirtyState(null, won(), null, null)).toBe("blank");
+    expect(screenDirtyState(null, closedOnly(), null, null)).toBe("blank");
+    expect(screenDirtyState(savedDeals, { ...won(), viewId: "v1", owner: "me" }, null, null)).toBe("blank");
+    const hook = readFileSync(join(__dirname, "useViewActions.ts"), "utf-8");
+    expect(hook).toContain("if (!scope || listOnly(view)) return;");
+    expect(hook).toContain("if (!active || listOnly(view)) return;");
+  });
+
+  it("shows no view counts, because no chip is the list on screen", () => {
+    const ctx: CountContext = {
+      mirror: false,
+      defs: [],
+      defsLoading: false,
+      pipelines: null,
+      pipelinesLoading: false,
+      remembered: null,
+    };
+    const input = (view: ReturnType<typeof won>) =>
+      countTargets({ scope: "deals", memberScope: "ann@x.test|org-a", views: [savedDeals], activeId: null, view, me: "ann@x.test", ctx });
+    expect(input({ ...DEFAULT_VIEW, tab: "deals", layout: "list" }).length).toBeGreaterThan(0);
+    expect(input(won())).toEqual([]);
+    expect(input(closedOnly())).toEqual([]);
+  });
+
+  it("reads as filtered, so an empty list offers Clear", () => {
+    expect(isFiltered(won())).toBe(true);
+    expect(isFiltered(closedOnly())).toBe(true);
+    expect(isFiltered(parseView("tab=deals&state=open"))).toBe(true);
+    expect(isFiltered(clearFilters(won()))).toBe(false);
   });
 });

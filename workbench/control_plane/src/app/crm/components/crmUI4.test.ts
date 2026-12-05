@@ -255,8 +255,8 @@ describe("a saved view never holds the filter", () => {
   it("refuses a save or an update under the filter", () => {
     const hook = read("../lib/useViewActions.ts");
     expect(hook).toContain("screenDirtyState(active, view, columns, pipelineId)");
-    expect(hook).toContain("if (!scope || hasLinked(view)) return;");
-    expect(hook).toContain("if (!active || hasLinked(view)) return;");
+    expect(hook).toContain("if (!scope || listOnly(view)) return;");
+    expect(hook).toContain("if (!active || listOnly(view)) return;");
   });
 });
 

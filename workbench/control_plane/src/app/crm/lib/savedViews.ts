@@ -26,7 +26,9 @@ import {
   RANGE_KEYS,
   defaultLayout,
   hasBoard,
+  hasHomeFilter,
   hasLinked,
+  listOnly,
   type CrmLayout,
   type CrmView,
   type RangeKey,
@@ -203,7 +205,8 @@ export { canEditView };
  *
  * A relation filter (CRM-UI-4) offers none. A view cannot hold it, because
  * the server refuses the name. A view saved without it would show another
- * list than the screen shows.
+ * list than the screen shows. The deal filters of a CRM Home link (AH-5)
+ * follow the same rule, so the test is `listOnly`.
  */
 export function screenDirtyState(
   active: SavedView | null,
@@ -211,7 +214,7 @@ export function screenDirtyState(
   columns: string[] | null,
   pipelineId: string | null,
 ): DirtyState {
-  if (hasLinked(view)) return "blank";
+  if (listOnly(view)) return "blank";
   if (active) {
     return dirtyState(
       { state: stateOf(active) },
@@ -242,7 +245,7 @@ export function activeSavedView(
 
 /** Is any filter in force? Drives the "Clear" button and the Save view button. */
 export function isFiltered(view: CrmView): boolean {
-  return hasLinked(view) || Object.keys(captureFilters(view)).length > 0;
+  return hasLinked(view) || hasHomeFilter(view) || Object.keys(captureFilters(view)).length > 0;
 }
 
 /** Clear every filter, keep the tab, the layout, the pipeline and the sort. */
