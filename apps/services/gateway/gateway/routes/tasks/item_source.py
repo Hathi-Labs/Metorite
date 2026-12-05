@@ -197,9 +197,15 @@ class ItemSource:
         raise NotImplementedError
 
     async def mark_done_by_thread(
-        self, db: Any, uid: str, thread_id: str,
+        self, db: Any, uid: str, thread_id: str, *,
+        account_id: str | None = None,
     ) -> list[str]:
-        """Close my open items captured from one email thread. Returns ids."""
+        """Close my open items captured from one email thread. Returns ids.
+
+        ``account_id`` (task 5153) keeps only the items of that mailbox, with
+        the condition of ``items_by_origin``. One thread id can be in two
+        mailboxes, and my items include the tasks that are only assigned to
+        me. None adds no condition."""
         raise NotImplementedError
 
     async def plan_apply(

@@ -192,7 +192,7 @@ def test_the_connect_stores_the_write_hash() -> None:
 
 #: The five sites of the rule (API-10c brief (a)).
 _SITES = {
-    "routes/api_connections.py": 2,
+    "routes/api_connections.py": 1,
     "connections/api_org_read.py": 1,
     "routes/integrations_api_connect.py": 2,
 }
@@ -204,6 +204,10 @@ def test_the_five_sites_use_the_one_rule() -> None:
     for rel, count in _SITES.items():
         text = (GATEWAY / rel).read_text(encoding="utf-8")
         assert text.count("connect.ops_approved(") == count, rel
+    # The call route and the chat list read the rule through the one helper of
+    # the routes, which the connection list and the self view share (task 4278).
+    routes = (GATEWAY / "routes/api_connections.py").read_text(encoding="utf-8")
+    assert len(re.findall(r"(?<![.\w])ops_approved\(row, template\)", routes)) == 2
     by_hand = re.compile(r"META_OPS_HASH\)?\s*[!=]=|[!=]=\s*connect\.ops_hash\(")
     hits = [str(p.relative_to(GATEWAY)) for p in GATEWAY.rglob("*.py")
             if by_hand.search(p.read_text(encoding="utf-8"))]
