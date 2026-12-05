@@ -316,7 +316,7 @@ def test_r8_both_tables_have_enable_force_and_one_policy(world) -> None:
             "ORDER BY relname")).all()
         policies = c.execute(text(
             "SELECT tablename, policyname, qual IS NOT NULL, with_check IS NOT NULL "
-            "FROM pg_policies WHERE tablename IN ('package_install', "
+            "FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename IN ('package_install', "
             "'package_contribution') ORDER BY tablename")).all()
     assert [tuple(r) for r in rows] == [
         ("package_contribution", True, True), ("package_install", True, True)]
@@ -358,7 +358,7 @@ _CATALOG_SQL = """
     UNION ALL
     SELECT 'pol', tablename, policyname, coalesce(qual, '') || '|' || coalesce(with_check, '')
       FROM pg_policies
-     WHERE tablename IN ('apps', 'package_install', 'package_contribution')
+     WHERE policyname <> 'r8_owner_parity' AND tablename IN ('apps', 'package_install', 'package_contribution')
     UNION ALL
     SELECT 'rls', relname, relrowsecurity::text, relforcerowsecurity::text FROM pg_class
      WHERE relname IN ('apps', 'package_install', 'package_contribution')

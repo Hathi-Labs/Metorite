@@ -567,7 +567,7 @@ function Choice({
       onClick={onPick}
       className={`flex items-center gap-2 text-xs ${
         disabled && !on
-          ? "cursor-not-allowed text-muted-foreground/50"
+          ? "cursor-not-allowed text-muted-foreground"
           : "text-foreground"
       }`}
     >

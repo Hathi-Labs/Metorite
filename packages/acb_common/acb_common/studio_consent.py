@@ -88,7 +88,7 @@ NO_REACH: dict[str, str] = {
     "Manifest.studio": "the schema version, always 1",
     "Manifest.name": "display text",
     "Manifest.purpose": "display text",
-    "Manifest.pages": "places views, and each view is counted under views",
+    "Manifest.pages": "places views, counted under views, and `PageDef.bulk` has its own part",
     "Manifest.nav": "places pages, and a row count shows the rows of a counted view",
     "ObjectDef.label": "display text",
     "ObjectDef.append_only": "only refuses an update and a delete of a record, so it takes reach away",
@@ -125,6 +125,8 @@ NO_REACH: dict[str, str] = {
     "ViewDef.target": "the number that a stat tile draws a bar against, display only",
     "ViewDef.emphasis": "draws the rows of a table view as cards, display only",
     "ViewDef.cover": "a file field of the object that the view already reads, display only",
+    "ViewDef.screen": ("names the folder of a code view. The screen reads only the read actions "
+                       "that the manifest declares (realDoor), and each action carries its own part"),
     # STU task 4848: a form of a logic action sends what a member types only
     # through its `submit`, a counted action. These keys add no read and no write.
     "ViewDef.inputs": "the inputs of a form, sent only through its counted submit action",
@@ -142,6 +144,10 @@ NO_REACH: dict[str, str] = {
     "LinesDef.label": "display text",
     "LinesDef.fields": "the inputs of each row, sent only through the counted submit action",
     "LinesDef.max": "a cap on the rows that a member adds, inside the app",
+    # STU-LY-5a: the steps only order the fields that a form already asks for.
+    "ViewDef.steps": "the order of the fields of a form, inside the app",
+    "StepDef.title": "display text",
+    "StepDef.fields": "fields that the form already asks for, in one step",
     # STU task 4849: a row button runs a declared action, which `actions` counts.
     # Its args carry values of a row that the member already reads.
     "RowActionDef.label": "display text",
@@ -211,8 +217,12 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "card": "none", "start": "none", "end": "none", "columns": "none",
         "sort": "none", "actions": "sends", "text": "none", "icon": "none",
         "target": "none", "inputs": "none", "lines": "none", "row_actions": "sends",
+        "steps": "none",
         "emphasis": "none", "cover": "none",
+        # STU-L1b: the screen of a code view reads only through the door as the viewer.
+        "screen": "none",
     },
+    "StepDef": {"title": "none", "fields": "none"},
     # STU task 4849: a row button names an action, as `ViewDef.actions` does.
     "RowActionDef": {"action": "sends", "label": "none", "args": "none", "fixed": "none",
                      "confirm": "none"},
@@ -228,6 +238,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "id": "none", "title": "none", "cols": "none", "tabs": "none",
         "cells": "none", "side": "none", "layout": "none", "regions": "none",
         "header": "none", "sections": "none",
+        # STU-LY-2b: the bulk bar names actions, as `ViewDef.actions` does.
+        "bulk": "sends",
     },
     "HeaderDef": {"text": "none", "count": "none"},
     "HeaderCount": {"object": "none", "label": "none"},
@@ -263,6 +275,7 @@ RULE_REACH: dict[str, str] = {
     "rollup": "reads the lines of another object",
     "hierarchy": "a guard on the tree",
     "timer": "runs with no member",
+    "lookup": "reads a row of another object",
 }
 #: The bucket of a rule whose kind is not in :data:`RULE_REACH`.
 UNKNOWN_RULE = "?"
@@ -413,7 +426,7 @@ def _hooks(m: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
-    """Sort each action, and each skill, view, shell and workflow part that
+    """Sort each action, and each skill, view, page, shell and workflow part that
     names an action or an object. Returns the app workflows."""
     actions = _list(m, "actions")
     action_ids = {
@@ -431,6 +444,10 @@ def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
         rows = [ra.get("action") if isinstance(ra, Mapping) else ra
                 for ra in _list(view, "row_actions")]
         for name in (source.get("action"), view.get("submit"), *_list(view, "actions"), *rows):
+            sink.ref(name, action_ids)
+    # STU-LY-2b: the bulk bar of a page runs the actions that the page names.
+    for page in _list(m, "pages"):
+        for name in _list(page, "bulk"):
             sink.ref(name, action_ids)
     skill = _map(m, "skill")
     for name in _list(skill, "actions"):

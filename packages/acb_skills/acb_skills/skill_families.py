@@ -1002,6 +1002,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "settings_set_org_appearance",
             "settings_set_logo_style",
             "settings_remove_logo",
+            # PAR-14 (task 5117): the deletes of the assistant profile, after one
+            # card, dark behind ASSISTANT_PROFILE_CHAT_DELETES_ORGS.
+            "profile_delete",
             # SW-31c (task 1531): the agent guidance of Settings, Agents.
             "agent_guidance",
             "set_agent_guidance",
@@ -1260,11 +1263,12 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
-    # WS-STU G16a (ai_studio_rows/G16.md, task 4787): the two tools that read and
-    # change the code files of the draft of an app. A pack of the same owner, before
-    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: it ships
-    # dark, and only the owner's pack list turns it on. The orchestrator also drops
-    # both tools for a member without the code right (J7). Fence:
+    # WS-STU G16a (ai_studio_rows/G16.md, task 4787): the tools that read and
+    # change the code files of the draft of an app. G16c-1 (task 4902) adds the
+    # check. A pack of the same owner, before studio-share. It has no surface, and
+    # it is NOT in tool_packs.FOLLOWS: it ships dark, and only the owner's pack list
+    # turns it on. The orchestrator also drops each tool of the pack for a member
+    # without the code right (J7). Fence:
     # test_studio_code_tools.py.
     "studio-code": {
         "label": "AI Studio code files",
@@ -1272,8 +1276,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "Read and change the TS and TSX code files of the draft of a Studio app."
         ),
         "description": (
-            "A tool pack: the two tools that read and change the code files of the draft "
-            "of an app, for the main assistant to load when a turn asks to write or fix "
+            "A tool pack: the three tools that read, change and check the code files of the "
+            "draft of an app, for the main assistant to load when a turn asks to write or fix "
             "a custom screen. Only a member with the code right gets them. A save in a "
             "chat that read outside mail shows one card first. A run loads a pack only "
             "where tool packs are on, so until then this switch has no effect."
@@ -1281,6 +1285,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "tools": (
             "studio_files",
             "studio_file_save",
+            "studio_check_screen",
         ),
         "owner": "studio-builder",
         "core": False,

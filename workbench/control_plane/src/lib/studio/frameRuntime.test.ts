@@ -24,11 +24,15 @@ import * as blocks from "@cc/ui/blocks";
 import * as AppIcon from "@/components/Icon";
 import * as AppTabs from "@/components/Tabs";
 import * as AppBlockState from "@/components/studio/StudioBlockState";
+import * as AppDetail from "@/components/studio/StudioDetail";
+import * as AppForm from "@/components/studio/StudioForm";
 import * as AppStat from "@/components/studio/StudioStat";
 import * as AppButton from "@/components/ui/Button";
 import * as AppCheckbox from "@/components/ui/Checkbox";
 import * as AppInput from "@/components/ui/Input";
 import * as AppToast from "@/components/ui/Toast";
+import { arrowFor } from "@/components/ui/SelectButton";
+import { ENTITY_ICONS } from "@/components/ui/EntityPill";
 
 import { FRAME_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
 import { THEME } from "@/lib/theme/themes";
@@ -41,6 +45,8 @@ import {
   KIT_ICON_NAMES,
   KIT_ICON_SHIM,
   KIT_LINK_SHIM,
+  KIT_MARKDOWN_SHIM,
+  KIT_PICKER_SHIM,
   frameAliasCss,
   frameMarkup,
   refusedIn,
@@ -121,6 +127,8 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
   it("each value export is the same object that the app draws", () => {
     expect(blocks.StudioStat).toBe(AppStat.StudioStat);
     expect(blocks.StudioBlockState).toBe(AppBlockState.default);
+    expect(blocks.StudioDetail).toBe(AppDetail.default);
+    expect(blocks.StudioForm).toBe(AppForm.default);
     expect(blocks.Tabs).toBe(AppTabs.default);
     expect(blocks.Button).toBe(AppButton.default);
     expect(blocks.Icon).toBe(AppIcon.default);
@@ -129,7 +137,8 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.Checkbox).toBe(AppCheckbox.default);
     expect(blocks.useToast).toBe(AppToast.useToast);
     expect(Object.keys(blocks).sort()).toEqual([
-      "Button", "Checkbox", "Icon", "Input", "StudioBlockState", "StudioStat", "Tabs", "Textarea", "useToast",
+      "Button", "Checkbox", "Icon", "Input", "StudioBlockState", "StudioDetail", "StudioForm", "StudioStat", "Tabs",
+      "Textarea", "useToast",
     ]);
   });
 });
@@ -141,6 +150,9 @@ describe("2. the kit closure stays inside the frame", () => {
       KIT_BLOCKS_ENTRY,
       "src/components/studio/StudioStat.tsx",
       "src/components/studio/StudioBlockState.tsx",
+      "src/components/studio/StudioDetail.tsx",
+      "src/components/studio/StudioForm.tsx",
+      KIT_PICKER_SHIM,
       "src/components/Tabs.tsx",
       "src/components/ui/Button.tsx",
       "src/components/ui/Input.tsx",
@@ -225,6 +237,8 @@ describe("6. tsc emits declaration files for the entry", () => {
     for (const name of [
       "StudioStat", "StudioBlockState", "Tabs", "Button", "Icon", "StudioDataDoor",
       "Input", "Textarea", "Checkbox", "useToast", "ToastApi",
+      "StudioDetail", "StudioDetailProps", "FieldSpec",
+      "StudioForm", "StudioFormProps",
     ]) {
       expect(dts?.[1]).toContain(name);
     }
@@ -365,22 +379,33 @@ function kitIconLiterals(files: readonly string[]): Set<string> {
 }
 
 describe("the runtime asset of a screen (L1a D3)", () => {
-  it("holds React 19.2.4, the kit and both shims, and no copy of lucide-react, under 400 KB with brotli", async () => {
+  // The size limit holds for the whole `runtime.js`, as `build-screen-runtime.mjs` writes it. A new
+  // kit block that takes it to 400 KB or more with brotli fails here (L4d, tasks 4884 and 5158).
+  it("holds React 19.2.4, the kit and the shims, and no copy of lucide-react, under 400 KB with brotli", async () => {
     const { js, css, version, inputs } = await buildScreenRuntime(ROOT);
     expect(inputs).toContain(KIT_ICON_SHIM);
     expect(inputs).toContain(KIT_LINK_SHIM);
+    expect(inputs).toContain(KIT_MARKDOWN_SHIM);
+    expect(inputs).toContain("src/components/studio/StudioDetail.tsx");
+    expect(inputs).toContain("src/components/studio/StudioForm.tsx");
+    expect(inputs).toContain(KIT_PICKER_SHIM);
     expect(inputs).toContain("src/lib/studio/screenRuntime.ts");
     expect(inputs.some((p) => p.includes("lucide-react"))).toBe(false);
     expect(inputs).not.toContain("src/lib/icons.tsx");
     expect(inputs.some((p) => p.includes("preact"))).toBe(false);
     const { brotliCompressSync, constants } = await import("node:zlib");
     const br = brotliCompressSync(Buffer.from(js), { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
-    expect(br).toBeLessThan(400_000);
+    expect(br, `runtime.js is ${br} bytes with brotli`).toBeLessThan(400_000);
     expect(css).toContain(frameAliasCss());
     expect(version).toMatch(/^[0-9a-f]{16}$/);
     const box: Record<string, unknown> = {};
     box.globalThis = box;
-    box.window = box;
+    // The frame has a document, and this box has none. The browser build of the
+    // entity decoder of `react-markdown` makes one element when it loads. So the
+    // box gives that one call. `window.document` stays absent, so `react-dom`
+    // does not probe a DOM.
+    box.window = {};
+    box.document = { createElement: () => ({}) };
     vm.runInNewContext(js, box);
     const rt = box.__ccScreen as { react: string; modules: Record<string, unknown>; mount: unknown };
     expect(rt.react).toBe(PKG.dependencies.react);
@@ -390,13 +415,19 @@ describe("the runtime asset of a screen (L1a D3)", () => {
 
   it("names each icon that the kit draws by itself, so the parent sends its SVG", async () => {
     const literal = kitIconLiterals(await kitClosure(ROOT));
-    expect([...literal].sort()).toEqual([...KIT_ICON_NAMES].sort());
+    // `StudioDetail` draws tag and person pills. `EntityPill` names their icons in
+    // a table by kind, which the scan does not read. An agent is a kind of person.
+    const pills = [ENTITY_ICONS.tag, ENTITY_ICONS.agent] as string[];
+    // A select of `StudioForm` picks its arrow with `arrowFor`, which the scan does not read.
+    const arrows = [arrowFor("", ""), arrowFor("a", "")];
+    expect([...new Set([...literal, ...pills, ...arrows])].sort()).toEqual([...KIT_ICON_NAMES].sort());
   }, 60_000);
 });
 
-// L1a D5. Mutation: drop the preventDefault of `openThroughParent` -> the first case fails.
+// L1a D5 and L1b D7. Mutations: drop the preventDefault of `openThroughParent`, or
+// call `cc.nav.open` from it again -> the first case fails.
 describe("a kit link never moves the frame", () => {
-  it("stops the click and asks the parent, unless a listener stopped it first", () => {
+  it("stops the click and calls no nav method, unless a listener stopped it first", () => {
     const opened: string[] = [];
     const g = globalThis as unknown as { window?: unknown };
     const before = g.window;
@@ -405,12 +436,38 @@ describe("a kit link never moves the frame", () => {
       let stopped = false;
       openThroughParent({ defaultPrevented: false, preventDefault: () => { stopped = true; } }, "/crm");
       expect(stopped).toBe(true);
-      expect(opened).toEqual(["/crm"]);
+      expect(opened).toEqual([]);
       openThroughParent({ defaultPrevented: true, preventDefault: () => { throw new Error("not again"); } }, "/x");
-      expect(opened).toEqual(["/crm"]);
+      expect(opened).toEqual([]);
     } finally {
       g.window = before;
     }
+  });
+});
+
+// STU-L1c D2 (done-when 2). The door of the frame writes through `cc.door.run` only, and the
+// frame names no request id. Mutation: let `run` refuse again (the L1a READS_ONLY) -> this case fails.
+describe("the door of the frame writes through cc.door.run (STU-L1c D2)", () => {
+  it("maps run to cc.door.run with the action and the args, and a refusal to its reason", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const runs: unknown[][] = [];
+    let answer: () => Promise<unknown> = async () => ({ ok: true, data: { record: { id: "r1" } }, status: 200, extra: 1 });
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = { cc: { door: { read: async () => [], run: (...a: unknown[]) => { runs.push(a); return answer(); } } } };
+    try {
+      const door = frameDoor();
+      expect(await door.run("object:visit.create", { data: { site: "A" } })).toEqual({ ok: true, data: { record: { id: "r1" } } });
+      expect(runs).toEqual([["object:visit.create", { data: { site: "A" } }]]);
+      answer = async () => { throw Object.assign(new Error("The door refused the call."), { code: "door_refused", reason: "The member declined this change." }); };
+      expect(await door.run("object:visit.delete", { id: "a" })).toEqual({ ok: false, message: "The member declined this change." });
+      answer = async () => { throw Object.assign(new Error("Try again in a few seconds."), { code: "runtime_busy" }); };
+      expect(await door.run("object:visit.delete", { id: "a" })).toEqual({ ok: false, message: "Try again in a few seconds." });
+    } finally {
+      g.window = before;
+    }
+    const src = readFileSync(path.join(__dirname, "screenRuntime.ts"), "utf8");
+    expect(src).not.toMatch(/request_id|ask=1/);
   });
 });
 

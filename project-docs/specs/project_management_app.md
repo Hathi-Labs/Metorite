@@ -811,6 +811,44 @@ invariant against a real Postgres (R8).
 halves matter. A correct `own` block that the client declines to draw is the
 same defect one layer up.
 
+**The portfolio adds one row for each project** (AH-2, task 5129, built
+2026-12-04, not merged). `GET /projects/summary` keeps each key it had, and
+adds `project_rows` for the Projects Home (`navigation_shell.md` §4.6.7).
+The rows obey these counting rules:
+
+1. **Which projects.** Each project at level `project` in the forest of the
+   route, with its status. Its count covers its subtree, and it equals
+   `GET /projects/nodes/{id}/summary` of that project. The forest leaves out
+   each personal, sealed and archived node. A task that the task clause
+   admits in such a node counts nowhere.
+2. **A project under a hidden parent.** A member can see a project through
+   a grant on that project alone. Such a project gets a row with `space_id`
+   null. One batched read (`tree._GENERATIONS_SQL`) gives its true level. A
+   subproject under a hidden parent gets no row. A node with an archived
+   node above it gets no row. The old keys do not change: `children`, the
+   totals and `projects` stay as they were.
+3. **The counts.** `tasks`, `overdue`, `due_next_7d` and `by_category` come
+   from the one grouped read of the route (`tree.portfolio_counts_sql`).
+   `overdue` is the rule of `due_day.overdue_sql`. `due_next_7d` is open work
+   due from the reader's today to six days later, the rule of
+   `analytics.load_sql`.
+4. **The health.** `latest_update` holds `health` and `posted_at` of the
+   newest live update, from one read (`rollup.latest_update_heads`). The key
+   is absent when the project has no live update, or while
+   `PROJECTS_UPDATES_ORGS` leaves the org out. The body and the author never
+   leave this read.
+
+The chat tool `project_summary` names, for the portfolio, the projects with
+overdue tasks or a latest update at risk or off track. It says "among the
+projects listed", because the rows hold only what the member can open. Fence:
+`tests/unit/test_projects_summary_r8.py` (R8).
+
+**AH-3 (task 5130) adds `home_totals`** to the same route, additively. It
+holds `projects_active`, `overdue` and `due_next_7d`, over the tasks of the
+old totals plus the tasks under a project row with `space_id` null. The old
+`overdue` key does not change. Fence: `TestTheHomeTotals` in
+`tests/unit/test_projects_summary_r8.py` (R8).
+
 **Space Settings** changes the name, the icon and the icon colour. Open it
 with a right-click on the space. `pm_projects.icon` holds a themed icon
 NAME, and `pm_projects.icon_slot` holds a slot from 1 to 8 on the

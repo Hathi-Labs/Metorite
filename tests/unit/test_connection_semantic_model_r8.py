@@ -193,7 +193,7 @@ def test_1_the_table_has_its_columns_force_rls_and_one_approved_index(db) -> Non
             "WHERE oid = 'connection_semantic_models'::regclass")).first()
         policy = c.execute(text(
             "SELECT qual, with_check FROM pg_policies "
-            "WHERE tablename = 'connection_semantic_models'")).first()
+            "WHERE policyname <> 'r8_owner_parity' AND tablename = 'connection_semantic_models'")).first()
         index = c.execute(text(
             "SELECT indexdef FROM pg_indexes "
             "WHERE indexname = 'connection_semantic_models_one_approved'")).scalar()
@@ -662,7 +662,7 @@ async def test_11_a_profiler_draft_saves_through_the_writer(db, monkeypatch) -> 
         async with tenant_session(db.org_a) as s:
             await mcp_approvals.upsert(
                 s, server=name, tool="vouchers", member="admin@example.test",
-                text_hash=mcp_actions.tool_text_hash(mcp_tools.clean_tools([tool]).tools[0]))
+                text_hash=mcp_actions.tool_text_hash_v2(mcp_tools.clean_tools([tool]).tools[0]))
         out = await profiler.profile(db.org_a, cid, lister=_lister, caller=_caller)
     assert out.outcome == profiler.SAVED, out
     assert out.version == 1 and out.calls == 1
@@ -774,7 +774,7 @@ async def test_12_a_profiler_draft_with_ai_items_saves_through_the_writer(
         async with tenant_session(db.org_a) as s:
             await mcp_approvals.upsert(
                 s, server=name, tool="vouchers", member="admin@example.test",
-                text_hash=mcp_actions.tool_text_hash(mcp_tools.clean_tools([tool]).tools[0]))
+                text_hash=mcp_actions.tool_text_hash_v2(mcp_tools.clean_tools([tool]).tools[0]))
         out = await profiler.profile(db.org_a, cid, lister=_lister, caller=_caller)
     assert out.outcome == profiler.SAVED, out
     assert out.decide == "done" and out.requests == 1 and len(calls) == 1

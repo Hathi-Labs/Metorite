@@ -10,8 +10,15 @@
  * moves focus to the first. A submit that passes goes through `door.run`
  * once (`lib/studio/formModel.ts`). A refusal of the server shows under its
  * field. Controls are the house ones in `components/ui/`.
+ *
+ * STU-L4b-2: the kit of a custom screen exports this file too. The record picker comes from
+ * `formPicker.ts`, which the kit build swaps. There a relation is read-only, and the form
+ * submits itself, because the sandbox of the frame blocks a native submission. In the frame a
+ * save goes through `cc.door.run` (STU-L1c): the parent asks the member on a card, and nothing
+ * is saved before Approve. While the save waits, the form shows `WAITING_SENTENCE`, and a second
+ * press sends nothing and clears nothing. The app form keeps its behaviour.
  */
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
@@ -26,9 +33,14 @@ import {
 } from "@/lib/studio/blocks";
 import { MAX_CODED_CHARS, MAX_QR_CHARS, ratingRange } from "@/lib/studio/fieldCheck";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+// The kit build of a custom screen swaps this module (`frameBuild.ts`, STU-L4b-2).
 import {
-  type PickTarget, type RelationTargets, draftIds, idsDraft, pickTarget, pickerOf,
-} from "@/lib/studio/relationPick";
+  NATIVE_SUBMIT, RELATIONS_READ_ONLY, SAVE_WAITS_FOR_APPROVAL, pickTarget, pickerOf,
+} from "@/components/studio/formPicker";
+import { WAITING_SENTENCE } from "@/lib/studio/doorWords";
+import { draftIds, idsDraft } from "@/lib/studio/relationDraft";
+// Types only: the build erases them, so the frame bundle holds no part of the app picker.
+import type { PickTarget, RelationTargets } from "@/lib/studio/relationPick";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import {
   type Drafts, type LogicFormSpec, type LogicState, type StoredLinks, addRow, afterLogicSend, afterSend, blurProblem,
@@ -37,6 +49,19 @@ import {
 } from "@/lib/studio/formModel";
 
 type Parts = Record<string, string>;
+
+/**
+ * The line under the button: a saved note, or a refusal with no field. `waiting` is the line of a
+ * save that waits for the member to approve a card (STU-L1c). Only the frame form sets it.
+ */
+export interface FormStatus {
+  ok: boolean;
+  text: string;
+  waiting?: boolean;
+}
+
+/** STU-L1c. The line of a frame save that waits for the card of the member. It is not a save. */
+const WAITING_STATUS: FormStatus = { ok: true, waiting: true, text: WAITING_SENTENCE };
 
 interface ControlProps {
   field: FieldSpec;
@@ -287,8 +312,31 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
   );
 }
 
+/**
+ * STU-L4b-2. A relation in the frame of a custom screen. No picker works there, and nobody
+ * types an id. So the form shows the name of each stored link as text, with no input and no
+ * button. A field with no stored link shows a dash. The element takes the focus, so a submit
+ * that fails on this field still moves there.
+ *
+ * It shows the draft, because the draft is what a save sends. A new `initial` does not change
+ * the draft, so the stored links of `initial` can differ from it. A name shows only when `names`
+ * holds the same id (`relationText`). Fence: `kitFormPicker.test.ts`.
+ */
+function ReadOnlyRelation({ field, draft, id, errorId, onBlur, names }: ControlProps) {
+  const ids = draftIds(String(draft ?? ""));
+  const words = ids.map((rid) => relationText(field, rid, names)).join(", ") || "—";
+  return (
+    <div id={id} role="group" tabIndex={-1} onBlur={onBlur} data-linked-record="" data-read-only=""
+      aria-label={`${labelOf(field)}: ${words}`} aria-describedby={errorId}
+      className="cc-link min-w-0 break-words rounded-md bg-muted px-2 py-1.5 text-xs text-foreground">
+      {words}
+    </div>
+  );
+}
+
 function Control(props: ControlProps) {
   const { field, draft, id, errorId, onChange, onBlur, links, pick } = props;
+  if (RELATIONS_READ_ONLY && field.type === "relation") return <ReadOnlyRelation {...props} />;
   const target = pick ? pickTarget(field, pick.targets, pick.declared) : null;
   if (pick && target) return <PickedControl {...props} door={pick.door} target={target} />;
   const bad = errorId ? { "aria-invalid": true as const, "aria-describedby": errorId } : {};
@@ -421,7 +469,7 @@ export interface FormViewProps {
   submitLabel?: string;
   submitting?: boolean;
   /** The line under the button: a saved note, or a refusal with no field. */
-  status?: { ok: boolean; text: string } | null;
+  status?: FormStatus | null;
   /**
    * WFC-4a-2b-1. A control beside the label of each field, such as the remove
    * button of a field that a workflow step changes. Absent: the label stands
@@ -481,7 +529,9 @@ function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, na
   const errorId = message ? errId : undefined;
   // A picked relation names its records and needs no hint (REL-R3, REL-R4b-2, REL-R4c-3). A named
   // link has no id to type. A field of many links that no picker serves says how to add one.
-  const hint = pick && pickTarget(f, pick.targets, pick.declared) ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
+  // A read-only relation (STU-L4b-2) has no box, so it takes no hint about an id.
+  const hint = (RELATIONS_READ_ONLY && f.type === "relation") || (pick && pickTarget(f, pick.targets, pick.declared))
+    ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
     : splitLinks(String(draft), linked.known).kept.length > 0 ? undefined : hintOf(f);
   const label = (
     <label htmlFor={id} className="block text-xs font-medium text-foreground">
@@ -508,16 +558,53 @@ function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, na
   );
 }
 
+/**
+ * The submit events of a `<form>`. With no native submit (STU-L4b-2), Enter in a box of the form
+ * submits, as the browser does it. A box in a portal, such as the search of a select, is not in
+ * the form element, so its Enter stays its own. The Enter that commits an IME text submits
+ * nothing: `isComposing`, or the key code 229 on a browser that does not set it (`recordNav.ts`).
+ */
+function formEvents(onSubmit: () => void) {
+  return {
+    onSubmit: (e: { preventDefault: () => void }) => { e.preventDefault(); onSubmit(); },
+    onKeyDown: NATIVE_SUBMIT ? undefined : (e: KeyboardEvent<HTMLFormElement>) => {
+      if (e.key !== "Enter" || e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+      const box = e.target;
+      if (!(box instanceof HTMLInputElement) || !e.currentTarget.contains(box)) return;
+      e.preventDefault();
+      onSubmit();
+    },
+  };
+}
+
+/**
+ * STU-L4b-2. The fields of a form in the frame of a custom screen. While a save waits for the card
+ * of the member (up to 300 s), `locked` disables each control in it: the boxes, the selects, the
+ * ticks and the line buttons. The answer of the card writes back the drafts of the press, so an
+ * edit in that time would be lost or not saved. The app form has no wait, so it draws no fieldset
+ * and its markup does not change. Fence: `kitFormPicker.test.ts` and `e2e/studio-kit-frame.spec.ts`.
+ */
+function FieldsLock({ locked, children }: { locked: boolean; children: ReactNode }) {
+  if (!SAVE_WAITS_FOR_APPROVAL) return <>{children}</>;
+  return (
+    <fieldset disabled={locked} aria-busy={locked || undefined} data-fields-lock=""
+      className="m-0 min-w-0 space-y-3 border-0 p-0">
+      {children}
+    </fieldset>
+  );
+}
+
 /** The submit button and the line beside it. Both forms draw it. */
-function SubmitRow({ submitLabel, submitting, status }: {
-  submitLabel: string; submitting: boolean; status?: { ok: boolean; text: string } | null;
+function SubmitRow({ submitLabel, submitting, status, onSubmit }: {
+  submitLabel: string; submitting: boolean; status?: FormStatus | null; onSubmit: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <Button type="submit" variant="primary" size="md" loading={submitting}>{submitLabel}</Button>
+      <Button type={NATIVE_SUBMIT ? "submit" : "button"} onClick={NATIVE_SUBMIT ? undefined : onSubmit}
+        variant="primary" size="md" loading={submitting}>{submitLabel}</Button>
       {status && (
         <span role={status.ok ? "status" : "alert"}
-          className={`text-xs ${status.ok ? "text-success" : "text-destructive"}`}>
+          className={`text-xs ${status.waiting ? "text-muted-foreground" : status.ok ? "text-success" : "text-destructive"}`}>
           {status.text}
         </span>
       )}
@@ -531,16 +618,17 @@ export function FormView({
   links, names, pick, onDraft, onBlur, onSubmit,
 }: FormViewProps) {
   return (
-    <form noValidate aria-label={title ?? "Record form"} className="space-y-3"
-      onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+    <form noValidate aria-label={title ?? "Record form"} className="space-y-3" {...formEvents(onSubmit)}>
       {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
-      {fields.map((f) => (
-        <FieldRow key={f.key} field={f} draft={drafts[f.key]} id={controlId(formId, f.key)}
-          errId={errorIdOf(formId, f.key)} message={errors[f.key]} fieldAction={fieldAction}
-          linked={f.type === "relation" ? links?.[f.key] : undefined} names={names} pick={pick}
-          onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
-      ))}
-      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} />
+      <FieldsLock locked={submitting}>
+        {fields.map((f) => (
+          <FieldRow key={f.key} field={f} draft={drafts[f.key]} id={controlId(formId, f.key)}
+            errId={errorIdOf(formId, f.key)} message={errors[f.key]} fieldAction={fieldAction}
+            linked={f.type === "relation" ? links?.[f.key] : undefined} names={names} pick={pick}
+            onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
+        ))}
+      </FieldsLock>
+      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} onSubmit={onSubmit} />
     </form>
   );
 }
@@ -554,6 +642,11 @@ export interface StudioFormProps {
   initial?: Record<string, unknown>;
   /** Sent with the record, as `{ id }` for an update. */
   extraArgs?: Record<string, unknown>;
+  /**
+   * STU-E3-2a. The id of the form view that draws this form. The submit sends it, so the gateway can
+   * check the call against the view. A dialog has no view, so it passes none.
+   */
+  view?: string;
   title?: string;
   submitLabel?: string;
   /** The names of the linked records of the stored record (REL-R2). */
@@ -576,14 +669,15 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, initial, extraArgs, title, submitLabel, names, targets, declared, savedMessage = "Saved", onSaved,
+  fields, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
+  onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
   const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(fields, initial));
   const [opened] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [status, setStatus] = useState<FormStatus | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // The ref blocks a second press before the state commits (M3).
   const busy = useRef(false);
@@ -605,6 +699,10 @@ export function StudioForm({
     });
 
   const submit = async () => {
+    // STU-L1c. In the frame a save can wait 300 s for the card of the member. A second Enter or
+    // click in that time sends nothing, and it keeps the errors, the waiting line and the busy
+    // button. `sendRecord` would only answer `busy`, after this code had cleared them.
+    if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
     const check = checkForm(fields, drafts, initial);
     if (!check.ok) {
       setErrors(check.errors);
@@ -613,9 +711,9 @@ export function StudioForm({
       return;
     }
     setErrors({});
-    setStatus(null);
+    setStatus(SAVE_WAITS_FOR_APPROVAL ? WAITING_STATUS : null);
     setSubmitting(true);
-    const out = await sendRecord(door, action, check.value, busy, extraArgs);
+    const out = await sendRecord(door, action, check.value, busy, extraArgs, view ? { view } : undefined);
     setSubmitting(false);
     if (out.kind === "busy") return;
     const next = afterSend(fields, drafts, out, { savedMessage, reset: initial === undefined });
@@ -634,6 +732,9 @@ export function StudioForm({
       submitLabel={submitLabel} submitting={submitting} status={status}
       links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets, declared } : undefined}
       onDraft={(key, d) => {
+        // STU-L4b-2. The fields are locked while a frame save waits. A control that the lock
+        // missed still changes nothing, so the screen never shows an edit that the save drops.
+        if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.
         if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
@@ -673,47 +774,48 @@ export function LogicFormView({
 }: LogicFormViewProps) {
   const lines = spec.lines;
   return (
-    <form noValidate aria-label={title ?? "Form"} className="space-y-3"
-      onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+    <form noValidate aria-label={title ?? "Form"} className="space-y-3" {...formEvents(onSubmit)}>
       {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
-      {shownFields(spec, state.drafts, state.drafts).map((f) => (
-        <FieldRow key={f.key} field={f} draft={state.drafts[f.key]} id={controlId(formId, f.key)}
-          errId={errorIdOf(formId, f.key)} message={errors[f.key]} pick={pick}
-          onDraft={(d) => onInput(f.key, d)} onBlur={() => onBlur(f.key)} />
-      ))}
-      {lines ? (
-        <fieldset className="min-w-0 space-y-2" data-lines={lines.key}>
-          <legend className="text-xs font-medium text-foreground">{lines.label}</legend>
-          {state.rows.map((row, i) => (
-            <div key={row.id} role="group" aria-label={`${lines.label}, line ${i + 1}`} data-line={i}
-              className="min-w-0 space-y-3 rounded-md border border-border p-3">
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">Line {i + 1}</span>
-                {state.rows.length > 1 ? (
-                  <Button type="button" variant="ghost" size="icon-xs" icon="X"
-                    aria-label={`Remove line ${i + 1}`} onClick={() => onRemoveRow(i)} />
-                ) : null}
+      <FieldsLock locked={submitting}>
+        {shownFields(spec, state.drafts, state.drafts).map((f) => (
+          <FieldRow key={f.key} field={f} draft={state.drafts[f.key]} id={controlId(formId, f.key)}
+            errId={errorIdOf(formId, f.key)} message={errors[f.key]} pick={pick}
+            onDraft={(d) => onInput(f.key, d)} onBlur={() => onBlur(f.key)} />
+        ))}
+        {lines ? (
+          <fieldset className="min-w-0 space-y-2" data-lines={lines.key}>
+            <legend className="text-xs font-medium text-foreground">{lines.label}</legend>
+            {state.rows.map((row, i) => (
+              <div key={row.id} role="group" aria-label={`${lines.label}, line ${i + 1}`} data-line={i}
+                className="min-w-0 space-y-3 rounded-md border border-border p-3">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">Line {i + 1}</span>
+                  {state.rows.length > 1 ? (
+                    <Button type="button" variant="ghost" size="icon-xs" icon="X"
+                      aria-label={`Remove line ${i + 1}`} onClick={() => onRemoveRow(i)} />
+                  ) : null}
+                </div>
+                {shownFields(lines, row.drafts, state.drafts).map((f) => {
+                  const k = rowFieldKey(lines.key, i, f.key);
+                  return (
+                    <FieldRow key={f.key} field={f} draft={row.drafts[f.key]} id={controlId(formId, k)}
+                      errId={errorIdOf(formId, k)} message={errors[k]} pick={pick}
+                      onDraft={(d) => onRow(i, f.key, d)} onBlur={() => onRowBlur(i, f.key)} />
+                  );
+                })}
               </div>
-              {shownFields(lines, row.drafts, state.drafts).map((f) => {
-                const k = rowFieldKey(lines.key, i, f.key);
-                return (
-                  <FieldRow key={f.key} field={f} draft={row.drafts[f.key]} id={controlId(formId, k)}
-                    errId={errorIdOf(formId, k)} message={errors[k]} pick={pick}
-                    onDraft={(d) => onRow(i, f.key, d)} onBlur={() => onRowBlur(i, f.key)} />
-                );
-              })}
+            ))}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="button" variant="secondary" size="sm" icon="Plus"
+                disabled={state.rows.length >= lines.max} onClick={onAddRow}>
+                Add line
+              </Button>
+              <span className="text-xs text-muted-foreground">{state.rows.length} of {lines.max} lines</span>
             </div>
-          ))}
-          <div className="flex flex-wrap items-center gap-3">
-            <Button type="button" variant="secondary" size="sm" icon="Plus"
-              disabled={state.rows.length >= lines.max} onClick={onAddRow}>
-              Add line
-            </Button>
-            <span className="text-xs text-muted-foreground">{state.rows.length} of {lines.max} lines</span>
-          </div>
-        </fieldset>
-      ) : null}
-      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} />
+          </fieldset>
+        ) : null}
+      </FieldsLock>
+      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} onSubmit={onSubmit} />
     </form>
   );
 }
@@ -723,6 +825,8 @@ export interface StudioLogicFormProps {
   door: StudioDataDoor;
   /** The id of the declared logic action that the form submits to. */
   action: string;
+  /** STU-E3-2a. The id of the form view that draws this form. The submit sends it. */
+  view?: string;
   title?: string;
   submitLabel?: string;
   /** REL-R3. The objects of the app that a relation input picks from. */
@@ -738,7 +842,7 @@ export interface StudioLogicFormProps {
  * 503. A success or an edit makes a new key. A refusal shows the `message` of the door.
  */
 export function StudioLogicForm({
-  spec, door, action, title, submitLabel, targets, declared, savedMessage = "Sent", onSaved,
+  spec, door, action, view, title, submitLabel, targets, declared, savedMessage = "Sent", onSaved,
 }: StudioLogicFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
@@ -784,7 +888,7 @@ export function StudioLogicForm({
     setStatus(null);
     setSubmitting(true);
     const sentKey = state.key;
-    const out = await sendArgs(door, action, check.body, busy);
+    const out = await sendArgs(door, action, check.body, busy, view ? { view } : undefined);
     setSubmitting(false);
     if (out.kind === "busy") return;
     const current = latest.current;

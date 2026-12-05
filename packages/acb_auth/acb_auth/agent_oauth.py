@@ -958,15 +958,30 @@ BOX_MACHINES_MAX = 500
 
 #: The closed kinds of a limit. ``subscription`` is a usage or rate limit of
 #: the coding subscription. ``api_credits`` is an empty API balance or a
-#: reached API spend limit (rule 2).
-BOX_LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits")
+#: reached API spend limit (rule 2). FLEET-3 (task 5083, D252) adds
+#: ``signed_out``: the Claude login of the machine expired, or the Metorite
+#: MCP sign-in of a lane broke. It has no reset time.
+BOX_LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits", "signed_out")
 #: The wire word of a paused run for each kind (``paused_limit``, rule 4).
 BOX_LIMIT_PAUSE_WORDS: Mapping[str, str] = MappingProxyType({
-    "subscription": "usage_limit", "api_credits": "credits_out"})
+    "subscription": "usage_limit", "api_credits": "credits_out",
+    "signed_out": "signed_out"})
+#: FLEET-3. The order of the wire words when more than one kind matches one
+#: run: the first word wins (``limit_pause.paused_limit_sql``).
+BOX_LIMIT_PAUSE_ORDER: tuple[str, ...] = ("credits_out", "signed_out", "usage_limit")
+#: FLEET-3. The closed sign-ins of a ``signed_out`` item (``sign_in``): the
+#: Claude login of the machine, and the Metorite MCP sign-in of a lane.
+BOX_LIMIT_SIGN_INS: tuple[str, ...] = ("claude", "metorite")
+#: The kind that alone takes the optional key ``sign_in``.
+BOX_LIMIT_SIGNED_OUT = "signed_out"
 #: The keys of one limit item. ``kind``, ``since`` and ``lanes`` are needed.
-BOX_LIMIT_KEYS: tuple[str, ...] = ("kind", "since", "resets_at", "account_masked", "lanes")
-#: At most this many items, each with a distinct kind.
-BOX_LIMITS_MAX = 2
+#: ``sign_in`` (FLEET-3) is optional, and only a ``signed_out`` item holds
+#: it: a sorted list of distinct values of :data:`BOX_LIMIT_SIGN_INS`.
+BOX_LIMIT_KEYS: tuple[str, ...] = (
+    "kind", "since", "resets_at", "account_masked", "lanes", "sign_in")
+#: At most this many items, each with a distinct kind. FLEET-3 raised it
+#: from 2 to 3 with the third kind (migration ``agent_box_health_limits``).
+BOX_LIMITS_MAX = 3
 #: At most this many lanes in one item, each of 1 to this many characters.
 #: A lane takes the rule of ``host_label`` (:func:`box_text_refused`).
 BOX_LIMIT_LANES_MAX = 32
@@ -1070,6 +1085,23 @@ def playbook_allowed(organization_id: object) -> bool:
     if org is None:
         return False
     orgs = _parse_orgs(str(get_settings().playbook_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+def fleet_playbook_allowed(organization_id: object) -> bool:
+    """True when BOTH ``playbook_orgs`` and ``fleet_playbook_orgs`` allow
+    *organization_id*.
+
+    FLEET-10a (``orchestration_playbook.md`` §6f). The ONE reader of
+    ``fleet_playbook_orgs``. It keeps the fleet page and the prompt
+    ``run_my_fleet`` dark, also for an organization that has the playbook. The
+    default is empty. It reads the settings at each call. The caller passes the
+    organization of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None or not playbook_allowed(org):
+        return False
+    orgs = _parse_orgs(str(get_settings().fleet_playbook_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -2314,6 +2346,7 @@ __all__ = [
     "door_serves",
     "effective_scopes",
     "enabled",
+    "fleet_playbook_allowed",
     "granted_scope",
     "image_upload_allowed",
     "is_allowed_redirect_uri",

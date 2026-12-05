@@ -334,6 +334,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                      "show me the screen files of my studio app"),
     "studio_file_save": ("fix the screen code of my studio app",
                          "write a custom screen for the scanner"),
+    # WS-STU G16c-1 (task 4902): the compile result of the screens, in the same pack.
+    "studio_check_screen": ("does the custom screen of my studio app compile",
+                            "check the screen code of my studio app"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -570,6 +573,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "settings_set_org_appearance": ("set the default look of the company to light mode",),
     "settings_set_logo_style": ("show the logo in dark mode on a plate",),
     "settings_remove_logo": ("remove the logo of our company",),
+    # PAR-14 (task 5117): the deletes of the assistant profile.
+    "profile_delete": ("forget everything about me", "delete my chat summaries"),
     # SW-31c (task 1531): the agent guidance of Settings, Agents.
     "agent_guidance": ("show the agent guidance of the Website project",
                        "what are the rules for agents in Marketing?"),

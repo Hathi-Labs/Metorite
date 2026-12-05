@@ -22,6 +22,8 @@ const CARD_FILES = [
   "components/RollupCard.tsx",
   "components/ToolCardShell.tsx",
   "components/genUITemplates.tsx",
+  "components/genui/DataGrid.tsx",
+  "components/genui/templateFrame.tsx",
   "components/MessageBubble.tsx",
   "components/email/EmailToolCards.tsx",
   "components/projects/ProjectToolCards.tsx",

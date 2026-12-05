@@ -1431,7 +1431,7 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
     # LIMIT-1b (§3.12.20): the paused word of each run, only while
     # AGENT_LIMIT_ALERTS_ORGS holds the org, so a flag-off wire is unchanged.
     limits_on = bool(ids) and limit_pause.limits_on()
-    paused = await limit_pause.paused_of(db, ids) if limits_on else {}
+    paused = await limit_pause.paused_marks(db, ids) if limits_on else {}
     if ids:
         for found in (await db.execute(text(_OPEN_ELICITATIONS_SQL), {"ids": ids})).fetchall():
             questions[str(found.run_id)] = _activity_out(found)
@@ -1545,9 +1545,11 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             # SW-43. Only with the flag on, so a flag-off wire is unchanged.
             out[-1]["answer"] = answers.get(key)
         if limits_on:
-            # LIMIT-1b: `usage_limit`, `credits_out` or null. Display data
+            # LIMIT-1b: `usage_limit`, `credits_out`, `signed_out` or null. Display data
             # only: no gate, holder rule or visibility helper reads it.
-            out[-1]["paused_limit"] = paused.get(key)
+            # FLEET-4: `paused_resets_at` is the future reset of a
+            # subscription limit, or null.
+            out[-1]["paused_limit"], out[-1]["paused_resets_at"] = paused.get(key, (None, None))
     return out
 
 
@@ -4125,6 +4127,12 @@ NO_REVIEW: dict[str, Any] = {
     "review_verdict": None, "review_round": None, "review_pr": None,
 }
 
+#: FLEET-9. The binds of a child with no switch record: a sub-agent, a job of
+#: another kind, and a switch job that reports no record.
+NO_SWITCH: dict[str, Any] = {
+    "switch_box": None, "switch_from": None, "switch_to": None, "switch_test": None,
+}
+
 #: SW-39. The one writer of a child run. No task, no app, no lease and no
 #: session key: a child shows only under its parent. SW-114: the key of
 #: :func:`child_key`. A conflict on the key writes nothing and returns no id.
@@ -4144,7 +4152,8 @@ _INSERT_CHILD_SQL = (
     " status, started_by, started_at, ended_at, last_activity_at, last_agent_activity_at,"
     " idempotency_key, session_key, agent_label, agent_host, agent_model,"
     " agent_host_kind, job_kind, external_link,"
-    " review_verdict, review_round, review_pr) "
+    " review_verdict, review_round, review_pr,"
+    " switch_box, switch_from, switch_to, switch_test) "
     "SELECT CAST(NULL AS uuid), CAST(NULL AS text), 'child', CAST(:parent AS uuid),"
     "       CAST(:me AS text), CAST(:cid AS uuid), CAST(:via AS text),"
     "       CAST(:status AS text), CAST(:via AS text), CAST(:started AS timestamptz),"
@@ -4154,7 +4163,9 @@ _INSERT_CHILD_SQL = (
     "       CAST(:host AS text), CAST(:model AS text), CAST(:kind AS text),"
     "       CAST(:job_kind AS text), CAST(:link AS text),"
     "       CAST(:review_verdict AS text), CAST(:review_round AS integer),"
-    "       CAST(:review_pr AS text) "
+    "       CAST(:review_pr AS text),"
+    "       CAST(:switch_box AS text), CAST(:switch_from AS text),"
+    "       CAST(:switch_to AS text), CAST(:switch_test AS text) "
     f"{OWN_CONNECTION_LIVE_SQL}"
     "ON CONFLICT DO NOTHING RETURNING id"
 )
@@ -4162,18 +4173,21 @@ _INSERT_CHILD_SQL = (
 
 def _child_binds(*, status: str, ts: Any, job_kind: str | None = None,
                  link: str | None = None,
-                 review: dict[str, Any] | None = None) -> dict[str, Any]:
+                 review: dict[str, Any] | None = None,
+                 switch: dict[str, Any] | None = None) -> dict[str, Any]:
     """SW-116. The binds of :data:`_INSERT_CHILD_SQL` that tell a sub-agent
     from a job. A sub-agent starts ``in_progress``, with no job kind and no
     link. A job starts in the status of its first report: a queued job has
     no start time yet, and a final one has its end time. SF-10: *review* is
-    the record of :func:`review_record`, or ``None``."""
+    the record of :func:`review_record`, or ``None``. FLEET-9: *switch* is
+    the record of :func:`switch_record`, or ``None``."""
     return {
         "status": status,
         "started": None if status == "created" else ts,
         "ended": ts if status in TERMINAL_STATUSES else None,
         "job_kind": job_kind, "link": link,
         **(review or NO_REVIEW),
+        **(switch or NO_SWITCH),
     }
 
 
@@ -4548,9 +4562,12 @@ async def list_child_runs(
 
 # ── External jobs (WS-MCP SW-116, agent_coordination.md §3.12.11) ───────────
 
-#: SW-116. The five kinds of a job. The CHECK ``pm_agent_runs_job_kind_check``
-#: of the migration holds the same list, and the edge holds a copy.
-JOB_KINDS: tuple[str, ...] = ("github_action", "ci_local", "merge_queue", "release", "review")
+#: SW-116. The kinds of a job. The CHECK ``pm_agent_runs_job_kind_check_v2``
+#: of the migration holds the same list, and the edge holds a copy. FLEET-9
+#: (task 5090) adds ``account_switch``: the record of a switch of the account
+#: of a machine (``agent_coordination.md`` §3.14 rule F7).
+JOB_KINDS: tuple[str, ...] = (
+    "github_action", "ci_local", "merge_queue", "release", "review", "account_switch")
 #: SW-116. The four states that a lane reports, in their order.
 JOB_STATES: tuple[str, ...] = ("queued", "running", "passed", "failed")
 #: SW-116. The run status that each state writes. ``passed`` and ``failed``
@@ -4582,7 +4599,8 @@ JOB_ID_PATTERN = CHILD_AGENT_ID_PATTERN
 #: SW-116. The longest link, as the CHECK of migration 267 holds it.
 JOB_LINK_MAX = 2_048
 
-JobKind = Literal["github_action", "ci_local", "merge_queue", "release", "review"]
+JobKind = Literal[
+    "github_action", "ci_local", "merge_queue", "release", "review", "account_switch"]
 JobState = Literal["queued", "running", "passed", "failed"]
 
 # ── The review-round record (WS-SF SF-10, software_factory.md §5.3) ─────────
@@ -4613,6 +4631,43 @@ REVIEW_PR_REFUSED = "pr must be owner/repo#N, such as acme/app#12."
 REVIEW_KIND_REFUSED = (
     "That job_id is a job of another kind. Report a review under its own job_id.")
 
+# ── The switch record (FLEET-9, agent_coordination.md §3.14 rules F4, F7) ──
+
+#: FLEET-9. The job kind of a switch of the account of a machine.
+SWITCH_KIND = "account_switch"
+#: FLEET-9. The results of the test call after a switch (rule F6). The CHECK
+#: ``pm_agent_runs_switch_test_check`` holds the same words, and the edge
+#: holds a copy.
+SWITCH_TESTS: tuple[str, ...] = ("passed", "failed", "not_run")
+SwitchTest = Literal["passed", "failed", "not_run"]
+#: FLEET-9. A masked name: ``agent_oauth.BOX_ACCOUNT_MASKED_PATTERN``. The
+#: CHECKs ``pm_agent_runs_switch_from_check`` and ``_to_check`` hold the same
+#: pattern, anchored. A pin test holds the two equal.
+SWITCH_ACCOUNT_RE = re.compile(agent_oauth.BOX_ACCOUNT_MASKED_PATTERN)
+#: FLEET-9. The longest masked name that the pattern takes: one character,
+#: ``***@`` and a domain of 253. The body model caps the input with it.
+SWITCH_ACCOUNT_MAX = 258
+#: FLEET-9. The body model caps ``box`` here. :func:`switch_record` holds the
+#: real rule of the label (``agent_oauth.BOX_HOST_LABEL_MAX``) with its own
+#: 422 text.
+SWITCH_BOX_INPUT_MAX = 200
+#: FLEET-9. The 422 texts of a switch record. The edge maps each one by its
+#: text.
+SWITCH_FIELDS_REFUSED = (
+    "box, to_account and test come together, only with kind account_switch and a"
+    " state of passed or failed. from_account comes only with them.")
+SWITCH_BOX_REFUSED = (
+    "box must be the label of the machine: 1 to 60 characters, with no @ and no"
+    " control or format character.")
+SWITCH_ACCOUNT_REFUSED = (
+    "from_account and to_account must be masked names, such as a***@example.com.")
+SWITCH_STATE_REFUSED = "state passed needs test passed."
+SWITCH_NAME_REFUSED = "The name of an account switch must not hold @."
+#: A link path is free text, so a switch job takes no link (F7).
+SWITCH_LINK_REFUSED = "An account switch takes no link."
+SWITCH_KIND_REFUSED = (
+    "That job_id is a job of another kind. Report a switch under its own job_id.")
+
 
 class JobIn(BaseModel):
     """``POST /projects/agent-runs/{run_id}/jobs`` (SW-116, §3.12.11). One
@@ -4624,7 +4679,11 @@ class JobIn(BaseModel):
     the signed context, never from this body (R5).
 
     SF-10: ``verdict``, ``round`` and ``pr`` are the review record. They are
-    optional, and :func:`review_record` holds their rules."""
+    optional, and :func:`review_record` holds their rules.
+
+    FLEET-9: ``box``, ``from_account``, ``to_account`` and ``test`` are the
+    switch record. They are optional, and :func:`switch_record` holds their
+    rules."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -4636,6 +4695,10 @@ class JobIn(BaseModel):
     verdict: ReviewVerdict | None = None
     round: int | None = Field(default=None, strict=True, ge=1, le=REVIEW_ROUND_MAX)
     pr: str | None = Field(default=None, max_length=REVIEW_PR_MAX)
+    box: str | None = Field(default=None, max_length=SWITCH_BOX_INPUT_MAX)
+    from_account: str | None = Field(default=None, max_length=SWITCH_ACCOUNT_MAX)
+    to_account: str | None = Field(default=None, max_length=SWITCH_ACCOUNT_MAX)
+    test: SwitchTest | None = None
 
 
 def review_record(payload: JobIn) -> dict[str, Any] | None:
@@ -4664,6 +4727,44 @@ def review_record(payload: JobIn) -> dict[str, Any] | None:
     if not ref.isascii() or re.fullmatch(REVIEW_PR_PATTERN, key) is None:
         raise HTTPException(status_code=422, detail=REVIEW_PR_REFUSED)
     return {"review_verdict": verdict, "review_round": number, "review_pr": key}
+
+
+def switch_record(payload: JobIn) -> dict[str, Any] | None:
+    """FLEET-9 (``agent_coordination.md`` §3.14 rules F4 and F7). The binds of
+    the switch record of one report, or ``None`` when it sends none of the
+    four fields. A report with no record still works (R6). Nothing guesses a
+    field from a name, a link or a comment.
+
+    ``box``, ``to_account`` and ``test`` come together, only with kind
+    ``account_switch`` and a final state. ``from_account`` is optional, and
+    it comes only with them. Else 422 :data:`SWITCH_FIELDS_REFUSED`. The
+    state ``passed`` needs the test ``passed``, else 422
+    :data:`SWITCH_STATE_REFUSED`. ``box`` takes the rule of a lane: 1 to
+    ``BOX_HOST_LABEL_MAX`` characters with no ``@`` and no control or format
+    character, else 422 :data:`SWITCH_BOX_REFUSED`. Each account must be a
+    masked name, never a full address or a token, else 422
+    :data:`SWITCH_ACCOUNT_REFUSED` (rule F4). The box is stored with no outer
+    white space, and :func:`box_health.list_agent_machines` matches it to the
+    label of the machine."""
+    box, source, target, test = (
+        payload.box, payload.from_account, payload.to_account, payload.test)
+    if box is None and source is None and target is None and test is None:
+        return None
+    if (box is None or target is None or test is None or payload.kind != SWITCH_KIND
+            or payload.state not in ("passed", "failed")):
+        raise HTTPException(status_code=422, detail=SWITCH_FIELDS_REFUSED)
+    if payload.state == "passed" and test != "passed":
+        raise HTTPException(status_code=422, detail=SWITCH_STATE_REFUSED)
+    label = box.strip()
+    if (not label or len(label) > agent_oauth.BOX_HOST_LABEL_MAX
+            or agent_oauth.box_lane_refused(label)):
+        raise HTTPException(status_code=422, detail=SWITCH_BOX_REFUSED)
+    # ``fullmatch`` refuses a trailing newline, and the pattern is ASCII only.
+    for account in (source, target):
+        if account is not None and SWITCH_ACCOUNT_RE.fullmatch(account) is None:
+            raise HTTPException(status_code=422, detail=SWITCH_ACCOUNT_REFUSED)
+    return {"switch_box": label, "switch_from": source, "switch_to": target,
+            "switch_test": test}
 
 
 def job_key(parent_id: str, job_id: str) -> str:
@@ -4731,7 +4832,12 @@ _MOVE_JOB_SQL = (
     # takes only an open row. So an ended job never gains or changes one.
     " review_verdict = CAST(:review_verdict AS text),"
     " review_round = CAST(:review_round AS integer),"
-    " review_pr = CAST(:review_pr AS text)"
+    " review_pr = CAST(:review_pr AS text),"
+    # FLEET-9: the switch record, under the same rule as the review record.
+    " switch_box = CAST(:switch_box AS text),"
+    " switch_from = CAST(:switch_from AS text),"
+    " switch_to = CAST(:switch_to AS text),"
+    " switch_test = CAST(:switch_test AS text)"
     f"{OWN_CONNECTION_LIVE_SQL}"
     "  AND kind = 'child' AND job_kind IS NOT NULL"
     "   AND parent_run_id = CAST(:rid AS uuid)"
@@ -4779,7 +4885,14 @@ async def report_job(
     (:func:`review_record`): one job for each verdict. A move that carries a
     record onto a job of another kind is 422 :data:`REVIEW_KIND_REFUSED`. A
     report after the end changes nothing, so a job never gains or changes a
-    record once it ended."""
+    record once it ended.
+
+    FLEET-9: a final report of an ``account_switch`` job may carry the switch
+    record (:func:`switch_record`) under the same rules. The name of a switch
+    job holds no ``@`` (422 :data:`SWITCH_NAME_REFUSED`), so no address
+    reaches the row through the name. A switch job takes no link (422
+    :data:`SWITCH_LINK_REFUSED`). A switch writes one child row and
+    nothing else: no gate, holder rule or slot reads it."""
     if not _child_writes_on(user):
         raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
     if getattr(user, "agent", None) is None:
@@ -4793,8 +4906,13 @@ async def report_job(
     label = clean_agent_label(payload.name)
     if label is None:
         raise HTTPException(status_code=422, detail="name names the job.")
+    if payload.kind == SWITCH_KIND and "@" in payload.name:
+        raise HTTPException(status_code=422, detail=SWITCH_NAME_REFUSED)
+    if payload.kind == SWITCH_KIND and payload.link:
+        raise HTTPException(status_code=422, detail=SWITCH_LINK_REFUSED)
     link = clean_job_link(payload.link)
     review = review_record(payload)
+    switch = switch_record(payload)
     key = job_key(parent_id, payload.job_id)
     status = JOB_STATUS[payload.state]
     async with _tenant_session() as db:
@@ -4808,6 +4926,10 @@ async def report_job(
             # SF-10: a move ignores ``kind``, so check the kind that is stored.
             if review is not None and old.job_kind != "review":
                 raise HTTPException(status_code=422, detail=REVIEW_KIND_REFUSED)
+            if switch is not None and old.job_kind != SWITCH_KIND:
+                raise HTTPException(status_code=422, detail=SWITCH_KIND_REFUSED)
+            if link is not None and old.job_kind == SWITCH_KIND:
+                raise HTTPException(status_code=422, detail=SWITCH_LINK_REFUSED)
             response.status_code = 200
             lower = _lower_statuses(status)
             moved = None
@@ -4818,6 +4940,7 @@ async def report_job(
                     "status": status, "ts": ts, "link": link, "lower": lower,
                     "ended": ts if status in TERMINAL_STATUSES else None,
                     "own": _agent_connection(user), **(review or NO_REVIEW),
+                    **(switch or NO_SWITCH),
                 })).fetchone()
                 if moved is None:
                     # Task 5008: the move was not forward, or the connection
@@ -4841,7 +4964,7 @@ async def report_job(
             "via": parent.client_via, "ts": ts, "key": key, "label": label,
             **_place_binds(None),
             **_child_binds(status=status, ts=ts, job_kind=payload.kind, link=link,
-                           review=review),
+                           review=review, switch=switch),
         })).fetchone()
         if made is None:
             # Task 5005: as for a sub-agent, a dead connection is the 401.

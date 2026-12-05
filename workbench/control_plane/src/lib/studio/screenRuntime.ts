@@ -14,7 +14,9 @@
  *    draws in `#root`, inside an error boundary, with a door over `window.cc`.
  *
  * The door of the frame reads through `cc.door.read`, so each read goes through
- * the broker of the parent, as the viewer (D4). It writes nothing: `run` refuses.
+ * the broker of the parent, as the viewer (D4). STU-L1c D2: `run` goes through
+ * `cc.door.run`. The parent asks the member on a card, and the frame gets the
+ * answer of the write after Approve, or a refusal. The frame never writes direct.
  * This file runs only in the frame. No page of the app imports it.
  * Fence: `frameRuntime.test.ts` and `e2e/studio-custom-screen.spec.ts`.
  */
@@ -28,12 +30,29 @@ import { ToastProvider } from "@/components/ui/Toast";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 
 interface ScreenSdk {
-  door: { read(source: StudioSource): Promise<unknown> };
-  nav: { open(href: string): Promise<unknown> };
+  door: {
+    read(source: StudioSource): Promise<unknown>;
+    run(action: string, args?: Record<string, unknown>): Promise<unknown>;
+  };
 }
 
-/** The sentence of a write from a screen. A screen of L1a reads only. */
-const READS_ONLY = "A screen reads records. It cannot change them.";
+/** The words of a refused change, from the error of the SDK: the reason of the door, or the code sentence. */
+function refusedWords(err: unknown): string {
+  const e = err as { reason?: unknown; message?: unknown } | null;
+  if (e && typeof e.reason === "string" && e.reason) return e.reason;
+  if (e && typeof e.message === "string" && e.message) return e.message;
+  return "The change did not run.";
+}
+
+/** The answer of a spend, as an `ActionResult`. A screen reads `ok`, `message` and `data` only. */
+function resultOf(answer: unknown): ActionResult {
+  const a = answer && typeof answer === "object" ? (answer as Record<string, unknown>) : {};
+  return {
+    ok: a.ok === true,
+    ...(typeof a.message === "string" ? { message: a.message } : {}),
+    ...("data" in a ? { data: a.data } : {}),
+  };
+}
 
 function sdk(): ScreenSdk {
   const cc = (window as unknown as { cc?: ScreenSdk }).cc;
@@ -50,8 +69,12 @@ export function frameDoor(): StudioDataDoor {
       if (!Array.isArray(rows)) throw new Error("The door gave no rows.");
       return rows as Row[];
     },
-    async run(): Promise<ActionResult> {
-      return { ok: false, message: READS_ONLY };
+    async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
+      try {
+        return resultOf(await sdk().door.run(action, args));
+      } catch (err) {
+        return { ok: false, message: refusedWords(err) };
+      }
     },
   };
 }

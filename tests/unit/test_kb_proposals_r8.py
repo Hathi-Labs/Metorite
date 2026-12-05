@@ -655,7 +655,7 @@ def test_the_table_forces_row_level_security_and_the_migration_replays(ns) -> No
             "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
             "WHERE oid = 'kb_page_proposals'::regclass")).first()
         policies = c.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename = 'kb_page_proposals'")).scalar()
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'kb_page_proposals'")).scalar()
         indexes = c.execute(text(
             "SELECT count(*) FROM pg_indexes WHERE tablename = 'kb_page_proposals' "
             "AND indexname = 'idx_kb_page_proposals_pending'")).scalar()

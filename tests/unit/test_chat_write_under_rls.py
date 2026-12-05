@@ -47,6 +47,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
+from tests.unit.r8_roles import session_is_superuser
+
 # Resolved by name as fixtures, so ruff sees them as unused (F401) and the
 # test signatures as redefinitions (F811). The imports are load-bearing.
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -561,6 +563,16 @@ def test_a_function_that_cannot_see_through_rls_denies(graph_as_app):
     from gateway.rooms import resolve_room_access
 
     admin = graph_as_app.admin_engine
+    with admin.connect() as c:
+        if not session_is_superuser(c):
+            # Cloud SQL (AROH-1i 2c-c, task 5206): the function belongs to
+            # acb_definer, the admin holds that role with INHERIT FALSE, and
+            # the app role has no CREATE on the schema, so PG16 refuses both
+            # moves. A superuser platform still runs the case.
+            pytest.skip(
+                "moving chat_session_exists to the app role needs a superuser: "
+                "the admin does not inherit its owner, and the app role has no "
+                "CREATE on the schema")
     with admin.begin() as c:
         owner = c.execute(text(
             "SELECT pg_get_userbyid(proowner) FROM pg_proc "

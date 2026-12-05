@@ -677,7 +677,8 @@ def test_r8_app_grants_is_tenant_scoped(world) -> None:
         "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
         "WHERE oid = 'app_grants'::regclass"))
     policies = [r[0] for r in _admin(world, (
-        "SELECT polname FROM pg_policy WHERE polrelid = 'app_grants'::regclass"))]
+        "SELECT polname FROM pg_policy WHERE polrelid = 'app_grants'::regclass "
+        "AND polname <> 'r8_owner_parity'"))]
     assert (enabled, forced, policies) == (True, True, ["app_grants_tenant_isolation"])
 
     async def go() -> int:

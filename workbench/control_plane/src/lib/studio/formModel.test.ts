@@ -15,10 +15,11 @@ import { describe, expect, it } from "vitest";
 import type { ActionResult, StudioDataDoor } from "./dataDoor";
 import {
   addRow, afterLogicSend, checkLogicForm, editInput, editRow, initialLogicState, isShown, logicFormSpec, newFormKey,
-  removeRow, rowFieldKey, sendArgs, shownFields, type LogicState,
+  removeRow, rowFieldKey, sendArgs, sendRecord, shownFields, type LogicState,
 } from "./formModel";
 import type { ViewDef } from "./manifest";
 import { createRealDoor } from "./realDoor";
+import { mapView } from "./viewBlocks";
 
 const ITEM = "11111111-1111-4111-8111-111111111111";
 const HERE = "22222222-2222-4222-8222-222222222222";
@@ -60,12 +61,12 @@ function filled(kind: string, make = keys()): LogicState {
 
 /** A door that records each call and answers from a list. */
 function fakeDoor(answers: Array<ActionResult | Error>) {
-  const calls: Array<{ action: string; args: Record<string, unknown> | undefined }> = [];
+  const calls: Array<{ action: string; args: Record<string, unknown> | undefined; opts?: { view?: string } }> = [];
   const door: StudioDataDoor = {
     scope: "app:live",
     read: async () => [],
-    run: async (action, args) => {
-      calls.push({ action, args });
+    run: async (action, args, opts) => {
+      calls.push(opts === undefined ? { action, args } : { action, args, opts });
       const a = answers.shift() ?? { ok: true };
       if (a instanceof Error) throw a;
       return a;
@@ -263,5 +264,37 @@ describe("a refusal", () => {
     const next = afterLogicSend(spec, state, out, { savedMessage: "Sent" });
     expect(next.status).toEqual({ ok: false, text: message });
     expect(next.state.key).toBe("K");
+  });
+});
+
+// STU-E3-2a. A form view sends its view id with its submit. Mutation: drop `opts` in `sendArgs`, and
+// the first case turns red. Mutation: always pass an opts object, and the second case turns red.
+describe("the view id of a form submit", () => {
+  it("a form view sends its view id, for a record form and for a logic form", async () => {
+    const { door, calls } = fakeDoor([{ ok: true }, { ok: true }]);
+    await sendRecord(door, "object:visit.create", { site: "A" }, { current: false }, undefined, { view: "new_visit" });
+    await sendArgs(door, "post", { kind: "receipt", key: "K" }, { current: false }, { view: "post_form" });
+    expect(calls).toEqual([
+      { action: "object:visit.create", args: { data: { site: "A" } }, opts: { view: "new_visit" } },
+      { action: "post", args: { kind: "receipt", key: "K" }, opts: { view: "post_form" } },
+    ]);
+  });
+
+  it("a dialog with no view and a row action send no view id", async () => {
+    const { door, calls } = fakeDoor([{ ok: true }, { ok: true }, { ok: true }]);
+    await sendRecord(door, "object:visit.update", { site: "B" }, { current: false }, { id: "r1" });
+    await sendArgs(door, "close_visit", { id: "r1" }, { current: false });
+    await sendArgs(door, "close_visit", { id: "r1" }, { current: false }, {});
+    expect(calls.every((c) => !("opts" in c))).toBe(true);
+  });
+
+  it("the form block of a view carries the view id, so its form can send it", () => {
+    const actions = [{ id: "add", uses: "object:visit.create" }, { id: "post", uses: "logic:ops_post_stock" }];
+    const objects = [{ name: "visit", label: "Visit", fields: [{ key: "site", type: "text" }] }];
+    const ctx = { actions, objects, owner: true } as unknown as Parameters<typeof mapView>[1];
+    const record = mapView({ id: "new_visit", block: "form", object: "visit" } as ViewDef, ctx);
+    const logic = mapView({ id: "post_form", block: "form", submit: "post", ...VIEW } as ViewDef, ctx);
+    expect(record).toMatchObject({ kind: "form", view: "new_visit" });
+    expect(logic).toMatchObject({ kind: "form", view: "post_form" });
   });
 });

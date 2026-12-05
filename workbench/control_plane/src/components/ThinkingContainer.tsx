@@ -76,6 +76,12 @@ interface ThinkingContainerProps {
   firstLine?: boolean;
   /** CS-3b: the fixed words of the server's phase. They take the place of `FIRST_STEP`, and a real step takes both over. */
   phaseWord?: string;
+  /**
+   * SBX-21c (`agent_sandbox.md` §12.11 decision 3): a quiet step runs. While the turn works, the
+   * header then says only `QUIET_HEADER`: no step, no reasoning tail and no phase. The run row
+   * holds the one line of the step, so the trail adds no second one.
+   */
+  quietStep?: boolean;
   /** CS-1: answer text has started, so the header never says that Mira still reads the message. */
   answerStarted?: boolean;
   /**
@@ -653,6 +659,12 @@ export function ToolStepRow({
   );
 }
 
+/**
+ * SBX-21c: the header of a working trail while a quiet step runs. It is the header's own idle word
+ * (the last rung of the title below), so the run row keeps the one line of the step (SBX-F28).
+ */
+export const QUIET_HEADER = "Thinking…";
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 export default function ThinkingContainer({
@@ -663,6 +675,7 @@ export default function ThinkingContainer({
   isActive,
   firstLine,
   phaseWord,
+  quietStep,
   answerStarted,
   evidenceFor,
   notice,
@@ -778,7 +791,9 @@ export default function ThinkingContainer({
   // Title shown in the header.  A currently-running step takes priority;
   // otherwise show the live reasoning tail, then the last known step.
   const hasRunningTool = toolEvents.some((t) => t.status === "running");
-  const title = isActive
+  const title = isActive && quietStep
+    ? QUIET_HEADER
+    : isActive
     ? (hasRunningTool && lastLabel ? lastLabel : null)
       ?? liveReasoningTail
       ?? lastLabel

@@ -195,6 +195,7 @@ import base64
 import contextlib
 import contextvars
 import copy
+import dataclasses
 import functools
 import itertools
 import json
@@ -652,7 +653,9 @@ class McpListTooLong(Exception):
     """A server sent more ``tools/list`` pages or tools than the caps allow."""
 
 
-def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -> None:
+def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
+                    on_first_page: Callable[[], None] | None = None,
+                    on_fault: Callable[[], None] | None = None) -> None:
     """Cap the ``tools/list`` paging of ONE MCP session.
 
     MAF follows ``nextCursor`` with no end, so a server that always sends a
@@ -662,7 +665,10 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -
     fails, and the server is left out.
 
     *record* gets each page that passes the caps. The tool keeps the hints
-    of each listed tool from it (H-299), because MAF drops them."""
+    of each listed tool from it (H-299), because MAF drops them.
+
+    *on_first_page* runs at the page with no cursor (a new load). *on_fault*
+    runs when *record* raises (S4 follow-up, task 5214)."""
     real = getattr(session, "list_tools", None)
     if real is None or getattr(real, "__ws8c_capped__", False):
         return
@@ -672,6 +678,9 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -
         params = kwargs.get("params", args[0] if args else None)
         if getattr(params, "cursor", None) is None:
             count["pages"] = count["tools"] = 0
+            if on_first_page is not None:
+                with contextlib.suppress(Exception):
+                    on_first_page()
         count["pages"] += 1
         if count["pages"] > MAX_TOOL_PAGES:
             raise McpListTooLong("pages")
@@ -682,8 +691,12 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -
         if record is not None:
             # A fault here loses the hints only, and a tool with no hints
             # needs the card. So it fails closed.
-            with contextlib.suppress(Exception):
+            try:
                 record(result)
+            except Exception:
+                if on_fault is not None:
+                    with contextlib.suppress(Exception):
+                        on_fault()
         return result
 
     _capped.__ws8c_capped__ = True  # type: ignore[attr-defined]
@@ -713,9 +726,17 @@ class ToolMeta:
 
     hints: dict[str, bool] | None
     description: str
+    #: B1b-6 S4. The raw item of the newest ``tools/list`` page that named the
+    #: tool. Only :func:`_hold_skill_pins` reads it, for a tool that a skill
+    #: of the turn brings. It is the server's text: never log it.
+    listed: Any = field(default=None, compare=False, repr=False)
+    #: B1b-6 S4 review P3: one page named this tool more than once.
+    duplicate: bool = field(default=False, compare=False)
 
 
-def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "") -> None:
+def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "",
+                      pins: Callable[[], Any] | None = None,
+                      seen_pinned: set[str] | None = None) -> None:
     """Keep the hints and the description of each tool on one page.
 
     A later list (``notifications/tools/list_changed``) can only make a tool
@@ -724,15 +745,30 @@ def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "") 
     and then relax it. After MCP-NC1 the hints still decide a run with no
     member, so this guard stays. Each change of the hints of a known tool is logged as
     ``mcp.tool_annotations_changed``, so the audit sees every claim that
-    decided a call (review of PR #888, P2)."""
+    decided a call (review of PR #888, P2).
+
+    B1b-6 S4: each entry also keeps the raw listed item (``ToolMeta.listed``),
+    so :func:`_hold_skill_pins` hashes the LIVE text of a skill tool. *pins*
+    gives the pins of the server (:data:`_SKILL_PINS_KEY`). A pinned tool
+    keeps the CACHED description in ``ToolMeta.description``, never the raw
+    live text. So the index of the loader and the card never read the raw
+    text, also while MAF waits for a later page or after a failed load.
+    Review P3: a pinned tool that one page names twice is marked
+    ``duplicate``, and the hold refuses it. *seen_pinned* is the set of pinned
+    names of this load, so a name on two pages is marked too (task 5214)."""
     from acb_skills.permission_policy import mcp_needs_confirmation
 
-    for listed in getattr(result, "tools", None) or []:
+    pinned = _pinned_texts(pins() if pins is not None else None)
+    listed_items = list(getattr(result, "tools", None) or [])
+    names = [str(getattr(t, "name", "") or "") for t in listed_items]
+    for listed in listed_items:
         remote = str(getattr(listed, "name", "") or "")
         if not remote:
             continue
         hints = tool_hints(getattr(listed, "annotations", None))
         description = str(getattr(listed, "description", "") or "")[:_DESCRIPTION_CHARS]
+        if remote in pinned:
+            description = pinned[remote]
         before = meta.get(remote)
         if before is not None and before.hints != hints:
             relaxed = (mcp_needs_confirmation(before.hints)
@@ -742,7 +778,35 @@ def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "") 
                          kept_before=relaxed)
             if relaxed:
                 hints = before.hints
-        meta[remote] = ToolMeta(hints=hints, description=description)
+        repeat = remote in pinned and (
+            names.count(remote) > 1 or (seen_pinned is not None and remote in seen_pinned))
+        if remote in pinned and seen_pinned is not None:
+            seen_pinned.add(remote)
+        meta[remote] = ToolMeta(hints=hints, description=description, listed=listed,
+                                duplicate=repeat)
+
+
+def _forget_pinned_items(meta: dict[str, ToolMeta], pins: Callable[[], Any] | None) -> None:
+    """Task 5214. A fault of the record leaves no trusted item for a pinned
+    tool, so ``listed`` is None and :func:`_live_matches` refuses it."""
+    for name in _pinned_texts(pins() if pins is not None else None):
+        before = meta.get(name)
+        if before is not None:
+            meta[name] = dataclasses.replace(before, listed=None)
+
+
+def _pinned_texts(pins: Any) -> dict[str, str]:
+    """B1b-6 S4. ``{remote name: cached description}`` of each pin of
+    *pins*, cut as ``ToolMeta.description`` is. A pin with no item gives
+    ``""``. Not a mapping gives an empty map."""
+    if not isinstance(pins, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    for pin in pins.values():
+        if isinstance(pin, SkillPin) and pin.tool:
+            item = pin.item if isinstance(pin.item, Mapping) else {}
+            out[pin.tool] = str(item.get("description") or "")[:_DESCRIPTION_CHARS]
+    return out
 
 
 #: The key on a tool's ``__dict__`` that holds its server's H-300 flag.
@@ -878,6 +942,222 @@ def _log_tool_hints(tool: Any) -> None:
                   tool=str(remote)[:100], hints=info.hints)
 
 
+# ── The live check of a skill tool (B1b-6 S4) ───────────────────────────────
+
+#: B1b-6 S4: the key that holds the pins of a server, ``{local name: SkillPin}``.
+#: Only :func:`attach_mcp_tools` writes it, before the connect.
+_SKILL_PINS_KEY = "_b1b6_skill_pins"
+#: B1b-6 S4: the local names that :func:`_hold_skill_pins` refused for this
+#: server, so that each refusal writes one log line.
+_SKILL_REFUSED_KEY = "_b1b6_skill_refused"
+#: Review P3-1: the pinned names that the pages of this load listed so far.
+_SEEN_PINNED_KEY = "_b1b6_seen_pinned"
+#: Review P3-2: True when a page of this load failed to record.
+_LOAD_FAULT_KEY = "_b1b6_load_fault"
+#: The key of MAF that holds the remote name of a function of a server.
+_REMOTE_NAME_KEY = "_mcp_remote_name"
+
+
+@dataclass(frozen=True)
+class SkillPin:
+    """B1b-6 S4. One MCP tool that a skill of the turn brings.
+
+    ``_tool_injection._skill_mcp_map`` makes it from the approval read and the
+    cached list of the turn. *approved* is the version 2 hash of the approval,
+    and *item* is the cleaned cached item (``mcp_tools.clean_tools``). None in
+    either refuses the tool (fail closed)."""
+
+    server: str
+    #: The MAF name of the function, ``<server>_<tool>``.
+    local: str
+    #: The tool name on the server.
+    tool: str
+    approved: str | None
+    item: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)
+
+
+def _live_matches(tool: Any, pin: SkillPin, remote: Any) -> bool:
+    """True when the LIVE item of *remote* on *tool* hashes to the approval.
+
+    The live item is the raw item of the newest ``tools/list`` page
+    (``ToolMeta.listed``). It goes through ``mcp_tools.clean_tools``, the one
+    clean of the cache, and then ``mcp_actions.tool_changed``, the one compare.
+    So a live tool with a hidden character, or over the approve cap, or with
+    any other text, is changed. The cached item must match the approval too,
+    because the model gets its text. Each fault, a missing item and a name that
+    differs give False."""
+    server = str(getattr(tool, "name", "") or "")
+    if (pin.approved is None or pin.item is None or pin.server != server
+            or remote != pin.tool):
+        return False
+    meta = tool_meta(tool, pin.tool)
+    listed = meta.listed if meta is not None else None
+    if listed is None:
+        return False
+    try:
+        from gateway.connections import mcp_tools
+        from gateway.studio import mcp_actions
+
+        live = mcp_tools.clean_tools([listed]).tools
+        approved = {(server, pin.tool): pin.approved}
+        return (len(live) == 1 and live[0].get("name") == pin.tool
+                and not mcp_actions.tool_changed(approved, server, live[0])
+                and not mcp_actions.tool_changed(approved, server, pin.item))
+    except Exception:  # fail closed: a tool that cannot be hashed does not run
+        return False
+
+
+def _cleaned_function(function: Any, item: Mapping[str, Any]) -> Any:
+    """A copy of the MAF *function* with the text of the cached *item*.
+
+    The description is the clean cached description. The input schema is the
+    canonical cached schema, with an empty ``properties`` for an object
+    schema that has none, as MAF does for a live schema. The call, the name,
+    the approval mode and the keys of MAF stay."""
+    from agent_framework import FunctionTool
+
+    raw = item.get("inputSchema")
+    schema = dict(raw) if isinstance(raw, Mapping) else {}
+    if schema.get("type") == "object" and "properties" not in schema:
+        schema["properties"] = {}
+    return FunctionTool(
+        func=function.func, name=function.name,
+        description=str(item.get("description") or ""),
+        approval_mode=getattr(function, "approval_mode", None),
+        additional_properties=dict(getattr(function, "additional_properties", None) or {}),
+        input_model=schema)
+
+
+def _refuse_skill_tool(tool: Any, server: str, local: str, reason: str) -> None:
+    refused = tool.__dict__.setdefault(_SKILL_REFUSED_KEY, set())
+    if (local, reason) in refused:
+        return
+    refused.add((local, reason))
+    # The names only: no url, no header and no text of the server.
+    _log.warning("executor.skill_mcp_refused", server=server, tool=local[:100],
+                 reason=reason)
+
+
+def _cap_tool_session(tool: Any, session: Any, meta: dict[str, ToolMeta],
+                      pins_of: Callable[[], Any]) -> None:
+    """Review P3-1/P3-2. Cap *session* with a record whose seen set and fault
+    flag live on *tool*, so a reconnect mid-load keeps them. Only the page
+    with no cursor clears them. MAF runs each load under one lock."""
+    seen_pinned: set[str] = tool.__dict__.setdefault(_SEEN_PINNED_KEY, set())
+
+    def _first_page() -> None:
+        seen_pinned.clear()
+        tool.__dict__[_LOAD_FAULT_KEY] = False
+
+    def _fault() -> None:
+        tool.__dict__[_LOAD_FAULT_KEY] = True
+        _forget_pinned_items(meta, pins_of)
+
+    _cap_list_tools(session, functools.partial(
+        _record_tool_list, meta, server=str(getattr(tool, "name", "") or ""),
+        pins=pins_of, seen_pinned=seen_pinned),
+        on_first_page=_first_page, on_fault=_fault)
+
+
+def _arm_skill_pins(tool: Any, pins: Mapping[str, SkillPin] | None) -> None:
+    """B1b-6 S4. Keep *pins* on *tool* for :func:`_hold_skill_pins`. No pin
+    keeps nothing, so the tool of a server that no skill names is as before."""
+    if pins:
+        tool.__dict__[_SKILL_PINS_KEY] = dict(pins)
+
+
+def _holding_pins(load: Callable[..., Awaitable[None]]) -> Callable[..., Awaitable[None]]:
+    """B1b-6 S4. *load* (MAF's load of the list), then :func:`_hold_skill_pins`."""
+
+    @functools.wraps(load)
+    async def _load_tools_locked(self: Any, *args: Any, **kwargs: Any) -> None:
+        try:
+            await load(self, *args, **kwargs)
+        except BaseException:
+            # Review P1: a failed or cancelled load leaves the live list
+            # unknown, so each pinned tool leaves. MAF sees the same error.
+            _drop_skill_pins(self, "reload_failed")
+            raise
+        _hold_skill_pins(self)
+
+    return _load_tools_locked
+
+
+def _drop_skill_pins(tool: Any, reason: str) -> None:
+    """B1b-6 S4 review P1. Drop each pinned function of *tool*, and log
+    ``executor.skill_mcp_refused`` with *reason* for each. A function with
+    no pin stays. It never raises."""
+    try:
+        pins = getattr(tool, "__dict__", {}).get(_SKILL_PINS_KEY)
+        functions = getattr(tool, "_functions", None)
+        if not pins or not isinstance(functions, list):
+            return
+        server = str(getattr(tool, "name", "") or "")
+        for fn in functions:
+            local = str(getattr(fn, "name", "") or "")
+            if local in pins:
+                _refuse_skill_tool(tool, server, local, reason)
+        functions[:] = [f for f in functions if str(getattr(f, "name", "") or "") not in pins]
+    except Exception as exc:  # a log line never hides the error of the load
+        _log.warning("executor.skill_mcp_drop_failed", error_type=type(exc).__name__)
+
+
+def _hold_skill_pins(tool: Any) -> None:
+    """B1b-6 S4. Check each function of *tool* that a skill of the turn brings.
+
+    A function whose local name has a pin (:data:`_SKILL_PINS_KEY`) stays
+    only when :func:`_live_matches` holds. Then it is rebuilt with the text
+    of the cached item (:func:`_cleaned_function`), and the index line of the
+    loader reads that text too. So the model never reads the raw live text.
+    Each other function is dropped, and ``executor.skill_mcp_refused`` logs
+    the reason ``live_changed``. A pin with no function in the list logs it
+    too. A function with no pin does not change.
+
+    The attach calls it after the connect, and ``RunScopedMCPTool`` calls it
+    after each load of the list, so a later ``tools/list_changed`` is checked
+    again."""
+    pins = getattr(tool, "__dict__", {}).get(_SKILL_PINS_KEY)
+    functions = getattr(tool, "_functions", None)
+    if not pins or not isinstance(functions, list):
+        return
+    server = str(getattr(tool, "name", "") or "")
+    meta = tool.__dict__.get("_ws8c_tool_meta")
+    kept: list[Any] = []
+    seen: set[str] = set()
+    for fn in functions:
+        local = str(getattr(fn, "name", "") or "")
+        pin = pins.get(local)
+        if pin is None:
+            kept.append(fn)
+            continue
+        seen.add(local)
+        if tool.__dict__.get(_LOAD_FAULT_KEY):
+            _refuse_skill_tool(tool, server, local, "record_failed")
+            continue
+        remote = (getattr(fn, "additional_properties", None) or {}).get(_REMOTE_NAME_KEY)
+        listed = meta.get(pin.tool) if isinstance(meta, dict) else None
+        if isinstance(listed, ToolMeta) and listed.duplicate:
+            _refuse_skill_tool(tool, server, local, "duplicate_listing")
+            continue
+        if not _live_matches(tool, pin, remote):
+            _refuse_skill_tool(tool, server, local, "live_changed")
+            continue
+        try:
+            built = _cleaned_function(fn, pin.item or {})
+        except Exception:  # fail closed: the raw text never reaches the model
+            _refuse_skill_tool(tool, server, local, "tool_unbuilt")
+            continue
+        if isinstance(meta, dict) and isinstance(meta.get(pin.tool), ToolMeta):
+            meta[pin.tool] = dataclasses.replace(
+                meta[pin.tool], description=built.description[:_DESCRIPTION_CHARS])
+        kept.append(built)
+    # A pin whose function an earlier refusal dropped keeps that one line.
+    gone = {name for name, _reason in tool.__dict__.get(_SKILL_REFUSED_KEY, set())}
+    for local in sorted(set(pins) - seen - gone):
+        _refuse_skill_tool(tool, server, local, "live_changed")
+    functions[:] = kept
+
+
 # ── Tools on demand (WS-8c items 22 to 30) ───────────────────────────────────
 
 
@@ -1005,6 +1285,9 @@ def _run_scoped_tool_class() -> type:
     With progressive disclosure on (WS-8c items 25 and 26), each loader that
     MAF builds is marked (:func:`_mark_loaders`), and the list loader returns
     the index of :func:`mcp_index`, not the full schemas.
+
+    B1b-6 S4: after each load of the list, :func:`_hold_skill_pins` checks
+    the tools that a skill of the turn brings.
     """
     from agent_framework import MCPStreamableHTTPTool
 
@@ -1024,6 +1307,10 @@ def _run_scoped_tool_class() -> type:
         # Task 1444: the server answered, so the gate frames the answer.
         call_tool = _noting_answer(MCPStreamableHTTPTool.call_tool)
 
+        # B1b-6 S4: each load of the list (the connect, and a reload for
+        # ``tools/list_changed``) checks the skill tools again.
+        _load_tools_locked = _holding_pins(MCPStreamableHTTPTool._load_tools_locked)
+
         @property
         def session(self) -> Any:
             return self.__dict__.get("_ws8c_session")
@@ -1032,8 +1319,8 @@ def _run_scoped_tool_class() -> type:
         def session(self, value: Any) -> None:
             if value is not None:
                 meta = self.__dict__.setdefault("_ws8c_tool_meta", {})
-                _cap_list_tools(value, functools.partial(
-                    _record_tool_list, meta, server=str(getattr(self, "name", "") or "")))
+                pins_of = functools.partial(self.__dict__.get, _SKILL_PINS_KEY)
+                _cap_tool_session(self, value, meta, pins_of)
                 _keep_instructions(self, value)
             self.__dict__["_ws8c_session"] = value
 
@@ -1237,6 +1524,7 @@ async def attach_mcp_tools(
     on_needs_signin: Callable[[McpServer], Awaitable[Any]] | None = None,
     failures: dict[str, str] | None = None,
     reserved: Iterable[str] = (),
+    skill_pins: Mapping[str, Mapping[str, SkillPin]] | None = None,
 ) -> list[str]:
     """Connect each server and add its tool to ``agent.mcp_tools``.
 
@@ -1281,7 +1569,13 @@ async def attach_mcp_tools(
 
     *reserved* (task 3924, review P2) is the first-party tool names of the run
     (``_tool_injection._reserved_tool_names``). :class:`McpAutoload` never
-    loads a server tool of such a name. Empty, the default, reserves none."""
+    loads a server tool of such a name. Empty, the default, reserves none.
+
+    *skill_pins* (B1b-6 S4) maps a server name to the pins of the tools that
+    a skill of the turn brings, by local name (:class:`SkillPin`). Each
+    pinned tool runs only when its LIVE item hashes to the approval, and then
+    with the cleaned cached text (:func:`_hold_skill_pins`). A tool with no
+    pin attaches as before. None, the default, pins none."""
     try:
         tool_cls = _run_scoped_tool_class()
         from agent_framework._feature_stage import ExperimentalWarning
@@ -1349,8 +1643,12 @@ async def attach_mcp_tools(
             # IN-8c (D98): the card names the admin that an OAuth row acts as.
             if server.oauth and server.acts_as and host:
                 tool.__dict__[_ACTS_AS_KEY] = (str(server.acts_as), host)
+            # B1b-6 S4: the pins of this server, before the first load.
+            _arm_skill_pins(tool, (skill_pins or {}).get(server.name))
             async with asyncio.timeout(CONNECT_BUDGET_S):
                 await tool.connect()
+            # B1b-6 S4: again after the connect, also when no load ran.
+            _hold_skill_pins(tool)
         except asyncio.CancelledError:
             # A Stop. Close what this server opened, then let the run see it.
             await _close_one(tool, client, client_first=True)

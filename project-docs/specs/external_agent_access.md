@@ -2,7 +2,7 @@
 
 > **Dated 2026-11-11, Aroh (D143 and D204.11).** Aroh is not a separate app. Task 2611 removes the Aroh seat kind from the Console. Read the Aroh text in this spec (line 5, D-EA-11, EA-16) as history.
 
-**Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
+**Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). Updated 2026-12-04 (task 5120: the Claude Code command uses `--scope project` and a name for each organization, §17.1). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
 
 **MCP task 1095 is BUILT 2026-12-04 and not merged (branch `t1095-linked-email`). It needs no flag.** `get_task`, `get_task_context` and `set_task_status` return `linked_email`, and only the tick marks the email thread Done (owner choice A, §19.10a.4).
 
@@ -1817,6 +1817,7 @@ The owner asked how a headless box gets the script at all. The app now serves it
 - **The command holds no name and no token.** The server records the box name as the machine of each run (`agent_coordination.md` §3.12.3, rule 5 of §3.12.7), so the box sends no name.
 - **The brand.** The brand table has no MCP host. The app knows one MCP address, and it is Metorite's. So only the default brand has a connect script. Another brand gets 404 at the path, and its dialog shows no command. With an MCP host, its script uses the brand key as the MCP entry name, as the folder under `~/.config/` and in `<KEY>_BOX_TOKEN`. A customer of another brand never reads our name. Our own boxes keep the entry name `metorite`.
 - **No `claude` call gets the terminal** (found 2026-12-01 in the clean-container proof). With the terminal as its input, `claude mcp get` under `timeout` did nothing for 60 seconds. So the script of EA-19e could not pass its verify step with a pasted token. Each call now has `</dev/null`. `test_box_connect_on_a_terminal_with_the_real_client` is the fence. It skips where `claude` is not installed. `test_no_claude_call_of_a_replace_gets_the_terminal` holds the rule there.
+- **No message echoes a token (task 4832, BUILT 2026-12-05).** `say` and `die` send each message through `redact`, a builtin loop that masks each `mbt_` token shape. The value of `--url`, `--project`, `--home` or `--config-dir`, and each path made from it, can hold a token by mistake. The printed close-route line goes through `redact` too. The served script gets the same rule, because it is the same file. Fences: the `*_not_echoed` cases in `test_box_token_secret_rules.py` and `test_a_token_as_an_option_value_is_not_printed` in `test_box_connect_served.py`.
 - **macOS is not tested.** The script needs bash 4.1, GNU `mv` and `timeout`, and it says so.
 
 - **The dialog says when the box connects (BOX-ON-1).** The token panel polls the member's own list, `GET /api/agent-access/connections`, for the row of the new `connection_id`. It reads `last_used_at`. The edge stamps that field at each call with a live box token (`touch_box_use`). A new row has none, so the first call sets it. After that it moves at most once a minute. A call with a token makes no agent run, so the words promise none. A rotation keeps its old stamp, so the dialog takes the stamp of its first read as the reference. A call with the old token moves the stamp too. So only a new box and Rotate now (the old token is dead) read "Connected, seen just now". A plain Rotate reads "The box called the server" and says that the call can come from the old token. The poll runs every 5 seconds, one request at a time, makes no request in a hidden tab and ends after 10 minutes. It ends at the first connected answer and at unmount, and a 401, a 403 or a 404 ends it. It gets the `connection_id` and never the token. It adds no route and no server field. Its one timer is in `integrations/lib/boxSeen.ts`.
@@ -3461,6 +3462,16 @@ The connect card of EA-4b and `docs/external_agents_connect.md` show this table.
 | VS Code | Not tested yet | It may need Dynamic Client Registration. That is EA-2b, and EA-2b is not built |
 | Cursor | Not supported yet | The redirect rules refuse its `cursor://` redirect (§17, the Cursor decision) |
 
+**The Claude Code command, word for word (task 5120, 2026-12-04).** The name of the server is `<brand>-<org>`. `<brand>` is the brand key (`metorite` or `aroh`). `<org>` is the slug of the organization, in lower case, with only `a-z`, `0-9` and `-`. The slug has no length cap, so two organizations never share a name. An empty slug leaves the brand name alone.
+
+```
+claude mcp add --scope project --transport http metorite-hathi https://mcp.metorite.com/mcp
+```
+
+The command writes `.mcp.json` in the repo. That file holds only the server name and the address, and no token. Claude Code keeps the OAuth token in its own credential store, so the file is safe to commit. A member who connected another organization before can turn that server off for this project in `/mcp`.
+
+One function for each language owns the slug rule: `mcpOrgSlug` in `src/lib/brand.ts` and `org_slug` in `packages/acb_playbook/acb_playbook/kit_zip.py`. The kit zip takes the slug from the org record of the bound tenant, and never from the request. The Codex, Gemini and Copilot names stay the brand name.
+
 ## 18. Changelog
 
 - 2026-10-10 — First draft. Research record, design and slices. No code.
@@ -3879,6 +3890,7 @@ The connect card of EA-4b and `docs/external_agents_connect.md` show this table.
 - 2026-11-28 — MCP-2607 for task 4134. §5.3a pins the points of the 2026-07-28 revision, from the changelog, the transport page, the blog and SEP-2640. §12.5a replaces `Mcp-Session-Id` for that revision with a session header or a signed handle. The rows EA-3c-1 to EA-3c-6 (tasks 4155 to 4160) replace the one row EA-3c. No code.
 - 2026-11-29 — D239 amends D-EA-14 (task 4346, answer `d44d9e1d`). The person that an agent names in `for` of `ask_on_task` may answer, and "For me" lists the question for them with `why` `asked_you`. §6 and §12.8 say so. `waiting_on_me.md` AP-16 holds the build.
 - 2026-12-02 — The owner amends D-EA-14 point 4 (task 4828, answer `7d33be22`, SW-126). With `AGENT_QUESTIONS_ORGS` on, the `agent_question` bell goes only to the answer set that "For me" lists. A watcher gets no bell. §6 and §12.8 say so.
+- 2026-12-04 — Task 5120 (EA-KIT-SCOPE, owner). The Claude Code command is now `claude mcp add --scope project --transport http <brand>-<org> <url>`. It writes `.mcp.json` in the repo, so path casing cannot break it. `<org>` is the short slug of the organization, read from the org record. §17.1 holds the command.
 
 ## 19. One manifest, two doors: every app over the MCP (MCP-P0, D136)
 

@@ -577,8 +577,10 @@ class _Gateway:
 
         head = dict(headers or {})
         _Gateway.calls.append(("GET", url, head))
+        from urllib.parse import parse_qs, urlsplit
+
         member = head.get("X-User-Email", "")
-        app = url.split("?app=", 1)[1] if "?app=" in url else None
+        app = parse_qs(urlsplit(url).query).get("app", [None])[0]
         mine = [r for r in (_OWN_ROW, _OTHER_ROW) if _OWNERS[r["app"]] == member
                 and (app is None or r["app"] == app)]
         rows = mine if app is not None else [*_BASE_ROWS, *mine]
@@ -714,6 +716,8 @@ async def test_a_studio_build_session_reads_the_catalog_as_the_member(
         assert method == "GET" and "/studio/actions" in url, (method, url)
         assert head["X-User-Email"] == ENGINE_MEMBER
         assert "tool-gaps" not in url
+        # CE-4c-1: each read of the build session asks for own names only.
+        assert "names=own" in url and "modules=" not in url, url
 
 
 async def test_only_a_studio_build_gets_the_catalog_tools(engine: Any) -> None:  # noqa: F811
@@ -954,6 +958,10 @@ def _wrapper_findings(source: str) -> set[str]:
                     value = kw.get(key)
                     if not (isinstance(value, ast.Constant) and value.value is False):
                         found.add(f"{name} does not send {key}=False")
+                # CE-4c-1: the build session reads own names only.
+                own = kw.get("own_names")
+                if not (isinstance(own, ast.Constant) and own.value is True):
+                    found.add(f"{name} does not send own_names=True")
     return found
 
 
@@ -995,3 +1003,69 @@ def test_the_read_only_scans_can_fail() -> None:
         "for_skill=False, gaps=False", "for_skill=False, gaps=True")
     assert wrapper != _UTE_PY.read_text(encoding="utf-8")
     assert _wrapper_findings(wrapper) == {"studio_list_actions does not send gaps=False"}
+
+
+# ── CE-4c-1: the injection guard (task 5141) ───────────────────────────────
+
+
+def test_the_build_session_asks_for_own_names() -> None:
+    """CE-4c-1 done-when. The build session's call of ``studio_list_actions``
+    sends the constant ``own_names=True``. Mutation: send False, or drop it
+    -> red. The twin below shows that the scan can fail."""
+    source = _UTE_PY.read_text(encoding="utf-8")
+    assert "own_names=True" in source, "non-vacuity: the scan reads the call"
+    assert _wrapper_findings(source) == set()
+    for bad in (source.replace("own_names=True", "own_names=False"),
+                source.replace(", own_names=True", "")):
+        assert bad != source
+        assert _wrapper_findings(bad) == {
+            "studio_list_actions does not send own_names=True"}
+
+
+def _module_query_texts(source: str) -> list[str]:
+    """Each text constant of *source* that names ``modules=``, with no
+    docstring. An f-string part counts too."""
+    tree = ast.parse(source)
+    docs = {id(n.body[0].value) for n in ast.walk(tree)
+            if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and n.body and isinstance(n.body[0], ast.Expr)
+            and isinstance(n.body[0].value, ast.Constant)}
+    return [n.value for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and id(n) not in docs and "modules=" in n.value.lower()]
+
+
+def test_no_call_in_studio_tools_sends_modules_true() -> None:
+    """CE-4c-1 rule 4. No text of ``studio_tools`` builds ``modules=``, so no
+    chat read asks for the module rows. Mutation: let ``_read_catalog`` add
+    ``&modules=true`` -> red (the twin)."""
+    source = _STUDIO_TOOLS_PY.read_text(encoding="utf-8")
+    assert _module_query_texts(source) == []
+    bad = source.replace('params.append("names=own")', 'params.append("modules=true")')
+    assert bad != source, "non-vacuity: the twin edits the real query"
+    assert _module_query_texts(bad) == ["modules=true"]
+
+
+@pytest.mark.parametrize(("own", "app", "query"), [
+    (False, "", ""),
+    (True, "", "?names=own"),
+    (False, PKG, f"?app={PKG}"),
+    (True, PKG, f"?app={PKG}&names=own"),
+])
+async def test_read_catalog_sends_names_own_only_when_asked(
+        gateway: type[_Gateway], own: bool, app: str, query: str) -> None:
+    """CE-4c-1 rule 3. ``_read_catalog`` sends ``names=own`` only with
+    ``own_names`` true, and never ``modules=``. The default query does not
+    change. ``studio_list_actions`` passes the switch through."""
+    from acb_skills import studio_tools as st
+
+    with _as_member(ENGINE_MEMBER):
+        await st._read_catalog(app=app, own_names=own)
+    [(method, url, _head)] = gateway.calls
+    assert method == "GET" and url.endswith(f"/studio/actions{query}"), url
+    gateway.calls = []
+    with _as_member(ENGINE_MEMBER):
+        listed = await st.studio_list_actions(app=app, own_names=own)
+    assert listed["ok"] is True, listed
+    [(_m, url, _h)] = gateway.calls
+    assert url.endswith(f"/studio/actions{query}") and "modules=" not in url, url

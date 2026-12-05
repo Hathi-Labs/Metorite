@@ -50,17 +50,31 @@ approval, or with a text that hashes another way, gets ``changed: true``,
 and its row is class B whatever its hints say. So a new tool, and a tool
 that a server changed after the approval, never reads as class A. With no
 approvals (``None``, the read failed) every tool is changed (fail closed).
+
+**Hash version 2** (B1b-6 S2, :func:`tool_text_hash_v2`). The approved hash
+covers all the text that a model reads: the name, the title, the FULL
+cleaned description, the hints, and the canonical input and output schemas
+(:func:`canonical_schema`). An approval writes version 2 only, and
+``mcp_approvals.approved_hashes`` gives version 2 rows only. So a version 1
+row reads as changed, and nothing approves a tool again by itself. A tool
+over the approve cap (:func:`tool_too_large`) is always changed, and the
+approval refuses it. A tool with a hidden character in its title, its
+description, or a key or a string of a schema (:func:`tool_hidden_text`) is
+always changed too, and the approval refuses it. The clean drops the
+character, so the ``hidden_text`` flag joins the hash. :func:`tool_text_hash` stays as it was, for the rows of
+version 1 and for its pin.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Protocol
 
 from acb_common.studio_manifest import parse_uses
-from acb_skills.hidden_text import strip_hidden
+from acb_skills.hidden_text import find_hidden, strip_hidden
 from acb_skills.permission_policy import MCP_HINT_NAMES, mcp_needs_confirmation
 from acb_skills.skill_packs import action_tool
 
@@ -68,6 +82,22 @@ from acb_skills.skill_packs import action_tool
 MCP_SOURCE = "mcp"
 #: The longest description that a row holds. A longer one is cut.
 DESCRIPTION_CHARS = 1000
+
+#: B1b-6 S2. The longest clean description, and the longest clean title, that
+#: an admin may approve, in code points. ⚠️ An owner question is open on task
+#: 4269 for this cap. The owner may change it.
+APPROVE_DESCRIPTION_MAX = 8000
+#: B1b-6 S2. The most bytes of the canonical UTF-8 JSON of ONE schema that an
+#: admin may approve. ⚠️ The owner may change it (task 4269).
+APPROVE_SCHEMA_MAX_BYTES = 32 * 1024
+#: The deepest nesting of a schema that :func:`canonical_schema` reads.
+SCHEMA_MAX_DEPTH = 32
+#: The key of the marker of a schema over :data:`APPROVE_SCHEMA_MAX_BYTES`.
+SCHEMA_TOO_LARGE = "_too_large"
+#: The key of the marker of a schema with no canonical form: a key that is
+#: not text, two keys that clean to one text, a number that is not finite, a
+#: value that is not JSON, or a nesting deeper than :data:`SCHEMA_MAX_DEPTH`.
+SCHEMA_UNREADABLE = "_unreadable"
 
 
 class Server(Protocol):
@@ -116,20 +146,29 @@ def action_id(server: str, tool: str) -> str | None:
     return uses
 
 
-def _description(raw: Any) -> str:
-    return raw[:DESCRIPTION_CHARS] if isinstance(raw, str) else ""
+def clean_description_cut(raw: Any) -> tuple[str, bool]:
+    """The clean, capped description, and whether the page shows all of it.
+
+    ``strip_hidden`` runs before and after the cut, because a cut can leave
+    a joiner at the end of the text, where it is hidden. The rule of the flag
+    (fail closed): it means "the page does not show the whole text that the
+    hash covers". A catalog row shows ``raw[:DESCRIPTION_CHARS]``, so the flag
+    is True exactly when the raw text has more than ``DESCRIPTION_CHARS`` code
+    points. Hidden characters count, because the page cannot tell them from
+    visible text it never saw. A clean text that the cut dropped always
+    follows from that. Not a string gives ``("", False)``."""
+    if not isinstance(raw, str):
+        return "", False
+    return strip_hidden(strip_hidden(raw)[:DESCRIPTION_CHARS]), len(raw) > DESCRIPTION_CHARS
 
 
 def clean_description(raw: Any) -> str:
     """The description of a tool as clean, capped text: the ONE cleaning.
 
-    ``strip_hidden`` runs before and after the cut, because a cut can leave
-    a joiner at the end of the text, where it is hidden. The cache of
+    It is :func:`clean_description_cut` without the flag. The cache of
     ``connections.mcp_tools`` and :func:`tool_text_hash` both call it, so a
     cached description and a raw one hash the same."""
-    if not isinstance(raw, str):
-        return ""
-    return strip_hidden(strip_hidden(raw)[:DESCRIPTION_CHARS])
+    return clean_description_cut(raw)[0]
 
 
 def tool_text_hash(tool: Mapping[str, Any]) -> str:
@@ -152,16 +191,229 @@ def tool_text_hash(tool: Mapping[str, Any]) -> str:
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
+def approve_text(raw: Any) -> tuple[str | None, bool]:
+    """B1b-6 S2. The clean text of a title or a description, and whether it is
+    over :data:`APPROVE_DESCRIPTION_MAX`.
+
+    The text is ``strip_hidden`` of the WHOLE raw text, with no cut. A text
+    over the cap gives its first :data:`APPROVE_DESCRIPTION_MAX` clean code
+    points and True. The flag comes from the clean length BEFORE the cut, so
+    a second clean after the cut can never make a long text read as short.
+    Not a string gives ``(None, False)``."""
+    if not isinstance(raw, str):
+        return None, False
+    clean = strip_hidden(raw)
+    if len(clean) > APPROVE_DESCRIPTION_MAX:
+        return strip_hidden(clean[:APPROVE_DESCRIPTION_MAX]), True
+    return clean, False
+
+
+def _item_text(item: Mapping[str, Any], field: str) -> tuple[str | None, bool]:
+    """:func:`approve_text` of *field* of a raw or a cached item. The cache
+    keeps a text over the cap cut, with ``<field>_too_large`` set
+    (``mcp_tools.clean_tools``). So the cached item and its raw item give the
+    same text and the same flag."""
+    text, big = approve_text(item.get(field))
+    return text, big or item.get(f"{field}_too_large") is True
+
+
+class _Unreadable(ValueError):
+    """A schema value with no canonical form."""
+
+
+def _hidden(text: Any) -> bool:
+    """True when *text* holds a character that ``find_hidden`` finds."""
+    return isinstance(text, str) and bool(find_hidden(text))
+
+
+def _canon(value: Any, depth: int, seen: list[bool]) -> Any:
+    """The canonical form of *value*. ``seen[0]`` turns True when a string or a
+    key of *value* holds a hidden character (B1b-6 S2 review P1)."""
+    if depth > SCHEMA_MAX_DEPTH:
+        raise _Unreadable
+    if value is None or isinstance(value, bool | int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise _Unreadable
+        return value
+    if isinstance(value, str):
+        if _hidden(value):
+            seen[0] = True
+        return strip_hidden(value)
+    if isinstance(value, list | tuple):
+        return [_canon(v, depth + 1, seen) for v in value]
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for key, child in value.items():
+            if not isinstance(key, str):
+                raise _Unreadable
+            if _hidden(key):
+                seen[0] = True
+            clean = strip_hidden(key)
+            if clean in out:
+                raise _Unreadable
+            out[clean] = _canon(child, depth + 1, seen)
+        return dict(sorted(out.items()))
+    raise _Unreadable
+
+
+def _schema_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False)
+
+
+def _canonical(raw: Any) -> tuple[Any, bool]:
+    """:func:`canonical_schema` of *raw*, and whether the walk found a hidden
+    character in a string or a key. The walk order is fixed, so a raw schema
+    always gives the same flag."""
+    if raw is None:
+        return None, False
+    seen = [False]
+    try:
+        value = _canon(raw, 0, seen)
+    except (_Unreadable, RecursionError):
+        return {SCHEMA_UNREADABLE: True}, seen[0]
+    if len(_schema_json(value).encode("utf-8")) > APPROVE_SCHEMA_MAX_BYTES:
+        return {SCHEMA_TOO_LARGE: True}, seen[0]
+    return value, seen[0]
+
+
+def canonical_schema(raw: Any) -> Any:
+    """B1b-6 S2. The canonical form of ONE ``inputSchema`` or ``outputSchema``.
+
+    ``None`` stays ``None``. Each string, each key and each parameter
+    description goes through ``strip_hidden``. The keys of each object are
+    sorted, and each array keeps its order. A value with no canonical form
+    gives the marker ``{SCHEMA_UNREADABLE: True}``. A canonical form of more
+    than :data:`APPROVE_SCHEMA_MAX_BYTES` bytes of UTF-8 JSON gives the
+    marker ``{SCHEMA_TOO_LARGE: True}``. The form of a form is the same form.
+    The clean drops a hidden character, so :func:`cache_fields` and
+    :func:`tool_text_hash_v2` keep the ``hidden_text`` flag beside it."""
+    return _canonical(raw)[0]
+
+
+def _schema_marked(schema: Any) -> bool:
+    return isinstance(schema, Mapping) and (
+        schema.get(SCHEMA_TOO_LARGE) is True or schema.get(SCHEMA_UNREADABLE) is True)
+
+
+def cache_fields(*, title: Any, description: Any, input_schema: Any,
+                 output_schema: Any) -> dict[str, Any]:
+    """B1b-6 S2. The text fields of ONE cached tool, from the RAW fields.
+
+    ``title`` and ``description`` are :func:`approve_text`. ``inputSchema``
+    and ``outputSchema`` are :func:`canonical_schema`. A text over the cap
+    adds ``title_too_large`` or ``description_too_large``. Review P1: a
+    hidden character in the raw title, the raw description, or a key or a
+    string of a raw schema adds ``hidden_text``. The clean drops the
+    character, so the flag is the one trace of it, and the v2 hash covers it."""
+    title_text, title_big = approve_text(title)
+    text, text_big = approve_text(description)
+    inp, inp_hidden = _canonical(input_schema)
+    out, out_hidden = _canonical(output_schema)
+    fields: dict[str, Any] = {"title": title_text, "description": text or "",
+                              "inputSchema": inp, "outputSchema": out}
+    if title_big:
+        fields["title_too_large"] = True
+    if text_big:
+        fields["description_too_large"] = True
+    if _hidden(title) or _hidden(description) or inp_hidden or out_hidden:
+        fields["hidden_text"] = True
+    return fields
+
+
+class _View:
+    """What version 2 reads of ONE raw or cached item. Each schema is
+    canonical once (review P3)."""
+
+    __slots__ = ("description", "description_big", "hidden", "hints", "inp", "name",
+                 "out", "title", "title_big")
+
+    def __init__(self, tool: Any) -> None:
+        item: Mapping[str, Any] = tool if isinstance(tool, Mapping) else {}
+        name = item.get("name")
+        self.name = name if isinstance(name, str) else ""
+        self.hints = tool_hints(item.get("annotations")) or {}
+        self.title, self.title_big = _item_text(item, "title")
+        self.description, self.description_big = _item_text(item, "description")
+        self.inp, inp_hidden = _canonical(item.get("inputSchema"))
+        self.out, out_hidden = _canonical(item.get("outputSchema"))
+        # A cached item carries the flag. A raw item shows the character.
+        self.hidden = (item.get("hidden_text") is True or _hidden(item.get("title"))
+                       or _hidden(item.get("description")) or inp_hidden or out_hidden)
+
+    @property
+    def too_large(self) -> bool:
+        return (self.title_big or self.description_big
+                or _schema_marked(self.inp) or _schema_marked(self.out))
+
+    def hash(self) -> str:
+        text = json.dumps({
+            "v": 2,
+            "name": self.name,
+            "title": self.title,
+            "title_too_large": self.title_big,
+            "description": self.description or "",
+            "description_too_large": self.description_big,
+            "hidden_text": self.hidden,
+            "hints": {n: self.hints.get(n) for n in MCP_HINT_NAMES},
+            "input_schema": self.inp,
+            "output_schema": self.out,
+        }, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def tool_too_large(tool: Mapping[str, Any]) -> bool:
+    """B1b-6 S2. True when its clean title or description is over
+    :data:`APPROVE_DESCRIPTION_MAX`, or a schema is over
+    :data:`APPROVE_SCHEMA_MAX_BYTES` or has no canonical form. An admin may
+    not approve such a tool, and it is always changed (:func:`tool_changed`)."""
+    return _View(tool).too_large
+
+
+def tool_hidden_text(tool: Mapping[str, Any]) -> bool:
+    """B1b-6 S2 review P1. True when the title, the description, or a key or a
+    string of a schema of *tool* holds a hidden character, raw or flagged by
+    the cache. An admin may not approve such a tool, and it is always
+    changed (:func:`tool_changed`)."""
+    return _View(tool).hidden
+
+
+def tool_text_hash_v2(tool: Mapping[str, Any]) -> str:
+    """The SHA-256 hex of ALL the text of ONE tool that a model reads (B1b-6 S2).
+
+    The text is canonical JSON with sorted keys of: the version (2), the
+    name, the title or null, the FULL description after :func:`approve_text`
+    with its flag, the title flag, the ``hidden_text`` flag, each hint of
+    ``MCP_HINT_NAMES`` as a real boolean or null, and the input and output
+    schemas after :func:`canonical_schema`. The order of the keys of a server
+    never changes the hash. A hidden character sets ``hidden_text``, so it
+    changes the hash. The hash of a cached tool equals the hash of the same
+    raw tool."""
+    return _View(tool).hash()
+
+
+def _changed(approved: Mapping[tuple[str, str], str] | None, server: str,
+             view: _View) -> bool:
+    if approved is None or view.too_large or view.hidden:
+        return True
+    want = approved.get((server, view.name)) if view.name else None
+    return not isinstance(want, str) or want != view.hash()
+
+
 def tool_changed(approved: Mapping[tuple[str, str], str] | None, server: str,
                  tool: Mapping[str, Any]) -> bool:
     """True when *tool* of *server* has no approval in *approved*, or its text
     hashes another way. ``None`` (no approvals were read) is True for each
-    tool, so a failed read fails closed."""
-    if approved is None:
-        return True
-    name = tool.get("name")
-    want = approved.get((server, name)) if isinstance(name, str) else None
-    return not isinstance(want, str) or want != tool_text_hash(tool)
+    tool, so a failed read fails closed.
+
+    B1b-6 S2: *approved* holds the version 2 hashes only
+    (``mcp_approvals.approved_hashes``), and the compare is with
+    :func:`tool_text_hash_v2`. So a version 1 row reads as changed. A tool
+    that :func:`tool_too_large` or :func:`tool_hidden_text` names is always
+    changed."""
+    return _changed(approved, server, _View(tool))
 
 
 def skill_tool_map(ids: Iterable[str], tools: Mapping[str, Sequence[Mapping[str, Any]]], *,
@@ -256,10 +508,13 @@ def mcp_rows(servers: Iterable[Server],
             if uses is None:
                 continue
             hints = tool_hints(item.get("annotations"))
-            changed = tool_changed(approved, server.name, item)
+            # B1b-6 S2 review P3: one view, so each schema is canonical once.
+            view = _View(item)
+            changed = _changed(approved, server.name, view)
             # B1b-3 review: the hash that an admin sends back to approve
             # exactly the text that this row shows (compare and approve).
-            text_hash = tool_text_hash(item)
+            # B1b-6 S2: the hash of version 2, which an approval writes.
+            text_hash = view.hash()
             rows.append({
                 "id": uses,
                 "title": name,
@@ -267,8 +522,11 @@ def mcp_rows(servers: Iterable[Server],
                 # B1b-3: a changed tool is B, whatever its hints say.
                 "class": "B" if changed else mcp_tool_class(
                     hints, always_confirm=server.always_confirm),
-                "input_schema": None,
-                "output_schema": None,
+                # B1b-6 S3: the canonical schemas that the hash covers, so the
+                # admin reads what they approve. A marker names a schema that
+                # is too large or unreadable.
+                "input_schema": view.inp,
+                "output_schema": view.out,
                 "connection": f"{MCP_SOURCE}:{server.name}",
                 "app": None,
                 # The ONE map from an action to a chat tool. It gives None for
@@ -277,7 +535,16 @@ def mcp_rows(servers: Iterable[Server],
                 "tool": action_tool(uses),
                 "server": server.name,
                 "mcp_tool": name,
-                "description": _description(item.get("description")),
+                # B1b-6 S3: the FULL cleaned description that the hash covers
+                # (up to the approve cap), not the first 1,000 characters.
+                "description": view.description or "",
+                # B1b-6 S1, S3: True when the text shown is cut at the cap.
+                "description_cut": view.description_big,
+                # B1b-6 S3: the title of the tool (the row `title` is its name),
+                # and the two reasons that make a tool not approvable.
+                "tool_title": view.title,
+                "hidden_text": view.hidden,
+                "too_large": view.too_large,
                 "hints": hints,
                 "changed": changed,
                 "text_hash": text_hash,

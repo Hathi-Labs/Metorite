@@ -29,6 +29,23 @@ the column.
   :func:`update_oauth_public` and :func:`set_status`. The hook reads the status
   and the scope from that row, never from the call. Fence:
   ``tests/unit/test_studio_connection_ask.py``.
+* **A break writes a ``broken`` row (WS-STU I10a-1).** Each of the seven
+  writers that can leave an org row not ``connected`` calls :func:`_on_break`
+  with the row that its statement returned: :func:`set_status`,
+  :func:`mark_needs_reconnect`, :func:`mark_needs_reset`, :func:`disconnect`,
+  :func:`delete`, :func:`save_headers` and :func:`update_oauth_public`. A
+  connect clears the row through :func:`_clear_asks`. Fence:
+  ``tests/unit/test_studio_connection_break.py``.
+* **A connect writes a new consent id (WS-STU I9b-2).** ``consent_id`` gets a
+  new value from the column default on an insert, and from
+  ``gen_random_uuid()`` in the update of four writers: :data:`_UPSERT_SQL`,
+  :data:`_UPSERT_NO_SECRET_SQL`, :data:`_HEADERS_REPLACE` (the update of
+  :data:`_UPSERT_HEADERS_SQL`) and :data:`_ATTACH_OAUTH_SQL`. A token refresh
+  (:data:`_UPDATE_TOKENS_SQL`) and each status writer keep it. An approval of
+  an org account pins the id and the consent id of the row
+  (``gateway/studio/account_approvals.py``), so a connect of another account,
+  or of the same account again, asks the admin again. Fences:
+  ``tests/unit/test_studio_account_approval.py`` and its R8 twin.
 """
 
 from __future__ import annotations
@@ -89,7 +106,7 @@ CRM_OWNING_APP = "crm"
 _PUBLIC_COLUMNS = (
     "id, organization_id, provider, owning_app, scope_kind, member_email, "
     "status, provider_meta, scopes, connected_by, last_sync_at, last_error, "
-    "created_at, updated_at"
+    "created_at, updated_at, consent_id"
 )
 
 #: The where clause of one connection. ``COALESCE`` matches the unique index.
@@ -162,7 +179,7 @@ _UPSERT_SQL = (
     "provider_meta = EXCLUDED.provider_meta, "
     "credentials_encrypted = EXCLUDED.credentials_encrypted, "
     "scopes = EXCLUDED.scopes, connected_by = EXCLUDED.connected_by, "
-    "last_error = NULL, updated_at = now() "
+    "last_error = NULL, consent_id = gen_random_uuid(), updated_at = now() "
     f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
@@ -181,7 +198,7 @@ _UPSERT_NO_SECRET_SQL = (
     "(COALESCE(member_email, ''))) DO UPDATE SET status = 'connected', "
     "provider_meta = EXCLUDED.provider_meta, credentials_encrypted = NULL, "
     "scopes = EXCLUDED.scopes, connected_by = EXCLUDED.connected_by, "
-    "last_error = NULL, updated_at = now() "
+    "last_error = NULL, consent_id = gen_random_uuid(), updated_at = now() "
     f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
@@ -224,13 +241,15 @@ _NEEDS_RECONNECT_SQL = (
     "UPDATE integration_connections SET status = 'needs_reconnect', "
     "last_error = :code, updated_at = now() "
     "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
-    "AND status <> 'disconnected'"
+    "AND status <> 'disconnected' "
+    f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
 _NEEDS_RESET_SQL = (
     "UPDATE integration_connections SET status = 'needs_reset', "
     "last_error = :code, updated_at = now() "
-    "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid)"
+    "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
+    f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
 _FORGET_ACCOUNT_SQL = (
@@ -350,7 +369,7 @@ _ATTACH_OAUTH_SQL = (
     "provider_meta = provider_meta || CAST(:provider_meta AS jsonb), "
     "scopes = :scopes, connected_by = :connected_by, last_error = NULL, "
     "status = CASE WHEN status = 'disconnected' THEN 'disconnected' "
-    "ELSE 'connected' END, updated_at = now() "
+    "ELSE 'connected' END, consent_id = gen_random_uuid(), updated_at = now() "
     "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
     f"RETURNING {_PUBLIC_COLUMNS}"
 )
@@ -385,22 +404,38 @@ _HEADERS_REPLACE = (
     "UPDATE SET status = EXCLUDED.status, "
     "provider_meta = EXCLUDED.provider_meta, "
     "credentials_encrypted = EXCLUDED.credentials_encrypted, "
-    "connected_by = EXCLUDED.connected_by, last_error = NULL, updated_at = now()"
+    "connected_by = EXCLUDED.connected_by, last_error = NULL, "
+    "consent_id = gen_random_uuid(), updated_at = now()"
 )
 
+#: It returns the public columns of the row that went (WS-STU I10a-1), so the
+#: break hook reads the org, the provider and the scope from the row.
 _DELETE_SQL = (
-    f"DELETE FROM integration_connections WHERE {_KEY_WHERE} RETURNING id"
+    f"DELETE FROM integration_connections WHERE {_KEY_WHERE} RETURNING {_PUBLIC_COLUMNS}"
 )
 
 #: The providers that one member may use now (WS-STU I1a, split by I9a): each
 #: ``connected`` org row, and each ``connected`` member row of that member.
 #: The row of another member never counts. It reads the provider, the kind and
-#: the granted ``scopes`` of the row only (WS-STU I9b-1), never the blob.
+#: the granted ``scopes`` of the row (WS-STU I9b-1), and the ``id`` and the
+#: ``consent_id`` of the row (WS-STU I9b-2), never the blob.
 _MET_SQL = (
-    "SELECT DISTINCT provider, scope_kind, scopes FROM integration_connections "
+    "SELECT provider, scope_kind, scopes, CAST(id AS text), CAST(consent_id AS text) "
+    "FROM integration_connections "
     f"WHERE organization_id = CAST(:org AS uuid) AND status = '{STATUS_CONNECTED}' "
     f"AND (scope_kind = '{SCOPE_ORG}' OR (scope_kind = '{SCOPE_MEMBER}' "
     "AND member_email = :member))"
+)
+
+#: WS-STU I9b-2. One ``connected`` ORG row of one provider, by its id, for the
+#: approval of its account. It reads the id, the ``consent_id`` and the
+#: ``scopes`` of the row, never the blob. ``FOR KEY SHARE`` holds the row, so a
+#: delete waits until the approval commits.
+_ORG_ACCOUNT_SQL = (
+    "SELECT CAST(id AS text), CAST(consent_id AS text), scopes FROM integration_connections "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid) "
+    f"AND provider = :provider AND scope_kind = '{SCOPE_ORG}' "
+    f"AND status = '{STATUS_CONNECTED}' FOR KEY SHARE"
 )
 
 #: The table that holds the connection of an owning app OUTSIDE this
@@ -457,6 +492,9 @@ class Connection:
     last_error: str | None
     created_at: datetime | None
     updated_at: datetime | None
+    #: WS-STU I9b-2: the consent of the row. Each connect writes a new one. It
+    #: is not a secret. An admin reads it to approve this account for an app.
+    consent_id: str | None = None
 
 
 def _connection(row: Any) -> Connection:
@@ -478,7 +516,12 @@ def _connection(row: Any) -> Connection:
         last_error=row.last_error,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        consent_id=_text_or_none(getattr(row, "consent_id", None)),
     )
+
+
+def _text_or_none(value: Any) -> str | None:
+    return None if value is None else str(value)
 
 
 async def _clear_asks(db: Any, conn: Connection | None) -> None:
@@ -505,6 +548,34 @@ async def _clear_asks(db: Any, conn: Connection | None) -> None:
             await attention.clear_on_connect(db, conn.organization_id, conn.provider)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("connections.ask_clear_failed", error=type(exc).__name__)
+
+
+async def _on_break(db: Any, conn: Connection | None, *, removed: bool = False) -> None:
+    """Write the ``broken`` row of the provider of *conn* (WS-STU I10a-1,
+    ``ai_studio.md`` §8.1 rule 8).
+
+    It acts only when the row that the writer's statement returned is at org
+    scope, and is not ``connected`` or went (*removed*). A member row waits
+    for a later slice. While ``STUDIO_CONNECTION_GATE_ORGS`` does not hold
+    the org of the row, it sends no SQL. ``attention.on_break`` writes the
+    row only when no ``connected`` org row of the provider is left and a live
+    org install names it. The write runs in a savepoint, as
+    :func:`_clear_asks` does: a failure never fails the write of the
+    connection, which is the act of the member, and the log names the class
+    only."""
+    if conn is None or conn.scope_kind != SCOPE_ORG:
+        return
+    if conn.status == STATUS_CONNECTED and not removed:
+        return
+    if not connection_gate_on(conn.organization_id):
+        return
+    from gateway.connections import attention
+
+    try:
+        async with db.begin_nested():
+            await attention.on_break(db, conn.organization_id, conn.provider)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("connections.break_write_failed", error=type(exc).__name__)
 
 
 def _key(
@@ -675,23 +746,45 @@ def _by_provider(found: list[tuple[str, frozenset[str]]]) -> dict[str, tuple[fro
     return {p: tuple(v) for p, v in out.items()}
 
 
+@dataclass(frozen=True)
+class OrgAccount:
+    """One ``connected`` org row as the account rule reads it (WS-STU I9b-2):
+    its id, its ``consent_id`` and its granted scopes. It holds no blob."""
+
+    id: str
+    consent_id: str | None
+    scopes: frozenset[str]
+
+
+def _org_rows(found: list[tuple[str, OrgAccount]]) -> dict[str, tuple[OrgAccount, ...]]:
+    """Each provider with EACH of its org rows, never merged."""
+    out: dict[str, list[OrgAccount]] = {}
+    for provider, row in found:
+        out.setdefault(provider, []).append(row)
+    return {p: tuple(v) for p, v in out.items()}
+
+
 async def met_providers(
     db: Any, org: str, member: str,
-) -> tuple[dict[str, tuple[frozenset[str], ...]], dict[str, tuple[frozenset[str], ...]]]:
+) -> tuple[dict[str, tuple[OrgAccount, ...]], dict[str, tuple[frozenset[str], ...]]]:
     """The providers that *member* may use now in *org*, as
-    ``(org_met, member_met)`` (WS-STU I1a, split by I9a, scopes by I9b-1).
+    ``(org_met, member_met)`` (WS-STU I1a, split by I9a, scopes by I9b-1, the
+    account by I9b-2).
 
-    Each map holds a provider as key, and as value the granted scope set of
-    EACH ``connected`` row of it (a tuple of frozensets, one for each row).
-    The rows are never merged: a need with scopes is met only when one row
-    holds all of them, so no union appears that no single account has.
-    ``org_met`` holds the org rows. ``member_met`` holds the member rows of
-    *member* itself. The member row of another member never counts, and
-    ``needs_reconnect``, ``needs_reset`` and ``disconnected`` never count. The
-    two maps stay apart, because a need that asks for the member's own account
-    is never met by an org row, and an org need is never met by a member row.
-    It reads the ``provider``, ``scope_kind`` and ``scopes`` columns only,
-    never the blob.
+    ``member_met`` holds a provider as key, and as value the granted scope set
+    of EACH ``connected`` member row of *member* itself (a tuple of frozensets,
+    one for each row). ``org_met`` holds a provider as key, and as value an
+    :class:`OrgAccount` for EACH ``connected`` org row: its id, its
+    ``consent_id`` and its scopes. An org need is met only by the row that an
+    admin approved (``package_host/resolve.need_reason``), so the rule needs
+    the id. The rows are never merged: a need with scopes is met only when one
+    row holds all of them, so no union appears that no single account has. The
+    member row of another member never counts, and ``needs_reconnect``,
+    ``needs_reset`` and ``disconnected`` never count. The two maps stay apart,
+    because a need that asks for the member's own account is never met by an
+    org row, and an org need is never met by a member row. It reads the
+    ``provider``, ``scope_kind``, ``scopes``, ``id`` and ``consent_id``
+    columns only, never the blob.
 
     The registry holds ``mcp:<server>``, ``zoho``, ``github``,
     ``google_calendar``, ``outlook_calendar`` and ``google_drive``. A mailbox
@@ -703,11 +796,31 @@ async def met_providers(
     who = (member or "").strip().lower()
     params = {"org": str(uuid.UUID(str(org))), "member": who}
     rows = (await db.execute(text(_MET_SQL), params)).all()
+    org_rows = [(str(r[0]), OrgAccount(id=str(r[3]), consent_id=None if r[4] is None else str(r[4]),
+                                       scopes=_granted(r[2])))
+                for r in rows if r[1] == SCOPE_ORG]
     # An empty member never matches a member row: the CHECK allows
     # ``member_email = ''``, so the SQL alone would let it match.
-    return (_by_provider([(str(r[0]), _granted(r[2])) for r in rows if r[1] == SCOPE_ORG]),
+    return (_org_rows(org_rows),
             _by_provider([(str(r[0]), _granted(r[2])) for r in rows
                           if r[1] == SCOPE_MEMBER and who]))
+
+
+async def org_account(db: Any, org: str, connection_id: str, provider: str) -> OrgAccount | None:
+    """The ``connected`` org row *connection_id* of *provider* in *org*, or
+    None (WS-STU I9b-2). The approval of an org account reads it, in the
+    transaction of the approval, and holds the row with ``FOR KEY SHARE``. A
+    malformed id is None. It reads no blob."""
+    try:
+        params = {"org": str(uuid.UUID(str(org))), "id": str(uuid.UUID(str(connection_id))),
+                  "provider": provider}
+    except ValueError:
+        return None
+    row = (await db.execute(text(_ORG_ACCOUNT_SQL), params)).first()
+    if row is None:
+        return None
+    return OrgAccount(id=str(row[0]), consent_id=None if row[1] is None else str(row[1]),
+                      scopes=_granted(row[2]))
 
 
 async def get_by_id(db: Any, org: str, connection_id: str) -> Connection | None:
@@ -889,6 +1002,7 @@ async def set_status(
     })).first()
     conn = _connection(row) if row is not None else None
     await _clear_asks(db, conn)
+    await _on_break(db, conn)
     return conn
 
 
@@ -975,11 +1089,15 @@ async def mark_needs_reconnect(db: Any, org: str, connection_id: str, code: str)
     """Set ``needs_reconnect`` and ``last_error`` to the safe *code*.
 
     The caller passes a provider error code. This function keeps only a short
-    word, so a free text can never reach the column.
+    word, so a free text can never reach the column. The row goes to the
+    break hook (I10a-1). With the gate off, the result is not read.
     """
-    await db.execute(text(_NEEDS_RECONNECT_SQL), {
+    result = await db.execute(text(_NEEDS_RECONNECT_SQL), {
         "id": str(connection_id), "org": str(org), "code": safe_error_code(code),
     })
+    if connection_gate_on(str(org)):
+        row = result.first()
+        await _on_break(db, _connection(row) if row is not None else None)
 
 
 async def mark_needs_reset(
@@ -989,11 +1107,15 @@ async def mark_needs_reset(
 
     It keeps the blob and the profile. The blob is the token of the FIRST
     account, so a disconnect still revokes it, and a consent to the first
-    account again still compares with the profile.
+    account again still compares with the profile. The row goes to the
+    break hook (I10a-1). With the gate off, the result is not read.
     """
-    await db.execute(text(_NEEDS_RESET_SQL), {
+    result = await db.execute(text(_NEEDS_RESET_SQL), {
         "id": str(connection_id), "org": str(org), "code": safe_error_code(code),
     })
+    if connection_gate_on(str(org)):
+        row = result.first()
+        await _on_break(db, _connection(row) if row is not None else None)
 
 
 async def forget_account(db: Any, org: str, connection_id: str) -> None:
@@ -1017,7 +1139,9 @@ async def disconnect(db: Any, org: str, connection_id: str) -> Connection | None
     row = (await db.execute(text(_DISCONNECT_SQL), params)).first()
     if row is None:
         row = (await db.execute(text(_DISCONNECT_OTHER_SQL), params)).first()
-    return _connection(row) if row is not None else None
+    conn = _connection(row) if row is not None else None
+    await _on_break(db, conn)
+    return conn
 
 
 async def mark_synced(db: Any, org: str, connection_id: str) -> None:
@@ -1125,6 +1249,7 @@ async def save_headers(
     row = (await db.execute(text(sql), params)).first()
     conn = _connection(row) if row is not None else None
     await _clear_asks(db, conn)
+    await _on_break(db, conn)
     return conn
 
 
@@ -1226,6 +1351,7 @@ async def update_oauth_public(
     })).first()
     updated = _connection(row)
     await _clear_asks(db, updated)
+    await _on_break(db, updated)
     return updated
 
 
@@ -1263,6 +1389,13 @@ async def delete(
 
     For a family such as MCP, where the admin removes the server. A provider
     with a sync keeps its row as a record, so it uses :func:`disconnect`.
+    The row that went goes to the break hook (I10a-1). With the gate off,
+    the row is not read.
     """
     params = _key(org, provider, owning_app, scope_kind, member_email)
-    return (await db.execute(text(_DELETE_SQL), params)).first() is not None
+    row = (await db.execute(text(_DELETE_SQL), params)).first()
+    if row is None:
+        return False
+    if connection_gate_on(params["org"]):
+        await _on_break(db, _connection(row), removed=True)
+    return True

@@ -267,6 +267,48 @@ def test_the_scopes_are_books_reads_only() -> None:
     assert all(s.startswith("ZohoBooks.") and s.endswith(".READ") for s in connect.ZOHO_BOOKS_SCOPES)
 
 
+def test_each_op_has_its_scope() -> None:
+    """API-10b (task 5217): ``list_contacts`` shipped with no contacts scope,
+    so Zoho refused it for every connected org while the test read of the
+    invoices passed. Each op of the template must map to a granted scope."""
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    granted = set(connect.ZOHO_BOOKS_SCOPES)
+    for op in ZOHO_BOOKS.operations:
+        module = op.path.removeprefix("/books/v3/").split("/", 1)[0]
+        scope = connect.ZOHO_BOOKS_SCOPE_OF_MODULE.get(module)
+        assert scope, f"{op.name}: no scope is named for the module {module!r}"
+        assert scope in granted, f"{op.name}: {scope} is not asked for at the connect"
+    assert connect.ORGANIZATIONS_PATH.startswith("/books/v3/organizations")
+    assert connect.ZOHO_BOOKS_SCOPE_OF_MODULE["organizations"] in granted
+
+
+def test_the_inventory_reads_are_class_a_and_keep_one_word() -> None:
+    """API-10c-a (task 5219): the stock reads are GET class A ops, and a search
+    value stays one word of one key."""
+    import re
+
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    ops = {op.name: op for op in ZOHO_BOOKS.operations}
+    for name in ("list_items", "get_item", "list_locations"):
+        assert ops[name].method == "GET" and ops[name].cls == "A", name
+    shapes = dict(ops["list_items"].query)
+    for key in ("search_text", "name_contains"):
+        assert re.fullmatch(shapes[key], "Drill-500")
+        for bad in ("two words", "a&b=c", "x", "%2F"):
+            assert not re.fullmatch(shapes[key], bad), (key, bad)
+    assert dict(ops["get_item"].path_shapes)["item_id"]
+    assert ops["list_items"].paging and ops["list_items"].paging.size <= 19
+
+
+def test_the_scopes_are_the_fifteen_module_reads() -> None:
+    """One consent asks for every module read, with no duplicate."""
+    scopes = connect.ZOHO_BOOKS_SCOPES
+    assert len(scopes) == len(set(scopes)) == 15
+    assert "ZohoBooks.contacts.READ" in scopes
+
+
 def test_the_mark_round_trips_and_a_crm_state_has_none() -> None:
     assert connect.unmark_state(connect.mark_state("abc.def")) == "abc.def"
     assert connect.unmark_state("abc.def") is None

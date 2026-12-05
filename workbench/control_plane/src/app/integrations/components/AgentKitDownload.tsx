@@ -10,11 +10,13 @@
 
 import { useEffect, useState } from "react";
 
+import { useAccess } from "@/components/AccessProvider";
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
 
 import {
   CLIENT_TABS,
+  clientTabs,
   KIT_MERGE_NOTE,
   installText,
   kitFileName,
@@ -29,13 +31,15 @@ export function AgentKitPanel({
   clientId,
   onClient,
   onCopy,
+  org,
 }: {
+  org?: string | null;
   index: KitIndex;
   clientId: string;
   onClient: (id: string) => void;
   onCopy: (text: string, what: string) => void;
 }) {
-  const tabs = CLIENT_TABS.filter((t) => index.clients.includes(t.id));
+  const tabs = clientTabs(org).filter((t) => index.clients.includes(t.id));
   const client = tabs.find((t) => t.id === clientId) ?? tabs[0];
   if (!client) return null;
   return (
@@ -94,6 +98,7 @@ export function AgentKitPanel({
 export default function AgentKitDownload({ onCopy }: { onCopy: (text: string, what: string) => void }) {
   const [index, setIndex] = useState<KitIndex | null>(null);
   const [clientId, setClientId] = useState(CLIENT_TABS[0].id);
+  const { access } = useAccess();
 
   useEffect(() => {
     let live = true;
@@ -106,5 +111,7 @@ export default function AgentKitDownload({ onCopy }: { onCopy: (text: string, wh
   }, []);
 
   if (!index) return null;
-  return <AgentKitPanel index={index} clientId={clientId} onClient={setClientId} onCopy={onCopy} />;
+  return (
+    <AgentKitPanel index={index} clientId={clientId} onClient={setClientId} onCopy={onCopy} org={access.organization?.slug} />
+  );
 }

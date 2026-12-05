@@ -66,6 +66,13 @@ export interface BlockStateWords {
   retryable?: boolean;
   /** The session ended (see `BlockStateInput.signedOut`). */
   signedOut?: boolean;
+  /** The hint of a refusal that is not a refused read, such as a screen that did not compile (task 5197). */
+  refusedHint?: string;
+  /**
+   * The words of one error, such as the text of a screen code (L1d D2). They replace the
+   * general text of the `error` case. Retry still follows `retryable`. Each other block omits it.
+   */
+  errorWords?: { message: string; hint?: string };
   /** The period that cuts the block, in words: "the last 7 days" (STU-LY-7b). An empty block then says that the period holds nothing. */
   period?: string | null;
   /** A queue that is empty is a success, not a gap (STU-LY-6): "All clear." and no action. */
@@ -104,12 +111,21 @@ export function blockStateCopy(
       if (words.signedOut) {
         return { icon: "Lock", message: "Your session ended.", hint: `Sign in again to see the ${noun}.` };
       }
+      // A block that knows its error names it (L1d D2). Retry still follows `retryable`.
+      if (words.errorWords) {
+        return {
+          icon: "TriangleAlert",
+          message: words.errorWords.message,
+          hint: words.errorWords.hint,
+          action: words.retryable === false ? undefined : "Retry",
+        };
+      }
       // A refusal that a second try cannot change has no Retry and no "try again" (capture finding, task 3320).
       if (words.retryable === false) {
         return {
           icon: "TriangleAlert",
           message: `The ${noun} cannot be shown.`,
-          hint: "Your data is safe. The app asks for something that it cannot read. Tell the owner of the app.",
+          hint: words.refusedHint ?? "Your data is safe. The app asks for something that it cannot read. Tell the owner of the app.",
         };
       }
       return {

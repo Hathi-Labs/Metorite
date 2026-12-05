@@ -20,7 +20,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import type { FormsGate } from "../../lib/forms/formsFlag";
 import { getFormsApi } from "../../lib/forms/formsApi";
-import { FORM_GONE, formsErrorMessage } from "../../lib/forms/formsErrors";
+import { codeOfError, FORM_GONE, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import type { RowAction } from "../../lib/forms/listModel";
 import type { Form, FormIn, FormSummary, FormsLists } from "../../lib/forms/types";
 import { closeForm, NEW_FORM, openForm, selectFormTab, type CrmView } from "../../lib/urlState";
@@ -69,6 +69,8 @@ export default function FormsSection({
   const [detail, setDetail] = useState<{ id: string; form: Form | null; error: string | null } | null>(null);
   const [asking, setAsking] = useState<{ kind: "delete" | "publish" | "close"; row: FormSummary } | null>(null);
   const on = gate === "on";
+  // The form that a publish from the list refused for its privacy contact.
+  const [contactFor, setContactFor] = useState<string | null>(null);
 
   const [attempt, setAttempt] = useState(0);
   const retry = () => {
@@ -177,6 +179,12 @@ export default function FormsSection({
       }
     } catch (e) {
       say(formsErrorMessage(e), "error");
+      // Take the member to the field. A fresh read gives the editor the newest version.
+      if (codeOfError(e) === PRIVACY_CODE) {
+        setContactFor(ask.row.id);
+        setDetail(null);
+        onNavigate(openForm(view, ask.row.id));
+      }
     }
   }
 
@@ -264,7 +272,9 @@ export default function FormsSection({
           lists={lists}
           tab={view.formTab ?? "edit"}
           onTab={(tab) => onNavigate(selectFormTab(view, tab), true)}
+          contactRefused={contactFor === view.form}
           onBack={() => {
+            setContactFor(null);
             setDetail(null);
             onNavigate(closeForm(view));
           }}
@@ -277,11 +287,19 @@ export default function FormsSection({
               return made;
             }
             const out = adopt(await api.update(current.id, input, version));
+            setContactFor(null);
             say("Form saved");
             return out;
           }}
           onStatus={(action) => (current ? status(current.id, action) : Promise.reject(new Error("Save the form first.")))}
           onReload={async () => adopt(await getFormsApi().get(view.form as string))}
+          onRotate={async () => {
+            const api = getFormsApi();
+            const id = view.form as string;
+            await api.rotateToken(id);
+            say("New code made");
+            return adopt(await api.get(id));
+          }}
         />
         {dialogs}
       </>

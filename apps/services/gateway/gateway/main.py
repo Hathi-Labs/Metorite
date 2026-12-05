@@ -1265,6 +1265,11 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # reads no cookie and sets none. routes/public_door.py.
     "/f/{token}",
     "/f/{token}/submit",
+    # CRM-FORMS S6 (task 4939) — GET and HEAD /f/embed.js, the static embed
+    # script of a web form (workbench/control_plane/public/embed/form.js). It
+    # reads no database, no flag and no cookie, and it binds no tenant. It is
+    # declared before /f/{token}. routes/public_door.py.
+    "/f/embed.js",
 })
 
 def docs_enabled(env: str) -> bool:
@@ -2220,7 +2225,7 @@ except Exception:  # pragma: no cover
 
 try:
     # STU-O1 (task 1506) — GET /f/{token} and POST /f/{token}/submit, in
-    # PUBLIC_ROUTES above. The door token authenticates each request, and
+    # PUBLIC_ROUTES above, and GET /f/embed.js (CRM-FORMS S6). The door token authenticates each request, and
     # PUBLIC_DOOR_ORGS keeps the door dark: an org off the list gets 404.
     from gateway.routes.public_door import router as _public_door_router
 

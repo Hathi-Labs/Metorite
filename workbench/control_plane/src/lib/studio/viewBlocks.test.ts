@@ -158,6 +158,18 @@ describe("mapView: a card list (LOOK-2c)", () => {
     expect(plain?.kind === "node" && plain.node.props.name).toBe("dataGrid");
   });
 
+  // Task 5156. Mutation: drop the `ctx.bulk` test of the card branch. "draws the main table of a bulk page" turns red.
+  it("draws the main table of a bulk page, for a writer and for a viewer", () => {
+    const cards = view({ id: "c", block: "table", object: "visit", emphasis: "card" });
+    const bulk = { view: "c", ids: ["update_visit"] };
+    for (const owner of [true, false]) {
+      const m = mapView(cards, cardCtx({ owner, bulk }));
+      expect(m?.kind === "node" && m.node.props.name, String(owner)).toBe("dataGrid");
+    }
+    const other = mapView(cards, cardCtx({ bulk: { view: "other", ids: ["update_visit"] } }));
+    expect(other?.kind === "node" && other.node.props.name).toBe("gallery");
+  });
+
   it("refuses an undeclared list as the table does", () => {
     const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card" }), cardCtx({ actions: [] }));
     expect(m).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
@@ -245,9 +257,31 @@ describe("mapView: chart and stat read through the aggregate op", () => {
 });
 
 describe("mapView: form and detail", () => {
-  it("gives the form its fields without a computed one, and its create action", () => {
+  it("gives the form its fields without a computed one, and its declared submit action", () => {
     const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "create_visit" }), ctx());
-    expect(m).toMatchObject({ kind: "form", action: "object:visit.create", title: "New Visit" });
+    expect(m).toMatchObject({ kind: "form", action: "create_visit", view: "f", title: "New Visit" });
+  });
+
+  it("gives a form with no submit the typed create verb", () => {
+    const m = mapView(view({ id: "f", block: "form", object: "visit" }), ctx());
+    expect(m).toMatchObject({ kind: "form", action: "object:visit.create", view: "f" });
+  });
+
+  // STU-E3-2a fix. The verb map takes the FIRST plain create, so the typed verb would name
+  // `create_visit` here. The gateway answers 422 when the action is not the submit of the view.
+  it("sends the second of two create actions when the view submits to it", () => {
+    const two = [...ACTIONS, { id: "quick_visit", uses: "object:visit.create" }];
+    const m = mapView(view({ id: "quick", block: "form", object: "visit", submit: "quick_visit" }), ctx({ actions: two }));
+    expect(m).toMatchObject({ kind: "form", action: "quick_visit", view: "quick" });
+  });
+
+  it("sends a submit action that carries a `set`, which the verb map leaves out", () => {
+    const withSet = [
+      ...ACTIONS.filter((a) => a.id !== "create_visit"),
+      { id: "open_visit", uses: "object:visit.create", set: { status: "open" } },
+    ];
+    const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "open_visit" }), ctx({ actions: withSet }));
+    expect(m).toMatchObject({ kind: "form", action: "open_visit", view: "f" });
   });
 
   it("gives a viewer the read-only sentence in place of the form", () => {
@@ -287,9 +321,9 @@ describe("mapView: form and detail", () => {
     expect(mapView(moveForm, ctx({ actions: LOGIC, owner: false }))).toEqual({ kind: "problem", reason: READ_ONLY_SENTENCE });
   });
 
-  it("keeps the record form as before: no logic part, and the create action", () => {
+  it("keeps the record form a record form: no logic part, and its declared create action", () => {
     const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "create_visit" }), ctx({ actions: LOGIC }));
-    expect(m).toMatchObject({ kind: "form", action: "object:visit.create" });
+    expect(m).toMatchObject({ kind: "form", action: "create_visit" });
     expect(m && "logic" in m).toBe(false);
   });
 

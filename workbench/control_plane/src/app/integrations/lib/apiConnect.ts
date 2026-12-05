@@ -289,6 +289,8 @@ export function resultCardView(card: ResultCard): CardView {
 export interface UsedBy {
   names: string[];
   line: string;
+  /** IN-10a: the count of the items that the member cannot open. */
+  more?: string | null;
 }
 
 /**
@@ -301,15 +303,23 @@ export function usedBy(row: Pick<Connection, "provider">): UsedBy | null {
   return { names: [], line: "No app, workflow or chat tool uses this connection yet." };
 }
 
-/** The confirm words of the disconnect of an API connection. It asks once. */
-export function apiDisconnectCopy(row: Pick<Connection, "provider" | "label">): {
+/**
+ * The confirm words of the disconnect of an API connection. It asks once.
+ * IN-10a: `usersText` is what the used-by route says stops. Absent (the route
+ * is dark), the words stay as before.
+ */
+export function apiDisconnectCopy(
+  row: Pick<Connection, "provider" | "label">,
+  usersText?: string | null,
+): {
   title: string;
   body: string;
   confirmLabel: string;
 } {
   const uses = usedBy(row);
-  const stops =
-    uses && uses.names.length > 0
+  const stops = usersText
+    ? usersText
+    : uses && uses.names.length > 0
       ? `These stop: ${uses.names.join(", ")}.`
       : "Nothing uses this connection now, so nothing stops.";
   const at = row.provider.startsWith("api:zoho")

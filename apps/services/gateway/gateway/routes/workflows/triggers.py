@@ -35,7 +35,9 @@ from gateway.routes.workflows import unattended
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb
 from gateway.routes.workflows.service import (
     RunRejected,
+    _change_link,
     _member_blind_write_nodes,
+    _record_link,
     load_version_serialized,
     start_run,
 )
@@ -45,6 +47,11 @@ from sqlalchemy import text
 #: ``studio.record.*`` holds ids and names, never a field value. ``timer``
 #: names the rule of a timer trigger (STU-E9a), with ``op`` = :data:`BREACH_OP`.
 RECORD_FILTER_KEYS = ("package_id", "object", "op", "timer")
+
+#: The keys of the ``filter`` of a Studio form trigger (STU-E3-2a, source
+#: ``studio.form``). The payload of ``studio.form.submitted`` holds ids and
+#: names only. A form filter takes no ``op`` and no ``timer``.
+FORM_FILTER_KEYS = ("package_id", "view")
 
 #: The op of a timer trigger (STU-E9a). No record write emits it, and
 #: :func:`event_trigger_matches` never matches it. Only
@@ -76,7 +83,9 @@ def event_trigger_matches(
 
     An optional ``filter`` (STU-E3) narrows a trigger to one package, one
     object or one op. It fails closed: a key that the payload does not hold,
-    or holds with another value, is no match.
+    or holds with another value, is no match. A trigger of the source
+    ``studio.form`` (STU-E3-2a) takes only the keys of
+    :data:`FORM_FILTER_KEYS`, ``package_id`` and ``view``.
 
     A timer trigger (STU-E9a) never matches, whatever the payload holds. A
     record write never starts it. Only the timer scan does.
@@ -93,9 +102,12 @@ def event_trigger_matches(
         return True
     if not isinstance(flt, dict):
         return False
+    from gateway.studio.preview import FORM_EVENT_SOURCE
+
     data = payload or {}
+    keys = FORM_FILTER_KEYS if source == FORM_EVENT_SOURCE else RECORD_FILTER_KEYS
     return all(
-        k in RECORD_FILTER_KEYS and str(data.get(k) or "") == str(v) and str(v) != ""
+        k in keys and str(data.get(k) or "") == str(v) and str(v) != ""
         for k, v in flt.items()
     )
 
@@ -106,8 +118,9 @@ async def _author_may_hear(
 ) -> bool:
     """True when the event may start the workflow of *row* (STU-E3 fix).
 
-    Only a Studio record event is checked. Its payload names a package, and
-    the run shows the actor, the object and the record id to every member who
+    Only a Studio event is checked: a record event, and a form event
+    (STU-E3-2a, source ``studio.form``). Its payload names a package, and
+    the run shows the actor and the ids of the payload to every member who
     reads runs. So the workflow starts only when its AUTHOR
     (``workflows.owner_email``, the person the run is attributed to) can READ
     that package, by the one Studio read rule (``studio.access``). It runs in
@@ -119,9 +132,9 @@ async def _author_may_hear(
     are unchanged.
     """
     from gateway.studio.access import member_reads_package
-    from gateway.studio.preview import RECORD_EVENT_SOURCE
+    from gateway.studio.preview import STUDIO_EVENT_SOURCES
 
-    if source != RECORD_EVENT_SOURCE:
+    if source not in STUDIO_EVENT_SOURCES:
         return True
     who = str(row.owner_email or "").strip().lower()
     if await member_reads_package(
@@ -133,6 +146,24 @@ async def _author_may_hear(
     return False
 
 
+def _checked_link(link: tuple[Any, ...] | None) -> tuple[str, str, int | None] | None:
+    """*link* in the form of ``service.start_run``: the package, the record
+    and the history row of the write, or None when it is not two UUIDs and a
+    change id or None (STU-D22c-1). A link of two items has no change id. A
+    bad link logs one line and starts the run with no link, so one bad value
+    never stops the other runs."""
+    if link is None:
+        return None
+    try:
+        if len(link) not in (2, 3):
+            raise ValueError("a link holds two or three items")
+        pkg, rec = _record_link(link[0], link[1])
+        return pkg, rec, _change_link(rec, link[2] if len(link) == 3 else None)  # type: ignore[return-value]
+    except ValueError:
+        _log.warning("workflows.event_record_link_dropped")
+        return None
+
+
 async def dispatch_event(
     source: str, event_type: str, payload: dict[str, Any]
 ) -> list[dict[str, str]]:
@@ -141,10 +172,23 @@ async def dispatch_event(
 
     Best-effort and never raises — event delivery must not break the webhook
     receivers that call it. Returns ``[{workflow_id, run_id}, …]``.
+
+    STU-D22c-1: a run of a Studio record event names its record. The link
+    comes only from ``preview.take_record_link``, which the door's emit set,
+    and only for the source ``studio``. ⚠️ Never read a link from *payload*: a
+    signed webhook (``routes/agent.py``) can send the source ``studio`` with
+    any payload. The take clears the value before a run starts, so the task of
+    a run copies no link.
     """
     from gateway.studio.access import members_holding_studio
-    from gateway.studio.preview import RECORD_EVENT_SOURCE
+    from gateway.studio.preview import (
+        RECORD_EVENT_SOURCE,
+        STUDIO_EVENT_SOURCES,
+        take_record_link,
+    )
 
+    taken = take_record_link()  # always taken, so no run task copies it
+    link = _checked_link(taken) if source == RECORD_EVENT_SOURCE else None
     started: list[dict[str, str]] = []
     org = current_tenant()
     if not org or not unattended.org_allowed(org):
@@ -188,7 +232,7 @@ async def dispatch_event(
         # The access of each DISTINCT author, asked once and outside any
         # session: the resolver opens a session of its own.
         studio_held: dict[str, bool] = {}
-        if source == RECORD_EVENT_SOURCE and candidates:
+        if source in STUDIO_EVENT_SOURCES and candidates:
             studio_held = await members_holding_studio(
                 (r.owner_email for r in candidates), org
             )
@@ -229,6 +273,9 @@ async def dispatch_event(
                     variables=parse_jsonb(row.variables, {}),
                     started_by=f"event:{source}",
                     organization_id=org,
+                    package_id=None if link is None else link[0],
+                    record_id=None if link is None else link[1],
+                    change_id=None if link is None else link[2],
                 )
                 started.append({"workflow_id": str(row.workflow_id), "run_id": run_id})
             except RunRejected as exc:

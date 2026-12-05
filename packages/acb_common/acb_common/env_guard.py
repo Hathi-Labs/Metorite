@@ -302,6 +302,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # It changes what each member of the org sees, so only the operator writes
     # it.
     "INTEGRATIONS_CATALOG_ORGS",
+    # navigation_shell.md §4.6 (AH-1, task 5128): the orgs whose sidebar opens
+    # an app on its Home. It changes what each member of the org sees, so only
+    # the operator writes it.
+    "APP_HOME_ORGS",
     # projects_ai_chat.md §32 EAC-1: the orgs whose chat shows the card of a
     # new task as a form that the member edits. It changes what a card writes,
     # so only the operator writes it.
@@ -376,6 +380,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # resources and the default guidance block. It is Metorite's own text and
     # it reaches every agent session of the org, so only the operator writes it.
     "PLAYBOOK_ORGS",
+    # FLEET-10a: FLEET_PLAYBOOK_ORGS is the second flag of the fleet page and
+    # of run_my_fleet. The text tells an agent how to switch accounts on a
+    # machine, so only the operator writes it.
+    "FLEET_PLAYBOOK_ORGS",
     # SW-68a: MY_WORK_PLAN_ORDER_ORGS turns on the plan order of `my_work`. It
     # changes which task an agent takes first, so only the operator writes it.
     "MY_WORK_PLAN_ORDER_ORGS",

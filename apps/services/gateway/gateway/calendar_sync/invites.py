@@ -123,6 +123,12 @@ _ATTENDEE_SQL = (
     "ON CONFLICT DO NOTHING")
 
 
+_ASK_AGAIN_SQL = (
+    "UPDATE calendar_entry_attendees SET rsvp = 'needs_action' "
+    "WHERE organization_id = CAST(:org AS uuid) AND entry_id = :entry "
+    "AND member_email = :owner")
+
+
 def _newer(invite: Invite, row: Any) -> bool:
     """A higher SEQUENCE wins. In one SEQUENCE, a newer DTSTAMP wins."""
     stored = row.ical_sequence or 0
@@ -189,6 +195,10 @@ async def _write(
             await db.execute(text(_UPDATE_SQL), _values(invite) | {
                 "org": org, "id": exact.id, "sequence": invite.sequence,
                 "stamp": invite.stamp, "message": message_id, "account": account_id})
+            if invite.sequence > (exact.ical_sequence or 0):
+                # CE-19b: a changed meeting asks for a new answer (RFC 5546).
+                await db.execute(text(_ASK_AGAIN_SQL), {
+                    "org": org, "entry": exact.id, "owner": box.owner})
             return "updated"
     elif not cancel and invite.recurrence_id is not None:
         series = next((r for r in rows if r.recurrence_id is None), None)

@@ -27,6 +27,7 @@ import { ConnectApiModal } from "./ApiConnect";
 import ServiceLogo from "./ServiceLogo";
 import Modal from "@/components/ui/Modal";
 import { ONLY_A_MANAGER, autoPick, keyRowState, keysGate, needsNoKey, writeFailureText, type KeysGate } from "../lib/honest";
+import { emptyFieldNote } from "../lib/credentialForm";
 
 /**
  * API-5: the cache key of the Zoho Books status. It sits under `integrations:`,
@@ -58,7 +59,7 @@ interface DiscoveredDef {
   env_vars: { key: string; label: string; sensitive: boolean }[];
 }
 
-const CATEGORIES = [
+export const CATEGORIES = [
   { id: "all",           label: "All" },
   { id: "core",          label: "Core" },
   { id: "crm",           label: "CRM" },
@@ -68,6 +69,7 @@ const CATEGORIES = [
   { id: "analytics",     label: "Analytics" },
   { id: "payments",      label: "Payments" },
   { id: "communication", label: "Communication" },
+  { id: "email",         label: "Email" },
   { id: "custom",        label: "Custom" },
 ] as const;
 type CatId = (typeof CATEGORIES)[number]["id"];
@@ -163,6 +165,8 @@ function CredentialForm({ api, onSaved }: {
   }, [api.env_vars]);
 
   const save = async () => {
+    const empty = emptyFieldNote(api.env_vars, values);
+    if (empty) { setErr(empty); return; }
     setSaving(true); setErr(null);
     try {
       const r = await fetch("/api/integrations/configure", {
@@ -905,7 +909,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
           onChange={(id) => setCat(id as CatId)}
         />
         <div className="shrink-0 pr-4">
-          <Input icon="Search" inputSize="sm" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search…" className="w-28 sm:w-36" />
+          <Input icon="Search" inputSize="sm" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search…" className="w-32" />
         </div>
       </div>
 
@@ -926,7 +930,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
               ) : null}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+            <div className={`grid grid-cols-2 sm:grid-cols-3 gap-3 ${selectedApi ? "" : "lg:grid-cols-4 xl:grid-cols-5"}`}>
               {filtered.map((api) => (
                 <ApiTile key={api.service} api={api} selected={selected === api.service} showStatus={gate.showStatus} onClick={() => setSelected(api.service)} />
               ))}

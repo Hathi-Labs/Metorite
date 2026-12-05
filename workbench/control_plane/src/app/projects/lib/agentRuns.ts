@@ -264,6 +264,8 @@ export interface AgentRun {
    * it through `pausedLimitOf`.
    */
   paused_limit?: PausedLimit | null;
+  /** FLEET-4: the future reset of a subscription limit, an ISO time, or null. */
+  paused_resets_at?: string | null;
   /**
    * SW-32 (task 1049). The checklist that the agent keeps on its run, or
    * null. Each `set_run_plan` call replaces the whole list. The text of a
@@ -398,19 +400,27 @@ export interface AgentWaiting {
  * map session node. The server sends the key only while
  * `AGENT_LIMIT_ALERTS_ORGS` holds the organization. Display data only.
  */
-export type PausedLimit = "usage_limit" | "credits_out";
+export type PausedLimit = "usage_limit" | "credits_out" | "signed_out";
 
-/** The words of a paused run, the same on every surface. */
+/** The words of a paused run that waits on a limit, the same on every surface. */
 export const PAUSED_LIMIT_TEXT = "Paused: limit";
+/** FLEET-3 (task 5083). The words of a paused run that waits on a sign-in. */
+export const PAUSED_SIGN_IN_TEXT = "Paused: needs a sign-in";
 
 const PAUSED_LIMIT_TITLES: Readonly<Record<PausedLimit, string>> = {
   usage_limit: "The Claude subscription of this machine reached its limit.",
   credits_out: "The API credits of this machine ran out.",
+  signed_out: "A sign-in of this machine is gone. A person must sign in again.",
 };
 
 /** The checked word of the wire. A missing key, `null` and any other value read `null`. */
 export function pausedLimitOf(value: unknown): PausedLimit | null {
-  return value === "usage_limit" || value === "credits_out" ? value : null;
+  return value === "usage_limit" || value === "credits_out" || value === "signed_out" ? value : null;
+}
+
+/** FLEET-3. The words of the chip for each word: a sign-in, or a limit. */
+export function pausedLimitText(limit: PausedLimit): string {
+  return limit === "signed_out" ? PAUSED_SIGN_IN_TEXT : PAUSED_LIMIT_TEXT;
 }
 
 /**
@@ -420,10 +430,11 @@ export function pausedLimitOf(value: unknown): PausedLimit | null {
 export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
   const next = { ...held, ...fresh };
   if (!("paused_limit" in fresh)) delete next.paused_limit;
+  if (!("paused_resets_at" in fresh)) delete next.paused_resets_at;
   return next;
 }
 
-/** The tip of the chip: which of the two limits holds the run. */
+/** The tip of the chip: which of the three kinds holds the run. */
 export function pausedLimitTitle(limit: PausedLimit): string {
   return PAUSED_LIMIT_TITLES[limit];
 }

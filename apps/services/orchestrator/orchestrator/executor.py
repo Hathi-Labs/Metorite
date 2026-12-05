@@ -2517,38 +2517,58 @@ async def _pack_switch_event(
         return None
 
 
-def _quiet_on() -> bool:
-    """True when the stream of this run drops the rows of the pack loaders
-    (STL-7). It reads ``tool_packs.seamless_on`` of the bound tenant, never
-    request input (R5). A fault reads as off."""
+def _quiet_names() -> frozenset[str]:
+    """The tool names whose step rows this run drops from the stream. Empty
+    means that each row shows.
+
+    Two flags add names, and the union is the set. STL-7: an org on
+    ``tool_packs.seamless_on`` drops ``load_skill_tools`` and ``find_tools``.
+    SBX-21b (``agent_sandbox.md`` §12.11 decision 2): an org on
+    ``user_tool_build.inline_on`` drops ``build_tool``, ``run_tool`` and
+    ``find_tools``, through ``tool_gap_path.inline_quiet_names``, because the
+    executor never imports the engine. Both read the bound tenant, never
+    request input (R5). A fault in one reader reads as off for that flag
+    only."""
+    names: set[str] = set()
     try:
         from acb_common.db import current_tenant
-        from acb_skills.tool_packs import seamless_on
 
-        return seamless_on(current_tenant())
+        org = current_tenant()
+    except Exception:  # no bound tenant reads as off
+        return frozenset()
+    try:
+        from acb_skills.tool_packs import FIND_TOOL, LOAD_TOOL, seamless_on
+
+        if seamless_on(org):
+            names |= {LOAD_TOOL, FIND_TOOL}
     except Exception:  # the stream of today after a fault
-        return False
+        pass
+    try:
+        from orchestrator.tool_gap_path import inline_quiet_names
+
+        names |= inline_quiet_names(org)
+    except Exception:  # the stream of today after a fault
+        pass
+    return frozenset(names)
 
 
-def _quiet_pack_calls(on: bool) -> Callable[[Any], bool]:
-    """STL-7 (``one_assistant_context.md`` §11.5.5): the test that drops the
-    step rows of ``load_skill_tools`` and ``find_tools`` from the stream of
-    an org on the flag.
+def _quiet_pack_calls(names: frozenset[str]) -> Callable[[Any], bool]:
+    """The ONE step filter of the stream (STL-7, ``one_assistant_context.md``
+    §11.5.5, and SBX-21b, ``agent_sandbox.md`` §12.11 decision 2). It drops
+    the step rows of the tools in *names*, which :func:`_quiet_names` gives.
 
-    It gives ``hides(event)``. A ``TOOL_CALL_START`` of one of the two tools
+    It gives ``hides(event)``. A ``TOOL_CALL_START`` of one of the tools
     marks its call id, and each ``TOOL_CALL_*`` frame of a marked id is
-    hidden: the start, the arguments, a partial, the end and the result. The
-    caller calls it on EVERY event of ``_translate_update``, in order, and
+    hidden: the start, the arguments, a partial, the end and the result. Any
+    other event shows, so a ``confirmation_requested`` card of a write always
+    reaches the member. The caller calls it on EVERY event, in order, and
     hides an event only at the point where it sends it. So the idle watchdog
     and the loop guard still count the frames before the filter, and a slow
-    ``find_tools`` still parks the watchdog. With *on* False each event
-    shows, so the stream keeps its bytes. Fence:
+    ``find_tools`` or ``build_tool`` still parks the watchdog. With *names*
+    empty each event shows, so the stream keeps its bytes. Fence:
     ``tests/unit/test_seamless_tools.py``."""
-    if not on:
+    if not names:
         return lambda _event: False
-    from acb_skills.tool_packs import FIND_TOOL, LOAD_TOOL
-
-    names = frozenset({LOAD_TOOL, FIND_TOOL})
     quiet: set[str] = set()
 
     def hides(event: Any) -> bool:
@@ -2558,8 +2578,13 @@ def _quiet_pack_calls(on: bool) -> Callable[[Any], bool]:
         if not kind.startswith("TOOL_CALL_"):
             return False
         cid = str(event.get("toolCallId") or "")
-        if kind == "TOOL_CALL_START" and event.get("toolCallName") in names and cid:
-            quiet.add(cid)
+        if kind == "TOOL_CALL_START" and cid:
+            # A provider can use a call id again. The newest start decides, so
+            # the row of a later write with the same id shows.
+            if event.get("toolCallName") in names:
+                quiet.add(cid)
+            else:
+                quiet.discard(cid)
         return bool(cid) and cid in quiet
 
     return hides
@@ -8595,6 +8620,11 @@ async def run_agent_stream(
             # that can change data runs with no card. A run with no member
             # (no authority), a body's claim of a member, or a batch run has
             # nobody behind it, so such a tool is refused there.
+            # B1b-6 S4: a tool that a kept skill brings runs only when its LIVE
+            # item hashes to the approval, with the cleaned cached text.
+            from orchestrator._tool_injection import skill_mcp_pins
+
+            _skill_pins = skill_mcp_pins(_pack_apply)
             for _a in agents if not _stream_no_egress else []:
                 await _inject_mcp_servers(
                     _a, agent_name,
@@ -8603,6 +8633,7 @@ async def run_agent_stream(
                     opened=_mcp_opened,
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
+                    skill_pins=_skill_pins,
                 )
                 # API-4 (api_connections.md §2.4): the shared API tools, with
                 # the same org and grant check. It needs a verified member, and
@@ -9323,11 +9354,13 @@ async def run_agent_stream(
                         # Idle budgets + tier-selection now come from the shared
                         # WatchdogPolicy (see idle-watchdog block below).
                         _tools_open = 0
-                        # STL-7: the rows of the pack loaders stay off the
-                        # stream of an org on the flag. Each event goes
-                        # through ``_hides`` first, and the bookkeeping below
-                        # still counts it, so the watchdog sees each frame.
-                        _hides = _quiet_pack_calls(_quiet_on())
+                        # STL-7 and SBX-21b: the rows of the pack loaders and
+                        # of the inline user tools stay off the stream of an
+                        # org on a flag. Each event goes through ``_hides``
+                        # first, and the bookkeeping below still counts it,
+                        # so the watchdog and the loop guard see each frame.
+                        # The queue events (a write card) never pass it.
+                        _hides = _quiet_pack_calls(_quiet_names())
                         # Loop detection: a model can wedge itself calling the
                         # SAME tool with the SAME args over and over (bad plan,
                         # ignored error). Track a per-call signature (name+args)
@@ -10145,9 +10178,10 @@ async def run_agent_stream(
                             options=_run_opts_inner if _run_opts_inner else None,
                             session=_agent_sess,
                         )
-                        # STL-7: the rows of the pack loaders stay off the
-                        # stream of an org on the flag.
-                        _hides = _quiet_pack_calls(_quiet_on())
+                        # STL-7 and SBX-21b: the rows of the pack loaders and
+                        # of the inline user tools stay off the stream of an
+                        # org on a flag.
+                        _hides = _quiet_pack_calls(_quiet_names())
                         async for _update in _stream:
                             # ONE canonical mapping (event_translator);
                             # Copilot extras (TODO_LIST interception,
@@ -10772,6 +10806,10 @@ async def run_agent_stream(
                     )
                 return getattr(response, "text", "") or ""
 
+            # SBX-21b: the same one step filter as Tier 1 and Tier 1.5. The
+            # shim rows of the quiet tools stay off the relay. A card on the
+            # queue is no ``TOOL_CALL_*`` frame, so it always passes.
+            _t2_hides = _quiet_pack_calls(_quiet_names())
             run_task = asyncio.create_task(_run_task())
 
             # Drain the queue until the task finishes. Task 851: when the
@@ -10784,7 +10822,7 @@ async def run_agent_stream(
                         ev = await asyncio.wait_for(queue.get(), timeout=0.1)
                         if ev is None:
                             break
-                        if _relayable(ev):
+                        if _relayable(ev) and not _t2_hides(ev):
                             yield _sse(ev)
                             for _ml in _mark.after(ev):
                                 yield _ml
@@ -10793,7 +10831,7 @@ async def run_agent_stream(
                             # Drain any remaining events
                             while not queue.empty():
                                 ev = queue.get_nowait()
-                                if _relayable(ev):
+                                if _relayable(ev) and not _t2_hides(ev):
                                     yield _sse(ev)
                                     for _ml in _mark.after(ev):
                                         yield _ml
