@@ -1630,8 +1630,10 @@ async def _take_connect(
     failures: dict[str, str] | None,
     on_unauthorized: Callable[[McpServer], Awaitable[Any]] | None,
     on_needs_signin: Callable[[McpServer], Awaitable[Any]] | None,
-) -> None:
-    """Attach the server of *c*, or log why it is left out and close it."""
+) -> bool:
+    """Attach the server of *c*, or log why it is left out and close it.
+
+    True when the server attached."""
     server, tool, client, codes = c.server, c.tool, c.client, c.codes
     if c.refused:
         exc = c.error
@@ -1642,7 +1644,7 @@ async def _take_connect(
         if failures is not None:
             failures[server.name] = "unreachable"
         _record_mcp_failure(exc, server.name)  # TOF-2d, C6
-        return
+        return False
     if c.error is not None:
         exc = c.error
         if server.oauth and 401 in codes:
@@ -1653,7 +1655,7 @@ async def _take_connect(
             await _close_one(tool, client, client_first=True)
             if on_unauthorized is not None:
                 await _report_unauthorized(on_unauthorized, server)
-            return
+            return False
         _note_unreachable(server.name, c.host, exc, codes, failures)
         _record_mcp_failure(exc, server.name)  # TOF-2d, C6
         await _close_one(tool, client, client_first=True)
@@ -1662,7 +1664,7 @@ async def _take_connect(
                 and getattr(codes, "challenged", False)
                 and _refused_status(codes) in (401, 403)):
             await _report_unauthorized(on_needs_signin, server)
-        return
+        return False
     _choose_disclosure(tool)
     # WS-8c item 29: with disclosure on, ``functions`` holds the loaders
     # only. So the check reads every tool of the server, and the names of
@@ -1674,11 +1676,12 @@ async def _take_connect(
     if clash:
         _log.warning("mcp.name_collision", name=server.name, tools=sorted(clash)[:5])
         await _close_one(tool, client)
-        return
+        return False
     held |= exposed
     opened.append((tool, client))
     tools.append(tool)
     _log_tool_hints(tool)
+    return True
 
 
 def _now() -> float:
@@ -1745,30 +1748,73 @@ def _connect_retryable(exc: BaseException, codes: list[int],
     return transient
 
 
+def _left_out_host(server: McpServer) -> str:
+    """The host of *server* for a log line, as the connect would use it."""
+    from gateway import outbound_guard
+
+    return _host(outbound_guard.url_for(server))
+
+
+async def _try_within(
+    server: McpServer, rest: float, budget: float,
+    connect: Callable[[McpServer, float], Awaitable[_Connect]],
+) -> _Connect:
+    """One try of *server* inside the wall of the step: *rest* seconds (CSY-11).
+
+    The wall covers the whole try: the URL check, the client, the tool and
+    the connect. The connect keeps its own *budget* inside it. When the wall
+    fires, the try closed what it opened, and the result is a timeout."""
+    try:
+        async with asyncio.timeout(rest):
+            return await connect(server, budget)
+    except TimeoutError as exc:
+        return _Connect(server=server, host=_left_out_host(server), error=exc)
+
+
+async def _close_between_tries(c: _Connect) -> None:
+    """Close the first try before the second (CSY-11).
+
+    The close runs on its own task. A Stop during it waits until the close
+    ends, and then goes up. So a Stop never leaves the first try open."""
+    close = asyncio.ensure_future(_close_one(c.tool, c.client, client_first=True))
+    try:
+        await asyncio.shield(close)
+    except asyncio.CancelledError:
+        with contextlib.suppress(Exception):
+            await close
+        raise
+
+
 async def _connect_with_retry(
     server: McpServer, deadline: float,
     connect: Callable[[McpServer, float], Awaitable[_Connect]],
 ) -> _Connect:
     """Connect *server*, and try ONCE more in the time left before *deadline*.
 
-    CSY-11. Only a timeout or a transport fault gets the second try
+    CSY-11. Each try runs inside the wall of the step (:func:`_try_within`).
+    Only a timeout or a transport fault gets the second try
     (:func:`_connect_retryable`). The first try closes before the second
     starts. One ``mcp.connect_retry`` line names the server, the reason of
-    the first fault and the outcome: ``connected``, ``failed`` or ``no_time``."""
-    first = await connect(server, CONNECT_BUDGET_S)
+    the first fault and the outcome: ``connected``, ``failed`` or ``no_time``.
+    A server that starts with less than :data:`RETRY_MIN_S` left is not
+    contacted. Its result is a timeout."""
+    rest = deadline - _now()
+    if rest < RETRY_MIN_S:
+        return _Connect(server=server, host=_left_out_host(server), error=TimeoutError())
+    first = await _try_within(server, rest, CONNECT_BUDGET_S, connect)
     if (first.error is None or first.refused
             or not _connect_retryable(first.error, first.codes, first.faults)):
         return first
     reason = _reason(first.error)
     # The client closes first, so a connect that still runs fails at once.
-    await _close_one(first.tool, first.client, client_first=True)
-    left = min(CONNECT_BUDGET_S, deadline - _now())
-    if left < RETRY_MIN_S:
+    await _close_between_tries(first)
+    rest = deadline - _now()
+    if rest < RETRY_MIN_S:
         _log.warning("mcp.connect_retry", name=server.name, reason=reason, outcome="no_time")
         # The tool and the client are closed, so the caller closes nothing.
         return _Connect(server=server, host=first.host, codes=first.codes,
                         faults=first.faults, error=first.error)
-    second = await connect(server, left)
+    second = await _try_within(server, rest, min(CONNECT_BUDGET_S, rest), connect)
     if second.error is None:
         _log.info("mcp.connect_retry", name=server.name, reason=reason, outcome="connected")
     else:
@@ -1776,32 +1822,73 @@ async def _connect_with_retry(
     return second
 
 
-async def _connect_all(
+async def _connect_window(
     servers: list[McpServer],
     connect: Callable[[McpServer, float], Awaitable[_Connect]],
-) -> list[_Connect | None]:
-    """Connect each server of *servers* at the same time, in the list order (CSY-11).
+    settle: Callable[[McpServer, _Connect | None], Awaitable[bool]],
+) -> None:
+    """Connect the servers in name order, :data:`MAX_SERVERS` at a time (CSY-11).
 
     Each connect runs on a task of its own in one task group, within
-    :data:`MCP_STEP_BUDGET_S`. A cancel that ends one connect task does not
-    stop the others. That task gives None, and it closed what it opened.
+    :data:`MCP_STEP_BUDGET_S`. At most :data:`MAX_SERVERS` servers that can
+    still attach are open at once. When one fails, is refused or clashes, the
+    next server in name order starts. So a server past the cap is never
+    contacted while servers before it can still fill the cap.
+
+    *settle* takes each result in name order, as soon as the servers before
+    it are taken, and gives True when the server attached. A connect task
+    that a cancel ended with no Stop gives None. That task closed what it
+    opened.
 
     A Stop of the run cancels each connect, and each one closes what it
-    opened. Then this call closes each connect that ended, and raises."""
+    opened. Then this call closes each connect that ended and was not taken,
+    and raises."""
     deadline = _now() + MCP_STEP_BUDGET_S
-    done: list[_Connect | None] = [None] * len(servers)
+    count = len(servers)
+    done: list[_Connect | None] = [None] * count
+    ended = [False] * count
+    lost = [False] * count
+    wake = asyncio.Event()
+    started = taken = attached = 0
 
-    async def _one(index: int, server: McpServer) -> None:
-        done[index] = await _connect_with_retry(server, deadline, connect)
+    async def _one(index: int) -> None:
+        try:
+            done[index] = await _connect_with_retry(servers[index], deadline, connect)
+        finally:
+            ended[index] = True
+            wake.set()
+
+    def _can_attach(index: int) -> bool:
+        if index < taken:
+            return not lost[index]
+        result = done[index]
+        return not ended[index] or (result is not None and result.error is None)
 
     try:
         async with asyncio.TaskGroup() as group:
-            for index, server in enumerate(servers):
-                group.create_task(_one(index, server), name=f"mcp-connect:{server.name}")
+            while taken < count and attached < MAX_SERVERS:
+                wake.clear()
+                while (started < count
+                       and sum(map(_can_attach, range(started))) < MAX_SERVERS):
+                    group.create_task(_one(started), name=f"mcp-connect:{servers[started].name}")
+                    started += 1
+                if taken < started and ended[taken]:
+                    result, done[taken] = done[taken], None  # taken: settle closes it
+                    ok = await settle(servers[taken], result)
+                    lost[taken] = not ok
+                    attached += ok
+                    taken += 1
+                    continue
+                await wake.wait()
+            if taken < count:
+                _log.warning("mcp.server_cap", cap=MAX_SERVERS,
+                             left_out=[s.name for s in servers[taken:]])
+            # Each server past the cap that connected is a failed connect.
+            rest, done[taken:] = done[taken:], [None] * (count - taken)
+            await _close_connects(rest)
     except BaseException:
         await _close_connects(done, stop=True)
         raise
-    return done
 
 
 async def _close_connects(connects: Iterable[_Connect | None], *, stop: bool = False) -> None:
@@ -1877,10 +1964,13 @@ async def attach_mcp_tools(
     pin attaches as before. None, the default, pins none.
 
     *organization_id* (CSY-11) is the org of the run, never request input.
-    When ``MCP_CONNECT_RETRY_ORGS`` holds it, every server connects at the
-    same time within :data:`MCP_STEP_BUDGET_S`. A timeout or a transport fault
-    gets ONE more try in the time left (:func:`_connect_with_retry`). A 401, a
-    403, a guard refusal and a Stop get none. None, the default, keeps the
+    When ``MCP_CONNECT_RETRY_ORGS`` holds it, the servers connect at the
+    same time, :data:`MAX_SERVERS` at a time in name order
+    (:func:`_connect_window`). The whole step, each URL check, client and
+    connect included, ends within :data:`MCP_STEP_BUDGET_S`. A timeout or a
+    transport fault gets ONE more try in the time left
+    (:func:`_connect_with_retry`). A 401, a 403, a guard refusal and a Stop
+    get none. None, the default, keeps the
     old path: one server after another, :data:`CONNECT_BUDGET_S` each, and no
     retry."""
     try:
@@ -1897,42 +1987,37 @@ async def attach_mcp_tools(
     servers = sorted(servers, key=lambda s: s.name)
     held = _names_held(agent)
     tools: list[Any] = []
-    # CSY-11: with the flag on, every server connects at the same time, and
-    # the cap and the clash check read the results in name order. With the
-    # flag off, each server connects in turn, as before.
+    # CSY-11: with the flag on, the servers connect at the same time, and the
+    # cap and the clash check read the results in name order. With the flag
+    # off, each server connects in turn, as before.
     retry = connect_retry_org_allowed(organization_id)
     connect = functools.partial(_connect_server, tool_cls=tool_cls, guard=outbound_guard,
                                 quiet=ExperimentalWarning, skill_pins=skill_pins,
                                 watch_faults=retry)
-    done = await _connect_all(servers, connect) if retry else None
-    try:
+    take = functools.partial(_take_connect, held=held, tools=tools, opened=opened,
+                             guard=outbound_guard, failures=failures,
+                             on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin)
+    if retry:
+        async def _settle(server: McpServer, c: _Connect | None) -> bool:
+            if c is not None:
+                return await take(c)
+            # CSY-11: a cancel from inside the server ended its connect task,
+            # and the run has no Stop. The task closed what it opened.
+            _log.warning("mcp.unreachable", name=server.name,
+                         host=_left_out_host(server), reason="CancelledError")
+            if failures is not None:
+                failures[server.name] = "unreachable"
+            _record_mcp_failure(asyncio.CancelledError(), server.name)  # TOF-2d, C6
+            return False
+
+        await _connect_window(servers, connect, _settle)
+    else:
         for index, server in enumerate(servers):
             if len(tools) >= MAX_SERVERS:
                 _log.warning("mcp.server_cap", cap=MAX_SERVERS,
                              left_out=[s.name for s in servers[index:]])
-                if done is not None:  # CSY-11: the rest connected, so they close
-                    rest, done[index:] = done[index:], [None] * (len(done) - index)
-                    await _close_connects(rest)
                 break
-            if done is None:
-                c = await connect(server, CONNECT_BUDGET_S)
-            elif (c := done[index]) is None:
-                # CSY-11: a cancel from inside the server ended its connect
-                # task, and the run has no Stop. The task closed what it opened.
-                _log.warning("mcp.unreachable", name=server.name,
-                             host=_host(outbound_guard.url_for(server)), reason="CancelledError")
-                if failures is not None:
-                    failures[server.name] = "unreachable"
-                continue
-            else:
-                done[index] = None  # taken: from here, the run or this loop closes it
-            await _take_connect(c, held=held, tools=tools, opened=opened, guard=outbound_guard,
-                                failures=failures, on_unauthorized=on_unauthorized,
-                                on_needs_signin=on_needs_signin)
-    except BaseException:
-        if done is not None:  # CSY-11: a Stop closes each connect not yet taken
-            await _close_connects(done, stop=True)
-        raise
+            await take(await connect(server, CONNECT_BUDGET_S))
 
     if not tools:
         return []

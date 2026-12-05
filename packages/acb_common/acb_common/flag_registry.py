@@ -1411,9 +1411,9 @@ class FlagRegistry(BaseSettings):
     maf_mcp_orgs: str = ""
 
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
-    # the organization ids whose chat connects every MCP server of a turn at
-    # the same time, within 15 s for the whole step. A timeout or a transport
-    # fault gets one more try in the time left. A 401, a 403, a guard refusal
+    # the organization ids whose chat connects the MCP servers of a turn at
+    # the same time, 8 at a time in name order, within 15 s for the whole
+    # step. A timeout or a transport fault gets one more try in the time left. A 401, a 403, a guard refusal
     # and a Stop get none. Comma list, `*` for all, empty (default) for none.
     # Empty keeps the path of main: one server after another, 10 s each, no
     # retry. The reader is `orchestrator._maf_mcp.connect_retry_org_allowed`,

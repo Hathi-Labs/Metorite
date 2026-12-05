@@ -23,6 +23,9 @@ connects is proved by the order of the events.
 | R4 | A refused URL makes no retry | ``test_a_refused_url_makes_no_retry`` |
 | R5 | A Stop closes every client, also of a connect that ended | ``test_a_stop_during_the_connects_closes_every_client`` |
 | R6 | With the flag off, the path of main: one after another, 10 s each, no retry | ``test_flag_off_connects_in_turn_and_never_retries`` |
+| R7 | A server past the cap of 8 is never contacted while 8 servers before it can still attach | ``test_a_server_past_the_cap_is_never_contacted``, ``test_a_hanging_server_past_the_cap_holds_nothing``, ``test_one_of_the_first_eight_fails_and_the_ninth_attaches``, ``test_a_clash_frees_its_slot_for_the_next_server`` |
+| R8 | The step is a wall: the URL check and the client of a try are inside it | ``test_the_wall_of_the_step_bounds_a_slow_client_on_the_retry`` |
+| R9 | A Stop in the close between the tries still closes the first try | ``test_a_stop_in_the_close_between_tries_still_closes_the_first_try`` |
 """
 from __future__ import annotations
 
@@ -185,7 +188,8 @@ def _retry_on(monkeypatch: pytest.MonkeyPatch, value: str = "*") -> None:
 
 
 def _scripted_now(monkeypatch: pytest.MonkeyPatch, *times: float) -> None:
-    """``_maf_mcp._now`` gives *times* in turn: the start of the step, then each retry."""
+    """``_maf_mcp._now`` gives *times* in turn: the start of the step, the
+    first try of the server, then its retry."""
     it = iter(times)
     monkeypatch.setattr(_maf_mcp, "_now", lambda: next(it))
 
@@ -251,7 +255,7 @@ async def test_a_slow_first_connect_attaches_on_the_retry(monkeypatch):
     gets the 5 s that are left of the 15 s step, and attaches."""
     clock = _Clock(HELD_S).install(monkeypatch)
     monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", HELD_S)
-    _scripted_now(monkeypatch, 0.0, 10.0)
+    _scripted_now(monkeypatch, 0.0, 0.0, 10.0)
     _retry_on(monkeypatch)
     fleet = _Fleet({"slow": ["hang", "ok"]},
                    on_hang=lambda _h: clock.fire(HELD_S)).install(monkeypatch)
@@ -262,8 +266,9 @@ async def test_a_slow_first_connect_attaches_on_the_retry(monkeypatch):
     try:
         assert names == ["slow"] and failures == {}
         assert fleet.inits == {"slow": 2}
-        # The first try had the whole connect budget. The retry had the time left.
-        assert _connect_budgets(clock) == [HELD_S, 5.0], clock.made
+        # Each try runs inside the wall of the step: 15 s, then the 5 s left.
+        # The first connect had its whole budget. The retry had the time left.
+        assert _connect_budgets(clock) == [15.0, HELD_S, 5.0, 5.0], clock.made
         assert [(e["name"], e["reason"], e["outcome"]) for e in _retries(logs)] == [
             ("slow", "TimeoutError", "connected")]
         assert not [e for e in logs if e["event"] == "mcp.unreachable"]
@@ -296,7 +301,7 @@ async def test_a_retry_that_fails_too_leaves_the_server_out(monkeypatch):
     # The retry gets the 5 s that are left. Its budget fires at the event too.
     clock = _Clock(HELD_S, 5.0).install(monkeypatch)
     monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", HELD_S)
-    _scripted_now(monkeypatch, 0.0, 10.0)
+    _scripted_now(monkeypatch, 0.0, 0.0, 10.0)
     _retry_on(monkeypatch)
     fleet = _Fleet({"down": ["hang"]},
                    on_hang=lambda _h: (clock.fire(HELD_S), clock.fire(5.0))).install(monkeypatch)
@@ -316,7 +321,7 @@ async def test_no_retry_starts_without_time_left(monkeypatch):
     """14.5 s of the 15 s step are gone, so the retry would have 0.5 s."""
     clock = _Clock(HELD_S).install(monkeypatch)
     monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", HELD_S)
-    _scripted_now(monkeypatch, 0.0, 14.5)
+    _scripted_now(monkeypatch, 0.0, 0.0, 14.5)
     _retry_on(monkeypatch)
     fleet = _Fleet({"late": ["hang", "ok"]},
                    on_hang=lambda _h: clock.fire(HELD_S)).install(monkeypatch)
@@ -354,29 +359,90 @@ async def test_two_servers_connect_at_the_same_time(monkeypatch):
         await _maf_mcp.close_mcp_tools(opened)
 
 
+def _names_of(count: int) -> list[str]:
+    return [f"s{i}" for i in range(1, count + 1)]
+
+
 @pytest.mark.usefixtures("long_closes")
-async def test_the_cap_keeps_the_name_order_and_closes_the_rest(monkeypatch):
-    monkeypatch.setattr(_maf_mcp, "MAX_SERVERS", 1)
+async def test_a_server_past_the_cap_is_never_contacted(monkeypatch):
+    """Nine healthy servers: the first eight attach, and the ninth gets no
+    URL check and no ``initialize``."""
     monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
     _retry_on(monkeypatch)
-    _Fleet({"bravo": ["ok"], "alpha": ["ok"]}).install(monkeypatch)
-    closed: list[str] = []
-    real_close = _maf_mcp._close_one
-
-    async def _close_one(tool: Any, client: Any, *, client_first: bool = False) -> None:
-        closed.append(str(getattr(tool, "name", None)))
-        await real_close(tool, client, client_first=client_first)
-
-    monkeypatch.setattr(_maf_mcp, "_close_one", _close_one)
+    names = _names_of(9)
+    fleet = _Fleet({n: ["ok"] for n in names}).install(monkeypatch)
     agent, opened = native_agent(), []
     with structlog.testing.capture_logs() as logs:
-        names = await _maf_mcp.attach_mcp_tools(agent, _servers("bravo", "alpha"), opened,
-                                                organization_id=ORG)
+        got = await _maf_mcp.attach_mcp_tools(agent, _servers(*names), opened,
+                                              organization_id=ORG)
     try:
-        assert names == ["alpha"]
-        assert closed == ["bravo"]
+        assert got == names[:8]
+        assert fleet.inits["s9"] == 0 and "s9" not in fleet.checks
         cap = [e for e in logs if e["event"] == "mcp.server_cap"]
-        assert cap and cap[0]["left_out"] == ["bravo"]
+        assert cap and cap[0]["left_out"] == ["s9"]
+    finally:
+        await _maf_mcp.close_mcp_tools(opened)
+
+
+@pytest.mark.usefixtures("long_closes")
+async def test_a_hanging_server_past_the_cap_holds_nothing(monkeypatch):
+    """Eight healthy servers come first in name order, and ``s9`` would hang.
+    The attach never contacts it, so it never waits on it."""
+    monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
+    _retry_on(monkeypatch)
+    names = _names_of(9)
+    fleet = _Fleet({**{n: ["ok"] for n in names[:8]}, "s9": ["hang"]}).install(monkeypatch)
+    agent, opened = native_agent(), []
+    got = await _maf_mcp.attach_mcp_tools(agent, _servers(*names), opened,
+                                          organization_id=ORG)
+    try:
+        assert got == names[:8]
+        assert fleet.inits["s9"] == 0
+        assert "s9.start" not in fleet.events
+    finally:
+        await _maf_mcp.close_mcp_tools(opened)
+
+
+@pytest.mark.usefixtures("long_closes")
+@pytest.mark.parametrize("fault", ["refused", "401"])
+async def test_one_of_the_first_eight_fails_and_the_ninth_attaches(monkeypatch, fault):
+    monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
+    _retry_on(monkeypatch)
+    names = _names_of(9)
+    plans = {n: ["ok"] for n in names}
+    if fault == "401":
+        plans["s1"] = ["401"]
+    fleet = _Fleet(plans, refuse=frozenset({"s1"} if fault == "refused" else ())
+                   ).install(monkeypatch)
+    agent, opened = native_agent(), []
+    with structlog.testing.capture_logs() as logs:
+        got = await _maf_mcp.attach_mcp_tools(agent, _servers(*names), opened,
+                                              organization_id=ORG)
+    try:
+        assert got == names[1:]
+        assert fleet.inits["s9"] == 1
+        assert not [e for e in logs if e["event"] == "mcp.server_cap"]
+    finally:
+        await _maf_mcp.close_mcp_tools(opened)
+
+
+@pytest.mark.usefixtures("long_closes")
+async def test_a_clash_frees_its_slot_for_the_next_server(monkeypatch):
+    """With a cap of 2, ``bravo`` clashes with a name that the agent holds.
+    Only then does ``charlie`` start, and it takes the free slot."""
+    monkeypatch.setattr(_maf_mcp, "MAX_SERVERS", 2)
+    monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
+    monkeypatch.setattr(_maf_mcp, "_names_held", lambda _agent: {"bravo_t"})
+    _retry_on(monkeypatch)
+    fleet = _Fleet({"alpha": ["ok"], "bravo": ["ok"], "charlie": ["ok"]}).install(monkeypatch)
+    agent, opened = native_agent(), []
+    with structlog.testing.capture_logs() as logs:
+        got = await _maf_mcp.attach_mcp_tools(
+            agent, _servers("charlie", "bravo", "alpha"), opened, organization_id=ORG)
+    try:
+        assert got == ["alpha", "charlie"]
+        assert [e["name"] for e in logs if e["event"] == "mcp.name_collision"] == ["bravo"]
+        assert fleet.events.index("charlie.start") > fleet.events.index("bravo.end")
     finally:
         await _maf_mcp.close_mcp_tools(opened)
 
@@ -395,12 +461,17 @@ async def test_a_cancel_inside_one_connect_leaves_the_others_and_the_turn(monkey
         return await real_connect(server, budget, **kw)
 
     monkeypatch.setattr(_maf_mcp, "_connect_server", _connect)
+    recorded: list[tuple[str, str]] = []
+    monkeypatch.setattr(_maf_mcp, "_record_mcp_failure",
+                        lambda exc, name: recorded.append((type(exc).__name__, name)))
     agent, opened, failures = native_agent(), [], {}
     with structlog.testing.capture_logs() as logs:
         names = await _maf_mcp.attach_mcp_tools(agent, _servers("good", "bad"), opened,
                                                 failures=failures, organization_id=ORG)
     try:
         assert names == ["good"] and failures == {"bad": "unreachable"}
+        # TOF-2d, C6: the failure log gets it, as each other failure path does.
+        assert recorded == [("CancelledError", "bad")]
         down = [e for e in logs if e["event"] == "mcp.unreachable"]
         assert [(e["name"], e["reason"]) for e in down] == [("bad", "CancelledError")]
         assert asyncio.current_task().cancelling() == 0
@@ -508,20 +579,21 @@ def _count_clients(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.mark.usefixtures("long_closes")
 async def test_a_stop_during_the_connects_closes_every_client(monkeypatch):
-    """Server ``done`` connected. Server ``held`` still holds its ``initialize``.
+    """Server ``bravo`` connected. Server ``alpha`` comes first in name order,
+    and still holds its ``initialize``, so the loop has not taken ``bravo``.
     The Stop reaches the run, and BOTH clients close: the one of the connect
     that ended too. No MAF task and no connect task outlives the attach."""
     monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
     _retry_on(monkeypatch)
     ended = asyncio.Event()
     holding = asyncio.Event()
-    _Fleet({"done": ["ok"], "held": ["hang"]},
+    _Fleet({"bravo": ["ok"], "alpha": ["hang"]},
            on_hang=lambda _h: holding.set()).install(monkeypatch)
     real_connect = _maf_mcp._connect_server
 
     async def _connect(server: Any, budget: float, **kw: Any) -> Any:
         out = await real_connect(server, budget, **kw)
-        if server.name == "done":
+        if server.name == "bravo":
             ended.set()
         return out
 
@@ -529,7 +601,7 @@ async def test_a_stop_during_the_connects_closes_every_client(monkeypatch):
     clients = _count_clients(monkeypatch)
     agent, opened = native_agent(), []
     task = asyncio.create_task(_maf_mcp.attach_mcp_tools(
-        agent, _servers("done", "held"), opened, organization_id=ORG))
+        agent, _servers("bravo", "alpha"), opened, organization_id=ORG))
     await asyncio.wait_for(asyncio.gather(ended.wait(), holding.wait()), LONG_S)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -538,6 +610,68 @@ async def test_a_stop_during_the_connects_closes_every_client(monkeypatch):
     assert clients.count("closed") >= 2, clients
     assert opened == [] and agent.mcp_tools == []
     assert _live("mcp-lifecycle") == [] and _live("mcp-connect") == []
+
+
+@pytest.mark.usefixtures("long_closes")
+async def test_a_stop_in_the_close_between_tries_still_closes_the_first_try(monkeypatch):
+    """The first try fails with a transport fault. The Stop arrives while its
+    close runs. The close still ends, so its client closes."""
+    monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
+    _retry_on(monkeypatch)
+    _Fleet({"flaky": ["drop", "ok"]}).install(monkeypatch)
+    clients = _count_clients(monkeypatch)
+    closing, gate = asyncio.Event(), asyncio.Event()
+    real_close = _maf_mcp._close_one
+
+    async def _close_one(tool: Any, client: Any, *, client_first: bool = False) -> None:
+        if not closing.is_set():  # the close between the tries
+            closing.set()
+            await gate.wait()
+        await real_close(tool, client, client_first=client_first)
+
+    monkeypatch.setattr(_maf_mcp, "_close_one", _close_one)
+    task = asyncio.create_task(_maf_mcp.attach_mcp_tools(
+        native_agent(), _servers("flaky"), [], organization_id=ORG))
+    await asyncio.wait_for(closing.wait(), LONG_S)
+    task.cancel()
+    await asyncio.sleep(0)
+    gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert clients == ["open", "closed"], clients
+    assert _live("mcp-lifecycle") == []
+
+
+@pytest.mark.usefixtures("long_closes")
+async def test_the_wall_of_the_step_bounds_a_slow_client_on_the_retry(monkeypatch):
+    """The retry's URL check and client hang. The wall of the step (the 5 s
+    left) ends the try, though the connect itself never started."""
+    clock = _Clock(HELD_S, 5.0).install(monkeypatch)
+    monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", HELD_S)
+    _scripted_now(monkeypatch, 0.0, 0.0, 10.0)
+    _retry_on(monkeypatch)
+    fleet = _Fleet({"slow": ["hang"]}, on_hang=lambda _h: clock.fire(HELD_S)).install(monkeypatch)
+    calls: list[str] = []
+    real_client_for = outbound_guard.client_for
+
+    async def _client_for(server: Any, **kw: Any) -> Any:
+        calls.append("call")
+        if len(calls) == 2:
+            clock.fire(5.0)
+            await asyncio.Event().wait()  # the URL check never answers
+        return await real_client_for(server, **kw)
+
+    monkeypatch.setattr(outbound_guard, "client_for", _client_for)
+    agent, opened, failures = native_agent(), [], {}
+    with structlog.testing.capture_logs() as logs:
+        # A guard against a hang only: with no wall, the URL check never ends.
+        names = await asyncio.wait_for(_maf_mcp.attach_mcp_tools(
+            agent, _servers("slow"), opened, failures=failures, organization_id=ORG), LONG_S)
+    assert names == [] and failures == {"slow": "unreachable"}
+    assert len(calls) == 2 and fleet.inits == {"slow": 1}
+    assert _connect_budgets(clock) == [15.0, HELD_S, 5.0], clock.made
+    assert [e["outcome"] for e in _retries(logs)] == ["failed"]
+    assert _live("mcp-lifecycle") == []
 
 
 # ── R6: the flag off is main ────────────────────────────────────────────────

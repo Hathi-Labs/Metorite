@@ -551,16 +551,23 @@ Its handshake took 12.4 s, and the attach gave each server 10 s, one after
 another, with no retry. About 1 turn in 50 lost the server. With
 `MCP_CONNECT_RETRY_ORGS` on for the org, these rules apply:
 
-1. Every server of the turn connects at the same time. The server cap and the
-   clash check read the results in name order, after the connects end.
-2. The whole MCP step has 15 s (`MCP_STEP_BUDGET_S`). A first connect has 10 s.
-3. A timeout or a transport fault gets ONE more try in the time that is left.
+1. The servers of the turn connect at the same time, 8 at a time in name
+   order (`MAX_SERVERS`). The server cap and the clash check read the
+   results in name order.
+2. A server past the cap is never contacted while 8 servers before it can
+   still attach. When one of them fails or clashes, or the guard refuses
+   it, the next server in name order starts.
+3. The whole MCP step ends within 15 s (`MCP_STEP_BUDGET_S`). This wall
+   covers each try: the URL check, the client and the connect. A first
+   connect has 10 s inside it.
+4. A timeout or a transport fault gets ONE more try in the time that is left.
    A retry with less than 1 s left does not start.
-4. A 401 or a 403 gets no retry, and its reason stays `reconnect`. A guard
+5. A 401 or a 403 gets no retry, and its reason stays `reconnect`. A guard
    refusal, an error status and a Stop get no retry either.
-5. One `mcp.connect_retry` line names the server, the first reason and the
+6. One `mcp.connect_retry` line names the server, the first reason and the
    outcome: `connected`, `failed` or `no_time`.
-6. A Stop closes each client, also the client of a connect that ended.
+7. A Stop closes each client, also the client of a connect that ended. A
+   Stop between the two tries still closes the first try.
 
 With the flag off, the attach keeps the old path: one server after another,
 10 s each, and no retry. Fence: `test_maf_mcp_connect_retry.py`.
@@ -690,7 +697,7 @@ model, so they ship with no flag.
 | **CSY-8** | 3408 | 3 | The daily use counter (§3.7), and its read for the panel | Each call adds one to its org and server. A key holds the tenant prefix. The read gives 7 days | `test_mcp_use_counter.py`, new | STANDARD · AGENT-SAFE | CSY-2 · **BUILT 2026-11-20.** Keys: `mcp-use:<server>:<date>`, `mcp-use-last:<server>`, `mcp-left-out:<server>:<reason>:<date>`. Read: `GET /integrations/mcp/{name}/use` |
 | **CSY-9** | 3409 | 3 | The panel: what the chat reads, chat use, the left-out turns, the read-only nudge | Visual review in light and dark, compact density, a changed accent, and phone width. The nudge shows only for a destructive tool with no switch on | Vitest for `ConnectionSheet.tsx`, extended | STANDARD UI · the owner sees the captures before the merge | CSY-7, CSY-8 |
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
-| **CSY-11** | 5298 | 0 | BUILT dark, 2026-12-05. The servers of a turn connect at the same time, with one retry in a 15 s step (§3.6), behind `MCP_CONNECT_RETRY_ORGS` | A server that takes 12 s on the first connect and 1 s on the second attaches. Two servers that each take 6 s cost about 6 s. A 401 marks `reconnect` and makes no retry. A refused URL makes no retry. A Stop closes every client. With the flag off, the path of main | `test_maf_mcp_connect_retry.py`, new. Kept green: `test_maf_mcp_lifecycle.py` and each `test_maf_mcp_*.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip` | none |
+| **CSY-11** | 5298 | 0 | BUILT dark, 2026-12-05. The servers of a turn connect at the same time, with one retry in a 15 s step (§3.6), behind `MCP_CONNECT_RETRY_ORGS` | A server that takes 12 s on the first connect and 1 s on the second attaches. Two servers that each take 6 s cost about 6 s. A ninth server gets no call while the first 8 can attach. A 401 marks `reconnect` and makes no retry. A refused URL makes no retry. A Stop closes every client. With the flag off, the path of main | `test_maf_mcp_connect_retry.py`, new. Kept green: `test_maf_mcp_lifecycle.py` and each `test_maf_mcp_*.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip` | none |
 
 **The order.** CSY-R0 first, because it needs no code. Then CSY-2 and CSY-1
 in parallel, as soon as PR 2369 merges, then CSY-3 and demo 3396. In rung 2,

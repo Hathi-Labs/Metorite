@@ -899,12 +899,14 @@ Only the owner flips it (`--owner-approved`), because a pairing gives a
 program on a customer's machine read access to the books.
 
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
-(`chat_connected_systems.md` §3.6, CSY-11). For each listed org, every server
-of a turn connects at the same time, within 15 s for the whole step. A
-timeout or a transport fault gets one more try in the time left, and one
-`mcp.connect_retry` line names the outcome. A 401, a 403, a guard refusal and
-a Stop get no retry. `*` lists every org, and the default is empty. Empty
-keeps the old path: one server after another, 10 s each, and no retry.
+(`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
+of a turn connect at the same time, 8 at a time in name order. The whole step
+ends within 15 s. A timeout or a transport fault gets one more try in the
+time left. A 401, a 403, a guard refusal and a Stop get no retry.
+
+`*` lists every org, and the default is empty. Empty keeps the old path: one
+server after another, 10 s each, and no retry. One `mcp.connect_retry` line
+names the outcome of each retry.
 
 Its one reader is `orchestrator._maf_mcp.connect_retry_org_allowed`, which
 `attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
