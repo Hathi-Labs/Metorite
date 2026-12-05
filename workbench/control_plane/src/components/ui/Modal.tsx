@@ -110,6 +110,7 @@ import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { useFloor } from "@/lib/floorContext";
+import { useModalContainer } from "@/lib/modalContainer";
 
 /**
  * Reading width. The names are the Tailwind max-widths the six converted
@@ -388,6 +389,12 @@ export default function Modal({
    */
   const floor = useFloor();
 
+  /**
+   * ONE-2 (`lib/modalContainer.ts`). Inside the phone frame of the Studio IDE, the dialog draws in
+   * the frame. With no provider the portal goes to the end of the body, as before.
+   */
+  const container = useModalContainer();
+
   /** The order documented on `finalFocus`. Runs in Base UI's close cleanup. */
   const returnFocus = () => {
     if (finalFocus === false) return false;
@@ -417,7 +424,7 @@ export default function Modal({
     >
       {/* The portal also renders the internal backdrop that makes outside
           press `intentional` — see this file's header. */}
-      <Dialog.Portal>
+      <Dialog.Portal container={container ?? undefined}>
         <Dialog.Backdrop
           // DESIGN_SYSTEM.md §4a — the one scrim token. Not `bg-black/…`:
           // black is not a theme token and passes every colour rule in

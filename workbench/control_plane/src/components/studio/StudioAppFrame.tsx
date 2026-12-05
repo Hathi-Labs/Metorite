@@ -10,12 +10,13 @@
  *
  * `contained` (ONE-2) keeps the phone drawer inside the frame: the app pane of the Studio IDE draws
  * the app at a phone width on a desktop page, so the shell's drawer must never open. The frame then
- * draws its own sheet of pages over its own area.
+ * draws its own sheet of pages over its own area. As the shell's drawer does, the sheet takes the
+ * focus when it opens, Escape closes it, and the focus then goes back to "Show pages".
  *
  * This file knows no page model and no view. The caller gives it the sections and the children.
  * Labels and titles come from a manifest, so they draw as text and nothing else.
  */
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import { AppTopBar, type AppTopBarBack } from "@/components/AppTopBar";
@@ -92,16 +93,36 @@ export default function StudioAppFrame({ title, back, actions, rail, subtitle, f
   const fold = useRailFold();
   // ONE-2: the sheet of pages of a contained frame. The shell's drawer stays shut.
   const [sheet, setSheet] = useState(false);
+  const sheetNav = useRef<HTMLElement>(null);
+  // The control that opened the sheet ("Show pages"). The focus goes back to it on close.
+  const opener = useRef<HTMLElement | null>(null);
+  const sheetShown = contained && isMobile && sheet && !!rail;
+
+  // The open sheet takes the focus: the page on screen, or else its first control.
+  useEffect(() => {
+    if (!sheetShown) return;
+    const nav = sheetNav.current;
+    const target = nav?.querySelector<HTMLElement>('[aria-current="page"]') ?? nav?.querySelector<HTMLElement>("button");
+    target?.focus();
+  }, [sheetShown]);
+
+  const closeSheet = () => {
+    setSheet(false);
+    const back = opener.current;
+    opener.current = null;
+    if (back?.isConnected) back.focus();
+  };
 
   const choose = (page: string) => {
     rail?.onPick(page);
-    if (contained) setSheet(false);
+    if (contained) closeSheet();
     else if (isMobile) closeDrawer();
   };
 
   const openPages = () => {
     if (!rail) return;
     if (contained) {
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setSheet(true);
       return;
     }
@@ -141,16 +162,17 @@ export default function StudioAppFrame({ title, back, actions, rail, subtitle, f
         ) : null}
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
       </div>
-      {contained && isMobile && sheet && rail ? (
-        <div data-pages-sheet="" className="absolute inset-0 z-20 flex">
-          <nav aria-label="Pages" className="flex w-64 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-card p-2 shadow-lg">
+      {sheetShown && rail ? (
+        <div data-pages-sheet="" className="absolute inset-0 z-20 flex"
+          onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeSheet(); } }}>
+          <nav ref={sheetNav} aria-label="Pages" className="flex w-64 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-card p-2 shadow-lg">
             <div className="flex items-center justify-between gap-2 pl-2">
               <p className="text-xs font-medium text-muted-foreground">Pages</p>
-              <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close pages" title="Close pages" onClick={() => setSheet(false)} />
+              <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close pages" title="Close pages" onClick={closeSheet} />
             </div>
             <RailRows rail={rail} onChoose={choose} />
           </nav>
-          <div aria-hidden className="min-w-0 flex-1 bg-background/60" onClick={() => setSheet(false)} />
+          <div aria-hidden className="min-w-0 flex-1 bg-background/60" onClick={closeSheet} />
         </div>
       ) : null}
     </div>

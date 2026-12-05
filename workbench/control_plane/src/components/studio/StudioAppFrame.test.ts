@@ -160,9 +160,16 @@ describe("the contained frame (ONE-2)", () => {
 
   it("never opens the shell's drawer when it is contained", () => {
     const open = frame.slice(frame.indexOf("const openPages"), frame.indexOf("openDrawer(\n"));
-    expect(open).toMatch(/if \(contained\) \{\s*setSheet\(true\);\s*return;\s*\}/);
-    expect(frame).toMatch(/if \(contained\) setSheet\(false\);\s*else if \(isMobile\) closeDrawer\(\);/);
-    expect(frame).toContain("{contained && isMobile && sheet && rail ? (");
+    expect(open).toMatch(/if \(contained\) \{[^}]*setSheet\(true\);\s*return;\s*\}/);
+    expect(frame).toMatch(/if \(contained\) closeSheet\(\);\s*else if \(isMobile\) closeDrawer\(\);/);
+    expect(frame).toContain("const sheetShown = contained && isMobile && sheet && !!rail;");
+  });
+
+  it("takes the focus when the sheet opens, closes on Escape, and gives the focus back", () => {
+    expect(frame).toContain('if (e.key === "Escape") { e.stopPropagation(); closeSheet(); }');
+    expect(frame).toMatch(/useEffect\(\(\) => \{\s*if \(!sheetShown\) return;[\s\S]*?target\?\.focus\(\);/);
+    expect(frame).toMatch(/const closeSheet = \(\) => \{[\s\S]*?back\.focus\(\);/);
+    expect(frame).not.toMatch(/keydown/);
   });
 
   it("keeps the root of every other frame byte for byte", () => {

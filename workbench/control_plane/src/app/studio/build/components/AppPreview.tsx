@@ -12,6 +12,9 @@
  * The switch sets the frame to the desktop width or to 390 px. Phone gives the phone frame, not a
  * squeezed desktop one: `ViewModeScope` tells the parts inside that they draw for a phone, and the
  * frame keeps its sheet of pages inside itself (`contained`), so the shell's drawer never opens.
+ * A dialog of the app opens inside the phone frame (`lib/modalContainer.ts`): the frame is the
+ * containing block of its `fixed` layer. A table stacks its rows by its own width (`DataGrid`), as
+ * it does on a phone.
  *
  * The page, the tab and the open record live in the URL (`usePageState`). A save gives a new draft
  * hash and so a new door, and the frame draws the new draft on the same page and record.
@@ -20,6 +23,7 @@ import { useMemo, useState } from "react";
 
 import Tabs from "@/components/Tabs";
 import { ViewModeScope } from "@/components/ViewModeProvider";
+import { ModalContainerContext } from "@/lib/modalContainer";
 import { draftDetail, frameControls, frameDoorFields } from "@/lib/studio/draftFrame";
 import { FRAME_SAMPLE_LABEL, makeRefusingDoor } from "@/lib/studio/sampleRows";
 
@@ -53,6 +57,8 @@ export default function AppPreview({ manifest, hash, pkg }: AppPreviewProps) {
   const controls = useMemo(() => frameControls(detail), [detail]);
   const door = useMemo(() => makeRefusingDoor(`${pkg}:${hash}`, frameDoorFields(manifest)), [pkg, hash, manifest]);
   const phone = device === "phone";
+  // The phone frame, once it mounts. Its dialogs draw in it.
+  const [phoneBox, setPhoneBox] = useState<HTMLDivElement | null>(null);
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-app-preview={device}>
@@ -62,12 +68,14 @@ export default function AppPreview({ manifest, hash, pkg }: AppPreviewProps) {
         <span role="status" className="text-xs text-muted-foreground">{FRAME_SAMPLE_LABEL}</span>
       </div>
       <div className={`flex min-h-0 flex-1 flex-col ${phone ? "items-center overflow-y-auto bg-muted py-3" : ""}`}>
-        <div data-preview-frame={device}
+        <div data-preview-frame={device} ref={phone ? setPhoneBox : undefined}
           className={phone ? "flex shrink-0 flex-col overflow-hidden rounded-3xl border-4 border-border bg-background shadow-lg" : "flex min-h-0 flex-1 flex-col"}
-          style={phone ? { width: PHONE_WIDTH, maxWidth: "100%", height: PHONE_HEIGHT } : undefined}>
-          <ViewModeScope mobile={phone}>
-            <AppFrame draft pkg={pkg} detail={detail} door={door} controls={controls} onDeleted={NOTHING} />
-          </ViewModeScope>
+          style={phone ? { width: PHONE_WIDTH, maxWidth: "100%", height: PHONE_HEIGHT, contain: "layout paint" } : undefined}>
+          <ModalContainerContext.Provider value={phone ? phoneBox : null}>
+            <ViewModeScope mobile={phone}>
+              <AppFrame draft pkg={pkg} detail={detail} door={door} controls={controls} onDeleted={NOTHING} />
+            </ViewModeScope>
+          </ModalContainerContext.Provider>
         </div>
       </div>
     </div>

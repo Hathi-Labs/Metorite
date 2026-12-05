@@ -16,6 +16,7 @@
  * Mutation 6: read `NEXT_PUBLIC_STUDIO_IDE_APP` as truthy. "flag off draws the tab as before" stays
  * green, and `publicFlags.test.ts` turns red.
  */
+import { readFileSync } from "node:fs";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,7 +65,9 @@ vi.mock("@/components/studio/StudioRecord", async () => {
   const react = await import("react");
   return { default: (p: (typeof records)[number]) => { records.push(p); return react.createElement("i", { "data-stub-record": "" }); } };
 });
-const adds = vi.hoisted(() => [] as Array<{ door: unknown }>);
+const adds = vi.hoisted(() => [] as Array<{
+  door: unknown; targets?: Record<string, unknown>; declared?: string[]; object: { name: string; fields: Array<Record<string, unknown>> };
+}>);
 vi.mock("@/components/studio/StudioNewButton", async () => {
   const react = await import("react");
   return { default: (p: (typeof adds)[number]) => { adds.push(p); return react.createElement("i", { "data-stub-new": "" }); } };
@@ -96,10 +99,13 @@ vi.mock("@/lib/studio/viewBlocks", async (orig) => {
 });
 
 import { LayoutBoundary } from "@/components/LayoutBoundary";
-import { ViewModeScope } from "@/components/ViewModeProvider";
+import { ViewModeScope, useScopedNarrow } from "@/components/ViewModeProvider";
 import { caught } from "@/lib/layoutBoundary";
 import { draftDetail, draftObjectRows, frameControls, frameDoorFields } from "@/lib/studio/draftFrame";
-import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_REFUSAL, makeRefusingDoor } from "@/lib/studio/sampleRows";
+import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import { fieldSpecs } from "@/lib/studio/packagePreview";
+import { pickTarget, pickerOf } from "@/lib/studio/relationPick";
+import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_REFUSAL, makeDraftDoor, makeRefusingDoor } from "@/lib/studio/sampleRows";
 
 import AppFrame from "../package-preview/AppFrame";
 import AppPreview from "./components/AppPreview";
@@ -121,6 +127,8 @@ const MANIFEST = {
       { key: "title", type: "text", label: "Title", required: true },
       { key: "status", type: "select", label: "Status", options: ["Open", "Done"] },
       { key: "sheet", type: "file", label: "Sheet" },
+      { key: "client", type: "relation", label: "Client", to: "crm.company" },
+      { key: "owner", type: "relation", label: "Owner", to: "person" },
     ],
   }],
   actions: [
@@ -128,6 +136,7 @@ const MANIFEST = {
     { id: "peek", uses: "object:job.get" },
     { id: "add", uses: "object:job.create" },
     { id: "log", uses: "object:job.history" },
+    { id: "runs", uses: "object:job.runs" },
   ],
   views: [
     { id: "jobs", block: "table", object: "job", title: "Jobs" },
@@ -230,7 +239,7 @@ describe("the detail of a draft", () => {
     }
   });
 
-  it("the record page gets no history action, so it mounts no Activity tab", () => {
+  it("the record page gets no history or runs action, so it mounts no Activity tab and no runs", () => {
     const controls = frameControls(draftDetail(PKG, MANIFEST));
     expect(controls.owner).toBe(true);
     expect(controls.actions.map((a) => a.uses)).toEqual(["object:job.list", "object:job.get", "object:job.create"]);
@@ -266,12 +275,41 @@ describe("AppFrame in its draft mode", () => {
   it("gives a record page no file address and no history action", () => {
     drawFrame("pkg=x&ro=job&rec=s1", true);
     expect(records.length).toBeGreaterThan(0);
-    for (const r of records) expect(r.actions.some((a) => a.uses.endsWith(".history"))).toBe(false);
+    for (const r of records) expect(r.actions.some((a) => /\.(history|runs)$/.test(a.uses))).toBe(false);
     const draw = pages.at(-1)!.renderView;
     const pdf = renderToStaticMarkup(createElement("div", null, draw("pdf")));
     expect(pdf).toContain("The PDF of a record shows after a publish.");
     expect(fileUrls).toEqual([]);
     onlyDraftReads();
+  });
+
+  it("the New dialog's pickers of a CRM and a core target offer sample names and read nothing", async () => {
+    drawFrame("pkg=x", true);
+    const add = adds.at(-1)!;
+    const fields = fieldSpecs(add.object as never);
+    const door = add.door as StudioDataDoor;
+    expect(door.sample).toBe(true);
+    for (const key of ["client", "owner"]) {
+      const f = fields.find((x) => x.key === key)!;
+      const target = pickTarget(f, add.targets as never, add.declared);
+      expect(target, key).not.toBeNull();
+      const picker = pickerOf(door, f.to!, target!);
+      const hits = await picker.search("", []);
+      expect(hits.length, key).toBe(3);
+      expect(hits.every((h) => h.id.startsWith("sample-") && h.name.startsWith("Sample "))).toBe(true);
+      expect(await picker.search("2", [])).toHaveLength(1);
+    }
+    expect(calls).toEqual([]);
+    // A door that is not a sample door reads the live CRM list, so the check above is real.
+    const live = pickerOf(makeDraftDoor("p:h", {}), "crm.company", pickTarget(fields.find((x) => x.key === "client")!, {}, [])!);
+    await live.search("acme", []).catch(() => []);
+    expect(calls.some((c) => c.url.includes("/api/crm"))).toBe(true);
+  });
+
+  it("shows a plain sample name in a file field, and not a sample id", async () => {
+    const door = makeRefusingDoor("p:h", frameDoorFields(MANIFEST));
+    const rows = await door.read({ action: "object:job.list" });
+    expect(rows[0].sheet).toEqual({ id: "sample-sheet-1.pdf" });
   });
 
   it("gives each dialog and record the refusing door", async () => {
@@ -351,5 +389,30 @@ describe("the flag NEXT_PUBLIC_STUDIO_IDE_APP", () => {
     const html = await drawTab();
     expect(html).toContain('data-app-preview="desktop"');
     expect(html).not.toContain("Phone width");
+  });
+});
+
+describe("the phone frame draws the phone layout (ONE-2 fix round)", () => {
+  const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+
+  it("a part reads the width of its scope, and the window width with no scope", () => {
+    const Probe = ({ w }: { w: boolean }) => createElement("i", { "data-narrow": String(useScopedNarrow(w)) });
+    expect(renderToStaticMarkup(createElement(Probe, { w: true }))).toContain('data-narrow="true"');
+    expect(renderToStaticMarkup(createElement(Probe, { w: false }))).toContain('data-narrow="false"');
+    expect(renderToStaticMarkup(nest(ViewModeScope, { mobile: true }, createElement(Probe, { w: false })))).toContain('data-narrow="true"');
+    expect(renderToStaticMarkup(nest(ViewModeScope, { mobile: false }, createElement(Probe, { w: true })))).toContain('data-narrow="false"');
+  });
+
+  it("the New dialog and the narrow page read the scope", () => {
+    expect(src("../../../components/studio/StudioFormDialog.tsx")).toContain("const phone = useScopedNarrow(useBelowSm());");
+    expect(src("../../../components/studio/StudioPage.tsx")).toContain("const narrow = useScopedNarrow(useBelowLg());");
+  });
+
+  it("a dialog of the phone frame draws in the frame, and every other dialog at the end of the body", () => {
+    const modal = src("../../../components/ui/Modal.tsx");
+    expect(modal).toContain("<Dialog.Portal container={container ?? undefined}>");
+    const pane = src("./components/AppPreview.tsx");
+    expect(pane).toContain("<ModalContainerContext.Provider value={phone ? phoneBox : null}>");
+    expect(pane).toContain('contain: "layout paint"');
   });
 });

@@ -8,8 +8,8 @@
  *
  * The draft is the member's own, so the frame offers the owner's controls: the forms, the dialogs
  * and the record page. Every write still goes to the refusing door of `sampleRows.ts`.
- * `frameControls` drops each `object:<name>.history` action, so the record page mounts no
- * Activity tab: that tab reads the history of live records.
+ * `frameControls` drops each `object:<name>.history` and `object:<name>.runs` action, so the record
+ * page mounts no Activity tab and no list of workflow runs: both read live records.
  */
 import { draftObjects } from "./draftObjects";
 import type { FieldSpec } from "./fieldCheck";
@@ -57,9 +57,9 @@ export function draftDetail(pkg: string, manifest: unknown): PackageDetail {
   return manifestDetail(pkg, draftName(manifest), "owner", manifest, draftObjectRows(manifest));
 }
 
-/** The controls of the frame: the owner's, with no action that reads the history of live records. */
+/** The controls of the frame: the owner's, with no action that reads the history or the runs of live records. */
 export function frameControls(detail: Pick<PackageDetail, "actions">): PreviewControls {
-  return { owner: true, actions: detail.actions.filter((a) => !/\.history$/.test(String(a.uses))) };
+  return { owner: true, actions: detail.actions.filter((a) => !/^object:[^.]+\.(history|runs)$/.test(String(a.uses))) };
 }
 
 /** The fields of each object of the draft, for the refusing door. */

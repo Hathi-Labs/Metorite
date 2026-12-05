@@ -90,7 +90,9 @@ export function gotObject(action: string): string | null {
  * `makeDraftDoor`: a `list` gives the rows of the object, and a `get` gives the row with that id.
  * Each other read gives no row. It refuses EVERY write with `SAMPLE_REFUSAL` and keeps nothing,
  * not even in memory. It has no `fileAddress`, no `ask` and no `spend`, so no part of the frame
- * reaches a file, a request or any live data of the package.
+ * reaches a file, a request or any live data of the package. `sample` tells a relation picker to
+ * offer sample names, so no picker reads the live CRM, Projects or People either. A file field
+ * holds a plain sample name and not a sample id.
  */
 export function makeRefusingDoor(
   scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>,
@@ -99,13 +101,20 @@ export function makeRefusingDoor(
   const rowsOf = (name: string): Row[] => {
     let r = rows.get(name);
     if (!r) {
-      r = sampleRowsFor(objects[name]);
+      // A file cell shows its value as text. A plain sample name reads better than a sample id.
+      const files = objects[name].filter((f) => f.type === "file" && !f.many).map((f) => f.key);
+      r = sampleRowsFor(objects[name]).map((row, i) => {
+        const out: Row = { ...row };
+        for (const k of files) out[k] = { id: `sample-${k}-${i + 1}.pdf` };
+        return out;
+      });
       rows.set(name, r);
     }
     return r;
   };
   return {
     scope: `sample-frame:${scope}`,
+    sample: true,
     async read(source) {
       const listed = listedObject(source.action);
       if (listed && objects[listed]) return rowsOf(listed).map((r) => ({ ...r }));
