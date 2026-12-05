@@ -424,6 +424,8 @@ Today Mira plans the objects, the actions and the views. She does not plan the l
 
 `studio_describe` teaches this table and the variants of §11.4 in its `frame` part, as it teaches §7 today. The layout picker reads the audience first and the keywords second. A live eval of the picker costs money, so it binds to the spend cap of decision 3 (§11.8).
 
+**LOOK-3 status (task 3364, 2026-12-04).** BUILT, with no flag. `studio_draft` sends Mira to part `frame`. Mira answers the design questions from the brief and the one interview. Field staff get `app_home`. The plan card names the audience (`studio_plan` takes `audience`, not stored) and the first screen. Not built: the stat views and the `recent` view in the draft skeleton, which rest on the design text. Not built: seeded sample records, because the manifest has no key and no write path for them. Also not built: an audience-first `layout_hint`, which has no caller, and the card, cover and hero variants (LOOK-2). Fences: `test_studio_frame_tools.py`, `test_studio_interview_plan.py`, `test_studio_builder_tools.py`.
+
 ### 11.6 G13 for block pages, and the look rubric
 
 **G13, moved earlier for block pages.** Today G13 reads captures of custom code screens in wave 3. This slice gives Mira the same loop for the block pages of the app frame.
