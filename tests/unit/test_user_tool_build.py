@@ -2692,7 +2692,9 @@ async def test_the_chat_builds_a_read_only_tool_end_to_end(
     assert told.startswith("The tool of the gap"), (told, seen[-1:])
     assert len(got.cards) == 1 and got.moves == []
     assert "main.py" in seen[1], seen[1]
-    assert seen[2].strip().endswith("0"), "a session command holds no token"
+    # Task 4890: the command output now sits inside the SANDBOX OUTPUT frame.
+    assert _framed_once(seen[2], "[exit code 0]").strip().endswith("0"), \
+        "a session command holds no token"
     assert seen[3].startswith("smoke_test passed"), seen[3]
     smoke = [r for r in real.rows if r["phase"] == "smoke"]
     assert len(smoke) == 1 and smoke[0]["api_reads"] == 2
