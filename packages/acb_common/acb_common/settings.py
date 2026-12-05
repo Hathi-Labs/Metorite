@@ -995,6 +995,17 @@ class Settings(FlagRegistry):
     tool_failure_run_as: str = ""
     tool_failure_tasks: bool = False
 
+    # DIG-2 (task 5253, email_app_master_plan.md §24.3, D254). The operator org
+    # and its project that take one triage task for each mail health finding.
+    # With either one empty, or not a UUID, the job files no task and logs
+    # `mail_health.no_target`. There is no fallback to another org. The one
+    # reader of both is `gateway.mail_health.target`. A change needs a restart.
+    # `env_guard` refuses the prefix `MAIL_` on each Integrations write.
+    # 🔴 OWNER-GATE on a box (`env-write`), after DIG-Q1 (§24.10).
+    # Fence: tests/unit/test_mail_health_r8.py.
+    mail_health_org_id: str = ""
+    mail_health_project_id: str = ""
+
     # `web_reader_remote` is `jina` or empty. With `jina`, an org of
     # `web_research_orgs` asks Jina Reader last, and only when the local text
     # is under 200 characters. Any other value means no remote reader.
