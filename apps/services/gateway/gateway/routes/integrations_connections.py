@@ -569,12 +569,18 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
 async def _mcp_health(org: str, names: list[str]) -> dict[str, dict[str, Any]]:
     """CSY-12: the health of each server of *names*, for an org with
     ``MCP_SERVER_HEALTH_ORGS`` on. Empty with the flag off, and on a fault
-    (``mcp_health.read_health`` never raises but a cancel)."""
+    (``mcp_health.read_health`` never raises but a cancel). A server with an
+    open breaker gets one background probe (``mcp_health_probe.schedule``)."""
     from acb_common import mcp_health
+    from gateway.connections import mcp_health_probe
 
     if not mcp_health.health_org_allowed(org):
         return {}
-    return await mcp_health.read_health(org, names)
+    health = await mcp_health.read_health(org, names)
+    # §3.6 rule 5: an open breaker starts one background probe. The list
+    # does not wait on it.
+    mcp_health_probe.schedule(org, [n for n, h in health.items() if h["breaker_open"]])
+    return health
 
 
 #: The names of one org's stored keys. No ``encrypted`` column, so no value.

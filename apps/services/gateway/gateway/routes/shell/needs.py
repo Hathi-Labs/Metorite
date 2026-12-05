@@ -1587,15 +1587,19 @@ async def _connection_breaks(user: UserContext) -> Found:
 # gives one row for each open note, kind `server_down`, app `integrations`, to
 # the admin in the `connected_by` of the registry row. A row that names no
 # member (empty, or the move of an old row) goes to each member who holds
-# `integrations:manage`, the gate of the source. Any other member gets no row.
+# `integrations:manage`, the gate of the source. So does a row whose admin left
+# the org or lost the right: `resolve_access_in_org`, the one access read, says
+# so (no header). Any other member gets no row.
 # The row opens the server's panel, where the Test button is. A good turn, a
 # good call or a Test that passes deletes the note, so the row goes, and the
-# next outage writes a new one.
+# next outage writes a new one. Each open note also starts one background
+# probe (`mcp_health_probe.schedule`, §3.6 rule 5). The read does not wait on it.
 #
-# The source writes no SQL and opens no session. It reads the notes first. Only
-# when one is open does `mcp.enabled_meta` read the rows, under its own
-# `tenant_session(org)`, with no header. A server that left the registry, or is
-# off, gets no row. The org comes from the session (R5). `MCP_SERVER_HEALTH_ORGS`
+# The source reads the notes first, and opens no session of its own. Only when
+# one is open does `mcp.enabled_meta` read the rows, under its own
+# `tenant_session(org)`, with no header. That read can move an old row first
+# (`migrate_legacy`), as every registry read does. A server that left the
+# registry, or is off, gets no row. The org comes from the session (R5). `MCP_SERVER_HEALTH_ORGS`
 # gates it inside (SourceAbsent). It gives no feed signal. Its Reach class is
 # `none`: no mail and no push. The client `NEEDS_SOURCE_APP` does not map it,
 # so it never overwrites the count of the `integrations` asks.
@@ -1616,9 +1620,20 @@ def server_href(name: str) -> str:
     return "/integrations?" + urlencode({"view": "connections", "server": name})
 
 
+async def _holds_connect_right(email: str, org: str) -> bool:
+    """True when *email* is an active member of *org* who holds
+    ``integrations:manage``. The one access read, by the org of the session.
+    A read error reads as no, so the row goes to each holder of the right."""
+    from acb_auth.access import resolve_access_in_org
+
+    access = await resolve_access_in_org(email, org)
+    return bool(access.is_active and access.has(CONNECT_RIGHT))
+
+
 async def _servers_down(user: UserContext) -> Found:
     from acb_common import mcp_health
     from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_health_probe
 
     org = str(getattr(user, "organization_id", None) or "")
     if not mcp_health.health_org_allowed(org):
@@ -1630,14 +1645,19 @@ async def _servers_down(user: UserContext) -> Found:
     if not notes:
         return Found([], 0, capped=False)
     rows = {srv.name: srv for srv in await mcp_registry.enabled_meta(org)}
+    mcp_health_probe.schedule(org, [n.server for n in notes if n.server in rows])
     items: list[Item] = []
+    holds: dict[str, bool] = {}
     for note in notes:
         srv = rows.get(note.server)
         if srv is None:
             continue
         owner = str(srv.connected_by or "").strip().lower()
         if "@" in owner and owner != me:
-            continue
+            if owner not in holds:
+                holds[owner] = await _holds_connect_right(owner, org)
+            if holds[owner]:
+                continue
         label = str(srv.label or srv.name)
         why = SERVER_DOWN_REASON.get(note.reason, SERVER_DOWN_REASON["no_answer"])
         items.append(_item(

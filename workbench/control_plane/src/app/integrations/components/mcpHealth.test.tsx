@@ -10,7 +10,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { statusAccent } from "@/lib/statusAccent";
-import { clockLabel, healthLine, mcpDown, type Connection, type McpHealth } from "../lib/connections";
+import {
+  clockLabel,
+  filterConnections,
+  healthLine,
+  mcpDown,
+  statusPills,
+  type Connection,
+  type McpHealth,
+} from "../lib/connections";
 import ConnectionList from "./ConnectionList";
 import { SheetBody } from "./ConnectionSheet";
 
@@ -113,5 +121,31 @@ describe("the row and the panel", () => {
       expect(out).not.toContain("data-health");
       expect(out).not.toContain("Answering");
     }
+  });
+});
+
+describe("the status pills count what the chips say", () => {
+  const ok = mcpRow(UP, { id: "mcp:books", label: "Books" });
+  const down = mcpRow(DOWN);
+  const plain = mcpRow(undefined, { id: "mcp:crm", label: "CRM" });
+
+  it("move a row that does not answer from Connected to Not answering", () => {
+    const rows = [ok, down, plain];
+    expect(statusPills(rows, "all")).toEqual([
+      { id: "all", label: "Any status", count: 3 },
+      { id: "connected", label: "Connected", count: 2 },
+      { id: "not_answering", label: "Not answering", count: 1 },
+    ]);
+    expect(filterConnections(rows, "all", "connected").map((r) => r.id)).toEqual(["mcp:books", "mcp:crm"]);
+    expect(filterConnections(rows, "all", "not_answering").map((r) => r.id)).toEqual(["mcp:shop"]);
+  });
+
+  it("give the pills of main with no health (the flag off)", () => {
+    const rows = [mcpRow(undefined), plain, mcpRow(null, { id: "mcp:x", status: "error" })];
+    expect(statusPills(rows, "all")).toEqual([
+      { id: "all", label: "Any status", count: 3 },
+      { id: "connected", label: "Connected", count: 2 },
+      { id: "error", label: "Error", count: 1 },
+    ]);
   });
 });

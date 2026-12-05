@@ -946,8 +946,10 @@ Redis. After 3 failed turns in a row within 15 minutes, the breaker opens. A
 turn then skips the connect for 2 minutes, and one turn tries it again. The
 admin who connected the server gets one bell row for each outage.
 
-`*` lists every org, and the default is empty. Empty reads and writes nothing,
-and the Integrations row stays as before.
+`*` lists every org, and the default is empty. Empty reads and writes nothing
+in Redis, and the Integrations row stays as before. The shell source is still
+registered, so its `sources.mcp_health` reads `"absent"`, and `MAX_KINDS` of
+the My Day settings is 37 in both states.
 
 Its one reader is `acb_common.mcp_health.health_org_allowed`. The chat asks it
 on the run's org, and the console and the bell ask it on the session's org. A

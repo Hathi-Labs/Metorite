@@ -256,7 +256,14 @@ export function lastSyncLabel(iso: string | null, nowMs = Date.now()): string {
 // ── Filters ───────────────────────────────────────────────────────────────
 
 export type AppFilter = "all" | OwningApp;
-export type StatusFilter = "all" | ConnectionStatus;
+/**
+ * CSY-12: `not_answering` is the bucket of a connected MCP row whose chip says
+ * "Not answering" (`mcpDown`). Such a row is in that bucket, not in
+ * `connected`, so the pills count what the chips say. With no health on any
+ * row, the bucket is empty and gets no pill.
+ */
+export const NOT_ANSWERING_FILTER = "not_answering";
+export type StatusFilter = "all" | ConnectionStatus | typeof NOT_ANSWERING_FILTER;
 
 export const APP_ORDER: OwningApp[] = ["crm", "email", "whatsapp", "calendar", "knowledge", "integrations"];
 export const STATUS_ORDER: ConnectionStatus[] = [
@@ -267,13 +274,18 @@ export const STATUS_ORDER: ConnectionStatus[] = [
   "disconnected",
 ];
 
+/** The status bucket of a row: its status, or `not_answering` (CSY-12). */
+export function statusBucket(row: Connection): Exclude<StatusFilter, "all"> {
+  return mcpDown(row) ? NOT_ANSWERING_FILTER : row.status;
+}
+
 export function filterConnections(
   rows: readonly Connection[],
   app: AppFilter,
   status: StatusFilter,
 ): Connection[] {
   return rows.filter(
-    (r) => (app === "all" || r.owning_app === app) && (status === "all" || r.status === status),
+    (r) => (app === "all" || r.owning_app === app) && (status === "all" || statusBucket(r) === status),
   );
 }
 
@@ -298,8 +310,11 @@ export function statusPills(rows: readonly Connection[], app: AppFilter): PillIt
   const inApp = filterConnections(rows, app, "all");
   const pills: PillItem[] = [{ id: "all", label: "Any status", count: inApp.length }];
   for (const status of STATUS_ORDER) {
-    const count = inApp.filter((r) => r.status === status).length;
+    const count = inApp.filter((r) => statusBucket(r) === status).length;
     if (count > 0) pills.push({ id: status, label: STATUS_LABEL[status], count });
+    if (status !== "connected") continue;
+    const down = inApp.filter((r) => statusBucket(r) === NOT_ANSWERING_FILTER).length;
+    if (down > 0) pills.push({ id: NOT_ANSWERING_FILTER, label: NOT_ANSWERING_LABEL, count: down });
   }
   return pills;
 }

@@ -14,10 +14,11 @@ of ``test_maf_mcp_connect_retry.py``.
 | H4 | One bell note per outage, also with two processes, re-armed by an answer | ``test_one_note_for_each_outage``, ``test_two_processes_claim_one_note``, ``test_an_answer_rearms_the_note`` |
 | H5 | Every key goes through ``tenant_redis`` and holds the org | ``test_each_key_holds_the_tenant_prefix``, ``test_the_new_code_holds_no_raw_redis`` |
 | H6 | Flag off: no read and no write | ``test_flag_off_reads_and_writes_nothing``, ``test_the_attach_with_the_flag_off_writes_nothing`` |
-| H7 | Not a failed turn: a 401, a refusal, a server with no time, a Stop | ``test_what_is_not_a_failed_turn``, ``test_a_401_is_not_counted``, ``test_a_stop_writes_nothing`` |
-| H8 | The bell row goes to the admin who connected the server | ``TestTheServerDownSource`` |
-| H9 | The Integrations row carries the health, and a Test that passes closes the breaker | ``test_the_mcp_row_carries_the_health``, ``test_a_test_that_passes_closes_the_breaker`` |
+| H7 | Not a failed turn: a 401, a refusal, a guard refusal, the tool cap, a server with no time, a Stop | ``test_what_is_not_a_failed_turn``, ``test_a_guard_refusal_and_the_tool_cap_are_not_counted``, ``test_a_401_is_not_counted``, ``test_a_stop_writes_nothing`` |
+| H8 | The bell row goes to the admin who connected the server, or to each holder of the right when that admin left or lost it | ``TestTheServerDownSource`` |
+| H9 | The Integrations row carries the health, a Test that passes closes the breaker, and a good call is an answer | ``test_the_mcp_row_carries_the_health``, ``test_a_test_that_passes_closes_the_breaker``, ``test_the_gate_notes_an_answer_after_an_ok_call`` |
 | H10 | A Redis fault never fails a turn | ``test_a_fault_never_raises`` |
+| H11 | A read of a stale open breaker starts ONE background probe, and never waits on it | ``TestTheProbeOnRead`` |
 """
 from __future__ import annotations
 
@@ -328,13 +329,18 @@ async def test_flag_off_reads_and_writes_nothing(redis, monkeypatch):
 
 
 def test_the_new_code_holds_no_raw_redis():
-    """R5: the module reaches Redis only through ``tenant_redis``."""
-    tree = ast.parse(Path(mcp_health.__file__).read_text(encoding="utf-8"))
-    imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    imported |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert not any(m == "redis" or m.startswith("redis.") for m in imported)
-    assert "cc:" not in Path(mcp_health.__file__).read_text(encoding="utf-8").replace(
-        "``cc:<org>:``", "")
+    """R5: the module reaches Redis only through ``tenant_redis``. The probe
+    on read reaches it only through ``mcp_health``."""
+    from gateway.connections import mcp_health_probe
+
+    for path in (Path(mcp_health.__file__), Path(mcp_health_probe.__file__)):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        imported |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        assert not any(m == "redis" or m.startswith("redis.") or m.endswith("tenant_redis")
+                       for m in imported if path.name != "mcp_health.py"), path
+        assert not any(m == "redis" or m.startswith("redis.") for m in imported), path
+        assert "cc:" not in path.read_text(encoding="utf-8").replace("``cc:<org>:``", ""), path
 
 
 async def test_a_fault_never_raises(redis):
@@ -495,6 +501,62 @@ def test_what_is_not_a_failed_turn():
                    False) == "connect_failed"
 
 
+def test_a_guard_refusal_and_the_tool_cap_are_not_counted():
+    """Fix round 1: the two classes that ``_connect_retryable`` never retries
+    are not a failed turn either, in the error chain or in the faults."""
+    from gateway.outbound_guard import OutboundRefused
+
+    server = _servers("shop")[0]
+    c = _maf_mcp._Connect
+    outcome = _maf_mcp._health_outcome
+    not_counted = _maf_mcp._NOT_COUNTED
+    refused = OutboundRefused("shop.example.com", "private address")
+    capped = _maf_mcp.McpListTooLong("too many tools")
+    wrapped = RuntimeError("tool")
+    wrapped.__cause__ = capped
+    group = BaseExceptionGroup("g", [ValueError("x"), refused])
+    for error in (refused, capped, wrapped, group):
+        assert outcome(c(server=server, host="h", error=error), False) == not_counted
+    # In the faults of the client only, under a wrapper that drops the chain.
+    assert outcome(c(server=server, host="h", error=RuntimeError("tool"), faults=[refused]),
+                   False) == not_counted
+    assert outcome(c(server=server, host="h", error=RuntimeError("tool"), faults=[capped]),
+                   False) == not_counted
+    # A guard timeout is a refusal of the guard too, as in the retry check.
+    assert outcome(c(server=server, host="h", error=OutboundRefused("h", "timeout")),
+                   False) == not_counted
+    # Any other fault still counts.
+    assert outcome(c(server=server, host="h", error=RuntimeError("tool"),
+                     faults=[httpx.ConnectError("x")]), False) == "connect_failed"
+
+
+async def test_the_gate_notes_an_answer_after_an_ok_call(redis, monkeypatch):
+    """Fix round 1: ``McpPermissionGate.process`` calls ``note_server_answer``
+    after a call that ran ``ok``, and never after a call that failed."""
+    from acb_common.tenant_redis import organization_scope
+
+    from tests.unit.test_mcp_call_log import _ctx, _function, _gate, _Ran
+
+    fn = _function()
+    await _fail(redis, "srv", n=2)
+    with organization_scope(ORG):
+        with pytest.raises(RuntimeError):
+            await _gate(fn, {"readOnlyHint": True}).process(_ctx(fn), _Ran(RuntimeError("boom")))
+        assert _hash(redis, "srv")["fails"] == "2"
+        await _gate(fn, {"readOnlyHint": True}).process(_ctx(fn), _Ran())
+    assert _hash(redis, "srv")["fails"] == "0"
+    seen: list[str] = []
+
+    async def _note(server: str) -> None:
+        seen.append(server)
+
+    monkeypatch.setattr(_maf_mcp, "note_server_answer", _note)
+    await _gate(fn, {"readOnlyHint": True}).process(_ctx(fn), _Ran())
+    with pytest.raises(RuntimeError):
+        await _gate(fn, {"readOnlyHint": True}).process(_ctx(fn), _Ran(RuntimeError("boom")))
+    assert seen == ["srv"]
+
+
 async def test_a_good_call_clears_the_row(redis):
     from acb_common.tenant_redis import organization_scope
 
@@ -545,6 +607,28 @@ class TestTheServerDownSource:
     of a server that left the registry."""
 
     ME = "admin@customer.example"
+
+    @pytest.fixture(autouse=True)
+    def _access(self, monkeypatch):
+        """The one access read, faked: each email in ``self.holders`` is an
+        active member with ``integrations:manage``. Any other email is not.
+        The probe on read is faked too, so no handshake runs here."""
+        from acb_auth import access as acb_access
+        from gateway.connections import mcp_health_probe
+
+        self.holders = {"someone@customer.example"}
+        self.asked: list[tuple[str, str]] = []
+        self.probed: list[list[str]] = []
+
+        async def _resolve(email: str, org: str, *, strict: bool = False) -> EffectiveAccess:
+            self.asked.append((email, org))
+            if email not in self.holders:
+                return EffectiveAccess(is_active=False)
+            return EffectiveAccess(role_granted=frozenset({"integrations:manage"}))
+
+        monkeypatch.setattr(acb_access, "resolve_access_in_org", _resolve)
+        monkeypatch.setattr(mcp_health_probe, "schedule",
+                            lambda _org, names: self.probed.append(list(names)) or 0)
 
     def _user(self, email: str = ME) -> UserContext:
         return UserContext(
@@ -603,6 +687,36 @@ class TestTheServerDownSource:
         await _fail(redis, n=3)
         self._rows(monkeypatch, ("shop", "someone@customer.example"))
         assert (await needs._servers_down(self._user())).rows == []
+        assert self.asked == [("someone@customer.example", ORG)]
+
+    @pytest.mark.parametrize("holds", [False, True])
+    async def test_an_admin_who_left_or_lost_the_right_passes_the_row_on(
+            self, redis, monkeypatch, holds):
+        """Fix round 1: ``connected_by`` names someone who is no longer an
+        active member with ``integrations:manage``. Then each holder of the
+        right gets the row. One access read for each owner, not each note."""
+        from gateway.routes.shell import needs
+
+        self.holders = {"someone@customer.example"} if holds else set()
+        await _fail(redis, "shop", n=3)
+        await _fail(redis, "books", n=3)
+        self._rows(monkeypatch, ("shop", "someone@customer.example"),
+                   ("books", "Someone@customer.example"))
+        rows = (await needs._servers_down(self._user())).rows
+        assert sorted(r["id"] for r in rows) == ([] if holds else
+                                                 ["mcp_health:books", "mcp_health:shop"])
+        assert self.asked == [("someone@customer.example", ORG)]
+
+    async def test_each_open_note_starts_a_probe(self, redis, monkeypatch):
+        """§3.6 rule 5: the read hands each open note of a server in the
+        registry to the probe on read, and does not wait on it."""
+        from gateway.routes.shell import needs
+
+        await _fail(redis, "shop", n=3)
+        await _fail(redis, "gone", n=3)
+        self._rows(monkeypatch, ("shop", self.ME))
+        await needs._servers_down(self._user())
+        assert self.probed == [["shop"]]
 
     @pytest.mark.parametrize("by", [None, "", "migrated-from-mcp-servers"])
     async def test_a_row_with_no_member_goes_to_each_admin(self, redis, monkeypatch, by):
@@ -652,12 +766,18 @@ async def test_the_mcp_row_carries_the_health(redis, monkeypatch):
         return [srv]
 
     monkeypatch.setattr(mcp_registry, "list_servers", _list)
+    from gateway.connections import mcp_health_probe
+
+    probed: list[list[str]] = []
+    monkeypatch.setattr(mcp_health_probe, "schedule",
+                        lambda _org, names: probed.append(list(names)) or 0)
     user = SimpleNamespace(organization_id=ORG, email="admin@customer.example",
                            has_permission=lambda _p: True)
     await _fail(redis, n=3, code="timeout")
     [row] = await ic._mcp_rows(ORG, user)
     assert row.health is not None and row.health.state == "down"
     assert row.health.since == T0 and row.health.reason == "timeout"
+    assert probed == [["shop"]]  # §3.6 rule 5: an open breaker starts the probe
     _health_on(monkeypatch, "")
     redis.log.clear()
     [row] = await ic._mcp_rows(ORG, user)
@@ -691,3 +811,134 @@ async def test_a_test_that_passes_closes_the_breaker(redis, monkeypatch):
     assert out.ok is True
     assert _notes(redis) == {} and _hash(redis, "shop")["fails"] == "0"
     assert (await mcp_health.gate(ORG, ["shop"]))["shop"] == mcp_health.CLOSED
+
+
+# ── H11: the probe on read (§3.6 rule 5) ────────────────────────────────────
+
+
+class TestTheProbeOnRead:
+    """Fix round 1: a read of an open breaker older than 2 minutes starts ONE
+    background probe. It claims the lock of the turn's probe, runs the Test
+    handshake, and records the answer. The read never waits on it.
+    Mutations, each killed here: drop the lock claim (two probes), await the
+    task in the read (the read hangs), probe a breaker younger than 2 minutes."""
+
+    @pytest.fixture(autouse=True)
+    def _probe(self, redis, monkeypatch):
+        from gateway.connections import mcp_health_probe
+
+        self.mod = mcp_health_probe
+        self.real = mcp_health_probe._handshake
+        self.calls: list[str] = []
+        self.answer: str | None = None
+        self.gate = asyncio.Event()
+        self.gate.set()
+
+        async def _handshake(org: str, name: str) -> str | None:
+            assert org == ORG
+            self.calls.append(name)
+            await self.gate.wait()
+            return self.answer
+
+        monkeypatch.setattr(mcp_health_probe, "_handshake", _handshake)
+        yield
+        for task in list(mcp_health_probe._TASKS):
+            task.cancel()
+        mcp_health_probe._INFLIGHT.clear()
+
+    async def _drain(self) -> None:
+        while self.mod._TASKS:
+            await asyncio.gather(*list(self.mod._TASKS), return_exceptions=True)
+
+    async def _read(self) -> dict[str, Any]:
+        from gateway.routes import integrations_connections as ic
+
+        return await ic._mcp_health(ORG, ["shop"])
+
+    async def test_a_stale_breaker_gets_one_probe_and_closes(self, redis):
+        await _fail(redis, n=3)
+        redis.now += mcp_health.OPEN_S
+        health = await self._read()
+        assert health["shop"]["breaker_open"] is True  # the read did not wait
+        await self._drain()
+        assert self.calls == ["shop"]
+        assert _notes(redis) == {} and _hash(redis, "shop")["fails"] == "0"
+        assert (await mcp_health.gate(ORG, ["shop"]))["shop"] == mcp_health.CLOSED
+
+    async def test_two_reads_give_one_probe(self, redis):
+        await _fail(redis, n=3)
+        redis.now += mcp_health.OPEN_S
+        self.gate.clear()
+        await self._read()
+        await asyncio.sleep(0.05)
+        await self._read()  # the same process: the first task is in flight
+        self.mod._INFLIGHT.clear()  # another process: only the lock stops it
+        await self._read()
+        await asyncio.sleep(0.05)
+        self.gate.set()
+        await self._drain()
+        assert self.calls == ["shop"]
+
+    async def test_the_read_never_waits_on_the_probe(self, redis):
+        await _fail(redis, n=3)
+        redis.now += mcp_health.OPEN_S
+        self.gate.clear()  # the handshake hangs
+        health = await asyncio.wait_for(self._read(), 1.0)
+        assert health["shop"]["state"] == "down" and len(self.mod._TASKS) == 1
+        self.gate.set()
+        await self._drain()
+
+    async def test_a_young_breaker_gets_no_probe(self, redis):
+        await _fail(redis, n=3)
+        await self._read()
+        await self._drain()
+        assert self.calls == []
+
+    async def test_a_failed_probe_opens_it_for_two_more_minutes(self, redis):
+        await _fail(redis, n=3)
+        redis.now += mcp_health.OPEN_S
+        self.answer = "timeout"
+        await self._read()
+        await self._drain()
+        assert self.calls == ["shop"]
+        assert _hash(redis, "shop")["open_at"] == str(redis.now)
+        assert len(_notes(redis)) == 1  # still one note for the outage
+        assert (await mcp_health.gate(ORG, ["shop"]))["shop"].state == "open"
+
+    @pytest.mark.parametrize("code", ["unauthorized", "url_refused", "too_large", "skipped"])
+    async def test_a_code_that_is_not_a_failed_turn_writes_no_row(self, redis, code):
+        await _fail(redis, n=3)
+        redis.now += mcp_health.OPEN_S
+        before = dict(_hash(redis, "shop"))
+        self.answer = code
+        await self._read()
+        await self._drain()
+        assert self.calls == ["shop"] and _hash(redis, "shop") == before
+
+    async def test_flag_off_starts_nothing(self, redis, monkeypatch):
+        _health_on(monkeypatch, "")
+        assert self.mod.schedule(ORG, ["shop"]) == 0 and not self.mod._TASKS
+
+    async def test_the_handshake_is_the_handshake_of_the_test(self, monkeypatch):
+        """The real ``_handshake``: the stored server, its headers, and the
+        code of ``mcp_probe.failure_code``."""
+        from gateway.connections import mcp as mcp_registry
+        from gateway.connections import mcp_tools
+
+        srv = SimpleNamespace(name="shop", transport="http-sse",
+                              url="https://shop.example.com/mcp", headers={"x": "1"}, oauth=False)
+        sent: list[Any] = []
+
+        async def _get(org: str, name: str) -> Any:
+            return srv if name == "shop" else None
+
+        async def _handshake(server: Any) -> int:
+            sent.append(server)
+            raise httpx.ConnectTimeout("slow")
+
+        monkeypatch.setattr(mcp_registry, "get_one", _get)
+        monkeypatch.setattr(mcp_tools, "handshake", _handshake)
+        monkeypatch.setattr(self.mod, "replace", lambda s, **kw: SimpleNamespace(**{**vars(s), **kw}))
+        assert await self.real(ORG, "shop") == "timeout"
+        assert sent[0].headers == {"x": "1"}
+        assert await self.real(ORG, "gone") == "skipped"

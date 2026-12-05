@@ -1462,7 +1462,8 @@ class FlagRegistry(BaseSettings):
     # turn and its reason, and the failed turns in a row. After 3 failed turns
     # in a row within 15 minutes, the turn skips the connect for 2 minutes, and
     # the admin who connected the server gets ONE bell row. Comma list, `*` for
-    # all, empty (default) for none. Empty writes and reads nothing, as main.
+    # all, empty (default) for none. Empty writes and reads no health. The
+    # shell source stays registered, so it reads `absent` in both states.
     # The one reader is `acb_common.mcp_health.health_org_allowed`, on the
     # run's org or the session's org. A SIGHUP reload applies a change. A flip
     # on a box is gate `enforcement-flip`. Fence:

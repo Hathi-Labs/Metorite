@@ -1994,8 +1994,12 @@ def _health_outcome(c: _Connect, attached: bool) -> str | None:
     A server that attached, or that answered and then clashed, answered. A
     server that the step never contacted, a guard refusal, a 401 and a 403
     are not counted: no server was asked, or the server answered and wants a
-    sign-in, which is the ``reconnect`` state. Every other fault of the connect
-    is a failed turn."""
+    sign-in, which is the ``reconnect`` state. A refusal of the one URL guard
+    (``OutboundRefused``) and the tool cap (``McpListTooLong``) are not
+    counted either, in the error or in the faults of the client. These are the
+    two that :func:`_connect_retryable` never retries: a policy refused the
+    server, or the server answered with too many tools. Every other fault of
+    the connect is a failed turn."""
     from acb_common import mcp_health
 
     if attached or (c.error is None and not c.skipped and not c.refused):
@@ -2005,9 +2009,32 @@ def _health_outcome(c: _Connect, attached: bool) -> str | None:
     status = _refused_status(c.codes) or _http_status(c.error)
     if status in (401, 403):
         return _NOT_COUNTED
+    if _policy_fault(c.error, c.faults):
+        return _NOT_COUNTED
     if status and status >= 500:
         return "server_error"
     return _fault_code(c.error, c.faults) or mcp_health.reason_code(_reason(c.error))
+
+
+def _policy_fault(exc: BaseException, faults: Iterable[BaseException]) -> bool:
+    """True when the chain of *exc*, or a fault of the client, holds a guard
+    refusal or the tool cap (CSY-12). The same two classes that
+    :func:`_connect_retryable` never retries."""
+    from gateway.outbound_guard import OutboundRefused
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc, *faults]
+    while stack and len(seen) < 32:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, OutboundRefused | McpListTooLong):
+            return True
+        for nxt in (cur.__cause__, cur.__context__, *list(getattr(cur, "exceptions", None) or [])):
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return False
 
 
 def _fault_code(exc: BaseException, faults: Iterable[BaseException]) -> str | None:
