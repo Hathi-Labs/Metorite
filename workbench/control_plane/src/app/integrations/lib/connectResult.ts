@@ -10,9 +10,10 @@
  *
  * A mailbox, a calendar or a CRM row says a built-in app shows its data, so
  * it gets no build offer. An MCP server with no row gets the offer when no
- * app uses it. The caller that passes the apps is IN-10, which is not built.
- * Until then the apps list is empty, and "What works now" comes from the
- * owning app and the unlocks sentence of the row.
+ * app uses it. IN-10c fills the apps after the connect: `cardWithApps` adds
+ * the names that the used-by read returns (`usedBy.ts` `appNames`). With no
+ * names, the card stays as made, and "What works now" comes from the owning
+ * app and the unlocks sentence of the row.
  *
  * Ship dark: `NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD`. Fence:
  * `connectResult.test.ts`.
@@ -95,6 +96,21 @@ export function connectResultCard(
     templates,
     build_offer: apps.length === 0,
     chat_reads: true,
+  };
+}
+
+/**
+ * IN-10c: the card with the apps that use the connection. No name leaves the
+ * card as it is. A name hides the build offer, because an app already shows
+ * the data (`integrations_console.md` §3.7 rule 1).
+ */
+export function cardWithApps(card: ResultCard, apps: readonly string[]): ResultCard {
+  const names = clean(apps, MAX_APPS);
+  if (names.length === 0) return card;
+  return {
+    ...card,
+    works_now: { ...card.works_now, apps: clean([...card.works_now.apps, ...names], MAX_APPS) },
+    build_offer: false,
   };
 }
 

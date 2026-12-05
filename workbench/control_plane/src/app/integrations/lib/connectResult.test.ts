@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { connector, connectorRows } from "@/lib/connectors";
 
 import { resultCardView } from "./apiConnect";
-import { connectResultCard, mcpCardProvider, resultCardEnabled } from "./connectResult";
+import { cardWithApps, connectResultCard, mcpCardProvider, resultCardEnabled } from "./connectResult";
 
 describe("the card after a connect", () => {
   it("shows no build offer after a mailbox connect", () => {
@@ -73,5 +73,20 @@ describe("the flag", () => {
   });
   it("is on for 1", () => {
     expect(resultCardEnabled({ NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD: "1" })).toBe(true);
+  });
+});
+
+describe("cardWithApps (IN-10c)", () => {
+  it("adds the names and hides the build offer", () => {
+    const card = connectResultCard("mcp:acme-crm")!;
+    expect(card.build_offer).toBe(true);
+    const out = cardWithApps(card, ["Deal board", "Quote desk"]);
+    expect(out.works_now.apps).toEqual(["Deal board", "Quote desk"]);
+    expect(out.build_offer).toBe(false);
+  });
+  it("no name returns the same card", () => {
+    const card = connectResultCard("mcp:acme-crm")!;
+    expect(cardWithApps(card, [])).toBe(card);
+    expect(cardWithApps(card, ["  "])).toBe(card);
   });
 });
