@@ -337,6 +337,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # WS-STU G16c-1 (task 4902): the compile result of the screens, in the same pack.
     "studio_check_screen": ("does the custom screen of my studio app compile",
                             "check the screen code of my studio app"),
+    # -- studio-look, the dark pack of the look check (WS-STU LOOK-4c-1) --
+    "studio_check_look": ("check the look of my studio app",
+                          "does my app looks good on a phone",
+                          "read the layout report of the first page"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),

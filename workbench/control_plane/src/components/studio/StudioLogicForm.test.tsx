@@ -17,7 +17,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { addRow, editInput, initialLogicState, logicFormSpec, type LogicState } from "@/lib/studio/formModel";
+import { addRow, afterLogicSend, editInput, initialLogicState, logicFormSpec, sendArgs, type LogicState } from "@/lib/studio/formModel";
+import { mapAnswer } from "@/lib/studio/realDoor";
 
 import { LogicFormView } from "./StudioForm";
 
@@ -121,5 +122,36 @@ describe("the form of a logic action", () => {
     const row = readFileSync(resolve(__dirname, "./StudioRowAction.tsx"), "utf-8");
     expect(row).toContain("createAskFlow(door, spec.action, args)");
     for (const src of [ask, move, row]) expect(src).not.toMatch(/view\s*:/);
+  });
+
+  // OPM-1e-3. Mutation 6: drop `message={errors[k]}` from the row inputs of `LogicFormView`. This case turns red.
+  it("a bad_input of the door shows its sentence under the Rate input of its line", async () => {
+    const rated = logicFormSpec({
+      inputs: [{ key: "kind", type: "select", required: true, options: ["receipt"] }],
+      lines: { label: "Lines", max: 2, fields: [
+        { key: "qty", type: "number", required: true },
+        { key: "rate", type: "money", label: "Rate" },
+      ] },
+    });
+    const text = "This line brings stock in, so it needs a rate. Enter the rate.";
+    const door = {
+      scope: "t", read: async () => [],
+      run: async () => mapAnswer(422, { detail: { code: "bad_input", message: `Line 1: ${text}`, rule: null,
+        fieldErrors: [{ field: "lines.0.rate", message: text }] } }),
+    };
+    const state = editInput(initialLogicState(rated, () => "k"), "kind", "receipt", () => "k");
+    const out = await sendArgs(door, "post_stock", { key: "k" }, { current: false });
+    if (out.kind !== "sent") throw new Error("busy");
+    const next = afterLogicSend(rated, state, out, { savedMessage: "Sent", sentKey: "k" });
+    const html = renderToStaticMarkup(createElement(LogicFormView, {
+      spec: rated, state, errors: next.errors, status: next.status, formId: "f", title: "Move stock",
+      onInput: noop, onRow: noop, onBlur: noop, onRowBlur: noop, onAddRow: noop, onRemoveRow: noop, onSubmit: noop,
+    }));
+    const line = html.slice(html.indexOf('data-line="0"'));
+    const rate = line.slice(line.indexOf('data-field="rate"'));
+    expect(rate).toContain(">Rate<");
+    expect(rate).toContain('id="f-lines-0-rate-err"');
+    expect(rate.slice(rate.indexOf('id="f-lines-0-rate-err"'))).toContain(text);
+    expect(line.slice(0, line.indexOf('data-field="rate"'))).not.toContain(text);
   });
 });

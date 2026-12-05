@@ -358,6 +358,33 @@ export async function addMcp(body: Record<string, unknown>): Promise<void> {
   if (!res.ok) return fail(res);
 }
 
+/** Task 5186: the code of the 409 when an add names a server that the org has. */
+export const MCP_NAME_TAKEN = "name_taken";
+
+/**
+ * One press of Add or Replace in an MCP add form (task 5186).
+ *
+ * An add sends `create_only: true`, so the gateway never replaces a server
+ * that the form did not know about. A second admin or a stale list can cause
+ * that. The gateway then answers 409 `name_taken`, and this returns "taken":
+ * the form shows its replace ask. A replace that the member confirmed sends
+ * no `create_only`. Any other refusal throws, as `addMcp` does.
+ */
+export async function addMcpServer(
+  body: Record<string, unknown>,
+  { replacing }: { replacing: boolean },
+): Promise<"added" | "taken"> {
+  try {
+    await addMcp(replacing ? body : { ...body, create_only: true });
+    return "added";
+  } catch (err) {
+    const taken =
+      !replacing && err instanceof IntegrationsError && err.status === 409 && err.code === MCP_NAME_TAKEN;
+    if (taken) return "taken";
+    throw err;
+  }
+}
+
 // ── Who can use an integration (ACC-2) ────────────────────────────────────
 //
 // The routes sit under `/admin`, so they go through the `/api/admin` relay.

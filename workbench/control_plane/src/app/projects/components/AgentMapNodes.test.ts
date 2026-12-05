@@ -206,6 +206,46 @@ describe("the node cards of the map", () => {
     expect(out).not.toContain("data-agent-sub-failed");
     expect(out).toContain("data-agent-job-failed");
   });
+  // AMR-5d (task 4651): the stress heads of the screen checks of AMR-20d and AMR-5c. The count button drew over
+  // "Waiting · Deploy" and "Orchestrator", and the role chip passed the card edge. The browser check measures the
+  // pixels. This test pins the parts that keep them apart: the pills in their box, then a room as wide as the button.
+  const stressHead = (state: "waiting" | "waiting_on_person", total: number, working: number) => {
+    const fleet = splitFleet();
+    fleet.sessions[0] = { ...fleet.sessions[0], state, role: "orchestrator", subagents: { total, working, failed: 0, done: total - working, names: [] } };
+    fleet.runs[0] =
+      state === "waiting"
+        ? { ...fleet.runs[0], state: "waiting", waiting_on: "deploy", waiting_until: null }
+        : { ...fleet.runs[0], state: "awaiting" };
+    // Ana looks, so her own head that asks reads "Needs you".
+    const g = layoutGraph(buildLensModel(fleet, new Map(), { email: "ana@x.test" }), { ...NEW_VIEW, mode: "active", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e });
+    return renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((n) => n.id === "s:boss")!) }));
+  };
+  for (const [name, state, total, working, fact] of [
+    ["a head that waits on a release, with a role chip and 21 sub-agents", "waiting", 21, 3, "Waiting · Deploy"],
+    ["a head that needs you, with a role chip and 3 sub-agents", "waiting_on_person", 3, 3, "Needs you"],
+  ] as const) {
+    it(`keeps the count button off the foot text of ${name} (AMR-5d)`, () => {
+      const out = stressHead(state, total, working);
+      const foot = out.slice(out.indexOf("data-agent-card-foot"), out.indexOf("data-agent-sub-toggle"));
+      const pills = foot.slice(foot.indexOf("data-agent-foot-pills"));
+      // The fact and the role chip stand in the pill box, in that order.
+      expect(pills.indexOf(`title="${fact}"`)).toBeGreaterThan(-1);
+      expect(pills.indexOf('data-agent-role="orchestrator"')).toBeGreaterThan(pills.indexOf(`title="${fact}"`));
+      // The role chip leaves the line before it passes the room of the count, so it never passes the card edge.
+      expect(pills).toContain('class="flex h-5 min-w-0 flex-1 basis-14 items-center" data-agent-role="orchestrator"');
+      // After the pills, the hidden room of the count holds the line end. It draws what the button draws.
+      const room = /<span aria-hidden="true" class="([^"]*\binvisible\b[^"]*)">/.exec(foot);
+      expect(room, "the room of the count").not.toBeNull();
+      expect(room!.index).toBeGreaterThan(foot.indexOf('data-agent-role="orchestrator"'));
+      expect(room![1]).toContain("ml-auto");
+      const button = out.slice(out.indexOf("data-agent-sub-toggle"));
+      const shortOf = (html: string) => text(`<span ${html.slice(html.indexOf("data-agent-down-short"))}`).trim().split(" ")[0];
+      expect(foot.slice(room!.index)).toContain('data-agent-down-short="narrow"');
+      expect(button).toContain('data-agent-down-short="narrow"');
+      expect(shortOf(foot.slice(room!.index)), "the room and the button say the same count").toBe(shortOf(button));
+      expect(shortOf(button)).toBe(String(total));
+    });
+  }
   it("draws the same icons in the room as in the button, also with jobs only (AMR-22)", () => {
     const fleet = splitFleet();
     for (const index of [0, 1]) {

@@ -352,6 +352,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `genui/templateFrame.tsx`. The Table of a custom screen draws them too, so
    they and `ValueChip.tsx` import no chat renderer, router or fetch. Fence:
    `lib/studio/studioKitClosure.test.ts`.
+   In the frame of a custom screen, `StudioTable` and `StudioBoard` only show
+   rows. The kit build puts `lib/studio/kitGridWrites.ts` in the place of
+   `components/studio/gridWrites.ts`. A new write control in either block
+   must check `BLOCK_WRITES`. Import that module by its `@/` path only. Fences:
+   `lib/studio/kitGridWrites.test.ts` and `lib/studio/studioKitClosure.test.ts`.
    ⚠️ **The BOM trap binds at every hop, and "keep it a `Blob` in the client" is only
    half of it.** `Response.text()` is a UTF-8 *decode* and a UTF-8 decode strips a
    leading byte order mark, so **a BFF proxy that does `await res.text()` and rebuilds
