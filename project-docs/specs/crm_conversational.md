@@ -1118,11 +1118,11 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 | S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine (see S3b build notes). BUILT 2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS` |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). MERGED 2026-12-05 (PR #3680), migration 622 |
 | S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
-| S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG (see S6 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
-| S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline (see S7 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
+| S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG (see S6 build notes). MERGED 2026-12-05 (#3776), no migration, dark behind `CRM_FORMS_ORGS` |
+| S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline (see S7 build notes). MERGED 2026-12-05 (#3809), no migration, dark behind `CRM_FORMS_ORGS` |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |
 | S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it. S9b (task 5201) adds the privacy contact refusal and the consent wording view, built, in review |
-| S10. Chat tools | 4943 | 3 | HIGH | One tool for each route. It clears the chat debt in `test_chat_parity.py`. S10a: the five reads, BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS`. S10b: the writes, after the owner answers |
+| S10. Chat tools | 4943 | 3 | HIGH | One tool for each route. It clears the chat debt in `test_chat_parity.py`. S10a: the five reads, MERGED 2026-12-05 (#3847), no migration, dark behind `CRM_FORMS_ORGS`. S10b (task 5352): the seven writes, see S10b build notes |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
 | S12. Studio target | 5010 | later | HIGH | A manifest target with one action, after S7 |
 | S13. Confirmation mail (CRM-M12) | 1440 | 2 | HIGH | `confirmation_mail {enabled,subject,body}` on a form, the queue, the checks, and items 3 and 4 of CRM-M11. Dark: it needs `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` |
@@ -1178,7 +1178,62 @@ Rules for S10a:
 
 Fences: `tests/unit/test_crm_form_tools.py` and `tests/unit/test_crm_form_tools_r8.py`.
 
-**S10b, the writes.** They wait for the owner's answer on task 4933 or 4943. Proposal: create, update and pause on a card. Publish, close, rotate and delete always ask (D164), and a held chat drops them (D169). Each tool sends the body as the UI does, and relays each 422 code. It checks no field or target itself. The preview page and `qr.svg` are class X, because `crm_get_form` and `crm_form_embed` give their links.
+**S10b, the writes.** The owner said yes (answer a235d46f on task 4943). Proposal: create, update and pause on a card. Publish, close, rotate and delete always ask (D164), and a held chat drops them (D169). Each tool sends the body as the UI does, and relays each 422 code. It checks no field or target itself. The preview page and `qr.svg` are class X, because `crm_get_form` and `crm_form_embed` give their links.
+
+#### S10b build notes (task 5352, 2026-12-05, after the Opus audit)
+
+The owner said yes to the S10b proposal (answer a235d46f on task 4943). Point 3 of that answer keeps the preview page and the QR image in the app, so they become class X. Tier: HIGH, with a full review. No migration and no route change. The tools ship dark behind `CRM_FORMS_ORGS`.
+
+**The tools.** Seven writes in `apps/agents/agent-crm/agents.py`, after the S10a block. Each one is in `_TOOLS`, `config.json` and `instructions.md`. No pack holds them.
+
+| Tool | Route | Ladder (D164) |
+|---|---|---|
+| `crm_create_form` | `POST /crm/forms` | card |
+| `crm_update_form` | `PATCH /crm/forms/{id}` | card |
+| `crm_pause_form` | `POST /crm/forms/{id}/pause` | card |
+| `crm_publish_form` | `POST /crm/forms/{id}/publish` | always asks |
+| `crm_close_form` | `POST /crm/forms/{id}/close` | always asks |
+| `crm_new_form_link` | `POST /crm/forms/{id}/rotate-token` | always asks |
+| `crm_delete_form` | `DELETE /crm/forms/{id}` | always asks |
+
+**Rules for each tool.**
+
+- Copy `crm_rename_records` for the shape: read first, show one card, and write only on Approve. Copy `crm_delete_view` for the delete.
+- Each tool calls `request_confirmation` with no `non_interactive_default`. So a run with no card writes nothing.
+- Each tool uses `@_annotate_risk(destructive=True, idempotent=False, open_world=True)` with no `card_write`. So a held chat drops all seven (D169). A later slice can add create, update or pause to `egress.HELD_CARD_WRITE_TOOLS` only on an owner answer.
+- An "always asks" card names its effect in plain words:
+  - Publish: "The public link takes posts from now on."
+  - Close: "Visitors see 'This form is closed'. It cannot open again."
+  - New link: "Each pasted code and each printed QR stops at once."
+  - Delete: "The submissions stay. Old links show 'This form is not available'."
+- A tool takes the id or the exact name of a form, through `_form_pick`.
+- Before the card, the tool reads `GET /crm/forms/{id}`. A 404 gets the S10a words and shows no card. `_is_mirror()` refuses Mirror mode in words before the card.
+- `crm_update_form` sends only the keys that change, and the `version` of that read. The card shows the value before and after for each key.
+- `crm_create_form` sends a `FormIn` body. The card shows each field whole, through `_held_fields_block`. A card that is cut refuses.
+- The tool checks no field, target, origin or role itself. The route is the one gate. The tool relays each refusal in words, with its code: the 403 `not_crm_admin` ("Ask a CRM admin."), each 422 code of `forms.py`, and each 409 code (`version_conflict`, `form_live`, `form_closed`, `form_not_live`, `door_missing`). A `mirror_mode_create` goes through `_mirror_message`.
+- No answer shows a token. The publish answer and the rotate answer hold one. The tool prints only the fields that `_form_lines` names, and the link of the Embed tab.
+- `crm_delete_form` calls `_request("DELETE", path)` and reads no JSON, because the route answers 204 with no body.
+- `crm_delete_form` adds one `_LISTED_WRITES` entry for `DELETE /crm/forms/<canonical UUID>`, and its line in `apps/AGENTS.md`. **OWNER-GATE:** the owner approves the merge of this entry (`apps/AGENTS.md`, the listed writes).
+
+**Class X.** `GET /crm/forms/{id}/preview` and `GET /crm/forms/{id}/qr.svg` become class X, with a new reason constant: "A page or an image for the browser. `crm_get_form` and `crm_form_embed` give its link." The manifest header names this kind.
+
+**Ledger.** The CRM chat debt drops from 8 to 0. The planned ceiling drops from 22 to 13: seven tool rows and two class X rows. The comment of each number names task 5352.
+
+**Done when (S10b).**
+
+1. Each of the seven tools shows one card before any write. A decline writes nothing. A run with no card writes nothing.
+2. A held chat that read outside mail holds none of the seven tools.
+3. A member who is not a CRM admin gets the words of `not_crm_admin` from publish, pause, close and new link. Nothing changes. The tool makes no role check of its own.
+4. Each 422 code and each 409 code of `forms.py` reaches the member in words, with its code.
+5. No answer of any tool holds the token of a form, also after a publish or a new link.
+6. The delete answers in words after the 204. Its `_LISTED_WRITES` entry matches only `DELETE /crm/forms/{id}` on the real CRM router.
+7. With R8 on a real database: an admin makes, publishes, pauses, closes and deletes a form through the tools. The old token gives the flat 404 after a new link. A second org reads no form, and its form id gets words and no write. The flag off gives words on each tool.
+8. A live chat turn loads each of the seven tools (CRM-M2 done-when 6).
+9. The CRM chat debt is 0, and the planned ceiling is 13.
+
+**Demo (rung 3).** On the local stack, an admin says "make a demo request form" in chat and approves the card. Then the admin asks to publish it and approves that card. The form shows as live in the Forms tab.
+
+**Fences.** `tests/unit/test_crm_form_write_tools.py` (new), the R8 cases in `tests/unit/test_crm_form_tools_r8.py`, and the shared lists in `test_crm_agent.py`, `test_tool_packs_registry.py`, `test_crm_agent_write.py`, `test_held_card_writes.py`, `test_no_egress_tool_audit.py`, `test_delegation_no_egress.py`, `test_crm_ui_actions.py` and `test_chat_parity.py`.
 
 #### The builder (UI), tasks 4934 and 4942
 
