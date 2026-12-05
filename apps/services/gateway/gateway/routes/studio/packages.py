@@ -1883,8 +1883,8 @@ async def revert_draft_revision(
             # The author comes from the session and the bound stamp (G17, R5).
             done = await store.revert_to_revision(db, user.email, pid, number,
                                                   author=_draft_author(user),
-                                                  expected_hash=expected, studio_held=held,
-                                                  files_expected_hash=files_expected)
+                                                  files_expected_hash=files_expected,
+                                                  expected_hash=expected, studio_held=held)
         if done is None:
             raise _not_found()
     package, revision = done
