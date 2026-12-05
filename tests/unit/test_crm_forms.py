@@ -51,7 +51,8 @@ S2_ROUTES = {
 }
 #: S3 (task 4937) adds the preview page. S6 adds ``/embed`` and ``/qr.svg``.
 S3_ROUTES = {("GET", "/crm/forms/{form_id}/preview")}
-ADMIN_ACTS = ("publish_form", "pause_form", "close_form", "rotate_form_token")
+ADMIN_ACTS = ("publish_form", "pause_form", "close_form", "rotate_form_token",
+              "approve_confirmation_mail")
 
 
 def _form_routes() -> list[object]:
@@ -72,11 +73,13 @@ def _migration() -> str:
 
 #: CRM-FORMS S6 (task 4939): the codes and the QR image, in ``form_embed.py``.
 S6_ROUTES = {("GET", "/crm/forms/{form_id}/embed"), ("GET", "/crm/forms/{form_id}/qr.svg")}
+#: CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
+S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
 
 
-def test_the_router_serves_the_routes_of_s2_s3_and_s6_and_no_other() -> None:
+def test_the_router_serves_the_routes_of_s2_s3_s6_and_s13b_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
-    assert served == S2_ROUTES | S3_ROUTES | S6_ROUTES
+    assert served == S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:

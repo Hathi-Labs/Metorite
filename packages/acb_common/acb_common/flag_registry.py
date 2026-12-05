@@ -955,12 +955,14 @@ class FlagRegistry(BaseSettings):
     # lists the organization ids whose web forms may queue and send the
     # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),
     # in the grammar of `crm_orgs`, or `*`. Default empty means NO
-    # organization: no form queues a mail. S13a adds the flag and no reader.
-    # S13b adds the one reader. The opt-out door (`mail_optout`) never reads
-    # it, so a link in a sent mail works when the flag is off (B7). A
+    # organization: no form queues a mail. The one reader is
+    # `gateway.routes.crm.flags.forms_mail_allowed` (S13b). The opt-out door
+    # (`mail_optout`) never reads it, so a link in a sent mail works when the
+    # flag is off (B7). A
     # `*_ORGS` key, so a SIGHUP reload applies it. A flip sends mail to a real
     # person, so it is owner-only (CLAUDE.md §3a rule 3, work_plan.md §6.1).
-    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py.
+    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py,
+    # tests/unit/test_crm_thank_you_queue.py.
     crm_forms_mail_orgs: str = ""
 
     # `crm_forms_orgs` (CRM-FORMS S2, task 4936, 2026-12-04) lists the
