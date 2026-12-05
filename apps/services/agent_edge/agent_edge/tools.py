@@ -2708,6 +2708,11 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: BOX-ON-2 fix round 1. The start of a box token: ``mbt_`` and 8 or more
+#: token characters, in any case. A name that holds it shows no name.
+_BOX_TOKEN_PART_RE = re.compile(r"mbt_[A-Za-z0-9_-]{8}", re.IGNORECASE)
+
+
 def box_connection_name(caller: Any) -> dict[str, str] | None:
     """BOX-ON-2 (task 4895). The name of the box of *caller* (a
     ``bearer.Caller``) as untrusted text, or ``None``.
@@ -2715,18 +2720,25 @@ def box_connection_name(caller: Any) -> dict[str, str] | None:
     Only a box token has one: the test is the credential of the connection
     row, as :func:`is_box_runner` reads it. The name is the ``client_name``
     of that row, which the token lookup read bound to the token's tenant. No
-    request value names it. ``agent_oauth.clean_agent_name`` cleans it with
-    the cap of ``host``, the one clean of ``agent_runs._box_place``. A name
-    that holds a box token shape gives ``None``. Fence:
+    request value names it. ``agent_oauth.clean_agent_name`` cleans it, the
+    one clean of ``agent_runs._box_place``.
+
+    ⚠️ The token check runs on the cleaned text BEFORE the cut to
+    :data:`AGENT_PLACE_MAX`. A cut first would shorten a token past the full
+    shape, and the rest of it would go out (BOX-ON-2 fix round 1). A whole
+    token, or ``mbt_`` and 8 or more token characters, gives ``None``. The
+    clean drops a zero-width character first, so a token split by one is
+    caught. A token split by a space is two words and no token. Fence:
     ``tests/unit/test_whoami_box_name.py``.
     """
     lookup = caller.lookup
     if lookup.credential != agent_oauth.BOX_CREDENTIAL:
         return None
-    name = agent_oauth.clean_agent_name(lookup.client_name, AGENT_PLACE_MAX)
-    if name is None or _BOX_TOKEN_RE.search(name):
+    raw = lookup.client_name or ""
+    uncut = agent_oauth.clean_agent_name(raw, max(len(raw), 1))
+    if uncut is None or _BOX_TOKEN_RE.search(uncut) or _BOX_TOKEN_PART_RE.search(uncut):
         return None
-    return untrusted(name)
+    return untrusted(agent_oauth.clean_agent_name(uncut, AGENT_PLACE_MAX))
 
 
 WHOAMI = Tool(

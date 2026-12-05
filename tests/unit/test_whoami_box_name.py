@@ -23,6 +23,13 @@ Mutations that turn this file red (R7):
 3. A last line with no box name: ``test_a_connected_box_names_the_member_and_the_box``.
 4. A failed whoami that stops the script (``|| who_rc=$?`` removed):
    ``test_a_failed_whoami_keeps_the_exit_code``.
+7. The token check after the cut to 60, at the edge or in the script: the
+   ``*_token_shape_is_null`` cases and
+   ``test_the_script_shows_no_part_of_a_token_in_the_name``.
+8. A ``print`` of the last line in place of the UTF-8 bytes:
+   ``test_a_cjk_name_on_an_ascii_stdout_still_proves_the_token``.
+9. No ``except Exception`` in ``call``: ``test_a_broken_answer_gives_one_plain_line``
+   and ``test_a_bad_address_gives_one_plain_line``.
 5. The token in the argv of the proof: ``test_no_python_call_gets_the_token``.
 6. No ``BOX_WHOAMI_PY=""`` before the helper is sourced:
    ``test_a_helper_with_no_proof_stops_before_the_token``.
@@ -93,8 +100,40 @@ def test_an_empty_name_is_null(name: str) -> None:
     assert tools.box_connection_name(_caller("box", name)) is None
 
 
-def test_a_name_with_a_box_token_shape_is_null() -> None:
-    assert tools.box_connection_name(_caller("box", f"box {_token()}"[:60])) is None
+def _part() -> str:
+    """``mbt_`` and 10 token characters, with no whole token after it."""
+    return _token()[:14]
+
+
+#: BOX-ON-2 fix round 1. Each name holds a token or the start of one, and no
+#: case cuts its input. The gateway takes a box name of up to 100 characters
+#: (``agent_access._box_name_ok``). A check after the cut to 60 let 36 of the
+#: 43 secret characters out for the case ``after_20``.
+_TOKEN_NAMES = {
+    "at_0": lambda: _token(),
+    "after_20": lambda: "x" * 20 + _token(),
+    "after_55": lambda: "x" * 55 + _token(),  # 102: past the gateway limit, still safe
+    "cut_by_the_cap": lambda: "x" * 52 + _token(),
+    "max_100": lambda: "x" * 53 + _token(),
+    "part_only": lambda: "my box " + _part(),
+    "part_upper": lambda: "my box " + _part().upper(),
+    "zero_width_split": lambda: (lambda t: t[:20] + "\u200b" + t[20:])(_token()),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_TOKEN_NAMES))
+def test_a_name_with_a_box_token_shape_is_null(case: str) -> None:
+    name = _TOKEN_NAMES[case]()
+    assert case != "max_100" or len(name) == 100
+    assert tools.box_connection_name(_caller("box", name)) is None
+
+
+def test_a_token_split_by_a_space_is_two_words() -> None:
+    """A space splits the shape, so no whole token and no 8-character start
+    remain. Decided: such a name shows, cut to 60 characters."""
+    tok = _token()
+    name = f"{tok[:7]} {tok[7:11]} box"
+    assert tools.box_connection_name(_caller("box", name)) == {"untrusted_text": name}
 
 
 def test_the_gateway_and_the_edge_share_one_clean() -> None:
@@ -120,6 +159,13 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_a: object) -> None:
         return
 
+    def _cut(self) -> None:
+        """A broken answer: no HTTP status line, then the end of the link.
+        ``http.client`` raises ``BadStatusLine``, which is no ``OSError``. A
+        short body does not raise: ``read(amt)`` gives the bytes it got."""
+        self.wfile.write(b"garbage\r\n\r\n")
+        self.close_connection = True
+
     def _send(self, code: int, payload: dict | None) -> None:
         data = json.dumps(payload).encode() if payload is not None else b""
         self.send_response(code)
@@ -139,6 +185,9 @@ class _Handler(BaseHTTPRequestHandler):
         if body.get("method") == "initialize":
             result: dict = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
                             "serverInfo": {"name": "throwaway", "version": "0"}}
+        elif body.get("method") == "tools/call" and srv.cut:
+            self._cut()
+            return
         elif body.get("method") == "tools/call" and body["params"]["name"] == "whoami":
             who = {"email": _MEMBER, "organization_id": _ORG,
                    "connection_name": srv.name}
@@ -153,6 +202,7 @@ class _Server:
     def __init__(self, good: str, name: object) -> None:
         self.good = good
         self.name = name
+        self.cut = False
         self.requests: list[dict] = []
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.httpd.state = self  # type: ignore[attr-defined]
@@ -332,3 +382,103 @@ def test_one_copy_of_the_proof() -> None:
         text = script.read_text(encoding="utf-8")
         assert '{"name": "whoami"' not in text and "urllib.request" not in text, script.name
         assert 'BOX_WHOAMI_PY=""' in text, script.name
+
+
+# ── 3. Fix round 1: the token before the cut, the locale, every fault ─────
+
+@pytestmark_posix
+@pytest.mark.parametrize("case", ["after_20", "after_55", "cut_by_the_cap", "max_100",
+                                  "part_only"])
+def test_the_script_shows_no_part_of_a_token_in_the_name(box: Box, case: str) -> None:
+    """The server may send a raw name. The script checks before its cut."""
+    tok = _token()
+    name = _TOKEN_NAMES[case]()
+    with _Server(tok, {"untrusted_text": name}) as server:
+        run = box.run(tok + "\n", "--url", server.url)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _last(run.stdout) == f"box-connect: Connected as {_MEMBER}. {_TAIL}"
+    secret = name[name.lower().index("mbt_") + 4:]
+    assert secret[:4] not in run.stdout + run.stderr
+
+
+def _proof(server: _Server, box: Box, url: str | None = None,
+           ascii_stdout: bool = False) -> subprocess.CompletedProcess:
+    """Run BOX_WHOAMI_PY alone, the way the two scripts run it. With
+    *ascii_stdout*, ``sys.stdout`` refuses each character above ASCII, as a
+    latin-1 or C locale with no UTF-8 coercion does for a CJK name. The
+    ``-I`` flag ignores PYTHONIOENCODING, so a wrapper sets it."""
+    program = subprocess.run(
+        ["bash", "-c", '. "$1"; printf %s "$BOX_WHOAMI_PY"', "x", str(_HELPER)],
+        capture_output=True, text=True, encoding="utf-8", timeout=30, check=True).stdout
+    args = [url or server.url, str(box.helper), str(box.env_file), "box-token-helper-refused",
+            "proof", "test"]
+    if ascii_stdout:
+        wrap = ("import io, sys; src = open(sys.argv[1], encoding='utf-8').read();"
+                " sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='ascii');"
+                " sys.argv = ['-c'] + sys.argv[2:]; exec(compile(src, '<proof>', 'exec'))")
+        prog_file = box.home.parent / "proof.py"
+        prog_file.write_text(program, encoding="utf-8")
+        cmd = [sys.executable, "-I", "-c", wrap, str(prog_file), *args]
+    else:
+        cmd = [sys.executable, "-I", "-c", program, *args]
+    return subprocess.run(cmd, capture_output=True, timeout=60, check=False,
+                          env={"PATH": "/usr/bin:/bin", "HOME": str(box.home)})
+
+
+@pytestmark_posix
+def test_a_cjk_name_on_an_ascii_stdout_still_proves_the_token(box: Box) -> None:
+    """P3-a. A print to a latin-1 stdout raised UnicodeEncodeError, and the
+    org switch then put the old box.env back with exit 10."""
+    tok = _token()
+    with _Server(tok, None) as server:
+        assert box.run(tok + "\n", "--url", server.url).returncode == 0
+        server.name = {"untrusted_text": "東京 box \U0001f680"}
+        run = _proof(server, box, ascii_stdout=True)
+    assert run.returncode == 0, run.stderr.decode("utf-8", "replace")
+    assert run.stdout == f"{_MEMBER}\t{_ORG}\t東京 box \U0001f680\n".encode()
+
+
+@pytestmark_posix
+def test_a_broken_answer_gives_one_plain_line(box: Box) -> None:
+    """P3-b. A broken status line raised ``BadStatusLine`` as a traceback."""
+    tok = _token()
+    with _Server(tok, None) as server:
+        server.cut = True
+        run = box.run(tok + "\n", "--url", server.url)
+        direct = _proof(server, box)
+    out = run.stdout + run.stderr
+    assert run.returncode == 0, out
+    assert "Traceback" not in out
+    lines = run.stdout.rstrip("\n").split("\n")
+    assert lines[-2].startswith(
+        "box-connect: could not read the name of this box: tools/call failed (")
+    assert lines[-1] == f"box-connect: Connected. {_TAIL}"
+    assert direct.returncode == 1
+    assert direct.stderr.decode().startswith("proof: tools/call failed (")
+    assert b"Traceback" not in direct.stderr
+
+
+@pytestmark_posix
+@pytest.mark.parametrize("url", ["https://a:b:c/mcp", "http://127.0.0.1:99999/mcp",
+                                 "http://[::1/mcp"])
+def test_a_bad_address_gives_one_plain_line(box: Box, url: str) -> None:
+    """P3-b. A bad host or port raised ValueError or OverflowError."""
+    tok = _token()
+    with _Server(tok, None) as server:
+        assert box.run(tok + "\n", "--url", server.url).returncode == 0
+        run = _proof(server, box, url=url)
+    err = run.stderr.decode("utf-8", "replace")
+    assert run.returncode == 1, err
+    assert "Traceback" not in err
+    assert err.startswith("proof: initialize ") and err.count("\n") == 1, err
+
+
+@pytestmark_posix
+def test_a_bad_port_keeps_the_exit_code_of_the_script(box: Box) -> None:
+    tok = _token()
+    run = box.run(tok + "\n", "--url", "http://127.0.0.1:99999/mcp")
+    out = run.stdout + run.stderr
+    assert run.returncode == 0, out
+    assert "Traceback" not in out
+    assert "could not read the name of this box: initialize " in run.stdout
+    assert _last(run.stdout) == f"box-connect: Connected. {_TAIL}"

@@ -69,8 +69,13 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   # It follows no redirect, so the header never goes to another address. It
   # prints "<email>\t<organization id>\t<box name>", and the box name can be
   # empty. A failure prints "LABEL: <reason>" on stderr, never a header, and
-  # exits 1. The box name is untrusted text: it keeps no control or format
-  # character and no box token shape, and it has at most 60 characters.
+  # exits 1. Any other fault, such as a cut body or a bad address, also
+  # prints one reason and exits 1, with no traceback. The box name is
+  # untrusted text: it keeps no control or format character, and it has at
+  # most 60 characters. The token check runs on the whole cleaned name
+  # BEFORE the cut: a token, or "mbt_" and 8 or more token characters, shows
+  # no name. The line leaves as UTF-8 bytes, so a latin-1 locale cannot stop
+  # the proof of a good token.
   # shellcheck disable=SC2034  # the scripts that source this file read it.
   BOX_WHOAMI_PY='import json, re, subprocess, sys, unicodedata, urllib.error, urllib.request
 url, helper, box_env, refused, label, client = sys.argv[1:7]
@@ -104,8 +109,8 @@ def call(n, method, params):
         if session:
             headers["Mcp-Session-Id"] = session
     body = json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}).encode()
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         with opener.open(req, timeout=20) as resp:
             sid = resp.headers.get("Mcp-Session-Id")
             text = resp.read(1 << 20).decode("utf-8", "replace")
@@ -113,6 +118,8 @@ def call(n, method, params):
         fail(f"{method} answered HTTP {exc.code}.")
     except (urllib.error.URLError, OSError) as exc:
         fail(f"{method} did not reach the server ({type(exc).__name__}).")
+    except Exception as exc:
+        fail(f"{method} failed ({type(exc).__name__}).")
     if text.lstrip().startswith(("event:", "data:")):
         datas = [ln[5:].strip() for ln in text.splitlines() if ln.startswith("data:")]
         text = datas[-1] if datas else ""
@@ -149,10 +156,12 @@ name = who.get("connection_name")
 name = name.get("untrusted_text") if isinstance(name, dict) else None
 name = "".join(" " if c.isspace() else c for c in str(name or "")
                if c.isspace() or not unicodedata.category(c).startswith("C"))
-name = " ".join(name.split())[:60].strip()
-if re.search(r"mbt_[A-Za-z0-9_-]{43}", name):
+name = " ".join(name.split())
+if re.search(r"mbt_[A-Za-z0-9_-]{43}", name) or re.search(r"mbt_[A-Za-z0-9_-]{8}", name, re.I):
     name = ""
-print(f"{email}\t{org}\t{name}")'
+name = name[:60].strip()
+sys.stdout.buffer.write(f"{email}\t{org}\t{name}\n".encode("utf-8"))
+sys.stdout.buffer.flush()'
   return 0
 fi
 
