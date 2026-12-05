@@ -35,11 +35,12 @@ g. ``named_in_org`` counts an org install of a published version only.
 
 **Acceptance (I10a-2a, task 5180).**
 
-h. A row that was never connected cannot break. ``mcp.save_link`` of a new
-   ``mcp:x`` writes no row. A new ``mcp:x`` saved with ``enabled=False``
-   writes no row. A ``connected`` row that ``set_status`` moves to
-   ``needs_reconnect`` still writes one row, and so does a save that
-   disables a ``connected`` row.
+h. A row that was never connected cannot break. A first pair of a new
+   ``mcp:x``, a re-pair of a row that is not connected, a new ``mcp:x``
+   saved with ``enabled=False`` and a second save of that disabled row write
+   no row. A re-pair of a ``connected`` link row writes one row. A
+   ``connected`` row that ``set_status`` moves to ``needs_reconnect`` writes
+   one row, and so does a save that disables a ``connected`` row.
 """
 
 from __future__ import annotations
@@ -372,17 +373,41 @@ def _server() -> str:
     return _name()[len(mcp.PREFIX):]
 
 
+async def _pair(org: str, server: str) -> str:
+    async with tenant_session(org) as db:
+        conn = await mcp.save_link(db, org, name=server, connected_by=cask.BEN,
+                                   connector={"kind": "tally", "machine": "PC"})
+        return conn.status
+
+
 def test_r8_h_a_pair_of_a_new_server_writes_no_row(world) -> None:  # noqa: F811
     server = _server()
     _install(world, world.a, cask.OWEN, [mcp.provider_for(server)])
-
-    async def pair() -> str:
-        async with tenant_session(world.a) as db:
-            conn = await mcp.save_link(db, world.a, name=server, connected_by=cask.BEN,
-                                       connector={"kind": "tally", "machine": "PC"})
-            return conn.status
-    assert cask._run(world, pair) == conn_store.STATUS_NEEDS_RECONNECT
+    assert cask._run(world, lambda: _pair(world.a, server)) == conn_store.STATUS_NEEDS_RECONNECT
     assert _broken(world) == []
+
+
+def test_r8_h_a_re_pair_of_a_row_that_is_not_connected_writes_no_row(world) -> None:  # noqa: F811
+    server = _server()
+    _install(world, world.a, cask.OWEN, [mcp.provider_for(server)])
+    cask._run(world, lambda: _pair(world.a, server))
+    assert cask._run(world, lambda: _pair(world.a, server)) == conn_store.STATUS_NEEDS_RECONNECT
+    assert _broken(world) == []
+
+
+def test_r8_h_a_re_pair_of_a_connected_link_row_writes_one_row(world) -> None:  # noqa: F811
+    server = _server()
+    provider = mcp.provider_for(server)
+    _install(world, world.a, cask.OWEN, [provider])
+    cask._run(world, lambda: _pair(world.a, server))
+    # The first poll connects the row. The superuser writes it, so no hook runs.
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE integration_connections SET status = 'connected' "
+                       "WHERE provider = :p AND organization_id = CAST(:o AS uuid)"),
+                  {"p": provider, "o": world.a})
+    assert _broken(world) == []
+    assert cask._run(world, lambda: _pair(world.a, server)) == conn_store.STATUS_NEEDS_RECONNECT
+    assert _broken(world) == [(world.a, provider)]
 
 
 def test_r8_h_a_new_server_saved_disabled_writes_no_row(world) -> None:  # noqa: F811
@@ -394,6 +419,19 @@ def test_r8_h_a_new_server_saved_disabled_writes_no_row(world) -> None:  # noqa:
                              headers={}, connected_by=cask.BEN, enabled=False)
         return got.enabled
     assert cask._run(world, save) is False
+    assert _broken(world) == []
+
+
+def test_r8_h_a_second_save_of_a_disabled_row_writes_no_row(world) -> None:  # noqa: F811
+    server = _server()
+    _install(world, world.a, cask.OWEN, [mcp.provider_for(server)])
+
+    async def save(label: str) -> bool:
+        got = await mcp.save(world.a, name=server, url="https://mcp.example.com/mcp",
+                             headers={}, connected_by=cask.BEN, enabled=False, label=label)
+        return got.enabled
+    assert cask._run(world, lambda: save("One")) is False
+    assert cask._run(world, lambda: save("Two")) is False
     assert _broken(world) == []
 
 

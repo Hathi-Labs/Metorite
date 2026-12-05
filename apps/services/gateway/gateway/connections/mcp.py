@@ -1224,8 +1224,9 @@ async def save(
         conn = await store.save_headers(
             db, org, provider_for(name), OWNING_APP, headers,
             provider_meta=meta, connected_by=connected_by, enabled=enabled,
-            # I10a-2a: only a row that existed before the save can break.
-            break_hook=locked is not None,
+            # I10a-2a: only a row that was connected before the save can break.
+            # A second save of a disabled row is no break.
+            break_hook=locked is not None and locked[0].status == store.STATUS_CONNECTED,
         )
     if conn is None:  # a replace always returns the row
         raise RuntimeError("the MCP server was not saved")
@@ -1292,9 +1293,12 @@ async def save_link(
         db, org, provider_for(name), OWNING_APP,
         provider_meta=meta, connected_by=connected_by, clear_asks=False,
     )
-    # I10a-2a: the row waits for its first poll, so a pair is not a break.
-    waiting = await store.set_status(db, org, conn.id, store.STATUS_NEEDS_RECONNECT, None,
-                                     break_hook=False)
+    # I10a-2a: a first pair is no break. A re-pair of a connected row is a
+    # break, because the old credentials are revoked in this transaction.
+    waiting = await store.set_status(
+        db, org, conn.id, store.STATUS_NEEDS_RECONNECT, None,
+        break_hook=locked is not None and locked[0].status == store.STATUS_CONNECTED,
+    )
     if waiting is None:  # the row of this transaction always exists
         raise RuntimeError("the local connector was not saved")
     _log.info("mcp.link_saved", name=name)

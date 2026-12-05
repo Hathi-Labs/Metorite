@@ -25,8 +25,9 @@ The checks here:
 6. The R8 twin is in the ``must_run`` list.
 7. The keyword ``break_hook`` (I10a-2a, task 5180). ``set_status`` and
    ``save_headers`` take it keyword-only, default ``True``, and call the hook
-   only when it holds. Only the three new-row writers of ``mcp.py`` pass it,
-   and no other caller of the two writers does.
+   only when it holds. ``mcp.save`` and ``mcp.save_link`` pass True only for
+   a row that was ``connected`` before the write. ``migrate_legacy`` passes
+   False. No other caller of the two writers passes it.
 
 **R7.** M1: drop the gate check from ``_on_break``. Check 1 goes red. M2:
 change the conflict target of ``_BROKEN_SQL``. Check 4 goes red. M3: drop
@@ -456,10 +457,11 @@ def _break_hook_args(path: Path) -> dict[str, list[str]]:
 
 
 def test_only_the_new_row_writers_of_mcp_pass_break_hook() -> None:
+    was_connected = "locked is not None and locked[0].status == store.STATUS_CONNECTED"
     assert _break_hook_args(MCP) == {
         "migrate_legacy": ["False"],
-        "save": ["locked is not None"],
-        "save_link": ["False"],
+        "save": [was_connected],
+        "save_link": [was_connected],
     }
     gateway = ROOT / "apps/services/gateway/gateway"
     others = [str(p.relative_to(ROOT)) for p in gateway.rglob("*.py")
