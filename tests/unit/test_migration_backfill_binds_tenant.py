@@ -409,7 +409,9 @@ _PER_ORG_LOOP = """
   DO $$ DECLARE o uuid; BEGIN FOR o IN SELECT id FROM organization LOOP
     PERFORM set_config('app.tenant_id', o::text, true);
     INSERT INTO ... SELECT ... WHERE organization_id = o;
-  END LOOP; END $$;"""
+  END LOOP;
+  PERFORM set_config('app.tenant_id', '', true);  -- the last org must not stay bound
+  END $$;"""
 
 
 def test_the_scan_reads_the_tree() -> None:
@@ -469,9 +471,9 @@ def test_no_new_migration_seeds_an_rls_table_unbound() -> None:
     assert new == {}, (
         "these migrations run an INSERT ... SELECT into an RLS table at migration "
         "time with no tenant bound. On Cloud SQL the owner is bound by RLS, so the "
-        "WITH CHECK refuses each row. Seed one org at a time in a per-org loop "
-        "(owner 2026-12-05, task 5207), or add '-- rls-backfill-ok: <reason>':"
-        f"{_PER_ORG_LOOP}\n{new}")
+        "WITH CHECK refuses each row, and a '-- rls-backfill-ok' marker does not "
+        "change that. Seed one org at a time in a per-org loop (owner 2026-12-05, "
+        f"task 5207, answer a372dadf):{_PER_ORG_LOOP}\n{new}")
 
 
 def test_the_insert_list_before_the_fence_has_no_stale_entry() -> None:
