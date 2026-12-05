@@ -23,7 +23,7 @@ import { PROJECTS_CACHE, notificationsApi } from "@/app/projects/lib/api";
 import { type CompletionStore, type DoneRow, markDoneFromHome } from "@/app/tasks/lib/completeFromHome";
 import { cacheKey } from "@/lib/dataCache";
 
-export type NeedsApp = "tasks" | "approvals" | "projects" | "email" | "calendar" | "integrations" | "studio";
+export type NeedsApp = "tasks" | "approvals" | "projects" | "email" | "calendar" | "integrations" | "studio" | "crm";
 export type NeedsKind =
   | "overdue"
   | "timer_soon"
@@ -31,6 +31,7 @@ export type NeedsKind =
   | "connection_ask"
   | "due_today"
   | "notification"
+  | "form_record"
   | "needs_reply"
   | "reminder_due"
   | "reminder_check"
@@ -54,6 +55,8 @@ export const NEEDS_SOURCE_APP = {
   reminders: "calendar",
   // WS-STU I8b-2: the open asks of members, for a holder of `integrations:manage`.
   integrations: "integrations",
+  // CRM-FORMS S8: the records that hold an open form task of the member. They count on the CRM row.
+  crm_forms: "crm",
 } as const satisfies Record<string, NeedsApp>;
 
 export type NeedsSource = keyof typeof NEEDS_SOURCE_APP;
@@ -133,6 +136,8 @@ export const NEEDS_APP_HREF: Readonly<Record<NeedsApp, string>> = {
   // STU-E9c-1: a timer row opens its record in Studio. No source maps to this app in
   // `NEEDS_SOURCE_APP` yet, so no row of the sidebar counts it.
   studio: "/studio",
+  // CRM-FORMS S8: a form row opens its record in CRM, and its count sits on the CRM row.
+  crm: "/crm",
 };
 
 /**
@@ -240,6 +245,10 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   "connection_ask",
   "due_today",
   "notification",
+  // CRM-FORMS S8 (`needs.py` `KIND_ORDER`): a lead, contact or deal that holds an open form task of
+  // the member. The bell drops an unknown kind while the badge counts it, so this line ships with the
+  // server kind, before CRM_FORMS_ORGS goes on for a real org.
+  "form_record",
   "needs_reply",
   // WS-66 RM-2b: a reminder that Metorite stopped checking is the last kind.
   "reminder_unconfirmed",

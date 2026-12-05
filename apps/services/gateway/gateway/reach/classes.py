@@ -117,6 +117,10 @@ REACH_CLASS: dict[str, str] = {
     # soon. The item stays in the bell: no mail and no push. A wider class
     # waits for an owner decision.
     "timer_soon": "none",
+    # CRM-FORMS S8 (crm_conversational.md "S8 build notes"): a record that
+    # holds an open form task of the member. The item stays in the bell: no
+    # mail and no push. A wider class waits for an owner decision.
+    "form_record": "none",
 }
 
 #: The kinds that never go on WhatsApp: no brief, no template parameter, no

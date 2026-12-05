@@ -91,6 +91,10 @@ BASE: dict[str, int] = {
     "connection_ask": 57,
     "due_today": 55,
     "notification": 51,
+    # CRM-FORMS S8: a record that holds an open form task of the member. It
+    # sits between `notification` and `needs_reply`, as in KIND_ORDER. It
+    # gives no feed signal, so no card holds it today.
+    "form_record": 49,
     "needs_reply": 47,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6 RM-2b item 4): the
     # reminder kinds are needs kinds. They sit below the five others and
@@ -278,12 +282,14 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
     if kind in ("overdue", "due_today", "approval", "needs_reply", "no_plan_yet",
                 "waiting_quiet", "source_sync_failed", "absent_on_due", "no_answer",
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
-                "provider_alert", "connection_ask", "idle_work", "timer_soon"):
+                "provider_alert", "connection_ask", "idle_work", "timer_soon",
+                "form_record"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
         # WS-STU I8b-1b: a connection ask waits on an admin of the org.
         # IDLE-6d: the idle work of the machines waits on a person.
         # STU-E9c-1: a timer that ends soon waits on the member it names.
+        # CRM-FORMS S8: a form task waits on the owner of the post.
         return "needs_you"
     if kind == "unblocked":
         return "ready"
