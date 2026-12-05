@@ -9,8 +9,10 @@
 # owner says how it reaches the broker (docs/secrets_drop.md).
 #
 # ufw allows TCP 2376 from ONE named source only (SANDBOX_DOCKER_CLIENT_CIDR,
-# a private address or a /24 or smaller private network). The GCP VPC rule
-# for that source is part of the network route (SBX-G10), not this script.
+# a private address or a /24 or smaller private network). With
+# SANDBOX_DOCKER_CLIENT_IFACE set, the rule also names the interface the
+# source must arrive on. The route of SBX-G10 (owner answer bc0016e4) is
+# WireGuard: source 10.77.0.1, interface wg-sbx (wireguard.sh).
 #
 # Usage:
 #   docker_tls.sh --print    print the plan, change nothing (default)
@@ -33,6 +35,9 @@ readonly DROPIN=/etc/systemd/system/docker.service.d/metorite-tls.conf
 readonly PORT=2376
 readonly DAYS=825
 readonly UFW_COMMENT=metorite-docker-tls
+# The interface of the last apply, so a later --apply, --rotate or --check
+# without SANDBOX_DOCKER_CLIENT_IFACE keeps the binding. Read as data.
+readonly TLS_ENV="${SANDBOX_BOX_TLS_ENV:-$SANDBOX_BOX_ETC/docker_tls.env}"
 
 client_cidr() {
   local raw="${SANDBOX_DOCKER_CLIENT_CIDR:-}" ip bits
@@ -49,16 +54,53 @@ client_cidr() {
   printf '%s/%s\n' "$ip" "$bits"
 }
 
+# The interface of the one source, or nothing. A plain Linux name only.
+client_iface() {
+  local i
+  if [[ -n "${SANDBOX_DOCKER_CLIENT_IFACE+set}" ]]; then
+    i="$SANDBOX_DOCKER_CLIENT_IFACE"
+  elif [[ -f "$TLS_ENV" ]]; then
+    i="$(sed -n 's/^SANDBOX_DOCKER_CLIENT_IFACE=//p' "$TLS_ENV" | head -1)"
+  else
+    i=""
+  fi
+  if [[ -n "$i" && ! "$i" =~ ^[a-z][a-z0-9-]{0,14}$ ]]; then
+    echo "refused: SANDBOX_DOCKER_CLIENT_IFACE must be an interface name, got '$i'" >&2
+    exit 4
+  fi
+  printf '%s\n' "$i"
+}
+
+# The ufw words of the one rule: "in on <iface>" when an interface is set.
+ufw_rule() {
+  local src="$1" addr="$2" iface="$3"
+  if [[ -n "$iface" ]]; then
+    printf '%s\n' allow in on "$iface" from "$src" to "$addr" port "$PORT" proto tcp comment "$UFW_COMMENT"
+  else
+    printf '%s\n' allow from "$src" to "$addr" port "$PORT" proto tcp comment "$UFW_COMMENT"
+  fi
+}
+
+# The WireGuard tunnel source (10.77.0.0/24) is valid only on its interface.
+tunnel_needs_iface() {
+  if [[ "$1" == 10.77.0.* && -z "$2" ]]; then
+    echo "refused: the tunnel source $1 needs SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx" >&2
+    exit 4
+  fi
+}
+
 print_plan() {
-  local addr src
-  addr="$(box_addr)"; src="$(client_cidr)"
+  local addr src iface
+  addr="$(box_addr)"; src="$(client_cidr)"; iface="$(client_iface)"
+  tunnel_needs_iface "$src" "$iface"
   cat <<PLAN
 openssl: CA (EC P-384, $DAYS days) in $TLS_DIR/ca.pem, key $TLS_DIR/ca-key.pem (0600)
 openssl: server cert, SAN IP:$addr, extendedKeyUsage serverAuth, in $TLS_DIR/server-*.pem (key 0600)
 openssl: client cert, CN metorite-sandbox-broker, extendedKeyUsage clientAuth, in $CLIENT_DIR (0700 dir, 0600 files)
 daemon.json: hosts unix:///var/run/docker.sock and tcp://$addr:$PORT, tlsverify
 drop-in: $DROPIN (ExecStart without -H fd://)
-ufw allow from $src to $addr port $PORT proto tcp comment $UFW_COMMENT
+interface: ${iface:-none} (recorded in $TLS_ENV; set SANDBOX_DOCKER_CLIENT_IFACE= to clear it)
+ufw $(ufw_rule "$src" "$addr" "$iface" | tr '\n' ' ')
 PLAN
 }
 
@@ -100,18 +142,24 @@ drop_ufw_rules() {
 }
 
 apply() {
-  local rotate="$1" addr src tmp
+  local rotate="$1" addr src iface tmp
+  local -a rule
   need_gate WS43-G1
   need_gate SBX-G10
   need_root --apply
-  addr="$(box_addr)"; src="$(client_cidr)"
+  addr="$(box_addr)"; src="$(client_cidr)"; iface="$(client_iface)"
+  tunnel_needs_iface "$src" "$iface"
+  mapfile -t rule < <(ufw_rule "$src" "$addr" "$iface")
   if [[ "$rotate" == 1 || ! -f "$TLS_DIR/server-cert.pem" || ! -f "$CLIENT_DIR/key.pem" ]]; then
     make_certs "$addr"
     echo "certs made on the box (not printed)"
   fi
   # The ufw rule first: a failure here stops before any Docker change.
   drop_ufw_rules
-  ufw allow from "$src" to "$addr" port "$PORT" proto tcp comment "$UFW_COMMENT" >/dev/null
+  ufw "${rule[@]}" >/dev/null
+  install -d -m 0755 "$(dirname "$TLS_ENV")"
+  printf 'SANDBOX_DOCKER_CLIENT_IFACE=%s\n' "$iface" >"$TLS_ENV.tmp"
+  chmod 0644 "$TLS_ENV.tmp"; mv -f "$TLS_ENV.tmp" "$TLS_ENV"
   tmp="$(mktemp)"
   python3 "$here/daemon_config.py" --file /etc/docker/daemon.json --tls "$addr" >"$tmp"
   cp -p /etc/docker/daemon.json "/etc/docker/daemon.json.bak-$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
@@ -125,8 +173,8 @@ apply() {
 }
 
 check() {
-  local addr fail=0 f mode listen
-  addr="$(box_addr)"
+  local addr iface fail=0 f mode listen
+  addr="$(box_addr)"; iface="$(client_iface)"
   for f in "$TLS_DIR/ca-key.pem" "$TLS_DIR/server-key.pem" "$CLIENT_DIR/key.pem" "$CLIENT_DIR/cert.pem" "$CLIENT_DIR/ca.pem"; do
     if [[ ! -f "$f" ]]; then echo "FAIL missing $f" >&2; fail=1; continue; fi
     mode="$(stat -c '%a %U' "$f")"
@@ -141,6 +189,9 @@ check() {
   fi
   [[ "$(ufw status | grep -c "$UFW_COMMENT")" == 1 ]] \
     || { echo "FAIL want exactly one ufw rule $UFW_COMMENT" >&2; fail=1; }
+  if [[ -n "$iface" ]] && ! ufw status | grep "$UFW_COMMENT" | grep -q " on $iface "; then
+    echo "FAIL the ufw rule $UFW_COMMENT is not bound to $iface" >&2; fail=1
+  fi
   (( fail == 0 )) && echo "PASS docker TLS on $addr:$PORT, one source, key files 600"
   return "$fail"
 }
