@@ -2032,6 +2032,17 @@ class FlagRegistry(BaseSettings):
     # The flip is the owner's (`enforcement-flip`). Spec: ai_studio.md J10.
     studio_residency_orgs: str = ""
 
+    # G17 routes (task 5293): STUDIO_REVISIONS_ORGS lists the org ids where
+    # the owner of a Studio draft reads its save history and reverts to a
+    # revision (GET .../revisions, GET .../revisions/{seq} and POST
+    # .../revisions/{seq}/revert). `*` opens every org. Empty opens none, and
+    # each of the three routes answers 404. Reader:
+    # `gateway.routes.studio.flags.revisions_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/G17.md.
+    studio_revisions_orgs: str = ""
+
     # STU-B6c-3b: STUDIO_RUN_AS_CONSENT_ORGS lists the org ids where a member
     # reads the installs that name them in `run_as` (GET
     # /studio/run-as/consent), and gets the run-as rows of the Studio needs
