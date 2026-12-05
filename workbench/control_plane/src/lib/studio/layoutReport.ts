@@ -199,6 +199,30 @@ export function emptyProbes(root: LNode): EmptyProbe[] {
   return out;
 }
 
+/** The server caps (`gateway/studio/layout_reports.py`). `layoutSend.test.ts` holds each pair equal. */
+export const MAX_REPORT_BODY_BYTES = 16 * 1024;
+export const MAX_EMPTY_STATES = 40;
+export const MAX_FIRST_TEXT_CHARS = 300;
+
+/**
+ * LOOK-4c-2. The report inside the server caps, as a copy. A viewport with more than
+ * `MAX_EMPTY_STATES` empty states says that it did not probe them. A cut list could pass check 6
+ * on the rows that stayed. The first text is cut by code points, as the server counts them.
+ */
+export function capReport(report: LayoutReport): LayoutReport {
+  const cap = (v: ViewportReport): ViewportReport => {
+    const over = v.empty_states.length > MAX_EMPTY_STATES;
+    const text = v.first_element.text;
+    return {
+      ...v,
+      first_element: { ...v.first_element, text: text === null ? null : Array.from(text).slice(0, MAX_FIRST_TEXT_CHARS).join("") },
+      empty_states_probed: over ? false : v.empty_states_probed,
+      empty_states: over ? [] : v.empty_states,
+    };
+  };
+  return { mobile_390: cap(report.mobile_390), desktop: cap(report.desktop) };
+}
+
 export function buildLayoutReport(mobile: ViewportReport, desktop: ViewportReport): LayoutReport {
   return { mobile_390: mobile, desktop };
 }
