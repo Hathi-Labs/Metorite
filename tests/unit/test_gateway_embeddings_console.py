@@ -134,9 +134,11 @@ def _box(monkeypatch: pytest.MonkeyPatch):
     def _vendor(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("the embeddings door reached a vendor")
 
+    real: dict[str, Any] = {}
     try:
         import openai
 
+        real.update(OpenAI=openai.OpenAI, AsyncOpenAI=openai.AsyncOpenAI)
         monkeypatch.setattr(openai, "OpenAI", _vendor)
         monkeypatch.setattr(openai, "AsyncOpenAI", _vendor)
     except ImportError:  # pragma: no cover - openai ships with the gateway
@@ -144,12 +146,34 @@ def _box(monkeypatch: pytest.MonkeyPatch):
     try:
         import litellm
 
+        real.update(aembedding=litellm.aembedding, embedding=litellm.embedding)
         monkeypatch.setattr(litellm, "aembedding", _vendor)
         monkeypatch.setattr(litellm, "embedding", _vendor)
     except ImportError:  # pragma: no cover - litellm ships with the gateway
         pass
     yield
     get_settings.cache_clear()
+    _unleak(_vendor, real)
+
+
+def _unleak(stub: Any, real: dict[str, Any]) -> None:
+    """Put the real vendor names back in each module that copied the stub.
+
+    monkeypatch restores ``openai.AsyncOpenAI`` itself, and nothing else. A
+    module that the test imports for the first time while the stub is in
+    place, and that runs ``from openai import AsyncOpenAI``, keeps its own copy
+    of the stub. ``agent_framework_openai._shared`` does that, and then every
+    later test that builds a MAF OpenAI client fails here, in another file.
+    Task 5035 found it in the gw1 order of pr-check shard 8:
+    test_mcp_oauth_refresh failed 11 cases after this file. Mutation: drop
+    this call, and that order fails the same 11 cases again.
+    """
+    import sys
+
+    for module in list(sys.modules.values()):
+        for name, value in real.items():
+            if getattr(module, name, None) is stub:
+                setattr(module, name, value)
 
 
 def _client() -> TestClient:
