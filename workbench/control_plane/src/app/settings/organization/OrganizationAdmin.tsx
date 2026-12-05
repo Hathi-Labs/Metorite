@@ -182,6 +182,8 @@ const PURGE_LABELS: Record<string, string> = {
   failure_event_rows: "tool failure record",
   studio_skill_runs: "AI Studio skill run",
   studio_private_views: "private AI Studio saved view",
+  // WS-STU C23c: the member's favourite codes of a code list.
+  studio_code_favourites: "favourite code",
   connection_asks: "connection request",
   chat_topics: "private chat topic",
   chat_pending_asks: "chat card question",
