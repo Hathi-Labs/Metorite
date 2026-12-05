@@ -1,0 +1,239 @@
+/**
+ * STU-L1c D4 to D6b (done-when 4 and 5): the ask of a custom screen, as a model.
+ *
+ * Mutations, each turns a named case red:
+ *   - spend before the approve lands -> "Approve decides, then spends once".
+ *   - spend after `gone` aborts -> "the frame goes while the approve is on its way".
+ *   - drop the decline in `onGone` -> "gone removes the card and declines once".
+ *   - drop the STALE_CODES branch -> "maps the refusal codes to member sentences".
+ *   - drop the `!door.ask` check -> "a door with no ask".
+ */
+import { describe, expect, it } from "vitest";
+
+import { BridgeCallError, NO_ASK_REASON } from "@/app/build/apps/lib/ccBridge";
+import type { AppRequest, AppRequestDecision } from "@/lib/appRequest";
+import type { AskAnswer, DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
+import { APPROVAL_SENTENCE } from "@/lib/studio/realDoor";
+import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
+
+import {
+  DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, STALE_SENTENCE, askRefusalSentence, runScreenAsk,
+} from "./screenAskModel";
+
+const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+
+function request(id = RID): AppRequest {
+  return {
+    request_id: id, run_id: "run", state: "awaiting", decision: null, source: "studio", app: "studio",
+    subject: null, op: "add", class: "B", client_via: null, card: { title: "Add a visit" },
+    call: { body: { data: { site: "A" } } }, expires_at: null, created_at: null, decided_at: null,
+  };
+}
+
+/** A world of fakes: what the door and the request routes got, and each card that drew. */
+function world(opts: {
+  ask?: AskAnswer | (() => Promise<AskAnswer>);
+  spend?: DoorAnswer | (() => Promise<DoorAnswer>);
+  read?: AppRequest | null | (() => Promise<AppRequest | null>);
+  decide?: (d: AppRequestDecision) => Promise<{ state: "approved" | "declined" }>;
+  noAsk?: boolean;
+} = {}) {
+  const log: string[] = [];
+  const cards: (OpenAskCard | null)[] = [];
+  const door: StudioDataDoor = {
+    scope: "t",
+    read: async () => [],
+    run: async () => { log.push("run"); return { ok: true }; },
+    ...(opts.noAsk ? {} : {
+      ask: async (action: string, args?: Record<string, unknown>) => {
+        log.push(`ask ${action} ${JSON.stringify(args)}`);
+        const a = opts.ask ?? { state: "awaiting", requestId: RID, expiresAt: null };
+        return typeof a === "function" ? a() : a;
+      },
+      spend: async (action: string, rid: string) => {
+        log.push(`spend ${action} ${rid}`);
+        const s = opts.spend ?? { ok: true, data: { record: { id: "r1" } }, status: 200 };
+        return typeof s === "function" ? s() : s;
+      },
+    }),
+  };
+  let keys = 0;
+  const deps = {
+    door,
+    readRequest: async (id: string) => {
+      log.push(`read ${id}`);
+      const r = opts.read === undefined ? request(id) : opts.read;
+      return typeof r === "function" ? r() : r;
+    },
+    decideRequest: async (id: string, d: AppRequestDecision, key: string) => {
+      log.push(`decide ${d} ${id} ${key}`);
+      return opts.decide ? opts.decide(d) : { state: d === "approve" ? "approved" as const : "declined" as const };
+    },
+    newKey: () => `k${++keys}`,
+    show: (c: OpenAskCard | null) => { cards.push(c); },
+    callMs: 50,
+  };
+  const card = () => cards.at(-1) ?? null;
+  return { deps, log, cards, card };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+async function refusal(p: Promise<unknown>): Promise<{ code: string; reason?: string }> {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(BridgeCallError);
+    return { code: (e as BridgeCallError).code, reason: (e as BridgeCallError).reason };
+  }
+  throw new Error("no refusal");
+}
+
+describe("the ask of a screen (STU-L1c D4)", () => {
+  it("a 202 draws the card, and nothing is spent before the approve", async () => {
+    const w = world();
+    const p = runScreenAsk(w.deps, "object:visit.create", { data: { site: "A" } }, new AbortController().signal);
+    await tick();
+    expect(w.card()?.request.request_id).toBe(RID);
+    expect(w.card()?.busy).toBeNull();
+    expect(w.log).toEqual([`ask object:visit.create {"data":{"site":"A"}}`, `read ${RID}`]);
+    expect(w.log.some((l) => l.startsWith("spend") || l === "run")).toBe(false);
+    w.card()?.decide("decline");
+    await refusal(p);
+  });
+
+  it("Approve decides, then spends once, and the screen gets the answer of the spend", async () => {
+    const w = world();
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    const open = w.card()!;
+    open.decide("approve");
+    open.decide("approve");
+    await expect(p).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(w.log.slice(2)).toEqual([`decide approve ${RID} k1`, `spend object:visit.create ${RID}`]);
+    expect(w.cards.at(-1)).toBeNull();
+    expect(w.cards.some((c) => c?.busy === "approve")).toBe(true);
+  });
+
+  it("Decline gives door_refused with the member sentence, and spends nothing", async () => {
+    const w = world();
+    const p = runScreenAsk(w.deps, "object:visit.delete", { id: "a" }, new AbortController().signal);
+    await tick();
+    w.card()!.decide("decline");
+    expect(await refusal(p)).toEqual({ code: "door_refused", reason: DECLINED_SENTENCE });
+    expect(w.log.slice(2)).toEqual([`decide decline ${RID} k2`]);
+    expect(w.card()).toBeNull();
+  });
+
+  it("an approve that fails keeps the card with its error, and a retry uses the same key", async () => {
+    let fails = 1;
+    const w = world({
+      decide: async (d) => {
+        if (d === "approve" && fails-- > 0) throw new Error("Your answer was not saved. Try again.");
+        return { state: d === "approve" ? "approved" : "declined" };
+      },
+    });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.decide("approve");
+    await tick();
+    expect(w.card()).toMatchObject({ busy: null, error: "Your answer was not saved. Try again." });
+    expect(w.log.some((l) => l.startsWith("spend"))).toBe(false);
+    w.card()!.decide("approve");
+    await expect(p).resolves.toMatchObject({ ok: true });
+    expect(w.log.filter((l) => l.startsWith("decide approve"))).toEqual([`decide approve ${RID} k1`, `decide approve ${RID} k1`]);
+  });
+
+  it("a spend that the door refuses gives door_refused with the member sentence (expiry, H5)", async () => {
+    const w = world({ spend: { ok: false, message: ACTION_FAILED, status: 409, code: "request_expired" } });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.decide("approve");
+    expect(await refusal(p)).toEqual({ code: "door_refused", reason: STALE_SENTENCE });
+    expect(w.card()).toBeNull();
+  });
+
+  it("a refused ask opens no card, and maps its code (H5)", async () => {
+    const w = world({ ask: { ok: false, message: APPROVAL_SENTENCE, status: 403, code: "approval_required" } });
+    expect(await refusal(runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal)))
+      .toEqual({ code: "door_refused", reason: NO_CARD_SENTENCE });
+    expect(w.cards).toEqual([]);
+    expect(w.log.some((l) => l.startsWith("read") || l.startsWith("decide"))).toBe(false);
+  });
+
+  it("a request that the member cannot read opens no card, and declines once", async () => {
+    const w = world({ read: null });
+    expect(await refusal(runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal)))
+      .toEqual({ code: "door_refused", reason: NO_CARD_SENTENCE });
+    await tick();
+    expect(w.cards).toEqual([]);
+    expect(w.log.slice(2)).toEqual([`decide decline ${RID} k1`]);
+  });
+
+  it("a door with no ask gives door_refused and calls nothing (D6a)", async () => {
+    const w = world({ noAsk: true });
+    expect(await refusal(runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal)))
+      .toEqual({ code: "door_refused", reason: NO_ASK_REASON });
+    expect(w.log).toEqual([]);
+  });
+
+  it("a network call past its 30 s limit gives timeout, not a wait without end (H3)", async () => {
+    const w = world({ ask: () => new Promise<AskAnswer>(() => undefined) });
+    expect((await refusal(runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal))).code).toBe("timeout");
+  });
+});
+
+describe("when the frame goes, or the 300 s end (STU-L1c D5, D6, H1)", () => {
+  it("gone removes the card, spends nothing and declines once, with no retry", async () => {
+    const w = world({ decide: async () => { throw new Error("down"); } });
+    const gone = new AbortController();
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, gone.signal);
+    await tick();
+    expect(w.card()).not.toBeNull();
+    gone.abort(new BridgeCallError("timeout"));
+    expect((await refusal(p)).code).toBe("timeout");
+    await tick();
+    expect(w.card()).toBeNull();
+    expect(w.log.slice(2)).toEqual([`decide decline ${RID} k3`]);
+    expect(w.log.some((l) => l.startsWith("spend"))).toBe(false);
+  });
+
+  it("the frame goes while the approve is on its way: no spend", async () => {
+    let land: () => void = () => undefined;
+    const w = world({
+      decide: (d) => new Promise((resolve) => { land = () => resolve({ state: d === "approve" ? "approved" : "declined" }); }),
+    });
+    const gone = new AbortController();
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, gone.signal);
+    await tick();
+    w.card()!.decide("approve");
+    await tick();
+    gone.abort(new BridgeCallError("runtime_busy"));
+    expect((await refusal(p)).code).toBe("runtime_busy");
+    land();
+    await tick();
+    expect(w.log.some((l) => l.startsWith("spend"))).toBe(false);
+    expect(w.card()).toBeNull();
+  });
+
+  it("a frame that is gone before the ask answers declines the new request and draws no card", async () => {
+    const gone = new AbortController();
+    const w = world({ ask: async () => { gone.abort(new BridgeCallError("runtime_busy")); return { state: "awaiting", requestId: RID, expiresAt: null }; } });
+    expect((await refusal(runScreenAsk(w.deps, "object:visit.create", {}, gone.signal))).code).toBe("runtime_busy");
+    await tick();
+    expect(w.cards).toEqual([]);
+    expect(w.log.slice(1)).toEqual([`decide decline ${RID} k1`]);
+  });
+});
+
+describe("the member sentences of a refused ask or spend (STU-L1c D4, H5)", () => {
+  it("maps the refusal codes to member sentences, and keeps mapAnswer for each other", () => {
+    for (const code of ["request_expired", "request_spent", "request_mismatch"]) {
+      expect(askRefusalSentence({ status: 409, code, message: "send ask=1" })).toBe(STALE_SENTENCE);
+    }
+    expect(askRefusalSentence({ status: 403, code: "approval_required", message: APPROVAL_SENTENCE })).toBe(NO_CARD_SENTENCE);
+    expect(askRefusalSentence({ status: 409, code: "request_awaiting", message: "M" })).toBe("M");
+    expect(askRefusalSentence({ status: 403, code: "read_only", message: "R" })).toBe("R");
+    expect(askRefusalSentence({ status: 500, message: undefined })).toBe(ACTION_FAILED);
+  });
+});
