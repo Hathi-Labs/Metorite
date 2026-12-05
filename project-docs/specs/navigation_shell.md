@@ -1700,6 +1700,12 @@ feature, then calls the app's own read:
 | `reminders` | `feature:projects` | `my_open_cards` in `routes/projects/reminders.py` (WS-66 RM-2b) |
 | `studio_timers` | `feature:studio` | `bell_rows` in `studio/timer_bell.py`, then `timers_soon` in `studio/objects_store.py` (STU-E9c-1, `ai_studio_rows/E9c.md`). Kind `timer_soon`, app `studio`, right after `overdue`. `STUDIO_TIMER_BELL_ORGS` and `STUDIO_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
 
+**Amendment (CRM-FORMS S8, task 4941, 2026-12-05).** A fifth app joins: source
+`crm_forms`, app `crm`, feature `crm`, kind `form_record`, id
+`crm_forms:<record kind>:<record id>`, with a null `act`. In the order it comes
+after `notification` and before `needs_reply`, newest first.
+`crm_conversational.md` "S8 build notes" owns the rules.
+
 **Each read is one bounded query.** `my_due_tasks` reads the lens rows that
 are due before the member's tomorrow, in the member's zone. It gives the
 oldest deadline first, and 15 rows at most. `needs_reply_threads` gives the
