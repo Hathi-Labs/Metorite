@@ -451,9 +451,9 @@ async def _email_entries(
             f" WHERE {scope}"
             f" AND LOWER(em.from_address->>'email') IN ({', '.join(placeholders)})"
             " ORDER BY em.account_id, COALESCE(em.thread_id, em.id::text),"
-            " em.received_at DESC"
+            " em.received_at DESC NULLS LAST"
             + (") t ORDER BY received_at DESC NULLS LAST, message_id DESC LIMIT :limit"
-               if strict else ") t ORDER BY received_at DESC LIMIT :limit")
+               if strict else ") t ORDER BY received_at DESC NULLS LAST LIMIT :limit")
         ),
         params,
     )).fetchall()

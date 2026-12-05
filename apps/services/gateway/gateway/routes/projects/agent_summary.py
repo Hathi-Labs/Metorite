@@ -455,7 +455,7 @@ SELECT ar.run_id AS id, ar.status, ar.started_at, ar.ended_at, ar.duration_ms
  WHERE ar.organization_id = CAST(:vis_org AS uuid)
    AND ar.agent_name = :name
    AND {reach}
- ORDER BY ar.started_at DESC, ar.run_id DESC
+ ORDER BY ar.started_at DESC NULLS LAST, ar.run_id DESC
  LIMIT :cap
 """
 
@@ -1085,7 +1085,7 @@ _MAP_CUR_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), cur AS (
 
 #: The status of the newest ended run of a node.
 _END_STATUS_SQL = (
-    "(array_agg(status ORDER BY ended_at DESC, id DESC) FILTER (WHERE NOT is_open))[1]"
+    "(array_agg(status ORDER BY ended_at DESC NULLS LAST, id DESC) FILTER (WHERE NOT is_open))[1]"
 )
 
 #: The newest run of a node: an open run before an ended one.
