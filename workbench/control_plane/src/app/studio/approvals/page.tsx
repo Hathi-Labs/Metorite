@@ -11,8 +11,14 @@
  * as the library: the nav pane `feature` and the `STUDIO_ORGS` switch of the
  * gateway. It is a sub-page of Studio and not a new app.
  *
- * ⚠️ The manifest is untrusted text. It draws as plain text in a `<pre>` and
- * `<span>`. It never goes through HTML or markdown.
+ * SBX-6d (`agent_sandbox.md` §12.7): the page also reads the code of the
+ * selected version (`readToolVersion`, the SBX-6c route). A code version shows
+ * its files, scopes, packages and last runs, and its approve sends the
+ * `files_sha256` of the files on screen (`approveHash`). A 404 of that read
+ * means that the version is decided, so the list loads again once.
+ *
+ * ⚠️ The manifest and the files are untrusted text. They draw as plain text in
+ * a `<pre>` and `<span>`. They never go through HTML or markdown.
  */
 
 import { Suspense, useEffect, useRef, useState } from "react";
@@ -28,11 +34,13 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import {
   approveVersion,
   listApprovals,
+  readToolVersion,
   rejectVersion,
   type ApprovalReply,
   type ReviewAnswer,
 } from "@/lib/studio/approvalsApi";
 import {
+  approveHash,
   clip,
   confirmCopy,
   parseSelection,
@@ -41,6 +49,7 @@ import {
   scrollsToDetail,
   selectionHref,
   type PendingApproval,
+  type ToolLoad,
 } from "@/lib/studio/approvalsModel";
 
 import { ApprovalDetail } from "./ApprovalDetail";
@@ -66,6 +75,7 @@ function Approvals() {
   const [done, setDone] = useState<string | null>(null);
 
   const [seq, setSeq] = useState(0);
+  const [nudge, setNudge] = useState(0);
   useEffect(() => {
     let live = true;
     void listApprovals().then((r) => {
@@ -75,11 +85,35 @@ function Approvals() {
       else setLoad({ kind: "error", detail: r.detail });
     });
     return () => { live = false; };
-  }, [seq]);
+  }, [seq, nudge]);
 
   const sel = parseSelection(params.get("pkg"), params.get("v"));
   const rows = load.kind === "ready" ? load.rows : [];
   const row = pickRow(rows, sel);
+
+  // The code of the selected version. The key holds the version that the
+  // answer belongs to, so a late answer of another row never shows.
+  const [tool, setTool] = useState<{ key: string; load: ToolLoad } | null>(null);
+  const rowPkg = row?.package_id ?? null;
+  const rowV = row?.version ?? null;
+  const toolKey = rowPkg && rowV ? `${rowPkg}:${rowV}:${seq}` : null;
+  useEffect(() => {
+    if (!rowPkg || !rowV) return;
+    const key = `${rowPkg}:${rowV}:${seq}`;
+    let live = true;
+    void readToolVersion(rowPkg, rowV).then((r) => {
+      if (!live) return;
+      if (r.ok) setTool({ key, load: { kind: "ready", review: r.data } });
+      else {
+        setTool({ key, load: { kind: "error", detail: r.detail } });
+        // A 404 means that the version is decided or gone. The list loads
+        // again, and the tool read does not, so a stale row cannot loop.
+        if (r.status === 404) setNudge((n) => n + 1);
+      }
+    });
+    return () => { live = false; };
+  }, [rowPkg, rowV, seq]);
+  const toolLoad: ToolLoad = tool && tool.key === toolKey ? tool.load : { kind: "loading" };
 
   // Below lg the detail sits under the list. A deep link or a pick brings it
   // into view once. A reload of the same selection does not pull the page back.
@@ -96,8 +130,9 @@ function Approvals() {
   async function confirm() {
     if (!row || !asking) return;
     setBusy(true);
-    const act = asking === "approve" ? approveVersion : rejectVersion;
-    const r: ApprovalReply<ReviewAnswer> = await act(row.package_id, row.version);
+    const r: ApprovalReply<ReviewAnswer> = asking === "approve"
+      ? await approveVersion(row.package_id, row.version, approveHash(toolLoad))
+      : await rejectVersion(row.package_id, row.version);
     setBusy(false);
     setAsking(null);
     if (r.ok) {
@@ -157,7 +192,7 @@ function Approvals() {
             </ul>
             <div ref={detailRef} className="scroll-mt-2 lg:col-span-2">
               {row ? (
-                <ApprovalDetail row={row} me={me} onAct={(m) => { setRefusal(null); setDone(null); setAsking(m); }} />
+                <ApprovalDetail row={row} me={me} tool={toolLoad} onAct={(m) => { setRefusal(null); setDone(null); setAsking(m); }} />
               ) : (
                 <EmptyState
                   icon="MousePointerClick"

@@ -41,7 +41,20 @@ import {
   selectionHref,
   standing,
   summarizeManifest,
+  approveHash,
+  holdsCode,
+  NO_SCOPES_DECLARED,
+  packageLines,
+  runLine,
+  scopeWords,
+  TOOL_ERROR_BLOCKS_APPROVE,
+  TOOL_FILE_ORDER,
+  TOOL_LOADING_BLOCKS_APPROVE,
+  toolBlock,
+  toolFiles,
   type PendingApproval,
+  type ToolReview,
+  type ToolRun,
 } from "./approvalsModel";
 
 const ID = "0b7e4d2a-1c3f-4a5b-8c9d-0e1f2a3b4c5d";
@@ -329,5 +342,65 @@ describe("a cut in the summary", () => {
     expect(s.actions[0].id.endsWith(CLIP_MARK)).toBe(true);
     expect(s.connections[0].scopes[0].endsWith(CLIP_MARK)).toBe(true);
     expect(CLIP_MARK).toContain("See the raw manifest.");
+  });
+});
+
+// SBX-6d (`agent_sandbox.md` §12.7 done-when 19). R7 mutations, each run once on 2026-12-04:
+//  - `toolFiles` sorts every path by name          -> "puts the five files of a tool first" fails.
+//  - `toolFiles` skips `showInvisible`             -> "shows an invisible character in a file" fails.
+//  - `scopeWords` answers "None." for a null list  -> "tells a missing list from an empty one" fails.
+//  - `toolBlock` answers null while loading        -> "Approve waits for the read" fails.
+//  - `approveHash` sends a hash of no files        -> "sends the hash only for code on screen" fails.
+describe("the code of a tool version", () => {
+  const review = (over: Partial<ToolReview> = {}): ToolReview => ({
+    package_id: ID, name: "Orders", owner_email: "owen@x.io", version: 2, published_by: "pia@x.io",
+    published_at: null, files: {}, files_sha256: null, scopes: { read: null, write: null },
+    packages: {}, runs: [], ...over,
+  });
+
+  it("puts the five files of a tool first, then the rest by name", () => {
+    const files = { "z.py": "", "main.py": "", "a.txt": "", "smoke.json": "", "SKILL.md": "",
+      "tool.json": "", "requirements.lock": "" };
+    expect(toolFiles(files).map((f) => f.path)).toEqual([...TOOL_FILE_ORDER, "a.txt", "z.py"]);
+  });
+  it("shows an invisible character in a file as an escape, and cuts nothing", () => {
+    const long = "x".repeat(300_000);
+    const [f] = toolFiles({ "main.py": `a‮b\n${long}` });
+    expect(f.text).toContain("\\u202e");
+    expect(f.text.endsWith(long)).toBe(true);
+  });
+  it("reads a file that is not text as JSON", () => {
+    expect(toolFiles({ "x.json": { a: 1 } })[0].text).toBe('{"a":1}');
+  });
+  it("tells a missing list of scopes from an empty one", () => {
+    expect(scopeWords(null)).toBe(NO_SCOPES_DECLARED);
+    expect(scopeWords([])).toBe("None.");
+    expect(scopeWords(["crm.read", "projects.read"])).toBe("crm.read, projects.read");
+  });
+  it("lists the pinned packages by name", () => {
+    expect(packageLines({ requests: "2.32.3", httpx: "0.27.0" })).toEqual(["httpx 0.27.0", "requests 2.32.3"]);
+    expect(packageLines(null)).toEqual([]);
+  });
+  it("says a run in words, with the writes and the error only when they occurred", () => {
+    const base: ToolRun = { phase: "run", outcome: "succeeded", version: 1, exit_code: 0, wall_ms: 812,
+      api_reads: 2, writes_held: 0, writes_approved: 0, writes_refused: 0, error_class: null,
+      started_at: null, ended_at: null };
+    expect(runLine(base)).toBe("run: succeeded. Version 1. 812 ms. 2 reads.");
+    expect(runLine({ ...base, outcome: "failed", exit_code: 1, writes_held: 2, writes_approved: 1,
+      writes_refused: 1, error_class: "contract" }))
+      .toBe("run: failed. Version 1. 812 ms. 2 reads. Writes held 2, approved 1, refused 1. Exit code 1. Error: contract.");
+  });
+  it("Approve waits for the read, and stays off when it failed", () => {
+    expect(toolBlock({ kind: "loading" })).toBe(TOOL_LOADING_BLOCKS_APPROVE);
+    expect(toolBlock({ kind: "error", detail: "x" })).toBe(TOOL_ERROR_BLOCKS_APPROVE);
+    expect(toolBlock({ kind: "ready", review: review() })).toBeNull();
+  });
+  it("sends the hash only for code on screen", () => {
+    const code = review({ files: { "main.py": "x" }, files_sha256: "a".repeat(64) });
+    expect(holdsCode(code)).toBe(true);
+    expect(approveHash({ kind: "ready", review: code })).toBe("a".repeat(64));
+    expect(approveHash({ kind: "ready", review: review({ files_sha256: "b".repeat(64) }) })).toBeUndefined();
+    expect(approveHash({ kind: "loading" })).toBeUndefined();
+    expect(approveHash({ kind: "error", detail: "x" })).toBeUndefined();
   });
 });

@@ -330,3 +330,123 @@ export function confirmCopy(move: "approve" | "reject", row: Pick<PendingApprova
         confirmLabel: "Reject",
       };
 }
+
+// ── The code of a tool version (SBX-6d, `agent_sandbox.md` §12.7 decision 11) ──
+//
+// A version that holds files is a code package. The approver reads its files,
+// the scopes of `tool.json`, the `runtime.packages` and the last runs of the
+// package through `GET /studio/approvals/{id}/versions/{n}` (SBX-6c), and only
+// then may approve it. The files are untrusted text, as the manifest is.
+
+/** One run of the package, as the review read answers it. It names no member. */
+export interface ToolRun {
+  phase: string;
+  outcome: string;
+  version: number | null;
+  exit_code: number | null;
+  wall_ms: number | null;
+  api_reads: number | null;
+  writes_held: number | null;
+  writes_approved: number | null;
+  writes_refused: number | null;
+  error_class: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+}
+
+/** One pending version for its approver: `GET /studio/approvals/{id}/versions/{n}`. */
+export interface ToolReview {
+  package_id: string;
+  name: string;
+  owner_email: string;
+  version: number;
+  published_by: string | null;
+  published_at: string | null;
+  files: Record<string, string>;
+  files_sha256: string | null;
+  scopes: { read: string[] | null; write: string[] | null };
+  packages: Record<string, string>;
+  runs: ToolRun[];
+}
+
+/** The state of the review read of the selected version. */
+export type ToolLoad =
+  | { kind: "loading" }
+  | { kind: "ready"; review: ToolReview }
+  | { kind: "error"; detail: string };
+
+/** The five files of a tool (§7.2), in the order that the approver reads them. */
+export const TOOL_FILE_ORDER = ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json"] as const;
+
+export const TOOL_LOADING_BLOCKS_APPROVE =
+  "You cannot approve this version yet, because the page still reads its files.";
+export const TOOL_ERROR_BLOCKS_APPROVE =
+  "You cannot approve this version here, because the page could not read its files.";
+export const NO_SCOPES_DECLARED = "tool.json declares none.";
+export const NO_RUNS = "No run of this package yet.";
+
+/** True when the version holds files, so it is a code package. */
+export function holdsCode(review: ToolReview | null | undefined): boolean {
+  return !!review && Object.keys(asRec(review.files)).length > 0;
+}
+
+/**
+ * The files of a version, in the order of {@link TOOL_FILE_ORDER}, then each
+ * other path in sort order. Each text shows each invisible character as a
+ * visible escape (`showInvisible`), and it is never cut.
+ */
+export function toolFiles(files: unknown): Array<{ path: string; text: string }> {
+  const rec = asRec(files);
+  const known = TOOL_FILE_ORDER.filter((p) => Object.hasOwn(rec, p));
+  const rest = Object.keys(rec).filter((p) => !(TOOL_FILE_ORDER as readonly string[]).includes(p)).sort();
+  return [...known, ...rest].map((path) => {
+    const v = rec[path];
+    return { path: clip(path, 200), text: showInvisible(typeof v === "string" ? v : JSON.stringify(v) ?? "") };
+  });
+}
+
+/** One list of scopes as words. None means that `tool.json` declares no list. */
+export function scopeWords(list: readonly unknown[] | null | undefined): string {
+  if (!Array.isArray(list)) return NO_SCOPES_DECLARED;
+  if (list.length === 0) return "None.";
+  return list.map((s) => clip(s)).join(", ");
+}
+
+/** The pinned packages of `runtime.packages`, one line each, in name order. */
+export function packageLines(packages: unknown): string[] {
+  const rec = asRec(packages);
+  return Object.keys(rec).sort().map((name) => `${clip(name)} ${clip(rec[name], 60)}`);
+}
+
+const count = (n: number | null | undefined) => (typeof n === "number" && Number.isFinite(n) ? n : 0);
+
+/** One run as plain words. The time stays apart, so the page can format it. */
+export function runLine(r: ToolRun): string {
+  const parts = [`${clip(r.phase, 40) || "Step"}: ${clip(r.outcome, 40) || "unknown"}.`];
+  if (r.version != null) parts.push(`Version ${r.version}.`);
+  if (typeof r.wall_ms === "number") parts.push(`${r.wall_ms} ms.`);
+  parts.push(`${count(r.api_reads)} reads.`);
+  const held = count(r.writes_held);
+  if (held > 0) parts.push(`Writes held ${held}, approved ${count(r.writes_approved)}, refused ${count(r.writes_refused)}.`);
+  if (r.exit_code != null && r.exit_code !== 0) parts.push(`Exit code ${r.exit_code}.`);
+  if (r.error_class) parts.push(`Error: ${clip(r.error_class, 60)}.`);
+  return parts.join(" ");
+}
+
+/**
+ * The sentence that turns Approve off for the code of a version, or null. The
+ * approver sees all of what they approve, so Approve waits for the review read
+ * and stays off when the read failed.
+ */
+export function toolBlock(load: ToolLoad): string | null {
+  if (load.kind === "loading") return TOOL_LOADING_BLOCKS_APPROVE;
+  if (load.kind === "error") return TOOL_ERROR_BLOCKS_APPROVE;
+  return null;
+}
+
+/** The `files_sha256` that the approve sends: the hash of the files on screen, or none. */
+export function approveHash(load: ToolLoad): string | undefined {
+  return load.kind === "ready" && holdsCode(load.review) && load.review.files_sha256
+    ? load.review.files_sha256
+    : undefined;
+}
