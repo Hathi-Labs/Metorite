@@ -372,6 +372,8 @@ describe("use your own app", () => {
     );
     expect(html).toContain("Use your own app");
     expect(html).toContain(FORM.redirectUri);
+    // INT-WALK-3: the URI wraps in full and is not a one-line field that cuts it.
+    expect(html).toMatch(/data-testid="mcp-redirect-uri"[^>]*class="[^"]*break-all/);
     expect(html).toContain('value="3MVG9key"');
     expect(html).toContain('type="password"');
     expect(html).toContain("Stored. Leave empty to keep it.");

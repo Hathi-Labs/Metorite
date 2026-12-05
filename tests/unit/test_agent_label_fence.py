@@ -216,8 +216,8 @@ run read names it. :data:`_TOPOLOGY` is the word. The R8 half is
 ``box_health.py`` finds the last switch of each machine by ``switch_box IS
 NOT NULL``. The partial index ``pm_agent_runs_switch_box`` serves that read,
 so it scans no run table. The index fence takes this one index, word for word
-(:data:`_SWITCH_INDEX`), in one migration. The exemption waits for the
-owner's answer on task 5160 (asked 2026-12-05). The R8 half is
+(:data:`_SWITCH_INDEX`), in one migration. The owner allowed this
+one exact index (task 5160, 2026-12-05). The R8 half is
 ``test_agent_switch_index_r8.py``.
 
 * L50. A migration: a second index that names a switch column.
@@ -1351,9 +1351,8 @@ _SWITCH = re.compile(r"\bswitch_(?:box|from|to|test)\b|\baccount_switch\b")
 #: FLEET-9. The four columns only.
 _SWITCH_COLUMNS = re.compile(r"\bswitch_(?:box|from|to|test)\b")
 
-#: FLEET-9c (task 5160), the ONE exemption of the switch index fence. It waits
-#: for the owner's answer on task 5160 (asked 2026-12-05). The owner has not
-#: allowed it yet. The machine read of ``box_health.py`` finds the last switch
+#: FLEET-9c (task 5160), the ONE exemption of the switch index fence. The owner
+#: allowed it (task 5160, 2026-12-05). The machine read of ``box_health.py`` finds the last switch
 #: of each machine by ``switch_box IS NOT NULL``, and without this index each
 #: read scans the run table. The index serves only that read, so it grants
 #: nothing. The fence takes it only with this exact text: this name, these

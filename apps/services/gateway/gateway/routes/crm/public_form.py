@@ -18,30 +18,61 @@ and rolls the transaction back.
   draft give ``public_door.not_found(VIEW)``: one static page, the same bytes
   as an unknown token.
 * A closed form, and a form past ``closes_at``: 200 with "This form is
-  closed." A paused form: 200 with its own text (FX-19, FX-63).
+  closed." A paused form: 200 with its own text (FX-19, FX-63). A live form
+  with no ``privacy_contact`` shows the paused page too (S4, B4).
 * A live form: the page of ``form_page.render_form``, with a fresh nonce, the
-  CSP of ``form_page.page_csp`` and a signed issue time ``ft``.
+  CSP of ``form_page.page_csp``, a signed issue time ``ft``, the consent
+  notice, the marketing box when it shows, and ``nv``, the version of those
+  texts (``form_consent.render``).
+* The page context (S6, task 4939): :func:`_context` keeps the origin and the
+  path of ``page_url`` (with its ``utm_*`` keys) and of ``referrer``. With
+  ``embed=1``, :func:`resize_target` picks the origin that the page posts its
+  height to, as ``pm`` in the value of the script, or None for no message.
 
 **A post** (``POST /f/{token}/submit``), :meth:`FormSurface.submit`, in order:
 
 1. The body is a JSON object, else 400 ``invalid``. A NUL byte or a lone
-   UTF-16 surrogate in any key or value is 400.
+   UTF-16 surrogate in any key or value is 400. The ``context`` is not
+   checked here: :func:`_context` drops a bad value in it (S6, B5).
 2. The form, the flag, the mode and the state, as for a page read. Any miss
-   is the flat JSON 404, and so is a closed, paused or past form.
+   is the flat JSON 404, and so is a closed, paused or past form, and a live
+   form with no ``privacy_contact`` (S4, B4).
 3. The honeypot ``hp``: a hit answers the thank-you and writes nothing.
 4. The fill time ``ft`` (:func:`check_ft`): missing, false, from the future
    or younger than 2 seconds is 429 ``too_fast`` with the honest text of
    Forms UX Decision 2. Older than 24 hours is 422 ``reload``.
-5. The values (:func:`check_values`): 400 ``{error:"invalid", fields}``.
-6. In one savepoint: the form row ``FOR UPDATE``, the daily cap (429
+5. The consent version (S4, B3): ``consent.notice_version`` must equal the
+   version of the texts that the server renders now. Missing or stale is 422
+   ``reload``, and nothing is written. It sits after ``ft``, so a fast fill
+   keeps its honest text, and before the values, so a stale page reloads
+   before the visitor corrects a field.
+6. The values (:func:`check_values`): 400 ``{error:"invalid", fields}``.
+7. In one savepoint: the form row ``FOR UPDATE``, the daily cap (429
    ``form_full``) and the limit of 60 stored posts a minute (429
    ``too_many``), both counted in UTC under the lock. Then the ``create`` of
-   the target in its own savepoint, and the submission row. A failed
-   submission insert rolls the savepoint back and answers 503
-   ``unavailable`` (FX-72). A failed ``create`` stores the row as ``failed``.
-7. The thank-you: ``{ok:true, message}`` or ``{ok:true, redirect_url}``.
-   A new person, a match, a duplicate, a failed write and a honeypot hit get
-   the same bytes. The answer never says who is a contact (FX-61).
+   the target in its own savepoint, the submission row and its consent rows
+   (:func:`_consent_rows`). A failed submission or consent insert rolls the
+   savepoint back and answers 503 ``unavailable`` (FX-72). A failed
+   ``create`` stores the row as ``failed``, with its consent rows.
+8. The thank-you: ``{ok:true, message}`` or ``{ok:true, redirect_url}``.
+   A new person, a match, a duplicate, a failed write, a tick, no tick and a
+   honeypot hit get the same bytes. The answer never says who is a contact
+   (FX-61).
+9. The event (S3b, task 5009): for the outcomes ``created``, ``linked`` and
+   ``needs_fix``, the thank-you carries a ``BackgroundTask`` of
+   ``core_events.emit_form_submitted`` (:func:`with_event`). It runs after the
+   door commits and releases the tenant, with the org of the door row. The
+   payload holds ids, the target, the outcome and the checked tag, never an
+   answer. A failed commit gives no event.
+
+**The consent rows** (S4, task 1439). Each stored submission gets one
+``enquiry_notice`` row. A ``marketing_email`` row goes in only when
+``consent.marketing`` is the JSON ``true``, the box showed
+(``form_consent.box_shows``), and the post holds a valid email. Any other
+value stores no marketing consent, and it is not an error. A row holds the
+text and the version that the server rendered, never a value of the client.
+``confirmed_at`` stays NULL: a tick is a record, not a permission to send.
+This module is the ONE writer of ``crm_consents``, and it only inserts.
 
 **The owner** (:class:`_Owner`). A member rule takes that member when the
 member is active. A round robin skips members who are not active, and moves
@@ -63,8 +94,10 @@ session of the door, and each call that takes an org gets the door's org.
 
 This module and ``routes/crm/forms.py`` are the two that run SQL on
 ``crm_forms`` and ``crm_form_submissions``. Fences:
-``tests/unit/test_crm_public_form.py`` and
-``tests/unit/test_crm_public_form_r8.py`` (R8).
+``tests/unit/test_crm_public_form.py``,
+``tests/unit/test_crm_public_form_r8.py`` (R8),
+``tests/unit/test_crm_consent.py`` and ``tests/unit/test_crm_consent_r8.py``
+(R8).
 """
 
 from __future__ import annotations
@@ -78,16 +111,19 @@ import secrets
 import time
 from datetime import UTC, date, datetime
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from acb_common import get_logger, get_settings
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
-from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_page
+from gateway import core_events, form_targets, public_door
+from gateway.routes.crm import flags, form_consent, form_page
 from gateway.routes.crm.core import is_mirror_mode
+from gateway.routes.crm.form_lead import phone_key
 from gateway.routes.crm.forms import DOOR_KIND, TAG_RE, redirect_ok
 from gateway.routes.crm.records import ACTIVE_MEMBER_RULE, refuse_nul_tree
 from sqlalchemy import text
+from starlette.background import BackgroundTask
 from starlette.responses import Response
 
 _log = get_logger("gateway.crm.public_form")
@@ -117,7 +153,7 @@ MINUTE_LIMIT = 60
 DUPLICATE_MINUTES = 10
 
 _KEY_RE = re.compile(r"\A[A-Za-z0-9_.-]{1,64}\Z")
-_EMAIL_RE = re.compile(r"\A[^@\s]{1,64}@[^@\s]{1,253}\.[^@\s.]{2,63}\Z")
+_EMAIL_RE = form_consent.EMAIL_RE
 _DATE_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _PHONE_CHARS = re.compile(r"\A\+?[0-9 ().-]{1,32}\Z")
 _FT_ISSUED = re.compile(r"\A[0-9]{1,12}\Z")
@@ -368,17 +404,110 @@ def summary(fields: list[dict[str, Any]], answers: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: A NUL, a C0 control character or a lone surrogate. A context value that
+#: holds one is dropped, on the page read and on the store (S6, B5).
+_BAD_CONTEXT = re.compile("[\x00-\x1f\ud800-\udfff]")
+
+#: The most bytes of the context as JSON (``ensure_ascii``, an upper bound of
+#: what the page posts). The page posts the context back, so the bound keeps a
+#: long form under the 16 KiB cap of the door (S6, B5).
+CONTEXT_MAX_BYTES = 3072
+
+
+def _context_text(raw: Any, cap: int) -> str | None:
+    """A trimmed context value cut to *cap*, or None for an empty value or a
+    value with a character of :data:`_BAD_CONTEXT`."""
+    if not isinstance(raw, str) or _BAD_CONTEXT.search(raw):
+        return None
+    value = raw.strip()
+    return value[:cap] if value else None
+
+
+def origin_of(raw: Any) -> str | None:
+    """``scheme://host[:port]`` in lower case for an http or https origin with
+    no path, no query and no user part, or None."""
+    value = _context_text(raw, URL_MAX)
+    if value is None:
+        return None
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if (parts.scheme.lower() not in ("http", "https") or not host or "@" in parts.netloc
+            or parts.path or parts.query or parts.fragment):
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme.lower()}://{netloc}" + (f":{port}" if port is not None else "")
+
+
+def clean_url(raw: Any, *, keep_utm: bool = False) -> str | None:
+    """The origin and the path of an http or https URL, with no user part, no
+    fragment and no query. With *keep_utm*, the ``utm_*`` keys of the query
+    stay (the first of each key, cut to :data:`UTM_MAX`). Cut to
+    :data:`URL_MAX`. Any other value is None (S6, B3)."""
+    if not isinstance(raw, str) or _BAD_CONTEXT.search(raw) or not raw.strip():
+        return None
+    try:
+        parts = urlsplit(raw.strip())
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc += f":{port}"
+    out = f"{parts.scheme.lower()}://{netloc}{parts.path or '/'}"
+    if keep_utm:
+        kept: dict[str, str] = {}
+        for key, value in parse_qsl(parts.query):
+            text_value = _context_text(value, UTM_MAX)
+            if key in UTM_KEYS and key not in kept and text_value:
+                kept[key] = text_value
+        if kept:
+            out += "?" + urlencode(kept)
+    return out[:URL_MAX]
+
+
+def _context_size(page_url: str | None, referrer: str | None, utm: dict[str, str] | None) -> int:
+    return len(json.dumps({"page_url": page_url, "referrer": referrer, "utm": utm or {}}).encode("ascii"))
+
+
 def _context(given: Any) -> tuple[str | None, str | None, dict[str, str] | None]:
-    """``(page_url, referrer, utm)`` of the post, each capped. Display only."""
+    """``(page_url, referrer, utm)`` of the post or of the page query. Display
+    only. Each URL is the origin and the path (the page URL keeps its utm
+    keys), each value is capped, and a value with a NUL, a C0 control or a
+    lone surrogate is dropped. Past :data:`CONTEXT_MAX_BYTES`, the referrer
+    goes first, then the page URL, then the utm keys (S6, B3 and B5)."""
     ctx = given if isinstance(given, dict) else {}
-
-    def _url(raw: Any) -> str | None:
-        return raw.strip()[:URL_MAX] if isinstance(raw, str) and raw.strip() else None
-
     utm_in = ctx.get("utm") if isinstance(ctx.get("utm"), dict) else {}
-    utm = {k: str(utm_in[k]).strip()[:UTM_MAX] for k in UTM_KEYS
-           if isinstance(utm_in.get(k), str) and utm_in[k].strip()}
-    return _url(ctx.get("page_url")), _url(ctx.get("referrer")), (utm or None)
+    utm = {k: v for k in UTM_KEYS if (v := _context_text(utm_in.get(k), UTM_MAX))} or None
+    page_url = clean_url(ctx.get("page_url"), keep_utm=True)
+    referrer = clean_url(ctx.get("referrer"))
+    if _context_size(page_url, referrer, utm) > CONTEXT_MAX_BYTES:
+        referrer = None
+    if _context_size(page_url, referrer, utm) > CONTEXT_MAX_BYTES:
+        page_url = None
+    if _context_size(page_url, referrer, utm) > CONTEXT_MAX_BYTES:
+        utm = None
+    return page_url, referrer, utm
+
+
+def resize_target(query: Any, allowed: Any) -> str | None:
+    """The target origin of the resize message of the page, or None for no
+    message (S6, B1). Only a page with ``embed=1`` posts. With an allowed
+    list, the ``origin`` query value counts only when the list holds it, and
+    the page never posts to ``*``. With an empty list, it is that value when
+    it is a valid origin, else ``*``."""
+    query = query if isinstance(query, dict) else {}
+    if query.get("embed") != "1":
+        return None
+    origin = origin_of(query.get("origin"))
+    listed = [str(o).strip().rstrip("/").lower() for o in (allowed or ()) if o]
+    if listed:
+        return origin if origin is not None and origin in listed else None
+    return origin or "*"
 
 
 def _tag(raw: Any, form: Any) -> str | None:
@@ -390,8 +519,8 @@ def _tag(raw: Any, form: Any) -> str | None:
 
 _FORM_COLUMNS = (
     "id, name, target, lead_pipeline_id, fields, owner_rule, rr_cursor, allowed_origins, "
-    "thank_you, source_tags, daily_cap, privacy_contact, closes_at, status, door_id, "
-    "created_by, deleted_at"
+    "thank_you, show_marketing_box, source_tags, daily_cap, privacy_contact, closes_at, "
+    "status, door_id, created_by, deleted_at"
 )
 _FORM_SQL = (
     f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:id AS uuid) "
@@ -409,6 +538,13 @@ _INSERT_SQL = (
     "answers, record_kind, record_id, address_hash) VALUES (CAST(:form AS uuid), :outcome, "
     ":tag, CAST(:utm AS jsonb), :page_url, :referrer, CAST(:answers AS jsonb), :record_kind, "
     "CAST(:record_id AS uuid), :address_hash) RETURNING id"
+)
+#: The one INSERT of ``crm_consents`` (S4). No code updates or deletes a row.
+_CONSENT_SQL = (
+    "INSERT INTO crm_consents (form_id, submission_id, purpose, wording_version, "
+    "wording_text, email, phone_key, record_kind, record_id) VALUES (CAST(:form AS uuid), "
+    "CAST(:submission AS uuid), :purpose, :version, :wording, :email, :phone_key, "
+    ":record_kind, CAST(:record_id AS uuid))"
 )
 _TOTAL_SQL = (
     "UPDATE crm_forms SET submissions_total = submissions_total + 1 WHERE id = CAST(:f AS uuid)"
@@ -440,6 +576,19 @@ async def _open_org(db: Any, org: str) -> bool:
     if not flags.forms_allowed(org):
         return False
     return not await is_mirror_mode(db, org, lock=True)
+
+
+def _contact(form: Any) -> str | None:
+    """The privacy contact of a form, or None. A live form with none shows
+    the paused page, and its submit is the flat 404 (S4, B4). The server
+    never uses the address of a member in its place."""
+    contact = str(form.privacy_contact or "").strip()
+    return contact or None
+
+
+async def _wording(db: Any, org: str, contact: str) -> form_consent.Rendered:
+    """The consent texts of the door's org and the form's contact, now."""
+    return form_consent.render(await form_consent.org_name(db, org), contact)
 
 
 def _past(form: Any, now: datetime | None = None) -> bool:
@@ -516,10 +665,12 @@ class FormSurface:
         if form.status == "closed" or _past(form):
             return _page(form_page.render_message(form.name, form_page.CLOSED_TEXT, nonce),
                          form_page.page_csp(nonce, origins, script=False))
-        if form.status == "paused":
+        contact = _contact(form)
+        if form.status == "paused" or contact is None:
             return _page(form_page.render_message(form.name, form_page.PAUSED_TEXT, nonce),
                          form_page.page_csp(nonce, origins, script=False))
         fields = list(_json(form.fields) or [])
+        wording = await _wording(db, org, contact)
         page_url, referrer, utm = _context({
             "page_url": req.query.get("page_url"), "referrer": req.query.get("referrer"),
             "utm": {k: req.query.get(k) for k in UTM_KEYS},
@@ -532,7 +683,9 @@ class FormSurface:
             "ft": issue_ft(req.door.id),
             "tag": _tag(req.query.get("tag"), form),
             "context": {"page_url": page_url, "referrer": referrer, "utm": utm or {}},
+            "pm": resize_target(req.query, origins),
             "t": form_page.TEXTS,
+            "nv": wording.notice_version,
             "codes": {
                 "rate_limited": rate, "too_many": rate, "form_full": form_page.TEXTS["full"],
                 "origin": form_page.TEXTS["origin"], "reload": form_page.TEXTS["reload"],
@@ -540,7 +693,9 @@ class FormSurface:
                 "unavailable": form_page.TEXTS["error"],
             },
         }
-        return _page(form_page.render_form(form.name, fields, nonce, config),
+        box = wording.box if form_consent.box_shows(fields, form.show_marketing_box) else None
+        return _page(form_page.render_form(form.name, fields, nonce, config,
+                                           notice=wording.notice, box=box),
                      form_page.page_csp(nonce, origins, script=True))
 
     async def submit(self, req: public_door.DoorRequest) -> Response:
@@ -549,10 +704,14 @@ class FormSurface:
             body = json.loads(req.body or b"null")
         except (json.JSONDecodeError, UnicodeDecodeError):
             body = None
-        if not isinstance(body, dict) or _unstorable(body):
+        # The context is display only. ``_context`` drops a bad value in it,
+        # so a link with ``utm_source=%00`` never blocks a submit (S6, B5).
+        if not isinstance(body, dict) or _unstorable(
+                {k: v for k, v in body.items() if k != "context"}):
             return _error(400, "invalid", fields={})
         form = await load_form(db, req.door)
-        if (form is None or form.status != "live" or _past(form)
+        contact = _contact(form) if form is not None else None
+        if (form is None or form.status != "live" or _past(form) or contact is None
                 or not await _open_org(db, org)):
             return public_door.not_found(public_door.SUBMIT)
         hp = body.get("hp")
@@ -566,11 +725,49 @@ class FormSurface:
         if verdict is not None:
             _log.info("crm.public_form.refused", reason="too_fast", form_id=str(form.id))
             return _error(429, "too_fast", message=contact_line(form.privacy_contact))
+        wording = await _wording(db, org, contact)
+        if not _version_ok(body.get("consent"), wording):
+            _log.info("crm.public_form.refused", reason="stale_notice", form_id=str(form.id))
+            return _error(422, "reload")
         fields = list(_json(form.fields) or [])
         answers, errors = check_values(fields, body.get("fields"))
         if errors:
             return _error(400, "invalid", fields=errors)
-        return await _store(req, form, fields, answers, body)
+        return await _store(req, form, fields, answers, body, wording)
+
+
+def _version_ok(consent: Any, wording: form_consent.Rendered) -> bool:
+    """True when the page sent the version of the texts that the server
+    renders now (S4, B3). Never trusted for more than this match."""
+    sent = consent.get("notice_version") if isinstance(consent, dict) else None
+    if not isinstance(sent, str) or not sent.isascii() or len(sent) > 64:
+        return False
+    return hmac.compare_digest(sent, wording.notice_version)
+
+
+def wants_marketing(consent: Any, fields: list[dict[str, Any]], form: Any,
+                    email: str | None) -> bool:
+    """True only for the JSON ``true``, a box that showed and a valid email
+    (S4, B6). Any other value is no marketing consent, and not an error."""
+    ticked = isinstance(consent, dict) and consent.get("marketing") is True
+    return ticked and email is not None and form_consent.box_shows(fields, form.show_marketing_box)
+
+
+async def _consent_rows(db: Any, form: Any, submission_id: str, made: form_targets.Made,
+                        fields: list[dict[str, Any]], answers: dict[str, Any],
+                        consent: Any, wording: form_consent.Rendered) -> None:
+    """The consent rows of one stored submission, in its savepoint (S4)."""
+    email = form_consent.first_answer(fields, answers, "email")
+    phone = phone_key(form_consent.first_answer(fields, answers, "phone")) or None
+    purposes = [(form_consent.ENQUIRY_NOTICE, wording.notice)]
+    if wants_marketing(consent, fields, form, email):
+        purposes.append((form_consent.MARKETING_EMAIL, wording.box))
+    for purpose, words in purposes:
+        await db.execute(text(_CONSENT_SQL), {
+            "form": str(form.id), "submission": submission_id, "purpose": purpose,
+            "version": wording.version, "wording": words, "email": email, "phone_key": phone,
+            "record_kind": made.record_kind, "record_id": made.record_id,
+        })
 
 
 def _page(content: bytes, csp: str) -> Response:
@@ -581,8 +778,9 @@ def _page(content: bytes, csp: str) -> Response:
 
 
 async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str, Any]],
-                 answers: dict[str, Any], body: dict[str, Any]) -> Response:
-    """Step 6 of the module docstring, in one savepoint."""
+                 answers: dict[str, Any], body: dict[str, Any],
+                 wording: form_consent.Rendered) -> Response:
+    """Step 7 of the module docstring, in one savepoint."""
     db, org, fid = req.db, req.door.organization_id, str(form.id)
     target = form_targets.target_for(str(form.target))
     page_url, referrer, utm = _context(body.get("context"))
@@ -603,12 +801,14 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
             _log.info("crm.public_form.refused", reason="too_many", form_id=fid)
             return _error(429, "too_many")
         made = await _create(db, org, locked, target, fields, answers, tag)
-        await db.execute(text(_INSERT_SQL), {
+        submission_id = (await db.execute(text(_INSERT_SQL), {
             "form": fid, "outcome": made.outcome, "tag": tag,
             "utm": json.dumps(utm) if utm else None, "page_url": page_url, "referrer": referrer,
             "answers": _answers_json(answers), "record_kind": made.record_kind,
             "record_id": made.record_id, "address_hash": req.address[:128] or None,
-        })
+        })).scalar_one()
+        await _consent_rows(db, form, str(submission_id), made, fields, answers,
+                            body.get("consent"), wording)
         await db.execute(text(_TOTAL_SQL), {"f": fid})
         await outer.commit()
     except Exception as exc:  # FX-72: never the thank-you without a stored row
@@ -617,7 +817,21 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
         _log.warning("crm.public_form.store_failed", form_id=fid, error_class=type(exc).__name__)
         return _error(503, "unavailable")
     _log.info("crm.public_form.stored", form_id=fid, outcome=made.outcome, kind=made.record_kind)
-    return _thanks(form)
+    return with_event(_thanks(form), org, form, made, tag)
+
+
+def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,
+               tag: str | None) -> Response:
+    """Put the ``crm.form.submitted`` emit on the thank-you as a
+    ``BackgroundTask`` (S3b, B1). The door commits before it sends the answer,
+    so the task runs after the commit, and a failed commit sends the flat 404
+    with no task. *org* is the org of the door row. *tag* is the checked
+    ``_tag()``. Another outcome gets no task. The bytes do not change."""
+    if made.outcome in core_events.FORM_EMIT_OUTCOMES:
+        resp.background = BackgroundTask(
+            core_events.emit_form_submitted, str(org), str(form.id), str(form.target),
+            made.record_kind, made.record_id, made.outcome, tag)
+    return resp
 
 
 async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget | None,
@@ -692,4 +906,6 @@ __all__ = [
     "register",
     "summary",
     "thank_you_body",
+    "wants_marketing",
+    "with_event",
 ]

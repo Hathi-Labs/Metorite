@@ -1174,6 +1174,16 @@ class FlagRegistry(BaseSettings):
     # Spec: find_engine.md section 8.
     find_orgs: str = ""
 
+    # FLEET-10a (task 5091, `orchestration_playbook.md` §6f): the second flag
+    # of the fleet page (the topic `fleet`) and of the prompt `run_my_fleet`.
+    # Both need PLAYBOOK_ORGS too. It exists because PLAYBOOK_ORGS can already
+    # be open, so that flag alone would not keep the text dark. Ids with a
+    # comma between them, or `*`. Empty, the default, keeps both dark. The one
+    # reader is `acb_auth.agent_oauth.fleet_playbook_allowed`, and only the
+    # edge calls it. The flip is owner-only.
+    # Fence: tests/unit/test_mcp_edge_prompts.py, tests/unit/test_flag_reload.py.
+    fleet_playbook_orgs: str = ""
+
     # WS-MDC CC-5a: FOCUS_LOG_ORGS lists the org ids that may use the
     # focus-session log (/projects/my/focus-sessions). `*` opens every org.
     # Empty opens none, and each route then answers 404 before any database
@@ -1546,7 +1556,7 @@ class FlagRegistry(BaseSettings):
     # PB-2 (D186, `orchestration_playbook.md` §5, §7): the organizations where
     # the edge lists the playbook prompts (`set_up_agent_team`, `plan_slices`,
     # `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`,
-    # `factory_protocol`). The same shape as
+    # `factory_protocol`, `run_my_fleet`). The same shape as
     # `agent_access_orgs`: ids with a comma between them, or `*`. Empty, the
     # default, keeps them dark. The edge and the gateway read it, at each call, through
     # `acb_auth.agent_oauth.playbook_allowed`. 🔴 A change on a box is gate
@@ -2287,6 +2297,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_note_search_orgs
     decide_feature_modes
     due_push_orgs
+    fleet_playbook_orgs
     github_app_orgs
     github_writeback_orgs
     headless_turn_orgs

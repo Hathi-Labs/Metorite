@@ -1,13 +1,12 @@
 -- ============================================================================
--- 621_agent_run_switch_box_index.sql - one partial index for the read of the
+-- 629_agent_run_switch_box_index.sql - one partial index for the read of the
 -- last account switch of each machine (FLEET-9c, Metorite task 5160)
 -- ============================================================================
 -- Spec: project-docs/specs/agent_coordination.md §3.14 rule F7 and the row
 --   FLEET-9c · R1 · R5 · R6.
 --
--- R1: the lane booked 621 on 2026-12-05. Main held 619 that day, and 620
---   belongs to the open pull request of another lane. Check the number again
---   at merge (scripts/premerge.sh).
+-- R1: the lane booked 629 on 2026-12-05, after main passed the first number
+--   of this file. Check the number again at merge (scripts/premerge.sh).
 --
 -- Why: `_MACHINES_SQL` of gateway/routes/box_health.py finds the newest
 --   switch record of each machine. Its CTE `last_switch` reads the rows of
@@ -41,8 +40,8 @@
 --
 -- The index grants nothing. No authorization check, visibility rule, run
 --   slot, merge gate or session key reads it. The label fence takes this one
---   statement, word for word (tests/unit/test_agent_label_fence.py). That
---   exemption waits for the owner's answer on task 5160 (asked 2026-12-05).
+--   statement, word for word (tests/unit/test_agent_label_fence.py). The
+--   owner allowed this one exact index (task 5160, 2026-12-05).
 --
 -- R6, expand only: the file adds one index and changes no column, no CHECK
 --   and no row. Old code does not know the index, and the planner uses it

@@ -6,6 +6,7 @@ import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import Link from "next/link";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { plainSkillText } from "../lib/plainSkillText";
 import type { SkillFamily, SkillsCatalog } from "@/app/api/integrations/skills/route";
 
 // ===========================================================================
@@ -50,7 +51,7 @@ function SkillFamilyCard({ family }: { family: SkillFamily }) {
                 </span>
               )}
             </div>
-            <p className="text-xs text-muted-foreground mt-1 leading-relaxed">{family.description}</p>
+            <p className="text-xs text-muted-foreground mt-1 leading-relaxed">{plainSkillText(family.description)}</p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-[11px] font-mono text-muted-foreground whitespace-nowrap">

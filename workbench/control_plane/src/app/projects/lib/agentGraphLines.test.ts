@@ -8,6 +8,9 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { flowEdges, hitLines, litForLines } from "../components/AgentGraphLens";
+import { linesAt } from "./agentLines";
+import { lineLabel } from "./agentTeams";
 import { type Graph, type GraphEdge, type GraphNode, type GraphOptions, layoutGraph } from "./agentGraph";
 import { buildLensModel } from "./agentLenses";
 import { type AgentMap, parseAgentMap } from "./agentMap";
@@ -113,11 +116,12 @@ function crosses(s: Seg, n: { x: number; y: number; w: number; h: number }): boo
 
 /**
  * Two routed lines may share a run when they are ONE bus by the rule of
- * `routeCards`: tree lines that leave one node, or lines that end on one point
- * (they join into one head). Every other pair keeps 3px.
+ * `routeCards`: tree lines that leave one node, lines of one AMR-25 trunk, or
+ * lines that end on one point (they join into one head). Every other pair keeps 3px.
  */
 const sameGroup = (p: GraphEdge, q: GraphEdge): boolean => {
   if (p.kind === "tree" && q.kind === "tree" && p.from === q.from) return true;
+  if (p.route!.fan !== undefined && p.route!.fan === q.route!.fan) return true;
   // Lines that leave one card from one point are one bus: a card side holds one slot for each 3px.
   // This exemption is why the 31, 40 and 60-star cases pass. Bus siblings do overlap until the fork.
   // The real guarantee holds up to the slot cap, about 29 out-lines for each card side.
@@ -130,7 +134,7 @@ const sameGroup = (p: GraphEdge, q: GraphEdge): boolean => {
 };
 
 /** The measures of one graph, over every routed line of every kind. */
-export function measure(graph: Graph) {
+export function measure(graph: Graph, unit = 1) {
   const lines = graph.edges.filter((e) => e.kind === "dispatch" && e.route);
   const routed = graph.edges.filter((e) => e.route);
   const segs = routed.flatMap(segmentsOf);
@@ -150,7 +154,7 @@ export function measure(graph: Graph) {
   let hits = 0;
   const hitList: string[] = [];
   // The head band of each frame is solid too.
-  const heads = (graph.frames ?? []).map((f) => ({ id: f.id, x: f.x, y: f.y, w: f.w, h: f.nested ? 24 : 28 }));
+  const heads = (graph.frames ?? []).map((f) => ({ id: f.id, x: f.x, y: f.y, w: f.w, h: (f.nested ? 24 : 28) * unit }));
   for (const e of routed) {
     for (const s of segmentsOf(e)) {
       for (const n of [...graph.nodes.filter((x) => SOLID.has(x.kind)), ...heads]) {
@@ -236,6 +240,220 @@ describe.each([[true, 40], [false, 40], [true, 60]] as const)("one orchestrator,
     expect(m.overlaps, JSON.stringify({ minGap: m.minGap, pairs: m.pairs.slice(0, 3) })).toBe(0);
     expect(m.minGap, JSON.stringify({ pairs: m.pairs.slice(0, 3) })).toBeGreaterThanOrEqual(3);
     expect(m.hits, JSON.stringify(m.hitList.slice(0, 3))).toBe(0);
+  });
+});
+
+/** The kind of a line, as the router groups it. `dispatched_by` has no label. */
+const kindOfEdge = (e: GraphEdge) => `${lineLabel(e.line) ?? ""}|${e.waits ? e.tone : ""}`;
+
+/**
+ * AMR-25: one exit point and one trunk for EVERY dispatcher and kind with two or
+ * more lines. It reads each dispatch line of the graph, and not only the lines
+ * that the router gave a trunk.
+ */
+export function expectTrunks(graph: Graph) {
+  const groups = new Map<string, GraphEdge[]>();
+  for (const e of graph.edges.filter((x) => x.kind === "dispatch")) {
+    const key = `${e.from}|${kindOfEdge(e)}`;
+    groups.set(key, [...(groups.get(key) ?? []), e]);
+  }
+  const fans = new Map([...groups].filter(([, list]) => list.length >= 2));
+  const lanes: number[] = [];
+  const exits = new Set<string>();
+  for (const [key, list] of fans) {
+    expect(new Set(list.map((e) => e.route?.fan)).size, key).toBe(1);
+    expect(list[0].route!.fan, key).toBeDefined();
+    const starts = new Set(list.map((e) => `${e.route!.points[0].x},${e.route!.points[0].y}`));
+    expect(starts.size, `${key} exits ${[...starts]}`).toBe(1);
+    expect(exits.has([...starts][0]), `${key} shares an exit point`).toBe(false);
+    exits.add([...starts][0]);
+    const card = graph.nodes.find((n) => n.id === list[0].from)!;
+    const start = list[0].route!.points[0];
+    expect(start.x, key).toBeCloseTo(card.x + card.w, 6);
+    expect(start.y, key).toBeGreaterThan(card.y + card.h / 2);
+    const xs = new Set(list.map((e) => Math.round(e.route!.dot!.x * 1e6) / 1e6));
+    expect(xs.size, `${key} trunks ${[...xs]}`).toBe(1);
+    const x = [...xs][0];
+    for (const other of lanes) expect(Math.abs(other - x), `lane ${x} of ${key}`).toBeGreaterThanOrEqual(3);
+    lanes.push(x);
+    // Each route is the stub, then the trunk up to its dot, then its branch.
+    for (const e of list) {
+      const p = e.route!.points;
+      const dot = e.route!.dot!;
+      expect(p[1].y, e.id).toBeCloseTo(start.y, 6);
+      if (Math.abs(dot.y - start.y) < 0.01) expect(p[1].x, e.id).toBeGreaterThanOrEqual(x - 0.01);
+      else {
+        expect(p[1].x, e.id).toBeCloseTo(x, 6);
+        expect(p[2].x, e.id).toBeCloseTo(x, 6);
+        expect((p[2].y - dot.y) * (dot.y - start.y), e.id).toBeGreaterThanOrEqual(0);
+      }
+    }
+  }
+  return fans;
+}
+
+describe.each([true, false])("one trunk for each dispatcher and kind (AMR-25), byMachine %s", (byMachine) => {
+  it.each([12, 24, 36, 48])("%i agents, rows and rings too", (n) => {
+    const graph = layoutGraph(buildLensModel(fleetOf(n), new Map(), { email: "ana@x.test" }), options(byMachine));
+    expect(expectTrunks(graph).size).toBeGreaterThanOrEqual(1);
+  });
+
+  it("draws one exit point and one trunk for a dispatcher of 10 agents, and one of each for each kind", () => {
+    const kinds = ["dispatched_by", "hands_off_to", "verifies", "reviews"];
+    for (const mixed of [false, true]) {
+      const kindOf = (i: number) => (mixed ? kinds[i < 4 ? 0 : i < 6 ? 1 : i < 8 ? 2 : 3] : kinds[0]);
+      const sessions = [
+        session("o", { name: "Orchestrator", role: "orchestrator", person: PEOPLE[0], host: HOSTS[0], host_kind: "server", host_source: "checked" }),
+        ...Array.from({ length: 10 }, (_, i) =>
+          session(`a${i}`, { name: `Agent ${i}`, role: "builder", person: PEOPLE[0], host: HOSTS[i % 3], host_kind: "server", host_source: "checked" }),
+        ),
+      ];
+      const runs = sessions.map((x) => run(`r-${x.id}`, x.id as string));
+      const lines = Array.from({ length: 10 }, (_, i) => ({ from: "o", to: `a${i}`, kind: kindOf(i) }));
+      const map = parseAgentMap({ sessions, runs, lines, count: runs.length, truncated: false, viewer: "admin" }) as AgentMap;
+      const graph = layoutGraph(buildLensModel(map, new Map(), { email: "ana@x.test" }), options(byMachine));
+      const fans = expectTrunks(graph);
+      expect([...fans.values()].map((l) => l.length).sort()).toEqual(mixed ? [2, 2, 2, 4] : [10]);
+      expect(measure(graph).hits).toBe(0);
+    }
+  });
+});
+
+/**
+ * The probe fixtures of the AMR-25 verifier, in the shape of `/agents/overview`:
+ * a dispatcher of 10 agents (`kinds`: four kinds of line), and the AMR-24 fleet of
+ * `agentMapRoutes.test.ts` with `n` sessions.
+ */
+function rawMap(list: Array<{ id: string; name: string; role?: string; host?: string; person?: string }>, lines: unknown[]): AgentMap {
+  const sessions = list.map((x, i) =>
+    session(x.id, { name: x.name, person: x.person ?? PEOPLE[i % 3], host: x.host ?? HOSTS[i % 3], host_kind: "server", host_source: "checked", model: "Sonnet 5.5", role: x.role ?? "builder" }),
+  );
+  const runs = sessions.map((x) => run(`r-${x.id}`, x.id as string));
+  return parseAgentMap({ sessions, runs, lines, count: runs.length, truncated: false, viewer: "admin" }) as AgentMap;
+}
+function tenOf(kinds: boolean): AgentMap {
+  const list = [{ id: "o", name: "Orchestrator", role: "orchestrator", host: HOSTS[0], person: PEOPLE[0] }];
+  const lines: unknown[] = [];
+  for (let i = 0; i < 10; i++) {
+    const k = kinds ? (i < 4 ? "dispatched_by" : i < 6 ? "hands_off_to" : i < 8 ? "verifies" : "reviews") : "dispatched_by";
+    list.push({ id: `a${i}`, name: `Agent ${i}`, host: HOSTS[i % 3], person: PEOPLE[0], role: k === "verifies" ? "verifier" : k === "reviews" ? "reviewer" : "builder" });
+    lines.push({ from: "o", to: `a${i}`, kind: k });
+  }
+  return rawMap(list, lines);
+}
+function rigFleet(n: number): AgentMap {
+  const list = Array.from({ length: n }, (_, i) => ({ id: `s${i}`, name: `Lane ${i}`, role: i === 0 ? "orchestrator" : "builder" }));
+  const link = (a: number, b: number) => (a < n && b < n ? [{ from: `s${a}`, to: `s${b}`, kind: "dispatched_by" }] : []);
+  const lines = [
+    ...Array.from({ length: 8 }, (_, i) => link(0, i + 1)).flat(),
+    ...link(1, 9),
+    ...link(9, 10),
+    ...link(10, 11),
+    ...link(2, 10),
+    ...link(3, 9),
+    ...Array.from({ length: Math.max(0, n - 12) }, (_, i) => link(Math.floor((i + 12) / 3), i + 12)).flat(),
+  ];
+  return rawMap(list, lines);
+}
+
+/**
+ * AMR-25 rule 9: the runs where two lines of two groups lie on one another, for
+ * more than 2px. A branch or a lone line never runs along another trunk or line.
+ */
+export function sharedRuns(graph: Graph): string[] {
+  const segs = graph.edges.filter((e) => e.route).flatMap(segmentsOf);
+  const out: string[] = [];
+  for (let i = 0; i < segs.length; i++) {
+    for (let j = i + 1; j < segs.length; j++) {
+      const [p, q] = [segs[i], segs[j]];
+      if (p.edge === q.edge || sameGroup(p.edge, q.edge)) continue;
+      const m = parallel(p, q);
+      if (m && m.gap < 2 && m.run > 2) out.push(`${p.edge.id} on ${q.edge.id}, ${m.run.toFixed(0)}px`);
+    }
+  }
+  return out;
+}
+
+const FIXTURES: Array<[string, () => AgentMap]> = [
+  ...[12, 24, 36, 48, 52].map((n) => [`fleetOf(${n})`, () => fleetOf(n)] as [string, () => AgentMap]),
+  ...[12, 24, 25, 36, 48, 52].map((n) => [`rigFleet(${n})`, () => rigFleet(n)] as [string, () => AgentMap]),
+  ["ten(false)", () => tenOf(false)],
+  ["ten(true)", () => tenOf(true)],
+];
+
+// Unit 1 is the default density, and 0.92 is compact.
+describe.each([
+  [true, 1],
+  [false, 1],
+  [true, 0.92],
+  [false, 0.92],
+] as const)("no shared run and no line through a node, on every fixture (AMR-25), byMachine %s, unit %s", (byMachine, unit) => {
+  it.each(FIXTURES)("%s", (_name, make) => {
+    const graph = layoutGraph(buildLensModel(make(), new Map(), { email: "ana@x.test" }), { ...options(byMachine), unit });
+    expect(graph.edges.filter((e) => e.kind === "dispatch").every((e) => e.route)).toBe(true);
+    expectTrunks(graph);
+    const shared = sharedRuns(graph);
+    expect(shared.length, shared.slice(0, 4).join("; ")).toBe(0);
+    const m = measure(graph, unit);
+    expect(m.hits, m.hitList.slice(0, 4).join("; ")).toBe(0);
+  });
+});
+
+describe("what a branch and a pick light (AMR-25)", () => {
+  const graph = layoutGraph(buildLensModel(fleetOf(12), new Map(), { email: "ana@x.test" }), options(true));
+  const branch = graph.edges.find((e) => e.route?.fan)!;
+  it("lights the pair of a branch, and dims its sibling lines", () => {
+    const lit = litForLines(graph, [branch.id], null, null)!;
+    expect([...lit].sort()).toEqual([branch.from, branch.to].sort());
+    const drawn = flowEdges(graph, lit, [branch.id]);
+    for (const e of graph.edges.filter((x) => x.route?.fan === branch.route!.fan)) {
+      expect(drawn.find((d) => d.id === e.id)!.style!.opacity, e.id).toBe(e.to === branch.to ? 1 : 0.2);
+    }
+    // The lit line draws last, over the dimmed lines of its trunk.
+    expect(drawn[drawn.length - 1].id).toBe(branch.id);
+  });
+  it("lights the chain of a picked agent on a trunk, and nothing with no pick", () => {
+    expect(litForLines(graph, [], null, branch.to)!.has(branch.from)).toBe(true);
+    expect(litForLines(graph, [], null, null)).toBeNull();
+  });
+  it("lights the whole fan on its stub and trunk, and one pair on a branch", () => {
+    const fan = graph.edges.filter((x) => x.route?.fan === branch.route!.fan);
+    const hit = graph.edges.flatMap((e) => (e.route?.fan ? { id: e.id, fan: e.route.fan, points: e.route.points, dot: e.route.dot } : []));
+    const start = branch.route!.points[0];
+    expect([...linesAt(hit, { x: start.x + 4, y: start.y + 1 }, 6)].sort()).toEqual(fan.map((e) => e.id).sort());
+    for (const e of fan) {
+      const end = e.route!.points[e.route!.points.length - 1];
+      expect(linesAt(hit, { x: end.x, y: end.y }, 1), e.id).toEqual([e.id]);
+    }
+    expect(linesAt(hit, { x: -500, y: -500 }, 6)).toEqual([]);
+    const lit = litForLines(graph, fan.map((e) => e.id), null, null);
+    const drawn = flowEdges(graph, lit, fan.map((e) => e.id));
+    for (const d of drawn) expect(d.style!.opacity, d.id).toBe(fan.some((e) => e.id === d.id) ? 1 : 0.2);
+  });
+  it("hits a lone line as itself, so a branch near it does not light", () => {
+    const hit = hitLines(graph);
+    const lone = graph.edges.filter((e) => e.kind === "dispatch" && e.route && !e.route.fan);
+    expect(lone.length).toBeGreaterThan(0);
+    expect(hit.map((h) => h.id)).toEqual(expect.arrayContaining(lone.map((e) => e.id)));
+    // On the last run of every dispatch line, the pointer lights that line alone.
+    const ends = graph.edges.filter((e) => e.kind === "dispatch" && e.route).map((e) => e.route!.points[e.route!.points.length - 1]);
+    for (const e of graph.edges.filter((x) => x.kind === "dispatch" && x.route)) {
+      const p = e.route!.points;
+      const [a, b] = [p[p.length - 2], p[p.length - 1]];
+      // Lines that join into one head share their last run.
+      if (ends.filter((q) => q.x === b.x && q.y === b.y).length > 1) continue;
+      expect(linesAt(hit, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, 6), e.id).toEqual([e.id]);
+    }
+    // A tree line lights nothing.
+    const tree = graph.edges.find((e) => e.kind === "tree" && e.route)!;
+    const t = tree.route!.points;
+    expect(linesAt(hit, { x: (t[0].x + t[1].x) / 2, y: (t[0].y + t[1].y) / 2 }, 0.5), tree.id).toEqual([]);
+  });
+  it("ignores a line that left the graph, so the pick keeps its light", () => {
+    expect(litForLines(graph, ["gone"], null, branch.to)!.has(branch.from)).toBe(true);
+    expect(flowEdges(graph, null, ["gone"]).every((d) => d.style!.opacity === 1)).toBe(true);
+    // No edge takes the pointer, so a drag that starts on a line pans.
+    expect(flowEdges(graph, null).every((d) => d.className === undefined)).toBe(true);
   });
 });
 

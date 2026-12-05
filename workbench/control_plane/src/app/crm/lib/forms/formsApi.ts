@@ -9,7 +9,7 @@
 // its status and its code. `formsErrors.ts` turns them into words.
 
 import { call, listOwners, listPipelines } from "../api";
-import type { Form, FormFieldType, FormIn, FormPage, FormTargetDef, FormsApi, FormsLists } from "./types";
+import type { Form, FormEmbed, FormFieldType, FormIn, FormPage, FormTargetDef, FormsApi, FormsLists } from "./types";
 
 const at = (id: string) => `/forms/${encodeURIComponent(id)}`;
 const post = <T,>(path: string) => call<T>(path, { method: "POST" });
@@ -29,9 +29,13 @@ export function createFormsApi(): FormsApi {
     publish: (id) => post<Form>(`${at(id)}/publish`),
     pause: (id) => post<Form>(`${at(id)}/pause`),
     close: (id) => post<Form>(`${at(id)}/close`),
+    rotateToken: (id) => post<{ token: string }>(`${at(id)}/rotate-token`),
     remove: async (id) => {
       await call<void>(at(id), { method: "DELETE" });
     },
+    embed: (id) => call<FormEmbed>(`${at(id)}/embed`),
+    // Built here and not read from `svg_url`: the browser reaches the gateway through the BFF only.
+    qrUrl: (id, tag) => `/api/crm${at(id)}/qr.svg${tag ? `?tag=${encodeURIComponent(tag)}` : ""}`,
     async lists(): Promise<FormsLists> {
       const [pipelines, owners, targets] = await Promise.all([
         listPipelines(),

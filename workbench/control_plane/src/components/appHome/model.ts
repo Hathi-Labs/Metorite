@@ -146,6 +146,34 @@ export const NEEDS_CLEAR: HomeEmpty = Object.freeze({
   hint: "Nothing in this app waits for you now.",
 });
 
+/**
+ * Whether an App Home draws (§4.6.6, D253.6). `APP_HOME_ORGS` arrives through
+ * the shell read (`useAppHomeOn`). A failed read reads as off. AH-3 wrote it
+ * for the Projects Home, and AH-5 moved it here, so each Home reads one rule.
+ *
+ * - `wait`: the shell read has not answered yet. Draw no data, and read none.
+ * - `on`: the flag holds the org. Draw the Home.
+ * - `off`: the flag leaves the org out, or the shell does not read at all.
+ *   The page sends the member to the first page of the app, so nothing a
+ *   member sees changes while the flag is off.
+ */
+export type HomeGate = "wait" | "on" | "off";
+
+export function homeGate(a: {
+  /** The shell read runs for this member (`useShellPrefs().enabled`). */
+  enabled: boolean;
+  /** The shell read of this page answered (`useShellPrefs().answered`). */
+  answered: boolean;
+  /** The flag, as the shell read said (`useAppHomeOn`). */
+  appHome: boolean;
+  /** The session or the access read still loads, so `enabled` can change. */
+  settling: boolean;
+}): HomeGate {
+  if (a.appHome) return "on";
+  if (a.enabled) return a.answered ? "off" : "wait";
+  return a.settling ? "wait" : "off";
+}
+
 /** The words of a failed read. What happened, and what to do next (§10). */
 export function regionError(what: string): string {
   return `Could not load ${what}. Try again.`;

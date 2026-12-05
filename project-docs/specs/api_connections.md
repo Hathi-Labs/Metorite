@@ -755,10 +755,12 @@ hold, each route answers 404 before the feature gate and the permission.
    `integrations:use:api-zoho_books` AND `integrations:manage`. Only the admin
    role holds `integrations:manage`, and the owner holds `*`. API-2 writes no
    role permission and no member override. Those writes are owner acts.
-3. **The scopes.** `connect.ZOHO_BOOKS_SCOPES` holds `ZohoBooks.settings.READ`
-   for the organizations and `ZohoBooks.invoices.READ` for the invoices. Zoho
-   refuses a whole consent for one unknown scope. The first real consent
-   confirms the two names, and that consent is an owner act.
+3. **The scopes.** `connect.ZOHO_BOOKS_SCOPES` holds the READ scope of each of
+   the 15 Books modules that Zoho lists (API-10b, task 5217, 2026-12-05).
+   `ZohoBooks.settings.READ` reads the organizations. `test_each_op_has_its_scope`
+   maps each op of the template to a granted scope. Zoho
+   refuses a whole consent for one unknown scope, so each name is copied from
+   Zoho's OAuth page (https://www.zoho.com/books/api/v3/oauth/).
 
 **The console disconnect.** The row id of an API connection is
 `api:zoho_books:<uuid>`. The console splits an `api:` id at its last colon
