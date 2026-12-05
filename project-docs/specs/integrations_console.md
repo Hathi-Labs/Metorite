@@ -17,6 +17,12 @@
 > `MCP_TEST_STATE_ORGS`). The MCP Test stores its result on the row. With the
 > flag on, a connected MCP row says "Not tested yet" or "Test failed" until a
 > Test passes.
+> 🔨 **INT-WALK-4 is BUILT** (2026-12-05, task 5189). A 403 of a permission
+> check reads as plain words, and the console then reads the member's access
+> again. The remove of an MCP server deletes its access rule in the same
+> transaction, and the admin audit log records it. The remove confirm says so,
+> or says that a rule may go when the member cannot read the rules (§3.9
+> fact 2). No flag.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
 > 🔨 **LNK-3a is BUILT** (2026-12-01, task 3660, repair round 1 on
@@ -26,6 +32,14 @@
 > 🔨 **LNK-5 is BUILT** (2026-12-04, task 3662) and dark behind `LINK_DOWNLOAD_ON`.
 > The agent edge serves the download and the signed update file of the program.
 > The owner still decides LNK-Q3 (the certificate) and LNK-Q4 (the serving place).
+> 🔨 **INT-SEC-1a is BUILT** (2026-12-04, task 5154, repair round 5), with no
+> flag and no migration. The MCP list and the test error show only the mask of
+> an MCP server URL. So does each stdlib log record at a root handler. The mask
+> hides a query value of 8 or more characters, or a value under a secret name.
+> The name check reads the whole name, brackets included. Only a short list of
+> plain names keeps a long value in clear. It keeps it only when the value is
+> made of `A-Z a-z 0-9 . _ : -` only, holds one of `. _ : -`, and is not
+> key-like. §3.4 names the gaps.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
 > `STUDIO_CONNECTION_GATE_ORGS`. The sheet of a connection lists the apps,
 > workflows and skills that use it, and the disconnect dialog names them (§3.7 rule 2).
@@ -420,6 +434,29 @@ integration resolvers. IN-5 removes the old writes.
   to MAF. IN-4 moves the rows and repoints the WS-8c reader.
 - **MCP calls are egress.** They pass the egress guard and the per-run
   `integrations:use:<svc>` grant, as every tool does (H-236).
+- **The URL of a server can hold a key** (INT-SEC-1a, task 5154). A Zoho
+  generated URL holds it in the path (`/mcp/<key>/message`). The registry keeps
+  the full URL, because the run sends to it. `GET /integrations/mcp` and the
+  error of `POST /integrations/mcp/test` show the mask of
+  `acb_common.url_mask.mask_server_url`.
+  - A filter on the `httpx` logger and a filter on each root handler mask each
+    stdlib log record. They mask the exception text too, from any logger, such
+    as the `mcp` library.
+  - The mask hides each path segment after the first `mcp` segment on a Zoho
+    host, except an endpoint word such as `message`. It hides a query value
+    under a name that holds a secret word, and a value of 8 or more
+    characters. The name check reads the whole name, brackets included.
+  - A plain name such as `version` keeps a long value only when three things
+    are true. The value is made of `A-Z a-z 0-9 . _ : -` only. It holds one
+    of `. _ : -`. And it is not key-like. So `version=2025-03-26` stays.
+    `page=12345678` and `mode=read;sig=abcd` are masked. A name with brackets
+    is never plain. `acb_common/url_mask.py` names the list.
+  - A save that sends the mask back keeps the stored URL. A save of any other
+    URL that holds the mask gets 409, and the row stays.
+  - Gaps that stay open: a structlog event of our own code does not pass the
+    root handlers. A logger that does not send to the root gets no filter. A
+    handler added after the install and the last-resort handler get no filter.
+    In free text, a quote inside a URL ends the URL for the mask.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.
@@ -1264,6 +1301,23 @@ The reading:
 3. Before the slot limit, 20 calls at once on the gateway side failed 6 times in 560. The cause was the same pool error. With 8 slots, none failed, and the gateway held 8 connections.
 4. Not measured: the open connections at Caddy, because no Caddy runs on this machine. The time to come back after a restart depends on the backoff of the real program (TLY-2). The fake program retries after 1 s.
 
+**Measured (LNK-4a, 2026-12-05).** The box was aroh-dev-1, with 32 cores and a load from 15 to 27 during the runs. A private Redis 7.4.12 in Docker served them. `scripts/link_load.py` ran the real edge app, the fake programs and the real `LinkTransport` in three processes, through the tenant wrapper. Each run sent 10 rounds of 20 calls at once (200 calls), and then 20 connects at once. "Main" is the code before LNK-4a, and "LNK-4a" adds the 8 door slots.
+
+| Measure | Main, 50 | LNK-4a, 50 | Main, 500 | LNK-4a, 500 (two runs) |
+|---|---|---|---|---|
+| "Too many connections" in the edge | 0 | 0 | 57,737 | 0 |
+| Failed calls of 200 | 0 | 0 | 10 timed out at 30 s | 0 |
+| One call, p50 and p95 | 0.205 s and 0.352 s | 0.199 s and 0.355 s | 0.266 s and 0.494 s, for the calls that passed | 0.198 to 0.205 s and 0.363 to 0.364 s |
+| A connect, p95, and connects over 10 s | 0.911 s, 0 of 20 | 0.866 s, 0 of 20 | 31.9 s, 6 of 20 | 0.838 to 0.972 s, 0 of 20 |
+| Polls and replies that got 503 | 0 | 0 | 336 polls and 16 replies | 0 |
+| Redis clients, and commands each second | not read | not read | 25, and about 1,750 | 17, and about 2,000 |
+
+The reading:
+
+1. **With the door slots, 500 connectors fit one edge process.** The door holds 8 connections of the main pool at most. So the edge MCP path keeps 8.
+2. **The owner confirmed the bar on 2026-12-05 (answer 93160019, task 4954).** The bar at 500 has three parts. No "Too many connections" occurs. The call p95 is 2 s or less. No connect of 20 takes over 10 s. LNK-4a meets it in both runs.
+3. One shared HTTP client for 500 fake programs slowed their loop by up to 2.9 seconds. Then a connect took 14 seconds, and the door was fast. Now each fake program has its own client, as a real program has.
+
 #### 3.8.6 Health and revoke
 
 The door writes the last poll time and the Tally state to a tenant Redis key on each poll. It writes the registry row (`last_sync_at`, `last_error`) only when the state changes. The read model reads the key, and a missing key reads as "no poll". This section adds no status string. The status check allows four values: the three of migration 245 (`245_integration_connections.sql:61-63`) and `needs_reset`, which migration 252 added.
@@ -1373,7 +1427,7 @@ The local build brief of task 3655 (version 2) holds a draft contract in its §6
 | (f) The claim race on a real Redis (LNK-3a review) | A CI slice | `TestTheClaimOnARealRedis` of `test_connector_link_r8.py` runs only when `LINK_R8_REDIS_URL` is set. No CI file sets it, as for the other `*_R8_REDIS_URL` suites. The hermetic fake now interleaves two pollers between `xrange` and `xdel`, so it catches a claim that ignores the result of `xdel`. Give the R8 job a Redis 7 and set the variable |
 | (g) The body cap of the program (LNK-3a review) | Note for the owner of the program. Metorite changes nothing | `tally_bridge/transport/link/dispatch.py` (about lines 73 to 79) counts the raw bytes of the MCP answer against 1,000,000. The reply then carries `answer.text`, decoded and sent as UTF-8, which can be longer for another charset or for bytes that are not UTF-8. A reply over 1 MiB then gets 413, and the program drops it. Count the bytes of the text that the reply sends |
 | (h) A closed socket after a claim (LNK-3a review, P3-5) | A known gap, not in LNK-3a | When the program closes its socket after the door took the items, the answer never arrives. Those requests fail at their 30 s deadline |
-| (i) The door at 500 connectors (LNK-3b measurement) | A slice before more than about 50 connectors share one edge process | The door runs about 4 Redis reads each second for each held poll on the main pool of 16. At 500 connectors that pool refused connections, and calls timed out. Give the door a limit of slots, as the gateway side has (`LINK_REDIS_SLOTS`), or a pool of its own for the link (choice 3 of the capacity list). Then measure again. **Chosen by the LNK-4a audit (2026-12-05): the slots.** A pool of its own changes `tenant_redis.py`, the one wrapper (R5), and that is a second seam. Slice LNK-4a (task 4954) in §7.4 |
+| (i) The door at 500 connectors (LNK-3b measurement) | A slice before more than about 50 connectors share one edge process | The door runs about 4 Redis reads each second for each held poll on the main pool of 16. At 500 connectors that pool refused connections, and calls timed out. Give the door a limit of slots, as the gateway side has (`LINK_REDIS_SLOTS`), or a pool of its own for the link (choice 3 of the capacity list). Then measure again. **Chosen by the LNK-4a audit (2026-12-05): the slots.** A pool of its own changes `tenant_redis.py`, the one wrapper (R5), and that is a second seam. Slice LNK-4a (task 4954) in §7.4. **Built (LNK-4a, 2026-12-05).** Each Redis act of the door takes one of 8 slots (`DOOR_REDIS_SLOTS`), and waits for a slot for `DOOR_SLOT_WAIT_S` (25 s) at most. At 500 connectors the door got no "Too many connections", and the call p95 was 0.364 s. No connect of 20 took over 10 s. The owner confirmed the bar on 2026-12-05, in answer 93160019 of task 4954 (§3.8.5, "Measured (LNK-4a)") |
 | (j) A program revoke and the run filter (LNK-3b build) | A known gap, not in LNK-3b. LNK-4 owns it | After a program revoke, a run can still list the row for up to 60 s, until its health ages. A call in that time fails at its 30 s deadline. A `connected` row can already hold `link_no_poll`. When its credential then ends (a revoke, or 90 idle days), the door answers the next poll with 401 before it writes the health. So the health does not change, and the row stays `connected` with `link_no_poll`. LNK-4 reads the credential for a `link_no_poll` row. The Studio catalog (`enabled_meta`) lists a `link` row with no 60 s filter. ⚠️ **Corrected by the LNK-4a audit (2026-12-05):** LNK-4 does not read the credential. `_link_write_wanted` skips the read for a stale `link_no_poll` row. Also, the console Test answers `no_url` for a `link` row. Slice LNK-4b (task 5190) in §7.4 |
 | (k) The text of the program at the attach (LNK-3c build) | The board | Rule d marks the session after a tool call and after the index of the list loader. At the attach, the run also reads the program's `instructions` and its tool descriptions. The brief and the schemas carry them to the model with no mark. Decide if the attach of a `link` row marks the session too. A server with few tools shows its tools directly (`_maf_mcp._choose_disclosure`), so this text reaches the model before the first link call. Then MCP-NC1 could run a write of another server with no card. The owner or the board decides this row before `LINK_CONNECTOR_ORGS` serves rung 2. Task to open |
 | (l) The Studio live read of a `link` row (LNK-3c build) | The board | `mcp_tools.call_read_tool` serves a preview of a page, not a chat, so rule d does not bind it. If a model ever reads that answer, it needs the frame and a mark. The owner or the board checks this row before `LINK_CONNECTOR_ORGS` serves rung 2. Task to open |
@@ -1474,6 +1528,8 @@ This section holds the one rule of "who may use a connection". §3.8.8 and rule 
 
 1. **The write casts the service.** `jsonb_build_object` takes any type. So on asyncpg the SQL of §3.9.2 fails with "could not determine data type of parameter $1". So the write binds `CAST(:svc AS text)`. The bare removal passes on asyncpg, and it keeps the same cast.
 2. **A stale rule.** A rule can outlive its MCP server. `GET` lists it with `listed: false`, and `PUT` with `everyone` clears it. Any other mode on it gets 422.
+
+   *Amended by INT-WALK-4 (task 5189).* `mcp.remove` deletes the rule of the server in the same transaction (`integration_access.forget_rule`). The key of a rule is the server name. So a rule that stayed would bind a new server of the same name. A rule from before this change still shows with `listed: false`. Fence: `tests/unit/test_integration_access_r8.py::test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own`.
 3. **The API route.** Each API connection holds `grant = admin` today, so only a holder of `integrations:manage` reaches it. Such a member passes each rule. So a rule changes the API route only when a member grant exists. The R8 suite opens one to prove the route reads the narrowed access.
 4. **The admin floor.** Both routes also take the `/admin` floor `require_admin_user` (`admin:members:read`). The `admin` role holds all three rights.
 5. **The preview lists.** `granted` and `denied` stay the member's own grants and overrides. A rule shows on its row of `integrations`, with the source `integration-rule`.
@@ -2416,6 +2472,7 @@ uv run python scripts/gen_tenant_migration.py --dry-run
 | The pending record serves one approval and one poll | R8, `test_connector_pairing_r8.py` | LNK-2 |
 | A link credential opens no other door: not `/mcp`, not an agent token, not the sandbox door. A box token is not a link credential | R8, `test_connector_pairing_r8.py` (the hole fence) | LNK-2 |
 | Only the approval calls `mcp.save_link`, also through an alias, a bare reference or `getattr` | `test_connector_link_shape.py` | LNK-2 |
+| The MCP list, the test error and a log record at a root handler show only the mask of an MCP server URL, and the run gets the full URL. A save of a stale or changed mask gets 409. No route returns a raw server URL in the shapes that the docstring of the reader fence names. The fence is advisory beyond them (R7) | `test_mcp_url_mask.py`, `test_mcp_url_reader_fence.py` and R8, `test_mcp_url_masked_r8.py` (new) | INT-SEC-1a |
 | The self view names no other member | R8, `test_auth_me_integrations_r8.py` (new), and the sentinel of `test_auth_me_integrations.py` | ACC-3 |
 
 ---

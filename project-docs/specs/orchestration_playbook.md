@@ -130,6 +130,10 @@ The kit is the static part of the playbook. It is a set of files that a member p
 
 **KIT-SUB (task 5139, 2026-12-04), kit version 3.** The Claude zip also holds `.claude/settings.json.example`, with the `mcp_tool` hooks that call `report_subagent` on `SubagentStart` and `SubagentStop`. The core and the skill tell each client to send `set_run_plan`, and to report each sub-agent when it has no such event. The plugin of the plugin guide does not exist yet. Fence: `tests/unit/test_kit_zip.py` for the hooks. A live run on a fresh repository and on Codex is not done.
 
+**The Studio app kit (ONE-6, task 5278, 2026-12-05).** A second kit sits beside the client kits. It is for an agent that builds a Studio app in a folder (`ai_studio.md` §6.5). The same module builds it: `build_studio_kit_zip` in `kit_zip.py`. It is not a client of `CLIENTS`, so `kit_version` and its digest do not change.
+
+Its version is the version of the playbook topic `studio-app`, which is also its `AGENTS.md`. It holds no MCP address. `GET /agent-kit/studio/app.zip` serves it behind the gate of Studio, and the "Build outside Studio" button of the Studio IDE downloads it. Fence: `tests/unit/test_studio_outside_kit.py`.
+
 **Three layers.** The kit is static, neutral and versioned. The MCP holds the live text: prompts, `read_playbook` and resources. Company guidance (SW-31) holds the rules of one organization. The kit never copies the MCP text (PB-10).
 
 **No secret.** The kit holds no secret. A client connects with OAuth or with the box token (MCP-G17). Fence: `test_playbook_org_neutral.py` (extended by KIT-1) and the secret scan of KIT-3.

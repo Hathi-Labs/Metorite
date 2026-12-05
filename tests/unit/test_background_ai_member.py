@@ -26,7 +26,6 @@ import asyncio
 import contextlib
 import importlib.util
 import json
-import os
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +33,8 @@ from types import SimpleNamespace
 import pytest
 from acb_common import bind_run_context, get_run_context, run_context_scope
 from acb_llm.attribution import attribution_headers
+
+from tests.unit._projects_clone import clone_url, module_clone
 
 ROOT = Path(__file__).resolve().parents[2]
 SECRET = "test-session-secret"
@@ -411,12 +412,13 @@ class TestTheMutationSandbox:
 # ── R8: the billing-member SQL on a real tenant schema ──────────────────────
 
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "")
+_URL = clone_url("bg_ai_member")
+_bg_ai_member_clone = module_clone("bg_ai_member")
 
 
 @pytest.mark.skipif(not _URL, reason="R8: set TENANT_LADDER_DATABASE_URL (scripts/dev_db.sh)")
 class TestTheBillingMemberSqlOnARealDatabase:
-    """The SQL in ``_SQL_WORKFLOW_BILLING_MEMBER``, against the real ladder.
+    """The SQL in ``_SQL_WORKFLOW_BILLING_MEMBER``, against a clone of the H3 template.
 
     Everything runs in one transaction that is rolled back, so the scratch
     tenant keeps no row.
@@ -424,18 +426,10 @@ class TestTheBillingMemberSqlOnARealDatabase:
 
     @pytest.fixture
     def conn(self):
-        from sqlalchemy import create_engine, text
+        from sqlalchemy import create_engine
         from sqlalchemy.pool import NullPool
 
-        from tests.unit._tenant_ladder import apply_ladder
-
         eng = create_engine(_URL, future=True, poolclass=NullPool)
-        # ⚠️ Build only an EMPTY database. `scripts/dev_db.sh` has already
-        # built the scratch tenant, and a second replay there dies with
-        # "tables can have at most 1600 columns" (measured 2026-09-28).
-        with eng.begin() as c:
-            if c.execute(text("SELECT to_regclass('public.workflows')")).scalar() is None:
-                apply_ladder(c)
         c = eng.connect()
         tx = c.begin()
         try:
@@ -459,6 +453,11 @@ class TestTheBillingMemberSqlOnARealDatabase:
     def _user(c, email: str, org: str | None, status: str = "active") -> None:
         from sqlalchemy import text
 
+        if org is None:
+            # The H3 template makes app_user.organization_id NOT NULL. The case
+            # under test is an owner with no organization, so lift the rule for
+            # this transaction only. The fixture rolls the ALTER back.
+            c.execute(text("ALTER TABLE app_user ALTER COLUMN organization_id DROP NOT NULL"))
         c.execute(
             text("INSERT INTO app_user (email, organization_id, status) "
                  "VALUES (:e, CAST(:o AS uuid), :s)"),
@@ -469,9 +468,19 @@ class TestTheBillingMemberSqlOnARealDatabase:
     def _workflow(c, owner: str) -> str:
         from sqlalchemy import text
 
+        # The template makes workflows.organization_id NOT NULL. The SQL under
+        # test reads the OWNER's organization, never the workflow's, so the
+        # workflow takes the owner's, or a fresh one when the owner has none.
+        org = c.execute(
+            text("SELECT organization_id FROM app_user WHERE lower(email) = lower(:o)"),
+            {"o": owner},
+        ).scalar()
+        if org is None:
+            org = TestTheBillingMemberSqlOnARealDatabase._org(c)
         return str(c.execute(
-            text("INSERT INTO workflows (name, owner_email) "
-                 "VALUES ('wf', :o) RETURNING id"), {"o": owner},
+            text("INSERT INTO workflows (name, owner_email, organization_id) "
+                 "VALUES ('wf', :o, CAST(:g AS uuid)) RETURNING id"),
+            {"o": owner, "g": str(org)},
         ).scalar_one())
 
     @staticmethod

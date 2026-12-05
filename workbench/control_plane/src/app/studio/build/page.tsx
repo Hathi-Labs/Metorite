@@ -75,6 +75,7 @@ import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
 import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import { buildHref, draftHash, type PackageDraft } from "@/lib/studio/packageDraft";
 import { previewHref } from "@/lib/studio/packagePreview";
+import { OUTSIDE_KIT_HREF, OUTSIDE_KIT_LABEL, OUTSIDE_KIT_TITLE, outsideKitFileName } from "@/lib/studio/outsideKit/download";
 
 import CodeTab from "./components/CodeTab";
 import DataTab from "./components/DataTab";
@@ -318,6 +319,11 @@ function Ide({ pkg }: { pkg: string }) {
       </Button>
       <Button variant="secondary" size="sm" icon="ExternalLink" href={previewHref(pkg, object ?? undefined)}>
         Open app
+      </Button>
+      {/* ONE-6: the outside kit, for a coding agent such as Claude Code. */}
+      <Button variant="ghost" size={isMobile ? "icon" : "sm"} icon="Download" href={OUTSIDE_KIT_HREF}
+        download={outsideKitFileName()} aria-label={OUTSIDE_KIT_LABEL} title={OUTSIDE_KIT_TITLE}>
+        {isMobile ? null : OUTSIDE_KIT_LABEL}
       </Button>
       <CardMenu name={draft.name} busy={remove.reading} items={[
         { label: "Delete app", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },

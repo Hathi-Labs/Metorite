@@ -75,6 +75,9 @@ REDACTION_SHAPES: tuple[re.Pattern[str], ...] = (
     re.compile(_NOT_WORD + r"github_pat_[A-Za-z0-9_]{20,512}+"),
     re.compile(_NOT_WORD + r"xox[abprs]-[A-Za-z0-9-]{6,512}+"),
     re.compile(_NOT_WORD + r"cc_(?:live|depl)_[A-Za-z0-9_-]{6,512}+"),
+    # A sandbox capability: "msbx_" and URL-safe characters
+    # (``acb_auth.sandbox_capabilities.TOKEN_PREFIX``, task 4890).
+    re.compile(_NOT_WORD + r"msbx_[A-Za-z0-9_-]{6,512}+"),
     re.compile(_NOT_WORD + r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"),
     re.compile(_NOT_WORD + r"AIza[0-9A-Za-z_-]{6,512}+"),
     re.compile(

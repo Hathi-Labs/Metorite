@@ -2809,8 +2809,11 @@ except Exception:  # pragma: no cover
 # Dark: 404 while `PLAYBOOK_ORGS` does not hold the caller's org. A plain
 # import, so a real import error stops the start and does not hide.
 from gateway.routes.agent_kit import router as _agent_kit_router  # noqa: E402
+from gateway.routes.agent_kit import studio_router as _studio_kit_router  # noqa: E402
 
 app.include_router(_agent_kit_router)
+# ONE-6: the outside kit of a Studio app, behind the gate of Studio.
+app.include_router(_studio_kit_router)
 
 # SBX-3a (agent_sandbox.md §12.5 decision 4): the one write route of the
 # sandbox door, `POST /sandbox/v1/batch`. Only a sandbox call reaches it, and

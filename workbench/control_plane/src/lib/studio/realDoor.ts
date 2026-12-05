@@ -46,6 +46,7 @@ import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
   withMeta, withRecordMeta,
 } from "./dataDoor";
+import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 
@@ -612,7 +613,15 @@ export interface PackageDetail {
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
   objectNames?: string[];
+  /**
+   * LOOK-4c-2. The `manifest_hash` of the draft that this answer holds, for the owner only. A viewer
+   * answer names the hash of the installed version, which is no draft, so it stays out.
+   */
+  draftHash?: string;
 }
+
+/** A `manifest_hash`: 64 hexadecimal digits. */
+export const MANIFEST_HASH = /^[0-9a-f]{64}$/;
 
 /**
  * The access of a package answer. The owner's answer names no `access`. Each other
@@ -726,7 +735,32 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
     const record = records.get(row.name);
     return record ? { ...row, record } : row;
   });
+  const access = packageAccess(pkg);
+  const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
+    ? pkg.manifest_hash : null;
   return {
-    id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects: rows, views, pages, nav, objectAccess, objectNames,
+    id, name: String(pkg.name ?? ""), access, actions, objects: rows, views, pages, nav, objectAccess, objectNames,
+    ...(hash ? { draftHash: hash } : {}),
   };
+}
+
+/**
+ * LOOK-4c-2. One `PUT /packages/{id}/layout-report` of `{based_on, report}`. It never throws and
+ * never retries, and no caller shows the answer. A bad id, a bad hash or a body over the cap sends
+ * nothing.
+ */
+export async function sendLayoutReport(
+  id: string, basedOn: string, report: LayoutReport, fetchImpl: typeof fetch = fetch,
+): Promise<"stored" | "skipped" | "failed"> {
+  if (!PACKAGE_ID.test(id) || !MANIFEST_HASH.test(basedOn)) return "skipped";
+  const body = JSON.stringify({ based_on: basedOn, report: capReport(report) });
+  if (new TextEncoder().encode(body).length > MAX_REPORT_BODY_BYTES) return "skipped";
+  try {
+    const res = await fetchImpl(`/api/studio/packages/${id}/layout-report`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body,
+    });
+    return res.ok ? "stored" : "failed";
+  } catch {
+    return "failed";
+  }
 }
