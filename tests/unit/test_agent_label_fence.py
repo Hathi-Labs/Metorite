@@ -2470,6 +2470,156 @@ class TestTheRoleAtTheEdge:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# Task 3887: the box proof of a run grants nothing (SW-106, §3.12.3)
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: Task 3887. The box proof of a run and the source word that it makes, with
+#: the one SQL text and the one rule (``filters.box_checked_sql`` and
+#: ``filters.host_source_of``).
+_HOST_SOURCE = re.compile(r"\b(?:host_source|box_checked)(?:_\w+)?\b")
+
+
+def _host_source_where_readers(source: str) -> list[str]:
+    """Each top-level statement of *source* whose string constants, joined,
+    name the box proof or the source after a ``WHERE``, sorted."""
+    found = []
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            name = node.name
+        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            name = node.target.id
+        else:
+            name = f"<line {node.lineno}>"
+        # In source order: ``ast.walk`` gives the parts of ``a + b + c`` out
+        # of order, and a part after a WHERE would seem to sit inside it.
+        parts = sorted((sub for sub in ast.walk(node)
+                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str)),
+                       key=lambda sub: (sub.lineno, sub.col_offset))
+        joined = " ".join(sub.value for sub in parts)
+        if any(_HOST_SOURCE.search(clause) for clause in _where_clauses(joined)):
+            found.append(name)
+    return sorted(found)
+
+
+class TestTheHostSourceGrantsNothing:
+    """Task 3887. ``host_source`` on the run reads, and ``box_checked``
+    behind it, are display data. One SQL text and one rule serve the map
+    read and the run reads. No identity, visibility, holder, run-slot or
+    session-key seam reads them, and no ``WHERE`` names them.
+
+    Mutations (R7). ``H1``: put ``AND box_checked`` in the WHERE of
+    ``_LOAD_TASK_RUN_SQL``. ``H2``: write a second ``credential = 'box'``
+    text in ``agent_runs.py``. ``H3``: drop ``host_source`` from
+    ``tools.agent_run``. ``H4``: let ``tools.agent_run`` pass any string."""
+
+    def test_the_pattern_sees_each_name(self) -> None:
+        for hit in ("box_checked", "r.box_checked", "host_source", "box_checked_sql",
+                    "host_source_of"):
+            assert _HOST_SOURCE.search(hit), hit
+        for miss in ("box_check", "agent_host", "checked", "credential"):
+            assert not _HOST_SOURCE.search(miss), miss
+
+    def test_one_text_and_one_rule_serve_the_map_and_the_run_reads(self) -> None:
+        proof = filters.box_checked_sql("r")
+        assert f"{proof} AS box_checked" in agent_runs._RUN_SELECT
+        assert f"{proof} AS box_checked" in agent_summary._SEEN_RUNS_SQL
+        assert "r.organization_id" in proof and "credential = 'box'" in proof
+        for path in sorted(_GATEWAY.rglob("*.py")):
+            if path.name == "filters.py":
+                continue
+            assert not re.search(r"\w\.credential\s*=\s*'box'", _read(path)), (
+                f"{path.name}: use filters.box_checked_sql, the one text of the box proof")
+        for name in ("agent_runs.py", "agent_summary.py"):
+            assert "host_source_of(" in _read(_GATEWAY / name), name
+        assert filters.HOST_SOURCES == ("checked", "reported") == tools.HOST_SOURCES
+
+    def test_the_rule_gives_null_reported_and_checked(self) -> None:
+        of = filters.host_source_of
+        assert of(None, None, True) is None and of(None, None, False) is None
+        assert of("box", None, False) == "reported" and of(None, "server", None) == "reported"
+        assert of("box", "server", True) == "checked"
+        # Only a real True proves the machine.
+        assert of("box", "server", 1) == "reported" and of("box", "server", "t") == "reported"
+        run = SimpleNamespace(agent_host="box", agent_host_kind="laptop", box_checked=True)
+        assert agent_runs._host_source_out(run) == "checked"
+        assert agent_runs._host_source_out(SimpleNamespace(
+            agent_host="", agent_host_kind="laptop", box_checked=True)) is None
+        assert agent_runs._host_source_out(SimpleNamespace(
+            agent_host=None, agent_host_kind="cloud")) == "reported"
+
+    def test_no_auth_visibility_or_run_slot_seam_reads_it(self) -> None:
+        files = sorted(_ACB_AUTH.rglob("*.py"))
+        assert files, _ACB_AUTH
+        bad = [p.relative_to(_REPO).as_posix() for p in files if _HOST_SOURCE.search(_read(p))]
+        whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
+                 _ACB_COMMON / "tenant_redis.py", _GATEWAY / "claim_gate.py"]
+        bad += [p.relative_to(_REPO).as_posix() for p in whole
+                if _HOST_SOURCE.search(_read(p))]
+        bad += _role_offenders(_GATEWAY / "core.py", (
+            "resolve_visibility", "resolve_visibility_for", "load_visible_task",
+            "task_visibility_clause", "_AGENT_REACH_SQL"), _HOST_SOURCE)
+        bad += _role_offenders(_GATEWAY / "filters.py", (
+            "unheld_clause", "holder_sql", "holder_free", "holder_free_sql",
+            "connection_gone_sql", "lease_held_sql", "lease_expired",
+            "agent_run_lease_s", "agent_run_hold_s", "held_by_of"), _HOST_SOURCE)
+        bad += _role_offenders(_GATEWAY / "agent_runs.py", (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection", "_move_run",
+            "may_end_run", "person_may_end_sql", "may_answer_run",
+            "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "_release_locked"), _HOST_SOURCE)
+        bad += _role_offenders(_GATEWAY / "agent_summary.py", (
+            "_reach_sql", "_viewer", "agents_view_allowed", "agent_map_allowed",
+            "parse_map_query", "_map_sql", "_session_state"), _HOST_SOURCE)
+        assert not bad, (
+            "Task 3887: the box proof of a run is display data. No gate, holder rule,"
+            f" visibility helper or session key may read it. Remove it from: {bad}")
+        for sql in (agent_runs._OPEN_RUN_SQL, agent_runs._HOLDER_SQL, agent_runs._ADOPT_SQL,
+                    agent_runs._RESUME_KEY_SQL, filters.unheld_clause(), filters.holder_sql(),
+                    filters.holder_free_sql("r")):
+            # A run read may SELECT the proof (``_RUN_SELECT``). Outside that
+            # one text, no part names the credential, and no WHERE names the proof.
+            rest = sql.replace(filters.box_checked_sql("r"), "")
+            assert "credential" not in rest, sql
+            assert not [c for c in _where_clauses(rest) if _HOST_SOURCE.search(c)], sql
+
+    def test_no_where_names_it(self) -> None:
+        bad = []
+        for base in ("apps", "packages"):
+            for path in sorted((_REPO / base).rglob("*.py")):
+                if ".venv" in path.parts or "node_modules" in path.parts:
+                    continue
+                source = _read(path)
+                if not _HOST_SOURCE.search(source):
+                    continue
+                rel = path.relative_to(_REPO).as_posix()
+                bad += [f"{rel}::{name}" for name in _host_source_where_readers(source)]
+        assert not bad, (
+            "Task 3887: no WHERE may name box_checked or host_source. They are display"
+            f" data only. Remove them from: {bad}")
+        tail = agent_runs._LOAD_TASK_RUN_SQL.split("FROM pm_agent_runs r", 1)[1]
+        assert not _HOST_SOURCE.search(tail), tail
+
+    def test_the_run_wire_and_my_work_send_it_as_a_fixed_word(self) -> None:
+        assert "host_source" in tools.RUN_KEYS and "host_source" in tools.MY_WORK_ROW_KEYS
+        assert tools._RUN_SCHEMA["properties"]["host_source"]["enum"] == [
+            *tools.HOST_SOURCES, None]
+        row = {"id": "r", "task_id": "t", "status": "in_progress", "state": "working"}
+        for given in ("checked", "reported"):
+            assert tools.agent_run({**row, "host_source": given})["host_source"] == given
+        for odd in (None, "proved", "Checked", 7, True, {"untrusted_text": "checked"}):
+            assert tools.agent_run({**row, "host_source": odd})["host_source"] is None, odd
+        assert tools.agent_run(row)["host_source"] is None
+        work = tools._work_row("t", None, "run_queued", "r", {}, run={
+            **row, "agent_host": "box", "agent_host_kind": "server", "host_source": "checked"})
+        assert tuple(work) == tools.MY_WORK_ROW_KEYS and work["host_source"] == "checked"
+        assert tools._work_row("t", None, "assigned", None, {})["host_source"] is None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # SW-115: the topology of a team grants nothing (agent_coordination.md §3.12.11)
 # ═══════════════════════════════════════════════════════════════════════════
 

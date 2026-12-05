@@ -185,9 +185,11 @@ from gateway.routes.projects.filters import (
     app_lead_runs_allowed,
     ask_for_is_sql,
     attach_agent_state,
+    box_checked_sql,
     connection_gone_sql,
     holder_free,
     holder_free_sql,
+    host_source_of,
     lease_expired,
     lease_held_sql,
     live_answer_sql,
@@ -1318,12 +1320,15 @@ _NEEDS_AGENT_SQL = f"({_NEEDS_AGENT_REASON_SQL} IS NOT NULL)"
 #: H-409 item 3 (task 748): the join to the org of the bound session
 #: (``filters.BOUND_ORG_SQL``) is defence in depth beside FORCE RLS. It is in
 #: the prefix, so each read that starts with it holds it, and the prefix
-#: keeps no WHERE of its own.
+#: keeps no WHERE of its own. Task 3887: ``box_checked``
+#: (``filters.box_checked_sql``) feeds ``host_source`` of the wire. It is
+#: display data, and no WHERE, gate or holder rule reads it.
 _RUN_SELECT = (
     f"SELECT r.*, {AGENT_RUN_STATE_SQL} AS state, "
     f" {_NEEDS_AGENT_REASON_SQL} AS needs_agent, "
     f" {run_idle_s_sql('r')} AS idle_s, "
     f" {connection_gone_sql('r')} AS connection_gone, "
+    f" {box_checked_sql('r')} AS box_checked, "
     " (SELECT u.display_name FROM app_user u"
     "   WHERE lower(u.email) = lower(r.member_email) LIMIT 1) AS member_name "
     "FROM pm_agent_runs r"
@@ -1412,6 +1417,17 @@ def _waiting_out(row: Any, notes: dict[str, Any]) -> dict[str, Any] | None:
     if found is None:
         return None
     return {**found, "note": notes.get(str(row.id))}
+
+
+def _host_source_out(row: Any) -> str | None:
+    """Task 3887. ``host_source`` of one run on the wire, by the one rule
+    :func:`filters.host_source_of`. The row is of :data:`_RUN_SELECT`, which
+    carries ``box_checked``. A kind outside :data:`AGENT_HOST_KINDS` counts
+    as no kind, as on the map read."""
+    host = getattr(row, "agent_host", None) or None
+    kind = getattr(row, "agent_host_kind", None)
+    return host_source_of(host, kind if kind in AGENT_HOST_KINDS else None,
+                          getattr(row, "box_checked", None))
 
 
 #: The shape of one open strand. The one builder lives in ``filters``.
@@ -1505,6 +1521,11 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             "agent_host": getattr(row, "agent_host", None),
             "agent_model": getattr(row, "agent_model", None),
             "agent_host_kind": getattr(row, "agent_host_kind", None),
+            # Task 3887 (SW-106): ``checked`` when the run's own connection
+            # is a box token of its organization, ``reported`` for an agent's
+            # machine, else None. The one rule of the map read. Display data
+            # only: no gate, holder rule or WHERE reads it.
+            "host_source": _host_source_out(row),
             # SW-59a: the role of the session, one of AGENT_RUN_ROLES or
             # None. Display data only: it grants nothing.
             "role": getattr(row, "role", None),
