@@ -305,6 +305,16 @@ class TestTheDeal:
         assert len(deals) == 2 and deals[1].company_id == deals[0].company_id
         assert deals[1].name == "Asha", "no deal name and no company: the contact name"
 
+    async def test_a_company_name_over_200_letters_matches_its_own_row(self, deal_ns) -> None:
+        """Mutation: match on the full text again and the second post adds a company."""
+        p, a = deal_ns, deal_ns.org_a
+        form = await _form(p, a)
+        long = {**ASHA, "company": "Acme " * 60}
+        await _submit(p, form, long)
+        await _submit(p, form, {**long, "message": "Second"})
+        assert len(_deals(p, a)) == 2
+        assert _count(p, "crm_companies", a) == 1
+
 
 # ── 3. The publish checks ───────────────────────────────────────────────────
 

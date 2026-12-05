@@ -266,12 +266,15 @@ async def _stage_name(db: Any, stage_id: str | None) -> str | None:
 async def _company(ctx: SubmitContext, name: str, owner: str | None) -> str:
     """The company of *name*: the oldest one with the same trimmed lower-case
     name, else a new one with the deal owner (B6, B8)."""
-    key = name.strip().lower()
+    # The stored name is cut to 200 letters, so the match key must be cut the
+    # same way. A longer text would miss its own row and add a company per post.
+    stored = name.strip()[:200].strip()
+    key = stored.lower()
     await lock_key(ctx.db, ctx.org, "company", key)
     row = (await ctx.db.execute(text(_COMPANY_SQL), {"n": key})).first()
     if row is not None:
         return str(row.id)
-    values: dict[str, Any] = {"name": name.strip()[:200], "source": "form", "owner_email": owner}
+    values: dict[str, Any] = {"name": stored, "source": "form", "owner_email": owner}
     custom = await custom_for_create(ctx.db, "organizations", {}, system=True)
     if custom:
         values["custom"] = custom
