@@ -62,6 +62,7 @@ from gateway.routes.crm.core import (
     count_where,
     current_tenant,
     custom_pairs,
+    deal_state_filter,
     default_pipeline_id,
     entry_probability,
     extra_filters,
@@ -185,6 +186,9 @@ class ListParams:
         updated_to: str | None = None,
         close_from: str | None = None,
         close_to: str | None = None,
+        closed_from: str | None = None,
+        closed_to: str | None = None,
+        state: str | None = None,
         near: str | None = None,
         request: Request = None,  # type: ignore[assignment]
     ) -> None:
@@ -217,6 +221,12 @@ class ListParams:
         #: Deals only.
         self.close_from = close_from
         self.close_to = close_to
+        #: Deals only (AH-4, ``navigation_shell.md`` §4.6.9a). ``closed_*``
+        #: ranges ``closed_at`` by day in the CRM zone. ``state`` is ``open``
+        #: or ``won`` (``core.deal_state_filter``). The CRM Home links here.
+        self.closed_from = closed_from
+        self.closed_to = closed_to
+        self.state = state
         #: ``custom.<key>=<value>`` and ``custom.<key>.in=a,b``, read off the
         #: request because the key names are not known up front.
         self.custom = tuple(custom_pairs(request.query_params if request else None))
@@ -274,6 +284,10 @@ async def list_query(
     )
     extra = (*extra, *related_where)
     extra_params.update(related_params)
+    # AH-4: `getattr` keeps a caller whose params predate `state` and `closed_*`.
+    state_where, state_params = deal_state_filter(entity, getattr(params, "state", None))
+    extra = (*extra, *state_where)
+    extra_params.update(state_params)
     owner = resolve_owner(params.owner, user)
     # CRM-Q8: the date ranges and the custom field filters. They validate
     # first, so a bad value is a 422 before the list query runs.
@@ -282,6 +296,8 @@ async def list_query(
             created_from=params.created_from, created_to=params.created_to,
             updated_from=params.updated_from, updated_to=params.updated_to,
             close_from=params.close_from, close_to=params.close_to,
+            closed_from=getattr(params, "closed_from", None),
+            closed_to=getattr(params, "closed_to", None),
             custom=params.custom,
         ),
     )

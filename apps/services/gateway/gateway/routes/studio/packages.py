@@ -39,6 +39,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
                                          pending version (holders, SBX-6c)
 ``POST .../approval/approve``            a holder approves one version (200)
 ``POST .../approval/reject``             a holder rejects one version (200)
+``POST .../approval/account``            a holder approves the org account of
+                                         one version (200, WS-STU I9b-2)
 =======================================  ======================================
 
 **The switch.** The first line of each handler reads ``STUDIO_ORGS``. An org
@@ -474,8 +476,8 @@ from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_o
 from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
+from gateway.studio import account_approvals, objects_store, screen_checks
 from gateway.studio import catalog as studio_catalog
-from gateway.studio import objects_store, screen_checks
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
 from gateway.studio.access import members_holding_studio
@@ -621,6 +623,9 @@ NO_PRIVATE_INSTALL = ("Keep and Restore act only on your own private install, an
 #: The 409 of a review move that the state of the version does not allow
 #: (J2b-1). The answer names the state that the store read.
 REVIEW_CONFLICT = "review_conflict"
+#: WS-STU I9b-2: the 409 of an account approval whose org row has a new
+#: consent id since the read of the admin. Nothing was written.
+ACCOUNT_CHANGED = "account_changed"
 #: The one state that ``GET /approvals`` reads (J2b-1).
 PENDING = "pending"
 BAD_STATE = "state is pending, the one state that this list reads. Send it, or leave it out."
@@ -1169,6 +1174,54 @@ async def get_draft_files(
     if found is None:
         raise _not_found()
     return _draft_files_out(found)
+
+
+# --- L1b, the viewer read of a screen (ai_studio_rows/L1.md, D4) --------------
+
+#: L1b D4. The 403 of a screen read in a paused org, and of a version that is
+#: not approved. The body is ``{code, message}`` from ``ERROR_CODES``.
+SCREEN_PAUSED = "code_paused"
+SCREEN_NOT_APPROVED = "not_approved"
+
+
+def _screen_refused(code: str) -> HTTPException:
+    return HTTPException(status_code=403, detail={"code": code, "message": ERROR_CODES[code]})
+
+
+@router.get("/packages/{package_id}/screen")
+async def get_screen_files(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The screen files of the installed version that the caller sees (L1b D4).
+
+    The answer is ``{"files": {...}, "files_sha256": "<hex>"}``: the paths of
+    ``store.is_screen_path`` only, and the stored hash of the version, an
+    opaque id. The checks, in order: the two flags, then the install of the
+    caller, then the org pause (a fault of its read is a pause too), then the
+    approval, then a screen file. Each miss is the one 404 body. The org is the
+    bound session, and the version comes from the install, never from request
+    input (R5). The route runs no SQL of its own. It never calls
+    ``code_refusal``, because a viewer is not a writer."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.code_screens_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    async with _tenant_session() as db:
+        app = await viewer.installed_app(db, viewer=user.email, app_id=pid)
+        if app is None:
+            raise _not_found()
+        if await store.screen_paused(db):
+            raise _screen_refused(SCREEN_PAUSED)
+        if app.review_status != "approved":
+            raise _screen_refused(SCREEN_NOT_APPROVED)
+        found = await store.approved_screen_files(db, app.id, app.version)
+    if found is None:
+        raise _not_found()
+    return {"files": found.files, "files_sha256": found.files_sha256}
 
 
 #: G8a. The cap of the body of a file save. The binding limit is the jsonb
@@ -1753,7 +1806,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     with _review_errors():
         asked = await store.request_org_approval(
             db, user.email, pid, version.version,
-            code_approval=flags.code_approval_allowed(user.organization_id))
+            code_approval=flags.code_approval_allowed(user.organization_id),
+            code_screens=flags.code_screens_allowed(user.organization_id))
     if asked is None:
         raise _not_found()
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
@@ -2318,8 +2372,11 @@ async def share_package(
             raise _share_refused(user, exc) from None
         # The audit row commits with the share, or neither does. It holds
         # the addresses and their count, and no manifest or record value.
+        # SBX-F14: it names the live version, the version of the private
+        # install that a publish moves, under the row lock above.
         await record_app_audit_in(
             db, app_id=pid, user_email=user.email, kind="action",
+            app_version=target.live_version,
             detail={"op": "package.share", "install_id": install_id,
                     "count": len(people), "people": list(people)})
     _log.info("studio.packages.shared", package_id=pid, count=len(people))
@@ -2360,7 +2417,7 @@ async def unshare_package(
     async with _tenant_session() as db:
         # The apps row FOR KEY SHARE first, then the org lock of the unshare:
         # the lock order of a publish (``package_host.md`` §5.5).
-        _target, install_id = await _owned_private_install(db, user, pid)
+        target, install_id = await _owned_private_install(db, user, pid)
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
@@ -2371,8 +2428,10 @@ async def unshare_package(
             raise _share_refused(user, exc) from None
         # The audit row commits with the unshare, or neither does. It holds
         # the address and the result, and no manifest or record value.
+        # SBX-F14: it names the live version, as the share row does.
         await record_app_audit_in(
             db, app_id=pid, user_email=user.email, kind="action",
+            app_version=target.live_version,
             detail={"op": "package.unshare", "install_id": install_id,
                     "removed": removed, "person": person})
     _log.info("studio.packages.unshared", package_id=pid, removed=removed)
@@ -2568,7 +2627,8 @@ async def request_approval(
         with _store_errors(), _review_errors():
             found = await store.request_org_approval(
                 db, user.email, pid, v,
-                code_approval=flags.code_approval_allowed(user.organization_id))
+                code_approval=flags.code_approval_allowed(user.organization_id),
+                code_screens=flags.code_screens_allowed(user.organization_id))
         if found is None:
             raise _not_found()
     _log.info("studio.packages.approval_asked", package_id=pid, version=v)
@@ -2666,7 +2726,8 @@ async def _decide(user: UserContext, package_id: str, version: str, move: str,
                 found = await store.approve_version(
                     db, user.email, pid, v, can_publish=can,
                     code_approval=flags.code_approval_allowed(user.organization_id),
-                    files_sha256=sent)
+                    files_sha256=sent,
+                    code_screens=flags.code_screens_allowed(user.organization_id))
             else:
                 found = await store.reject_version(db, user.email, pid, v, can_publish=can)
         if found is None:
@@ -2700,6 +2761,64 @@ async def approve_approval(
     sent = _files_sha_sent(body.get("files_sha256"))
     return await _decide(user, package_id, version, "approve",
                          user.has_permission(SHARE_RIGHT), sent)
+
+
+@router.post("/packages/{package_id}/versions/{version}/approval/account")
+async def approve_account_approval(
+    package_id: str,
+    version: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """A holder of ``studio:publish`` approves the org ACCOUNT of one version
+    (WS-STU I9b-2, ``ai_studio_rows/I9b-2.md``). The body is
+    ``{"provider": <name>, "connection_id": <uuid>, "consent_id": <uuid>}``.
+    One org can hold more than one org row of a provider, so the body names
+    the row. ``consent_id`` is the one that the admin read
+    (``GET /integrations/connections``). A connect after that read writes a
+    new one, so the route answers 409 ``account_changed`` and writes nothing.
+
+    The store (``studio/account_approvals.approve_account``) does it in ONE
+    transaction: the right (the answer of ``user.has_permission`` goes to
+    the store as ``can_publish``), the version row ``FOR UPDATE OF v``, the
+    refusal of the publisher and the owner (403), the read of the connected
+    org row, the review move with ONE audit row, and the upsert of the
+    approval. A ``pending`` version moves to ``approved``. An ``approved``
+    version keeps its state, and the route writes the record again, so an
+    admin can approve a reconnected account. A ``rejected`` version is 409
+    ``review_conflict``. A version that nobody asked for (``auto``), another
+    org and an id that names nothing get 404, as for the approve (review P3
+    of J2b-1). A body that names no connected org row of the provider is
+    422, and nothing is written. The handler reads the body after the
+    switches, before any session."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    body = _parse_json(await _raw_body(request, MAX_APPROVE_BODY_BYTES))
+    pid = _package_id(package_id)
+    v = _path_version(version)
+    can = user.has_permission(SHARE_RIGHT)
+    async with _tenant_session() as db:
+        with _store_errors(), _review_errors():
+            try:
+                found = await account_approvals.approve_account(
+                    db, user.email, pid, v, org=str(user.organization_id),
+                    provider=body.get("provider"), connection_id=body.get("connection_id"),
+                    consent_id=body.get("consent_id"), can_publish=can,
+                    code_approval=flags.code_approval_allowed(user.organization_id))
+            except account_approvals.AccountChanged as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": ACCOUNT_CHANGED, "message": str(exc)}) from None
+        if found is None:
+            raise _not_found()
+    _log.info("studio.packages.account_approved", package_id=pid, version=v,
+              provider=found.provider)
+    return {"package_id": found.package_id, "version": found.version,
+            "review_status": found.review_status, "provider": found.provider,
+            "connection_id": found.connection_id, "consent_id": found.consent_id,
+            "approved_scopes": list(found.approved_scopes),
+            "approved_by": found.approved_by, "approved_at": _iso(found.approved_at)}
 
 
 @router.post("/packages/{package_id}/versions/{version}/approval/reject")

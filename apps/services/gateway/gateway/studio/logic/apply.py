@@ -236,6 +236,9 @@ class AppliedWrite:
     op: str
     record_id: str | None
     changed: tuple[str, ...]
+    #: D22c-1 fix round 3. The history row of the write, or None: an update
+    #: that changed no value, a preview, or a store that gave no id.
+    change_id: int | None = None
 
 
 class _Reader:
@@ -481,6 +484,7 @@ async def apply_proposed_writes(
                                  data=None if w.op == "delete" else dict(w.data or {}))
              for w in writes]
     answers: list[Any] = []
+    change_ids: list[int | None] = []
     try:
         if preview:
             try:
@@ -492,20 +496,24 @@ async def apply_proposed_writes(
             except _Undo:
                 pass
         else:
-            answers = await store.apply_writes(
-                db, member, package_id=package_id, writes=batch, viewer=viewer,
-                logic_module=module.name)
+            with objects_store.collect_change_ids() as change_ids:
+                answers = await store.apply_writes(
+                    db, member, package_id=package_id, writes=batch, viewer=viewer,
+                    logic_module=module.name)
     except objects_store.BatchError as exc:
         # The SAVEPOINT of the batch rolled back, so the session is usable.
         raise LogicRefused(RECORD_REFUSED, exc.cause) from None
     except objects_store.ObjectStoreError as exc:
         raise LogicRefused(RECORD_REFUSED, exc) from None
     done: list[AppliedWrite] = []
-    for w, held, answer in zip(writes, batch, answers, strict=True):
+    if len(change_ids) != len(answers):
+        change_ids = [None] * len(answers)  # a fake store, or a preview
+    for w, held, answer, change in zip(writes, batch, answers, change_ids, strict=True):
         obj = objects[w.object]
         rid = w.id if w.op == "delete" else getattr(answer, "id", None)
         done.append(AppliedWrite(obj.id, obj.name, w.op, rid,
-                                 () if w.op == "delete" else tuple(sorted(held.data or {}))))
+                                 () if w.op == "delete" else tuple(sorted(held.data or {})),
+                                 change))
     for i, item in enumerate(done):
         row: dict[str, Any] = {**detail, "outcome": "simulated" if preview else "ran",
                                "object": item.object_name, "op": item.op, "index": i}

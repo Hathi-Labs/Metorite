@@ -76,7 +76,7 @@ STUDIO_VERSION = 1
 BLOCKS: tuple[str, ...] = (
     "table", "form", "detail", "board", "chart", "stat", "calendar",
     "timeline", "mindMap", "processFlow", "checklist", "map", "markdown", "tree",
-    "recordPdf",
+    "recordPdf", "code",
 )  # fmt: skip
 
 #: The five record verbs of an object. ``studio_tools.complete_record_actions``
@@ -85,17 +85,18 @@ RECORD_OPS: tuple[str, ...] = ("list", "get", "create", "update", "delete")
 
 #: Each verb of an ``object:<name>.<op>`` action: the record verbs, the
 #: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a), the change
-#: history of one record (C4a-2) and the render of one record into a PDF in its
-#: ``file`` field (STU-D13c). No action is added for the aggregate, the tree,
-#: the history or the render by itself, so a package declares it.
+#: history of one record (C4a-2), the render of one record into a PDF in its
+#: ``file`` field (STU-D13c) and the workflow runs of one record (STU-D22c-1).
+#: No action is added for the aggregate, the tree, the history, the render or
+#: the runs by itself, so a package declares it.
 #: :data:`RENDER_OP` names the render, so the door and the catalog read one name.
 RENDER_OP = "render"
-OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history", RENDER_OP)
+OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history", RENDER_OP, "runs")
 
 #: The class of each object verb (STU-B2a, ``ai_studio.md`` §3.2). It is the
 #: one source of the class of an ``object:<name>.<op>`` action. The B1 catalog
 #: (``catalog_rows``) gives the class of each other source. A read is A, and an
-#: aggregate, a tree and a history are reads. A create or an update is B, because the app can undo
+#: aggregate, a tree, a history and the runs (D22c-1) are reads. A create or an update is B, because the app can undo
 #: it. A delete is C. A render (D13c) is B: it reads one record and writes one
 #: field of that record. ``test_studio_action_door.py`` holds these keys equal to
 #: :data:`OBJECT_OPS`.
@@ -109,6 +110,7 @@ OBJECT_OP_CLASSES: dict[str, str] = {
     "tree": "A",
     "history": "A",
     "render": "B",
+    "runs": "A",
 }
 
 #: The head of the refusal of a view source that writes (STU-B2c-1, fix round 1).
@@ -189,7 +191,8 @@ _FORMULA_TYPE_MESSAGE = (
     "Field type `formula` is not a field type. Fill a field with a rule of kind `formula` "
     "in the `rules` of its object."
 )
-RESERVED_BLOCKS: dict[str, str] = {"code": "L1", "custom": "L1", "customUi": "L1"}
+#: L1b D1 lifts `code` into `BLOCKS`. `custom` and `customUi` stay reserved.
+RESERVED_BLOCKS: dict[str, str] = {"custom": "L1", "customUi": "L1"}
 
 #: Subtrees that hold member data, not structure. The reserved-key scan skips them.
 _DATA_KEYS = frozenset({"set", "where", "when", "args", "fixed"})
@@ -201,6 +204,9 @@ _NAME = NAME_PATTERN
 #: the same shape.
 LOGIC_NAME = _NAME
 _DASHED = r"[a-z][a-z0-9_-]{0,47}"
+#: L1b D1. The name of one custom screen: the `screen` of a `code` view, and the
+#: folder `screens/<name>/` of the files of a version. The gateway store reads it.
+SCREEN_NAME = _DASHED
 _OPS = "|".join(OBJECT_OPS)
 
 #: STU-I1a. The name of one MCP server of the registry. It equals ``NAME_RE``
@@ -576,7 +582,7 @@ class ViewDef(_Strict):
     block: Literal[
         "table", "form", "detail", "board", "chart", "stat", "calendar",
         "timeline", "mindMap", "processFlow", "checklist", "map", "markdown", "tree",
-        "recordPdf",
+        "recordPdf", "code",
     ]  # fmt: skip
     title: str | None = None
     source: Source | None = None
@@ -607,6 +613,9 @@ class ViewDef(_Strict):
     #: STU task 4849. A button on each row of a table view. `actions` stays a
     #: list of action ids, so this key is new and optional.
     row_actions: list[RowActionDef] = Field(default_factory=list, max_length=MAX_ROW_ACTIONS)
+    #: L1b D1. The custom screen of a `code` view: the folder `screens/<name>/` of the
+    #: files of the version. `_check_view` needs it on a `code` view and refuses it on each other.
+    screen: str | None = Field(default=None, pattern=rf"^{SCREEN_NAME}$")
     #: STU-LY-5a: the steps of a form of an object. Each field of the form sits in one step.
     #: None is a form with no steps. `_check_form_steps` allows them on such a form only.
     steps: list[StepDef] | None = Field(default=None, min_length=1, max_length=MAX_FORM_STEPS)
@@ -1237,6 +1246,21 @@ def _check_record_pdf(
         out.append(_err(p, f"Declare an action that uses `object:{_short(obj)}.render`, so the view can make the PDF."))
 
 
+def _check_code_view(p: str, v: ViewDef, out: list[ManifestError]) -> None:
+    """L1b D1. A `code` view names its `screen`, and reads no `source`, `object` or
+    `fields`: the screen reads through the door itself. Each other block takes no `screen`."""
+    if v.block != "code":
+        if v.screen is not None:
+            out.append(_err(f"{p}.screen", "A screen sits on a code view. Remove it, or use a code view."))
+        return
+    if v.screen is None:
+        out.append(_err(f"{p}.screen", "A code view names its screen, the folder screens/<name>/ of the files."))
+    for key, bad in (("source", v.source is not None), ("object", v.object is not None),
+                     ("fields", bool(v.fields))):
+        if bad:
+            out.append(_err(f"{p}.{key}", f"A code view takes no `{key}`. The screen reads through the door itself."))
+
+
 def _check_card(
     p: str,
     v: ViewDef,
@@ -1283,6 +1307,7 @@ def _check_view(
     """The refusals of one view. *specs* holds the field of each key of each object, and *uses*
     holds the `uses` of each declared action. Only the `recordPdf` check reads them (STU-D13d)."""
     p = f"$.views[{vi}]"
+    _check_code_view(p, v, out)
     if v.icon is not None and v.block != "stat":
         out.append(_err(f"{p}.icon", "An icon sits on a stat view. Remove it, or use a stat view."))
     if v.target is not None and v.block != "stat":

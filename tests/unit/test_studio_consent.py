@@ -409,6 +409,7 @@ _NONE_FIELDS = {
     "ViewDef.id", "ViewDef.block", "ViewDef.title", "ViewDef.fields", "ViewDef.group_by",
     "ViewDef.card", "ViewDef.start", "ViewDef.end", "ViewDef.columns", "ViewDef.sort",
     "ViewDef.text", "ViewDef.icon", "ViewDef.target", "ViewDef.emphasis", "ViewDef.cover",
+    "ViewDef.screen",
     "Card.title", "Card.meta",
     "ViewDef.inputs", "ViewDef.lines", "FormInputDef.key", "FormInputDef.type",
     "FormInputDef.label", "FormInputDef.required", "FormInputDef.options", "FormInputDef.to",

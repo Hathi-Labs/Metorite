@@ -32,8 +32,10 @@
   `62d6b53a1`): `tools_enabled` and `user_tool_disabled_orgs`. SBX-6b (task
   4800) is merged dark (PR 3411, `fe4a63e52`). It holds
   `runnable_tool_files` and `user_tool_share_orgs`. SBX-6c (task 4801) is
-  built dark on a branch. It holds the refusal `approval_required` and
-  `tool_version_for_review`. The SBX-1
+  merged dark (PR 3502, `7767fe161a`). It holds the refusal
+  `approval_required` and `tool_version_for_review`. SBX-6d (task 4802) is
+  built dark on a branch (2026-12-04): the approver screen of a tool
+  version, the fence SBX-F14 and `docs/agent_sandbox.md`. The SBX-1
   audit (2026-11-26, §12.1) splits SBX-1 into SBX-1a and SBX-1b.
   **D233** (2026-11-26, §0d) unpauses AI Studio, and adds the build in the same
   chat turn (SBX-20, SBX-21). SBX-20a (task 3981, 2026-12-01) is built,
@@ -542,7 +544,7 @@ reading.
 | SBX-3 | SBX-3a built dark and merged (task 3802, 2026-11-27, `8b249bbb7`, PR 2926). SBX-3b built dark and merged (task 4084, PR 2935, `be49e45e9`) | `gateway/sandbox_batch.py`. `SANDBOX_WRITE_ROUTES` in `acb_common/app_manifests`. `tests/unit/test_sandbox_door_writes.py` |
 | SBX-4 | SBX-4a merged dark (PR 2862, `527025658`). SBX-4b1 parts (a) to (c) merged dark (PR 2896). The step engine of SBX-4b1 merged dark (PR 2961, `c3b6b6141`). SBX-4b2 merged dark (PR 2972, `c53cf6fde`) | `TOOLS_TARGET` and `acquire_tool` in `sandbox_broker.py`. `acb_skills/user_tool_build.py` |
 | SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2 not built (task 4567, B3 open). §12.6 holds the spec, the split and the done-when 1 to 42 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
-| SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is built dark on a branch, not merged. SBX-6d is not built. §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802) | Its inputs are partly built, see PKG-11 and J2 below |
+| SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). SBX-6d (task 4802) is built dark on a branch (2026-12-04). §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802). | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
 | SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b built dark on a branch, not merged (2026-12-04). SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
 | SBX-8 | Built, dark (PR 2625, 2026-11-19). The cost of gVisor is not measured | `RUNTIME_RUNSC` in `sandbox_broker.py` |
@@ -552,7 +554,7 @@ reading.
 | SBX-15c, three follow-ups of 15a | Built, dark (PR 2839, merged 2026-11-26) | Merge `e8b692f04`. Its §12 row |
 | SBX-15b, the tools half | Not built | Needs SBX-4 and WS-43g |
 | SBX-18, SBX-19, the compute run | Built, dark (PRs 2616 and 2623, 2026-11-19). No production flip. `compute_run` writes no `usage_event` yet | `acb_skills/compute_run.py`, `COMPUTE_TARGET` in `sandbox_broker.py`. Tests `test_compute_run.py` and `test_sandbox_broker_compute.py` |
-| BH-3, the broker unit (WS43-G1) | BH-3a and BH-3b built dark (tasks 5066, 5067). BH-3b covers the `tools` target. Its `code_task` half, BH-3c and BH-3d are open. The install on the box is an owner gate, not verified | `orchestrator/sandbox_broker_server.py`, `orchestrator/sandbox_broker_client.py`, `tests/unit/test_sandbox_broker_socket.py`. `git ls-files` lists no `acb-sandbox-broker` unit (BH-3c). `box_hardening.md` §5 BH-3 holds the slices |
+| BH-3, the broker unit (WS43-G1) | BH-3a, BH-3b and BH-3b2 built dark (tasks 5066, 5067, 5138). BH-3b covers the `tools` target, and BH-3b2 covers `code_task` and `projects`. BH-3c and BH-3d are open. The install on the box is an owner gate, not verified | `orchestrator/sandbox_broker_server.py`, `orchestrator/sandbox_broker_client.py`, `tests/unit/test_sandbox_broker_socket.py`. `git ls-files` lists no `acb-sandbox-broker` unit (BH-3c). `box_hardening.md` §5 BH-3 holds the slices |
 | WS43-G2 | Owner gate. Image code built, box build not verified | WS-43b and WS-43y1a are on `main` |
 | WS43-G4 | Owner gate. Not verified | `maf_coding_engine.md` line 827 |
 | WS43-G5 | Owner gate. Task 3912 installed `runsc` on `aroh-sandbox-1` (2026-11-23). Production use is not verified | `maf_coding_engine.md` line 1677. `docs/gcp_aroh.md` §4a |
@@ -783,7 +785,7 @@ row is rebuilt.
 | The egress proxy and the grant | `maf_coding_engine.md` §7.3, slice WS-43g | An approved per-host grant, one network for each run (WS-43g2a) and one proxy. `request_network_access` is live behind `sandbox_egress_enabled` from WS-43g2b | **WS-43g1 merged dark** (task 4009, PR 2887, `d2bffe963`). WS-43g2a (task 4070) merged dark (`a95d58d09`, PR 2924). WS-43g2b (task 4092) built dark, not merged. WS-43g3 not built |
 | The sandbox image and its CI | `apps/services/orchestrator/Dockerfile.coding-sandbox`, `.github/workflows/sandbox-docker.yml` | A pinned image with pandas, PDF and Office libraries and no secret. The workflow runs `pytest -m sandbox_docker` on each pull request and fails on a skip | Built (WS-43b). Not on any box (WS43-G2) |
 | BH-2, the gateway unit sandbox | `deploy/hostinger/acb-gateway.service.d/50-hardening.conf:45` | systemd hardening of the gateway. It makes `/run/docker.sock` inaccessible to the gateway, so the broker cannot be healthy on production | Live (WS-49, #758) |
-| BH-3, the broker's own unit | `box_hardening.md` §5 BH-3 | A separate `acb-sandbox-broker.service` with its own user and a local socket | **BH-3a and BH-3b built dark (tasks 5066, 5067). BH-3b covers the `tools` target. Its `code_task` half, BH-3c and BH-3d are open.** Gate WS43-G1 |
+| BH-3, the broker's own unit | `box_hardening.md` §5 BH-3 | A separate `acb-sandbox-broker.service` with its own user and a local socket | **BH-3a, BH-3b and BH-3b2 built dark (tasks 5066, 5067, 5138). BH-3b covers the `tools` target, and BH-3b2 covers `code_task` and `projects`. BH-3c and BH-3d are open.** Gate WS43-G1 |
 | The app sandbox | `workbench/control_plane/src/components/SandboxedHtml.tsx`, `src/lib/theme/sandbox-frame.ts` | A browser iframe with `sandbox="allow-scripts"`, an opaque origin and `connect-src 'none'`. Custom Apps call the API through a parent bridge as the viewer. No server code runs | Live. Not reused here: it runs no server code |
 | Self-mutation | `orchestrator/mutation.py:356` | Platform code changes in their own container, first-party org only, with a person's approval before a push | Live for the first-party org. Not reused here: it changes platform code, not tenant tools |
 | The confirmation card | `acb_skills/ask_tools.py:845`, `request_confirmation` | One card, many rows if needed, `non_interactive_default="deny"`. It fails closed with no channel. "Not now" is a decline | Live |
@@ -5328,10 +5330,22 @@ SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). It holds the one
 run read `packages_store.runnable_tool_files`. It also holds the allow list
 `user_tool_share_orgs`, which stays empty (SBX-G7).
 
-SBX-6c (task 4801) is built dark on a branch. It adds the refusal
+SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). It adds the refusal
 `approval_required` of the group install and the share with people. It
 also adds the approver's read `tool_version_for_review`, behind `GET /studio/approvals/{id}/versions/{n}`.
-It adds no migration and no flag. SBX-6d is not built.
+It adds no migration and no flag.
+
+SBX-6d (task 4802) is built dark on a branch (2026-12-04, read at
+`14090d3c24`). `/studio/approvals` reads the code of the selected version
+through the SBX-6c route. It shows the files, the scopes, the packages and
+the last runs, and Approve waits for that read. The files of a (package,
+version) row never change, so the approver approves the files on screen. The
+approve also sends their `files_sha256`. The store compares it for a version
+of screen or module files only (CE-4a). The share and the unshare
+audit rows now name the live version, so each act of done-when 20 writes the
+version. SBX-F14 binds (`test_user_tool_audit.py`). `docs/agent_sandbox.md`
+holds the runbook. It adds no migration and no flag. The chat parity debt of
+`studio` goes from 10 to 11 for the new read, paid by task 3115.
 
 The spec audit of 2026-12-01 (task 3805, Opus spec-auditor, `774fb29e2`)
 wrote this section. It ships dark. Tier HIGH: a read across members, the

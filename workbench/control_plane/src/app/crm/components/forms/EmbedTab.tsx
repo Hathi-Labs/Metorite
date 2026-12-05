@@ -1,23 +1,209 @@
+"use client";
+
 /**
- * The Embed tab of a saved form (CRM-M10, tasks 4934 and 4942).
+ * The Embed tab of a saved form (CRM-M10, tasks 4934, 4942 and 4939).
  *
- * It shows no code yet. The routes for the code, the link and the QR image come
- * with slice S6, which restores the finished tab from commit aa0021d995.
+ * Slice S6 (task 4939) restored it from commit aa0021d995, when the gateway
+ * began to serve the codes.
+ *
+ * Every code comes from `GET /crm/forms/{id}/embed`: the script, the iframe,
+ * and a link and a QR code for each source tag. The browser builds no snippet.
+ * A draft has no code. A closed form takes no answers, so it shows no code.
+ * The token is public. "Make new code" replaces it, after a confirm.
  */
 
+import { useEffect, useRef, useState } from "react";
+
 import { StatusChip } from "@/components/StatusChip";
+import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { Textarea } from "@/components/ui/Input";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { getFormsApi } from "../../lib/forms/formsApi";
+import { formsErrorMessage } from "../../lib/forms/formsErrors";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
-import type { FormStatus } from "../../lib/forms/types";
+import type { Form, FormEmbed, FormStatus } from "../../lib/forms/types";
+import { Card } from "../SettingsCards";
 
-export const NO_CODE_YET = "The embed code, link and QR code are not available yet.";
-export const CLOSED_LINE = "A closed form takes no answers, and it cannot open again.";
+const COPIED_MS = 2000;
 
-export default function EmbedTab({ status }: { status: FormStatus }) {
+export const STATUS_LINES: Record<FormStatus, string> = {
+  draft: "A draft has no code. Publish the form to get it.",
+  live: "Anyone with the link can send you a submission.",
+  paused: "The form takes no answers now. The code stays the same for when you resume.",
+  closed: "A closed form takes no answers, and it cannot open again.",
+};
+
+export const ROTATE_WORDS = "The old code stops working at once. You must paste the new code on your website and share the new links.";
+
+/** Copy text. Resolves to an error line, or null on success. */
+export async function copyText(text: string): Promise<string | null> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return null;
+  } catch {
+    return "Could not copy. Select the text and copy it by hand.";
+  }
+}
+
+export function CopyButton({ text, label }: { text: string; label: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+  async function click() {
+    const failed = await copyText(text);
+    setState(failed ? "failed" : "copied");
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setState("idle"), COPIED_MS);
+  }
   return (
-    <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" data-forms-embed="">
-      <span>This form is</span>
-      <StatusChip accent={statusAccentOf(status)} label={STATUS_WORDS[status]} />
-      <span>{status === "closed" ? CLOSED_LINE : NO_CODE_YET}</span>
-    </p>
+    <div className="flex items-center gap-2">
+      <Button variant="secondary" size="sm" icon={state === "copied" ? "Check" : "Copy"} onClick={() => void click()} aria-label={`Copy ${label}`}>
+        {state === "copied" ? "Copied" : "Copy"}
+      </Button>
+      <span className="text-xs text-muted-foreground" role="status" aria-live="polite">
+        {state === "copied" ? "Copied" : state === "failed" ? "Could not copy. Select the text and copy it by hand." : ""}
+      </span>
+    </div>
+  );
+}
+
+function CodeBox({ text, label }: { text: string; label: string }) {
+  return (
+    <Textarea
+      readOnly
+      aria-label={label}
+      value={text}
+      rows={Math.min(5, Math.max(2, Math.ceil(text.length / 60)))}
+      onFocus={(e) => e.currentTarget.select()}
+      className="w-full resize-none font-mono text-xs"
+    />
+  );
+}
+
+const fileName = (name: string, tag: string | null) =>
+  `${[name.replace(/[^A-Za-z0-9_-]+/g, "-") || "form", tag, "qr"].filter(Boolean).join("-")}.svg`;
+
+/** The code cards of one embed answer. */
+export function EmbedCodes({ formId, name, embed }: { formId: string; name: string; embed: FormEmbed }) {
+  const api = getFormsApi();
+  return (
+    <>
+      <Card title="Script" note="Recommended. Paste this one line where the form should appear. It sizes itself.">
+        <div className="space-y-2 p-4">
+          <CodeBox text={embed.script_snippet} label="Script code" />
+          <CopyButton text={embed.script_snippet} label="the script" />
+          <p className="text-xs text-muted-foreground">To tag the leads of one page, add data-tag=&quot;your-tag&quot; to this line.</p>
+        </div>
+      </Card>
+
+      <Card title="iframe" note="For a site builder that takes an HTML block but not a script.">
+        <div className="space-y-2 p-4">
+          <CodeBox text={embed.iframe_snippet} label="iframe code" />
+          <CopyButton text={embed.iframe_snippet} label="the iframe" />
+        </div>
+      </Card>
+
+      <Card title="Links and QR codes" note="One for each source tag. Share the link, or print the QR code on a poster.">
+        <ul className="divide-y divide-border">
+          {embed.links.map(({ tag, url }) => {
+            const label = tag || "No tag";
+            const qr = embed.qr.some((q) => (q.tag || "") === (tag || "")) ? api.qrUrl(formId, tag) : null;
+            return (
+              <li key={tag ?? ""} className="flex flex-wrap items-start gap-4 p-4" data-forms-link={tag ?? ""}>
+                <div className="min-w-0 flex-1 basis-64 space-y-2">
+                  <p className="text-xs font-semibold text-foreground">{label}</p>
+                  <CodeBox text={url} label={`Link: ${label}`} />
+                  <CopyButton text={url} label={`the link: ${label}`} />
+                </div>
+                {qr ? (
+                  <div className="flex flex-col items-center gap-2">
+                    {/* An image of the SVG: nothing is injected into the page. */}
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img alt={`QR code of the link: ${label}`} src={qr} className="h-32 w-32 rounded-lg border border-border bg-white p-1" />
+                    <Button variant="secondary" size="sm" icon="Download" href={qr} download={fileName(name, tag)} aria-label={`Download SVG: ${label}`}>
+                      Download SVG
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </Card>
+    </>
+  );
+}
+
+export default function EmbedTab({ form, dirty, onRotate }: { form: Form; dirty: boolean; onRotate: () => Promise<void> }) {
+  const hasCode = form.status === "live" || form.status === "paused";
+  const [attempt, setAttempt] = useState(0);
+  const key = `${form.id}:${form.version}:${form.token ?? ""}:${attempt}`;
+  const [loaded, setLoaded] = useState<{ key: string; embed: FormEmbed | null; error: string | null } | null>(null);
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (!hasCode) return;
+    let live = true;
+    getFormsApi()
+      .embed(form.id)
+      .then((embed) => live && setLoaded({ key, embed, error: null }))
+      .catch((e: unknown) => live && setLoaded({ key, embed: null, error: formsErrorMessage(e, "The code did not load.") }));
+    return () => {
+      live = false;
+    };
+  }, [hasCode, form.id, key]);
+  const current = loaded?.key === key ? loaded : null;
+
+  return (
+    <div className="space-y-4" data-forms-embed="">
+      <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        <span>This form is</span>
+        <StatusChip accent={statusAccentOf(form.status)} label={STATUS_WORDS[form.status]} />
+        <span>{STATUS_LINES[form.status]}</span>
+      </p>
+      {dirty ? <p className="text-xs font-medium text-warning" role="status">You have changes that are not saved. The code is for the saved form.</p> : null}
+
+      {!hasCode ? null : current?.error ? (
+        <div className="space-y-2" role="alert">
+          <p className="text-sm text-destructive">{current.error}</p>
+          <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </Button>
+        </div>
+      ) : !current?.embed ? (
+        <div className="space-y-2" role="status" aria-label="Loading the code">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      ) : (
+        <>
+          <EmbedCodes formId={form.id} name={form.name} embed={current.embed} />
+          <Card title="Replace the code" note="Use this when the form gets spam through an old link.">
+            <div className="p-4">
+              <Button variant="secondary" size="sm" icon="RefreshCw" disabled={dirty} onClick={() => setAsking(true)}>
+                Make new code
+              </Button>
+              {dirty ? <p className="mt-2 text-xs text-muted-foreground">Save or discard your changes first.</p> : null}
+            </div>
+          </Card>
+        </>
+      )}
+
+      <ConfirmDialog
+        open={asking}
+        title="Make new code?"
+        subject={form.name}
+        body={ROTATE_WORDS}
+        confirmLabel="Make new code"
+        icon="RefreshCw"
+        onConfirm={() => {
+          setAsking(false);
+          void onRotate();
+        }}
+        onCancel={() => setAsking(false)}
+      />
+    </div>
   );
 }
