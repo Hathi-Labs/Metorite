@@ -32,6 +32,14 @@ e. A break of a provider that no live org install names writes no row. A
    provider that is still met (another org row connected) writes no row.
 f. Each of the seven writers writes the row. A member row writes none.
 g. ``named_in_org`` counts an org install of a published version only.
+
+**Acceptance (I10a-2a, task 5180).**
+
+h. A row that was never connected cannot break. ``mcp.save_link`` of a new
+   ``mcp:x`` writes no row. A new ``mcp:x`` saved with ``enabled=False``
+   writes no row. A ``connected`` row that ``set_status`` moves to
+   ``needs_reconnect`` still writes one row, and so does a save that
+   disables a ``connected`` row.
 """
 
 from __future__ import annotations
@@ -46,7 +54,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
 from acb_common.db import tenant_session
-from gateway.connections import attention
+from gateway.connections import attention, mcp
 from gateway.connections import store as conn_store
 from gateway.package_host import resolve
 from sqlalchemy import text
@@ -354,3 +362,63 @@ def test_r8_g_named_in_org_counts_an_org_install_of_a_version_only(world) -> Non
                     await resolve.named_in_org(db, draft),
                     await resolve.named_in_org(db, other))
     assert cask._run(world, read) == (True, False, False)
+
+
+# ── h. A row that was never connected cannot break (I10a-2a) ───────────────
+
+
+def _server() -> str:
+    """The MCP server name of a new provider: ``mcp:<server>``."""
+    return _name()[len(mcp.PREFIX):]
+
+
+def test_r8_h_a_pair_of_a_new_server_writes_no_row(world) -> None:  # noqa: F811
+    server = _server()
+    _install(world, world.a, cask.OWEN, [mcp.provider_for(server)])
+
+    async def pair() -> str:
+        async with tenant_session(world.a) as db:
+            conn = await mcp.save_link(db, world.a, name=server, connected_by=cask.BEN,
+                                       connector={"kind": "tally", "machine": "PC"})
+            return conn.status
+    assert cask._run(world, pair) == conn_store.STATUS_NEEDS_RECONNECT
+    assert _broken(world) == []
+
+
+def test_r8_h_a_new_server_saved_disabled_writes_no_row(world) -> None:  # noqa: F811
+    server = _server()
+    _install(world, world.a, cask.OWEN, [mcp.provider_for(server)])
+
+    async def save() -> bool:
+        got = await mcp.save(world.a, name=server, url="https://mcp.example.com/mcp",
+                             headers={}, connected_by=cask.BEN, enabled=False)
+        return got.enabled
+    assert cask._run(world, save) is False
+    assert _broken(world) == []
+
+
+def test_r8_h_a_save_that_disables_a_connected_server_writes_one_row(world) -> None:  # noqa: F811
+    server = _server()
+    provider = mcp.provider_for(server)
+    _install(world, world.a, cask.OWEN, [provider])
+    _row(world, provider, world.a, app=mcp.OWNING_APP)
+
+    async def save() -> None:
+        await mcp.save(world.a, name=server, url="https://mcp.example.com/mcp",
+                       headers={}, connected_by=cask.BEN, enabled=False)
+    cask._run(world, save)
+    assert _broken(world) == [(world.a, provider)]
+
+
+def test_r8_h_set_status_of_a_connected_row_still_writes_one_row(world) -> None:  # noqa: F811
+    name = _name()
+    _install(world, world.a, cask.OWEN, [name])
+    rid = _row(world, name, world.a)
+
+    async def expire() -> str:
+        async with tenant_session(world.a) as db:
+            conn = await conn_store.set_status(db, world.a, rid, "needs_reconnect", "expired")
+            assert conn is not None
+            return conn.status
+    assert cask._run(world, expire) == "needs_reconnect"
+    assert _broken(world) == [(world.a, name)]

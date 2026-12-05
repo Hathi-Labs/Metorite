@@ -23,6 +23,10 @@ The checks here:
 5. ``named_in_org``. Its SQL starts from the same text as ``INSTALLS_SQL``,
    at org scope, with a version. A manifest of a wrong shape names nothing.
 6. The R8 twin is in the ``must_run`` list.
+7. The keyword ``break_hook`` (I10a-2a, task 5180). ``set_status`` and
+   ``save_headers`` take it keyword-only, default ``True``, and call the hook
+   only when it holds. Only the three new-row writers of ``mcp.py`` pass it,
+   and no other caller of the two writers does.
 
 **R7.** M1: drop the gate check from ``_on_break``. Check 1 goes red. M2:
 change the conflict target of ``_BROKEN_SQL``. Check 4 goes red. M3: drop
@@ -55,6 +59,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ORG = str(uuid.uuid4())
 OTHER = str(uuid.uuid4())
 STORE = ROOT / "apps/services/gateway/gateway/connections/store.py"
+MCP = ROOT / "apps/services/gateway/gateway/connections/mcp.py"
 TABLE = "integration_attention"
 #: The seven writers of the registry that can leave an org row not ``connected``.
 WRITERS = {"set_status", "mark_needs_reconnect", "mark_needs_reset", "disconnect", "delete",
@@ -418,3 +423,45 @@ def test_the_r8_twin_is_in_the_must_run_list() -> None:
     from tests.unit import _r8_lists as r8_lists
 
     assert "tests/unit/test_studio_connection_break_r8.py" in r8_lists.must_run()
+
+
+# ── 7. The keyword break_hook (I10a-2a) ────────────────────────────────────
+
+
+def test_two_writers_take_break_hook_keyword_only_with_default_true() -> None:
+    funcs = _functions(STORE)
+    for name in ("set_status", "save_headers"):
+        args = funcs[name].args
+        kw = [a.arg for a in args.kwonlyargs]
+        assert "break_hook" in kw, name
+        default = args.kw_defaults[kw.index("break_hook")]
+        assert isinstance(default, ast.Constant) and default.value is True, name
+        guards = [n for n in ast.walk(funcs[name]) if isinstance(n, ast.If)
+                  and ast.unparse(n.test) == "break_hook"]
+        assert len(guards) == 1, name
+        assert [ast.unparse(c.value.value.func) for c in guards[0].body
+                if isinstance(c, ast.Expr) and isinstance(c.value, ast.Await)] == ["_on_break"]
+
+
+def _break_hook_args(path: Path) -> dict[str, list[str]]:
+    """Each function of *path* that passes ``break_hook``, with the values."""
+    out: dict[str, list[str]] = {}
+    for name, fn in _functions(path).items():
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Call):
+                for k in n.keywords:
+                    if k.arg == "break_hook":
+                        out.setdefault(name, []).append(ast.unparse(k.value))
+    return out
+
+
+def test_only_the_new_row_writers_of_mcp_pass_break_hook() -> None:
+    assert _break_hook_args(MCP) == {
+        "migrate_legacy": ["False"],
+        "save": ["locked is not None"],
+        "save_link": ["False"],
+    }
+    gateway = ROOT / "apps/services/gateway/gateway"
+    others = [str(p.relative_to(ROOT)) for p in gateway.rglob("*.py")
+              if p not in (MCP, STORE) and "break_hook" in p.read_text(encoding="utf-8")]
+    assert others == []
