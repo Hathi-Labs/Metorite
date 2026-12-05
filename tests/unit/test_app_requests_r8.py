@@ -393,6 +393,8 @@ def test_the_spend_is_one_statement_with_each_guard() -> None:
         "r.organization_id = CAST(:org AS uuid)",
         # Verifier P3-6: the newest prompt answers THIS elicitation.
         "p.in_reply_to = e.id AND p.content->'selected'->>0 = 'approve'",
+        # Task 5267: the connection of the binding is live.
+        "gc.revoked_at IS NULL AND gc.expires_at > now()",
     ):
         assert guard in sql, guard
 
@@ -1755,6 +1757,44 @@ class TestBranchZeroSpendsOnARealDatabase:
                               store.body_bytes({"name": "right"}), approval=rid)
             assert got.status_code == 200, got.text
         assert calls == [("make_item", b0.a_email)]
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_b0_03b_a_revoke_after_branch_zero_spends_nothing(
+            self, b0, monkeypatch, how):
+        """Task 5267 (EA-18). Branch 0 reads the connection live at step 4,
+        and a revoke commits before the spend. The spend's live arm finds no
+        row, the call answers the 401 of a dead connection, and nothing runs.
+        The request stays approved and unspent.
+
+        Mutation O-M5267a: ``acb_auth/app_requests.py`` ``SPEND_SQL`` without
+        the live arm (``_CONNECTION_LIVE_ARM``). The spend wins, and the call
+        answers 200 and runs ``make_item``.
+        """
+        calls: list[tuple[str, str]] = []
+        real = store.spend
+        killed: list[str] = []
+
+        async def kill_then_spend(db, **kw):
+            if not killed:
+                _kill(b0.p, b0.door_a, how)
+                killed.append(kw["request_id"])
+            return await real(db, **kw)
+
+        async with _branch_zero(b0.p, calls) as (member, agent):
+            asked = await _ask_signed(agent, b0.door_a, {"name": "Fan"})
+            rid = asked["request_id"]
+            assert (await _decide(member, b0.a, rid, "approve")).status_code == 200
+            monkeypatch.setattr(store, "spend", kill_then_spend)
+            sent = await agent(b0.door_a, "POST", "/testreq/items",
+                               store.body_bytes({"name": "Fan"}), approval=rid)
+        assert killed == [rid], "the forced order never ran: branch 0 reached no spend"
+        assert sent.status_code == 401, sent.text
+        assert sent.json() == {"detail": "Authentication required"}
+        assert calls == []
+        assert _run_status(b0, asked["run_id"]) == "in_progress"
+        assert _count(b0.p, "SELECT count(*) FROM pm_agent_run_activities"
+                            " WHERE type = 'action'") == 0
+        assert _door_rows(b0)[-1] == ("make_item", "signed_out", rid)
 
     async def test_b0_04_another_connection_cannot_spend_or_read(self, b0):
         """Acceptance 2: a spend by another connection. The member's other

@@ -935,6 +935,9 @@ _SPEND_REFUSALS: dict[str, tuple[int, str]] = {
     "expired": (409, agent_oauth.APPROVAL_USED_CODE),
     "awaiting": (403, agent_oauth.APPROVAL_REQUIRED_CODE),
     "not_found": (403, agent_oauth.APPROVAL_REQUIRED_CODE),
+    # Task 5267: the connection died after step 4 read it. The 401 of a
+    # dead connection, as branch 0 answers it.
+    "signed_out": (401, "Authentication required"),
 }
 
 
@@ -991,7 +994,8 @@ async def _spend_approval(
                   connection_id=connection.connection_id)
         return
     status, code = _SPEND_REFUSALS.get(why, (403, agent_oauth.APPROVAL_REQUIRED_CODE))
-    _audit_door(connection, door, via, code, request_id)
+    # The audit row names the refusal. A 401 detail is not a decision code.
+    _audit_door(connection, door, via, why if status == 401 else code, request_id)
     _log.info("auth.agent_refused", reason=code, why=why,
               connection_id=connection.connection_id)
     raise HTTPException(status_code=status, detail=code)
