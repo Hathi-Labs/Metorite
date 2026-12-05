@@ -18,6 +18,9 @@ export { default as StudioBlockState } from "@/components/studio/StudioBlockStat
 export type { BlockShape, StudioBlockStateProps } from "@/components/studio/StudioBlockState";
 export { default as StudioDetail } from "@/components/studio/StudioDetail";
 export type { StudioDetailProps } from "@/components/studio/StudioDetail";
+// A screen cannot save, and a relation is read-only in the frame (task 5070).
+export { default as StudioForm } from "@/components/studio/StudioForm";
+export type { StudioFormProps } from "@/components/studio/StudioForm";
 export type { FieldSpec } from "@/lib/studio/fieldCheck";
 export { default as Tabs } from "@/components/Tabs";
 export type { TabDef, TabsProps } from "@/components/Tabs";

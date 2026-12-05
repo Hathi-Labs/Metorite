@@ -16,7 +16,10 @@
  *     the app (`Input`, `Textarea`, `Checkbox`) and a toast, with each glyph;
  *  5. L4d-1 (task 4884): a `StudioDetail` draws its rich text with the frame
  *     renderer. A click on an in-app link posts `nav.open` through the real
- *     screen SDK of `ccBridge.ts`, and does not move the frame.
+ *     screen SDK of `ccBridge.ts`, and does not move the frame;
+ *  6. STU-L4b-2 (task 5070): a `StudioForm` checks its fields in the frame. A
+ *     relation is read-only. A submit shows the refusal of the real frame door.
+ *     The sandbox has no `allow-forms`, so the browser must run this case.
  *
  * Set `KIT_FRAME_SHOTS=<dir>` to write the captures of the visual review.
  */
@@ -125,6 +128,37 @@ function Detail() {
 (window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Detail);
 `;
 
+/** STU-L4b-2: a screen with a `StudioForm`, over the door that the mount of the runtime gives. */
+const FORM = `
+import "./src/lib/studio/screenRuntime";
+import { StudioForm, type FieldSpec, type StudioDataDoor } from "@cc/ui/blocks";
+const report = (kind: string, message: unknown) => parent.postMessage({ __cc: true, kind, message: String(message) }, "*");
+window.addEventListener("error", (e) => report("kit-error", e.message));
+window.addEventListener("unhandledrejection", (e) => report("kit-error", e.reason));
+document.addEventListener("securitypolicyviolation", (e) => report("kit-csp", e.violatedDirective + " " + e.blockedURI));
+const fields: FieldSpec[] = [
+  { key: "title", type: "text", label: "Title", required: true },
+  { key: "email", type: "email", label: "Contact email" },
+  { key: "stage", type: "select", label: "Stage", options: ["Quoted", "Won"] },
+  { key: "customer", type: "relation", label: "Customer", to: "customer" },
+  { key: "sites", type: "relation", label: "Sites", to: "site", many: true },
+  { key: "account", type: "relation", label: "Account", to: "crm.company" },
+  { key: "urgent", type: "checkbox", label: "Urgent" },
+  { key: "notes", type: "longText", label: "Notes" },
+];
+const names = { "rec-acme": "Acme Plant", "rec-north": "North yard", "rec-block": "Block C" };
+function Form({ door }: { door: StudioDataDoor }) {
+  return (
+    <div data-form="" className="p-3">
+      <StudioForm door={door} action="object:visit.create" title="New visit" fields={fields} names={names}
+        initial={{ title: "Pump service", customer: { id: "rec-acme" }, sites: [{ id: "rec-north" }, { id: "rec-block" }] }}
+        targets={{ customer: { label: "Customer", fields: [] }, site: { label: "Site", fields: [] } }} />
+    </div>
+  );
+}
+(window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Form);
+`;
+
 /** The screen SDK of a custom screen, as `CustomScreen.tsx` puts it before the runtime. */
 async function screenSdk(): Promise<string> {
   const out = await build({
@@ -157,6 +191,8 @@ let js = "";
 let controlsJs = "";
 let detailJs = "";
 let detailIcons: Record<string, string> = {};
+let formJs = "";
+let formIcons: Record<string, string> = {};
 let sdk = "";
 let css = "";
 
@@ -168,6 +204,8 @@ test.beforeAll(async () => {
   icons = await iconMap(screenIconNames({ "index.tsx": CONTROLS }));
   detailJs = (await buildFrameBundle(DETAIL, ROOT, ROOT, { iconShim: true })).js;
   detailIcons = await iconMap(screenIconNames({ "index.tsx": DETAIL }));
+  formJs = (await buildFrameBundle(FORM, ROOT, ROOT, { iconShim: true })).js;
+  formIcons = await iconMap(screenIconNames({ "index.tsx": FORM }));
   sdk = await screenSdk();
 });
 
@@ -427,4 +465,110 @@ test("captures for the visual review", async ({ page }) => {
   await fillControls(frame);
   await frame.getByRole("textbox", { name: "Name" }).focus();
   await shot("controls-compact-violet-light-720");
+});
+
+async function openForm(page: Page, mode: ThemeMode, width = 720): Promise<{ frame: Frame; errors: string[] }> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(`console: ${m.text()}`); });
+  await page.setViewportSize({ width: Math.max(width, 400), height: 900 });
+  const srcDoc = buildSrcDoc(sdk + frameMarkup(formJs, css), THEME, mode, formIcons, "classic", "screen");
+  await page.setContent(host(srcDoc, width, 840));
+  await expect(page.locator("#f")).toHaveAttribute("sandbox", "allow-scripts");
+  const frame = page.frames().find((f) => f !== page.mainFrame());
+  if (!frame) throw new Error("the frame did not load");
+  await expect(frame.locator("[data-form]")).toBeVisible({ timeout: 10_000 });
+  return { frame, errors };
+}
+
+/** The sentence of `frameDoor().run` (`screenRuntime.ts`). */
+const REFUSAL = "A screen reads records. It cannot change them.";
+
+test("a Form checks its fields in the frame, and a submit shows the refusal of the frame door", async ({ page }) => {
+  const { frame, errors } = await openForm(page, "light");
+  // A relation is read-only: the name of each link as text, with no input and no button.
+  for (const [key, words] of [["customer", "Acme Plant"], ["sites", "North yard, Block C"], ["account", "—"]]) {
+    const row = frame.locator(`[data-field="${key}"]`);
+    await expect(row.locator("[data-read-only]")).toHaveText(words);
+    await expect(row.locator("input, textarea, button")).toHaveCount(0);
+  }
+  await expect(frame.locator("[data-form]")).not.toContainText("rec-");
+  // A bad field shows its sentence, and the focus moves to it.
+  const title = frame.getByRole("textbox", { name: /^Title/ });
+  const email = frame.getByRole("textbox", { name: "Contact email" });
+  await title.fill("");
+  await email.fill("not-an-email");
+  // Leave the box first. Its blur sentence moves the button down, so a press with the focus
+  // still in the box can miss. The app form does the same.
+  await email.blur();
+  await expect(frame.locator('[data-field="email"] [role="alert"]')).toBeVisible();
+  // The press itself runs the check: it moves the focus to the first bad control.
+  await frame.getByRole("button", { name: "Save" }).click();
+  await expect(frame.locator('[data-field="title"] [role="alert"]')).toContainText("required");
+  await expect(frame.locator('[data-field="email"] [role="alert"]')).toBeVisible();
+  await expect(title).toBeFocused();
+  await expect(title).toHaveAttribute("aria-invalid", "true");
+  await expect(frame.getByText(REFUSAL)).toHaveCount(0);
+  // The select of the app opens in the frame, with its arrow glyph from the map of the bridge.
+  const glyph = frame.locator('[data-field="stage"] svg[data-cc-glyph="ChevronsUpDown"]');
+  await expect.poll(() => glyph.evaluate((el) => el.childElementCount)).toBeGreaterThan(0);
+  await frame.getByRole("button", { name: /Stage/ }).click();
+  await frame.getByRole("option", { name: "Won" }).click();
+  await expect(frame.locator('[data-field="stage"] button')).toContainText("Won");
+  // Enter in a box submits too. A good form goes to the door, and the door refuses.
+  await email.fill("asha@example.com");
+  await title.fill("Pump service, Block C");
+  await title.press("Enter");
+  await expect(frame.getByRole("alert")).toHaveText(REFUSAL);
+  await expect(title).toHaveValue("Pump service, Block C");
+  // The button submits a good form too. An edit clears nothing, so the door refuses again.
+  await title.fill("Pump service, Block D");
+  await title.blur();
+  await frame.getByRole("button", { name: "Save" }).click();
+  await expect(frame.getByRole("alert")).toHaveText(REFUSAL);
+  expect(frame.url()).toBe("about:srcdoc");
+  const msgs = await page.evaluate(() => (window as unknown as { __msgs: { kind: string }[] }).__msgs);
+  expect(msgs.filter((m) => m.kind.startsWith("kit-")), "an error inside the frame").toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("captures of the Form for the visual review", async ({ page }) => {
+  test.skip(!SHOTS, "set KIT_FRAME_SHOTS to write the captures");
+  // 14 captures from 9 frames do not fit in the default limit of one case.
+  test.setTimeout(240_000);
+  const dir = SHOTS as string;
+  fs.mkdirSync(dir, { recursive: true });
+  const shot = async (name: string) => {
+    await page.waitForTimeout(300);
+    await page.locator("#f").screenshot({ path: path.join(dir, `${name}.png`) });
+  };
+  const bad = async (frame: Frame) => {
+    await frame.getByRole("textbox", { name: /^Title/ }).fill("");
+    await frame.getByRole("textbox", { name: "Contact email" }).fill("not-an-email");
+    await frame.getByRole("textbox", { name: "Contact email" }).blur();
+    await frame.getByRole("button", { name: "Save" }).click();
+    await expect(frame.getByRole("textbox", { name: /^Title/ })).toBeFocused();
+  };
+  const refused = async (frame: Frame) => {
+    await frame.getByRole("button", { name: "Save" }).click();
+    await expect(frame.getByRole("alert")).toHaveText(REFUSAL);
+  };
+  for (const mode of ["light", "dark"] as const) {
+    for (const width of [720, 390]) {
+      let { frame } = await openForm(page, mode, width);
+      await shot(`form-${mode}-${width}`);
+      await bad(frame);
+      await shot(`form-bad-${mode}-${width}`);
+      ({ frame } = await openForm(page, mode, width));
+      await refused(frame);
+      await shot(`form-refused-${mode}-${width}`);
+    }
+    const { frame } = await openForm(page, mode);
+    await frame.evaluate(() => {
+      document.documentElement.style.setProperty("--ui-scale", "0.875");
+      document.documentElement.style.setProperty("--cc-primary", "hsl(268 70% 55%)");
+    });
+    await frame.getByRole("button", { name: /Stage/ }).click();
+    await shot(`form-compact-violet-select-${mode}-720`);
+  }
 });

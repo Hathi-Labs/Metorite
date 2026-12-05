@@ -171,8 +171,9 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 
 - `studio_files`, `studio_file_save` and `studio_check_screen` are their own tool pack, `studio-code`. Only a member with the code right gets them. They act as the member of the run, and take no member and no org.
 - Blocks first. Build each part with a block of the kit when one fits. Write a file only where no block fits.
-- The kit has 9 blocks today: `StudioStat`, `StudioBlockState`, `StudioDetail`, `Tabs`, `Button`, `Input`, `Textarea`, `Checkbox` and `Icon`. It has one hook: `useToast`. These are the names that `@cc/ui/blocks` exports.
+- The kit has 10 blocks today: `StudioStat`, `StudioBlockState`, `StudioDetail`, `StudioForm`, `Tabs`, `Button`, `Input`, `Textarea`, `Checkbox` and `Icon`. It has one hook: `useToast`. These are the names that `@cc/ui/blocks` exports.
 - `StudioDetail` draws one record, read-only. It takes `fields` (each with `key`, `type` and `label`), `record`, and an optional `title`.
+- `StudioForm` draws a form and checks its fields. It takes `fields`, `door`, `action`, and an optional `initial`, `title` and `names`. A screen cannot save, so a submit shows that sentence. A relation field is read-only.
 - When no block fits, write a custom piece, and say its gap in one sentence. The plan card names that gap in its pieces. Never copy a component of the kit into a file.
 - A file imports only `react`, `react/jsx-runtime`, `react-dom/client`, `@cc/ui/blocks`, and a relative path to another file of the draft.
 - Call `studio_files` with the package id for the paths, the sizes, `based_on` and `writable`. Call it with a path for the text of one file. A long file comes in pages. Call it again with `next_offset`.

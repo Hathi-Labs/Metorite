@@ -10,8 +10,12 @@
  * moves focus to the first. A submit that passes goes through `door.run`
  * once (`lib/studio/formModel.ts`). A refusal of the server shows under its
  * field. Controls are the house ones in `components/ui/`.
+ *
+ * STU-L4b-2: the kit of a custom screen exports this file too. The record picker comes from
+ * `formPicker.ts`, which the kit build swaps. There a relation is read-only, and the form
+ * submits itself, because the sandbox of the frame blocks a native submission.
  */
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
@@ -26,9 +30,11 @@ import {
 } from "@/lib/studio/blocks";
 import { MAX_CODED_CHARS, MAX_QR_CHARS, ratingRange } from "@/lib/studio/fieldCheck";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
-import {
-  type PickTarget, type RelationTargets, draftIds, idsDraft, pickTarget, pickerOf,
-} from "@/lib/studio/relationPick";
+// The kit build of a custom screen swaps this module (`frameBuild.ts`, STU-L4b-2).
+import { NATIVE_SUBMIT, RELATIONS_READ_ONLY, pickTarget, pickerOf } from "@/components/studio/formPicker";
+import { draftIds, idsDraft } from "@/lib/studio/relationDraft";
+// Types only: the build erases them, so the frame bundle holds no part of the app picker.
+import type { PickTarget, RelationTargets } from "@/lib/studio/relationPick";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import {
   type Drafts, type LogicFormSpec, type LogicState, type StoredLinks, addRow, afterLogicSend, afterSend, blurProblem,
@@ -287,8 +293,27 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
   );
 }
 
+/**
+ * STU-L4b-2. A relation in the frame of a custom screen. No picker works there, and nobody
+ * types an id. So the form shows the name of each stored link as text, with no input and no
+ * button. A field with no stored link shows a dash. The element takes the focus, so a submit
+ * that fails on this field still moves there.
+ */
+function ReadOnlyRelation({ field, id, errorId, onBlur, links, names }: ControlProps) {
+  const stored = links?.stored ?? [];
+  const words = stored.map((rid) => relationText(field, rid, names)).join(", ") || "—";
+  return (
+    <div id={id} role="group" tabIndex={-1} onBlur={onBlur} data-linked-record="" data-read-only=""
+      aria-label={`${labelOf(field)}: ${words}`} aria-describedby={errorId}
+      className="cc-link min-w-0 break-words rounded-md bg-muted px-2 py-1.5 text-xs text-foreground">
+      {words}
+    </div>
+  );
+}
+
 function Control(props: ControlProps) {
   const { field, draft, id, errorId, onChange, onBlur, links, pick } = props;
+  if (RELATIONS_READ_ONLY && field.type === "relation") return <ReadOnlyRelation {...props} />;
   const target = pick ? pickTarget(field, pick.targets, pick.declared) : null;
   if (pick && target) return <PickedControl {...props} door={pick.door} target={target} />;
   const bad = errorId ? { "aria-invalid": true as const, "aria-describedby": errorId } : {};
@@ -481,7 +506,9 @@ function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, na
   const errorId = message ? errId : undefined;
   // A picked relation names its records and needs no hint (REL-R3, REL-R4b-2, REL-R4c-3). A named
   // link has no id to type. A field of many links that no picker serves says how to add one.
-  const hint = pick && pickTarget(f, pick.targets, pick.declared) ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
+  // A read-only relation (STU-L4b-2) has no box, so it takes no hint about an id.
+  const hint = (RELATIONS_READ_ONLY && f.type === "relation") || (pick && pickTarget(f, pick.targets, pick.declared))
+    ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
     : splitLinks(String(draft), linked.known).kept.length > 0 ? undefined : hintOf(f);
   const label = (
     <label htmlFor={id} className="block text-xs font-medium text-foreground">
@@ -508,13 +535,32 @@ function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, na
   );
 }
 
+/**
+ * The submit events of a `<form>`. With no native submit (STU-L4b-2), Enter in a box of the form
+ * submits, as the browser does it. A box in a portal, such as the search of a select, is not in
+ * the form element, so its Enter stays its own.
+ */
+function formEvents(onSubmit: () => void) {
+  return {
+    onSubmit: (e: { preventDefault: () => void }) => { e.preventDefault(); onSubmit(); },
+    onKeyDown: NATIVE_SUBMIT ? undefined : (e: KeyboardEvent<HTMLFormElement>) => {
+      if (e.key !== "Enter" || e.defaultPrevented || e.nativeEvent.isComposing) return;
+      const box = e.target;
+      if (!(box instanceof HTMLInputElement) || !e.currentTarget.contains(box)) return;
+      e.preventDefault();
+      onSubmit();
+    },
+  };
+}
+
 /** The submit button and the line beside it. Both forms draw it. */
-function SubmitRow({ submitLabel, submitting, status }: {
-  submitLabel: string; submitting: boolean; status?: { ok: boolean; text: string } | null;
+function SubmitRow({ submitLabel, submitting, status, onSubmit }: {
+  submitLabel: string; submitting: boolean; status?: { ok: boolean; text: string } | null; onSubmit: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <Button type="submit" variant="primary" size="md" loading={submitting}>{submitLabel}</Button>
+      <Button type={NATIVE_SUBMIT ? "submit" : "button"} onClick={NATIVE_SUBMIT ? undefined : onSubmit}
+        variant="primary" size="md" loading={submitting}>{submitLabel}</Button>
       {status && (
         <span role={status.ok ? "status" : "alert"}
           className={`text-xs ${status.ok ? "text-success" : "text-destructive"}`}>
@@ -531,8 +577,7 @@ export function FormView({
   links, names, pick, onDraft, onBlur, onSubmit,
 }: FormViewProps) {
   return (
-    <form noValidate aria-label={title ?? "Record form"} className="space-y-3"
-      onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+    <form noValidate aria-label={title ?? "Record form"} className="space-y-3" {...formEvents(onSubmit)}>
       {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
       {fields.map((f) => (
         <FieldRow key={f.key} field={f} draft={drafts[f.key]} id={controlId(formId, f.key)}
@@ -540,7 +585,7 @@ export function FormView({
           linked={f.type === "relation" ? links?.[f.key] : undefined} names={names} pick={pick}
           onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
       ))}
-      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} />
+      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} onSubmit={onSubmit} />
     </form>
   );
 }
@@ -679,8 +724,7 @@ export function LogicFormView({
 }: LogicFormViewProps) {
   const lines = spec.lines;
   return (
-    <form noValidate aria-label={title ?? "Form"} className="space-y-3"
-      onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+    <form noValidate aria-label={title ?? "Form"} className="space-y-3" {...formEvents(onSubmit)}>
       {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
       {shownFields(spec, state.drafts, state.drafts).map((f) => (
         <FieldRow key={f.key} field={f} draft={state.drafts[f.key]} id={controlId(formId, f.key)}
@@ -719,7 +763,7 @@ export function LogicFormView({
           </div>
         </fieldset>
       ) : null}
-      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} />
+      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} onSubmit={onSubmit} />
     </form>
   );
 }
