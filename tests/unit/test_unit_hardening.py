@@ -103,9 +103,20 @@ def _read(p: Path) -> str:
     return p.read_text(encoding="utf-8")
 
 
+#: A systemd assignment. systemd takes spaces around the first "=", so
+#: `User = root` is `User=root` (review P3 of PR 3821).
+_ASSIGN = re.compile(r"^([A-Za-z][A-Za-z0-9]*)\s*=\s*(.*)$")
+
+
+def _normal(ln: str) -> str:
+    m = _ASSIGN.match(ln)
+    return f"{m.group(1)}={m.group(2)}" if m else ln
+
+
 def _conf_lines(p: Path) -> list[str]:
+    """The lines that systemd reads, with no spaces around the first "="."""
     return [
-        ln.strip() for ln in _read(p).splitlines()
+        _normal(ln.strip()) for ln in _read(p).splitlines()
         if ln.strip() and not ln.strip().startswith(("#", ";"))
     ]
 
@@ -523,7 +534,7 @@ NNP_EXEMPT = {
 def _acb_units() -> list[Path]:
     return [
         u for u in sorted(UNITS.glob("*.service"))
-        if "User=acb" in [ln.strip() for ln in _read(u).splitlines()]
+        if "User=acb" in _conf_lines(u)
     ]
 
 
@@ -557,7 +568,7 @@ def test_every_dynamic_user_unit_has_no_new_privileges() -> None:
     """A DynamicUser unit is not a User=acb unit, so the scan above skips it.
     This one lists them, and each needs NoNewPrivileges=yes too."""
     units = [u for u in sorted(UNITS.glob("*.service"))
-             if "DynamicUser=yes" in [ln.strip() for ln in _read(u).splitlines()]]
+             if "DynamicUser=yes" in _conf_lines(u)]
     assert {u.name for u in units} >= {f"{n}.service" for n in DYNAMIC_USER_UNITS}
     for u in units:
         assert _last_value(u, "NoNewPrivileges") == "yes", u.name
@@ -1100,6 +1111,60 @@ def test_the_broker_unit_has_no_drop_in_dir() -> None:
     whole unit. A drop-in dir needs its own fence first."""
     assert not (UNITS / f"{BROKER_UNIT.name}.d").exists()
     assert not [p for p in UNITS.rglob("acb-sandbox-broker.service.d") if p.is_dir()]
+
+
+#: Each key that the broker unit uses today. A new key is a reviewed change
+#: of this list (review P3 of PR 3821). So `ExecStartPre=`, `SupplementaryGroups=`
+#: and `PermissionsStartOnly=` cannot come in unseen.
+BROKER_KEYS = frozenset({
+    "Description", "ConditionPathExists", "After", "Wants",
+    "Type", "User", "Group", "UMask", "RuntimeDirectory", "RuntimeDirectoryMode",
+    "StateDirectory", "StateDirectoryMode", "WorkingDirectory", "Environment",
+    "EnvironmentFile", "UnsetEnvironment", "ExecStart", "Restart", "RestartSec",
+    "NoNewPrivileges", "PrivateTmp", "ProtectSystem", "ProtectHome",
+    "BindReadOnlyPaths", "BindPaths", "InaccessiblePaths", "ProtectProc",
+    "RestrictSUIDSGID", "CapabilityBoundingSet", "AmbientCapabilities",
+    "LockPersonality", "ProtectKernelTunables", "ProtectKernelModules",
+    "ProtectKernelLogs", "ProtectControlGroups", "ProtectClock", "ProtectHostname",
+    "RestrictRealtime", "WantedBy",
+})
+
+
+def _broker_assignments() -> list[tuple[str, str, str]]:
+    """Each (file, key, value) of the broker unit and of each of its drop-ins."""
+    files = [BROKER_UNIT, *sorted((UNITS / f"{BROKER_UNIT.name}.d").glob("*.conf"))]
+    out = []
+    for f in files:
+        for ln in _conf_lines(f):
+            if "=" in ln and not ln.startswith("["):
+                key, value = ln.split("=", 1)
+                out.append((f.name, key, value))
+    return out
+
+
+def test_the_broker_unit_uses_only_the_allowed_keys() -> None:
+    extra = sorted({f"{f}: {k}" for f, k, _ in _broker_assignments() if k not in BROKER_KEYS})
+    assert not extra, f"the broker unit uses keys outside BROKER_KEYS: {extra}"
+
+
+def test_no_broker_exec_line_has_a_prefix() -> None:
+    """A "+" runs the line as root with no sandbox, and "!" or "!!" drops the
+    user. The spec ExecStart has no prefix, so each Exec value starts with "/"."""
+    bad = [f"{f}: {k}={v}" for f, k, v in _broker_assignments()
+           if k.startswith("Exec") and not v.startswith("/")]
+    assert not bad, f"a broker Exec line has a prefix: {bad}"
+
+
+def test_the_broker_unit_has_no_supplementary_group() -> None:
+    """The user gets docker from sysusers.d. The unit adds no group."""
+    bad = [f"{f}: {k}={v}" for f, k, v in _broker_assignments() if k == "SupplementaryGroups"]
+    assert not bad, f"the broker unit adds a group: {bad}"
+
+
+def test_no_broker_unset_line_is_empty() -> None:
+    """An empty `UnsetEnvironment=` resets the list, so the loader names stay."""
+    bad = [f for f, k, v in _broker_assignments() if k == "UnsetEnvironment" and not v.strip()]
+    assert not bad, f"an empty UnsetEnvironment= resets the list in {bad}"
 
 
 def test_the_broker_unit_gets_the_bh2_set_but_keeps_the_docker_socket() -> None:

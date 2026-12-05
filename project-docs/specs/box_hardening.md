@@ -1330,6 +1330,10 @@ PrivateTmp=no
    - `scripts/bh2_rollback.sh on` installs it as `90-bh2-off.conf`. It
      writes the date "now + 72 h" into `/etc/acb/bh2-rollback-ack`, then
      reloads and restarts the gateway.
+   - When the BH-3c broker runs, stop the broker too, before `on`:
+     `sudo systemctl disable --now acb-sandbox-broker`. A gateway with no
+     BH-2 can write the venv, and the broker runs that code with the
+     docker-remote key.
    - `vps_apply.sh` honours the file only until that date. On every run
      while it is there, the script prints `WARN BH-2 rolled back`.
    - **The watchdog WARN (B3).** `health-watchdog.sh` runs
@@ -2293,8 +2297,11 @@ were read in the code on 2026-12-04.
   broker file.
 - The owner writes each name of the broker into that file (runbook step 5).
   A sandbox setting that both processes read is in both files. A broker
-  value that is narrower than the gateway value refuses the run, so a drift
-  fails closed. The broker reads no database value: with no `DATABASE_URL`
+  value that is narrower than the gateway value refuses the run, so that
+  drift fails closed. A broker value that is wider than the gateway value
+  does not fail. Only the checks of the gateway hold it: the
+  `tools_enabled` call in `user_tool_build.py` and `compute_enabled_for` in
+  `compute_run.py`. The broker reads no database value: with no `DATABASE_URL`
   the `acb_llm` import logs `model_config.load_failed` once, and the broker
   goes on with the default tiers. It runs no model.
 - `PATH` comes on the command line, through `/usr/bin/env`, so no env file
@@ -2356,9 +2363,13 @@ a sudo user. Steps 2 to 4 read no secret into the chat.
      `/var/lib/acb-sandbox/.ssh/known_hosts` (owner `acb-sandbox`, mode 0644).
    - For `tcp://`, copy the cert dir to `/var/lib/acb-sandbox/docker-certs`.
      Make it owner `acb-sandbox`, group `acb`, mode 0700, and `key.pem` 0600.
-5. Write the broker env file with `sudoedit /etc/acb/sandbox-broker.env`.
-   Keep it root:root 0600. Do not copy the whole `.env` into it. Write only
-   the names below.
+5. Write the broker env file. `sudoedit` does not make `/etc/acb`, and it
+   makes a new file with mode 0644. So do these three commands:
+   `sudo install -d -m 0700 -o root -g root /etc/acb`, then
+   `sudoedit /etc/acb/sandbox-broker.env`, then
+   `sudo chmod 0600 /etc/acb/sandbox-broker.env`.
+   `sudo stat -c '%a %U' /etc/acb/sandbox-broker.env` must print `600 root`.
+   Do not copy the whole `.env` into the file. Write only the names below.
    - Always: `ACB_ENV=prod`, `SANDBOX_BACKEND=docker-remote`,
      `SANDBOX_DOCKER_HOST=<the value from .env>`,
      `SANDBOX_STATE_DIR=/var/lib/acb-sandbox/state`,
@@ -2368,7 +2379,8 @@ a sudo user. Steps 2 to 4 read no secret into the chat.
    - Copy each of these names that `.env` sets, with the same value:
      `MAF_CODING_SCOPE`, `COMPUTE_RUN_ORGS`, `USER_TOOL_DISABLED_ORGS`,
      `SELF_SERVE_SIGNUP_ENABLED`, `SANDBOX_RUNTIME`, `SANDBOX_IMAGE`,
-     `LOG_LEVEL`.
+     `LOG_LEVEL`, `CUSTOM_APPS_ROOT`. Only `app_builder` reads
+     `CUSTOM_APPS_ROOT`. Today `app_builder` fails closed in socket mode.
    - Copy each name of these groups that `.env` sets. A name that `.env`
      does not set keeps its default.
      The caps: `SANDBOX_MAX_TOTAL`, `SANDBOX_MAX_PER_ORG`, `COMPUTE_MAX_TOTAL`,
@@ -2408,13 +2420,27 @@ a sudo user. Steps 2 to 4 read no secret into the chat.
    Each start also logs `sandbox_broker.run_data_sweep_failed`. The startup
    sweep cannot remove `.run-data`, because it is the bind mount. This line
    is harmless, and the broker goes on.
-8. Take the key away from the gateway. Find the key file of the gateway:
-   `sudo -u acb ssh -G <user>@<sandbox box> | grep '^identityfile'`.
-   Remove the line of that key from `authorized_keys` on the sandbox box.
-   Then delete each listed file under `/home/acb/.ssh` that exists, and its
-   `.pub`. For `tcp://`, delete the old cert dir of the gateway, which is
-   the old value of `SANDBOX_DOCKER_CERT_PATH` in `.env`. Then
-   `sudo -u acb ssh -o BatchMode=yes <user>@<sandbox box> true` must fail.
+8. Take the key away from the gateway. ⚠️ `acb` also holds the GitHub
+   deploy key of the box, and `vps_pull.sh` needs it for each release.
+   So delete only the ONE key that the sandbox box takes.
+   - Find that key:
+     `sudo -u acb ssh -v -o BatchMode=yes <user>@<sandbox box> true 2>&1 | grep -E 'Offering public key|Server accepts key'`.
+     The file on the `Server accepts key` line is the sandbox key.
+   - Check it. `ssh-keygen -lf <that file>.pub` must print the same
+     fingerprint as its line in `authorized_keys` on the sandbox box.
+   - Find the GitHub key the same way:
+     `sudo -u acb ssh -v -T git@github.com 2>&1 | grep 'Server accepts key'`.
+     If it names the same file as the sandbox key, do NOT delete it.
+     Stop and ask, because the box then has one key for both jobs.
+   - Remove the line of the sandbox key from `authorized_keys` on the
+     sandbox box. Then delete only that file and its `.pub`.
+   - For `tcp://`, delete the old cert dir of the gateway. It is the old
+     value of `SANDBOX_DOCKER_CERT_PATH` in `.env`.
+   - `sudo -u acb ssh -o BatchMode=yes <user>@<sandbox box> true` must fail.
+   - The release pull must still work.
+     `sudo -u acb git -C /opt/acb/app fetch --dry-run origin` must pass.
+     If it fails, the deploy key is gone, and each release ships nothing.
+     Put the key back before you go on.
 9. Run the acceptance checks below:
    - Acceptance 1:
      `ps -o user,supgid -p $(systemctl show -p MainPID --value acb-gateway)`
@@ -2436,8 +2462,10 @@ a sudo user. Steps 2 to 4 read no secret into the chat.
 
 **BH-3c rollback.**
 
-- Soft. Remove `SANDBOX_BROKER_SOCKET` from `.env`, restart the gateway,
-  and run `sudo systemctl disable --now acb-sandbox-broker`. The sandbox is
+- Soft. First run `sudo systemctl disable --now acb-sandbox-broker`. Then
+  remove `SANDBOX_BROKER_SOCKET` from `.env`, and restart the gateway. This
+  order matters. A gateway with the in-process broker deletes `.run-data`
+  at start, and a live broker lease can still use it. The sandbox is
   then down, as today, because the gateway has no key. To use the compute
   waiver of `agent_sandbox.md` §4.6 again, the owner gives the key back to
   the gateway. The next gateway restart deletes `.run-data`. So before a
