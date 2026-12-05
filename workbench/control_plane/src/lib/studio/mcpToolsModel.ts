@@ -77,6 +77,16 @@ export const WHY_TOO_LARGE =
   "This tool has more text than the page can show. You cannot approve it.";
 export const WHY_NO_INPUT_SCHEMA =
   "This tool has no input schema, so the page cannot show what it takes. You cannot approve it.";
+/** A schema box shows about this many lines. A longer schema scrolls, so a note names the count. */
+export const SCHEMA_LINES_SHOWN = 16;
+/** The note under a schema box that scrolls. Hidden scroll bars give no other cue. */
+export const scrollNote = (lines: number): string => `${lines} lines. Scroll in the box to read all of them.`;
+/** The line count of a schema text when it is over the box, else null. */
+export const schemaOverflow = (text: string | null): number | null => {
+  if (text === null) return null;
+  const n = text.split("\n").length;
+  return n > SCHEMA_LINES_SHOWN ? n : null;
+};
 export const NO_OUTPUT_SCHEMA = "The tool has no output schema.";
 export const NO_INPUT_SCHEMA = "The tool has no input schema.";
 export const NO_TITLE = "The tool has no title.";

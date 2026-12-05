@@ -19,7 +19,7 @@ import { PageHeader } from "@/components/PageHeader";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import {
-  CHANGED_UNDER, SHOW_NEW, WAIT_TO_APPROVE, clip, descriptionNotes, hintWords, shownDescription, stateWords, whyNotApprovable, NO_INPUT_SCHEMA, NO_OUTPUT_SCHEMA, NO_TITLE, type McpTool,
+  CHANGED_UNDER, SHOW_NEW, WAIT_TO_APPROVE, clip, descriptionNotes, hintWords, shownDescription, stateWords, whyNotApprovable, NO_INPUT_SCHEMA, NO_OUTPUT_SCHEMA, NO_TITLE, schemaOverflow, scrollNote, type McpTool,
 } from "@/lib/studio/mcpToolsModel";
 
 export function ToolDetail({ tool, mayApprove, changed, waiting, onApprove, onShowNew }: {
@@ -53,7 +53,7 @@ export function ToolDetail({ tool, mayApprove, changed, waiting, onApprove, onSh
       ))}
       <div className="flex flex-col gap-1">
         <h3 className="text-xs font-bold text-foreground">The title</h3>
-        <p dir="ltr" className="break-words text-xs text-foreground [unicode-bidi:isolate]">{tool.title ?? NO_TITLE}</p>
+        <p dir="ltr" className="whitespace-pre-wrap break-words text-xs text-foreground [unicode-bidi:isolate]">{tool.title ? tool.title : NO_TITLE}</p>
       </div>
       <div className="flex flex-col gap-1">
         <h3 className="text-xs font-bold text-foreground">The text of the tool</h3>
@@ -76,6 +76,7 @@ export function ToolDetail({ tool, mayApprove, changed, waiting, onApprove, onSh
 
 /** One schema as pretty JSON, plain text. It scrolls inside a bounded box, so 32 KB never pushes Approve out of reach. */
 function Schema({ heading, text, none }: { heading: string; text: string | null; none: string }) {
+  const lines = schemaOverflow(text);
   return (
     <div className="flex flex-col gap-1">
       <h3 className="text-xs font-bold text-foreground">{heading}</h3>
@@ -86,6 +87,7 @@ function Schema({ heading, text, none }: { heading: string; text: string | null;
           {text}
         </pre>
       )}
+      {lines !== null ? <p className="text-xs text-muted-foreground">{scrollNote(lines)}</p> : null}
     </div>
   );
 }

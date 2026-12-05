@@ -7,12 +7,13 @@
 //  - draw Approve while `changed`           -> "withdraws Approve when the text changed" fails.
 //  - drop whyNotApprovable from canApprove       -> the three "draws no Approve" tests fail.
 //  - give the schema box no max height           -> "a schema scrolls inside a bounded box" fails.
+//  - drop schemaOverflow note                    -> "a long schema shows the line count note" fails.
 //  - ignore `waiting`                       -> "turns Approve off while the page reads" fails.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { CHANGED_UNDER, COVERS_NOTE, MAX_DESCRIPTION_CHARS, WHY_HIDDEN, WHY_NO_INPUT_SCHEMA, WHY_TOO_LARGE, SHOW_NEW, WAIT_TO_APPROVE, mcpTools } from "@/lib/studio/mcpToolsModel";
+import { CHANGED_UNDER, COVERS_NOTE, MAX_DESCRIPTION_CHARS, WHY_HIDDEN, WHY_NO_INPUT_SCHEMA, WHY_TOO_LARGE, scrollNote, SHOW_NEW, WAIT_TO_APPROVE, mcpTools } from "@/lib/studio/mcpToolsModel";
 
 import { ToolDetail } from "./ToolDetail";
 
@@ -89,6 +90,19 @@ describe("ToolDetail", () => {
     const html = draw("x", true, {}, { too_large: true });
     expect(html).not.toContain(">Approve</button>");
     expect(html).toContain(WHY_TOO_LARGE);
+  });
+  it("a long schema shows the line count note, and a short one shows none", () => {
+    const props: Record<string, unknown> = {};
+    for (let i = 0; i < 30; i++) props[`p${i}`] = { type: "string" };
+    const schema = { type: "object", properties: props };
+    const n = JSON.stringify(schema, null, 2).split("\n").length;
+    expect(draw("x", true, {}, { input_schema: schema })).toContain(scrollNote(n));
+    expect(draw("x")).not.toContain("Scroll in the box");
+  });
+  it("the title keeps its white space, and an empty title reads as no title", () => {
+    expect(draw("x", true, {}, { tool_title: "a  b" })).toMatch(/whitespace-pre-wrap[^>]*>a  b</);
+    expect(draw("x", true, {}, { tool_title: "" })).toContain("The tool has no title.");
+    expect(draw("x", true, {}, { tool_title: null })).toContain("The tool has no title.");
   });
   it("draws markup as text", () => {
     expect(draw('<img src=x onerror="a">')).toContain("&lt;img src=x");
