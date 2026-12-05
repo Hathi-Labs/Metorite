@@ -25,11 +25,15 @@ import * as AppIcon from "@/components/Icon";
 import * as AppTabs from "@/components/Tabs";
 import * as AppBlockState from "@/components/studio/StudioBlockState";
 import * as AppDetail from "@/components/studio/StudioDetail";
+import * as AppForm from "@/components/studio/StudioForm";
+import * as AppBoard from "@/components/studio/StudioBoard";
+import * as AppTable from "@/components/studio/StudioTable";
 import * as AppStat from "@/components/studio/StudioStat";
 import * as AppButton from "@/components/ui/Button";
 import * as AppCheckbox from "@/components/ui/Checkbox";
 import * as AppInput from "@/components/ui/Input";
 import * as AppToast from "@/components/ui/Toast";
+import { arrowFor } from "@/components/ui/SelectButton";
 import { ENTITY_ICONS } from "@/components/ui/EntityPill";
 
 import { FRAME_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
@@ -44,6 +48,8 @@ import {
   KIT_ICON_SHIM,
   KIT_LINK_SHIM,
   KIT_MARKDOWN_SHIM,
+  KIT_PICKER_SHIM,
+  KIT_WRITES_SHIM,
   frameAliasCss,
   frameMarkup,
   refusedIn,
@@ -125,6 +131,9 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.StudioStat).toBe(AppStat.StudioStat);
     expect(blocks.StudioBlockState).toBe(AppBlockState.default);
     expect(blocks.StudioDetail).toBe(AppDetail.default);
+    expect(blocks.StudioForm).toBe(AppForm.default);
+    expect(blocks.StudioTable).toBe(AppTable.default);
+    expect(blocks.StudioBoard).toBe(AppBoard.default);
     expect(blocks.Tabs).toBe(AppTabs.default);
     expect(blocks.Button).toBe(AppButton.default);
     expect(blocks.Icon).toBe(AppIcon.default);
@@ -133,8 +142,8 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.Checkbox).toBe(AppCheckbox.default);
     expect(blocks.useToast).toBe(AppToast.useToast);
     expect(Object.keys(blocks).sort()).toEqual([
-      "Button", "Checkbox", "Icon", "Input", "StudioBlockState", "StudioDetail", "StudioStat", "Tabs", "Textarea",
-      "useToast",
+      "Button", "Checkbox", "Icon", "Input", "StudioBlockState", "StudioBoard", "StudioDetail", "StudioForm",
+      "StudioStat", "StudioTable", "Tabs", "Textarea", "useToast",
     ]);
   });
 });
@@ -147,6 +156,11 @@ describe("2. the kit closure stays inside the frame", () => {
       "src/components/studio/StudioStat.tsx",
       "src/components/studio/StudioBlockState.tsx",
       "src/components/studio/StudioDetail.tsx",
+      "src/components/studio/StudioForm.tsx",
+      KIT_PICKER_SHIM,
+      "src/components/studio/StudioTable.tsx",
+      "src/components/studio/StudioBoard.tsx",
+      KIT_WRITES_SHIM,
       "src/components/Tabs.tsx",
       "src/components/ui/Button.tsx",
       "src/components/ui/Input.tsx",
@@ -232,6 +246,8 @@ describe("6. tsc emits declaration files for the entry", () => {
       "StudioStat", "StudioBlockState", "Tabs", "Button", "Icon", "StudioDataDoor",
       "Input", "Textarea", "Checkbox", "useToast", "ToastApi",
       "StudioDetail", "StudioDetailProps", "FieldSpec",
+      "StudioForm", "StudioFormProps",
+      "StudioTable", "StudioTableProps", "StudioBoard", "StudioBoardProps",
     ]) {
       expect(dts?.[1]).toContain(name);
     }
@@ -347,9 +363,11 @@ describe("S1: the code of a screen crosses as JSON text", () => {
 /**
  * Files of the closure whose icon names no kit block draws. `statusAccent.ts`
  * holds the glyphs of a task status and a pull request for `TaskMeta`, and the
- * kit reads only its hues.
+ * kit reads only its hues. `taskCard.ts` holds the glyphs of the chips of a task
+ * card. Only the chip row of `TaskMeta` draws them, and the kit takes only
+ * `ParentCrumb` from that file (through `TaskCardShell`).
  */
-const ICON_TABLES_NOT_DRAWN = new Set(["src/lib/statusAccent.ts"]);
+const ICON_TABLES_NOT_DRAWN = new Set(["src/lib/statusAccent.ts", "src/lib/taskCard.ts"]);
 
 /** The icon names that the files of the kit closure draw by themselves. */
 function kitIconLiterals(files: readonly string[]): Set<string> {
@@ -380,6 +398,12 @@ describe("the runtime asset of a screen (L1a D3)", () => {
     expect(inputs).toContain(KIT_LINK_SHIM);
     expect(inputs).toContain(KIT_MARKDOWN_SHIM);
     expect(inputs).toContain("src/components/studio/StudioDetail.tsx");
+    expect(inputs).toContain("src/components/studio/StudioForm.tsx");
+    expect(inputs).toContain(KIT_PICKER_SHIM);
+    expect(inputs).toContain("src/components/studio/StudioTable.tsx");
+    expect(inputs).toContain("src/components/studio/StudioBoard.tsx");
+    expect(inputs).toContain(KIT_WRITES_SHIM);
+    expect(inputs).not.toContain("src/components/studio/gridWrites.ts");
     expect(inputs).toContain("src/lib/studio/screenRuntime.ts");
     expect(inputs.some((p) => p.includes("lucide-react"))).toBe(false);
     expect(inputs).not.toContain("src/lib/icons.tsx");
@@ -409,7 +433,15 @@ describe("the runtime asset of a screen (L1a D3)", () => {
     // `StudioDetail` draws tag and person pills. `EntityPill` names their icons in
     // a table by kind, which the scan does not read. An agent is a kind of person.
     const pills = [ENTITY_ICONS.tag, ENTITY_ICONS.agent] as string[];
-    expect([...new Set([...literal, ...pills])].sort()).toEqual([...KIT_ICON_NAMES].sort());
+    // A select of `StudioForm` picks its arrow with `arrowFor`, which the scan does not read.
+    const arrows = [arrowFor("", ""), arrowFor("a", "")];
+    // The grid of `StudioTable` names two icons as kebab text (`<TemplateHead icon=` and
+    // `<TIcon name=`), which the scan does not read.
+    const grid = readFileSync(path.join(ROOT, "src/components/genui/DataGrid.tsx"), "utf8");
+    const templated = [...grid.matchAll(/<(?:TemplateHead icon|TIcon name)="([a-z0-9-]+)"/g)]
+      .map((m) => m[1].replace(/(^|-)([a-z0-9])/g, (_, _dash, c: string) => c.toUpperCase()));
+    expect(templated).toEqual(["Table2", "ArrowRight"]);
+    expect([...new Set([...literal, ...pills, ...arrows, ...templated])].sort()).toEqual([...KIT_ICON_NAMES].sort());
   }, 60_000);
 });
 

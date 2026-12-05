@@ -11,19 +11,27 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   form_not_live: "This form is a draft. Publish it first.",
   duplicate_mapping: "Two fields save to the same CRM field. Change one of them.",
   required_unmapped: "A required CRM field has no required form field. Add one, or mark the field Required. Then publish.",
-  target_not_ready: "You cannot publish a Deal form yet. It stays a draft.",
+  target_not_ready: "This kind of form cannot go live yet. It stays a draft.",
   mirror_mode_create: "Your CRM is synced from Zoho, so it takes no new form or change.",
   invalid_field_spec: "A field is not valid. Check its label, type and choices.",
   unknown_target: "This kind of record is not available for forms. Pick another one.",
   unknown_field_key: "A field saves to a CRM field that no longer exists. Pick another CRM field.",
   pipeline_not_found: "The pipeline of this form is gone. Pick another pipeline.",
   stage_not_in_pipeline: "The stage does not belong to the pipeline. Pick the stage again.",
+  stage_closed: "The stage is won or lost. Pick an open stage, then publish.",
   bad_origin: "A website address is not valid. Use an https:// address with no path and no *.",
   bad_redirect: "The web page after sending is not valid. Use an https:// address.",
   owner_not_member: "An owner is no longer a member. Pick another owner.",
+  privacy_contact_required:
+    "This form needs a privacy contact email. Enter one in Privacy contact email, under Consent and limits, and save.",
+  bad_status: "The list cannot show that status. Reload the page.",
+  bad_cursor: "The next page of the list did not load. Reload the page.",
   forms_host_missing: "Forms have no public address yet. Ask your admin to set one.",
   unknown_tag: "This form has no such source tag.",
 };
+
+/** The 422 that points the editor to the privacy contact field (S4 build notes, B4). */
+export const PRIVACY_CODE = "privacy_contact_required";
 
 export const FORM_GONE = "This form does not exist any more.";
 

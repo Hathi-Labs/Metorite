@@ -7,6 +7,7 @@
 **Task 4939 (CRM-M10 S6, built 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS`).** It serves `/f/embed.js`, the resize of the hosted page, `GET /crm/forms/{id}/embed` and `GET /crm/forms/{id}/qr.svg`. The Embed tab shows the codes again, with "Make new code". See "S6 build notes" under CRM-M10.
 
 **Task 4942 (CRM-M10 S9, built, dark behind `CRM_FORMS_ORGS`).** The builder now speaks the CRM-M10 contract. S2 (task 4936) serves its member routes. A browser walk on the local stack passed on 2026-12-04. The server preview waits for S3, and the embed code and QR code wait for S6.
+**Task 5201 (CRM-M10 S9b, built, in review, no migration, dark behind `CRM_FORMS_ORGS`).** The builder now handles 422 `privacy_contact_required` and shows `consent_wording`. It is client only. The builder does not yet call the server preview of S3.
 
 **Task 3953 (2026-11-25, in review, no migration, no flag).** It built the field rules of CRM-M2f and the mapping plans of CRM-M2i. The chat reads the Field map and the plan, one page at a time. It makes, approves, rejects, drafts and restores on one card.
 
@@ -922,7 +923,7 @@ The honeypot stays first, so a bot hit still gets the thank-you. The fill time c
 
 - A live form with no `privacy_contact` shows the paused page with status 200. Its submit gives the flat 404.
 - The server never uses the address of a member in place of the contact.
-- S9 (task 4942) must add the `privacy_contact` field to the builder. Until then an admin sets it through the API.
+- The builder of S9 (task 4942) has the `privacy_contact` field. Task 5201 (S9b) adds the words for this refusal and the wording view. See "The builder (UI)".
 
 **B5. The page.** The notice shows on each live form and on `/preview`. It does not show on a closed or a paused page.
 
@@ -1040,6 +1041,71 @@ The encoded context has a byte bound, so it cannot push a long form past the 16 
 
 **Verification.** `tests/unit/test_crm_form_embed.py` (new, in `tests/fences.json`), `test_public_door.py`, `test_public_door_r8.py`, `test_crm_forms.py`, `test_crm_forms_r8.py`, `test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_default_deny_auth.py`, `test_crm_ui_actions.py`, `test_chat_parity.py`, `test_forms_host.py` and `test_doc_names_resolve.py`. Also the `tests/unit/*_scan.py` files, `scripts/sort_fence_lists.py --check`, and vitest for `src/app/crm` and `src/lib`. The R8 suites must not skip.
 
+#### S7 build notes (task 4940, 2026-12-05)
+
+These rules close the open points of slice S7, the Deal target. They win over the text above where they differ. S7 adds no migration and no flag. It ships dark behind `CRM_FORMS_ORGS`.
+
+**Scope of S7.** The `create` of the `deal` target, in the new module `routes/crm/form_deal.py`. The publish checks of a deal form. The words of the new code in the builder. S7 does not call `create_record`, because that function opens its own session.
+
+**B1. The form row.** `public_form._FORM_COLUMNS` reads `deal_pipeline_id` and `deal_stage_id`. `SubmitContext` carries both.
+
+**B2. Publish of a deal form.** Publish, resume and a PATCH of a live or paused deal form need a pipeline and a stage.
+
+- No pipeline, or a pipeline that is not in the org, gives 422 `pipeline_not_found`.
+- No stage, or a stage of another pipeline, gives 422 `stage_not_in_pipeline`.
+- A stage of the type `won` or `lost` gives 422 `stage_closed`. The builder shows words for it.
+- A draft save keeps the S2 checks only.
+
+**B3. The publish rule of a deal.** `name_keys` of `DEAL` is `contact.email`, `contact.phone` and `contact.mobile`. A deal form needs a required form field mapped to one of them. `contact.first_name` stays a required field of the target.
+
+**B4. A stage or a pipeline that is gone at post time.** A post is never lost.
+
+- A stage that is gone or closed: the deal starts in the start stage of the form's pipeline.
+- A pipeline that is gone: the deal starts in the start stage of the default deal pipeline.
+- Each of these gives the outcome `needs_fix`.
+
+**B5. The rule of a live form.** The PATCH rule `form_live` stays. So an admin cannot change the stage of a live form. When B4 applies, the first task names the missing stage and tells the owner to make a copy of the form.
+
+**B6. The contact and the company.**
+
+- The contact locks are the locks of the lead target: the email key, then the phone key. So a lead post and a deal post for one person run one after the other.
+- The match is the email first, then the phone key, on contacts only, newest first.
+- A matched contact never changes. A lead is never converted or changed, and `deals.lead_id` stays empty. When an open lead matches the person, the task body names it.
+- The company is the one with the same `lower(btrim(name))`, oldest first. An advisory lock on the org and the name keeps two posts from making two companies.
+- With no company text, the deal takes the company of the matched contact, or none.
+- `core.link_deal_contact(is_primary=True)` links the contact to the deal.
+
+**B7. A duplicate.** For a matched contact, `recent("deal", d)` runs over each deal linked to the contact. A hit is `duplicate`, and the post writes nothing.
+
+Else a new deal goes in, with `record_kind` `deal`. The outcome is `linked` when the contact existed, `created` when it is new, or `needs_fix` (B4 or a broken mapping).
+
+**B8. The owner and the first task.**
+
+- `form_lead.add_activity` takes `deal` as a record kind. There is one helper.
+- The deal owner comes from the form rule. A round robin moves once for each new deal.
+- A matched contact keeps its owner. A new contact and a new company take the deal owner.
+- The first task goes on the deal, due today at 00:00 UTC, with the summary as its body.
+
+**B9. The values.**
+
+- The deal name is `deal.name`, else the company name, else the contact name, else the phone or the email.
+- The win chance is `entry_probability()` of the stage in the pipeline.
+- The source of each new record is `form`.
+- The currency is `currency.DEFAULT_CURRENCY`, because the app holds no org currency.
+- `custom_for_create(system=True)` runs for the deal, the contact and the company.
+
+**B10. A failed write.** The full write runs in a savepoint. When it fails, a minimal write runs in a new savepoint. It writes the contact, the deal and the task. The deal holds every answer in `description`, at most 8000 letters.
+
+The minimal write makes no company, and its outcome is `needs_fix`. When that fails too, the pipeline stores `failed`, as for a lead. S7 builds no retry job.
+
+**Tenancy (R5).** Each statement runs in the session of the door, bound to the org of the token row. No body key names an org. The thank-you bytes are the same for each outcome. A Mirror org keeps the flat 404. The consent rows and the event `crm.form.submitted` carry `record_kind` `deal`.
+
+**Done when (S7).** Done-when 12 holds. A post that is not a duplicate makes one deal. A second post of the same person reuses the contact. Two posts at the same time make one contact and one company. Company B matches nothing under the app role.
+
+**Demo of S7.** On the local stack, an admin publishes a deal form. A visitor posts it, and the deal shows in the chosen stage with its contact, its company and its task.
+
+**Verification.** `tests/unit/test_crm_public_form_deal.py` (new, R8, in `tests/fences.json`), `test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_crm_forms.py`, `test_crm_forms_r8.py`, `test_crm_consent.py`, `test_crm_consent_r8.py`, `test_core_app_events.py`, `test_crm_ui_actions.py`, `test_chat_parity.py`, `test_db_engine_seam.py`, `test_tenant_coverage.py` and `test_doc_names_resolve.py`. Also the `tests/unit/*_scan.py` files, `scripts/sort_fence_lists.py --check`, and vitest for `src/app/crm`. The R8 suites must not skip.
+
 **Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
 
 **Slice ladder (D211).** Each slice ships dark behind `CRM_FORMS_ORGS` (read in `routes/crm/flags.py`). Each slice has one task under task 4933. The slice tasks are in the table.
@@ -1053,9 +1119,9 @@ The encoded context has a byte bound, so it cannot push a long form past the 16 
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). MERGED 2026-12-05 (PR #3680), migration 622 |
 | S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG (see S6 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
-| S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline |
+| S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline (see S7 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |
-| S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it |
+| S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it. S9b (task 5201) adds the privacy contact refusal and the consent wording view, built, in review |
 | S10. Chat tools | 4943 | 3 | STANDARD | One tool for each route. It clears the chat debt in `test_chat_parity.py` |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
 | S12. Studio target | 5010 | later | HIGH | A manifest target with one action, after S7 |
@@ -1074,7 +1140,7 @@ The encoded context has a byte bound, so it cannot push a long form past the 16 
 9. A Mirror org gives 409 on a form write. The flag off gives 404.
 10. A second org reads no form (R8). A non-admin publish gives 403.
 11. The script embed stores `page_url`, `referrer` and five utm keys. A parent origin that is not on the list gets no resize message.
-12. The Deal target makes one contact, at most one company and one deal in the chosen stage. A second post reuses the contact. A stage of another pipeline gives 422 at save time.
+12. The Deal target makes one contact, at most one company and one deal in the chosen stage. "One deal" means one deal for each post that is not a duplicate. A second post reuses the contact. A stage of another pipeline gives 422 at save time.
 
 **Fence.** `tests/unit/test_public_door.py` and `tests/unit/test_public_door_r8.py` (S1), `tests/unit/test_crm_forms.py` and `tests/unit/test_crm_forms_r8.py` (S2), `tests/unit/test_crm_public_form.py` and `tests/unit/test_crm_public_form_r8.py` (S3), `tests/unit/test_crm_form_embed.py` (S6), `tests/unit/test_crm_public_form_deal.py` (S7). All are planned. The R8 suites use a second org and a forged token.
 
@@ -1112,15 +1178,17 @@ Tasks 4934 and 4942 built the Forms section of the CRM. It is client only and da
 5. Where the form may show up. Chips of https origins. A typed host becomes `https://<host>`. A path is dropped. The editor refuses `http` and `*`. An empty list means any website, and the editor warns.
 6. Source tags. Chips of 1 to 40 small letters, digits, `_` and `-`. A tag starts with a letter or a digit.
 7. After the visitor sends it. A message of 300 letters at most, or an `https://` address of 500 letters at most.
-8. Consent and limits. The marketing box switch (on by default), the daily cap (500 by default, 1 to 10000) and the privacy contact email.
+8. Consent and limits. The marketing box switch (on by default), the daily cap (500 by default, 1 to 10000) and the privacy contact email. The field says that publish needs it.
+
+**The consent wording view** (task 5201). When the `Form` object has `consent_wording`, section 8 shows its version, note, notice and box. The box text shows only with the switch on and an Email field (S4 build notes, B5). A null notice gets a line that asks for a privacy contact. A new form that has no save shows no wording.
 
 The editor keeps `lead_pipeline_id`, `campaign_id` and `closes_at` as the server sent them, and has no control for them. A closes-on date is CRM-M10-UX-3.
 
 **Rules the editor enforces** (`lib/forms/editorState.ts`). A form has at least one field, and every field has a label. A Lead needs a mapped name, email or phone. A Deal needs a mapped contact name or email. Two fields may not save to one CRM field. A required CRM field that a form field saves to needs a required form field. A mapping fits the type and the target. A change of type or target clears a mapping that no longer fits. The check of a required CRM field with no form field (FX-1) is not built.
 
-**Refusals.** `lib/forms/formsErrors.ts` holds one plain line for `not_crm_admin`, `version_conflict`, `form_live`, `form_closed`, `form_not_live`, `mirror_mode_create` and each 422 code, with `duplicate_mapping`, `required_unmapped` and `target_not_ready`. A save that gets `version_conflict` opens a Reload dialog. Reload reads the form again and drops the edits.
+**Refusals.** `lib/forms/formsErrors.ts` holds one plain line for `not_crm_admin`, `version_conflict`, `form_live`, `form_closed`, `form_not_live`, `mirror_mode_create` and each 422 code, with `duplicate_mapping`, `required_unmapped` and `target_not_ready`. `privacy_contact_required` also has a line. A save, a publish or a resume that gets it opens Edit, marks the privacy contact field and moves the focus there. A publish from the list opens the editor at that field. `serverParity.test.ts` reads the codes of `forms.py` and fails for a code with no line. A save that gets `version_conflict` opens a Reload dialog. Reload reads the form again and drops the edits.
 
-**The preview rule.** Each form shows a local drawing of `lib/forms/previewModel.ts`, and a line says that it is local. "Preview the thank-you" is local and follows no address. S3 brings the server preview.
+**The preview rule.** Each form shows a local drawing of `lib/forms/previewModel.ts`, and a line says that it is local. The drawing uses the box text of `consent_wording`. It uses the notice only when the typed contact is the saved one. It shows the box only with an Email field. "Preview the thank-you" is local and follows no address. S3 brings the server preview.
 
 **The Embed tab.** A new form cannot open it. A draft and a closed form show their status and one line, and no code. S6 (task 4939) restored the finished tab from commit `aa0021d995`.
 
@@ -1309,7 +1377,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
 | FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Failed, retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | GAP (CRM-M10-UX-1) |
-| FX-58 | The Deal write makes the contact but fails on the deal | Row "Needs a fix" with the contact link | Runs the three writes in one transaction. A failure rolls all back and stores the submission | `test_crm_public_form_deal.py` | PLANNED (S7) |
+| FX-58 | The Deal write makes the contact but fails on the deal | Row "Needs a fix" with the contact link | Runs the three writes in one transaction. A failure rolls all back and stores the submission | `test_crm_public_form_deal.py` | BUILT (S7, B10: a failed full write makes a minimal contact and deal) |
 | FX-59 | The same person sends the form twice | One person, two submissions. Row 2 shows "Linked to existing" | Dedupes by email and phone. Adds a note and a task. Makes no second lead | `test_crm_public_form_r8.py` | BUILT (S3). The row text is a GAP |
 | FX-60 | A bot burst of 500 posts | Owner notice once: "Spam burst blocked on {form}." | The limiter counts by form and by address. The daily cap stops the rest | `test_public_door_r8.py` | PLANNED (S1). The notice is a GAP |
 | FX-61 | A visitor types an email of a member of the org | Nothing different | The answer is the same byte for byte as for a new person | `test_crm_public_form.py` | BUILT (S3) |

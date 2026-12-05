@@ -18,6 +18,15 @@ export { default as StudioBlockState } from "@/components/studio/StudioBlockStat
 export type { BlockShape, StudioBlockStateProps } from "@/components/studio/StudioBlockState";
 export { default as StudioDetail } from "@/components/studio/StudioDetail";
 export type { StudioDetailProps } from "@/components/studio/StudioDetail";
+// In the frame a save waits for the member to approve a card (STU-L1c), and a relation is
+// read-only (task 5070).
+export { default as StudioForm } from "@/components/studio/StudioForm";
+export type { StudioFormProps } from "@/components/studio/StudioForm";
+// In the frame the Table and the Board only show rows (task 5076).
+export { default as StudioTable } from "@/components/studio/StudioTable";
+export type { StudioTableProps } from "@/components/studio/StudioTable";
+export { default as StudioBoard } from "@/components/studio/StudioBoard";
+export type { StudioBoardProps } from "@/components/studio/StudioBoard";
 export type { FieldSpec } from "@/lib/studio/fieldCheck";
 export { default as Tabs } from "@/components/Tabs";
 export type { TabDef, TabsProps } from "@/components/Tabs";

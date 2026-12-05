@@ -347,12 +347,15 @@ def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None
     or name ``Stat`` for ``StudioStat`` -> red."""
     rules = " ".join(tp.PACKS["studio-code"].rules.split())
     kit = _kit_exports()
-    assert kit == ["StudioStat", "StudioBlockState", "StudioDetail", "Tabs", "Button",
-                   "Input", "Textarea", "Checkbox", "useToast", "Icon"], kit
+    assert kit == ["StudioStat", "StudioBlockState", "StudioDetail", "StudioForm",
+                   "StudioTable", "StudioBoard", "Tabs", "Button", "Input", "Textarea",
+                   "Checkbox", "useToast", "Icon"], kit
     blocks = [name for name in kit if not name.startswith("use")]
     hooks = [name for name in kit if name.startswith("use")]
     assert f"The kit has {len(blocks)} blocks: {', '.join(blocks[:-1])} and {blocks[-1]}." in rules
     assert hooks == ["useToast"] and "It has one hook: useToast." in rules
+    # STU-L4c-2: the kit build swaps the write switch, so the two blocks only read.
+    assert "In a screen, StudioTable and StudioBoard only show rows." in rules
     assert ("A file imports only react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, "
             "and a relative path to another file of the draft.") in rules
     assert "Blocks first." in rules and "say its gap in one sentence" in rules
@@ -365,6 +368,9 @@ def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None
             "package id. The card names each file. Publish only after the member approves "
             "it.") in rules
     assert "A chat cannot publish" not in rules
+    # STU-L1c: a screen writes through the one card. The old "A screen cannot save." is false.
+    assert "A screen write runs only after Approve on a card. With no cards, it fails." in rules
+    assert "cannot save" not in rules
     assert len(tp.PACKS["studio-code"].rules) < 2600, "keep the token cost of the pack small"
 
 

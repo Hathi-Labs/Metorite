@@ -25,10 +25,12 @@ describe("the forms client", () => {
     const first = await api.list();
     expect(first.items).toHaveLength(2);
     await api.list(first.next_cursor);
-    const made = await api.create(await input());
+    // Publish needs a privacy contact (S4 build notes, B4).
+    const ready = { ...(await input()), privacy_contact: "privacy@example.com" };
+    const made = await api.create(ready);
     expect(made).toMatchObject({ status: "draft", version: 1, token: null });
     await api.get(made.id);
-    const saved = await api.update(made.id, await input(), 1);
+    const saved = await api.update(made.id, ready, 1);
     expect(saved.version).toBe(2);
     expect((await api.publish(made.id)).status).toBe("live");
     await api.embed(made.id);
@@ -107,11 +109,22 @@ describe("each refusal has plain words", () => {
   });
   it("the S2 refusals of publish and save", async () => {
     const { api } = setup();
-    expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS.target_not_ready);
-    for (const code of ["duplicate_mapping", "required_unmapped"]) {
+    for (const code of ["duplicate_mapping", "required_unmapped", "target_not_ready"]) {
       vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ detail: { code } }), { status: 422 }));
       expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS[code]);
     }
+  });
+  it("publishes a Deal form with an open stage, and refuses a won stage (S7)", async () => {
+    const { api, stub } = setup();
+    // Publish also needs a privacy contact (S4, S9b).
+    const draft = stub.forms.find((x) => x.id === "form-draft");
+    Object.assign(draft!, { privacy_contact: "privacy@example.com" });
+    const live = await api.publish("form-draft");
+    expect(live.status).toBe("live");
+    const closed = stub.forms.find((x) => x.id === "form-paused");
+    Object.assign(closed!, { target: "deal", deal_pipeline_id: "pl-sales", deal_stage_id: "st-won" });
+    expect(await words(() => api.publish("form-paused"))).toBe(FORM_ERROR_WORDS.stage_closed);
+    expect(FORM_ERROR_WORDS.stage_closed).toMatch(/open stage/);
   });
   it("409 mirror_mode_create", async () => {
     const { api } = setup({ mirror: true });

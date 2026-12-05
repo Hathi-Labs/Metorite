@@ -33,6 +33,10 @@ applies the proposal in :mod:`gateway.studio.logic.apply`, all or none.
 * A module refuses an input with :class:`ModuleRefused`, whose code comes from
   the closed list :data:`MODULE_CODES`. Each is a 422 with that code and one
   fixed sentence. Each other exception of a module is ``logic_failed``.
+* A validator of ``input_model`` may raise :class:`InputProblem` (OPM-1e-3). It
+  names the input that does not fit and gives one sentence for the member.
+  The door answers ``bad_input`` with that field and that sentence. Each other
+  error of the model keeps a fixed sentence (``apply.py``).
 * ``run`` returns a list of :class:`ProposedWrite`, or a :class:`ModuleResult`
   (OPM-1e-1). A result adds a ``reply``: short facts that the door adds to its
   answer. A reply key must be in ``reply_keys``, and a value is a bool or a
@@ -62,10 +66,12 @@ __all__ = [
     "LOCK_DEADLINE_S",
     "LOCK_ORG",
     "LOGIC_CLASS",
+    "MAX_PROBLEM_TEXT",
     "MAX_REPLY_TEXT",
     "MODULES",
     "MODULE_CODES",
     "RESERVED_REPLY_KEYS",
+    "InputProblem",
     "LogicModule",
     "ModuleRefused",
     "ModuleResult",
@@ -133,6 +139,26 @@ class ModuleRefused(Exception):
             raise ValueError("not a module refusal code")
         super().__init__(code)
         self.code = code
+
+
+#: The longest sentence of an :class:`InputProblem` (OPM-1e-3).
+MAX_PROBLEM_TEXT = 120
+
+
+class InputProblem(ValueError):
+    """A validator of an input model refuses one input (OPM-1e-3).
+
+    *field* is the path of the input, from the model that raises it: a key, or
+    ``("lines", 0, "rate")`` for an input of one line. *text* is one sentence
+    for the member, with the next step. The module author writes it as a fixed
+    text. It never holds a value of the input, an id or an internal name.
+    ``apply.py`` checks both and keeps the fixed sentence of ``bad_input`` for
+    a path or a text that does not fit. Pydantic wraps it as a ``value_error``."""
+
+    def __init__(self, field: tuple[str | int, ...], text: str) -> None:
+        super().__init__(text)
+        self.field = tuple(field)
+        self.text = text
 
 
 class Reader(Protocol):

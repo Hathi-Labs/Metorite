@@ -188,9 +188,21 @@ async def propagate_thread_done_to_tasks(
 
     Guarded: only touches tasks that aren't already DONE/TRASH, so the forward
     propagation (task Done → thread Done) that fired first finds the thread
-    already handled and this finds nothing new. Best-effort; caller commits."""
+    already handled and this finds nothing new. Best-effort; caller commits.
+
+    ⚠️ Mailbox guard (task 5153, D-EM-4): only the tasks whose
+    ``origin.account_id`` is ``account_id`` close. One thread id can be in two
+    mailboxes, and the member's My Tasks include tasks of a colleague's
+    mailbox that are assigned to her. An empty ``account_id`` closes nothing
+    and logs ``tasks.email_link.thread_done_no_mailbox``. It never falls back
+    to the match with no mailbox. A task with no ``account_id`` in its origin
+    does not close. Fence: ``tests/unit/test_thread_done_mailbox_r8.py``."""
     if not thread_id:
+        return []
+    if not str(account_id or "").strip():
+        _log.info("tasks.email_link.thread_done_no_mailbox")
         return []
     from gateway.routes.tasks.item_source import item_source
 
-    return await item_source().mark_done_by_thread(db, uid, str(thread_id))
+    return await item_source().mark_done_by_thread(
+        db, uid, str(thread_id), account_id=str(account_id))
