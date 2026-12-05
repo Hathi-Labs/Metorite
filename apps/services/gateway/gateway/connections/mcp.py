@@ -963,24 +963,101 @@ def _link_code(health: Any, now: float) -> str | None:
     return None if health.tally == "up" else LINK_SOURCE_DOWN
 
 
+def _link_recheck(conn: store.Connection, health: Any, now: float) -> bool:
+    """True for a ``connected`` row that holds :data:`LINK_NO_POLL` already,
+    while its health stays stale or missing (§3.8.12 row (j), LNK-4b part c).
+    No code changes for that row, so only a read of the credential can find
+    a revoke or the end of the idle clock. The door refuses each poll of an
+    ended credential before it writes the health, so the health never moves."""
+    return (conn.status == store.STATUS_CONNECTED
+            and (conn.last_error or None) == LINK_NO_POLL
+            and _link_code(health, now) == LINK_NO_POLL)
+
+
 def _link_write_wanted(conn: store.Connection, health: Any, now: float) -> bool:
     """True when the state of *conn* may have changed (§3.8.6). Each case
-    reads Redis only. The write then checks the credential under a row lock.
+    reads Redis only. The write then reads the credential, and it locks the
+    row only when it writes.
 
     * ``needs_reconnect`` and a fresh poll: the first poll after an approval.
     * ``connected`` and a code that differs from the stored one: Tally went up
       or down, or the program stopped polling. A stop may be a revoke, so the
       write reads the credential.
+    * ``connected`` with :data:`LINK_NO_POLL` and no fresh poll
+      (:func:`_link_recheck`): the credential may have ended since. The run
+      read bounds this case with :func:`_link_recheck_due`.
     """
     if conn.status == store.STATUS_NEEDS_RECONNECT:
         return health is not None and health.fresh(now)
     if conn.status == store.STATUS_CONNECTED:
-        return _link_code(health, now) != (conn.last_error or None)
+        return (_link_code(health, now) != (conn.last_error or None)
+                or _link_recheck(conn, health, now))
     return False
+
+
+#: The marker part of :func:`_link_recheck_due`: ``cc:<org>:lnk:c:<connection>``.
+_LINK_RECHECK_PART = "c"
+#: A stale ``link_no_poll`` row reads its credential once in this time at most.
+LINK_RECHECK_S = 60
+
+
+async def _link_recheck_due(org: str, connection_id: str) -> bool:
+    """True once in each :data:`LINK_RECHECK_S` for one connection of *org*
+    (LNK-4b part c). One ``SET NX EX`` through the tenant wrapper under the
+    ``lnk`` namespace, so two gateway processes read the credential once. The
+    act takes a link slot. A Redis fault gives ``False``: no read this time,
+    and the row stays as it is."""
+    from acb_auth import connector_link
+    from acb_common import tenant_redis
+
+    from gateway.connections.link_transport import redis_slots
+
+    client = tenant_redis.get_tenant_redis()
+    try:
+        async with redis_slots():
+            with tenant_redis.organization_scope(str(org)):
+                marker = tenant_redis.key(connector_link.NAMESPACE, _LINK_RECHECK_PART,
+                                          str(connection_id))
+                return bool(await client.set(marker, "1", nx=True, ex=LINK_RECHECK_S))
+    except Exception as exc:  # the class only: a message can echo a value
+        _log.warning("mcp.link_recheck_unavailable", connection=str(connection_id),
+                     error=type(exc).__name__)
+        return False
 
 
 def _poll_time(at: float) -> datetime:
     return datetime.fromtimestamp(float(at), tz=UTC)
+
+
+def _link_target(row: store.Connection, since: datetime | None, health: Any,
+                 now: float) -> tuple[str, str | None] | None:
+    """The ``(status, code)`` that *row* must take, or ``None`` for no write.
+    *since* is the claim time of the live credential, or ``None`` for none.
+
+    * none: the program revoked it, an admin replaced it, or the idle clock
+      ended it. A ``connected`` row moves to ``needs_reconnect`` with
+      :data:`LINK_REVOKED`. A waiting row stays.
+    * a credential claimed AFTER the last poll: that poll came from the
+      credential before it, so a waiting row stays.
+    * else a waiting row with a fresh poll moves to ``connected``, and a
+      ``connected`` row takes the code of :func:`_link_code`."""
+    if since is None:
+        if row.status != store.STATUS_CONNECTED:
+            return None
+        status, code = store.STATUS_NEEDS_RECONNECT, LINK_REVOKED
+    elif health is None or since.timestamp() > float(health.at):
+        if row.status != store.STATUS_CONNECTED:
+            return None
+        status, code = store.STATUS_CONNECTED, LINK_NO_POLL
+    elif row.status == store.STATUS_NEEDS_RECONNECT:
+        if not health.fresh(now):
+            return None
+        status, code = store.STATUS_CONNECTED, _link_code(health, now)
+    else:
+        status, code = store.STATUS_CONNECTED, _link_code(health, now)
+    if status == row.status and code == (row.last_error or None):
+        return None
+    return status, code
 
 
 async def _write_link_state(org: str, conn: store.Connection, health: Any,
@@ -989,43 +1066,29 @@ async def _write_link_state(org: str, conn: store.Connection, health: Any,
     change of state only. The decision of the orchestrator, 2026-12-02: the
     door writes the health key, and the gateway writes the row.
 
-    One ``tenant_session(org)``. It locks the row (``FOR NO KEY UPDATE``), so
-    a re-pair (``save_link``) and a Disconnect (``remove``) wait or win, and
-    it reads the status again under the lock. Then the live credential:
-
-    * none: the program revoked it, an admin replaced it, or the idle clock
-      ended it. A ``connected`` row moves to ``needs_reconnect`` with
-      :data:`LINK_REVOKED`. A waiting row stays.
-    * a credential claimed AFTER the last poll: that poll came from the
-      credential before it, so a waiting row stays.
-    * else a waiting row with a fresh poll moves to ``connected``, and a
-      ``connected`` row takes the code of :func:`_link_code`.
+    One ``tenant_session(org)``. It reads the live credential first, with no
+    lock, and decides with :func:`_link_target` on the row of the read. When
+    nothing changes, it returns and takes no lock (LNK-4b part c). Else it
+    locks the row (``FOR NO KEY UPDATE``), so a re-pair (``save_link``) and a
+    Disconnect (``remove``) wait or win. Under the lock it reads the status
+    and the credential again, and decides again.
 
     ``last_sync_at`` takes the time of the last poll. The row that the
     statement returned, or ``None`` when nothing changed."""
     from acb_auth import connector_pairing
 
     async with tenant_session(org) as db:
+        since = await connector_pairing.live_credential_at(db, org, conn.id)
+        if _link_target(conn, since, health, now) is None:
+            return None
         row = await store.lock_by_id(db, org, conn.id)
         if row is None or not _is_link(row) or row.status != conn.status:
             return None
         since = await connector_pairing.live_credential_at(db, org, conn.id)
-        if since is None:
-            if row.status != store.STATUS_CONNECTED:
-                return None
-            status, code = store.STATUS_NEEDS_RECONNECT, LINK_REVOKED
-        elif health is None or since.timestamp() > float(health.at):
-            if row.status != store.STATUS_CONNECTED:
-                return None
-            status, code = store.STATUS_CONNECTED, LINK_NO_POLL
-        elif row.status == store.STATUS_NEEDS_RECONNECT:
-            if not health.fresh(now):
-                return None
-            status, code = store.STATUS_CONNECTED, _link_code(health, now)
-        else:
-            status, code = store.STATUS_CONNECTED, _link_code(health, now)
-        if status == row.status and code == (row.last_error or None):
+        target = _link_target(row, since, health, now)
+        if target is None:
             return None
+        status, code = target
         written = await store.set_status(db, org, conn.id, status, code)
         if written is not None and health is not None:
             await store.mark_synced_at(db, org, conn.id, _poll_time(health.at))
@@ -1042,7 +1105,8 @@ async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Conn
 
     * An org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row (dark).
     * Each ``link`` row reads its health key. A change of state writes the
-      row (:func:`_write_link_state`).
+      row (:func:`_write_link_state`). A stale ``link_no_poll`` row reads its
+      credential once in 60 s at most (:func:`_link_recheck_due`).
     * A ``link`` row stays only when it is ``connected`` and its program
       polled in the last 60 s. So a closed machine never costs a turn its
       connect budget. A Redis fault drops every ``link`` row and writes none.
@@ -1067,7 +1131,10 @@ async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Conn
             _log.warning("mcp.link_health_unavailable", name=conn.provider[len(PREFIX):],
                          error=type(exc).__name__)
             continue
-        if _link_write_wanted(conn, health, now):
+        wanted = _link_write_wanted(conn, health, now)
+        if wanted and _link_recheck(conn, health, now):
+            wanted = await _link_recheck_due(org, conn.id)
+        if wanted:
             try:
                 written = await _write_link_state(org, conn, health, now)
             except Exception as exc:  # the read goes on with the stored row

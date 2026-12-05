@@ -103,6 +103,13 @@ class LinkRedis(FakeRedis):
         self._check("exists")
         return sum(int(self._live(k) or k in self.streams or k in self.hashes) for k in keys)
 
+    async def ttl(self, key: str) -> int:
+        self._check("ttl")
+        if not self._live(key):
+            return -2
+        at = self.expiry.get(key)
+        return -1 if at is None else max(0, int(at - time.time() + 0.999))
+
     async def scan_iter(self, match: str, count: int = 200) -> AsyncIterator[str]:
         self._check("scan")
         names = [k for k in (*self.strings, *self.streams, *self.hashes)
@@ -907,7 +914,9 @@ def test_the_health_reads_fresh_for_60_seconds() -> None:
     ("connected", "link_source_down", 5, "up", True),   # Tally open again
     ("connected", None, 90, "up", True),                # the program stopped
     ("connected", None, None, "up", True),              # the key is gone
-    ("connected", "link_no_poll", 90, "up", False),     # recorded already
+    ("connected", "link_no_poll", 90, "up", True),      # recorded: re-read the credential
+    ("connected", "link_no_poll", None, "up", True),    # recorded, the key is gone
+    ("connected", "link_no_poll", 5, "up", True),       # the program polls again
     ("disconnected", None, 5, "up", False),
 ])
 def test_the_row_write_is_wanted_on_a_change_of_state_only(
@@ -976,6 +985,136 @@ async def test_a_waiting_row_that_the_write_moves_is_kept_in_the_same_read(
     await _health(ORG, CONN)
     [kept] = await mcp._link_pass(ORG, [_conn("needs_reconnect")])
     assert kept.status == "connected"
+
+
+async def test_a_stale_no_poll_row_reads_its_credential_once_in_60_seconds(
+        lnk, monkeypatch) -> None:
+    """LNK-4b part c: a ``connected`` row with ``link_no_poll`` and a stale or
+    missing health asks for the credential read. One ``SET NX EX 60`` marker
+    for each connection bounds it, so a second read within 60 s reads nothing.
+    Another connection has its own marker."""
+    from gateway.connections import mcp
+
+    writes: list[str] = []
+
+    async def _write(_org: str, conn: Any, _h: Any, _now: float) -> Any:
+        writes.append(conn.id)
+        return None
+
+    monkeypatch.setattr(mcp, "_write_link_state", _write)
+    stale, missing = _conn(last_error="link_no_poll"), _conn(
+        last_error="link_no_poll", conn=OTHER_CONN)
+    await _health(ORG, stale.id, at=time.time() - 120)
+    assert await mcp._link_pass(ORG, [stale, missing]) == []
+    assert sorted(writes) == sorted([stale.id, missing.id])
+    assert await mcp._link_pass(ORG, [stale, missing]) == []
+    assert sorted(writes) == sorted([stale.id, missing.id])
+    marker = f"cc:{ORG}:lnk:c:{stale.id}"
+    assert lnk._live(marker) and lnk.ttl_s[marker] == mcp.LINK_RECHECK_S == 60
+    # The marker ends: the next read reads the credential again.
+    lnk.expiry[marker] = time.time() - 1
+    assert await mcp._link_pass(ORG, [stale]) == []
+    assert writes.count(stale.id) == 2
+
+
+async def test_a_redis_fault_of_the_marker_reads_no_credential_and_never_raises(
+        lnk, monkeypatch) -> None:
+    from gateway.connections import mcp
+
+    async def _never(*_a: Any) -> Any:
+        raise AssertionError("no credential read without the marker")
+
+    monkeypatch.setattr(mcp, "_write_link_state", _never)
+    lnk.fail_cmds.add("set")
+    url_row = _url_conn()
+    await _health(ORG, CONN, at=time.time() - 120)
+    stale = _conn(last_error="link_no_poll")
+    assert [c.id for c in await mcp._link_pass(ORG, [url_row, stale])] == [url_row.id]
+    assert lnk.calls.get("set", 0) == 1
+
+
+async def test_the_marker_takes_a_link_slot(lnk, monkeypatch) -> None:
+    """R7: ``mcp._link_recheck_due`` sets the marker under ``redis_slots``."""
+    from gateway.connections import link_transport, mcp
+
+    slots = link_transport.redis_slots()
+    for _ in range(link_transport.LINK_REDIS_SLOTS):
+        await slots.acquire()
+    task = asyncio.create_task(mcp._link_recheck_due(ORG, CONN))
+    try:
+        await asyncio.sleep(0.05)
+        assert not task.done() and lnk.calls.get("set", 0) == 0
+        slots.release()
+        assert await asyncio.wait_for(task, 2) is True
+        assert await mcp._link_recheck_due(ORG, CONN) is False
+    finally:
+        task.cancel()
+        for _ in range(link_transport.LINK_REDIS_SLOTS - 1):
+            slots.release()
+
+
+class _Session:
+    """A stand-in session: ``tenant_session`` yields it, and nothing reads it."""
+
+
+def _fake_db(monkeypatch, since: Any) -> list[str]:
+    """``tenant_session``, the credential read and the row lock of
+    :func:`mcp._write_link_state`, as fakes. The list names each act."""
+    from gateway.connections import mcp, store
+
+    acts: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def _session(_org: str) -> AsyncIterator[_Session]:
+        yield _Session()
+
+    async def _since(_db: Any, _org: str, _conn: str) -> Any:
+        acts.append("credential")
+        return since
+
+    async def _lock(_db: Any, _org: str, _conn: str) -> Any:
+        acts.append("lock")
+        return _conn("connected", "link_no_poll")
+
+    async def _set(_db: Any, _org: str, conn_id: str, status: str, code: Any) -> Any:
+        acts.append(f"write:{status}:{code}")
+        return _conn(status, code)
+
+    async def _synced(*_a: Any) -> None:
+        acts.append("synced")
+
+    monkeypatch.setattr(mcp, "tenant_session", _session)
+    monkeypatch.setattr(pairing, "live_credential_at", _since)
+    monkeypatch.setattr(store, "lock_by_id", _lock)
+    monkeypatch.setattr(store, "set_status", _set)
+    monkeypatch.setattr(store, "mark_synced_at", _synced)
+    return acts
+
+
+async def test_a_live_credential_writes_nothing_and_takes_no_row_lock(monkeypatch) -> None:
+    """LNK-4b part c: the read of a stale ``link_no_poll`` row takes the row
+    lock only when it writes."""
+    from datetime import UTC, datetime
+
+    from gateway.connections import mcp
+
+    now = time.time()
+    acts = _fake_db(monkeypatch, datetime.fromtimestamp(now - 3600, tz=UTC))
+    health = link.Health(at=now - 120, tally="up", version="0.1.0", copy_at=None)
+    assert await mcp._write_link_state(ORG, _conn(last_error="link_no_poll"), health, now) is None
+    assert acts == ["credential"]
+
+
+async def test_an_ended_credential_moves_the_stale_row_to_link_revoked(monkeypatch) -> None:
+    from gateway.connections import mcp
+
+    now = time.time()
+    acts = _fake_db(monkeypatch, None)
+    health = link.Health(at=now - 120, tally="up", version="0.1.0", copy_at=None)
+    written = await mcp._write_link_state(ORG, _conn(last_error="link_no_poll"), health, now)
+    assert (written.status, written.last_error) == ("needs_reconnect", "link_revoked")
+    assert acts == ["credential", "lock", "credential",
+                    "write:needs_reconnect:link_revoked", "synced"]
 
 
 async def test_a_url_only_read_touches_no_redis(lnk) -> None:
