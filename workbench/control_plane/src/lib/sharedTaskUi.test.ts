@@ -285,6 +285,9 @@ const SEAM: {
       "components/studio/StudioTree.tsx":
         "the 'Move under' button on a record row (STU-D18-2b). The glyph " +
         "is an action, not a parent crumb. A Studio record is not a subtask",
+      "lib/studio/frameRuntime.ts":
+        "a name in the icon map of a Studio screen (KIT_ICON_NAMES). The " +
+        "frame draws no parent crumb, and a Studio record is not a subtask",
     },
   },
   {

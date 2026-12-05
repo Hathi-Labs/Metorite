@@ -61,3 +61,22 @@ is_private_v4() {
   (( o1 == 100 && o2 >= 64 && o2 <= 127 )) && return 0
   return 1
 }
+
+# A routable public IPv4 address: not private, not loopback, link-local,
+# CGNAT, "this network", multicast or reserved.
+is_public_v4() {
+  local a="$1" o1 o2 o3 o4
+  [[ "$a" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  o1=$((10#${BASH_REMATCH[1]})); o2=$((10#${BASH_REMATCH[2]}))
+  o3=$((10#${BASH_REMATCH[3]})); o4=$((10#${BASH_REMATCH[4]}))
+  (( o1 <= 255 && o2 <= 255 && o3 <= 255 && o4 <= 255 )) || return 1
+  is_private_v4 "$a" && return 1
+  (( o1 == 0 || o1 == 127 || o1 >= 224 )) && return 1
+  (( o1 == 169 && o2 == 254 )) && return 1
+  return 0
+}
+
+# A WireGuard key in base64: 32 bytes, so 43 characters and one '='.
+is_wg_key() {
+  [[ "$1" =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]]
+}

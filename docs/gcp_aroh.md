@@ -238,6 +238,7 @@ Only the gated firewall step copies them to `/opt/metorite-sandbox-box/firewall`
 bash scripts/sandbox_box/push.sh check                 # read-only, every item
 bash scripts/sandbox_box/push.sh prune --apply         # no gate
 SANDBOX_BOX_GATE_OK=WS43-G2 bash scripts/sandbox_box/push.sh build_image --apply
+SANDBOX_BOX_SSH=gcloud bash scripts/sandbox_box/push.sh check   # through IAP, no ssh config
 ```
 
 | Step | Script | What it does | Gate |
@@ -246,7 +247,8 @@ SANDBOX_BOX_GATE_OK=WS43-G2 bash scripts/sandbox_box/push.sh build_image --apply
 | Image | `build_image.sh` | It builds `Dockerfile.coding-sandbox` as `metorite-sandbox:<commit12>`. A smoke test runs the image under `runsc` with no network. The image id goes to `/etc/metorite-sandbox/image.env` | WS43-G2 |
 | Runtime | `docker_daemon.sh` | It sets live-restore, `icc` off and no-new-privileges, and bounds the logs. A smoke test proves that a `runsc` container starts under gVisor. The default runtime stays `runc`, and the broker gives every member container `--runtime runsc` (see below). A probe tests `runsc` under `metorite-sandbox.slice`. Only when the probe passes does every container run under the slice, which caps the sum at 1.8 CPU, 6 GB and 4096 tasks | WS43-G5 |
 | Prune | `prune.sh` | An hourly timer removes stopped containers and unused networks after one hour. It also removes unused anonymous volumes and dangling images | none |
-| Docker TLS | `docker_tls.sh` | dockerd listens on the unix socket and on `10.40.32.2:2376` only, with `tlsverify`. The script makes the CA and the certs on the box, with mode 0600, and never prints them. `ufw` allows one private source | WS43-G1, SBX-G10 |
+| Docker TLS | `docker_tls.sh` | dockerd listens on the unix socket and on `10.40.32.2:2376` only, with `tlsverify`. The script makes the CA and the certs on the box, with mode 0600, and never prints them. `ufw` allows one private source. With `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx`, the rule also needs that interface | WS43-G1, SBX-G10 |
+| WireGuard | `wireguard.sh` | The box end of the link from production (below). It makes the key on the box, writes `wg-sbx` and starts `wg-quick@wg-sbx` | SBX-G10 |
 
 **The gate guard.** A gated step refuses with exit 3 unless
 `SANDBOX_BOX_GATE_OK` names its gate. Set the value only after the owner says
@@ -266,11 +268,52 @@ dev (SBX-F21, SBX-F26). **Not proven yet, and proven on the box at apply:**
 `sandbox_cpus`, `sandbox_memory` and `sandbox_pids_limit`. The `compute`
 target has fixed limits in code (1 CPU, 1 GB, 64 pids).
 
-**What these scripts do not do.** The route from production, the VPC
-firewall rule for port 2376 and the copy of the client certs to the broker
-are SBX-G10 and SBX-G11. The client set waits in
-`/root/metorite-sandbox-client` until the owner says how it goes through
-`docs/secrets_drop.md`.
+**The route from production (SBX-G10, owner answer `bc0016e4`, 2026-12-04).**
+WireGuard from the Hostinger gateway to this box. The box has no external
+IP, so the box dials out through Cloud NAT `aroh-nat`. A keepalive of 25 s
+keeps the NAT mapping open. No GCP firewall rule is needed.
+
+| End | Script | Tunnel address | Peer allows |
+|---|---|---|---|
+| Box | `scripts/sandbox_box/wireguard.sh` | `10.77.0.2` | `10.77.0.1/32` only |
+| Gateway | `deploy/hostinger/sandbox_wireguard.sh` | `10.77.0.1` | `10.77.0.2/32` and `10.40.32.2/32` |
+
+The gateway listens on UDP 51820 and allows it from one source: the NAT
+address of the box (`8.234.108.2`, read 2026-12-04 UTC). That address is
+`AUTO_ONLY`, so Google can change it. Then the link stops, and it does not
+open. Each end makes its own key in a 0600 file, and `PostUp` loads it, so
+no config holds a private key. Only the public keys cross between the ends.
+
+The broker reaches `tcp://10.40.32.2:2376`. On the box, `ufw` allows 2376
+only in on `wg-sbx` from `10.77.0.1`. The broker runs on the gateway host,
+so its source is the tunnel address. The TLS step records the interface in
+`/etc/metorite-sandbox/docker_tls.env`, so a later run keeps the binding. A
+tunnel source with no interface refuses.
+
+Each `--check` fails when the last handshake is older than 300 s. A live
+link renews it every 120 to 205 s. `push.sh check` runs the tunnel check
+too, so it fails until both ends are up. To clear the recorded interface, set
+`SANDBOX_DOCKER_CLIENT_IFACE=` (empty) on the next TLS apply.
+
+```bash
+# 1 box: make the key, read the public key
+SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=SBX-G10 bash scripts/sandbox_box/push.sh wireguard --keygen
+# 2 gateway (root): make its key, add the box peer and the ufw rule
+SANDBOX_BOX_GATE_OK=SBX-G10 bash deploy/hostinger/sandbox_wireguard.sh --keygen
+SANDBOX_BOX_GATE_OK=SBX-G10 SANDBOX_WG_BOX_PUBKEY=<box key> SANDBOX_WG_BOX_NAT_IP=8.234.108.2 \
+  bash deploy/hostinger/sandbox_wireguard.sh --apply
+# 3 box: dial the gateway, then TLS on the tunnel
+SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=SBX-G10 SANDBOX_WG_PEER_PUBKEY=<gateway key> \
+  SANDBOX_WG_PEER_ENDPOINT=187.127.172.200:51820 bash scripts/sandbox_box/push.sh wireguard --apply
+SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=WS43-G1,SBX-G10 SANDBOX_DOCKER_CLIENT_CIDR=10.77.0.1 \
+  SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx bash scripts/sandbox_box/push.sh docker_tls --apply
+```
+
+**What these scripts do not do.** They do not set `sandbox_backend` on
+production (SBX-G11) or flip a flag (SBX-G13). They also do not copy the
+client certs to the broker. The client set waits in
+`/root/metorite-sandbox-client` and goes only through `docs/secrets_drop.md`
+(owner answer `bc0016e4`, item C).
 
 ## 4b. The Cloud SQL test instance `aroh-sql-test` (task 4238)
 

@@ -70,9 +70,7 @@ from tests.unit._customer_console_ladder import (
     ensure_deployment,
     mint_deployment_key,
 )
-from tests.unit._tenant_ladder import (
-    apply_ladder as apply_tenant_ladder,
-)
+from tests.unit._projects_clone import clone_url, module_clone
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # A valid GSTIN and a structurally broken one (customer_console.md CP-2c item 4).
@@ -110,12 +108,8 @@ class TestThisSuiteIsRegistered:
 
 # ── DB gates (the pr-check skip-guard greps for these exact substrings) ───────
 
-_TENANT_SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
-_TENANT_URL = (
-    _TENANT_SNAPSHOT
-    if _TENANT_SNAPSHOT is not None
-    else os.environ.get("TENANT_LADDER_DATABASE_URL", "")
-).strip()
+_TENANT_URL = clone_url("signup_route")
+_signup_route_clone = module_clone("signup_route")
 _CONSOLE_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
 
 _TENANT_GATE = pytest.mark.skipif(
@@ -958,10 +952,6 @@ def tenant_db():
         yield None
         return
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_tenant_ladder(conn)
-    with eng.begin() as conn:
-        apply_tenant_ladder(conn)
     yield eng
     eng.dispose()
 
