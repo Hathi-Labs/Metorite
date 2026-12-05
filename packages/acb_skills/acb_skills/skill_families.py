@@ -1418,15 +1418,19 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # it on (tool_packs.packs_on). Fence: test_people_tools.py.
     # P-5b-2 (task 3943, owner answer OD1 B): five writes of the member's own
     # record, each after one card. No tool sends email.
+    # ACC-3c (task 5235): people_my_integrations reads the member's own access
+    # to each integration (GET /auth/me/integrations), never a room's access.
     "people": {
         "label": "People directory",
         "summary": (
             "Read the people directory, your own row, the open work of a person and "
-            "what Reach would send you now, change your own row, and send your own "
-            "brief to your WhatsApp, each write after one card."
+            "what Reach would send you now, read which integrations you may use, "
+            "change your own row, and send your own brief to your WhatsApp, each "
+            "write after one card."
         ),
         "description": (
-            "A tool pack: four reads of the People app and of the Reach preview, for the "
+            "A tool pack: five reads of the People app, of the Reach preview and of the member's "
+            "own access to each integration, for the "
             "main assistant to load when a turn asks about the people of the "
             "organization or about the brief. Each tool calls the routes as the member, "
             "so the member sees only the fields that the People app shows to that "
@@ -1443,6 +1447,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "people_me",
             "people_work",
             "reach_preview",
+            "people_my_integrations",
             "update_my_profile",
             "set_my_skills",
             "set_my_credentials",
