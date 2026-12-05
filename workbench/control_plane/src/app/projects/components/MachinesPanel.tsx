@@ -11,6 +11,9 @@
  * LIMIT-1c (task 4704): a row of a machine that ran out of Claude capacity
  * shows a red badge under its owner (`MachineLimitBadges`).
  *
+ * FLEET-9b (task 5157): a row of a machine with a `last_switch` record ends with
+ * the time, the two masked names, the state and the test call of that switch.
+ *
  * The panel is the shared `Modal`, as the details dock of the map is: a side
  * panel on a wide screen and the bottom sheet on a phone. It adds no shell seam
  * (D87 to D89).
@@ -27,6 +30,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 
 import {
   type AgentMachine,
+  type LastSwitch,
   MACHINES_COPY,
   MACHINES_EMPTY,
   MACHINES_READ_FAILED,
@@ -38,6 +42,10 @@ import {
   ramUsedPct,
   roomWords,
   sortMachines,
+  switchAccountWords,
+  switchStateBadge,
+  switchTestWords,
+  switchTimeWords,
 } from "../lib/agentMachines";
 import { machineTone } from "../lib/agentTree";
 import type { MachinesRead } from "../lib/useAgentMachines";
@@ -93,6 +101,45 @@ function MachineBar({
         className={`w-20 shrink-0 whitespace-nowrap text-right ${valueTone}`}
       >
         {value === null ? MACHINE_NOT_REPORTED : `${value}%`}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * FLEET-9b: the newest account switch of the machine. Spans only, because the
+ * row is one button. The names come masked from the server.
+ */
+function LastSwitchBlock({
+  last,
+  nowMs,
+  muted,
+}: {
+  last: LastSwitch;
+  nowMs: number;
+  muted: boolean;
+}) {
+  const state = switchStateBadge(last);
+  return (
+    <span
+      data-machine-switch={last.state ?? "unknown"}
+      className={`flex min-w-0 flex-col gap-0.5 border-t border-border pt-2 text-xs text-muted-foreground ${muted ? "opacity-60" : ""}`}
+    >
+      <span className="flex min-w-0 items-center justify-between gap-2">
+        <span className="min-w-0 whitespace-normal">
+          {switchTimeWords(last, nowMs)}
+        </span>
+        <Badge tone={state.tone} size="sm" className="shrink-0">
+          {state.text}
+        </Badge>
+      </span>
+      <span className="min-w-0 whitespace-normal break-words text-foreground">
+        {switchAccountWords(last)}
+      </span>
+      <span
+        className={`whitespace-normal ${last.test === "failed" ? "text-destructive" : ""}`}
+      >
+        {switchTestWords(last.test)}
       </span>
     </span>
   );
@@ -169,6 +216,13 @@ function MachineRow({
             {roomWords(machine)}
           </span>
         </span>
+        {machine.last_switch ? (
+          <LastSwitchBlock
+            last={machine.last_switch}
+            nowMs={nowMs}
+            muted={off}
+          />
+        ) : null}
       </Button>
     </li>
   );
