@@ -11,6 +11,12 @@
 > `MCP_TEST_STATE_ORGS`). The MCP Test stores its result on the row. With the
 > flag on, a connected MCP row says "Not tested yet" or "Test failed" until a
 > Test passes.
+> 🔨 **INT-WALK-4 is BUILT** (2026-12-05, task 5189). A 403 of a permission
+> check reads as plain words, and the console then reads the member's access
+> again. The remove of an MCP server deletes its access rule in the same
+> transaction, and the admin audit log records it. The remove confirm says so,
+> or says that a rule may go when the member cannot read the rules (§3.9
+> fact 2). No flag.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
 > 🔨 **LNK-3a is BUILT** (2026-12-01, task 3660, repair round 1 on
@@ -1468,6 +1474,8 @@ This section holds the one rule of "who may use a connection". §3.8.8 and rule 
 
 1. **The write casts the service.** `jsonb_build_object` takes any type. So on asyncpg the SQL of §3.9.2 fails with "could not determine data type of parameter $1". So the write binds `CAST(:svc AS text)`. The bare removal passes on asyncpg, and it keeps the same cast.
 2. **A stale rule.** A rule can outlive its MCP server. `GET` lists it with `listed: false`, and `PUT` with `everyone` clears it. Any other mode on it gets 422.
+
+   *Amended by INT-WALK-4 (task 5189).* `mcp.remove` deletes the rule of the server in the same transaction (`integration_access.forget_rule`). The key of a rule is the server name. So a rule that stayed would bind a new server of the same name. A rule from before this change still shows with `listed: false`. Fence: `tests/unit/test_integration_access_r8.py::test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own`.
 3. **The API route.** Each API connection holds `grant = admin` today, so only a holder of `integrations:manage` reaches it. Such a member passes each rule. So a rule changes the API route only when a member grant exists. The R8 suite opens one to prove the route reads the narrowed access.
 4. **The admin floor.** Both routes also take the `/admin` floor `require_admin_user` (`admin:members:read`). The `admin` role holds all three rights.
 5. **The preview lists.** `granted` and `denied` stay the member's own grants and overrides. A rule shows on its row of `integrations`, with the source `integration-rule`.
