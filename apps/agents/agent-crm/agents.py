@@ -203,8 +203,8 @@ ACTOR_VIA = "chat:crm-assistant"
 #: three of the setup questions of task 3955, the delete of a business
 #: rule and of a saved view of task 3956, the delete of a record and of a
 #: deal contact link of task 3957, the hold of one module of the Zoho sync
-#: of task 3958, and the names of the record types of task 3959), and on no
-#: other path.
+#: of task 3958, the names of the record types of task 3959, and the delete
+#: of a web form of task 5352), and on no other path.
 _ALLOWED_METHODS: frozenset[str] = frozenset({"GET", "POST", "PATCH"})
 
 
@@ -221,7 +221,7 @@ _UUID_SEGMENT = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 #: WHOLE path: a kind of ``deal`` or ``lead``, a canonical UUID, no query, no
 #: dot segment, no encoded slash and no extra segment. A later slice adds its
 #: own entry here, with its line in ``apps/AGENTS.md`` and its tests. Fence:
-#: ``test_crm_agent.py::test_the_listed_writes_are_exactly_the_sixteen_entries``.
+#: ``test_crm_agent.py::test_the_listed_writes_are_exactly_the_seventeen_entries``.
 #:
 #: The third value of an entry is the set of JSON keys that its body may hold.
 #: An empty set means no body at all, so a DELETE sends nothing but its path.
@@ -236,6 +236,7 @@ _UUID_SEGMENT = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 #: more: one record of the four record types, and one contact link of a deal.
 #: Task 3958 adds one PUT: the hold of one count key of the Zoho sync.
 #: Task 3959 adds one PUT: the names of the record types of the org.
+#: Task 5352 adds one DELETE: one web form, by its UUID.
 _LISTED_WRITES: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     # crm_delete_status: a deal stage or a lead status.
     ("DELETE", re.compile(r"/crm/statuses/(?:deal|lead)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
@@ -315,6 +316,11 @@ _LISTED_WRITES: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
     # record types of the org. The path has no segment to fill. The body
     # holds only ``labels``, built from the stored names of a server read.
     ("PUT", re.compile(r"/crm/settings/labels"), frozenset({"labels"})),
+    # Task 5352 (CRM-M10 S10b): crm_delete_form, one web form by its id. The
+    # route answers 204 with no body. OWNER-GATE: the owner approves the merge
+    # of this entry (apps/AGENTS.md, the listed writes).
+    ("DELETE", re.compile(r"/crm/forms/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+     frozenset()),
 )
 
 #: The count keys of a hold that :data:`_LISTED_WRITES` takes (task 3958).
@@ -510,7 +516,9 @@ async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
 # helper that built its own client would be a second transport with a second
 # set of rules. ``_delete`` and ``_put`` exist because sixteen tools use them
 # (tasks 3994, 3952, 3955, 3956, 3957, 3958 and 3959), and ``_request`` still
-# refuses each path off the list.
+# refuses each path off the list. ``crm_delete_form`` (task 5352) calls
+# ``_request("DELETE", ...)`` itself, because its route answers 204 with no
+# body and ``_delete`` reads JSON.
 
 async def _post(path: str, payload: dict[str, Any] | None = None) -> Any:
     return (await _request("POST", path, json=payload or {})).json()
@@ -8910,7 +8918,7 @@ async def crm_rename_records(record_type: str, name: str = "",
 # Each read prints only the fields that it names, so the token never reaches
 # the model. The member copies a code or a link on the Embed tab. The QR
 # image of the member route holds the form id and a tag, and no token.
-# The writes are S10b. They wait for the owner.
+# The writes are S10b (task 5352), in the next block.
 
 #: The answer when ``CRM_FORMS_ORGS`` leaves the org out (the flat 404).
 _FORMS_OFF = (
@@ -9316,6 +9324,463 @@ async def crm_form_embed(form: str) -> str:
     return "\n".join(out)
 
 
+# ── The web forms, the writes (CRM-M10 S10b, task 5352) ──────────────────────
+#
+# Seven writes of the member routes of ``routes/crm/forms.py``. The owner said
+# yes on task 4943 (answer a235d46f). Each tool reads first and shows ONE card,
+# and writes only on Approve. None passes ``non_interactive_default``, so a
+# run with no card writes nothing. No tool says ``card_write``, so a held chat
+# drops all seven (D169). Publish, close, the new link and the delete always
+# ask (D164): each card names its effect in plain words.
+#
+# ⚠️ The route is the one gate. No tool checks a role, a field, a target or an
+# origin itself. A tool relays each refusal of the route in words, with its
+# code (:data:`_FORM_CODE_WORDS`). Mirror mode and the flag off are refused in
+# words before the card, from one read of ``GET /crm/mode``.
+#
+# ⚠️ No answer shows a token. The publish answer, the PATCH answer of a live
+# form and the rotate answer hold one. Each answer prints only the fields that
+# it names, and the link of the Embed tab.
+
+#: The answer when ``CRM_FORMS_ORGS`` leaves the org out, for a write.
+_FORMS_OFF_WRITE = (
+    "Web forms are not on for this organization, so the chat cannot change a "
+    "form. Nothing was changed."
+)
+
+#: The answer in Mirror mode (``forms.MIRROR_TEXT``).
+_FORMS_MIRROR = (
+    "Forms are not available while your CRM is synced from Zoho. Nothing was "
+    "changed."
+)
+
+#: The first line of each form card.
+_FORM_CARD_NOTE = (
+    "This changes a web form of the CRM. Each value in « » is the text that the "
+    "form keeps."
+)
+
+#: The words of each refusal code of ``routes/crm/forms.py``, a 403, a 409 or a
+#: 422. ``test_crm_form_write_tools.py`` reads the codes of the route and fails
+#: for a code with no words here. The words follow ``formsErrors.ts`` of the UI.
+_FORM_CODE_WORDS: dict[str, str] = {
+    "not_crm_admin": (
+        "Only a CRM admin can publish, pause or close a form, give it a new "
+        "link, or change or delete a form that is not a draft. Ask a CRM admin."),
+    "version_conflict": (
+        "Someone else saved this form after the chat read it. Read the form "
+        "again, and ask once more."),
+    "form_live": (
+        "This form is in use. Close a live form before you delete it. To send "
+        "answers somewhere else, make a new form."),
+    "form_closed": "This form is closed. A closed form cannot open again.",
+    "form_not_live": "This form is a draft. Publish it first.",
+    "door_missing": "The public link of this form is gone. Make a new form.",
+    "duplicate_mapping": "Two fields save to the same CRM field. Change one of them.",
+    "required_unmapped": (
+        "A required CRM field has no required form field. Add one, or mark the "
+        "field required. Then publish."),
+    "target_not_ready": "This kind of form cannot go live yet. It stays a draft.",
+    "invalid_field_spec": "A field is not valid. Check its label, type and choices.",
+    "unknown_target": "This kind of record is not available for forms. Pick another one.",
+    "unknown_field_key": (
+        "A field saves to a CRM field that does not exist. Pick another CRM field."),
+    "pipeline_not_found": "The pipeline of this form is not in the CRM. Pick another pipeline.",
+    "stage_not_in_pipeline": "The stage does not belong to the pipeline. Pick the stage again.",
+    "stage_closed": "The stage is won or lost. Pick an open stage.",
+    "bad_origin": (
+        "A website address is not valid. Use an https:// address with no path "
+        "and no *."),
+    "bad_redirect": "The web page after sending is not valid. Use an https:// address.",
+    "owner_not_member": "An owner is not a member of the company. Pick another owner.",
+    "privacy_contact_required": (
+        "This form needs a privacy contact email. Give the address that takes "
+        "privacy requests."),
+    "bad_status": "A form status is draft, live, paused or closed.",
+    "bad_cursor": "The page cursor is not valid. Read the list again.",
+}
+
+#: The code of a refusal of the forms routes, in the route's ``detail``.
+_FORM_CODE_RE = re.compile(r"'code': '([a-z_]+)'")
+
+#: What a member calls each key of ``forms.FormIn``, for a card.
+_FORM_KEY_WORDS: dict[str, str] = {
+    "name": "Name", "target": "Target", "lead_pipeline_id": "Lead pipeline",
+    "deal_pipeline_id": "Deal pipeline", "deal_stage_id": "Deal stage",
+    "fields": "Fields", "owner_rule": "Owner of new records",
+    "allowed_origins": "Sites that may embed it", "thank_you": "After a submit",
+    "show_marketing_box": "Marketing box", "source_tags": "Source tags",
+    "daily_cap": "Daily cap", "privacy_contact": "Privacy contact",
+    "campaign_id": "Campaign", "closes_at": "Closes at",
+}
+
+
+async def _forms_write_gate() -> str:
+    """The words that refuse a form write before its card, or "". One read
+    of ``GET /crm/mode``: Mirror mode, as :func:`_is_mirror` reads it, and
+    the flag, which the route leaves out of the answer when it is off."""
+    mode = await _get("/crm/mode")
+    mode = mode if isinstance(mode, dict) else {}
+    if mode.get("mode") == "mirror":
+        return _FORMS_MIRROR
+    if mode.get("forms") is not True:
+        return _FORMS_OFF_WRITE
+    return ""
+
+
+def _form_refusal_code(refused: GatewayRefusal) -> str:
+    """The code of the route's ``detail``, when it is a code of
+    :data:`_FORM_CODE_WORDS`, else ""."""
+    found = _FORM_CODE_RE.search(str(refused))
+    code = found.group(1) if found else ""
+    return code if code in _FORM_CODE_WORDS else ""
+
+
+def _form_write_refusal(refused: GatewayRefusal) -> str:
+    """The words of a refused form write, with its code. Nothing was changed
+    in each case. A refusal that is not of the forms routes raises."""
+    if isinstance(refused, _MirrorBlocked):
+        return _mirror_message(refused)
+    if refused.status == 404:
+        return (_FORM_GONE + " Nothing was changed." if "form not found" in str(refused).lower()
+                else _FORMS_OFF_WRITE)
+    code = _form_refusal_code(refused)
+    said = f" The CRM said: {data(refused.detail)}." if refused.detail else ""
+    if code:
+        return f"Nothing was changed. {_FORM_CODE_WORDS[code]} (code {code}){said}"
+    if refused.status == 422:
+        names = ", ".join(data(f) for f in refused.fields)
+        return ("Nothing was changed. The CRM refused a value of the form (422)"
+                + (f": {names}." if names else ".") + said)
+    if refused.status == 413:
+        return "Nothing was changed. The form is too large for the CRM. Make it shorter."
+    raise refused
+
+
+def _form_value(value: Any) -> str:
+    """A value of a form key on a card, in a « » fence. None is "none"."""
+    if value is None or value == "" or value == []:
+        return "none"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, int | float):
+        return str(value)
+    if isinstance(value, str):
+        return data(value)
+    return data(json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+
+def _form_field_card(field: Any) -> str:
+    """One field of a form on a card, whole. Each value is fenced, because the
+    model wrote it."""
+    if not isinstance(field, dict):
+        return _form_value(field)
+    bits = [f"type {data(field.get('type'))}",
+            "required" if field.get("required") else "optional"]
+    if field.get("placeholder"):
+        bits.append(f"placeholder {data(field.get('placeholder'))}")
+    options = field.get("options")
+    if isinstance(options, list) and options:
+        bits.append("options " + ", ".join(data(o) for o in options))
+    maps = field.get("maps_to")
+    if isinstance(maps, dict):
+        bits.append(f"saves to {data(maps.get('target_id'))} field {data(maps.get('field_key'))}")
+    else:
+        bits.append("saves to no CRM field")
+    extra = sorted(set(field) - {"key", "label", "type", "required", "placeholder",
+                                 "options", "maps_to"})
+    if extra:
+        bits.append("other keys " + ", ".join(data(k) for k in extra))
+    return f"{data(field.get('label'))} (key {data(field.get('key'))}, {', '.join(bits)})"
+
+
+def _form_key_card(key: str, value: Any) -> str:
+    """The value of one key of a form on a card, whole."""
+    if key == "fields" and isinstance(value, list):
+        return "; ".join(_form_field_card(f) for f in value) or "none"
+    if key == "owner_rule" and isinstance(value, dict):
+        return _owner_words(value)
+    if key == "thank_you" and isinstance(value, dict):
+        return _thank_words(value)
+    if key in ("allowed_origins", "source_tags") and isinstance(value, list):
+        return ", ".join(data(v) for v in value) or "none"
+    return _form_value(value)
+
+
+def _form_card_key(key: str) -> str:
+    """The card key of a key of a form. A key that is no key of a form keeps
+    its card line, so the card shows what the route refuses."""
+    words = _FORM_KEY_WORDS.get(key)
+    return f"field {words}" if words else "field Key that is not a key of a form"
+
+
+def _form_done(form: Any, record: str, head: str) -> str:
+    """The answer of a form write: *head*, the status and the link. It names
+    each field that it prints, so the token never reaches the model."""
+    form = form if isinstance(form, dict) else {}
+    status = str(form.get("status") or "")
+    out = [head]
+    if status:
+        out.append(f"Status: {status}. Version {form.get('version')}.")
+    out.append(f"Open it in the CRM: {_form_link(record)}. A code or a share link is "
+               f"on its Embed tab: {_form_link(record, embed=True)}.")
+    return " ".join(out)
+
+
+async def _form_for_write(form: str) -> tuple[dict[str, Any] | None, str, str]:
+    """``(the form, its id, "")`` or ``(None, "", the words of a refusal)``.
+    The gate of the mode first, then the pick by id or name, then
+    ``GET /crm/forms/{id}``. A 404 gets the S10a words, and no card shows."""
+    refusal = await _forms_write_gate()
+    if refusal:
+        return None, "", refusal
+    record, refusal = await _form_pick(form)
+    if refusal:
+        return None, "", refusal
+    got, refusal = await _forms_get(f"/crm/forms/{record}")
+    if refusal:
+        return None, "", refusal
+    return (got if isinstance(got, dict) else {}), record, ""
+
+
+async def _form_card(title: str, detail: str, card: dict[str, Any]) -> Any:
+    """One card of a form write. No ``non_interactive_default``: a run with
+    no card writes nothing."""
+    from acb_skills.ask_tools import request_confirmation
+
+    return await request_confirmation(
+        close_on_steer=True, title=title, detail=detail,
+        context=await _held_fields_block(card, note=_FORM_CARD_NOTE),
+    )
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_create_form(
+    name: str,
+    fields: list[dict[str, Any]],
+    target: str = "lead",
+    lead_pipeline_id: str = "",
+    deal_pipeline_id: str = "",
+    deal_stage_id: str = "",
+    owner_rule: dict[str, Any] | None = None,
+    allowed_origins: list[str] | None = None,
+    thank_you: dict[str, Any] | None = None,
+    show_marketing_box: bool = True,
+    source_tags: list[str] | None = None,
+    daily_cap: int = 500,
+    privacy_contact: str = "",
+    closes_at: str = "",
+) -> str:
+    """Make a new web form of the CRM, as a draft. A draft takes no answer
+    until a CRM admin publishes it (crm_publish_form). The person you act for
+    approves it on a card first. A held chat does not offer this tool.
+
+    ``name`` is the name of the form. ``fields`` is a list of fields, each
+    ``{"key", "label", "type", "required", "placeholder", "options",
+    "maps_to": {"target_id", "field_key"}}``. A type is text, email, phone,
+    textarea, select, checkbox, number or date. Read crm_form_targets for the
+    CRM fields that ``maps_to`` can name. ``target`` is "lead" or "deal". A
+    deal form needs ``deal_pipeline_id`` and ``deal_stage_id``.
+    ``owner_rule`` is ``{"kind": "member", "email"}`` or ``{"kind":
+    "round_robin", "emails": [...]}``. With none, you own the new records.
+    ``allowed_origins`` are the https sites that may embed it, empty for any.
+    ``thank_you`` is ``{"kind": "message", "text"}`` or ``{"kind":
+    "redirect", "url"}``. ``source_tags`` are small letters, digits, - and _.
+    A publish needs ``privacy_contact``, the email that takes privacy
+    requests. ``closes_at`` is an ISO time. The CRM checks each value and
+    names what it refuses."""
+    refusal = await _forms_write_gate()
+    if refusal:
+        return refusal
+    body: dict[str, Any] = {"name": name, "target": target, "fields": fields,
+                            "show_marketing_box": show_marketing_box,
+                            "daily_cap": daily_cap}
+    optional: dict[str, Any] = {
+        "lead_pipeline_id": lead_pipeline_id, "deal_pipeline_id": deal_pipeline_id,
+        "deal_stage_id": deal_stage_id, "owner_rule": owner_rule,
+        "allowed_origins": allowed_origins, "thank_you": thank_you,
+        "source_tags": source_tags, "privacy_contact": privacy_contact,
+        "closes_at": closes_at,
+    }
+    body.update({k: v for k, v in optional.items() if v not in (None, "", [])})
+    card: dict[str, Any] = {"name": data(name)}
+    for key in _FORM_KEY_WORDS:
+        if key != "name" and key in body:
+            card[_form_card_key(key)] = _form_key_card(key, body[key])
+    if "owner_rule" not in body:
+        card[_form_card_key("owner_rule")] = "you"
+    card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
+                            "CRM admin publishes it.")
+    answer = await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card)
+    if not answer:
+        return _not_written(answer, unchanged="No form was made.")
+    try:
+        made = await _post("/crm/forms", body)
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    made = made if isinstance(made, dict) else {}
+    record = _record_uuid(str(made.get("id") or ""))
+    return _form_done(made, record, f"Made the draft form {data(made.get('name') or name)} "
+                                    f"(id={record}).")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
+    """Change one web form of the CRM. Only a CRM admin changes a form that is
+    not a draft. The person you act for approves it on a card first. A held
+    chat does not offer this tool.
+
+    ``form`` is the id from crm_list_forms, or the exact name of the form.
+    ``changes`` holds only the keys that change, with their new values, in
+    the shape of crm_create_form: name, target, lead_pipeline_id,
+    deal_pipeline_id, deal_stage_id, fields, owner_rule, allowed_origins,
+    thank_you, show_marketing_box, source_tags, daily_cap, privacy_contact,
+    campaign_id or closes_at. ``fields`` is the whole new list of fields.
+    The CRM checks each value and names what it refuses."""
+    row, record, refusal = await _form_for_write(form)
+    if row is None:
+        return refusal
+    title = str(row.get("name") or form)
+    # The version is the one of this read, never one of the model.
+    asked = {k: v for k, v in (changes if isinstance(changes, dict) else {}).items()
+             if k != "version"}
+    sent = {k: v for k, v in asked.items() if k not in row or row.get(k) != v}
+    if not sent:
+        return f"The form {data(title)} has those values already. Nothing was changed."
+    card: dict[str, Any] = {"name": data(title)}
+    for key, value in sent.items():
+        line = f"{_form_key_card(key, row.get(key))} → {_form_key_card(key, value)}"
+        card_key = _form_card_key(key)
+        card[card_key] = (f"{card[card_key]}; {data(key)}: {line}" if card_key in card
+                          else (line if key in _FORM_KEY_WORDS else f"{data(key)}: {line}"))
+    card["what changes"] = "Only the values above."
+    changed = ", ".join(_FORM_KEY_WORDS.get(k, "another key").lower() for k in sent)
+    answer = await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
+                              card)
+    if not answer:
+        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
+    try:
+        done = await _patch(f"/crm/forms/{record}", {**sent, "version": row.get("version")})
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    return _form_done(done, record, f"Changed the form {data(title)}: {changed}.")
+
+
+async def _form_move(form: str, act: str, path_end: str, effect: str,
+                     done_words: str) -> str:
+    """One status move of a form (publish, pause, close): read, one card, then
+    ``POST /crm/forms/{id}/<path_end>``. The route is the one gate."""
+    row, record, refusal = await _form_for_write(form)
+    if row is None:
+        return refusal
+    title = str(row.get("name") or form)
+    answer = await _form_card(
+        f"{act} the form {data(title)}?", f"{data(title)} · {act.lower()}",
+        {"name": data(title), "status": str(row.get("status") or ""), "what changes": effect})
+    if not answer:
+        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
+    # Each path is spelled out, so a /crm path holds only a checked id.
+    path = {"publish": f"/crm/forms/{record}/publish",
+            "pause": f"/crm/forms/{record}/pause",
+            "close": f"/crm/forms/{record}/close"}[path_end]
+    try:
+        done = await _post(path)
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    return _form_done(done, record, done_words.format(name=data(title)))
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_publish_form(form: str) -> str:
+    """Publish a web form: a draft goes live, and a paused form takes posts
+    again. Only a CRM admin can. The person you act for approves it on a card
+    first, each time. A held chat does not offer this tool.
+
+    ``form`` is the id from crm_list_forms, or the exact name of the form."""
+    return await _form_move(form, "Publish", "publish",
+                            "The public link takes posts from now on.",
+                            "The form {name} is live. Its public link takes posts.")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_pause_form(form: str) -> str:
+    """Pause a live web form: it takes no post until a CRM admin publishes it
+    again. Only a CRM admin can. The person you act for approves it on a card
+    first. A held chat does not offer this tool.
+
+    ``form`` is the id from crm_list_forms, or the exact name of the form."""
+    return await _form_move(form, "Pause", "pause",
+                            "The form takes no post until a CRM admin publishes it again.",
+                            "Paused the form {name}. It takes no post now.")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_close_form(form: str) -> str:
+    """Close a live or paused web form for good. Only a CRM admin can. The
+    person you act for approves it on a card first, each time. A held chat
+    does not offer this tool.
+
+    ``form`` is the id from crm_list_forms, or the exact name of the form."""
+    return await _form_move(form, "Close", "close",
+                            "Visitors see 'This form is closed'. It cannot open again.",
+                            "Closed the form {name}. It cannot open again.")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_new_form_link(form: str) -> str:
+    """Give a live or paused web form a new public link. Each old code, share
+    link and QR image stops at once. Only a CRM admin can. The person you act
+    for approves it on a card first, each time. A held chat does not offer this
+    tool. The answer never shows the new link: the member copies it on the
+    Embed tab.
+
+    ``form`` is the id from crm_list_forms, or the exact name of the form."""
+    row, record, refusal = await _form_for_write(form)
+    if row is None:
+        return refusal
+    title = str(row.get("name") or form)
+    answer = await _form_card(
+        f"Give the form {data(title)} a new link?", f"{data(title)} · new link",
+        {"name": data(title), "status": str(row.get("status") or ""),
+         "what changes": "Each pasted code and each printed QR stops at once."})
+    if not answer:
+        return _not_written(answer, unchanged=f"The link of the form {data(title)} did not change.")
+    try:
+        # The answer holds the new token. The tool reads nothing of it.
+        await _post(f"/crm/forms/{record}/rotate-token")
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    return _form_done(row, record, f"The form {data(title)} has a new link. Each old code, "
+                                   "share link and QR image stops now.")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_delete_form(form: str) -> str:
+    """Delete a draft or a closed web form. Its submissions stay. A member
+    deletes a draft, and only a CRM admin deletes a closed form. Close a live
+    form first. The person you act for approves it on a card first, each time.
+    A held chat does not offer this tool.
+
+    ``form`` is the id from crm_list_forms, or the exact name of the form."""
+    row, record, refusal = await _form_for_write(form)
+    if row is None:
+        return refusal
+    title = str(row.get("name") or form)
+    answer = await _form_card(
+        f"Delete the form {data(title)}?", f"{data(title)} · delete",
+        {"name": data(title), "status": str(row.get("status") or ""),
+         "what changes": ("The submissions stay. Old links show 'This form is not "
+                          "available'.")})
+    if not answer:
+        return _not_written(answer, unchanged=f"The form {data(title)} stays.")
+    try:
+        # The route answers 204 with no body, so the tool reads no JSON.
+        await _request("DELETE", f"/crm/forms/{record}")
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    return f"Deleted the form {data(title)} (id={record}). Its submissions stay."
+
+
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
 
 _TOOLS = [
@@ -9412,12 +9877,21 @@ _TOOLS = [
     crm_record_counts,
     crm_rename_records,
     # CRM-M10 S10a (task 4943): the five reads of the web forms. No answer
-    # shows the token of a form. The writes are S10b.
+    # shows the token of a form.
     crm_list_forms,
     crm_form_targets,
     crm_get_form,
     crm_form_submissions,
     crm_form_embed,
+    # CRM-M10 S10b (task 5352): the seven writes of the web forms, each on one
+    # card. A held chat drops all seven, and the delete is on `_LISTED_WRITES`.
+    crm_create_form,
+    crm_update_form,
+    crm_pause_form,
+    crm_publish_form,
+    crm_close_form,
+    crm_new_form_link,
+    crm_delete_form,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,
     # owners, reports, totals, stage dwell and the mirrored modules).
     *CRM_TOOLS,
