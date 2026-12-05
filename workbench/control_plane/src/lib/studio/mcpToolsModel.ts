@@ -6,10 +6,11 @@
  * builds the path-safe URLs and holds the words. It draws nothing.
  *
  * ⚠️ The rule of this screen: the admin sees ALL of the text that the hash
- * covers, or cannot approve. The hash covers the tool name, the description
- * and the four hints. So the description that the dialog shows is never cut
- * here. The gateway already cuts it at 1,000 code points. A description that
- * is longer than that bound shows cut, and then Approve is off.
+ * covers, or cannot approve. The hash covers the tool name, the title, the
+ * description, the four hints and both schemas (B1b-6). So the text that the
+ * page shows is never cut here. The gateway sends it whole up to 8,000 code
+ * points. A text over that cap shows cut, and then Approve is off. A tool with
+ * a hidden character, or with no input schema, has no Approve either.
  *
  * ⚠️ The description comes from a server that the org does not own. It is
  * untrusted text. Each character that a reader cannot see, and each space
@@ -25,9 +26,10 @@
 
 /**
  * The most code points of one description. The gateway cuts at this bound
- * (`mcp_actions.DESCRIPTION_CHARS`), and it counts code points, not UTF-16 units.
+ * (`mcp_actions.APPROVE_DESCRIPTION_MAX`, B1b-6 S3), and it counts code points,
+ * not UTF-16 units.
  */
-export const MAX_DESCRIPTION_CHARS = 1_000;
+export const MAX_DESCRIPTION_CHARS = 8_000;
 /** The most code points of the short text of a list row. The detail of the tool shows the whole text. */
 export const PREVIEW_CHARS = 280;
 /** The most characters of one name. */
@@ -62,12 +64,44 @@ export const CHANGED_READ_FAILED =
 export const LIST_STALE_SENTENCE =
   "The list of this server is out of date. Refresh the server, then approve the tool.";
 export const NOT_AN_ACTION = "This tool has a name that the page cannot send. It cannot be approved here.";
-/** Always on the page and in the dialog: what the approval does NOT cover. */
-export const SCHEMA_NOTE =
-  "The page does not show the input schema or the parameter descriptions. The approval does not cover them.";
-/** A description at the bound of the server. */
+/** B1b-6 S3: what the approval covers. It replaces the old note that the schema was not covered. */
+export const COVERS_NOTE =
+  "The approval covers the title, the description and the schemas that you see here.";
+/** A description at the bound of the page. */
 export const AT_LIMIT_NOTE =
-  "This text has 1,000 characters, the limit of the server. The server may have cut the text.";
+  "This text has 8,000 characters, the limit of the page. The text may be cut.";
+/** B1b-6 S3: why Approve is not there. One sentence for each case. */
+export const WHY_HIDDEN =
+  "This tool has a hidden character in its text. You cannot approve it. Ask the owner of the server to remove the character.";
+export const WHY_TOO_LARGE =
+  "This tool has more text than the page can show. You cannot approve it.";
+export const WHY_NO_INPUT_SCHEMA =
+  "This tool has no input schema, so the page cannot show what it takes. You cannot approve it.";
+/**
+ * A schema box (`max-h-64`, `text-xs`, `p-2`) shows about 15 rows. Lines that wrap use more rows.
+ * Arithmetic at 390 px: 256 px high, less 16 px of padding and 2 px of border, at 16 px a row, gives 15 rows.
+ * The box is about 340 px wide, and a mono `text-xs` character is about 7.2 px, so a row holds about 47 characters.
+ * The rule below stays under both numbers, so it may add the note to a box that does not scroll, but never omits it from one that does.
+ */
+export const SCHEMA_ROWS_SAFE = 12;
+export const SCHEMA_ROW_CHARS_SAFE = 40;
+/** The sentence that says the box scrolls. Hidden scroll bars give no other cue. */
+export const SCROLL_SENTENCE = "Scroll in the box to read all of them.";
+/** The line count of a schema text. */
+export const schemaLines = (text: string): number => text.split("\n").length;
+/** True when the box may scroll: many lines, or one line that wraps. */
+export const schemaMayScroll = (text: string): boolean =>
+  schemaLines(text) > SCHEMA_ROWS_SAFE || text.split("\n").some((l) => l.length > SCHEMA_ROW_CHARS_SAFE);
+/** The note under a schema box. It always names the count, and adds the scroll sentence when the box may scroll. */
+export const scrollNote = (lines: number, mayScroll = true): string =>
+  `${lines} lines.${mayScroll ? ` ${SCROLL_SENTENCE}` : ""}`;
+/** The note under a schema, or null when the schema is absent. */
+export const schemaNote = (text: string | null): string | null =>
+  text === null ? null : scrollNote(schemaLines(text), schemaMayScroll(text));
+export const NO_OUTPUT_SCHEMA = "The tool has no output schema.";
+export const NO_INPUT_SCHEMA = "The tool has no input schema.";
+export const NO_TITLE = "The tool has no title.";
+export const SCHEMA_MARKED = "The server sent a schema that the page cannot show.";
 /** A description over the bound of the server. Approve is off. */
 export const OVER_LIMIT_NOTE =
   "This text is longer than the server sends. The page cannot show all of it, so you cannot approve it here.";
@@ -95,6 +129,16 @@ export interface McpTool {
   whole: boolean;
   /** The count of visible marks in the description. */
   marks: number;
+  /** B1b-6 S3: the title that the hash covers, or null. */
+  title: string | null;
+  /** The canonical input schema as pretty JSON, or null when the row has none. */
+  inputSchema: string | null;
+  /** The canonical output schema as pretty JSON, or null. */
+  outputSchema: string | null;
+  /** The raw text had a hidden character. The tool cannot be approved. */
+  hiddenText: boolean;
+  /** The text is over the approve cap, or a schema is marked. The tool cannot be approved. */
+  tooLarge: boolean;
   hints: Record<string, boolean | null>;
 }
 
@@ -148,18 +192,21 @@ export function clip(value: unknown, limit: number = MAX_NAME_CHARS): string {
 }
 
 /** The description of a row as the page keeps it. */
-export function readDescription(value: unknown): Pick<McpTool, "description" | "preview" | "chars" | "atLimit" | "whole" | "marks"> {
+export function readDescription(value: unknown, cut?: unknown): Pick<McpTool, "description" | "preview" | "chars" | "atLimit" | "whole" | "marks"> {
   const raw = typeof value === "string" ? value : "";
   const points = Array.from(raw);
   const chars = points.length;
-  const whole = chars <= MAX_DESCRIPTION_CHARS;
+  // B1b-6 S1: the gateway says whether it cut the text (`description_cut`). A
+  // real boolean decides. An older row without it keeps the guess by length.
+  const known = typeof cut === "boolean";
+  const whole = chars <= MAX_DESCRIPTION_CHARS && cut !== true;
   const shown = visibleText(whole ? raw : points.slice(0, MAX_DESCRIPTION_CHARS).join(""));
   const short = visibleText(points.slice(0, PREVIEW_CHARS).join("")).text;
   return {
     description: shown.text,
     preview: chars > PREVIEW_CHARS ? `${short}...` : short,
     chars,
-    atLimit: chars >= MAX_DESCRIPTION_CHARS,
+    atLimit: known ? cut === true : chars >= MAX_DESCRIPTION_CHARS,
     whole,
     marks: shown.marks,
   };
@@ -171,8 +218,27 @@ export function descriptionNotes(t: Pick<McpTool, "atLimit" | "whole" | "marks">
   if (!t.whole) out.push(OVER_LIMIT_NOTE);
   else if (t.atLimit) out.push(AT_LIMIT_NOTE);
   if (t.marks > 0) out.push(MARK_NOTE);
-  out.push(SCHEMA_NOTE);
+  out.push(COVERS_NOTE);
   return out;
+}
+
+const SCHEMA_MARKS = ["_too_large", "_unreadable"];
+
+/** A schema of a row as pretty JSON with each hidden character marked, or null when there is none. A marker object gives `marked`. */
+export function readSchema(value: unknown): { text: string | null; marked: boolean } {
+  if (value === null || value === undefined) return { text: null, marked: false };
+  const rec = asRec(value);
+  if (SCHEMA_SHAPE_MARKED(rec)) return { text: SCHEMA_MARKED, marked: true };
+  return { text: visibleText(JSON.stringify(value, null, 2) ?? "").text, marked: false };
+}
+const SCHEMA_SHAPE_MARKED = (rec: Record<string, unknown>): boolean => SCHEMA_MARKS.some((k) => rec[k] === true);
+
+/** The one sentence that says why Approve is not there, or null. Hidden text first, then size, then no input schema. */
+export function whyNotApprovable(t: Pick<McpTool, "hiddenText" | "tooLarge" | "inputSchema">): string | null {
+  if (t.hiddenText) return WHY_HIDDEN;
+  if (t.tooLarge) return WHY_TOO_LARGE;
+  if (t.inputSchema === null) return WHY_NO_INPUT_SCHEMA;
+  return null;
 }
 
 export const validServer = (s: unknown): s is string => typeof s === "string" && SERVER_RE.test(s);
@@ -208,6 +274,9 @@ export function mcpTools(actions: unknown): McpTool[] {
     const tool = r.mcp_tool;
     if (!validServer(server) || !validTool(tool)) continue;
     const h = asRec(r.hints);
+    const inp = readSchema(r.input_schema);
+    const outp = readSchema(r.output_schema);
+    const title = typeof r.tool_title === "string" ? visibleText(r.tool_title).text : null;
     const hints: Record<string, boolean | null> = {};
     for (const { key } of HINTS) hints[key] = typeof h[key] === "boolean" ? (h[key] as boolean) : null;
     out.push({
@@ -218,7 +287,12 @@ export function mcpTools(actions: unknown): McpTool[] {
       // Anything but a plain `false` is "waits": fail closed.
       changed: r.changed !== false,
       textHash: validHash(r.text_hash) ? r.text_hash : "",
-      ...readDescription(r.description),
+      ...readDescription(r.description, r.description_cut),
+      title,
+      inputSchema: inp.text,
+      outputSchema: outp.text,
+      hiddenText: r.hidden_text === true,
+      tooLarge: r.too_large === true || inp.marked || outp.marked,
       hints,
     });
   }
@@ -231,11 +305,26 @@ export interface ServerGroup {
 }
 
 /** The tools grouped by server. The servers sort by name. The tools keep the order of the list. */
-export function groupByServer(tools: readonly McpTool[]): ServerGroup[] {
-  const by = new Map<string, McpTool[]>();
+export function groupByServer(tools: readonly McpTool[], unlisted: readonly string[] = []): ServerGroup[] {
+  const by = new Map<string, McpTool[]>(unlisted.map((server) => [server, []]));
   for (const t of tools) by.set(t.server, [...(by.get(t.server) ?? []), t]);
   return [...by.keys()].sort().map((server) => ({ server, tools: by.get(server) ?? [] }));
 }
+
+/** B1b-5: the connected servers that have no tool list yet, from `servers`. */
+export function unlistedServers(servers: unknown): string[] {
+  if (!Array.isArray(servers)) return [];
+  const out: string[] = [];
+  for (const s of servers) {
+    const r = asRec(s);
+    const name = r.server;
+    if (r.listed === false && validServer(name)) out.push(name);
+  }
+  return out;
+}
+
+export const NOT_READ_YET = "Not read yet";
+export const NOT_READ_NOTE = "This server has no tool list yet. Refresh the server to read its tools.";
 
 /** The plain state of a tool. */
 export const stateWords = (t: Pick<McpTool, "changed">): string => (t.changed ? WAITS : APPROVED);
@@ -255,13 +344,15 @@ export function hintWords(hints: Record<string, boolean | null>): string[] {
  * refuses the rest, so this is a courtesy and not the boundary.
  */
 export function canApprove(
-  tool: Pick<McpTool, "changed" | "textHash" | "server" | "tool" | "whole">,
+  tool: Pick<McpTool, "changed" | "textHash" | "server" | "tool" | "whole" | "hiddenText" | "tooLarge" | "inputSchema">,
   capabilities: readonly string[] | null | undefined,
 ): boolean {
   return (
     tool.changed &&
     // The admin sees all of the text that the hash covers, or cannot approve.
     tool.whole === true &&
+    // B1b-6 S3: no Approve with a hidden character, an over-large text or no input schema.
+    whyNotApprovable(tool) === null &&
     validHash(tool.textHash) &&
     validServer(tool.server) &&
     validTool(tool.tool) &&
@@ -349,6 +440,8 @@ export type ApproveOutcome =
 export function approveOutcome(status: number, code: string | undefined, detail: string): ApproveOutcome {
   if (status === 409 && code === "mcp_tool_text_changed") return { kind: "reread", message: CHANGED_AFTER_LOOK };
   if (status === 409 && code === "mcp_list_stale") return { kind: "refresh", message: LIST_STALE_SENTENCE };
+  if (status === 409 && code === "mcp_tool_hidden_text") return { kind: "show", message: WHY_HIDDEN };
+  if (status === 409 && code === "mcp_tool_too_large") return { kind: "show", message: WHY_TOO_LARGE };
   return { kind: "show", message: clip(detail, 400) };
 }
 

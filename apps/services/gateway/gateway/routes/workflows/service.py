@@ -687,6 +687,9 @@ def _studio_writer(
             )
         finally:
             release_tenant(token)
+        if result.get("code") == park.RECORD_GONE:
+            # WFC-4a-2b-2: the record went after the park. Plain words.
+            raise NodeExecutionError(_RECORD_GONE_ERROR)
         if not result.get("ok"):
             raise NodeExecutionError(
                 f"the Studio write did not run ({result.get('code') or result.get('outcome')})"
@@ -913,6 +916,41 @@ async def load_version_serialized(
     return parse_jsonb(row.serialized, None) if row is not None else None
 
 
+def _change_link(link_record: str | None, change_id: Any) -> int | None:
+    """The history row of the write that caused a run (D22c-1 fix round 3),
+    or None. It raises ``ValueError`` for a change with no record link, or for
+    a value that is not a positive int (a bool is refused). Pure."""
+    if change_id is None:
+        return None
+    if link_record is None:
+        raise ValueError("a run names a change only with its record")
+    if type(change_id) is not int or change_id <= 0:
+        raise ValueError("the change of a run must be a positive whole number")
+    return change_id
+
+
+def _record_link(package_id: str | None, record_id: str | None) -> tuple[str | None, str | None]:
+    """The link of a run to a Studio record (STU-D22c-1): both ids in their
+    lower-case UUID form, or ``(None, None)``. It raises ``ValueError`` for
+    one id with no other, or for a value that is not a UUID. Pure."""
+    if package_id is None and record_id is None:
+        return None, None
+    if package_id is None or record_id is None:
+        raise ValueError("a run links to a record by its package and its record, or by neither")
+    out: list[str] = []
+    for value in (package_id, record_id):
+        if not isinstance(value, str):
+            raise ValueError("the link of a run must be two UUIDs")
+        try:
+            canon = str(uuid.UUID(value))
+        except ValueError:
+            raise ValueError("the link of a run must be two UUIDs") from None
+        if canon != value.lower():
+            raise ValueError("the link of a run must be two UUIDs")
+        out.append(canon)
+    return out[0], out[1]
+
+
 async def start_run(
     *,
     workflow_id: str,
@@ -926,6 +964,9 @@ async def start_run(
     organization_id: str | None = None,
     delivery_key: str | None = None,
     test_run: bool = False,
+    package_id: str | None = None,
+    record_id: str | None = None,
+    change_id: int | None = None,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -948,8 +989,22 @@ async def start_run(
 
     *test_run* is True only for a Test of the draft (``runs.run_workflow``).
     A disable never stops that run (STU-J3c-1).
+
+    *package_id* and *record_id* link the run to the Studio record that
+    started it (STU-D22c-1, migration 625). Server code passes both or
+    neither, never a value of request input. Only two callers pass them:
+    ``scheduler.scan_due_timers`` (from its own read) and
+    ``triggers.dispatch_event`` (from the ContextVar of ``studio/preview.py``).
+    ``tests/unit/test_workflow_runs_record_link.py`` names them. A bad link
+    raises ``ValueError`` before the INSERT.
+
+    *change_id* is the history row of the write that caused the run (fix
+    round 3), from the same two callers: the door's write, or the last row
+    that the timer scan read. It needs the record link.
     """
     global _ACTIVE_TOTAL
+    link_package, link_record = _record_link(package_id, record_id)
+    link_change = _change_link(link_record, change_id)
     if _ACTIVE_TOTAL >= MAX_CONCURRENT_RUNS:
         raise RunRejected("the platform run concurrency limit is reached — retry shortly")
     if _ACTIVE_BY_WORKFLOW.get(workflow_id, 0) >= MAX_CONCURRENT_RUNS_PER_WORKFLOW:
@@ -961,9 +1016,12 @@ async def start_run(
             text(
                 """INSERT INTO workflow_runs
                    (id, workflow_id, workflow_name, version, trigger_kind,
-                    trigger_payload, status, started_by, delivery_key)
+                    trigger_payload, status, started_by, delivery_key,
+                    package_id, record_id, change_id)
                    VALUES (:id, :wid, :name, :v, :tk,
-                           :tp ::jsonb, 'running', :by, :dk)
+                           :tp ::jsonb, 'running', :by, :dk,
+                           CAST(:pkg AS uuid), CAST(:rec AS uuid),
+                           CAST(:chg AS bigint))
                    ON CONFLICT DO NOTHING
                    RETURNING id"""
             ),
@@ -976,6 +1034,9 @@ async def start_run(
                 "tp": json.dumps(trigger_payload, default=str),
                 "by": started_by,
                 "dk": delivery_key,
+                "pkg": link_package,
+                "rec": link_record,
+                "chg": link_change,
             },
         )
         # Only a set key can conflict: the partial unique index of migration
@@ -1654,11 +1715,42 @@ _WRITE_UNRESOLVED_ERROR = (
     "The approval step clears a Studio write that its owner cannot run: the app, "
     "the action or the owner's access is missing. Nothing was written."
 )
+#: WFC-4a-2b-2. The error of a run whose update names a record that is gone,
+#: at the park or at the write.
+_RECORD_GONE_ERROR = (
+    "The record that this step changes is gone. Nothing was written (record_gone)."
+)
+#: WFC-4a-2b-2 fix round. The errors of a run whose node the plan refuses.
+#: The keys are ``invoke.WORKFLOW_NO_DELETE`` and ``invoke.WORKFLOW_VERB_MISMATCH``.
+_DELETE_REFUSED_ERROR = (
+    "This step deletes a record, and a workflow cannot delete. Nothing was written "
+    "(workflow_delete_refused)."
+)
+_VERB_MISMATCH_ERROR = (
+    "This step's action and its record do not match. Nothing was written "
+    "(write_verb_mismatch)."
+)
 
 
-async def _fail_unresolved_write(run_id: str, organization_id: str) -> None:
+def _gate_fail_words(reason: str) -> str | None:
+    """The error of a park refusal that fails the run with no card, or None
+    for a refusal that takes the broker door (fix round 2, WFC-4a-2b-2)."""
+    from gateway.routes.studio.invoke import WORKFLOW_NO_DELETE, WORKFLOW_VERB_MISMATCH
+
+    return {
+        park.WRITE_UNRESOLVED: _WRITE_UNRESOLVED_ERROR,
+        park.RECORD_GONE: _RECORD_GONE_ERROR,
+        WORKFLOW_NO_DELETE: _DELETE_REFUSED_ERROR,
+        WORKFLOW_VERB_MISMATCH: _VERB_MISMATCH_ERROR,
+    }.get(reason)
+
+
+async def _fail_unresolved_write(
+    run_id: str, organization_id: str, error: str = _WRITE_UNRESOLVED_ERROR,
+) -> None:
     """End a paused run as ``failed`` before any pause row or card exists
-    (fix round 2). The guard on ``paused`` changes no other state."""
+    (fix round 2). The guard on ``paused`` changes no other state. *error*
+    comes from :func:`_gate_fail_words`."""
     try:
         async with _run_session(organization_id) as db:
             await db.execute(
@@ -1666,7 +1758,7 @@ async def _fail_unresolved_write(run_id: str, organization_id: str) -> None:
                     "UPDATE workflow_runs SET status = 'failed', error = :error, "
                     "finished_at = now() WHERE id = :id AND status = 'paused'"
                 ),
-                {"id": run_id, "error": _WRITE_UNRESOLVED_ERROR},
+                {"id": run_id, "error": error},
             )
     except Exception as exc:  # pragma: no cover - best effort persistence
         _log.warning("workflows.unresolved_fail_failed", run_id=run_id, error=str(exc)[:160])
@@ -1796,11 +1888,14 @@ async def _park_with_decision(
             run_id=run_id,
             reason=str(getattr(exc, "reason", "") or type(exc).__name__)[:80],
         )
-        if getattr(exc, "reason", "") == park.WRITE_UNRESOLVED:
+        words = _gate_fail_words(str(getattr(exc, "reason", "") or ""))
+        if words is not None:
             # STU-B2c-2d fix round 2: the gate clears a Studio write that the
             # owner cannot run. A broker card could only end in a failed
-            # write, so the run fails here and files no card.
-            await _fail_unresolved_write(run_id, organization_id)
+            # write, so the run fails here and files no card. WFC-4a-2b-2: a
+            # gone record, a delete and a verb mismatch take the same branch,
+            # each with its own words.
+            await _fail_unresolved_write(run_id, organization_id, words)
             return True
         return False
     _log.info("workflows.parked", run_id=run_id, decision_id=parked["decision_id"])

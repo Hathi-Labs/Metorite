@@ -25,7 +25,10 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
                                          viewer, or clear it (200)
 ``POST /packages/{id}/install/run-as/``  the named member consents (200)
 ``consent``
-``DELETE .../install/run-as/consent``    the named member withdraws it (200)
+``DELETE .../install/run-as/consent``    the named member withdraws it, or
+                                         declines (200)
+``GET /run-as/consent``                  the installs that name the session
+                                         member in ``run_as`` (STU-B6c-3b)
 ``POST /packages/{id}/keep``             keep the private install (200)
 ``POST /packages/{id}/restore``          restore the private install (200)
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
@@ -36,6 +39,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
                                          pending version (holders, SBX-6c)
 ``POST .../approval/approve``            a holder approves one version (200)
 ``POST .../approval/reject``             a holder rejects one version (200)
+``POST .../approval/account``            a holder approves the org account of
+                                         one version (200, WS-STU I9b-2)
 =======================================  ======================================
 
 **The switch.** The first line of each handler reads ``STUDIO_ORGS``. An org
@@ -258,6 +263,12 @@ see the install. A withdraw does not. One
 ``app_audit`` row (op ``package.run_as_consent``) commits with the stamp. The
 routes never write ``run_as`` or ``run_as_set_by``.
 
+**The list of the named member (STU-B6c-3b).** ``GET /run-as/consent``
+answers the active org and group installs of the bound org that name the
+session member in ``run_as`` (``host_store.runs_named``), with the setter
+and the consent. It takes the two switches and no right past the router
+gate. The J6 screen and the Studio needs row read it.
+
 **Keep and Restore (WS-PKG PKG-10d, ``package_host.md`` §6.2).**
 ``POST /packages/{id}/keep`` clears the end date of the private install of
 the owner (``host_store.keep_install``). ``POST /packages/{id}/restore``
@@ -372,6 +383,14 @@ acceptance 9). The body takes an optional ``files_based_on``: the
 A TS draft onto a stored tool is 409 ``sandbox_tool_publish_refused``.
 ``routes/studio/files.py`` serves the files of a record (D13b), not these.
 
+**The compile results of the draft screens (G16c-1).** ``PUT
+/packages/{id}/files/check`` keeps the result of one screen that the browser
+of the author compiled, and ``GET`` of the same path gives the results of the
+current draft hash. Both read the draft through ``_checked_draft``: the owner
+only, and the gate must answer None. The store is
+``studio/screen_checks.py``, a hash in the tenant Redis. The server never
+compiles (D202.4).
+
 **Create.** There is no idempotency key. A second create with the same
 manifest id by the same member answers 409 ``package_exists`` with the id of
 the first. Two creates at the same moment can both pass, and that is
@@ -457,8 +476,8 @@ from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_o
 from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
+from gateway.studio import account_approvals, objects_store, screen_checks
 from gateway.studio import catalog as studio_catalog
-from gateway.studio import objects_store
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
 from gateway.studio.access import members_holding_studio
@@ -604,6 +623,9 @@ NO_PRIVATE_INSTALL = ("Keep and Restore act only on your own private install, an
 #: The 409 of a review move that the state of the version does not allow
 #: (J2b-1). The answer names the state that the store read.
 REVIEW_CONFLICT = "review_conflict"
+#: WS-STU I9b-2: the 409 of an account approval whose org row has a new
+#: consent id since the read of the admin. Nothing was written.
+ACCOUNT_CHANGED = "account_changed"
 #: The one state that ``GET /approvals`` reads (J2b-1).
 PENDING = "pending"
 BAD_STATE = "state is pending, the one state that this list reads. Send it, or leave it out."
@@ -1154,6 +1176,54 @@ async def get_draft_files(
     return _draft_files_out(found)
 
 
+# --- L1b, the viewer read of a screen (ai_studio_rows/L1.md, D4) --------------
+
+#: L1b D4. The 403 of a screen read in a paused org, and of a version that is
+#: not approved. The body is ``{code, message}`` from ``ERROR_CODES``.
+SCREEN_PAUSED = "code_paused"
+SCREEN_NOT_APPROVED = "not_approved"
+
+
+def _screen_refused(code: str) -> HTTPException:
+    return HTTPException(status_code=403, detail={"code": code, "message": ERROR_CODES[code]})
+
+
+@router.get("/packages/{package_id}/screen")
+async def get_screen_files(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The screen files of the installed version that the caller sees (L1b D4).
+
+    The answer is ``{"files": {...}, "files_sha256": "<hex>"}``: the paths of
+    ``store.is_screen_path`` only, and the stored hash of the version, an
+    opaque id. The checks, in order: the two flags, then the install of the
+    caller, then the org pause (a fault of its read is a pause too), then the
+    approval, then a screen file. Each miss is the one 404 body. The org is the
+    bound session, and the version comes from the install, never from request
+    input (R5). The route runs no SQL of its own. It never calls
+    ``code_refusal``, because a viewer is not a writer."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.code_screens_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    async with _tenant_session() as db:
+        app = await viewer.installed_app(db, viewer=user.email, app_id=pid)
+        if app is None:
+            raise _not_found()
+        if await store.screen_paused(db):
+            raise _screen_refused(SCREEN_PAUSED)
+        if app.review_status != "approved":
+            raise _screen_refused(SCREEN_NOT_APPROVED)
+        found = await store.approved_screen_files(db, app.id, app.version)
+    if found is None:
+        raise _not_found()
+    return {"files": found.files, "files_sha256": found.files_sha256}
+
+
 #: G8a. The cap of the body of a file save. The binding limit is the jsonb
 #: text of the files (``store.MAX_FILES_BYTES``). A client may escape each
 #: character that is not ASCII, so the body may be longer than that text.
@@ -1193,6 +1263,93 @@ async def save_draft_files(
         if found is None:
             raise _not_found()
     return _draft_files_out(found)
+
+
+async def _checked_draft(user: UserContext, pid: str) -> store.DraftFiles:
+    """The draft files of the package *pid* of the caller, for the two check
+    routes (G16c-1). Only the owner reads them: each other caller gets the one
+    404 body of :func:`get_draft_files`. The code-right gate must answer None
+    (decision D). ``code_off`` and ``code_paused`` are 403 with the code, and a
+    fault of the pause read is ``code_off`` (``code_right.code_refusal``). It
+    asks ``members_holding_studio`` before it opens its session (J7a)."""
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            found = await store.get_draft_files(db, user.email, pid, studio_held=held)
+    if found is None:
+        raise _not_found()
+    if found.refusal is not None:
+        raise HTTPException(status_code=403, detail={
+            "code": found.refusal, "message": ERROR_CODES[found.refusal]})
+    return found
+
+
+def _check_unavailable() -> HTTPException:
+    return HTTPException(status_code=503, detail={
+        "code": "check_unavailable", "message": screen_checks.CHECK_UNAVAILABLE})
+
+
+@router.put("/packages/{package_id}/files/check")
+async def save_screen_check(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Keep the compile result of one draft screen, from the browser of the
+    author (G16c-1). The body is ``{based_on, entry, compiler, runtime, ok,
+    errors}``, at most 16 KiB. ``based_on`` must be the current
+    ``draft_files_sha256``, or the answer is 409 ``draft_changed``. ``entry``
+    must be a screen (``screens/<Name>.tsx``) of the current draft, or 422. A
+    hidden character is 422. Only the owner with the code right stores, and
+    each refusal stores nothing. The server never compiles (D202.4)."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    raw = await _raw_body(request, screen_checks.MAX_CHECK_BODY_BYTES,
+                          screen_checks.CHECK_BODY_OVER_CAP)
+    try:
+        check = screen_checks.parse_check(_parse_json(raw))
+    except screen_checks.CheckRefused as exc:
+        raise _unprocessable(exc.message, [{"path": exc.path, "message": exc.message}]) from None
+    found = await _checked_draft(user, pid)
+    if found.sha256 is None or check.based_on != found.sha256:
+        raise HTTPException(status_code=409, detail={
+            "code": DRAFT_CHANGED,
+            "message": "The draft files changed after the compile. Nothing was stored."})
+    if check.entry not in found.files:
+        raise _unprocessable(screen_checks.CHECK_NOT_A_SCREEN, [
+            {"path": "$.entry", "message": screen_checks.CHECK_NOT_A_SCREEN}])
+    try:
+        await screen_checks.store_check(str(user.organization_id), user.email, pid, check)
+    except screen_checks.CheckUnavailable:
+        raise _check_unavailable() from None
+    return {"based_on": check.based_on, "entry": check.entry, "ok": check.ok}
+
+
+@router.get("/packages/{package_id}/files/check")
+async def get_screen_checks(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The compile results of the screens of the current draft (G16c-1):
+    ``based_on`` (the current ``draft_files_sha256``), ``screens`` (each
+    ``screens/<Name>.tsx`` of the draft) and ``results`` (path to ``{ok,
+    errors, compiler, runtime}``, only for a screen with a result). It reads
+    only the results of the current hash. The owner, flag and code-right rules
+    are the rules of the PUT. A Redis fault is 503."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    found = await _checked_draft(user, pid)
+    screens = screen_checks.screen_paths(found.files)
+    results: dict[str, dict[str, Any]] = {}
+    if found.sha256 is not None and screens:
+        try:
+            results = await screen_checks.read_checks(
+                str(user.organization_id), user.email, pid, found.sha256, screens)
+        except screen_checks.CheckUnavailable:
+            raise _check_unavailable() from None
+    return {"based_on": found.sha256, "screens": screens, "results": results}
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
@@ -1649,7 +1806,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     with _review_errors():
         asked = await store.request_org_approval(
             db, user.email, pid, version.version,
-            code_approval=flags.code_approval_allowed(user.organization_id))
+            code_approval=flags.code_approval_allowed(user.organization_id),
+            code_screens=flags.code_screens_allowed(user.organization_id))
     if asked is None:
         raise _not_found()
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
@@ -1964,10 +2122,24 @@ async def set_install_run_as(
                     "install_id": found.id, "run_as": member, "was": was})
     _log.info("studio.packages.run_as", package_id=pid, scope_kind=kind,
               cleared=member is None)
+    # STU-B6c-3b review R3: a new name adds a needs row of the member.
+    await _bump_my_day(user)
     return {"install": _install_out(found), "run_as": member}
 
 
 # ── The consent of the member of a run with no viewer (WS-STU B6c-2) ────────
+
+
+async def _bump_my_day(user: UserContext) -> None:
+    """Move the My Day cache after a run-as write commits (STU-B6c-3b review
+    R3), as ``routes/studio/connections._bump`` does. The org version covers
+    the named member of a PUT, and the member version covers the session
+    member. Both wait a short time at most and never raise, so the write
+    stands. Imported here, so the Studio routes do not load the shell routes."""
+    from gateway.routes.shell import cache as feed_cache
+
+    await feed_cache.bump_org_safe(user.organization_id)
+    await feed_cache.bump_member_safe(user.organization_id, user.email)
 
 
 def _run_as_consent_refused() -> HTTPException:
@@ -2036,6 +2208,8 @@ async def _run_as_consent(package_id: str, request: Request, user: UserContext, 
                     "install_id": found.id, "run_as": member, "consent": consent})
     _log.info("studio.packages.run_as_consent", package_id=pid, scope_kind=kind,
               consent=consent)
+    # STU-B6c-3b review R3: a consent, a withdraw or a decline clears the row.
+    await _bump_my_day(user)
     return {"install": _install_out(found), "run_as": member, "consented": consent}
 
 
@@ -2063,7 +2237,9 @@ async def withdraw_run_as_consent(
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The member that the org or group install of a package runs as
-    withdraws the consent (``ai_studio_rows/B6c-2.md``, D248.3). A run with
+    withdraws the consent, or declines before a consent (``ai_studio_rows/B6c-2.md``,
+    D248.3). STU-B6c-3b: both stamp ``run_as_declined_at``, so the needs row
+    of the member goes. A run with
     no viewer then fails closed with ``run_as_unconsented``.
 
     The body is that of :func:`consent_run_as`. A withdraw only removes a
@@ -2074,6 +2250,66 @@ async def withdraw_run_as_consent(
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return await _run_as_consent(package_id, request, user, consent=False)
+
+
+@router.get("/run-as/consent")
+async def list_run_as_consent(
+    package: str | None = Query(default=None, max_length=64),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The active org and group installs that name the session member in
+    ``run_as`` (``ai_studio_rows/B6c-3.md``, STU-B6c-3b, D248.3).
+
+    The member comes from the session only (R5). Three switches gate it:
+    ``STUDIO_ORGS``, ``PACKAGE_HOST_ORGS`` and ``STUDIO_RUN_AS_CONSENT_ORGS``.
+    Each one off answers 404. The route reads no right past the router gate: a member who does not hold ``studio:publish`` is
+    still the one who consents. Each item holds ``package_id``, ``scope``
+    (``org`` or ``group:<slug>``), ``run_as``, ``set_by``, ``set_at``,
+    ``consented`` and ``declined``. ``truncated`` is True only when more than
+    ``RUN_AS_NAMED_LIMIT`` installs name the member. The optional ``package``
+    query keeps the installs of one app, before the cap (STU-B6c-3c). The
+    Studio needs row (``routes/shell/needs.py``) calls this function. A
+    read: no audit row."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    # A direct call (the needs source, a test) leaves the default, which is a Query object.
+    return await read_run_as_named(user, package=package if isinstance(package, str) else None)
+
+
+async def read_run_as_named(user: UserContext, *, pending_only: bool = False,
+                            package: str | None = None) -> dict[str, Any]:
+    """The body of :func:`list_run_as_consent`, with its three switches.
+
+    The Studio needs source calls it with *pending_only* True, so a consented
+    or declined install never takes a place under the cap (review item a).
+    Only the installs that the member sees now show (review R2): the ids come
+    from ``resolve.reaching_installs``, the rule of ``install_seen_by``. A
+    member who left the group of an install gets no row. That member needs
+    none, because the run refuses a member who does not see the install
+    (``invoke.run_as_read``)."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if not flags.run_as_consent_allowed(user.organization_id):
+        raise _not_found()
+    try:
+        member = host_store.run_as_member(user.email)
+    except host_store.InstallError:
+        return {"items": [], "truncated": False}
+    cap = host_store.RUN_AS_NAMED_LIMIT
+    async with _tenant_session() as db:
+        seen, _groups = await host_resolve.reaching_installs(db, viewer=member)
+        # One row more than the cap, so `truncated` is True only when more exist.
+        rows = await host_store.runs_named(db, member=member, seen=[i.id for i in seen],
+                                           limit=cap + 1, pending_only=pending_only,
+                                           app_id=package)
+    return {"items": [{"package_id": r.app_id, "scope": r.scope, "run_as": r.run_as,
+                       "set_by": r.set_by,
+                       "set_at": None if r.set_at is None else r.set_at.isoformat(),
+                       "consented": r.consented, "declined": r.declined}
+                      for r in rows[:cap]],
+            "truncated": len(rows) > cap}
 
 
 # ── The share with people (WS-STU J2b-2) ───────────────────────────────────
@@ -2386,7 +2622,8 @@ async def request_approval(
         with _store_errors(), _review_errors():
             found = await store.request_org_approval(
                 db, user.email, pid, v,
-                code_approval=flags.code_approval_allowed(user.organization_id))
+                code_approval=flags.code_approval_allowed(user.organization_id),
+                code_screens=flags.code_screens_allowed(user.organization_id))
         if found is None:
             raise _not_found()
     _log.info("studio.packages.approval_asked", package_id=pid, version=v)
@@ -2484,7 +2721,8 @@ async def _decide(user: UserContext, package_id: str, version: str, move: str,
                 found = await store.approve_version(
                     db, user.email, pid, v, can_publish=can,
                     code_approval=flags.code_approval_allowed(user.organization_id),
-                    files_sha256=sent)
+                    files_sha256=sent,
+                    code_screens=flags.code_screens_allowed(user.organization_id))
             else:
                 found = await store.reject_version(db, user.email, pid, v, can_publish=can)
         if found is None:
@@ -2518,6 +2756,64 @@ async def approve_approval(
     sent = _files_sha_sent(body.get("files_sha256"))
     return await _decide(user, package_id, version, "approve",
                          user.has_permission(SHARE_RIGHT), sent)
+
+
+@router.post("/packages/{package_id}/versions/{version}/approval/account")
+async def approve_account_approval(
+    package_id: str,
+    version: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """A holder of ``studio:publish`` approves the org ACCOUNT of one version
+    (WS-STU I9b-2, ``ai_studio_rows/I9b-2.md``). The body is
+    ``{"provider": <name>, "connection_id": <uuid>, "consent_id": <uuid>}``.
+    One org can hold more than one org row of a provider, so the body names
+    the row. ``consent_id`` is the one that the admin read
+    (``GET /integrations/connections``). A connect after that read writes a
+    new one, so the route answers 409 ``account_changed`` and writes nothing.
+
+    The store (``studio/account_approvals.approve_account``) does it in ONE
+    transaction: the right (the answer of ``user.has_permission`` goes to
+    the store as ``can_publish``), the version row ``FOR UPDATE OF v``, the
+    refusal of the publisher and the owner (403), the read of the connected
+    org row, the review move with ONE audit row, and the upsert of the
+    approval. A ``pending`` version moves to ``approved``. An ``approved``
+    version keeps its state, and the route writes the record again, so an
+    admin can approve a reconnected account. A ``rejected`` version is 409
+    ``review_conflict``. A version that nobody asked for (``auto``), another
+    org and an id that names nothing get 404, as for the approve (review P3
+    of J2b-1). A body that names no connected org row of the provider is
+    422, and nothing is written. The handler reads the body after the
+    switches, before any session."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    body = _parse_json(await _raw_body(request, MAX_APPROVE_BODY_BYTES))
+    pid = _package_id(package_id)
+    v = _path_version(version)
+    can = user.has_permission(SHARE_RIGHT)
+    async with _tenant_session() as db:
+        with _store_errors(), _review_errors():
+            try:
+                found = await account_approvals.approve_account(
+                    db, user.email, pid, v, org=str(user.organization_id),
+                    provider=body.get("provider"), connection_id=body.get("connection_id"),
+                    consent_id=body.get("consent_id"), can_publish=can,
+                    code_approval=flags.code_approval_allowed(user.organization_id))
+            except account_approvals.AccountChanged as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": ACCOUNT_CHANGED, "message": str(exc)}) from None
+        if found is None:
+            raise _not_found()
+    _log.info("studio.packages.account_approved", package_id=pid, version=v,
+              provider=found.provider)
+    return {"package_id": found.package_id, "version": found.version,
+            "review_status": found.review_status, "provider": found.provider,
+            "connection_id": found.connection_id, "consent_id": found.consent_id,
+            "approved_scopes": list(found.approved_scopes),
+            "approved_by": found.approved_by, "approved_at": _iso(found.approved_at)}
 
 
 @router.post("/packages/{package_id}/versions/{version}/approval/reject")

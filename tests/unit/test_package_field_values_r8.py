@@ -235,7 +235,7 @@ def test_r8_the_table_has_enable_force_and_one_policy(world) -> None:
     rows = _admin(world, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                          "WHERE relname = 'package_field_value'")
     policies = _admin(world, "SELECT policyname, qual IS NOT NULL, with_check IS NOT NULL "
-                             "FROM pg_policies WHERE tablename = 'package_field_value'")
+                             "FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'package_field_value'")
     assert [tuple(r) for r in rows] == [(True, True)]
     assert [tuple(r) for r in policies] == [
         ("package_field_value_tenant_isolation", True, True)]

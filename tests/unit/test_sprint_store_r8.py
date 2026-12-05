@@ -539,7 +539,7 @@ class TestTheCycleStoreOnARealDatabase:
                     " WHERE oid = to_regclass(:t)"), {"t": table}).first()
                 assert forced is not None and forced[0] and forced[1], table
                 policy = c.execute(text(
-                    "SELECT qual, with_check FROM pg_policies WHERE tablename = :t"),
+                    "SELECT qual, with_check FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t"),
                     {"t": table}).first()
                 assert policy is not None and "app.tenant_id" in policy[0], table
                 assert "app.tenant_id" in policy[1], table
@@ -1509,6 +1509,17 @@ class TestTheCycleStoreOnARealDatabase:
         assert _members_of(w.p, nxt) == {task} and _members_of(w.p, elsewhere) == set()
 
     async def test_a_close_that_deadlocks_with_a_move_answers_409_and_writes_nothing(self, w):
+        # The probe must lose the race, so it raises its own deadlock_timeout.
+        # Only a superuser may set it (Cloud SQL's login may not), and with
+        # the default either side can be the victim. A skip is not a pass
+        # (AROH-1i 2c-g, task 5228). A superuser always may, so CI never skips.
+        with w.p.admin_engine.connect() as c:
+            may_set = c.execute(text(
+                "SELECT has_parameter_privilege(current_user, 'deadlock_timeout', 'SET')"
+            )).scalar_one()
+        if not may_set:
+            pytest.skip("the login may not SET deadlock_timeout (no superuser, as on "
+                        "Cloud SQL), and this race needs the probe to wait longest")
         # A move locks its tasks in its own order: here the higher id first.
         # The close locks them in id order. Postgres stops one of the two.
         low, high = sorted(_task(w.p, w.p.org_a, w.alice, w.proj) for _ in range(2))

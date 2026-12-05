@@ -70,6 +70,7 @@ def test_nested_interface_keys_match_the_schema():
         "ObjectDef": "ObjectDef",
         "ActionDef": "ActionDef",
         "ViewDef": "ViewDef",
+        "StepDef": "StepDef",
         "WorkflowDef": "WorkflowDef",
         "Skill": "Skill",
         "Shell": "Shell",
@@ -228,3 +229,30 @@ def test_the_row_action_caps_equal_the_ts_twin():
     assert schema["$defs"]["RowActionDef"]["properties"]["fixed"]["maxProperties"] == sm.MAX_ROW_FIXED
     m = re.search(r"export const ROW_RESERVED_NAMES = \[(.*?)\]", _ts(), re.S)
     assert m and set(re.findall(r'"([a-z_]+)"', m.group(1))) == set(sm.ROW_RESERVED_NAMES)
+
+
+def test_the_form_step_caps_equal_the_ts_twin():
+    """STU-LY-5a. The caps of the steps of a form view are the same in `manifest.ts`,
+    `studio_manifest.py` and the schema file."""
+    from acb_common import studio_manifest as sm
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    for name in ("MAX_FORM_STEPS", "MAX_STEP_TITLE"):
+        m = re.search(rf"export const {name} = (\d+);", _ts())
+        assert m and int(m.group(1)) == getattr(sm, name), name
+    steps = schema["$defs"]["ViewDef"]["properties"]["steps"]["anyOf"][0]
+    assert steps["maxItems"] == sm.MAX_FORM_STEPS and steps["minItems"] == 1
+    assert schema["$defs"]["StepDef"]["properties"]["title"]["maxLength"] == sm.MAX_STEP_TITLE
+    assert _interface_types("ViewDef")["steps"] == "StepDef[] | null"
+
+
+def test_the_bulk_cap_equals_the_ts_twin():
+    """STU-LY-2b. The most bulk actions of a page, in `manifest.ts`, `studio_manifest.py` and the
+    schema file."""
+    from acb_common.studio_manifest import MAX_BULK_ACTIONS
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    assert schema["$defs"]["PageDef"]["properties"]["bulk"]["maxItems"] == MAX_BULK_ACTIONS
+    m = re.search(r"export const MAX_BULK_ACTIONS = (\d+);", _ts())
+    assert m and int(m.group(1)) == MAX_BULK_ACTIONS
+    assert _interface_types("PageDef")["bulk"] == "string[]"

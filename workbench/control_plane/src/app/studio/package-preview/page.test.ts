@@ -49,7 +49,7 @@ describe("/studio/package-preview", () => {
   it("hands the app to AppFrame only under NEXT_PUBLIC_STUDIO_APP_FRAME, off by default", () => {
     expect(page).toContain('import AppFrame from "./AppFrame"');
     expect(page).toContain('process.env.NEXT_PUBLIC_STUDIO_APP_FRAME === "1"');
-    expect(page).toMatch(/if \(APP_FRAME\) \{\s*return <AppFrame /);
+    expect(page).toMatch(/if \(APP_FRAME\) \{\s*return <>\s*<LayoutProbe \/>\s*<AppFrame /);
     // The flag-off path is the object preview: its sections are still in the page.
     for (const section of ['aria-label="Table"', 'aria-label="Board"', 'aria-label="Form"', 'aria-label="Detail"']) {
       expect(page).toContain(section);
@@ -75,6 +75,22 @@ describe("/studio/package-preview", () => {
     expect(frame).toContain("controls.owner ? (");
     expect(frame).toContain("READ_ONLY_SENTENCE");
     expect(frame).toContain("owner: controls.owner");
+  });
+
+  // STU-B6c-3b. Mutation: drop `onDone={rereadNeeds}` from a mount, or the invalidate of the
+  // needs key, and this turns red. The needs row names a group scope with `&scope=`.
+  it("tells the shell to read the needs list again after a consent or a withdraw", () => {
+    expect(page.match(/<RunAsConsent pkg=\{pkg\} scope=\{scope\} onDone=\{rereadNeeds\} \/>/g)).toHaveLength(3);
+    expect(page).toContain("invalidate(NEEDS_CACHE);");
+    expect(page).toContain('params.get("scope")?.startsWith("group:")');
+  });
+
+  // STU-B6c-3b review R1. Mutation: drop the mount from the `above` of AppFrame, and this turns red.
+  it("shows the consent line in the app frame too, under the screen switch", () => {
+    const frame = page.slice(page.indexOf("if (APP_FRAME) {"), page.indexOf("if (!object) {"));
+    expect(frame).toMatch(/above=\{controls\.owner \|\| RUN_AS_LINE \? <>/);
+    expect(frame).toContain("<RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />");
+    expect(page).toContain("runAsConsentOn(process.env.NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT)");
   });
 
   it("mounts no shell part of its own", () => {

@@ -2554,6 +2554,14 @@ a.kb-subpage:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px
   animation: chat-fade-in var(--sheet-duration) var(--sheet-easing);
 }
 
+/* The Get started card of My Day (OB-1b) fades in once its reads answer. It
+   reuses the `chat-fade-in` keyframes and the sheet tokens. */
+@media (prefers-reduced-motion: no-preference) {
+  .get-started-in {
+    animation: chat-fade-in var(--sheet-duration) var(--sheet-easing);
+  }
+}
+
 /* ── Message animations ───────────────────────────────────────────────── */
 
 /* Smooth fade + slide-in for new messages */

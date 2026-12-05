@@ -53,8 +53,9 @@ import {
   workLine,
 } from "../lib/agentLenses";
 import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
+import { pausedTaskText } from "../lib/agentMachines";
 import { hostKindWord } from "../lib/agentPlace";
-import { PAUSED_LIMIT_TEXT, type PausedLimit, pausedLimitTitle } from "../lib/agentRuns";
+import { type PausedLimit, pausedLimitText, pausedLimitTitle } from "../lib/agentRuns";
 import { machineChip, machineUnnamed, noMachineHint } from "../lib/agentTree";
 import { roleChip } from "../lib/runRole";
 import { JobShort } from "./AgentJobs";
@@ -76,13 +77,24 @@ export function StatePill({ state }: { state: LensState }) {
  * LIMIT-1c. "Paused: limit": a run or a session that waits on the Claude limit
  * of its machine. It stands beside the state and never replaces it. No limit
  * draws nothing. The map, the outline, the dock and the run panel draw it.
+ *
+ * FLEET-4: with `onTask` (the task card and the task page), the words name
+ * what comes next (`pausedTaskText`), with the reset time of `resetsAt`.
  */
-export function PausedLimitChip({ limit }: { limit: PausedLimit | null | undefined }) {
+export function PausedLimitChip({
+  limit,
+  onTask = false,
+  resetsAt,
+}: {
+  limit: PausedLimit | null | undefined;
+  onTask?: boolean;
+  resetsAt?: string | null;
+}) {
   if (!limit) return null;
   return (
     <span data-agent-paused={limit} title={pausedLimitTitle(limit)} className={`${STATE_PILL} ${agentPausedLimitChip()}`}>
       <Icon name={AGENT_PAUSED_LIMIT.icon} size={11} aria-hidden />
-      {PAUSED_LIMIT_TEXT}
+      {onTask ? pausedTaskText(limit, resetsAt) : pausedLimitText(limit)}
     </span>
   );
 }
@@ -142,7 +154,7 @@ export function pressKeys(act: () => void) {
 export function sessionSpoken(s: LensSession, nowMs: number): string {
   // AMR-6: the sub-agents and the jobs, as the foot says them.
   const subs = downWords(s);
-  const paused = s.pausedLimit ? ` ${PAUSED_LIMIT_TEXT}.` : "";
+  const paused = s.pausedLimit ? ` ${pausedLimitText(s.pausedLimit)}.` : "";
   return `${s.name}. ${lensWord(s.state)}.${paused} ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
 }
 
@@ -352,7 +364,7 @@ export function SessionCard({
               <ZoomCue state={session.state} />
             ) : session.pausedLimit ? (
               // LIMIT-1c: under 60 % zoom the chip has no room, so its glyph leads the name.
-              <span data-agent-paused={session.pausedLimit} title={PAUSED_LIMIT_TEXT} className="shrink-0 text-destructive">
+              <span data-agent-paused={session.pausedLimit} title={pausedLimitText(session.pausedLimit)} className="shrink-0 text-destructive">
                 <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
               </span>
             ) : (

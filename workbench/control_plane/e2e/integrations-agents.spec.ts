@@ -141,7 +141,7 @@ test.describe("the AI agents view of Integrations (EA-4b)", () => {
     const panel = page.getByTestId("agents-client-panel");
     await expect(panel.getByText("Tested with 2.1.296")).toBeVisible();
     await expect(page.getByTestId("agents-client-command")).toHaveText(
-      `claude mcp add --transport http metorite ${MCP_URL}`,
+      `claude mcp add --scope project --transport http metorite-acme ${MCP_URL}`,
     );
     await page.getByRole("tab", { name: "Cursor" }).click();
     await expect(panel.getByText("Not supported yet")).toBeVisible();

@@ -604,7 +604,9 @@ async def test_pm_mark_done_by_thread_emits_status_changed_and_closes_the_thread
     events = _capture_emits(monkeypatch)
     from gateway.routes.tasks import email_link
 
-    propagate = AsyncMock()
+    # MCP task 1095: the hop returns the link it marked, or None. None here,
+    # so the timeline line of `test_task_linked_email.py` stays out of this test.
+    propagate = AsyncMock(return_value=None)
     monkeypatch.setattr(email_link, "propagate_task_done_to_thread", propagate)
     monkeypatch.setattr(personal, "load_default_status",
                         AsyncMock(return_value=SimpleNamespace(id="done-1")))

@@ -436,8 +436,7 @@ describe("the lost reasons on screen", () => {
   });
 
   it("no mark lies over content: no absolute position, in source or on screen", async () => {
-    const component = readFileSync(new URL("./PipelineSettings.tsx", import.meta.url), "utf-8");
-    const markLine = component.slice(component.indexOf("function MarkLine("), component.indexOf("function HideBox("));
+    const markLine = readFileSync(new URL("./MarkLine.tsx", import.meta.url), "utf-8");
     const classes = readFileSync(new URL("../lib/pipelineSaves.ts", import.meta.url), "utf-8");
     const outOfFlow = /(?<![\w-])(absolute|fixed|sticky)(?![\w-])|(?<![\w-])-m[trblxy]?-\d/;
     expect(markLine).toContain("<SaveMark");

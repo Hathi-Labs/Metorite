@@ -5,23 +5,36 @@
  * `ai_studio_rows/L1.md`). Dark behind `NEXT_PUBLIC_STUDIO_CODE_SCREENS`, off by
  * default.
  *
- * The page runs only screens of the repo, never code from the database (D8):
- * the fixture `lib/studio/kitScreenFixture.tsx`, which the build step copies to
+ * With no `?pkg=`, the page runs only screens of the repo (D8): the fixture
+ * `lib/studio/kitScreenFixture.tsx`, which the build step copies to
  * `/studio/screen/fixture.json`, and one screen that does not compile. Each one
- * compiles in this browser (`CustomScreen`). A third cell is a block of the app,
- * so the page shows that a failed screen leaves the other cells alone (D7).
+ * compiles in this browser (`CustomScreen`) over the sample door
+ * (`makeSampleDoor`): nothing is read and nothing is stored. A third cell is a
+ * block of the app, so the page shows that a failed screen leaves the other
+ * cells alone (D7).
  *
- * The door is the sample door (`makeSampleDoor`): nothing is read and nothing is
- * stored. With `?pkg=<id>` of a package that the member owns, the fixture reads
- * through the real door of that package (`createRealDoor`), as the member. A
- * package that the member only views gets no screen here: a viewer runs an
- * approved version only (L1b).
+ * With `?pkg=<id>` (G16b-2, task 5072, `ai_studio_rows/G16.md`), the page is the
+ * author compile of the draft. It reads the draft files once (`loadFiles`, the
+ * same GET as the Files tab), and draws one cell for each `screens/<Name>.tsx`
+ * (`draftScreens.ts`). Each cell compiles its screen in this browser over the
+ * real door of the package, as the member. No fixture and no repo screen draws.
+ * Only the owner gets a screen: a viewer runs an approved version only (L1b), so
+ * a viewer reads no file. `code_paused` stops the compile. Each compile gives
+ * one result for its read hash.
+ *
+ * G16c-2 (task 5162): when the read says `writable` with no refusal, the page
+ * PUTs each result to `/files/check` once per entry and draft hash
+ * (`sendScreenCheck`). The send ledger of `draftScreens.ts` sends a fault again
+ * with a backoff, and a stored result again before the gateway TTL ends. A 403,
+ * 404, 409 or 422 is final. The page shows no answer. The page reads the files
+ * again each 10 s while the tab shows (`startDraftPoll`). A read with the same
+ * hash keeps the held files, so nothing compiles again.
  *
  * It is no pane, so `nav.ts` does not list it, and the access gate of `/studio`
  * covers it (`page.test.ts` holds both).
  */
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
@@ -29,14 +42,20 @@ import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScre
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import { StudioStat } from "@/components/studio/StudioStat";
 import Badge from "@/components/ui/Badge";
-import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
+import {
+  type CheckBody, type CheckLedger, type DraftPackageRead, NO_CHECKS, NO_SENDS, answerCheck, checkBody, checksForRead, compileMap, draftPageState,
+  dueChecks, keepCheck, keptRead, mayReadDraftFiles, mayStoreChecks, offerCheck, screenCheck, screenName, sentKey, startDraftPoll,
+} from "@/lib/studio/draftScreens";
 import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
-import type { ScreenFiles } from "@/lib/studio/screenCompile";
+import type { ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 /** L1a: the code block draws in this preview only. Off, the page says so and draws nothing. */
 const CODE_SCREENS = process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "1";
+/** A load that failed on this page is not a refused data read (task 5197). */
+const RELOAD_HINT = "Your data is safe. Reload the page.";
 const PANEL = "rounded-xl border border-border bg-card p-3 sm:p-4";
 const PKG_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -77,17 +96,11 @@ function useFixture() {
   });
 }
 
-function Preview() {
+/** The fixture page: the screens of the repo over the sample door. It reads no package. */
+function FixturePreview() {
   const router = useRouter();
-  const params = useSearchParams();
-  const raw = params.get("pkg") ?? "";
-  const pkg = PKG_ID.test(raw) ? raw : "";
   const fixture = useFixture();
-  const detail = useCachedResource(pkg ? `studio:screen-preview:pkg:${pkg}` : null, () => getPackage(pkg));
-  const [keeper] = useState(() => createDoorKeeper());
   const sample = useMemo(() => makeSampleDoor(undefined, undefined, 120), []);
-  const viewer = detail.data?.access === "viewer";
-  const door: StudioDataDoor | null = !pkg ? sample : detail.data && !viewer ? keeper(pkg, detail.data.actions) : null;
   const navigate = (href: string) => router.push(href);
   const statRows = useMemo(() => [sampleAggregate(SAMPLE_ROWS, VISITS)], []);
 
@@ -95,29 +108,23 @@ function Preview() {
     <div className="pb-askbar flex flex-1 flex-col gap-3 overflow-y-auto p-3 sm:gap-4 sm:p-4">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Badge tone="warning" icon="FlaskConical">Preview</Badge>
-        <span>
-          {pkg
-            ? `Each screen compiles in this browser, and reads the records of ${detail.data?.name ?? "the package"} as you.`
-            : "Each screen compiles in this browser. The records are samples, and nothing is stored."}
-        </span>
+        <span>Each screen compiles in this browser. The records are samples, and nothing is stored.</span>
       </div>
-      {pkg && viewer ? (
-        <EmptyState icon="Lock" message="You view this app, and you do not own it." hint="A screen runs here only for the owner of the app." />
-      ) : null}
       <div className="grid gap-3 sm:gap-4 lg:grid-cols-2">
         <Cell title="Kit screen" note="A screen from the UI kit. It reads through the door of this page.">
-          {fixture.data && door ? (
-            <CustomScreen screenId="kit-fixture" files={fixture.data} door={door} onNavigate={navigate} author />
+          {fixture.data ? (
+            <CustomScreen screenId="kit-fixture" files={fixture.data} door={sample} onNavigate={navigate} author />
           ) : (
             <StudioBlockState
               shape="tile"
               noun="screen"
-              loading={!fixture.error && !(pkg && (detail.error || viewer))}
-              error={fixture.error ? String(fixture.error) : detail.error ? "The package did not load." : null}
-              forbidden={viewer}
+              loading={!fixture.error}
+              error={fixture.error ? String(fixture.error) : null}
+              forbidden={false}
               rows={0}
               filtersActive={false}
               retryable={false}
+              refusedHint={RELOAD_HINT}
             />
           )}
         </Cell>
@@ -130,6 +137,200 @@ function Preview() {
       </div>
     </div>
   );
+}
+
+/** The one line of a page state that has no screen to draw. */
+function Notice({ icon, message, hint }: { icon: string; message: string; hint?: string }) {
+  return (
+    <div data-draft-state="" className={PANEL}>
+      <EmptyState icon={icon} message={message} hint={hint} />
+    </div>
+  );
+}
+
+function Loading() {
+  return (
+    <StudioBlockState shape="tile" noun="screen" loading error={null} forbidden={false} rows={0} filtersActive={false} />
+  );
+}
+
+/** The files of one read, held while its hash stays the same, so a revalidation does not compile again. */
+interface HeldRead {
+  sha: string | null;
+  map: ScreenFiles;
+}
+
+/**
+ * The author compile of the draft (G16b-2). The owner reads the draft files once,
+ * and each `screens/<Name>.tsx` compiles in its own cell over the real door.
+ */
+function DraftPreview({ pkg }: { pkg: string }) {
+  const router = useRouter();
+  const detail = useCachedResource(`studio:screen-preview:pkg:${pkg}`, () => getPackage(pkg));
+  const pkgRead: DraftPackageRead = { access: detail.data?.access, failed: !!detail.error };
+  // A viewer reads no file (acceptance 4): the key stays null until the page knows the owner.
+  // G16c-2: a failed read after a good one keeps the good one (`keptRead`), so the read each 10 s never flickers.
+  const lastRead = useRef<LoadResult | undefined>(undefined);
+  const read = useCachedResource(mayReadDraftFiles(pkgRead) ? `studio:screen-preview:files:${pkg}` : null, () => loadFiles(pkg).then((r) => keptRead(lastRead.current, r)));
+  const [keeper] = useState(() => createDoorKeeper());
+  const navigate = useCallback((href: string) => router.push(href), [router]);
+  const state = draftPageState(pkgRead, read.data);
+  const loaded = read.data?.kind === "ok" ? read.data.loaded : null;
+
+  // The compile map of one read, held while its hash stays, so a revalidation does not compile again.
+  const [held, setHeld] = useState<HeldRead | null>(null);
+  if (loaded && (!held || held.sha !== loaded.sha)) {
+    setHeld({ sha: loaded.sha, map: compileMap(loaded.files) });
+  }
+  // A result names the hash of the read that it compiled. The page shows only the results of the held read.
+  const [checks, setChecks] = useState(NO_CHECKS);
+  const shown = checksForRead(checks, held?.sha ?? null);
+  // G16c-2: the read of now, for the send gate. An effect sets it, so a result of an old read sends nothing.
+  const latest = useRef<LoadedFiles | null>(null);
+  // The send ledger (`draftScreens.ts`): one send per entry and hash, again after a fault, and again before the TTL.
+  const sends = useRef<CheckLedger>(NO_SENDS);
+  const send = useCallback((body: CheckBody) => {
+    // The page shows no answer. A 403, 404, 409 or 422 is final, and a fault is due again later.
+    void sendScreenCheck(pkg, body).then((answer) => {
+      sends.current = answerCheck(sends.current, sentKey(body), answer, Date.now());
+    });
+  }, [pkg]);
+  const record = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome) => {
+    setChecks((s) => keepCheck(checksForRead(s, basedOn), outcome.entry, screenCheck(basedOn, outcome)));
+    const now = latest.current;
+    if (!now || now.sha !== basedOn || !mayStoreChecks(now)) return;
+    const body = checkBody(outcome.entry, basedOn, outcome);
+    if (!body) return;
+    const offer = offerCheck(sends.current, body);
+    sends.current = offer.ledger;
+    if (offer.send) send(body);
+  }, [send]);
+  // Each poll tick while the tab shows: send each due check of the read of now, only while it may store.
+  const sendDue = useCallback(() => {
+    const now = latest.current;
+    if (!now || !now.sha || !mayStoreChecks(now)) return;
+    const { ledger, due } = dueChecks(sends.current, now.sha, Date.now());
+    sends.current = ledger;
+    for (const body of due) send(body);
+  }, [send]);
+
+  // G16c-2 decision B: read the files again each 10 s while the tab shows. A 404 ends it.
+  const polling = mayReadDraftFiles(pkgRead) && read.data?.kind !== "off";
+  const refreshFiles = useRef(read.refresh);
+  const reading = useRef(false);
+  const sendDueRef = useRef(sendDue);
+  useEffect(() => {
+    sendDueRef.current = sendDue;
+    latest.current = loaded;
+    lastRead.current = read.data;
+    refreshFiles.current = read.refresh;
+    reading.current = read.loading || read.refreshing;
+  });
+  useEffect(() => {
+    if (!polling) return;
+    return startDraftPoll({
+      read: () => refreshFiles.current(),
+      tick: () => sendDueRef.current(),
+      busy: () => reading.current,
+      doc: document,
+      setIntervalFn: (fn, ms) => setInterval(fn, ms),
+      clearIntervalFn: (h) => clearInterval(h),
+    });
+  }, [polling]);
+
+  let body: React.ReactNode;
+  switch (state.kind) {
+    case "loading":
+      body = <Loading />;
+      break;
+    case "package_failed":
+      body = (
+        <StudioBlockState shape="tile" noun="screen" loading={false} error="The package did not load." forbidden={false} rows={0} filtersActive={false} retryable={false} refusedHint={RELOAD_HINT} />
+      );
+      break;
+    case "viewer":
+      body = <Notice icon="Lock" message="You view this app, and you do not own it." hint="A screen runs here only for the owner of the app." />;
+      break;
+    case "not_found":
+      body = <Notice icon="SearchX" message={state.message} hint="The app is not yours, or code is off for this deployment." />;
+      break;
+    case "read_failed":
+      body = (
+        <StudioBlockState
+          shape="tile"
+          noun="screen"
+          loading={false}
+          error={state.message}
+          forbidden={false}
+          rows={0}
+          filtersActive={false}
+          retryable
+          onRetry={read.refresh}
+        />
+      );
+      break;
+    case "paused":
+      body = <Notice icon="Pause" message={state.message} />;
+      break;
+    case "no_screens":
+      body = <Notice icon="Code" message={state.message} />;
+      break;
+    case "screens": {
+      if (!held || !detail.data) {
+        body = <Loading />;
+        break;
+      }
+      const door = keeper(pkg, detail.data.actions);
+      const { map, sha } = held;
+      body = (
+        <div className="grid gap-3 sm:gap-4 lg:grid-cols-2" data-read={sha ?? ""}>
+          {state.screens.map((entry) => {
+            const check = shown.results[entry];
+            return (
+              <div key={entry} className="contents" data-screen-entry={entry} data-check={check ? (check.ok ? "ok" : "failed") : "none"}>
+                <Cell title={screenName(entry)} note={entry}>
+                  <CustomScreen
+                    screenId={`draft-${screenName(entry)}`}
+                    files={map}
+                    entry={entry}
+                    door={door}
+                    onNavigate={navigate}
+                    author
+                    onResult={(outcome) => record(sha, outcome)}
+                  />
+                </Cell>
+              </div>
+            );
+          })}
+        </div>
+      );
+      break;
+    }
+  }
+
+  return (
+    <div className="pb-askbar flex flex-1 flex-col gap-3 overflow-y-auto p-3 sm:gap-4 sm:p-4">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <Badge tone="warning" icon="FlaskConical">Preview</Badge>
+        <span>{`Each draft screen compiles in this browser, and reads the records of ${detail.data?.name || "the package"} as you.`}</span>
+      </div>
+      {body}
+    </div>
+  );
+}
+
+function Preview() {
+  const params = useSearchParams();
+  if (!params.has("pkg")) return <FixturePreview />;
+  const raw = params.get("pkg") ?? "";
+  if (!PKG_ID.test(raw)) {
+    return (
+      <div className="p-3 sm:p-4">
+        <Notice icon="SearchX" message="This app was not found." hint="The link names no app." />
+      </div>
+    );
+  }
+  return <DraftPreview key={raw} pkg={raw} />;
 }
 
 export default function ScreenPreviewPage() {

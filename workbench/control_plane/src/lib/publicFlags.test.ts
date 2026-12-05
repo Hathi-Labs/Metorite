@@ -135,7 +135,7 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       // `/auth/me/shell`).
       // STU-AF1: a Studio app page draws its manifest pages through StudioPage.
       "NEXT_PUBLIC_STUDIO_APP_FRAME",
-      // STU-L1a: the dark preview page of custom screens.
+      // STU-L1a: the dark preview page of custom screens. L1b: the code view of an app page.
       "NEXT_PUBLIC_STUDIO_CODE_SCREENS",
       // WS-STU G8c: the Files branch and the Files tab of the Studio IDE, dark until the owner approves.
       "NEXT_PUBLIC_STUDIO_FILES",
@@ -143,6 +143,8 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       "NEXT_PUBLIC_DESIGN_REFRESH",
       // WS-54 IN-9b: the console draws the result card after an MCP connect.
       "NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD",
+      // OB-1b (task 1342): the Get started card at the top of My Day.
+      "NEXT_PUBLIC_GET_STARTED_CARD",
       // WS-66 PN-1 has NO build-time flag: the Notifications section asks the
       // gateway (`WEB_PUSH_ENABLED`, through `/api/push/public-key`).
     ];

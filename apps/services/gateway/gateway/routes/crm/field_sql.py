@@ -3595,6 +3595,8 @@ async def near_values(db: Any, org: str, scope: FieldScope, module: str,
 OVERLAY_REFUSED: tuple[str, ...] = (
     "status_id", "custom", "pipeline_id", "company_id", "contact_id", "source",
     "created_from", "created_to", "include_converted",
+    # AH-4: a stage type and a close time are core columns of a deal.
+    "state", "closed_from", "closed_to",
 )
 
 #: The bound names of the overlay clauses.

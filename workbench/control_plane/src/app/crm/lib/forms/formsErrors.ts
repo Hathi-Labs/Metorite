@@ -1,0 +1,57 @@
+// ── The plain words of each refusal of the forms routes (CRM-M10) ──────────
+
+import { CrmError, TRY_AGAIN } from "../api";
+
+export const FORM_ERROR_WORDS: Record<string, string> = {
+  not_crm_admin: "Only a CRM admin can publish, pause or close a form, or change one that is not a draft. Ask a CRM admin.",
+  door_missing: "The public link of this form is gone. Make a new form.",
+  version_conflict: "Someone else saved this form after you opened it.",
+  form_live: "This form is in use. Close a live form before you delete it. To send answers somewhere else, make a new form.",
+  form_closed: "This form is closed. A closed form cannot open again.",
+  form_not_live: "This form is a draft. Publish it first.",
+  duplicate_mapping: "Two fields save to the same CRM field. Change one of them.",
+  required_unmapped: "A required CRM field has no required form field. Add one, or mark the field Required. Then publish.",
+  target_not_ready: "You cannot publish a Deal form yet. It stays a draft.",
+  mirror_mode_create: "Your CRM is synced from Zoho, so it takes no new form or change.",
+  invalid_field_spec: "A field is not valid. Check its label, type and choices.",
+  unknown_target: "This kind of record is not available for forms. Pick another one.",
+  unknown_field_key: "A field saves to a CRM field that no longer exists. Pick another CRM field.",
+  pipeline_not_found: "The pipeline of this form is gone. Pick another pipeline.",
+  stage_not_in_pipeline: "The stage does not belong to the pipeline. Pick the stage again.",
+  bad_origin: "A website address is not valid. Use an https:// address with no path and no *.",
+  bad_redirect: "The web page after sending is not valid. Use an https:// address.",
+  owner_not_member: "An owner is no longer a member. Pick another owner.",
+  privacy_contact_required:
+    "This form needs a privacy contact email. Enter one in Privacy contact email, under Consent and limits, and save.",
+  bad_status: "The list cannot show that status. Reload the page.",
+  bad_cursor: "The next page of the list did not load. Reload the page.",
+  forms_host_missing: "Forms have no public address yet. Ask your admin to set one.",
+  unknown_tag: "This form has no such source tag.",
+};
+
+/** The 422 that points the editor to the privacy contact field (S4 build notes, B4). */
+export const PRIVACY_CODE = "privacy_contact_required";
+
+export const FORM_GONE = "This form does not exist any more.";
+
+export const codeOfError = (e: unknown): string | undefined => (e instanceof CrmError ? e.code : undefined);
+
+/** The `problems` of a 422 `invalid_field_spec`, as lines. */
+function problemsOf(e: CrmError): string[] {
+  const list = e.detail?.problems;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((p) => (typeof p === "string" ? p : String((p as { message?: unknown } | null)?.message ?? "")))
+    .filter(Boolean);
+}
+
+export function formsErrorMessage(e: unknown, fallback: string = TRY_AGAIN): string {
+  if (!(e instanceof CrmError)) return fallback;
+  const words = e.code ? FORM_ERROR_WORDS[e.code] : undefined;
+  if (words) {
+    const problems = e.code === "invalid_field_spec" ? problemsOf(e) : [];
+    return problems.length ? `${words} ${problems.join(" ")}` : words;
+  }
+  if (e.status === 404) return FORM_GONE;
+  return e.message || fallback;
+}

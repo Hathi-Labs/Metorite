@@ -133,6 +133,11 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-STU G8a, the draft files of a package (behind the code-right gate).
     ("GET", "/studio/packages/{package_id}/files"),
     ("PUT", "/studio/packages/{package_id}/files"),
+    # WS-STU G16c-1, the compile results of the draft screens.
+    ("GET", "/studio/packages/{package_id}/files/check"),
+    ("PUT", "/studio/packages/{package_id}/files/check"),
+    # L1b D4: the screen files of the approved installed version that the caller sees.
+    ("GET", "/studio/packages/{package_id}/screen"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
@@ -155,6 +160,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-STU B6c-2, the consent of that member and its withdraw.
     ("POST", "/studio/packages/{package_id}/install/run-as/consent"),
     ("DELETE", "/studio/packages/{package_id}/install/run-as/consent"),
+    # STU-B6c-3b, the installs that name the session member in run_as.
+    ("GET", "/studio/run-as/consent"),
     # WS-STU J2b-2, the share with people.
     ("POST", "/studio/packages/{package_id}/share"),
     # WS-STU J2b-5, the per-person unshare.
@@ -168,6 +175,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval"),
     ("GET", "/studio/approvals"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/approve"),
+    # WS-STU I9b-2: the approval of the org account of one version.
+    ("POST", "/studio/packages/{package_id}/versions/{version}/approval/account"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
     # SBX-6c, the approver's read of one pending version.
     ("GET", "/studio/approvals/{package_id}/versions/{version}"),

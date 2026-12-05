@@ -93,6 +93,28 @@ def test_agent_questions_orgs_reloads_and_its_reader_follows(env, monkeypatch) -
     assert not agent_questions_allowed("globex")
 
 
+def test_agent_answer_addressee_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-121, agent_coordination.md §5.13.8. The reload list holds the
+    key, and the one reader sees a change with no restart. It acts only where
+    ``AGENT_QUESTIONS_ORGS`` also names the org."""
+    from gateway.routes.projects.filters import answer_addressee_only
+
+    assert fr.reloadable("AGENT_ANSWER_ADDRESSEE_ORGS")
+    # `setenv` records each key, so the teardown takes out what the reload writes.
+    monkeypatch.setenv("AGENT_ANSWER_ADDRESSEE_ORGS", "")
+    monkeypatch.setenv("AGENT_QUESTIONS_ORGS", "")
+    get_settings.cache_clear()
+    assert not answer_addressee_only("acme")
+    env(**{**_START, "AGENT_ANSWER_ADDRESSEE_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_ANSWER_ADDRESSEE_ORGS",)
+    # The questions flag is still off, so the rule stays off.
+    assert not answer_addressee_only("acme")
+    env(**{**_START, "AGENT_ANSWER_ADDRESSEE_ORGS": "acme", "AGENT_QUESTIONS_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_QUESTIONS_ORGS",)
+    assert answer_addressee_only("acme")
+    assert not answer_addressee_only("globex")
+
+
 def test_tool_search_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-67 TS-2a, one_assistant_context.md §4.2.9. The reload list holds the
     key, and the one reader sees a change with no restart."""
@@ -204,7 +226,9 @@ _READERS = {
     ),
     "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
     "API_DISCOVERY_ORGS": ("acb_common.api_connections_flag", "api_discovery_allowed"),
+    "APP_HOME_ORGS": ("gateway.app_home_flag", "app_home_allowed"),
     "APP_LEAD_RUNS_ORGS": ("gateway.routes.projects.filters", "app_lead_runs_allowed"),
+    "ASSISTANT_PROFILE_CHAT_DELETES_ORGS": ("acb_common.assistant_profile", "chat_deletes_for"),
     "ASSISTANT_PROFILE_CONCERNS_ORGS": ("acb_common.assistant_profile", "concerns_for"),
     "CALENDAR_INVITES_ORGS": ("gateway.calendar_sync.flags", "invites_allowed"),
     "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
@@ -233,6 +257,8 @@ _READERS = {
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
+    "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
+    "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
     "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
@@ -268,6 +294,24 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
 
 def test_the_reader_table_is_sorted_by_flag_name() -> None:
     assert list(_READERS) == sorted(_READERS), "put a new line at its sorted place"
+
+
+def test_fleet_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FLEET-10a. The reader takes an organization id, so it is not in the
+    table above. It needs PLAYBOOK_ORGS too."""
+    from acb_auth.agent_oauth import fleet_playbook_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FLEET_PLAYBOOK_ORGS")
+    monkeypatch.setenv("FLEET_PLAYBOOK_ORGS", "")
+    monkeypatch.setenv("PLAYBOOK_ORGS", "*")
+    get_settings.cache_clear()
+    assert not fleet_playbook_allowed(org)
+    env(**{**_START, "PLAYBOOK_ORGS": "*", "FLEET_PLAYBOOK_ORGS": org})
+    assert "FLEET_PLAYBOOK_ORGS" in fr.reload_flags().applied
+    assert fleet_playbook_allowed(org)
+    assert not fleet_playbook_allowed(other)
 
 
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:

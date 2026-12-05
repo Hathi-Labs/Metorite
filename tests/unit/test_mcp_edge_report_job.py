@@ -79,7 +79,10 @@ class TestTheToolRecord:
             "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
         schema = tool["inputSchema"]
         assert set(schema["properties"]) == {"run_id", "job_id", "kind", "name", "state",
-                                             "link", "verdict", "round", "pr"}
+                                             "link", "verdict", "round", "pr",
+                                             # FLEET-9: the switch record.
+                                             "box", "from_account", "to_account",
+                                             "test"}
         # SF-10: the review record is optional, so an old call still works (R6).
         assert set(schema["required"]) == {"run_id", "job_id", "kind", "name", "state"}
         assert schema["properties"]["verdict"]["enum"] == ["approve", "changes", "block"]
@@ -104,6 +107,12 @@ class TestTheToolRecord:
         {"verdict": "ok"}, {"verdict": "APPROVE"}, {"round": 0}, {"round": 1001},
         {"round": "1"}, {"pr": ""}, {"pr": "acme/app"}, {"pr": "acme/app#0"},
         {"pr": "https://github.com/acme/app/pull/1"}, {"review_verdict": "approve"},
+        # FLEET-9: the switch record. A full address, a token, an @ in the box
+        # and an unknown field each stop at the edge.
+        {"box": ""}, {"box": "a@b"}, {"box": "x" * 61}, {"box": "box\u202e1"},
+        {"to_account": "alice@example.com"}, {"from_account": "alice@example.com"},
+        {"to_account": "sk-ant-oat01-abcdefghijklmnop"}, {"to_account": "a***@"},
+        {"to_account": "a***@example.com\n"}, {"test": "ok"}, {"switch_box": "box-1"},
     ])
     async def test_a_bad_input_sends_nothing(self, edge, runs_on, bad):
         result = await _tool(TOOL, _args(**bad))
@@ -135,6 +144,16 @@ class TestTheToolRecord:
         any_case = gw.REVIEW_PR_PATTERN.replace("a-z0-9", "A-Za-z0-9")
         assert any_case == tools.REVIEW_PR_INPUT_PATTERN
         assert set(tools.JOB_BODY_KEYS) == set(gw.JobIn.model_fields)
+        # FLEET-9: the switch record.
+        assert tools.SWITCH_TESTS == gw.SWITCH_TESTS
+        assert tools.SWITCH_ACCOUNT_MAX == gw.SWITCH_ACCOUNT_MAX
+        assert tools.SWITCH_FIELDS_DETAIL == gw.SWITCH_FIELDS_REFUSED
+        assert tools.SWITCH_BOX_DETAIL == gw.SWITCH_BOX_REFUSED
+        assert tools.SWITCH_ACCOUNT_DETAIL == gw.SWITCH_ACCOUNT_REFUSED
+        assert tools.SWITCH_STATE_DETAIL == gw.SWITCH_STATE_REFUSED
+        assert tools.SWITCH_NAME_DETAIL == gw.SWITCH_NAME_REFUSED
+        assert tools.SWITCH_LINK_DETAIL == gw.SWITCH_LINK_REFUSED
+        assert tools.SWITCH_KIND_DETAIL == gw.SWITCH_KIND_REFUSED
         assert tools.REPORT_JOB.input_schema["properties"]["name"][
             "maxLength"] == gw.AGENT_LABEL_MAX
 
@@ -183,6 +202,21 @@ class TestTheCall:
             "state": "failed", **record}
         assert body["job"]["verdict"] == "changes" and body["job"]["round"] == 2
         assert body["job"]["pr"] == {"untrusted_text": "acme/app#12"}
+
+    async def test_a_switch_record_goes_out(self, edge, runs_on):
+        """FLEET-9. The body holds the four fields of a switch, as sent."""
+        edge.gateway.answers[("POST", JOBS_PATH)] = (201, {
+            "run": _job_row(job_kind="account_switch", status="completed"),
+            "created": True, "moved": False})
+        record = {"box": "box-1", "from_account": "a***@example.com",
+                  "to_account": "b***@example.com", "test": "passed"}
+        body = _structured(await _tool(TOOL, _args(kind="account_switch", name="switch",
+                                                   state="passed", **record)))
+        [post] = edge.gateway.writes()
+        assert json.loads(post.body) == {
+            "job_id": "run-42", "kind": "account_switch", "name": "switch",
+            "state": "passed", **record}
+        assert body["job"]["kind"] == "account_switch"
 
     async def test_a_bad_record_in_the_reply_leaves_as_null(self, edge, runs_on):
         edge.gateway.answers[("POST", JOBS_PATH)] = (201, {
@@ -241,6 +275,13 @@ class TestTheCall:
         (422, tools.REVIEW_STATE_DETAIL, tools.TEXT_REVIEW_STATE),
         (422, tools.REVIEW_PR_DETAIL, tools.TEXT_REVIEW_PR),
         (422, tools.REVIEW_KIND_DETAIL, tools.TEXT_REVIEW_KIND),
+        (422, tools.SWITCH_FIELDS_DETAIL, tools.TEXT_SWITCH_FIELDS),
+        (422, tools.SWITCH_BOX_DETAIL, tools.TEXT_SWITCH_BOX),
+        (422, tools.SWITCH_ACCOUNT_DETAIL, tools.TEXT_SWITCH_ACCOUNT),
+        (422, tools.SWITCH_STATE_DETAIL, tools.TEXT_SWITCH_STATE),
+        (422, tools.SWITCH_NAME_DETAIL, tools.TEXT_SWITCH_NAME),
+        (422, tools.SWITCH_LINK_DETAIL, tools.TEXT_SWITCH_LINK),
+        (422, tools.SWITCH_KIND_DETAIL, tools.TEXT_SWITCH_KIND),
         (403, "SECRET", "This member cannot change that."),
         (429, "SECRET", "Too many changes. Wait a few minutes."),
         (422, "SECRET", tools.TEXT_BAD_REQUEST),

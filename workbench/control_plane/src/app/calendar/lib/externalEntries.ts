@@ -50,7 +50,9 @@ export interface ExternalView {
   /** The organizer cancelled a mailed invite. Struck for 24 hours (CE-16d). */
   cancelled: boolean;
   /** Where I answer it (CE-19): in this app, at the provider, or nowhere (null). */
-  answer: "here" | "provider" | null;
+  answer: "here" | "provider" | "mail" | null;
+  /** With `answer` = `mail` (CE-19b), the address that my reply goes to. */
+  replyTo?: string | null;
   /** The answer I gave, or null while it is open. */
   myAnswer: Answer | null;
   location: string | null;
@@ -107,7 +109,9 @@ export function readExternal(value: unknown): ExternalView | null {
     cancelled,
     answer: v.answer === "here" && source === "outlook" ? ("here" as const)
       : v.answer === "provider" && source === "google" ? ("provider" as const)
+      : v.answer === "mail" && source === "email" && !cancelled && cleanText(v.reply_to) ? ("mail" as const)
         : null,
+    replyTo: v.answer === "mail" ? cleanText(v.reply_to) : null,
     myAnswer: ANSWERS.find((a) => a.value === v.my_rsvp)?.value ?? null,
     location: cleanText(v.location),
     conferenceUrl: str(v.conference_url),
@@ -408,6 +412,8 @@ export function whenWords(v: ExternalView, zone: string): string {
   return sameDate ? `${start} to ${clockText(v.endMs, zone)}` : `${start} to ${fmt(v.endMs)}, ${clockText(v.endMs, zone)}`;
 }
 
+const hostOf = (url: string | null): string | null => (url ? new URL(url).host : null);
+
 /** The words of the sheet. */
 export interface SheetFacts {
   title: string;
@@ -415,12 +421,16 @@ export interface SheetFacts {
   zone: string | null;
   location: string | null;
   joinUrl: string | null;
+  /** The host of a call link that came by mail. The member sees it before Join. */
+  joinHost: string | null;
   note: string | null;
   source: string;
   openLabel: string;
   openUrl: string | null;
   /** The sheet draws Accept, Maybe and Decline (CE-19). */
   answerHere: boolean;
+  /** A mailed invite that takes my answer by mail, and to whom (CE-19b). */
+  replyTo: string | null;
 }
 
 export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
@@ -431,6 +441,7 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     zone: v.allDay ? null : zone,
     location: v.location,
     joinUrl: v.cancelled ? null : safeHttps(v.conferenceUrl),
+    joinHost: v.source === "email" && !v.cancelled ? hostOf(safeHttps(v.conferenceUrl)) : null,
     note: v.cancelled
       ? "The organizer cancelled this."
       : v.declined
@@ -447,6 +458,7 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     openLabel: v.answer === "provider" ? `Answer in ${p.name}` : p.open,
     openUrl: safeHttps(v.externalUrl),
     answerHere: v.answer === "here",
+    replyTo: v.answer === "mail" ? (v.replyTo ?? null) : null,
   };
 }
 

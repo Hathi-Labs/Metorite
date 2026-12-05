@@ -967,7 +967,10 @@ def test_sw116_report_job_is_the_one_write_of_the_jobs_route():
     assert not tool.alt_writes
     assert dict(tool.params) == {"run_id": "run_id", "job_id": "job_id", "kind": "kind",
                                  "name": "name", "state": "state", "link": "link",
-                                 "verdict": "verdict", "round": "round", "pr": "pr"}
+                                 "verdict": "verdict", "round": "round", "pr": "pr",
+                                 # FLEET-9: the switch record.
+                                 "box": "box", "from_account": "from_account",
+                                 "to_account": "to_account", "test": "test"}
     classes = {(r.method, r.path): r.cls for r in m.MANIFEST}
     assert classes[pair] == "X"
     assert ("GET", pair[1]) not in classes

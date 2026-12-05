@@ -10,6 +10,7 @@
  * exact path and nothing beside it. `authFailsClosed.test.ts` owns the auth
  * posture, and this file uses the same stand-in request.
  */
+import { MACHINE_HEALTH_PATHS } from "@/lib/machineHealthNames";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const posture = vi.hoisted(() => ({
@@ -243,3 +244,32 @@ describe("proxy — the connect script of a fresh box (BOX-ON-0, task 4779)", ()
   });
 });
 
+
+describe("proxy — the machine health files (MCAP-5a, task 5122)", () => {
+  it.each(MACHINE_HEALTH_PATHS)("passes a signed-out GET to %s, with no session read", async (path) => {
+    const res = await proxy(request(path));
+    expect(passed(res)).toBe(true);
+    expect(posture.authCalls).toBe(0);
+  });
+
+  it("opens five paths and no more", () => {
+    expect(MACHINE_HEALTH_PATHS).toHaveLength(5);
+  });
+
+  // Mutation: a `startsWith("/machine-health")` in place of the exact paths.
+  it.each([
+    "/machine-health",
+    "/machine-health/",
+    "/machine-health/other.py",
+    "/machine-health/machine_health_report.py/",
+    "/machine-health/machine_health_report.pyx",
+    "/machine-health/../integrations",
+    "/machine-health/%2e%2e/integrations",
+    "/machine-health/machine_health_report.py/x",
+    "/Machine-Health/machine_health_report.py",
+  ])("still stops a signed-out %s", async (path) => {
+    const res = await proxy(request(path));
+    expect(passed(res)).toBe(false);
+    expect([307, 401]).toContain(res.status);
+  });
+});

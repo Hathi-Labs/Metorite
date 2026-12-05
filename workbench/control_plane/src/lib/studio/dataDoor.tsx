@@ -49,6 +49,40 @@ export function rowsMeta(rows: readonly unknown[] | null | undefined): RowsMeta 
 }
 
 /**
+ * STU-D14b-1. Who changed a record last, and when. The store stamps both from the session (R5).
+ * A null means the answer did not carry the value.
+ */
+export interface RecordMeta {
+  updated_by: string | null;
+  updated_at: string | null;
+}
+const RECORD_META = Symbol.for("studio.recordMeta");
+
+/**
+ * Attach the record meta to ONE row, as a hidden property. Returns the same row.
+ *
+ * ⚠️ IDENTITY. The meta is not a data key. A data key `updated_by` of the record cannot spoof it,
+ * because a reader takes the meta from this accessor only. The property is a symbol and it is not
+ * enumerable, so `Object.keys`, `JSON.stringify` and a spread `{...row}` never hold it. So a form
+ * that posts a copy of a row never posts an identity key. A copy that must keep the meta calls
+ * this again. Fence: `dataDoor.test.ts`, `realDoor.test.ts`.
+ */
+export function withRecordMeta<R extends Row>(row: R, meta: RecordMeta): R {
+  const value: RecordMeta = {
+    updated_by: typeof meta.updated_by === "string" ? meta.updated_by : null,
+    updated_at: typeof meta.updated_at === "string" ? meta.updated_at : null,
+  };
+  Object.defineProperty(row, RECORD_META, { value: Object.freeze(value), enumerable: false, configurable: true });
+  return row;
+}
+
+/** The record meta of a row, or null when the door attached none (a sample door, an aggregate row). */
+export function recordMeta(row: unknown): RecordMeta | null {
+  if (!row || typeof row !== "object") return null;
+  return (row as Record<symbol, RecordMeta | undefined>)[RECORD_META] ?? null;
+}
+
+/**
  * REL-R2. The names of several answers as one map, or undefined when no answer has one. A
  * title of a later answer wins. A null never replaces a title, because a page names at most
  * 200 ids and answers null for the rest.
@@ -120,8 +154,50 @@ export interface StudioDataDoor {
    * Run a typed action. ⚠️ `action` and `args` are written by a model.
    * The server side of the door (B2) must refuse an id that the package did
    * not declare, with 403. The client check is only a courtesy.
+   *
+   * STU-E3-2a: `opts.view` is the id of the form view that sends its submit. Only a form view sets
+   * it. A dialog with no view, a row action and a board move send none. The real door sends it as
+   * `X-Studio-View`, and the gateway checks it against the manifest. A door that has no use for it
+   * ignores it.
    */
-  run(action: string, args?: Record<string, unknown>): Promise<ActionResult>;
+  run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
+  /**
+   * STU-L1c D3. Ask the member to approve one write of a custom screen: the door posts with `ask=1`,
+   * and the gateway opens ONE request (a card) and runs nothing. It takes only
+   * `object:<name>.create`, `.update` and `.delete`. Optional, because only the real door asks.
+   */
+  ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
+  /**
+   * STU-L1c D3. Spend one approved request: the door posts no body with `request_id=<id>`, and the
+   * gateway runs the stored write once. Only the parent calls it, with an id from its own ask.
+   */
+  spend?(action: string, requestId: string): Promise<DoorAnswer>;
+}
+
+/**
+ * STU-L1c D3. An answer of `ask` or `spend` that is not a card: the `ActionResult` of `mapAnswer`,
+ * with the HTTP status and the refusal code of the door. `status` is 0 when no network call ran.
+ */
+export interface DoorAnswer extends ActionResult {
+  state?: undefined;
+  status: number;
+  code?: string;
+}
+
+/** STU-L1c D3. A request that waits for the member, from a 202 of the door. */
+export interface AskAwaiting {
+  state: "awaiting";
+  requestId: string;
+  expiresAt: string | null;
+}
+
+/** STU-L1c D3. The answer of `ask`: a card that waits, or the answer of the door. */
+export type AskAnswer = AskAwaiting | DoorAnswer;
+
+/** STU-E3-2a. The options of one `run`. */
+export interface RunOptions {
+  /** The id of the form view that sends its submit. */
+  view?: string;
 }
 
 /** JSON with sorted keys at every depth. Null stays. Two equal reads give one string. */

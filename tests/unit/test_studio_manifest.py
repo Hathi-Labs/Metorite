@@ -18,9 +18,12 @@ from acb_common.studio_manifest import (
     BLOCKS,
     FIELD_TYPES,
     LAYOUTS,
+    MAX_FORM_STEPS,
+    MAX_STEP_TITLE,
     NAV_ICONS,
     PRESET_REGIONS,
     REGION_NAMES,
+    RESERVED_BLOCKS,
     SOURCE_NOT_A_READ,
     Manifest,
     ManifestError,
@@ -140,11 +143,51 @@ def test_unknown_block():
     one(d, "$.views[0].block", contains="carousel")
 
 
-def test_code_block_is_reserved_for_l1():
+@pytest.mark.parametrize("block", ["custom", "customUi"])
+def test_custom_blocks_stay_reserved_for_l1(block):
+    """L1b D1 lifts only `code`. `custom` and `customUi` stay refused."""
     d = copy.deepcopy(EXAMPLE)
-    d["views"][0]["block"] = "code"
+    d["views"][0]["block"] = block
     e = one(d, "$.views[0].block", contains="L1")
     assert "v1 does not accept it" in e.message
+
+
+def _code_view(**extra) -> dict:
+    d = copy.deepcopy(EXAMPLE)
+    d["views"].append({"id": "kiosk", "block": "code", "screen": "kiosk-1", **extra})
+    return d
+
+
+def test_a_code_view_with_a_screen_passes():
+    """L1b D1: `code` is a block, and its `screen` names the folder of the files."""
+    assert "code" in BLOCKS and "code" not in RESERVED_BLOCKS
+    assert validate_manifest(_code_view(), catalog=CATALOG) == []
+
+
+def test_a_code_view_with_no_screen_is_refused():
+    d = _code_view()
+    del d["views"][-1]["screen"]
+    one(d, "$.views[3].screen", catalog=CATALOG, contains="screen")
+
+
+@pytest.mark.parametrize("bad", ["Kiosk", "1kiosk", "a/b", "k" * 49, ""])
+def test_a_screen_name_outside_the_grammar_is_refused(bad):
+    errs = validate_manifest(_code_view(screen=bad), catalog=CATALOG)
+    assert [e.path for e in errs] == ["$.views[3].screen"], errs
+
+
+def test_a_screen_on_a_table_view_is_refused():
+    """L1b D1: `_check_view` refuses `screen` on each other block."""
+    d = copy.deepcopy(EXAMPLE)
+    d["views"][0]["screen"] = "kiosk"
+    one(d, "$.views[0].screen", catalog=CATALOG, contains="code view")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("source", {"object": "visit"}), ("object", "visit"), ("fields", ["status"]),
+])
+def test_a_code_view_takes_no_source_object_or_fields(key, value):
+    one(_code_view(**{key: value}), f"$.views[3].{key}", catalog=CATALOG, contains="code view")
 
 
 @pytest.mark.parametrize(
@@ -2016,6 +2059,100 @@ def test_the_region_table_matches_the_validator_and_the_names():
     assert schema["$defs"]["PageDef"]["properties"]["layout"]["anyOf"][0]["enum"] == list(LAYOUTS)
 
 
+# ── The bulk bar of a table workspace (STU-LY-2b, studio_layouts.md section 4 L2, task 3356) ──
+
+_BULK_ACTIONS = [
+    {"id": "list_all", "uses": "object:visit.list"},
+    {"id": "get_one", "uses": "object:visit.get"},
+    {"id": "mark_done", "uses": "object:visit.update", "set": {"status": "closed"}},
+    {"id": "reopen", "uses": "object:visit.update", "set": {"status": "planned"}},
+    {"id": "park", "uses": "object:visit.update", "set": {"status": "done"}},
+    {"id": "remove_one", "uses": "object:visit.delete"},
+    {"id": "remove_empty", "uses": "object:visit.delete", "set": {}},
+    {"id": "edit_any", "uses": "object:visit.update"},
+    {"id": "edit_empty", "uses": "object:visit.update", "set": {}},
+    {"id": "add_one", "uses": "object:visit.create", "set": {"status": "planned"}},
+    {"id": "render_one", "uses": "object:visit.render"},
+    {"id": "other_object", "uses": "object:note.delete"},
+    {"id": "run_logic", "uses": "logic:stock_check"},
+    {"id": "run_flow", "uses": "workflow:11111111-1111-1111-1111-111111111111"},
+    {"id": "mail", "uses": "integration:zoho"},
+    {"id": "tool", "uses": "mcp:tally.post"},
+    {"id": "door", "uses": "crm.create_deal"},
+]
+_BULK_PATH = "$.pages[0].bulk"
+
+
+def _bulk_doc(*bulk: str, page: dict | None = None) -> dict:
+    d = _ly({**(page or _lp("table_workspace", main=["all_visits"])), "bulk": list(bulk)})
+    d["objects"] = [*d["objects"], {"name": "note", "fields": [{"key": "t", "type": "text"}]}]
+    d["actions"] = [*d["actions"], *_BULK_ACTIONS]
+    return d
+
+
+def test_a_page_with_no_bulk_is_unchanged() -> None:
+    d = _ly(_lp("table_workspace", main=["all_visits"]))
+    assert validate_manifest(d) == []
+    assert Manifest.model_validate(d).pages[0].bulk == []
+
+
+@pytest.mark.parametrize(
+    "bulk",
+    [("mark_done",), ("remove_one",), ("remove_empty",), ("mark_done", "reopen", "remove_one")],
+)
+def test_an_update_with_a_set_and_the_delete_are_bulk_actions(bulk) -> None:
+    assert validate_manifest(_bulk_doc(*bulk)) == []
+
+
+def test_the_main_object_may_come_from_the_source_action() -> None:
+    d = _bulk_doc("remove_one")
+    d["views"] = [{**v, "source": {"action": "list_all"}} if v["id"] == "all_visits" else v
+                  for v in d["views"]]
+    assert validate_manifest(d) == []
+
+
+@pytest.mark.parametrize(
+    "ident",
+    ["list_all", "get_one", "edit_any", "edit_empty", "add_one", "render_one", "other_object",
+     "run_logic", "run_flow", "mail", "tool", "door"],
+)
+def test_an_action_that_one_record_id_cannot_run_is_refused(ident) -> None:
+    """Mutation: accept an update with no `set` in `_runs_in_bulk`, and `edit_any` turns red."""
+    one(_bulk_doc(ident), f"{_BULK_PATH}[0]", contains="updates the `main` object")
+
+
+def test_an_undeclared_and_a_repeated_bulk_action_are_refused() -> None:
+    one(_bulk_doc("ghost"), f"{_BULK_PATH}[0]", contains="ghost")
+    one(_bulk_doc("mark_done", "mark_done"), f"{_BULK_PATH}[1]", contains="used twice")
+
+
+def test_a_fourth_bulk_action_is_refused() -> None:
+    from acb_common.studio_manifest import MAX_BULK_ACTIONS
+
+    assert MAX_BULK_ACTIONS == 3
+    one(_bulk_doc("mark_done", "reopen", "park", "remove_one"), _BULK_PATH, contains="at most 3")
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        _lp("board", main=["board"]),
+        _lp("work_queue", list=["all_visits"], detail=["one_visit"]),
+        {"id": "main", "cells": [{"view": "all_visits"}]},
+        {"id": "main", "cells": [{"view": "board"}], "regions": {"main": ["all_visits"]}},
+    ],
+)
+def test_bulk_needs_a_table_workspace(page) -> None:
+    one(_bulk_doc("remove_one", page=page), _BULK_PATH, contains="`table_workspace`")
+
+
+def test_a_main_table_with_no_object_takes_no_bulk_action() -> None:
+    d = _bulk_doc("remove_one")
+    d["views"] = [{"id": v["id"], "block": "table"} if v["id"] == "all_visits" else v
+                  for v in d["views"]]
+    one(d, _BULK_PATH, contains="names an object")
+
+
 # ── The icon of a stat view (STU-LOOK-2, studio_layouts.md section 11.4) ──────────────────────
 
 
@@ -2049,6 +2186,56 @@ def test_a_target_on_another_block_is_refused_in_one_sentence():
     d = doc()
     d["views"] = [*d["views"], {"id": "all_v", "block": "table", "source": {"object": "visit"}, "target": 10}]
     one(d, f"$.views[{len(d['views']) - 1}].target", contains="stat view")
+
+
+def _card_doc(**patch) -> dict:
+    d = doc()
+    d["views"] = [*d["views"], {"id": "cards", "block": "table", "source": {"object": "visit"}, **patch}]
+    return d
+
+
+def test_a_table_view_may_draw_as_cards_with_a_file_cover():
+    assert validate_manifest(_card_doc(emphasis="card")) == []
+    assert validate_manifest(_card_doc(emphasis="card", cover="photos")) == []
+    assert validate_manifest(_card_doc(emphasis=None, cover=None)) == []
+    # Both keys are optional, so a stored table view with neither stays valid (R6).
+    assert validate_manifest(_card_doc()) == []
+
+
+def test_emphasis_is_card_only():
+    for bad in ("hero", "", 1, True):
+        errs = validate_manifest(_card_doc(emphasis=bad))
+        assert errs and errs[0].path.endswith(".emphasis"), (bad, errs)
+
+
+def test_emphasis_on_another_block_is_refused_in_one_sentence():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "n_open", "block": "stat", "source": {"object": "visit"}, "emphasis": "card"}]
+    one(d, f"$.views[{len(d['views']) - 1}].emphasis", contains="table view")
+
+
+def test_a_cover_without_a_card_list_is_refused():
+    d = _card_doc(cover="photos")
+    one(d, f"$.views[{len(d['views']) - 1}].cover", contains="card list")
+
+
+def test_a_cover_names_a_file_field_of_the_view_object():
+    d = _card_doc(emphasis="card", cover="status")
+    one(d, f"$.views[{len(d['views']) - 1}].cover", contains="not a file field")
+    d = _card_doc(emphasis="card", cover="nope")
+    one(d, f"$.views[{len(d['views']) - 1}].cover", contains="not a field of object")
+
+
+def test_a_cover_needs_the_object_of_its_view():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "cards", "block": "table", "emphasis": "card", "cover": "photos"}]
+    one(d, f"$.views[{len(d['views']) - 1}].object", contains="object")
+
+
+def test_card_keys_carry_no_colour_or_size():
+    schema = Manifest.model_json_schema()["$defs"]["ViewDef"]["properties"]
+    assert schema["emphasis"]["anyOf"][0] == {"const": "card", "type": "string"}
+    assert schema["cover"]["anyOf"][0] == {"type": "string"}
 
 
 def test_an_icon_outside_the_list_is_refused():
@@ -2104,7 +2291,8 @@ _NO_HEADER: dict = {
 #: The hash of `_NO_HEADER` as the store keeps it.
 _NO_HEADER_HASH = "606e95e7f90fb60b8182e4cb147c0e7c5e790e1b554627e67bc4ac193be6ee39"
 #: The hash of the parsed page of `_NO_HEADER`, with each default of `PageDef` and `CellDef` filled in.
-_NO_HEADER_PAGE_HASH = "6e3df06fe5cbbd773fee2edf04c563de5d07458b6fe638b1ea545f17b7ef3f0b"
+#: STU-LY-2b moved it: a page has the new key `bulk`. The stored hash above did not move.
+_NO_HEADER_PAGE_HASH = "705c99cc05f1660b9ca0c905b4496ce2c1d22a645deea890254d7155862dd50e"
 
 
 def test_the_manifest_hash_does_not_change_without_the_new_keys():
@@ -2570,3 +2758,146 @@ def test_a_row_action_never_sends_a_tenant_a_member_or_the_form_key() -> None:
             contains="from the session")
         one(_ledger({**_REVERSAL, "args": {**_REVERSAL["args"], name: "row.id"}}),
             "$.views[0].row_actions[0].args", contains="from the session")
+
+
+# --- STU-LY-5a: the steps of a form view -------------------------------------
+
+
+def _stepped(steps: object = None, **view) -> dict:
+    """An object with an autonumber, a lines relation and a computed field, and one form."""
+    fields = [
+        {"key": "name", "type": "text"}, {"key": "qty", "type": "number"},
+        {"key": "note", "type": "text"}, {"key": "total", "type": "number"},
+        {"key": "no", "type": "autonumber"},
+        {"key": "rows", "type": "relation", "to": "row", "lines": "parent"},
+    ]
+    form = {"id": "new", "block": "form", "object": "order", **view}
+    if steps is not None:
+        form["steps"] = steps
+    return {
+        "studio": 1, "id": "orders", "name": "Orders", "purpose": "Orders.",
+        "objects": [
+            {"name": "order", "fields": fields, "rules": [
+                {"name": "t", "kind": "formula", "target": "total",
+                 "expr": {"fn": "mul", "args": [{"ref": "qty"}, {"num": "2"}]},
+                 "rounding": "half_up"}]},
+            {"name": "row", "fields": [{"key": "parent", "type": "relation", "to": "order"}]},
+        ],
+        "actions": [{"id": "add_order", "uses": "object:order.create"},
+                    {"id": "run", "uses": "logic:run"}],
+        "views": [form],
+    }
+
+
+def _step(*fields: str, title: str = "Step") -> dict:
+    return {"title": title, "fields": list(fields)}
+
+
+ALL_STEPS = [_step("name", "qty"), _step("note")]
+
+
+def test_a_form_without_steps_is_valid_as_before() -> None:
+    assert validate_manifest(_stepped()) == []
+    assert Manifest.model_validate(_stepped()).views[0].steps is None
+
+
+def test_steps_over_each_writable_field_are_valid() -> None:
+    assert validate_manifest(_stepped(ALL_STEPS)) == []
+
+
+@pytest.mark.parametrize("view", [
+    {"source": {"object": "order"}, "object": None},
+    {"object": None, "submit": "add_order"},
+])
+def test_steps_find_the_object_as_the_renderer_does(view) -> None:
+    assert validate_manifest(_stepped(ALL_STEPS, **view)) == []
+    one(_stepped([_step("name", "qty")], **view), "$.views[0].steps", contains="`note`")
+
+
+def test_steps_cover_the_view_fields_when_it_names_them() -> None:
+    assert validate_manifest(_stepped([_step("note")], fields=["note", "total", "no"])) == []
+    one(_stepped([_step("note", "qty")], fields=["note"]), "$.views[0].steps[0].fields[1]")
+
+
+def test_a_field_in_two_steps_is_refused() -> None:
+    d = _stepped([_step("name", "qty"), _step("note", "name")])
+    one(d, "$.views[0].steps[1].fields[1]", contains="one step only")
+    d = _stepped([_step("name", "name", "qty", "note")])
+    one(d, "$.views[0].steps[0].fields[1]", contains="one step only")
+
+
+def test_a_field_in_no_step_is_refused() -> None:
+    one(_stepped([_step("name", "qty")]), "$.views[0].steps", contains="`note`")
+
+
+@pytest.mark.parametrize("key", ["ghost", "no", "rows", "total"])
+def test_a_step_names_only_a_field_that_the_form_asks_for(key) -> None:
+    d = _stepped([_step("name", "qty"), _step("note", key)])
+    one(d, "$.views[0].steps[1].fields[1]", contains="not a field")
+
+
+def test_a_rollup_target_is_left_out_too() -> None:
+    d = _stepped(ALL_STEPS)
+    d["objects"][1]["fields"][0]["hot"] = True
+    d["objects"][0]["rules"] = [{"name": "t", "kind": "rollup", "target": "total",
+                                 "source": "row", "via": "parent", "agg": "count"}]
+    assert validate_manifest(d) == [], validate_manifest(d)
+
+
+@pytest.mark.parametrize("block", ["table", "detail"])
+def test_steps_on_another_block_are_refused(block) -> None:
+    one(_stepped(ALL_STEPS, block=block), "$.views[0].steps", contains="form view")
+
+
+_INPUT = [{"key": "a", "type": "text"}]
+
+
+@pytest.mark.parametrize("view", [
+    {"object": None, "submit": "run", "inputs": _INPUT},
+    {"object": None, "submit": "run", "lines": {"fields": _INPUT, "max": 3}},
+    {"object": None, "submit": "run"},
+    {"inputs": _INPUT},
+    {"lines": {"fields": _INPUT, "max": 3}},
+])
+def test_steps_on_a_logic_form_are_refused(view) -> None:
+    one(_stepped(ALL_STEPS, **view), "$.views[0].steps", contains="takes no steps")
+
+
+def test_steps_need_an_object() -> None:
+    one(_stepped(ALL_STEPS, object=None), "$.views[0].steps", contains="names its object")
+
+
+@pytest.mark.parametrize("title", ["", "   ", "a\tb", "a\x00", "a\x9f", "x" * (MAX_STEP_TITLE + 1)])
+def test_a_step_title_is_plain_and_short(title) -> None:
+    d = _stepped([_step("name", "qty", "note", title=title)])
+    one(d, "$.views[0].steps[0].title")
+
+
+def test_a_step_title_at_the_cap_is_valid() -> None:
+    d = _stepped([_step("name", "qty", "note", title="x" * MAX_STEP_TITLE)])
+    assert validate_manifest(d) == []
+
+
+def test_a_step_needs_a_title_and_a_field() -> None:
+    one(_stepped([{"fields": ["name", "qty", "note"]}]), "$.views[0].steps[0].title")
+    d = _stepped([_step("name", "qty", "note"), _step()])
+    one(d, "$.views[0].steps[1].fields")
+
+
+def test_an_empty_step_list_is_refused() -> None:
+    one(_stepped([]), "$.views[0].steps")
+
+
+@pytest.mark.parametrize("count", range(1, MAX_FORM_STEPS + 1))
+def test_each_step_count_up_to_the_cap_is_valid(count) -> None:
+    keys = [f"f{i}" for i in range(count)]
+    d = _stepped([_step(k) for k in keys])
+    d["objects"] = [{"name": "order", "fields": [{"key": k, "type": "text"} for k in keys]}]
+    assert validate_manifest(d) == [], validate_manifest(d)
+
+
+def test_one_step_over_the_cap_is_refused() -> None:
+    keys = [f"f{i}" for i in range(MAX_FORM_STEPS + 1)]
+    d = _stepped([_step(k) for k in keys])
+    d["objects"] = [{"name": "order", "fields": [{"key": k, "type": "text"} for k in keys]}]
+    one(d, "$.views[0].steps")

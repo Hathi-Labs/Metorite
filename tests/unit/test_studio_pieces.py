@@ -86,18 +86,24 @@ async def test_no_pieces_gives_the_old_card_text(catalog, card) -> None:
     assert "Pieces" not in calls[0][2]
 
 
-async def test_pieces_do_not_change_the_approval_record(catalog, card, monkeypatch) -> None:
+async def test_pieces_add_only_the_custom_kinds_to_the_approval_record(catalog, card,
+                                                                       monkeypatch) -> None:
+    """G16b decision A: the record keeps the kinds of the custom pieces, and
+    the approved manifest stays the same. A file save reads the kinds
+    (decision D)."""
     seen = []
 
-    async def record(doc):
-        seen.append(doc)
+    async def record(doc, **kw):
+        seen.append((doc, kw))
         return True
 
     monkeypatch.setattr(st, "_record_plan", record)
     m = await _valid()
     await st.studio_plan(m, SPARES)
     await st.studio_plan(m)
-    assert seen[0] == seen[1]
+    assert seen[0][0] == seen[1][0]
+    assert seen[0][1] == {"pid": None, "files": None, "custom": ("screen",)}
+    assert seen[1][1] == {"pid": None, "files": None, "custom": ()}
 
 
 async def test_describe_pieces_finds_a_block(monkeypatch) -> None:
@@ -114,6 +120,24 @@ async def test_describe_pieces_finds_an_action_and_a_layout(monkeypatch) -> None
     out = await st.studio_describe(part="pieces", need="create a task from the inbox")
     kinds = {(c["kind"], c["id"]) for c in out["pieces"]["candidates"]}
     assert ("action", "tasks.create") in kinds and ("layout", "work_queue") in kinds
+
+
+async def test_describe_pieces_reads_own_names_only(monkeypatch) -> None:
+    """CE-4c-1: the pieces search sends ``own_names=True`` to the catalog read,
+    so a title that another member wrote never reaches the model. Mutation:
+    drop the argument, and this test fails."""
+    seen: list[dict] = []
+
+    async def read(**kw):
+        seen.append(kw)
+        return [{"id": "workflow:00000000-0000-0000-0000-000000000001",
+                 "title": "workflow:00000000-0000-0000-0000-000000000001",
+                 "source": "workflow", "class": "B"}]
+
+    monkeypatch.setattr(st, "_read_catalog", read)
+    out = await st.studio_describe(part="pieces", need="workflow table")
+    assert out["ok"], out
+    assert seen == [{"own_names": True}], seen
 
 
 @pytest.mark.parametrize("need", ["", "   ", None])

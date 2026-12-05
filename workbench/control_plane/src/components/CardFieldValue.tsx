@@ -14,7 +14,9 @@
  * links: a person, a tag or a status has nothing more to open.
  *
  * A value that does not fit its kind (a phrase, two names with words
- * between) draws through `FencedText`, so it still never shows a mark.
+ * between) draws through `FencedText`, so it still never shows a mark. The
+ * chips are in `ValueChip.tsx`, which imports no chat module, so the Table and
+ * the Board of a custom screen draw the same chips (task 4883).
  * A change draws as the old value, muted, an arrow, and the new value.
  */
 
@@ -23,21 +25,18 @@ import { useEffect, useRef, useState } from "react";
 import { FencedTaskRef } from "@/components/ChatTaskRef";
 import FencedText from "@/components/FencedText";
 import Icon from "@/components/Icon";
-import EntityPill from "@/components/ui/EntityPill";
+import ValueChip from "@/components/ValueChip";
 import {
   type FieldKind,
   type ValueItem,
   formatCardDate,
   formatMinutes,
   formatPlain,
-  formatWords,
   isLongText,
   isLongTextChange,
   parseFieldValue,
   personOf,
 } from "@/lib/cardFields";
-import { accentForHue, resolveHue, statusAccent } from "@/lib/statusAccent";
-import { categoryLabel } from "@/lib/statusCategory";
 
 /** One short name with no mark: a lane's name or a category key. */
 const LANE_WORD = /^[\p{L}\p{N}][\p{L}\p{N} _&/-]{0,39}$/u;
@@ -67,62 +66,12 @@ export function ValueElement({ item, kind }: { item: ValueItem; kind: FieldKind 
     const plain = formatPlain(text);
     return plain === "none" ? <span className="text-muted-foreground">none</span> : <FencedText text={text} pills={false} />;
   }
-  switch (kind) {
-    case "task": {
-      const chip = <EntityPill fit kind="task" label={text} number={item.number} />;
-      // The card names the task by number and title: the pill opens that
-      // task once the lookup finds it (owner report, 2026-10-19).
-      return item.number && /^#[1-9][0-9]{0,8}$/.test(item.number)
-        ? <FencedTaskRef fit refText={item.number} title={text} fallback={chip} />
-        : chip;
-    }
-    case "tag":
-      return <EntityPill fit kind="tag" label={text} />;
-    case "status":
-      // A phrase in the place of a name ("the default") is words, not a lane.
-      if (/^the\s/i.test(text)) return <span className="text-foreground">{text}</span>;
-      return <EntityPill fit kind="status" label={text} accent={statusAccent({ name: text })} />;
-    case "category":
-      return (
-        <EntityPill fit kind="status" label={categoryLabel(text)} accent={statusAccent({ category: text, name: text })} />
-      );
-    case "color": {
-      // PJP-1: a swatch in the hue, and the hue's name. A hex code maps by
-      // the same rule as the server (`resolveHue`).
-      const hue = resolveHue({ color: text });
-      return (
-        <span className="inline-flex items-center gap-1.5 text-foreground">
-          <span aria-hidden className={`inline-block size-2.5 shrink-0 rounded-full ${accentForHue(hue).dot}`} />
-          {formatWords(hue)}
-        </span>
-      );
-    }
-    case "person": {
-      if (text.startsWith("agent:")) return <EntityPill fit kind="agent" label={text.slice(6)} />;
-      // "Priya (priya@x.io)" is a name and an address, never one label.
-      const who = personOf(text);
-      return <EntityPill fit kind="person" label={who.name} email={who.email} />;
-    }
-    case "project":
-      return <EntityPill fit kind="project" label={text} />;
-    // A value in the value column is already set apart by its label, so it
-    // draws in the body weight. Only a name inside running text is emphasised.
-    case "date":
-      return <span className="text-foreground">{formatCardDate(text)}</span>;
-    case "minutes":
-      return <span className="text-foreground">{formatMinutes(text)}</span>;
-    case "flag":
-      return <span className="text-foreground">{formatPlain(text)}</span>;
-    case "words":
-      return <span className="text-foreground">{formatWords(text)}</span>;
-    default:
-      return (
-        <span className="text-foreground">
-          {item.number && <span className="text-muted-foreground">{item.number} </span>}
-          {text}
-        </span>
-      );
-  }
+  const chip = <ValueChip item={item} kind={kind} />;
+  // The card names the task by number and title: the pill opens that task
+  // once the lookup finds it (owner report, 2026-10-19).
+  return kind === "task" && item.number && /^#[1-9][0-9]{0,8}$/.test(item.number)
+    ? <FencedTaskRef fit refText={item.number} title={text} fallback={chip} />
+    : chip;
 }
 
 /** The kinds that draw as a pill or a chip. */

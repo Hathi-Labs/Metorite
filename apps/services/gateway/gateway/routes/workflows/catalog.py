@@ -149,7 +149,8 @@ NODE_TYPE_META = [
 UNOFFERED_NODE_TYPES = frozenset({"pm_task", "pm_lifecycle", "studio_write"})
 
 #: The topics a workflow can bind an event trigger to: the `pm.*` events
-#: (WS-27f) and the core app events (STU-E12a, `people.person.updated`).
+#: (WS-27f) and the core app events (STU-E12a, `people.person.updated`, and
+#: CRM-FORMS S3b, `crm.form.submitted`).
 #: Served rather than typed from memory — an editor offering a topic the app
 #: does not emit is a trigger that silently never fires (D7, the same rule the
 #: agent and integration lists already follow).
@@ -174,6 +175,7 @@ EVENT_TOPICS = [
     {"source": "projects", "event_type": "pm.project.moved", "label": "Project moved"},
     {"source": "projects", "event_type": "pm.project.deleted", "label": "Project deleted"},
     {"source": "people", "event_type": "people.person.updated", "label": "Person updated"},
+    {"source": "crm", "event_type": "crm.form.submitted", "label": "Form submitted"},
 ]
 
 #: The old name of the one list, kept for a reader that still imports it.

@@ -12,6 +12,9 @@
  * another number (STU-LY-7). So the type size follows the width of the tile (`valueEms`), and a
  * dashboard gives a long value the full row (`data-stat-wide`).
  *
+ * With a target, a value past it shows its true share and an "Over target by" line, so it never
+ * looks like a value on the target (task 4149). The bar itself stops at full.
+ *
  * Under the period of a dashboard (`data.period`, STU-LY-7b) the tile draws the value only: no trend, no small
  * line and no target. The period before and the target are not of the cut period, so they would mislead.
  */
@@ -21,7 +24,7 @@ import Icon from "@/components/Icon";
 import ProgressBar from "@/components/ui/ProgressBar";
 import { TYPE } from "@/lib/typeScale";
 import { accentForHue } from "@/lib/statusAccent";
-import { parseAggregate, statFromAggregate } from "@/lib/studio/aggregateModel";
+import { formatAmount, parseAggregate, statFromAggregate } from "@/lib/studio/aggregateModel";
 import type { Row } from "@/lib/studio/dataDoor";
 import { NAV_ICONS } from "@/lib/studio/manifest";
 
@@ -34,6 +37,21 @@ export function sparkPoints(values: readonly number[]): string {
   const lo = Math.min(...values);
   const range = Math.max(...values) - lo || 1;
   return values.map((v, i) => `${((i / (values.length - 1)) * W).toFixed(1)},${(H - ((v - lo) / range) * H).toFixed(1)}`).join(" ");
+}
+
+/** The largest share that the caption writes out. A larger one reads ">999%". */
+const MAX_SHARE = 999;
+
+/**
+ * The words of a share that the clamped bar cannot show: past the target, or below zero.
+ * `undefined` leaves the number of the bar. A value that is past by less than 1% reads
+ * ">100%", so it never looks like a value on its target.
+ */
+export function shareText(share: number, over: boolean): string | undefined {
+  const n = Math.round(share);
+  if (over) return n > MAX_SHARE ? `>${MAX_SHARE}%` : n > 100 ? `${n}%` : ">100%";
+  if (n < 0) return n < -MAX_SHARE ? `<-${MAX_SHARE}%` : `${n}%`;
+  return undefined;
 }
 
 /** A value wider than this, in em, takes the full row of a dashboard. */
@@ -52,7 +70,8 @@ export function valueEms(value: string): number {
 export function StudioStat({ data, rows }: { data: unknown; rows: Row[] }) {
   const d = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
   const j = typeof d.measure === "number" ? d.measure : 0;
-  const tile = useMemo(() => statFromAggregate(parseAggregate(rows), j), [rows, j]);
+  const agg = useMemo(() => parseAggregate(rows), [rows]);
+  const tile = useMemo(() => statFromAggregate(agg, j), [agg, j]);
   const heading = typeof d.label === "string" && d.label.trim() ? d.label : typeof d.title === "string" ? d.title : "";
   if (!tile) {
     return (
@@ -67,7 +86,12 @@ export function StudioStat({ data, rows }: { data: unknown; rows: Row[] }) {
   const cut = d.period === true;
   const target = !cut && typeof d.target === "number" && Number.isFinite(d.target) && d.target > 0 ? d.target : null;
   const share = target !== null && tile.raw !== null ? (tile.raw / target) * 100 : null;
+  const targetText = target !== null && agg ? `Target ${formatAmount(agg, j, target)}` : undefined;
   const goodDown = d.good === "down";
+  // Past the target (task 4149). A difference that the measure writes as zero is on the target.
+  const beyond = agg && target !== null && tile.raw !== null && tile.raw > target
+    ? formatAmount(agg, j, tile.raw - target) : null;
+  const overBy = agg && beyond !== null && beyond !== formatAmount(agg, j, 0) ? beyond : null;
   const t = cut ? null : tile.trend;
   const fine = t ? (t.delta > 0) !== goodDown : true;
   const tone = t && t.delta !== 0 ? accentForHue(fine ? "green" : "red").text : "text-muted-foreground";
@@ -109,7 +133,15 @@ export function StudioStat({ data, rows }: { data: unknown; rows: Row[] }) {
       </div>
       {share !== null ? (
         <div data-stat-progress="" className="mt-2">
-          <ProgressBar percent={share} label={`${heading || tile.label}: share of the target`} detail={`Target ${target}`} />
+          <ProgressBar percent={share} label={`${heading || tile.label}: share of the target`} detail={targetText}
+            valueText={shareText(share, overBy !== null)} />
+          {overBy !== null ? (
+            // The words and the arrow say it, so the hue is never the only signal. `good: "down"` makes it the bad change.
+            <div data-stat-over="" className={`mt-0.5 text-xs tabular-nums [overflow-wrap:anywhere] ${accentForHue(goodDown ? "red" : "green").text}`}>
+              <Icon name="ArrowUp" size={11} className="mr-0.5 inline align-[-1px]" aria-hidden />
+              Over target by {overBy}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

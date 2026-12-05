@@ -2,7 +2,9 @@
 
 > **Dated 2026-11-11, Aroh (D143 and D204.11).** Aroh is not a separate app. Task 2611 removes the Aroh seat kind from the Console. Read the Aroh text in this spec (line 5, D-EA-11, EA-16) as history.
 
-**Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
+**Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). Updated 2026-12-04 (task 5120: the Claude Code command uses `--scope project` and a name for each organization, §17.1). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
+
+**MCP task 1095 is BUILT 2026-12-04 and not merged (branch `t1095-linked-email`). It needs no flag.** `get_task`, `get_task_context` and `set_task_status` return `linked_email`, and only the tick marks the email thread Done (owner choice A, §19.10a.4).
 
 **D-EA-11 is BUILT 2026-10-30 and not merged (branch `mt-8f6a0f39-aroh-first-party`, Metorite task 1109). It ships dark.** A first-party client signs a member in again with no consent click, and a new approval of it replaces the old connection (§10.7). The list `agent_first_party_client_ids` is empty by default, so nothing changes until an operator names a client. The fence is `tests/unit/test_agent_first_party.py`.
 
@@ -1815,6 +1817,7 @@ The owner asked how a headless box gets the script at all. The app now serves it
 - **The command holds no name and no token.** The server records the box name as the machine of each run (`agent_coordination.md` §3.12.3, rule 5 of §3.12.7), so the box sends no name.
 - **The brand.** The brand table has no MCP host. The app knows one MCP address, and it is Metorite's. So only the default brand has a connect script. Another brand gets 404 at the path, and its dialog shows no command. With an MCP host, its script uses the brand key as the MCP entry name, as the folder under `~/.config/` and in `<KEY>_BOX_TOKEN`. A customer of another brand never reads our name. Our own boxes keep the entry name `metorite`.
 - **No `claude` call gets the terminal** (found 2026-12-01 in the clean-container proof). With the terminal as its input, `claude mcp get` under `timeout` did nothing for 60 seconds. So the script of EA-19e could not pass its verify step with a pasted token. Each call now has `</dev/null`. `test_box_connect_on_a_terminal_with_the_real_client` is the fence. It skips where `claude` is not installed. `test_no_claude_call_of_a_replace_gets_the_terminal` holds the rule there.
+- **No message echoes a token (task 4832, BUILT 2026-12-05).** `say` and `die` send each message through `redact`, a builtin loop that masks each `mbt_` token shape. The value of `--url`, `--project`, `--home` or `--config-dir`, and each path made from it, can hold a token by mistake. The printed close-route line goes through `redact` too. The served script gets the same rule, because it is the same file. Fences: the `*_not_echoed` cases in `test_box_token_secret_rules.py` and `test_a_token_as_an_option_value_is_not_printed` in `test_box_connect_served.py`.
 - **macOS is not tested.** The script needs bash 4.1, GNU `mv` and `timeout`, and it says so.
 
 - **The dialog says when the box connects (BOX-ON-1).** The token panel polls the member's own list, `GET /api/agent-access/connections`, for the row of the new `connection_id`. It reads `last_used_at`. The edge stamps that field at each call with a live box token (`touch_box_use`). A new row has none, so the first call sets it. After that it moves at most once a minute. A call with a token makes no agent run, so the words promise none. A rotation keeps its old stamp, so the dialog takes the stamp of its first read as the reference. A call with the old token moves the stamp too. So only a new box and Rotate now (the old token is dead) read "Connected, seen just now". A plain Rotate reads "The box called the server" and says that the call can come from the old token. The poll runs every 5 seconds, one request at a time, makes no request in a hidden tab and ends after 10 minutes. It ends at the first connected answer and at unmount, and a 401, a 403 or a 404 ends it. It gets the `connection_id` and never the token. It adds no route and no server field. Its one timer is in `integrations/lib/boxSeen.ts`.
@@ -2692,6 +2695,20 @@ A clear also needs a change to the CHECK of `cleared_reason` and a second writer
 
 Fence: `tests/unit/test_question_bell_audience_r8.py`.
 
+**Amendment of point 2 by D249 (owner, 2026-12-01, task 4821, answer `3ee46df4`). SW-121 (task 4825) BUILT it, dark, 2026-12-04.** `agent_coordination.md` §5.13.8 holds the whole rule. This part records what SW-121 built.
+
+- **The rule.** With `AGENT_ANSWER_ADDRESSEE_ORGS` on, only the addressee answers a question whose `content.for` names a person. A stand-in of the addressee joins in SW-121a. Each other person gets 403 `answer_addressee_only`: the run's member, the creator, an assignee and an owner, admin or manager. The run stays `awaiting`. The message names the addressee only. A person who cannot open the task still gets 404. The rule sits on the shared write of an activity, so the start of a member on an open run and Resume take it too.
+- **The addressee who is the run's member.** When `for` names the run's member, that member answers as the addressee.
+- **A question with no `for`.** Points 1 to 5 stay as they were, in both states of the flag.
+- **The outside decision.** With the flag on, `record_outside_decision` refuses a question for another person than the run's member, with 409 `addressed_question`.
+- **Withdraw and replace.** With the flag on, the person who wrote the answer to an addressed question may take it back. The run's member has no such right on it. A replace runs `answer_right` again under the lock, and a person with no right gets 403.
+- **The stamp.** The server writes `content.answered_as` on each answer: `addressee`, `member`, `creator`, `assigned`, `role` or null. It writes `content.rule_bound` too: true when the flag binds and the question names a person. It writes both with the flag off too. No request body holds these keys.
+- **`steers`.** Each activity and the run `answer` carry `steers`: true or false on a row that the rule bound, else null. It reads the stamp of the row and not the flag of today. So a row that the server wrote with the flag off keeps `steers` null after the flip. Such a row also keeps the meaning of SW-120 for the live answer, and of SW-43 for its taker. The run `answer` also gives `by`, `answered_as` and `on_behalf_of`.
+- **The one text.** `agent_runs.answer_right` is the write side, and `may_answer_run` reads it. `filters.answerer_sql` is the read side, and `live_answer_sql` reads it. `filters.answer_taker_sql` says who may take an answer back. For me, Waiting on me and the bell stay as on `main` until SW-121e. Analytics waiting names the addressee as `person`, with the flag on.
+- **The flag.** `AGENT_ANSWER_ADDRESSEE_ORGS`, an `*_ORGS` setting, empty by default. It acts only where `AGENT_QUESTIONS_ORGS` also names the organization. Its one reader is `filters.answer_addressee_only`. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`), and `work_plan.md` §6 holds the row.
+
+Fences: `tests/unit/test_answer_addressee_r8.py` (R8), `tests/unit/test_answerer_one_text.py` and `tests/unit/test_flag_reload.py`.
+
 `waiting_on_me.md` §8 holds the AP-16 block. With no `for`, points 1 to 5 stay as they were.
 
 **Amendment of D-EA-10.** Point (1) of D-EA-10 read "Any member who can see the task may answer". D-EA-14 point 2 narrows it, and the §6 row says so. The typed archive approval (§12.1) stays narrower still: only the run's member answers it. D-EA-14 does not touch it.
@@ -3445,6 +3462,16 @@ The connect card of EA-4b and `docs/external_agents_connect.md` show this table.
 | VS Code | Not tested yet | It may need Dynamic Client Registration. That is EA-2b, and EA-2b is not built |
 | Cursor | Not supported yet | The redirect rules refuse its `cursor://` redirect (§17, the Cursor decision) |
 
+**The Claude Code command, word for word (task 5120, 2026-12-04).** The name of the server is `<brand>-<org>`. `<brand>` is the brand key (`metorite` or `aroh`). `<org>` is the slug of the organization, in lower case, with only `a-z`, `0-9` and `-`. The slug has no length cap, so two organizations never share a name. An empty slug leaves the brand name alone.
+
+```
+claude mcp add --scope project --transport http metorite-hathi https://mcp.metorite.com/mcp
+```
+
+The command writes `.mcp.json` in the repo. That file holds only the server name and the address, and no token. Claude Code keeps the OAuth token in its own credential store, so the file is safe to commit. A member who connected another organization before can turn that server off for this project in `/mcp`.
+
+One function for each language owns the slug rule: `mcpOrgSlug` in `src/lib/brand.ts` and `org_slug` in `packages/acb_playbook/acb_playbook/kit_zip.py`. The kit zip takes the slug from the org record of the bound tenant, and never from the request. The Codex, Gemini and Copilot names stay the brand name.
+
 ## 18. Changelog
 
 - 2026-10-10 — First draft. Research record, design and slices. No code.
@@ -3863,6 +3890,7 @@ The connect card of EA-4b and `docs/external_agents_connect.md` show this table.
 - 2026-11-28 — MCP-2607 for task 4134. §5.3a pins the points of the 2026-07-28 revision, from the changelog, the transport page, the blog and SEP-2640. §12.5a replaces `Mcp-Session-Id` for that revision with a session header or a signed handle. The rows EA-3c-1 to EA-3c-6 (tasks 4155 to 4160) replace the one row EA-3c. No code.
 - 2026-11-29 — D239 amends D-EA-14 (task 4346, answer `d44d9e1d`). The person that an agent names in `for` of `ask_on_task` may answer, and "For me" lists the question for them with `why` `asked_you`. §6 and §12.8 say so. `waiting_on_me.md` AP-16 holds the build.
 - 2026-12-02 — The owner amends D-EA-14 point 4 (task 4828, answer `7d33be22`, SW-126). With `AGENT_QUESTIONS_ORGS` on, the `agent_question` bell goes only to the answer set that "For me" lists. A watcher gets no bell. §6 and §12.8 say so.
+- 2026-12-04 — Task 5120 (EA-KIT-SCOPE, owner). The Claude Code command is now `claude mcp add --scope project --transport http <brand>-<org> <url>`. It writes `.mcp.json` in the repo, so path casing cannot break it. `<org>` is the short slug of the organization, read from the org record. §17.1 holds the command.
 
 ## 19. One manifest, two doors: every app over the MCP (MCP-P0, D136)
 
@@ -4321,7 +4349,17 @@ Why the existing task tools do not serve the first job.
 - `POST /tasks/capture/from-email` calls a model (`routes/tasks/capture_email.py`, `_llm_capture`), so AD-11 keeps it off the door.
 - A task that `create_task` makes with `source_ref` has no thread link. Closing it does not mark the mail Done, and the thread context does not list it.
 
-⚠️ The reverse effect already exists. A Projects door write `set_task_status` to a done status marks the linked thread Done and takes it off the reply queue (`email_link.py`, `propagate_task_done_to_thread`). The Projects door asks no card (MCP-Q5). So the task result must carry `linked_email: {account_id, thread_id}`, and the tool text must say so. Fence: a unit test that a task with an email origin returns the link.
+⚠️ The reverse effect. Only the tick marks the linked thread Done: `POST /projects/tasks/{id}/complete` calls `complete_for_member`, and that calls `propagate_task_done_to_thread` (`email_link.py`). A status move through `PATCH /projects/tasks/{id}` does not mark the thread. `set_task_status` and a board drag use that route. The earlier text of this paragraph said that `set_task_status` marks the thread, and the code never did that.
+
+**Owner choice A, 2026-11-11 (Metorite task 1095).** Do not connect PATCH to the hop. Keep the current behaviour, and make the tool text true.
+
+**BUILT 2026-12-04 and not merged (branch `t1095-linked-email`, Metorite task 1095).**
+- `get_task`, `get_task_context` and `set_task_status` return `linked_email: {account_id, thread_id}` for a task with an email origin. The value is ids only, with no mail text. It is null for any other task. `GET /projects/tasks/{id}` gives the ids to the mailbox owner only (`email_link.linked_email_of`), so another member reads null (D-EM-4). The edge passes a UUID account and a thread id of visible ASCII only (`tools.linked_email_of`).
+- The text of `set_task_status` says that a status move does not mark the email thread Done. It says that `linked_email` names the thread, so the agent can act on the mail itself (`tools.TEXT_STATUS_EMAIL_LINK`).
+- When the tick marks the thread Done, `complete_for_member` writes one `system` line on the task through `record_activity`. The body names the change and the client stamp. `meta` holds `kind` (`email_thread_done`) and `via` only. The timeline route returns `meta` to every member who sees the task, so no mailbox id goes in (D-EM-4). The line runs in a savepoint, and a failed line does not fail the tick. A tick that changes no thread writes no line.
+- Three paths reach the hop, all through `complete_for_member`: the tick, organize do-now (`organize_my_task`), and `item_lens._PmLens.mark_done_by_thread`. A scan of the gateway refuses any other module that names the hop or the helper.
+- `email_link` parses `account_id` as a UUID before any SQL. An origin with another value reads null, so a bad origin cannot fail the task read.
+- Fences: `tests/unit/test_task_linked_email.py` and `tests/unit/test_task_linked_email_r8.py`. The R8 file proves that a PATCH to a done status leaves the thread NEEDS_REPLY.
 
 #### 19.10a.5 What stays off, and why
 

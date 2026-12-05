@@ -20,3 +20,5 @@ src/lib/githubConnect.ts
 src/lib/setupTokens.ts
 src/lib/studio/connect.ts
 src/lib/studio/skillsApi.ts
+src/app/integrations/components/ConnectorPairModal.tsx
+src/app/integrations/lib/connectorPairing.ts

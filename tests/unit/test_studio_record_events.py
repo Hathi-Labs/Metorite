@@ -104,7 +104,7 @@ def test_a_failing_sink_does_not_fail_the_write(dw):  # noqa: F811
 def test_the_emit_runs_after_the_session_closes(dw, monkeypatch):  # noqa: F811
     at: list[list[str]] = []
 
-    async def _emit(event_type: str, payload: dict[str, Any]) -> bool:
+    async def _emit(event_type: str, payload: dict[str, Any], **_link: Any) -> bool:
         at.append(list(dw.log))
         return True
 

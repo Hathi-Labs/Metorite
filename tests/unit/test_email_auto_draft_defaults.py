@@ -645,10 +645,12 @@ _DB_GATE = pytest.mark.skipif(
 
 
 def _run_file(engine, path: Path | str) -> None:
-    from tests.unit._tenant_ladder import _exec_file
+    from tests.unit._tenant_ladder import _exec_file, owner_parity
 
     with engine.begin() as conn:
+        owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
         _exec_file(conn, str(path))
+        owner_parity(conn)
 
 
 def _settings(engine) -> dict[str, tuple[bool, bool]]:
@@ -698,13 +700,18 @@ def upgraded():
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine import make_url
 
-    from tests.unit._tenant_ladder import INIT_SCHEMA, _exec_file, ladder
+    from tests.unit._tenant_ladder import (
+        create_scratch_db,
+        exec_ladder_files,
+        ladder,
+        owner_parity,
+    )
 
     admin_url = make_url(_URL)
     name = f"{admin_url.database}_emt7_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
     eng = create_engine(admin_url.set(database=name), future=True)
@@ -715,9 +722,8 @@ def upgraded():
         before, after = files[:cut], files[cut:]
 
         with eng.begin() as conn:
-            _exec_file(conn, INIT_SCHEMA)
-            for p in before:
-                _exec_file(conn, p)
+            exec_ladder_files(conn, before, init_schema=True)
+            owner_parity(conn)  # the login seeds and reads below with no tenant bound
 
         with eng.begin() as conn:
             omitted = _new_account(conn, "omitted")
@@ -735,8 +741,16 @@ def upgraded():
                 "VALUES (:a, false)"), {"a": stored_off})
         before_224 = _settings(eng)
 
-        for p in after:
-            _run_file(eng, p)
+        # 224 and the rest of the ladder meet the bound view, as in production.
+        # The drop commits first: for a bound login exec_ladder_files runs each
+        # file on a new connection, which cannot see an uncommitted drop and
+        # waits on its locks.
+        with eng.begin() as conn:
+            owner_parity(conn, drop=True)
+        with eng.begin() as conn:
+            exec_ladder_files(conn, after)
+        with eng.begin() as conn:
+            owner_parity(conn)  # cover the tables that the rest of the ladder added
 
         yield SimpleNamespace(
             engine=eng, omitted=omitted, stored_on=stored_on,

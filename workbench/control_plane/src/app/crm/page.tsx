@@ -83,6 +83,8 @@ import BusinessRulesCard, { useRules } from "./components/BusinessRules";
 import { openCount, railCount } from "./lib/questions";
 import { suggestionFor } from "./lib/suggestions";
 import * as api from "./lib/api";
+import { ConnectResultCardView } from "../integrations/components/ApiConnect";
+import type { ResultCard } from "../integrations/lib/apiConnect";
 import { CrmError } from "./lib/api";
 import {
   ADMIN_CAPABILITY,
@@ -92,6 +94,7 @@ import {
   NEW_DISABLED_REASON,
   modeLine,
   returnNotice,
+  zohoResultCard,
   startFailureMessage,
   syncFailureMessage,
   type ConnectionInfo,
@@ -145,6 +148,7 @@ import {
   closeRecord,
   hasBoard,
   hasLinked,
+  listOnly,
   isBoardView,
   isEntity,
   openRecord,
@@ -205,6 +209,9 @@ type MirrorContext = {
   onConnect: () => void;
   onSyncNow: () => void;
   onDisconnect: () => Promise<void>;
+  /** IN-9d: the result card of a good Zoho return. Null with the flag off. */
+  connectCard: ResultCard | null;
+  onDismissConnectCard: () => void;
 };
 
 function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
@@ -294,8 +301,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const boardOn = isBoardView(view);
   /** CRM-UI-4: the list holds the records of one company or contact only. */
   const linked = hasLinked(view);
+  /** CRM-UI-4 and AH-5: a list that no board draws, over every pipeline. */
+  const onlyList = listOnly(view);
   // Stable keys for the filters that are objects: the load effect watches them.
   const rangesKey = JSON.stringify(loadView.ranges);
+  const closedKey = JSON.stringify(loadView.closed ?? {});
   const customKey = JSON.stringify(loadView.custom);
   // Saved views (CRM-Q8, CRM-U8): chips in row 1 of each list. A link that
   // carries only `?view=<id>` needs the views of all four lists to find its tab.
@@ -442,6 +452,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     view.source,
     view.linked?.company_id,
     view.linked?.contact_id,
+    view.state,
+    closedKey,
     rangesKey,
     customKey,
     waitingForDefs,
@@ -1051,6 +1063,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         ) : null}
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {ctx.connectCard ? (
+            // IN-9d: not a modal. A CRM row has a built-in app, so no next step.
+            <ConnectResultCardView
+              card={ctx.connectCard}
+              onNext={() => undefined}
+              onDismiss={ctx.onDismissConnectCard}
+            />
+          ) : null}
           {ctx.mode === "mirror" && <MirrorNote />}
           {ctx.mode === "mirror" && mirrorStalled(ctx.connection) && (
             // CRM-X0: the banner leads to the setup hub, which offers the fix.
@@ -1074,11 +1094,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 me={access.email}
                 counts={viewCounts}
                 // CRM-UI-4: a related list covers every pipeline, and a
-                // board cannot filter by a relation. Both come back when the
-                // member removes the chip.
-                picker={linked ? null : picker}
+                // board cannot filter by a relation. AH-5: so does a deal
+                // filter of a Home link. Both come back when the member
+                // removes the chip.
+                picker={onlyList ? null : picker}
                 layout={
-                  !linked && hasBoard(view.tab)
+                  !onlyList && hasBoard(view.tab)
                     ? {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
@@ -1571,6 +1592,8 @@ function CrmGate(): ReactNode {
   const sync = useSyncStatus(connection !== null && mode === "mirror", watchToken);
   const [busy, setBusy] = useState<"native" | "zoho" | null>(null);
   const [syncing, setSyncing] = useState(false);
+  // IN-9d: the result card of a good Zoho return. Null with the flag off.
+  const [connectCard, setConnectCard] = useState<ResultCard | null>(null);
 
   // A mirror-guard refusal (409 mirrored_record) is a toast, not a banner.
   useEffect(() => {
@@ -1591,6 +1614,8 @@ function CrmGate(): ReactNode {
     }
     if (handled.current === search) return;
     handled.current = search;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setConnectCard(zohoResultCard(notice));
     if (notice.kind === "connected") {
       toast.show({ key: "crm-connect-return", variant: "success", title: "Zoho CRM connected" });
       // The effect follows the URL, an external system, and starts a watch.
@@ -1709,6 +1734,8 @@ function CrmGate(): ReactNode {
         onConnect: connectZoho,
         onSyncNow: syncNow,
         onDisconnect: disconnect,
+        connectCard,
+        onDismissConnectCard: () => setConnectCard(null),
       }}
     />
   );

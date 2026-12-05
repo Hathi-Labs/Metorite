@@ -132,11 +132,14 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded
+
+from acb_skills import sandbox_meter
 
 _log = get_logger("acb_skills.user_tool_build")
 
@@ -718,6 +721,15 @@ class ToolBuild:
     #: The report of the held-card watcher of a stored run with a write
     #: scope (``sandbox_held.WatchReport``), or None (SBX-5c1).
     watch_report: Any = None
+    #: SBX-7b: True when the meter is on for a stored run. Its ``run`` row
+    #: then waits in ``_held_rows`` until the record answers the credits,
+    #: after the release (§12.9 decision 6). False keeps each row as before.
+    hold_rows: bool = False
+    #: CE-4c-2: False for a module run of :func:`run_module`. Then no held-card
+    #: watcher starts, so each held write expires at the batch deadline and
+    #: nothing writes. True keeps the watcher of a run with a write scope.
+    show_cards: bool = True
+    _held_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
     _round_copy: CheckedCopy | None = field(default=None, repr=False)
     _round_token: str | None = field(default=None, repr=False)
     #: One round at a time. MAF can run two tool calls at once, and a round
@@ -1176,7 +1188,9 @@ class ToolBuild:
                 )
                 minted = True
                 self.run_token = agent_tokens.hash_token(capability.token)
-                if writes:
+                # CE-4c-2: a module run shows no card, so no watcher decides
+                # a held row. The row expires at the batch deadline.
+                if writes and self.show_cards:
                     watcher = asyncio.create_task(self._watch(stop, report))
                 ran = await broker.exec(
                     self.handle, RUN_COMMAND, float(RUN_COMMAND_S),
@@ -1283,24 +1297,51 @@ class ToolBuild:
     async def _record(
         self, phase: str, outcome: str, error_class: str | None, exit_code: int | None,
         api_reads: int, started: float, started_at: datetime,
+        credits: Decimal | None = None,
     ) -> None:
         """One row of ``user_tool_runs`` (decision 10). A failed write logs
-        its error class, and the build goes on."""
+        its error class, and the build goes on. *credits* is the figure that
+        the sandbox meter billed (SBX-7b), or None.
+
+        With :attr:`hold_rows` set, a ``run`` row waits for the credits of
+        the step, and :meth:`flush_rows` writes it after the record."""
+        wall_ms = int((time.monotonic() - started) * 1000)
+        row = {"phase": phase, "outcome": outcome, "error_class": error_class,
+               "exit_code": exit_code, "api_reads": api_reads, "wall_ms": wall_ms,
+               "started_at": started_at}
+        if self.hold_rows and phase == "run":
+            self._held_rows.append(row)
+            return
+        await self._write_row(row, credits)
+
+    async def flush_rows(self, credits: Decimal | None) -> None:
+        """Write each held ``run`` row with the credits of its step (SBX-7b).
+
+        A stored run has one lease, so its one ``run`` row holds the whole
+        bill. Never raises."""
+        rows, self._held_rows = self._held_rows, []
+        for row in rows:
+            await self._write_row(row, credits)
+
+    async def _write_row(self, row: dict[str, Any], credits: Decimal | None) -> None:
         from acb_common.db import tenant_session
         from gateway.studio import user_tool_runs
 
-        wall_ms = int((time.monotonic() - started) * 1000)
+        # The meter off bills nothing, and the call stays as before.
+        extra: dict[str, Any] = {} if credits is None else {"credits": credits}
         try:
             async with tenant_session(self.org) as db:
                 await user_tool_runs.record_run(
                     db, member=self.member, run_id=self.run_id, thread_id=self.thread,
-                    phase=phase, backend=self.backend, outcome=outcome,
-                    exit_code=exit_code, wall_ms=wall_ms, api_reads=api_reads,
-                    error_class=error_class, gap_id=self.gap_id, app_id=self.app_id,
-                    version=self.version, started_at=started_at,
+                    phase=row["phase"], backend=self.backend, outcome=row["outcome"],
+                    exit_code=row["exit_code"], wall_ms=row["wall_ms"],
+                    api_reads=row["api_reads"], error_class=row["error_class"],
+                    gap_id=self.gap_id, app_id=self.app_id, version=self.version,
+                    started_at=row["started_at"], **extra,
                 )
         except Exception as exc:
-            _log.warning("user_tool_build.row_failed", phase=phase, error=type(exc).__name__)
+            _log.warning("user_tool_build.row_failed", phase=row["phase"],
+                         error=type(exc).__name__)
 
 
 async def _reset_package(build: ToolBuild) -> None:
@@ -1363,53 +1404,86 @@ async def start_build(
     sb.check_grant_hosts((sb.DOOR_HOST,), settings)
     budget = int(getattr(settings, "user_tool_step_seconds_build", 600))
     broker = _broker()
-    handle = await broker.acquire_tool()
-    started, started_at = time.monotonic(), datetime.now(UTC)
-    build = ToolBuild(
-        handle=handle, org=binding.org, member=member, thread=binding.thread,
-        run_id=_run_id(binding.thread), approved=approved,
-        deadline=started + max(budget, 0), gap_id=gap_id, backend=_backend_name(),
-        image_only=bool(image_only), app_id=app_id,
-    )
     outcome: str = "failed"
     error_class: str | None = NO_PASS
+    build: ToolBuild | None = None
+    step: Any = None
+    started, started_at = time.monotonic(), datetime.now(UTC)
     try:
-        try:
-            await _reset_package(build)
-        except Exception as exc:
-            # The engine writes its build row in the finally below, so this
-            # fault is a failed build and not a refused start.
-            raise BuildStartFault(type(exc).__name__) from exc
-        yield build
-        if build.passed:
-            outcome, error_class = "succeeded", None
-        elif build.timed_out or build.remaining() <= 0:
-            outcome, error_class = "timeout", BUILD_BUDGET
-    except asyncio.CancelledError:
-        outcome, error_class = "cancelled", None
-        raise
-    except BuildBudgetExceeded:
-        outcome, error_class = "timeout", BUILD_BUDGET
-        raise
-    except SmokeRoundsExhausted:
-        outcome, error_class = "failed", ROUNDS_EXHAUSTED
-        raise
+        # SBX-7b (§12.9 decision 5): one build is one lease and one meter
+        # row. The admit comes before the acquire, and the record after the
+        # release. The meter off in dev changes nothing.
+        async with sandbox_meter.metered_step(
+                "build", _build_lease_s(budget), org=binding.org) as step:
+            handle = await step.lease(broker.acquire_tool())
+            started, started_at = time.monotonic(), datetime.now(UTC)
+            build = ToolBuild(
+                handle=handle, org=binding.org, member=member, thread=binding.thread,
+                run_id=_run_id(binding.thread), approved=approved,
+                deadline=started + max(budget, 0), gap_id=gap_id, backend=_backend_name(),
+                image_only=bool(image_only), app_id=app_id,
+            )
+            try:
+                try:
+                    await _reset_package(build)
+                except Exception as exc:
+                    # The engine writes its build row in the finally below, so
+                    # this fault is a failed build and not a refused start.
+                    raise BuildStartFault(type(exc).__name__) from exc
+                yield build
+                if build.passed:
+                    outcome, error_class = "succeeded", None
+                elif build.timed_out or build.remaining() <= 0:
+                    outcome, error_class = "timeout", BUILD_BUDGET
+            except asyncio.CancelledError:
+                outcome, error_class = "cancelled", None
+                raise
+            except BuildBudgetExceeded:
+                outcome, error_class = "timeout", BUILD_BUDGET
+                raise
+            except SmokeRoundsExhausted:
+                outcome, error_class = "failed", ROUNDS_EXHAUSTED
+                raise
+            finally:
+                try:
+                    await asyncio.shield(build._revoke(True))
+                    if not step.metered:
+                        await asyncio.shield(build._record(
+                            "build", outcome, error_class, None, build.api_reads, started,
+                            started_at))
+                finally:
+                    await broker.release_tool(handle)
+                    step.end_lease()
+                _log.info("user_tool_build.build", org=build.org, outcome=outcome,
+                          rounds=build.rounds, error_class=error_class)
     finally:
-        try:
-            await asyncio.shield(build._revoke(True))
+        if build is not None and step is not None and step.metered:
+            # The record answered the bill after the release, so the build
+            # row is written now, with its credits (decision 6).
             await asyncio.shield(build._record(
-                "build", outcome, error_class, None, build.api_reads, started, started_at))
-        finally:
-            await broker.release_tool(handle)
-        _log.info("user_tool_build.build", org=build.org, outcome=outcome,
-                  rounds=build.rounds, error_class=error_class)
+                "build", outcome, error_class, None, build.api_reads, started, started_at,
+                credits=step.billed))
+
+
+def _build_lease_s(step_s: int) -> int:
+    """The longest lease of one build, for the hold of the meter (SBX-7b).
+
+    The build step, the wait for the results of the held cards and the
+    first run, as :func:`_beat_ceiling` counts them, capped by the meter."""
+    from acb_skills import sandbox_held
+
+    total = max(int(step_s), 0) + int(sandbox_held.RESULTS_GRACE_S) + RUN_BUDGET_S
+    return max(1, min(total, sandbox_meter.SANDBOX_MAX_BUDGET_S))
 
 
 @contextlib.asynccontextmanager
-async def start_run(*, app_id: str, version: int) -> AsyncIterator[ToolBuild]:
+async def start_run(*, app_id: str, version: int,
+                    show_cards: bool = True) -> AsyncIterator[ToolBuild]:
     """Start one run of a stored tool in the bound run (SBX-5b4, §12.6
     decisions 5 and 6). The one entry of a run with no build. Only
-    :func:`run_tool` calls it, after the store read and the hash check.
+    :func:`run_tool` and :func:`run_module` call it, after the store read and
+    the hash check. :func:`run_module` (CE-4c-2) sets *show_cards* to False,
+    and the :class:`ToolBuild` then starts no held-card watcher.
 
     The org, the member, the thread and the run come from the run binding
     only (R5). Before any start it refuses a run with no member, egress off,
@@ -1434,24 +1508,36 @@ async def start_run(*, app_id: str, version: int) -> AsyncIterator[ToolBuild]:
     sb.check_grant_hosts(INSTALL_HOSTS, settings)
     sb.check_grant_hosts((sb.DOOR_HOST,), settings)
     broker = _broker()
-    handle = await broker.acquire_tool()
-    run = ToolBuild(
-        handle=handle, org=binding.org, member=member, thread=binding.thread,
-        run_id=_run_id(binding.thread), approved=frozenset(),
-        deadline=time.monotonic() + RUN_BUDGET_S, backend=_backend_name(),
-        app_id=app_id, version=version,
-    )
+    run: ToolBuild | None = None
+    step: Any = None
     try:
-        try:
-            await _reset_package(run)
-        except Exception as exc:
-            raise BuildStartFault(type(exc).__name__) from exc
-        yield run
+        # SBX-7b (§12.9 decision 5): one stored run is one lease and one
+        # meter row. The meter off in dev changes nothing.
+        async with sandbox_meter.metered_step("run", RUN_BUDGET_S, org=binding.org) as step:
+            handle = await step.lease(broker.acquire_tool())
+            run = ToolBuild(
+                handle=handle, org=binding.org, member=member, thread=binding.thread,
+                run_id=_run_id(binding.thread), approved=frozenset(),
+                deadline=time.monotonic() + RUN_BUDGET_S, backend=_backend_name(),
+                app_id=app_id, version=version, hold_rows=bool(step.metered),
+                show_cards=bool(show_cards),
+            )
+            try:
+                try:
+                    await _reset_package(run)
+                except Exception as exc:
+                    raise BuildStartFault(type(exc).__name__) from exc
+                yield run
+            finally:
+                try:
+                    await asyncio.shield(run._revoke(True, phase="run"))
+                finally:
+                    await broker.release_tool(handle)
+                    step.end_lease()
     finally:
-        try:
-            await asyncio.shield(run._revoke(True, phase="run"))
-        finally:
-            await broker.release_tool(handle)
+        if run is not None and run.hold_rows:
+            # The run row waited for the bill of the record (decision 6).
+            await asyncio.shield(run.flush_rows(step.billed if step is not None else None))
 
 
 # ── The chat tool (SBX-4b2, §12.4 decisions 12 to 15) ───────────────────────
@@ -2074,6 +2160,14 @@ async def _enter_chat_build(stack: contextlib.AsyncExitStack, start: Any,
     org, member, thread, run = turn
     try:
         return await stack.enter_async_context(start())
+    except sandbox_meter.MeterRefused as exc:
+        # SBX-7b decision 7: the fixed text of the meter. Nothing started.
+        await stack.aclose()
+        _log_build(org, run, gap, f"not_started_meter_{exc.reason}",
+                   int((time.monotonic() - started) * 1000), 0)
+        if inline:
+            _INLINE_RUNS.pop((org, run), None)
+        return exc.text
     except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
         await stack.aclose()
         # The build did not start, so no build row holds the gap, and
@@ -2371,6 +2465,10 @@ async def _studio_build(target: _StudioTarget, start: Any, started: float) -> st
         stack = contextlib.AsyncExitStack()
         try:
             build = await stack.enter_async_context(start())
+        except sandbox_meter.MeterRefused as exc:
+            await stack.aclose()
+            _studio_log(target, "not_started", started, 0)
+            return exc.text
         except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
             await stack.aclose()
             _studio_log(target, "not_started", started, 0)
@@ -2716,6 +2814,10 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
             backend = tool_run.backend
             result = await tool_run.stored_run(copy, text)
             report = tool_run.watch_report
+    except sandbox_meter.MeterRefused as exc:
+        _log_run(org, run, pid, version, backend, "not_started",
+                 int((time.monotonic() - started) * 1000))
+        return exc.text
     except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
         _log_run(org, run, pid, version, backend, "not_started",
                  int((time.monotonic() - started) * 1000))
@@ -2757,6 +2859,188 @@ def _cards_stopped_line(report: Any) -> str:
 
 
 run_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]
+
+
+# ── The run of a module (CE-4c-2, ``ai_studio_rows/CE-4.md``) ───────────────
+
+#: The line of a module run: org, run, package, module, version, backend,
+#: outcome and wall ms. No input, no output and no token.
+MODULE_EVENT = "sandbox.module.run"
+#: The fixed answers of :func:`run_module`. Only ids and fixed codes fill
+#: them, and the result goes in as fenced data.
+MODULE_REFUSED_OFF = "run_module refused: module runs are not on for this org. Nothing ran."
+MODULE_REFUSED_INPUT = "run_module refused: {why}. Nothing ran."
+MODULE_REFUSED = ("run_module refused: the module {module} of the package {package} cannot "
+                  "run ({why}). Nothing ran.")
+MODULE_NOT_STARTED = ("run_module could not start the module {module} of the package "
+                      "{package} ({why}).")
+MODULE_FAILED = ("The run of the module {module} of version {version} of the package "
+                 "{package} failed ({why}).")
+MODULE_RAN = ("The module {module} of version {version} of the package {package} ran. Its "
+              "result follows as data: {result}")
+
+#: The shape of a module name (``packages_store.MODULE_NAME``). The store
+#: checks the reserved names again.
+_MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
+
+
+def _module_run_open(org: str) -> bool:
+    """The gate of a module run (CE-4c-2 decision 5) for *org*, the bound
+    tenant: ``STUDIO_MODULE_ACTIONS_ORGS`` and :func:`build_tool_open`. A
+    fault reads as off."""
+    try:
+        from gateway.routes.studio.flags import module_actions_allowed
+
+        return bool(module_actions_allowed(org)) and build_tool_open(org)
+    except Exception:
+        return False
+
+
+def _module_copy(files: Any, sha256: Any, name: str) -> dict[str, str]:
+    """The five files of the module *name*, after the hash check of the WHOLE
+    version (CE-4c-2 decision 2). ``modules/<name>/<file>`` becomes
+    ``<file>``. A hash that differs, or a value that is not text, raises
+    :class:`FilesHashMismatch`. A module with a missing file raises
+    :class:`PackageRefused`."""
+    ok = (isinstance(files, dict) and isinstance(sha256, str)
+          and all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()))
+    if not ok or files_sha256(dict(files)) != sha256:
+        _log.warning("user_tool.files_hash_mismatch")
+        raise FilesHashMismatch("The stored files do not match their hash.")
+    prefix = f"modules/{name}/"
+    picked = {k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)}
+    if set(picked) != set(PACKAGE_FILES):
+        raise PackageRefused(MISSING_FILE)
+    return picked
+
+
+async def _stored_module(org: str, member: str, package_id: str,
+                         name: str) -> tuple[CheckedCopy | None, int | None, str | None]:
+    """The checked files of the module *name* that *member* runs, with the
+    version, or ``(None, None, code)`` (CE-4c-2).
+
+    ONE ``tenant_session(org)`` reads the row through
+    ``packages_store.runnable_module_files``, with the org and the member of
+    the run binding (R5), as :func:`_stored_tool` does. Then the hash check
+    of the whole version, and the rules of :func:`check_package` on the five
+    module files, with the read and the write scopes of the door."""
+    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store
+
+    try:
+        async with tenant_session(org) as db:
+            found = await packages_store.runnable_module_files(db, member, package_id, name)
+    except Exception as exc:
+        _log.warning("user_tool_build.module_read_failed", error=type(exc).__name__)
+        return None, None, PKG_UNREADABLE
+    if found is None:
+        return None, None, PKG_NOT_FOUND
+    if found.refusal is not None:
+        return None, found.version, str(found.refusal)
+    try:
+        files = _module_copy(found.files, found.files_sha256, name)
+        package = _check_files({n: files[n].encode("utf-8") for n in PACKAGE_FILES},
+                               SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES)
+    except FilesHashMismatch:
+        return None, found.version, PKG_FILES_HASH
+    except PackageRefused as refused:
+        return None, found.version, refused.code
+    return CheckedCopy(package=package, files=files, sha256=files_sha256(files)), \
+        found.version, None
+
+
+def _log_module(org: str, run: str, package: str, module: str, version: int | None,
+                backend: str | None, outcome: str, wall_ms: int) -> None:
+    """The line of a module run: ids, an outcome and the time only."""
+    _log.info(MODULE_EVENT, org=org, run=run, tool=package, module=module, version=version,
+              backend=backend, outcome=outcome, wall_ms=wall_ms)
+
+
+def _module_call(package_id: Any, name: Any,
+                 inputs: Any) -> tuple[str, str, str, str, str, str] | str:
+    """``(org, member, run, package, module, inputs text)`` of a call of
+    :func:`run_module`, or its fixed refusal. The org, the member and the
+    thread come from the run binding only (R5). The binding org must be the
+    bound tenant."""
+    from acb_common.db import current_tenant
+    from orchestrator import sandbox_broker as sb
+
+    try:
+        binding = sb.read_tool_binding()
+    except sb.SandboxError:
+        return MODULE_REFUSED_OFF
+    org = str(binding.org or "").strip().lower()
+    if not org or org != str(current_tenant() or "").strip().lower():
+        return MODULE_REFUSED_OFF
+    if not _module_run_open(org):
+        return MODULE_REFUSED_OFF
+    pid = package_ref(package_id)
+    if pid is None:
+        return MODULE_REFUSED_INPUT.format(why="package_id must be a package id")
+    if not isinstance(name, str) or not _MODULE_NAME.fullmatch(name):
+        return MODULE_REFUSED_INPUT.format(why="name must be the name of a module")
+    text = inputs_text(inputs)
+    if text is None:
+        return MODULE_REFUSED_INPUT.format(
+            why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
+    member = str(binding.member or "").strip().lower()
+    if not member:
+        return MODULE_NOT_STARTED.format(module=name, package=pid, why=NO_RUN_BOUND)
+    return org, member, _run_id(binding.thread), pid, name, text
+
+
+async def run_module(package_id: str, name: str, inputs: dict[str, Any]) -> str:
+    """Run the module *name* of an approved version of *package_id* as the
+    viewer, with no chat turn and no card (CE-4c-2).
+
+    The viewer is the member of the run binding, never an argument (R5,
+    §19.10 rule 8). The run takes its container only through
+    :func:`start_run`, so one lease sits inside the ``run`` meter step, and
+    the run row takes the billed credits. With ``show_cards`` False no
+    held-card watcher starts. So each held write expires at the batch
+    deadline, and nothing writes. In CE-4c-2 only a test calls it."""
+    from orchestrator import sandbox_broker as sb
+
+    started = time.monotonic()
+    call = _module_call(package_id, name, inputs)
+    if isinstance(call, str):
+        return call
+    org, member, run, pid, module, text = call
+    copy, version, why = await _stored_module(org, member, pid, module)
+    if why is not None or copy is None:
+        _log_module(org, run, pid, module, version, None, f"refused_{why}", 0)
+        return MODULE_REFUSED.format(module=module, package=pid, why=why)
+    if not _valid(copy.package.input_schema, inputs):
+        _log_module(org, run, pid, module, version, None, f"refused_{RUN_INPUT_SCHEMA}", 0)
+        return MODULE_REFUSED_INPUT.format(why="inputs do not match the input_schema")
+    backend: str | None = None
+    try:
+        async with start_run(app_id=pid, version=int(version or 0),
+                             show_cards=False) as module_run:
+            backend = module_run.backend
+            result = await module_run.stored_run(copy, text)
+    except sandbox_meter.MeterRefused as exc:
+        _log_module(org, run, pid, module, version, backend, "not_started",
+                    int((time.monotonic() - started) * 1000))
+        return exc.text
+    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+        _log_module(org, run, pid, module, version, backend, "not_started",
+                    int((time.monotonic() - started) * 1000))
+        return MODULE_NOT_STARTED.format(module=module, package=pid, why=type(exc).__name__)
+    except BuildStartFault:
+        _log_module(org, run, pid, module, version, backend, "failed",
+                    int((time.monotonic() - started) * 1000))
+        return MODULE_FAILED.format(module=module, version=version, package=pid,
+                                    why=SANDBOX_FAILED)
+    wall_ms = int((time.monotonic() - started) * 1000)
+    _log_module(org, run, pid, module, version, backend,
+                "succeeded" if result.passed else result.outcome, wall_ms)
+    if result.passed:
+        return MODULE_RAN.format(module=module, version=version, package=pid,
+                                 result=_result_text(result.value))
+    return MODULE_FAILED.format(module=module, version=version, package=pid,
+                                why=result.error_class or RUN_FAULT)
 
 
 # ── The build session (SBX-4b2, §12.4 decision 13) ──────────────────────────
@@ -3062,7 +3346,7 @@ def _studio_session_tools(build: ToolBuild) -> list[Any]:
         return await _studio_read(build, "studio_list_actions",
                                   lambda: st.studio_list_actions(
                                       query=query, offset=offset, limit=limit, app=app,
-                                      for_skill=False, gaps=False))
+                                      for_skill=False, gaps=False, own_names=True))
 
     return [tool(studio_describe, name="studio_describe", approval_mode="never_require"),
             tool(studio_list_actions, name="studio_list_actions",

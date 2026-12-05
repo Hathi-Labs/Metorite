@@ -84,7 +84,8 @@ MAX_WAITING_MINUTES = 120
 MAX_WAITING_NOTE = 200
 HANDOFF_TO_KEYS = ("run_id", "lane", "member")
 RUN_ROLES = ("orchestrator", "builder", "verifier", "reviewer", "merger")
-JOB_KINDS = ("github_action", "ci_local", "merge_queue", "release", "review")
+JOB_KINDS = (
+    "github_action", "ci_local", "merge_queue", "release", "review", "account_switch")
 REVIEW_STATE = {"approve": "passed", "changes": "failed", "block": "failed"}
 REVIEW_ROUND_MAX = 1000
 REVIEW_PR_PATTERN = r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}"

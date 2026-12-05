@@ -4,7 +4,7 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b and CE-19c are not built. The owner answers Q11 to Q13.** **Reminders
+- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b, my answer to a mailed invite, is BUILT, 2026-12-04, dark. CE-19c is not built. The owner answers Q11 to Q13.** **Reminders
   (§5) are DECIDED, 2026-10-25 (D114).** **PN-1 (the web push platform) is
   BUILT, 2026-10-25, dark behind `WEB_PUSH_ENABLED`** (migration 306,
   `gateway/push/`, `public/sw.js`). **RM-1 (the reminder store and API) is
@@ -1646,6 +1646,8 @@ offset, limit)` sits in `skill_my_tasks` beside `my_tasks_list_schedule`. It
 joins the `calendar-day` pack. It calls `GET /projects/my/calendar` and reads
 the `entries` key. It adds no SQL, no route and no flag.
 
+Since CE-16e (task 5050), the first page also calls `GET /tasks/calendar/invites/new` when the events are on. It lists the invites of unknown senders in a frame of their own, with the host of a call link only.
+
 The member comes from the run binding. The tool takes no member, org or email
 argument (R5).
 
@@ -1848,7 +1850,7 @@ together. The owner gates of §8.3 still bind the live flips.
 | Put the client secrets on the box with `scripts/secrets.sh` | Owner | Live credentials. They exist for mail already |
 | Turn `CALENDAR_SYNC_READ` on for a real member | Owner | D54.6 |
 | Turn `CALENDAR_SYNC_WRITE` on | Owner | The provider sends mail to real people (CLAUDE.md §3a rule 3) |
-| Turn `CALENDAR_RSVP_ORGS` on | Owner | An answer from Metorite makes Microsoft send a reply to a real person |
+| Turn `CALENDAR_RSVP_ORGS` on | Owner | An answer from Metorite sends a reply to a real person, through Microsoft or from the member's mailbox |
 
 ### 8.4 Invites in a connected inbox (owner, 2026-11-18)
 
@@ -1909,6 +1911,22 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - With the invite match on, a Google copy and an Outlook copy with equal answers show the Google one, which has the link only.
 - Before the flip: check one live reply and one live decline of an instance.
 
+**My answer to a mailed invite (CE-19b, built 2026-12-04, dark).** `POST /tasks/calendar/invites/{id}/reply` sends one iTIP `REPLY` from the mailbox that received the invite.
+
+- It needs `CALENDAR_RSVP_ORGS` and `CALENDAR_INVITES_ORGS`. It needs no synced calendar. A dispatched run gets 404.
+- The reply goes only to the organizer, and only when the organizer also mailed the invite. A mail that names another organizer takes no answer. The address is ASCII only.
+- The sheet asks for a confirm that names the address. The request carries that address, and a different stored one sends nothing.
+- It answers only my invite on my grid, from a mailbox of mine that is not shared, with no synced copy, and not cancelled. A series invite answers all dates.
+- The answer is stored after the mail server takes the mail. A send with no known result stores nothing, and Metorite never sends it again.
+- A new `SEQUENCE` of the meeting opens my answer again.
+- Two gateway workers can each send one reply, as in CE-19.
+- A sent reply that the mailbox keeps in Sent puts the organizer on the list of addresses that the member wrote to (rule 8). The IMAP path saves no copy of its own.
+- An invite with no usable `ORGANIZER` line stores its sender as the organizer, so the reply goes to the sender.
+- A sender can forge a From line, and Metorite reads no `Authentication-Results`. The flip waits for that question too.
+- The reply has no signature. Outlook can drop the `method` of the calendar part. No live mail server has proved any of the three providers.
+- Before the flip: send one live reply from each provider to an organizer that the owner controls.
+- The chat has no tool for it (parity debt of wave P-1, task 5000).
+
 **How the match works (CE-17, built 2026-12-03).** `acb_common.ical` holds the one normal form of a UID and of a `RECURRENCE-ID`. The match is a rule of the read, and it deletes nothing.
 
 - A single event matches a single event. An instance matches only its instance. An instance whose original start is unknown matches nothing.
@@ -1964,8 +1982,11 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A stranger who copies the UID, the organizer and the start of a meeting can still put a copy that passes the match.
 - The demo asks for 2 minutes, and the mail poll is 300 seconds.
 - What a disconnect of the mailbox does to its invites.
-- The actions of the "New invites" list. The list is read only until the owner answers on task 4993.
-- The chat does not read the "New invites" list yet (CE-16e, task 5050).
+- The chat has no tool for **Add to calendar** or **Dismiss** (CE-16g, task 5071).
+- An added invite of a stranger reaches the calendar read of the chat. Check its framing (§6.7) before the flip.
+- An added invite keeps its place when the stranger changes the title or the link. After the Undo toast goes, no act takes it back.
+- A dismissed invite stays dismissed when the sender changes it or one date of it. After the Undo toast goes, no act brings it back.
+- The chat reads the "New invites" list in `my_tasks_list_events` (CE-16e, task 5050): framed text, and the host of a call link only. A dispatched run reads nothing.
 - The list holds 50 invites at most, by start time. Many invites of strangers can push a later one off it.
 - A repeating invite shows only its first start until CE-8.
 - No index serves `upper(folder)` in the known-address read. So each invite from a stranger can read all the mail of the owner.
@@ -1981,6 +2002,13 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A button "New invites" opens the invites of strangers, from `GET /tasks/calendar/invites/new`. The list is read only. A call link shows its host, and **Open link** opens it.
 - The screen removes control and direction characters from a title, a place and a sender.
 - Fences: `newInvites.test.ts` and `test_calendar_mail_invites.py`.
+
+**What CE-16f builds (2026-12-04).** The two actions of the list (owner, answer e06980fa on task 4993).
+
+- **Add to calendar** puts the invite on the grid. **Dismiss** removes it from the list and the grid. Neither sends anything to the sender.
+- The choice is a new column, `member_choice` (migration 613). `invite_list` stays `new`, so an added stranger still matches no synced copy.
+- One route, `POST /tasks/calendar/invites/{id}/choice`, on my own row only. **Undo** on the toast sends `waiting`, and each date of the series waits again.
+- Fences: `test_calendar_mail_invites.py` and `newInvites.test.ts`.
 
 **The demo of this rung (task 3775).** A member gets a Zoom invite by mail. It shows on the calendar, light, within 2 minutes, with **Join**. The member accepts it in Gmail. At the next sync it draws solid, and it shows once. The demo needs CE-10 live, so the owner gates of §8.3 come first.
 
@@ -2001,7 +2029,7 @@ Every flag is OFF by default. Off gives today's behaviour.
 | `CALENDAR_SYNC_READ` | Gateway | CE-10 | No sync. 🔴 Owner flip |
 | `CALENDAR_SYNC_WRITE` | Gateway | CE-11 | No write-out. 🔴 Owner flip |
 | `CALENDAR_INVITES_ORGS` | Gateway, a per-org list, or `*` | CE-16, CE-17 | No invite is read from a mailbox, and no UID match runs |
-| `CALENDAR_RSVP_ORGS` | Gateway, a per-org list. The org also needs `CALENDAR_SYNC_READ` | CE-19 | The sheet shows no Accept, Maybe or Decline, and the route answers 404. 🔴 Owner flip: a reply reaches a real person |
+| `CALENDAR_RSVP_ORGS` | Gateway, a per-org list. A synced meeting also needs `CALENDAR_SYNC_READ`. A mailed invite also needs `CALENDAR_INVITES_ORGS` | CE-19, CE-19b | The sheet shows no Accept, Maybe or Decline, and the routes answer 404. 🔴 Owner flip: a reply reaches a real person |
 
 **The UID needs no invites flag (CE-17).** The sync of CE-10 stores the UID and
 the `RECURRENCE-ID` of each copy under `CALENDAR_SYNC_READ`. Nothing that a
@@ -2046,7 +2074,7 @@ needs no decision change.
 | **CE-17** One event across sources (the UID) (task 3771) | AGENT-SAFE, dark. A migration (R1, R6): `ical_uid` and `recurrence_id` on `calendar_entries`, the kind `invite` and the source `email` in the two checks, and one index for the match. The other checks of migration 331 do not change | §8.4 rule 3: CE-10 writes the UID from the provider, and the match rule lets the synced copy win | The same meeting from the mail and from Google shows once. The synced copy keeps the link to the mail. A UID of org A never matches in org B | `tests/unit/test_calendar_uid_match_r8.py` (R8, new) |
 | **CE-18** My answer, and the "not accepted" look (task 3773) — ✅ **BUILT 2026-12-03, dark** | AGENT-SAFE, dark. After CE-5a and CE-10a. The provider half rides `CALENDAR_SYNC_READ` | §8.4 rules 5 and 6: CE-10 writes my answer from the provider. A light fill token in `src/app/globals.css` and `lib/theme/themes.ts`. "Show declined" | An event that I have not answered draws dashed and light. An accept at the provider draws it solid at the next sync. A declined event hides by default | Vitest for `externalLook.ts`, `themes.test.ts`, `test_calendar_my_answer.py` (R8), and a visual review in four contexts |
 | **CE-19** Accept or decline an Outlook meeting in Metorite (task 3774). ✅ **BUILT 2026-12-03, dark** | 🔴 OWNER-GATE for the live flip, because a reply reaches a real person. The code is AGENT-SAFE, dark. After CE-18. It needs no CE-11 | §8.4 rule 7, the Outlook path | Accept sends one reply through Microsoft and stores my answer, and sends no mail of ours. A Google meeting links to Google Calendar. The flag off sends nothing | `tests/unit/test_calendar_rsvp_reply.py` (R8), `ExternalSheet.test.tsx` |
-| **CE-19b** Answer a mailed invite by iTIP (task 4997) | HIGH, dark. After CE-16b and CE-16d | §8.4 rule 7, the mail path | One `REPLY` goes from my mailbox after one confirm. The flag off sends nothing | `tests/unit/test_calendar_rsvp_itip.py` (new) |
+| **CE-19b** Answer a mailed invite by iTIP (task 4997). ✅ **BUILT 2026-12-04, dark** | HIGH, dark. After CE-16b and CE-16d | §8.4 rule 7, the mail path | One `REPLY` goes from my mailbox after one confirm. The flag off sends nothing | `tests/unit/test_calendar_rsvp_itip.py` (new) |
 | **CE-19c** Answer a Google meeting in Metorite (task 4998) | 🔴 OWNER-GATE: a new Google scope and a console step | §8.4 rule 7 | An Accept changes my answer at Google | `tests/unit/test_calendar_rsvp_reply.py`, widened |
 
 **The order.** CE-1 and CE-3 now. CE-0 is decided (D138). Then CE-4, CE-5,

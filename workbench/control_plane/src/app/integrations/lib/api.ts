@@ -34,7 +34,8 @@ import {
   type AccessPerson,
   type RuleBody,
 } from "./whoCanUse";
-import { linkFlagOf, accessStateOf, type AccessState } from "./connectorPairing";
+import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
+import { parseConnectionUsers, type ConnectionUsers } from "./usedBy";
 import { productName } from "@/lib/brand";
 
 export class IntegrationsError extends Error {
@@ -82,6 +83,32 @@ export async function getLinkConnectorsFlag(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * LNK-5: true when `LINK_DOWNLOAD_ON` is on. The connections read carries it.
+ * Any failure reads as false, so the dialog never offers a download that the
+ * server did not offer.
+ */
+export async function getLinkDownloadFlag(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/integrations/connections", { cache: "no-store" });
+    if (!res.ok) return false;
+    return linkDownloadOf(await res.json().catch(() => null));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * IN-10a: what uses one connection. `null` when the route is dark or the row has
+ * no list. A failed read throws.
+ */
+export async function getConnectionUsers(id: string): Promise<ConnectionUsers | null> {
+  const res = await fetch(`/api/integrations/connections/${encodeURIComponent(id)}/users`);
+  // A failed read throws, so the caller tells it from a dark route (`null`).
+  if (!res.ok) throw new Error("The list of what uses this connection did not load.");
+  return parseConnectionUsers(await res.json().catch(() => null));
 }
 
 export async function disconnect(id: string): Promise<void> {
@@ -329,6 +356,33 @@ export async function addMcp(body: Record<string, unknown>): Promise<void> {
     body: JSON.stringify(body),
   });
   if (!res.ok) return fail(res);
+}
+
+/** Task 5186: the code of the 409 when an add names a server that the org has. */
+export const MCP_NAME_TAKEN = "name_taken";
+
+/**
+ * One press of Add or Replace in an MCP add form (task 5186).
+ *
+ * An add sends `create_only: true`, so the gateway never replaces a server
+ * that the form did not know about. A second admin or a stale list can cause
+ * that. The gateway then answers 409 `name_taken`, and this returns "taken":
+ * the form shows its replace ask. A replace that the member confirmed sends
+ * no `create_only`. Any other refusal throws, as `addMcp` does.
+ */
+export async function addMcpServer(
+  body: Record<string, unknown>,
+  { replacing }: { replacing: boolean },
+): Promise<"added" | "taken"> {
+  try {
+    await addMcp(replacing ? body : { ...body, create_only: true });
+    return "added";
+  } catch (err) {
+    const taken =
+      !replacing && err instanceof IntegrationsError && err.status === 409 && err.code === MCP_NAME_TAKEN;
+    if (taken) return "taken";
+    throw err;
+  }
 }
 
 // ── Who can use an integration (ACC-2) ────────────────────────────────────

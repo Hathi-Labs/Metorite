@@ -1,0 +1,240 @@
+/**
+ * The ask of a custom screen, as a model with no React (STU-L1c D4 to D6b, task 4878,
+ * `ai_studio_rows/L1.md`).
+ *
+ * A screen calls `cc.door.run(action, args)`. The dispatcher of its frame hands the call to
+ * the ask handler of the cell, and this model is that handler. It asks the door for ONE
+ * request (`door.ask`, the query `ask=1`), reads the request, and shows the one card,
+ * `AppRequestCard`, in the parent, under the frame. Screen code cannot click the card, hide
+ * it or draw over it, because the card is outside the frame.
+ *
+ * - Approve: the model sends the decision (`decideRequest`), then spends the request
+ *   (`door.spend`). The answer of the spend goes back to the screen.
+ * - Decline: the model sends the decision, and the screen gets `door_refused` with
+ *   {@link DECLINED_SENTENCE}.
+ * - The 300 s end, or `gone` (a heartbeat kill, `frame_left` or an unmount), before Approve:
+ *   the model removes the card, spends nothing, and declines the request once (audit H1). A
+ *   decline that fails is not retried, and the request expires on the server.
+ * - Approve commits the ask (fix round P2). After that, the 300 s end does nothing, and `gone`
+ *   only removes the card. The approve and the spend run to their end, and nothing declines
+ *   the request. The dispatcher drops the answer of a gone frame. So a spent request is never
+ *   declined, and no approved request stays unspent because of a timer.
+ * - A Decline or an Approve that does not land keeps the card with its error.
+ *
+ * Each network call has the 30 s limit of a call (`call_seconds`, audit H3). The model holds the
+ * 300 s wait (`approval_seconds`). The dispatcher and the SDK give `door.run` 300 s plus two
+ * calls, so a committed spend can still answer.
+ *
+ * The door words of a refused ask or spend are written for an agent, so the model maps
+ * them to member sentences (audit H5, {@link askRefusalSentence}). Fence:
+ * `screenAskModel.test.ts`.
+ */
+import { BridgeCallError, NO_ASK_REASON, SCREEN_CALL_LIMITS } from "@/app/build/apps/lib/ccBridge";
+import type { AppRequest, AppRequestDecision, AppRequestState } from "@/lib/appRequest";
+import type { DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
+import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
+
+/** D4. The reason of a declined card. */
+export const DECLINED_SENTENCE = "The member declined this change.";
+/** D4 (H5). A 409 `request_expired`, `request_spent` or `request_mismatch`. */
+export const STALE_SENTENCE = "This approval is no longer valid, so make the change again.";
+/** D4 (H5). A 403 `approval_required`: no card can open for this app here. */
+export const NO_CARD_SENTENCE = "This app cannot ask for an approval here.";
+
+/** The codes of a 409 that mean the request can no longer run. */
+const STALE_CODES: ReadonlySet<string> = new Set(["request_expired", "request_spent", "request_mismatch"]);
+
+/** D4 (H5). The member sentence of a refused ask or spend. Each other answer keeps the sentence of `mapAnswer`. */
+export function askRefusalSentence(answer: Pick<DoorAnswer, "status" | "code" | "message">): string {
+  if (answer.status === 409 && typeof answer.code === "string" && STALE_CODES.has(answer.code)) return STALE_SENTENCE;
+  if (answer.status === 403 && answer.code === "approval_required") return NO_CARD_SENTENCE;
+  return answer.message || ACTION_FAILED;
+}
+
+/** The card that waits for the member, as the view draws it. */
+export interface OpenAskCard {
+  request: AppRequest;
+  /** The decision on its way. */
+  busy: AppRequestDecision | null;
+  /** Why the last approve did not land. Approve and Decline try again. */
+  error: string | null;
+  decide: (decision: AppRequestDecision) => void;
+}
+
+/**
+ * The card that the view keeps after one `show` (fix round 2). A card replaces the card. A
+ * removal that names a request removes only that card, so a committed ask of a gone frame that
+ * ends late never clears the card of a newer ask in the same cell.
+ */
+export function nextCard(prev: OpenAskCard | null, card: OpenAskCard | null, requestId?: string): OpenAskCard | null {
+  if (card !== null) return card;
+  if (prev && requestId !== undefined && prev.request.request_id !== requestId) return prev;
+  return null;
+}
+
+export interface ScreenAskDeps {
+  door: StudioDataDoor;
+  readRequest: (requestId: string) => Promise<AppRequest | null>;
+  decideRequest: (requestId: string, decision: AppRequestDecision, key: string) => Promise<{ state: AppRequestState }>;
+  /** One idempotency key for each decision, so a retry of a press decides once. */
+  newKey: () => string;
+  /**
+   * Draw the card, or remove it with null. A removal names its request, so the view removes only
+   * that card, never the card of a later ask in the same cell (fix round 2).
+   */
+  show: (card: OpenAskCard | null, requestId?: string) => void;
+  /** For a test. Default: `call_seconds` of `SCREEN_CALL_LIMITS`, in ms. */
+  callMs?: number;
+  /** For a test. Default: `approval_seconds` of `SCREEN_CALL_LIMITS`, in ms. */
+  approvalMs?: number;
+}
+
+/** `p`, or `timeout` after `ms`. The call goes on, and its answer is dropped. */
+function limited<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new BridgeCallError("timeout")), ms);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/** What a screen gets for a write that ran: the `ActionResult` of the spend. */
+function ran(answer: DoorAnswer): { ok: true; data?: unknown } {
+  return answer.data === undefined ? { ok: true } : { ok: true, data: answer.data };
+}
+
+/**
+ * One `cc.door.run` of a screen (D4 to D6). It resolves with the answer of the spend, or it
+ * throws a {@link BridgeCallError}. See the file header for each path.
+ */
+export async function runScreenAsk(
+  deps: ScreenAskDeps, action: string, args: Record<string, unknown>, gone: AbortSignal,
+): Promise<unknown> {
+  const { door } = deps;
+  const callMs = deps.callMs ?? SCREEN_CALL_LIMITS.call_seconds * 1000;
+  const approvalMs = deps.approvalMs ?? SCREEN_CALL_LIMITS.approval_seconds * 1000;
+  if (!door.ask || !door.spend) throw new BridgeCallError("door_refused", NO_ASK_REASON);
+  if (gone.aborted) throw gone.reason;
+  // A decline with no retry (H1). A failure leaves the request to expire on the server.
+  const declineOnce = (requestId: string) => {
+    void limited(deps.decideRequest(requestId, "decline", deps.newKey()), callMs).catch(() => undefined);
+  };
+  // D5. The wait for the member ends after `approval_seconds`, counted from the call. Only an ask
+  // that is not committed ends then (fix round P2). `onExpire` is set once the card draws.
+  let expired = false;
+  let onExpire: (() => void) | null = null;
+  const clock = setTimeout(() => {
+    expired = true;
+    onExpire?.();
+  }, approvalMs);
+  try {
+    const asked = await limited(door.ask(action, args), callMs);
+    if (asked.state !== "awaiting") {
+      if (asked.ok) return ran(asked);
+      throw new BridgeCallError("door_refused", askRefusalSentence(asked));
+    }
+    const requestId = asked.requestId;
+    const stop = (): unknown => (gone.aborted ? gone.reason : expired ? new BridgeCallError("timeout") : null);
+    if (stop()) {
+      declineOnce(requestId);
+      throw stop();
+    }
+    let request: AppRequest | null;
+    try {
+      request = await limited(deps.readRequest(requestId), callMs);
+    } catch (err) {
+      declineOnce(requestId);
+      throw err instanceof BridgeCallError ? err : new BridgeCallError("door_refused", ACTION_FAILED);
+    }
+    if (!request || request.request_id !== requestId) {
+      // The request store is dark for this org, or the request is not the member's.
+      declineOnce(requestId);
+      throw new BridgeCallError("door_refused", NO_CARD_SENTENCE);
+    }
+    if (stop()) {
+      declineOnce(requestId);
+      throw stop();
+    }
+    const shown: AppRequest = request;
+    const approveKey = deps.newKey();
+    const declineKey = deps.newKey();
+
+    return await new Promise<unknown>((resolve, reject) => {
+      let settled = false;
+      // Fix round P2: Approve commits the ask. Then no timer and no gone frame declines it,
+      // and the spend runs to its end. A gone frame drops only the answer (the dispatcher).
+      let committed = false;
+      let busy: AppRequestDecision | null = null;
+      let error: string | null = null;
+      const finish = (end: () => void) => {
+        if (settled) return;
+        settled = true;
+        gone.removeEventListener("abort", onGone);
+        onExpire = null;
+        deps.show(null, requestId);
+        end();
+      };
+      // D6 and D5, for an ask that is not committed: remove the card, spend nothing, decline once.
+      const end = (reason: unknown) => finish(() => {
+        declineOnce(requestId);
+        reject(reason);
+      });
+      const onGone = () => {
+        if (committed) deps.show(null, requestId);
+        else end(gone.reason);
+      };
+      onExpire = () => {
+        if (!committed) end(new BridgeCallError("timeout"));
+      };
+      const draw = () => {
+        if (!settled && !gone.aborted) deps.show({ request: shown, busy, error, decide });
+      };
+      // A decision that did not land keeps the card with its error. Approve and Decline try again.
+      const missed = (err: unknown) => {
+        committed = false;
+        busy = null;
+        if (gone.aborted) return end(gone.reason);
+        if (expired) return end(new BridgeCallError("timeout"));
+        error = err instanceof Error && err.message ? err.message : ACTION_FAILED;
+        draw();
+      };
+      const decide = (decision: AppRequestDecision) => {
+        if (settled || busy) return;
+        busy = decision;
+        error = null;
+        committed = decision === "approve";
+        draw();
+        void (async () => {
+          if (decision === "decline") {
+            try {
+              await limited(deps.decideRequest(requestId, "decline", declineKey), callMs);
+            } catch (err) {
+              if (!settled) missed(err);
+              return;
+            }
+            finish(() => reject(new BridgeCallError("door_refused", DECLINED_SENTENCE)));
+            return;
+          }
+          try {
+            await limited(deps.decideRequest(requestId, "approve", approveKey), callMs);
+          } catch (err) {
+            if (!settled) missed(err);
+            return;
+          }
+          let spent: DoorAnswer;
+          try {
+            spent = await limited(door.spend!(action, requestId), callMs);
+          } catch (err) {
+            finish(() => reject(err instanceof BridgeCallError ? err : new BridgeCallError("door_refused", ACTION_FAILED)));
+            return;
+          }
+          finish(() => (spent.ok ? resolve(ran(spent)) : reject(new BridgeCallError("door_refused", askRefusalSentence(spent)))));
+        })();
+      };
+      gone.addEventListener("abort", onGone, { once: true });
+      draw();
+    });
+  } finally {
+    clearTimeout(clock);
+  }
+}

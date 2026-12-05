@@ -91,6 +91,7 @@ import ConnectionList from "./ConnectionList";
 import ConnectionSheet from "./ConnectionSheet";
 import WhoCanUseDialog, { AccessNotice, UnmatchedRules, WhoCanUseRow } from "./WhoCanUse";
 import { viewHref } from "../lib/views";
+import { hasUsersList, usersKey, usersStatus } from "../lib/usedBy";
 import { productName } from "@/lib/brand";
 
 export const CONNECTIONS_KEY = "integrations:connections";
@@ -205,6 +206,12 @@ export default function ConnectionsView({
   const all = res.data ?? [];
   const rows = useMemo(() => filterConnections(all, app, status), [all, app, status]);
   const open = all.find((r) => r.id === openId) ?? null;
+  // IN-10a: what uses the open connection. A mailbox and a key row have no
+  // list, so no read starts. `null` while the route is dark: nothing changes.
+  const usersId = open && hasUsersList(open) ? open.id : null;
+  const users = useCachedResource(usersId ? usersKey(usersId) : null, () =>
+    api.getConnectionUsers(usersId ?? ""),
+  );
   const ruled = rules.data?.services.find((i) => i.service === ruling) ?? null;
   const ruledRow = all.find((r) => rowRule(rules.data, r)?.service === ruling) ?? null;
   // A stored rule with no row shows under the whole list, never under a filter.
@@ -413,7 +420,7 @@ export default function ConnectionsView({
   }
 
   const clearWords = clearing ? clearCopy(clearing) : null;
-  const copy = open ? disconnectCopy(open) : null;
+  const copy = open ? disconnectCopy(open, users.data ?? null, usersStatus(users)) : null;
   const connectMode = open ? mcpConnect(open, canManage) : null;
   const connectCopy =
     open && connectMode ? connectDialogCopy(open, access.email, connectMode) : null;
@@ -536,6 +543,8 @@ export default function ConnectionsView({
           onNavigate={(href) =>
             router.push(catalog && href === "/integrations" ? viewHref("connections", {}, true) : href)
           }
+          users={users.data ?? null}
+          usersStatus={usersStatus(users)}
           onDisconnect={() => setConfirming(true)}
           onTest={test}
           onSwitches={setSwitches}

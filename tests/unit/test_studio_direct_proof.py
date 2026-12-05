@@ -65,6 +65,13 @@ and ``test_studio_action_door_r8.py`` is the R8 suite.
   and ``test_r8_a_range_a_unique_and_a_move_refuse_with_the_shape_and_keep_the_audit_row``.
 * R6. The refusal text named only get and list.
   ``test_the_refusal_text_names_each_direct_verb``.
+
+**The view proof (STU-E3-2a, ``ai_studio_rows/E3.md`` rule 1).** A ``v2`` proof
+also signs the view id of a form. It verifies for its own view only. A changed
+view, a missing view and a ``v2`` value under the ``v1`` rule are False. The
+``v1`` cases above stay green. The shared vector holds a ``v2`` vector, and
+``gateway.test.ts`` signs the same value. The door tests are in
+``test_studio_form_submit_event.py``.
 """
 
 from __future__ import annotations
@@ -104,7 +111,7 @@ def _check(value: str | None, **over: object) -> bool:
     args.update(over)
     return direct_proof.verify(
         value, args["key"], args["email"], args["method"], args["path"],  # type: ignore[arg-type]
-        now=args["now"])  # type: ignore[arg-type]
+        view=args.get("view"), now=args["now"])  # type: ignore[arg-type]
 
 
 # ── The round trip ──────────────────────────────────────────────────────────
@@ -153,7 +160,7 @@ def test_a_replay_outside_the_window_is_false() -> None:
 
 
 @pytest.mark.parametrize("value", [
-    None, "", "v1", "v1.", "v1..", "v2.1790000000." + "a" * 64,
+    None, "", "v1", "v1.", "v1..", "v2.1790000000." + "a" * 64, "v3.1790000000." + "a" * 64,
     "v1.1790000000." + "a" * 63, "v1.1790000000." + "A" * 64,
     "v1.-5." + "a" * 64, "v1.1790000000." + "a" * 64 + "x", " v1.1790000000." + "a" * 64,
     "v1.1790000000." + "g" * 64, "v1.17900000000000." + "a" * 64,
@@ -253,6 +260,98 @@ def test_the_shared_vector_signs_to_its_header() -> None:
         now=VECTOR["now"] + 1)
 
 
+# ── The view proof (STU-E3-2a) ─────────────────────────────────────────────
+
+VIEW = "new_order"
+
+
+def test_a_v2_proof_verifies_for_its_own_view_only() -> None:
+    header = _signed(view=VIEW)
+    assert header.startswith("v2.")
+    assert _check(header, view=VIEW)
+    assert direct_proof.verify(header, KEY, EMAIL, "POST", PATH, view=VIEW, now=NOW)
+
+
+def test_a_v2_proof_for_a_changed_view_is_false() -> None:
+    header = _signed(view=VIEW)
+    assert not _check(header, view="new_visit")
+    assert not _check(header, view=VIEW + "x")
+
+
+def test_a_v2_proof_with_no_view_is_false() -> None:
+    """A missing view, and so a v2 value under the v1 rule, is False."""
+    header = _signed(view=VIEW)
+    assert not _check(header)
+    assert not _check(header, view=None)
+    assert not _check(header, view="")
+
+
+@pytest.mark.parametrize("view", ["", "New", "1st", "a b", "a.b", "a" * 49, "ä"])
+def test_a_view_off_the_grammar_never_verifies_and_never_signs(view: str) -> None:
+    good = _signed(view="a")
+    forged = "v2" + good[2:]
+    assert not _check(forged, view=view)
+    with pytest.raises(ValueError):
+        _signed(view=view)
+
+
+def test_the_v2_proof_keeps_every_v1_rule() -> None:
+    header = _signed(view=VIEW)
+    assert not _check(header, view=VIEW, email="ben@example.test")
+    assert not _check(header, view=VIEW, path=PATH.replace("/add", "/remove"))
+    assert not _check(header, view=VIEW, method="GET")
+    assert not _check(header, view=VIEW, key=KEY + "x")
+    assert not _check(header, view=VIEW, now=NOW + direct_proof.WINDOW_S + 1)
+    assert not _check(header, view=VIEW, now=NOW - direct_proof.SKEW_S - 1)
+
+
+def test_a_v1_proof_ignores_the_view_and_binds_none(monkeypatch) -> None:
+    header = _signed()
+    assert _check(header, view=VIEW)
+    _set_key(monkeypatch, KEY)
+    v1, v2 = _signed(now=None), _signed(view=VIEW, now=None)
+    assert direct_proof.is_direct_proof(v1, EMAIL, "POST", PATH, view=VIEW)
+    assert direct_proof.is_direct_proof(v2, EMAIL, "POST", PATH, view=VIEW)
+    assert not direct_proof.binds_view(v1, EMAIL, "POST", PATH, VIEW)
+    assert direct_proof.binds_view(v2, EMAIL, "POST", PATH, VIEW)
+    assert not direct_proof.binds_view(v2, EMAIL, "POST", PATH, "other")
+    _set_key(monkeypatch, "")
+    assert not direct_proof.binds_view(v2, EMAIL, "POST", PATH, VIEW)
+
+
+def test_the_view_header_is_read_only_on_the_grammar() -> None:
+    assert direct_proof.VIEW_HEADER == "X-Studio-View"
+    assert direct_proof.VIEW_VERSION == "v2" and direct_proof.VERSION == "v1"
+    assert direct_proof.view_value({"X-Studio-View": VIEW}) == VIEW
+    for bad in ("", "New", "a b", "a" * 49):
+        assert direct_proof.view_value({"X-Studio-View": bad}) is None
+    assert direct_proof.view_value({}) is None
+
+
+def test_the_view_grammar_is_the_view_id_of_the_manifest() -> None:
+    from acb_common import studio_manifest
+
+    assert direct_proof.VIEW_PATTERN == studio_manifest._DASHED
+    gateway_ts = (ROOT / "workbench/control_plane/src/lib/gateway.ts").read_text(encoding="utf-8")
+    assert f"/^{direct_proof.VIEW_PATTERN}$/" in gateway_ts
+
+
+def test_the_shared_vector_signs_a_v2_header() -> None:
+    signed = direct_proof.sign(VECTOR["key"], VECTOR["email"], VECTOR["method"], VECTOR["path"],
+                               view=VECTOR["view"], now=VECTOR["now"])
+    assert signed == VECTOR["header_v2"]
+    mac = hmac.new(
+        VECTOR["key"].encode(),
+        f"v2\n{VECTOR['now']}\n{VECTOR['email'].lower()}\nPOST\n{VECTOR['path']}\n"
+        f"{VECTOR['view']}".encode(),
+        hashlib.sha256).hexdigest()
+    assert VECTOR["header_v2"] == f"v2.{VECTOR['now']}.{mac}"
+    assert direct_proof.verify(VECTOR["header_v2"], VECTOR["key"], VECTOR["email"], "POST",
+                               VECTOR["path"], view=VECTOR["view"], now=VECTOR["now"] + 1)
+    assert not direct_proof.verify(VECTOR["header_v2"], VECTOR["key"], VECTOR["email"], "POST",
+                                   VECTOR["path"], now=VECTOR["now"] + 1)
+
+
 # ── The fences ─────────────────────────────────────────────────────────────
 
 _CODE_DIRS = ("apps", "packages", "skills", "agents.py")
@@ -275,10 +374,11 @@ def _rel(path: Path) -> str:
 def test_the_direct_set_is_create_update_delete_only() -> None:
     assert {("object", "create"), ("object", "update"),
             ("object", "delete")} == invoke.DIRECT_EXECUTORS
-    # STU-D4b adds the aggregate, STU-D18-2a the tree, B2b-2b the door op and
-    # C4a-2 the history, to the open set.
+    # STU-D4b adds the aggregate, STU-D18-2a the tree, B2b-2b the door op,
+    # C4a-2 the history and D22c-1 the runs, to the open set.
     assert {("object", "get"), ("object", "list"), ("object", "aggregate"),
-            ("object", "tree"), ("object", "history"), invoke.DOOR_OP} == invoke.OPEN_EXECUTORS
+            ("object", "tree"), ("object", "history"), ("object", "runs"),
+            invoke.DOOR_OP} == invoke.OPEN_EXECUTORS
     assert not invoke.DIRECT_EXECUTORS & invoke.OPEN_EXECUTORS
 
 
@@ -300,7 +400,7 @@ def test_only_the_proof_module_and_settings_read_the_direct_key() -> None:
 
 def test_no_delegated_caller_sends_the_direct_header() -> None:
     allowed = {"packages/acb_auth/acb_auth/direct_proof.py"}
-    pattern = re.compile(r"x-studio-direct", re.I)
+    pattern = re.compile(r"x-studio-(?:direct|view)", re.I)
     found = {_rel(p) for p in _sources(".py", ".ts", ".tsx")
              if pattern.search(p.read_text(encoding="utf-8"))}
     assert found <= allowed, sorted(found - allowed)

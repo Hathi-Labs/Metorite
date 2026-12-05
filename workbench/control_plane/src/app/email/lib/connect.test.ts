@@ -116,8 +116,15 @@ const CALLBACK_PAGE = codeOnly(read("oauth/callback/page.tsx"));
 
 describe("no path in app/email reaches Integrations (done-when 1)", () => {
   it("no file under app/email names /integrations", () => {
+    // IN-9c: an import of the shared result card is code reuse, not a path
+    // for the member. Only the import lines are skipped, so a link still fails.
     const offenders = walk(EMAIL_APP).filter((f) =>
-      /\/integrations\b/.test(readFileSync(f, { encoding: "utf-8" })),
+      /\/integrations\b/.test(
+        readFileSync(f, { encoding: "utf-8" })
+          .split("\n")
+          .filter((l) => !/^\s*import\b.*\bfrom\s+"[^"]*\/integrations\/(components|lib)\//.test(l))
+          .join("\n"),
+      ),
     );
     expect(offenders).toEqual([]);
   });

@@ -87,7 +87,8 @@ def test_frame_caps_and_icons_come_from_the_model() -> None:
         "nav_sections": sm.MAX_NAV_SECTIONS, "nav_rows_per_section": sm.MAX_NAV_ROWS,
         "nav_counts": sm.MAX_NAV_COUNTS, "sections_per_page": sm.MAX_SECTIONS_PER_PAGE,
         "cells_per_section": sm.MAX_CELLS_PER_SECTION, "header_text_chars": sm.MAX_HEADER_TEXT,
-        "section_title_chars": sm.MAX_SECTION_TITLE, "count_label_chars": sm.MAX_COUNT_LABEL}
+        "section_title_chars": sm.MAX_SECTION_TITLE, "count_label_chars": sm.MAX_COUNT_LABEL,
+        "form_steps": sm.MAX_FORM_STEPS, "step_title_chars": sm.MAX_STEP_TITLE}
     assert f["icons"] == list(sm.NAV_ICONS)
     text = " ".join(f["rules"])
     assert "A nav needs pages" in text and "page id that the manifest declares" in text
@@ -534,3 +535,19 @@ def test_the_chat_texts_point_to_headers_and_sections() -> None:
 
     assert 'page headers, folding sections or a left rail, call it with part "frame"' in _STUDIO_RULES
     assert "header, section and rail rules" in (st.studio_describe.__doc__ or "")
+
+
+# ── Form steps (STU-LY-5a, task 3318) ───────────────────────────────────────
+
+
+def test_the_form_steps_example_validates() -> None:
+    f = run(st.studio_describe("frame"))["frame"]
+    ex = f["form_steps_example"]
+    fields = [{"key": "customer", "type": "text"}, {"key": "day", "type": "date"},
+              {"key": "notes", "type": "longText"}]
+    doc = {**_base(), "objects": [{"name": "visit", "fields": fields}], "views": [ex], "pages": []}
+    assert len(ex["steps"]) == 2
+    assert validate(doc) == [], validate(doc)
+    text = " ".join(f["rules"])
+    for words in ("`steps`", "exactly one step", "autonumber", "computed", "`inputs` or `lines` takes no `steps`"):
+        assert words in text, words
