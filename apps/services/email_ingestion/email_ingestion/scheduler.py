@@ -855,6 +855,12 @@ async def _write_messages(
             await db.execute(_TRASH_DELETED, params)
             continue
         old_categories = None
+        if getattr(msg, "update_only", False):
+            # Task 5248: a stub carries no categories. So it never feeds the
+            # label learner, which would read it as a member who cleared them.
+            if await upsert_message(db, account_id, msg, reclaim=reclaim) is not False:
+                changed += 1
+            continue
         if learn_labels and repeat:
             stored = (await db.execute(_STORED_CATEGORIES, {
                 "aid": account_id, "pid": pid})).fetchone()
@@ -1140,9 +1146,18 @@ async def _seed_and_store(
     return seeded
 
 
+def _storable(messages: list[Any]) -> list[Any]:
+    """The messages that may add a row: each one that is not ``update_only``
+    (task 5248). A refused stub counts as no mail, and it never moves the
+    import mark."""
+    return [m for m in messages if not getattr(m, "update_only", False)]
+
+
 def _oldest_received(messages: list[Any]) -> datetime | None:
-    """The oldest ``received_at`` among *messages*, or None with no date."""
-    dated = [m.received_at for m in messages if m.received_at is not None]
+    """The oldest ``received_at`` among *messages*, or None with no date. A
+    refused stub does not count (task 5248)."""
+    dated = [m.received_at for m in _storable(messages)
+             if m.received_at is not None]
     return min(dated) if dated else None
 
 
@@ -1316,7 +1331,8 @@ async def _write_progress(
     The history run (WS-17 HIST-2) writes only while the phase is
     ``history``. When the UPDATE finds no row, it raises ``_HistoryEnded``,
     so the block rolls back the batch, and Stop wins."""
-    count += len(kept)
+    # Task 5248: a refused stub counts as no mail, and never moves the mark.
+    count += len(_storable(kept))
     params = {"id": account_id, "reached": _oldest_received(kept), "count": count}
     if not history:
         await db.execute(_IMPORT_BATCH, params)
@@ -1470,7 +1486,8 @@ async def _run_import(
                             account_id, count)
                 break
             count = reached
-            tally["written"] += len(kept)
+            # Task 5248: a refused stub counts as no mail.
+            tally["written"] += len(_storable(kept))
             if snapshot is not None:
                 snapshot.extend((m.provider_message_id, m.folder, m.received_at)
                                 for m in kept)
@@ -2134,7 +2151,7 @@ async def _sync_cycle(
                 learn_labels=learn_labels,
                 reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False),
                 mark_invites=mail_invites.wanted(org))
-        persisted_count = imported + len(sync_result.messages)
+        persisted_count = imported + len(_storable(sync_result.messages))
         changed_count = imported + changed
 
         # Revive label-learning on the scheduler path (email item 2.1): the

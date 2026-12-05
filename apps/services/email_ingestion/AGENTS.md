@@ -67,6 +67,7 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - The blob holds the member's tokens only. The OAuth app credentials come from settings through `oauth_app`, and `build_provider` passes them in.
    - Do not add a fallback to the blob, because that keeps a revoked secret alive. The Microsoft authority for mail is always `common`. Fence: `test_email_connect_backend.py`.
 5. **received_at** must be a timezone-aware datetime. Never leave it `None`, because it is the main sort key of the message list.
+   - Task 5248: `outlook.partial_item_reason` marks a Graph item as `EmailMessage.update_only`. That is an item with no `receivedDateTime` and no `internetMessageId`, or an id with `/` or `+`. `persist.upsert_message` inserts no such item, and it writes only `known_state` on a stored row. Do not convert an id from `/+` to `-_`. Fence: `test_email_outlook_stub_rows.py` (R8).
 6. **The bearer goes on each request.** Gmail and Outlook pass `auth=RefreshingBearer(self)` and set no `Authorization` header.
    - On a 401 it refreshes once under `_refresh_lock` and sends the request once more. A second 401 goes back to the caller.
    - When the token endpoint refuses a refresh (`_refresh_refused`), that token gets no second refresh. Fence: `test_email_provider_401_retry.py`.

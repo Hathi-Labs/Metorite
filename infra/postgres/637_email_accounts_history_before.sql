@@ -1,13 +1,13 @@
 -- ============================================================================
--- 634_email_accounts_history_before.sql - the history mark of a mailbox
+-- 637_email_accounts_history_before.sql - the history mark of a mailbox
 -- (WS-17 HIST-2, Metorite task 5263)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §14.4.5b · D-EM-74 · R1 ·
 --   R5 · R6.
 --
--- R1: the lane booked 634 on 2026-12-05. origin/main held 632 as its
---   highest file, and another PR holds 633. Check the number again at merge
---   (scripts/premerge.sh).
+-- R1: the lane booked 634 on 2026-12-05. Main then took 634 (task 5248),
+--   and other lanes booked 633, 635 and 636, so the merge of main moved this
+--   file to 637. Check the number again at merge (scripts/premerge.sh).
 --
 -- Why: a member can extend the window of a mailbox after the connect. The
 --   older mail that the extend brings in is history. No automatic path acts

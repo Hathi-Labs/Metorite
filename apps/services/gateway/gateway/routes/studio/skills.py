@@ -312,9 +312,15 @@ def _resume_ids(ids: Sequence[str], known: Mapping[str, str], *,
 async def _catalog_ids(user: UserContext) -> Mapping[str, str]:
     """The catalog of the member *user* for the bound org, as ``{id: class}``.
     It opens its own session. The MCP rows hold only the servers that the
-    member may use (STU-I11a-f1, ``actions.MemberClasses``)."""
+    member may use (STU-I11a-f1, ``actions.MemberClasses``).
+
+    LNK-4b part b: the MCP read takes ``"flag"``, not ``"fresh"``. The owner
+    chose it (task 5190, 5 Dec 2026). The catalog check makes no call through
+    the link, so a skill stays valid while the machine is off. A run of the
+    skill still takes the 60 s filter."""
     may_use = actions.member_check(user)
-    return actions.MemberClasses(await actions.catalog_rows(may_use=may_use), may_use)
+    return actions.MemberClasses(
+        await actions.catalog_rows(may_use=may_use, link_filter="flag"), may_use)
 
 
 def _actions_of(body: dict[str, Any]) -> list[str]:
