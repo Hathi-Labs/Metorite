@@ -1958,6 +1958,15 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14 B2b-2.
     studio_door_ops_orgs: str = ""
 
+    # STU-ONE-3: STUDIO_FOLDER_ORGS lists the org ids where the owner of a
+    # Studio draft reads and saves it as a folder (GET and PUT
+    # /studio/packages/{id}/tree). `*` opens every org. Empty opens none, and
+    # both routes answer 404. Reader: `gateway.routes.studio.flags.folder_allowed`,
+    # which also needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio.md section 6.5.
+    studio_folder_orgs: str = ""
+
     # STU-I11a: STUDIO_LIVE_PREVIEW_ORGS lists the org ids where a preview of
     # the Studio action door reads a class A `mcp:` action live. The read
     # calls the MCP server of the org once, through the pinned client, and

@@ -22,6 +22,7 @@ The owner said yes to D-CSY-2 on 2026-11-20 (task 3403). D-CSY-4 is open.
 | CSY-10 | 3410 | 2026-11-16 | `f19ed4135` | none |
 | CSY-11 | 5298 | 2026-12-05 | this change | `MCP_CONNECT_RETRY_ORGS` |
 | CSY-12 | 5300 | 2026-12-05 | this change | `MCP_SERVER_HEALTH_ORGS` |
+| CSY-14 | 5297 | 2026-12-05 | this change | none |
 
 **CSY-3 (task 3402) is BUILT, 2026-11-27.** It is the scripted set `mcp` of
 `evals/one_assistant_measure`. It reads the block of §3.2. It has no live arm,
@@ -615,6 +616,34 @@ header and refreshes no token. The `unreachable` and `reconnect` reasons need
 `attach_mcp_tools` to return the servers that failed, and their reason.
 Today it returns the names of the servers that attached, and nothing more.
 
+**A cancel from inside a server is a connect fault (CSY-14, task 5297).** MAF
+connects each server on its own lifecycle task. The task group of the server
+can cancel that task after the handshake. MAF then gives a `CancelledError`
+to the attach, but the run's own task has no cancel request. The attach
+treats that cancel as `unreachable`. It logs `mcp.unreachable`, leaves the
+server out, and the run goes on.
+
+Only a cancel request on the task that runs the connect is a Stop
+(`_maf_mcp._is_stop`). With `MCP_CONNECT_RETRY_ORGS` on, that task is the
+connect task of the window. So `_connect_server` reads the count of that
+task. The wall of the step cancels that task, so the wall stays a timeout.
+Before this rule, the cancel ended the run with no final event, and the
+member saw no reply (run e9f5c7c1, 2026-12-04). Fences:
+`test_maf_mcp_lifecycle.py` with the flag off and on, and
+`test_the_wall_during_a_handshake_is_a_timeout`.
+
+**A run that a cancel from inside ends still ends its stream (CSY-14).** A
+Stop, a new run, a park and a shutdown each cancel the run task, so the task
+has a cancel request. `run_agent_stream` lets that cancel go up. A cancel
+with no request came from inside the run, so it is a fault. The run then
+yields a `RUN_ERROR` of code `unknown`, and the chat shows it with Retry.
+
+The run yields that `RUN_ERROR` in its own `try`. So it lands in Redis
+before the `finally` of the run clears the active flag, as `RUN_FINISHED`
+does. The detached drain of `stream_relay` adds no end. An end from the
+drain would come after the flag clears. It could also land in the stream of
+a new run of the thread. Fence: `test_stream_relay_inner_cancel.py`.
+
 ### 3.7 The console
 
 `integrations_console.md` owns the console. CSY-7 to CSY-9 add to its MCP
@@ -745,6 +774,7 @@ model, so they ship with no flag.
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
 | **CSY-11** | 5298 | 0 | BUILT dark, 2026-12-05. The servers of a turn connect at the same time, with one retry in a 15 s step (§3.6), behind `MCP_CONNECT_RETRY_ORGS` | A server that takes 12 s on the first connect and 1 s on the second attaches. Two servers that each take 6 s cost about 6 s. A ninth server gets no call while the first 8 can attach. A 401 marks `reconnect` and makes no retry. A refused URL makes no retry. A Stop closes every client. With the flag off, the path of main | `test_maf_mcp_connect_retry.py`, new. Kept green: `test_maf_mcp_lifecycle.py` and each `test_maf_mcp_*.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip` | none |
 | **CSY-12** | 5300 | 0 | BUILT dark, 2026-12-05. The health of each server, a breaker of 2 minutes after 3 failed turns, one bell row for each outage, and the health line on the Integrations row and panel (§3.6, §3.7), behind `MCP_SERVER_HEALTH_ORGS` | 3 failed turns open the breaker, and the next turn contacts nothing. After 2 minutes, one turn tries, and a good try closes the breaker. Two processes write one bell row. An answer arms the next row. Each key goes through `tenant_redis`. A 401, a refusal and a Stop count nothing. With the flag off, no Redis read or write | `test_mcp_server_health.py`, new. `mcpHealth.test.tsx`, new. `needs.test.ts`, extended. Kept green: `test_maf_mcp_connect_retry.py`, `test_shell_needs.py`, `test_shell_feed.py`, `test_redis_key_sites.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip`, after the owner sees the captures | CSY-11, CSY-8 |
+| **CSY-14** | 5297 | 0 | BUILT, 2026-12-05. A cancel that the task group of a server raises inside MAF is a connect fault, not a Stop (§3.6). Any other cancel from inside the run ends it with a `RUN_ERROR` | The server is left out with `mcp.unreachable`. The chat run ends with exactly one final event, the answer. A Stop of the run still ends it. A park keeps its own end | `test_maf_mcp_lifecycle.py`, extended: `test_a_cancel_from_inside_the_server_leaves_it_out` and `test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer`, each with `MCP_CONNECT_RETRY_ORGS` off and on. `test_is_stop_reads_only_a_new_cancel_request_of_the_caller`, which needs no flag. `test_maf_mcp_connect_retry.py`: `test_the_wall_during_a_handshake_is_a_timeout`. `test_stream_relay_inner_cancel.py`, new: any other cancel from inside ends the run with a `RUN_ERROR` that offers Retry, before the active flag clears. A new run, a park and a Stop get no foreign end | STANDARD · AGENT-SAFE | none |
 
 **The order.** CSY-R0 first, because it needs no code. Then CSY-2 and CSY-1
 in parallel, as soon as PR 2369 merges, then CSY-3 and demo 3396. In rung 2,

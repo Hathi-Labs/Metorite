@@ -23,6 +23,9 @@ The rules:
 3. **A server that fails is left out.** A refused URL, a refused redirect, a
    timeout or any connect fault leaves that one server out, and the run goes
    on. The log names the host and a short reason, never a header or a path.
+   A ``CancelledError`` that the task group of the server raises inside MAF
+   is a connect fault too. Only a new cancel request on the task that runs
+   the connect is a Stop (:func:`_is_stop`, CSY-14).
 4. **The run closes what it opened.** Each tool and its client go into the
    ``opened`` list of the run. The executor calls :func:`close_mcp_tools` in
    the ``finally`` of the run.
@@ -552,6 +555,23 @@ async def _aclose_client(client: Any) -> None:
     if client is not None:
         with contextlib.suppress(Exception):
             await client.aclose()
+
+
+def _cancel_count() -> int:
+    """The open cancel requests of the current task. 0 outside a task."""
+    current = asyncio.current_task()
+    return current.cancelling() if current is not None else 0
+
+
+def _is_stop(exc: BaseException, before: int) -> bool:
+    """True when *exc* is a Stop of the run, and not a fault of the server.
+
+    CSY-14 (task 5297, run e9f5c7c1 of 2026-12-04). MAF connects on its own
+    lifecycle task. When the task group of the server cancels that task, MAF
+    gives its ``CancelledError`` to the caller, whose task has no cancel
+    request. That is a connect fault, so rule 3 leaves the server out. Only a
+    cancel request that came to the caller's task after *before* is a Stop."""
+    return isinstance(exc, asyncio.CancelledError) and _cancel_count() > before
 
 
 async def _stop_owner(tool: Any) -> None:
@@ -1362,13 +1382,15 @@ def _run_scoped_tool_class() -> type:
         async def __aenter__(self) -> Any:
             if self.is_connected:
                 return self
+            before = _cancel_count()
             try:
                 async with asyncio.timeout(CONNECT_BUDGET_S):
                     await self.connect()
-            except asyncio.CancelledError:
-                await _close_one(self, self._httpx_client, client_first=True)
-                raise
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
+                if _is_stop(exc, before):
+                    await _close_one(self, self._httpx_client, client_first=True)
+                    raise
+                # CSY-14: a cancel from inside the server is a connect fault.
                 _log.warning("mcp.unreachable", name=self.name, host=_host(self.url),
                              reason=_reason(exc))
                 _record_mcp_failure(exc, str(self.name))  # TOF-2d, C6
@@ -1553,7 +1575,8 @@ class _Connect:
     codes: list[int] = field(default_factory=list)
     #: Each fault that a request of the client raised (:func:`_watch_faults`).
     faults: list[BaseException] = field(default_factory=list)
-    error: Exception | None = None
+    #: CSY-14: a ``CancelledError`` from inside the server is a fault too.
+    error: BaseException | None = None
     refused: bool = False
     #: The step had no time left when the server's turn came, so nothing
     #: contacted it. It is left out, as a server past the cap is.
@@ -1568,8 +1591,14 @@ async def _connect_server(
     """Open the client of *server*, build its tool, and connect it within *budget*.
 
     Raises nothing but a Stop. A Stop first closes what this server opened.
-    *watch_faults* (CSY-11) keeps each request fault of the connect in
-    ``faults``, for the retry check. The watch ends with the connect."""
+    A Stop is a new cancel request on the task that runs this call
+    (:func:`_is_stop`). On a connect task of the window, that is the task of
+    the connect, so the wall of :func:`_try_within` is a Stop here too. A
+    cancel that MAF gives from the task group of the server is a fault, and
+    goes into ``error`` (CSY-14). *watch_faults* (CSY-11) keeps each request
+    fault of the connect in ``faults``, for the retry check. The watch ends
+    with the connect."""
+    before = _cancel_count()
     # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
     # ``link`` row the link transport with the fixed link URL (§3.8.3).
     url = guard.url_for(server)
@@ -1617,11 +1646,13 @@ async def _connect_server(
             await tool.connect()
         # B1b-6 S4: again after the connect, also when no load ran.
         _hold_skill_pins(tool)
-    except asyncio.CancelledError:
-        # A Stop. Close what this server opened, then let the run see it.
-        await _close_one(out.tool, out.client, client_first=True)
-        raise
-    except Exception as exc:
+    except (Exception, asyncio.CancelledError) as exc:
+        if _is_stop(exc, before):
+            # A Stop. Close what this server opened, then let the run see it.
+            await _close_one(out.tool, out.client, client_first=True)
+            raise
+        # CSY-14: a cancel that MAF gives from the server's own task group is
+        # a connect fault. The caller leaves the server out, and the run goes on.
         out.error = exc
     finally:
         if watch_faults:  # the class method again: no call of the run is watched
@@ -2161,7 +2192,9 @@ async def attach_mcp_tools(
             if c is not None:
                 return await take(c)
             # CSY-11: a cancel from inside the server ended its connect task,
-            # and the run has no Stop. The task closed what it opened.
+            # and the run has no Stop. The task closed what it opened. Since
+            # CSY-14, _connect_server keeps such a cancel as a fault, so this
+            # is the fallback for a cancel that comes after the connect.
             _log.warning("mcp.unreachable", name=server.name,
                          host=_left_out_host(server), reason="CancelledError")
             if failures is not None:

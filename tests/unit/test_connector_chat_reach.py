@@ -44,7 +44,7 @@ REACH: dict[str, tuple[str, str]] = {
     "smtp": ("gap", "task 3440: a key feeds scripts only, no chat tool"),
     "mcp": ("mcp", "_inject_mcp_servers"),
     # API-5 lists the connector. The shared chat tools of api_connections.md §2.4 close the gap.
-    "api:zoho_books": ("gap", "task 3790 (API-4): the api_read chat tools are not built yet"),
+    "api:zoho_books": ("tool", "API-4: the api_read chat tools, live for all orgs behind API_CHAT_ORGS=* since 2026-12-05"),
     "api:salesforce": ("gap", "task 3790 (API-4): the api_read chat tools are not built yet"),
 }
 

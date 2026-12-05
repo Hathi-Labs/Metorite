@@ -6007,7 +6007,11 @@ async def _connection_gated(db: Any, org: str, member: str,
     a turn, and only when a body names ``connections``. The rule is
     ``resolve.first_unmet_need``, the one rule of a connection need. A skill
     is no approved org install, so an ``org`` need fails closed until I9b-2.
-    A fault of the read propagates, so the caller loads no skill."""
+    A fault of the read propagates, so the caller loads no skill.
+
+    WS-STU I10c-1: a refused skill whose first unmet need is a ``member``
+    need goes to :func:`_note_skill_reconnect`, which notes the skill for the
+    line of the turn when the member's own row of the provider is broken."""
     from acb_common.studio_flags import connection_gate_on
 
     if not pairs or not connection_gate_on(org):
@@ -6018,6 +6022,7 @@ async def _connection_gated(db: Any, org: str, member: str,
 
     met = await resolve.met_connections(db, viewer=member)
     kept: list[tuple[Any, Any]] = []
+    refused: list[tuple[Any, str]] = []  # I10c-1: the member needs only
     for skill, version in pairs:
         unmet = resolve.first_unmet_need(version.body, met, org_approved=False)
         if unmet is None:
@@ -6025,7 +6030,106 @@ async def _connection_gated(db: Any, org: str, member: str,
             continue
         _log.info("executor.skill_refused", skill=skill.id, version=version.version,
                   reason="needs_connection", unmet=unmet[2])
+        if unmet[1] == "member" and unmet[0]:
+            refused.append((skill, str(unmet[0])))
+    await _note_skill_reconnect(db, org, member, refused)
     return kept
+
+
+async def _note_skill_reconnect(db: Any, org: str, member: str,
+                                refused: Sequence[tuple[Any, str]]) -> None:
+    """WS-STU I10c-1. Add one ``(skill name, provider label)`` entry to the
+    holder of the turn (:func:`skill_reconnect_scope`) for each refused skill
+    whose ``member`` need names a provider of an OWN member row of *member*
+    that is not ``connected`` (``connections/store.own_broken_providers``).
+
+    *refused* holds only ``member`` needs: an ``org`` need never gives an
+    entry, because a line would tell a skill user that the org holds an
+    account (I9b-1). A need with no row gives no entry either. With no holder
+    or no refused pair, no statement runs. The read runs in a SAVEPOINT of the
+    tenant session *db*, so a fault leaves the session usable. A fault of the
+    read or of the label (``connections/labels.provider_label``) gives no
+    entry and drops no other skill. The log line names the class only."""
+    holder = _RECONNECT_NAMED.get()
+    if holder is None or not refused:
+        return
+    try:
+        from gateway.connections import labels
+        from gateway.connections import store as connections
+
+        async with db.begin_nested():
+            broken = await connections.own_broken_providers(
+                db, org, member, [provider for _s, provider in refused])
+        entries = [(str(getattr(skill, "name", "") or ""), labels.provider_label(provider))
+                   for skill, provider in refused if provider in broken]
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.skill_reconnect_unread", error_type=type(exc).__name__)
+        return
+    holder.extend(entries)
+
+
+#: WS-STU I10c-1. The key of the run binding that holds the
+#: ``(skill name, provider label)`` entries of :func:`_note_skill_reconnect`.
+#: The executor derives it after ``bind_artifact_context``, also when no pack
+#: loads (:func:`skill_reconnect_binding`). A delegated or spawned run drops it
+#: (``executor._without_pack_keys``).
+SKILL_RECONNECT_KEY = "i10c_skill_reconnect"
+
+#: WS-STU I10c-1. The holder of the entries of one turn. None outside
+#: :func:`skill_reconnect_scope`, and then the gate notes nothing and sends no
+#: statement for a line.
+_RECONNECT_NAMED: contextvars.ContextVar[list[tuple[str, str]] | None] = (
+    contextvars.ContextVar("i10c_skill_reconnect", default=None))
+
+#: WS-STU I10c-1. The text of one entry of the line.
+SKILL_RECONNECT_TEXT = 'The skill "{skill}" did not load: Reconnect {label}.'
+#: WS-STU I10c-1. The rule that ends the line.
+SKILL_RECONNECT_RULE = (
+    " Tell the member to reconnect in Connections. Do not call a tool of these skills.")
+
+
+@contextlib.contextmanager
+def skill_reconnect_scope() -> Any:
+    """WS-STU I10c-1. Bind a fresh holder of entries around the apply of the
+    packs of one turn, and give it to the caller. The caller derives
+    :func:`skill_reconnect_binding` of it into the run binding."""
+    holder: list[tuple[str, str]] = []
+    token = _RECONNECT_NAMED.set(holder)
+    try:
+        yield holder
+    finally:
+        _RECONNECT_NAMED.reset(token)
+
+
+def skill_reconnect_binding(holder: Sequence[tuple[str, str]] | None) -> dict[str, Any]:
+    """WS-STU I10c-1. The keys of the run binding for *holder*: ``{}`` for no
+    entry, so a turn with no broken connection keeps its binding."""
+    return {SKILL_RECONNECT_KEY: tuple(holder)} if holder else {}
+
+
+def _clean_name(value: Any) -> str:
+    """One line of text, with no quote mark, of at most 80 characters."""
+    text = " ".join(str(value or "").replace('"', "'").split())
+    return text[:80]
+
+
+def skill_reconnect_line(entries: Any) -> str:
+    """WS-STU I10c-1. The ONE line of the context of a turn that names each
+    skill that a broken connection of the member kept out, and the provider to
+    reconnect, or "". *entries* is the value of :data:`SKILL_RECONNECT_KEY`."""
+    if not isinstance(entries, tuple | list):
+        return ""
+    seen: list[tuple[str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, tuple | list) or len(entry) != 2:
+            continue
+        pair = (_clean_name(entry[0]), _clean_name(entry[1]))
+        if pair[0] and pair[1] and pair not in seen:
+            seen.append(pair)
+    if not seen:
+        return ""
+    return " ".join(SKILL_RECONNECT_TEXT.format(skill=s, label=lab)
+                    for s, lab in seen) + SKILL_RECONNECT_RULE
 
 
 async def _app_skill_rows(db: Any, member: str) -> list[Any]:
