@@ -6,7 +6,7 @@ decisions D-EM-10 and D-EM-11.
 R7 fences named here:
 
 * ``email-imap-import-by-date``: ``IMAPProvider.import_batches`` reads every
-  mail of INBOX, Sent and Drafts in the range, newest first by date, and none
+  mail of INBOX and Sent in the range, newest first by date, and none
   older than the floor or the ceiling of 180 days.
 * ``email-imap-import-uidvalidity``: a change of UIDVALIDITY during an import
   loses no mail of the range, and a mailbox that keeps changing fails.
@@ -85,6 +85,7 @@ class DatedImap:
         self.deleted: set[tuple[str, int]] = set()
         self.refused: set[str] = set()
         self.selected = "INBOX"
+        self.selects: list[str] = []
         self.fetched_full: list[list[int]] = []
         self.searches: list[tuple[str, ...]] = []
         self.on_full_fetch = None
@@ -104,6 +105,7 @@ class DatedImap:
             for name in self.boxes])
 
     def select(self, name: str, readonly: bool = False):
+        self.selects.append(name.strip('"'))
         if name.strip('"') in self.refused:
             return ("NO", [b"no permission"])
         self.selected = name.strip('"')
@@ -247,13 +249,11 @@ async def test_since_is_honoured_by_the_deep_sync() -> None:
     assert res.new_history_id == "250:7"
 
 
-# ── 1b. Sent and Drafts ─────────────────────────────────────────────────────
+# ── 1b. Sent, and no Drafts ─────────────────────────────────────────────────
 
 
-async def test_the_import_reads_inbox_sent_and_drafts_by_date() -> None:
-    server = DatedImap(
-        _daily(120), Sent=_daily(250), Drafts=[_ago(200), _ago(40), _ago(1)],
-        Archive=[_ago(3)])
+async def test_the_import_reads_inbox_and_sent_by_date() -> None:
+    server = DatedImap(_daily(120), Sent=_daily(250), Archive=[_ago(3)])
     floor = import_window.since_for_months(3)
     estimates: list[int | None] = []
 
@@ -262,9 +262,8 @@ async def test_the_import_reads_inbox_sent_and_drafts_by_date() -> None:
 
     got = _flat(await _collect(_provider(server).import_batches(
         floor, size=25, on_estimate=_estimate)))
-    by_folder = {f: [m for m in got if m.folder == f]
-                 for f in ("INBOX", "sent", "drafts")}
-    for name, folder in (("INBOX", "INBOX"), ("Sent", "sent"), ("Drafts", "drafts")):
+    by_folder = {f: [m for m in got if m.folder == f] for f in ("INBOX", "sent")}
+    for name, folder in (("INBOX", "INBOX"), ("Sent", "sent")):
         want = sorted(at for at in server.boxes[name].values() if at >= floor)
         assert sorted(m.received_at for m in by_folder[folder]) == want, name
     assert len(got) == sum(map(len, by_folder.values())) == estimates[0]
@@ -272,15 +271,32 @@ async def test_the_import_reads_inbox_sent_and_drafts_by_date() -> None:
     assert dates == sorted(dates, reverse=True), "one resume point serves each folder"
     assert all(m.provider_message_id.isdigit() for m in by_folder["INBOX"])
     assert all(m.provider_message_id.startswith("Sent:") for m in by_folder["sent"])
-    assert all(m.provider_message_id.startswith("Drafts:") for m in by_folder["drafts"])
     assert len({m.provider_message_id for m in got}) == len(got)
 
 
-async def test_the_ceiling_and_a_resume_bind_sent_and_drafts() -> None:
-    server = DatedImap(_daily(30), Sent=_daily(250), Drafts=[_ago(181), _ago(179)])
+async def test_the_import_reads_no_drafts_folder() -> None:
+    """Drafts is deferred (§10.4.18), by its flag and by its name."""
+    server = DatedImap(
+        [_ago(1)], Sent=[_ago(2)], Drafts=[_ago(3)], Entwurf=[_ago(4)])
+    server.flags = {"Entwurf": "\\Drafts"}
+    estimates: list[int | None] = []
+
+    async def _estimate(n):
+        estimates.append(n)
+
+    got = _flat(await _collect(_provider(server).import_batches(
+        None, on_estimate=_estimate)))
+    assert [m.folder for m in got] == ["INBOX", "sent"] and estimates == [2]
+    deep = await _provider(server).sync_messages(None, deep=True)
+    assert {m.folder for m in deep.messages} == {"INBOX", "sent"}
+    assert not {"Drafts", "Entwurf"} & set(server.selects)
+
+
+async def test_the_ceiling_and_a_resume_bind_sent() -> None:
+    server = DatedImap(_daily(30), Sent=_daily(250))
     got = _flat(await _collect(_provider(server).import_batches(_ago(900))))
     assert min(m.received_at for m in got) >= import_window.ceiling() - timedelta(minutes=1)
-    assert [m.folder for m in got].count("drafts") == 1
+    assert [m.folder for m in got].count("sent") == 180
 
     p = _provider(server)
     gen = p.import_batches(None, size=40)
@@ -293,28 +309,28 @@ async def test_the_ceiling_and_a_resume_bind_sent_and_drafts() -> None:
     assert max(m.received_at for m in rest) <= until
 
 
-async def test_the_special_use_flag_finds_a_folder_of_any_name() -> None:
-    server = DatedImap([], Gesendet=[_ago(2)], Entwurf=[_ago(3)], Sent=[_ago(4)])
-    server.flags = {"Gesendet": "\\Sent", "Entwurf": "\\Drafts"}
+async def test_the_special_use_flag_finds_a_sent_folder_of_any_name() -> None:
+    server = DatedImap([], Gesendet=[_ago(2)], Sent=[_ago(4)])
+    server.flags = {"Gesendet": "\\Sent"}
     got = _flat(await _collect(_provider(server).import_batches(None)))
-    assert [m.provider_message_id for m in got] == ["Gesendet:1", "Entwurf:1"]
+    assert [m.provider_message_id for m in got] == ["Gesendet:1"]
 
 
-async def test_a_deleted_draft_stays_out_of_the_import_and_the_pages() -> None:
-    server = DatedImap([], Drafts=[_ago(3), _ago(2)])
-    server.deleted = {("Drafts", 1)}
+async def test_a_deleted_sent_mail_stays_out_of_the_import_and_the_pages() -> None:
+    server = DatedImap([], Sent=[_ago(3), _ago(2)])
+    server.deleted = {("Sent", 1)}
     got = _flat(await _collect(_provider(server).import_batches(None)))
-    assert [m.provider_message_id for m in got] == ["Drafts:2"]
+    assert [m.provider_message_id for m in got] == ["Sent:2"]
     page, _token = await _provider(server).list_messages(
-        folder="Drafts", canonical_override="drafts")
-    assert [m.provider_message_id for m in page] == ["Drafts:2"]
+        folder="Sent", canonical_override="sent")
+    assert [m.provider_message_id for m in page] == ["Sent:2"]
 
 
 async def test_a_folder_that_will_not_open_leaves_the_inbox_import() -> None:
-    server = DatedImap([_ago(1)], Sent=[_ago(2)], Drafts=[_ago(3)])
+    server = DatedImap([_ago(1)], Sent=[_ago(2)])
     server.refused = {"Sent"}
     got = _flat(await _collect(_provider(server).import_batches(None)))
-    assert [m.folder for m in got] == ["INBOX", "drafts"]
+    assert [m.folder for m in got] == ["INBOX"]
 
 
 async def test_a_uidvalidity_change_of_sent_alone_loses_no_mail() -> None:
@@ -331,9 +347,36 @@ async def test_a_uidvalidity_change_of_sent_alone_loses_no_mail() -> None:
 
 
 async def test_the_sweep_reads_the_inbox_only() -> None:
-    server = DatedImap([_ago(1)], Sent=[_ago(1)], Drafts=[_ago(1)])
+    server = DatedImap([_ago(1)], Sent=[_ago(1)])
     res = await _provider(server).sync_messages(None)
     assert [m.folder for m in res.messages] == ["INBOX"]
+
+
+@pytest.mark.parametrize("folder", ["drafts", "Drafts", "draft"])
+async def test_a_backfill_of_imap_drafts_is_refused(monkeypatch, folder) -> None:
+    """No provider is built, no row is written, and the list stops."""
+    class _Db:
+        async def execute(self, *_a: Any, **_k: Any):
+            return SimpleNamespace(fetchone=lambda: SimpleNamespace(
+                provider="imap", credentials_encrypted="x", stored_bytes=0))
+
+    @asynccontextmanager
+    async def _session():
+        yield _Db()
+
+    async def _resolve(_db, account_id, _owner, **_k):
+        return account_id
+
+    def _no_provider(*_a: Any):
+        raise AssertionError("a refused backfill builds no provider")
+
+    monkeypatch.setattr(folders, "_tenant_session", _session)
+    monkeypatch.setattr(folders, "resolve_account_filter", _resolve)
+    monkeypatch.setattr(folders, "_instantiate_provider", _no_provider)
+    out = await folders.backfill_folder(
+        "11111111-1111-1111-1111-111111111111",
+        folders.BackfillRequest(folder=folder), user=USER)
+    assert out == {"synced": 0, "next_page_token": None, "exhausted": True}
 
 
 # ── 2. A change of UIDVALIDITY ──────────────────────────────────────────────

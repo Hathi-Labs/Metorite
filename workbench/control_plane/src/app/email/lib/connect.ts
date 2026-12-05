@@ -222,7 +222,7 @@ export interface RangeStepCopy {
 
 /**
  * The words of the range step of a new mailbox. An IMAP mailbox imports its
- * Inbox, Sent and Drafts (§10.4.18), and its body says so.
+ * Inbox and Sent (§10.4.18), and its body says so.
  */
 export function rangeStepCopy(provider: RangeStepProvider): RangeStepCopy {
   const { title, body, back } = IMPORT_RANGE_COPY;
@@ -231,7 +231,7 @@ export function rangeStepCopy(provider: RangeStepProvider): RangeStepCopy {
   }
   return {
     title,
-    body: `${body} From an IMAP mailbox, it imports the Inbox, Sent and Drafts.`,
+    body: `${body} From an IMAP mailbox, it imports the Inbox and Sent.`,
     back,
     backIcon: "ArrowLeft",
     next: "Continue",
@@ -257,7 +257,7 @@ export function importOlderCopy(): RangeStepCopy {
   return {
     title: `How far back should ${productName()} import?`,
     body:
-      `${productName()} imports the Inbox, Sent and Drafts mail of this range. Mail that is already here stays. ` +
+      `${productName()} imports the Inbox and Sent mail of this range. Mail that is already here stays. ` +
       `${productName()} never imports mail older than ${MAX_IMPORT_MONTHS} months.`,
     back: "Cancel",
     backIcon: null,

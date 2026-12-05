@@ -48,12 +48,12 @@ function step(extra: Record<string, unknown> = {}): string {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the range step of a new IMAP mailbox", () => {
-  it("offers 0 to 6 months, names the three folders, and goes on to the form", () => {
+  it("offers 0 to 6 months, names both folders, and goes on to the form", () => {
     const out = step();
     expect(out.match(/role="radio"/g)).toHaveLength(7);
     expect(out).toContain("Only new mail");
-    expect(rangeStepCopy("imap").body).toContain("it imports the Inbox, Sent and Drafts");
-    expect(out).toContain("it imports the Inbox, Sent and Drafts");
+    expect(rangeStepCopy("imap").body).toContain("it imports the Inbox and Sent");
+    expect(out).toContain("it imports the Inbox and Sent");
     expect(rangeStepCopy("imap").next).toBe("Continue");
     expect(rangeStepCopy("gmail").body).not.toContain("Inbox");
   });

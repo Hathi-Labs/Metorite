@@ -438,6 +438,8 @@ async def backfill_folder(
 
     IMAP (task 5225): with no ``page_token``, the pages start at the stored
     mail (``_first_page_token``), and each next token is the lowest UID read.
+    The Drafts folder of an IMAP mailbox gives nothing: no provider call, no
+    write, and ``exhausted`` (§10.4.18).
     """
     from email_ingestion.providers.base import canonical_folder
 
@@ -458,6 +460,12 @@ async def backfill_folder(
             row = result.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Account not found")
+            # Task 5225: no IMAP Drafts mail comes in, because the send and the
+            # edit of such a row can lose data (§10.4.18). The answer is that of
+            # the storage limit, so the list stops and shows no error.
+            if row.provider == "imap" and canonical_folder(req.folder) == "drafts":
+                _log.info("backfill.imap_drafts_refused", account_id=account_id)
+                return {"synced": 0, "next_page_token": None, "exhausted": True}
             if ingest_storage.at_limit(getattr(row, "stored_bytes", None)):
                 _log.info("backfill.storage_limit", account_id=account_id,
                           stored_bytes=row.stored_bytes)

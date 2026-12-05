@@ -20,15 +20,15 @@ Credentials JSON shape for generic IMAP accounts:
 
 The import by date (task 5225, ``email_app_master_plan.md`` §10.4.18):
 
-* ``import_batches`` searches INBOX, Sent and Drafts with ``UID SEARCH
-  SINCE`` on the floor of ``import_window.sync_floor``, orders the mails of
-  the three by their internal date, and reads them newest first in batches. A
-  resume passes the date that it reached. A change of UIDVALIDITY plans the
-  rest again, by date. A mail of Sent or Drafts gets the id
-  ``<mailbox>:<uid>`` (task 4100).
+* ``import_batches`` searches INBOX and Sent with ``UID SEARCH SINCE`` on the
+  floor of ``import_window.sync_floor``, orders the mails of both by their
+  internal date, and reads them newest first in batches. A resume passes the
+  date that it reached. A change of UIDVALIDITY plans the rest again, by date.
+  A mail of Sent gets the id ``<mailbox>:<uid>`` (task 4100). It reads no
+  Drafts.
 * ``sync_messages`` reads each new UID of INBOX after the cursor. With no
   cursor it reads the newest mails, and the mail since the catch-up watermark.
-  It reads no Sent and no Drafts.
+  It reads no Sent.
 * ``list_messages`` pages older mail for "Load older", down to the ceiling.
 
 ``SINCE`` and ``BEFORE`` compare the date of the internal date and not its
@@ -921,7 +921,7 @@ class IMAPProvider(BaseEmailProvider):
             )
 
         # NOTE: the sweep reads INBOX only, because its cursor holds one
-        # UIDVALIDITY and one UID. The import also reads Sent and Drafts, with
+        # UIDVALIDITY and one UID. The import also reads Sent, with
         # the ids ``<mailbox>:<uid>`` of task 4100 (task 5225).
         result = await asyncio.to_thread(_sync, not deep)
         if deep and not result.errors:
@@ -938,13 +938,13 @@ class IMAPProvider(BaseEmailProvider):
         *,
         on_estimate: EstimateCallback | None = None,
     ) -> AsyncIterator[list[EmailMessage]]:
-        """The import of INBOX, Sent and Drafts by date, newest first (task
+        """The import of INBOX and Sent by date, newest first (task
         5225).
 
         It plans first. For each folder, ``UID SEARCH SINCE`` gives the UIDs
         of the range, and a FETCH of ``INTERNALDATE`` gives their dates. A
         client can move old mail into a folder, so a high UID can hold an old
-        date. The plan orders the mails of all three folders by date. Then it
+        date. The plan orders the mails of both folders by date. Then it
         reads them in batches of ``size`` mails. Each batch is newest first,
         and no batch holds a mail older than one before it. So the scheduler
         can resume at the oldest date that it wrote (``until``), and the one
@@ -1127,9 +1127,9 @@ def _select_for_import(imap: Any, mailbox: str, canon: str) -> bool:
 def _plan_import(
     imap: Any, floor: datetime, top: datetime | None,
 ) -> list[_Planned]:
-    """The mails of INBOX, Sent and Drafts from ``floor`` to ``top``, newest
+    """The mails of INBOX and Sent from ``floor`` to ``top``, newest
     first by internal date. A folder that the server will not open is skipped,
-    with a warning, so INBOX still imports. A mail of Sent or Drafts that a
+    with a warning, so INBOX still imports. A mail of Sent that a
     client flagged ``\\Deleted`` stays out."""
     planned: list[_Planned] = []
     for mailbox, canon in _import_folders(imap):
@@ -1286,13 +1286,12 @@ def _list_entry(item: Any) -> tuple[set[str], str] | None:
 
 
 #: Task 5225: the folders that the import reads besides INBOX, as (canonical
-#: key, SPECIAL-USE flag of RFC 6154, names for a server with no flag).
+#: key, SPECIAL-USE flag of RFC 6154, names for a server with no flag). Drafts
+#: is deferred (§10.4.18), so it is not here.
 IMPORT_FOLDERS = (
     ("sent", "\\sent", (
         "Sent", "Sent Items", "Sent Messages", "Sent Mail", "INBOX.Sent",
         "INBOX/Sent", "[Gmail]/Sent Mail")),
-    ("drafts", "\\drafts", (
-        "Drafts", "Draft", "INBOX.Drafts", "INBOX/Drafts", "[Gmail]/Drafts")),
 )
 _IMPORT_CANONS = tuple(canon for canon, _flag, _names in IMPORT_FOLDERS)
 

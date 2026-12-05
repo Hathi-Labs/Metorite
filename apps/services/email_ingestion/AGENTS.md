@@ -118,13 +118,14 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - ⚠️ Only the capture does this. The mail list, the conversation view and the CRM timeline still show the display name alone.
    - A body charset that Python does not know reads as UTF-8 with each bad byte replaced (`imap._decode_body`), so the sync stores that mail. Fence: `test_email_imap_body_charset.py`.
 
-21. **The IMAP import by date** (task 5225, `email_app_master_plan.md` §10.4.18). `IMAPProvider.import_batches` plans INBOX, Sent and Drafts with `UID SEARCH SINCE`, orders them by `INTERNALDATE`, and reads newest first.
+21. **The IMAP import by date** (task 5225, `email_app_master_plan.md` §10.4.18). `IMAPProvider.import_batches` plans INBOX and Sent with `UID SEARCH SINCE`, orders them by `INTERNALDATE`, and reads newest first.
    - A UID order is not a date order. Do not read the newest N UIDs as an import.
    - Each UID search says `UID <set>`. A bare set names sequence numbers.
    - A change of UIDVALIDITY plans the rest again by date. A read uses `BODY.PEEK[]`.
    - The sweep cursor never passes a mail that the sweep did not read.
    - `list_messages` pages down to the ceiling. Its token holds the UIDVALIDITY and the lowest UID.
-   - A Sent or Drafts mail has the id `<mailbox>:<uid>`. The sweep reads INBOX only, because its cursor covers one folder.
+   - A Sent mail has the id `<mailbox>:<uid>`. The sweep reads INBOX only, because its cursor covers one folder.
+   - Do not import IMAP Drafts. The send and the edit of an IMAP draft row can lose data (§10.4.18).
    - Fences: `test_email_imap_import.py`, `test_email_imap_import_r8.py` (R8).
 
 ## Inbound SMTP Server
