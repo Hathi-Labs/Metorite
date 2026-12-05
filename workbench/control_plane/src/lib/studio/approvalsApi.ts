@@ -3,15 +3,21 @@
  * `/api/studio/*`, the BFF proxy of the gateway `/studio` routes of J2b-1.
  *
  *   GET  /api/studio/approvals?state=pending
+ *   GET  /api/studio/approvals/{id}/versions/{n}   (SBX-6d: the code of one version)
  *   POST /api/studio/packages/{id}/versions/{n}/approval/approve
  *   POST /api/studio/packages/{id}/versions/{n}/approval/reject
  *
- * Neither POST takes a body, so a reject sends no reason. It sends no identity
+ * A reject takes no body, so it sends no reason. An approve sends a body only
+ * for a code version: `{files_sha256}` of the files that the page showed
+ * (CE-4a). The store compares it only for a version of screen or module
+ * files, and ignores it for a tool version. A tool version needs no compare:
+ * no statement updates the files of an `app_versions` row, so the files of
+ * a (package, version) pair never change. It sends no identity
  * and no org. The proxy and the gateway take those from the session. Every
  * call answers a value and never throws. The detail is the server's own
  * sentence, unchanged.
  */
-import type { PendingApproval } from "./approvalsModel";
+import type { PendingApproval, ToolReview } from "./approvalsModel";
 
 export type ApprovalReply<T> =
   | { ok: true; status: number; data: T }
@@ -59,11 +65,24 @@ export function listApprovals(): Promise<ApprovalReply<ApprovalList>> {
   return send(() => fetch("/api/studio/approvals?state=pending", { cache: "no-store" }));
 }
 
-export function approveVersion(packageId: string, version: number): Promise<ApprovalReply<ReviewAnswer>> {
+/** The files, the scopes, the packages and the last runs of one pending version (SBX-6c route). */
+export function readToolVersion(packageId: string, version: number): Promise<ApprovalReply<ToolReview>> {
+  return send(() =>
+    fetch(`/api/studio/approvals/${encodeURIComponent(packageId)}/versions/${version}`, { cache: "no-store" }),
+  );
+}
+
+/** Approve one version. *filesSha256* is the hash of the files that the page showed, for a code version. */
+export function approveVersion(
+  packageId: string,
+  version: number,
+  filesSha256?: string,
+): Promise<ApprovalReply<ReviewAnswer>> {
   return send(() =>
     fetch(`/api/studio/packages/${encodeURIComponent(packageId)}/versions/${version}/approval/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      ...(filesSha256 ? { body: JSON.stringify({ files_sha256: filesSha256 }) } : {}),
     }),
   );
 }

@@ -314,7 +314,7 @@ def test_a_person_with_no_share_is_200_removed_false(world: _World) -> None:
 def test_the_audit_row_holds_the_person_and_no_value(world: _World) -> None:
     assert _unshare().status_code == 200
     [row] = world.audits
-    assert row == {"app_id": PID, "user_email": OWEN, "kind": "action",
+    assert row == {"app_id": PID, "user_email": OWEN, "kind": "action", "app_version": 1,
                    "detail": {"op": "package.unshare", "install_id": INSTALL,
                               "removed": True, "person": ANA.lower()}}
 
