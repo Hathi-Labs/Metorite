@@ -370,3 +370,47 @@ def test_the_server_row_keeps_only_the_named_connector_keys() -> None:
     assert facts == {"machine": "PC"}
     assert mcp_registry._connector_facts({}) == {}
     assert mcp_registry._connector_facts({"connector": "no"}) == {}
+
+
+# ── API-10a-ui: an API row whose template gained ops ───────────────────────
+
+
+def _api_conn(row_id: str, provider: str, ops: str | None, status: str = "connected") -> Any:
+    from gateway.connections import store
+
+    return store.Connection(
+        id=row_id, organization_id="o-1", provider=provider, scope_kind="org", member_email=None,
+        created_at=None, updated_at=None,
+        owning_app="integrations", status=status,
+        provider_meta={} if ops is None else {"ops_hash": ops}, scopes=(),
+        connected_by="dana@fracktal.test", last_sync_at=None, last_error=None,
+        consent_id="c-1",
+    )
+
+
+async def test_an_api_row_that_serves_no_call_never_reads_connected() -> None:
+    from gateway.connections import api as api_templates
+    from gateway.connections.api import connect
+
+    current = connect.ops_hash(api_templates.TEMPLATES["zoho_books"])
+    conns = [
+        _api_conn("ok", "api:zoho_books", current),
+        _api_conn("old", "api:zoho_books", "sha256:old"),
+        _api_conn("none", "api:zoho_books", None),
+        _api_conn("gone", "api:no_such_template", current),
+        _api_conn("dead", "api:zoho_books", "sha256:old", status="needs_reconnect"),
+        _api_conn("crm", "zoho", None),
+    ]
+    codes = await mod._approvals(object(), "00000000-0000-0000-0000-000000000001", conns)
+    assert codes == {
+        "old": "operations_changed", "none": "operations_changed",
+        "gone": "template_unavailable",
+    }
+    user = _user("integrations:manage")
+    shown = {c.id: mod._unapproved(mod._registry_row(c, user), codes.get(c.id)) for c in conns}
+    assert (shown["ok"].status, shown["ok"].last_error) == ("connected", None)
+    assert (shown["old"].status, shown["old"].last_error) == (
+        "needs_reconnect", "operations_changed")
+    assert (shown["gone"].status, shown["gone"].last_error) == ("error", "template_unavailable")
+    assert shown["old"].can_disconnect is True
+    assert (shown["dead"].status, shown["dead"].last_error) == ("needs_reconnect", None)
