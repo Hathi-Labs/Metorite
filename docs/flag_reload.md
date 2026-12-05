@@ -1147,6 +1147,18 @@ modules keeps the 409 of today. Its one reader is
 The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CODE_SCREENS_ORGS` opens the custom screens of a viewer
+(`ai_studio_rows/L1.md`, L1b). For each listed org, a viewer reads the screen
+files of an approved installed version through
+`GET /studio/packages/{id}/screen`. With `STUDIO_CODE_APPROVAL_ORGS` too, the
+owner may ask for the approval of a version of screen and module files.
+Another holder of `studio:publish` approves it with its `files_sha256`. The client cell also needs `NEXT_PUBLIC_STUDIO_CODE_SCREENS`.
+
+`*` lists every org, and the default is empty. Empty means the route answers
+404, and a version with a screen file keeps 409 `SCREEN_REVIEW_WAITS`. Its one
+reader is `gateway.routes.studio.flags.code_screens_allowed`. A reload applies
+a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the
 install `needs_setup`, and the action door refuses each action with 409

@@ -18,7 +18,7 @@ The answer is one row, `{history, next}`.
 
 **The values.** A boundary change with no `old` key shows the new value and no "from". Each value goes through `displayValue`, the one formatter of the Table and the Detail block. So money, dates and selects read as they read there. A value never shows as raw JSON, and a long value is cut at 160 characters.
 
-**The actor.** The line shows the address that the door gives. With no address, it says "a workflow run" or "an agent" by `via_kind`, and else "Someone". A viewer of an install reads no writer. `joinPages` keeps the pages in order and shows no id twice.
+**The actor.** The line shows the address that the door gives. 🔨 **C4b-2 (task 5155):** when `via_kind` is set too, the line shows both, such as "ann@acme.test, through an agent" or "through a workflow run". With no address, it says "a workflow run" or "an agent". With neither, it says "Someone". A viewer of an install reads no writer. `joinPages` keeps the pages in order and shows no id twice.
 
 **The order.** The tab keeps the order of the door: **oldest first**. "Load more" brings the later changes, and `next` is the `after` of the next page.
 

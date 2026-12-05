@@ -1858,6 +1858,19 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4a.
     studio_code_approval_orgs: str = ""
 
+    # STU-L1b (task 4877): STUDIO_CODE_SCREENS_ORGS lists the org ids where a
+    # viewer reads the screen files of an approved installed version
+    # (`GET /studio/packages/{id}/screen`), and where the approve of a version
+    # of screen and module files opens. That approve also needs
+    # STUDIO_CODE_APPROVAL_ORGS and the `files_sha256` of the review read.
+    # `*` opens every org. Empty opens none: the route answers 404, and a
+    # version with a screen file keeps the 409 SCREEN_REVIEW_WAITS. The client
+    # cell also needs NEXT_PUBLIC_STUDIO_CODE_SCREENS. Reader:
+    # `gateway.routes.studio.flags.code_screens_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/L1.md, L1b.
+    studio_code_screens_orgs: str = ""
+
     # STU-I1a: STUDIO_CONNECTION_GATE_ORGS lists the org ids where the
     # `connections` of a Studio manifest bind. A missing connection then makes
     # the install `needs_setup`, and the action door refuses each action with
