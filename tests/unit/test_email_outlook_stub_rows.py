@@ -504,11 +504,16 @@ def test_a_soft_link_keeps_its_stub(private_db, link):
         if table == "pm_tasks":
             given = {k: v for k, v in given.items() if k != col}
             _insert_min(conn, table, given)
-            conn.execute(text(
-                "UPDATE pm_tasks SET origin = CAST(:o AS jsonb) "
-                "WHERE organization_id = CAST(:org AS uuid)"),
-                {"o": json.dumps({"kind": "email", "email_id": stub_id}),
-                 "org": t.org})
+            from tests.unit._tenant_ladder import triggers_off
+
+            # The row is new in this transaction, so an UPDATE checks its
+            # foreign keys again. The seed has no project row.
+            with triggers_off(conn, table):
+                conn.execute(text(
+                    "UPDATE pm_tasks SET origin = CAST(:o AS jsonb) "
+                    "WHERE organization_id = CAST(:org AS uuid)"),
+                    {"o": json.dumps({"kind": "email", "email_id": stub_id}),
+                     "org": t.org})
         else:
             _insert_min(conn, table, given)
 
