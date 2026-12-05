@@ -245,7 +245,10 @@ describe("the connect panel (C4 and C5)", () => {
     expect(panel).toContain("onConfirm={() => void remove()}");
     expect(panel).toContain("rowId: replaced ? null : (row?.id ?? null)");
     // An add ends an old pass before its own Test.
-    expect(panel).toMatch(/await api\.addMcp\(mcpBody\(form\)\);[\s\S]{0,160}onTested\(form\.name, false\);/);
+    // Task 5186: a "taken" answer returns before it, because nothing was added.
+    expect(panel).toMatch(
+      /await api\.addMcpServer\(mcpBody\(form\), \{ replacing \}\)\) === "taken"\) \{[\s\S]{0,200}return;\s*\}\s*\/\/[^\n]*\n\s*onTested\(form\.name, false\);/,
+    );
     expect(panel).toContain("onTested(added, test.ok);");
   });
 

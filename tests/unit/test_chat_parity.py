@@ -422,8 +422,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). G16a pays them.
     # B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4).
     # STU-B6c-3 (task 5025) added the run-as consent read and write, paid by P-9 (8 to 10).
-    # STU-G16c-2 (task 5162) added the check PUT (10 to 11), and paid the files read and save (11 to 9).
-    assert cp.DEBT_CEILING["studio"] == 9
+    # STU-G16c-2 (task 5162) added the check PUT (10 to 11), and paid the files read and save (11 to 9). SBX-6d (4802) added one read (9 to 10).
+    assert cp.DEBT_CEILING["studio"] == 10
 
 
 def test_g16c2_the_files_rows_are_covered_and_the_check_put_is_debt() -> None:
@@ -480,7 +480,7 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     assert cp.COVERED[key] == "studio_install_package" and key not in cp.DEBT
     assert r.reaches("studio_install_package", "POST", "/studio/packages/{}/install")
     assert cp.EXEMPT["GET /api/studio/packages/{}/install/consent"][0] == "stream"
-    assert cp.DEBT_CEILING["studio"] == 9 and cp.P0_CEILING["studio"] == 0  # G16c-2 (5162) paid the two G8c rows and added the check PUT
+    assert cp.DEBT_CEILING["studio"] == 10 and cp.P0_CEILING["studio"] == 0  # G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one
     assert 4816 in cp.WAVES["P-9"][2]
 
 
@@ -511,7 +511,7 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
         assert key in acts, key
         assert cp.COVERED[key] == "studio_connection_ask" and key not in cp.DEBT, key
         assert r.reaches("studio_connection_ask", verb, "/studio/packages/{}/connections/ask"), key
-    assert cp.DEBT_CEILING["studio"] == 9  # B1b-4 (3374) and G16c-2 (5162) hold rows. I8b-2 adds no debt.
+    assert cp.DEBT_CEILING["studio"] == 10  # B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) hold rows. I8b-2 adds no debt.
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
@@ -634,8 +634,9 @@ def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.Mo
         assert cp.EXEMPT[key][0] == "file-upload" and key not in cp.DEBT, key
         assert key not in cp.COVERED, key
         assert cp.app_of(key.split(" ", 1)[1]) == app, key
+    # ACC-3b (task 4093) added one People read, GET /api/me/integrations (1 to 2).
     ceilings = (cp.DEBT_CEILING["people"], cp.DEBT_CEILING["email"], cp.DEBT_CEILING["chat"])
-    assert ceilings == (1, 1, 1)
+    assert ceilings == (2, 1, 1)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "file-upload"}
     monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
     assert bad_exemptions(_tables()) == [

@@ -19,9 +19,15 @@ A contact needs a first name, so ``contact.first_name`` is required.
 lookup take no form field, so they are not in the list.
 
 S2 registers ``fields`` and ``dedupe_keys``. S3 (task 4937) gives ``lead``
-its ``create`` (``routes/crm/form_lead.py``). ``FormTarget`` is frozen, so
-the ``create`` is set where ``LEAD`` is built. ``lead`` is
-``publish_ready``. ``deal`` is not, until S7 adds its ``create``.
+its ``create`` (``routes/crm/form_lead.py``). S7 (task 4940) gives ``deal``
+its ``create`` (``routes/crm/form_deal.py``). ``FormTarget`` is frozen, so
+each ``create`` is set where its target is built. Both are ``publish_ready``.
+
+**The publish rule of a deal** (S7 build notes, B3). A deal form needs a
+required form field mapped to one of :data:`DEAL_NAME_KEYS`, so each post
+names the contact by an email or a phone. ``contact.first_name`` stays a
+required field of the target. Publish also needs the pipeline and an open
+stage (``routes/crm/forms.py``, B2).
 
 **The publish rule of a lead** (S3 build notes). A lead form needs a
 required form field mapped to one of :data:`LEAD_NAME_KEYS`, so each post
@@ -41,6 +47,7 @@ from typing import Any
 
 from gateway import form_targets
 from gateway.form_targets import FormTarget, TargetField
+from gateway.routes.crm.form_deal import create_deal_from_form
 from gateway.routes.crm.form_lead import create_lead
 from sqlalchemy import text
 
@@ -115,6 +122,10 @@ LEAD_DEDUPE: tuple[str, ...] = ("email", "phone", "mobile")
 LEAD_NAME_KEYS: tuple[str, ...] = ("first_name", "last_name", "email", "phone", "mobile")
 DEAL_DEDUPE: tuple[str, ...] = ("contact.email", "contact.phone", "contact.mobile")
 
+#: The deal fields that name the contact. A deal form needs a required form
+#: field mapped to one of them (S7, B3).
+DEAL_NAME_KEYS: tuple[str, ...] = ("contact.email", "contact.phone", "contact.mobile")
+
 
 async def _defs(db: Any, entity: str) -> list[Any]:
     return list((await db.execute(text(_DEFS_SQL[entity]))).fetchall())
@@ -165,7 +176,8 @@ LEAD = FormTarget(target_id="lead", label="Lead", fields=lead_fields,
                   dedupe_keys=LEAD_DEDUPE, create=create_lead, publish_ready=True,
                   name_keys=LEAD_NAME_KEYS)
 DEAL = FormTarget(target_id="deal", label="Deal", fields=deal_fields,
-                  dedupe_keys=DEAL_DEDUPE, publish_ready=False)
+                  dedupe_keys=DEAL_DEDUPE, create=create_deal_from_form, publish_ready=True,
+                  name_keys=DEAL_NAME_KEYS)
 
 
 def register() -> None:

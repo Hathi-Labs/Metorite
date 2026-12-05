@@ -30,8 +30,9 @@ router:
 9. The save codes: an owner who is no member, a pipeline of company B, a
    stage of another pipeline, a duplicate mapping, an unknown field key, a
    bad field spec, a bad origin, a bad redirect and an unknown target.
-10. Publish: a deal form is 422 ``target_not_ready``. A required CRM field
-    with no required form field is 422 ``required_unmapped`` (FX-1).
+10. Publish: a deal form with no pipeline is 422 ``pipeline_not_found`` (S7,
+    B2). A required CRM field with no required form field is 422
+    ``required_unmapped`` (FX-1).
 11. The ``source`` CHECK of the four record tables takes ``form``.
 12. A change of origins on a live form writes the door row too.
 13. A rep gets 403 ``not_crm_admin`` on a PATCH of a live, paused or closed
@@ -663,7 +664,8 @@ async def test_publish_refuses_a_deal_form_and_a_required_field_with_no_form_fie
     admin = _admin(ns.org_a)
     deal = await _draft(ns, ns.org_a, target="deal", fields=[])
     res = await _call(ns, admin, "POST", f"/forms/{deal['id']}/publish")
-    assert (res.status_code, _code(res)) == (422, "target_not_ready")
+    # S7 (task 4940, B2): a deal form needs its pipeline before it goes live.
+    assert (res.status_code, _code(res)) == (422, "pipeline_not_found")
     _exec(ns, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source, "
               "required) VALUES (CAST(:o AS uuid), 'lead', 'city', 'City', 'text', 'metorite', "
               "true)", o=ns.org_a)

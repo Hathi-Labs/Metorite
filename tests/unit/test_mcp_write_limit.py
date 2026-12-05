@@ -43,6 +43,12 @@ Run::
 * L9. ``E/tools.py``: ``_update_tasks`` sends no batch key. ``test_update_tasks_sends_one_batch_key_for_each_call``.
 * L10. ``E/tools.py``: ``_cap_text`` gives ``TEXT_CAP`` for each detail. ``test_the_refusal_names_the_counter_and_holds_retry_after``.
 * L11. ``A/deps.py``: the ``except`` of ``_claim_write`` keeps a batch key whose row did not pay its call (fix round 1, Opus review). ``test_a_store_failure_before_the_charge_gives_no_free_rows``.
+* L12. ``A/agent_oauth.py``: ``rows_of_write`` ignores ``agent_write_move_rows`` and always gives 1 (MCP-G28e, task 4124). ``test_a_move_of_n_tasks_costs_n_rows_through_branch_zero``.
+* L13. ``A/agent_oauth.py``: ``rows_of_write`` counts every id of ``task_ids``, repeats and blanks too. ``test_the_move_counts_distinct_ids``.
+* L14. ``A/deps.py``: ``_claim_write`` charges one call for any number of rows. ``test_a_write_of_120_rows_costs_three_calls``.
+* L15. ``A/deps.py``: ``_claim_write`` charges a row for a write of 0 rows. ``test_a_write_of_no_row_pays_one_call_and_no_row``.
+* L16. ``A/agent_oauth.py``: ``rows_of_write`` reads the flag as on by default. ``test_with_the_flag_off_a_move_and_its_preview_cost_as_before``.
+* L17. ``A/deps.py``: branch 0 sends ``rows`` of 1, not ``rows_of_write(pair, body)``. ``test_a_move_of_n_tasks_costs_n_rows_through_branch_zero``.
 """
 from __future__ import annotations
 
@@ -574,3 +580,167 @@ def test_a_write_with_no_batch_signs_the_string_of_before():
     assert agent_signing.canonical_string(**base, batch=batch) == plain + "\nbatch:" + batch
     both = agent_signing.canonical_string(**base, session=s.SESSION, batch=batch)
     assert both.split("\n")[-3:] == ["N" * 22, "session:" + s.SESSION, "batch:" + batch]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# MCP-G28e (task 4124): a bulk move costs one row for each task
+# ═══════════════════════════════════════════════════════════════════════════
+
+MOVE = "/projects/tasks/move"
+MOVE_PREVIEW = "/projects/tasks/move/preview"
+
+
+def _move_body(*ids: str) -> bytes:
+    return json.dumps({"task_ids": list(ids), "target_project_id": "p"}).encode()
+
+
+class TestTheMoveRows:
+    def test_the_flag_is_off_by_default(self):
+        assert get_settings().agent_write_move_rows is False
+        assert agent_oauth.move_rows_enabled() is False
+        assert agent_oauth.MOVE_TASKS_PAIR in agent_oauth.MCP_WRITE_ROUTES
+        assert agent_oauth.MOVE_PREVIEW_PAIR in agent_oauth.MCP_WRITE_ROUTES
+
+    def test_with_the_flag_off_a_move_and_its_preview_cost_as_before(self):
+        body = _move_body(*(f"t{i}" for i in range(40)))
+        assert agent_oauth.rows_of_write(agent_oauth.MOVE_TASKS_PAIR, body) == 1
+        assert agent_oauth.rows_of_write(agent_oauth.MOVE_PREVIEW_PAIR, body) == 1
+
+    def test_the_move_counts_distinct_ids(self, monkeypatch):
+        """The ids that the route's ``dedupe_ids`` keeps: a repeat, a padded
+        repeat and a blank count once or not at all."""
+        monkeypatch.setattr(get_settings(), "agent_write_move_rows", True)
+        rows = agent_oauth.rows_of_write
+        pair = agent_oauth.MOVE_TASKS_PAIR
+        assert rows(pair, _move_body("a", "b", "c")) == 3
+        assert rows(pair, _move_body("a", "a", " a ", "", "  ", "b")) == 2
+        body = _move_body(*(f"t{i}" for i in range(500)))
+        assert rows(pair, body) == 500
+
+    @pytest.mark.parametrize("body", [
+        b"", b"not json", b"[]", b'{"task_ids": "a"}', b'{"task_ids": []}',
+        b'{"task_ids": [1, 2]}', b'{"other": ["a"]}', b"\xff\xfe",
+    ])
+    def test_a_body_with_no_ids_is_one_row(self, monkeypatch, body):
+        """The route refuses such a body later. Branch 0 charges the row of a
+        plain write, never 0 rows and never an error."""
+        monkeypatch.setattr(get_settings(), "agent_write_move_rows", True)
+        assert agent_oauth.rows_of_write(agent_oauth.MOVE_TASKS_PAIR, body) == 1
+
+    def test_the_preview_costs_no_row_and_other_writes_one(self, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_write_move_rows", True)
+        body = _move_body("a", "b")
+        assert agent_oauth.rows_of_write(agent_oauth.MOVE_PREVIEW_PAIR, body) == 0
+        assert agent_oauth.rows_of_write(("PATCH", "/projects/tasks/{task_id}"), body) == 1
+        assert agent_oauth.rows_of_write(("POST", "/projects/tasks/bulk"), body) == 1
+
+
+async def _claim_rows(rows: int, batch: str | None = None) -> HTTPException | None:
+    try:
+        refused = await deps._claim_write(
+            _conn(), agent_signing.new_nonce(), agent_oauth.PROJECTS_WRITE, batch, rows)
+    except HTTPException as exc:
+        return exc
+    assert refused is None, refused
+    return None
+
+
+class TestTheRowAmount:
+    async def test_a_write_of_one_row_is_the_write_of_before(self, redis_fake):
+        assert await _claim_rows(1) is None
+        assert (_calls(redis_fake), _rows(redis_fake)) == (1, 1)
+
+    @pytest.mark.parametrize(("rows", "calls"), [(2, 1), (50, 1), (51, 2), (120, 3),
+                                                 (500, 10)])
+    async def test_a_write_of_120_rows_costs_three_calls(self, redis_fake, rows, calls):
+        """One call for the first row and one for each further 50: the calls
+        of ``ceil(N / 50)``, as a batch of N single rows pays."""
+        assert await _claim_rows(rows) is None
+        assert (_calls(redis_fake), _rows(redis_fake)) == (calls, rows)
+
+    async def test_a_write_of_no_row_pays_one_call_and_no_row(self, redis_fake):
+        assert await _claim_rows(0) is None
+        assert (_calls(redis_fake), _rows(redis_fake)) == (1, 0)
+
+    async def test_rows_on_a_batch_key_cross_the_blocks_of_50(self, redis_fake):
+        """30 rows then 30 rows on one key: the second write crosses row 51,
+        so it pays one more call. Equal to 60 single rows on the key."""
+        batch = agent_signing.new_batch_key()
+        assert await _claim_rows(30, batch) is None
+        assert (_calls(redis_fake), _rows(redis_fake)) == (1, 30)
+        assert await _claim_rows(30, batch) is None
+        assert (_calls(redis_fake), _rows(redis_fake)) == (2, 60)
+
+    async def test_a_move_over_the_row_cap_is_the_row_refusal(self, redis_fake, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_write_row_cap", 100)
+        assert await _claim_rows(60) is None
+        _is_cap(await _claim_rows(41), agent_oauth.WRITE_ROW_CAP_DETAIL)
+
+    async def test_a_move_over_the_call_cap_is_the_call_refusal(self, redis_fake, monkeypatch):
+        """A write of many rows pays all its calls at once, so it cannot slip
+        under the call cap with its first call only."""
+        monkeypatch.setattr(get_settings(), "agent_write_cap", 2)
+        _is_cap(await _claim_rows(120), agent_oauth.WRITE_CAP_DETAIL)
+        assert _rows(redis_fake) == 0
+
+
+def _move_app() -> FastAPI:
+    """A stand-in gateway with the move and its preview."""
+    app = FastAPI(dependencies=[require_authenticated(public=frozenset({"/healthz"}))])
+    if s._ARMED:
+        app.dependency_overrides[get_current_user] = (
+            s.tripwire.current_user_override(s._ARMED[0]))
+
+    @app.post(MOVE_PREVIEW)
+    async def _preview(user: UserContext = Depends(get_current_user)) -> dict:
+        return {"email": user.email}
+
+    @app.post(MOVE)
+    async def _move(user: UserContext = Depends(get_current_user)) -> dict:
+        return {"email": user.email}
+
+    return app
+
+
+async def _send_move(path: str, body: bytes) -> httpx.Response:
+    headers = agent_signing.signed_headers(
+        s.KEY, organization_id=s.ORG_A, connection_id=s.CONN, actor_via=s.VIA,
+        method="POST", path=path, body=body)
+
+    async def _go() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_move_app()),
+                                     base_url="http://gateway") as client:
+            return await client.request("POST", path, headers=headers, content=body)
+
+    return await asyncio.create_task(_go())
+
+
+class TestTheMoveInBranchZero:
+    async def test_with_the_flag_off_the_preview_and_the_move_cost_as_today(self, writer):
+        """The preview then a move of 40 tasks: 2 calls and 2 rows, as before."""
+        body = _move_body(*(f"t{i}" for i in range(40)))
+        assert (await _send_move(MOVE_PREVIEW, body)).status_code == 200
+        assert _branch_calls(writer.redis) == (1, 1)
+        assert (await _send_move(MOVE, body)).status_code == 200
+        assert _branch_calls(writer.redis) == (2, 2)
+
+    async def test_a_move_of_n_tasks_costs_n_rows_through_branch_zero(
+        self, writer, monkeypatch,
+    ):
+        """The flag on: the preview pays 1 call and no row. The move of 120
+        distinct tasks pays 120 rows and 3 calls. The rows come from the
+        SIGNED body that branch 0 read."""
+        monkeypatch.setattr(get_settings(), "agent_write_move_rows", True)
+        body = _move_body(*(f"t{i}" for i in range(120)))
+        assert (await _send_move(MOVE_PREVIEW, body)).status_code == 200
+        assert _branch_calls(writer.redis) == (1, 0)
+        assert (await _send_move(MOVE, body)).status_code == 200
+        assert _branch_calls(writer.redis) == (4, 120)
+
+    async def test_the_row_cap_binds_on_a_move(self, writer, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_write_move_rows", True)
+        monkeypatch.setattr(get_settings(), "agent_write_row_cap", 100)
+        body = _move_body(*(f"t{i}" for i in range(101)))
+        r = await _send_move(MOVE, body)
+        assert r.status_code == 429, r.text
+        assert r.json()["detail"] == agent_oauth.WRITE_ROW_CAP_DETAIL

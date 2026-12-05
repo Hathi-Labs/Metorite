@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import LiveChart, { WEB_MAX_SCALE, buildChart, chartScrollProps, webScale, withHues } from "./LiveChart";
+import LiveChart, { WEB_MAX_SCALE, buildChart, chartScrollProps, pickedIndex, webScale, withHues } from "./LiveChart";
 import { barChartSpec, TEMPLATE_REGISTRY } from "./genUITemplates";
 import { KINDS, chartOption } from "@/lib/charts/kinds.mjs";
 
@@ -270,5 +270,32 @@ describe("a chart box that scrolls", () => {
     const src = readFileSync(join(SRC, "components", "LiveChart.tsx"), "utf8");
     expect(src).toContain("{...(scrollProps ?? {})}");
     expect(src).toContain("data-chart-scroll-hint");
+  });
+});
+
+/**
+ * STU-LY-7c-2: the index of the mark that a click picked. Mutation: read `dataIndex` for a calendar. "a calendar"
+ * turns red, because a calendar draws only its days above zero.
+ */
+describe("pickedIndex", () => {
+  it("a bar, a slice or a funnel stage: the data index, and a click off the series picks nothing", () => {
+    expect(pickedIndex({ type: "bar" }, { componentType: "series", dataIndex: 2 })).toBe(2);
+    expect(pickedIndex({ type: "donut" }, { componentType: "series", dataIndex: 0 })).toBe(0);
+    expect(pickedIndex({ type: "bar" }, { componentType: "legend", dataIndex: 2 })).toBeNull();
+    expect(pickedIndex({ type: "bar" }, { componentType: "series" })).toBeNull();
+  });
+  it("a calendar: the index of the day in the spec, and a gantt: the row of the mark", () => {
+    const cal = { type: "calendar", days: [["2026-11-01", 0], ["2026-11-02", 3]] };
+    expect(pickedIndex(cal, { componentType: "series", dataIndex: 0, value: ["2026-11-02", 3] })).toBe(1);
+    expect(pickedIndex(cal, { componentType: "series", dataIndex: 0, value: ["2026-12-01", 3] })).toBeNull();
+    expect(pickedIndex({ type: "gantt" }, { componentType: "series", dataIndex: 4, value: [1, 0, 0, 50] })).toBe(1);
+  });
+  it("a chat chart takes no pick: LiveChart registers a click only with onPick", () => {
+    const src = readFileSync(join(SRC, "components", "LiveChart.tsx"), "utf8");
+    expect(src).toMatch(/if \(picks\) \{/);
+    const tpl = readFileSync(join(SRC, "components", "genUITemplates.tsx"), "utf8");
+    const card = tpl.slice(tpl.indexOf("function ChartCard("), tpl.indexOf("// ── Registry"));
+    expect(card).toContain("<LiveChart ");
+    expect(card).not.toMatch(/onPick/);
   });
 });

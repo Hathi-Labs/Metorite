@@ -71,6 +71,7 @@ import datetime as _dt
 import functools
 import hashlib
 import hmac
+import json
 import re
 import unicodedata
 import uuid
@@ -2005,6 +2006,56 @@ def write_row_cap() -> int:
     edge names it in each write tool.
     """
     return _positive(get_settings().agent_write_row_cap, WRITE_ROW_CAP)
+
+
+#: MCP-G28e (task 4124). The bulk move and its preview. While
+#: :func:`move_rows_enabled` is on, branch 0 counts the rows of a move from its
+#: body (:func:`rows_of_write`).
+MOVE_TASKS_PAIR = ("POST", "/projects/tasks/move")
+MOVE_PREVIEW_PAIR = ("POST", "/projects/tasks/move/preview")
+
+
+def move_rows_enabled() -> bool:
+    """True when ``agent_write_move_rows`` is on (MCP-G28e, task 4124). The
+    one reader of the flag. It is off by default, because it tightens the
+    live row cap of each connection."""
+    return bool(get_settings().agent_write_move_rows)
+
+
+def rows_of_write(pair: tuple[str, str | None], body: bytes) -> int:
+    """The rows that one signed write costs on the row counter (MCP-G28e).
+
+    While :func:`move_rows_enabled` is off, every write is 1 row, as before.
+    While it is on:
+
+    * :data:`MOVE_TASKS_PAIR` is 1 row for each distinct, non-blank id of
+      ``task_ids`` in the body, the same ids that the route's ``dedupe_ids``
+      keeps. The subtasks that a move carries are not counted, because branch
+      0 cannot see them before the move. A body that is not a JSON object
+      with a list ``task_ids``, or that names no id, is 1 row. The route
+      refuses that body later.
+    * :data:`MOVE_PREVIEW_PAIR` is 0 rows. It changes nothing, so it pays only
+      its call.
+    * Every other write is 1 row.
+
+    The body is the signed body that branch 0 read, so a caller cannot send
+    one count and another body.
+    """
+    if not move_rows_enabled():
+        return 1
+    if pair == MOVE_PREVIEW_PAIR:
+        return 0
+    if pair != MOVE_TASKS_PAIR:
+        return 1
+    try:
+        parsed = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return 1
+    ids = parsed.get("task_ids") if isinstance(parsed, dict) else None
+    if not isinstance(ids, list):
+        return 1
+    distinct = {i.strip() for i in ids if isinstance(i, str) and i.strip()}
+    return max(len(distinct), 1)
 
 
 def write_window_s() -> int:
