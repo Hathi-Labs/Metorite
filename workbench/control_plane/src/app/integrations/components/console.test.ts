@@ -238,3 +238,39 @@ describe("an API row whose template gained ops (API-10a)", () => {
     expect(sheet(row(apiRow))).toContain("Connect again</");
   });
 });
+
+describe("Connect again on a T1 API row (INT-RECON, task 5232)", () => {
+  const states = ["disconnected", "needs_reconnect"] as const;
+  const dead = (status: (typeof states)[number], provider = "api:zoho_books") =>
+    row({ ...apiRow, provider, status, last_error: null });
+
+  it("gives a manager the button on the row and in the sheet", () => {
+    for (const provider of ["api:zoho_books", "api:salesforce"]) {
+      for (const status of states) {
+        const r = dead(status, provider);
+        for (const out of [list({ rows: [r], total: 1, canManage: true }), sheet(r)]) {
+          expect(out).toContain('data-api-reconnect="button"');
+          expect(out.match(/Connect again<\//g)).toHaveLength(1);
+          expect(out).not.toContain("Ask an admin");
+        }
+      }
+    }
+  });
+
+  it("tells each other member to ask, with no button", () => {
+    for (const status of states) {
+      const r = dead(status);
+      for (const out of [list({ rows: [r], total: 1 }), sheet(r, { canManage: false })]) {
+        expect(out).toContain("Ask an admin to connect it again.");
+        expect(out).not.toContain("Connect again</");
+      }
+    }
+  });
+
+  it("offers nothing on a connected row, or on another provider", () => {
+    for (const r of [row({ ...apiRow, status: "connected", last_error: null }), row({ status: "disconnected" })]) {
+      expect(list({ rows: [r], total: 1, canManage: true })).not.toContain("data-api-reconnect");
+      expect(sheet(r)).not.toContain("data-api-reconnect");
+    }
+  });
+});

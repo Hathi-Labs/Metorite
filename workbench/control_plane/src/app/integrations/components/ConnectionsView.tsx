@@ -80,7 +80,7 @@ import {
   waitsForRules,
   type AccessItem,
 } from "../lib/whoCanUse";
-import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, type ResultCard } from "../lib/apiConnect";
+import { SALESFORCE_PROVIDER, hasConsent, startErrorText, type ResultCard } from "../lib/apiConnect";
 import { connectResultCard, mcpCardProvider, resultCardEnabled } from "../lib/connectResult";
 import { mcpCatalog } from "@/lib/connectors";
 import { ApiConnectReturn, ConnectApiModal, ConnectResultCardView } from "./ApiConnect";
@@ -186,9 +186,31 @@ export default function ConnectionsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, router, loadedRows, catalog, canManage]);
 
-  // API-10a: "Connect again" of an API row opens "Connect an API" on this page.
+  // INT-RECON (task 5232): "Connect again" of a T1 API starts the sign-in that
+  // "Connect an API" starts. Salesforce has a form, so its dialog opens.
   const [apiAgain, setApiAgain] = useState<string | null>(null);
+  const [reconnecting, setReconnecting] = useState<string | null>(null);
   const books = useCachedResource(apiAgain ? BOOKS_STATUS_KEY : null, api.getBooksStatus);
+
+  async function reconnectApi(provider: string) {
+    if (provider === SALESFORCE_PROVIDER) {
+      setOpenId(null);
+      setApiAgain(provider);
+      return;
+    }
+    setReconnecting(provider);
+    try {
+      // The URL is the gateway's, checked by the BFF: https, no user info.
+      window.location.assign(await api.startBooks());
+    } catch (err) {
+      toast.show({
+        key: "integrations-reconnect",
+        variant: "error",
+        title: err instanceof Error ? err.message : startErrorText(null),
+      });
+      setReconnecting(null);
+    }
+  }
 
   // ACC-2: the access rules. `null` for an org off the flag, and for a viewer
   // with no right: then no control draws.
@@ -249,7 +271,16 @@ export default function ConnectionsView({
     setBusy(true);
     try {
       await api.disconnect(open.id);
-      toast.show({ key: "integrations-disconnect", variant: "success", title: `${rowLabel(open)} is disconnected.` });
+      // INT-RECON: the token is revoked, so Undo starts the sign-in again.
+      const provider = open.provider;
+      toast.show({
+        key: "integrations-disconnect",
+        variant: "success",
+        title: `${rowLabel(open)} is disconnected.`,
+        action: hasConsent(provider) ? { label: "Undo", onClick: () => void reconnectApi(provider) } : undefined,
+        // A longer window, so the member can reach Undo.
+        timeout: hasConsent(provider) ? 15_000 : undefined,
+      });
       setConfirming(false);
       setOpenId(null);
       invalidateConnections();
@@ -473,6 +504,9 @@ export default function ConnectionsView({
         total={all.length}
         loading={res.loading || holding}
         selectedId={openId}
+        canManage={canManage}
+        onApiReconnect={(row) => void reconnectApi(row.provider)}
+        reconnecting={reconnecting}
         onOpen={setOpenId}
         onClearFilters={() => {
           setApp("all");
@@ -558,14 +592,8 @@ export default function ConnectionsView({
           savingDescription={savingDescription}
           onConnect={() => void askConnect()}
           connecting={connecting}
-          onApiReconnect={
-            canManage && (open.provider === BOOKS_PROVIDER || open.provider === SALESFORCE_PROVIDER)
-              ? () => {
-                  setApiAgain(open.provider);
-                  setOpenId(null);
-                }
-              : undefined
-          }
+          onApiReconnect={() => void reconnectApi(open.provider)}
+          reconnecting={reconnecting === open.provider}
         />
       )}
       {/* The dialog waits for the status, so its row never reads "Connect" first. */}

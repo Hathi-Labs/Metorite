@@ -1628,8 +1628,10 @@ The first live call with a real credential stays an owner act (§4).
 **API-10a-ui (task 4278), built dark.** `granted` does not check `ops_hash`. So `api_connections.ops_approved` is the one check, and the call route, the chat list and the two views read it. A template that does not load fails it.
 
 - **Dialog "Connect an API".** The row reads "Needs reconnect" and "Connect again", with one muted line: "Zoho Books has new reads. Connect again to approve them." The Salesforce row follows the same rule.
-- **Connections list.** `GET /integrations/connections` sends such a row as `needs_reconnect` with `last_error` `operations_changed`. The list and the sheet draw the same muted line. "Connect again" in the sheet opens the dialog, for a member with `integrations:manage`. A row whose template does not load reads `error` with `template_unavailable`.
+- **Connections list.** `GET /integrations/connections` sends such a row as `needs_reconnect` with `last_error` `operations_changed`. The list and the sheet draw the same muted line. A row whose template does not load reads `error` with `template_unavailable`.
 - **Member view (ACC-3).** A row that the grant allows reads `allowed` false, with the reason `operations-changed`. A template that does not load gives no row. No screen draws this answer yet, because the "My access" list of integrations is not built.
+
+**INT-RECON (task 5232).** In Connections, a Zoho Books or Salesforce row that is `disconnected` or `needs_reconnect` has "Connect again", on the row and in the sheet. Zoho Books starts `/integrations/api/zoho_books/start`, the start of "Connect an API". Salesforce opens its form. After a disconnect, the toast has Undo, which does the same, because the token is revoked. A member with no `integrations:manage` reads "Ask an admin to connect it again." and gets no button.
 
 A change that lets covered reads go on must change `ops_approved` and the words above together. Fences: `test_integrations_connections.py`, `test_auth_me_integrations.py`, `apiConnect.test.ts`, `ApiConnect.test.tsx`, `connections.test.ts` and `console.test.ts`.
 

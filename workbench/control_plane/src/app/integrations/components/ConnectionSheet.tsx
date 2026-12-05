@@ -50,7 +50,7 @@ import {
 } from "../lib/connections";
 import { Textarea } from "@/components/ui/Input";
 
-import { SALESFORCE_PROVIDER, usedBy } from "../lib/apiConnect";
+import { ASK_ADMIN_LINE, RECONNECT_LABEL, SALESFORCE_PROVIDER, reconnectOffer, usedBy } from "../lib/apiConnect";
 import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
 import { linkStateLine } from "../lib/connectorLink";
@@ -151,11 +151,10 @@ export interface SheetBodyProps {
    */
   users?: ConnectionUsers | null;
   usersStatus?: UsersStatus;
-  /**
-   * API-10a: "Connect again" of an API row opens "Connect an API" here. Absent,
-   * the button follows the `setup_href` of the row, as on each other row.
-   */
+  /** INT-RECON: start the sign-in of a T1 API row again. */
   onApiReconnect?: () => void;
+  /** True while that sign-in starts. */
+  reconnecting?: boolean;
 }
 
 export function SheetBody({
@@ -178,10 +177,12 @@ export function SheetBody({
   users,
   usersStatus,
   onApiReconnect,
+  reconnecting,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
+  const offer = reconnectOffer(row, canManage);
   const approve = approvalLine(row);
   const error = approve ? "" : errorMessage(row.last_error);
   // IN-10a: a registry or MCP row lists what uses it, from the route. While
@@ -260,7 +261,16 @@ export function SheetBody({
       {plan.memberNote ? (
         <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">{plan.memberNote}</p>
       ) : null}
+      {offer === "ask" ? (
+        <p className="text-xs text-muted-foreground" data-api-reconnect="ask">{ASK_ADMIN_LINE}</p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
+        {offer === "button" ? (
+          <Button variant="primary" size="sm" icon="LogIn" loading={reconnecting} disabled={reconnecting}
+            onClick={onApiReconnect} data-api-reconnect="button">
+            {RECONNECT_LABEL}
+          </Button>
+        ) : null}
         {plan.connect && onConnect ? (
           <Button
             variant={plan.connect === "reconnect" && row.status !== "needs_reconnect" ? "secondary" : "primary"}
@@ -273,9 +283,8 @@ export function SheetBody({
             {CONNECT_LABEL[plan.connect]}
           </Button>
         ) : null}
-        {plan.reconnect && plan.reconnectHref ? (
-          <Button variant="primary" size="sm" icon="RefreshCw"
-            onClick={onApiReconnect ?? (() => onNavigate(plan.reconnectHref!))}>
+        {!offer && plan.reconnect && plan.reconnectHref ? (
+          <Button variant="primary" size="sm" icon="RefreshCw" onClick={() => onNavigate(plan.reconnectHref!)}>
             Connect again
           </Button>
         ) : null}

@@ -137,6 +137,29 @@ export function chatLaterLine(c: Pick<Connector, "label" | "chat_reads">): strin
   return chatReads(c) ? "" : `The chat cannot read ${c.label} yet. That comes in a later release.`;
 }
 
+// ── Connect again from the Connected list (INT-RECON, task 5232) ───────────
+
+export const RECONNECT_LABEL = "Connect again";
+export const ASK_ADMIN_LINE = "Ask an admin to connect it again.";
+
+/** The T1 APIs that the console can start a sign-in for. */
+export function hasConsent(provider: string): boolean {
+  return provider === BOOKS_PROVIDER || provider === SALESFORCE_PROVIDER;
+}
+
+/**
+ * What a row of a T1 API that serves nothing offers: the button for a member
+ * with `integrations:manage`, the words for each other member, else nothing.
+ */
+export function reconnectOffer(
+  row: Pick<Connection, "provider" | "status">,
+  canManage: boolean,
+): "button" | "ask" | null {
+  if (!hasConsent(row.provider)) return null;
+  if (row.status !== "disconnected" && row.status !== "needs_reconnect") return null;
+  return canManage ? "button" : "ask";
+}
+
 /** The `last_error` that the connection list sends for such a row (API-10a). */
 export const OPS_CHANGED_CODE = "operations_changed";
 
