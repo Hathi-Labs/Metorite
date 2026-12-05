@@ -63,8 +63,9 @@ import { productName } from "@/lib/brand";
 // ── The shape (§14.1a) ──────────────────────────────────────────────────────
 
 /**
- * The app ids of the feed apps that are never a needs app, and the pane each
- * one opens. `calendar` came with MD-1. `crm`, `people` and `chat` come with
+ * The app ids of the feed apps that had no needs source, and the pane each
+ * one opens. CRM-FORMS S8 gave `crm` a needs source too (`crm_forms`), and the
+ * feed-only `crm` source keeps its line here. `calendar` came with MD-1. `crm`, `people` and `chat` come with
  * MD-3b (§5.8 item 6), before any of their kinds. `knowledge` comes with
  * WS-61 KB-9a (`knowledge_base.md` §9). A card's icon is the icon of this
  * pane in the manifest (`feedAppIcon`).
@@ -1088,6 +1089,7 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   approval: "Waiting for your approval",
   timer_soon: "Timer ends soon",
   notification: "New activity",
+  form_record: "New from a form",
   needs_reply: "Waiting for your reply",
   block_soon: "Starts soon",
   block_overlap: "Overlap",
@@ -1209,7 +1211,9 @@ export function feedFailedLines(
     // A source that `failedLines` words by itself goes first: `providers`
     // (AO-2) has no app of the client, and its line must not drop.
     if (isFailedSource(source)) needsFailed[source] = "failed";
-    else if (Object.hasOwn(APP_NAMES, app)) needsFailed[app as FailedSource] = "failed";
+    // An app that `failedLines` cannot word goes to the feed-only lines. CRM-FORMS S8 made `crm` a needs
+    // app too, and the feed-only `crm` source must keep its own line.
+    else if (isFailedSource(app)) needsFailed[app] = "failed";
     else others.add(app);
   }
   const lines = failedLines(needsFailed);

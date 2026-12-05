@@ -744,7 +744,7 @@ Answers of the submit route:
 **Edge cases the backend owns** (CRM-FORMS-UX, task 4963).
 
 - A page load keeps the parent origin as an install check. It sets no cookie and stores the origin only, in a bounded list. This moved from S6 to CRM-M10-UX-5 (task 5015), with the load beacon.
-- A target write that fails keeps the submission with the outcome `failed`. A job tries again, and the form owner gets a CRM task to check it (S3). The bell notice is S8.
+- A target write that fails keeps the submission with the outcome `failed`. S3 replaced the task: a `failed` row gets none (S3 build notes). UX-1 (task 5011) owns its notice.
 - A mapping whose field no longer exists never loses the submission. The answer stays on the row, and the form owner gets a CRM task to check it (S3).
 - A disconnected mailbox leaves the mail in the queue (S13).
 - `GET /f/{token}` for a deleted or unknown token answers 404 with one plain page, "This form is not available" (S3). Each of these two cases gets the same bytes. A closed or paused form shows its own page text (Forms UX, Decisions 1 and 4).
@@ -1122,7 +1122,7 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 | S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG (see S6 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline (see S7 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
-| S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |
+| S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44, see S8 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
 | S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it. S9b (task 5201) adds the privacy contact refusal and the consent wording view, built, in review |
 | S10. Chat tools | 4943 | 3 | HIGH | One tool for each route. It clears the chat debt in `test_chat_parity.py`. S10a: the five reads, BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS`. S10b: the writes, after the owner answers |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
@@ -1151,6 +1151,22 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 - The owner flips `CRM_FORMS_ORGS` after the preview (D218). `PUBLIC_DOOR_ORGS` must hold the org too. `CRM_FORMS_MAIL_ORGS` turns the mail on, and only the owner flips it. The owner adds the DNS record and the Caddy block of the forms host. The host name comes from the brand (S5, task 4938). A customer of the Aroh build reads Aroh.
 - D175.4 binds: the lawyer reads wording v1 before the first real submission. No form goes live for a real person with wording that a lawyer did not read. The note "Not read by a lawyer" marks v1 until then.
 - The board links S1 to task 1506 and S4 to task 1439.
+
+#### S8 build notes (task 4941, 2026-12-05, after the Opus audit)
+
+**Status: BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS`.** The read is `activities.my_form_records`, and the provider is `needs._crm_forms`. Fences: `TestTheFormBell` in `tests/unit/test_shell_needs.py`, and `tests/unit/test_crm_form_bell_r8.py` (R8).
+
+**Scope.** A needs provider for CRM in `routes/shell/needs.py`, and the UI lists that draw the new kind. No migration, no new route, no new flag, no CRM bell.
+
+- **Item.** One row for each lead, contact or deal that has an open form task of this member. The read takes `crm_activities` of the organization where `lower(created_by)` is the member, `completed_at` is null, `type` is `task` and `meta->>'source'` is `form`. It gives one row for each record, newest first, and at most one more than the cap.
+- **No date filter.** The row clears when the member completes or deletes the task. There is no read state and `act` is null.
+- **Outcomes.** `created`, `linked` and `needs_fix` make a task, so they show. `duplicate` makes none. A `failed` submission has no record and shows no row. UX-1 (task 5011) owns that notice.
+- **Names.** Source `crm_forms`, app `crm`, feature `crm`, kind `form_record`, id `crm_forms:<record kind>:<record id>`. The title is the task subject and the detail is the record name.
+- **Gates.** The forms flag with the CRM switch, then CRM access. A refusal reads `absent` and sends no SQL, and never reads `failed`. The read lives in `routes/crm`, so the provider writes no SQL.
+- **No feed card.** The provider emits no signal.
+- **Defaults the owner can change.** A repeat post by a known person rings the bell. Only the task owner gets the row.
+
+**Done when.** A post gives its task owner one row that opens the record, and another member gets none. Completing the task removes it. Two open form tasks on one record give one row. A second organization sees none. The bell and the Needs you card draw it.
 
 #### S10 build notes (task 4943, 2026-12-05, after the Opus audit)
 
@@ -1297,7 +1313,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 | 3.1 | A new lead or deal with source "Form: {name} / {tag}", linked to the person when found | PLANNED | S3 (4937), S7 (4940). The `source` CHECK change is in S2 |
 | 3.2 | A Submissions tab for each form, with a status on each row | GAP in the UI. The route is PLANNED | `GET /crm/forms/{id}/submissions` has `outcome`. UI CRM-M10-UX-2 |
 | 3.3 | A task for the owner, due today, in My Day | PLANNED | S3 |
-| 3.4 | A bell notice | PLANNED | S8, task 4941 |
+| 3.4 | A bell notice | BUILT 2026-12-05, dark, in review | S8, task 4941. `tests/unit/test_crm_form_bell_r8.py` |
 | 3.5 | Counts for each source tag | GAP | CRM-M10-UX-2. The list has `submissions_total` and `submissions_7d` only |
 | 3.6 | "Show today's form leads" in chat | BUILT, dark | S10a, task 4943. `crm_form_submissions` with `since` |
 
