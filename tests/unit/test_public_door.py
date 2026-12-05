@@ -286,7 +286,7 @@ def test_the_exempt_and_standing_kinds_are_the_optout_only() -> None:
     list in a reviewed PR."""
     assert frozenset({"mail_optout"}) == public_door.FLAG_EXEMPT_KINDS
     assert frozenset({"mail_optout"}) == public_door.STANDING_KINDS
-    for sql in (public_door._ROTATE_SQL, public_door._CLOSE_SQL):
+    for sql in (public_door._ROTATE_SQL, public_door._CLOSE_SQL, public_door._ORIGINS_SQL):
         for kind in public_door.STANDING_KINDS:
             assert f"kind <> '{kind}'" in sql
 
@@ -674,3 +674,83 @@ def test_the_routes_are_the_three_public_templates() -> None:
                       ("GET", "/f/embed.js"), ("HEAD", "/f/embed.js")}
     paths = [getattr(r, "path", "") for r in served_routes(main.app.routes)]
     assert paths.index("/f/embed.js") < paths.index("/f/{token}")
+
+
+# ── CRM-FORMS S13a: a page for a person, and the standing door ──────────────
+
+
+def _optout_world(world, monkeypatch) -> str:
+    from gateway import mail_optout
+
+    monkeypatch.setitem(public_door._SURFACES, "mail_optout", mail_optout.SURFACE)
+    monkeypatch.setattr(get_settings(), "public_door_orgs", "")
+    token = world.add(ORG_A, kind="mail_optout", origins=("https://shop.example",))
+    world.rows[public_door.hash_token(token)].ref_id = ORG_A  # a standing door: ref = org
+    return token
+
+
+def _is_page(res, status: int, text: str) -> None:
+    assert res.status_code == status, res.text
+    assert res.headers["content-type"].startswith("text/html")
+    assert res.headers["cache-control"] == "no-store"
+    assert "default-src 'none'" in res.headers["content-security-policy"]
+    assert text in res.text and "{" not in res.text and "set-cookie" not in res.headers
+
+
+def test_the_optout_refusals_are_pages_with_a_next_step(world, monkeypatch) -> None:
+    """A person opens the link from a mail. A 403, a 429, a 503 and a fault
+    of the handler each show a plain page with the same status, never JSON.
+    Mutation: drop ``error_page`` from ``OptoutSurface``. This test fails."""
+    from gateway import mail_optout
+
+    token = _optout_world(world, monkeypatch)
+    u = "A" * 43
+    _is_page(_submit(world, token, origin="https://evil.example"), 403, mail_optout.ERROR_TEXT)
+    # The fake tenant session has no execute, so the handler fails (a fault).
+    _is_page(world.client.post(f"/f/{token}/submit?u={u}"), 404, mail_optout.ERROR_TEXT)
+    for _ in range(9):
+        world.client.post(f"/f/{token}/submit?u={u}")
+    busy = world.client.post(f"/f/{token}/submit?u={u}")
+    _is_page(busy, 429, mail_optout.BUSY_TEXT)
+    assert int(busy.headers["retry-after"]) > 0
+    world.raw.down = True
+    _is_page(world.client.post(f"/f/{token}/submit?u={u}"), 503, mail_optout.ERROR_TEXT)
+    _is_page(world.client.get(f"/f/{token}?u={u}"), 503, mail_optout.ERROR_TEXT)
+
+
+def test_a_kind_with_no_error_page_keeps_its_json_bytes(world, monkeypatch) -> None:
+    """The page of the opt-out kind changes no byte of another kind."""
+    token = world.add(ORG_A, origins=("https://shop.example",))
+    res = _submit(world, token, origin="https://evil.example")
+    assert (res.status_code, res.content) == (403, b'{"error":"origin"}')
+    monkeypatch.setitem(public_door._SURFACES, KIND, _Handler(fail=True))
+    res = _submit(world, world.add(ORG_A))
+    assert (res.status_code, res.content) == (404, b'{"error":"not_found"}')
+    page = world.client.get(f"/f/{world.add(ORG_A)}")
+    assert (page.status_code, page.content) == (404, public_door.NOT_FOUND_PAGE)
+    world.raw.down = True
+    res = _submit(world, world.add(ORG_A))
+    assert (res.status_code, res.content) == (503, b'{"error":"unavailable"}')
+
+
+@pytest.mark.parametrize("u", [None, "", "abc", "A" * 42, "A" * 44, "A" * 42 + "!"])
+def test_a_cut_or_missing_u_shows_the_incomplete_page(world, monkeypatch, u) -> None:
+    """P1 of the review: the door never says "done" when it did nothing. A
+    bad shape needs no database, so the fake session is never used."""
+    from gateway import mail_optout
+
+    token = _optout_world(world, monkeypatch)
+    q = "" if u is None else f"?u={u}"
+    _is_page(world.client.get(f"/f/{token}{q}"), 200, mail_optout.INCOMPLETE_TEXT)
+    post = world.client.post(f"/f/{token}/submit{q}", content=b"x=1")
+    _is_page(post, 200, mail_optout.INCOMPLETE_TEXT)
+    assert mail_optout.DONE_TEXT not in post.text
+
+
+async def test_create_door_refuses_a_standing_kind() -> None:
+    class _Db:
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            raise AssertionError("no insert for a standing kind")
+
+    with pytest.raises(ValueError, match="standing"):
+        await public_door.create_door(_Db(), kind="mail_optout", ref_id=str(uuid.uuid4()))

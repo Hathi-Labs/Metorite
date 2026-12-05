@@ -22,8 +22,10 @@ each register a surface handler here.
    (``mail_optout``) skips this step (CRM-FORMS S13a, B7). An opt-out link
    in a sent mail must work when the forms and the door are off for the
    org. So the lookup of step 2 runs while ``PUBLIC_DOOR_ORGS`` is empty
-   too. Each forged token costs one indexed lookup, the cost that
-   ``acb_common.door_limiter`` already accepts.
+   too. With the list empty, each anonymous request of a good token shape
+   now costs one indexed database query, and B7 accepts that cost. The
+   limiter does not guard it, because the limiter counts only after the
+   lookup finds a live row.
 4. **The surface.** No handler for the kind of the row: the flat 404.
 5. **The Origin.** See "The Origin rule" below. A refusal is 403
    ``{"error":"origin"}``.
@@ -35,6 +37,13 @@ each register a surface handler here.
    :class:`DoorRequest`. The org of the row is bound for the time of the
    handler (``bind_tenant``), so ``current_tenant()`` names it. Any error in
    it: the flat 404, and a log line.
+
+**A page for a person.** A handler may have the method ``error_page(status,
+code, headers)``. Then the refusals of steps 5 to 7 (403, 429, 503 and the
+404 of a handler fault) give that page, with the same status and the same
+``Retry-After``. ``mail_optout`` has one, because a person opens its link
+from a mail and must not see raw JSON (CRM-FORMS S13a). A kind with no
+``error_page`` keeps the JSON bytes and the flat 404 below.
 
 **The flat 404.** Every failure of steps 2 to 4 and 7 gives the same status
 and the same bytes: an unknown token, a forged token, a closed row, an org
@@ -210,6 +219,8 @@ async def create_door(
     commits."""
     if not _KIND_RE.match(kind):
         raise ValueError("bad door kind")
+    if kind in STANDING_KINDS:
+        raise ValueError("a standing door opens through standing_door")
     token = mint_token()
     door_id = (await db.execute(text(_INSERT_SQL), {
         "kind": kind,
@@ -233,7 +244,7 @@ _CLOSE_SQL = (
 
 _ORIGINS_SQL = (
     "UPDATE public_doors SET allowed_origins = CAST(:origins AS text[]) "
-    "WHERE id = CAST(:id AS uuid) RETURNING id"
+    "WHERE id = CAST(:id AS uuid) AND kind <> 'mail_optout' RETURNING id"
 )
 
 
@@ -422,6 +433,10 @@ class SurfaceHandler(Protocol):
 
     async def submit(self, req: DoorRequest) -> Response: ...
 
+    # Optional: ``def error_page(self, status: int, code: str,
+    # headers: dict[str, str] | None) -> Response``. See "A page for a
+    # person" in the module docstring.
+
 
 _SURFACES: dict[str, SurfaceHandler] = {}
 
@@ -585,9 +600,16 @@ async def serve(request: Request, token: str, action: str) -> Response:
     if handler is None:
         return not_found(action)
 
+    page = getattr(handler, "error_page", None)
+
+    def refuse(status: int, code: str, headers: Mapping[str, str] | None = None) -> Response:
+        if page is None:
+            return not_found(action) if status == 404 else _error(status, code, headers)
+        return finish(page(status, code, dict(headers or {})))
+
     origin = request.headers.get("origin")
     if not origin_ok(origin, door.allowed_origins, own_origins(request)):
-        return _error(403, "origin")
+        return refuse(403, "origin")
 
     addr = door_limiter.address_hash(door.id, client_address(request))
     windows = door_limiter.SUBMIT_WINDOWS if action == SUBMIT else door_limiter.VIEW_WINDOWS
@@ -595,9 +617,9 @@ async def serve(request: Request, token: str, action: str) -> Response:
         verdict = await door_limiter.take(door.organization_id, door.id, action, addr, windows)
     except door_limiter.LimiterUnavailable as exc:
         _log.warning("public_door.limiter_unavailable", error=str(exc), kind=door.kind)
-        return _error(503, "unavailable")
+        return refuse(503, "unavailable")
     if not verdict.allowed:
-        return _error(429, "rate_limited", {"Retry-After": str(verdict.retry_after)})
+        return refuse(429, "rate_limited", {"Retry-After": str(verdict.retry_after)})
 
     bound = bind_tenant(door.organization_id)
     try:
@@ -613,7 +635,7 @@ async def serve(request: Request, token: str, action: str) -> Response:
     except Exception as exc:
         _log.warning("public_door.handler_failed", kind=door.kind, action=action,
                      error=type(exc).__name__)
-        return not_found(action)
+        return refuse(404, "not_found")
     finally:
         release_tenant(bound)
     return finish(resp)

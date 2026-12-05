@@ -166,8 +166,8 @@ async def mint_optout_link(db: Any, organization_id: str, address: str) -> tuple
 async def suppress_by_link(db: Any, organization_id: str, u: Any) -> bool:
     """The act of the opt-out door. Puts the address of link *u* on the list
     of the org. An unknown ``u`` or a bad shape changes nothing. Returns True
-    only when *u* names a link of the org. The door shows the same page in
-    each case, so the answer says nothing about ``u`` (no oracle)."""
+    only when *u* names a link of the org. The door shows the done page only
+    for True. ``u`` is 256 random bits, so a guesser learns nothing of use."""
     if not isinstance(u, str) or not U_RE.match(u):
         return False
     row = (await db.execute(text(_LINK_READ_SQL), {

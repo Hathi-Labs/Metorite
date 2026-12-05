@@ -209,8 +209,10 @@ def test_the_page_has_one_button_and_runs_nothing() -> None:
     assert page.headers["content-security-policy"].startswith("default-src 'none'")
     assert "form-action 'self'" in page.headers["content-security-policy"]
     assert page.headers["referrer-policy"] == "no-referrer"
-    bad = mail_optout.ask_page("/f/" + "T" * 43, '"><script>x</script>').body.decode()
-    assert "<script" not in bad and 'action="/f/' + "T" * 43 + '/submit"' in bad
+    for cut in ('"><script>x</script>', None, "", u[:-1]):
+        bad = mail_optout.ask_page("/f/" + "T" * 43, cut).body.decode()
+        assert "<script" not in bad and "<form" not in bad
+        assert mail_optout.INCOMPLETE_TEXT in bad, "a cut link shows the next step"
 
 
 # ── R8 ──────────────────────────────────────────────────────────────────────
@@ -334,11 +336,17 @@ class TestTheLink:
         assert (again.status_code, again.content) == (done.status_code, done.content)
         assert _rows(mail, a) == 1, "a second press adds no row"
 
-    async def test_every_u_gets_the_same_answer_and_only_a_known_one_acts(self, mail) -> None:
+    async def test_only_a_known_u_acts_and_claims_success(self, mail) -> None:
+        """Review P1. The done page shows only when the address is on the list
+        now. A cut, missing, unknown or other-org ``u`` shows the page "This
+        link is not complete" and writes nothing."""
+        from gateway import mail_optout
+
         a, b = mail.org_a, mail.org_b
         _url, token, u = await _mint(mail, a, "asha@shop.test")
         _url_b, token_b, u_b = await _mint(mail, b, "bo@other.test")
         known = await _form_post(mail, f"/f/{token}/submit?u={u}")
+        assert known.status_code == 200 and mail_optout.DONE_TEXT in known.text
         assert _rows(mail, a) == 1
         _exec(mail, "DELETE FROM mail_suppressions WHERE organization_id = CAST(:o AS uuid)", o=a)
         answers = {}
@@ -348,7 +356,10 @@ class TestTheLink:
                            ("other_org_u", f"/f/{token}/submit?u={u_b}")):
             res = await _form_post(mail, path)
             answers[name] = (res.status_code, res.content)
-        assert set(answers.values()) == {(known.status_code, known.content)}, answers
+        assert len(set(answers.values())) == 1, answers
+        status, content = next(iter(answers.values()))
+        assert status == 200 and mail_optout.INCOMPLETE_TEXT.encode() in content
+        assert mail_optout.DONE_TEXT.encode() not in content
         assert _rows(mail, a) == 0 and _rows(mail, b) == 0, "no unknown u writes a row"
 
         # A page read echoes only the u of the request in the action.
@@ -474,16 +485,23 @@ class TestTheRows:
 @_DB_GATE
 class TestTheStandingDoor:
 
-    async def test_a_rotate_and_a_close_never_touch_it(self, mail) -> None:
+    async def test_a_rotate_a_close_and_an_origin_write_never_touch_it(self, mail) -> None:
         from gateway import public_door
 
         a = mail.org_a
         _url, token, u = await _mint(mail, a, "asha@shop.test")
         door_id = str(_q(mail, "SELECT id FROM public_doors WHERE organization_id = CAST(:o AS uuid) "
                                "AND kind = 'mail_optout'", o=a)[0].id)
-        for act in (public_door.rotate_door, public_door.close_door):
+        for act in (public_door.rotate_door, public_door.close_door,
+                    lambda db, d: public_door.set_door_origins(db, d, ["https://evil.example"])):
             with pytest.raises(public_door.DoorMissing):
                 await _in_org(mail, a, lambda db, act=act: act(db, door_id))
+        row = _q(mail, "SELECT status, allowed_origins FROM public_doors WHERE id = CAST(:d AS uuid)",
+                 d=door_id)[0]
+        assert (row.status, list(row.allowed_origins)) == ("live", [])
+        with pytest.raises(ValueError, match="standing"):
+            await _in_org(mail, a, lambda db: public_door.create_door(
+                db, kind="mail_optout", ref_id=str(uuid.uuid4())))
         res = await _form_post(mail, f"/f/{token}/submit?u={u}")
         assert res.status_code == 200 and await _suppressed(mail, a, "asha@shop.test")
 

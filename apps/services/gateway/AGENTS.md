@@ -311,7 +311,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - `mail_suppression.py` is the ONE gate of every unattended or bulk send to an outside person. A member's own reply never calls it. Do not add a second list or a second check.
    - It keeps the SHA-256 of `mail-suppression:v1:<org>:<address>`, never the address (FX-70). The tables `mail_suppressions` and `mail_optout_links` have no `crm_` name and no member column. So the CRM start over and the purge of a member keep them. Only an org purge removes a row.
    - `mint_optout_link` gives `<forms base>/f/<token>?u=<u>`. The token is the standing `mail_optout` door of the org (`public_door.standing_door`, `ref_id` the org id). `u` is 256 random bits, and only its hash is kept.
-   - `mail_optout.py` is the surface of the kind. GET shows one button and changes nothing, because a scanner follows links. POST suppresses at once and ignores the body. Each `u`, known or not, gets the same page.
+   - `mail_optout.py` is the surface of the kind. GET shows one button and changes nothing, because a scanner follows links. POST suppresses at once and ignores the body. Only a known `u` gets the done page. A missing, cut or unknown `u` gets the page "This link is not complete". A refusal of the door gives the HTML `error_page` of the kind, never JSON.
    - 🔴 The kind is in `public_door.FLAG_EXEMPT_KINDS`. It reads no `PUBLIC_DOOR_ORGS` and no `CRM_FORMS_*` flag, so a link works when the forms are off. A rotate and a close never touch its door.
    - `routes/public_door.py` imports `mail_optout`, so each process that serves the door registers the kind.
    - Fences: `test_crm_suppression.py` (R8, and the static list of callers), `test_public_door.py`.
