@@ -208,6 +208,8 @@ _USED_BY_KINDS = ("app", "workflow", "skill")
 _USERS_STOP = "{parts} {verb} working."
 _USERS_NAMES = "These stop: {names}."
 _USERS_MORE = "{n} more that you cannot open."
+_USERS_SHOWN = 1200  # characters of names on one card, so card_body never cuts the list
+_USERS_MORE_LISTED = "and {n} more."
 _USERS_UNREAD = "The list of what uses this connection did not load."
 #: The row kinds that carry a connection name (``hasUsersList`` of the console).
 _USERS_LIST_KINDS = ("oauth", "mcp")
@@ -977,6 +979,10 @@ async def _users_rows(target: str) -> tuple[list[tuple[str, str]], dict[str, Any
         reply = await _users_reply(target)
     except _Refused:
         return [("users", _USERS_UNREAD)], {}
+    if reply.status == 403:
+        # The route checks the right before its flag, so a 403 may be the flag
+        # off for a member with no right. No list, and the card is as before.
+        return [], {}
     data = reply.data
     if not reply.ok or not isinstance(data, dict):
         return [("users", _USERS_UNREAD)], {}
@@ -991,13 +997,23 @@ async def _users_rows(target: str) -> tuple[list[tuple[str, str]], dict[str, Any
     rows = [("users", _USERS_STOP.format(parts=_join_and(parts), verb=verb))]
     items = [i for i in data.get("items") or () if isinstance(i, dict)
              and i.get("kind") in _USED_BY_KINDS and _text(i.get("name"))]
-    if items:
-        # A name is the text of a member, so it shows between « and ». It is
-        # long text, so a long list is cut and never blocks the card.
-        rows.append(("notes", _USERS_NAMES.format(
-            names=_join_and([_fence(i.get("name")) for i in items]))))
     more = sum(hidden.values())
-    if more:
+    if items:
+        # A name is the text of a member, so it shows between « and ». The tool
+        # trims the list to a fixed size, so the card body never cuts it. The
+        # count of what the member cannot open follows the names, as in the
+        # console.
+        names = [_fence(i.get("name")) for i in items]
+        shown = len(names)
+        while shown > 1 and len(", ".join(names[:shown])) > _USERS_SHOWN:
+            shown -= 1
+        listed = _join_and(names[:shown]) if shown == len(names) else (
+            f"{', '.join(names[:shown])} {_USERS_MORE_LISTED.format(n=len(names) - shown)}")
+        line = _USERS_NAMES.format(names=listed)
+        if more:
+            line = f"{line} {_USERS_MORE.format(n=more)}"
+        rows.append(("notes", line))
+    elif more:
         rows.append(("hidden", _USERS_MORE.format(n=more)))
     block, said = _frame("CONNECTION USERS",
                          [{"kind": _text(i.get("kind")), "name": _text(i.get("name"))}
