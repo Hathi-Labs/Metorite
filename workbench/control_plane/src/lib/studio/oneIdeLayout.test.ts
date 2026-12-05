@@ -7,14 +7,21 @@
  *   follow, close falls back to App" turns red.
  * Mutation 3: show the Problems line at 0. "problems line only when count > 0" turns red.
  * Mutation 4: register the key listener in the bubble phase. "listens in the capture phase" turns red.
+ * Mutation 5: drop the contenteditable return in `installFoldKey`. "leaves Ctrl+B to a rich text field" turns red.
+ * Mutation 6: append the new path on a rename, or keep the tab of a deleted file. "a rename keeps the
+ *   place" or "a delete closes the tab" turns red.
+ * Mutation 7: give no Files tab in `openFilesView`. "the Files branch opens the Files tab" turns red.
+ * Mutation 8: copy the Mac rule into the IDE. "shares the Mac rule" turns red.
  */
 import { describe, expect, it } from "vitest";
 
 import {
-  APP_TAB, closeFile, fileTabId, initialTabs, isFoldKey, keepFiles, openFile, problemsLineShown, problemsLineText,
-  readFilesOpen, showTab, tabFile, tabList, writeFilesOpen,
+  APP_TAB, closeFile, closeTab, FILES_VIEW, fileTabId, followSelected, initialTabs, isFoldKey, keepFiles, openFile,
+  openFilesView, problemsLineShown, problemsLineText, readFilesOpen, showTab, tabFile, tabList, writeFilesOpen,
 } from "./oneIdeLayout";
-import { installFoldKey } from "./useIdeFoldKey";
+import { foldKeyLabel, installFoldKey } from "./useIdeFoldKey";
+import { isMacPlatform } from "@/lib/keyboard";
+import { readFileSync } from "node:fs";
 import { bindChatScope, chatKey, chatScope } from "@/lib/sessions";
 
 function store() {
@@ -98,6 +105,42 @@ describe("the Files fold", () => {
     target.dispatchEvent(key({ ctrlKey: true }));
     expect(n).toBe(1);
   });
+
+  it("leaves Ctrl+B to a rich text field, and still folds in a textarea such as Monaco", () => {
+    // A rich text field: Ctrl+B is bold there, so the fold does not run and the default stays.
+    const rich = Object.assign(new EventTarget(), { isContentEditable: true });
+    let n = 0;
+    installFoldKey(rich, () => { n += 1; });
+    const bold = key({ ctrlKey: true });
+    rich.dispatchEvent(bold);
+    expect(n).toBe(0);
+    expect(bold.defaultPrevented).toBe(false);
+    // A textarea (the input of Monaco) and a plain input fold.
+    for (const tagName of ["TEXTAREA", "INPUT"]) {
+      const field = Object.assign(new EventTarget(), { tagName, isContentEditable: false });
+      let m = 0;
+      installFoldKey(field, () => { m += 1; });
+      const ev = key({ metaKey: true });
+      field.dispatchEvent(ev);
+      expect(m).toBe(1);
+      expect(ev.defaultPrevented).toBe(true);
+    }
+  });
+
+  it("shares the Mac rule of the sidebar fold for the rail words", () => {
+    expect(isMacPlatform({ platform: "MacIntel" })).toBe(true);
+    expect(isMacPlatform({ platform: "iPhone" })).toBe(true);
+    expect(isMacPlatform({ platform: "Win32" })).toBe(false);
+    expect(isMacPlatform(undefined)).toBe(false);
+    expect(foldKeyLabel(true)).toBe("⌘B");
+    expect(foldKeyLabel(false)).toBe("Ctrl+B");
+    // One copy of the rule: the sidebar fold and the IDE hook both import it.
+    const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+    expect(src("../../components/SidebarFold.tsx")).toContain("const FOLD_KEYS = isMacPlatform() ?");
+    const hook = src("./useIdeFoldKey.ts");
+    expect(hook).toContain("useSyncExternalStore(noSubscribe, () => isMacPlatform(), () => false)");
+    expect(hook).not.toMatch(/navigator\.platform/);
+  });
 });
 
 describe("the tabs", () => {
@@ -130,6 +173,55 @@ describe("the tabs", () => {
     s = keepFiles(s, ["b.ts"]);
     expect(s).toEqual({ files: [], active: APP_TAB });
     expect(tabFile(APP_TAB)).toBeNull();
+  });
+
+  it("a new file opens its tab in front (add)", () => {
+    let s = openFile(initialTabs(), "a.ts");
+    s = followSelected(s, "a.ts", "b.ts", ["a.ts", "b.ts"]);
+    expect(s.files).toEqual(["a.ts", "b.ts"]);
+    expect(s.active).toBe(fileTabId("b.ts"));
+    // From the Files tab, with no file picked, the first file opens its tab.
+    let v = openFilesView(initialTabs());
+    v = followSelected(v, null, "screens/A.tsx", ["screens/A.tsx"]);
+    expect(v.files).toEqual(["screens/A.tsx"]);
+    expect(v.active).toBe(fileTabId("screens/A.tsx"));
+    // The same pick changes nothing.
+    expect(followSelected(s, "b.ts", "b.ts", ["a.ts", "b.ts"])).toBe(s);
+  });
+
+  it("a rename keeps the place of the tab, and the tab stays in front", () => {
+    let s = openFile(openFile(openFile(initialTabs(), "a.ts"), "b.ts"), "c.ts");
+    s = showTab(s, fileTabId("b.ts"));
+    s = followSelected(s, "b.ts", "lib/b2.ts", ["a.ts", "lib/b2.ts", "c.ts"]);
+    expect(s.files).toEqual(["a.ts", "lib/b2.ts", "c.ts"]);
+    expect(s.active).toBe(fileTabId("lib/b2.ts"));
+    expect(tabList(s).map((t) => t.label)).toEqual(["App", "a.ts", "b2.ts", "c.ts"]);
+  });
+
+  it("a delete closes the tab, and the App comes to the front", () => {
+    let s = openFile(openFile(initialTabs(), "a.ts"), "b.ts");
+    s = followSelected(s, "b.ts", null, ["a.ts"]);
+    expect(s.files).toEqual(["a.ts"]);
+    expect(s.active).toBe(APP_TAB);
+    // A pick that goes to none while the file stays (the Files tab opens) keeps every tab.
+    const t = openFile(initialTabs(), "a.ts");
+    expect(followSelected(t, "a.ts", null, ["a.ts"])).toBe(t);
+  });
+
+  it("the Files branch opens the Files tab, and its close gives the App", () => {
+    let s = openFilesView(initialTabs());
+    expect(s.active).toBe(FILES_VIEW);
+    expect(tabList(s).map((t) => t.label)).toEqual(["App", "Files"]);
+    expect(showTab(s, FILES_VIEW).active).toBe(FILES_VIEW);
+    // No Files tab: its id is unknown, so the App comes to the front.
+    expect(showTab(initialTabs(), FILES_VIEW).active).toBe(APP_TAB);
+    s = openFile(s, "a.ts");
+    expect(tabList(s).map((t) => t.id)).toEqual([APP_TAB, FILES_VIEW, fileTabId("a.ts")]);
+    expect(closeTab(s, FILES_VIEW).active).toBe(fileTabId("a.ts"));
+    s = closeTab(showTab(s, FILES_VIEW), FILES_VIEW);
+    expect(s.active).toBe(APP_TAB);
+    expect(tabList(s).map((t) => t.id)).toEqual([APP_TAB, fileTabId("a.ts")]);
+    expect(closeTab(s, fileTabId("a.ts")).files).toEqual([]);
   });
 });
 

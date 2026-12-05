@@ -24,8 +24,7 @@ import {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import CodeEditor from "@/components/CodeEditor";
-import FileTree from "@/components/code/FileTree";
-import { buildFileTree } from "@/lib/code/fileTree";
+import { buildFileTree, type FileTreeDir as CodeFileTreeDir } from "@/lib/code/fileTree";
 import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import UnsavedMark from "@/components/UnsavedMark";
 import AgentChat from "@/components/AgentChat";
@@ -201,7 +200,97 @@ function isBuildBasedApp(manifest: Record<string, unknown> | undefined): boolean
   return manifestEntry(manifest).startsWith("dist/");
 }
 
+/** One directory level of the Advanced view's file tree (`lib/code/fileTree.ts`). */
+type FileTreeDir = CodeFileTreeDir<AppFile>;
+
 const ADVANCED_VIEW_STORAGE_KEY = "cc-app-workshop-advanced-view";
+
+/** Recursive file-tree render for the Advanced Code view. Renders `dir`'s
+ * subdirectories (collapsible) then its own files, alphabetically within
+ * each group — matches a conventional IDE explorer's ordering. */
+function FileTreeView({
+  dir,
+  pathPrefix,
+  selectedPath,
+  onSelect,
+  onDelete,
+  collapsedDirs,
+  onToggleDir,
+}: {
+  dir: FileTreeDir;
+  pathPrefix: string;
+  selectedPath: string | null;
+  onSelect: (path: string) => void;
+  onDelete: (path: string) => void;
+  collapsedDirs: Set<string>;
+  onToggleDir: (path: string) => void;
+}) {
+  const dirNames = Array.from(dir.dirs.keys()).sort();
+  const sortedFiles = [...dir.files].sort((a, b) => a.path.localeCompare(b.path));
+  return (
+    <>
+      {dirNames.map((name) => {
+        const childPath = pathPrefix ? `${pathPrefix}/${name}` : name;
+        const collapsed = collapsedDirs.has(childPath);
+        const child = dir.dirs.get(name)!;
+        return (
+          <div key={childPath}>
+            <button
+              onClick={() => onToggleDir(childPath)}
+              className="w-full flex items-center gap-1.5 px-2 py-1 rounded-lg text-left font-mono text-[11.5px] text-muted-foreground hover:bg-secondary tech-transition"
+            >
+              {collapsed ? (
+                <Icon name="Folder" className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Icon name="FolderOpen" className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate">{name}</span>
+            </button>
+            {!collapsed && (
+              <div className="pl-3.5">
+                <FileTreeView
+                  dir={child}
+                  pathPrefix={childPath}
+                  selectedPath={selectedPath}
+                  onSelect={onSelect}
+                  onDelete={onDelete}
+                  collapsedDirs={collapsedDirs}
+                  onToggleDir={onToggleDir}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {sortedFiles.map((f) => (
+        <div
+          key={f.path}
+          className={`group flex items-center gap-1 rounded-lg tech-transition ${
+            selectedPath === f.path
+              ? "bg-primary/10 text-foreground"
+              : "text-muted-foreground hover:bg-secondary"
+          }`}
+        >
+          <button
+            onClick={() => onSelect(f.path)}
+            title={`${f.path} · ${formatBytes(f.size)}`}
+            className="flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 text-left font-mono text-[11.5px]"
+          >
+            <Icon name="FileCode" className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{f.path.split("/").pop()}</span>
+          </button>
+          <button
+            onClick={() => onDelete(f.path)}
+            title={`Delete ${f.path}`}
+            className="p-1 mr-1 rounded reveal-on-hover hover:text-destructive tech-transition shrink-0"
+          >
+            <Icon name="Trash2" className="w-3 h-3" />
+          </button>
+        </div>
+      ))}
+    </>
+  );
+}
 
 // ─── Test scenarios (RFC §4.9) — plain-English descriptions for the Tests
 // panel and the "✦ Fix with AI" seed message. Terse by design: only failing
@@ -1857,9 +1946,9 @@ function Workshop({ slug }: { slug: string }) {
                     No files yet.
                   </p>
                 ) : (
-                  <FileTree
+                  <FileTreeView
                     dir={fileTree}
-                    fileTitle={(f) => `${f.path} · ${formatBytes(f.size)}`}
+                    pathPrefix=""
                     selectedPath={selectedPath}
                     onSelect={selectFile}
                     onDelete={setDeletePath}
@@ -1883,9 +1972,9 @@ function Workshop({ slug }: { slug: string }) {
                                 No files yet.
                               </p>
                             ) : (
-                              <FileTree
+                              <FileTreeView
                                 dir={fileTree}
-                                fileTitle={(f) => `${f.path} · ${formatBytes(f.size)}`}
+                                pathPrefix=""
                                 selectedPath={selectedPath}
                                 onSelect={(p) => {
                                   selectFile(p);

@@ -27,13 +27,14 @@
  * because the dock is the shell's one seam (D89).
  *
  * ONE-1a (dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE`): the one IDE. The Explorer is on the left, and
- * Ctrl+B or the rail button folds it, kept per member. The middle has an App tab (the Preview) and one
- * tab for each open file (the Files editor). Data, Views, Pages and Code leave. A Problems line shows
- * only when a problem exists, and it opens the panel. `oneIdeLayout.ts` holds each rule. Flag off,
- * the page is as before.
+ * Ctrl+B or the rail button folds it, kept per member. The middle has an App tab (the Preview), a
+ * Files tab when the member clicks the Files branch, and one tab for each open file (the Files editor).
+ * Data, Views, Pages and Code leave. A Problems line shows only when a problem exists, and it opens
+ * the panel. `oneIdeLayout.ts` holds each rule. Flag off, the page is as before.
  *
- * The shell is ONE seam (D89). The page mounts no chat, no palette, no bell and no key
- * handler. It publishes facts with `useAssistantFacts` and asks the shell to open its dock.
+ * The shell is ONE seam (D89). The page mounts no chat, no palette and no bell. Its one key
+ * handler is `useIdeFoldKey` (ONE-1a, flag on only), a local key of this page that never reads K.
+ * It publishes facts with `useAssistantFacts` and asks the shell to open its dock.
  * It is no pane, so `nav.ts` does not list it, and the access gate of `/studio` covers it.
  * An org outside `STUDIO_ORGS` gets 404 from the gateway, and the page shows "not on".
  */
@@ -67,8 +68,9 @@ import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
-import { APP_TAB, closeFile, initialTabs, keepFiles, openFile, problemsLineShown, problemsLineText, readFilesOpen, showTab, tabFile, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
-import { useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
+import { APP_TAB, closeTab, FILES_VIEW, followSelected, initialTabs, keepFiles, openFile, openFilesView, problemsLineShown, problemsLineText, readFilesOpen, showTab, tabFile, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
+import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
+import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import { buildHref, draftHash, type PackageDraft } from "@/lib/studio/packageDraft";
 import { previewHref } from "@/lib/studio/packagePreview";
 
@@ -152,8 +154,15 @@ function Ide({ pkg }: { pkg: string }) {
   const filePaths = useMemo(() => sortedPaths(files.files), [files.files]);
   const ideTabs = files.branch ? keepFiles(ideTabsPick, filePaths) : initialTabs();
   const ideFile = tabFile(ideTabs.active);
+  // ONE-1a: the tabs follow the file actions of the Files tab (add, rename, delete), in this render.
+  const picked = files.state.selected;
+  const [seenPick, setSeenPick] = useState(picked);
+  if (ONE_IDE && picked !== seenPick) {
+    setSeenPick(picked);
+    setIdeTabs((s) => followSelected(s, seenPick, picked, filePaths));
+  }
   // The tab of the Files branch leaves with the branch (a cleared draft of a member with no code right).
-  const tab = ONE_IDE ? (ideFile !== null ? "files" : "preview") : tabPick === "files" && !files.branch ? "preview" : tabPick;
+  const tab = ONE_IDE ? (ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") : tabPick === "files" && !files.branch ? "preview" : tabPick;
   const reportPending = useCallback((d: 1 | -1) => setPendingText((n) => Math.max(0, n + d)), []);
   const [phoneTab, setPhoneTab] = useState<string>("editor");
   const [explorerOpen, setExplorerOpen] = useState(true);
@@ -162,6 +171,7 @@ function Ide({ pkg }: { pkg: string }) {
   const filesOpen = filesPick ?? (ONE_IDE ? readFilesOpen() : true);
   const toggleFiles = () => { const next = !filesOpen; setFilesPick(next); writeFilesOpen(next); };
   useIdeFoldKey(ONE_IDE && !isMobile, toggleFiles);
+  const foldKey = useFoldKeyLabel();
   // ONE-1a: the panel waits behind its one line until the member opens it.
   const [problemsOpen, setProblemsOpen] = useState(!ONE_IDE);
   const [phoneProblemsOpen, setPhoneProblemsOpen] = useState(true);
@@ -274,8 +284,10 @@ function Ide({ pkg }: { pkg: string }) {
   const setObject = (name: string) => router.replace(buildHref(pkg, name));
   const pick = (p: { object: string | null; tab: OutlineTab | null; reveal?: Reveal; page?: string; file?: string }) => {
     if (ONE_IDE) {
-      // A file opens its tab. Each other part shows in the App.
+      // A file opens its tab. The Files branch opens the Files tab, so a draft with no files gets Add file.
+      // Each other part shows in the App.
       if (p.file) { files.select(p.file); setIdeTabs((s) => openFile(s, p.file as string)); }
+      else if (p.tab === "files") { files.select(null); setIdeTabs(openFilesView); }
       else { if (p.object) setObject(p.object); setIdeTabs((s) => showTab(s, APP_TAB)); }
       if (isMobile) setPhoneTab("editor");
       return;
@@ -323,7 +335,7 @@ function Ide({ pkg }: { pkg: string }) {
       {tab === "data" ? <DataTab manifest={manifest} object={object} onObject={setObject} onChange={editor.edit} live={liveRows} locked={locked} /> : null}
       {tab === "views" ? <ViewsTab manifest={manifest} onChange={editor.edit} locked={locked} /> : null}
       {APP_FRAME && tab === "pages" ? <PagesTab manifest={manifest} onChange={editor.edit} locked={locked} focusPage={focusPage} /> : null}
-      {tab === "files" && files.branch ? <FilesTab draft={files} /> : null}
+      {tab === "files" && files.branch ? <FilesTab draft={files} languageOf={ONE_IDE ? monacoLanguage : undefined} /> : null}
       {tab === "code" ? <CodeTab manifest={manifest} text={editor.codeText} editorKey={editor.codeKey} readOnly={editor.state.saving || change.undoing} fault={editor.state.fault} reveal={reveal}
         onText={editor.typeCode} onSave={editor.save} /> : null}
     </div>
@@ -336,10 +348,10 @@ function Ide({ pkg }: { pkg: string }) {
       {ONE_IDE ? (
         <div className="flex items-end gap-1 pr-2">
           <Tabs tabs={tabList(ideTabs)} activeTab={ideTabs.active} variant="underline" chrome="inline" className="min-w-0 flex-1 px-2 pt-1"
-            onTabChange={(id) => { const f = tabFile(id); if (f !== null) files.select(f); setIdeTabs((s) => showTab(s, id)); }} />
-          {ideFile !== null ? (
-            <Button variant="ghost" size="icon-xs" icon="X" aria-label={`Close ${ideFile}`} title={`Close ${ideFile}`}
-              onClick={() => setIdeTabs((s) => closeFile(s, ideFile))} />
+            onTabChange={(id) => { const f = tabFile(id); if (f !== null || id === FILES_VIEW) files.select(f); setIdeTabs((s) => showTab(s, id)); }} />
+          {ideTabs.active !== APP_TAB ? (
+            <Button variant="ghost" size="icon-xs" icon="X" aria-label={`Close ${ideFile ?? "Files"}`} title={`Close ${ideFile ?? "Files"}`}
+              onClick={() => { const id = ideTabs.active; setIdeTabs((s) => closeTab(s, id)); }} />
           ) : null}
         </div>
       ) : (
@@ -362,12 +374,10 @@ function Ide({ pkg }: { pkg: string }) {
   );
 
   // ONE-1a: one line when a problem or a missing connection exists, or the connections read failed.
-  // The line opens the panel, and the panel closes back to the line.
+  // The line opens the panel, and the panel closes back to the line. Flag off, the panel always shows.
   const problemCount = (phoneProblemsCount(problems.length, conns.data) ?? 0) + (panel.failure ? 1 : 0);
-  const oneProblems = !problemsLineShown(problemCount) ? null : problemsOpen ? (
-    <ProblemsPanel problems={problems} open onToggle={() => setProblemsOpen(false)}
-      connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} />
-  ) : (
+  const panelShown = !ONE_IDE || (problemsLineShown(problemCount) && problemsOpen);
+  const oneLine = !ONE_IDE || !problemsLineShown(problemCount) || problemsOpen ? null : (
     <div className="border-t border-border px-2 py-1" data-problems-line>
       <Button variant="ghost" size="sm" icon="CircleAlert" aria-expanded={false} onClick={() => setProblemsOpen(true)}>
         {problemsLineText(problemCount)}
@@ -396,7 +406,7 @@ function Ide({ pkg }: { pkg: string }) {
   return (
     <Frame title={draft.name} actions={actions}
       rail={ONE_IDE
-        ? { open: filesOpen, onToggle: toggleFiles, noun: "the explorer (Ctrl+B)" }
+        ? { open: filesOpen, onToggle: toggleFiles, noun: `the explorer (${foldKey})` }
         : { open: explorerOpen, onToggle: () => setExplorerOpen((o) => !o), noun: "the explorer" }}>
       <div className="flex min-h-0 min-w-0 flex-1">
         {(ONE_IDE ? filesOpen : explorerOpen) ? (
@@ -406,10 +416,11 @@ function Ide({ pkg }: { pkg: string }) {
         ) : null}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {editorPane}
-          {ONE_IDE ? oneProblems : (
+          {oneLine}
+          {panelShown ? (
             <ProblemsPanel problems={problems} open={problemsOpen} onToggle={() => setProblemsOpen((o) => !o)}
               connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} />
-          )}
+          ) : null}
         </div>
       </div>
       {dialog}

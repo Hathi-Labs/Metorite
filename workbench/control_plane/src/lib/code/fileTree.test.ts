@@ -2,11 +2,10 @@
  * ONE-1a fence: the file tree that the Workshop draws, lifted out of its page.
  *
  * Mutation 1: push each file at the root. "groups by path segments" turns red.
- * Mutation 2: drop the sort in `treeLevel`. "orders folders then files" turns red.
  */
 import { describe, expect, it } from "vitest";
 
-import { buildFileTree, treeLevel } from "./fileTree";
+import { buildFileTree } from "./fileTree";
 
 describe("buildFileTree", () => {
   it("groups by path segments, to any depth", () => {
@@ -29,11 +28,3 @@ describe("buildFileTree", () => {
   });
 });
 
-describe("treeLevel", () => {
-  it("orders folders then files, each A to Z", () => {
-    const tree = buildFileTree([{ path: "z.ts" }, { path: "b/x.ts" }, { path: "a.ts" }, { path: "a/y.ts" }]);
-    const level = treeLevel(tree);
-    expect(level.dirs).toEqual(["a", "b"]);
-    expect(level.files.map((f) => f.path)).toEqual(["a.ts", "z.ts"]);
-  });
-});

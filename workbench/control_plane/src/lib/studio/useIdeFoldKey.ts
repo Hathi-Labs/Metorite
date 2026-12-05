@@ -6,11 +6,14 @@
  *
  * The listener is on the window in the CAPTURE phase. So it runs before the focused element, and a
  * focused Monaco editor that stops the key cannot hide it. It stops the default action of the browser
- * (a bookmarks pane in some browsers). The page fence forbids a key handler in the page and its
- * parts, so the one listener of the page is here, with its own test.
+ * (a bookmarks pane in some browsers). In a rich text field (`contenteditable`) Ctrl+B is bold, so
+ * the listener leaves the key to that field. An input, a textarea and Monaco still fold. The page
+ * fence forbids a key handler in the page and its parts, so the one listener of the page is here,
+ * with its own test.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
+import { isMacPlatform } from "@/lib/keyboard";
 import { isFoldKey } from "@/lib/studio/oneIdeLayout";
 
 /**
@@ -21,6 +24,7 @@ export function installFoldKey(target: EventTarget, onToggle: () => void): () =>
   const onKey = (ev: Event) => {
     const e = ev as KeyboardEvent;
     if (e.repeat || !isFoldKey(e)) return;
+    if ((e.target as { isContentEditable?: boolean } | null)?.isContentEditable === true) return;
     e.preventDefault();
     onToggle();
   };
@@ -36,4 +40,19 @@ export function useIdeFoldKey(enabled: boolean, onToggle: () => void): void {
     if (!enabled) return;
     return installFoldKey(window, () => latest.current());
   }, [enabled]);
+}
+
+/**
+ * The words of the fold key, for the rail label: "⌘B" on a Mac, else "Ctrl+B". The rule is
+ * `isMacPlatform`, which `SidebarFold.tsx` also uses. The server snapshot says "Ctrl+B", so the page
+ * hydrates with no mismatch, and then React reads the platform of the browser.
+ */
+export function foldKeyLabel(mac: boolean): string {
+  return mac ? "⌘B" : "Ctrl+B";
+}
+
+const noSubscribe = () => () => undefined;
+
+export function useFoldKeyLabel(): string {
+  return foldKeyLabel(useSyncExternalStore(noSubscribe, () => isMacPlatform(), () => false));
 }
