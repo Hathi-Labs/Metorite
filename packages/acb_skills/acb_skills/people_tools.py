@@ -272,8 +272,10 @@ _SHARED_ROOM = "A shared room cannot use the people tools. Ask in your own chat.
 #: Task 5249: a read acts as the VERIFIED member of the member's own chat.
 _READ_NO_VERIFIED = ("This run has no verified member, so the people tools cannot read "
                      "here. Nothing was read.")
-_READ_NOT_SOLO = ("Other people can read this chat, so the people tools do not read here. "
-                  "Ask in your own chat. Nothing was read.")
+#: It also answers an unattended run (a headless goal, solo_room=False), so it
+#: names both cases (review round 2 of task 5249).
+_READ_NOT_SOLO = ("The people tools read only in your own chat, and this run is not one: "
+                  "other people can read it, or no person is present. Nothing was read.")
 _BAD_ID = ("person_id is me, or the id of one person as the directory shows it. "
            "Nothing was read.")
 _BAD_FILTER = ("Each filter is one line of at most {n} characters. Nothing was read.")
