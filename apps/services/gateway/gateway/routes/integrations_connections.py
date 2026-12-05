@@ -317,6 +317,19 @@ def _registry_label(provider: str) -> str:
     return provider.replace("_", " ").title()
 
 
+def _api_scope_missing(conn: store.Connection) -> bool:
+    """True for a connected ``api:`` row of a T1 template whose consent lacks
+    the scope of an op (API-10c). The row then reads ``needs_reconnect``, as
+    in the status route of API-2, so the console offers "Connect again".
+    ``connect.missing_scopes`` is the one rule."""
+    if conn.status != store.STATUS_CONNECTED or not conn.provider.startswith("api:"):
+        return False
+    from gateway.connections.api import connect
+
+    template = _api_templates().template(conn.provider[len("api:"):])
+    return template is not None and bool(connect.missing_scopes(template, conn.scopes))
+
+
 def _registry_row(conn: store.Connection, user: UserContext) -> Row:
     """A row of the registry table. The Zoho CRM row is the first."""
     app = _app_of(conn.owning_app)
@@ -338,8 +351,11 @@ def _registry_row(conn: store.Connection, user: UserContext) -> Row:
         # CRM-X0: `needs_reset` is the CRM's own state. The console has one
         # word for "an admin must act in the app". Its link opens the CRM,
         # and the CRM's banner leads to the setup hub and the start over.
+        # API-10c: an API row whose consent lacks the scope of an op reads
+        # ``needs_reconnect`` too.
         status=(
-            store.STATUS_NEEDS_RECONNECT if conn.status == store.STATUS_NEEDS_RESET
+            store.STATUS_NEEDS_RECONNECT
+            if conn.status == store.STATUS_NEEDS_RESET or _api_scope_missing(conn)
             else conn.status
         ),
         last_sync_at=_iso(conn.last_sync_at),
