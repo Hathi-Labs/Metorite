@@ -1444,7 +1444,7 @@ async def save_draft_tree(
                     folder.pop(path, None)
                 else:
                     folder[path] = body
-            manifest, files, problems = join_folder(folder, complete=complete)
+            manifest, files, problems = join_folder(folder, finish=complete)
             if problems or manifest is None:
                 raise _folder_refused(problems)
             try:

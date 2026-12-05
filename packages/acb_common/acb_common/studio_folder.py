@@ -620,7 +620,7 @@ def _assemble(folder: Mapping[str, Any]) -> _Joined:
 
 
 def join_folder(folder: Mapping[str, str], *,
-                complete: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+                finish: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
                 held: Collection[tuple[str, str, str]] | None = None,
                 ) -> tuple[dict[str, Any] | None, dict[str, str], list[dict[str, Any]]]:
     """Join the folder *folder* (folder path to text) into one manifest and
@@ -633,7 +633,7 @@ def join_folder(folder: Mapping[str, str], *,
     of the folder itself names the JSON path in its file. The manifest is
     None when a part cannot be read.
 
-    *complete* runs on the joined manifest before the validator, as the
+    *finish* runs on the joined manifest before the validator, as the
     route of ``PUT /draft`` runs ``complete_record_actions`` before its save.
     *held* is the held targets of A2 (REL-R4a). None takes the targets of
     the joined manifest, so a dotted target passes here, as at the start of
@@ -643,7 +643,7 @@ def join_folder(folder: Mapping[str, str], *,
     joined = _assemble(folder)
     if joined.manifest is None or joined.problems:
         return joined.manifest, joined.files, joined.problems
-    manifest = joined.manifest if complete is None else complete(joined.manifest)
+    manifest = joined.manifest if finish is None else finish(joined.manifest)
     errors = validate_manifest(manifest, held=held_targets(manifest) if held is None else held)
     return manifest, joined.files, _placed(folder, joined, errors, manifest)
 
@@ -656,7 +656,7 @@ def place_errors(folder: Mapping[str, str], errors: Iterable[Any],
     file path), and the route places those refusals with this call. A
     refusal at ``$.files`` names no file and no line. *manifest* is the
     manifest that the store got, for an item that the join did not read,
-    such as a record action that ``complete`` added."""
+    such as a record action that ``finish`` added."""
     return _placed(folder, _assemble(folder), errors, manifest)
 
 
@@ -716,7 +716,7 @@ def _skill_md_holds(folder: Mapping[str, Any], key: str) -> bool:
 def _added_place(folder: Mapping[str, Any], kind: str, index: int,
                  manifest: Mapping[str, Any] | None) -> tuple[str, list[str | int]]:
     """The place of an item that the join did not read, such as a record action
-    that ``complete`` added: the list in the file of its owner (rule 2)."""
+    that ``finish`` added: the list in the file of its owner (rule 2)."""
     items = manifest.get(kind) if isinstance(manifest, Mapping) else None
     item = items[index] if isinstance(items, list) and 0 <= index < len(items) else None
     if kind in _OBJECT_LISTS:
