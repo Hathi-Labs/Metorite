@@ -417,6 +417,7 @@ _NONE_FIELDS = {
     "LinesDef.fields", "LinesDef.max",
     "ViewDef.steps", "StepDef.title", "StepDef.fields",
     "RowActionDef.label", "RowActionDef.args", "RowActionDef.confirm", "RowActionDef.fixed",
+    "RowActionDef.subject", "RowActionDef.confirm_text",
     "PageDef.id", "PageDef.title", "PageDef.cols", "PageDef.tabs", "PageDef.cells",
     "PageDef.side", "PageDef.layout", "PageDef.regions", "PageDef.header", "PageDef.sections",
     "HeaderDef.text", "HeaderDef.count", "HeaderCount.object", "HeaderCount.label",

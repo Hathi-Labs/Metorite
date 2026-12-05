@@ -359,3 +359,32 @@ describe("statBlock target (STU-LOOK-2b)", () => {
     expect(statBlock(src, "T").props.data).not.toHaveProperty("target");
   });
 });
+
+/**
+ * STU-LY-7c-2: the group of each mark. Mutation: give `drawn` the groups of the aggregate in place of the drawn ones.
+ * "follows the cap and the Other mark" turns red.
+ */
+describe("the drawn groups of a chart", () => {
+  it("one for each label, in the order of the spec, with null for the Other mark", () => {
+    const built = chartFromAggregate("bar", parseAggregate(BY_STATUS));
+    expect(built.ok && built.drawn?.map((g) => g?.key)).toEqual(["open", "won", "lost", null]);
+    expect(built.ok && built.drawn?.[3]).not.toBeNull();
+    const other = parseAggregate(wire([group("open", 12, 12, 0, "1")], { other: group(null, 9, 9, 0, "1"), folded: 51 }));
+    const withOther = chartFromAggregate("donut", other);
+    expect(withOther.ok && (withOther.spec.labels as string[])).toEqual(["open", "Other"]);
+    expect(withOther.ok && withOther.drawn).toEqual([other!.groups[0], null]);
+  });
+  it("follows the cap and the Other mark", () => {
+    const many = parseAggregate(wire(Array.from({ length: 12 }, (_, i) => group(`s${i}`, i + 1, i + 1, 0, "1")),
+      { other: group(null, 1, 1, 0, "1"), folded: 3 }));
+    const built = chartFromAggregate("radar", many);
+    expect(built.ok && built.drawn?.length).toBe((built.ok && (built.spec.axes as string[]).length) || -1);
+    expect(built.ok && built.drawn?.at(-1)).toBeNull();
+  });
+  it("a calendar and a gantt follow their own list of days and rows", () => {
+    const cal = chartFromAggregate("calendar", parseAggregate(wire([group("2026-11-01", 1, 1, 0, "1"), group(null, 2, 2, 0, null)])));
+    expect(cal.ok && cal.drawn?.map((g) => g?.key)).toEqual(["2026-11-01"]);
+    const gantt = chartFromAggregate("gantt", parseAggregate(BY_MONTH));
+    expect(gantt.ok && gantt.drawn?.map((g) => g?.key)).toEqual(["2026-09", "2026-10", "2026-11"]);
+  });
+});
