@@ -1832,7 +1832,7 @@ of another kind gets no `attention` value, and it draws as today.
   that is `disconnected` or `needs_reconnect` has "Connect again", on the row
   and in the sheet. A member without `integrations:manage` reads "Ask an admin
   to connect it again." The toast of a disconnect has Undo, which starts the
-  sign-in again (`lib/apiConnect.ts` line 140, `ConnectionsView.tsx` line 189).
+  sign-in again (`lib/apiConnect.ts` line 140, `ConnectionsView.tsx` line 280).
 - **PR 3799 is open and not merged** (2026-12-05). It puts "Connect by API" and
   "Connect again" on the card of the API connections view.
 - The chat gives a `reconnect` line to a row that is not usable
@@ -1853,25 +1853,50 @@ of another kind gets no `attention` value, and it draws as today.
 | `more_access` | `missing_scope`, `new_operations` | Give more access (a consent) | Card, Connected row, side panel, dialog, chat, bell |
 | `disconnected` | `disconnected` | Connect again | Card, Connected row, side panel, dialog |
 
+**A row with status `error`.** It reads `attention` `reconnect`, so it never
+reads as usable.
+
+| The row | Reason code | The act |
+|---|---|---|
+| Its template does not load (`last_error` `template_unavailable`) | `template_unavailable` | Connect again, by the path of its kind |
+| A Salesforce or org template row in `error` for another cause | `connection_error` | Connect again, by the path of its kind |
+
+The path of Zoho Books is its consent, and the path of Salesforce is its form.
+The path of an org template is the add-API path (`api_connections.md` §2.14). An
+org template gets no deep link (§3.11.4).
+
 **One state, one act.** Each surface shows one state and one act for a
 connection. Two surfaces never show two different acts for one row.
 
 #### 3.11.3 The gateway field
 
 The gateway computes the state in one function. No client computes it again.
-The connection list and each API status route send three keys.
+The connection list `Row` and the two status responses (`StatusOut` of Zoho
+Books and `SalesforceStatusOut`) hold three keys.
 
-| Key | Value |
-|---|---|
-| `attention` | `none`, `finishing`, `reconnect`, `more_access` or `disconnected` |
-| `reasons` | A list of codes from the table of §3.11.2. Empty for `none` |
-| `missing` | `{"scopes": [...], "operations": [...]}`. Names from the template only. Both lists are empty unless `attention` is `more_access` |
+| Key | On the list `Row` | On a status response |
+|---|---|---|
+| `attention` | `none`, `reconnect`, `more_access` or `disconnected`. `null` on a row that is not `api:` | Never `null`. `none` with no row. It can be `finishing` |
+| `reasons` | A list of the codes of §3.11.2. Empty for `none` and for `null` | The same |
+| `missing` | `{"scopes": [...], "operations": [...]}`, always present. Both lists are empty unless `attention` is `more_access` | The same |
+
+- `missing.scopes` holds the scope names that the row lacks
+  (`connect.missing_scopes`). `missing.operations` holds the template operation
+  ids that need one of those scopes (`connect.scope_missing`), sorted.
+- FLOW-1 never sends `new_operations`. FLOW-2 owns that code. Until FLOW-2
+  merges, a changed write reads `reconnect` with `operations_changed`.
 
 - When two states apply, the first of this order wins: `finishing`,
   `disconnected`, `reconnect`, `more_access`, `none`. `reasons` keeps each code.
-- `finishing` shows only to the admin who started the consent. Another member
-  reads the state of the row, because the pick belongs to that admin
-  (`api_connections.md` §2.11).
+- `finishing` comes only from the status route, in a request with no `?pick`.
+  The list never sends it. The route reads the pending pick of the caller
+  (`PICK_MEMBER_NAMESPACE`) and compares the member of that entry with the
+  caller. So only the admin who started the consent reads it. Each other member
+  reads the state of the row.
+- A Redis failure or timeout in that read gives the state of the row. The status
+  route then answers as usual, with no 503.
+- FLOW-3 reads `attention` on each surface. It does not derive the state from
+  `status`.
 - `status` and `last_error` stay as they are (R6). A later slice may retire a
   use of them.
 - No value holds a token, a secret or a text of the provider.
@@ -2098,7 +2123,7 @@ advisory.
 
 | Id | What | Tier | State | Fence of each rule |
 |---|---|---|---|---|
-| **FLOW-1** (task 5240) | The granted scopes of the token answer (`api_connections.md` §2.2), and the three keys of §3.11.3 | HIGH | Not built | The scopes of an answer with and without `scope`: `test_api_ops_approval.py` (extended). The order of the states, `missing`, no secret: `test_integrations_connections.py` (extended). Two orgs: `test_api_connections_r8.py` (R8) |
+| **FLOW-1** (task 5240) | The granted scopes of the token answer (`api_connections.md` §2.2), and the three keys of §3.11.3 | HIGH, 🟢 AGENT-SAFE | Not built | The scopes of an answer with and without `scope`: `test_api_ops_approval.py` (extended). The order of the states, `missing`, no secret: `test_integrations_connections.py` (extended). Two orgs: `test_api_connections_r8.py` (R8) |
 | **FLOW-2** (task 5241) | The rest of the soft re-approval (`api_connections.md` §2.2): a new write refuses only itself, and the org templates follow | HIGH | **Part built** by PR 3798 (task 5219). The rest is not built | `test_api_ops_approval.py` and `test_api_org_templates.py` (extended) |
 | **FLOW-3** (task 5242) | One state and one act on the card, the Connected row, the side panel and the "Connect an API" dialog. No client computes a state | STANDARD (UI) | **In build** (lane-chatdraft). PR 3803 is merged. PR 3799 is open | `ApiConnect.test.tsx`, `connections.test.ts`, `console.test.ts`, `catalogViews.test.tsx`: one case for each state of §3.11.2 on each surface, and the non-admin case |
 | **FLOW-4** (task 5243) | Safe disconnect, Undo, and one-click reconnect (`api_connections.md` §2.11) | HIGH | Not built. PR 3803 has an Undo that starts the sign-in | The same row, the kept settings and grant, the auto-pick: `test_api_connect_zoho_books.py` and `test_api_connect_r8.py` (R8). Undo: `connections.test.ts` |
@@ -2114,6 +2139,20 @@ it needs an admin.
 ---
 
 ## 8. Verification commands
+
+**FLOW-1 (task 5240, §3.11).** Run from the repo root. The R8 files must show
+no skip.
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest -p no:xdist -rs tests/unit/test_api_ops_approval.py \
+  tests/unit/test_integrations_connections.py tests/unit/test_api_connect_zoho_books.py \
+  tests/unit/test_crm_sources_zoho.py tests/unit/test_api_connect_salesforce.py \
+  tests/unit/test_api_connections_r8.py tests/unit/test_api_connect_r8.py \
+  tests/unit/test_integrations_connections_r8.py
+```
+
+**The earlier slices.**
 
 ```bash
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"

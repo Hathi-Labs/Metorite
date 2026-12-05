@@ -278,16 +278,26 @@ token answer. The callback passes `connect.ZOHO_BOOKS_SCOPES`
 
 ⚠️ **Unverified: whether the Zoho token answer carries `scope`.** No fixture
 for Zoho in `tests/` holds one (`test_crm_sources_zoho.py` `token_body`, line
-603), and `docs/ZOHO_OAUTH_SETUP.md` does not say. Task 5240 states it as a
+605), and `docs/ZOHO_OAUTH_SETUP.md` does not say. Task 5240 states it as a
 claim. FLOW-1 checks Zoho's own documentation or one real consent first, and
 records the result here.
 
 **The rules of FLOW-1.**
 
-- An answer with a `scope` text: split it, and store those names as the scopes
-  of the row. The separator is part of the check above.
-- An answer with no `scope`, or an empty one: store the asked list, as today.
-  Mark the row as not confirmed, in one public key of `provider_meta`.
+- `exchange_code` changes by opt-in. A new argument, off by default, turns on
+  the read of `scope`, and only the API connect passes it (through
+  `finish_consent`). So the CRM row stays as it is today.
+- An answer with a `scope` text: split it at each comma or space, and drop the
+  empty parts. Each name must match `^[A-Za-z][A-Za-z0-9_.]{0,80}$`. The list
+  holds at most 64 names. Store those names as the scopes of the row.
+- An answer with no `scope`, an empty one, a name that fails the pattern or more
+  than 64 names: store the asked list, as today, and mark the row.
+- The mark is the `provider_meta` key `scopes_unconfirmed`, with the value `1`.
+  A confirmed list has no such key. Add the key to `connect.PUBLIC_META_KEYS`.
+  `connect.provider_meta` copies only the keys that it names, so it must copy
+  this one explicitly.
+- A row of before FLOW-1 holds the asked list and no mark. So the lack of the
+  mark proves nothing, and no text reads it as proof.
 - A row with no confirmed list is never called "granted" in a text or an
   answer. Metorite claims no access that it cannot know.
 - The mark alone never changes `attention`. So no existing row gets
