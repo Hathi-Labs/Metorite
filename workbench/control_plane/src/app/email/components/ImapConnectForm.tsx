@@ -40,9 +40,12 @@ function Row({ label, htmlFor, children }: { label: string; htmlFor: string; chi
 }
 
 export function ImapConnectForm({
+  importMonths,
   onBack,
   onDone,
 }: {
+  /** The import range of the step before, 0 to 6 months (task 5225). */
+  importMonths: number;
   onBack: () => void;
   /** Called once the mailbox is connected and selected. */
   onDone?: () => void;
@@ -71,6 +74,7 @@ export function ImapConnectForm({
         emailAddress: form.emailAddress.trim(),
         label: form.label.trim(),
         credentials: imapCredentials(form),
+        importMonths,
       });
       // Clear every secret at once. The mailbox is saved on the gateway.
       setForm((f) => ({ ...f, imapPassword: "", smtpPassword: "" }));

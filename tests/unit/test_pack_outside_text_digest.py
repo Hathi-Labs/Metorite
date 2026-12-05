@@ -94,6 +94,9 @@ OWNER_FILES: dict[str, str] = {
 #: fixed words of ``send_email``, ``update_account`` and ``sync_account``, and
 #: of ``draft_choice.report``. No value of a stranger reaches the answer in a
 #: new way, so each stays as it was classified.
+#: Task 5225 (2026-12-05) added ``import_months`` to ``update_account``. The
+#: new answers hold fixed words, the count of months and the mailbox name of
+#: the member, as the other answers do. So it stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -125,7 +128,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "sync_account"):
             "9e107343d051d12232e9f6ac6ed319b5712b1ef47efbbf779e4a2e7840f9b267",
         (EA, "update_account"):
-            "983e398fede0bcc5983f1bcf48cdd3584ee6a1b92b7fde4a02a0a95c3a6b771a",
+            "a60b644b62143723fcb9b92855beac1e23b0f033c269232ebe9189e85a8852a9",
         (EA, "update_assistant_settings"):
             "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
     },
@@ -159,7 +162,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "sync_account"):
             "dcbe9acd04155aa8a4a25a3e95cbe3df7f19be8b94bd7438f4faf7e447a4df58",
         (EA, "update_account"):
-            "7f5fe298d6166e456f232ffdc8d1231349596a3c28b25fd0af20152e6d0d6a1f",
+            "2ac38ba688942cda9206b81a9900f46f0cd2eeaa42497b411fc113d5c439f46e",
         (EA, "update_assistant_settings"):
             "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
     },
