@@ -35,6 +35,7 @@ What it locks:
 | M7 | the view lists each template | ``test_an_api_template_with_no_served_row_is_absent`` |
 | M8 | the view ignores ``API_CONNECTIONS_ORGS`` | ``test_api_connections_off_hides_every_api_row`` |
 | M9 | ``admin-only`` comes before a rule | ``test_under_a_rule_the_rule_refuses_first`` |
+| M10 | the view ignores ``ops_approved`` | ``test_a_new_op_set_asks_for_a_new_connect`` |
 """
 
 from __future__ import annotations
@@ -52,6 +53,8 @@ pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
 import httpx
 from acb_auth import UserContext, UserRole, build_access
 from acb_auth.access import IntegrationRules
+from gateway.connections import api as api_templates
+from gateway.connections.api import connect
 from gateway.routes import api_connections
 from gateway.routes.admin import _common, my_integrations
 from gateway.routes.admin import integration_access as rules_routes
@@ -72,6 +75,7 @@ def _use(service: str) -> str:
 def _api_row(status: str = "connected", grant: str | None = "admin") -> Any:
     """A row of ``integration_connections`` with the API-2 grant mark."""
     meta = {} if grant is None else {"grant": grant}
+    meta["ops_hash"] = connect.ops_hash(api_templates.TEMPLATES["zoho_books"])
     return SimpleNamespace(status=status, provider_meta=meta)
 
 
@@ -569,3 +573,24 @@ def test_the_view_and_the_route_share_one_grant_and_one_row_read() -> None:
     route = inspect.getsource(api_connections._resolve)
     assert "read_row(" in route and "served(" in route and "_granted(" in route
     assert "granted(user.has_permission" in inspect.getsource(api_connections._granted)
+
+
+# ── API-10a-ui: a template that gained ops ───────────────────────────────────
+
+
+async def test_a_new_op_set_asks_for_a_new_connect(world) -> None:
+    world.api["zoho_books"].provider_meta["ops_hash"] = "sha256:old"
+    admin = _rows(await _call(_user(build_access(ADMIN_PERMS))))["api-zoho_books"]
+    assert (admin["allowed"], admin["reason"]) == (False, "operations-changed")
+    assert set(admin) == KEYS
+    # A member that the grant refuses keeps that reason: they cannot connect.
+    member = _rows(await _call(_user(build_access(MEMBER_PERMS))))["api-zoho_books"]
+    assert (member["allowed"], member["reason"]) == (False, "admin-only")
+
+
+async def test_a_template_that_does_not_load_gives_no_row(world, monkeypatch) -> None:
+    async def _none(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(my_integrations.api_org_templates, "load", _none)
+    assert "api-zoho_books" not in _rows(await _call(_user(build_access(ADMIN_PERMS))))

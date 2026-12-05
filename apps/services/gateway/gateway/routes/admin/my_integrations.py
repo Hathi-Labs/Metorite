@@ -36,6 +36,12 @@ so a stored rule of a service that left the list does not show.
   the use right AND the grant mark of the row. ``grant = admin`` asks for
   ``integrations:manage`` (D-API-3). No other code repeats the grant.
 
+API-10a-ui: a template that gained ops that the row did not approve answers
+409 ``operations_changed`` on each call (``api_connections.ops_approved``). So
+a row that the grant allows then reads ``allowed`` false, with the reason
+``operations-changed``: connect again. Each other No keeps its own reason. A
+template that does not load gives no row.
+
 The reason comes from ``_common.member_rule_access``, the step of the admin
 preview. When that step does not agree with ``allowed`` (the 60 second
 cache), ``allowed`` stays and the reason is ``updating``. An API row that the
@@ -77,6 +83,7 @@ from acb_auth.integration_access import MANAGE, RULE_SOURCE, parse_rules
 from acb_auth.permissions import matched_by
 from acb_common.api_connections_flag import api_connections_allowed
 from fastapi import Depends, HTTPException
+from gateway.connections import api_org_templates
 from gateway.routes import api_connections as _api
 from gateway.routes.admin import integration_access as _rules_routes
 from gateway.routes.admin._common import (
@@ -96,7 +103,7 @@ from gateway.routes.admin.me import me_router
 REASONS: tuple[str, ...] = (
     "admin", "on-rule", "role", "allowed-for-you",
     "inactive", "rule", "rules-unreadable", "denied-for-you", "no-role",
-    "admin-only", "updating",
+    "admin-only", "updating", "operations-changed",
 )
 
 #: The keys of each row, and no other key.
@@ -161,12 +168,13 @@ def _api_reason(service: str, row: Any, user: UserContext, base: Any, narrowed: 
 
 
 async def _api_rows(db: Any, org_id: str, services: dict[str, str]) -> dict[str, Any]:
-    """``{service: row}`` for each API service that the call route can serve.
+    """``{service: (row, approved)}`` for each API service of the call route.
 
     None while ``API_CONNECTIONS_ORGS`` does not hold the org, because each
     ``/connections/api`` route then answers 404. Else the org-scope row of
     each listed template, read as ``routes/api_connections`` reads it, and kept
-    only when its status is one that the route serves.
+    only when its status is one that the route serves and its template loads.
+    *approved* is ``api_connections.ops_approved``.
     """
     if not api_connections_allowed(org_id):
         return {}
@@ -174,9 +182,13 @@ async def _api_rows(db: Any, org_id: str, services: dict[str, str]) -> dict[str,
     for service, kind in services.items():
         if kind != "api":
             continue
-        row = await _api.read_row(db, org_id, _name(service, kind))
-        if _api.served(row):
-            out[service] = row
+        name = _name(service, kind)
+        row = await _api.read_row(db, org_id, name)
+        if not _api.served(row):
+            continue
+        template = await api_org_templates.load(db, org_id, name)
+        if template is not None:
+            out[service] = (row, _api.ops_approved(row, template))
     return out
 
 
@@ -239,8 +251,11 @@ async def get_my_integrations(
         if kind == "api":
             if service not in api_rows:
                 continue
-            allowed, reason = _api_reason(service, api_rows[service], user, base, narrowed,
+            row, approved = api_rows[service]
+            allowed, reason = _api_reason(service, row, user, base, narrowed,
                                           readable=readable)
+            if allowed and not approved:
+                allowed, reason = False, "operations-changed"
         else:
             allowed = user.access.has(integration_use_permission(service))
             reason = _reason(service, allowed, base, narrowed, readable=readable)

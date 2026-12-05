@@ -1581,13 +1581,14 @@ The answer is `{"services": [...], "source": "integration-rule"}`. Each row is e
 | No | A deny override | `denied-for-you` |
 | No | No role gives it | `no-role` |
 | No | An API row: the use right holds, and the grant mark of the row asks for `integrations:manage`, which the member does not hold | `admin-only` |
+| No | An API row that the grant allows, whose template gained ops that the admin did not approve (API-10a-ui) | `operations-changed` |
 | Either | The cache and a fresh read do not agree yet | `updating` |
 
 A No row follows the order of `members._explain_ruled`. When the code cannot read the rules at all, a holder of `integrations:manage` sees `admin` on each row.
 
 `admin-only` comes after each other No. The call route reads the use right first and the grant mark second. So an inactive row, a rule, an unreadable rule, a deny override or a missing role keeps its own reason. A member who is on the list of a rule, and who holds no `integrations:manage`, reads `admin-only`.
 
-**Limits of a row, stated.** An MCP row says the access of the member, and not the state of the server. A disabled MCP server (`disconnected`) still shows, and a `needs_reconnect` API row shows too. The chat does not attach a disabled server, and the call of a `needs_reconnect` row answers 409. The scope of an agent, `MAF_MCP_ORGS` and a changed API template are also outside the answer.
+**Limits of a row, stated.** An MCP row says the access of the member, and not the state of the server. A disabled MCP server (`disconnected`) still shows, and a `needs_reconnect` API row shows too. The chat does not attach a disabled server, and the call of a `needs_reconnect` row answers 409. The scope of an agent and `MAF_MCP_ORGS` are also outside the answer. A template that gained ops is inside it (`operations-changed`), and a template that does not load gives no row.
 
 #### 3.9.5 The screens and the chat
 

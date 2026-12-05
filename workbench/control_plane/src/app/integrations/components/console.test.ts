@@ -63,6 +63,12 @@ describe("the list states", () => {
   });
 });
 
+const apiRow = {
+  id: "api:zoho_books:1", provider: "api:zoho_books", label: "Zoho Books", kind: "oauth" as const,
+  owning_app: "integrations" as const, scope: "org" as const, status: "needs_reconnect" as const,
+  last_error: "operations_changed", setup_href: "/integrations",
+};
+
 const sheet = (r = row(), over: Partial<Parameters<typeof SheetBody>[0]> = {}) =>
   renderToStaticMarkup(
     createElement(SheetBody, {
@@ -215,5 +221,20 @@ describe("the API keys view", () => {
   });
   it("adds Mailbox to the Add menu", () => {
     expect(readFileSync(join(DIR, "page.tsx"), { encoding: "utf-8" })).toContain('label: "Mailbox"');
+  });
+});
+
+describe("an API row whose template gained ops (API-10a)", () => {
+  const line = "Zoho Books has new reads. Connect again to approve them.";
+
+  it("draws the one muted line in the list and the sheet, and no error", () => {
+    for (const out of [list({ rows: [row(apiRow)], total: 1 }), sheet(row(apiRow))]) {
+      expect(out).toContain("data-approve-again");
+      expect(out).toContain(line);
+      expect(out).toContain("Needs reconnect");
+      expect(out).not.toContain("The last sync failed");
+      expect(out).not.toContain("text-destructive\">The");
+    }
+    expect(sheet(row(apiRow))).toContain("Connect again</");
   });
 });

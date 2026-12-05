@@ -37,6 +37,7 @@ import {
   MCP_DESCRIPTION_MAX,
   mcpDescription,
   detailRows,
+  approvalLine,
   errorMessage,
   lastSyncLabel,
   mcpSwitches,
@@ -150,6 +151,11 @@ export interface SheetBodyProps {
    */
   users?: ConnectionUsers | null;
   usersStatus?: UsersStatus;
+  /**
+   * API-10a: "Connect again" of an API row opens "Connect an API" here. Absent,
+   * the button follows the `setup_href` of the row, as on each other row.
+   */
+  onApiReconnect?: () => void;
 }
 
 export function SheetBody({
@@ -171,11 +177,13 @@ export function SheetBody({
   connecting,
   users,
   usersStatus,
+  onApiReconnect,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
-  const error = errorMessage(row.last_error);
+  const approve = approvalLine(row);
+  const error = approve ? "" : errorMessage(row.last_error);
   // IN-10a: a registry or MCP row lists what uses it, from the route. While
   // the route is dark, an API connection keeps its line of API-5.
   const uses = usersUnknown(row, usersStatus)
@@ -204,6 +212,11 @@ export function SheetBody({
       {plan.link && linkStateLine(row, now) ? (
         <p className="text-xs text-muted-foreground" data-link-state="">
           {linkStateLine(row, now)}
+        </p>
+      ) : null}
+      {approve ? (
+        <p className="text-xs text-muted-foreground" data-approve-again="">
+          {approve}
         </p>
       ) : null}
       {error ? (
@@ -261,7 +274,8 @@ export function SheetBody({
           </Button>
         ) : null}
         {plan.reconnect && plan.reconnectHref ? (
-          <Button variant="primary" size="sm" icon="RefreshCw" onClick={() => onNavigate(plan.reconnectHref!)}>
+          <Button variant="primary" size="sm" icon="RefreshCw"
+            onClick={onApiReconnect ?? (() => onNavigate(plan.reconnectHref!))}>
             Connect again
           </Button>
         ) : null}

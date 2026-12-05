@@ -80,12 +80,12 @@ import {
   waitsForRules,
   type AccessItem,
 } from "../lib/whoCanUse";
-import type { ResultCard } from "../lib/apiConnect";
+import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, type ResultCard } from "../lib/apiConnect";
 import { connectResultCard, mcpCardProvider, resultCardEnabled } from "../lib/connectResult";
 import { mcpCatalog } from "@/lib/connectors";
-import { ApiConnectReturn, ConnectResultCardView } from "./ApiConnect";
+import { ApiConnectReturn, ConnectApiModal, ConnectResultCardView } from "./ApiConnect";
 import { McpOwnAppFields } from "./McpOwnApp";
-import ApiKeysView from "./ApiKeysView";
+import ApiKeysView, { BOOKS_STATUS_KEY } from "./ApiKeysView";
 import CalendarConnectionsGroup from "./CalendarConnectionsGroup";
 import ConnectionList from "./ConnectionList";
 import ConnectionSheet from "./ConnectionSheet";
@@ -185,6 +185,10 @@ export default function ConnectionsView({
     // `askConnect` changes on each render. The key holds the one ask.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, router, loadedRows, catalog, canManage]);
+
+  // API-10a: "Connect again" of an API row opens "Connect an API" on this page.
+  const [apiAgain, setApiAgain] = useState<string | null>(null);
+  const books = useCachedResource(apiAgain ? BOOKS_STATUS_KEY : null, api.getBooksStatus);
 
   // ACC-2: the access rules. `null` for an org off the flag, and for a viewer
   // with no right: then no control draws.
@@ -554,8 +558,31 @@ export default function ConnectionsView({
           savingDescription={savingDescription}
           onConnect={() => void askConnect()}
           connecting={connecting}
+          onApiReconnect={
+            canManage && (open.provider === BOOKS_PROVIDER || open.provider === SALESFORCE_PROVIDER)
+              ? () => {
+                  setApiAgain(open.provider);
+                  setOpenId(null);
+                }
+              : undefined
+          }
         />
       )}
+      {/* The dialog waits for the status, so its row never reads "Connect" first. */}
+      {apiAgain && (books.data !== undefined || books.error) ? (
+        <ConnectApiModal
+          focus={apiAgain === SALESFORCE_PROVIDER ? apiAgain : null}
+          status={books.data ?? null}
+          onClose={() => {
+            setApiAgain(null);
+            invalidateConnections();
+          }}
+          onCustom={() => {
+            setApiAgain(null);
+            router.push(viewHref("keys", {}, catalog), { scroll: false });
+          }}
+        />
+      ) : null}
       {open && connectCopy && (
         <ConfirmDialog
           open={askingConnect}

@@ -21,6 +21,7 @@ import {
   STATUS_COLOR,
   STATUS_LABEL,
   actsAsLine,
+  approvalLine,
   errorMessage,
   lastSyncLabel,
   rowLabel,
@@ -109,7 +110,8 @@ export default function ConnectionList({
         {rows.map((row) => {
           // LNK-4: a local connector row says its state in plain words.
           const linkLine = linkStateLine(row, now);
-          const error = linkLine ? "" : errorMessage(row.last_error);
+          const approve = approvalLine(row);
+          const error = linkLine || approve ? "" : errorMessage(row.last_error);
           // IN-8c (D98): who an OAuth MCP connection acts as. React draws it
           // as text, so a name with markup in it stays text.
           const actsAs = actsAsLine(row);
@@ -135,6 +137,11 @@ export default function ConnectionList({
                   {linkLine ? (
                     <span className="block break-words text-xs text-muted-foreground" data-link-state="">
                       {linkLine}
+                    </span>
+                  ) : null}
+                  {approve ? (
+                    <span className="block break-words text-xs text-muted-foreground" data-approve-again="">
+                      {approve}
                     </span>
                   ) : null}
                   {error ? <span className="block truncate text-xs text-destructive">{error}</span> : null}
