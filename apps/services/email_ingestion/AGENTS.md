@@ -68,6 +68,7 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - Do not add a fallback to the blob, because that keeps a revoked secret alive. The Microsoft authority for mail is always `common`. Fence: `test_email_connect_backend.py`.
 5. **received_at** must be a timezone-aware datetime. Never leave it `None`, because it is the main sort key of the message list.
    - Task 5248: `outlook.partial_item_reason` marks a Graph item as `EmailMessage.update_only`. That is an item with no `receivedDateTime` and no `internetMessageId`, or an id with `/` or `+`. `persist.upsert_message` inserts no such item, and it writes only `known_state` on a stored row. Do not convert an id from `/+` to `-_`. Fence: `test_email_outlook_stub_rows.py` (R8).
+   - DIG-1 (task 5252): `persist.refusal_class` is the one rule of an empty shell, for every provider. `upsert_message` refuses such a message after the `update_only` branch and before the reclaim. It returns False and writes no row. A recipient or an attachment keeps a message, and the label learner gets no refused message. Do not add a provider or an id form to the rule. Fence: `test_email_persist_refuse.py` (R8).
 6. **The bearer goes on each request.** Gmail and Outlook pass `auth=RefreshingBearer(self)` and set no `Authorization` header.
    - On a 401 it refreshes once under `_refresh_lock` and sends the request once more. A second 401 goes back to the caller.
    - When the token endpoint refuses a refresh (`_refresh_refused`), that token gets no second refresh. Fence: `test_email_provider_401_retry.py`.
