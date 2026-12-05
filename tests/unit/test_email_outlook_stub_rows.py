@@ -240,7 +240,9 @@ def test_the_sync_paths_count_through_storable():
     assert 'tally["written"] += len(_storable(kept))' in src
     folders = (_ROOT / "apps/services/gateway/gateway/routes/email/transport/folders.py"
                ).read_text(encoding="utf-8")
-    assert 'if not getattr(msg, "update_only", False):\n                        synced += 1' in folders
+    assert ('if (not getattr(msg, "update_only", False)\n'
+            '                            and refusal_class(msg) is None):\n'
+            '                        synced += 1') in folders
 
 
 # ── R8: a real database ─────────────────────────────────────────────────────

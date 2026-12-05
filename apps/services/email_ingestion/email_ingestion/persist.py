@@ -290,6 +290,39 @@ def _message_params(
     }
 
 
+#: The subject that each parser gives a mail with no subject (Gmail, Outlook,
+#: IMAP and the inbound receiver).
+NO_SUBJECT = "(no subject)"
+
+#: The class key of a refused message. It is also a class of §24.2.
+EMPTY_SHELL = "empty_shell"
+
+
+def refusal_class(msg: Any) -> str | None:
+    """The class key when :func:`upsert_message` refuses *msg*, else None.
+
+    DIG-1 (task 5252, ``email_app_master_plan.md`` §24.4). A message is an
+    empty shell when ALL of these are true: ``received_at`` is None, the
+    ``internet_message_id`` is empty, the sender address is empty, the
+    subject is empty or ``(no subject)``, and ``body_text``, ``body_html``
+    and ``snippet`` are each empty. One field with a value keeps the
+    message, so a real draft passes. The rule reads no provider and no id
+    form. It is pure: it reads only the attributes of *msg*."""
+    if getattr(msg, "received_at", None) is not None:
+        return None
+    if getattr(msg, "internet_message_id", None):
+        return None
+    sender = getattr(msg, "from_address", None)
+    if sender is not None and getattr(sender, "email", None):
+        return None
+    if getattr(msg, "subject", None) not in (None, "", NO_SUBJECT):
+        return None
+    for field in ("body_text", "body_html", "snippet"):
+        if getattr(msg, field, None):
+            return None
+    return EMPTY_SHELL
+
+
 async def upsert_message(
     db: Any, account_id: str, msg: Any, *, on_conflict: str = "update",
     reclaim: bool = False, mark_invite: bool = False,
@@ -298,6 +331,8 @@ async def upsert_message(
 
     Returns True when it inserted or updated the message row, and False when
     the row was already current (the guard skipped it) or ``DO NOTHING`` hit.
+    It also returns False, and runs no SQL, for an empty shell
+    (:func:`refusal_class`, DIG-1). A refusal never raises.
 
     The single ingest write path shared by manual sync, the background scheduler,
     the history backfill and the inbound handler.
@@ -338,6 +373,16 @@ async def upsert_message(
     # member sends to their own address hold one Message-ID, so this folds them.
     if getattr(msg, "update_only", False):
         return await _update_known_state(db, account_id, msg)
+
+    # DIG-1 (task 5252, §24.4): an empty shell adds no row, for each
+    # provider. It comes after the stub branch, so an Outlook stub keeps its
+    # state write. It comes before the reclaim, so a refused shell never
+    # re-keys a row and never writes an attachment.
+    refused = refusal_class(msg)
+    if refused is not None:
+        logger.info("email.upsert_refused account=%s class=%s",
+                    account_id, refused)
+        return False
 
     imid = getattr(msg, "internet_message_id", None)
     if reclaim and on_conflict == "update" and imid:
