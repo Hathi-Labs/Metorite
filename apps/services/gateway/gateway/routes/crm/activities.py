@@ -679,29 +679,21 @@ async def delete_activity(
 #: ``status_change`` and the platform writes ``system``.
 NOT_FOLLOWUP_TYPES: tuple[str, ...] = ("status_change", "system")
 
-#: My open activities that are due by the end of my local today, one row for
-#: each record, with the earliest due time of that record (``my_day_feed.md``
-#: §5.9 item 13). An activity on more than one record takes the first of
-#: deal, lead, contact and organization.
-#:
-#: **The one CRM day rule** (``crm_platform.md`` §19.7, ``format.ts``
-#: ``dueDay``, ``core.attach_next_activity``). A task's ``due_at`` holds a
-#: DATE at 00:00 UTC, because the Zoho sync and the composer both write it so.
-#: So a task compares its UTC date with my local date (``:before_day``, the
-#: UTC midnight of my local tomorrow). A call or a meeting compares its real
-#: instant with my local midnight (``:before``). ``all_day`` says which.
-#:
-#: **Today first.** ``fresh`` is true for a row due from my local today on,
-#: by the same rule. The LIMIT keeps the fresh rows first and fills with the
-#: older ones, so a mirror with many stale open tasks cannot hide a follow-up
-#: that is due in an hour.
-#:
-#: ⚠️ Each statement names the tenant AND the member. RLS holds the gateway
-#: role, so this is defence in depth. The inner filter reads through
-#: ``idx_crm_activities_due_at`` (``144_crm.sql``), a partial index on the
-#: open rows, by ``:upper``, the later of the two bounds.
-_MY_DUE_SQL = (
-    "SELECT record_kind, record_id, label, due_at, subject, all_day, fresh FROM ("
+#: The open follow-ups of the member in the bound tenant: the shared filter
+#: of :data:`_MY_DUE_SQL` and :data:`_MY_OVERDUE_COUNT_SQL`, so the list and
+#: its count cannot drift.
+_MY_OPEN_FOLLOWUPS = (
+    " a.organization_id = CAST(:org AS uuid)"
+    "   AND lower(a.created_by) = :member"
+    "   AND a.completed_at IS NULL"
+    "   AND a.type <> ALL(CAST(:skip AS text[]))"
+)
+
+#: The first open follow-up of each record of mine, due by the end of my
+#: local today, with ``fresh``. :data:`_MY_DUE_SQL` and
+#: :data:`_MY_OVERDUE_COUNT_SQL` both read it, so the list and its count
+#: pick the same row of each record.
+_MY_DUE_FIRSTS = (
     " SELECT DISTINCT ON (record_kind, record_id)"
     "  record_kind, record_id, label, due_at, subject, all_day, fresh, activity_id"
     "  FROM ("
@@ -729,16 +721,52 @@ _MY_DUE_SQL = (
     "   AND c.organization_id = a.organization_id"
     "  LEFT JOIN crm_companies co ON co.id = a.company_id"
     "   AND co.organization_id = a.organization_id"
-    "  WHERE a.organization_id = CAST(:org AS uuid)"
-    "   AND lower(a.created_by) = :member"
-    "   AND a.completed_at IS NULL"
+    f"  WHERE{_MY_OPEN_FOLLOWUPS}"
     "   AND a.due_at < CAST(:upper AS timestamptz)"
     "   AND a.due_at < CASE WHEN a.type = 'task' THEN CAST(:before_day AS timestamptz)"
     "                       ELSE CAST(:before AS timestamptz) END"
-    "   AND a.type <> ALL(CAST(:skip AS text[]))"
     " ) mine"
     " ORDER BY record_kind, record_id, due_at, activity_id"
+)
+
+#: My open activities that are due by the end of my local today, one row for
+#: each record, with the earliest due time of that record (``my_day_feed.md``
+#: §5.9 item 13). An activity on more than one record takes the first of
+#: deal, lead, contact and organization.
+#:
+#: **The one CRM day rule** (``crm_platform.md`` §19.7, ``format.ts``
+#: ``dueDay``, ``core.attach_next_activity``). A task's ``due_at`` holds a
+#: DATE at 00:00 UTC, because the Zoho sync and the composer both write it so.
+#: So a task compares its UTC date with my local date (``:before_day``, the
+#: UTC midnight of my local tomorrow). A call or a meeting compares its real
+#: instant with my local midnight (``:before``). ``all_day`` says which.
+#:
+#: **Today first.** ``fresh`` is true for a row due from my local today on,
+#: by the same rule. The LIMIT keeps the fresh rows first and fills with the
+#: older ones, so a mirror with many stale open tasks cannot hide a follow-up
+#: that is due in an hour.
+#:
+#: ⚠️ Each statement names the tenant AND the member. RLS holds the gateway
+#: role, so this is defence in depth. The inner filter reads through
+#: ``idx_crm_activities_due_at`` (``144_crm.sql``), a partial index on the
+#: open rows, by ``:upper``, the later of the two bounds.
+_MY_DUE_SQL = (
+    "SELECT record_kind, record_id, label, due_at, subject, all_day, fresh FROM ("
+    f"{_MY_DUE_FIRSTS}"
     ") firsts ORDER BY fresh DESC, due_at, record_kind, record_id LIMIT :limit"
+)
+
+
+#: The count form of :data:`_MY_DUE_SQL` for the CRM Home
+#: (``navigation_shell.md`` §4.6.9a, "My overdue follow-ups"): the records
+#: that My Day shows with ``fresh`` false, with no LIMIT. Each record counts
+#: by its first follow-up, as My Day shows it. So a record whose first
+#: follow-up is due today does not count, also in a zone behind UTC where
+#: a call of yesterday sorts after a task of today.
+_MY_OVERDUE_COUNT_SQL = (
+    "SELECT count(*) AS total FROM ("
+    f"{_MY_DUE_FIRSTS}"
+    ") firsts WHERE NOT firsts.fresh"
 )
 
 
@@ -788,6 +816,26 @@ async def my_due_activities(
     } for r in rows]
 
 
+async def my_overdue_followup_count(
+    db: Any, user: UserContext, *, today: date, tz: ZoneInfo,
+) -> int:
+    """How many records My Day shows as overdue for me: the records whose
+    first open follow-up was due before my local ``today`` (the CRM Home,
+    ``navigation_shell.md`` §4.6.9a). The count form of
+    :func:`my_due_activities`: the same rows, the same day rule
+    (:func:`due_bounds`) and the same "my" (``lower(created_by)``). The
+    tenant is the bound one, never a request value."""
+    org = current_tenant()
+    member = (getattr(user, "email", None) or "").strip().lower()
+    if not org or not member:
+        return 0
+    row = (await db.execute(text(_MY_OVERDUE_COUNT_SQL), {
+        "org": str(org), "member": member, "skip": list(NOT_FOLLOWUP_TYPES),
+        **due_bounds(today, tz),
+    })).first()
+    return int(getattr(row, "total", 0) or 0) if row is not None else 0
+
+
 __all__ = [
     "ACTIVITY_PARENT_COLUMNS",
     "ACTIVITY_TYPES",
@@ -800,4 +848,5 @@ __all__ = [
     "TimelineResponse",
     "activity_entries_by",
     "my_due_activities",
+    "my_overdue_followup_count",
 ]
