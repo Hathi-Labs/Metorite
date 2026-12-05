@@ -48,7 +48,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway import form_targets, public_door
 from gateway.routes import public_door as door_routes
-from gateway.routes.crm import form_page, forms, public_form
+from gateway.routes.crm import form_consent, form_page, forms, public_form
 
 from tests.unit.test_public_door import _FakeRedis
 
@@ -56,6 +56,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 ORG = str(uuid.uuid4())
 SECRET = "a-real-secret-for-the-form-tests-0123456789"
 NOW = 1_800_000_030.0
+ORG_NAME = "Shop Ltd"
 XSS = '</script><script>alert(1)</script>"\'><img src=x onerror=alert(2)>&\u2028'
 
 
@@ -89,7 +90,7 @@ def _form(**over: Any) -> SimpleNamespace:
         ],
         "owner_rule": {"kind": "member", "email": "rep@shop.test"}, "rr_cursor": 0,
         "allowed_origins": [], "thank_you": {"kind": "message", "text": "Thanks, we will call."},
-        "source_tags": ["stall"], "daily_cap": 500, "privacy_contact": "hello@shop.test",
+        "show_marketing_box": True, "source_tags": ["stall"], "daily_cap": 500, "privacy_contact": "hello@shop.test",
         "closes_at": None, "status": "live", "door_id": None, "created_by": "rep@shop.test",
         "deleted_at": None,
     }
@@ -101,6 +102,7 @@ def _form(**over: Any) -> SimpleNamespace:
 def world(monkeypatch):
     rows: dict[str, SimpleNamespace] = {}
     forms_by_door: dict[str, SimpleNamespace] = {}
+    forms_by_token: dict[str, SimpleNamespace] = {}
     stored: list[dict[str, Any]] = []
     state = {"open": True}
 
@@ -118,9 +120,12 @@ def world(monkeypatch):
     async def open_org(db: Any, org: str) -> bool:
         return state["open"]
 
-    async def store(req, form, fields, answers, body):
-        stored.append({"answers": answers, "body": body})
+    async def store(req, form, fields, answers, body, wording):
+        stored.append({"answers": answers, "body": body, "wording": wording})
         return public_form._thanks(form)
+
+    async def org_name(db: Any, org: str) -> str:
+        return ORG_NAME
 
     monkeypatch.setattr(public_door, "_door_for_token", door_for_token)
     monkeypatch.setattr(public_door, "tenant_session", tenant_session)
@@ -131,6 +136,7 @@ def world(monkeypatch):
     monkeypatch.setattr(public_form, "load_form", load_form)
     monkeypatch.setattr(public_form, "_open_org", open_org)
     monkeypatch.setattr(public_form, "_store", store)
+    monkeypatch.setattr(form_consent, "org_name", org_name)
     monkeypatch.setattr(public_form, "_now", lambda: NOW)
     monkeypatch.setitem(public_door._SURFACES, forms.DOOR_KIND, public_form.SURFACE)
 
@@ -142,13 +148,14 @@ def world(monkeypatch):
             allowed_origins=list(origins), status="live")
         form.door_id = door_id
         forms_by_door[door_id] = form
+        forms_by_token[token] = form
         return token
 
     app = FastAPI()
     app.include_router(door_routes.router)
     client = TestClient(app, client=("127.0.0.1", 50000))
     return SimpleNamespace(client=client, add=add, stored=stored, state=state,
-                           forms_by_door=forms_by_door)
+                           forms_by_door=forms_by_door, forms_by_token=forms_by_token)
 
 
 def _ft(world, token: str, age: float = 10.0) -> str:
@@ -161,9 +168,16 @@ def _post(world, token: str, body: dict[str, Any], **headers: str):
                              headers={"content-type": "application/json", **headers})
 
 
+def _version(world, token: str) -> str:
+    """The consent version of the page of *token* (S4)."""
+    form = world.forms_by_token[token]
+    return form_consent.render(ORG_NAME, form.privacy_contact or "").notice_version
+
+
 def _good(world, token: str, **over: Any) -> dict[str, Any]:
     body = {"fields": {"first_name": "Asha", "email": "Asha@Shop.test"}, "tag": "stall",
-            "hp": "", "ft": _ft(world, token), "context": {"page_url": "https://shop.test/a"}}
+            "hp": "", "ft": _ft(world, token), "context": {"page_url": "https://shop.test/a"},
+            "consent": {"marketing": False, "notice_version": _version(world, token)}}
     body.update(over)
     return body
 
@@ -344,10 +358,9 @@ def test_a_post_under_2_seconds_is_a_fast_fill(world) -> None:
     assert world.stored == []
 
 
-def test_a_fast_fill_with_no_contact_leaves_that_part_out(world) -> None:
-    token = world.add(_form(privacy_contact=None))
-    res = _post(world, token, _good(world, token, ft=None))
-    assert res.json()["message"] == "We could not send this. Please try again in a minute."
+def test_a_fast_fill_with_no_contact_leaves_that_part_out() -> None:
+    assert public_form.contact_line(None) == "We could not send this. Please try again in a minute."
+    assert public_form.contact_line("  ") == "We could not send this. Please try again in a minute."
 
 
 def test_a_page_older_than_a_day_asks_for_a_reload(world) -> None:

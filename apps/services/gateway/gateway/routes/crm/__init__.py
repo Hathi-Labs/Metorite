@@ -169,6 +169,10 @@ submit. It registers on import and adds no ``/crm`` route. ``form_page.py``
 is the one renderer, for the page and the member preview. ``form_lead.py``
 is the ``create`` of the ``lead`` target.
 
+``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
+wording, each version word for word. ``public_form.py`` is the one writer of
+``crm_consents``, and it only inserts.
+
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module
