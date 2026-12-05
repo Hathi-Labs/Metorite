@@ -62,6 +62,7 @@ def clone(promoted):  # noqa: F811
     eng.dsn = base.set(database=name).render_as_string(hide_password=False).replace("+psycopg", "")
     eng.org_a, eng.org_b = promoted.org_a, promoted.org_b
     try:
+        _skip_without_replica_mode(eng)
         yield eng
     finally:
         eng.dispose()
@@ -71,6 +72,22 @@ def clone(promoted):  # noqa: F811
                 "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": name})
             c.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
         maint.dispose()
+
+
+def _skip_without_replica_mode(eng) -> None:
+    """minimise.sql runs as a superuser on the production box, and it sets
+    ``session_replication_role``. A platform with no superuser (Cloud SQL)
+    refuses that, so the file cannot run there. A superuser always may, so CI
+    never skips here. The same check as ``test_triggers_off_r8.py``."""
+    with eng.connect() as c:
+        may_set = c.execute(text(
+            "SELECT has_parameter_privilege(current_user, 'session_replication_role', "
+            "'SET')")).scalar_one()
+    if not may_set:
+        pytest.skip(
+            "the admin may not set session_replication_role (no superuser, "
+            "as on Cloud SQL), and minimise.sql needs it"
+        )
 
 
 def _run(eng, slugs: str) -> subprocess.CompletedProcess:
