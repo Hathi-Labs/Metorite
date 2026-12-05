@@ -55,7 +55,9 @@ Filename: "{app}\tally_bridge.exe"; Parameters: "uninstall-windows --windows"; F
 const
   ServiceKey = 'SYSTEM\CurrentControlSet\Services\TallyBridge';
   GrantOnly = ' /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F';
-  FILE_ATTRIBUTE_REPARSE_POINT = $400;
+  // Inno Setup 6.7 defines FILE_ATTRIBUTE_REPARSE_POINT itself, and a second
+  // const of that name stops the compile (task 5221). This name is our own.
+  BRIDGE_REPARSE_POINT = $400;
 
 // Review finding 1. %ProgramData% lets every user create a folder or a file,
 // and the LocalSystem service trusts what it reads there. PrepareToInstall
@@ -96,7 +98,7 @@ begin
   if FindFirst(Path, Find) then
   begin
     try
-      Result := (Find.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
+      Result := (Find.Attributes and BRIDGE_REPARSE_POINT) <> 0;
     finally
       FindClose(Find);
     end;

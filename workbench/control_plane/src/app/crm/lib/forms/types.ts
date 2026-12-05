@@ -65,7 +65,18 @@ export type FormIn = {
   closes_at: string | null;
 };
 
+/** The consent texts of a form, for members only (`form_consent.wording_out`). */
+export type ConsentWording = {
+  version: string;
+  /** "Not read by a lawyer". A visitor never sees it. */
+  note: string;
+  /** Null while the saved form has no privacy contact. */
+  notice: string | null;
+  box: string;
+};
+
 export type Form = FormIn & {
+  consent_wording?: ConsentWording | null;
   id: string;
   status: FormStatus;
   version: number;

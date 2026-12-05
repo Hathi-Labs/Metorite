@@ -61,10 +61,11 @@ _STORE = _ROOT / "apps/services/gateway/gateway/studio/objects_store.py"
 _DRAFT_EDIT = _ROOT / "workbench/control_plane/src/lib/studio/draftEdit.ts"
 #: The store calls that take a REQUIRED ``viewer``: the six of C8a, ``read_tree`` since
 #: its door (D18-2a), ``aggregate_records`` since C2d-a, ``list_record_changes``
-#: since C4a-2, and ``record_titles`` since REL-R1. The name stays ``_SIX``.
+#: since C4a-2, ``record_titles`` since REL-R1, and ``record_gate`` since D22c-1.
+#: The name stays ``_SIX``.
 _SIX = ("get_record", "query_records", "apply_writes", "create_record", "update_record",
         "delete_record", "read_tree", "aggregate_records", "list_record_changes",
-        "record_titles")
+        "record_titles", "record_gate")
 
 ME = "ana@x.test"
 SLIP_FIELDS = [
