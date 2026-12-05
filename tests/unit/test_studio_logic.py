@@ -37,6 +37,10 @@ This file proves:
 * M3. ``apply.run_module``: let a module error out as it is. The raising test goes red.
 * M4. ``invoke.refusal_for``: drop the ``logic`` switch. ``test_a_dark_org_gets_source_not_open`` goes red.
 * M5. ``invoke.refusal_for``: let a delegated call pass. ``test_a_call_that_is_not_direct_...`` goes red.
+* M6 (OPM-1e-3, run 2026-12-04). ``apply.run_module``: raise ``bad_input`` with no
+  fields. ``test_an_input_problem_names_its_input_and_its_line_at_the_door`` goes red.
+* M7 (OPM-1e-3, run 2026-12-04). ``apply.input_problems``: let the text of a plain
+  ``ValueError`` through. ``test_with_no_named_input_the_fixed_sentence_stays`` goes red.
 """
 
 from __future__ import annotations
@@ -57,7 +61,7 @@ from acb_common.studio_rules import MAX_WRITES_PER_BATCH
 from gateway.routes.studio import actions, flags, invoke
 from gateway.studio import logic
 from gateway.studio.logic import apply as logic_apply
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ANA = "ana@b4a.test"
 SECRET = "SECRET-TEXT-OF-THE-ERROR"
@@ -280,6 +284,109 @@ def test_a_body_that_the_input_model_refuses_is_bad_input() -> None:
     with pytest.raises(logic_apply.LogicRefused) as err:
         asyncio.run(go())
     assert err.value.code == logic_apply.BAD_INPUT
+
+
+# ── OPM-1e-3: a bad_input names the input and the next step ────────────────
+
+
+class _Row(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ref: str = ""
+    n: int = 0
+
+    @model_validator(mode="after")
+    def _row(self) -> _Row:
+        if self.n == 7:
+            raise logic.InputProblem(("n",), "Seven does not fit here. Enter another number.")
+        return self
+
+
+class ProblemInput(BaseModel):
+    """A model whose validator raises each kind of error that a module can raise."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: str = "ok"
+    rows: list[_Row] = []
+    title: str = Field(default="", max_length=5)
+
+    @model_validator(mode="after")
+    def _fits(self) -> ProblemInput:
+        if self.mode == "plain":
+            raise ValueError(SECRET)
+        if self.mode == "long":
+            raise logic.InputProblem(("mode",), "x" * (logic.MAX_PROBLEM_TEXT + 1))
+        if self.mode == "newline":
+            raise logic.InputProblem(("mode",), "Two\nlines.")
+        if self.mode == "badpath":
+            raise logic.InputProblem(("Mode-X",), "A good sentence.")
+        if self.mode == "line":
+            raise logic.InputProblem(("rows", 1, "ref"), "This row needs a ref. Enter it.")
+        return self
+
+
+def _problem(body: dict[str, Any]) -> logic_apply.LogicRefused:
+    module = logic.LogicModule(name="test_problem", input_model=ProblemInput, reads=frozenset(),
+                               writes=frozenset(), run=_echo)
+
+    async def go() -> Any:
+        return await logic_apply.run_module(FakeDb(), module=module, body=body,
+                                            package_id="pkg-1", viewer=Viewer(ANA),
+                                            store=FakeStore())
+
+    with pytest.raises(logic_apply.LogicRefused) as err:
+        asyncio.run(go())
+    assert err.value.code == logic_apply.BAD_INPUT
+    return err.value
+
+
+def _door_detail(exc: logic_apply.LogicRefused) -> dict[str, Any]:
+    out = invoke._Outcome(action="go")
+    invoke._logic_refused(out, exc)
+    assert out.fail is not None and out.fail.error.status_code == 422
+    return out.fail.error.detail
+
+
+def test_an_input_problem_names_its_input_and_its_line_at_the_door() -> None:
+    """Mutation M6: in ``apply.run_module`` raise ``LogicRefused(BAD_INPUT)`` with no
+    fields. This test goes red."""
+    detail = _door_detail(_problem({"mode": "line"}))
+    assert detail["fieldErrors"] == [{"field": "rows.1.ref",
+                                      "message": "This row needs a ref. Enter it."}]
+    assert detail["message"] == "Line 2: This row needs a ref. Enter it."
+    # A problem of a nested model takes the path of the row before its own path.
+    detail = _door_detail(_problem({"rows": [{}, {"n": 7}]}))
+    assert detail["fieldErrors"] == [{"field": "rows.1.n",
+                                      "message": "Seven does not fit here. Enter another number."}]
+
+
+def test_a_field_error_of_pydantic_names_the_input_with_a_fixed_sentence() -> None:
+    detail = _door_detail(_problem({"title": SECRET}))
+    assert detail["fieldErrors"] == [{"field": "title", "message": logic_apply._TYPE_TEXTS[
+        "string_too_long"]}]
+    # A deeper path stops at the input of the row, and the input never comes back.
+    detail = _door_detail(_problem({"rows": [{"n": SECRET}]}))
+    assert detail["fieldErrors"][0]["field"] == "rows.0.n"
+    assert SECRET not in str(detail)
+
+
+def test_with_no_named_input_the_fixed_sentence_stays() -> None:
+    """A plain ValueError, a text that does not fit and a path out of the grammar
+    name nothing. Mutation M7: let the text of a plain ValueError through. Red."""
+    for mode in ("plain", "long", "newline", "badpath"):
+        exc = _problem({"mode": mode})
+        detail = _door_detail(exc)
+        assert detail["fieldErrors"] == [], mode
+        assert detail["message"] == logic_apply._TEXTS[logic_apply.BAD_INPUT], mode
+        assert SECRET not in str(detail)
+    # An unknown key out of the name grammar is not echoed.
+    detail = _door_detail(_problem({"Bad-Key": 1}))
+    assert detail["fieldErrors"] == [] and "Bad-Key" not in str(detail)
+
+
+def test_a_refusal_names_at_most_ten_inputs() -> None:
+    rows = [{"n": "x"} for _ in range(20)]
+    exc = _problem({"rows": rows})
+    assert len(exc.fields) == logic_apply.MAX_FIELD_ERRORS
 
 
 # ── the reader ─────────────────────────────────────────────────────────────

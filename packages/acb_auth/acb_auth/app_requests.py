@@ -65,7 +65,7 @@ SOURCES: tuple[str, ...] = ("mcp", "studio")
 #: What :func:`classify_refusal` gives. ``awaiting`` is a request that the
 #: member has not decided yet.
 REFUSALS: tuple[str, ...] = (
-    "not_found", "declined", "spent", "expired", "awaiting", "mismatch",
+    "not_found", "declined", "spent", "expired", "awaiting", "mismatch", "signed_out",
 )
 
 #: The action of the activity that a spend writes (D7 of the audit).
@@ -204,6 +204,27 @@ class Spent:
     digest: str
 
 
+#: Task 5267 (EA-18). True when the binding has no connection (a Studio
+#: request), or when the connection ``:conn`` of the org is neither revoked
+#: nor expired: the test of ``agent_tokens._CONNECTION_LIVE_SQL``.
+#: :data:`_CONNECTION_GONE_SQL` is its twin for :func:`classify_refusal`.
+_CONNECTION_LIVE_ARM = (
+    "(CAST(:conn AS uuid) IS NULL OR EXISTS (SELECT 1 FROM agent_connection gc"
+    " WHERE gc.id = CAST(:conn AS uuid) AND gc.organization_id = CAST(:org AS uuid)"
+    " AND gc.revoked_at IS NULL AND gc.expires_at > now()))"
+)
+
+#: Is the connection of the binding a row of the org that is revoked or
+#: expired? Read only after a spend found no row. A connection that is not a
+#: row of the org (deleted, or of another org) is not ``signed_out``: it reads
+#: ``not_found``, as before, so the answer says nothing about it.
+_CONNECTION_GONE_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM agent_connection gc"
+    " WHERE gc.id = CAST(:conn AS uuid) AND gc.organization_id = CAST(:org AS uuid)"
+    " AND (gc.revoked_at IS NOT NULL OR gc.expires_at <= now())) AS gone"
+)
+
+
 #: ONE statement, ONE winner. The move of the run from ``in_progress`` to
 #: ``completed`` is the spend, and each guard sits in the WHERE:
 #:
@@ -214,7 +235,11 @@ class Spent:
 #: * ``status = 'in_progress'``: the member approved it, and nobody spent it;
 #: * the newest prompt of the run answers THIS elicitation with ``approve``;
 #: * the digest of the call is the digest of the request;
-#: * the request is live by the clock of the database.
+#: * the request is live by the clock of the database;
+#: * task 5267 (EA-18): the agent's connection of the binding is live, as in
+#:   ``agent_tokens._CONNECTION_LIVE_SQL``. Branch 0 read it live, but a
+#:   revoke can commit after that read. A Studio binding has no connection
+#:   (``:conn`` NULL), and passes as before.
 #:
 #: Two sessions that race both reach the row. Row locking makes the second
 #: UPDATE read the row again: it is ``completed`` now, so it gets no row. A
@@ -236,6 +261,7 @@ SPEND_SQL = (
     "   AND e.content_metadata->'request'->>'digest' = :digest"
     "   AND CAST(e.content_metadata->'request'->>'expires_at' AS timestamptz)"
     "       > clock_timestamp()"
+    f"   AND {_CONNECTION_LIVE_ARM}"
     "   AND (SELECT p.in_reply_to = e.id AND p.content->'selected'->>0 = 'approve'"
     "          FROM pm_agent_run_activities p"
     "         WHERE p.run_id = r.id AND p.type = 'prompt'"
@@ -361,12 +387,21 @@ async def classify_refusal(
     request of another package) reads ``not_found``, so the
     answer says nothing about it. The order of the checks is fixed: a
     decline, then a spend, then the expiry, then a request with no
-    decision, then a digest that differs.
+    decision, then a digest that differs. Task 5267: before all of them, a
+    connection of the binding that is a row of the org, revoked or expired,
+    reads ``signed_out``.
     """
     rid = _uuid_or_none(request_id)
     org_id = _uuid_or_none(org)
     if rid is None or org_id is None:
         return "not_found"
+    # Task 5267: a connection that died after branch 0 read it is the 401 of
+    # branch 0, before any read of the request. It is the caller's OWN
+    # connection, so the answer says nothing about another one.
+    conn = binding_connection(binding)
+    if conn is not None and (await db.execute(
+            text(_CONNECTION_GONE_SQL), {"conn": conn, "org": org_id})).scalar():
+        return "signed_out"
     row = (await db.execute(text(_CLASSIFY_SQL), {
         "rid": rid, "org": org_id, "app": app, "member": member.strip().lower(),
         "conn": binding_connection(binding), "binding": binding,

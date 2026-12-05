@@ -9,6 +9,7 @@ import {
   addApiLabel,
   apiDisconnectCopy,
   chatLaterLine,
+  approveAgainLine,
   apiReturn,
   apiRowState,
   connectErrorText,
@@ -316,5 +317,27 @@ describe("Salesforce: the switch, the status and the form", () => {
     expect(apiDisconnectCopy({ provider: SALESFORCE_PROVIDER, label: "Salesforce" }).body).toContain(
       "at Salesforce",
     );
+  });
+});
+
+describe("a template that gained ops (API-10a)", () => {
+  const changed = { connected: true, status: "connected", operations_changed: true };
+
+  it("asks the row to connect again, with one line", () => {
+    for (const status of [parseBooksStatus(changed), parseSalesforceStatus(changed)]) {
+      expect(apiRowState(status)).toBe("needs_reconnect");
+      expect(approveAgainLine(status, "Zoho Books")).toBe(
+        "Zoho Books has new reads. Connect again to approve them.",
+      );
+    }
+  });
+
+  it("says nothing when the ops did not change, or no connection holds", () => {
+    const same = parseBooksStatus({ ...changed, operations_changed: false });
+    expect(apiRowState(same)).toBe("connected");
+    expect(approveAgainLine(same, "Zoho Books")).toBe("");
+    expect(parseBooksStatus({ connected: true, operations_changed: "true" }).operations_changed).toBe(false);
+    expect(approveAgainLine(parseBooksStatus({ ...changed, connected: false }), "Zoho Books")).toBe("");
+    expect(approveAgainLine(null, "Zoho Books")).toBe("");
   });
 });

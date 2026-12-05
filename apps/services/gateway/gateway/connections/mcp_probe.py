@@ -28,6 +28,13 @@ SERVER_ERROR = "server_error"
 TOO_LARGE = "too_large"
 NOT_MCP = "not_mcp"
 
+#: Every code that :func:`failure_code` gives. INT-WALK-2 (task 5187) stores
+#: only these on the registry row, so a stored code is always one of them.
+CODES = frozenset({
+    TIMEOUT, URL_REFUSED, REDIRECT, CONNECT_FAILED, UNAUTHORIZED, SERVER_ERROR,
+    TOO_LARGE, NOT_MCP,
+})
+
 
 def _bad_token(response: httpx.Response) -> bool:
     """True when a 400 names ``invalid_token`` (RFC 6750). GitHub answers a bad
@@ -66,4 +73,4 @@ def failure_code(exc: BaseException) -> str:
     return NOT_MCP
 
 
-__all__ = ["failure_code"]
+__all__ = ["CODES", "failure_code"]

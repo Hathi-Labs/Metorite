@@ -253,8 +253,10 @@ async def test_a_changed_template_asks_the_admin_again(ns) -> None:
     from gateway.connections.api.template import Operation
     from gateway.connections.api.zoho_books import ZOHO_BOOKS
 
+    # API-10c (D-API-10): only a change of a write asks again for Zoho Books.
     older = f.with_op(ZOHO_BOOKS, Operation(
-        name="list_bills", method="GET", path="/books/v3/bills", cls="A", title="List the bills."))
+        name="create_invoice", method="POST", path="/books/v3/invoices", cls="B",
+        title="Make an invoice.", always_confirm=True))
     await _seed(ns, ns.org_a, f.credential(template=older))
     r = await _call(ns, f.user(org=ns.org_a), "POST", READ, body=f.read())
     assert (r.status_code, r.json()["detail"]["code"]) == (409, "operations_changed")

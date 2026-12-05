@@ -45,7 +45,6 @@ from __future__ import annotations
 import inspect
 import itertools
 import json
-import os
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -685,7 +684,10 @@ def test_every_create_tasks_witness_is_on_the_create_and_assign_routes() -> None
 
 # ── R8 — the batch and its retry through the REAL routes, on asyncpg ────────
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("create_tasks")
+_projects_clone = module_clone("create_tasks")
 _r8 = pytest.mark.skipif(
     not _TENANT_URL, reason="TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres."
 )
@@ -709,11 +711,8 @@ def _ladder():
     pytest.importorskip("asyncpg")
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     eng.dispose()
 
 

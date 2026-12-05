@@ -16,7 +16,8 @@ import { hasCapability } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
-import { apiDisconnectCopy } from "./apiConnect";
+import { OPS_CHANGED_CODE, apiDisconnectCopy, newReadsLine } from "./apiConnect";
+import { ROLE_REFUSAL } from "./honest";
 import {
   USERS_UNREAD_LINE,
   disconnectUsersText,
@@ -59,6 +60,22 @@ export interface Connection {
   acts_as?: string | null;
   /** IN-8c: this member may start an OAuth consent for the row. */
   can_connect?: boolean;
+  /**
+   * INT-WALK-2 (task 5187): the last Test of an MCP row. `null` when no Test
+   * ran since the last save. A short code, never a message.
+   */
+  last_test?: LastTest | null;
+  /**
+   * INT-WALK-2: `MCP_TEST_STATE_ORGS` holds the org. The gateway sends it on
+   * each MCP row, so the flag comes in the same read as the rows.
+   */
+  test_state?: boolean;
+}
+
+export interface LastTest {
+  ok: boolean;
+  code: string | null;
+  at: string;
 }
 
 // ── Words ─────────────────────────────────────────────────────────────────
@@ -99,12 +116,63 @@ const ERROR_TEXT: Record<string, string> = {
   unreachable: "The server did not answer.",
   timeout: "The server took too long to answer.",
   sync_failed: "The last sync failed.",
+  template_unavailable: "This connection has no setup that can run. Nothing reads it.",
 };
+
+// ── The last Test of an MCP row (INT-WALK-2, task 5187) ──────────────────
+
+/** What the last Test says about a connected MCP row. */
+export type McpTestState = "passed" | "failed" | "untested";
+
+/** The words of a row that no passed Test proves. "Not tested yet" is the word of `agents.ts`. */
+export const TEST_STATE_LABEL: Record<Exclude<McpTestState, "passed">, string> = {
+  untested: "Not tested yet",
+  failed: "Test failed",
+};
+
+/** The colour NAME of each of the two states, from the one status vocabulary. */
+export const TEST_STATE_COLOR: Record<Exclude<McpTestState, "passed">, string> = {
+  untested: "amber",
+  failed: "red",
+};
+
+/** The next step of a row that no Test reached yet. */
+export const TEST_HINT = "Run Test to check this server.";
+
+/**
+ * The Test state of a row, or `null` when the status alone speaks. Only when
+ * the row says that `MCP_TEST_STATE_ORGS` is on (`test_state`), only for a
+ * connected MCP row, and never for a local connector row, whose link says
+ * its state.
+ */
+export function mcpTestState(row: Connection): McpTestState | null {
+  if (row.test_state !== true || row.kind !== "mcp" || row.status !== "connected") return null;
+  if (row.detail?.transport === "link") return null;
+  const last = row.last_test;
+  if (!last) return "untested";
+  return last.ok ? "passed" : "failed";
+}
+
+/** The reason of a failed Test, in the words of the Test toast. Empty otherwise. */
+export function testStateLine(row: Connection): string {
+  if (mcpTestState(row) !== "failed") return "";
+  return testMessage({ ok: false, error: row.last_test?.code ?? null });
+}
 
 /** A human line for a stored error code. Unknown codes still get a sentence. */
 export function errorMessage(code: string | null | undefined): string {
   if (!code) return "";
   return ERROR_TEXT[code] ?? `The last sync failed (${code}).`;
+}
+
+/**
+ * The muted line of an API row whose template gained ops, or "" (API-10a). It
+ * takes the place of the error line, because nothing failed.
+ */
+export function approvalLine(row: Pick<Connection, "provider" | "label" | "last_error">): string {
+  return row.provider.startsWith("api:") && row.last_error === OPS_CHANGED_CODE
+    ? newReadsLine(row.label)
+    : "";
 }
 
 /** "Org" or the member's address. */
@@ -277,8 +345,10 @@ export function panelPlan(row: Connection, canManage: boolean, viewer = ""): Pan
     href: row.setup_href,
     // An MCP consent replaces the link: it would only open this page again.
     // A WhatsApp row offers no "Connect again": no page connects one (D241.18).
+    // API-10a: only a manager can connect an API again.
     reconnect:
-      !link && Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp",
+      !link && Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp" &&
+      (canManage || !row.provider.startsWith("api:")),
     reconnectHref: reconnectHref(row),
     disconnect: canManage && row.can_disconnect,
     test: canManage && !link && row.kind === "mcp" && mcpName(row) !== null,
@@ -577,17 +647,35 @@ export interface ConfirmCopy {
   confirmLabel: string;
 }
 
+/** Task 5189: the line of the confirm when the server has a rule of who can use it. */
+export const RULE_GOES_TOO =
+  "This also deletes its rule of who can use it. A new server with this name starts open to everyone.";
+
+/** Task 5189: the line when the console cannot read the rules (no right, flag off, unreadable). */
+export const RULE_MAY_GO =
+  "If a rule limits who can use it, that rule is deleted too. A new server with this name starts open to everyone.";
+
+/**
+ * What the console knows of the rule of a server (task 5189). `ruled`: a rule
+ * that is not Everyone. `none`: the rules are read and hold none for it.
+ * `unknown`: the rules are not readable here, but the remove still deletes one.
+ */
+export type RuleKnown = "ruled" | "none" | "unknown";
+
 /**
  * What Disconnect does, as it really happens. The caller shows these words.
  * IN-10a: `users` is the answer of the used-by route. When something uses the
  * connection, the body ends with the count and the names, so the one dialog
  * names them. `null` or absent (the route is dark, or nothing uses it) keeps
  * the words of each kind as they were.
+ * Task 5189: `opts.rule` adds the line that the remove of an MCP server
+ * deletes its access rule too. It comes before the users text.
  */
 export function disconnectCopy(
   row: Connection,
   users?: ConnectionUsers | null,
   status?: UsersStatus,
+  opts: { rule?: RuleKnown } = {},
 ): ConfirmCopy {
   // The read is loading or failed: an API row says so and never claims "nothing stops".
   const extra = usersUnknown(row, status)
@@ -597,23 +685,26 @@ export function disconnectCopy(
       : null;
   // API-5 (IN-10): an API connection names what uses it in its own words, and asks once.
   if (row.provider.startsWith("api:") && row.kind !== "mcp") return apiDisconnectCopy(row, extra);
-  const base = baseDisconnectCopy(row);
+  const base = baseDisconnectCopy(row, opts.rule);
   return extra ? { ...base, body: `${base.body} ${extra}` } : base;
 }
 
-function baseDisconnectCopy(row: Connection): ConfirmCopy {
+function baseDisconnectCopy(row: Connection, known?: RuleKnown): ConfirmCopy {
+  // Task 5189: the remove of an MCP server deletes its access rule too.
+  const line = known === "ruled" ? RULE_GOES_TOO : known === "unknown" ? RULE_MAY_GO : "";
+  const rule = row.kind === "mcp" && line ? ` ${line}` : "";
   // LNK-4: a local connector ends its link. The machine must pair again.
   if (row.kind === "mcp" && row.detail?.transport === "link") {
     return {
       title: "Disconnect this connector?",
-      body: "The program stops getting calls. Pair the machine again to add it back.",
+      body: `The program stops getting calls. Pair the machine again to add it back.${rule}`,
       confirmLabel: "Disconnect",
     };
   }
   if (row.kind === "mcp") {
     return {
       title: "Remove this MCP server?",
-      body: "Agents stop using it.",
+      body: `Agents stop using it.${rule}`,
       confirmLabel: "Remove",
     };
   }
@@ -920,6 +1011,36 @@ export function mcpBody(f: McpForm): Record<string, unknown> {
     // key turns it off.
     read_only_key: f.readOnlyKey,
   };
+}
+
+/**
+ * Task 5189: the words of a permission refusal. An admin can change a grant
+ * while this page is open. The page then reads the member's access again, so
+ * each control shows what the member can do now.
+ */
+export const GRANT_CHANGED = "You no longer have permission to do this. The page now shows what you can do.";
+
+/**
+ * The words that every permission refusal carries (task 5189). A path that
+ * does not read the access again shows only these, so it makes no promise.
+ * A path that reads it again shows `GRANT_CHANGED` (`useGrantRefusal`).
+ */
+export const GRANT_REFUSED = "You no longer have permission to do this.";
+
+/** The code that a permission refusal gets in the console (task 5189). */
+export const GRANT_CHANGED_CODE = "grant_changed";
+
+/**
+ * True for a 403 of a permission check (task 5189). The gateway's checks say
+ * "Forbidden: missing permission ...", or match `ROLE_REFUSAL`. A 403 with no
+ * words is one too. A 403 with its own words, such as a locked platform key,
+ * keeps them.
+ */
+export function isGrantRefusal(body: unknown, status: number): boolean {
+  if (status !== 403) return false;
+  const b = (body ?? {}) as { detail?: unknown; error?: unknown };
+  if (b.detail === undefined || b.detail === null || b.detail === "") return !b.error;
+  return typeof b.detail === "string" && (/^Forbidden\b/.test(b.detail) || ROLE_REFUSAL.test(b.detail));
 }
 
 /** The server's own words for a refusal, or a status line. */
