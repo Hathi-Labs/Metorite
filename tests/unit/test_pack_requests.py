@@ -421,7 +421,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "reach_preview": ("show me the reach preview", "what would reach send me now?"),
     # ACC-3c (task 5235): the member's own access to each integration.
     "people_my_integrations": ("which integrations may I use?",
-                               "can I use the tally integration? show my access"),
+                               "show my access to integrations"),
     # -- people: five self writes of my own record (P-5b-2, task 3943) --
     "update_my_profile": ("set my pronouns to she/her", "change my people record",
                           "update my emergency contact"),
@@ -745,3 +745,18 @@ def test_a_turn_that_does_not_ask_for_my_settings_does_not_load_settings(words: 
     """Task 4662. Mutation: put back the bare words "my access", "my roles",
     "my rights", "my permissions", "model tier" or "llm settings" -> red."""
     assert "settings" not in _chosen(words), (words, _chosen(words))
+
+
+#: Review of task 5235: turns that name "my access" but are not about the
+#: member's integrations. A bare "my access" loaded the people pack in each.
+PEOPLE_NOT_ASKED = (
+    "my access card", "restore my access", "renew my access pass",
+    "I need my access reset on the vpn", "give Kim my access to the CRM",
+    "mail Ravi that I lost my access to the drive",
+)
+
+
+@pytest.mark.parametrize("words", PEOPLE_NOT_ASKED)
+def test_a_turn_about_other_access_does_not_load_people(words: str) -> None:
+    """Mutation: put the bare "my access" back in ``_PEOPLE_WORDS`` -> red."""
+    assert "people" not in _chosen(words), words

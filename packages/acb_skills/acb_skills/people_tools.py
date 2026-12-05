@@ -321,6 +321,10 @@ _INTEGRATIONS_OFF = ("The integrations view of My access is not on for your orga
                      "so nothing was read.")
 _INTEGRATIONS_NO_MEMBER = ("The server found no active membership of yours in this "
                            "organization, so nothing was read.")
+_INTEGRATIONS_NO_VERIFIED = ("This run has no verified member, so your integrations cannot be "
+                             "read here. Nothing was read.")
+_INTEGRATIONS_NOT_SOLO = ("Other people can read this chat, so your integrations are not shown "
+                          "here. Ask in your own chat. Nothing was read.")
 _NO_INTEGRATION = "No integration is open to you."
 _INTEGRATIONS_NOTE = ("The block holds your own access to each integration. Admins of your "
                       "organization named the integrations.")
@@ -806,11 +810,43 @@ def _integration_row(value: Any) -> dict[str, Any] | None:
             "allowed": "Yes" if allowed else "No", "reason": words}
 
 
+def _solo() -> bool:
+    """True only when this run is the member's own solo chat
+    (``home_tools._solo_run``, ``executor.run_is_solo``). Never raises."""
+    from acb_skills.home_tools import _solo_run
+
+    return _solo_run()
+
+
+def _integrations_reader() -> tuple[str, str | None]:
+    """``(the verified member, None)``, or ``("", the refusal)``.
+
+    The answer tells one member what they may use, so the tool acts as the
+    VERIFIED member of the run (:func:`_run_member`, the rule of the send),
+    never the memory id: a service caller can name the memory id in the body
+    of a run (``executor._payload_user``). A shared room is refused by its
+    memory id first. A room of one that other members can read is refused by
+    :func:`_solo`, because the answer names the integrations of the org
+    (task 4017, ``memory_tools.run_member_address``). Review of task 5235."""
+    memory = _current_user_email()
+    if memory and run_member_address(memory) is None:
+        return "", _SHARED_ROOM
+    member = _run_member()
+    if not member:
+        return "", _INTEGRATIONS_NO_VERIFIED
+    if not _solo():
+        return "", _INTEGRATIONS_NOT_SOLO
+    return member, None
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def people_my_integrations() -> dict[str, Any]:
     """Read whether you may use each integration of your organization, and why. It is your own access, not the access of a shared chat."""
+    member, refused = _integrations_reader()
+    if refused:
+        return _refusal(refused)
     try:
-        reply = await _get(MY_INTEGRATIONS_PATH)
+        reply = await _get(MY_INTEGRATIONS_PATH, member=member)
     except _Refused as exc:
         return _refusal(str(exc))
     if reply.status == 404:

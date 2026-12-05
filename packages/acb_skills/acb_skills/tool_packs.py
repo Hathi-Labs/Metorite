@@ -1765,8 +1765,10 @@ _PEOPLE_WORDS = (
     "work schedule", "working week", "working days of the company", "company hours",
     # ACC-3c (task 5235): the member's own access to each integration, the
     # "My access" tab of People. A bare "integrations" is out: it loads org-admin.
-    "my access", "integrations may i use", "integrations can i use",
-    "integration may i use", "my integration access",
+    # A bare "my access" is out too: task 4662 took it from settings, because
+    # "restore my access" and "my access card" are not about integrations.
+    "integrations may i use", "integrations can i use", "integration may i use",
+    "my integration access", "my access to integrations",
 )
 
 #: The answer to a hand-off to the owner of the ``people`` pack while the run
