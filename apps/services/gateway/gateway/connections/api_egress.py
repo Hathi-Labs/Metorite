@@ -328,7 +328,13 @@ def refresher(template: Template) -> Callable[[SourceCredential], Awaitable[Sour
 
 
 async def ready(org: str, template: Template, row: store.Connection, op: Operation) -> Ready:
-    """Steps 6 and 7: a fresh credential of the row, and the checked host."""
+    """Steps 6 and 7: a fresh credential of the row, and the checked host.
+
+    API-10c: an op whose scope the row's consent lacks answers 409
+    ``needs_reconnect`` first, with no refresh and no request. The ops of the
+    held scopes still run (``connect.scope_missing``)."""
+    if connect.scope_missing(template, op, row.scopes):
+        raise Refused(409, "needs_reconnect")
     row_id = row.id
     kind = template.sign_in.kind
     static = kind in STATIC_SIGN_INS

@@ -67,6 +67,27 @@ describe("the row of a T1 API", () => {
     expect(out).toContain("Reconnect");
   });
 
+  it("names the new approval on a row whose template gained ops (API-10a)", () => {
+    const body = (changed: boolean) =>
+      html(
+        createElement(ConnectApiBody, {
+          apis: [books],
+          status: parseBooksStatus({ connected: true, status: "connected", operations_changed: changed }),
+          busyId: null,
+          error: null,
+          onConnect: noop,
+          onCustom: noop,
+        }),
+      );
+    const out = body(true);
+    expect(out).toContain("data-approve-again");
+    expect(out).toContain("Zoho Books has new reads. Connect again to approve them.");
+    expect(out).not.toContain("no read works");
+    expect(out).toContain('data-api-connect="needs_reconnect"');
+    expect(out).toContain("Connect again");
+    expect(body(false)).not.toContain("data-approve-again");
+  });
+
   it("shows the error of a refused start next to the row", () => {
     const out = html(
       createElement(ApiConnectorRow, { connector: books, state: "not_connected", error: "Zoho Books is not on.", onConnect: noop }),
