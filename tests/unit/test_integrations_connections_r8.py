@@ -757,3 +757,103 @@ async def test_a_redis_fault_gives_zeros_and_not_available_with_200(ns, app_engi
     res = await _use(ns, _user(ADMIN_A, ns.org_a), a.mcp)
     assert res.status_code == 200, res.text
     assert res.json()["available"] is False and res.json()["calls_7d"] == 0
+
+
+# -- CSY-9: what the chat reads about an MCP server, for the panel ------------------
+
+
+async def _brief(p: Any, user: Any, name: str) -> Any:
+    from gateway.routes import integrations as integrations_routes
+
+    return await _call(p, user, "GET", f"/integrations/mcp/{name}/brief",
+                       router_module=integrations_routes)
+
+
+@pytest.fixture
+def tools_redis(monkeypatch):
+    """A fake Redis under the tenant wrapper, for the tool-list cache of ``mcp_tools``."""
+    from acb_common.tenant_redis import TenantRedis
+    from gateway.connections import mcp_tools
+
+    from tests.unit.test_mcp_use_counter import FakeRedis
+
+    fake = FakeRedis()
+    monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(fake))
+    return fake
+
+
+async def _cache_tools(p: Any, fake: Any, org: str, name: str, tools: list[dict]) -> None:
+    """Put a ``tools/list`` of the server of NOW in the cache, as a refresh does."""
+    from acb_common.tenant_redis import TenantRedis, organization_scope
+    from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_tools
+
+    async with tenant_engine_scope(_app_dsn(p)):
+        (server,) = [s for s in await mcp_registry.list_servers(org) if s.name == name]
+    value = json.dumps({"v": mcp_tools.CACHE_VERSION, "tools": tools, "truncated": False,
+                        "fetched_at": mcp_tools._now(), "identity": mcp_tools._identity(server)})
+    with organization_scope(org):
+        await TenantRedis(fake).set(mcp_tools._key("tools", name), value)
+    fake.log.clear()
+
+
+async def test_the_brief_is_the_chat_builder_with_the_cached_tool_names(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    from acb_skills import server_brief
+
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    await _patch_mcp(ns, _user(ADMIN_A, ns.org_a), a.mcp, {"description": "Orders of the shop."})
+    await _cache_tools(ns, tools_redis, ns.org_a, a.mcp, [
+        {"name": "search_orders", "annotations": {"readOnlyHint": True}},
+        {"name": "delete_order", "annotations": {"destructiveHint": True}},
+        {"name": "update_order", "annotations": {"destructiveHint": False}},
+    ])
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["brief"] == server_brief.server_brief(
+        "Tools a", a.mcp, "Orders of the shop.", ["search_orders", "delete_order", "update_order"])
+    assert body["in_chat"] is True and body["tools_listed"] is True
+    assert body["instructions_shown"] is False
+    assert body["destructive_tools"] == ["delete_order"]
+    assert S_HEADER not in res.text and "mcp.example.com" not in res.text
+
+
+async def test_the_brief_of_a_server_with_no_cached_list_has_no_tool_line(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["tools_listed"] is False and body["destructive_tools"] == []
+    assert body["brief"].startswith(f"- Tools a ({a.mcp})") and "Tools (named" not in body["brief"]
+
+
+async def test_org_b_gets_404_for_the_brief_of_a_server_of_org_a(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    await _seed(ns, ns.org_b, "b")
+    await _cache_tools(ns, tools_redis, ns.org_a, a.mcp, [{"name": "delete_order",
+                                                           "annotations": {"destructiveHint": True}}])
+    res = await _brief(ns, _user(ADMIN_B, ns.org_b), a.mcp)
+    assert res.status_code == 404, res.text
+    assert "delete_order" not in res.text
+    assert tools_redis.log == [], "no cache read for a 404"
+
+
+async def test_the_brief_read_is_403_without_manage(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    reader = _user("reader-a@in1-r8.test", ns.org_a, ["feature:integrations", "admin:members:read"])
+    res = await _brief(ns, reader, a.mcp)
+    assert res.status_code == 403, res.text
+    assert tools_redis.log == []
+
+
+async def test_a_cache_fault_gives_the_brief_with_no_tools_and_200(ns, app_engine, tools_redis) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    a = await _seed(ns, ns.org_a, "a")
+    tools_redis.fail.add("mget")
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    assert res.json()["tools_listed"] is False and res.json()["brief"]
