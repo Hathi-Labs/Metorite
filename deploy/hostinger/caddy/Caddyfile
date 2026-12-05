@@ -68,17 +68,24 @@ api.metorite.com {
 # --- Public forms (CRM-FORMS S5 B, task 4938) ---
 # crm_conversational.md "S5 build notes", part B. The wildcard *.metorite.com
 # record already sends this host to the box. A visitor here is anonymous, so
-# the site sends ONLY /f/* to the gateway, and every other path gets 404.
+# the site sends ONLY the three door forms to the gateway. Each other
+# request gets 404.
 # Upstream, the site removes the cookie, the Authorization header and the six
 # identity headers of the api site. Downstream, it removes Set-Cookie, so no
 # answer here can set a cookie on the forms host (D246.4).
 # The gateway's own public door caps the body (16 KiB), so no request_body.
 # Fence: tests/unit/test_forms_host.py (section 4).
 forms.metorite.com {
-	# Only /f/<token> passes. `path_regexp` keeps the case, and it matches the
-	# cleaned, decoded path, so /F/, /f/../health and %2e%2e get 404. One line,
-	# so tests/unit/test_caddy_auth_gate.py hashes it.
-	@notform not path_regexp ^/f/[^/]
+	# An allowlist on the RAW request target, never the cleaned path. Caddy
+	# matches `path` and `path_regexp` on a cleaned, decoded copy, but it sends
+	# the raw target upstream. So /x/../f/abc matched the old rule and reached
+	# /x/../f/abc on the gateway. {http.request.orig_uri} is the target as the
+	# client sent it, with its query. Three forms pass, and each other request
+	# gets 404: GET or HEAD /f/<token>, POST /f/<token>/submit, GET or HEAD
+	# /f/embed.js. <token> is the 43 characters of public_door.TOKEN_RE. The
+	# set has no "." and no "%", so a dot segment or an escape never passes.
+	# One line, so tests/unit/test_caddy_auth_gate.py hashes all of it.
+	@notform expression `!((({method} == "GET" || {method} == "HEAD") && {http.request.orig_uri}.matches("^/f/([A-Za-z0-9_-]{43}|embed[.]js)([?].*)?$")) || ({method} == "POST" && {http.request.orig_uri}.matches("^/f/[A-Za-z0-9_-]{43}/submit([?].*)?$")))`
 	respond @notform 404
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:8080 {

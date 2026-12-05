@@ -18,10 +18,11 @@ Fences (R7):
    random token of the stack, and the repo holds no value of it. Mutation:
    drop the secret line. The ``ft`` test fails.
 4. S5 B: the forms site of ``deploy/hostinger/caddy/Caddyfile`` and of
-   ``deploy/gcp/caddy/Caddyfile.template`` sends only ``/f/<token>`` to the
-   gateway, strips the cookie, ``Authorization`` and each identity header of
-   the api site, and strips ``Set-Cookie``. Mutation: drop a strip line. The
-   pin of the site fails.
+   ``deploy/gcp/caddy/Caddyfile.template`` sends only three door forms to the
+   gateway. It matches the RAW request target, because Caddy sends the raw
+   target upstream. It strips the cookie, ``Authorization`` and each identity
+   header of the api site, and strips ``Set-Cookie``. Mutation: drop a strip
+   line, or match the cleaned path. The pin of the site fails.
 """
 from __future__ import annotations
 
@@ -206,8 +207,17 @@ CADDY_GCP = ROOT / "deploy" / "gcp" / "caddy" / "Caddyfile.template"
 CADDY_STAGING = ROOT / "deploy" / "hostinger" / "caddy" / "Caddyfile.staging"
 
 # The site lines, comments and blanks dropped, whitespace folded.
+#: The one allowlist line. It reads ``{http.request.orig_uri}``, the target as
+#: the client sent it (path and query), never the cleaned path.
+PAGE_RE = r"^/f/([A-Za-z0-9_-]{43}|embed[.]js)([?].*)?$"
+SUBMIT_RE = r"^/f/[A-Za-z0-9_-]{43}/submit([?].*)?$"
+NOTFORM = (
+    '@notform expression `!((({method} == "GET" || {method} == "HEAD") && '
+    f'{{http.request.orig_uri}}.matches("{PAGE_RE}")) || '
+    f'({{method}} == "POST" && {{http.request.orig_uri}}.matches("{SUBMIT_RE}")))`'
+)
 FORMS_SITE = [
-    "@notform not path_regexp ^/f/[^/]",
+    NOTFORM,
     "respond @notform 404",
     "encode zstd gzip",
     "reverse_proxy 127.0.0.1:8080 {",
@@ -269,23 +279,95 @@ def test_the_forms_site_strips_every_identity_header_of_the_api_site():
         assert api | {"Cookie", "Authorization"} == _proxy_strips(FORMS_SITE)
 
 
-def test_only_the_form_paths_reach_the_gateway():
-    """Rule 1. Every path that is not /f/<token> gets 404 before the proxy.
+TOKEN = "aB3_-" * 8 + "xyz"  # 43 characters of the token set
 
-    The live check (2026-12-04, caddy 2.11.4, a stub upstream) gave 404 for
-    /, /health, /f/, /F/abc, /f/../health, /f/%2e%2e/health, /f/..%2fhealth
-    and //f/../health, and the stub saw none of them.
-    """
+# Each request that must get 404, with the RAW target as the client sends it.
+# The live check of 2026-12-05 (caddy 2.11.4, a stub upstream on loopback,
+# curl --path-as-is) gave 404 for each one, and the stub saw none of them.
+# The old rule (`not path_regexp ^/f/[^/]` on the cleaned path) let the
+# DELETE through to the stub as /settings/llm/enabled-models/../../../../f/abc.
+REFUSED = [
+    ("GET", "/x/../f/abc"), ("GET", "/internal/../f/abc"),
+    ("GET", "/a/%2e%2e/f/abc"), ("GET", "/a/..%2ff/abc"),
+    ("GET", f"/x/../f/{TOKEN}"), ("GET", f"/internal/../f/{TOKEN}"),
+    ("GET", f"/a/%2e%2e/f/{TOKEN}"), ("GET", f"/a/..%2ff/{TOKEN}"),
+    ("DELETE", "/settings/llm/enabled-models/../../../../f/abc"),
+    ("GET", "/settings/llm/enabled-models/../../../../f/abc"),
+    ("GET", "/"), ("GET", "/health"), ("GET", "/f/"), ("GET", "/f"),
+    ("GET", "/F/abc"), ("GET", f"/F/{TOKEN}"), ("GET", "/f/../health"),
+    ("GET", "/f/%2e%2e/health"), ("GET", "/f/..%2fhealth"), ("GET", "//f/../health"),
+    ("GET", "/f/abc"), ("GET", f"/f/{TOKEN}/"), ("GET", f"/f/{TOKEN}x"),
+    ("GET", f"/f/{TOKEN};x"), ("GET", f"/f/{TOKEN}/../../health"),
+    ("GET", f"/f/{TOKEN}/%2e%2e/%2e%2e/health"), ("GET", f"/f/{TOKEN}%2fsubmit"),
+    ("GET", "/f/%61" + TOKEN[1:]), ("GET", f"/f/{TOKEN}/submit/../../../internal/x"),
+    ("GET", "/f/embed.js/../../health"), ("GET", "/f/embed%2ejs"), ("GET", "/f/EMBED.JS"),
+    ("GET", f"/f/{TOKEN}/submit"), ("POST", f"/f/{TOKEN}"), ("POST", "/f/embed.js"),
+    ("DELETE", f"/f/{TOKEN}"), ("PUT", f"/f/{TOKEN}/submit"),
+    ("PATCH", f"/f/{TOKEN}/submit"), ("OPTIONS", f"/f/{TOKEN}"),
+    ("GET", f"http://forms.metorite.com/x/../f/{TOKEN}"),
+]
+# Each request that must reach the gateway, with its query.
+PASSED = [
+    ("GET", f"/f/{TOKEN}"), ("HEAD", f"/f/{TOKEN}"),
+    ("GET", f"/f/{TOKEN}?tag=spring&embed=1&utm_source=x"),
+    ("POST", f"/f/{TOKEN}/submit"), ("POST", f"/f/{TOKEN}/submit?tag=spring"),
+    ("GET", "/f/embed.js"), ("HEAD", "/f/embed.js"), ("GET", "/f/embed.js?v=2"),
+]
+
+
+def _passes(method: str, target: str) -> bool:
+    """The CEL line of NOTFORM, in Python. Go's RE2 and `re` agree on it."""
+    page = method in ("GET", "HEAD") and re.search(PAGE_RE, target) is not None
+    submit = method == "POST" and re.search(SUBMIT_RE, target) is not None
+    return page or submit
+
+
+def test_only_the_form_paths_reach_the_gateway():
+    """Rule 1. Each request that is not a door form gets 404 before the proxy."""
     site = FORMS_SITE
     assert [ln for ln in site if ln.startswith("reverse_proxy")] == ["reverse_proxy 127.0.0.1:8080 {"]
     assert site.index("respond @notform 404") < site.index("reverse_proxy 127.0.0.1:8080 {")
-    # Caddy's `path` matcher ignores case. `path_regexp` holds the case, and
-    # it refuses /f/ with no token.
-    pattern = re.compile(site[0].rsplit(" ", 1)[1])
-    for good in ("/f/abc", "/f/embed.js"):
-        assert pattern.search(good), good
-    for bad in ("/F/abc", "/f/", "/f", "/health", "/x/f/abc"):
-        assert not pattern.search(bad), bad
+    for method, target in REFUSED:
+        assert not _passes(method, target), (method, target)
+    for method, target in PASSED:
+        assert _passes(method, target), (method, target)
+
+
+def test_the_matcher_reads_the_raw_target_not_the_cleaned_path():
+    """The review P1. `path` and `path_regexp` match a cleaned, decoded copy,
+    and Caddy sends the raw target upstream. Only the raw target is safe."""
+    line = NOTFORM
+    assert line.count("{http.request.orig_uri}.matches(") == 2
+    for cleaned in ("path_regexp", "{path}", "{http.request.uri.path}",
+                    "{http.request.orig_uri.path}", "{uri}"):
+        assert cleaned not in line, cleaned
+    for regexp in (PAGE_RE, SUBMIT_RE):
+        assert regexp.startswith("^/f/") and regexp.endswith("([?].*)?$")
+        # No "." outside [.], and no "%", so a dot segment or an escape fails.
+        assert "%" not in regexp and "." not in regexp.replace("[.]", "").replace(".*", "")
+
+
+def test_the_token_set_is_the_set_of_the_door():
+    """The site and ``public_door.TOKEN_RE`` hold the same 43-character set.
+    Mutation: change the length or the set in one place. This test fails."""
+    from gateway.public_door import TOKEN_RE, mint_token
+
+    assert TOKEN_RE.pattern == r"\A[A-Za-z0-9_-]{43}\Z"
+    for regexp in (PAGE_RE, SUBMIT_RE):
+        assert "[A-Za-z0-9_-]{43}" in regexp
+    for _ in range(20):
+        tok = mint_token()
+        assert _passes("GET", f"/f/{tok}") and _passes("POST", f"/f/{tok}/submit")
+
+
+def test_the_door_serves_only_the_methods_the_site_lets_through():
+    """GET for the page (HEAD comes with it), POST for the submit. No route of
+    the door needs OPTIONS: the form posts to its own origin."""
+    from gateway.routes import public_door as door_routes
+
+    got = {(r.path, frozenset(r.methods)) for r in door_routes.router.routes}
+    assert got == {("/f/{token}", frozenset({"GET"})),
+                   ("/f/{token}/submit", frozenset({"POST"}))}
 
 
 def test_the_staging_caddyfile_has_no_forms_site():

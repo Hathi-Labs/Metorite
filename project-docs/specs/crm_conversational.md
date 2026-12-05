@@ -854,7 +854,7 @@ These rules split slice S5 into two pull requests. They win over the text above 
 
 **S5 B (a later pull request).** It adds the Caddy sites under `deploy/`. It waits for the owner's `CADDY-AUTH-APPROVED` line in `.claude/OWNER_GRANTS.md`. These rules bind it:
 
-1. The site sends only `/f/*` to `127.0.0.1:8080`. Every other path gets 404.
+1. The site sends only the door forms to `127.0.0.1:8080`: `GET` or `HEAD /f/<token>`, `POST /f/<token>/submit` and `GET` or `HEAD /f/embed.js`. The match reads the raw request target. Each other request gets 404.
 2. The site removes `Cookie`, `Authorization`, `X-User-Email`, `X-User-Role` and `X-Actor-Via` before it sends a request upstream. It removes `Set-Cookie` from each answer.
 3. The site sets `X-Real-IP` to `{remote_host}`.
 4. The GCP test VM sets `FORMS_PUBLIC_BASE_URL` to its own forms address.
@@ -863,11 +863,17 @@ These rules split slice S5 into two pull requests. They win over the text above 
 
 **Done when (S5 A).** `brand.py` and both `brand.ts` copies hold `forms_host` for both brands. `forms_base_url()` gives the override, the brand host or `""`. A local post of a published form through the gateway makes a lead, and does not answer `too_fast`. `tests/unit/test_forms_host.py` passes and is in `tests/fences.json`.
 
-**S5 B as built (2026-12-04).** The forms site is `forms.metorite.com` in `deploy/hostinger/caddy/Caddyfile` and `forms.{{BASE}}` in `deploy/gcp/caddy/Caddyfile.template`. Each site uses the one-line matcher `@notform not path_regexp ^/f/[^/]` and `respond @notform 404`, as the api site does for `/internal/*`. The regexp keeps the case and reads the cleaned, decoded path. A live check with Caddy 2.11.4 and a stub upstream gave 404 for `/f/../health`, `/f/%2e%2e/health`, `/f/..%2fhealth` and `/F/abc`. The stub saw none of them. The GCP render sets `FORMS_PUBLIC_BASE_URL` to `https://forms.<base>`. On aroh-prod that is `forms.aroh.si`, and it needs a DNS record before it serves. `Caddyfile.staging` has no forms site.
+**S5 B as built (2026-12-04, fixed 2026-12-05).** The forms site is `forms.metorite.com` in `deploy/hostinger/caddy/Caddyfile` and `forms.{{BASE}}` in `deploy/gcp/caddy/Caddyfile.template`. Each site has one allowlist line, `@notform expression ...`, and `respond @notform 404`. The line reads `{http.request.orig_uri}`, the target as the client sent it, with its query. Three forms pass: `GET` or `HEAD /f/<token>`, `POST /f/<token>/submit`, and `GET` or `HEAD /f/embed.js`. `<token>` is the 43 characters of `public_door.TOKEN_RE`.
+
+**Why the raw target (review P1, 2026-12-05).** The first rule, `not path_regexp ^/f/[^/]`, read the cleaned, decoded path. Caddy sends the raw target upstream. So `DELETE /settings/llm/enabled-models/../../../../f/abc` passed the rule and reached the stub with its dot segments. The token set has no `.` and no `%`, so a dot segment or an escape never passes the new line.
+
+**The live check (2026-12-05).** A live check with Caddy 2.11.4, a stub upstream on loopback and `curl --path-as-is` gave 404 for 40 requests, and the stub saw none of them. They include `/x/../f/abc`, `/internal/../f/abc`, `/a/%2e%2e/f/abc`, `/a/..%2ff/abc`, that `DELETE`, `OPTIONS` and `POST /f/<token>`. The page, the page with `?tag=`, the submit and `embed.js` reached the stub with no cookie, no `Authorization` and no identity header. `tests/unit/test_forms_host.py` holds each request.
+
+**The GCP site.** The GCP render sets `FORMS_PUBLIC_BASE_URL` to `https://forms.<base>`. On aroh-prod that is `forms.aroh.si`, and it needs a DNS record before it serves. `Caddyfile.staging` has no forms site.
 
 **Owner steps for S5 B.** (1) Add the `CADDY-AUTH-APPROVED` line that `tests/unit/test_caddy_auth_gate.py` prints. (2) Merge, and the next release installs the site. `forms.metorite.com` resolves already, so the release gets its certificate. (3) For Aroh, confirm the name `forms.aroh.si`, then add its DNS record to the static IP.
 
-**Done when (S5 B).** The owner's line covers the new Caddyfile. A request to the forms host for a path outside `/f/` gets 404. A request to `/f/<token>` reaches the gateway with no cookie, no `Authorization` and no identity header.
+**Done when (S5 B).** The owner's line covers the new Caddyfile. Each request to the forms host that is not a door form gets 404. A dot segment or an escape in the raw target also gets 404. A request to `/f/<token>` reaches the gateway with no cookie, no `Authorization` and no identity header.
 
 **Demo of S5 A.** On the local stack, a visitor opens `http://localhost:<gateway port>/f/<token>`, sends the form, and the lead shows in the CRM.
 
