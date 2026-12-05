@@ -974,3 +974,198 @@ def test_the_operator_console_unit_is_a_repo_file() -> None:
     assert "ExecStart=/usr/bin/npm start" in keys
     assert "EnvironmentFile=/opt/acb/app/workbench/operator_console/.env.local" in keys
     assert _last_value(unit, "NoNewPrivileges") == "yes"
+
+
+# ── BH-F3 for BH-3c: the broker unit and the acb-sandbox user ──────────────
+#
+# Spec: project-docs/specs/box_hardening.md §5 BH-3, "BH-3c, the built shape".
+# The unit file installs at the next release (the BO-23 loop), so these read
+# the repo, never the box. They hold four things:
+#
+# - the unit runs as acb-sandbox, on a socket in its own runtime dir, with
+#   the BH-2 set of the gateway except the Docker socket line;
+# - a release starts nothing: no unit pulls the broker in, no deploy script
+#   names it, and the unit is skipped while its own env file is absent;
+# - the docker-remote key, its env lines and the broker socket setting are
+#   never in acb-gateway.service, its drop-ins or a committed env file;
+# - the sysusers.d file makes a user with no shell, in docker and in no
+#   other group.
+
+BROKER_UNIT = UNITS / "acb-sandbox-broker.service"
+BROKER_USERS = UNITS / "sysusers.d" / "acb-sandbox.conf"
+BROKER_ENV = "/etc/acb/sandbox-broker.env"
+BROKER_HOME = "/var/lib/acb-sandbox"
+BROKER_SOCKET = "/run/acb-sandbox/broker.sock"
+STATE_ROOT = "/home/acb/.acb/agents/state"
+
+#: Each line of the BH-3c unit that the spec names. A change is a reviewed change.
+BROKER_LINES = (
+    f"ConditionPathExists={BROKER_ENV}",
+    "User=acb-sandbox",
+    "Group=acb",
+    "UMask=0007",
+    "RuntimeDirectory=acb-sandbox",
+    "RuntimeDirectoryMode=0750",
+    "StateDirectory=acb-sandbox",
+    "StateDirectoryMode=0700",
+    "WorkingDirectory=/run/acb-sandbox",
+    "Environment=AGENTS_CLONE_DIR=/home/acb/.acb/agents",
+    f"Environment=SANDBOX_STATE_DIR={BROKER_HOME}/state",
+    "ExecStart=/opt/acb/app/.venv/bin/python -m orchestrator.sandbox_broker_server"
+    f" --socket {BROKER_SOCKET}",
+    "Restart=always",
+    "ProtectHome=tmpfs",
+    f"BindReadOnlyPaths={STATE_ROOT}",
+    f"BindPaths={STATE_ROOT}/.run-data",
+    "InaccessiblePaths=/opt/acb/app/.env",
+    "InaccessiblePaths=-/run/user -/etc/acb -/etc/sudoers.d",
+)
+
+#: The names that carry the docker-remote key, its path or the broker switch.
+#: None may appear in a unit of the gateway.
+KEY_WORDS = (
+    "SANDBOX_DOCKER_HOST", "SANDBOX_DOCKER_CERT_PATH", "DOCKER_HOST", "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY", "SANDBOX_BROKER_SOCKET", "SANDBOX_BROKER_PEER_UIDS",
+    "sandbox-broker.env", BROKER_HOME, "LoadCredential", "SetCredential", "ImportCredential",
+)
+
+#: The unit keys that make one unit start another.
+PULL_KEYS = ("Wants", "Requires", "Requisite", "BindsTo", "PartOf", "Upholds", "Also")
+
+
+def _values(unit: Path, key: str) -> list[str]:
+    return [ln.split("=", 1)[1] for ln in _conf_lines(unit) if ln.startswith(f"{key}=")]
+
+
+def _hardening_lines() -> list[str]:
+    """The sandbox lines of the gateway conf that every sandboxed unit takes."""
+    skip = ("[", "ExecStart", "Environment", "ReadWritePaths", "ProtectHome", "InaccessiblePaths")
+    return [ln for ln in HARDENING_LINES if not ln.startswith(skip)]
+
+
+def _gateway_files() -> list[Path]:
+    gw = UNITS / "acb-gateway.service"
+    return [gw, *sorted((UNITS / "acb-gateway.service.d").glob("*.conf")),
+            *sorted((UNITS / "rollback").glob("acb-gateway-*.conf"))]
+
+
+def test_the_broker_unit_holds_each_spec_line() -> None:
+    lines = _conf_lines(BROKER_UNIT)
+    missing = [ln for ln in BROKER_LINES if ln not in lines]
+    assert not missing, f"acb-sandbox-broker.service lacks {missing}"
+
+
+def test_the_broker_unit_gets_the_bh2_set_but_keeps_the_docker_socket() -> None:
+    """Spec BH-3: "the BH-2 set except the socket line". The broker user is in
+    docker, so the unit does not hide the socket. Each other line is there."""
+    lines = _conf_lines(BROKER_UNIT)
+    missing = [ln for ln in _hardening_lines() if ln not in lines]
+    assert not missing, f"the broker unit lacks the BH-2 lines {missing}"
+    assert "NoNewPrivileges=yes" in _hardening_lines()
+    hidden = " ".join(_values(BROKER_UNIT, "InaccessiblePaths"))
+    assert "docker.sock" not in hidden
+
+
+def test_the_broker_unit_writes_only_its_own_dirs_and_run_data() -> None:
+    """ProtectSystem=strict leaves the runtime and state dirs writable. The
+    one other write is .run-data. No ReadWritePaths line widens it."""
+    assert _values(BROKER_UNIT, "ReadWritePaths") == []
+    assert _values(BROKER_UNIT, "BindPaths") == [f"{STATE_ROOT}/.run-data"]
+    assert _values(BROKER_UNIT, "BindReadOnlyPaths") == [STATE_ROOT]
+
+
+def test_the_broker_paths_agree_with_the_code() -> None:
+    """The socket is in the runtime dir. The binds name the state root and
+    the run-data dir of acb_skills. The server makes the socket 0660."""
+    from acb_skills.agent_paths import RUN_DATA_DIR
+    from orchestrator.sandbox_broker_server import SOCKET_MODE
+
+    runtime = _values(BROKER_UNIT, "RuntimeDirectory")
+    assert runtime == ["acb-sandbox"]
+    assert BROKER_SOCKET.startswith(f"/run/{runtime[0]}/")
+    assert _values(BROKER_UNIT, "BindPaths") == [f"{STATE_ROOT}/{RUN_DATA_DIR}"]
+    clone = [v for v in _values(BROKER_UNIT, "Environment") if v.startswith("AGENTS_CLONE_DIR=")]
+    assert [f"{c.split('=', 1)[1]}/state" for c in clone] == [STATE_ROOT]
+    assert SOCKET_MODE == 0o660
+    state = _values(BROKER_UNIT, "StateDirectory")
+    assert state == [BROKER_HOME.rsplit("/", 1)[1]]
+
+
+def test_the_broker_unit_loads_its_own_env_file_last() -> None:
+    """The broker env file wins over the gateway .env. The unit is skipped
+    while that file is absent, so it has no "-" and it is the condition."""
+    files = _values(BROKER_UNIT, "EnvironmentFile")
+    assert files == ["/opt/acb/app/.env", BROKER_ENV]
+    assert _values(BROKER_UNIT, "ConditionPathExists") == [BROKER_ENV]
+
+
+def test_a_release_starts_no_broker() -> None:
+    """The BO-23 loop installs a *.service file and enables only timers. So
+    no unit may pull the broker in, no timer may carry its name, and no
+    deploy script may name it. To enable it is the owner act of BH-3c."""
+    files = [*UNITS.glob("*.service"), *UNITS.glob("*.timer"), *UNITS.glob("*.service.d/*.conf"),
+             *(UNITS / "staging").glob("*")]
+    for f in files:
+        if not f.is_file() or f == BROKER_UNIT:
+            continue
+        for key in PULL_KEYS:
+            for v in _values(f, key):
+                assert "acb-sandbox-broker" not in v, f"{f.name} pulls in the broker: {key}={v}"
+    assert not (UNITS / "acb-sandbox-broker.timer").exists()
+    for script in (ROOT / "scripts" / "vps_apply.sh", UNITS / "deploy.sh", UNITS / "bootstrap.sh"):
+        assert "acb-sandbox-broker" not in _read(script), script.name
+        assert "sysusers" not in _read(script), script.name
+    assert "acb-sandbox-broker" not in _read(UNITS / "health-watchdog.sh")
+
+
+def test_no_docker_key_in_the_gateway_unit() -> None:
+    """The key, its env lines and the broker socket switch stay out of
+    acb-gateway.service, its drop-ins and its rollback. The owner sets the
+    gateway half in .env, after the merge."""
+    for f in _gateway_files():
+        for ln in _conf_lines(f):
+            hit = [w for w in KEY_WORDS if w in ln]
+            assert not hit, f"{f.name} names {hit}: {ln}"
+
+
+def test_the_gateway_cannot_read_the_broker_env_file() -> None:
+    """BH-2 hides /etc/acb from the gateway, and the broker env file lies there."""
+    hidden = " ".join(_values(HARDENING_CONF, "InaccessiblePaths")).split()
+    assert "-/etc/acb" in hidden
+    assert BROKER_ENV.startswith("/etc/acb/")
+
+
+def test_the_key_env_is_only_in_the_broker_unit() -> None:
+    """Only the broker unit loads its env file or names its home. No committed
+    file under deploy/ and no .env.example sets a docker-remote value or the
+    broker socket. A release applies no such line."""
+    for f in [*UNITS.glob("*.service"), *UNITS.glob("*.service.d/*.conf")]:
+        if f == BROKER_UNIT:
+            continue
+        for ln in _conf_lines(f):
+            assert "sandbox-broker.env" not in ln and BROKER_HOME not in ln, f"{f.name}: {ln}"
+    setter = re.compile(
+        r"^\s*(export\s+)?(SANDBOX_BROKER_SOCKET|SANDBOX_BROKER_PEER_UIDS|SANDBOX_DOCKER_HOST"
+        r"|SANDBOX_DOCKER_CERT_PATH)\s*=\s*\S", re.M)
+    texts = [p for p in (ROOT / "deploy").rglob("*") if p.is_file() and p.suffix != ".md"]
+    texts.append(ROOT / ".env.example")
+    for p in texts:
+        try:
+            text = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        assert not setter.search(text), f"{p.relative_to(ROOT)} sets a broker or docker-remote value"
+
+
+def test_the_sandbox_user_file() -> None:
+    """One system user with no shell, its home the state dir of the unit, in
+    docker and in no other group (spec BH-3 scope: not in sudo)."""
+    lines = _conf_lines(BROKER_USERS)
+    users = [ln for ln in lines if ln.startswith("u ")]
+    assert users == [
+        f'u acb-sandbox - "Metorite sandbox broker (BH-3)" {BROKER_HOME} /usr/sbin/nologin'
+    ]
+    assert [ln for ln in lines if ln.startswith("m ")] == ["m acb-sandbox docker"]
+    assert [ln.split()[0] for ln in lines] == ["u", "m"]
+    assert BROKER_USERS.parent.name == "sysusers.d"
+    assert not BROKER_USERS.parent.name.endswith(".service.d")
