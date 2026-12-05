@@ -634,6 +634,16 @@ class EmailMessage:
     # Gmail parse sets it from the MIME tree, and the Outlook parse from the
     # Graph message type (CE-16c). The part itself is not stored.
     has_invite_part: bool = False
+    # True when the item may only change a stored row, never add one (task
+    # 5248). The Outlook parse sets it for an item with no receivedDateTime
+    # and no internetMessageId, or with an id that Graph cannot address.
+    # ``persist.upsert_message`` then inserts nothing, and it writes only the
+    # fields in ``known_state``.
+    update_only: bool = False
+    # The state fields that an ``update_only`` item really carries, by column
+    # name (``is_read``, ``is_flagged``). A field that the item left out is
+    # not here, so the update never writes a default over a stored value.
+    known_state: dict[str, bool] = field(default_factory=dict)
 
 
 @dataclass
