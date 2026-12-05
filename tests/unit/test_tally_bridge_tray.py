@@ -5,11 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -153,19 +151,18 @@ def test_titles_name_the_state():
     }
 
 
-def _run_writing(url, code=0):
-    def run(cmd, **kw):
-        Path(cmd[-1]).write_text(url, encoding="utf-8")
-        return SimpleNamespace(returncode=code)
+def _launch_writing(url, code=0):
+    def launch(url_file):
+        Path(url_file).write_text(url, encoding="utf-8")
+        return code
 
-    return run
+    return launch
 
 
 def test_click_opens_the_new_setup_address(tmp_path):
     opened = []
     note = tray_app.open_setup_page(
-        ["tb", "setup-link", "--url-file"],
-        run=_run_writing("http://127.0.0.1:8765/setup?k=abc\n"),
+        _launch_writing("http://127.0.0.1:8765/setup?k=abc\n"),
         open_url=opened.append,
         folder=str(tmp_path),
     )
@@ -176,25 +173,43 @@ def test_click_opens_the_new_setup_address(tmp_path):
 def test_click_refuses_a_foreign_address(tmp_path):
     opened = []
     note = tray_app.open_setup_page(
-        ["tb", "--url-file"],
-        run=_run_writing("http://evil.example/setup?k=abc"),
+        _launch_writing("http://evil.example/setup?k=abc"),
         open_url=opened.append,
         folder=str(tmp_path),
     )
-    assert note and not opened
+    assert note == tray_app.SETUP_FAILED and not opened
 
 
 def test_click_failure_gives_a_plain_sentence(tmp_path):
     opened = []
-    assert tray_app.open_setup_page(
-        ["tb"], run=_run_writing("x", code=1), open_url=opened.append, folder=str(tmp_path)
+    got = tray_app.open_setup_page(
+        _launch_writing("x", code=1), open_url=opened.append, folder=str(tmp_path)
     )
+    assert got == tray_app.SETUP_FAILED
 
-    def boom(*_a, **_k):
-        raise subprocess.TimeoutExpired("tb", 1)
+    def refused(_f):
+        raise OSError("the person said no")
 
-    assert tray_app.open_setup_page(["tb"], run=boom, open_url=opened.append, folder=str(tmp_path))
+    def slow(_f):
+        raise TimeoutError
+
+    for launch in (refused, slow):
+        assert tray_app.open_setup_page(launch, open_url=opened.append, folder=str(tmp_path)) == (
+            tray_app.SETUP_RETRY
+        )
     assert not opened
+
+
+def test_a_launch_that_writes_no_file_is_a_failure(tmp_path):
+    opened = []
+    got = tray_app.open_setup_page(lambda _f: 0, open_url=opened.append, folder=str(tmp_path))
+    assert got == tray_app.SETUP_RETRY and not opened
+
+
+def test_setup_link_params_quote_the_path():
+    params = tray_app.setup_link_params(Path("C:/Users/A B/AppData/Local/Temp/x/setup-url.txt"))
+    assert params.startswith("setup-link --windows --url-file ")
+    assert params.count('"') == 2 and params.endswith('setup-url.txt"')
 
 
 def test_tray_click_keeps_the_note(tmp_path):
@@ -243,7 +258,7 @@ def test_serve_loop_runs_the_status_task(tmp_path):
 def test_click_refuses_tricky_addresses(tmp_path, url):
     opened = []
     note = tray_app.open_setup_page(
-        ["tb"], run=_run_writing(url), open_url=opened.append, folder=str(tmp_path)
+        _launch_writing(url), open_url=opened.append, folder=str(tmp_path)
     )
     assert note and not opened
 

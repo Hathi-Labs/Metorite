@@ -433,7 +433,7 @@ class TestTheRows:
                     "by_category": {"todo": 5, "done": 2},
                 }],
             }, (who, body)
-            assert set(body) == OLD_KEYS | {"project_rows"}
+            assert set(body) == OLD_KEYS | {"project_rows", "home_totals"}
 
     async def test_the_rows_and_their_counts(self, armed):
         """M2 and M6. One row for each generation-2 project, in tree order."""
@@ -494,6 +494,46 @@ class TestTheRows:
         assert (other["tasks"], other["overdue"]) == (1, 1)
         assert other["latest_update"]["health"] == "off_track"
         assert theirs["tasks"] == 1
+
+
+class TestTheHomeTotals:
+    """AH-3 (task 5130). ``home_totals`` counts one set: the old totals plus
+    the rows under a hidden parent. Mutation T1: count only ``space_of``
+    (the old ``overdue``), and GRANTEE reads 0 overdue beside a row with 1.
+    T2: drop the closed filter of ``due_next_7d``, and READER reads 3. T3:
+    count every row as active, and ``test_projects_active`` fails."""
+
+    async def test_the_space_member_totals(self, armed):
+        body = await _summary(armed, READER)
+        assert body["home_totals"] == {
+            "projects_active": 2, "overdue": 1, "due_next_7d": 2}
+        # The same set as the old key, for a member who sees the space.
+        assert body["home_totals"]["overdue"] == body["overdue"]
+
+    async def test_a_row_under_a_hidden_parent_counts(self, armed):
+        body = await _summary(armed, GRANTEE)
+        # The old key leaves the granted project out. The Home does not.
+        assert body["overdue"] == 0
+        assert body["home_totals"] == {
+            "projects_active": 1, "overdue": 1, "due_next_7d": 1}
+        rows = body["project_rows"]
+        assert sum(r["overdue"] for r in rows) <= body["home_totals"]["overdue"]
+
+    async def test_projects_active(self, armed):
+        w = armed
+        w.a.one("UPDATE pm_projects SET status = 'on_hold' WHERE id = :id"
+                " RETURNING id", id=w.p["beta"])
+        try:
+            body = await _summary(w, READER)
+            assert body["home_totals"]["projects_active"] == 1
+        finally:
+            w.a.one("UPDATE pm_projects SET status = 'active' WHERE id = :id"
+                    " RETURNING id", id=w.p["beta"])
+
+    async def test_another_tenant_never_counts(self, armed):
+        body = await _summary(armed, OUTSIDER)
+        assert body["home_totals"] == {
+            "projects_active": 1, "overdue": 1, "due_next_7d": 0}
 
 
 class TestTheLatestUpdate:

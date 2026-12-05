@@ -1125,29 +1125,44 @@ def _socket_text(value: object, limit: int, *, empty: bool) -> str:
     return value
 
 
-def tool_binding_for(
+def sandbox_binding_for(
     org: object, agent: object, thread: object, instance: object,
-    workspace: object, member: object,
+    workspace: object, member: object, *, what: str = "sandbox",
 ) -> RunBinding:
-    """A ``tools`` binding from the keys of a broker-socket request (BH-3b).
+    """A run binding from the six keys of a broker-socket request (BH-3b2).
 
     The gateway read the six keys from ITS run binding (:func:`run_keys`,
     R5). The broker unit checks the shape of each, then runs the checks of
-    :func:`read_tool_binding`: a valid agent name, a working dir that
-    :func:`_mount_source_for` finds under the sandbox roots and of this org,
-    and a thread that names a folder. Raises :class:`SandboxRefused`.
+    :func:`read_run_binding`: a valid agent name, and a working dir that
+    :func:`_mount_source_for` finds under the sandbox roots and of this org.
+    The ``acquire`` and ``end_run`` verbs use it. Raises :class:`SandboxRefused`.
     """
-    from dataclasses import replace
-
     if not isinstance(org, str) or not _SOCKET_ORG.fullmatch(org):
-        raise SandboxRefused("A tool sandbox needs one valid organization.")
-    binding = run_binding_for(
+        raise SandboxRefused(f"A {what} needs one valid organization.")
+    return run_binding_for(
         org=org,
         agent=_socket_text(agent, _SOCKET_KEY_MAX, empty=False),
         thread=_socket_text(thread, _SOCKET_THREAD_MAX, empty=False),
         instance=_socket_text(instance, _SOCKET_KEY_MAX, empty=True),
         workspace=_socket_text(workspace, _SOCKET_PATH_MAX, empty=False),
         member=_socket_text(member, _SOCKET_MEMBER_MAX, empty=True),
+    )
+
+
+def tool_binding_for(
+    org: object, agent: object, thread: object, instance: object,
+    workspace: object, member: object,
+) -> RunBinding:
+    """A ``tools`` binding from the keys of a broker-socket request (BH-3b).
+
+    The checks of :func:`sandbox_binding_for`, then the checks of
+    :func:`read_tool_binding`: the agent becomes ``user-tool``, and the
+    thread must name a folder. Raises :class:`SandboxRefused`.
+    """
+    from dataclasses import replace
+
+    binding = sandbox_binding_for(
+        org, agent, thread, instance, workspace, member, what="tool sandbox",
     )
     binding = replace(binding, agent=USER_TOOL_AGENT)
     _require_thread_slug(binding)
@@ -1266,6 +1281,29 @@ def _compute_production_guard(settings: Any) -> None:
         raise SandboxRefused(
             "Compute runs in production only on a remote gVisor backend."
         )
+
+
+ACQUIRE_OUT_OF_SCOPE = (
+    "MAF_CODING_SCOPE does not name this target for this organization, "
+    "so the sandbox starts nothing."
+)
+
+
+def check_acquire_scope(binding: RunBinding) -> None:
+    """The scope of :meth:`SandboxBroker.acquire` for *binding*. Raises :class:`SandboxRefused`.
+
+    The ``compute`` and ``tools`` targets have their own way in. Each other
+    target needs ``MAF_CODING_SCOPE`` to name it for the org. It reads the
+    settings of THIS process. The in-process acquire calls it, and the broker
+    unit calls it again before any lock or Docker call (BH-3b2).
+    """
+    if binding.target == COMPUTE_TARGET:
+        raise SandboxRefused("The compute target starts only through run_compute.")
+    if binding.target == TOOLS_TARGET:
+        # SBX-4a: build_tool of SBX-4b is the one way in.
+        raise SandboxRefused("The tools target starts only through build_tool.")
+    if not maf_coding_scope_allows(binding.target, binding.org):
+        raise SandboxRefused(ACQUIRE_OUT_OF_SCOPE)
 
 
 TOOLS_PRODUCTION_ONLY_REMOTE = (
@@ -2526,7 +2564,8 @@ class SandboxHandle:
     #: The names that the last copy in did not send (:func:`unsent_note`).
     unsent: tuple[str, ...] = ()
     #: BH-3b: the lease id in the broker unit, for a handle of the gateway in
-    #: client mode (``sandbox_broker_client.lease_tool``). ``""`` for a
+    #: client mode (``sandbox_broker_client.lease_tool``, and BH-3b2
+    #: ``lease_sandbox``). ``""`` for a
     #: handle of this process. The broker sends each call on a leased handle
     #: through the socket, so the caller sees one interface.
     lease: str = ""
@@ -3358,6 +3397,13 @@ class SandboxBroker:
         #: ``end_run`` through the socket, so a run of any other agent pays
         #: nothing.
         self._proxy_runs: set[tuple[Path, str]] = set()
+        #: BH-3b2: the ``covers`` answers of the broker unit, by (agent, org),
+        #: with the clock time of each answer. :meth:`_socket_covers` reads them.
+        self._cover_answers: dict[tuple[str, str], tuple[bool, float]] = {}
+        #: BH-3b2: each leased handle of this process, by its lease id. The
+        #: quota of :meth:`writes_refused` and the lock of a dir read it.
+        self._leased: dict[str, SandboxHandle] = {}
+        self._cover_probes: dict[tuple[str, str], asyncio.Task[bool]] = {}
 
     # ── settings and state ──────────────────────────────────────────────────
 
@@ -3595,11 +3641,29 @@ class SandboxBroker:
 
         *org* is the run's own tenant, from the run binding. ``*`` is never an
         organization here, so it is never covered.
+
+        BH-3b2: in client mode conditions 1 and 2 are the answer of the broker
+        unit (:meth:`_socket_covers`), with ITS settings. Condition 3 stays
+        here, because the seam is in this process.
         """
         if not agent or not org or org == "*":
             return False
+        if target_for_agent(agent) != PROJECTS_TARGET:
+            return False
         if self._client_mode():
-            # BH-3a: the broker unit has no projects verb yet (BH-3b).
+            if not self._socket_covers(agent, org):
+                return False
+        elif not self.covers_here(agent, org):
+            return False
+        return _host_shell_withheld(agent)
+
+    def covers_here(self, agent: str, org: str) -> bool:
+        """Conditions 1 and 2 of :meth:`covers`, in this process (BH-3b2).
+
+        The broker unit answers the ``covers`` verb with it. It does not
+        check condition 3, because the seam is in the gateway.
+        """
+        if not agent or not org or org == "*":
             return False
         if target_for_agent(agent) != PROJECTS_TARGET:
             return False
@@ -3607,9 +3671,50 @@ class SandboxBroker:
             return False
         if not self._target_runs_here(PROJECTS_TARGET):
             return False
-        if not self.healthy():
-            return False
-        return _host_shell_withheld(agent)
+        return self.healthy()
+
+    def _socket_covers(self, agent: str, org: str) -> bool:
+        """The ``covers`` answer of the broker unit (BH-3b2).
+
+        As :meth:`healthy`, the answer is cached for ``_HEALTH_TTL_SECONDS``.
+        A stale answer starts a probe in the background and is used until the
+        probe ends. Before the first answer, and after a probe that failed,
+        it is False, so a broker unit that is down fails closed.
+        """
+        key = (agent, org)
+        answer = self._cover_answers.get(key)
+        if answer is None or self._clock() - answer[1] > _HEALTH_TTL_SECONDS:
+            self._schedule_cover_probe(key)
+        return answer is not None and answer[0]
+
+    def _schedule_cover_probe(self, key: tuple[str, str]) -> None:
+        probe = self._cover_probes.get(key)
+        if probe is not None and not probe.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        probe = loop.create_task(self.probe_socket_covers(*key))
+        self._cover_probes[key] = probe
+
+        def _forget(done: asyncio.Task[bool]) -> None:
+            # Fix round 1: keep no task that is done, one per (agent, org).
+            if self._cover_probes.get(key) is done:
+                del self._cover_probes[key]
+
+        probe.add_done_callback(_forget)
+
+    async def probe_socket_covers(self, agent: str, org: str) -> bool:
+        """Ask the broker unit for its ``covers`` answer. Records and returns it.
+
+        A broker unit that does not answer gives False. Never raises.
+        """
+        from orchestrator import sandbox_broker_client
+
+        ok = await sandbox_broker_client.covers(self, agent, org)
+        self._cover_answers[(agent, org)] = (ok, self._clock())
+        return ok
 
     def _backend(self) -> str:
         """The backend of this broker now. Raises :class:`SandboxUnavailable`."""
@@ -3796,21 +3901,25 @@ class SandboxBroker:
         claim unregisters the new handle, or gives back the lease of a reused
         one. No handle stays ``starting`` and no slot of a cap stays taken.
 
-        BH-3a: in client mode it raises :class:`SandboxUnavailable` first.
+        BH-3b2: in client mode the broker unit runs it, through
+        ``sandbox_broker_client.lease_sandbox``. The handle that comes back
+        has the same interface, and each call on it goes through the socket.
+        """
+        if self._client_mode():
+            from orchestrator import sandbox_broker_client
+
+            return await sandbox_broker_client.lease_sandbox(self)
+        return await self.acquire_bound(read_run_binding())
+
+    async def acquire_bound(self, binding: RunBinding) -> SandboxHandle:
+        """:meth:`acquire` for a *binding* that the caller built (BH-3b2).
+
+        The in-process path passes :func:`read_run_binding`. The broker unit
+        passes :func:`sandbox_binding_for`, from the keys that the gateway
+        sent. In client mode it raises :class:`SandboxUnavailable` first.
         """
         self._refuse_in_client_mode()
-        binding = read_run_binding()
-        if binding.target == COMPUTE_TARGET:
-            raise SandboxRefused("The compute target starts only through run_compute.")
-        if binding.target == TOOLS_TARGET:
-            # SBX-4a: the target is in the scope set, and nothing starts it
-            # yet. build_tool of SBX-4b is the one way in.
-            raise SandboxRefused("The tools target starts only through build_tool.")
-        if not maf_coding_scope_allows(target_for_agent(binding.agent), binding.org):
-            raise SandboxRefused(
-                "MAF_CODING_SCOPE does not name this target for this organization, "
-                "so the sandbox starts nothing."
-            )
+        check_acquire_scope(binding)
         backend = self._backend()
         self._check_target(binding, backend)
         if binding.target == PROJECTS_TARGET:
@@ -4202,7 +4311,7 @@ class SandboxBroker:
         if handle.lease:
             from orchestrator import sandbox_broker_client
 
-            await sandbox_broker_client.release_tool(self, handle)
+            await sandbox_broker_client.release_lease(self, handle)
             return
         self._tool_builds.discard((handle.org, handle.binding.thread))
         try:
@@ -4218,7 +4327,7 @@ class SandboxBroker:
         if handle.lease:
             from orchestrator import sandbox_broker_client
 
-            await sandbox_broker_client.release_tool(self, handle)
+            await sandbox_broker_client.release_lease(self, handle)
             return
         handle.leases = max(0, handle.leases - 1)
         handle.last_used = self._clock()
@@ -4408,9 +4517,12 @@ class SandboxBroker:
         """True while a container on *workspace* is over its quota (§7.1 rule 10).
 
         The file tools refuse a write then, and still allow a delete.
+        BH-3b2: a leased handle of this process counts too, because this
+        process measures its quota.
         """
         return any(
-            h.binding.mount_root == workspace and h.over_quota for h in self._live.values()
+            h.binding.mount_root == workspace and h.over_quota
+            for h in (*self._live.values(), *self._leased.values())
         )
 
     async def end_run(self) -> bool:

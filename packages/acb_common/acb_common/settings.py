@@ -249,6 +249,11 @@ class Settings(FlagRegistry):
     #: (breaking HMAC) and drops non-JSON payloads. Empty = the UI shows the
     #: path and says the origin is unconfigured rather than inventing one.
     public_api_base_url: str = ""
+    #: CRM-M10 S5 (task 4938): the public origin of the hosted forms, e.g.
+    #: "http://localhost:8400" on the local stack. Empty = the forms host of
+    #: the brand. The one reader is ``acb_common.brand.forms_base_url``. It is
+    #: not ``public_api_base_url``: the forms host is a host of its own.
+    forms_public_base_url: str = ""
 
     #: STU-O1 (task 1506): the proxies that may set ``X-Real-IP`` for the
     #: public door, as a comma list of addresses or networks. A loopback peer

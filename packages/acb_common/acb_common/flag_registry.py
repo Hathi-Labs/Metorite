@@ -460,10 +460,13 @@ class FlagRegistry(BaseSettings):
     # CALENDAR_RSVP_ORGS: a comma list of organization ids, or `*`. Empty: off,
     # the default. On, the member can Accept, Maybe or Decline a synced Outlook
     # meeting from Metorite, and Microsoft sends the reply to the organizer, a
-    # real person. The org also needs CALENDAR_SYNC_READ. The one reader is
-    # `gateway.calendar_sync.flags.rsvp_allowed`. A SIGHUP reload applies a
+    # real person. That path also needs CALENDAR_SYNC_READ (`rsvp_allowed`).
+    # CE-19b: with CALENDAR_INVITES_ORGS too, a mailed invite takes my answer,
+    # and one reply mail goes from my mailbox (`mail_rsvp_allowed`). Both
+    # readers are in `gateway.calendar_sync.flags`. A SIGHUP reload applies a
     # change (`gateway/flag_reload.py`). The flip is OWNER-GATE
-    # (`enforcement-flip`). Fence: tests/unit/test_calendar_rsvp_reply.py.
+    # (`enforcement-flip`). Fence: tests/unit/test_calendar_rsvp_reply.py and
+    # tests/unit/test_calendar_rsvp_itip.py.
     calendar_rsvp_orgs: str = ""
 
     # ── Celebrations (WS-63 PZ-43, personalization.md §16.6) ────────────────
@@ -1854,6 +1857,19 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip in production is the
     # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4a.
     studio_code_approval_orgs: str = ""
+
+    # STU-L1b (task 4877): STUDIO_CODE_SCREENS_ORGS lists the org ids where a
+    # viewer reads the screen files of an approved installed version
+    # (`GET /studio/packages/{id}/screen`), and where the approve of a version
+    # of screen and module files opens. That approve also needs
+    # STUDIO_CODE_APPROVAL_ORGS and the `files_sha256` of the review read.
+    # `*` opens every org. Empty opens none: the route answers 404, and a
+    # version with a screen file keeps the 409 SCREEN_REVIEW_WAITS. The client
+    # cell also needs NEXT_PUBLIC_STUDIO_CODE_SCREENS. Reader:
+    # `gateway.routes.studio.flags.code_screens_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/L1.md, L1b.
+    studio_code_screens_orgs: str = ""
 
     # STU-I1a: STUDIO_CONNECTION_GATE_ORGS lists the org ids where the
     # `connections` of a Studio manifest bind. A missing connection then makes
