@@ -7,6 +7,10 @@
  *   - drop the decline in `onGone` -> "gone removes the card and declines once".
  *   - drop the STALE_CODES branch -> "maps the refusal codes to member sentences".
  *   - drop the `!door.ask` check -> "a door with no ask".
+ *   Fix round (run 2026-12-05, each on a copy, then restored):
+ *   - drop `committed` from `onExpire` -> "the 300 s end while the spend runs" fails.
+ *   - decline in `onGone` for a committed ask -> "gone after the approve" fails.
+ *   - end the ask on a failed decline -> "a Decline that does not land keeps the card" fails.
  */
 import { describe, expect, it } from "vitest";
 
@@ -37,6 +41,7 @@ function world(opts: {
   read?: AppRequest | null | (() => Promise<AppRequest | null>);
   decide?: (d: AppRequestDecision) => Promise<{ state: "approved" | "declined" }>;
   noAsk?: boolean;
+  approvalMs?: number;
 } = {}) {
   const log: string[] = [];
   const cards: (OpenAskCard | null)[] = [];
@@ -72,6 +77,7 @@ function world(opts: {
     newKey: () => `k${++keys}`,
     show: (c: OpenAskCard | null) => { cards.push(c); },
     callMs: 50,
+    approvalMs: opts.approvalMs ?? 10_000,
   };
   const card = () => cards.at(-1) ?? null;
   return { deps, log, cards, card };
@@ -235,5 +241,90 @@ describe("the member sentences of a refused ask or spend (STU-L1c D4, H5)", () =
     expect(askRefusalSentence({ status: 409, code: "request_awaiting", message: "M" })).toBe("M");
     expect(askRefusalSentence({ status: 403, code: "read_only", message: "R" })).toBe("R");
     expect(askRefusalSentence({ status: 500, message: undefined })).toBe(ACTION_FAILED);
+  });
+});
+
+describe("Approve commits the ask (STU-L1c fix round P2)", () => {
+  /** A spend that waits until the test lets it land. */
+  function heldSpend() {
+    let land: () => void = () => undefined;
+    const spend = () => new Promise<DoorAnswer>((resolve) => {
+      land = () => resolve({ ok: true, data: { record: { id: "r1" } }, status: 200 });
+    });
+    return { spend, land: () => land() };
+  }
+
+  it("the 300 s end while the spend runs: the screen gets the spend answer, and nothing declines", async () => {
+    const held = heldSpend();
+    const w = world({ spend: held.spend, approvalMs: 20 });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.decide("approve");
+    await tick();
+    await new Promise((r) => setTimeout(r, 40));
+    held.land();
+    await expect(p).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(w.log.filter((l) => l.startsWith("decide decline"))).toEqual([]);
+    expect(w.log.filter((l) => l.startsWith("spend"))).toHaveLength(1);
+  });
+
+  it("gone while the spend runs: the spend lands, the card goes, and nothing declines", async () => {
+    const held = heldSpend();
+    const w = world({ spend: held.spend });
+    const gone = new AbortController();
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, gone.signal);
+    await tick();
+    w.card()!.decide("approve");
+    await tick();
+    gone.abort(new BridgeCallError("runtime_busy"));
+    expect(w.card()).toBeNull();
+    held.land();
+    // The model answers. The dispatcher drops the answer of a gone frame.
+    await expect(p).resolves.toMatchObject({ ok: true });
+    expect(w.log.filter((l) => l.startsWith("decide decline"))).toEqual([]);
+  });
+
+  it("gone after the approve and before the spend: no decline, and the spend still runs", async () => {
+    let land: () => void = () => undefined;
+    const w = world({
+      decide: (d) => new Promise((resolve) => { land = () => resolve({ state: d === "approve" ? "approved" : "declined" }); }),
+    });
+    const gone = new AbortController();
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, gone.signal);
+    await tick();
+    w.card()!.decide("approve");
+    await tick();
+    gone.abort(new BridgeCallError("runtime_busy"));
+    land();
+    await expect(p).resolves.toMatchObject({ ok: true });
+    expect(w.log.slice(2)).toEqual([`decide approve ${RID} k1`, `spend object:visit.create ${RID}`]);
+    expect(w.card()).toBeNull();
+  });
+
+  it("the 300 s end before Approve ends the ask with timeout and declines once (H1)", async () => {
+    const w = world({ approvalMs: 20 });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    expect((await refusal(p)).code).toBe("timeout");
+    await tick();
+    expect(w.card()).toBeNull();
+    expect(w.log.slice(2)).toEqual([`decide decline ${RID} k3`]);
+  });
+
+  it("a Decline that does not land keeps the card with its error, and a retry declines", async () => {
+    let fails = 1;
+    const w = world({
+      decide: async (d) => {
+        if (d === "decline" && fails-- > 0) throw new Error("Your answer was not saved. Try again.");
+        return { state: d === "approve" ? "approved" : "declined" };
+      },
+    });
+    const p = runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    w.card()!.decide("decline");
+    await tick();
+    expect(w.card()).toMatchObject({ busy: null, error: "Your answer was not saved. Try again." });
+    w.card()!.decide("decline");
+    expect(await refusal(p)).toEqual({ code: "door_refused", reason: DECLINED_SENTENCE });
+    expect(w.log.filter((l) => l.startsWith("decide decline"))).toEqual([`decide decline ${RID} k2`, `decide decline ${RID} k2`]);
   });
 });

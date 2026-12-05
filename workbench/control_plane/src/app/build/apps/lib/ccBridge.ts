@@ -384,8 +384,8 @@ export function buildAppSrcDoc(
  * STU-L1c D2: `window.cc.door` holds `read` and `run`, and no other method.
  * `run(action, args)` posts `door.run` with those two values only. The parent adds
  * `ask=1` and draws a card (D4), so the frame cannot name a `request_id`, a view or
- * a query key. A `door.run` waits for the member for at most `approval_seconds`, and
- * each other call for `call_seconds` (D5, audit H3).
+ * a query key. A `door.run` waits for at most `runSeconds` (300 s plus two calls), and
+ * each other call for `call_seconds` (D5, audit H3, fix round P2).
  */
 const SCREEN_SDK = `
 <script>
@@ -517,7 +517,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
   return SCREEN_SDK.replace("__SLUG__", () => safeScriptJson(opts.slug))
     .replace("__NONCE__", () => safeScriptJson(opts.nonce))
     .replace("__TIMEOUT__", () => String(SCREEN_CALL_LIMITS.call_seconds * 1000))
-    .replace("__APPROVAL_TIMEOUT__", () => String(SCREEN_CALL_LIMITS.approval_seconds * 1000))
+    .replace("__APPROVAL_TIMEOUT__", () => String(runSeconds(SCREEN_CALL_LIMITS) * 1000))
     .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS))
     .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout));
 }
@@ -654,6 +654,15 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   /** At most 8 reads wait for a slot. The next one gets `runtime_busy` at once. */
   reads_waiting: 8,
 });
+
+/**
+ * STU-L1c fix round P2. The limit of one `door.run` in the SDK and the dispatcher: the 300 s wait
+ * for the member, plus the approve and the spend (one call each). The ask handler ends an ask that
+ * is not committed at `approval_seconds`. So this limit never cuts a spend that runs after Approve.
+ */
+export function runSeconds(lim: { approval_seconds: number; call_seconds: number }): number {
+  return lim.approval_seconds + 2 * lim.call_seconds;
+}
 
 /** The bytes of the JSON of `value`, in UTF-8. */
 export function jsonBytes(value: unknown): number {
@@ -820,7 +829,7 @@ export type ScreenDispatcher = BridgeDispatcher & {
  * `door.read`, `door.run` (STU-L1c D2) and `nav.open` only. A `door.run` goes to
  * the ask handler of the cell, never to `door.run` of the door, so no screen write
  * is direct. One ask runs at a time, at most `asks_per_mount` run for the frame, and
- * each waits at most `approval_seconds` (D5). `dispose` aborts an open ask, and the
+ * each waits at most `runSeconds` (D5). The ask handler holds the 300 s wait itself. `dispose` aborts an open ask, and the
  * handler then declines its request (D6). Each call passes the limits of §19.10:
  * 20 calls a second, arguments at most 1 MiB, an answer at most 4 MiB, 30 s,
  * and at most 2 reads at once. At most 8 reads wait, and a read that times out
@@ -895,7 +904,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     live.add(gone);
     let timer: ReturnType<typeof setTimeout> | undefined;
     // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit.
-    const seconds = call.method === "door.run" ? lim.approval_seconds : lim.call_seconds;
+    const seconds = call.method === "door.run" ? runSeconds(lim) : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");

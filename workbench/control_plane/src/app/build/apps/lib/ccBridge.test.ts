@@ -12,6 +12,7 @@ import {
   BridgeCallError,
   NO_ASK_REASON,
   SCREEN_CALL_LIMITS,
+  runSeconds,
   type ScreenAskHandler,
   acceptsBridgeMessage,
   acceptsFrameLeft,
@@ -424,12 +425,13 @@ describe("the screen SDK (L1a D4, D5)", () => {
     expect(Object.keys(runs[0]).sort()).toEqual(["__ccsdk", "args", "id", "method", "mode", "nonce", "slug"]);
   });
 
-  it("waits 300 s for door.run, and 30 s for each other call, then rejects with timeout", async () => {
+  it("waits 360 s for door.run (300 s plus two calls), and 30 s for each other call, then rejects with timeout", async () => {
     const { win, timeouts } = runScreenSdk();
     const cc = win.cc as { door: { read: (s: StudioSource) => Promise<unknown>; run: (a: string, b?: unknown) => Promise<unknown> } };
     const read = cc.door.read({ action: "object:visit.list" });
     const run = cc.door.run("object:visit.create", { data: {} });
-    expect(timeouts.map((t) => t.ms)).toEqual([SCREEN_CALL_LIMITS.call_seconds * 1000, SCREEN_CALL_LIMITS.approval_seconds * 1000]);
+    expect(timeouts.map((t) => t.ms)).toEqual([SCREEN_CALL_LIMITS.call_seconds * 1000, 360_000]);
+    expect(runSeconds(SCREEN_CALL_LIMITS)).toBe(360);
     expect(SCREEN_CALL_LIMITS.approval_seconds).toBe(300);
     timeouts[1].fn();
     await expect(run).rejects.toMatchObject({ code: "timeout", message: STUDIO_CODE_ERRORS.timeout });
@@ -785,7 +787,7 @@ describe("the bridge listener (L1a fix round)", () => {
 //   - call `opts.door.run` for door.run -> "never runs door.run of the door".
 //   - drop the `asking` check -> "a second door.run while one is open gets runtime_busy".
 //   - drop the `asks_per_mount` check -> "the sixth door.run of one mount gets runtime_busy".
-//   - use call_seconds for door.run -> "a door.run gets timeout after approval_seconds".
+//   - use call_seconds or approval_seconds for door.run -> "a door.run gets timeout after runSeconds".
 //   - drop the `!ask` branch -> "with no ask handler".
 describe("door.run of the screen dispatcher (STU-L1c)", () => {
   /** An ask handler that waits until the test answers, and keeps each `gone` signal. */
@@ -853,12 +855,12 @@ describe("door.run of the screen dispatcher (STU-L1c)", () => {
     expect(await codeOf(d(READ))).toBe("ok");
   });
 
-  it("a door.run gets timeout after approval_seconds, and the handler sees gone abort (D5, H1)", async () => {
+  it("a door.run gets timeout after runSeconds, and the handler sees gone abort (D5, H1, fix round P2)", async () => {
     const { ask, calls } = heldAsk();
-    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, ask, limits: { approval_seconds: 0.03, call_seconds: 0.001 } });
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, ask, limits: { approval_seconds: 0.02, call_seconds: 0.01 } });
     const p = d(RUN());
-    // The 30 s limit of a call does not apply to the wait for the member.
-    await new Promise((r) => setTimeout(r, 10));
+    // Neither the 30 s limit of a call nor the bare 300 s ends it: the limit is 300 s plus two calls.
+    await new Promise((r) => setTimeout(r, 25));
     expect(calls[0].gone.aborted).toBe(false);
     expect(await codeOf(p)).toBe("timeout");
     expect(calls[0].gone.aborted).toBe(true);
