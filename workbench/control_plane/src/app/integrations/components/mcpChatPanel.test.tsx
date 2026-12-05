@@ -207,8 +207,29 @@ describe("the read-only nudge", () => {
   });
 
   it("is absent while the brief loads or failed", () => {
-    expect(sheet({ brief: { state: "loading" } })).not.toContain("data-read-only-nudge");
+    expect(sheet({ brief: { state: "loading" } })).not.toContain("data-read-only-nudge=");
     expect(sheet({ brief: { state: "error" } })).not.toContain("data-read-only-nudge");
+  });
+
+  it("keeps its space while the brief loads, so nothing below moves when it comes", () => {
+    const loading = sheet({ brief: { state: "loading" } });
+    expect(loading).toContain("data-read-only-nudge-slot");
+    expect(loading.indexOf("data-read-only-nudge-slot")).toBeLessThan(loading.indexOf("data-mcp-brief"));
+    const shown = sheet();
+    expect(shown).not.toContain("data-read-only-nudge-slot");
+    // The slot and the nudge share one height, and the nudge sits where the slot was.
+    expect(loading).toMatch(/data-read-only-nudge-slot=""><div [^>]*class="[^"]*\bh-16\b/);
+    expect(shown).toMatch(/class="[^"]*min-h-16[^"]*"[^>]*data-read-only-nudge=""/);
+    expect(shown.indexOf("data-read-only-nudge")).toBeLessThan(shown.indexOf("data-mcp-brief"));
+  });
+
+  it("keeps no space where no nudge can come", () => {
+    expect(sheet({ brief: { state: "loading" }, row: mcpRow({ read_only_key: "true" }) })).not.toContain(
+      "data-read-only-nudge-slot",
+    );
+    expect(sheet({ brief: { state: "loading" }, row: mcpRow({ always_confirm: "true" }) })).not.toContain(
+      "data-read-only-nudge-slot",
+    );
   });
 
   it("is absent where the admin cannot tick the key", () => {

@@ -857,3 +857,61 @@ async def test_a_cache_fault_gives_the_brief_with_no_tools_and_200(ns, app_engin
     res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
     assert res.status_code == 200, res.text
     assert res.json()["tools_listed"] is False and res.json()["brief"]
+
+
+def _model_body() -> dict:
+    return {
+        "v": 1,
+        "code": {"entities": [{"key": "Sales", "label": "Sales vouchers", "records": 12}]},
+        "ai": {},
+        "admin": {"instructions": [{"text": "Revenue is billed, not draft."}]},
+    }
+
+
+async def _approve_model(p: Any, org: str, name: str) -> dict:
+    """Save and approve a model of the MCP row *name*, through the one seam."""
+    from acb_common.db import tenant_session
+    from gateway.connections import mcp as mcp_registry
+    from gateway.connections import semantic_model as sm
+
+    body = _model_body()
+    async with tenant_engine_scope(_app_dsn(p)):
+        (server,) = [s for s in await mcp_registry.list_servers(org) if s.name == name]
+        async with tenant_session(org) as db:
+            version = await sm.save_draft(db, server.connection_id, body, "0123456789abcdef" * 4, False)
+        async with tenant_session(org) as db:
+            await sm.approve(db, server.connection_id, version, "admin")
+    return body
+
+
+async def test_the_brief_holds_the_approved_model_summary_as_the_chat_does(ns, app_engine, tools_redis, monkeypatch) -> None:  # noqa: F811
+    from acb_common import get_settings
+    from acb_skills import server_brief
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    a = await _seed(ns, ns.org_a, "a")
+    await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)  # moves the old row into the registry
+    body = await _approve_model(ns, ns.org_a, a.mcp)
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["model_shown"] is True
+    assert out["brief"] == server_brief.server_brief("Tools a", a.mcp, "", [], None, body)
+    assert "Revenue is billed, not draft." in out["brief"] and "Sales vouchers" in out["brief"]
+    # Org B sees none of it.
+    await _seed(ns, ns.org_b, "b")
+    assert (await _brief(ns, _user(ADMIN_B, ns.org_b), a.mcp)).status_code == 404
+
+
+async def test_the_brief_holds_no_model_summary_with_the_model_flag_off(ns, app_engine, tools_redis, monkeypatch) -> None:  # noqa: F811
+    from acb_common import get_settings
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    a = await _seed(ns, ns.org_a, "a")
+    await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    await _approve_model(ns, ns.org_a, a.mcp)
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "", raising=False)
+    out = (await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)).json()
+    assert out["model_shown"] is False and "Revenue" not in out["brief"]

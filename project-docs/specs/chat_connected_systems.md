@@ -87,8 +87,10 @@ days. Each left-out turn adds one to `mcp-left-out:<server>:<reason>:<date>`, fo
 **CSY-9 (task 3409) is BUILT, 2026-12-05, with no flag.** The MCP side panel
 shows four parts to an admin, under the switches. `GET
 /integrations/mcp/{name}/brief` gives the text of `server_brief.server_brief`,
-with the tool names of the cached `tools/list`. It never calls the server, so
-the server's own instructions and a model summary are not in it. The panel
+with the tool names of the cached `tools/list`. It adds the summary of the
+approved model, read through `semantic_model.read_approved` as the chat reads
+it. It never calls the server, so the server's own instructions are not in it.
+The panel
 reads `GET /integrations/mcp/{name}/use` for the chat calls, the last chat call
 and the left-out messages by reason.
 

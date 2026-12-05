@@ -71,13 +71,21 @@ function Heading({ children }: { children: string }) {
 export default function McpChatSection({ brief, use, switches, keyEditable, now }: McpChatSectionProps) {
   const destructive = brief.state === "ready" ? brief.data.destructiveTools : [];
   const nudge = readOnlyNudge(destructive, switches, keyEditable);
+  // While the brief loads, a nudge can still come: keep its space, so the
+  // brief and the use below it do not move when the read returns (M1).
+  const nudgeMayCome = brief.state === "loading" && readOnlyNudge(["?"], switches, keyEditable);
   const usable = use.state === "ready" && use.data.available ? use.data : null;
   const left = usable ? leftOutRows(usable.leftOut7d) : [];
   return (
     <section className="flex flex-col gap-4" data-mcp-chat="">
+      {nudgeMayCome ? (
+        <div data-read-only-nudge-slot="">
+          <Skeleton className="h-16 w-full" />
+        </div>
+      ) : null}
       {nudge ? (
         <div
-          className="flex flex-col gap-1 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
+          className="flex min-h-16 flex-col gap-1 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
           data-read-only-nudge=""
         >
           <span className="break-words font-medium" data-destructive-tools="">
