@@ -22,7 +22,12 @@
  *     `door.run` (STU-L1c), and the page answers it as the parent does: after the
  *     card, with the answer of the spend or a refusal. While it waits, the form
  *     shows the waiting sentence, and a second Enter sends nothing. The sandbox has
- *     no `allow-forms`, so the browser must run this case.
+ *     no `allow-forms`, so the browser must run this case;
+ *  7. STU-L4c-2 (task 5076): a `StudioTable` and a `StudioBoard` only show rows
+ *     in the frame. With `editable`, `rowActions`, `bulk` and `update` set, there
+ *     is no edit button, row action, select box, move button or draggable card.
+ *     Clicks, keys, a drag and a right click post no `door.run`. At 390 px a wide
+ *     table scrolls, and the page itself does not.
  *
  * Set `KIT_FRAME_SHOTS=<dir>` to write the captures of the visual review.
  */
@@ -191,6 +196,68 @@ function Swap({ door }: { door: StudioDataDoor }) {
 (window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Swap);
 `;
 
+/**
+ * STU-L4c-2: a screen that gives its `StudioTable` and `StudioBoard` every prop that makes them
+ * write in the app. The second table has two columns, so it stays a table on a phone, and its
+ * long unbroken value makes it scroll. The last button is the control of the case: it shows that
+ * the page does see a `door.run` that a screen makes.
+ */
+const TABLE_BOARD = `
+import "./src/lib/studio/screenRuntime";
+import { StudioBoard, StudioTable, type FieldSpec, type Row, type StudioDataDoor } from "@cc/ui/blocks";
+const report = (kind: string, message: unknown) => parent.postMessage({ __cc: true, kind, message: String(message) }, "*");
+window.addEventListener("error", (e) => report("kit-error", e.message));
+window.addEventListener("unhandledrejection", (e) => report("kit-error", e.reason));
+document.addEventListener("securitypolicyviolation", (e) => report("kit-csp", e.violatedDirective + " " + e.blockedURI));
+const fields: FieldSpec[] = [
+  { key: "title", type: "text", label: "Title" },
+  { key: "status", type: "select", label: "Status", options: ["Planned", "On site", "Closed"] },
+  { key: "owner", type: "person", label: "Owner" },
+  { key: "visit_date", type: "date", label: "Visit date" },
+  { key: "tags", type: "multiSelect", label: "Tags", options: ["Urgent", "Repeat", "Audit"] },
+  { key: "done", type: "checkbox", label: "Done" },
+];
+const rows: Row[] = [
+  { id: "v1", title: "Install the press", status: "Planned", owner: "asha@example.com", visit_date: "2026-11-04", tags: ["Urgent", "Audit"], done: false },
+  { id: "v2", title: "Service the compressor", status: "On site", owner: "ravi@example.com", visit_date: "2026-11-06", tags: ["Repeat"], done: false },
+  { id: "v3", title: "Replace the seal of the pump in Block C", status: "Closed", owner: "priya@example.com", visit_date: "2026-10-28", tags: [], done: true },
+  { id: "v4", title: "Survey the new bay", status: "Planned", owner: "asha@example.com", visit_date: "2026-11-12", tags: ["Audit"], done: false },
+];
+const serialFields: FieldSpec[] = [
+  { key: "title", type: "text", label: "Title" },
+  { key: "serial", type: "text", label: "Serial" },
+];
+const serials: Row[] = [{ id: "s1", title: "Press frame", serial: "PRS_2026_000418_PUNE_BAY7_REV_C_0001_SPARE_KIT" }];
+const writes = {
+  editable: true,
+  rowActions: [
+    { action: "mark_done", label: "Mark done", args: { id: "row.id" } },
+    { action: "peek", label: "Peek", args: { id: "row.id" }, confirm: false },
+  ],
+  bulk: [{ action: "mark_done", label: "Mark all done", remove: false }],
+};
+const source = { action: "object:visit.list" };
+function Screen({ door }: { door: StudioDataDoor }) {
+  return (
+    <div data-screen="" className="flex flex-col gap-3 p-3">
+      <div data-table="">
+        <StudioTable door={door} source={source} rows={rows} data={{ title: "Visits", fields, filterable: true, bulkScope: "visits", ...writes }} />
+      </div>
+      <div data-wide="">
+        <StudioTable door={door} source={source} rows={serials} data={{ title: "Serial numbers", fields: serialFields, bulkScope: "serials", ...writes }} />
+      </div>
+      <div data-board="">
+        <StudioBoard door={door} rows={rows} data={{ fields, groupBy: "status", titleField: "title", cardFields: ["owner", "visit_date", "tags"], update: "object:visit.update", phone: "switch" }} />
+      </div>
+      <button type="button" data-control="" className="self-start text-xs text-muted-foreground" onClick={() => void door.run("object:visit.update", { id: "v1" })}>
+        Run from the screen
+      </button>
+    </div>
+  );
+}
+(window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Screen);
+`;
+
 /** The screen SDK of a custom screen, as `CustomScreen.tsx` puts it before the runtime. */
 async function screenSdk(): Promise<string> {
   const out = await build({
@@ -226,6 +293,8 @@ let detailIcons: Record<string, string> = {};
 let formJs = "";
 let formIcons: Record<string, string> = {};
 let swapJs = "";
+let gridJs = "";
+let gridIcons: Record<string, string> = {};
 let sdk = "";
 let css = "";
 
@@ -240,6 +309,8 @@ test.beforeAll(async () => {
   formJs = (await buildFrameBundle(FORM, ROOT, ROOT, { iconShim: true })).js;
   formIcons = await iconMap(screenIconNames({ "index.tsx": FORM }));
   swapJs = (await buildFrameBundle(FORM_SWAP, ROOT, ROOT, { iconShim: true })).js;
+  gridJs = (await buildFrameBundle(TABLE_BOARD, ROOT, ROOT, { iconShim: true })).js;
+  gridIcons = await iconMap(screenIconNames({ "index.tsx": TABLE_BOARD }));
   sdk = await screenSdk();
 });
 
@@ -730,4 +801,150 @@ test("captures of the Form for the visual review", async ({ page }) => {
     await frame.getByRole("button", { name: /Stage/ }).click();
     await shot(`form-compact-violet-select-${mode}-720`);
   }
+});
+
+async function openGrid(page: Page, mode: ThemeMode, width = 720): Promise<{ frame: Frame; errors: string[] }> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(`console: ${m.text()}`); });
+  await page.setViewportSize({ width: Math.max(width, 400), height: 1500 });
+  const srcDoc = buildSrcDoc(sdk + frameMarkup(gridJs, css), THEME, mode, gridIcons, "classic", "screen");
+  await page.setContent(host(srcDoc, width, 1440));
+  await expect(page.locator("#f")).toHaveAttribute("sandbox", "allow-scripts");
+  const frame = page.frames().find((f) => f !== page.mainFrame());
+  if (!frame) throw new Error("the frame did not load");
+  await expect(frame.locator("[data-screen]")).toBeVisible({ timeout: 10_000 });
+  return { frame, errors };
+}
+
+/** Each write control of the app Table and Board. None may be in the frame. */
+async function expectNoWriteControl(frame: Frame): Promise<void> {
+  for (const mark of ["[data-cell-edit]", "[data-edit-mark]", "[data-row-action]", "[data-row-end]", "[data-row-select]",
+    "[data-bulk-bar]", "[data-bulk-slot]", 'input[type="checkbox"]', "select", "textarea", '[draggable="true"]', '[role="menu"]',
+    '[role="dialog"]']) {
+    await expect(frame.locator(mark), mark).toHaveCount(0);
+  }
+  await expect(frame.getByRole("button", { name: /another lane|Mark done|Peek|Mark all done|^Edit / })).toHaveCount(0);
+  // A table holds no button at all. Its header sorts, and its one box filters.
+  await expect(frame.locator("[data-table] button, [data-wide] button")).toHaveCount(0);
+  await expect(frame.locator("[data-screen] input")).toHaveCount(1);
+}
+
+const pageWidth = (frame: Frame) =>
+  frame.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+
+test("a Table and a Board only show rows in the frame, whatever the props say", async ({ page }) => {
+  const { frame, errors } = await openGrid(page, "light");
+  const table = frame.locator("[data-table]");
+  await expect(table.locator("tbody tr")).toHaveCount(4);
+  await expect(table).toContainText("Service the compressor");
+  const planned = frame.locator('[data-board] [data-lane-id="opt:Planned"]');
+  await expect(planned.locator("[data-card-id]")).toHaveCount(2);
+  await expectNoWriteControl(frame);
+  // The title mark of the grid comes from the icon map of the screen.
+  const mark = table.locator('svg[data-cc-glyph="table-2"]');
+  await expect.poll(() => mark.evaluate((el) => el.childElementCount)).toBeGreaterThan(0);
+
+  // A click, a double click and Enter on a cell open no editor.
+  const cell = table.locator("tbody tr").first().locator("td").nth(1);
+  await cell.click();
+  await cell.dblclick();
+  await page.keyboard.press("Enter");
+  // The keys that move a card in the app. The card stays, and nothing speaks.
+  const card = frame.locator('[data-board] [data-card-id="v1"] [role="button"]');
+  await card.focus();
+  for (const key of [" ", "ArrowRight", " ", "Enter", "Escape"]) await page.keyboard.press(key);
+  // A drag, a drop on another lane and a right click do nothing.
+  const closed = frame.locator('[data-board] [data-lane-id="opt:Closed"]');
+  await card.dragTo(closed);
+  const data = await frame.evaluateHandle(() => {
+    const t = new DataTransfer();
+    t.setData("text/plain", "v1");
+    return t;
+  });
+  await card.dispatchEvent("dragstart", { dataTransfer: data });
+  await closed.dispatchEvent("dragover", { dataTransfer: data });
+  await closed.dispatchEvent("drop", { dataTransfer: data });
+  await card.click({ button: "right" });
+  await expect(planned.locator("[data-card-id]")).toHaveCount(2);
+  await expect(closed.locator("[data-card-id]")).toHaveCount(1);
+  await expect(frame.locator('[data-board] [aria-live="polite"]')).toHaveText("");
+  await expectNoWriteControl(frame);
+
+  // The reads of a table work: a header sorts, and the box filters.
+  await table.getByRole("columnheader", { name: /^Title/ }).click();
+  await expect(table.locator("tbody tr").first()).toContainText("Install the press");
+  await expect(table.locator("tbody tr").last()).toContainText("Survey the new bay");
+  await table.getByRole("textbox", { name: "Filter rows" }).fill("compressor");
+  await expect(table.locator("tbody tr")).toHaveCount(1);
+
+  await page.waitForTimeout(500);
+  expect(await runs(page), "a block posted a door.run").toEqual([]);
+  // The control: the page does see a door.run that the screen makes itself.
+  await frame.locator("[data-control]").click();
+  await expect.poll(async () => (await runs(page)).length).toBe(1);
+  expect(frame.url()).toBe("about:srcdoc");
+  const msgs = await page.evaluate(() => (window as unknown as { __msgs: { kind: string }[] }).__msgs);
+  expect(msgs.filter((m) => m.kind.startsWith("kit-")), "an error inside the frame").toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("at 390 px the grid stacks or scrolls, and the page does not", async ({ page }) => {
+  const { frame, errors } = await openGrid(page, "light", 390);
+  await expectNoWriteControl(frame);
+  // Six columns do not fit, so the rows stack, as in the app.
+  await expect(frame.locator("[data-table] [data-grid-layout]")).toHaveAttribute("data-grid-layout", "stacked");
+  await expect(frame.locator("[data-table] [data-grid-row]")).toHaveCount(4);
+  // Two columns stay a table. Its box scrolls sideways, and it says so.
+  const wide = frame.locator("[data-wide]");
+  await expect(wide.locator("[data-grid-layout]")).toHaveAttribute("data-grid-layout", "table");
+  const more = wide.locator("[data-grid-more]");
+  await expect(more).toContainText("More columns to the right");
+  const arrow = more.locator('svg[data-cc-glyph="arrow-right"]');
+  await expect.poll(() => arrow.evaluate((el) => el.childElementCount)).toBeGreaterThan(0);
+  const box = wide.locator("table").locator("xpath=..");
+  const sizes = await box.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, x: getComputedStyle(el).overflowX }));
+  expect(sizes.x).toBe("auto");
+  expect(sizes.scroll).toBeGreaterThan(sizes.client);
+  await box.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+  await expect(more).toHaveCount(0);
+  await expect(wide.getByRole("cell", { name: /^PRS_2026/ })).toBeInViewport();
+  // The page itself has no sideways scroll, and one lane of the board shows.
+  const [scroll, client] = await pageWidth(frame);
+  expect(scroll).toBeLessThanOrEqual(client);
+  await expect(frame.locator("[data-board] [data-lane-id]:visible")).toHaveCount(1);
+  await frame.getByRole("tab", { name: /On site/ }).click();
+  await expect(frame.locator('[data-board] [data-lane-id="opt:On site"]')).toBeVisible();
+  await expectNoWriteControl(frame);
+  expect(await runs(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("captures of the Table and the Board for the visual review", async ({ page }) => {
+  test.skip(!SHOTS, "set KIT_FRAME_SHOTS to write the captures");
+  test.setTimeout(180_000);
+  const dir = SHOTS as string;
+  fs.mkdirSync(dir, { recursive: true });
+  const shot = async (name: string) => {
+    await page.waitForTimeout(300);
+    await page.locator("#f").screenshot({ path: path.join(dir, `${name}.png`) });
+  };
+  for (const mode of ["light", "dark"] as const) {
+    for (const width of [720, 390]) {
+      await openGrid(page, mode, width);
+      await shot(`table-board-${mode}-${width}`);
+    }
+    for (const width of [720, 390]) {
+      const { frame } = await openGrid(page, mode, width);
+      await frame.evaluate(() => {
+        document.documentElement.style.setProperty("--ui-scale", "0.875");
+        document.documentElement.style.setProperty("--cc-primary", "hsl(268 70% 55%)");
+      });
+      await frame.locator("[data-board] [role=button]:visible").first().focus();
+      await shot(`table-board-compact-violet-${mode}-${width}`);
+    }
+  }
+  const { frame } = await openGrid(page, "light", 390);
+  await frame.getByRole("textbox", { name: "Filter rows" }).fill("zzz");
+  await shot("table-board-no-match-light-390");
 });

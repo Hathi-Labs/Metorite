@@ -235,6 +235,48 @@ def _host_only(url: str | None) -> str:
         return ""
 
 
+# ── API-10a-ui: an API connection whose template gained ops ────────────────
+
+#: ``last_error`` of an API row that the admin must approve again (§2.2).
+_ERR_OPS_CHANGED = "operations_changed"
+#: ``last_error`` of an API row whose template does not load.
+_ERR_NO_TEMPLATE = "template_unavailable"
+
+
+async def _approvals(db: Any, org: str, conns: list[store.Connection]) -> dict[str, str]:
+    """``{row id: code}`` for each connected API row that serves no call.
+
+    The call route answers 409 ``operations_changed`` when the row did not
+    approve the ops of its template, and 404 when the template does not load.
+    The list must not read such a row as usable, so it fails closed.
+    """
+    api_rows = [c for c in conns
+                if c.provider.startswith("api:") and c.status == store.STATUS_CONNECTED]
+    if not api_rows:
+        return {}
+    from gateway.connections import api_org_templates
+    from gateway.routes.api_connections import ops_approved
+
+    names = [c.provider.removeprefix("api:") for c in api_rows]
+    templates = await api_org_templates.load_many(db, org, names)
+    out: dict[str, str] = {}
+    for conn, name in zip(api_rows, names, strict=True):
+        template = templates.get(name)
+        if template is None:
+            out[conn.id] = _ERR_NO_TEMPLATE
+        elif not ops_approved(conn, template):
+            out[conn.id] = _ERR_OPS_CHANGED
+    return out
+
+
+def _unapproved(row: Row, code: str | None) -> Row:
+    """*row* as the console shows it when *code* says that no call works."""
+    if code is None:
+        return row
+    status = store.STATUS_NEEDS_RECONNECT if code == _ERR_OPS_CHANGED else "error"
+    return row.model_copy(update={"status": status, "last_error": code})
+
+
 # ── The five sources ────────────────────────────────────────────────────────
 
 
@@ -521,8 +563,10 @@ async def build_rows(org: str, user: UserContext) -> tuple[list[Row], list[str]]
     async def _registry() -> list[Row]:
         async with tenant_session(org) as db:
             conns = await store.list_all(db, org)
+            stale = await _approvals(db, org, conns)
         # An MCP server is listed by ``_mcp`` in its own row shape (H).
-        return [_registry_row(c, user) for c in conns if not _is_mcp(c)]
+        return [_unapproved(_registry_row(c, user), stale.get(c.id))
+                for c in conns if not _is_mcp(c)]
 
     async def _mailboxes() -> list[Row]:
         async with tenant_session(org) as db:
