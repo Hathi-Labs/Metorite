@@ -81,6 +81,12 @@ OTHER = "fleet9-other@switch.test"   # a member of org B
 FROM = "a***@example.com"
 TO = "b***@example.com"
 _SWITCH_COLUMNS = ("switch_box", "switch_from", "switch_to", "switch_test")
+#: FLEET-9c (task 5160). The one index that names a switch column, as
+#: Postgres gives it back. ``test_agent_label_fence.py`` holds the exemption.
+_SWITCH_INDEX_DEF = (
+    "CREATE INDEX pm_agent_runs_switch_box ON public.pm_agent_runs USING btree"
+    " (organization_id, member_email, lower(btrim(switch_box)),"
+    " ended_at DESC NULLS LAST, id DESC) WHERE (switch_box IS NOT NULL)")
 
 
 def _migration() -> Path:
@@ -261,11 +267,14 @@ class TestTheMigration:
             "pm_agent_runs_switch_from_check", "pm_agent_runs_switch_to_check",
             "pm_agent_runs_switch_test_check", "pm_agent_runs_switch_all_or_none",
             "pm_agent_runs_switch_on_switch_job")}
-        # No index names the kind or a column of the record.
+        # No index names the kind or a column of the record. One exemption:
+        # the FLEET-9c index of the machine read (task 5160), with this exact
+        # definition. Its R8 half is test_agent_switch_index_r8.py.
         indexes = _rows(w.p, "SELECT indexdef FROM pg_indexes"
                              " WHERE tablename = 'pm_agent_runs'")
         assert not [r.indexdef for r in indexes
-                    if re.search(r"job_kind|switch_", r.indexdef)], indexes
+                    if re.search(r"job_kind|switch_", r.indexdef)
+                    and r.indexdef != _SWITCH_INDEX_DEF], indexes
 
     def test_a_second_apply_changes_nothing(self, w):
         sql = _migration().read_text(encoding="utf-8")

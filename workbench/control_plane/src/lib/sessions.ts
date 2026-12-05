@@ -120,9 +120,11 @@ const NS_PREFIX = "cc-chat::";
 /**
  * What a namespaced key holds. `unread` is the member's chats with a reply
  * they have not read, and `open` the heartbeat of the chats that show in a
- * visible tab (WS-51 S5, `lib/runSignals.ts`).
+ * visible tab (WS-51 S5, `lib/runSignals.ts`). `studioIde` is the layout of
+ * the Studio IDE that a member keeps, such as the Files fold (ONE-1a,
+ * `lib/studio/oneIdeLayout.ts`).
  */
-export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant";
+export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant" | "studioIde";
 
 /**
  * The window event that says the unread map changed in THIS tab. Another tab

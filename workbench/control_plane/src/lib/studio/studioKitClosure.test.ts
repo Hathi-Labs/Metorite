@@ -2,11 +2,12 @@
  * The Table and the Board can go into the code frame (L4c-1, task 4883,
  * `ai_studio_rows/L4.md` L4c).
  *
- * The kit of a custom screen does not export them yet (L4c-2 does). This test
- * builds their import closure with the plugin of the kit build
+ * This test builds their import closure with the plugin of the kit build
  * (`frameBuild.ts` `kitPlugin`). That build fails on each `next/*` import but
- * `next/link`, on `fetch(` and on `useCachedResource` (L4 pin 4). So a new
- * import that reaches one of them fails here, before L4c-2 needs it.
+ * `next/link`, on `fetch(` and on `useCachedResource` (L4 pin 4).
+ *
+ * L4c-2 (task 5076): the kit exports both, and they only show rows there. The last case
+ * holds that the whole closure has the frame write switch.
  *
  * L4d-1 (task 4884): the kit exports `StudioDetail`. The second case holds the
  * whole closure of `@cc/ui/blocks`, with the frame-safe Markdown of the Detail.
@@ -20,7 +21,15 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { buildFrameBundle } from "./frameBuild";
-import { KIT_LINK_SHIM, KIT_MARKDOWN_SHIM, KIT_PICKER_MODULE, KIT_PICKER_SHIM, refusedIn } from "./frameRuntime";
+import {
+  KIT_LINK_SHIM,
+  KIT_MARKDOWN_SHIM,
+  KIT_PICKER_MODULE,
+  KIT_PICKER_SHIM,
+  KIT_WRITES_MODULE,
+  KIT_WRITES_SHIM,
+  refusedIn,
+} from "./frameRuntime";
 
 const ROOT = path.resolve(__dirname, "../../..");
 
@@ -143,4 +152,28 @@ describe("the closure of @cc/ui/blocks holds the Form with the frame picker", ()
     expect(app.SAVE_WAITS_FOR_APPROVAL).toBe(false);
     expect(shim.SAVE_WAITS_FOR_APPROVAL).toBe(true);
   });
+});
+
+describe("the closure of @cc/ui/blocks holds the Table and the Board with no write", () => {
+  it("holds both blocks and the frame switch, and no app switch, chat module or router", async () => {
+    const { inputs } = await buildFrameBundle('import * as kit from "@cc/ui/blocks"; console.log(kit);', ROOT, ROOT);
+    const files = inputs.filter((p) => !p.includes("node_modules/") && /\.tsx?$/.test(p) && p !== "frame-entry.tsx");
+    for (const f of ["src/components/studio/StudioTable.tsx", "src/components/studio/StudioBoard.tsx", KIT_WRITES_SHIM]) {
+      expect(files).toContain(f);
+    }
+    expect(files).not.toContain("src/components/studio/gridWrites.ts");
+    for (const f of CHAT_MODULES) expect(files).not.toContain(f);
+    // The swap names the module that both blocks import. A relative import would pass the swap by.
+    for (const f of ["src/components/studio/StudioTable.tsx", "src/components/studio/StudioBoard.tsx"]) {
+      const text = readFileSync(path.join(ROOT, f), "utf8");
+      expect(text, f).toContain(`from "${KIT_WRITES_MODULE}"`);
+      expect(text, f).not.toMatch(/from\s+["']\.\/gridWrites["']/);
+    }
+    expect(inputs.filter((p) => p.includes("node_modules/next/"))).toEqual([]);
+    for (const f of files) {
+      const text = readFileSync(path.join(ROOT, f), "utf8");
+      expect(text, f).not.toMatch(/from\s+["']next\/(?!link["'])/);
+      expect(refusedIn(text), f).toEqual([]);
+    }
+  }, 120_000);
 });

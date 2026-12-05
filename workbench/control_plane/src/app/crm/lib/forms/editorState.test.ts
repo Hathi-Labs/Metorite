@@ -5,6 +5,7 @@ import {
   blankModel,
   commonField,
   dealPlace,
+  openStages,
   isDirty,
   isHttpsUrl,
   mappableFor,
@@ -196,6 +197,13 @@ describe("editing", () => {
     expect(m).toMatchObject({ target: "deal", deal_pipeline_id: "pl-sales", deal_stage_id: "st-new" });
     expect(setTarget(deal(), "lead", lists)).toMatchObject({ deal_pipeline_id: null, deal_stage_id: null });
     expect(dealPlace(lists, "pl-ent")).toEqual({ deal_pipeline_id: "pl-ent", deal_stage_id: "en-intro" });
+  });
+  it("offers only open stages, so a won or lost stage is never picked (S7)", () => {
+    const sales = lists.pipelines.find((p) => p.id === "pl-sales");
+    expect(openStages(sales).map((s) => s.id)).toEqual(["st-new", "st-qual"]);
+    expect(openStages(undefined)).toEqual([]);
+    const wonFirst = { ...sales!, stages: sales!.stages.map((s) => (s.id === "st-won" ? { ...s, position: -1 } : s)) };
+    expect(dealPlace({ pipelines: [wonFirst] }, "pl-sales").deal_stage_id).toBe("st-new");
   });
   it("maps a field", () => {
     expect(setMapping(valid(), "f1", lead("organization_name")).fields[0].maps_to).toEqual(lead("organization_name"));
