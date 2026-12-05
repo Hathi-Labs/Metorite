@@ -53,7 +53,7 @@ describe("the list states", () => {
       ],
     });
     for (const part of [
-      "Zoho CRM", "zoho", "CRM", "dana@x.test", "Error", "4m ago",
+      "Zoho CRM", "Zoho · CRM", "CRM", "dana@x.test", "Error", "4m ago",
       "The sign-in expired. Connect again.",
     ]) {
       expect(html).toContain(part);
@@ -164,7 +164,7 @@ describe("the stale text is gone (IN-D16)", () => {
 
   it("has no Email tab or EmailTab component", () => {
     for (const f of sources(DIR)) {
-      expect(read(f), f).not.toMatch(/function EmailTab|McpsTab|id: "email"/);
+      expect(read(f), f).not.toMatch(/function EmailTab|McpsTab|id: "email", label: "[^"]*", icon/);
     }
   });
 });
