@@ -1,7 +1,7 @@
 """WS-STU D22c-1 — the link of a run to a record, and its door read, on a real database (R8).
 
 Spec: ``project-docs/specs/ai_studio_rows/D22.md`` (D22c-1). Code: migration
-623 (``workflow_runs.package_id`` and ``record_id``), ``service.start_run``,
+625 (``workflow_runs.package_id`` and ``record_id``), ``service.start_run``,
 ``triggers.dispatch_event``, ``scheduler.scan_due_timers``,
 ``objects_store.record_gate``, ``routes/workflows/record_runs.py`` and the door
 op ``object:<name>.runs`` in ``routes/studio/invoke.py``. The hermetic halves
