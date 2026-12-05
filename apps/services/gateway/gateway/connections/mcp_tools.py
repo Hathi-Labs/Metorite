@@ -352,6 +352,8 @@ def clean_tools(items: Iterable[Any]) -> ToolList:
     text over the cap is cut there, and ``title_too_large`` or
     ``description_too_large`` is True. Each schema is
     ``mcp_actions.canonical_schema``, so a schema over the cap is a marker.
+    A hidden character in a raw text or schema adds ``hidden_text``
+    (``mcp_actions.cache_fields``).
     A name that the ``uses`` grammar refuses is left out.
     Two items of one name give one, with the stricter class. The list keeps
     :data:`MAX_TOOLS` items at most. It reads :data:`MAX_LISTED` raw items
@@ -363,21 +365,12 @@ def clean_tools(items: Iterable[Any]) -> ToolList:
         name = _field(item, "name")
         if not isinstance(name, str) or not _TOOL_NAME.fullmatch(name):
             continue
-        title, title_big = mcp_actions.approve_text(_field(item, "title"))
-        description, description_big = mcp_actions.approve_text(_field(item, "description"))
-        entry: dict[str, Any] = {
-            "name": name,
-            "title": title,
-            "description": description or "",
-            "annotations": _annotations(_field(item, "annotations")),
-            "inputSchema": mcp_actions.canonical_schema(_field(item, "inputSchema")),
-            "outputSchema": mcp_actions.canonical_schema(_field(item, "outputSchema")),
-        }
-        if title_big:
-            entry["title_too_large"] = True
-        if description_big:
-            entry["description_too_large"] = True
-        cleaned.append(entry)
+        fields = mcp_actions.cache_fields(
+            title=_field(item, "title"), description=_field(item, "description"),
+            input_schema=_field(item, "inputSchema"),
+            output_schema=_field(item, "outputSchema"))
+        cleaned.append({"name": name, "annotations": _annotations(_field(item, "annotations")),
+                        **fields})
     unique = [dict(t) for t in mcp_actions.unique_tools(cleaned)]
     return ToolList(tools=unique[:MAX_TOOLS], truncated=cut or len(unique) > MAX_TOOLS)
 
@@ -798,6 +791,11 @@ class ToolTooLarge(Exception):
     written."""
 
 
+class ToolHiddenText(Exception):
+    """B1b-6 S2 review P1: the title, the description or a schema of the tool
+    holds a hidden character (``tool_hidden_text``). Nothing is written."""
+
+
 class ListNotFresh(Exception):
     """The server has no cached list that is fresh and of the identity of
     now. The admin refreshes the server first."""
@@ -849,7 +847,9 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
        The approval never reads a server itself.
     4. The tool is in that list (``unique_tools``), else :class:`ToolNotListed`.
     4b. B1b-6 S2: the tool is not over the approve cap
-       (``mcp_actions.tool_too_large``), else :class:`ToolTooLarge`.
+       (``mcp_actions.tool_too_large``), else :class:`ToolTooLarge`. It
+       holds no hidden character (``mcp_actions.tool_hidden_text``), else
+       :class:`ToolHiddenText`.
     4a. Compare and approve (B1b-3 review): the hash of THAT item equals
        *expected_hash*, the ``text_hash`` of the row that the admin read.
        Else :class:`TextChanged`, and nothing is written. So a server that
@@ -879,6 +879,8 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
         raise ToolNotListed(tool)
     if mcp_actions.tool_too_large(item):
         raise ToolTooLarge(tool)
+    if mcp_actions.tool_hidden_text(item):
+        raise ToolHiddenText(tool)
     text_hash = mcp_actions.tool_text_hash_v2(item)
     if not isinstance(expected_hash, str) or text_hash != expected_hash:
         raise TextChanged(tool)
