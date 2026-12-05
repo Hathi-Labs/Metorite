@@ -1236,8 +1236,8 @@ def plan_card_text(manifest: Any, held: bool = False,
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_plan(manifest: dict[str, Any],
                       pieces: list[dict[str, Any]] | None = None,
-                      audience: str | None = None,
-                      package_id: str = "") -> dict[str, Any]:
+                      package_id: str = "",
+                      audience: str | None = None) -> dict[str, Any]:
     """Check an app manifest, then show the member ONE plan card and wait.
 
     The card lists the objects, views, workflows, skill, connections and
