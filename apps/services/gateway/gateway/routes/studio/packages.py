@@ -1486,10 +1486,9 @@ def _record() -> dict[str, Any]:
 
 
 def _folder_gate(user: UserContext) -> None:
-    """The 404 of the four folder routes while ``STUDIO_ORGS`` or
-    ``STUDIO_FOLDER_ORGS`` leaves the org out (§6.5 rule 6). It opens no session."""
-    if not flags.studio_allowed(user.organization_id):
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    """The 404 of the four folder routes while ``STUDIO_FOLDER_ORGS`` leaves
+    the org out (§6.5 rule 6). Each handler checks ``STUDIO_ORGS`` first,
+    as ``test_studio_package_routes.py`` holds. It opens no session."""
     if not flags.folder_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
 
@@ -1555,6 +1554,8 @@ async def save_draft_tree(
     ``path_collision``. The code-right gate runs only when the file set
     changed (403). Each refusal writes nothing. Only the owner saves, and
     each other caller gets the one 404 body. Answers the new ``tree_sha``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
     pid = _package_id(package_id)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
@@ -1605,6 +1606,8 @@ async def check_draft_tree(
     ``problems`` (each ``{file, line, path, message}``), ``other_paths`` and
     ``record_actions``. Only the owner checks, and each other caller gets the
     one 404 body. The session reads and never writes."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
     pid = _package_id(package_id)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
@@ -1632,6 +1635,8 @@ async def check_folder(
     ``app.json``. The join and the checks are those of ``PUT /tree``
     (:func:`_join_checked`). Answers as ``POST /tree/check``. It opens no
     session."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
     record = _record()
@@ -1657,6 +1662,8 @@ async def create_package_from_folder(
 
     The route shares nothing, installs nothing and publishes nothing.
     Answers ``package_id``, ``tree_sha`` and ``record_actions``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
     record = _record()

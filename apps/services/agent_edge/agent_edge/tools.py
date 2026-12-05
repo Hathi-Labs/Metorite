@@ -9428,7 +9428,7 @@ async def _studio_write(ctx: Context, method: str, template: str, json_body: Map
     try:
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, method, template, json_body=json_body,
-            path_params=path_params, query=[], session=ctx.session, batch=ctx.batch)
+            path_params=path_params, query=[], session=ctx.session)
     except GatewayNotSent:
         raise _NotSent(TEXT_BUSY) from None
     except GatewayUnreachable:
@@ -9613,12 +9613,12 @@ STUDIO_CHECK = Tool(
     name="studio_check",
     title="Check a Studio app folder",
     description=(
-        "Check a folder of a Studio app, and save nothing. Metorite joins the files"
+        branded("Check a folder of a Studio app, and save nothing. Metorite joins the files"
         " into one app and runs the validator of Studio. With package_id, send only"
         " the changed files of that draft, and null deletes a file. Without it,"
         " send the whole folder with app.json. Each problem names its file, its"
         " line, the JSON path and a message. other_paths lists the files that"
-        " Studio keeps and does not read." + _UNTRUSTED_NOTE
+        " Studio keeps and does not read.") + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_WRITE,
     input_schema=_STUDIO_CHECK_INPUT,

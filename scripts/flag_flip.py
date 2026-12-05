@@ -76,7 +76,10 @@ EDGE_ENV = "apps/services/agent_edge/.env"
 #: env file, so a flip of one of these writes that file too and restarts the
 #: edge. Fence: test_flag_flip.py scans the edge source for registry names, and
 #: each function of acb_auth that the edge calls (LNK-2: LINK_CONNECTOR_ORGS is
-#: read by acb_auth.connector_pairing.link_connector_any).
+#: read by acb_auth.connector_pairing.link_connector_any). STU-ONE-5: the edge
+#: hides the three Studio folder tools through
+#: acb_auth.agent_oauth.studio_folder_allowed, which reads STUDIO_FOLDER_ORGS
+#: and STUDIO_ORGS.
 EDGE_FLAGS = frozenset({
     "AGENT_ACCESS_ORGS", "AGENT_BOX_HEALTH_ORGS", "AGENT_DISPATCH_RECORD_ORGS",
     "AGENT_PROTOCOL_ORGS",
@@ -84,6 +87,7 @@ EDGE_FLAGS = frozenset({
     "FLEET_PLAYBOOK_ORGS",
     "LINK_CONNECTOR_ORGS",
     "MCP_IMAGE_UPLOAD_ORGS", "PLAYBOOK_ORGS", "SEQUENCE_MARKS_ORGS",
+    "STUDIO_FOLDER_ORGS", "STUDIO_ORGS",
 })
 #: The env files whose units this tool does not restart. A key in one of them
 #: is refused, so the tool never reports a flip that a unit does not apply.

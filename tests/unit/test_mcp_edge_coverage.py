@@ -744,8 +744,25 @@ def _scope_faults(tool, box_scope: str | None, resource_scopes) -> list[str]:
     return []
 
 
+def _write_scope_faults(tool: object, *, write: bool, box_scope: object) -> list[str]:
+    """A write needs ``projects:write``. STU-ONE-5: the three Studio folder
+    tools need ``studio:write`` and the Studio flag, and no other tool
+    needs ``studio:write``."""
+    from acb_auth.agent_oauth import PROJECTS_WRITE, STUDIO_WRITE
+
+    if tool.name in STUDIO_TOOLS:
+        if tool.required_scope != STUDIO_WRITE or not tool.studio:
+            return [f"{tool.name}: a Studio folder tool needs {STUDIO_WRITE}"]
+        return []
+    if tool.required_scope == STUDIO_WRITE:
+        return [f"{tool.name}: studio:write, and not a named Studio tool"]
+    if write and box_scope is None and tool.required_scope != PROJECTS_WRITE:
+        return [f"{tool.name}: a write needs {PROJECTS_WRITE}"]
+    return []
+
+
 def test_rule_3_each_tool_declares_its_scope_hints_and_schemas():
-    from acb_auth.agent_oauth import PROJECTS_WRITE, RESOURCE_SCOPES, STUDIO_WRITE
+    from acb_auth.agent_oauth import RESOURCE_SCOPES
 
     wrong: list[str] = []
     for tool in _tools():
@@ -769,13 +786,7 @@ def test_rule_3_each_tool_declares_its_scope_hints_and_schemas():
             wrong.append(f"{tool.name}: destructive, and not a named exception")
         if dict(tool.annotations) != hints:
             wrong.append(f"{tool.name}: annotations {dict(tool.annotations)}")
-        if tool.name in STUDIO_TOOLS:
-            if tool.required_scope != STUDIO_WRITE or not tool.studio:
-                wrong.append(f"{tool.name}: a Studio folder tool needs {STUDIO_WRITE}")
-        elif write and box_scope is None and tool.required_scope != PROJECTS_WRITE:
-            wrong.append(f"{tool.name}: a write needs {PROJECTS_WRITE}")
-        if tool.required_scope == STUDIO_WRITE and tool.name not in STUDIO_TOOLS:
-            wrong.append(f"{tool.name}: studio:write, and not a named Studio tool")
+        wrong.extend(_write_scope_faults(tool, write=write, box_scope=box_scope))
         for name in ("input_schema", "output_schema"):
             schema = getattr(tool, name, None)
             if not isinstance(schema, dict) or schema.get("type") != "object":
