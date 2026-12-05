@@ -25,6 +25,7 @@ from acb_playbook.kit_zip import build_files
 PINNED = {
     2: "c1d5fc59faab445a8d2d8c22c9c346f465f47d0a64911153fc8fed6d387fdb4b",
     3: "da102b2301651116567f9c0d361e9115eae2c5bc0fd39dffdecad47d9583d36c",
+    4: "7ddbef96da2b4d2835dec835557ff3ec7898a85609ab293dae9eb311974b61e1",
 }
 
 _SKIP = {"KIT_VERSION", "METORITE_KIT.md", "SHA256SUMS"}

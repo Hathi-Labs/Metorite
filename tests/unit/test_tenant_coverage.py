@@ -1278,3 +1278,19 @@ async def test_app_role_cannot_bypass_rls() -> None:
     assert row is not None
     assert not row[0], "the app connects as a SUPERUSER — RLS does not apply to it"
     assert not row[1], "the app role has BYPASSRLS — RLS does not apply to it"
+
+
+@pytest.mark.parametrize("table", ["mail_suppressions", "mail_optout_links"])
+def test_the_mail_suppression_tables_are_tenant_scoped(table: str) -> None:
+    """CRM-FORMS S13a (task 5348, ``crm_conversational.md`` S13 build notes,
+    migration 633). The suppression list and the opt-out links hold the
+    address hashes of one organization, and a public door writes them. Neither
+    may be exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies

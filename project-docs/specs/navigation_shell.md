@@ -1726,6 +1726,14 @@ feature, then calls the app's own read:
 | `studio_timers` | `feature:studio` | `bell_rows` in `studio/timer_bell.py`, then `timers_soon` in `studio/objects_store.py` (STU-E9c-1, `ai_studio_rows/E9c.md`). Kind `timer_soon`, app `studio`, right after `overdue`. `STUDIO_TIMER_BELL_ORGS` and `STUDIO_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
 | `studio_connections` | `feature:studio` | `open_breaks`, then `break_audience` in `connections/attention.py` (WS-STU I10a-2b, `ai_studio_rows/I10a.md`). Kind `connection_broken`, app `integrations`, right after `connection_ask`. The member who connected the org row gets it, and so does each owner of an app that a live org install names. `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
 
+**Amendment (CRM-FORMS S8, task 4941, 2026-12-05).** A fifth app joins: source
+`crm_forms`, app `crm`, feature `crm`, kind `form_record`, id
+`crm_forms:<record kind>:<record id>`, with a null `act`. In the order it comes
+after `notification` and before `needs_reply`, newest first.
+`crm_conversational.md` "S8 build notes" owns the rules. **Built 2026-12-05,
+dark behind `CRM_FORMS_ORGS`.** The function is `my_form_records` in
+`routes/crm/activities.py`.
+
 **Each read is one bounded query.** `my_due_tasks` reads the lens rows that
 are due before the member's tomorrow, in the member's zone. It gives the
 oldest deadline first, and 15 rows at most. `needs_reply_threads` gives the

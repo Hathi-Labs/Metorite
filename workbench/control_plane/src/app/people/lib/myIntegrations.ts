@@ -27,6 +27,7 @@ export const REASON_WORDS: Record<string, string> = {
   "denied-for-you": "An admin turned it off for you.",
   "no-role": "Your role does not give it to you.",
   "admin-only": "Only members who manage integrations can use it.",
+  "operations-changed": "Its operations changed, and an admin has not approved them yet.",
   updating: "Your access changed in the last minute. This answer updates soon.",
 };
 
