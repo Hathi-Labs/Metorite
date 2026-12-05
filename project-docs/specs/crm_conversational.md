@@ -15,9 +15,9 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 **Task 4936 (CRM-FORMS slice S2) is built (2026-12-04, in review, migration 612, dark behind `CRM_FORMS_ORGS`).** It builds the form store: the tables `crm_forms` and `crm_form_submissions`, and the source `form` on the four record tables. The registry of form targets is `gateway/form_targets.py`, with `lead` and `deal`. The member routes are in `routes/crm/forms.py`, and `GET /crm/mode` carries `forms`. A publish opens the form's row of `public_doors`. No post reaches a form until S3 registers the handler.
 
-**Task 4937 (CRM-FORMS slice S3) is built (2026-12-04, in review, no migration, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** It builds the hosted page `GET /f/{token}`, the submit route and the lead `create` of the target registry. The handler is `routes/crm/public_form.py`. The one renderer is `routes/crm/form_page.py`, and it also draws the member preview `GET /crm/forms/{id}/preview`. The lead `create` is `routes/crm/form_lead.py`.
+**Task 4937 (CRM-FORMS slice S3) merged (2026-12-04, PR #3609, no migration, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** It builds the hosted page `GET /f/{token}`, the submit route and the lead `create` of the target registry. The handler is `routes/crm/public_form.py`. The one renderer is `routes/crm/form_page.py`, and it also draws the member preview `GET /crm/forms/{id}/preview`. The lead `create` is `routes/crm/form_lead.py`.
 
-**Task 1439 (CRM-FORMS slice S4) is built (2026-12-04, in review, migration 622, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** It builds the consent record and the table `crm_consents`. Wording v1 is in `routes/crm/form_consent.py`, with the note "Not read by a lawyer". The page shows the notice and the box, and a form needs a `privacy_contact` to go live. It builds items 1, 2 and 6 of CRM-M11. No real person submits a form before the lawyer reads v1 (D175.4).
+**Task 1439 (CRM-FORMS slice S4) merged (2026-12-05, PR #3680, migration 622, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** It builds the consent record and the table `crm_consents`. Wording v1 is in `routes/crm/form_consent.py`, with the note "Not read by a lawyer". The page shows the notice and the box, and a form needs a `privacy_contact` to go live. It builds items 1, 2 and 6 of CRM-M11. No real person submits a form before the lawyer reads v1 (D175.4).
 
 The door gives one static HTML 404 page to a page read. The CRM agent fences the text of a form record, a note and a task (FX-62). Do not flip `CRM_FORMS_ORGS` for a real site before S4 and S5 merge.
 
@@ -840,6 +840,36 @@ Two posts at the same time take `pg_advisory_xact_lock` on the org plus the emai
 
 **Verification.** The S2 list, plus `tests/unit/test_crm_public_form.py` and `test_crm_public_form_r8.py` (both new, both in `tests/fences.json`), `test_default_deny_auth.py` and the CRM agent test of the markers. The R8 suites must not skip.
 
+#### S3b build notes (task 5009, 2026-12-05)
+
+These rules close the open points of slice S3b, the "form submitted" workflow trigger. They win over the text above where they differ. The parent pattern is STU-E12a (task 2379, `people.person.updated`). S3b adds no migration and no route, and it does not change a Studio source.
+
+**B1. Emit only after the commit.** `public_form._store` puts a `BackgroundTask` on the thank-you answer. `public_door.finish` keeps it. The door commits `tenant_session` before it returns the answer, so the task runs after the commit. A failed commit gives the flat 404 with no task, so no event goes out.
+
+**B2. The tenant of the task.** `serve` releases the tenant before the task runs. The emit function takes `req.door.organization_id`, binds it with `bind_tenant`, emits, and releases it in `finally`. The org never comes from the body.
+
+**B3. The emit never fails the post.** It never raises, and its log line names the error class only. The bytes of the answer do not change. The event goes out at most once, with no retry.
+
+**B4. The outcomes.** Only `created`, `linked` and `needs_fix` emit. A `duplicate`, a `failed` row, a honeypot hit, each refusal and the member preview emit nothing.
+
+**B5. The event.** The source is `crm` and the type is `crm.form.submitted`. The payload keys are exactly `form_id`, `target`, `record_kind`, `record_id`, `outcome`, `tag` and `organization_id`. `tag` comes only from the checked `_tag()`. The payload holds no text that the visitor typed.
+
+**B6. No actor.** The payload has no `actor` key, because no member acts.
+
+**B7. One seam.** The emit function is in `gateway/core_events.py`, behind `CORE_EVENTS_ORGS`. It joins `EMIT_SITES`, and `catalog.EVENT_TOPICS` gets `{"source": "crm", "event_type": "crm.form.submitted", "label": "Form submitted"}`. `test_core_app_events.py` holds the two lists equal.
+
+**B8. The Trigger panel.** `eventTriggers.ts` adds the source "CRM forms" with its one type. `TriggerPanel.tsx` shows one help line for it, and `setSource` clears an event type of another source. The option shows only when `GET /crm/mode` answers `forms: true`. A stored `crm` row always shows, and never as retired.
+
+**B9. No event filter.** S3b adds no filter. A condition step tests `trigger.form_id` or `trigger.tag`.
+
+**B10. No author check.** The dispatcher runs no author check for `crm`, because the payload holds ids only. An open question for the owner: a workflow author with no CRM access gets these ids in the run.
+
+**Done when.** A post that makes or links a record starts each published workflow of the org with a `crm.form.submitted` trigger. A post with any other outcome starts nothing. With `CORE_EVENTS_ORGS` off, nothing goes out.
+
+**Demo of S3b.** On the local stack, a workflow has the trigger "CRM forms" and "Form submitted". A visitor posts the live form, and one run of the workflow shows with the form id, the record id and the tag.
+
+**Verification.** `tests/unit/test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_core_app_events.py`, `test_people_events_r8.py`, `test_workflows_triggers_r8.py`, `test_public_door.py`, `test_public_door_r8.py`, `test_flag_reload.py` and `test_workflows_start_run_org_fence.py`. Also the `tests/unit/*_scan.py` files, `test_doc_names_resolve.py`, `scripts/sort_fence_lists.py --check` and vitest for `src/app/workflows`. The R8 suites must not skip. The R8 test proves that the record is visible when the event goes out.
+
 #### S4 build notes (task 1439, 2026-12-04, after the Opus audit)
 
 These rules close the open points of slice S4, the consent record. They win over the text above and over CRM-M11 where they differ. S4 builds items 1, 2 and 6 of CRM-M11 "Done when". It adds no route.
@@ -953,9 +983,9 @@ These rules split slice S5 into two pull requests. They win over the text above 
 |---|---|---|---|---|
 | S1. The public door (O1) | 1506 | 1 | HIGH | Token table, definer lookup, shared limiter, Origin check, 16 KiB cap, flat 404, no cookie |
 | S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the target registry, the member routes (see S2 build notes). BUILT 2026-12-04, in review, migration 612 |
-| S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits (see S3 build notes). BUILT 2026-12-04, in review, no migration |
-| S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine |
-| S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). BUILT 2026-12-04, in review, migration 622 |
+| S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits (see S3 build notes). MERGED 2026-12-04 (PR #3609), no migration |
+| S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine (see S3b build notes). PLANNED |
+| S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). MERGED 2026-12-05 (PR #3680), migration 622 |
 | S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG |
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline |
