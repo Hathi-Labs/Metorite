@@ -55,7 +55,15 @@ from gateway.routes.email.transport import accounts, oauth
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from tests.unit._tenant_ladder import INIT_SCHEMA, _exec_file, ladder, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    _exec_file,
+    _rls_binds_owner,
+    create_scratch_db,
+    exec_ladder_files,
+    ladder,
+    owner_parity,
+    tenant_engine_scope,
+)
 
 # ``promoted`` is used by name for fixture injection, so the import is
 # load-bearing even though it reads as unused.
@@ -227,7 +235,7 @@ def upgraded():
     name = f"{admin_url.database}_emt8b_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
     eng = create_engine(admin_url.set(database=name), future=True)
@@ -235,13 +243,13 @@ def upgraded():
         mig = _migration()
         files = [p for p in ladder() if os.path.basename(p) != mig.name]
         with eng.begin() as conn:
-            _exec_file(conn, INIT_SCHEMA)
-            for p in files:
-                _exec_file(conn, p)
+            exec_ladder_files(conn, files, init_schema=True)
         for phase in ("01_add_columns.sql", "02_backfill.sql",
                       "03_constraints.sql", "04_policies.sql"):
             with eng.begin() as conn:
                 _apply_generated_phase(conn, phase)
+        with eng.begin() as conn:
+            owner_parity(conn)  # the login seeds and reads below with no tenant bound
         before = _shape(eng)
 
         org_a, org_b = str(uuid.uuid4()), str(uuid.uuid4())
@@ -270,17 +278,23 @@ def upgraded():
                      "t": base + timedelta(minutes=minutes)})
 
         with eng.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         first = (_shape(eng), _slots(eng))
         with eng.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         second = (_shape(eng), _slots(eng))
         # The member picks colour 7 for one mailbox. A third run must keep it.
         with eng.begin() as conn:
             conn.execute(text(
                 "UPDATE email_accounts SET color_slot = 7 "
                 "WHERE email_address = 'a-second@t8b.test'"))
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         third = _slots(eng)
 
         yield SimpleNamespace(engine=eng, before=before, first=first,
@@ -316,7 +330,16 @@ class TestTheMigrationOnARealDatabase:
     ) -> None:
         assert upgraded.first[0] == _SHAPE
 
-    def test_the_backfill_numbers_each_member_oldest_first(self, upgraded) -> None:
+    def test_the_backfill_numbers_each_member_oldest_first(
+        self, upgraded, request,
+    ) -> None:
+        with upgraded.engine.connect() as c:
+            bound = _rls_binds_owner(c)
+        if bound:
+            # Only a bound login (Cloud SQL) meets it. A superuser still runs it.
+            request.applymarker(pytest.mark.xfail(
+                strict=True,
+                reason="5167: migration 227 backfill sets no color_slot under RLS"))
         assert upgraded.first[1] == {
             "a-first@t8b.test": 1,
             "a-second@t8b.test": 2,

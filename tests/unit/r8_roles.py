@@ -6,13 +6,24 @@ made. Cloud SQL's ``postgres`` is not a superuser. A new role already has the
 NO* defaults, so ``alter_role`` leaves those words out when the session is not
 a superuser, then reads ``pg_roles`` to prove the role is still bound by RLS.
 On a superuser session the statement runs exactly as written.
+
+Advisory (R7), AROH-1i 2c-g (task 5228): an R8 test that needs an act only a
+superuser has (SET ROLE to a role the login is not a member of, a SUSET
+parameter such as ``deadlock_timeout``, ending a superuser backend) takes the
+membership through :func:`member_of`, or skips by name when
+:func:`session_is_superuser` (or ``has_parameter_privilege`` for a
+parameter) is false. CI logs in as a superuser, so no CI test
+can fail on a new such act. The check is the census run on aroh-sql-test.
 """
 from __future__ import annotations
 
+import random
 import re
+import time
 from contextlib import contextmanager
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 _PRIVILEGED = re.compile(
     r"\s+(?:NO)?(?:SUPERUSER|BYPASSRLS|REPLICATION)\b", re.IGNORECASE)
@@ -24,8 +35,45 @@ def session_is_superuser(conn) -> bool:
         "SELECT rolsuper FROM pg_roles WHERE rolname = current_user")).scalar())
 
 
+#: Task 5269. A role is a row of the shared catalog of the CLUSTER. The
+#: xdist workers alter the same role (``acb_app_h3rls``) from their own
+#: databases at once, and the loser fails with "tuple concurrently updated".
+#: An advisory lock cannot order them: it belongs to one database. Postgres
+#: does not wait on a catalog row that another open transaction updated: it
+#: fails at once. So :func:`alter_role` tries the ALTER again after a short,
+#: growing wait with jitter, up to about 7 seconds in all.
+_ALTER_TRIES = 30
+_CONCURRENT = "tuple concurrently updated"
+
+
+def _concurrent_update(exc: BaseException) -> bool:
+    return _CONCURRENT in str(getattr(exc, "orig", exc))
+
+
 def alter_role(conn, sql: str) -> None:
-    """Run an ``ALTER ROLE`` statement the way the session role may run it."""
+    """Run an ``ALTER ROLE`` statement the way the session role may run it.
+
+    Task 5269: a concurrent update of the same role by another session is
+    tried again, up to ``_ALTER_TRIES`` times. Inside a transaction each try
+    runs in a savepoint, so a lost try does not abort the caller's
+    transaction. An AUTOCOMMIT connection has no transaction to save. Any
+    other error goes up at once. Fence: ``test_r8_roles_concurrent_r8.py``."""
+    autocommit = getattr(conn.connection.driver_connection, "autocommit", False)
+    for attempt in range(_ALTER_TRIES):
+        try:
+            if autocommit:
+                _alter_role(conn, sql)
+            else:
+                with conn.begin_nested():
+                    _alter_role(conn, sql)
+            return
+        except DBAPIError as exc:
+            if not _concurrent_update(exc) or attempt == _ALTER_TRIES - 1:
+                raise
+            time.sleep(min(0.25, 0.02 * (attempt + 1)) + random.random() * 0.05)
+
+
+def _alter_role(conn, sql: str) -> None:
     if session_is_superuser(conn):
         conn.execute(text(sql))
         return

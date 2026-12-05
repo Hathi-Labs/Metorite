@@ -13,7 +13,8 @@ What it locks:
 4. Each reason maps to its case, and ``allowed`` is ``user.access``.
 5. No address, team slug, ``set_by`` or mode of a stored rule reaches the body.
 6. The list is ``integration_access.closed_list``, and a stored rule of a
-   service off the list does not show.
+   service off the list does not show. A disabled MCP server shows no row
+   (ACC-3b), and the console list keeps it.
 7. The route and the admin preview call the one shared step,
    ``_common.member_rule_access``.
 8. A guest gets no service names.
@@ -35,6 +36,8 @@ What it locks:
 | M7 | the view lists each template | ``test_an_api_template_with_no_served_row_is_absent`` |
 | M8 | the view ignores ``API_CONNECTIONS_ORGS`` | ``test_api_connections_off_hides_every_api_row`` |
 | M9 | ``admin-only`` comes before a rule | ``test_under_a_rule_the_rule_refuses_first`` |
+| M10 | the view reads the list with no ``connected_only`` | ``test_a_disabled_mcp_server_shows_no_row`` |
+| M11 | ``closed_list`` ignores ``connected_only`` | ``test_closed_list_drops_a_disabled_mcp_row_only_when_asked`` |
 """
 
 from __future__ import annotations
@@ -92,6 +95,8 @@ def world(monkeypatch):
         rules=IntegrationRules(), list_fails=False,
         # The org-scope rows of the API templates, as ``read_row`` reads them.
         api={"zoho_books": _api_row()}, api_reads=[], api_fails=False,
+        # ACC-3b: the MCP services whose row is not ``connected``.
+        off=set(), connected_only=[],
     )
 
     @asynccontextmanager
@@ -108,10 +113,13 @@ def world(monkeypatch):
             return None
         return {"id": "u-1", "email": ME, "status": state.status}
 
-    async def _closed(_db: Any, org: str) -> dict[str, str]:
+    async def _closed(_db: Any, org: str, *, connected_only: bool = False) -> dict[str, str]:
         assert org == ORG
         if state.list_fails:
             raise RuntimeError("list read failed")
+        state.connected_only.append(connected_only)
+        if connected_only:
+            return {k: v for k, v in state.services.items() if k not in state.off}
         return dict(state.services)
 
     async def _perms(_db: Any, uid: str) -> dict[str, list[str]]:
@@ -387,6 +395,33 @@ def test_the_route_reads_the_list_of_the_rule_routes() -> None:
     source = inspect.getsource(my_integrations.get_my_integrations)
     assert "_rules_routes.closed_list(" in source
     assert my_integrations._rules_routes is rules_routes
+
+
+async def test_a_disabled_mcp_server_shows_no_row(world) -> None:
+    """ACC-3b. The chat attaches only a connected MCP row, so the view asks
+    the one list read for those only."""
+    world.off = {"mcp-y"}
+    rows = _rows(await _call(_user(build_access(MEMBER_PERMS))))
+    assert world.connected_only == [True]
+    assert "mcp-y" not in rows and "mcp-x" in rows
+
+
+async def test_closed_list_drops_a_disabled_mcp_row_only_when_asked(monkeypatch) -> None:
+    """The console keeps each MCP row. The self view gets the connected ones."""
+    from gateway.connections import store
+
+    async def _rows(_db: Any, _org: str, prefix: str, owning_app: str) -> list[Any]:
+        return [SimpleNamespace(provider="mcp:on", status=store.STATUS_CONNECTED),
+                SimpleNamespace(provider="mcp:off", status=store.STATUS_DISCONNECTED),
+                SimpleNamespace(provider="mcp:stale", status=store.STATUS_NEEDS_RECONNECT)]
+
+    monkeypatch.setattr(store, "list_by_prefix", _rows)
+    console = await rules_routes.closed_list(object(), ORG)
+    assert {"mcp-on", "mcp-off", "mcp-stale"} <= set(console)
+    mine = await rules_routes.closed_list(object(), ORG, connected_only=True)
+    assert "mcp-on" in mine and "mcp-off" not in mine and "mcp-stale" not in mine
+    assert {k for k, v in mine.items() if v == "api"} == {
+        k for k, v in console.items() if v == "api"}
 
 
 # ── 7. One shared step ───────────────────────────────────────────────────────
