@@ -812,9 +812,12 @@ def _integration_row(value: Any) -> dict[str, Any] | None:
 
 def _solo() -> bool:
     """True only when this run is the member's own solo chat
-    (``home_tools._solo_run``, ``executor.run_is_solo``). Never raises."""
-    from acb_skills.home_tools import _solo_run
-
+    (``home_tools._solo_run``, ``executor.run_is_solo``). Never raises: a
+    failed import reads False, so the read refuses."""
+    try:
+        from acb_skills.home_tools import _solo_run
+    except Exception:
+        return False
     return _solo_run()
 
 

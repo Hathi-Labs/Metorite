@@ -1752,6 +1752,15 @@ async def test_it_sends_as_the_verified_member_and_never_the_memory_id(igw, monk
     assert out["ok"] is True and igw.emails == [MEMBER]
 
 
+async def test_the_real_verified_member_reads(gw, monkeypatch) -> None:
+    """Non-vacuity of the refusals below: the real ``_run_member`` passes a
+    verified run. Mutation: ``_run_member`` returns "" always -> red."""
+    monkeypatch.setattr(pt, "_solo", lambda: True)
+    with _run(verified=True, member=MEMBER):
+        out = await pt.people_my_integrations()
+    assert out["ok"] is True and gw.emails == [MEMBER]
+
+
 @pytest.mark.parametrize(("verified", "bound"), [(False, MEMBER), (True, "other@example.test"),
                                                  (True, "")])
 async def test_a_run_with_no_verified_member_reads_nothing(gw, monkeypatch, verified,
