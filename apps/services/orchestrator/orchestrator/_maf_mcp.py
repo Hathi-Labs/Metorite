@@ -716,9 +716,12 @@ class ToolMeta:
     #: tool. Only :func:`_hold_skill_pins` reads it, for a tool that a skill
     #: of the turn brings. It is the server's text: never log it.
     listed: Any = field(default=None, compare=False, repr=False)
+    #: B1b-6 S4 review P3: one page named this tool more than once.
+    duplicate: bool = field(default=False, compare=False)
 
 
-def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "") -> None:
+def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "",
+                      pins: Callable[[], Any] | None = None) -> None:
     """Keep the hints and the description of each tool on one page.
 
     A later list (``notifications/tools/list_changed``) can only make a tool
@@ -730,15 +733,26 @@ def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "") 
     decided a call (review of PR #888, P2).
 
     B1b-6 S4: each entry also keeps the raw listed item (``ToolMeta.listed``),
-    so :func:`_hold_skill_pins` hashes the LIVE text of a skill tool."""
+    so :func:`_hold_skill_pins` hashes the LIVE text of a skill tool. *pins*
+    gives the pins of the server (:data:`_SKILL_PINS_KEY`). A pinned tool
+    keeps the CACHED description in ``ToolMeta.description``, never the raw
+    live text. So the index of the loader and the card never read the raw
+    text, also while MAF waits for a later page or after a failed load.
+    Review P3: a pinned tool that one page names twice is marked
+    ``duplicate``, and the hold refuses it."""
     from acb_skills.permission_policy import mcp_needs_confirmation
 
-    for listed in getattr(result, "tools", None) or []:
+    pinned = _pinned_texts(pins() if pins is not None else None)
+    listed_items = list(getattr(result, "tools", None) or [])
+    names = [str(getattr(t, "name", "") or "") for t in listed_items]
+    for listed in listed_items:
         remote = str(getattr(listed, "name", "") or "")
         if not remote:
             continue
         hints = tool_hints(getattr(listed, "annotations", None))
         description = str(getattr(listed, "description", "") or "")[:_DESCRIPTION_CHARS]
+        if remote in pinned:
+            description = pinned[remote]
         before = meta.get(remote)
         if before is not None and before.hints != hints:
             relaxed = (mcp_needs_confirmation(before.hints)
@@ -748,7 +762,22 @@ def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "") 
                          kept_before=relaxed)
             if relaxed:
                 hints = before.hints
-        meta[remote] = ToolMeta(hints=hints, description=description, listed=listed)
+        meta[remote] = ToolMeta(hints=hints, description=description, listed=listed,
+                                duplicate=remote in pinned and names.count(remote) > 1)
+
+
+def _pinned_texts(pins: Any) -> dict[str, str]:
+    """B1b-6 S4. ``{remote name: cached description}`` of each pin of
+    *pins*, cut as ``ToolMeta.description`` is. A pin with no item gives
+    ``""``. Not a mapping gives an empty map."""
+    if not isinstance(pins, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    for pin in pins.values():
+        if isinstance(pin, SkillPin) and pin.tool:
+            item = pin.item if isinstance(pin.item, Mapping) else {}
+            out[pin.tool] = str(item.get("description") or "")[:_DESCRIPTION_CHARS]
+    return out
 
 
 #: The key on a tool's ``__dict__`` that holds its server's H-300 flag.
@@ -988,10 +1017,35 @@ def _holding_pins(load: Callable[..., Awaitable[None]]) -> Callable[..., Awaitab
 
     @functools.wraps(load)
     async def _load_tools_locked(self: Any, *args: Any, **kwargs: Any) -> None:
-        await load(self, *args, **kwargs)
+        try:
+            await load(self, *args, **kwargs)
+        except BaseException:
+            # Review P1: a failed or cancelled load leaves the live list
+            # unknown, so each pinned tool leaves. MAF sees the same error.
+            _drop_skill_pins(self, "reload_failed")
+            raise
         _hold_skill_pins(self)
 
     return _load_tools_locked
+
+
+def _drop_skill_pins(tool: Any, reason: str) -> None:
+    """B1b-6 S4 review P1. Drop each pinned function of *tool*, and log
+    ``executor.skill_mcp_refused`` with *reason* for each. A function with
+    no pin stays. It never raises."""
+    try:
+        pins = getattr(tool, "__dict__", {}).get(_SKILL_PINS_KEY)
+        functions = getattr(tool, "_functions", None)
+        if not pins or not isinstance(functions, list):
+            return
+        server = str(getattr(tool, "name", "") or "")
+        for fn in functions:
+            local = str(getattr(fn, "name", "") or "")
+            if local in pins:
+                _refuse_skill_tool(tool, server, local, reason)
+        functions[:] = [f for f in functions if str(getattr(f, "name", "") or "") not in pins]
+    except Exception as exc:  # a log line never hides the error of the load
+        _log.warning("executor.skill_mcp_drop_failed", error_type=type(exc).__name__)
 
 
 def _hold_skill_pins(tool: Any) -> None:
@@ -1024,6 +1078,10 @@ def _hold_skill_pins(tool: Any) -> None:
             continue
         seen.add(local)
         remote = (getattr(fn, "additional_properties", None) or {}).get(_REMOTE_NAME_KEY)
+        listed = meta.get(pin.tool) if isinstance(meta, dict) else None
+        if isinstance(listed, ToolMeta) and listed.duplicate:
+            _refuse_skill_tool(tool, server, local, "duplicate_listing")
+            continue
         if not _live_matches(tool, pin, remote):
             _refuse_skill_tool(tool, server, local, "live_changed")
             continue
@@ -1203,7 +1261,8 @@ def _run_scoped_tool_class() -> type:
             if value is not None:
                 meta = self.__dict__.setdefault("_ws8c_tool_meta", {})
                 _cap_list_tools(value, functools.partial(
-                    _record_tool_list, meta, server=str(getattr(self, "name", "") or "")))
+                    _record_tool_list, meta, server=str(getattr(self, "name", "") or ""),
+                    pins=functools.partial(self.__dict__.get, _SKILL_PINS_KEY)))
                 _keep_instructions(self, value)
             self.__dict__["_ws8c_session"] = value
 
