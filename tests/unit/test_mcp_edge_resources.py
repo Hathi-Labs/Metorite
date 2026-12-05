@@ -389,19 +389,21 @@ class TestThePlaybookResources:
         error = (await _read("metorite://playbook/gates"))["error"]
         assert error == {"code": -32002, "message": "Resource not found"}
 
+    @pytest.mark.parametrize("slug", ["fleet", "fleet/recipes"])
     @pytest.mark.parametrize(("playbook", "fleet"), [("", "*"), ("*", ""), ("", "")])
     async def test_the_fleet_page_is_refused_unless_both_flags_open(
-            self, on, monkeypatch, playbook, fleet):
-        """FLEET-10a. One flag alone serves nothing: no row, no read, no index line."""
+            self, on, monkeypatch, playbook, fleet, slug):
+        """FLEET-10a and FLEET-18. One flag alone serves nothing: no row, no
+        read, no index line."""
         monkeypatch.setattr(get_settings(), "playbook_orgs", playbook)
         monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", fleet)
-        error = (await _read("metorite://playbook/fleet"))["error"]
+        error = (await _read(f"metorite://playbook/{slug}"))["error"]
         assert error == {"code": -32002, "message": "Resource not found"}
         rows = (await _method("resources/list"))["result"]["resources"]
-        assert "metorite://playbook/fleet" not in [r["uri"] for r in rows]
+        assert f"metorite://playbook/{slug}" not in [r["uri"] for r in rows]
         if playbook:
             content = (await _read("metorite://playbook/index"))["result"]["contents"]
-            assert "fleet`" not in content[0]["text"]
+            assert f"{slug}`" not in content[0]["text"]
 
     async def test_the_playbook_is_dark_while_agent_resources_orgs_is_empty(self, armed, monkeypatch):  # noqa: F811
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")

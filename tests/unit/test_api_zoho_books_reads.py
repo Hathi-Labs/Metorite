@@ -28,6 +28,7 @@ import pytest
 
 pytest.importorskip("gateway.connections.api", reason="gateway not installed")
 
+from acb_common.app_manifests.base import BadCall
 from acb_skills import server_brief
 from gateway.connections import api as api_templates
 from gateway.connections.api import connect
@@ -146,7 +147,7 @@ def test_each_list_pages_and_fits_the_answer_cap() -> None:
         assert op.paging is not None, op.name
         assert (op.paging.page_key, op.paging.size_key) == ("page", "per_page")
         assert op.paging.size == (49 if op.name == "list_invoices" else 19), op.name
-        with pytest.raises(Exception):  # noqa: B017 - BadCall of the size
+        with pytest.raises(BadCall):
             build(ZOHO_BOOKS, op.name, {"per_page": op.paging.size + 1,
                                         **{k: "1" for k, _ in op.path_shapes}})
 
@@ -164,9 +165,9 @@ def test_the_organization_id_stays_a_context_key() -> None:
     for op in ZOHO_BOOKS.operations:
         args = {k: "1" for k, _ in op.path_shapes}
         args["organization_id"] = "60001"
-        with pytest.raises(Exception) as caught:  # noqa: B017
+        with pytest.raises(BadCall) as caught:
             build(ZOHO_BOOKS, op.name, args)
-        assert getattr(caught.value, "why", "") == "context", op.name
+        assert caught.value.why == "context", op.name
 
 
 def test_the_brief_names_every_op_and_the_most_used_first() -> None:
@@ -187,10 +188,10 @@ async def test_find_keeps_the_most_used_ops_first(monkeypatch: pytest.MonkeyPatc
     assert names == [op.name for op in ZOHO_BOOKS.operations][:20]
     unpaid = await f.call(f.user(), "GET", "/connections/api/zoho_books/ops",
                           params={"q": "unpaid bills"})
-    assert [o["op"] for o in unpaid.json()["operations"]][0] == "list_bills"
+    assert unpaid.json()["operations"][0]["op"] == "list_bills"
     named = await f.call(f.user(), "GET", "/connections/api/zoho_books/ops",
                          params={"q": "find customer by name"})
-    assert [o["op"] for o in named.json()["operations"]][0] == "list_contacts"
+    assert named.json()["operations"][0]["op"] == "list_contacts"
 
 
 async def test_a_row_of_the_first_consent_reads_invoices_and_not_bills(
