@@ -608,6 +608,166 @@ def test_only_the_route_module_writes_the_key() -> None:
     assert writers == ["apps/services/gateway/gateway/routes/admin/integration_access.py"]
 
 
+def test_the_forget_of_a_removed_server_names_the_org_and_the_key() -> None:
+    """Task 5189: the remove of an MCP server deletes one key of one org, and
+    only when the value is an object that holds the key."""
+    flat = " ".join(routes.FORGET_RULE_SQL.split())
+    assert "WHERE id = CAST(:org AS uuid)" in flat
+    assert "jsonb_typeof(settings -> 'integration_access') = 'object'" in flat
+    assert flat.endswith("(settings -> 'integration_access') ? CAST(:svc AS text)")
+    assert routes.LOCK_RULES_SQL.endswith(" FOR NO KEY UPDATE")
+    assert "WHERE id = CAST(:org AS uuid)" in routes.LOCK_RULES_SQL
+
+
+async def test_the_remove_of_a_server_locks_the_rules_first_and_forgets_its_rule(
+        monkeypatch) -> None:
+    """Task 5189, hermetic. ``mcp.remove`` takes the org row lock of the
+    rules before any other row lock, deletes the rule of ``mcp-<name>`` in
+    the same session, and clears the access cache after the commit. A remove
+    that found no server forgets no rule."""
+    import contextlib
+
+    import acb_auth
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp, store
+
+    org = "00000000-0000-0000-0000-00000000a001"
+    order: list[str] = []
+
+    class _Db:
+        @contextlib.asynccontextmanager
+        async def begin_nested(self) -> Any:
+            yield
+
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            order.append("legacy")
+            return SimpleNamespace(rowcount=0)
+
+    @contextlib.asynccontextmanager
+    async def _session(_org: str) -> Any:
+        yield _Db()
+        order.append("commit")
+
+    async def _pairing(_db: Any, _org: str) -> None:
+        order.append("pairing")
+
+    async def _lock_rules(_db: Any, got: str) -> None:
+        order.append(f"rules:{got}")
+
+    async def _lock_row(*_a: Any) -> Any:
+        order.append("row")
+        return None
+
+    present = {"docs": True}
+
+    async def _delete(_db: Any, _org: str, provider: str, _app: str) -> bool:
+        order.append("delete")
+        return present.get(provider[len("mcp:"):], False)
+
+    async def _forget(_db: Any, got: str, service: str) -> bool:
+        order.append(f"forget:{got}:{service}")
+        return True
+
+    monkeypatch.setattr(mcp, "tenant_session", _session)
+    monkeypatch.setattr(connector_pairing, "lock_org", _pairing)
+    monkeypatch.setattr(routes, "lock_rules", _lock_rules)
+    monkeypatch.setattr(routes, "forget_rule", _forget)
+    monkeypatch.setattr(store, "lock_row", _lock_row)
+    monkeypatch.setattr(store, "delete", _delete)
+    monkeypatch.setattr(acb_auth, "invalidate_access", lambda: order.append("invalidate"))
+    audit: list[tuple[Any, ...]] = []
+
+    def _record(*a: Any, **k: Any) -> None:
+        order.append("audit")
+        audit.append((*a, k))
+
+    monkeypatch.setattr(routes, "record_admin_change", _record)
+
+    assert await mcp.remove(org, "docs", actor="ann@x.test") is True
+    assert order == ["pairing", f"rules:{org}", "legacy", "row", "delete",
+                     f"forget:{org}:mcp-docs", "commit", "invalidate", "audit"]
+    # The PUT's action and shape, the remover as the actor, and the org of the remove.
+    assert audit == [("ann@x.test", "org.integration_access_set", "integration:mcp-docs",
+                      {"organization_id": org, "mode": "everyone", "subjects": [],
+                       "cause": routes.FORGOT_WITH_SERVER})]
+    order.clear()
+    assert await mcp.remove(org, "nope") is False
+    assert not [s for s in order if s.startswith(("forget", "invalidate", "audit"))], order
+
+
+async def test_a_remove_that_forgot_no_rule_records_no_audit_line(monkeypatch) -> None:
+    """Task 5189: no rule, no audit line. The server still goes."""
+    import contextlib
+
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp, store
+
+    class _Db:
+        @contextlib.asynccontextmanager
+        async def begin_nested(self) -> Any:
+            yield
+
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            return SimpleNamespace(rowcount=0)
+
+    @contextlib.asynccontextmanager
+    async def _session(_org: str) -> Any:
+        yield _Db()
+
+    async def _none(*_a: Any) -> Any:
+        return None
+
+    async def _gone(*_a: Any) -> bool:
+        return True
+
+    async def _no_rule(*_a: Any) -> bool:
+        return False
+
+    audit: list[Any] = []
+    monkeypatch.setattr(mcp, "tenant_session", _session)
+    monkeypatch.setattr(connector_pairing, "lock_org", _none)
+    monkeypatch.setattr(routes, "lock_rules", _none)
+    monkeypatch.setattr(routes, "forget_rule", _no_rule)
+    monkeypatch.setattr(store, "lock_row", _none)
+    monkeypatch.setattr(store, "delete", _gone)
+    monkeypatch.setattr(routes, "record_admin_change", lambda *a, **k: audit.append(a))
+    assert await mcp.remove("00000000-0000-0000-0000-00000000a001", "docs", actor="a@x.test")
+    assert audit == []
+
+
+def test_an_object_with_a_bad_key_reads_as_unreadable_and_the_forget_still_acts() -> None:
+    """Task 5189: the console shows "a rule may go" for a list that does not
+    read. ``parse_rules`` gives readable False for an object with one bad key,
+    and the forget acts on any object that holds the key of the server."""
+    from acb_auth.integration_access import parse_rules
+
+    rules, readable = parse_rules(json.dumps(
+        {"mcp-docs": {"subjects": []}, "bad key!": {"subjects": []}}))
+    assert (rules, readable) == ({}, False)
+    flat = " ".join(routes.FORGET_RULE_SQL.split())
+    assert "service_name_ok" not in flat and "jsonb_typeof(" in flat
+
+
+def test_every_caller_of_the_mcp_remove_names_the_remover() -> None:
+    """Task 5189: each call of ``mcp.remove`` in the product passes ``actor=``,
+    so each deleted rule has an audit line with its remover. A new caller with
+    no actor fails here."""
+    call = re.compile(r"\b(?:mcp_registry|mcp)\.remove\(([^)]*)\)")
+    found: list[tuple[str, str]] = []
+    for root in ("apps", "packages"):
+        for path in (REPO / root).rglob("*.py"):
+            if {"node_modules", ".venv", "tests"} & set(path.parts):
+                continue
+            for args in call.findall(path.read_text(encoding="utf-8", errors="replace")):
+                found.append((path.relative_to(REPO).as_posix(), args))
+    assert {p for p, _ in found} >= {
+        "apps/services/gateway/gateway/routes/integrations.py",
+        "apps/services/gateway/gateway/routes/integrations_connections.py",
+    }, found
+    missing = [(p, a) for p, a in found if "actor=" not in a]
+    assert not missing, missing
+
+
 # ── 9. ACC-1 fix round 1: the purge scrub and the row lock ──────────────────
 
 

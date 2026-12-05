@@ -1310,6 +1310,23 @@ _NEEDS_AGENT_REASON_SQL = (
 #: ``stopping`` run, a run whose answer waits, or a stranded run (SW-10a).
 _NEEDS_AGENT_SQL = f"({_NEEDS_AGENT_REASON_SQL} IS NOT NULL)"
 
+#: SW-50 (``agent_coordination.md`` §3.10.4). The box of the run ``r``: the
+#: name of its connection when that connection is a box token
+#: (``credential = 'box'``), of the same organization as the run, and not
+#: revoked or expired (:func:`filters.connection_gone_sql`). Else NULL. The
+#: server reads its own record of the connection, never a word of the agent.
+#: The organization arm is defence in depth beside FORCE RLS. Display data
+#: only: no gate, holder rule or visibility helper reads it. Fence:
+#: ``tests/unit/test_agent_run_box_r8.py``.
+_RUN_BOX_SQL = (
+    f"(CASE WHEN NOT {connection_gone_sql('r')} THEN"
+    " (SELECT bx.client_name FROM agent_connection bx"
+    "   WHERE bx.id = r.connection_id"
+    "     AND bx.organization_id = r.organization_id"
+    f"     AND bx.credential = '{agent_oauth.BOX_CREDENTIAL}')"
+    " END)"
+)
+
 #: EA-14a: every read of a run also carries ``idle_s`` (the seconds since its
 #: life clock, ``filters.run_idle_s_sql``, for the lease) and the display
 #: name of its member. SW-10a:
@@ -1324,6 +1341,7 @@ _RUN_SELECT = (
     f" {_NEEDS_AGENT_REASON_SQL} AS needs_agent, "
     f" {run_idle_s_sql('r')} AS idle_s, "
     f" {connection_gone_sql('r')} AS connection_gone, "
+    f" {_RUN_BOX_SQL} AS box, "
     " (SELECT u.display_name FROM app_user u"
     "   WHERE lower(u.email) = lower(r.member_email) LIMIT 1) AS member_name "
     "FROM pm_agent_runs r"
@@ -1505,6 +1523,10 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             "agent_host": getattr(row, "agent_host", None),
             "agent_model": getattr(row, "agent_model", None),
             "agent_host_kind": getattr(row, "agent_host_kind", None),
+            # SW-50: the box that the run runs on, from the server's own record
+            # of the connection (`_RUN_BOX_SQL`), or None. A revoked or
+            # expired box token reads None. Display data only.
+            "box": clean_agent_place(getattr(row, "box", None)),
             # SW-59a: the role of the session, one of AGENT_RUN_ROLES or
             # None. Display data only: it grants nothing.
             "role": getattr(row, "role", None),

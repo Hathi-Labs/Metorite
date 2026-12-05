@@ -757,6 +757,22 @@ def test_mcp_oauth_own_client_orgs_reloads_and_its_reader_follows(env, monkeypat
     assert not own_client_allowed(None)
 
 
+def test_mcp_test_state_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """INT-WALK-2, integrations_console.md §3.5. The reload list holds the
+    key, and the one reader of the flag sees a change with no restart."""
+    from gateway.routes.integrations_connections import mcp_test_state_allowed
+
+    assert fr.reloadable("MCP_TEST_STATE_ORGS")
+    monkeypatch.setenv("MCP_TEST_STATE_ORGS", "")
+    get_settings.cache_clear()
+    assert not mcp_test_state_allowed("acme")
+    env(**{**_START, "MCP_TEST_STATE_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("MCP_TEST_STATE_ORGS",)
+    assert mcp_test_state_allowed("ACME ")
+    assert not mcp_test_state_allowed("globex")
+    assert not mcp_test_state_allowed(None)
+
+
 def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """ACC-1, integrations_console.md §3.9.4. The reload list holds the key,
     and the one reader of the switch of the two rule routes sees a change

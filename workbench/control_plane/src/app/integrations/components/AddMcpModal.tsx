@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 
 import * as api from "../lib/api";
+import { useGrantRefusal } from "../lib/grantRefusal";
 import {
   ALWAYS_CONFIRM_HELP,
   ALWAYS_CONFIRM_LABEL,
@@ -223,6 +224,7 @@ export default function AddMcpModal({
   existingNames?: readonly string[] | null;
 }) {
   const [form, setForm] = useState<McpForm>(() => prefilledMcpForm(initialName ?? ""));
+  const grantRefusal = useGrantRefusal();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Task 4624: the member ticks this before an add may replace a server.
@@ -248,7 +250,8 @@ export default function AddMcpModal({
       setForm(EMPTY_MCP_FORM);
       onAdded();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The request failed.");
+      // Task 5189: a grant that changed reads the access again, and says so.
+      setError(grantRefusal(err) ?? (err instanceof Error ? err.message : "The request failed."));
     } finally {
       setSaving(false);
     }

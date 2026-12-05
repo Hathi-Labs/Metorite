@@ -17,6 +17,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
+import CardMenu from "@/components/studio/CardMenu";
 import Button from "@/components/ui/Button";
 import { loadSkillsView, SKILLS_OFF_COPY, type SkillsView } from "@/lib/studio/skillsApi";
 import SkillStateBadge from "./SkillStateBadge";
@@ -63,10 +64,10 @@ export default function SkillsGallery() {
       {on && rows.length > 0 && (
         <ul className="flex flex-col divide-y divide-border">
           {rows.map((skill) => (
-            <li key={skill.id}>
+            <li key={skill.id} className="flex items-center gap-1 pr-2 sm:pr-4">
               <Link
                 href={`/studio/skills/${skill.id}`}
-                className="cc-control flex flex-wrap items-center gap-x-3 gap-y-1 px-4 sm:px-6 py-3 hover:bg-secondary"
+                className="cc-control flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 px-4 sm:px-6 py-3 hover:bg-secondary"
               >
                 <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{skill.name}</span>
                 <SkillStateBadge state={skill.state} />
@@ -77,6 +78,10 @@ export default function SkillsGallery() {
                   <span className="basis-full truncate text-xs text-muted-foreground">{skill.description}</span>
                 )}
               </Link>
+              {/* The skill routes have no delete and no duplicate, so the menu holds Open only. */}
+              <CardMenu name={skill.name} items={[
+                { label: "Open", icon: "ExternalLink", onSelect: () => router.push(`/studio/skills/${skill.id}`) },
+              ]} />
             </li>
           ))}
         </ul>
