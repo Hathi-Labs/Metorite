@@ -4,7 +4,7 @@
 
 > The Outlook parse marks a Graph item with no `receivedDateTime` and no `internetMessageId`, or with an id that holds `/` or `+` (`outlook.partial_item_reason`). `persist.upsert_message` inserts no marked item. It only updates the read or flag state on a row that the table already holds.
 
-> Migration 630 deletes a stub row only when a real twin is in the same folder and no row links to it. It keeps a stub with no twin. The runner applies 630 once, before the restart. So after the restart, an operator runs 630 once more by hand to clear the stubs of the gap.
+> Migration 633 deletes a stub row only when a real twin is in the same folder and no row links to it. It keeps a stub with no twin. The runner applies 633 once, before the restart. So after the restart, an operator runs 633 once more by hand to clear the stubs of the gap.
 
 > The list order (task 5254) and the refusal for each provider (DIG-1, task 5252) are separate tasks.
 
