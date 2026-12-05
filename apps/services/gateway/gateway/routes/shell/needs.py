@@ -1623,10 +1623,20 @@ def server_href(name: str) -> str:
 async def _holds_connect_right(email: str, org: str) -> bool:
     """True when *email* is an active member of *org* who holds
     ``integrations:manage``. The one access read, by the org of the session.
-    A read error reads as no, so the row goes to each holder of the right."""
+    A fault reads as no: a read error (the read fails closed) and a pool
+    timeout (``IdentityUnavailable``) alike. Then the row goes to each holder
+    of the right, so a fault never hides an outage. It never raises but a
+    cancel."""
     from acb_auth.access import resolve_access_in_org
 
-    access = await resolve_access_in_org(email, org)
+    try:
+        access = await resolve_access_in_org(email, org)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only
+        logger.warning("shell.needs mcp_health owner unread",
+                       extra={"provider": "mcp_health", "error": type(exc).__name__})
+        return False
     return bool(access.is_active and access.has(CONNECT_RIGHT))
 
 
@@ -1645,7 +1655,10 @@ async def _servers_down(user: UserContext) -> Found:
     if not notes:
         return Found([], 0, capped=False)
     rows = {srv.name: srv for srv in await mcp_registry.enabled_meta(org)}
-    mcp_health_probe.schedule(org, [n.server for n in notes if n.server in rows])
+    # `enabled_meta` gives only connected rows. `live` checks it again, so a
+    # disabled server never gets a probe.
+    mcp_health_probe.schedule(org, [n.server for n in notes
+                                    if n.server in rows and mcp_health_probe.live(rows[n.server])])
     items: list[Item] = []
     holds: dict[str, bool] = {}
     for note in notes:

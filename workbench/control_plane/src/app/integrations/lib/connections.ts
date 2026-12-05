@@ -834,6 +834,27 @@ export function mcpName(row: Connection): string | null {
   return null;
 }
 
+/**
+ * What the address `?server=<name>` opens: the row of that MCP server, and
+ * whether the sign-in ask starts too. `null` while the list is not here, or
+ * when it holds no such server. A catalog card and the CSY-12 bell row send
+ * this address. The panel opens with the catalog on or off. The sign-in ask
+ * (`signin=1`) is a catalog act, so it needs the catalog and the right.
+ */
+export function serverToOpen(
+  params: Pick<URLSearchParams, "get">,
+  rows: readonly Connection[] | null | undefined,
+  catalog: boolean,
+  canManage: boolean,
+): { rowId: string; name: string; signIn: boolean } | null {
+  const name = params.get("server");
+  if (!name || !rows) return null;
+  const row = rows.find((r) => r.kind === "mcp" && mcpName(r) === name);
+  if (!row) return null;
+  const signIn = catalog && params.get("signin") === "1" && mcpConnect(row, canManage) !== null;
+  return { rowId: row.id, name, signIn };
+}
+
 // ── The "always confirm" switch of an MCP server (H-300) ──────────────────
 //
 // With the switch on, every tool of the server waits for a member to approve

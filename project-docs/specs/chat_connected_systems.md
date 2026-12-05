@@ -591,11 +591,14 @@ server. With `MCP_SERVER_HEALTH_ORGS` on for the org, these rules apply:
 2. A connect that attaches, a call that runs `ok`, and a console Test that
    passes each count as an answer. An answer clears the row.
 3. A failed turn is a server that the step contacted and that did not attach.
-   A 401 and a 403 are not failed turns, because `reconnect` is their state. A
-   refusal of the URL guard (`OutboundRefused`, in the error or in the faults
-   of the client), a list over the tool cap (`McpListTooLong`), a server with
-   no time left and a Stop are not failed turns either. The guard refusal and
-   the tool cap are the two faults that the CSY-11 retry never retries.
+   A 401 and a 403 are not failed turns, because `reconnect` is their state.
+   These are not failed turns either:
+   - a refusal of the URL guard (`OutboundRefused`), in the error or in the
+     faults of the client
+   - a list over the tool cap (`McpListTooLong`)
+   - a server with no time left, and a Stop.
+
+   The CSY-11 retry never retries the guard refusal or the tool cap.
 4. After 3 failed turns in a row within 15 minutes, the breaker opens. For 2
    minutes, a turn does not contact the server. The §3.6 line then says: "This
    system has not answered since HH:MM UTC, so this message did not try it."
@@ -610,7 +613,8 @@ server. With `MCP_SERVER_HEALTH_ORGS` on for the org, these rules apply:
      runs the handshake of the console Test (INT-FIX-3, `mcp_tools.handshake`,
      with the stored headers) under its hard deadline. The response never
      waits on the task. A breaker younger than 2 minutes gives no try, and a
-     second read in the same process starts no second task.
+     second read in the same process starts no second task. Only an enabled,
+     connected row gets a try. A disabled row never gets its stored headers.
 
    A good try closes the breaker. A failed try opens it for 2 more minutes. A
    try that gets a sign-in error, a guard refusal or the tool cap writes
@@ -620,12 +624,12 @@ server. With `MCP_SERVER_HEALTH_ORGS` on for the org, these rules apply:
    (`docs/job_queue.md` §5c). So no scheduler is added.
 6. The breaker opens with ONE bell row for each outage. An atomic `HINCRBY`
    claim makes it one in all processes. An answer deletes the row and arms the
-   claim again. The row goes to the admin in `connected_by`, and it opens the
-   server's panel, where the Test button is, also with the catalog off.
-   Sometimes `connected_by` names nobody. Sometimes it names a person who is
-   not an active member with `integrations:manage` now
-   (`resolve_access_in_org`). Then each holder of the right gets the row. No
-   mail and no push.
+   claim again. The row goes to the admin in `connected_by`. It opens the
+   server's panel, where the Test button is. It does this with the catalog on
+   or off. Sometimes `connected_by` names nobody. Sometimes it names a person
+   who is not an active member with `integrations:manage` now
+   (`resolve_access_in_org`), or the access read fails. Then each holder of
+   the right gets the row. No mail and no push.
 
 A Redis fault lets each server connect, as with the flag off. With the flag
 off, nothing reads or writes the health, and the chat and the console are as

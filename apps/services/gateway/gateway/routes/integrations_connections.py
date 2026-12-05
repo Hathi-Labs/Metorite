@@ -62,6 +62,7 @@ who, what, when, which organization. Fence:
 from __future__ import annotations
 
 import uuid
+from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
@@ -509,13 +510,15 @@ _LINK_DETAIL_KEYS = ("machine", "version", "notice_accepted_at")
 async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
     """The MCP servers of *org*, from the registry (IN-4). Never a header."""
     from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_health_probe
 
     oauth_on = _mcp_oauth_on()
     test_on = mcp_test_state_allowed(org)
     out: list[Row] = []
     servers = await mcp_registry.list_servers(org)
     # CSY-12: one read of the health of each server. Off, no read.
-    health = await _mcp_health(org, [srv.name for srv in servers])
+    health = await _mcp_health(org, [srv.name for srv in servers],
+                               live={srv.name for srv in servers if mcp_health_probe.live(srv)})
     for srv in servers:
         detail = {
             "name": srv.name,
@@ -566,11 +569,13 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
     return out
 
 
-async def _mcp_health(org: str, names: list[str]) -> dict[str, dict[str, Any]]:
+async def _mcp_health(org: str, names: list[str], *,
+                      live: AbstractSet[str] = frozenset()) -> dict[str, dict[str, Any]]:
     """CSY-12: the health of each server of *names*, for an org with
     ``MCP_SERVER_HEALTH_ORGS`` on. Empty with the flag off, and on a fault
-    (``mcp_health.read_health`` never raises but a cancel). A server with an
-    open breaker gets one background probe (``mcp_health_probe.schedule``)."""
+    (``mcp_health.read_health`` never raises but a cancel). A server of
+    *live* (enabled and connected) with an open breaker gets one background
+    probe (``mcp_health_probe.schedule``). A disabled server gets none."""
     from acb_common import mcp_health
     from gateway.connections import mcp_health_probe
 
@@ -579,7 +584,8 @@ async def _mcp_health(org: str, names: list[str]) -> dict[str, dict[str, Any]]:
     health = await mcp_health.read_health(org, names)
     # §3.6 rule 5: an open breaker starts one background probe. The list
     # does not wait on it.
-    mcp_health_probe.schedule(org, [n for n, h in health.items() if h["breaker_open"]])
+    mcp_health_probe.schedule(
+        org, [n for n, h in health.items() if h["breaker_open"] and n in live])
     return health
 
 

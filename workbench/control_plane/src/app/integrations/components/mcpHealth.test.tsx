@@ -7,6 +7,8 @@
 // no `health`, the row is the row of main.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { statusAccent } from "@/lib/statusAccent";
@@ -15,6 +17,7 @@ import {
   filterConnections,
   healthLine,
   mcpDown,
+  serverToOpen,
   statusPills,
   type Connection,
   type McpHealth,
@@ -147,5 +150,33 @@ describe("the status pills count what the chips say", () => {
       { id: "connected", label: "Connected", count: 2 },
       { id: "error", label: "Error", count: 1 },
     ]);
+  });
+});
+
+describe("the bell link opens the panel of the server", () => {
+  const rows = [mcpRow(DOWN), mcpRow(undefined, { id: "mcp:crm", detail: { name: "crm", transport: "http-sse" } })];
+  const at = (q: string) => new URLSearchParams(q);
+
+  it("opens the row of ?server= with the catalog off, and asks no sign-in", () => {
+    expect(serverToOpen(at("view=connections&server=shop"), rows, false, true)).toEqual({
+      rowId: "mcp:shop",
+      name: "shop",
+      signIn: false,
+    });
+    expect(serverToOpen(at("server=shop&signin=1"), rows, false, true)?.signIn).toBe(false);
+  });
+
+  it("opens it with the catalog on too, and nothing for a name the list does not hold", () => {
+    expect(serverToOpen(at("server=crm"), rows, true, true)?.rowId).toBe("mcp:crm");
+    expect(serverToOpen(at("server=gone"), rows, false, true)).toBeNull();
+    expect(serverToOpen(at("server=shop"), undefined, false, true)).toBeNull();
+    expect(serverToOpen(at("view=connections"), rows, false, true)).toBeNull();
+  });
+
+  it("is what the view runs, with no catalog gate in front of it", () => {
+    const view = readFileSync(join(__dirname, "ConnectionsView.tsx"), "utf8");
+    const effect = view.slice(view.indexOf("const target = serverToOpen("), view.indexOf("setOpenId(rowId)"));
+    expect(effect).toContain("serverToOpen(searchParams, loadedRows, catalog, canManage)");
+    expect(effect).not.toMatch(/!catalog/);
   });
 });

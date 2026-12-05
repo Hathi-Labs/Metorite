@@ -55,6 +55,7 @@ import {
   heldSwitches,
   mcpConnect,
   mcpName,
+  serverToOpen,
   OWN_APP_NEEDED,
   ownClientBody,
   rowLabel,
@@ -175,15 +176,14 @@ export default function ConnectionsView({
   // panel, with its Test, opens in both. The sign-in ask stays a catalog act.
   const opened = useRef<string | null>(null);
   useEffect(() => {
-    const name = searchParams.get("server");
-    if (!name || !loadedRows) return;
+    const target = serverToOpen(searchParams, loadedRows, catalog, canManage);
+    if (!target) return;
     const key = searchParams.toString();
     if (opened.current === key) return;
-    const row = loadedRows.find((r) => r.kind === "mcp" && mcpName(r) === name);
-    if (!row) return;
     opened.current = key;
-    setOpenId(row.id);
-    if (catalog && searchParams.get("signin") === "1" && mcpConnect(row, canManage)) {
+    const { rowId, name, signIn } = target;
+    setOpenId(rowId);
+    if (signIn) {
       void askConnect(name, searchParams.get("own") === "1");
     }
     router.replace(viewHref("connections", {}, catalog), { scroll: false });

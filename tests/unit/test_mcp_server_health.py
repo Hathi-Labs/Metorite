@@ -18,7 +18,7 @@ of ``test_maf_mcp_connect_retry.py``.
 | H8 | The bell row goes to the admin who connected the server, or to each holder of the right when that admin left or lost it | ``TestTheServerDownSource`` |
 | H9 | The Integrations row carries the health, a Test that passes closes the breaker, and a good call is an answer | ``test_the_mcp_row_carries_the_health``, ``test_a_test_that_passes_closes_the_breaker``, ``test_the_gate_notes_an_answer_after_an_ok_call`` |
 | H10 | A Redis fault never fails a turn | ``test_a_fault_never_raises`` |
-| H11 | A read of a stale open breaker starts ONE background probe, and never waits on it | ``TestTheProbeOnRead`` |
+| H11 | A read of a stale open breaker starts ONE background probe, and never waits on it. A disabled server gets none | ``TestTheProbeOnRead``, ``test_a_disabled_row_gets_no_probe_from_the_list``, ``TestTheServerDownSource.test_a_disabled_server_gets_no_probe`` |
 """
 from __future__ import annotations
 
@@ -617,14 +617,26 @@ class TestTheServerDownSource:
         from gateway.connections import mcp_health_probe
 
         self.holders = {"someone@customer.example"}
+        #: Still holds the right, but the membership is not active.
+        self.inactive: set[str] = set()
+        #: The access read raises the pool timeout for these.
+        self.unreadable: set[str] = set()
         self.asked: list[tuple[str, str]] = []
         self.probed: list[list[str]] = []
 
         async def _resolve(email: str, org: str, *, strict: bool = False) -> EffectiveAccess:
             self.asked.append((email, org))
+            if email in self.unreadable:
+                raise acb_access.IdentityUnavailable("pool timeout")
+            right = frozenset({"integrations:manage"})
+            if email in self.inactive:
+                # ``EffectiveAccess.has`` already says no for an inactive
+                # member. This stub says yes, so the fence pins the source's
+                # OWN ``is_active`` check, and does not lean on ``has``.
+                return SimpleNamespace(is_active=False, has=lambda p: p in right)
             if email not in self.holders:
                 return EffectiveAccess(is_active=False)
-            return EffectiveAccess(role_granted=frozenset({"integrations:manage"}))
+            return EffectiveAccess(role_granted=right)
 
         monkeypatch.setattr(acb_access, "resolve_access_in_org", _resolve)
         monkeypatch.setattr(mcp_health_probe, "schedule",
@@ -636,14 +648,17 @@ class TestTheServerDownSource:
             access=EffectiveAccess(role_granted=frozenset({
                 "feature:integrations", "integrations:manage"})))
 
-    def _rows(self, monkeypatch, *rows: tuple[str, str | None]) -> list[str]:
+    def _rows(self, monkeypatch, *rows: tuple[str, str | None],
+              disabled: frozenset[str] = frozenset()) -> list[str]:
         from gateway.connections import mcp as mcp_registry
 
         reads: list[str] = []
 
         async def _meta(org: str) -> list[Any]:
             reads.append(org)
-            return [SimpleNamespace(name=n, label=n.title() + " App", connected_by=by)
+            return [SimpleNamespace(name=n, label=n.title() + " App", connected_by=by,
+                                    enabled=n not in disabled,
+                                    status="disconnected" if n in disabled else "connected")
                     for n, by in rows]
 
         monkeypatch.setattr(mcp_registry, "enabled_meta", _meta)
@@ -706,6 +721,47 @@ class TestTheServerDownSource:
         assert sorted(r["id"] for r in rows) == ([] if holds else
                                                  ["mcp_health:books", "mcp_health:shop"])
         assert self.asked == [("someone@customer.example", ORG)]
+
+    async def test_an_inactive_admin_who_still_holds_the_right_passes_the_row_on(
+            self, redis, monkeypatch):
+        """Fix round 2: the right alone is not enough. A member whose
+        membership is not active is not the owner, so the row comes to me.
+        A gate that drops ``access.is_active`` fails here."""
+        from gateway.routes.shell import needs
+
+        self.inactive = {"someone@customer.example"}
+        await _fail(redis, n=3)
+        self._rows(monkeypatch, ("shop", "someone@customer.example"))
+        [row] = (await needs._servers_down(self._user())).rows
+        assert row["id"] == "mcp_health:shop"
+        # The real access type agrees: an inactive member holds no right.
+        inactive = EffectiveAccess(is_active=False,
+                                   role_granted=frozenset({"integrations:manage"}))
+        assert not inactive.has("integrations:manage")
+
+    async def test_an_owner_whose_access_read_fails_passes_the_row_on(self, redis, monkeypatch):
+        """Fix round 2: ``IdentityUnavailable`` (a pool timeout) reads as no
+        for that owner. The source does not fail, and each holder of the right
+        gets the row, so a fault never hides an outage."""
+        from gateway.routes.shell import needs
+
+        self.unreadable = {"someone@customer.example"}
+        await _fail(redis, n=3)
+        self._rows(monkeypatch, ("shop", "someone@customer.example"))
+        [row] = (await needs._servers_down(self._user())).rows
+        assert row["id"] == "mcp_health:shop"
+
+    async def test_a_disabled_server_gets_no_probe(self, redis, monkeypatch):
+        """Fix round 2: the source hands only an enabled, connected server to
+        the probe, so no stored header goes to a disabled one."""
+        from gateway.routes.shell import needs
+
+        await _fail(redis, "shop", n=3)
+        await _fail(redis, "books", n=3)
+        self._rows(monkeypatch, ("shop", self.ME), ("books", self.ME),
+                   disabled=frozenset({"books"}))
+        await needs._servers_down(self._user())
+        assert self.probed == [["shop"]]
 
     async def test_each_open_note_starts_a_probe(self, redis, monkeypatch):
         """§3.6 rule 5: the read hands each open note of a server in the
@@ -784,6 +840,37 @@ async def test_the_mcp_row_carries_the_health(redis, monkeypatch):
     assert row.health is None and redis.log == []
 
 
+async def test_a_disabled_row_gets_no_probe_from_the_list(redis, monkeypatch):
+    """Fix round 2: ``list_servers`` gives disabled rows too. The list shows
+    their health, but only an enabled, connected row gets the probe."""
+    from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_health_probe
+    from gateway.routes import integrations_connections as ic
+
+    def _srv(name: str, enabled: bool) -> Any:
+        return SimpleNamespace(
+            name=name, transport="http-sse", agent_scope=("*",), always_confirm=False,
+            read_only_key=False, description="", url=f"https://{name}.example.com/mcp",
+            connector={}, label=name.title(), status="connected" if enabled else "disconnected",
+            last_error=None, connected_by="admin@customer.example", oauth=False, last_test=None,
+            connection_id="", consent_id="", header_names=(), enabled=enabled)
+
+    async def _list(org: str) -> list[Any]:
+        return [_srv("shop", True), _srv("books", False)]
+
+    probed: list[list[str]] = []
+    monkeypatch.setattr(mcp_registry, "list_servers", _list)
+    monkeypatch.setattr(mcp_health_probe, "schedule",
+                        lambda _org, names: probed.append(list(names)) or 0)
+    await _fail(redis, "shop", n=3)
+    await _fail(redis, "books", n=3)
+    user = SimpleNamespace(organization_id=ORG, email="admin@customer.example",
+                           has_permission=lambda _p: True)
+    rows = {row.id: row for row in await ic._mcp_rows(ORG, user)}
+    assert rows["mcp:books"].health is not None and rows["mcp:books"].health.breaker_open
+    assert probed == [["shop"]]
+
+
 async def test_a_test_that_passes_closes_the_breaker(redis, monkeypatch):
     from gateway.connections import mcp as mcp_registry
     from gateway.connections import mcp_tools
@@ -853,7 +940,7 @@ class TestTheProbeOnRead:
     async def _read(self) -> dict[str, Any]:
         from gateway.routes import integrations_connections as ic
 
-        return await ic._mcp_health(ORG, ["shop"])
+        return await ic._mcp_health(ORG, ["shop"], live={"shop"})
 
     async def test_a_stale_breaker_gets_one_probe_and_closes(self, redis):
         await _fail(redis, n=3)
@@ -925,12 +1012,14 @@ class TestTheProbeOnRead:
         from gateway.connections import mcp as mcp_registry
         from gateway.connections import mcp_tools
 
-        srv = SimpleNamespace(name="shop", transport="http-sse",
+        srv = SimpleNamespace(name="shop", transport="http-sse", enabled=True, status="connected",
                               url="https://shop.example.com/mcp", headers={"x": "1"}, oauth=False)
+        off = SimpleNamespace(**{**vars(srv), "name": "off", "enabled": False,
+                                 "status": "disconnected"})
         sent: list[Any] = []
 
         async def _get(org: str, name: str) -> Any:
-            return srv if name == "shop" else None
+            return {"shop": srv, "off": off}.get(name)
 
         async def _handshake(server: Any) -> int:
             sent.append(server)
@@ -942,3 +1031,25 @@ class TestTheProbeOnRead:
         assert await self.real(ORG, "shop") == "timeout"
         assert sent[0].headers == {"x": "1"}
         assert await self.real(ORG, "gone") == "skipped"
+        # Fix round 2: a disabled row sends nothing, also when a caller asks.
+        assert await self.real(ORG, "off") == "skipped" and len(sent) == 1
+
+    async def test_two_schedules_in_one_process_give_one_task(self, redis, monkeypatch):
+        """Fix round 2: the in-process de-dupe alone. The lock is faked to
+        grant every time, so only ``_INFLIGHT`` stops the second task."""
+        async def _always(org: str, servers: Any, *, now: int | None = None) -> Any:
+            return {s: mcp_health.Gate("probe", T0) for s in servers}
+
+        monkeypatch.setattr(mcp_health, "gate", _always)
+        self.gate.clear()
+        assert self.mod.schedule(ORG, ["shop"]) == 1
+        await asyncio.sleep(0.05)
+        assert self.mod.schedule(ORG, ["shop"]) == 0
+        assert len(self.mod._TASKS) == 1
+        self.gate.set()
+        await self._drain()
+        assert self.calls == ["shop"]
+        # The task ended, so the next read may start one again.
+        assert self.mod.schedule(ORG, ["shop"]) == 1
+        await self._drain()
+        assert self.calls == ["shop", "shop"]

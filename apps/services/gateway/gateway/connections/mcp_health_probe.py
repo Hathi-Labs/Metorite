@@ -15,6 +15,8 @@ once. The response never waits on the task. The task:
    minutes, or a lock that another caller holds, gives no probe.
 2. runs the handshake of the console Test (INT-FIX-3, ``mcp_tools.handshake``)
    with the stored headers, under the hard deadline of the handshake.
+   A row that is not enabled and connected gets no handshake (:func:`live`).
+   The callers pass only such rows too.
 3. records the answer (``mcp_health.answered``) or one failed turn
    (``mcp_health.record``), which opens the breaker for 2 more minutes.
 
@@ -50,6 +52,13 @@ COUNTED = {
 _TASKS: set[asyncio.Task[None]] = set()
 #: The (org, server) pairs that have a task in this process now.
 _INFLIGHT: set[tuple[str, str]] = set()
+
+
+def live(srv: object) -> bool:
+    """True when the registry row *srv* is enabled and connected. Only such a
+    server gets a probe. A disabled row, a row in ``needs_reconnect`` and a
+    disconnected row get none, so no stored header goes to them."""
+    return bool(getattr(srv, "enabled", False)) and getattr(srv, "status", "") == "connected"
 
 
 def schedule(org: str, servers: Iterable[str]) -> int:
@@ -101,12 +110,13 @@ async def _probe(org: str, name: str) -> None:
 async def _handshake(org: str, name: str) -> str | None:
     """The handshake of the console Test with the stored headers. None when
     the server answered, or a code of ``mcp_probe.CODES``. A server that left
-    the registry, a stdio server and an expired token give ``skipped``."""
+    the registry, a row that is not enabled and connected (:func:`live`), a
+    stdio server and an expired token give ``skipped``. These send nothing."""
     from gateway.connections import mcp as mcp_registry
     from gateway.connections import mcp_probe, mcp_tools
 
     srv = await mcp_registry.get_one(org, name)
-    if srv is None or srv.transport == "stdio" or not srv.url:
+    if srv is None or not live(srv) or srv.transport == "stdio" or not srv.url:
         return "skipped"
     headers = dict(srv.headers)
     if srv.oauth:
@@ -121,4 +131,4 @@ async def _handshake(org: str, name: str) -> str | None:
     return None
 
 
-__all__ = ["COUNTED", "schedule"]
+__all__ = ["COUNTED", "live", "schedule"]
