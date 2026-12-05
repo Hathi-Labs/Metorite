@@ -95,6 +95,7 @@ from typing import Any
 from acb_auth import agent_oauth, agent_signing
 from acb_auth import app_requests as approval_store
 from acb_common import app_manifests, get_logger, get_settings
+from acb_common._log import BOX_TOKEN_RE as _BOX_TOKEN_RE
 
 # AD-10 and §9.4. The wrap rule of an answer lives in acb_common.door_values,
 # once. This module imports it, with a few private names kept, and stays the ONE mapping
@@ -2662,13 +2663,19 @@ _WHOAMI_PROPERTIES: dict[str, Any] = {
     "left_out_projects": {"type": "array", "items": {"type": "string"}},
     "include_personal": {"type": "boolean"},
     "server_time": {"type": "string"},
+    #: BOX-ON-2 (task 4895). The name of the box, for a box token only, as
+    #: untrusted text. Null for every other credential. Optional, so a client
+    #: of the seven keys before it keeps working.
+    "connection_name": _UNTRUSTED_OR_NULL,
 }
 WHOAMI_KEYS: tuple[str, ...] = tuple(_WHOAMI_PROPERTIES)
+#: BOX-ON-2. The keys that a client may not find. Each call still sends them.
+WHOAMI_OPTIONAL_KEYS: frozenset[str] = frozenset({"connection_name"})
 
 _WHOAMI_OUTPUT: dict[str, Any] = {
     "type": "object",
     "properties": _WHOAMI_PROPERTIES,
-    "required": list(WHOAMI_KEYS),
+    "required": [k for k in WHOAMI_KEYS if k not in WHOAMI_OPTIONAL_KEYS],
     "additionalProperties": False,
 }
 
@@ -2697,7 +2704,50 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "left_out_projects": [str(p) for p in lookup.left_out_projects],
         "include_personal": bool(lookup.include_personal),
         "server_time": _server_time(),
+        "connection_name": box_connection_name(ctx.caller),
     }
+
+
+#: BOX-ON-2 fix round 1. The start of a box token: ``mbt_`` and 8 or more
+#: token characters, in any case. A name that holds it shows no name.
+_BOX_TOKEN_PART_RE = re.compile(r"mbt_[A-Za-z0-9_-]{8}", re.IGNORECASE)
+#: BOX-ON-2 fix round 2. A run of 24 or more token characters can be the
+#: body of a token with no ``mbt_`` before it. A name that holds one shows
+#: no name. The longest run of a real token is 43, so a token must break
+#: into runs of 23 or fewer to show, and then no run is a token.
+BOX_NAME_RUN_MAX = 23
+_BOX_TOKEN_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_RUN_MAX + 1}}}")
+
+
+def box_connection_name(caller: Any) -> dict[str, str] | None:
+    """BOX-ON-2 (task 4895). The name of the box of *caller* (a
+    ``bearer.Caller``) as untrusted text, or ``None``.
+
+    Only a box token has one: the test is the credential of the connection
+    row, as :func:`is_box_runner` reads it. The name is the ``client_name``
+    of that row, which the token lookup read bound to the token's tenant. No
+    request value names it. ``agent_oauth.clean_agent_name`` cleans it, the
+    one clean of ``agent_runs._box_place``.
+
+    ⚠️ The token check runs on the cleaned text BEFORE the cut to
+    :data:`AGENT_PLACE_MAX`. A cut first would shorten a token past the full
+    shape, and the rest of it would go out (BOX-ON-2 fix round 1). A whole
+    token, ``mbt_`` and 8 or more token characters, or a run of 24 or more
+    characters of ``[A-Za-z0-9_-]`` (fix round 2, a token body with no
+    prefix) gives ``None``. The
+    clean drops a zero-width character first, so a token split by one is
+    caught. A token split by a space is two words and no token. Fence:
+    ``tests/unit/test_whoami_box_name.py``.
+    """
+    lookup = caller.lookup
+    if lookup.credential != agent_oauth.BOX_CREDENTIAL:
+        return None
+    raw = lookup.client_name or ""
+    uncut = agent_oauth.clean_agent_name(raw, max(len(raw), 1))
+    if (uncut is None or _BOX_TOKEN_RE.search(uncut) or _BOX_TOKEN_PART_RE.search(uncut)
+            or _BOX_TOKEN_RUN_RE.search(uncut)):
+        return None
+    return untrusted(agent_oauth.clean_agent_name(uncut, AGENT_PLACE_MAX))
 
 
 WHOAMI = Tool(
@@ -2709,7 +2759,10 @@ WHOAMI = Tool(
         " use, the projects it is pinned to (an empty list means every project"
         " the member can see), the projects it leaves out with every project"
         " under them (a pinned project under one is still in), whether it may"
-        " read personal projects, and the server time in UTC.") + _UNTRUSTED_NOTE
+        " read personal projects, and the server time in UTC. For a box token,"
+        " connection_name is the name of the box. It is null for every other"
+        " connection, and for a box name that holds a run of 24 or more"
+        " letters, digits, '_' or '-'.") + _UNTRUSTED_NOTE
     ),
     required_scope=None,
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
