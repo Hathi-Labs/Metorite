@@ -183,6 +183,73 @@ async def compute_plan(db: Any, vis: Any, root: str, start: date | None = None) 
     }
 
 
+#: MCAP-4b. The most epics of one project that :func:`project_ready_count`
+#: plans. It is the cap of ``plan_order.MAX_EPICS``.
+MAX_READY_EPICS = 10
+
+#: MCAP-4b. The open top-level epics of one project that the caller can see,
+#: oldest first. "Epic" is the rule of ``plan_order._WALK_SQL``.
+_PROJECT_EPICS_SQL = """
+SELECT t.id
+  FROM pm_tasks t
+  JOIN pm_task_statuses s ON s.id = t.status_id
+  JOIN pm_task_types ty ON ty.id = t.type_id
+ WHERE t.project_id = CAST(:project AS uuid)
+   AND t.parent_task_id IS NULL
+   AND t.archived_at IS NULL
+   AND NOT (s.category = ANY(:closed))
+   AND (coalesce(ty.is_epic, false) OR (coalesce(ty.is_system, false) AND ty.name = 'Epic'))
+   AND ({visible})
+ ORDER BY t.created_at, t.id
+ LIMIT :cap
+"""
+
+#: MCAP-4b. The tasks of *ids* that have an open agent run.
+_OPEN_RUN_TASKS_SQL = """
+SELECT DISTINCT r.task_id
+  FROM pm_agent_runs r
+ WHERE r.task_id = ANY(CAST(:ids AS uuid[]))
+   AND r.status = ANY(:open)
+"""
+
+
+async def project_ready_count(db: Any, vis: Any, project_id: str) -> int:
+    """MCAP-4b. The ready count of one project for the capacity advisor
+    (``software_factory.md`` §6.2, SF-12): the ``ready`` slices of
+    :func:`compute_plan` over the open top-level epics of the project that
+    the caller can see, less the tasks that have an open agent run.
+
+    A task outside every epic is in no plan, so it does not count (the rule of
+    ``plan_order``, SW-68a). At most :data:`MAX_READY_EPICS` epics count. An
+    epic over :data:`MAX_PLAN_TASKS`, an epic that the caller cannot load and
+    an epic with a dependency cycle count 0."""
+    from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES
+
+    epics = (await db.execute(
+        text(_PROJECT_EPICS_SQL.format(visible=task_visibility_clause(vis))),
+        {"project": project_id, "closed": list(CLOSED_CATEGORIES),
+         "cap": MAX_READY_EPICS, **vis.params},
+    )).fetchall()
+    ready: set[str] = set()
+    for row in epics:
+        epic = str(row.id)
+        try:
+            await load_visible_task(db, vis, epic)
+            result = await compute_plan(db, vis, epic)
+        except HTTPException:
+            continue
+        if result.get("cycle"):
+            continue
+        ready.update(result["ready"])
+    if not ready:
+        return 0
+    busy = {str(r.task_id) for r in (await db.execute(
+        text(_OPEN_RUN_TASKS_SQL),
+        {"ids": sorted(ready), "open": list(AGENT_RUN_OPEN_STATUSES)},
+    )).fetchall()}
+    return len(ready - busy)
+
+
 @router.get("/plan/analysis")
 async def plan_analysis(
     root_task_id: str = Query(..., description="The goal, epic or project task to plan."),
