@@ -160,7 +160,7 @@ def _check_state(row: Any, start: datetime, now: datetime) -> None:
 _EXTEND_SQL = (
     "UPDATE email_accounts SET "
     "history_before = GREATEST(history_before, COALESCE(import_since, "
-    "last_synced_at - CAST(:margin AS interval), created_at, now())), "
+    "last_synced_at - make_interval(secs => :margin_secs), created_at, now())), "
     "history_set_at = COALESCE(history_set_at, now()), "
     "import_reached_at = import_since, "
     "onboarding_done_at = CASE WHEN import_since IS NULL "
@@ -234,7 +234,8 @@ async def extend_window(
                 _tenant_session() as db:
             done = (await db.execute(
                 text(_EXTEND_SQL + pred + _EXTEND_RETURNING),
-                {**params, "start": start, "margin": CATCH_UP_MARGIN},
+                {**params, "start": start,
+                 "margin_secs": int(CATCH_UP_MARGIN.total_seconds())},
             )).fetchone()
             again = None if done is not None else (await db.execute(
                 text(_OWNED_SQL + pred), params)).fetchone()
