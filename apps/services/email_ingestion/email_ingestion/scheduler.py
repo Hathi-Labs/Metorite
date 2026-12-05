@@ -64,7 +64,7 @@ from email_ingestion import (
     window_policy,
 )
 from email_ingestion.auth_failure import AUTH_WAIT_LOG_ROWS, auth_wait_left
-from email_ingestion.persist import upsert_message
+from email_ingestion.persist import refusal_class, upsert_message
 from email_ingestion.post_sync import (
     hooks,
     run_hook,
@@ -822,6 +822,9 @@ async def _write_messages(
     the first copy wrote.
     ``reclaim`` goes to the upsert. Each caller passes the
     ``REKEYS_MESSAGE_IDS`` attribute of its provider (WS-17 EM-G1, D-EM-34).
+    The upsert refuses an empty shell (DIG-1). Such a message stays in the
+    list that it returns, because the reconcile reads the listed set. It
+    writes one ``email.sync_refused`` line with the count.
     It never calls ``commit()``."""
     kept = await _drop_below_floor(db, account_id, messages, floor)
     label_changes: list[Any] = []
@@ -875,8 +878,16 @@ async def _write_messages(
         if await upsert_message(db, account_id, msg, reclaim=reclaim,
                                 **marked) is not False:
             changed += 1
-        if old_categories is not None:
+        # DIG-1: a refused shell wrote no row, so it never feeds the label
+        # learner, which would read its empty categories as a change.
+        if old_categories is not None and refusal_class(msg) is None:
             label_changes.append((msg, old_categories))
+    refused = _refused_count(kept)
+    if refused:
+        # DIG-1 (§24.4): one line for each write. The upsert logs each
+        # refusal. This line gives the count, and no value of a mail.
+        logger.info("email.sync_refused account=%s count=%d",
+                    account_id, refused)
     return kept, label_changes, changed
 
 
@@ -1148,9 +1159,20 @@ async def _seed_and_store(
 
 def _storable(messages: list[Any]) -> list[Any]:
     """The messages that may add a row: each one that is not ``update_only``
-    (task 5248). A refused stub counts as no mail, and it never moves the
-    import mark."""
-    return [m for m in messages if not getattr(m, "update_only", False)]
+    (task 5248) and not an empty shell (``persist.refusal_class``, DIG-1).
+    A refused message counts as no mail, and it never moves the import
+    mark."""
+    return [m for m in messages if not getattr(m, "update_only", False)
+            and refusal_class(m) is None]
+
+
+def _refused_count(messages: list[Any]) -> int:
+    """How many of *messages* the upsert refuses as an empty shell (DIG-1).
+    A stub (``update_only``) never counts, because the upsert does not
+    refuse it. A ``[DELETED]`` marker has a subject, so the rule keeps it."""
+    return sum(1 for m in messages
+               if not getattr(m, "update_only", False)
+               and refusal_class(m) is not None)
 
 
 def _oldest_received(messages: list[Any]) -> datetime | None:
