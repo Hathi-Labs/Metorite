@@ -126,8 +126,20 @@ trap cleanup EXIT
 # The ERR trap names the line only. $BASH_COMMAND is not printed.
 trap 'printf "box-connect: ERROR: a command failed at line %s.\n" "$LINENO" >&2' ERR
 
-say() { printf 'box-connect: %s\n' "$*"; }
-die() { printf 'box-connect: ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }
+# Task 4832. Each message goes through redact, so no message prints the
+# value of an argument that holds a token shape. That covers --url, --project,
+# --home, --config-dir and each path made from them, such as verify_dir. A
+# token inside a longer value is masked too. Builtins only, so no child gets
+# the text. redact sets REDACTED.
+REDACTED=""
+redact() {
+  REDACTED="$1"
+  while [[ "$REDACTED" =~ mbt_[A-Za-z0-9_-]{43} ]]; do
+    REDACTED="${REDACTED//"${BASH_REMATCH[0]}"/mbt_[redacted]}"
+  done
+}
+say() { redact "$*"; printf 'box-connect: %s\n' "$REDACTED"; }
+die() { redact "$1"; printf 'box-connect: ERROR: %s\n' "$REDACTED" >&2; exit "${2:-1}"; }
 mask() { sed -E 's/mbt_[A-Za-z0-9_-]{43}/mbt_[redacted]/g'; }
 
 # A here document, so the help needs no file to read (/connect-box.sh).
@@ -501,7 +513,9 @@ case "$scope_line" in
     say "$scope_line"
     say "this one command makes the move below in your user settings. The script does not run it:"
     # printf %q quotes each word for the shell that the member pastes into.
-    printf '  %s %q %q\n' "$CLOSE_ROUTE_CMD" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" "$NAME"
+    printf -v close_line '  %s %q %q' "$CLOSE_ROUTE_CMD" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" "$NAME"
+    redact "$close_line"
+    printf '%s\n' "$REDACTED"
     die "in $verify_dir the project entry '$NAME' of .mcp.json wins over the user entry. It has no header, so Claude Code sends no box token and starts OAuth. The token does nothing here. An owner must close the project route. Move '$NAME' from enabledMcpjsonServers to disabledMcpjsonServers in the settings of the user (${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json, or the settings file that enables it). Then run this script again with --replace." 7
     ;;
   *"Local config"*)

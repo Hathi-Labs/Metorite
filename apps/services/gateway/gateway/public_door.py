@@ -395,7 +395,9 @@ def surface_for(kind: str) -> SurfaceHandler | None:
 
 
 def finish(resp: Response) -> Response:
-    """Every door answer passes here: no ``Set-Cookie``, and ``no-store``."""
+    """Every door answer passes here: no ``Set-Cookie``, and ``no-store``.
+    It keeps the ``background`` of the answer, so a task of a handler runs
+    after :func:`serve` commits and releases the tenant (CRM-FORMS S3b)."""
     while "set-cookie" in resp.headers:
         del resp.headers["set-cookie"]
     for name, value in DOOR_HEADERS.items():

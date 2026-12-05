@@ -364,3 +364,66 @@ describe("a repeated read (LIMIT-1c)", () => {
     expect(afterRead({ kind: "loading" }, { kind: "error" })).toEqual({ kind: "error" });
   });
 });
+
+/* ── FLEET-9b (task 5157, §3.14) ────────────────────────────────────────── */
+
+const SWITCH = { at: "2026-11-30T09:15:00+00:00", from: "a***@example.com", to: "b***@example.com", test: "passed", state: "passed" };
+const switched = (over: Record<string, unknown> = {}, rowOver: Record<string, unknown> = {}) =>
+  rowOf(body(ready([row("s", { host_label: "VJ PC", last_switch: { ...SWITCH, ...over }, ...rowOver })])), "s");
+
+describe("the last switch of a machine row (FLEET-9b)", () => {
+  it("shows the time, both masked names, the state and the test result", () => {
+    const out = words(switched());
+    expect(out).toContain(`Last switch at ${resetClock(SWITCH.at, NOW)}`);
+    expect(out).toContain("From a***@example.com to b***@example.com");
+    expect(out).toContain("Switch passed");
+    expect(out).toContain("Test call passed");
+    expect(switched()).toContain("bg-success/10 text-success");
+  });
+  it("gives each test word its own text", () => {
+    expect(words(switched({ test: "failed" }))).toContain("Test call failed");
+    expect(words(switched({ test: "not_run" }))).toContain("Test call not run");
+    expect(switched({ test: "failed" })).not.toContain("bg-success");
+    expect(switched({ test: "not_run" })).not.toContain("bg-success");
+  });
+  it("never reads a failed switch as a success, also with a passed test call", () => {
+    const out = switched({ state: "failed", test: "passed" });
+    expect(words(out)).toContain("Switch failed");
+    expect(out).toContain("bg-destructive/10 text-destructive");
+    expect(out).not.toContain("bg-success");
+    expect(words(out)).not.toContain("Switch passed");
+  });
+  it("says plain words for each unknown value", () => {
+    const out = words(switched({ at: null, from: null, test: "maybe", state: null }));
+    expect(out).toContain("Last switch, time not reported");
+    expect(out).toContain("From an account not reported to b***@example.com");
+    expect(out).toContain("Switch state unknown");
+    expect(out).toContain("Test result unknown");
+    expect(out).not.toMatch(/null|undefined|Invalid Date|maybe/);
+    expect(words(switched({ at: "soon" }))).toContain("time not reported");
+  });
+  it("leaves the card unchanged with no record, and reads a record with no `to` as none", () => {
+    const card = (over: Record<string, unknown>) => body(ready([row("s", over)]));
+    expect(card({ last_switch: null })).toBe(card({}));
+    expect(card({})).not.toContain("data-machine-switch");
+    for (const bad of [{ ...SWITCH, to: null }, { ...SWITCH, to: "" }, "x", 4]) {
+      expect(parseAgentMachines({ machines: [row("s", { last_switch: bad })] })!.machines[0].last_switch).toBeNull();
+      expect(card({ last_switch: bad })).toBe(card({}));
+    }
+  });
+  it("shows on an offline row, and keeps the row one button", () => {
+    const out = switched({}, { offline: true });
+    expect(out).toContain('data-machine-switch="passed"');
+    const full = body(ready([row("s", { offline: true, last_switch: SWITCH })]));
+    expect(full.match(/<button/g)).toHaveLength(1);
+    expect(out.slice(out.indexOf("data-machine-switch"))).not.toMatch(/<(div|p|a|button|input)[ >]/);
+  });
+  it("dims the switch of an offline row, but not a failed one", () => {
+    const block = (state: string) => {
+      const out = switched({ state }, { offline: true });
+      return out.slice(out.indexOf("data-machine-switch"), out.indexOf(">", out.indexOf("data-machine-switch")));
+    };
+    expect(block("passed")).toContain("opacity-60");
+    expect(block("failed")).not.toContain("opacity-60");
+  });
+});
