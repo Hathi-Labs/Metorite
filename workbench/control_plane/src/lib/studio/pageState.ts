@@ -46,6 +46,11 @@ export interface PageState {
   tile?: string;
   tpage?: string;
   tperiod?: "7d" | "30d" | "90d";
+  /**
+   * The group of a chart tile that opened this list (STU-LY-7c-2): `e` for the group with no value, or `v.` and
+   * the key of the group. It needs `tile`. The list page builds its conditions again (`bucketFilter.ts`).
+   */
+  bucket?: string;
 }
 
 export const EMPTY_PAGE_STATE: PageState = { selected: null, filters: {}, tab: null };
@@ -68,6 +73,12 @@ const RECORD_ID = /^[A-Za-z0-9._:-]{1,64}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 // eslint-disable-next-line no-control-regex
 const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
+/** A bucket value: `e`, or `v.` and at most 200 characters with no control character (STU-LY-7c-2). */
+export function isBucket(v: unknown): v is string {
+  if (typeof v !== "string") return false;
+  if (v === "e") return true;
+  return v.startsWith("v.") && v.length > 2 && v.length <= PAGE_STATE_LIMITS.filterValue + 2 && !CONTROL.test(v);
+}
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 /** What `boundPageState` needs to know of a page: its declared tab ids. */
@@ -94,6 +105,7 @@ export function encodePageState(state: PageState): string {
     p.set("tile", state.tile);
     p.set("tpage", state.tpage);
     if (state.tperiod) p.set("tperiod", state.tperiod);
+    if (state.bucket) p.set("bucket", state.bucket);
   }
   if (state.group) p.set("group", state.group);
   if (state.rec && state.ro) {
@@ -138,6 +150,7 @@ export function boundPageState(state: PageState, page?: PageTabs): PageState {
       out.tile = state.tile;
       out.tpage = state.tpage;
       if (state.tperiod === "7d" || state.tperiod === "30d" || state.tperiod === "90d") out.tperiod = state.tperiod;
+      if (isBucket(state.bucket)) out.bucket = state.bucket;
     }
     // The record page: an id and an object together, or no record at all.
     if (typeof state.rec === "string" && RECORD_ID.test(state.rec) && typeof state.ro === "string" && FILTER_NAME.test(state.ro)) {
@@ -194,7 +207,7 @@ export function decodePageState(
       hide: p.get("hide") || undefined,
       period: (p.get("period") || undefined) as PageState["period"],
       tile: p.get("tile") || undefined, tpage: p.get("tpage") || undefined,
-      tperiod: (p.get("tperiod") || undefined) as PageState["tperiod"],
+      tperiod: (p.get("tperiod") || undefined) as PageState["tperiod"], bucket: p.get("bucket") || undefined,
       rec: p.get("rec") || undefined, ro: p.get("ro") || undefined, rtab: p.get("rtab") || undefined, full: p.get("full") === "1" }, page);
   } catch {
     return emptyState();
