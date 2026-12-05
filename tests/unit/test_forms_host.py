@@ -1,4 +1,4 @@
-"""CRM-FORMS S5 A (task 4938): the forms host of the brand, and the local host.
+"""CRM-FORMS S5 (task 4938): the forms host of the brand, the local host and the Caddy sites.
 
 Spec: ``project-docs/specs/crm_conversational.md`` "CRM-M10. Forms", the
 "S5 build notes". Code: ``acb_common/brand.py`` (``forms_host``,
@@ -17,6 +17,12 @@ Fences (R7):
    session secret that the fill token accepts. The secret comes from the
    random token of the stack, and the repo holds no value of it. Mutation:
    drop the secret line. The ``ft`` test fails.
+4. S5 B: the forms site of ``deploy/hostinger/caddy/Caddyfile`` and of
+   ``deploy/gcp/caddy/Caddyfile.template`` sends only three door forms to the
+   gateway. It matches the RAW request target, because Caddy sends the raw
+   target upstream. It strips the cookie, ``Authorization`` and each identity
+   header of the api site, and strips ``Set-Cookie``. Mutation: drop a strip
+   line, or match the cleaned path. The pin of the site fails.
 """
 from __future__ import annotations
 
@@ -189,3 +195,188 @@ def test_the_fill_token_takes_the_local_secret(tmp_path, monkeypatch):
     ft = public_form.issue_ft("door-1", now=1_800_000_000.0)
     assert ft
     assert public_form.check_ft("door-1", ft, now=1_800_000_010.0) is None
+
+
+# ── 4. The Caddy sites (S5 B) ───────────────────────────────────────────────
+# Spec: the "S5 build notes", part B, rules 1 to 4. Mutation: drop one strip
+# line, or widen the matcher, or remove the catch-all 404. The pin of the
+# site lines fails.
+
+CADDY_PROD = ROOT / "deploy" / "hostinger" / "caddy" / "Caddyfile"
+CADDY_GCP = ROOT / "deploy" / "gcp" / "caddy" / "Caddyfile.template"
+CADDY_STAGING = ROOT / "deploy" / "hostinger" / "caddy" / "Caddyfile.staging"
+
+# The site lines, comments and blanks dropped, whitespace folded.
+#: The one allowlist line. It reads ``{http.request.orig_uri}``, the target as
+#: the client sent it (path and query), never the cleaned path.
+PAGE_RE = r"^/f/([A-Za-z0-9_-]{43}|embed[.]js)([?].*)?$"
+SUBMIT_RE = r"^/f/[A-Za-z0-9_-]{43}/submit([?].*)?$"
+NOTFORM = (
+    '@notform expression `!((({method} == "GET" || {method} == "HEAD") && '
+    f'{{http.request.orig_uri}}.matches("{PAGE_RE}")) || '
+    f'({{method}} == "POST" && {{http.request.orig_uri}}.matches("{SUBMIT_RE}")))`'
+)
+FORMS_SITE = [
+    NOTFORM,
+    "respond @notform 404",
+    "encode zstd gzip",
+    "reverse_proxy 127.0.0.1:8080 {",
+    "header_up X-Real-IP {remote_host}",
+    "header_up -Cookie",
+    "header_up -Authorization",
+    "header_up -X-User-Email",
+    "header_up -X-User-Role",
+    "header_up -X-Actor-Via",
+    "header_up -X-Agent-Connection",
+    "header_up -X-Agent-Timestamp",
+    "header_up -X-Agent-Signature",
+    "header_down -Set-Cookie",
+    "lb_try_duration 30s",
+    "lb_try_interval 250ms",
+    "}",
+]
+
+
+def _caddy_site(path: Path, host: str) -> list[str]:
+    """The lines of one top-level site block, comments and blanks dropped."""
+    out: list[str] = []
+    depth = 0
+    inside = False
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = " ".join(re.split(r"(?:^|\s)#", raw, maxsplit=1)[0].split())
+        if not line:
+            continue
+        if depth == 0 and line == f"{host} {{":
+            inside, depth = True, 1
+            continue
+        depth += line.count("{") - line.count("}")
+        if inside:
+            if depth == 0:
+                return out
+            out.append(line)
+    raise AssertionError(f"{path.name} has no site {host}")
+
+
+def _proxy_strips(lines: list[str]) -> set[str]:
+    return {ln.split("-", 1)[1] for ln in lines if ln.startswith("header_up -")}
+
+
+def test_the_production_forms_site_holds_the_pinned_lines():
+    assert BRANDS["metorite"].forms_host == "forms.metorite.com"
+    assert _caddy_site(CADDY_PROD, "forms.metorite.com") == FORMS_SITE
+
+
+def test_the_gcp_forms_site_is_the_same_site_on_its_own_host():
+    assert BRANDS["aroh"].forms_host.split(".", 1)[0] == "forms"
+    assert _caddy_site(CADDY_GCP, "forms.{{BASE}}") == ["{{TLS}}", *FORMS_SITE]
+
+
+def test_the_forms_site_strips_every_identity_header_of_the_api_site():
+    """Rule 2. A new strip on the api site must reach the forms site too."""
+    for path, host in ((CADDY_PROD, "api.metorite.com"), (CADDY_GCP, "api.{{BASE}}")):
+        api = _proxy_strips(_caddy_site(path, host))
+        assert api, host
+        assert api | {"Cookie", "Authorization"} == _proxy_strips(FORMS_SITE)
+
+
+TOKEN = "aB3_-" * 8 + "xyz"  # 43 characters of the token set
+
+# Each request that must get 404, with the RAW target as the client sends it.
+# The live check of 2026-12-05 (caddy 2.11.4, a stub upstream on loopback,
+# curl --path-as-is) gave 404 for each one, and the stub saw none of them.
+# The old rule (`not path_regexp ^/f/[^/]` on the cleaned path) let the
+# DELETE through to the stub as /settings/llm/enabled-models/../../../../f/abc.
+REFUSED = [
+    ("GET", "/x/../f/abc"), ("GET", "/internal/../f/abc"),
+    ("GET", "/a/%2e%2e/f/abc"), ("GET", "/a/..%2ff/abc"),
+    ("GET", f"/x/../f/{TOKEN}"), ("GET", f"/internal/../f/{TOKEN}"),
+    ("GET", f"/a/%2e%2e/f/{TOKEN}"), ("GET", f"/a/..%2ff/{TOKEN}"),
+    ("DELETE", "/settings/llm/enabled-models/../../../../f/abc"),
+    ("GET", "/settings/llm/enabled-models/../../../../f/abc"),
+    ("GET", "/"), ("GET", "/health"), ("GET", "/f/"), ("GET", "/f"),
+    ("GET", "/F/abc"), ("GET", f"/F/{TOKEN}"), ("GET", "/f/../health"),
+    ("GET", "/f/%2e%2e/health"), ("GET", "/f/..%2fhealth"), ("GET", "//f/../health"),
+    ("GET", "/f/abc"), ("GET", f"/f/{TOKEN}/"), ("GET", f"/f/{TOKEN}x"),
+    ("GET", f"/f/{TOKEN};x"), ("GET", f"/f/{TOKEN}/../../health"),
+    ("GET", f"/f/{TOKEN}/%2e%2e/%2e%2e/health"), ("GET", f"/f/{TOKEN}%2fsubmit"),
+    ("GET", "/f/%61" + TOKEN[1:]), ("GET", f"/f/{TOKEN}/submit/../../../internal/x"),
+    ("GET", "/f/embed.js/../../health"), ("GET", "/f/embed%2ejs"), ("GET", "/f/EMBED.JS"),
+    ("GET", f"/f/{TOKEN}/submit"), ("POST", f"/f/{TOKEN}"), ("POST", "/f/embed.js"),
+    ("DELETE", f"/f/{TOKEN}"), ("PUT", f"/f/{TOKEN}/submit"),
+    ("PATCH", f"/f/{TOKEN}/submit"), ("OPTIONS", f"/f/{TOKEN}"),
+    ("GET", f"http://forms.metorite.com/x/../f/{TOKEN}"),
+]
+# Each request that must reach the gateway, with its query.
+PASSED = [
+    ("GET", f"/f/{TOKEN}"), ("HEAD", f"/f/{TOKEN}"),
+    ("GET", f"/f/{TOKEN}?tag=spring&embed=1&utm_source=x"),
+    ("POST", f"/f/{TOKEN}/submit"), ("POST", f"/f/{TOKEN}/submit?tag=spring"),
+    ("GET", "/f/embed.js"), ("HEAD", "/f/embed.js"), ("GET", "/f/embed.js?v=2"),
+]
+
+
+def _passes(method: str, target: str) -> bool:
+    """The CEL line of NOTFORM, in Python. Go's RE2 and `re` agree on it."""
+    page = method in ("GET", "HEAD") and re.search(PAGE_RE, target) is not None
+    submit = method == "POST" and re.search(SUBMIT_RE, target) is not None
+    return page or submit
+
+
+def test_only_the_form_paths_reach_the_gateway():
+    """Rule 1. Each request that is not a door form gets 404 before the proxy."""
+    site = FORMS_SITE
+    assert [ln for ln in site if ln.startswith("reverse_proxy")] == ["reverse_proxy 127.0.0.1:8080 {"]
+    assert site.index("respond @notform 404") < site.index("reverse_proxy 127.0.0.1:8080 {")
+    for method, target in REFUSED:
+        assert not _passes(method, target), (method, target)
+    for method, target in PASSED:
+        assert _passes(method, target), (method, target)
+
+
+def test_the_matcher_reads_the_raw_target_not_the_cleaned_path():
+    """The review P1. `path` and `path_regexp` match a cleaned, decoded copy,
+    and Caddy sends the raw target upstream. Only the raw target is safe."""
+    line = NOTFORM
+    assert line.count("{http.request.orig_uri}.matches(") == 2
+    for cleaned in ("path_regexp", "{path}", "{http.request.uri.path}",
+                    "{http.request.orig_uri.path}", "{uri}"):
+        assert cleaned not in line, cleaned
+    for regexp in (PAGE_RE, SUBMIT_RE):
+        assert regexp.startswith("^/f/") and regexp.endswith("([?].*)?$")
+        # No "." outside [.], and no "%", so a dot segment or an escape fails.
+        assert "%" not in regexp and "." not in regexp.replace("[.]", "").replace(".*", "")
+
+
+def test_the_token_set_is_the_set_of_the_door():
+    """The site and ``public_door.TOKEN_RE`` hold the same 43-character set.
+    Mutation: change the length or the set in one place. This test fails."""
+    from gateway.public_door import TOKEN_RE, mint_token
+
+    assert TOKEN_RE.pattern == r"\A[A-Za-z0-9_-]{43}\Z"
+    for regexp in (PAGE_RE, SUBMIT_RE):
+        assert "[A-Za-z0-9_-]{43}" in regexp
+    for _ in range(20):
+        tok = mint_token()
+        assert _passes("GET", f"/f/{tok}") and _passes("POST", f"/f/{tok}/submit")
+
+
+def test_the_door_serves_only_the_methods_the_site_lets_through():
+    """GET for the page (HEAD comes with it), POST for the submit. No route of
+    the door needs OPTIONS: the form posts to its own origin."""
+    from gateway.routes import public_door as door_routes
+
+    got = {(r.path, frozenset(r.methods)) for r in door_routes.router.routes}
+    assert got == {("/f/{token}", frozenset({"GET"})),
+                   ("/f/{token}/submit", frozenset({"POST"}))}
+
+
+def test_the_staging_caddyfile_has_no_forms_site():
+    assert "forms." not in CADDY_STAGING.read_text(encoding="utf-8")
+
+
+def test_the_gcp_stack_sets_its_own_forms_address():
+    """Rule 4. The test VM gives its own forms host, not the brand host."""
+    env = (ROOT / "deploy" / "gcp" / "env" / "app.env.template").read_text(encoding="utf-8")
+    assert re.search(r"^FORMS_PUBLIC_BASE_URL=\{\{var:FORMS_URL\}\}$", env, re.M)
+    render = (ROOT / "deploy" / "gcp" / "render_env.sh").read_text(encoding="utf-8")
+    assert '  [FORMS_URL]="https://forms.$base"' in render.splitlines()
