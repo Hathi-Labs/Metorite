@@ -1410,6 +1410,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_maf_mcp_injection.py.
     maf_mcp_orgs: str = ""
 
+    # ── Mail health check (DIG-2, email_app_master_plan.md §24.3, D254) ─────
+    #
+    # `MAIL_HEALTH_ORGS` lists the organization ids whose mail the hourly
+    # health check reads, with a comma between ids, or `*`. Empty: off, the
+    # default. Off, the seed enqueues nothing and no statement reads mail. A
+    # finding files one task in the operator project of `mail_health_org_id`
+    # and `mail_health_project_id` (settings.py). The one reader is
+    # `gateway.mail_health.health_orgs`. A SIGHUP reload applies a change.
+    # 🔴 The flip waits for the owner's answer to DIG-Q1 (§24.10), and a flip on
+    # a box is gate `enforcement-flip`. Fence: tests/unit/test_mail_health_r8.py.
+    mail_health_orgs: str = ""
+
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at
     # the same time, 8 at a time in name order, within 15 s for the whole

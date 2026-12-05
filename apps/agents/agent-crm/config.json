@@ -114,6 +114,11 @@
     "crm_cutover_status",
     "crm_settings",
     "crm_record_counts",
-    "crm_rename_records"
+    "crm_rename_records",
+    "crm_list_forms",
+    "crm_form_targets",
+    "crm_get_form",
+    "crm_form_submissions",
+    "crm_form_embed"
   ]
 }
