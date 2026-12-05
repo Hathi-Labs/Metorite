@@ -30,6 +30,7 @@ import { PROJECT_STATES } from "@/lib/statusAccent";
 import { domClickWalk, shouldDismiss } from "@/lib/outsideClick";
 import { LayoutBoundary } from "@/components/LayoutBoundary";
 import { useMobileDrawer } from "@/components/AppShell";
+import { AppHomeCanvas, HOME_NAV_LABEL, HomeNavRow, dashboardName, useAppHome } from "@/components/appHome/appHomeView";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -332,6 +333,7 @@ import ReportsView from "./components/ReportsView";
 import { QuestionsView } from "./components/QuestionsView";
 import { useQuestionsBadge } from "./components/useQuestionsBadge";
 import NodeDashboard from "./components/NodeDashboard";
+import ProjectsHome from "./components/ProjectsHome";
 import SpaceSettings from "./components/SpaceSettings";
 import {
   chatEnabled,
@@ -547,7 +549,13 @@ function ProjectNav({
   counts,
   questionsOn = false,
   personal = NO_ROOTS,
+  home = null,
 }: {
+  /**
+   * AH-6 (§4.6.9b): the Dashboard entry, first in the nav, while the Home is
+   * on for the org. `selected` is true on `/projects/home`. Null draws none.
+   */
+  home?: { selected: boolean; onOpen: () => void } | null;
   roots: ProjectRow[];
   /** WS-64 OP-3 — the caller's own tree, drawn under "Personal". Empty with the flag off. */
   personal?: ProjectRow[];
@@ -638,6 +646,15 @@ function ProjectNav({
     : undefined;
   return (
     <>
+      {home ? (
+        <HomeNavRow
+          selected={home.selected}
+          onSelect={() => {
+            home.onOpen();
+            onPicked?.();
+          }}
+        />
+      ) : null}
       {/* The app's own destinations, in the main sidebar's grammar (owner
           directive 2026-08-31). "My work" is deliberately NOT here — /tasks
           is the personal lens over the one store (D52-D54), and a second
@@ -1045,6 +1062,11 @@ function countsOf(res: {
 function ProjectsWorkspace() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  // AH-6 (`navigation_shell.md` §4.6.9b): `/projects/home` draws THIS page,
+  // with the Projects dashboard in the canvas, so the dashboard keeps the app
+  // bar, the side navigation and the phone drawer of every other Projects view.
+  const homeView = useAppHome("/projects");
+  const showHome = homeView.onHome;
   const center = searchParams.get("center");
   // WS-28e §6.4 — "Assign work" from the People Center lands here with the
   // assignee pre-filled. Held in STATE seeded from the param rather than read
@@ -1381,6 +1403,30 @@ function ProjectsWorkspace() {
     if (id === "settings") setSettingsSeed(plainSettingsSeed);
     setApp(id);
   }, []);
+  // AH-6: on the dashboard, a press in the nav opens its place on `/projects`
+  // through the deep links that a chat card uses (`?app=`, `?project=`).
+  const homeHref = homeView.href;
+  const navApp = (id: ProjectAppId) => {
+    if (showHome) router.push(`/projects?app=${encodeURIComponent(id)}`);
+    else chooseApp(id);
+  };
+  const navSelect = (project: ProjectRow) => {
+    if (showHome) {
+      router.push(`/projects?project=${encodeURIComponent(project.id)}`);
+      return;
+    }
+    setApp(null);
+    setSelected(project);
+  };
+  const homeEntry =
+    homeView.navEntry && homeHref
+      ? {
+          selected: showHome,
+          onOpen: () => {
+            if (!showHome) router.push(homeHref);
+          },
+        }
+      : null;
   // WS-64 OP-11 — the My work counts come from the server summary of mine
   // (`myWorkNavCounts`), not from the task store, so they show at once and
   // need no whole-list hydrate. My tasks reads the same cache key.
@@ -2409,15 +2455,13 @@ function ProjectsWorkspace() {
           <ProjectNav
             roots={spaceRoots}
             personal={personal}
-            selectedId={selected?.id ?? null}
-            app={app}
+            home={homeEntry}
+            selectedId={showHome ? null : selected?.id ?? null}
+            app={showHome ? null : app}
             counts={navCounts}
             questionsOn={questions.on === true}
-            onApp={chooseApp}
-            onSelect={(project) => {
-              setApp(null);
-              setSelected(project);
-            }}
+            onApp={navApp}
+            onSelect={navSelect}
             onAddChild={(parent, option) => {
               if (option.template) {
                 openTemplatePicker(parent, option.level);
@@ -2462,8 +2506,9 @@ function ProjectsWorkspace() {
     );
     // `creating` is here so the drawer re-injects when a draft opens or
     // closes. Without it, the "+" in the drawer drew nothing: the snapshot
-    // kept the tree as it was before the tap (2026-10-10).
-  }, [isMobile, sheet, shownMode, selected, visibleRoots, creating, openDrawer, closeDrawer, modeOptions]);
+    // kept the tree as it was before the tap (2026-10-10). AH-6: `showHome`
+    // and `homeView.navEntry` re-inject the Dashboard entry and its state.
+  }, [isMobile, sheet, shownMode, selected, visibleRoots, creating, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
 
   // Dismissing the drawer from the outside (the backdrop, or the Menu tab
   // replacing the content) has to clear `sheet`, or the effect above reopens
@@ -3567,6 +3612,8 @@ function ProjectsWorkspace() {
   useEffect(() => {
     if (landed.current) return;
     landed.current = true;
+    // AH-6: the dashboard is the landing of `/projects/home`.
+    if (showHome) return;
     const to = landingApp(MY_WORK_LIVE, {
       project: searchParams.get("project"),
       task: searchParams.get("task"),
@@ -6529,6 +6576,7 @@ function ProjectsWorkspace() {
   // or folder dashboard, and a filed SPACE must still say it is filed (rule 1
   // names spaces). Only the app's own pages, which show no node, drop it.
   const onAppPage =
+    showHome ||
     app === "reports" ||
     app === "ai-chat" ||
     app === "settings" ||
@@ -6559,6 +6607,16 @@ function ProjectsWorkspace() {
     ) : null;
 
 
+  // AH-6 (§4.6.9b): on `/projects/home` the canvas holds the dashboard, and
+  // the bar, the nav and the drawer stay as on every other Projects view.
+  const canvas = showHome ? (
+    <AppHomeCanvas>
+      <ProjectsHome />
+    </AppHomeCanvas>
+  ) : (
+    workArea
+  );
+
   if (isMobile) {
     return (
       <div className="flex h-full w-full flex-col overflow-hidden bg-background">
@@ -6566,15 +6624,19 @@ function ProjectsWorkspace() {
           compact
           title={
             // HDR-1: a tap on the title opens About, as a sheet.
-            app || !selected ? title : <PhoneProjectTitle title={title} description={headerDescription} />
+            showHome
+              ? dashboardName("Projects")
+              : app || !selected
+                ? title
+                : <PhoneProjectTitle title={title} description={headerDescription} />
           }
-          actions={projectActions(true)}
+          actions={showHome ? undefined : projectActions(true)}
           tools={dockOn ? undefined : <NotificationBell onOpenTask={(id) => void openTaskById(id)} />}
         />
 
         {archiveBarEl}
 
-        {workArea}
+        {canvas}
 
         {taskPanel ? (
           // The panel's own `max-w-sm` (384px) is a docked-column width; on a phone the
@@ -6609,7 +6671,7 @@ function ProjectsWorkspace() {
           noun: "the project tree",
         }}
         title="Projects"
-        subtitle={center ? `${center} Center's slice` : "Every space you can see"}
+        subtitle={showHome ? HOME_NAV_LABEL : center ? `${center} Center's slice` : "Every space you can see"}
         tools={
           <>
             <AppSearchButton onOpen={() => setSearching(true)} />
@@ -6647,15 +6709,13 @@ function ProjectsWorkspace() {
             <ProjectNav
               roots={spaceRoots}
               personal={personal}
-              selectedId={selected?.id ?? null}
-              app={app}
+              home={homeEntry}
+              selectedId={showHome ? null : selected?.id ?? null}
+              app={showHome ? null : app}
               counts={navCounts}
               questionsOn={questions.on === true}
-              onApp={chooseApp}
-              onSelect={(project) => {
-                setApp(null);
-                setSelected(project);
-              }}
+              onApp={navApp}
+              onSelect={navSelect}
               onAddChild={(parent, option) => {
                 if (option.template) {
                 openTemplatePicker(parent, option.level);
@@ -6697,6 +6757,8 @@ function ProjectsWorkspace() {
             narrow board clips; it does not spill its tabs over the chat
             (WS-27bm S8 visual review). */}
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {/* AH-6: the dashboard draws its own header (`PageHeader`). */}
+          {showHome ? null : (
           <header className="shrink-0 border-b border-border">
             {/* Title row — what you are looking at, and nothing else. */}
             <div
@@ -6801,8 +6863,9 @@ function ProjectsWorkspace() {
               </div>
             )}
           </header>
+          )}
 
-          {workArea}
+          {canvas}
         </main>
 
         {/* Peek and side DOCK — a third column beside the canvas, narrow or

@@ -39,7 +39,8 @@ import {
   type HomeWords,
 } from "../lib/crmHome";
 
-const PAGE = readFileSync(path.join(__dirname, "page.tsx"), "utf8");
+// AH-6: the body of the Home lives in `components/CrmHome.tsx`, and the route draws the app page.
+const PAGE = readFileSync(path.join(__dirname, "..", "components", "CrmHome.tsx"), "utf8");
 
 const words: HomeWords = { money: (amount) => `₹${amount}`, labels: null };
 
@@ -81,7 +82,7 @@ const NOW = Date.parse("2026-12-05T10:00:00Z");
 
 function frame(over: Partial<AppHomeFrameProps> = {}): AppHomeFrameProps {
   return {
-    header: { title: "CRM", sentence: homeSentence(BODY, words), job: { label: "New deal", onClick: () => {} } },
+    header: { app: "CRM", sentence: homeSentence(BODY, words), job: { label: "New deal", onClick: () => {} } },
     numbers: { read: ready(homeNumbers(BODY, words)), empty: { message: "No deals yet." } },
     places: {
       read: ready(placeTiles(BODY, words).map((t) => ({ key: t.key, title: t.title, line: t.line, href: t.href, icon: t.icon }))),
@@ -116,7 +117,7 @@ describe("/crm/home: the gate (§4.6.6)", () => {
     expect(reads.length).toBe(1);
     expect(PAGE).toMatch(/useCachedResource<HomeRead>\(on \? crmHomeKey\(memberScope\) : null/);
     expect(PAGE).toContain("const labels = useSourceLabels(on);");
-    expect(PAGE).toMatch(/if \(off\) router\.replace\(CRM_PANE\)/);
+    expect(PAGE).toMatch(/if \(off\) replaceView\(CRM_PANE\)/);
     // A 404 `app_home_off` of the read sends the member to /crm too.
     expect(PAGE).toContain('const off = gate === "off" || isHomeOff(home.data);');
   });
@@ -177,7 +178,7 @@ describe("/crm/home: each region has its own state", () => {
     const m = renderToStaticMarkup(
       <AppHomeFrame
         {...frame({
-          header: { title: "CRM", error: "x", job: { label: "New deal", onClick: () => {} } },
+          header: { app: "CRM", error: "x", job: { label: "New deal", onClick: () => {} } },
           numbers: { read: failed, empty: { message: "x" } },
           places: { read: failed, title: "Pipelines and lists", all: { label: "All pipelines", href: ALL_PLACES_HREF }, empty: { message: "x" } },
           needs: { read: failed, all: "/" },
@@ -195,7 +196,7 @@ describe("/crm/home: each region has its own state", () => {
     const m = renderToStaticMarkup(
       <AppHomeFrame
         {...frame({
-          header: { title: "CRM", loading: true },
+          header: { app: "CRM", loading: true },
           numbers: { read: loading, empty: { message: "x" } },
           places: { read: loading, title: "Pipelines and lists", all: { label: "All pipelines", href: ALL_PLACES_HREF }, empty: { message: "x" } },
           needs: { read: loading, all: "/" },
