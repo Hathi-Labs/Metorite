@@ -25,10 +25,12 @@ describe("the forms client", () => {
     const first = await api.list();
     expect(first.items).toHaveLength(2);
     await api.list(first.next_cursor);
-    const made = await api.create(await input());
+    // Publish needs a privacy contact (S4 build notes, B4).
+    const ready = { ...(await input()), privacy_contact: "privacy@example.com" };
+    const made = await api.create(ready);
     expect(made).toMatchObject({ status: "draft", version: 1, token: null });
     await api.get(made.id);
-    const saved = await api.update(made.id, await input(), 1);
+    const saved = await api.update(made.id, ready, 1);
     expect(saved.version).toBe(2);
     expect((await api.publish(made.id)).status).toBe("live");
     await api.embed(made.id);
@@ -114,6 +116,9 @@ describe("each refusal has plain words", () => {
   });
   it("publishes a Deal form with an open stage, and refuses a won stage (S7)", async () => {
     const { api, stub } = setup();
+    // Publish also needs a privacy contact (S4, S9b).
+    const draft = stub.forms.find((x) => x.id === "form-draft");
+    Object.assign(draft!, { privacy_contact: "privacy@example.com" });
     const live = await api.publish("form-draft");
     expect(live.status).toBe("live");
     const closed = stub.forms.find((x) => x.id === "form-paused");

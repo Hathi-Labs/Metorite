@@ -12,8 +12,17 @@ never names the credential column of the registry, and it reads no row of the
 registry. Fence: ``test_studio_connection_ask.py``.
 
 **The kinds.** ``ask`` is the ask of one member for one provider that the
-member may not connect (I8b). ``broken`` is for I10a, and no function here
-writes it.
+member may not connect (I8b). ``broken`` (I10a-1) is an org connection that a
+live org install names, and that no ``connected`` org row meets now.
+:func:`on_break` writes it, and only ``connections/store._on_break`` calls it.
+
+**The life of a break (I10a-1).** One row for each org and provider, held by
+the partial unique index of ``kind = 'broken'``. :func:`on_break` takes the
+lock :data:`_BROKEN_LOCK`, then writes the row only when no ``connected`` org
+row of the provider is left (``store.met_providers``) and a live org install
+names it (``resolve.named_in_org``). :func:`clear_on_connect` takes the same
+lock and deletes the row. So a reconnect and a break of two rows of one
+provider cannot leave a row that no break holds.
 
 **The life of an ask.** One row for each org, provider and member, held by the
 partial unique index. A second ask within :data:`ASK_DAYS` days keeps the row
@@ -48,6 +57,7 @@ from gateway.db import tenant_session
 __all__ = [
     "ASK_DAYS",
     "KIND_ASK",
+    "KIND_BROKEN",
     "MAX_LIVE_ASKS",
     "OPEN_ASKS_LIMIT",
     "OpenAsk",
@@ -55,6 +65,7 @@ __all__ = [
     "ask",
     "asked_by",
     "clear_on_connect",
+    "on_break",
     "open_asks",
     "prune",
     "prune_hook",
@@ -66,6 +77,9 @@ _log = get_logger("connections.attention")
 
 #: The kind of an ask of a member (I8b).
 KIND_ASK = "ask"
+#: The kind of a broken org connection (I10a-1). A row holds no member and no
+#: package.
+KIND_BROKEN = "broken"
 #: The days that an ask stays live. An older ask reads as not asked, a new
 #: ask makes it live again, and the prune deletes it.
 ASK_DAYS = 30
@@ -87,6 +101,15 @@ _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 _ASK_LOCK = (
     f"SELECT {_BOUND_ORG} IS NOT NULL, pg_advisory_xact_lock(hashtextextended("
     f"'integration_ask:' || CAST({_BOUND_ORG} AS text) || ':' || :member, 0))"
+)
+
+#: The lock of the ``broken`` row of one provider in the bound org, until the
+#: transaction ends (I10a-1). :func:`on_break` and :func:`clear_on_connect`
+#: both take it, so a break and a reconnect of one provider run one after the
+#: other. The first column is False when no tenant is bound.
+_BROKEN_LOCK = (
+    f"SELECT {_BOUND_ORG} IS NOT NULL, pg_advisory_xact_lock(hashtextextended("
+    f"'integration_broken:' || CAST({_BOUND_ORG} AS text) || ':' || :provider, 0))"
 )
 
 #: The live asks of the member, and whether one of them is for the provider.
@@ -137,10 +160,20 @@ _OPEN_SQL = (
     "ORDER BY asked_at DESC, provider, member_email LIMIT :limit"
 )
 
+#: The clear of a connect: each ask of the provider and its ``broken`` row.
 _CLEAR_SQL = (
     "DELETE FROM integration_attention "
-    f"WHERE organization_id = CAST(:org AS uuid) AND kind = '{KIND_ASK}' "
+    f"WHERE organization_id = CAST(:org AS uuid) AND kind IN ('{KIND_ASK}', '{KIND_BROKEN}') "
     "AND provider = :provider"
+)
+
+#: One ``broken`` row. The conflict target names the partial unique index of
+#: the kind by its columns and its predicate, so a second break writes nothing.
+_BROKEN_SQL = (
+    "INSERT INTO integration_attention (organization_id, kind, provider) "
+    f"VALUES (CAST(:org AS uuid), '{KIND_BROKEN}', :provider) "
+    f"ON CONFLICT (organization_id, provider) WHERE kind = '{KIND_BROKEN}' DO NOTHING "
+    "RETURNING id"
 )
 
 _PRUNE_SQL = (
@@ -232,11 +265,40 @@ async def open_asks(org: str, *, limit: int = OPEN_ASKS_LIMIT) -> list[OpenAsk]:
 
 
 async def clear_on_connect(db: Any, org: str, provider: str) -> int:
-    """Delete each ask of *provider* in *org*: an admin connected it. The
-    count of the rows that went. Only ``connections/store._clear_asks`` calls
-    it, for a ``connected`` org row."""
+    """Delete each ask of *provider* in *org*, and its ``broken`` row: an
+    admin connected it. The count of the rows that went. Only
+    ``connections/store._clear_asks`` calls it, for a ``connected`` org row.
+    It takes :data:`_BROKEN_LOCK` first, as :func:`on_break` does."""
+    await db.execute(text(_BROKEN_LOCK), {"provider": provider})
     result = await db.execute(text(_CLEAR_SQL), {"org": _org(org), "provider": provider})
     return int(result.rowcount or 0)
+
+
+async def on_break(db: Any, org: str, provider: str) -> bool:
+    """Write the ``broken`` row of *provider* in *org* (I10a-1). True when a
+    new row went in.
+
+    Only ``connections/store._on_break`` calls it, after the writer's
+    statement left an org row of *provider* not ``connected``. Under
+    :data:`_BROKEN_LOCK`, it writes no row when a ``connected`` org row of the
+    provider is still there (``store.met_providers``), or when no live org
+    install names it (``resolve.named_in_org``). A second break writes
+    nothing (``ON CONFLICT ... DO NOTHING``). *db* is a session bound to
+    *org*. A session with no bound tenant raises ``ValueError``."""
+    from gateway.connections import store
+    from gateway.package_host import resolve
+
+    org = _org(org)
+    bound = (await db.execute(text(_BROKEN_LOCK), {"provider": provider})).first()
+    if bound is None or not bound[0]:
+        raise ValueError("a break needs a session bound to a tenant")
+    org_met, _member_met = await store.met_providers(db, org, "")
+    if provider in org_met:
+        return False
+    if not await resolve.named_in_org(db, provider):
+        return False
+    row = (await db.execute(text(_BROKEN_SQL), {"org": org, "provider": provider})).first()
+    return row is not None
 
 
 async def prune(db: Any) -> int:

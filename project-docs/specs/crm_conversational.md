@@ -7,6 +7,7 @@
 **Task 4939 (CRM-M10 S6, built 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS`).** It serves `/f/embed.js`, the resize of the hosted page, `GET /crm/forms/{id}/embed` and `GET /crm/forms/{id}/qr.svg`. The Embed tab shows the codes again, with "Make new code". See "S6 build notes" under CRM-M10.
 
 **Task 4942 (CRM-M10 S9, built, dark behind `CRM_FORMS_ORGS`).** The builder now speaks the CRM-M10 contract. S2 (task 4936) serves its member routes. A browser walk on the local stack passed on 2026-12-04. The server preview waits for S3, and the embed code and QR code wait for S6.
+**Task 5201 (CRM-M10 S9b, built, in review, no migration, dark behind `CRM_FORMS_ORGS`).** The builder now handles 422 `privacy_contact_required` and shows `consent_wording`. It is client only. The builder does not yet call the server preview of S3.
 
 **Task 3953 (2026-11-25, in review, no migration, no flag).** It built the field rules of CRM-M2f and the mapping plans of CRM-M2i. The chat reads the Field map and the plan, one page at a time. It makes, approves, rejects, drafts and restores on one card.
 
@@ -922,7 +923,7 @@ The honeypot stays first, so a bot hit still gets the thank-you. The fill time c
 
 - A live form with no `privacy_contact` shows the paused page with status 200. Its submit gives the flat 404.
 - The server never uses the address of a member in place of the contact.
-- S9 (task 4942) must add the `privacy_contact` field to the builder. Until then an admin sets it through the API.
+- The builder of S9 (task 4942) has the `privacy_contact` field. Task 5201 (S9b) adds the words for this refusal and the wording view. See "The builder (UI)".
 
 **B5. The page.** The notice shows on each live form and on `/preview`. It does not show on a closed or a paused page.
 
@@ -1120,7 +1121,7 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG (see S6 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline (see S7 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |
-| S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it |
+| S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it. S9b (task 5201) adds the privacy contact refusal and the consent wording view, built, in review |
 | S10. Chat tools | 4943 | 3 | STANDARD | One tool for each route. It clears the chat debt in `test_chat_parity.py` |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
 | S12. Studio target | 5010 | later | HIGH | A manifest target with one action, after S7 |
@@ -1177,15 +1178,17 @@ Tasks 4934 and 4942 built the Forms section of the CRM. It is client only and da
 5. Where the form may show up. Chips of https origins. A typed host becomes `https://<host>`. A path is dropped. The editor refuses `http` and `*`. An empty list means any website, and the editor warns.
 6. Source tags. Chips of 1 to 40 small letters, digits, `_` and `-`. A tag starts with a letter or a digit.
 7. After the visitor sends it. A message of 300 letters at most, or an `https://` address of 500 letters at most.
-8. Consent and limits. The marketing box switch (on by default), the daily cap (500 by default, 1 to 10000) and the privacy contact email.
+8. Consent and limits. The marketing box switch (on by default), the daily cap (500 by default, 1 to 10000) and the privacy contact email. The field says that publish needs it.
+
+**The consent wording view** (task 5201). When the `Form` object has `consent_wording`, section 8 shows its version, note, notice and box. The box text shows only with the switch on and an Email field (S4 build notes, B5). A null notice gets a line that asks for a privacy contact. A new form that has no save shows no wording.
 
 The editor keeps `lead_pipeline_id`, `campaign_id` and `closes_at` as the server sent them, and has no control for them. A closes-on date is CRM-M10-UX-3.
 
 **Rules the editor enforces** (`lib/forms/editorState.ts`). A form has at least one field, and every field has a label. A Lead needs a mapped name, email or phone. A Deal needs a mapped contact name or email. Two fields may not save to one CRM field. A required CRM field that a form field saves to needs a required form field. A mapping fits the type and the target. A change of type or target clears a mapping that no longer fits. The check of a required CRM field with no form field (FX-1) is not built.
 
-**Refusals.** `lib/forms/formsErrors.ts` holds one plain line for `not_crm_admin`, `version_conflict`, `form_live`, `form_closed`, `form_not_live`, `mirror_mode_create` and each 422 code, with `duplicate_mapping`, `required_unmapped` and `target_not_ready`. A save that gets `version_conflict` opens a Reload dialog. Reload reads the form again and drops the edits.
+**Refusals.** `lib/forms/formsErrors.ts` holds one plain line for `not_crm_admin`, `version_conflict`, `form_live`, `form_closed`, `form_not_live`, `mirror_mode_create` and each 422 code, with `duplicate_mapping`, `required_unmapped` and `target_not_ready`. `privacy_contact_required` also has a line. A save, a publish or a resume that gets it opens Edit, marks the privacy contact field and moves the focus there. A publish from the list opens the editor at that field. `serverParity.test.ts` reads the codes of `forms.py` and fails for a code with no line. A save that gets `version_conflict` opens a Reload dialog. Reload reads the form again and drops the edits.
 
-**The preview rule.** Each form shows a local drawing of `lib/forms/previewModel.ts`, and a line says that it is local. "Preview the thank-you" is local and follows no address. S3 brings the server preview.
+**The preview rule.** Each form shows a local drawing of `lib/forms/previewModel.ts`, and a line says that it is local. The drawing uses the box text of `consent_wording`. It uses the notice only when the typed contact is the saved one. It shows the box only with an Email field. "Preview the thank-you" is local and follows no address. S3 brings the server preview.
 
 **The Embed tab.** A new form cannot open it. A draft and a closed form show their status and one line, and no code. S6 (task 4939) restored the finished tab from commit `aa0021d995`.
 
