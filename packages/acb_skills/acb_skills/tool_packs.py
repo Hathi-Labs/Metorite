@@ -2062,6 +2062,8 @@ yourself. No registry agent exists to hand a task to.
   approves and rejects nothing. The member reads a diff on the Agent Registry page.
 - agent_registry_office reads the office roster, the AI cost, the recent activity or the
   avatars. agent_registry_runs reads the run history.
+- agent_registry_machines reads the agent machines, and the room of each for more agents
+  with the limit that binds. It starts nothing.
 - agent_registry_set_avatar gives one agent a character of the avatar library. Each member
   of the organization sees the change.
 - agent_registry_set_skills turns skill families of one agent off or back on.
@@ -2094,7 +2096,7 @@ _AGENT_REGISTRY_WORDS = (
     "agent skill switches", "skills of the agent", "self-mutation", "mutation queue",
     "pending commit", "agent office", "office view", "agent roster", "ai cost",
     "llm cost", "agent runs", "agent run history", "avatar of the agent", "agent avatar",
-    "agent activity", "agent config.json",
+    "agent activity", "agent config.json", "agent machines", "room for more agents",
 )
 
 #: The answer to a hand-off to the owner of the ``agent-registry`` pack. It is
@@ -2524,7 +2526,7 @@ PACKS: dict[str, Pack] = {
     # in TOOL_PACKS, or where TOOL_PACKS is "*".
     "agent-registry": Pack(
         slug="agent-registry",
-        when="Load for the agents of the Agent Registry, the mutation queue, the office roster, the AI cost, the run history or an agent avatar.",
+        when="Load for the Agent Registry, the mutation queue, the office roster, the AI cost, the run history, the machines or an agent avatar.",
         rules=_AGENT_REGISTRY_RULES,
         words=_AGENT_REGISTRY_WORDS,
         delegation_refusal=_AGENT_REGISTRY_DELEGATION_REFUSED,

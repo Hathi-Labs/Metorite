@@ -30,6 +30,7 @@
     "add_org_group_member",
     "agent_registry_config",
     "agent_registry_list",
+    "agent_registry_machines",
     "agent_registry_mutations",
     "agent_registry_office",
     "agent_registry_pull",
