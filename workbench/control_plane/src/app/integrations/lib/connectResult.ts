@@ -101,8 +101,8 @@ export function connectResultCard(
 
 /**
  * IN-10c: the card with the apps that use the connection. No name leaves the
- * card as it is. A name hides the build offer, because an app already shows
- * the data (`integrations_console.md` §3.7 rule 1).
+ * card as it is. A name hides the build offer of an MCP card, because an app
+ * already shows the data (`integrations_console.md` §3.7 rule 1).
  */
 export function cardWithApps(card: ResultCard, apps: readonly string[]): ResultCard {
   const names = clean(apps, MAX_APPS);
@@ -110,7 +110,9 @@ export function cardWithApps(card: ResultCard, apps: readonly string[]): ResultC
   return {
     ...card,
     works_now: { ...card.works_now, apps: clean([...card.works_now.apps, ...names], MAX_APPS) },
-    build_offer: false,
+    // Same rule as the builder and the Python model: apps clear the offer of an
+    // MCP card only. A listed row keeps its own rule.
+    build_offer: connector(card.provider) ? card.build_offer : false,
   };
 }
 

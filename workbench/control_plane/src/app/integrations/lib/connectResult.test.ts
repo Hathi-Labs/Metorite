@@ -84,6 +84,14 @@ describe("cardWithApps (IN-10c)", () => {
     expect(out.works_now.apps).toEqual(["Deal board", "Quote desk"]);
     expect(out.build_offer).toBe(false);
   });
+  it("a listed row keeps its own offer rule", () => {
+    const row = connectorRows().find(
+      (r) => connectResultCard(r.id)?.build_offer === true,
+    );
+    expect(row).toBeDefined();
+    const card = connectResultCard(row!.id)!;
+    expect(cardWithApps(card, ["Deal board"]).build_offer).toBe(true);
+  });
   it("no name returns the same card", () => {
     const card = connectResultCard("mcp:acme-crm")!;
     expect(cardWithApps(card, [])).toBe(card);
