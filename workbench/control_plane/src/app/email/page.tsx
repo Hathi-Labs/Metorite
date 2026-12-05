@@ -63,7 +63,7 @@ import {
 import { importPanelShows, importProgress, onboardingStage, syncBanners } from "./lib/onboarding";
 import { reconnectSentence } from "./lib/reconnectBanner";
 import { pickSettingsMailbox } from "./lib/mailboxSettings";
-import { folderLabel } from "./lib/utils";
+import { NO_DATE, folderLabel } from "./lib/utils";
 import {
   attentionMailbox,
   ownAddresses,
@@ -680,7 +680,7 @@ export default function EmailPage() {
             accountId: email.accountId || undefined,
             to: to.join(", "),
             subject: email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`,
-            quote: `On ${email.receivedAt}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
+            quote: `On ${email.receivedAt ?? NO_DATE}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
             replyToMessageId: email.providerMessageId,
           });
           break;
@@ -697,7 +697,7 @@ export default function EmailPage() {
             to: to.join(", "),
             cc: cc.length ? cc.join(", ") : undefined,
             subject: email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`,
-            quote: `On ${email.receivedAt}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
+            quote: `On ${email.receivedAt ?? NO_DATE}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
             replyToMessageId: email.providerMessageId,
           });
           break;
@@ -708,7 +708,7 @@ export default function EmailPage() {
             accountId: email.accountId || undefined,
             to: "",
             subject: email.subject.startsWith("Fwd:") ? email.subject : `Fwd: ${email.subject}`,
-            quote: `---------- Forwarded message ----------\nFrom: ${email.from.name} <${email.from.email}>\nDate: ${email.receivedAt}\nSubject: ${email.subject}\n\n${quoteSrc}`,
+            quote: `---------- Forwarded message ----------\nFrom: ${email.from.name} <${email.from.email}>\nDate: ${email.receivedAt ?? NO_DATE}\nSubject: ${email.subject}\n\n${quoteSrc}`,
           });
           break;
         }

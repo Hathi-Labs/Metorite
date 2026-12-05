@@ -47,7 +47,8 @@ export interface DoneRow {
   threadId?: string;
   categories: string[];
   folder: string;
-  receivedAt: string;
+  /** Null when the provider sent no date (DIG-3). It sorts as the oldest. */
+  receivedAt: string | null;
 }
 
 const STATUS_LABEL: Record<RestoreStatus, string> = {
@@ -97,7 +98,11 @@ const isDraft = (r: DoneRow) => (r.folder || "").toLowerCase() === "drafts";
  * label on it, so no label goes there (the gateway's rule, §6.6).
  */
 function newest(rows: ReadonlyArray<DoneRow>): { latest?: string; inbound?: string } {
-  const order = [...rows].sort((a, b) => (a.receivedAt < b.receivedAt ? -1 : a.receivedAt > b.receivedAt ? 1 : 0));
+  const order = [...rows].sort((a, b) => {
+    const ta = a.receivedAt ?? "";
+    const tb = b.receivedAt ?? "";
+    return ta < tb ? -1 : ta > tb ? 1 : 0;
+  });
   const kept = order.filter((r) => !isDraft(r));
   const inbound = kept.filter((r) => (r.folder || "").toLowerCase() !== "sent");
   const last = kept.at(-1) ?? order.at(-1);
