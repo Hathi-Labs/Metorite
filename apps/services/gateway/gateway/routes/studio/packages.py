@@ -735,8 +735,8 @@ def _store_errors() -> Iterator[None]:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
     except FolderRefused as exc:  # ONE-3 rule 4: a path that no round trip keeps
-        raise HTTPException(status_code=409, detail={
-            "code": exc.code, "message": str(exc), "path": exc.path}) from None
+        raise HTTPException(status_code=409, detail=_encodable({
+            "code": exc.code, "message": str(exc), "path": exc.path})) from None
     except store.ModuleReadOnly as exc:  # CE-3a: a member save keeps each module
         raise HTTPException(status_code=409, detail={
             "code": exc.code, "message": str(exc)}) from None
@@ -1289,6 +1289,7 @@ BAD_TREE_BODY = ("The body is {\"base\": the tree_sha that you read, \"files\": 
 BAD_TREE_BASE = ("base is the tree_sha of the folder that you read: 64 hexadecimal digits. "
                  "Read the folder again, then send it.")
 FOLDER_NOT_VALID = "The folder is not valid. Nothing was saved."
+NOT_UTF8 = "A file or a path holds text that is not valid UTF-8."
 
 
 def _tree_out(found: store.DraftTree) -> dict[str, Any]:
@@ -1305,12 +1306,39 @@ def _tree_body(payload: dict[str, Any]) -> tuple[str, dict[str, str | None]]:
             or not all(isinstance(k, str) and (v is None or isinstance(v, str))
                        for k, v in files.items())):
         raise _unprocessable(BAD_TREE_BODY, [{"path": "$.files", "message": BAD_TREE_BODY}])
+    if not all(_is_utf8(k) and (v is None or _is_utf8(v)) for k, v in files.items()):
+        # A lone surrogate. The answer names no path and no text, so it never echoes one.
+        raise _folder_refused([{"file": None, "line": None, "path": "$.files",
+                                "message": NOT_UTF8}])
     return base.strip().lower(), files
 
 
+def _is_utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _encodable(value: Any) -> Any:
+    """*value* with each text that UTF-8 cannot hold written with backslash
+    escapes, so the JSON answer always encodes. A text of a problem or of a
+    409 may echo a name of the member's folder, such as a lone surrogate
+    that a JSON escape made (ONE-3 review round 2)."""
+    if isinstance(value, str):
+        return value if _is_utf8(value) else value.encode("utf-8", "backslashreplace").decode(
+            "utf-8")
+    if isinstance(value, dict):
+        return {_encodable(k): _encodable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_encodable(v) for v in value]
+    return value
+
+
 def _folder_refused(problems: list[dict[str, Any]]) -> HTTPException:
-    return HTTPException(status_code=422, detail={
-        "message": FOLDER_NOT_VALID, "errors": problems[:MAX_PROBLEMS]})
+    return HTTPException(status_code=422, detail=_encodable({
+        "message": FOLDER_NOT_VALID, "errors": problems[:MAX_PROBLEMS]}))
 
 
 @router.get("/packages/{package_id}/tree")

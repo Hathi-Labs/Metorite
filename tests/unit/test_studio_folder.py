@@ -366,8 +366,14 @@ _LAYOUT_KEYS = re.compile(r"""["'`](?:app\.json|data/[^"'`\n]*)["'`]""")
 _TS_ALLOWED: dict[str, str] = {}
 
 
+#: The skill file names, which only a reader of the folder needs. A file that
+#: names one alone fails too (review round 2).
+_SKILL_FILES = re.compile(r"""["'`](?:skill/SKILL\.md|skill/skill\.json)["'`]""")
+
+
 def _ts_reads_the_layout(text: str) -> bool:
-    return bool(_LAYOUT.search(text) and _LAYOUT_KEYS.search(text))
+    return bool(_SKILL_FILES.search(text)
+                or (_LAYOUT.search(text) and _LAYOUT_KEYS.search(text)))
 
 
 def _workbench_sources() -> list[Path]:
@@ -391,6 +397,7 @@ def test_the_workbench_fence_finds_a_layout_reader() -> None:
     assert _ts_reads_the_layout("const a = folder['skill/SKILL.md'] ?? folder['app.json'];")
     assert _ts_reads_the_layout("const p = `pages/${id}.page.json`; const d = `data/${o}.json`;")
     assert not _ts_reads_the_layout("const a = folder['app.json'];")
+    assert _ts_reads_the_layout("const s = files['skill/SKILL.md'];")
 
 
 def _sources() -> list[Path]:
@@ -518,9 +525,32 @@ def _mutate(rng: random.Random, folder: dict[str, str]) -> dict[str, str]:
             out["skill/SKILL.md"] = rng.choice([
                 "", "---", "---\n", "---\ndescription: " + json.dumps(_odd(rng)) + "\n---\nx",
                 "---\nname: [[[[\n---\n", "---\nbad line\n---", "---\ndescription: " + "[" * 3000])
+        elif roll < 0.93:
+            _surrogate(rng, out)
         else:
             out.pop(rng.choice(sorted(out)), None)
     return out
+
+
+#: A lone surrogate, as a JSON escape (in the text of a file) or raw (in a name).
+_LONE = "\ud800"
+
+
+def _surrogate(rng: random.Random, out: dict[str, str]) -> None:
+    """Put a lone surrogate in a name of the order, an id, a path or a text."""
+    roll = rng.random()
+    if roll < 0.3:
+        out["app.json"] = json.dumps({"studio": 1, "id": "a", "name": "A", "purpose": "P.",
+                                      "order": {"views": [_LONE, "x" + _LONE]},
+                                      "views": [{"id": _LONE, "block": "markdown"}]})
+    elif roll < 0.5:
+        out[f"data/{_LONE}.json"] = json.dumps({"name": _LONE, "fields": []})
+    elif roll < 0.7:
+        out[f"pages/{_LONE}.tsx"] = "x" + _LONE
+    elif roll < 0.85:
+        out[f"screens/{_LONE}.tsx"] = "x"
+    else:
+        out["skill/SKILL.md"] = '---\ndescription: "\\ud800"\n---\n' + _LONE
 
 
 @pytest.mark.parametrize("seed", range(400))
@@ -528,14 +558,46 @@ def test_a_malformed_folder_gives_problems_and_never_raises(seed: int) -> None:
     """Each malformed folder joins to problems. Only ``FolderRefused`` may
     raise, and the route answers it with 409. Any other class is a 500."""
     from acb_skills.studio_tools import complete_record_actions
+    from gateway.routes.studio.packages import _encodable
 
     rng = random.Random(seed)
     folder = _mutate(rng, split_folder(_manifest(rng), _files(rng)))
     for complete in (None, lambda m: complete_record_actions(m)[0]):
         try:
             manifest, _, problems = join_folder(folder, complete=complete)
-        except FolderRefused:
+        except FolderRefused as exc:
+            # The 409 body of the route encodes too (review round 2).
+            json.dumps(_encodable({"message": str(exc), "path": exc.path}),
+                       ensure_ascii=False).encode("utf-8")
             continue
         assert manifest is not None or problems, seed
         for p in problems:
             assert set(p) == {"file", "line", "path", "message"}, seed
+        # The 422 body of the route encodes: the default JSONResponse fails otherwise.
+        json.dumps(_encodable(problems), ensure_ascii=False).encode("utf-8")
+
+
+def test_a_lone_surrogate_never_reaches_an_answer() -> None:
+    """Review round 2. A lone surrogate from a JSON escape in app.json, and a
+    raw one in a path of the body. Each answer encodes as UTF-8 and holds no
+    raw surrogate."""
+    from fastapi import HTTPException
+    from gateway.routes.studio import packages as routes
+
+    folder = split_folder(_valid(), {})
+    app = json.loads(folder["app.json"])
+    app["order"]["views"] = [_LONE]
+    folder["app.json"] = json.dumps(app)  # ensure_ascii: the file text holds the escape
+    _, _, problems = join_folder(folder)
+    assert any(_LONE in p["message"] for p in problems)  # the join echoes the name
+    with pytest.raises(HTTPException) as raised:
+        raise routes._folder_refused(problems)
+    body = json.dumps(raised.value.detail, ensure_ascii=False)
+    assert _LONE not in body and "\\ud800" in body
+    body.encode("utf-8")
+    for files in ({f"screens/{_LONE}.tsx": "x"}, {"AGENTS.md": "x" + _LONE}):
+        with pytest.raises(HTTPException) as raised:
+            routes._tree_body({"base": "a" * 64, "files": files})
+        assert raised.value.status_code == 422
+        assert raised.value.detail["errors"] == [{
+            "file": None, "line": None, "path": "$.files", "message": routes.NOT_UTF8}]

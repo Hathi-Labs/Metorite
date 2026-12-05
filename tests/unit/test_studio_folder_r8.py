@@ -378,3 +378,37 @@ def test_r8_an_odd_order_and_a_long_number_are_422_through_put_tree(world) -> No
         "message": "This file holds a number that is too long. Shorten it."}]
     assert _revisions(world, pid) == before
     assert _stored(world, pid) == (None, None)
+
+
+# ── 9. A lone surrogate never gives a 500 (review round 2) ─────────────────
+
+
+def test_r8_a_lone_surrogate_is_422_and_the_answer_encodes(world) -> None:  # noqa: F811
+    ana = _user("ana", world.a)
+    lone = "\ud800"
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        read = await _get_tree(ana, pid)
+        app = json.loads(_folder(read)["app.json"])
+        app["order"]["views"] = [lone]
+        before = _revisions(world, pid)
+        # json.dumps escapes the surrogate, so the file text itself is valid UTF-8.
+        in_order = await _put_tree(ana, pid, read["tree_sha"], {"app.json": json.dumps(app)})
+        in_key = await _put_tree(ana, pid, read["tree_sha"], {f"screens/{lone}.tsx": "x"})
+        in_page = await _put_tree(ana, pid, read["tree_sha"], {f"pages/{lone}.tsx": "x"})
+        in_text = await _put_tree(ana, pid, read["tree_sha"], {"AGENTS.md": lone})
+        return pid, before, [in_order, in_key, in_page, in_text]
+
+    pid, before, answers = _run(world, go)
+    for found in answers:
+        assert isinstance(found, HTTPException) and found.status_code in (409, 422), found
+        body = json.dumps(found.detail, ensure_ascii=False)
+        body.encode("utf-8")  # the default JSONResponse encodes the same way
+        assert lone not in body
+    assert answers[0].status_code == 422
+    for found in answers[1:]:
+        assert found.status_code == 422
+        assert found.detail["errors"][0]["message"] == packages.NOT_UTF8
+    assert _revisions(world, pid) == before
+    assert _stored(world, pid) == (None, None)
