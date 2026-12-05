@@ -7081,11 +7081,11 @@ Fence: §4.6.9 names the test of each slice. Until a slice builds its fence, its
 
 1. **Owner, 2026-12-05.** The system must stop such a defect from happening again. Epic 5250 holds the owner's words. The incident is task 5248: 213 empty mail rows, found by the owner after 8 days.
 2. **Six invariants** of a stored mail row, each with one class key, one predicate and one severity (§24.2).
-3. **An hourly health check** through the job queue's seed hook. It files one task for each (org, mailbox, class) through `intake.capture_task_in`, on the operator's board. Only ids and counts cross the tenant boundary (§24.3).
+3. **An hourly health check** through the job queue's seed hook. It files one task for each (org, mailbox, class) through `intake.capture_task_in`, on the operator's board. By default the task holds no org id, mailbox id or row id, as D225 holds (§24.3).
 4. **The done rule.** A sync or connector feature is done only when its health check reads zero on a live canary 24 hours after the release (`engineering_practice.md` §7 item 7).
-5. **Chosen by gcp-rsa** under lane-orch's dispatch: the operator board as the target, the seams of point 3, and the cap of 10 tasks a run.
+5. **Proposed by gcp-rsa** under lane-orch's dispatch: the operator board as the target, the seams of point 3, and the cap of 10 tasks a run. The owner confirms what crosses the tenant boundary in DIG-Q1 (§24.10) before the flip.
 
-This decision flips no flag. `MAIL_HEALTH_ORGS` and `MAIL_HEALTH_PROJECT_ID` stay off until the owner flips them (D218 step 4).
+This decision flips no flag. `MAIL_HEALTH_ORGS` stays off, and the two settings stay empty, until the owner sets them (D218 step 4).
 
 **Revisit.** Only the owner confirms or reopens this.
 
