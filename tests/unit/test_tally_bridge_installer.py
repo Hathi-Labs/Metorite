@@ -288,7 +288,11 @@ def test_an_upgrade_refuses_a_link_and_closes_the_folder_before_its_items():
              "/setowner *S-1-5-32-544 /T /C", "\\*\" /reset /T /C"]
     at = [upgrade.index(x) for x in steps]
     assert at == sorted(at), upgrade
-    assert "FILE_ATTRIBUTE_REPARSE_POINT = $400;" in ISS
+    assert "BRIDGE_REPARSE_POINT = $400;" in ISS
+    assert "(Find.Attributes and BRIDGE_REPARSE_POINT) <> 0" in ISS
+    # Inno Setup 6.7 defines FILE_ATTRIBUTE_REPARSE_POINT, so a const of that name
+    # stops the compile (task 5221).
+    assert "FILE_ATTRIBUTE_REPARSE_POINT =" not in ISS
     assert "Result := 'The data folder is a link." in upgrade
 
 
