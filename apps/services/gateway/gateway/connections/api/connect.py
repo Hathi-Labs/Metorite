@@ -98,6 +98,9 @@ ZOHO_BOOKS_SCOPE_OF_MODULE: dict[str, str] = {
     "organizations": "ZohoBooks.settings.READ",
     "contacts": "ZohoBooks.contacts.READ",
     "invoices": "ZohoBooks.invoices.READ",
+    # Zoho's items and locations pages name the settings scope (2026-12-05).
+    "items": "ZohoBooks.settings.READ",
+    "locations": "ZohoBooks.settings.READ",
 }
 
 #: The context read of the connect step.
