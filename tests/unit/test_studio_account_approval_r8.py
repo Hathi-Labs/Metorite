@@ -1,7 +1,7 @@
 """WS-STU I9b-2 — the approval of the org ACCOUNT, and its pin, on a real database (R8).
 
 Spec: ``project-docs/specs/ai_studio_rows/I9b-2.md``. Code: the migration that
-adds ``studio_org_account_approvals`` (618 at build),
+adds ``studio_org_account_approvals`` (620 at build),
 ``gateway/studio/account_approvals.py`` (the one SQL of the table),
 ``gateway/connections/store.py`` (``consent_id``, ``met_providers``,
 ``org_account``), ``gateway/package_host/resolve.py`` (``need_reason``, the

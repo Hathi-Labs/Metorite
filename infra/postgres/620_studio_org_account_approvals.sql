@@ -1,5 +1,5 @@
 -- ============================================================================
--- 618_studio_org_account_approvals.sql — the org ACCOUNT that an admin
+-- 620_studio_org_account_approvals.sql — the org ACCOUNT that an admin
 -- approved for one version of a Studio app (WS-STU I9b-2, task 3357).
 --
 -- What: one new table, one new column and one new index.
@@ -72,7 +72,7 @@
 -- The member purge keeps the rows: an approval is a record of the org, as
 -- `studio_mcp_tool_approvals` is.
 --
--- The number is taken at build time (R1): 618 was booked for this task.
+-- The number is taken at build time (R1): 620 was booked for this task.
 -- Check it again at merge. Pinned by
 -- tests/unit/test_studio_account_approval_r8.py and
 -- tests/unit/test_studio_account_approval.py, which find this file by

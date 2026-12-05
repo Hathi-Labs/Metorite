@@ -16,6 +16,9 @@
 export { StudioStat } from "@/components/studio/StudioStat";
 export { default as StudioBlockState } from "@/components/studio/StudioBlockState";
 export type { BlockShape, StudioBlockStateProps } from "@/components/studio/StudioBlockState";
+export { default as StudioDetail } from "@/components/studio/StudioDetail";
+export type { StudioDetailProps } from "@/components/studio/StudioDetail";
+export type { FieldSpec } from "@/lib/studio/fieldCheck";
 export { default as Tabs } from "@/components/Tabs";
 export type { TabDef, TabsProps } from "@/components/Tabs";
 export { default as Button } from "@/components/ui/Button";

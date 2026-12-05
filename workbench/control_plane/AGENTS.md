@@ -184,6 +184,12 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    every prose colour at a token. **Chat Markdown has one renderer,**
    `MarkdownBody` in `MarkdownMessage.tsx`. Fence:
    `src/components/chatVisualReview.test.ts`.
+   The token looks of an element are in `components/markdownComponents.tsx`.
+   `MarkdownBody` spreads that map. The Detail of a custom screen draws its
+   rich text with `lib/studio/kitMarkdown.tsx`, which spreads the same map.
+   The kit build puts it in the place of `components/studio/detailMarkdown.tsx`.
+   Change a look in the map, never in a copy. Fence:
+   `lib/studio/studioKitClosure.test.ts`.
    **A remote image in agent Markdown loads only on a click.** Every
    renderer of agent text uses `MarkdownImage` as its `img`, and a renderer
    with `rehype-raw` also runs `rehypeGateRemoteMedia` after it. Both live in
@@ -334,6 +340,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the rules of the `dataGrid` template. A status is its chip, and the rows
    stack in a narrow box. A category column that the data names hides beside
    a status. Fence: `dataGridLayout.test.ts`.
+   The grid is `components/genui/DataGrid.tsx`, and its title row is
+   `genui/templateFrame.tsx`. The Table of a custom screen draws them too, so
+   they and `ValueChip.tsx` import no chat renderer, router or fetch. Fence:
+   `lib/studio/studioKitClosure.test.ts`.
    ⚠️ **The BOM trap binds at every hop, and "keep it a `Blob` in the client" is only
    half of it.** `Response.text()` is a UTF-8 *decode* and a UTF-8 decode strips a
    leading byte order mark, so **a BFF proxy that does `await res.text()` and rebuilds

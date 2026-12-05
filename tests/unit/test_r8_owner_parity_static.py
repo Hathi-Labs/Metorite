@@ -18,6 +18,13 @@ test, so the author removes it in the same change. A new uncovered file fails
 the "uncovered" test. Do not add a name to make this pass. Call
 ``owner_parity`` (after ``mark_scratch`` on a dedicated database), or use the
 template.
+
+``_SAFE_WITHOUT_PARITY`` lists the uncovered files that do not need parity
+(slice 2e, task 5148): no path through them writes or reads a row of an RLS
+table through the owner login with no tenant bound. They read SQL text only,
+bind a tenant before each tenant row, or touch only tables with no RLS. Each
+entry carries its reason. The list is checked for stale entries like
+``_FROZEN``, and a file may not be on both lists.
 """
 from __future__ import annotations
 
@@ -132,10 +139,7 @@ _FROZEN = frozenset({
     "test_background_ai_member.py",
     "test_billing_purchase_capability.py",
     "test_console_bootstrap.py",
-    "test_credential_tenant_threading.py",
     "test_crm_upsert_from_source.py",
-    "test_deployment_resolve_cache.py",
-    "test_dev_up.py",
     "test_dev_up_prod_r8.py",
     "test_email_account_unique_per_tenant.py",
     "test_email_auto_draft_defaults.py",
@@ -146,17 +150,13 @@ _FROZEN = frozenset({
     "test_email_otp_token.py",
     "test_email_upsert_guard.py",
     "test_every_app_by_default.py",
-    "test_gtd_backfill.py",
     "test_gtd_rename_upgrade.py",
     "test_h6_identity_shadow.py",
-    "test_integrations_env_hardening.py",
     "test_invited_member_promotion.py",
     "test_mcp_edge_attachment_r8.py",
     "test_mcp_edge_reserve_r8.py",
     "test_mcp_upload_image_budget_r8.py",
     "test_mcp_upload_image_tenant_r8.py",
-    "test_memory_tenant_guard.py",
-    "test_operator_door.py",
     "test_org_provisioning.py",
     "test_org_provisioning_rls.py",
     "test_org_provisioning_tenancy.py",
@@ -183,7 +183,6 @@ _FROZEN = frozenset({
     "test_projects_create_custom_values.py",
     "test_projects_create_tasks.py",
     "test_projects_create_vocab.py",
-    "test_projects_delta.py",
     "test_projects_done_guard.py",
     "test_projects_move_sql_asyncpg.py",
     "test_projects_node_summary.py",
@@ -207,22 +206,52 @@ _FROZEN = frozenset({
     "test_projects_status_sets.py",
     "test_projects_task_fields.py",
     "test_projects_tree_progress.py",
-    "test_provider_key_r8.py",
     "test_signup_provision_route.py",
-    "test_signup_reconciler.py",
-    "test_studio_autonumber.py",
     "test_task_fields_at_backfill_r8.py",
-    "test_tenant_coverage.py",
     "test_tenant_ladder_ledger_r8.py",
     "test_tenant_policy_empty_setting_r8.py",
-    "test_tenant_policy_nullif.py",
 })
 
 
-def test_each_file_that_builds_the_tenant_schema_is_covered_or_frozen() -> None:
+#: Uncovered files that need no parity, each with its reason (slice 2e, task
+#: 5148). A file goes here only when no path writes or reads a row of an RLS
+#: table through the owner login with no tenant bound. Do not add a file that
+#: seeds or reads tenant rows unbound: it fails on Cloud SQL. Use the template.
+_SAFE_WITHOUT_PARITY: dict[str, str] = {
+    "test_credential_tenant_threading.py":
+        "seeds through provision_organization, which binds; provider_keys and model_config have no RLS",
+    "test_deployment_resolve_cache.py":
+        "touches only organization, user_identity and org_membership, which have no RLS",
+    "test_dev_up.py":
+        "reads and runs the dev_up shell script, with no database connection",
+    "test_gtd_backfill.py":
+        "reads SQL text and the catalog only, after a ladder replay",
+    "test_integrations_env_hardening.py":
+        "touches only provider_keys and organization, which have no RLS",
+    "test_migration_backfill_binds_tenant.py": "reads migration SQL text only, with no database connection",
+    "test_memory_tenant_guard.py":
+        "counts and inserts organization rows only, which have no RLS",
+    "test_operator_door.py":
+        "inserts, reads and deletes organization rows only, which have no RLS",
+    "test_projects_delta.py":
+        "uses a fake database plus SQL and source text only",
+    "test_provider_key_r8.py":
+        "seeds through provision_organization, which binds; provider_keys has no RLS",
+    "test_signup_reconciler.py":
+        "touches organization, org_membership and user_identity only, through the binding provisioner",
+    "test_studio_autonumber.py":
+        "reads migration SQL text only, with no database connection",
+    "test_tenant_coverage.py":
+        "reads the catalog (pg_class, pg_policies, pg_roles) and SQL text only",
+    "test_tenant_policy_nullif.py":
+        "reads SQL text only, with no database connection",
+}
+
+
+def test_each_file_that_builds_the_tenant_schema_is_covered_or_listed() -> None:
     builders, uncovered = _scan()
     assert builders, "the scan found no file: the fence reads nothing"
-    new = sorted(uncovered - _FROZEN)
+    new = sorted(uncovered - _FROZEN - set(_SAFE_WITHOUT_PARITY))
     assert new == [], (
         "these files build the tenant schema with no owner parity: use the H3 "
         f"template, or call owner_parity (after mark_scratch): {new}")
@@ -232,6 +261,18 @@ def test_the_frozen_list_has_no_stale_entry() -> None:
     _, uncovered = _scan()
     stale = sorted(_FROZEN - uncovered)
     assert stale == [], f"remove these from _FROZEN, they are covered or gone: {stale}"
+
+
+def test_the_safe_list_has_no_stale_entry_and_a_reason_for_each() -> None:
+    _, uncovered = _scan()
+    safe = set(_SAFE_WITHOUT_PARITY)
+    stale = sorted(safe - uncovered)
+    assert stale == [], (
+        f"remove these from _SAFE_WITHOUT_PARITY, they are covered or gone: {stale}")
+    both = sorted(safe & _FROZEN)
+    assert both == [], f"a file is on _FROZEN and _SAFE_WITHOUT_PARITY: {both}"
+    bare = sorted(n for n, why in _SAFE_WITHOUT_PARITY.items() if len(why.split()) < 4)
+    assert bare == [], f"give each safe file a reason of a few words: {bare}"
 
 
 def test_the_template_build_calls_owner_parity() -> None:

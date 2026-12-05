@@ -278,6 +278,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
       // Task 1045c: the card drops or gains the strand with the panel. The
       // polled run is newer than the row, so its strand wins.
       agent_stranded: run?.stranded ?? null,
+      // FLEET-4: the card gains or drops the limit chip with the panel. A
+      // wire and a row with no key (the flag is off) stay with no key.
+      ...((run && "paused_limit" in run) || "paused_limit" in task
+        ? { paused_limit: run?.paused_limit ?? null, paused_resets_at: run?.paused_resets_at ?? null }
+        : {}),
     };
     if (
       (task.agent_state ?? null) === next.agent_state &&
@@ -285,7 +290,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
       (task.agent_member_email ?? null) === next.agent_member_email &&
       (task.agent_label ?? null) === next.agent_label &&
       // The words, not the object: each poll gives a new stamp.
-      strandedLine(task.agent_stranded) === strandedLine(next.agent_stranded)
+      strandedLine(task.agent_stranded) === strandedLine(next.agent_stranded) &&
+      (task.paused_limit ?? null) === (next.paused_limit ?? null) &&
+      (task.paused_resets_at ?? null) === (next.paused_resets_at ?? null)
     ) {
       return;
     }
@@ -293,7 +300,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     // Only a change of the run's facts reports. The task object changes on
     // every merge, and listing it would report again for each one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, state, run?.stranded, run?.client_via, run?.member_email, run?.agent_label]);
+  }, [enabled, state, run?.stranded, run?.paused_limit, run?.paused_resets_at, run?.client_via, run?.member_email, run?.agent_label]);
 
   // M1 (ORC-3): the panel sits above the task card's tabs, so its first read
   // must not move the Add row and the tab bar. Until the read answers, keep
@@ -641,7 +648,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           own row, so the narrow panel clips neither the name nor the pill. */}
       {pausedLimitOf(run.paused_limit) ? (
         <div className="flex" data-agent-run-paused="">
-          <PausedLimitChip limit={pausedLimitOf(run.paused_limit)} />
+          <PausedLimitChip limit={pausedLimitOf(run.paused_limit)} onTask resetsAt={run.paused_resets_at} />
         </div>
       ) : null}
 
