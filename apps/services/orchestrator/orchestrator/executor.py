@@ -2767,6 +2767,27 @@ def _pack_left_block(agent_name: str) -> str:
         return ""
 
 
+def _skill_reconnect_block(agent_name: str) -> str:
+    """WS-STU I10c-1: the line that names each skill that a broken connection
+    of the member kept out of this turn, and the provider to reconnect
+    (``_tool_injection.skill_reconnect_line``), or "".
+
+    It reads the run binding, which the stream path derived after
+    ``bind_artifact_context``, never the payload (R5). A delegated run drops
+    the key, so it gets no line. After the cache break, as
+    :func:`_pack_left_block`. Never raises."""
+    if agent_name != _PACK_AGENT:
+        return ""
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        from orchestrator._tool_injection import SKILL_RECONNECT_KEY, skill_reconnect_line
+
+        return skill_reconnect_line(artifact_context().get(SKILL_RECONNECT_KEY))
+    except Exception:
+        return ""
+
+
 def _connected_systems_block() -> str:
     """CSY-1 (``chat_connected_systems.md`` §3.2): the "Connected systems" block of
     the servers that THIS run attached, or "". Only for an org in
@@ -3031,19 +3052,23 @@ def _without_pack_keys(agent_name: str = "") -> dict[str, Any]:
     (``_tool_injection._APP_RECORDS_KEY``). So a load and a search of a child
     keep the 13 tools of ``studio-more`` unless the child marks its own turn.
     WS-STU F10b-3: it drops the mark of a viewer turn too
-    (``_tool_injection._APP_VIEWER_KEY``)."""
+    (``_tool_injection._APP_VIEWER_KEY``). WS-STU I10c-1: it drops the
+    skills to reconnect of the parent too
+    (``_tool_injection.SKILL_RECONNECT_KEY``)."""
     try:
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
         from orchestrator._tool_injection import (
             _APP_RECORDS_KEY,
             _APP_VIEWER_KEY,
+            SKILL_RECONNECT_KEY,
             SKILL_RUN_NOTES_KEY,
         )
     except ImportError:
         return {}
     return {PACK_RUN_KEY: None, PACKS_KEY: None, SKILL_RUN_NOTES_KEY: None,
-            _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None, **_job_pack_keys(agent_name)}
+            _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None, SKILL_RECONNECT_KEY: None,
+            **_job_pack_keys(agent_name)}
 
 
 def _job_pack_keys(agent_name: str, ctx: Any = None) -> dict[str, Any]:
@@ -8562,15 +8587,21 @@ async def run_agent_stream(
                          "session_id": thread_id or run_id, "agent_name": agent_name,
                          "member": _corr_user, "batch_thread": _batch_thread,
                          "no_egress": _stream_no_egress}
-            _pack_apply = await _apply_pack_turn(
-                _pack_task, agents, _pack_ctx,
-                agent_name=agent_name,
-                tool_scope=_merged_tool_scope(
-                    loaded.config.get("tool_scope") or None, _agent_md_spec,
-                ),
-                agent_config=loaded.config,
-                is_authorized=_authorizer,
-            )
+            # WS-STU I10c-1: the skills that a broken connection of the
+            # member kept out of this turn go in a holder, also when no pack
+            # loads. The bind below puts them in the run binding.
+            from orchestrator._tool_injection import skill_reconnect_scope
+
+            with skill_reconnect_scope() as _skill_reconnect:
+                _pack_apply = await _apply_pack_turn(
+                    _pack_task, agents, _pack_ctx,
+                    agent_name=agent_name,
+                    tool_scope=_merged_tool_scope(
+                        loaded.config.get("tool_scope") or None, _agent_md_spec,
+                    ),
+                    agent_config=loaded.config,
+                    is_authorized=_authorizer,
+                )
             # WT-4: the switch line, read-only on the hold mark.
             _pack_switch = await _pack_switch_event(
                 _pack_task, _pack_apply, _pack_ctx, agent_name=agent_name)
@@ -8767,6 +8798,11 @@ async def run_agent_stream(
                 await _open_build_scope(
                     _build_stack, _pack_apply, _caller_thread_id,
                     delegated=_delegated_run)
+            # WS-STU I10c-1: the skills to reconnect, with or without a pack
+            # apply. No entry adds no key (``_skill_reconnect_block``).
+            from orchestrator._tool_injection import skill_reconnect_binding
+
+            _derive_ctx(**skill_reconnect_binding(_skill_reconnect))
             _laps.lap("bind")
 
             # Chat speed (2026-10-25): the tier question asks System 1, and it
@@ -13139,6 +13175,9 @@ def _context_preamble_parts(
     # payload (R5). Last, so each block above keeps its place. An empty line
     # adds nothing.
     parts.extend(filter(None, [_pack_left_block(agent_name)]))
+    # WS-STU I10c-1: the skills that a broken connection of the member kept
+    # out of this turn. From the run binding, never the payload (R5).
+    parts.extend(filter(None, [_skill_reconnect_block(agent_name)]))
     # Task 3594 (chat_organization.md §16.3): the mails that the member
     # approved and the system sent in this chat, then one rule line. From the
     # run binding that `_prime_sent_acts` set, never the payload (R5). Last,

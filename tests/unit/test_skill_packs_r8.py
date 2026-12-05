@@ -38,6 +38,9 @@ h. I1c (``ai_studio_rows/I1c.md``): with ``STUDIO_CONNECTION_GATE_ORGS``
    the member of the turn: a row of another member, and a row of org B, meet
    no need. An ``org`` need fails closed. With the flag off, the turn reads
    no row of the registry.
+i. I10c-1 (``ai_studio_rows/I10c.md``): the reader of the broken rows gives
+   only the member's own member rows in the bound org, and a turn whose
+   skill needs a broken own row notes the skill for the reconnect line.
 
 **The mutations (R7).** Commit before each, and restore with git after.
 
@@ -63,6 +66,10 @@ h. I1c (``ai_studio_rows/I1c.md``): with ``STUDIO_CONNECTION_GATE_ORGS``
   :member``. Ben's row meets Ana's need, so the same test goes red.
 * M9 (I1c). ``_connection_gated``: pass ``org_approved=True``.
   ``test_r8_an_org_need_of_a_skill_fails_closed`` goes red.
+* M10 (I10c-1). ``connections/store._OWN_BROKEN_SQL``: drop ``AND
+  member_email = :member``. Ben's broken row answers for Ana, so
+  ``test_r8_the_reconnect_reader_reads_only_the_own_rows_of_the_bound_org``
+  goes red. Run on 2026-12-05: red as expected.
 """
 from __future__ import annotations
 
@@ -562,6 +569,69 @@ def test_r8_the_gate_off_reads_no_registry_row(gate, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", a)
     assert _skills_of(w, monkeypatch, a, ANA, "Open the lead board") == []
     assert calls == [ANA]
+
+
+def _broken(world: Any, org: str, member: str | None, status: str) -> None:
+    """One :data:`CRM` row of *status*: a member row of *member*, or an org row."""
+    with world.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+            "scope_kind, member_email, status, scopes) VALUES (CAST(:o AS uuid), :p, "
+            "'integrations', :k, :m, :s, CAST('{}' AS text[]))"),
+            {"o": org, "p": CRM, "k": "member" if member else "org",
+             "m": member.lower() if member else None, "s": status})
+
+
+def test_r8_the_reconnect_reader_reads_only_the_own_rows_of_the_bound_org(gate) -> None:
+    """i. I10c-1 (``ai_studio_rows/I10c.md``). ``own_broken_providers`` gives
+    the provider of Ana's own broken member row in org A only. Ben's broken
+    row, an org row and Ana's broken row in org B give nothing in org A. A
+    ``connected`` row is not broken. Mutation: drop ``AND member_email =
+    :member`` from ``_OWN_BROKEN_SQL``, and Ben's row answers for Ana."""
+    from gateway.connections import store as connections
+
+    w = gate
+    a, b = w.p.org_a, w.p.org_b
+    _broken(w, a, BEN, "needs_reconnect")
+    _broken(w, a, None, "needs_reset")
+    _broken(w, b, ANA, "disconnected")
+
+    async def read(org: str, member: str) -> frozenset[str]:
+        async with tenant_session(org) as db:
+            return await connections.own_broken_providers(db, org, member, [CRM])
+
+    assert _go(w, lambda: read(a, ANA)) == frozenset()
+    assert _go(w, lambda: read(b, ANA)) == frozenset({CRM})
+    _connect(w, a, member=ANA)
+    assert _go(w, lambda: read(a, ANA)) == frozenset()
+    for status in ("needs_reconnect", "needs_reset", "disconnected"):
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM integration_connections WHERE provider = :p "
+                           "AND organization_id = CAST(:o AS uuid) AND member_email = :m"),
+                      {"p": CRM, "o": a, "m": ANA.lower()})
+        _broken(w, a, ANA, status)
+        assert _go(w, lambda: read(a, ANA)) == frozenset({CRM}), status
+
+
+def test_r8_a_broken_own_row_gives_the_reconnect_line(gate, monkeypatch) -> None:
+    """i. I10c-1. Ana's skill needs her own CRM account, and her own row in
+    org A is broken. The turn loads no skill, and the holder of the turn names
+    the skill and the label."""
+    from orchestrator import _tool_injection as ti
+
+    w = gate
+    a = w.p.org_a
+    _go(w, lambda: _make_with(a, ANA, "Lead desk", [{"name": CRM, "as": "member"}]))
+    _broken(w, a, ANA, "needs_reconnect")
+
+    def entries(member: str) -> tuple[list[str], list[Any]]:
+        with ti.skill_reconnect_scope() as holder:
+            got = _skills_of(w, monkeypatch, a, member, "Use the lead desk for Acme")
+            return got, list(holder)
+
+    assert entries(ANA) == ([], [("Lead desk", CRM[len("mcp:"):])])
+    assert "Reconnect " + CRM[len("mcp:"):] in ti.skill_reconnect_line(
+        (("Lead desk", CRM[len("mcp:"):]),))
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
