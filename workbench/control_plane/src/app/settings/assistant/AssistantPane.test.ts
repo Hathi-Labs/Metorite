@@ -44,13 +44,54 @@ describe("What I watch (PZ-55)", () => {
     ],
   };
 
-  it("draws nothing of the section while the flag is off", () => {
-    for (const html of [draw({ profile: watching }), draw({ profile: watching, concernsOn: false })]) {
+  it("draws nothing of the section while the flag is off and no topic is stored", () => {
+    for (const html of [draw({ profile: full }), draw({ profile: full, concernsOn: false })]) {
       expect(html).not.toContain("What I watch");
       expect(html).not.toContain("assistant-watch");
-      // A concern never shows in the list of facts, so no kind Select draws for it.
-      expect(html).not.toContain("Overdue invoices from Acme");
     }
+  });
+
+  it("flag off with a stored topic: the section draws with Delete and no Edit", () => {
+    for (const html of [draw({ profile: watching }), draw({ profile: watching, concernsOn: false })]) {
+      expect(html).toContain('id="assistant-watch"');
+      expect(html).toContain("Overdue invoices from Acme");
+      expect(html).toContain('aria-label="Delete topic"');
+      expect(html).not.toContain('aria-label="Edit topic"');
+      expect(html).toContain("watch-edit-off");
+      expect(html).toContain("you cannot edit a topic now");
+      // The jump link comes with the section.
+      expect(html).toMatch(/>What I watch<\/button>/);
+      // The topic is never in the list of facts, so no kind Select draws for it.
+      const facts = html.slice(html.indexOf('id="assistant-facts"'), html.indexOf('id="assistant-watch"'));
+      expect(facts).not.toContain("Overdue invoices from Acme");
+    }
+  });
+
+  it("flag on: no line says editing is off", () => {
+    const html = draw({ profile: watching, concernsOn: true });
+    expect(html).toContain('aria-label="Edit topic"');
+    expect(html).not.toContain("watch-edit-off");
+  });
+
+  it("the count of the facts matches what the member sees, with the flag off too", () => {
+    const many: Profile = {
+      ...full,
+      facts: Array.from({ length: CAPS.facts - 1 }, (_, i) => ({ id: `f${i}`, text: `fact ${i}`, kind: "about" as const })),
+      concerns: watching.concerns,
+    };
+    for (const concernsOn of [true, false]) {
+      const html = draw({ profile: many, concernsOn });
+      // The cap counts the topic, and the topic shows on the page, so the member can delete it.
+      expect(html).toContain(`You have ${CAPS.facts} facts. Delete one to add another.`);
+      expect(html).toContain("Overdue invoices from Acme");
+      expect(html).toContain('aria-label="Delete topic"');
+    }
+  });
+
+  it("shows the date as a readable day", () => {
+    const html = draw({ profile: watching, concernsOn: true });
+    expect(html).toContain("Watching since 28 Nov 2026");
+    expect(html).not.toContain("Watching since 2026-11-28");
   });
 
   it("lists the member's own topics with Edit and Delete, and a jump link", () => {

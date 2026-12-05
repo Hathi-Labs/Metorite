@@ -31,6 +31,7 @@ import { SelectButton } from "@/components/ui/SelectButton";
 import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { peopleApi } from "@/app/people/lib/api";
+import { formatCardDate } from "@/lib/cardFields";
 import { saveBlob } from "@/lib/export";
 import { startGetToKnowMe } from "@/lib/shell/interviewMessage";
 
@@ -200,7 +201,11 @@ export interface AssistantPaneViewProps extends PaneHandlers {
   block?: BlockState;
   /** "Celebrations" (PZ-43). Without it, the section does not draw (the flag is off). */
   celebrations?: CelebrationsGate;
-  /** "What I watch" (PZ-55). False or missing: the section does not draw (the flag is off). */
+  /**
+   * The concerns flag of the organization (PZ-55). On: "What I watch" draws
+   * with Edit and Delete. Off: it draws only when the member has a stored
+   * topic, with Delete only, because the gateway refuses the edit.
+   */
   concernsOn?: boolean;
   /** The topic whose delete waits on its confirm, or null (PZ-55). */
   confirmDeleteConcernId?: string | null;
@@ -258,14 +263,19 @@ const JUMPS = [
 ] as const;
 
 
+/** True when "What I watch" draws: the flag is on, or the member has a stored topic (PZ-55). */
+function showsWatch(v: { concernsOn?: boolean; profile: Profile }): boolean {
+  return !!v.concernsOn || v.profile.concerns.length > 0;
+}
+
 /** The jump links of the sections that draw. "Celebrations", "What I watch" and "Recent chats" come only with their flags. */
-function jumpsFor(v: { summaries?: unknown; celebrations?: unknown; concernsOn?: boolean }) {
+function jumpsFor(v: { summaries?: unknown; celebrations?: unknown; concernsOn?: boolean; profile: Profile }) {
   const out: { id: string; label: string }[] = [...JUMPS];
   if (v.celebrations) {
     const at = out.findIndex((j) => j.id === "assistant-facts");
     out.splice(at, 0, { id: "assistant-celebrations", label: "Celebrations" });
   }
-  if (v.concernsOn) {
+  if (showsWatch(v)) {
     const at = out.findIndex((j) => j.id === "assistant-facts");
     out.splice(at + 1, 0, { id: "assistant-watch", label: "What I watch" });
   }
@@ -1217,7 +1227,8 @@ function ConcernRow({ c, v }: { c: Concern; v: AssistantPaneViewProps }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useDraft(c.text, v.epoch ?? 0);
   const busy = v.busy[c.id];
-  const when = shortDate(c.at);
+  const day = shortDate(c.at);
+  const when = day ? formatCardDate(day) : "";
   return (
     <li className="space-y-1.5 rounded-lg border border-border bg-card px-3 py-2">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -1265,7 +1276,9 @@ function ConcernRow({ c, v }: { c: Concern; v: AssistantPaneViewProps }) {
         </div>
         {editing ? null : (
           <div className="flex items-center gap-1 sm:shrink-0">
-            <Button size="icon" variant="ghost" icon="Pencil" aria-label="Edit topic" disabled={busy} onClick={() => setEditing(true)} />
+            {v.concernsOn ? (
+              <Button size="icon" variant="ghost" icon="Pencil" aria-label="Edit topic" disabled={busy} onClick={() => setEditing(true)} />
+            ) : null}
             <Button size="icon" variant="ghost" icon="Trash2" aria-label="Delete topic" disabled={busy} onClick={() => v.onDeleteConcern?.(c.id)} />
           </div>
         )}
@@ -1282,6 +1295,11 @@ function ConcernsSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
       title="What I watch"
       description="Topics you asked the assistant to watch. They change the order of My Day and the start of an answer in your own chats. Only you see them."
     >
+      {v.concernsOn ? null : (
+        <p className="text-xs text-muted-foreground" data-testid="watch-edit-off">
+          Your organization turned topics off, so you cannot edit a topic now. You can still delete it.
+        </p>
+      )}
       {p.concerns.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="watch-empty">
           Nothing yet. In chat, ask the assistant to watch a topic for you, then say yes on its card.
@@ -1539,7 +1557,7 @@ export function AssistantPaneView(v: AssistantPaneViewProps) {
       <StyleSection p={p} v={v} />
       {v.celebrations ? <CelebrationsSection p={p} gate={v.celebrations} v={v} /> : null}
       <FactsSection p={p} v={v} />
-      {v.concernsOn ? <ConcernsSection p={p} v={v} /> : null}
+      {showsWatch(v) ? <ConcernsSection p={p} v={v} /> : null}
       <InterviewSection p={p} v={v} />
       <AliasesSection p={p} v={v} />
       {v.block ? <BlockSection block={v.block} onRetry={v.onRetryBlock} /> : null}
@@ -1615,11 +1633,15 @@ export function AssistantPaneView(v: AssistantPaneViewProps) {
           onCancel={v.onCancelDeleteSummary ?? (() => {})}
         />
       ) : null}
-      {v.concernsOn ? (
+      {showsWatch(v) ? (
         <ConfirmDialog
           open={!!v.confirmDeleteConcernId}
           title="Stop watching this topic?"
-          body="The assistant forgets this topic. To watch it again, ask in chat and say yes on the card."
+          body={
+            v.concernsOn
+              ? "The assistant forgets this topic. To watch it again, ask in chat and say yes on the card."
+              : "The assistant forgets this topic. You cannot undo this."
+          }
           confirmLabel="Delete topic"
           confirmVariant="destructive"
           busy={v.confirmDeleteConcernId ? v.busy[v.confirmDeleteConcernId] : false}

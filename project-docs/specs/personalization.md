@@ -4700,9 +4700,13 @@ in `user_settings.assistant_profile`, with the kind `concern`.
 **As built (PZ-55, 2026-12-05, dark).** No migration and no new flag.
 
 - **The section.** Settings → Assistant settings shows "What I watch" below
-  "What the assistant remembers", only when the read says
-  `concerns_enabled`. The gateway adds that key only for an org of
-  `ASSISTANT_PROFILE_CONCERNS_ORGS`. Each topic has Edit and Delete.
+  "What the assistant remembers". The gateway adds `concerns_enabled` to
+  the read only for an org of `ASSISTANT_PROFILE_CONCERNS_ORGS`. With it,
+  each topic has Edit and Delete.
+- **After the flag goes off.** The section still shows when the member has
+  a stored topic. Each topic then has Delete only, and one line says that
+  editing is off, because the gateway refuses the edit. So the member can
+  always see and delete each topic that counts in the cap.
 - **The list of facts holds no concern.** The pane splits the stored list.
   A concern goes only to "What I watch", so no kind Select draws for it. A
   concern still counts in the cap of 40.
