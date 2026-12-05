@@ -168,6 +168,12 @@ class LinkRowConflict(ValueError):
     register route answers 409."""
 
 
+class McpNameTaken(ValueError):
+    """An add with ``create_only`` named a server that the org has (task
+    5186). The row stays as it was. The register route answers 409, and the
+    console then asks the member before a replace."""
+
+
 class LinkNameTaken(Exception):
     """A pairing approval named a server whose row is a URL server (§3.8.7
     rule a). The URL row stays as it was. The approval route answers 409."""
@@ -231,6 +237,9 @@ class StoredServer:
     #: They come from the row, never from a request input (R5).
     connection_id: str = field(default="", compare=False)
     organization_id: str = field(default="", compare=False)
+    #: WS-STU I9b-2: the consent of the row, not a secret. The console shows
+    #: it, so an admin can approve this account for an app.
+    consent_id: str = field(default="", compare=False)
 
 
 def provider_for(name: str) -> str:
@@ -350,6 +359,7 @@ def _server(
         connector=_connector_facts(meta),
         connection_id=str(conn.id or ""),
         organization_id=str(conn.organization_id or ""),
+        consent_id=str(getattr(conn, "consent_id", None) or ""),
     )
 
 
@@ -1163,6 +1173,7 @@ async def save(
     enabled: bool = True,
     always_confirm: bool | None = None,
     read_only_key: bool = False,
+    create_only: bool = False,
 ) -> StoredServer:
     """Add a server of *org*, or replace the one of that name.
 
@@ -1184,6 +1195,11 @@ async def save(
     a row of that name that is a local connector raises
     :class:`LinkRowConflict`. The check runs under the name lock and the row
     lock, so the ``link`` row stays as it was.
+
+    Task 5186: with *create_only*, a row of that name raises
+    :class:`McpNameTaken`, an OAuth row too. The check runs under the same two
+    locks, after the ``link`` check, and before any write. So a second admin
+    or a stale page never replaces a server with no question.
     """
     if not NAME_RE.match(name or ""):
         raise ValueError("the MCP server name does not match the name rule")
@@ -1195,6 +1211,9 @@ async def save(
         locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
         if locked is not None and _is_link(locked[0]):
             raise LinkRowConflict(name)
+        if create_only and locked is not None:
+            # Task 5186: the add asked for a new name only. Nothing is written.
+            raise McpNameTaken(name)
         if always_confirm is None:
             # MCP-NC1 review (F7): keep the stored switch, under the row lock.
             always_confirm = locked is not None and _always_confirm(

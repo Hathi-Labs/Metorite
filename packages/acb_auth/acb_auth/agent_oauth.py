@@ -1088,6 +1088,23 @@ def playbook_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def fleet_playbook_allowed(organization_id: object) -> bool:
+    """True when BOTH ``playbook_orgs`` and ``fleet_playbook_orgs`` allow
+    *organization_id*.
+
+    FLEET-10a (``orchestration_playbook.md`` §6f). The ONE reader of
+    ``fleet_playbook_orgs``. It keeps the fleet page and the prompt
+    ``run_my_fleet`` dark, also for an organization that has the playbook. The
+    default is empty. It reads the settings at each call. The caller passes the
+    organization of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None or not playbook_allowed(org):
+        return False
+    orgs = _parse_orgs(str(get_settings().fleet_playbook_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def _branded_setting(name: str, host: str, path: str) -> str:
     """The setting *name*, or ``https://<host><path>`` while it holds its default.
 
@@ -2329,6 +2346,7 @@ __all__ = [
     "door_serves",
     "effective_scopes",
     "enabled",
+    "fleet_playbook_allowed",
     "granted_scope",
     "image_upload_allowed",
     "is_allowed_redirect_uri",

@@ -566,6 +566,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "studio_skills": 2,
         # WS-STU AF-10a: her two private saved views.
         "studio_private_views": 2,
+        # WS-STU C23c: the fake holds no favourite code of the member.
+        "studio_code_favourites": 0,
         # WS-PKG PKG-4: her one private install that nobody else sees. The
         # claims go by cascade.
         "private_app_installs": 1,

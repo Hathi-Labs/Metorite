@@ -311,6 +311,9 @@ CRM = App(
         Route("GET", "/crm/reports/funnel", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/reports/win-loss", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/reports/owners", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
+        # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
+        # read. The chat reads it through the `home` kind of crm_report.
+        Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),
         # ── pipeline ──
         Route("GET", "/crm/pipeline", "get_pipeline", "A", off_door=_DOOR_READ, sandbox=True),
         # ── records ──
@@ -425,6 +428,12 @@ CRM = App(
         # CRM-FORMS S3 (task 4937): the preview page of a form, from the renderer
         # of the hosted page. S10 gives it its chat tool. The ceiling rises by one.
         Route("GET", "/crm/forms/{form_id}/preview", "", "A", planned="CRM-M10 S10",
+              off_door=_DOOR_READ),
+        # CRM-FORMS S6 (task 4939): the codes, the links and the QR image of a
+        # form. S10 gives each its chat tool. The ceiling rises by two.
+        Route("GET", "/crm/forms/{form_id}/embed", "", "A", planned="CRM-M10 S10",
+              off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/{form_id}/qr.svg", "", "A", planned="CRM-M10 S10",
               off_door=_DOOR_READ),
         # ── source-profile ──
         Route("GET", "/crm/source-profile", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),

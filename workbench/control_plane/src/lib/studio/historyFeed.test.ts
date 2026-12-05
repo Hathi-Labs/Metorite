@@ -124,7 +124,10 @@ describe("the words of a value", () => {
 
 describe("the writer", () => {
   it("shows the address, else the via, else Someone", () => {
-    expect(whoWords("ann@acme.test", "agent")).toBe("ann@acme.test");
+    expect(whoWords("ann@acme.test", "agent")).toBe("ann@acme.test, through an agent");
+    expect(whoWords("ann@acme.test", "workflow_run")).toBe("ann@acme.test, through a workflow run");
+    expect(whoWords("ann@acme.test", null)).toBe("ann@acme.test");
+    expect(whoWords("ann@acme.test", "toString")).toBe("ann@acme.test");
     expect(whoWords(null, "workflow_run")).toBe("a workflow run");
     expect(whoWords(null, "agent")).toBe("an agent");
     expect(whoWords(null, null)).toBe("Someone");

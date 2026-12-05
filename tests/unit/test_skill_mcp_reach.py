@@ -135,7 +135,7 @@ def mcp_env(monkeypatch: pytest.MonkeyPatch, *, tools: list[dict[str, Any]] | No
         assert session is db, "the read runs in the session of the turn"
         if approvals_fault:
             raise RuntimeError("relation studio_mcp_tool_approvals: s3cr3t")
-        return {(server, tool["name"]): mcp_actions.tool_text_hash(tool)} if approved else {}
+        return {(server, tool["name"]): mcp_actions.tool_text_hash_v2(tool)} if approved else {}
 
     monkeypatch.setattr(mcp_approvals, "approved_hashes", _hashes)
 
@@ -597,3 +597,103 @@ def test_each_late_injection_site_has_a_decision() -> None:
     assert trio == set(_LATE_SITES["load_workflow_tools"][1])
     assert sp.LOADER_TOOLS <= sp.reserved_names()
     assert ti._FIRST_PARTY_LOADERS is sp.LOADER_TOOLS, "one owner of the loader names"
+
+
+# ── B1b-6 S4: the pins that the attach checks ──────────────────────────────
+#
+# Spec: ``project-docs/specs/ai_studio_rows/B1b-6.md`` slice S4. The attach
+# half (the LIVE item against the pin) is in ``test_maf_mcp_injection.py``.
+
+
+async def _pinned(env: Any) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """The skills of the turn, and the pins that the map noted, inside the
+    holder that ``_apply_tool_packs`` binds."""
+    holder: dict[str, Any] = {}
+    token = env.ti._SKILL_MCP_PINS.set(holder)
+    try:
+        skills = await _skills(env)
+    finally:
+        env.ti._SKILL_MCP_PINS.reset(token)
+    return skills, holder
+
+
+async def test_s4_the_map_pins_each_served_tool_with_its_approval_and_cached_item(
+        monkeypatch) -> None:
+    """Each served tool gets one pin: the version 2 hash of the approval and
+    the cached item, which the cache cleaned. The pins of the attach hold
+    the kept skill's tool. Mutation: drop ``_note_skill_mcp_pins``, or pin
+    another item → red."""
+    from gateway.studio import mcp_actions
+    from orchestrator._maf_mcp import SkillPin
+
+    env = mcp_env(monkeypatch)
+    skills, holder = await _pinned(env)
+    assert [s.mcp_tools for s in skills] == [((SERVER, LOCAL),)]
+    pin = holder[LOCAL]
+    assert isinstance(pin, SkillPin)
+    assert (pin.server, pin.local, pin.tool) == (SERVER, LOCAL, "lookup_deal")
+    assert pin.approved == mcp_actions.tool_text_hash_v2(TOOL)
+    # The fake cache holds the item as the test wrote it. The real cache
+    # holds ``mcp_tools.clean_tools`` of the answer, and the pin keeps it.
+    assert pin.item == TOOL and pin.item is not TOOL
+    applied = SimpleNamespace(skills=skills, skill_mcp_pins=holder)
+    assert env.ti.skill_mcp_pins(applied) == {SERVER: {LOCAL: pin}}
+    _no_secret(env.lines)
+
+
+async def test_s4_no_pin_outside_an_apply_or_for_a_refused_tool(monkeypatch) -> None:
+    """A call from outside the apply keeps no pin. An unapproved tool gets no
+    pin, because its skill does not load. Mutation: a module-level holder, or
+    pin each id of the list → red."""
+    env = mcp_env(monkeypatch)
+    assert [s.mcp_tools for s in await _skills(env)] == [((SERVER, LOCAL),)]
+    assert env.ti._SKILL_MCP_PINS.get() is None
+    refused = mcp_env(monkeypatch, approved=False)
+    skills, holder = await _pinned(refused)
+    assert skills == () and holder == {}
+
+
+async def test_s4_flag_off_gives_no_pin_and_the_attach_is_as_before(monkeypatch) -> None:
+    """Dark: with ``STUDIO_CHAT_TOOLS_ORGS`` off for the org, no skill brings
+    an MCP tool, so the pins of the attach are empty and each tool attaches
+    as before. Mutation: compute the map with the flag off → red."""
+    env = mcp_env(monkeypatch, chat_tools=False)
+    skills, holder = await _pinned(env)
+    assert skills == () and holder == {}
+    assert env.calls == []
+    assert env.ti.skill_mcp_pins(SimpleNamespace(skills=skills, skill_mcp_pins=holder)) == {}
+    assert env.ti.skill_mcp_pins(None) == {}
+
+
+def test_s4_a_kept_skill_tool_with_no_pin_fails_closed() -> None:
+    """A kept skill whose tool has no pin, or a pin of another server, gets a
+    pin with no approval, so the attach drops the tool. Mutation: skip a tool
+    with no pin → red."""
+    from orchestrator import _tool_injection as ti
+    from orchestrator._maf_mcp import SkillPin
+
+    pack = _mcp_pack(MCP_ID)
+    closed = SkillPin(server=SERVER, local=LOCAL, tool="lookup_deal", approved=None)
+    assert ti.skill_mcp_pins(SimpleNamespace(skills=(pack,), skill_mcp_pins={})) == {
+        SERVER: {LOCAL: closed}}
+    other = SkillPin(server="other-srv", local=LOCAL, tool="lookup_deal", approved="0" * 64)
+    assert ti.skill_mcp_pins(SimpleNamespace(skills=(pack,), skill_mcp_pins={LOCAL: other})) == {
+        SERVER: {LOCAL: closed}}
+
+
+def test_s4_the_apply_and_the_stream_hand_the_pins_to_the_attach() -> None:
+    """The apply binds the holder around the read of the turn and keeps the
+    pins on ``PackApply``. The stream path hands ``skill_mcp_pins`` of its
+    apply to the attach. Mutation: drop either hand-off → red."""
+    import inspect
+
+    from orchestrator import _tool_injection as ti
+    from orchestrator import executor as ex
+
+    apply_src = inspect.getsource(ti._apply_tool_packs)
+    assert "_SKILL_MCP_PINS.set(mcp_pins)" in apply_src
+    assert "skill_mcp_pins=dict(mcp_pins)" in apply_src
+    assert "skill_pins=skill_pins" in inspect.getsource(ti._inject_mcp_servers)
+    stream = inspect.getsource(ex.run_agent_stream)
+    assert "_skill_pins = skill_mcp_pins(_pack_apply)" in stream
+    assert "skill_pins=_skill_pins" in stream

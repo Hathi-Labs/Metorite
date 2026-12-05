@@ -1329,6 +1329,101 @@ class TestTheReviewRecordGrantsNothing:
             assert not _REVIEW.search(index.group(0)), index.group(0)
 
 
+#: FLEET-9. The switch record of an account switch job, as code reads it:
+#: the four columns, and the kind as a quoted value or a name.
+_SWITCH = re.compile(r"\bswitch_(?:box|from|to|test)\b|\baccount_switch\b")
+#: FLEET-9. The four columns only.
+_SWITCH_COLUMNS = re.compile(r"\bswitch_(?:box|from|to|test)\b")
+
+
+class TestTheSwitchRecordGrantsNothing:
+    """FLEET-9 (``agent_coordination.md`` §3.14 rules F4 and F7). The record
+    of an account switch is display data. No visibility seam, run slot, claim
+    gate, merge gate or limit rule reads the kind ``account_switch`` or a
+    column of the record. The writer is the job code of ``agent_runs.py``.
+    The one reader is the machine read of ``box_health.py``, and it finds a
+    record by ``switch_box``, never by ``job_kind``."""
+
+    def test_the_pattern_sees_each_reader(self) -> None:
+        for hit in ("s.switch_box", "switch_to = NULL", "'account_switch'", "switch_test"):
+            assert _SWITCH.search(hit), hit
+        for miss in ("switch", "switch_record", "SWITCH_KIND", "last_switch"):
+            assert not _SWITCH.search(miss), miss
+
+    def test_no_visibility_seam_reads_the_switch_record(self) -> None:
+        whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
+                 _ACB_COMMON / "tenant_redis.py", *sorted(_ACB_AUTH.rglob("*.py"))]
+        bad = [p.relative_to(_REPO).as_posix() for p in whole if _SWITCH.search(_read(p))]
+        for name in ("core.py", "filters.py", "claim_gate.py", "claim_scope.py",
+                     "refs.py", "tasks.py", "agent_summary.py", "notifications.py"):
+            if _SWITCH.search(_read(_GATEWAY / name)):
+                bad.append(name)
+        assert not bad, f"FLEET-9: a switch record grants nothing. Remove it from: {bad}"
+
+    def test_no_run_slot_rule_reads_the_switch_record(self) -> None:
+        names = (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_LOAD_TASK_RUN_SQL", "_LOCK_TASK_RUN_SQL", "_RUN_SELECT",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection", "_move_run",
+            "may_end_run", "person_may_end_sql", "may_answer_run",
+            "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "_release_locked", "start_agent_run",
+            "_parent_for_child", "_check_open_parent", "_child_writes_on",
+            "_OPEN_JOBS_SQL", "_OPEN_CHILDREN_SQL", "_END_CHILDREN_SQL")
+        bad = [name for name, body in
+               _named_sources(_GATEWAY / "agent_runs.py", names).items()
+               if _SWITCH.search(body)]
+        assert not bad, bad
+        # The intended writers do name it.
+        for sql in (agent_runs._MOVE_JOB_SQL, agent_runs._INSERT_CHILD_SQL):
+            assert _SWITCH_COLUMNS.search(sql), sql
+
+    def test_no_gate_reads_the_switch_record(self) -> None:
+        """The claim gate, the reference writer, the needs read, the questions
+        and the limit pause decide on their own rows, never on a switch. No
+        such module names ``job_kind`` or a switch column either."""
+        for name in ("claim_gate.py", "claim_scope.py", "refs.py", "tasks.py",
+                     "needs_attention.py", "agent_questions.py", "limit_pause.py"):
+            body = _read(_GATEWAY / name)
+            assert not _SWITCH.search(body), name
+            assert not _JOB.search(body), name
+        from gateway.routes import box_health
+
+        # The machine read never names the kind, and no write of the box
+        # record names the switch record.
+        source = _read(Path(box_health.__file__))
+        assert not _JOB.search(source)
+        assert "switch_box IS NOT NULL" in box_health._MACHINES_SQL
+        assert "account_switch" not in box_health._MACHINES_SQL
+        for name in ("_UPSERT_SQL", "_SET_LIMITS_SQL", "_CLEAR_LIMITS_SQL",
+                     "_LOCK_LIMITS_SQL", "_STORED_LIMITS_SQL"):
+            assert not _SWITCH.search(getattr(box_health, name)), name
+
+    def test_only_the_switch_code_names_the_record(self) -> None:
+        found = []
+        for top in ("apps", "packages"):
+            for path in sorted((_REPO / top).rglob("*.py")):
+                if "tests" in path.parts or ".venv" in path.parts:
+                    continue
+                if _SWITCH_COLUMNS.search(_read(path)):
+                    found.append(path.relative_to(_REPO).as_posix())
+        assert found == [
+            "apps/services/gateway/gateway/routes/box_health.py",
+            "apps/services/gateway/gateway/routes/projects/agent_runs.py"], found
+
+    def test_no_index_names_the_switch_record(self) -> None:
+        for path in sorted(_MIGRATIONS.glob("[0-9]*_*.sql")):
+            for found in _RUNS_INDEX.finditer(_read(path)):
+                assert not _SWITCH.search(found.group(0)), (path.name, found.group(0))
+
+    def test_only_its_own_migration_names_the_record(self) -> None:
+        found = [p.name for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+                 if _SWITCH_COLUMNS.search(_read(p))]
+        assert len(found) == 1, found
+        assert "ADD COLUMN IF NOT EXISTS switch_box TEXT NULL" in _read(_MIGRATIONS / found[0])
+
+
 class TestTheJobMigration:
     """SW-116. Found by CONTENT, never by number (R1)."""
 
@@ -1358,7 +1453,8 @@ class TestTheJobMigration:
         assert [p.name for p in _MIGRATIONS.glob(f"{number}_*.sql")] == [self._file().name]
 
     def test_the_kinds_are_one_list(self) -> None:
-        kinds = ("github_action", "ci_local", "merge_queue", "release", "review")
+        kinds = ("github_action", "ci_local", "merge_queue", "release", "review",
+                 "account_switch")
         assert agent_runs.JOB_KINDS == kinds == tools.JOB_KINDS
         assert agent_runs.JOB_STATES == tools.JOB_STATES
         assert (agent_runs.JOB_ID_MAX, agent_runs.JOB_ID_PATTERN) == (

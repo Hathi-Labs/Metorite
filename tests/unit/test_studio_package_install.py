@@ -157,7 +157,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
                                 state="active")
 
     async def request_org_approval(db: Any, member: str, pid: str, version: int, *,
-                                   code_approval: bool = False) -> Any:
+                                   code_approval: bool = False, code_screens: bool = False) -> Any:
         assert code_approval is False
         w.calls.append(f"ask:{version}")
         if w.review in ("approved", "rejected"):

@@ -69,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
             "pair",
             "confirm-link",
             "unlink",
+            "tray",
         ],
     )
     parser.add_argument("folder", nargs="?", help="record-requests: where to write the requests")
@@ -129,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
         return _uninstall_windows(args)
     if args.command in ("pair", "confirm-link", "unlink"):
         return _link_command(args)
+    if args.command == "tray":
+        return _tray(args)
 
     if args.command == "version":
         print(__version__)
@@ -427,6 +430,16 @@ def _unlink_quietly(args: argparse.Namespace, settings_store: SettingsStore) -> 
     linkcli.do_unlink(settings, store)
 
 
+def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
+    """TLY-3: the tray icon of the signed-in person. It reads the status file
+    and starts ``setup-link`` beside it, with a consent prompt."""
+    from tally_bridge.tray.app import elevated_launch, run_tray
+    from tally_bridge.windows import stores
+
+    exe = Path(sys.executable).parent / "tally_bridge.exe"
+    return run_tray(stores.status_path(), elevated_launch(exe))
+
+
 def _setup_link(args: argparse.Namespace) -> int:
     settings_store, secrets = _stores(args)
     key = new_token()
@@ -490,8 +503,19 @@ def serve_until(stop: Any) -> None:
     with no token and no setup key yet: the installer starts the service
     before the customer opens the setup page, and both guards refuse every
     request until a key exists."""
+    from tally_bridge.windows import stores
+
+    try:
+        status_file: str | None = str(stores.status_path())
+    except RuntimeError:  # no PROGRAMDATA: serve with no icon
+        status_file = None
     args = argparse.Namespace(
-        windows=True, settings_file=None, dev_secret_file=None, dev_copy_key_file=None
+        windows=True,
+        settings_file=None,
+        dev_secret_file=None,
+        dev_copy_key_file=None,
+        # TLY-3: the icon of the signed-in person reads this file.
+        status_file=status_file,
     )
     code = _serve(args, stop=stop, need_secret=False)
     if code != 0:
