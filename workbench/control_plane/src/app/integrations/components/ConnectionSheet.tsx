@@ -50,7 +50,7 @@ import {
 import { Textarea } from "@/components/ui/Input";
 
 import { SALESFORCE_PROVIDER, usedBy } from "../lib/apiConnect";
-import { hasUsersList, usedByView, type ConnectionUsers } from "../lib/usedBy";
+import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
 import { linkStateLine } from "../lib/connectorLink";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
@@ -149,6 +149,7 @@ export interface SheetBodyProps {
    * absent while the route is dark: the panel shows what it showed before.
    */
   users?: ConnectionUsers | null;
+  usersStatus?: UsersStatus;
 }
 
 export function SheetBody({
@@ -169,6 +170,7 @@ export function SheetBody({
   onConnect,
   connecting,
   users,
+  usersStatus,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
@@ -176,7 +178,11 @@ export function SheetBody({
   const error = errorMessage(row.last_error);
   // IN-10a: a registry or MCP row lists what uses it, from the route. While
   // the route is dark, an API connection keeps its line of API-5.
-  const uses = users && hasUsersList(row) ? usedByView(users) : usedBy(row);
+  const uses = usersUnknown(row, usersStatus)
+    ? { names: [], line: USERS_UNREAD_LINE }
+    : users && hasUsersList(row)
+      ? usedByView(users)
+      : usedBy(row);
   const fields = [
     { label: "App", value: APP_LABEL[row.owning_app] },
     { label: "Scope", value: scopeLabel(row) },

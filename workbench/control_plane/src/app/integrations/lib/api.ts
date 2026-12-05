@@ -101,12 +101,13 @@ export async function getLinkDownloadFlag(): Promise<boolean> {
 }
 
 /**
- * IN-10a: what uses one connection. `null` when the route is dark, the row has
- * no list, or the read fails, so the sheet and the dialog stay as they were.
+ * IN-10a: what uses one connection. `null` when the route is dark or the row has
+ * no list. A failed read throws.
  */
 export async function getConnectionUsers(id: string): Promise<ConnectionUsers | null> {
   const res = await fetch(`/api/integrations/connections/${encodeURIComponent(id)}/users`);
-  if (!res.ok) return null;
+  // A failed read throws, so the caller tells it from a dark route (`null`).
+  if (!res.ok) throw new Error("The list of what uses this connection did not load.");
   return parseConnectionUsers(await res.json().catch(() => null));
 }
 

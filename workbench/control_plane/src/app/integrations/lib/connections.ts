@@ -17,7 +17,14 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
 import { apiDisconnectCopy } from "./apiConnect";
-import { disconnectUsersText, hasUsersList, type ConnectionUsers } from "./usedBy";
+import {
+  USERS_UNREAD_LINE,
+  disconnectUsersText,
+  hasUsersList,
+  usersUnknown,
+  type ConnectionUsers,
+  type UsersStatus,
+} from "./usedBy";
 import { productName } from "@/lib/brand";
 
 export type ConnectionKind = "oauth" | "mailbox" | "whatsapp" | "mcp" | "api_key";
@@ -577,8 +584,17 @@ export interface ConfirmCopy {
  * names them. `null` or absent (the route is dark, or nothing uses it) keeps
  * the words of each kind as they were.
  */
-export function disconnectCopy(row: Connection, users?: ConnectionUsers | null): ConfirmCopy {
-  const extra = hasUsersList(row) ? disconnectUsersText(users ?? null) : null;
+export function disconnectCopy(
+  row: Connection,
+  users?: ConnectionUsers | null,
+  status?: UsersStatus,
+): ConfirmCopy {
+  // The read is loading or failed: an API row says so and never claims "nothing stops".
+  const extra = usersUnknown(row, status)
+    ? USERS_UNREAD_LINE
+    : hasUsersList(row)
+      ? disconnectUsersText(users ?? null)
+      : null;
   // API-5 (IN-10): an API connection names what uses it in its own words, and asks once.
   if (row.provider.startsWith("api:") && row.kind !== "mcp") return apiDisconnectCopy(row, extra);
   const base = baseDisconnectCopy(row);

@@ -574,8 +574,8 @@ export function UsedBySection({ usedBy }: { usedBy: UsedBy }) {
         <>
           {usedBy.line ? <p className="text-sm text-foreground">{usedBy.line}</p> : null}
           <ul className="flex flex-col gap-0.5 text-sm text-foreground">
-            {usedBy.names.map((n) => (
-              <li key={n} className="break-words">
+            {usedBy.names.map((n, i) => (
+              <li key={`${i}:${n}`} className="break-words">
                 {n}
               </li>
             ))}

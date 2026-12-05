@@ -91,7 +91,7 @@ import ConnectionList from "./ConnectionList";
 import ConnectionSheet from "./ConnectionSheet";
 import WhoCanUseDialog, { AccessNotice, UnmatchedRules, WhoCanUseRow } from "./WhoCanUse";
 import { viewHref } from "../lib/views";
-import { hasUsersList, usersKey } from "../lib/usedBy";
+import { hasUsersList, usersKey, usersStatus } from "../lib/usedBy";
 import { productName } from "@/lib/brand";
 
 export const CONNECTIONS_KEY = "integrations:connections";
@@ -420,7 +420,7 @@ export default function ConnectionsView({
   }
 
   const clearWords = clearing ? clearCopy(clearing) : null;
-  const copy = open ? disconnectCopy(open, users.data ?? null) : null;
+  const copy = open ? disconnectCopy(open, users.data ?? null, usersStatus(users)) : null;
   const connectMode = open ? mcpConnect(open, canManage) : null;
   const connectCopy =
     open && connectMode ? connectDialogCopy(open, access.email, connectMode) : null;
@@ -544,6 +544,7 @@ export default function ConnectionsView({
             router.push(catalog && href === "/integrations" ? viewHref("connections", {}, true) : href)
           }
           users={users.data ?? null}
+          usersStatus={usersStatus(users)}
           onDisconnect={() => setConfirming(true)}
           onTest={test}
           onSwitches={setSwitches}

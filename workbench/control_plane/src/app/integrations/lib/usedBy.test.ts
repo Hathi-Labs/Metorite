@@ -15,6 +15,7 @@ import {
   parseConnectionUsers,
   stopLine,
   usersKey,
+  usersStatus,
   type ConnectionUsers,
 } from "./usedBy";
 
@@ -176,5 +177,46 @@ describe("the disconnect dialog names the users, and asks once", () => {
     expect(copy.body).toContain("2 apps and 1 workflow stop working. These stop: Board");
     expect(copy.body).not.toContain("Nothing uses this connection now");
     expect(disconnectCopy(api, null)).toEqual(apiDisconnectCopy(api));
+  });
+
+  it("says the list did not load, never that nothing stops, on an error or a wait", () => {
+    const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
+    const said = "The list of what uses this connection did not load.";
+    expect(disconnectCopy(api, null, "error").body).toContain(said);
+    expect(disconnectCopy(api, null, "error").body).not.toContain("Nothing uses this connection now");
+    expect(disconnectCopy(api, null, "loading").body).toContain(said);
+    expect(disconnectCopy(api, null, "loading").title).toBe("Disconnect Zoho Books?");
+  });
+
+  it("keeps the old words with the flag off, and the list when it is ready", () => {
+    const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
+    expect(disconnectCopy(api, null, "off")).toEqual(apiDisconnectCopy(api));
+    expect(disconnectCopy(api, null, "off").body).toContain("Nothing uses this connection now, so nothing stops.");
+    const ready = disconnectCopy(api, users(THREE), "ready");
+    expect(ready.body).toContain("2 apps and 1 workflow stop working. These stop: Board");
+  });
+
+  it("shows the did-not-load line in the sheet of an API row on an error", () => {
+    const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
+    const html = renderToStaticMarkup(
+      createElement(SheetBody, {
+        row: api,
+        canManage: true,
+        onNavigate: noop,
+        onDisconnect: noop,
+        onTest: noop,
+        users: null,
+        usersStatus: "error",
+      }),
+    );
+    expect(html).toContain("The list of what uses this connection did not load.");
+    expect(html).not.toContain("No app, workflow or chat tool uses this connection yet.");
+  });
+
+  it("reads the state of the cached resource", () => {
+    expect(usersStatus({ data: undefined, error: null })).toBe("loading");
+    expect(usersStatus({ data: undefined, error: "x" })).toBe("error");
+    expect(usersStatus({ data: null, error: null })).toBe("off");
+    expect(usersStatus({ data: users(THREE), error: null })).toBe("ready");
   });
 });

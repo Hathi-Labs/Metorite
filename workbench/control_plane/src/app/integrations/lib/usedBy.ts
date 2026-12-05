@@ -117,6 +117,29 @@ export function itemLabel(item: UsedByItem): string {
   return `${item.name} (${kind})`;
 }
 
+/** The state of the read of the users: dark, not back yet, failed, or answered. */
+export type UsersStatus = "off" | "loading" | "error" | "ready";
+
+/** What an API connection says when the list of its users is not known. */
+export const USERS_UNREAD_LINE = "The list of what uses this connection did not load.";
+
+/** The state of the cached read. `data` is `null` when the route is dark. */
+export function usersStatus(res: {
+  data?: ConnectionUsers | null;
+  error: string | null;
+}): UsersStatus {
+  if (res.data) return "ready";
+  if (res.error) return "error";
+  return res.data === null ? "off" : "loading";
+}
+
+/** True when an API row must not claim "nothing stops": the list is not known. */
+export function usersUnknown(row: Pick<Connection, "provider" | "kind">, status?: UsersStatus): boolean {
+  return (
+    hasUsersList(row) && row.provider.startsWith("api:") && (status === "loading" || status === "error")
+  );
+}
+
 /** The line of a connection that nothing uses. */
 export const NO_USERS_LINE = "No app, workflow or skill uses this connection.";
 
