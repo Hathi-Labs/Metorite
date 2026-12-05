@@ -478,7 +478,9 @@ async def backfill_folder(
                     await _upsert_message(
                         db, account_id, msg,
                         reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False))
-                    synced += 1
+                    # Task 5248: a refused stub adds no row, so it is no mail.
+                    if not getattr(msg, "update_only", False):
+                        synced += 1
                 if dropped:
                     # Every later page is older still, so stop here.
                     _log.info("backfill.reached_ceiling", account_id=account_id,

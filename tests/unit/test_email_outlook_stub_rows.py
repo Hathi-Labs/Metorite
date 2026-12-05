@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -187,6 +188,62 @@ def test_migration_carries_every_condition_and_the_bind():
                  "t.folder = m.folder", "set_config('app.tenant_id'",
                  "RAISE NOTICE '627:"):
         assert term in sql, term
+
+
+
+#: The links with no foreign key that 627 must respect (verifier P2).
+_SOFT_LINKS = (
+    ("email_contacts", "source_message_id"),
+    ("email_thread_status", "last_message_id"),
+    ("email_rule_patterns", "message_id"),
+    ("calendar_entries", "mail_message_id"),
+    ("email_send_log", "draft_id"),
+)
+
+
+def test_migration_names_every_soft_link():
+    sql = _MIGRATION.read_text(encoding="utf-8")
+    for tab, col in _SOFT_LINKS:
+        assert f"('{tab}', '{col}')" in sql, (tab, col)
+    assert "l.origin->>''email_id'' = m.id::text" in sql
+
+
+def test_migration_does_not_claim_a_replay_on_each_deploy():
+    sql = _MIGRATION.read_text(encoding="utf-8")
+    assert "applies it ONCE" in sql
+    assert "runs every\n--   migration again" not in sql
+
+
+def _msg(**kw):
+    return SimpleNamespace(update_only=False, received_at=None, **kw)
+
+
+def test_a_refused_stub_moves_no_count_and_no_mark():
+    from email_ingestion import scheduler
+
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    new = datetime(2026, 6, 1, tzinfo=UTC)
+    real = _msg()
+    real.received_at = new
+    stub = _msg()
+    stub.update_only = True
+    stub.received_at = old  # an EWS-form id can carry a date
+    assert scheduler._storable([real, stub]) == [real]
+    assert scheduler._oldest_received([real, stub]) == new
+    assert scheduler._oldest_received([stub]) is None
+
+
+def test_the_sync_paths_count_through_storable():
+    """The cycle count, the import count and mark, and the backfill count
+    leave a refused stub out."""
+    src = (_ROOT / "apps/services/email_ingestion/email_ingestion/scheduler.py"
+           ).read_text(encoding="utf-8")
+    assert "imported + len(_storable(sync_result.messages))" in src
+    assert "count += len(_storable(kept))" in src
+    assert 'tally["written"] += len(_storable(kept))' in src
+    folders = (_ROOT / "apps/services/gateway/gateway/routes/email/transport/folders.py"
+               ).read_text(encoding="utf-8")
+    assert 'if not getattr(msg, "update_only", False):\n                        synced += 1' in folders
 
 
 # ── R8: a real database ─────────────────────────────────────────────────────
@@ -368,6 +425,104 @@ class TestRepairMigration:
         _run_migration(db, role=role)
         assert f"{_ews(twin)}@inbox" not in _ids(db, t)
         assert f"{twin}@inbox" in _ids(db, t)
+
+
+#: Fixed values for the columns with a CHECK, by table. Every other NOT NULL
+#: column with no default gets a plain value of its type (`_insert_min`).
+_LINK_FIXED: dict[str, dict[str, Any]] = {
+    "calendar_entries": {"owner_email": "me@stub.test", "kind": "invite",
+                         "source": "email", "title": "Invite",
+                         "status": "confirmed", "ical_uid": "uid-5248@x"},
+    "email_send_log": {"sent_by": "me@stub.test", "channel": "web"},
+    "email_thread_status": {"thread_id": "t-5248", "status": "FYI"},
+    "email_rule_patterns": {"pattern_type": "FROM", "value": "a@b.test"},
+    "email_contacts": {"email": "a@b.test"},
+    "pm_tasks": {"title": "From mail", "created_by": "me@stub.test",
+                 "source": "email"},
+}
+
+_FILL = {"uuid": "gen_random_uuid()", "text": "'x'", "character varying": "'x'",
+         "integer": "1", "bigint": "1", "smallint": "1", "boolean": "false",
+         "jsonb": "'{}'::jsonb", "json": "'{}'::json", "date": "current_date",
+         "timestamp with time zone": "now()",
+         "timestamp without time zone": "now()", "ARRAY": "'{}'"}
+
+
+def _insert_min(conn, table: str, given: dict[str, Any]) -> None:
+    """Insert one row in *table* with *given*, and a plain value for each
+    other NOT NULL column with no default. It runs with the replica role, so
+    no foreign key and no trigger fires: the test needs only the link."""
+    from sqlalchemy import text
+
+    cols = conn.execute(text(
+        "SELECT column_name, data_type FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = :t "
+        "AND is_nullable = 'NO' AND column_default IS NULL "
+        "AND is_generated = 'NEVER'"), {"t": table}).fetchall()
+    names, values, params = [], [], {}
+    for i, (col, val) in enumerate(given.items()):
+        names.append(col)
+        values.append(f":g{i}")
+        params[f"g{i}"] = val
+    for col, typ in cols:
+        if col not in given:
+            names.append(col)
+            values.append(_FILL.get(typ, "'x'"))
+    conn.execute(text("SET LOCAL session_replication_role = replica"))
+    conn.execute(text(
+        f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join(values)})"),
+        params)
+
+
+@_DB_GATE
+@pytest.mark.parametrize("link", [*_SOFT_LINKS, ("pm_tasks", "origin")])
+def test_a_soft_link_keeps_its_stub(private_db, link):
+    """Verifier P2: a link with no foreign key keeps the stub. An unlinked
+    stub of the same tenant goes, so the file did run."""
+    import json
+
+    from sqlalchemy import text
+
+    db = private_db
+    t = _tenant(db)
+    linked, free = _pid(), _pid()
+    _add_row(db, t, linked)
+    stub_id = _stub(db, t, _ews(linked))
+    _add_row(db, t, free)
+    _stub(db, t, _ews(free))
+    table, col = link
+    given = dict(_LINK_FIXED.get(table, {}))
+    if table == "pm_tasks":
+        given[col] = json.dumps({"kind": "email", "email_id": stub_id})
+    else:
+        given[col] = stub_id
+    with db.engine.begin() as conn:
+        names = {r[0] for r in conn.execute(text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = :t"), {"t": table})}
+        if "organization_id" in names:
+            given["organization_id"] = t.org
+        if "account_id" in names:
+            given["account_id"] = t.account
+        if table == "calendar_entries":
+            given.update(starts_at=datetime(2026, 12, 1, 9, tzinfo=UTC),
+                         ends_at=datetime(2026, 12, 1, 10, tzinfo=UTC))
+        if table == "pm_tasks":
+            given = {k: v for k, v in given.items() if k != col}
+            _insert_min(conn, table, given)
+            conn.execute(text(
+                "UPDATE pm_tasks SET origin = CAST(:o AS jsonb) "
+                "WHERE organization_id = CAST(:org AS uuid)"),
+                {"o": json.dumps({"kind": "email", "email_id": stub_id}),
+                 "org": t.org})
+        else:
+            _insert_min(conn, table, given)
+
+    _run_migration(db)
+
+    ids = _ids(db, t)
+    assert f"{_ews(linked)}@inbox" in ids
+    assert f"{_ews(free)}@inbox" not in ids
 
 
 @_DB_GATE

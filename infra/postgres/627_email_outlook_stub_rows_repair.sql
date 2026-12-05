@@ -18,8 +18,11 @@
 --      `provider_message_id` is translate(id, '/+', '-_'), and that has a
 --      `received_at`;
 --   9. no row points at it: no foreign key that references
---      `email_messages(id)`, and no `email_contacts.source_message_id` or
---      `email_thread_status.last_message_id`.
+--      `email_messages(id)`, and none of the six links with no foreign key
+--      that the DO block lists (contacts, Reply Zero, rule patterns,
+--      calendar invites, the send log, and `pm_tasks.origin->>'email_id'`).
+--      Each of those tables has a tenant-only policy, so the bound pass sees
+--      each link of its tenant.
 --
 -- Why: the Outlook sync stored a Graph item with no receivedDateTime and no
 --   internetMessageId as a row with no date. The list sorts `received_at
@@ -33,11 +36,15 @@
 --   5254 sorts it last. The NOTICE counts the kept rows, so the owner can
 --   decide later.
 --
--- R6, the order of a deploy: this file runs BEFORE the new code starts. The
---   old sync can still write a stub in the short gap. Each deploy runs every
---   migration again, so the next deploy deletes such a stub. A stub of the gap
---   does no harm before then: it is the same kind of row that this file
---   deletes now. The new code writes none.
+-- R6, the order of a deploy: this file runs BEFORE the new code starts, and
+--   `scripts/apply_migrations.sh` applies it ONCE (the ledger skips a file
+--   that it recorded with the same checksum). So the old sync can still write
+--   a stub in the gap before the restart, and no later deploy deletes it. The
+--   new code never deletes such a stub either: it only refuses to add one.
+--   What the gap leaves: at most the stubs of one or two old sync cycles. They
+--   show the same harm as before (first in the list, a 400 on load). To clear
+--   them, an operator runs this file once more by hand after the restart, for
+--   example `psql -f` on the box. The file is idempotent, so that is safe.
 --
 -- Idempotent: a second run finds no row that meets every condition, and it
 --   deletes nothing. Expand only: no column and no constraint changes.
@@ -63,6 +70,8 @@ DECLARE
     org uuid;
     links text := '';
     fk record;
+    soft record;
+    col_type text;
     stub text;
     del text;
     kept text;
@@ -85,18 +94,42 @@ BEGIN
             ' AND NOT EXISTS (SELECT 1 FROM %I l WHERE l.%I = m.id)',
             fk.tab, fk.col);
     END LOOP;
-    -- Two links with no foreign key.
+    -- The links with no foreign key. Each holds OUR id (email_messages.id),
+    -- never the provider id. A table or a column that is absent is skipped.
+    --   email_contacts.source_message_id  UUID  (119, the signature source)
+    --   email_thread_status.last_message_id UUID (27, Reply Zero)
+    --   email_rule_patterns.message_id    UUID  (31, a learned pattern)
+    --   calendar_entries.mail_message_id  UUID  (603, the mail of an invite)
+    --   email_send_log.draft_id           UUID  (296, the sent draft)
+    --   pm_tasks.origin->>'email_id'      text  (211, capture_email.py writes
+    --                                            str(email.id))
+    FOR soft IN
+        SELECT * FROM (VALUES
+            ('email_contacts', 'source_message_id'),
+            ('email_thread_status', 'last_message_id'),
+            ('email_rule_patterns', 'message_id'),
+            ('calendar_entries', 'mail_message_id'),
+            ('email_send_log', 'draft_id')) v(tab, col)
+    LOOP
+        SELECT data_type INTO col_type FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = soft.tab AND column_name = soft.col;
+        IF col_type = 'uuid' THEN
+            links := links || format(
+                ' AND NOT EXISTS (SELECT 1 FROM %I l WHERE l.%I = m.id)',
+                soft.tab, soft.col);
+        ELSIF col_type IS NOT NULL THEN
+            links := links || format(
+                ' AND NOT EXISTS (SELECT 1 FROM %I l WHERE l.%I::text = m.id::text)',
+                soft.tab, soft.col);
+        END IF;
+    END LOOP;
     IF EXISTS (SELECT 1 FROM information_schema.columns
-                WHERE table_name = 'email_contacts'
-                  AND column_name = 'source_message_id') THEN
-        links := links || ' AND NOT EXISTS (SELECT 1 FROM email_contacts l'
-                       || ' WHERE l.source_message_id::text = m.id::text)';
-    END IF;
-    IF EXISTS (SELECT 1 FROM information_schema.columns
-                WHERE table_name = 'email_thread_status'
-                  AND column_name = 'last_message_id') THEN
-        links := links || ' AND NOT EXISTS (SELECT 1 FROM email_thread_status l'
-                       || ' WHERE l.last_message_id::text = m.id::text)';
+                WHERE table_schema = 'public' AND table_name = 'pm_tasks'
+                  AND column_name = 'origin' AND data_type = 'jsonb') THEN
+        links := links || ' AND NOT EXISTS (SELECT 1 FROM pm_tasks l'
+                       || ' WHERE l.origin IS NOT NULL'
+                       || ' AND l.origin->>''email_id'' = m.id::text)';
     END IF;
 
     -- Conditions 1 to 7.

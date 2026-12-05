@@ -1085,9 +1085,18 @@ async def _seed_and_store(
     return seeded
 
 
+def _storable(messages: list[Any]) -> list[Any]:
+    """The messages that may add a row: each one that is not ``update_only``
+    (task 5248). A refused stub counts as no mail, and it never moves the
+    import mark."""
+    return [m for m in messages if not getattr(m, "update_only", False)]
+
+
 def _oldest_received(messages: list[Any]) -> datetime | None:
-    """The oldest ``received_at`` among *messages*, or None with no date."""
-    dated = [m.received_at for m in messages if m.received_at is not None]
+    """The oldest ``received_at`` among *messages*, or None with no date. A
+    refused stub does not count (task 5248)."""
+    dated = [m.received_at for m in _storable(messages)
+             if m.received_at is not None]
     return min(dated) if dated else None
 
 
@@ -1334,12 +1343,12 @@ async def _run_import(
                     reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False),
                     mark_invites=mail_invites.wanted(org))
                 if progress:
-                    count += len(kept)
+                    count += len(_storable(kept))
                     await db.execute(_IMPORT_BATCH, {
                         "id": account_id, "reached": _oldest_received(kept),
                         "count": count})
                 stored = await meter.after_write(db, pids)
-            tally["written"] += len(kept)
+            tally["written"] += len(_storable(kept))
             if snapshot is not None:
                 snapshot.extend((m.provider_message_id, m.folder, m.received_at)
                                 for m in kept)
@@ -1991,7 +2000,7 @@ async def _sync_cycle(
                 learn_labels=learn_labels,
                 reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False),
                 mark_invites=mail_invites.wanted(org))
-        persisted_count = imported + len(sync_result.messages)
+        persisted_count = imported + len(_storable(sync_result.messages))
         changed_count = imported + changed
 
         # Revive label-learning on the scheduler path (email item 2.1): the
