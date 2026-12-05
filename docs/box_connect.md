@@ -104,7 +104,9 @@ The script does these steps:
 - `claude mcp get` does not show a `headersHelper`. So the script reads the entry from `.claude.json`. The entry must name the helper and hold no `headers`. Then the script runs the helper once, and discards what it prints.
 - Then it runs `claude mcp list` in the same folder, and shows the result. Each command has 60 seconds. `claude` gets no `METORITE_BOX_TOKEN` in its environment.
 
-The script never shows the token. If a user-scope `metorite` entry exists, the script refuses and writes nothing. It also refuses for a local-scope entry of the project folder, because that entry wins over the user entry. To replace the entry, add `--replace`.
+The script never shows the token. Each message of the script goes through one mask, `redact`, which uses builtins only. So a token that you give by mistake as the value of `--url`, `--project`, `--home` or `--config-dir` shows as `mbt_[redacted]`. A path made from that value shows the same way (task 4832).
+
+If a user-scope `metorite` entry exists, the script refuses and writes nothing. It also refuses for a local-scope entry of the project folder, because that entry wins over the user entry. To replace the entry, add `--replace`.
 
 For an old entry, the script shows the type, the address and the kind of header, and never a header value. A token in the address shows as `mbt_[redacted]`. The new write can fail after the script removed the old entry. Then the script shows the old address and the kind of header again, so that you can restore the entry.
 

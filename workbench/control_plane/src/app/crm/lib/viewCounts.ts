@@ -40,9 +40,9 @@ import {
 } from "./savedViews";
 import type { DealPipeline, EntitySlug } from "./types";
 import {
-  hasLinked,
   isBoardView,
   isEntity,
+  listOnly,
   parseView,
   serializeView,
   type CrmView,
@@ -190,8 +190,9 @@ export function countTargets(input: CountTargetsInput): CountTarget[] {
   if (!onScreen) return [];
   // CRM-UI-4: a related list (the address names a record) is not the list that
   // a chip counts, and no chip is the list on screen. So no chip shows a number
-  // until the member removes the relation chip.
-  if (hasLinked(view)) return [];
+  // until the member removes the relation chip. The deal filters of a CRM
+  // Home link (AH-5) are the same: no view holds them.
+  if (listOnly(view)) return [];
   const target = (id: string | null, request: CountRequest): CountTarget => ({
     id,
     key: countKey(memberScope, request),

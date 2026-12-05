@@ -1089,7 +1089,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **B1b-3** | 🔨 BUILT (2026-11-15, task 3280) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-3.md) |
 | **B1b-4** | 🔨 BUILT (2026-11-15, task 3374) | STD | UI D145 | [row](ai_studio_rows/B1b-4.md) |
 | **B1b-5** | 🔨 BUILT (2026-12-04, task 3380) | STD | AGENT-SAFE | [row](ai_studio_rows/B1b-5.md) |
-| **B1b-6** | open (task 4269, S1-S2 built) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-6.md) |
+| **B1b-6** | open (task 4269, S1-S3 built) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-6.md) |
 | **B2a** | 🔨 BUILT, dark (2026-11-01) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2a.md) |
 | **B2b-1** | 🔨 BUILT, dark (2026-11-02) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-1.md) |
 | **B2b-2** | 🔨 BUILT, dark (2026-11-11) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-2.md) |
@@ -1519,7 +1519,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
-| **L1** | 🔨 L1a and L1b BUILT, dark. L1c and L1d open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1** | 🔨 L1a, L1b and L1c BUILT, dark. L1d open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
 | **L4** | 🔨 L4a, L4b, L4c-1, L4d-1 BUILT, dark (4784, 4882, 4883, 4884). L4b-2, L4c-2, L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
@@ -1536,7 +1536,7 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 |---|---|---|---|---|
 | **CE-1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-1.md) |
 | **CE-3** | 🔨 CE-3a, 3b-1, 3b-2 BUILT, dark. CE-3c BUILT, its case rule live (tasks 4957, 4958, 5020, 5021) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
-| **CE-4** | split into CE-4a to CE-4e (tasks 5044 to 5048), CE-4d waits on an owner decision | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
+| **CE-4** | split into CE-4a to CE-4e (5044 to 5048), CE-4a to CE-4c built dark, CE-4d waits on the owner | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
 | **CE-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-5.md) |
 | **CE-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-6.md) |
 | **CE-7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-7.md) |

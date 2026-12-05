@@ -409,6 +409,8 @@ class TestTheNumbers:
         n = body["numbers"]
         assert body["month_start"] == MONTH_START.isoformat()
         assert body["today"] == TODAY.isoformat()
+        # AH-5: the Won link sends `closed_to` = today in the CRM zone.
+        assert body["crm_today"] == TODAY.isoformat()
         closing = n["closing_this_month"]
         # Pump order closes at the month end. The lost deal is closed.
         assert (closing["count"], closing["currency"], closing["amount"], closing["others"]) \
@@ -430,8 +432,9 @@ class TestTheNumbers:
 
         assert await total("/crm/deals", state="open", close_from=MONTH_START.isoformat(),
                            close_to=MONTH_END.isoformat()) == n["closing_this_month"]["count"]
-        assert await total("/crm/deals", state="won", closed_from=MONTH_START.isoformat(),
-                           closed_to=TODAY.isoformat()) == n["won_this_month"]["count"]
+        # The range of the Won link of the page: `month_start` to `crm_today`.
+        assert await total("/crm/deals", state="won", closed_from=body["month_start"],
+                           closed_to=body["crm_today"]) == n["won_this_month"]["count"]
         assert await total("/crm/leads") == places["leads"] == 3
         assert await total("/crm/contacts") == places["contacts"] == 4
         assert await total("/crm/organizations") == places["companies"] == 1

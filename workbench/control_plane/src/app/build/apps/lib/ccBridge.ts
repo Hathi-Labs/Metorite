@@ -380,6 +380,12 @@ export function buildAppSrcDoc(
  * code has no callable that posts `nav.open`. A click that screen code makes
  * (`a.click()` or `dispatchEvent`) is not trusted, so the listener stops it and
  * posts nothing. Only a click of the viewer on a link moves the viewer.
+ *
+ * STU-L1c D2: `window.cc.door` holds `read` and `run`, and no other method.
+ * `run(action, args)` posts `door.run` with those two values only. The parent adds
+ * `ask=1` and draws a card (D4), so the frame cannot name a `request_id`, a view or
+ * a query key. A `door.run` waits for at most `runSeconds` (300 s plus two calls), and
+ * each other call for `call_seconds` (D5, audit H3, fix round P2).
  */
 const SCREEN_SDK = `
 <script>
@@ -397,6 +403,7 @@ const SCREEN_SDK = `
     var MODE = "screen";
     var NONCE = __NONCE__;
     var TIMEOUT_MS = __TIMEOUT__;
+    var APPROVAL_MS = __APPROVAL_TIMEOUT__;
     var seq = 0;
     var pending = Object.create(null);
     function fail(code, message, reason) {
@@ -405,13 +412,13 @@ const SCREEN_SDK = `
       if (reason) e.reason = String(reason);
       return e;
     }
-    function call(method, args) {
+    function call(method, args, ms) {
       return new Promise(function (resolve, reject) {
         var id = "cc-screen-" + (++seq) + "-" + Date.now();
         var timer = setTimeout(function () {
           delete pending[id];
           reject(fail("timeout", __TIMEOUT_TEXT__));
-        }, TIMEOUT_MS);
+        }, ms || TIMEOUT_MS);
         pending[id] = { resolve: resolve, reject: reject, timer: timer };
         try {
           send({ __ccsdk: true, id: id, method: method, args: args || [], slug: SLUG, mode: MODE, nonce: NONCE }, "*");
@@ -487,7 +494,10 @@ const SCREEN_SDK = `
       call("nav.open", [href]).catch(function () {});
     }, true);
     window.cc = Object.freeze({
-      door: Object.freeze({ read: function (source) { return call("door.read", [source]); } })
+      door: Object.freeze({
+        read: function (source) { return call("door.read", [source]); },
+        run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }
+      })
     });
   })();
 </script>`;
@@ -507,6 +517,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
   return SCREEN_SDK.replace("__SLUG__", () => safeScriptJson(opts.slug))
     .replace("__NONCE__", () => safeScriptJson(opts.nonce))
     .replace("__TIMEOUT__", () => String(SCREEN_CALL_LIMITS.call_seconds * 1000))
+    .replace("__APPROVAL_TIMEOUT__", () => String(runSeconds(SCREEN_CALL_LIMITS) * 1000))
     .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS))
     .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout));
 }
@@ -631,11 +642,27 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   output_bytes: STUDIO_LIMITS.browser.output_bytes,
   calls_per_second: STUDIO_LIMITS.browser.door_calls_per_second,
   call_seconds: 30,
+  /**
+   * STU-L1c D5. A `door.run` waits for the decision of the member for at most 300 s. Then the
+   * screen gets `timeout`, and the cell declines the request (audit H1).
+   */
+  approval_seconds: 300,
+  /** STU-L1c D5. A frame opens at most 5 requests for each mount. The sixth `door.run` gets `runtime_busy`. */
+  asks_per_mount: 5,
   /** At most 2 reads at once for each frame. The gateway allows 3 for each org (`READERS_PER_ORG`). */
   reads_at_once: 2,
   /** At most 8 reads wait for a slot. The next one gets `runtime_busy` at once. */
   reads_waiting: 8,
 });
+
+/**
+ * STU-L1c fix round P2. The limit of one `door.run` in the SDK and the dispatcher: the 300 s wait
+ * for the member, plus the approve and the spend (one call each). The ask handler ends an ask that
+ * is not committed at `approval_seconds`. So this limit never cuts a spend that runs after Approve.
+ */
+export function runSeconds(lim: { approval_seconds: number; call_seconds: number }): number {
+  return lim.approval_seconds + 2 * lim.call_seconds;
+}
 
 /** The bytes of the JSON of `value`, in UTF-8. */
 export function jsonBytes(value: unknown): number {
@@ -751,9 +778,37 @@ function readSource(raw: unknown): StudioSource {
   return args === undefined ? { action } : { action, args: args as Record<string, unknown> };
 }
 
+/** STU-L1c D2. The action and the args of one `door.run`. The frame names nothing else. */
+function runArgs(raw: unknown[]): { action: string; args: Record<string, unknown> } {
+  const [action, args] = raw;
+  if (raw.length > 2 || typeof action !== "string" || !action || action.length > 200) {
+    throw new BridgeCallError("door_refused", "A change names an action and its args.");
+  }
+  if (args !== undefined && (args === null || typeof args !== "object" || Array.isArray(args))) {
+    throw new BridgeCallError("door_refused", "The args of a change are an object.");
+  }
+  return { action, args: (args ?? {}) as Record<string, unknown> };
+}
+
+/**
+ * STU-L1c D4 to D6a. The ask handler of a screen cell. It asks the door for a card, waits for the
+ * member, spends the request on Approve and resolves with the answer of the spend. It throws a
+ * {@link BridgeCallError} for each refusal. When `gone` aborts (the 300 s end, or the frame went),
+ * it removes the card, spends nothing, declines the request and rejects with `gone.reason`.
+ */
+export type ScreenAskHandler = (action: string, args: Record<string, unknown>, gone: AbortSignal) => Promise<unknown>;
+
+/** STU-L1c D6a. The reason of a `door.run` in a host with no ask handler. */
+export const NO_ASK_REASON = "This screen cannot ask for a change here.";
+
 export interface ScreenDispatcherOptions {
   /** The door of the viewer: `createRealDoor` on a page of an app, `makeSampleDoor` in a preview. */
   door: StudioDataDoor;
+  /**
+   * STU-L1c D6a. The ask handler of the cell. With none, `door.run` gets `door_refused` and opens no
+   * request. Only `CodeScreenCell` passes one.
+   */
+  ask?: ScreenAskHandler;
   /** Opens an in-app href in the parent, such as `router.push`. */
   navigate: (href: string) => void;
   /** For a test. Default: `Date.now`. */
@@ -771,7 +826,11 @@ export type ScreenDispatcher = BridgeDispatcher & {
 
 /**
  * The dispatcher of one screen frame (L1a D4). The methods table holds
- * `door.read` and `nav.open` only. Each call passes the limits of §19.10:
+ * `door.read`, `door.run` (STU-L1c D2) and `nav.open` only. A `door.run` goes to
+ * the ask handler of the cell, never to `door.run` of the door, so no screen write
+ * is direct. One ask runs at a time, at most `asks_per_mount` run for the frame, and
+ * each waits at most `runSeconds` (D5). The ask handler holds the 300 s wait itself. `dispose` aborts an open ask, and the
+ * handler then declines its request (D6). Each call passes the limits of §19.10:
  * 20 calls a second, arguments at most 1 MiB, an answer at most 4 MiB, 30 s,
  * and at most 2 reads at once. At most 8 reads wait, and a read that times out
  * leaves the queue and never runs (P1-2). Each refusal is a
@@ -791,6 +850,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   const reads = readQueue(lim.reads_at_once, lim.reads_waiting);
   const live = new Set<AbortController>();
   let disposed = false;
+  // STU-L1c D5. One open ask at a time, and at most `asks_per_mount` for this frame.
+  let asking = false;
+  let asks = 0;
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
@@ -806,6 +868,22 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
         if (jsonBytes(rows) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
         return rows;
       }, gone);
+    },
+    "door.run": async (args, gone) => {
+      const { action, args: body } = runArgs(args);
+      const ask = opts.ask;
+      if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
+      if (asking || asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
+      asking = true;
+      asks += 1;
+      try {
+        const out = await ask(action, body, gone);
+        if (gone.aborted) throw gone.reason;
+        if (jsonBytes(out) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
+        return out;
+      } finally {
+        asking = false;
+      }
     },
     "nav.open": async (args) => {
       const href = args[0];
@@ -825,12 +903,14 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     const gone = new AbortController();
     live.add(gone);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit.
+    const seconds = call.method === "door.run" ? runSeconds(lim) : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");
         gone.abort(err);
         reject(err);
-      }, lim.call_seconds * 1000);
+      }, seconds * 1000);
     });
     try {
       return await Promise.race([method(call.args, gone.signal), late]);
