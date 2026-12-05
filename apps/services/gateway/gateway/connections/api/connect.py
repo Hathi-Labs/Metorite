@@ -8,7 +8,7 @@ Books) and §2.11 (the connect flow). The routes are in
   CRM's Zoho client asks for them in the consent request. Zoho takes the
   scopes of each request, so the client needs no new registration
   (``docs/ZOHO_OAUTH_SETUP.md`` section 1). Zoho refuses a whole consent for
-  one unknown scope. The first real consent, an owner act, confirms the names.
+  one unknown scope, so each name is copied from Zoho's OAuth page.
 * **The state.** A Books state is signed with :data:`STATE_PURPOSE`, and it
   carries the public mark :data:`STATE_MARK` before the signed text. The one
   registered Zoho redirect URI is the CRM's. The BFF callback reads the mark
@@ -65,8 +65,10 @@ STATE_MARK = "zb."
 #: The Books read scopes (§2.10): the READ scope of each of the 15 modules
 #: that Zoho's OAuth page lists (https://www.zoho.com/books/api/v3/oauth/,
 #: read on 2026-12-05). ``settings`` reads the organizations. One consent
-#: asks for all of them, so a new read op of the template needs no second
-#: consent (API-10b, task 5217). Zoho refuses a whole consent for one unknown
+#: asks for all of them (API-10b, task 5217). A token then holds the scope of
+#: each later read op. A new op still changes ``ops_hash``, so each connected
+#: org answers ``operations_changed`` until an admin connects again, until
+#: API-10c (task 5219) changes that rule. Zoho refuses a whole consent for one unknown
 #: scope, so each name is copied from that page, and
 #: ``test_each_op_has_its_scope`` maps each op of the template to one of them.
 #: Reads only: a write scope waits for API-9 (D-API-4).
