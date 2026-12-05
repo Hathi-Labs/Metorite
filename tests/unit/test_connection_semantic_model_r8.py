@@ -662,7 +662,7 @@ async def test_11_a_profiler_draft_saves_through_the_writer(db, monkeypatch) -> 
         async with tenant_session(db.org_a) as s:
             await mcp_approvals.upsert(
                 s, server=name, tool="vouchers", member="admin@example.test",
-                text_hash=mcp_actions.tool_text_hash(mcp_tools.clean_tools([tool]).tools[0]))
+                text_hash=mcp_actions.tool_text_hash_v2(mcp_tools.clean_tools([tool]).tools[0]))
         out = await profiler.profile(db.org_a, cid, lister=_lister, caller=_caller)
     assert out.outcome == profiler.SAVED, out
     assert out.version == 1 and out.calls == 1
@@ -774,7 +774,7 @@ async def test_12_a_profiler_draft_with_ai_items_saves_through_the_writer(
         async with tenant_session(db.org_a) as s:
             await mcp_approvals.upsert(
                 s, server=name, tool="vouchers", member="admin@example.test",
-                text_hash=mcp_actions.tool_text_hash(mcp_tools.clean_tools([tool]).tools[0]))
+                text_hash=mcp_actions.tool_text_hash_v2(mcp_tools.clean_tools([tool]).tools[0]))
         out = await profiler.profile(db.org_a, cid, lister=_lister, caller=_caller)
     assert out.outcome == profiler.SAVED, out
     assert out.decide == "done" and out.requests == 1 and len(calls) == 1

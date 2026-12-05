@@ -46,6 +46,7 @@ M16 come from the second review (P1, P2-a and P2-b).
   server. 3 tests go red, among them ``test_a_get_never_calls_a_server[False]``.
 * M3 (c). ``mcp_tools._description``: no ``strip_hidden``. 3 tests go red:
   both hostile cases and ``test_a_cut_never_leaves_a_hidden_joiner``.
+  B1b-6 S2 moved the clean to ``mcp_actions.approve_text``.
 * M4 (d). ``mcp_actions.unique_tools``: keep the first item. 3 tests go red,
   among them ``test_a_duplicate_name_takes_the_stricter_class[read_first]``.
 * M5 (P2-1). ``_sdk_list``: call ``mcp_client`` with no budget. 5 tests go
@@ -262,7 +263,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         w.approval_reads.append(org)
         if not w.approve_all:
             return {}
-        return {(s.name, t["name"]): mcp_actions.tool_text_hash(t)
+        return {(s.name, t["name"]): mcp_actions.tool_text_hash_v2(t)
                 for s in w.servers.get(org, [])
                 for t in mcp_tools.clean_tools(w.tools.get(s.url, [])).tools}
 
@@ -340,9 +341,9 @@ def test_one_refresh_makes_one_call_and_fills_the_cache(world) -> None:
     # B1b-3 review: each tool with its text hash, and no description.
     assert items == [
         {"tool": "get_issue", "changed": False,
-         "text_hash": mcp_actions.tool_text_hash(_tool("get_issue", READ))},
+         "text_hash": mcp_actions.tool_text_hash_v2(_tool("get_issue", READ))},
         {"tool": "create_issue", "changed": False,
-         "text_hash": mcp_actions.tool_text_hash(_tool("create_issue", WRITE))}]
+         "text_hash": mcp_actions.tool_text_hash_v2(_tool("create_issue", WRITE))}]
     assert world.calls == [("github", f"https://{HOST}/{ORG_A}/github")]
     body = _get(world).json()
     assert _mcp(body) == [("mcp:github.get_issue", "A"), ("mcp:github.create_issue", "B")]
@@ -718,12 +719,14 @@ def test_a_hostile_description_never_reaches_the_cache_or_a_row(world, hostile) 
 
 
 def test_a_cut_never_leaves_a_hidden_joiner() -> None:
-    text = "a" * (mcp_tools.DESCRIPTION_CHARS - 1) + "‍b"
+    """B1b-6 S2: the cache cuts at the approve cap, and flags the cut."""
+    text = "a" * (mcp_actions.APPROVE_DESCRIPTION_MAX - 1) + "‍b"
     listed = mcp_tools.clean_tools([_tool("t", READ, text)])
     from acb_skills.hidden_text import find_hidden
 
     assert find_hidden(listed.tools[0]["description"]) == []
-    assert len(listed.tools[0]["description"]) <= mcp_tools.DESCRIPTION_CHARS
+    assert len(listed.tools[0]["description"]) <= mcp_actions.APPROVE_DESCRIPTION_MAX
+    assert listed.tools[0]["description_too_large"] is True
 
 
 def test_a_list_of_10000_tools_keeps_200(world) -> None:
@@ -734,7 +737,8 @@ def test_a_list_of_10000_tools_keeps_200(world) -> None:
     assert got == {"server": "github", "ok": True, "tools": 200, "truncated": True}
     value = json.loads(world.raw.data[world.raw.tools_key(ORG_A, "github")])
     assert len(value["tools"]) == 200 and value["truncated"] is True
-    assert all(len(t["description"]) == mcp_tools.DESCRIPTION_CHARS for t in value["tools"])
+    # B1b-6 S2: the cache keeps the whole clean text under the approve cap.
+    assert all(len(t["description"]) == 5000 for t in value["tools"])
     assert len(_mcp(_get(world).json())) == 200
 
 
@@ -749,7 +753,7 @@ def test_an_sdk_annotation_object_gives_the_class_of_a_mapping() -> None:
     listed = mcp_tools.clean_tools([sdk, plain, junk])
     assert [t["annotations"] for t in listed.tools] == [
         {"readOnlyHint": True}, {"readOnlyHint": True, "destructiveHint": True}, None]
-    approved = {("github", t["name"]): mcp_actions.tool_text_hash(t) for t in listed.tools}
+    approved = {("github", t["name"]): mcp_actions.tool_text_hash_v2(t) for t in listed.tools}
     rows = mcp_actions.mcp_rows([_server("github", ORG_A)], {"github": listed.tools},
                                 approved=approved)
     assert [(r["mcp_tool"], r["class"]) for r in rows] == [
@@ -786,11 +790,15 @@ def test_a_name_that_the_grammar_refuses_is_left_out(world, bad: Any) -> None:
         "mcp:github.ok_one", f"mcp:github.{'x' * 64}"]
 
 
-def test_a_cached_tool_holds_three_fields_only() -> None:
-    item = {"name": "t", "description": "d", "annotations": READ,
-            "inputSchema": {"x": 1}, "url": f"https://{HOST}", "headers": {"A": SECRET}}
+def test_a_cached_tool_holds_the_text_fields_only() -> None:
+    """B1b-6 S2: the title and the two schemas join the name, the description
+    and the hints. Nothing of the server joins them."""
+    item = {"name": "t", "title": "T", "description": "d", "annotations": READ,
+            "inputSchema": {"x": 1}, "outputSchema": {"y": [2]},
+            "url": f"https://{HOST}", "headers": {"A": SECRET}}
     assert mcp_tools.clean_tools([item]).tools == [
-        {"name": "t", "description": "d", "annotations": READ}]
+        {"name": "t", "title": "T", "description": "d", "annotations": READ,
+         "inputSchema": {"x": 1}, "outputSchema": {"y": [2]}}]
 
 
 def test_a_damaged_cache_value_reads_as_cold(world) -> None:
