@@ -666,7 +666,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   const drawView = probeEmpty
     ? (id: string) => {
       const node = renderView(id);
-      return node == null || node === false ? node : <div data-probe-view={id} className="contents">{node}</div>;
+      return node == null ? node : <div data-probe-view={id} className="contents">{node}</div>;
     }
     : renderView;
 
