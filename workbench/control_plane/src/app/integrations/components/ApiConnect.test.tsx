@@ -54,11 +54,10 @@ describe("the row of a T1 API", () => {
     expect(out).not.toContain("Connected");
   });
 
-  it("says that the chat cannot read Zoho Books yet (P1-B: chat_reads is false)", () => {
+  it("says no later-release line for Zoho Books, which the chat reads since 2026-12-05 (task 5230)", () => {
     const out = html(createElement(ApiConnectorRow, { connector: books, state: "not_connected", onConnect: noop }));
-    expect(out).toContain("data-chat-later");
-    expect(out).toContain("The chat cannot read Zoho Books yet. That comes in a later release.");
-    expect(out).not.toMatch(/in the chat\./);
+    expect(out).not.toContain("data-chat-later");
+    expect(out).not.toContain("cannot read Zoho Books");
   });
 
   it("shows Connected only for the connected row, with Reconnect", () => {
