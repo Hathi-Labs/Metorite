@@ -418,4 +418,12 @@ describe("the last switch of a machine row (FLEET-9b)", () => {
     expect(full.match(/<button/g)).toHaveLength(1);
     expect(out.slice(out.indexOf("data-machine-switch"))).not.toMatch(/<(div|p|a|button|input)[ >]/);
   });
+  it("dims the switch of an offline row, but not a failed one", () => {
+    const block = (state: string) => {
+      const out = switched({ state }, { offline: true });
+      return out.slice(out.indexOf("data-machine-switch"), out.indexOf(">", out.indexOf("data-machine-switch")));
+    };
+    expect(block("passed")).toContain("opacity-60");
+    expect(block("failed")).not.toContain("opacity-60");
+  });
 });

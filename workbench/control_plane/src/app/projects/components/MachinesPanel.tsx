@@ -220,7 +220,9 @@ function MachineRow({
           <LastSwitchBlock
             last={machine.last_switch}
             nowMs={nowMs}
-            muted={off}
+            // As the limit badges (LIMIT-1c), a failed switch is not dimmed:
+            // it can be the reason that the machine is offline.
+            muted={off && machine.last_switch.state !== "failed"}
           />
         ) : null}
       </Button>
