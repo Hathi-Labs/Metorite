@@ -226,10 +226,14 @@ KIND_ORDER = {
     # first, and it is not a yielding kind: a broken app is the member's own work.
     "connection_broken": 7,
     "due_today": 8, "notification": 9,
-    "needs_reply": 10,
+    # CRM-FORMS S8 (crm_conversational.md "S8 build notes"): a lead, contact
+    # or deal that holds an open form task of the member. It comes after
+    # `notification` and before `needs_reply`, the newest first.
+    "form_record": 10,
+    "needs_reply": 11,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6): a reminder that Metorite
     # stopped checking is the last of the needs kinds.
-    "reminder_unconfirmed": 11}
+    "reminder_unconfirmed": 12}
 #: The kinds that take only the room the member's own rows leave inside the
 #: limit. An admin's approvals and connection asks must never push out their
 #: own work.
@@ -240,7 +244,7 @@ NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "reminder_due": False, "reminder_check": False,
                 "reminder_unconfirmed": False, "provider_alert": True,
                 "connection_ask": False, "timer_soon": False,
-                "connection_broken": False}
+                "connection_broken": False, "form_record": True}
 
 Item = dict[str, Any]
 Act = dict[str, Any]
@@ -1575,6 +1579,54 @@ async def _connection_breaks(user: UserContext) -> Found:
                  capped=len(items) > PER_APP or len(breaks) >= attention.OPEN_BREAKS_LIMIT)
 
 
+# ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────
+#
+# crm_conversational.md "S8 build notes", navigation_shell.md §7.2 amendment.
+# One row for each lead, contact or deal that holds an open form task of the
+# member. The CRM app's own read (`activities.my_form_records`) opens the one
+# tenant session, so this file writes no SQL (§5.2 rules 6 and 7). The row
+# clears when the member completes or deletes the task, so it has no read
+# state and no act. It gives no feed signal, so no My Day card holds it.
+#
+# The gate, in the order of the CRM router: `feature:crm` (the Provider), then
+# the forms flag (`CRM_FORMS_ORGS` with the CRM switch), then the access rule.
+# A closed flag and a 403 of the access rule each raise `SourceAbsent` BEFORE
+# any read, so the source reads `absent`, never `failed`, and sends no SQL.
+#
+# ⚠️ The title (the task subject) and the detail (the record name) hold
+# visitor text. The bell draws them as plain text, and the assistant's
+# `home_read` gives them to the model in one untrusted frame (FX-62).
+# Fences: `TestTheFormBell` in `tests/unit/test_shell_needs.py`, and
+# `TestTheFormBell` in `tests/unit/test_shell_needs_r8.py` (R8).
+
+FORM_KINDS = frozenset({"form_record"})
+
+
+async def _crm_forms(user: UserContext) -> Found:
+    from gateway.retrieval.sources import crm_href
+    from gateway.routes.crm import access, activities, flags
+
+    if not flags.forms_allowed(getattr(user, "organization_id", None)):
+        raise SourceAbsent("CRM_FORMS_ORGS or the CRM switch does not hold the org")
+    try:
+        await access.require_crm_access(user)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise SourceAbsent("the CRM access rule refuses the member") from None
+        raise
+    found = await activities.my_form_records(user, limit=PER_APP + 1)
+    items = [
+        _item(id=f"crm_forms:{row['record_kind']}:{row['record_id']}", app="crm",
+              kind="form_record", title=row.get("subject"), detail=row.get("label"),
+              href=crm_href(row["record_kind"], row["record_id"]), at=row.get("created_at"))
+        for row in found
+    ]
+    shown = _sort(items)[:PER_APP]
+    # The read asks for one row more than the cap, so more rows than the cap
+    # make the count a floor.
+    return Found(shown, len(shown), capped=len(items) > PER_APP)
+
+
 # Approvals runs LAST of the needs providers (the module note). Three of them
 # also carry a Handled read (MD-2c). Projects has none: a closed task is
 # My Tasks' row, and a read notification closed nothing.
@@ -1604,6 +1656,10 @@ register(Provider("studio", ("studio",), _studio_approvals, frozenset({"approval
 # `providers`. The gate is `feature:studio`, and the flags live inside
 # (SourceAbsent). It has no permission, because the person field names the member.
 register(Provider("studio_timers", ("studio",), _studio_timers, TIMER_KINDS, app="studio"))
+# CRM-FORMS S8: a new record from a web form registers right after
+# `studio_timers` and before `providers`, so approvals stays last. The gate is
+# `feature:crm`, and the forms flag and the access rule live inside (SourceAbsent).
+register(Provider("crm_forms", ("crm",), _crm_forms, FORM_KINDS, app="crm"))
 # AO-2: the AI vendor alerts of the operator org, for its admins only. It
 # registers before the reminders, so approvals stays last and the reminders
 # stay beside it. The gate is `feature:chat`: the alert says the chat fell

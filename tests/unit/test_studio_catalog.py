@@ -622,7 +622,7 @@ class TestTheChatToolSource:
         """With the flag on, ``catalog_rows`` holds each source, plus one row
         for each tool in scope, with no duplicate id. Mutation: leave
         ``_chat_tool_rows`` out of ``catalog_rows`` → red."""
-        async def _no_mcp(_may_use, _states=None):
+        async def _no_mcp(_may_use, _states=None, **_k):
             return [], False
 
         monkeypatch.setattr(actions, "_mcp_rows", _no_mcp)

@@ -57,6 +57,12 @@ version refuse each control character (Cc) and each format character (Cf),
 such as a bidi override, in the model (``agent_oauth.box_text_refused``) and
 in the CHECK ``agent_box_health_labels``.
 
+**Room for N (MCAP-4, ``agent_coordination.md`` §3.12.19).** Each row of the
+read holds ``room_for`` (an int or null) and ``room_limit`` (the limit that
+binds). ``acb_common.capacity_advice.machine_room`` computes both, once, on
+the server. No client copies the formula. Fence:
+``tests/unit/test_capacity_advice.py`` and ``test_agent_box_health_r8.py``.
+
 **The limits (LIMIT-1b, ``agent_coordination.md`` §3.12.20).** A report may
 hold ``limits``: the Claude capacity that the machine ran out of. Each item
 holds a kind, the time it started, the time it resets, a masked account and
@@ -103,6 +109,7 @@ from typing import Annotated, Any
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.brand import product_name
+from acb_common.capacity_advice import machine_of, machine_room
 from acb_common.db import current_tenant
 from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import tenant_session as _tenant_session
@@ -819,7 +826,8 @@ def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
     adds ``limits`` only while ``AGENT_LIMIT_ALERTS_ORGS`` holds the org
     (*limits_on*): the fresh open limits, or ``None`` for no fresh state. An
     empty list means no limit. Off, the key is absent, so a flag-off wire is
-    unchanged."""
+    unchanged. MCAP-4 adds ``room_for`` and ``room_limit``
+    (``capacity_advice.machine_room``), computed here once for each row."""
     out = {
         "connection_id": row.connection_id,
         "member_email": row.member_email,
@@ -848,6 +856,10 @@ def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
         # FLEET-9: the newest switch of this machine, or None.
         "last_switch": _last_switch(row),
     }
+    # MCAP-4: room for N more agents, from the ONE pure function.
+    room = machine_room(machine_of(out))
+    out["room_for"] = room.room_for
+    out["room_limit"] = room.room_limit
     if limits_on:
         out["limits"] = _limits_out(getattr(row, "limits", None))
     return out

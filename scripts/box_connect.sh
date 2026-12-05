@@ -23,6 +23,9 @@
 #      `claude mcp list` (timeout 60 s each), with no METORITE_BOX_TOKEN in
 #      their environment. The effective entry must be the user entry, and
 #      .claude.json must hold the helper and no Authorization header.
+#   7. It calls whoami once with BOX_WHOAMI_PY of the helper (BOX-ON-2), and
+#      ends with "Connected as <member> on <box name>". A failed call prints
+#      one plain line, and the exit code stays 0.
 #
 # Before step 1, when claude is missing and a terminal exists, the script asks
 # once whether to install Claude Code with the official installer
@@ -190,9 +193,11 @@ else
 fi
 TOKEN_RE=""
 REFUSED_BEARER=""
-# shellcheck source=/dev/null  # it only sets TOKEN_RE and REFUSED_BEARER, then returns.
+# BOX-ON-2. Empty first, so a variable of the caller never runs as the proof.
+BOX_WHOAMI_PY=""
+# shellcheck source=/dev/null  # it only sets TOKEN_RE, REFUSED_BEARER and BOX_WHOAMI_PY, then returns.
 . "$helper_src"
-if [ -z "$TOKEN_RE" ] || [ -z "$REFUSED_BEARER" ]; then die "$helper_src does not define TOKEN_RE and REFUSED_BEARER." 4; fi
+if [ -z "$TOKEN_RE" ] || [ -z "$REFUSED_BEARER" ] || [ -z "$BOX_WHOAMI_PY" ]; then die "$helper_src does not define TOKEN_RE, REFUSED_BEARER and BOX_WHOAMI_PY." 4; fi
 
 : "${HOME:?HOME is not set}"
 if ! [[ "$URL" =~ $PRINTABLE_RE ]] || [[ "$URL" == *[\"\\]* ]]; then
@@ -572,8 +577,31 @@ if [ "$list_rc" -eq 0 ] && [[ "$line" == *Connected* ]] && [[ "$line" != *Failed
   if [ "$claude_off_path" = 1 ]; then
     say "to run claude in a new shell, put ~/.local/bin on your PATH."
   fi
+  # BOX-ON-2 (task 4895). One whoami call names the member and the box. It
+  # is BOX_WHOAMI_PY of the helper, the proof of metorite_switch_org.sh: the
+  # helper runs in a child, and argv holds only paths. A failed call prints
+  # one plain line, and the box stays connected with exit 0.
+  who_rc=0
+  who="$(env -u "$BOX_TOKEN_VAR" timeout 90 python3 -I -c "$BOX_WHOAMI_PY" "$URL" "$helper_path" "$env_file" \
+    "$REFUSED_BEARER" "could not read the name of this box" box-connect </dev/null 2>&1)" || who_rc=$?
+  who="${who%%$'\n'*}"
+  who_email="" who_name=""
+  if [ "$who_rc" -eq 0 ]; then
+    IFS=$'\t' read -r who_email _ who_name <<<"$who" || true
+  elif [ -n "$who" ]; then
+    say "$who The box is connected. An agent on this box can call whoami to see its name."
+  else
+    say "could not read the name of this box. The box is connected. An agent on this box can call whoami to see its name."
+  fi
+  unset -v who
   # The last line. Step 5 of the Connect a box dialog reads it.
-  say "Connected. The Agents map shows this box under its name when its first agent starts work."
+  if [ -n "$who_email" ] && [ -n "$who_name" ]; then
+    say "Connected as $who_email on $who_name. The Agents map shows this box under its name when its first agent starts work."
+  elif [ -n "$who_email" ]; then
+    say "Connected as $who_email. The Agents map shows this box under its name when its first agent starts work."
+  else
+    say "Connected. The Agents map shows this box under its name when its first agent starts work."
+  fi
   exit 0
 fi
 if [[ "$line" == *"OAuth fallback is disabled"* || "$line" == *"rejected the configured Authorization header"* ]]; then

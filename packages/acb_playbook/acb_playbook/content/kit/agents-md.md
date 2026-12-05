@@ -1,6 +1,6 @@
 ---
 slug: kit/agents-md
-version: 4
+version: 5
 title: Kit: the AGENTS.md core
 summary: One neutral rule file for any agent client. It teaches the work protocol and points to the live text in the MCP.
 audience: both
@@ -8,7 +8,7 @@ audience: both
 
 # Rules for agents that work with Metorite
 
-kit_version: 3
+kit_version: 4
 
 Put this file in the root of a repository as `AGENTS.md`. Every client that reads `AGENTS.md` loads it.
 
@@ -68,7 +68,9 @@ A loop of links, a hidden slice or a gap shows in the answer in words. Report it
 
 ## Ask a person
 
-Call `ask_on_task` for each question. Name the member who must answer. State the choice and your advice.
+Call `ask_on_task` for each question. Name the decider in `for`: the member who must answer. State the choice and your advice.
+
+A question on an owner gate names an org owner in `for`. An owner gate is a merge approval, a flag flip, a deploy, production, secrets, money, or a member or role write. With For me on, a question with no `for` reaches only the task creator, the assignees and the member of the run in For me.
 
 Do not ask only in the terminal. A terminal question does not reach the person.
 
