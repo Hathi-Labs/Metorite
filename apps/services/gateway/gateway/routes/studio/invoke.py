@@ -1933,7 +1933,7 @@ class _Unmet:
 
 async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], action: str,
                             preview: bool = False, *, org: str | None,
-                            org_approved: bool = False) -> _Unmet | None:
+                            install: Any = None) -> _Unmet | None:
     """The first connection need of *manifest* that *member* does not meet now
     (WS-STU I1a, I9a), or None. A hit is the refusal :data:`NEEDS_CONNECTION`.
 
@@ -1943,9 +1943,12 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
     input. The rule is ``resolve.first_unmet_need``, the one rule of the
     resolve too. The met set comes from ``resolve.met_connections``: the org
     rows of the bound org and the member rows of *member*, never of another
-    member. *org_approved* is ``resolve.org_install_approved`` of the install
-    that runs, and False for a draft or a preview, so an ``org`` need fails
-    closed there. A manifest with no connection reads nothing, and a
+    member. *install* is the ``viewer.InstalledApp`` that runs, and None for
+    a draft or a preview, so an ``org`` need fails closed there. WS-STU
+    I9b-2: for an approved ORG install, ``resolve.install_org_approval``
+    reads the approved org accounts of its version, and the rule meets an
+    ``org`` need only with the org row that the approval pins. The resolve
+    reads the same rule. A manifest with no connection reads nothing, and a
     ``connections`` value of a wrong shape fails closed with no read. A
     *preview* of an object action stays open, so the IDE works while the
     member connects."""
@@ -1957,7 +1960,12 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
     if names is None:
         return _Unmet(None, None, "missing")
     met = await _resolve.met_connections(db, viewer=member)
-    unmet = _resolve.first_unmet_need(manifest, met, org_approved)
+    approval: Any = False
+    if install is not None:
+        approval = await _resolve.install_org_approval(
+            db, scope_kind=install.scope_kind, review_status=install.review_status,
+            app_id=str(install.id), version=install.version)
+    unmet = _resolve.first_unmet_need(manifest, met, approval)
     return None if unmet is None else _Unmet(*unmet)
 
 
@@ -2021,11 +2029,11 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     if package is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     # I9a: only an installed version of an ORG install, once approved, can meet
-    # an `org` need. The owner's draft and a preview cannot.
-    approved = isinstance(package, _viewer.InstalledApp) and _resolve.org_install_approved(
-        package.scope_kind, package.review_status)
+    # an `org` need, and I9b-2 only with the org account that an admin
+    # approved. The owner's draft and a preview cannot.
+    installed = package if isinstance(package, _viewer.InstalledApp) else None
     unmet = await _needs_connection(db, member, package.manifest, action, preview,
-                                    org=org or current_tenant(), org_approved=approved)
+                                    org=org or current_tenant(), install=installed)
     if unmet is not None:
         out.unmet = unmet
         out.refusal = NEEDS_CONNECTION
@@ -3130,9 +3138,7 @@ async def _run_as_session(db: Any, *, member: str, install_id: str, action: str,
         out.refusal = RUN_AS_LOST
         return
     out.version = app.version
-    unmet = await _needs_connection(
-        db, member, app.manifest, action, org=org,
-        org_approved=_resolve.org_install_approved(app.scope_kind, app.review_status))
+    unmet = await _needs_connection(db, member, app.manifest, action, org=org, install=app)
     if unmet is not None:
         # I1a: the connections of the run_as member, never of a caller.
         out.unmet = unmet

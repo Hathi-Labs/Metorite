@@ -3904,9 +3904,13 @@ RESET_TABLES: tuple[str, ...] = (
 #: the capture of the business, not of the old account. Its live door stays,
 #: so a start over never breaks a snippet on a site. A pipeline or stage that
 #: went reads as gone (FX-9), and a submission keeps its answers.
+#: CRM-FORMS S4 (task 1439): the consent records too. A consent is the record
+#: of what a person agreed to. Only an org purge, and later UX-7 (task 5017),
+#: removes one.
 RESET_KEEPS: tuple[str, ...] = (
     "crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
     "crm_business_rules", "crm_change_log", "crm_forms", "crm_form_submissions",
+    "crm_consents",
 )
 
 

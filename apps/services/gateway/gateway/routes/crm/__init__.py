@@ -175,6 +175,10 @@ is the ``create`` of the ``lead`` target.
 board lanes, the list builder and the My Day reads, so each number equals the
 page that it links to.
 
+``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
+wording, each version word for word. ``public_form.py`` is the one writer of
+``crm_consents``, and it only inserts.
+
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module

@@ -621,6 +621,43 @@ def test_a_stopped_r8_run_stops_its_own_shards(box, tmp_path):
     assert not alive, f"the shards {alive} still run after the stop"
 
 
+def test_a_stopped_r8_run_sends_sigint_so_pytest_writes_its_junit(box, tmp_path):
+    """A stop sends SIGINT to each shard first (task 5191). pytest writes its
+    junit file and its -rfE reasons on SIGINT, and writes neither on SIGTERM.
+    Mutation: ``kill -TERM`` in place of ``kill -INT`` in ``stop_shards``."""
+    import signal
+    import time
+
+    _created(box)
+    _exe(tmp_path / "bin" / "uv",
+         '#!/usr/bin/env bash\n'
+         'trap \'echo INT >> "$FAKE_STATE/uv.sigs"; exit 130\' INT\n'
+         'trap \'echo TERM >> "$FAKE_STATE/uv.sigs"; exit 143\' TERM\n'
+         'echo $$ >> "$FAKE_STATE/uv.pids"\n'
+         'sleep 60 & wait $!\n')
+    p = subprocess.Popen(["bash", str(SCRIPT), "r8"], env=box.env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    pids_file = box.state / "uv.pids"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if pids_file.exists() and len(pids_file.read_text().split()) == 2:
+            break
+        time.sleep(0.2)
+    assert len(pids_file.read_text().split()) == 2, "the two shards did not start"
+    p.send_signal(signal.SIGTERM)
+    p.communicate(timeout=30)
+    sigs = (box.state / "uv.sigs").read_text(encoding="utf-8").split()
+    assert sigs == ["INT", "INT"], f"the shards got {sigs}, not SIGINT"
+
+
+def test_the_r8_shards_log_a_reason_for_each_failure():
+    """-rfEs puts one reason line per failure and error in the shard log
+    (task 5191), and the shard deadline sends SIGINT."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "-q -rfEs --reruns 1" in text
+    assert 'timeout -s INT -k 120 "$SHARD_TIMEOUT"' in text
+
+
 # ── --psc: Private Service Connect (AROH-1b, task 4267) ─────────────────────
 
 PSC = {"FAKE_PSC": "1", "FAKE_IPS": "[]"}

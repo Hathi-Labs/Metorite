@@ -2754,12 +2754,15 @@ def _right(can_publish: object) -> None:
 
 
 async def _move_review(db: Any, actor: str, pid: str, current: _ReviewRow, move: str,
-                       requested_by: str) -> PackageVersion:
+                       requested_by: str,
+                       account: Mapping[str, Any] | None = None) -> PackageVersion:
     """Move one version along :data:`REVIEW_MOVES`, with its audit row.
 
     The caller holds the row lock of :func:`_review_row`. A state that is not
     the expected one raises :class:`ApprovalConflict`. The guarded UPDATE must
-    change exactly one row, or :class:`ApprovalConflict` raises too."""
+    change exactly one row, or :class:`ApprovalConflict` raises too. WS-STU
+    I9b-2: *account* names the org account of an approval of an account, and
+    the one audit row holds it."""
     expected, to = REVIEW_MOVES[move]
     if current.review_status != expected:
         raise ApprovalConflict(
@@ -2769,8 +2772,11 @@ async def _move_review(db: Any, actor: str, pid: str, current: _ReviewRow, move:
         "id": pid, "v": current.version, "expected": expected, "to": to})).all()
     if len(rows) != 1:
         raise ApprovalConflict("The version changed under this move. Nothing was written.")
-    await _audit(db, actor, pid, current.version, "action", {
-        "op": REVIEW_OP, "review": to, "by": actor, "requested_by": requested_by})
+    detail: dict[str, Any] = {"op": REVIEW_OP, "review": to, "by": actor,
+                              "requested_by": requested_by}
+    if account is not None:
+        detail["account"] = dict(account)
+    await _audit(db, actor, pid, current.version, "action", detail)
     return _version(rows[0])
 
 
@@ -2911,6 +2917,85 @@ async def reject_version(db: Any, rejecter: str, package_id: str, version: int, 
     if current is None:
         return None
     return await _move_review(db, r, pid, current, "reject", await _requester(db, pid, current))
+
+
+#: WS-STU I9b-2. The states from which an approval of an org account runs:
+#: a ``pending`` version moves to ``approved``, and an ``approved`` version
+#: keeps its state, so an admin can approve a reconnected account.
+ACCOUNT_REVIEW_STATES = frozenset({"pending", "approved"})
+
+
+@dataclass(frozen=True)
+class AccountReview:
+    """One version under its row lock, ready for the approval of an org
+    account (WS-STU I9b-2). :func:`review_for_account` makes it, and
+    :func:`record_account_review` writes the move and the audit row."""
+
+    package_id: str
+    version: int
+    approver: str
+    row: _ReviewRow
+    requested_by: str
+
+    @property
+    def review_status(self) -> str:
+        """The state of the version under the lock."""
+        return self.row.review_status
+
+
+async def review_for_account(db: Any, approver: str, package_id: str, version: int, *,
+                             can_publish: bool,
+                             code_approval: bool = False) -> AccountReview | None:
+    """Lock *version* for the approval of an org account (WS-STU I9b-2).
+
+    The rules of :func:`approve_version` hold: *can_publish* must be exactly
+    ``True`` (:class:`ApprovalRefused`, before any statement), the version row
+    is read ``FOR UPDATE OF v`` (:func:`_review_row`), and the publisher of
+    the version and the owner of the package raise :class:`ApprovalRefused`
+    (PKG-Q10). Answers None when the bound org holds no such version. A
+    version that is not ``pending`` or ``approved`` raises
+    :class:`ApprovalConflict` with its state. A ``pending`` version must pass
+    the file rules of an approve with no ``files_sha256`` (G8b, CE-4a), so a
+    version of modules is approved first with ``.../approval/approve``.
+    Nothing is written. The caller writes with :func:`record_account_review`
+    in the same transaction."""
+    who = _member(approver)
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    _right(can_publish)
+    current = await _review_row(db, pid, v)
+    if current is None:
+        return None
+    if _same(current.published_by, who) or _same(current.owner_email, who):
+        raise ApprovalRefused(SELF_APPROVAL)
+    if current.review_status not in ACCOUNT_REVIEW_STATES:
+        raise ApprovalConflict(
+            f"The version is {current.review_status}, so no org account can be approved for "
+            "it. Only a version that is pending or approved can.", current.review_status)
+    if current.review_status == "pending":
+        found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
+        if found is not None:
+            _check_code_approve(found, current.review_status, code_approval, None)
+    return AccountReview(package_id=pid, version=v, approver=who, row=current,
+                         requested_by=await _requester(db, pid, current))
+
+
+async def record_account_review(db: Any, review: AccountReview,
+                                account: Mapping[str, Any]) -> str:
+    """Write the review side of an approval of an org account, and give the
+    new state (WS-STU I9b-2). A ``pending`` version moves to ``approved``
+    through :func:`_move_review`. An ``approved`` version keeps its state.
+    Each case writes ONE ``app_audit`` row (op :data:`REVIEW_OP`, review
+    ``approved``) that names *account*. The caller holds the lock of
+    :func:`review_for_account`."""
+    if review.review_status == "pending":
+        moved = await _move_review(db, review.approver, review.package_id, review.row,
+                                   "approve", review.requested_by, account=account)
+        return moved.review_status
+    await _audit(db, review.approver, review.package_id, review.version, "action", {
+        "op": REVIEW_OP, "review": review.review_status, "by": review.approver,
+        "requested_by": review.requested_by, "account": dict(account)})
+    return review.review_status
 
 
 @dataclass(frozen=True)

@@ -1093,6 +1093,13 @@ CREATE POLICY crm_form_submissions_tenant_isolation ON crm_form_submissions
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE crm_consents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_consents FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_consents_tenant_isolation ON crm_consents;
+CREATE POLICY crm_consents_tenant_isolation ON crm_consents
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE summary_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summary_run FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS summary_run_tenant_isolation ON summary_run;
@@ -1958,6 +1965,13 @@ ALTER TABLE studio_draft_revisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_draft_revisions FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_draft_revisions_tenant_isolation ON studio_draft_revisions;
 CREATE POLICY studio_draft_revisions_tenant_isolation ON studio_draft_revisions
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE studio_org_account_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_org_account_approvals FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_org_account_approvals_tenant_isolation ON studio_org_account_approvals;
+CREATE POLICY studio_org_account_approvals_tenant_isolation ON studio_org_account_approvals
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
