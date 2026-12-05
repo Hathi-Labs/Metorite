@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-05, mail data integrity guards (epic 5250, task 5251, §24, D254).** Specified, not built. Six invariants of a stored mail row, an hourly health check behind `MAIL_HEALTH_ORGS` (off) that files one board task for each finding, and the done rule for every synced store. DIG-1 to DIG-7 build from it.
+
 > **Dated 2026-12-01, a click in Notes sends once, and only to an attendee (task 4778, §12.3.13.7 item 1).** Built on branch `fix-4778-notes-rls` (PR 3344), not merged. No flag and no migration. The owner answered on 2026-12-01 (2e1a8c31): "Fix the two send risks before 3344 merges." A dispatch claims the item before the send, so two tabs, a retry or approve-all send one mail. A member's click sends only to an attendee of the meeting or to the owner. Any other address gets a draft.
 
 > **Dated 2026-12-01, a background notes dispatch only drafts (task 4728, Q-GM-12, §12.3.13.7 item 1).** Built on branch `fix-4728-notes-draft-only`, not merged. No flag and no migration, because it stops a send to a real person. The owner decided on 2026-12-01: "a background run only makes a draft, for every mailbox." A member's click still sends, within the rules of task 4778.
@@ -24444,3 +24446,151 @@ decision.
 | **SG-Q4** | A draft written before a signature edit gets two signatures at the send. Fix it now in SG-3d (one migration), or in SG-5? | SG-3d, before any flip of the flag | SG-3d |
 | **SG-Q5** | Warn on a dark logo when 10% or more of it is clear and 50% or more of it is dark? | Yes. The owner may tune the numbers later | SG-3c |
 | **SG-Q6** | Until SG-5, `short` and `none` change only the reply card and a forward with no signature. Should the form show the reply choice with a note, or hide it until SG-5? | Show it, with the note "Replies use this from the next update" | SG-3b |
+
+---
+
+## 24. Mail data integrity guards (DIG, epic 5250, D254, 2026-12-05)
+
+**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). Nothing is built. DIG-1 to DIG-7 build from this section.
+
+### 24.0 The answer, in six rules
+
+1. **A stored mail row obeys six invariants** (§24.2). Each invariant has one class key, one SQL predicate and one severity.
+2. **The one upsert seam refuses an empty row** for every provider (DIG-1). `email_ingestion/persist.upsert_message` is that seam.
+3. **An hourly health check reads each invariant** for each org in `MAIL_HEALTH_ORGS` (DIG-2). The job queue's seed hook runs it. No new scheduler exists.
+4. **A finding files one board task** for each (org, mailbox, class), through the one capture core `intake.capture_task_in`. A second run files no second task while the first is open.
+5. **A list never shows a row with no date first** (DIG-3). Every mail list query orders `received_at DESC NULLS LAST`.
+6. **A sync or connector feature is done only when its health check reads zero** on a live canary 24 hours after the release (§24.5).
+
+### 24.1 The incident (measured on production, task 5248)
+
+- The Outlook sync wrote 213 empty rows between 2026-11-27 and 2026-12-04. Each row had `received_at IS NULL`, the subject `(no subject)`, no sender, no body and no `internet_message_id`.
+- Each row had `/` or `+` in `provider_message_id`. No healthy row has them, because Graph v1.0 JSON ids use `-` and `_`.
+- 205 rows had a real twin in the same folder, with the id `translate(id, '/+', '-_')`.
+- `transport/messages.py` orders by `received_at DESC`. Postgres puts NULL first, so the empty rows sat at the top of the Inbox for days.
+- **Nothing detected them. The owner found them.** On 2026-12-05 metorite-78 deleted the 189 rows of the owner's mailbox at the owner's request. 23 rows in other mailboxes remain.
+- Task 5225 showed a second gap on the same day. The IMAP path shipped with no live use, so its cap of 100 mails and its empty Sent reached the first customer.
+
+### 24.2 The invariants of a stored mail row
+
+Each invariant reads `email_messages m JOIN email_accounts a ON a.id = m.account_id`. The provider is `a.provider` (`microsoft`, `gmail` or `imap`). A row that matches the predicate breaks the invariant.
+
+| Class key | The rule | The predicate (a match is a broken row) | Severity |
+|---|---|---|---|
+| `no_date` | Each row has a date: the received time, or the last change of a draft | `m.received_at IS NULL` | file |
+| `no_sender` | Each row that is not a draft has a sender address | `coalesce(m.from_address->>'email', '') = '' AND lower(m.folder) NOT IN ('drafts', 'draft')` | file |
+| `empty_shell` | No row is empty in every field. This is the signature of the incident | `m.received_at IS NULL AND m.internet_message_id IS NULL AND coalesce(m.subject, '') IN ('', '(no subject)') AND coalesce(m.body_text, '') = '' AND coalesce(m.body_html, '') = '' AND coalesce(m.snippet, '') = ''` | file |
+| `bad_id_form` | `provider_message_id` has the form of its provider | `microsoft`: `m.provider_message_id ~ '[/+]'`. `gmail`: `m.provider_message_id !~ '^[0-9a-f]+$'`. `imap`: `m.provider_message_id !~ '^([^:]+:)?[0-9]+$'` (`providers/imap.py` `imap_message_id`) | file for `microsoft`. log for `gmail` and `imap` until DIG-4 records their real shapes |
+| `duplicate` | One message has one row in one folder | Rows of one `account_id` and one `lower(folder)` that share a non-NULL `internet_message_id`, with `count(*) > 1`. For `microsoft` also: a row whose `translate(provider_message_id, '/+', '-_')` differs from its id and names another row of the same account | file |
+| `folder_key` | The stored folder is a canonical key | `m.folder` differs from `canonical_folder(m.folder)` (`providers/base.py`). The check reads the distinct `(account_id, folder)` pairs in SQL and compares them in Python | log |
+
+**Severity.** A `file` class files a board task (§24.3). A `log` class writes the log line only. A `log` class becomes `file` only by an edit of this table, after its count reads zero on the dev seed and on the canary.
+
+**Threshold.** Zero for each class. One broken row is a finding.
+
+**What the invariants do not judge.** The truth of a field, for example a wrong subject, is out of scope. The check reads shape, presence and uniqueness.
+
+### 24.3 The health check (DIG-2)
+
+**The seam.** It extends three seams, and it adds no new one (`building_blocks.md` §6.1, D205):
+
+| Need | The seam it extends |
+|---|---|
+| The hourly cadence | The job queue's seed hook (`gateway/jobs/worker.seed_hooks`, `docs/job_queue.md` §5c). `provider_alerts.py` is the model |
+| The board task | The one capture core `routes/projects/intake.capture_task_in`, as `system:github` uses it in `github_issues.py` |
+| The log line | `acb_common.get_logger`. No new metrics store |
+
+The module is `gateway/mail_health.py`. Its tuple `CHECKS` holds one entry for each class of §24.2. It is a list in one module, with no table, so DIG-6 extends it with the other synced stores.
+
+**The flow of one hour.**
+
+1. The seed hook `mail_health.seed(org, now)` runs on each 15-minute tick. For an org in `MAIL_HEALTH_ORGS`, it enqueues the kind `mail_health.check` with the dedupe key `mail_health:<UTC date and hour>`. So each org gets one job each hour.
+2. The job reads each class inside `tenant_session(org)`, so RLS binds each statement (R5). Each statement returns `(account_id, class, count, up to 5 sample row ids)`. Each statement has a `statement_timeout` of 10 seconds. One run reads at most 200 mailboxes.
+3. The job writes one log line for each finding: `mail_health.finding org=<id> account=<id> class=<key> count=<n>`. A clean org gets one line `mail_health.clean org=<id>`. A failed statement writes `mail_health.class_failed class=<key> error=<class name>`, and the other classes still run.
+4. For each finding of a `file` class, the job files a task (below). The job never changes a mail row.
+
+**Where a task goes.** A mail finding is a defect of Metorite, so it goes to the operator's board, not to the customer's board.
+
+- The operator org resolves as `acb_audit.log._resolve_operator_org_id` does: `OPERATOR_ORG_ID`, then the `default` org.
+- The project is `MAIL_HEALTH_PROJECT_ID`, a project of the operator org. The job checks that the project is visible inside `tenant_session(operator_org)`. With no project, or a project of another org, the job files nothing and writes `mail_health.no_target`.
+- **Only ids and counts cross the tenant boundary:** the org id, the mailbox id, the class key, the count and up to 5 row ids. No subject, no address and no body leaves the org of the mail. The words of the task come from this module, never from a mail field.
+
+**One task for each (org, mailbox, class).**
+
+- The task's wrapper has `source = 'mail_health'` and `source_ref = '<org>:<account>:<class>'`.
+- Before a capture, the job takes `pg_advisory_xact_lock(hashtext('mail_health:' || source_ref))` in the operator session. Then it reads `pm_intake` for that source and `source_ref`, joined to a task that is not archived and not in a done or cancelled status.
+- With such a task open, the job files nothing more. It writes `mail_health.finding_open task=<number>`.
+- With no open task, the job calls `capture_task_in` with `created_by = 'system:mail_health'`. The task lands in triage. A class that breaks again after its task closed files a new task, because that is a regression.
+- One run files at most 10 new tasks. Past the cap, it writes `mail_health.cap filed=10 skipped=<n>`.
+
+**The words of a task.** The title is "Mail health: <count> rows break `<class>` in mailbox `<first 8 of account id>`". The description gives the rule of the class, the count, the sample row ids, the org id, a link to this section, and one line: "Fix production rows with a migration or a job, never by hand (epic 5250)."
+
+**The cost.** Each predicate reads by `account_id`, which the UNIQUE index `(account_id, provider_message_id)` leads. DIG-2 runs `EXPLAIN` on the R8 database for each class. A plan that scans more than 100,000 rows gets a partial index in a migration (R6, `CREATE INDEX CONCURRENTLY`).
+
+### 24.4 The guards at write and in the list
+
+**DIG-1 (the write).** `persist.upsert_message` refuses a message that has no date, no sender, no subject and no `internet_message_id`, for every provider. It also refuses a `microsoft` id that holds `/` or `+`, unless task 5248 normalises that id first. A refusal writes `email.upsert_refused provider=<p> class=<key>` and returns no row. It raises nothing, so one bad message never stops a batch.
+
+**DIG-3 (the list).** Each query of a mail list orders `received_at DESC NULLS LAST`. A source fence fails a new list query that orders `received_at DESC` without `NULLS LAST`. A row with no date shows "No date", never "now".
+
+**DIG-7 (the database).** A CHECK constraint refuses an empty shell row. DIG-7 adds it `NOT VALID` first. `VALIDATE CONSTRAINT` runs in a later release, after the clean-up of the 23 rows (R6).
+
+### 24.5 The done rule for every synced store
+
+`engineering_practice.md` §7 item 7 holds the rule: **a sync or connector feature is done only when its health check reads zero on a live canary 24 hours after the release.**
+
+- **Who checks.** The lane that ships the feature reads the canary org's log 24 hours after the release slot. It posts the `mail_health.clean` line, or the zero count, on the task. Then it moves the task to done.
+- **R7.** The rule is **advisory** today, because the canary (DIG-5) and the checks of the other stores (DIG-6) do not exist yet. DIG-6 adds the fence `tests/unit/test_data_health_coverage.py`. It fails when a synced store has no entry in `CHECKS`. From that merge on, the fence holds the rule for coverage. The 24-hour read stays a release step.
+
+### 24.6 Flags
+
+| Flag | What it does | Default | Who flips it |
+|---|---|---|---|
+| `MAIL_HEALTH_ORGS` | The orgs that the hourly check reads. A `*_ORGS` flag reloads with no restart (`docs/flag_reload.md`) | empty (off) | the owner (D218 step 4) |
+| `MAIL_HEALTH_PROJECT_ID` | The operator project that takes the tasks. Empty files no task and keeps the log lines | empty | the owner |
+
+DIG-2 adds both names to `acb_common/flag_registry.py` and to `acb_common/env_guard.py`. `test_integrations_env_hardening.py` fails without the second.
+
+### 24.7 Slices
+
+| Slice | Task | What it builds | Tier | Needs |
+|---|---|---|---|---|
+| DIG-0 | 5251 | This section, D254 and the done rule | STANDARD | — |
+| DIG-1 | 5252 | The upsert seam refuses an empty row (§24.4) | HIGH | 5248 |
+| DIG-2 | 5253 | The hourly health check and the board task (§24.3) | HIGH, R8 | DIG-0 |
+| DIG-3 | 5254 | `NULLS LAST` in each list query, "No date", and the source fence | STANDARD | — |
+| DIG-4 | 5255 | Recorded provider responses for Outlook, Gmail and IMAP. They pin the id forms of `bad_id_form` | STANDARD | — |
+| DIG-5 | 5256 | A live canary mailbox for each provider, checked each day. The owner makes the mailboxes first | owner step, then STANDARD | DIG-2 |
+| DIG-6 | 5257 | `CHECKS` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence | STANDARD | DIG-2 |
+| DIG-7 | 5258 | The CHECK constraint, `NOT VALID`, then validated | HIGH, migration | DIG-1, the clean-up |
+| Demo | 5259 | The owner sees a broken row refused, sorted last and filed on the board within an hour | — | DIG-1, DIG-2, DIG-3 |
+
+Rung 0 is task 5248, DIG-0, DIG-1, DIG-2 and DIG-3. Rung 1 is DIG-4, DIG-5 and the demo. Rung 2 is DIG-6 and DIG-7 (D211).
+
+### 24.8 Fences (R7)
+
+| Rule | Fence | Slice |
+|---|---|---|
+| The upsert seam refuses an empty row for each provider | `tests/unit/test_email_persist_refuse.py` | DIG-1 |
+| Each class finds its seeded row, files one task, and a second run files none | `tests/unit/test_mail_health_r8.py` (R8) | DIG-2 |
+| A finding carries no mail field across the tenant boundary | `tests/unit/test_mail_health_r8.py` reads the filed task and finds no seeded subject, address or body | DIG-2 |
+| No list query sorts a row with no date first | `tests/unit/test_email_list_nulls_last.py` (source fence) and an R8 test of the order | DIG-3 |
+| Each synced store has a health check | `tests/unit/test_data_health_coverage.py` | DIG-6 |
+| The done rule of §24.5 | advisory until DIG-6 | — |
+
+### 24.9 Acceptance of DIG-2
+
+1. With `MAIL_HEALTH_ORGS` empty, the seed enqueues nothing, and no statement reads mail.
+2. On the R8 database, a seeded row of each `file` class files exactly one task in the operator project, with `source = 'mail_health'`.
+3. A second run in the same state files no task, and it writes `mail_health.finding_open`.
+4. After the task moves to done, a row that still breaks the class files one new task.
+5. A row of a `log` class files no task, and it writes its log line.
+6. No mail row changes. The test compares a hash of the table before and after the run.
+7. The filed task holds no seeded subject, address or body.
+8. Two jobs of one org in one hour file one task. The dedupe key and the advisory lock prove it.
+
+### 24.10 Risks and open points
+
+- **The writer of the incident is not found yet** (task 5248). Until it ships, new empty rows can appear. DIG-2 catches them within an hour once its flag is on.
+- **The cross-tenant write** of §24.3 is the one point of tenancy risk. The Opus review of DIG-2 reads it first. The job takes both orgs from configuration and the worker, never from request input (R5).
+- **Drafts.** `no_date` assumes that every provider gives a draft a date. DIG-2 measures the dev seed first. A provider that has no draft date gets an exception row in §24.2, not a silent filter.
