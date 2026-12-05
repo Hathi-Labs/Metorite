@@ -9562,8 +9562,9 @@ async def _form_for_write(form: str) -> tuple[dict[str, Any] | None, str, str]:
 async def _form_card(title: str, detail: str, card: dict[str, Any]) -> dict[str, Any]:
     """The keywords of ``request_confirmation`` for one form card. A tool
     passes no ``non_interactive_default``, so a run with no card writes
-    nothing."""
-    return {"close_on_steer": True, "title": title, "detail": detail,
+    nothing. Each caller passes ``close_on_steer=True`` as a literal keyword,
+    so the steer fence of task 2494 reads it."""
+    return {"title": title, "detail": detail,
             "context": await _held_fields_block(card, note=_FORM_CARD_NOTE)}
 
 
@@ -9603,7 +9604,8 @@ async def crm_create_form(
     "maps_to": {"target_id", "field_key"}}``. A type is text, email, phone,
     textarea, select, checkbox, number or date. Read crm_form_targets for the
     CRM fields that ``maps_to`` can name. ``target`` is "lead" or "deal". A
-    deal form needs ``deal_pipeline_id`` and ``deal_stage_id``.
+    deal form needs ``deal_pipeline_id`` and ``deal_stage_id``. Read
+    crm_list_pipelines for each pipeline id and stage id.
     ``owner_rule`` is ``{"kind": "member", "email"}`` or ``{"kind":
     "round_robin", "emails": [...]}``. With none, you own the new records.
     ``allowed_origins`` are the https sites that may embed it, empty for any.
@@ -9637,6 +9639,7 @@ async def crm_create_form(
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
+        close_on_steer=True,
         **await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card))
     if not answer:
         return _not_written(answer, unchanged="No form was made.")
@@ -9691,6 +9694,7 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
+        close_on_steer=True,
         **await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
                            card))
     if not answer:
@@ -9715,7 +9719,7 @@ async def crm_publish_form(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(**await _form_status_card(
+    answer = await request_confirmation(close_on_steer=True, **await _form_status_card(
         row, form, "Publish", "The public link takes posts from now on."))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
@@ -9739,7 +9743,7 @@ async def crm_pause_form(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(**await _form_status_card(
+    answer = await request_confirmation(close_on_steer=True, **await _form_status_card(
         row, form, "Pause", "The form takes no post until a CRM admin publishes it again."))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
@@ -9763,7 +9767,7 @@ async def crm_close_form(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(**await _form_status_card(
+    answer = await request_confirmation(close_on_steer=True, **await _form_status_card(
         row, form, "Close", "Visitors see 'This form is closed'. It cannot open again."))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
@@ -9789,7 +9793,7 @@ async def crm_new_form_link(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(**await _form_card(
+    answer = await request_confirmation(close_on_steer=True, **await _form_card(
         f"Give the form {data(title)} a new link?", f"{data(title)} · new link",
         {"name": data(title), "status": str(row.get("status") or ""),
          "what changes": "Each pasted code and each printed QR stops at once."}))
@@ -9819,7 +9823,7 @@ async def crm_delete_form(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(**await _form_status_card(
+    answer = await request_confirmation(close_on_steer=True, **await _form_status_card(
         row, form, "Delete", "The submissions stay. Old links show 'This form is not available'."))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} stays.")
