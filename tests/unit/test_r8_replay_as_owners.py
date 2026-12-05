@@ -31,8 +31,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from tests.unit.r8_roles import as_owners, split_statements
 
 _HERE = Path(__file__).resolve().parent
@@ -49,21 +47,7 @@ _OWN_ROLE_FINDER = re.compile(r"definer|later_migrations", re.IGNORECASE)
 #: Files that replay a lookup file as the login and are not yet on the seam.
 #: Each one fails on a login that does not inherit acb_definer. Do not add a
 #: file here. The list only gets shorter.
-_NOT_YET: dict[str, str] = {
-    "test_tool_failure_tasks_r8.py":
-        "replays the failure_org_band file through the finder of "
-        "test_failure_store_r8.py. Not in the task 5226 census, so it needs its "
-        "own proof on aroh-sql-test",
-    "test_notes_live_wanted_r8.py":
-        "replays the notes_meeting_org file. Not in the task 5226 census, so it "
-        "needs its own proof on aroh-sql-test",
-    "test_wac_bot_link_r8.py":
-        "replays a WhatsApp link file. Not in the task 5226 census, so it needs "
-        "its own proof on aroh-sql-test",
-    "test_whatsapp_webhook_under_rls.py":
-        "replays the wa_account_for_phone_number_id file. Not in the task 5226 "
-        "census, so it needs its own proof on aroh-sql-test",
-}
+_NOT_YET: dict[str, str] = {}
 
 
 # ── The rewriter ─────────────────────────────────────────────────────────────
@@ -273,12 +257,14 @@ def test_each_replay_of_a_lookup_file_goes_through_the_owner() -> None:
         f"tests.unit.r8_roles.replay_as_owners: {bad}")
 
 
-@pytest.mark.parametrize("name", sorted(_NOT_YET))
-def test_a_file_not_yet_on_the_seam_still_needs_it(name: str) -> None:
-    path = _HERE / name
-    assert path.exists(), f"{name} is gone: take it out of _NOT_YET"
-    assert unwrapped_replays(path.read_text(encoding="utf-8-sig")), (
-        f"{name} is on the seam now: take it out of _NOT_YET")
+def test_a_file_not_yet_on_the_seam_still_needs_it() -> None:
+    # One test with a loop, not a parametrize: the list is empty since task
+    # 5247, and an empty parameter set would read as a skipped R8 case.
+    for name in sorted(_NOT_YET):
+        path = _HERE / name
+        assert path.exists(), f"{name} is gone: take it out of _NOT_YET"
+        assert unwrapped_replays(path.read_text(encoding="utf-8-sig")), (
+            f"{name} is on the seam now: take it out of _NOT_YET")
 
 
 #: The names in _NOT_YET when the fence came (task 5226). The list may only

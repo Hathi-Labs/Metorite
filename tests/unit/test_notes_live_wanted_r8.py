@@ -52,6 +52,7 @@ from sqlalchemy import create_engine, text
 from tests.unit import _definer_lookups as definer_mig
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.r8_roles import replay_as_owners
 
 # ``promoted`` is a fixture used by name, so the import is load-bearing even
 # though ruff reads it as unused.
@@ -225,10 +226,10 @@ def test_r8_3a_a_role_with_no_grant_is_denied(world) -> None:
                 f"THEN NULL; END $$;"))
         for r in _SUPABASE_ROLES:
             c.execute(text(f"GRANT EXECUTE ON FUNCTION {_FN} TO {r}"))
-    with p.admin_engine.connect() as c:
-        with c.connection.dbapi_connection.cursor() as cur:
-            cur.execute(_migration().read_text(encoding="utf-8"))
-        c.connection.dbapi_connection.commit()
+    # acb_definer owns the lookup. A login that does not inherit it replaces
+    # the function as that owner (AROH-1i 2c-e2, task 5247).
+    with p.admin_engine.begin() as c:
+        replay_as_owners(c, _migration().read_text(encoding="utf-8"))
     # The old file put its old guard back on a lookup that acb_definer owns.
     # The ladder runs 550 after it, so the replay does too (AROH-1c).
     definer_mig.reapply(p.admin_engine)
