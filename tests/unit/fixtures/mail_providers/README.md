@@ -29,6 +29,11 @@ Keep the value `recorded` for a fixture from a DIG-5 canary mailbox.
 The test refuses it today.
 The change that adds the first such fixture also widens that check.
 
+## Changes to a documented example
+
+- The delta query page shows `isRead` as a string. The Graph message type is a boolean, so `outlook/delta_page_2.json` holds a boolean.
+- `outlook/draft_documented.json` holds `"from": null`. The draft example that it cites shows no `from` value.
+
 ## Add a fixture from a canary
 
 1. Get the approval of the owner on the Metorite task.

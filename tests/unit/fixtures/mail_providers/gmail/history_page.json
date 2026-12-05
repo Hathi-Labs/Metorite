@@ -1,7 +1,7 @@
 {
   "_provenance": {
     "source": "doc",
-    "ref": "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list ; https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history ; tests/unit/fixtures/gmail/a_mixed_alternative_pdf.json:2"
+    "ref": "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list ; tests/unit/fixtures/gmail/a_mixed_alternative_pdf.json:2"
   },
   "response": {
     "history": [
