@@ -443,7 +443,30 @@ def test_11_a_class_that_times_out_lets_the_others_file(world, monkeypatch) -> N
     monkeypatch.setattr(mh, "CHECKS", (("slow", slow), *mh.CHECKS))
     assert _check(w).filed == 1
     (failed,) = w.log.events("mail_health.class_failed")
-    assert failed["class"] == "slow"
+    assert failed["class"] == "slow" and failed["timeout"] is True
+
+
+@_DB_GATE
+def test_a_class_past_the_slow_mark_logs_its_time_and_a_plain_error_is_no_timeout(
+        world, monkeypatch) -> None:
+    w = world
+    _mail(w, _account(w, "nodate"), received=None)
+
+    async def sleepy(db: Any, _ctx: Any) -> list[Any]:
+        await db.execute(text("SELECT pg_sleep(0.05)"))
+        return []
+
+    async def broken(db: Any, _ctx: Any) -> list[Any]:
+        await db.execute(text("SELECT no_such_column FROM email_messages"))
+        return []
+
+    monkeypatch.setattr(mh, "SLOW_MS", 10)
+    monkeypatch.setattr(mh, "CHECKS", (("sleepy", sleepy), ("broken", broken), *mh.CHECKS))
+    assert _check(w).filed == 1
+    assert "sleepy" in {f["class"] for f in w.log.events("mail_health.class_slow")}
+    assert all(f["ms"] > 10 for f in w.log.events("mail_health.class_slow"))
+    (failed,) = w.log.events("mail_health.class_failed")
+    assert failed["class"] == "broken" and failed["timeout"] is False
 
 
 @_DB_GATE

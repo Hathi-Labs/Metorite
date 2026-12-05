@@ -37,6 +37,7 @@ run files again. A snoozed wrapper keeps its task open, so it files nothing.
 from __future__ import annotations
 
 import hashlib
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -68,6 +69,11 @@ MAX_MAILBOXES = 200
 MAX_NEW_TASKS = 10
 #: The timeout of each statement, in milliseconds (§24.3 step 2).
 STATEMENT_TIMEOUT_MS = 10_000
+#: A class that runs longer logs ``mail_health.class_slow``: the trigger to
+#: weigh a partial index (§24.3 "The cost").
+SLOW_MS = 1_000
+#: The SQLSTATE of a statement that ``statement_timeout`` cancelled.
+_QUERY_CANCELED = "57014"
 #: The sample row ids of one finding, in the log only.
 SAMPLES = 5
 #: The most rows that the duplicate read takes for one run.
@@ -343,25 +349,40 @@ async def scan(org: str) -> list[Finding]:
                     await db.execute(text(_FOLDERS_SQL), {"ids": ids})).fetchall()]
         except Exception as exc:  # the class only: a DB message can echo a value
             _log.warning("mail_health.class_failed", org=org, **{"class": "folders"},
-                         error=type(exc).__name__)
+                         error=type(exc).__name__, timeout=_timed_out(exc))
         ctx = _Ctx(ids=ids, providers={str(a.id): str(a.provider) for a in accounts},
                    folders=folders)
         for klass, read in CHECKS:
+            started = time.monotonic()
             try:
                 async with db.begin_nested():
                     findings.extend(await read(db, ctx))
             except _NeedsFolders:
                 _log.warning("mail_health.class_skipped", org=org, **{"class": klass},
                              reason="folders")
+                continue
             except Exception as exc:  # the class only: a DB message can echo a value
                 _log.warning("mail_health.class_failed", org=org, **{"class": klass},
-                             error=type(exc).__name__)
+                             error=type(exc).__name__, timeout=_timed_out(exc))
+                continue
+            ms = int((time.monotonic() - started) * 1000)
+            if ms > SLOW_MS:
+                _log.warning("mail_health.class_slow", org=org, **{"class": klass}, ms=ms)
     # One order, so two runs take the advisory locks in the same order.
     findings.sort(key=lambda f: (f.account_id, f.klass))
     return findings
 
 
 # ── The task ────────────────────────────────────────────────────────────────
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """True when *exc* is a statement that the timeout cancelled. The
+    asyncpg dialect wraps it, so the SQLSTATE sits on the cause."""
+    for err in (exc, getattr(exc, "orig", None), getattr(exc, "__cause__", None)):
+        if err is not None and getattr(err, "sqlstate", None) == _QUERY_CANCELED:
+            return True
+    return False
 
 
 def finding_ref(org: str, account_id: str, klass: str) -> str:

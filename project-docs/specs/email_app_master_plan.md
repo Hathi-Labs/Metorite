@@ -24549,7 +24549,14 @@ The module is `gateway/mail_health.py`. Its tuple `CHECKS` holds one entry for e
 | `duplicate` (a) | index scan on the org, all rows | 105 ms |
 | `duplicate` (b) | parallel seq scan | 41 ms |
 
-Four plans read every row of the org. The slowest leaves about 75 times the 10 s timeout, so an org of about 7 million rows fits. An index costs a write on each synced mail, so DIG-2 adds none. The trigger for a partial index (R6, `CREATE INDEX CONCURRENTLY`) is a log line, not a row count: `mail_health.class_failed` with a timeout, or a class that runs past 1 s. A failed folder read skips only the classes that need it (`mail_health.class_skipped`), and the other classes still file.
+Four plans read every row of the table. The test table held one org, so these times do not scale to a production table that holds many orgs. A seq scan there reads the rows of every org. An index costs a write on each synced mail, so DIG-2 adds none.
+
+**The index rule, changed in the DIG-2 review (2026-12-05).** The DIG-0 text said that a plan over 100,000 rows gets a partial index. DIG-2 replaced that row count with two log lines, because a row count on a scratch table does not predict production. The Opus reviewer accepted the change, and the spec-auditor or the owner may reopen it. The trigger for a partial index (R6, `CREATE INDEX CONCURRENTLY`) is now:
+
+- `mail_health.class_failed` with `timeout=True`: the statement timeout cancelled the class.
+- `mail_health.class_slow` with `ms`: a class ran past 1 s.
+
+The first flip of `MAIL_HEALTH_ORGS` reads both lines on production for the first day. A failed folder read skips only the classes that need it (`mail_health.class_skipped`), and the other classes still file.
 
 ### 24.4 The guards at write and in the list
 
