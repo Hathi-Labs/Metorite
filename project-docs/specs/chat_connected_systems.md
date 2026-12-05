@@ -557,16 +557,21 @@ another, with no retry. About 1 turn in 50 lost the server. With
 2. A server past the cap is never contacted while 8 servers before it can
    still attach. When one of them fails or clashes, or the guard refuses
    it, the next server in name order starts.
-3. The whole MCP step ends within 15 s (`MCP_STEP_BUDGET_S`). This wall
-   covers each try: the URL check, the client and the connect. A first
-   connect has 10 s inside it.
-4. A timeout or a transport fault gets ONE more try in the time that is left.
+3. Each try runs inside a wall of 15 s from the start of the step
+   (`MCP_STEP_BUDGET_S`). The wall covers the URL check, the client and the
+   connect. A first connect has 10 s of the wall. The step can still run
+   past its budget. The close of a try that the wall stopped comes after
+   the wall. So does the attach work in name order.
+4. A server whose turn comes with less than 1 s of the step left is not
+   contacted. It logs `mcp.server_no_time` and gets no reason line and no
+   failure record, as a server past the cap gets none.
+5. A timeout or a transport fault gets ONE more try in the time that is left.
    A retry with less than 1 s left does not start.
-5. A 401 or a 403 gets no retry, and its reason stays `reconnect`. A guard
+6. A 401 or a 403 gets no retry, and its reason stays `reconnect`. A guard
    refusal, an error status and a Stop get no retry either.
-6. One `mcp.connect_retry` line names the server, the first reason and the
+7. One `mcp.connect_retry` line names the server, the first reason and the
    outcome: `connected`, `failed` or `no_time`.
-7. A Stop closes each client, also the client of a connect that ended. A
+8. A Stop closes each client, also the client of a connect that ended. A
    Stop between the two tries still closes the first try.
 
 With the flag off, the attach keeps the old path: one server after another,

@@ -1553,6 +1553,9 @@ class _Connect:
     faults: list[BaseException] = field(default_factory=list)
     error: Exception | None = None
     refused: bool = False
+    #: The step had no time left when the server's turn came, so nothing
+    #: contacted it. It is left out, as a server past the cap is.
+    skipped: bool = False
 
 
 async def _connect_server(
@@ -1633,8 +1636,13 @@ async def _take_connect(
 ) -> bool:
     """Attach the server of *c*, or log why it is left out and close it.
 
-    True when the server attached."""
+    True when the server attached. A server that the step never contacted
+    (``skipped``) logs ``mcp.server_no_time`` only. It gets no failure reason
+    and no failure record, as a server past the cap gets none."""
     server, tool, client, codes = c.server, c.tool, c.client, c.codes
+    if c.skipped:
+        _log.warning("mcp.server_no_time", name=server.name)
+        return False
     if c.refused:
         exc = c.error
         if isinstance(exc, guard.OutboundRefused):
@@ -1796,11 +1804,11 @@ async def _connect_with_retry(
     (:func:`_connect_retryable`). The first try closes before the second
     starts. One ``mcp.connect_retry`` line names the server, the reason of
     the first fault and the outcome: ``connected``, ``failed`` or ``no_time``.
-    A server that starts with less than :data:`RETRY_MIN_S` left is not
-    contacted. Its result is a timeout."""
+    A server whose turn comes with less than :data:`RETRY_MIN_S` left is not
+    contacted. Its result is ``skipped``, not a fault."""
     rest = deadline - _now()
     if rest < RETRY_MIN_S:
-        return _Connect(server=server, host=_left_out_host(server), error=TimeoutError())
+        return _Connect(server=server, host=_left_out_host(server), skipped=True)
     first = await _try_within(server, rest, CONNECT_BUDGET_S, connect)
     if (first.error is None or first.refused
             or not _connect_retryable(first.error, first.codes, first.faults)):
@@ -1862,7 +1870,8 @@ async def _connect_window(
         if index < taken:
             return not lost[index]
         result = done[index]
-        return not ended[index] or (result is not None and result.error is None)
+        return not ended[index] or (
+            result is not None and result.error is None and not result.skipped)
 
     try:
         async with asyncio.TaskGroup() as group:

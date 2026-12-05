@@ -26,6 +26,7 @@ connects is proved by the order of the events.
 | R7 | A server past the cap of 8 is never contacted while 8 servers before it can still attach | ``test_a_server_past_the_cap_is_never_contacted``, ``test_a_hanging_server_past_the_cap_holds_nothing``, ``test_one_of_the_first_eight_fails_and_the_ninth_attaches``, ``test_a_clash_frees_its_slot_for_the_next_server`` |
 | R8 | The step is a wall: the URL check and the client of a try are inside it | ``test_the_wall_of_the_step_bounds_a_slow_client_on_the_retry`` |
 | R9 | A Stop in the close between the tries still closes the first try | ``test_a_stop_in_the_close_between_tries_still_closes_the_first_try`` |
+| R10 | A server that the step never contacts gets no failure reason and no record | ``test_a_server_that_the_step_never_contacts_is_not_blamed`` |
 """
 from __future__ import annotations
 
@@ -73,9 +74,11 @@ class _Fleet:
 
     def __init__(self, plans: dict[str, list[str]], *,
                  on_hang: Callable[[str], None] | None = None,
+                 on_drop: Callable[[str], None] | None = None,
                  refuse: frozenset[str] = frozenset()) -> None:
         self.plans = plans
         self.on_hang = on_hang
+        self.on_drop = on_drop
         self.refuse = refuse
         self.inits: dict[str, int] = dict.fromkeys(plans, 0)
         self.checks: dict[str, int] = {}
@@ -110,6 +113,8 @@ class _Fleet:
             if step == "401":
                 return httpx.Response(401, json={"error": "unauthorized"})
             if step == "drop":
+                if self.on_drop is not None:
+                    self.on_drop(host)
                 raise httpx.ConnectError("the server dropped the connection")
             if step == "redirect":
                 return httpx.Response(302, headers={"location": "https://x.example.com/"})
@@ -422,6 +427,36 @@ async def test_one_of_the_first_eight_fails_and_the_ninth_attaches(monkeypatch, 
         assert got == names[1:]
         assert fleet.inits["s9"] == 1
         assert not [e for e in logs if e["event"] == "mcp.server_cap"]
+    finally:
+        await _maf_mcp.close_mcp_tools(opened)
+
+
+@pytest.mark.usefixtures("long_closes")
+async def test_a_server_that_the_step_never_contacts_is_not_blamed(monkeypatch):
+    """``s0`` fails at 14.5 s of the step (a scripted clock), and its retry
+    finds no time left. Then ``s8`` and ``s9`` get their turn with 0.5 s left,
+    so nothing contacts them. They get no failure reason and no failure
+    record: only ``s0`` failed."""
+    monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
+    now = {"t": 0.0}
+    monkeypatch.setattr(_maf_mcp, "_now", lambda: now["t"])
+    _retry_on(monkeypatch)
+    names = [f"s{i}" for i in range(10)]
+    fleet = _Fleet({**{n: ["ok"] for n in names}, "s0": ["drop"]},
+                   on_drop=lambda _h: now.update(t=14.5)).install(monkeypatch)
+    recorded: list[str] = []
+    monkeypatch.setattr(_maf_mcp, "_record_mcp_failure",
+                        lambda _exc, name: recorded.append(name))
+    agent, opened, failures = native_agent(), [], {}
+    with structlog.testing.capture_logs() as logs:
+        got = await _maf_mcp.attach_mcp_tools(agent, _servers(*names), opened,
+                                              failures=failures, organization_id=ORG)
+    try:
+        assert got == names[1:8]
+        assert failures == {"s0": "unreachable"} and recorded == ["s0"]
+        assert fleet.inits["s8"] == 0 and fleet.inits["s9"] == 0
+        assert [e["name"] for e in logs if e["event"] == "mcp.server_no_time"] == ["s8", "s9"]
+        assert [e["name"] for e in logs if e["event"] == "mcp.unreachable"] == ["s0"]
     finally:
         await _maf_mcp.close_mcp_tools(opened)
 
