@@ -40,7 +40,10 @@
  * Pure of React, so a test drives it in the node environment.
  */
 import { WAITING_SENTENCE } from "./doorWords";
-import { type ActionResult, type Row, type RunOptions, type StudioDataDoor, type StudioSource, withMeta, withRecordMeta } from "./dataDoor";
+import {
+  type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
+  withMeta, withRecordMeta,
+} from "./dataDoor";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 
@@ -61,6 +64,14 @@ export const TREE_KEYS = ["root_id", "depth", "limit"] as const;
  * The door answers it with `{file, record}`, and the recordPdf block is its one caller.
  */
 const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete|render)$/;
+/**
+ * STU-L1c D3 (audit H2). The one shape of a write that a screen may ask for: a create, an update or a
+ * delete of an object. No declared id, no `render` and no door op, because a declared id can name a
+ * class A door op, which runs with no proof and no card.
+ */
+const ASK_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete)$/;
+/** STU-L1c D3. The canonical text of a request id (a UUID). */
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A declared action id (A2). */
 const ACTION_ID = /^[a-z][a-z0-9_]{0,47}$/;
 const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;
@@ -345,6 +356,17 @@ export function actionUrl(packageId: string, actionId: string): string {
   return `/api/studio/apps/${packageId}/actions/${actionId}`;
 }
 
+/** STU-L1c D3. Is `action` a write that a screen may ask for? */
+export function isAskAction(action: unknown): action is string {
+  return typeof action === "string" && ASK_ACTION.test(action);
+}
+
+/** STU-L1c D3. The `mapAnswer` of an answer, with its status and the refusal code of the door. */
+export function doorAnswer(status: number, body: unknown, retryAfter?: string | null): DoorAnswer {
+  const code = detailOf(body).code;
+  return { ...mapAnswer(status, body, retryAfter), status, ...(typeof code === "string" ? { code } : {}) };
+}
+
 /** A read that failed. The message is a plain sentence, and `status` is the HTTP status. */
 export class DoorReadError extends Error {
   constructor(message: string, readonly status: number) {
@@ -360,15 +382,17 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
 
   async function post(
-    actionId: string, body: Record<string, unknown>, view?: string,
+    actionId: string, body: Record<string, unknown> | null, view?: string, query?: string,
   ): Promise<{ status: number; body: unknown; wait: string | null }> {
     // STU-E3-2a: a form view sends its id. The BFF signs it into the proof (`studioDirectHeaders`).
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    // STU-L1c: an ask or a spend sends no view, and a spend sends no body.
+    const headers: Record<string, string> = body === null ? {} : { "Content-Type": "application/json" };
     if (typeof view === "string" && VIEW_ID.test(view)) headers[VIEW_HEADER] = view;
-    const res = await fetchImpl(actionUrl(opts.packageId, actionId), {
+    const url = actionUrl(opts.packageId, actionId) + (query ? `?${query}` : "");
+    const res = await fetchImpl(url, {
       method: "POST",
       headers,
-      body: JSON.stringify(body),
+      ...(body === null ? {} : { body: JSON.stringify(body) }),
     });
     const parsed: unknown = await res.json().catch(() => ({}));
     return { status: res.status, body: parsed, wait: res.headers?.get?.("Retry-After") ?? null };
@@ -438,6 +462,42 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
         return mapAnswer(out.status, out.body, out.wait);
       } catch {
         return { ok: false, message: ACTION_FAILED };
+      }
+    },
+
+    // STU-L1c D3. The ask of a custom screen. The query holds `ask=1`, so the BFF signs no proof
+    // (D1), and the gateway opens one card and runs nothing.
+    async ask(action: string, args?: Record<string, unknown>): Promise<AskAnswer> {
+      if (!isAskAction(action)) return { ok: false, message: NOT_OPEN_SENTENCE, status: 0 };
+      const id = verbs[action];
+      if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 0 };
+      try {
+        const out = await post(id, args ?? {}, undefined, "ask=1");
+        if (out.status === 202) {
+          const b = isObject(out.body) ? out.body : {};
+          if (typeof b.request_id !== "string" || !REQUEST_ID.test(b.request_id)) {
+            return { ok: false, message: ACTION_FAILED, status: 202 };
+          }
+          return { state: "awaiting", requestId: b.request_id, expiresAt: typeof b.expires_at === "string" ? b.expires_at : null };
+        }
+        return doorAnswer(out.status, out.body, out.wait);
+      } catch {
+        return { ok: false, message: ACTION_FAILED, status: 0 };
+      }
+    },
+
+    // STU-L1c D3. The spend of one approved request. No body: the gateway reads none, and runs the
+    // call that it stored at the ask.
+    async spend(action: string, requestId: string): Promise<DoorAnswer> {
+      if (!isAskAction(action)) return { ok: false, message: NOT_OPEN_SENTENCE, status: 0 };
+      const id = verbs[action];
+      if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 0 };
+      if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) return { ok: false, message: ACTION_FAILED, status: 0 };
+      try {
+        const out = await post(id, null, undefined, `request_id=${requestId}`);
+        return doorAnswer(out.status, out.body, out.wait);
+      } catch {
+        return { ok: false, message: ACTION_FAILED, status: 0 };
       }
     },
   };
