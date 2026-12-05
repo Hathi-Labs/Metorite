@@ -269,12 +269,24 @@ def lw(dw, monkeypatch):  # noqa: F811
     # this fixture counts an org row as met, as an approved install would.
     # ``TestTheRealRule`` below runs with the real rule.
     w.real_live_unmet = invoke._live_unmet
-    monkeypatch.setattr(invoke, "_live_unmet",
-                        lambda manifest, met: _resolve.first_unmet_need(manifest, met, True))
+    monkeypatch.setattr(invoke, "_live_unmet", approve_every_org_row)
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     mcp_tools._LIVE_IN_FLIGHT.clear()
     yield w
     mcp_tools._LIVE_IN_FLIGHT.clear()
+
+
+def approve_every_org_row(manifest: Any, met: Any) -> Any:
+    """A STAND-IN for the live rule: :func:`resolve.first_unmet_need` as for an
+    approved install whose admin approved each org row (WS-STU I9b-2). Each
+    name of ``met.org`` becomes one org row with an id, and a pin of it."""
+    from gateway.connections.store import OrgAccount
+
+    names = sorted(met.org)
+    rows = {n: (OrgAccount(id=f"row-{n}", consent_id=f"consent-{n}", scopes=frozenset()),)
+            for n in names}
+    pins = {n: _resolve.AccountPin(f"row-{n}", f"consent-{n}") for n in names}
+    return _resolve.first_unmet_need(manifest, _resolve.Met(org=rows, member=met.member), pins)
 
 
 def _pid(w: Any, org: str = ORG, owner: str = ANA, manifest: dict[str, Any] | None = None) -> str:

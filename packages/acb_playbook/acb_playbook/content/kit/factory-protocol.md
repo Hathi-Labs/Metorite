@@ -124,13 +124,17 @@ Call `report_job` at each change of state of a job, and never at each poll. A jo
 |---|---|---|
 | `run_id` | required | uuid |
 | `job_id` | required | 1 to 64 characters, only `A-Z a-z 0-9 . _ : -` |
-| `kind` | required | `github_action`, `ci_local`, `merge_queue`, `release`, `review` |
+| `kind` | required | `github_action`, `ci_local`, `merge_queue`, `release`, `review`, `account_switch` |
 | `name` | required | 1 to 40 characters, no control characters |
 | `state` | required | `queued`, `running`, `passed`, `failed` |
 | `link` | optional | 1 to 2048 characters, starts with `https://` |
 | `verdict` | optional | `approve`, `changes`, `block` |
 | `round` | optional | 1 to 1000 |
 | `pr` | optional | 1 to 212 characters, form `owner/repo#N` |
+| `box` | optional | 1 to 60 characters, no `@`, no control or format characters |
+| `from_account` | optional | 1 to 258 characters, a masked name, form `a***@example.com` |
+| `to_account` | optional | 1 to 258 characters, a masked name, form `a***@example.com` |
+| `test` | optional | `passed`, `failed`, `not_run` |
 
 - The first report of a job needs an open run that holds the task.
 - A report under a run of another connection gets 403.

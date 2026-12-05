@@ -261,8 +261,14 @@ def test_each_caller_reads_the_owner_first() -> None:
     route = inspect.getsource(packages.get_package)
     assert route.index("store.get_package(") < route.index(
         "package_host_allowed(user.organization_id)") < route.index("viewer.installed_app(")
+    # STU-L1b: the screen read is a viewer read only. It has no owner branch, because the
+    # owner reads the draft files (G8a), so it asks the host flag before the viewer read.
+    screen = inspect.getsource(packages.get_screen_files)
+    assert "store.get_package(" not in screen
+    assert screen.index("package_host_allowed(user.organization_id)") < screen.index(
+        "viewer.installed_app(")
     assert Path(packages.__file__).read_text(encoding="utf-8").count(
-        "viewer.installed_app(") == 1
+        "viewer.installed_app(") == 2
 
 
 # ── 3. GET /studio/packages/{id} ───────────────────────────────────────────

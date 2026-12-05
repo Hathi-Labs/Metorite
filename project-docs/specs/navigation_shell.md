@@ -993,11 +993,25 @@ Each member chooses, for each app with a Home, "Home" or "Where I left off". The
 **The page.**
 
 - **Header:** "Projects", with a sentence such as "12 active projects. 3 need attention." Main job: New project.
-- **Numbers:** Active projects · Need attention · Overdue tasks · Due this week. Each tile opens the list behind it.
+- **Numbers:** Active projects · Need attention · Overdue tasks · Due in 7 days. A tile opens the list behind it when a page lists exactly its set (AH-3). AH-2 counts `due_next_7d`: open work due from the reader's today to six days later. That is not the calendar week, so the tile says "Due in 7 days" (AH-3).
 - **Places:** one tile for each space: its project count, one bar of its tasks by state group, its overdue count and its share done. The tile opens the space roll-up (`NodeDashboard`).
 - **Need attention:** a short list under the tiles. A project is on it when it holds overdue tasks, or when its latest update says at risk or off track. Each row states which of the two, with the project, its space and its lead. **Not built:** the due date of a project, and "passed its due date". `pm_projects` has no due date column, so both wait for a migration slice (AH-2 audit, task 5129). The list states facts. It computes no health score.
 - **Needs me:** my overdue tasks and my tasks due today, then my newest `pm_notifications`. "See all" opens My tasks.
-- **Recent:** the newest project updates (LP-1) and the newest completed projects.
+- **Recent:** the newest project updates (LP-1), then completed projects. The read holds no time of completion, so a completed project claims no time and no order (AH-3). Recent keeps room for two completed projects, and it shows six rows at most, with no "See all", because no page lists this set.
+
+**Built (AH-3, task 5130, dark).** `app/projects/home/page.tsx` draws the page, and `app/projects/lib/projectsHome.ts` holds each rule.
+
+AH-3 adds `home_totals` to `GET /projects/summary`, additively (R6). The server counts Active projects, Overdue tasks and Due in 7 days over ONE set. That set holds the tasks of the old totals. It also holds the tasks under a project that the member sees without its space. So no project row shows an overdue task that the tiles leave out. Need attention counts the rows that it lists.
+
+**Where each number links.** Need attention opens its list on the Home. No page lists exactly every active project, every overdue task or the work due in 7 days, so those three tiles are no link. A link to a list of another set is not allowed. A member who sees projects but no space reads "You can open projects here, but not their spaces", never "No spaces yet".
+
+Need attention sits under Places, in the frame's optional list region. Its tile opens it at `#app-home-list`, and "See all" shows every row in place.
+
+Needs me reads the shell's needs feed (`lib/shell/needs.ts`), the one read that My Day and the bell share. It keeps the overdue, due-today and notification rows. Home reads no notification list of its own (`seams.test.ts`).
+
+The feed answers 200 when one source fails. Needs me then uses My Day's words (`failedLines`). With no rows, it shows the failure and never "All clear". With rows, it shows the words under them.
+
+With `APP_HOME_ORGS` off, the page reads nothing and sends the member to `/projects`. Fences: `projectsHome.test.ts` and `home/page.test.tsx`.
 
 **Health, measured 2026-12-04.** `PROJECTS_UPDATES_ORGS=*` is on in production, but `pm_project_updates` holds one row. So Rung 1 shows the update health where an update exists, and the facts above everywhere else. The health rule of LP-1 (task 988, the open part of its row) computes health later. Home then shows that value, and computes none of its own.
 
@@ -2862,7 +2876,7 @@ NS-8.
 NS-1 to NS-3 change nothing about AI or cost. They give the product its shell
 first.
 
-### AH · App Home — AGENT-SAFE (build), OWNER-GATE (turn on) · Rung 1 not built (D253, epic 5126)
+### AH · App Home — AGENT-SAFE (build), OWNER-GATE (turn on) · Rung 1 built dark, not on (D253, epic 5126)
 
 §4.6 owns the design. The slice table of §4.6.9 holds the scope, the done-when,
 the verification and the fence of each slice.
@@ -2870,9 +2884,9 @@ the verification and the fence of each slice.
 | Slice | Task | State on 2026-12-04 |
 |---|---|---|
 | AH-0, the spec section | 5127 | This text |
-| AH-1, the frame, the `home` field and `APP_HOME_ORGS` | 5128 | Backlog |
-| AH-2, the wider `GET /projects/summary` | 5129 | Backlog |
-| AH-3, the Projects Home page | 5130 | Backlog |
+| AH-1, the frame, the `home` field and `APP_HOME_ORGS` | 5128 | Built dark, merged (PR 3677) |
+| AH-2, the wider `GET /projects/summary` | 5129 | Merged (PR 3668) |
+| AH-3, the Projects Home page | 5130 | Built dark, merged (PR 3728). Owner preview next |
 | Rung 1 demo | 5131 | Backlog |
 
 ---

@@ -182,6 +182,13 @@ class Row(BaseModel):
     #: IN-8c: the caller may start an OAuth consent for this MCP row. Only
     #: with the flag on, and only for ``integrations:manage``.
     can_connect: bool = False
+    #: WS-STU I9b-2: the registry id and the consent of an ORG row of the
+    #: registry, which the body of an account approval names
+    #: (``POST /studio/packages/{id}/versions/{n}/approval/account``).
+    #: ``None`` on a member row and on each row outside the registry. Neither
+    #: is a secret.
+    connection_id: str | None = None
+    consent_id: str | None = None
 
 
 class ConnectionsOut(BaseModel):
@@ -276,6 +283,8 @@ def _registry_row(conn: store.Connection, user: UserContext) -> Row:
         can_disconnect=org_scope and conn.status != store.STATUS_DISCONNECTED
         and _can_manage(user),
         detail=detail,
+        connection_id=conn.id if org_scope else None,
+        consent_id=conn.consent_id if org_scope else None,
     )
 
 
@@ -438,6 +447,8 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             # IN-8c (D98): who the connection acts as. Dark with the flag.
             acts_as=(srv.connected_by or None) if oauth_on and srv.oauth else None,
             can_connect=_mcp_can_connect(srv, user, oauth_on),
+            connection_id=srv.connection_id or None,
+            consent_id=srv.consent_id or None,
         ))
     return out
 

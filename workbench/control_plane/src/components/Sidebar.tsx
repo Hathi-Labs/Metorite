@@ -237,12 +237,14 @@ export default function Sidebar() {
     setLastRoutes(readLastRoutes(foldScope));
   }, [foldScope]);
   useEffect(() => {
+    // With App Home off, nothing opens a kept route, so nothing is kept (AH-3).
+    if (!appHomeOn) return;
     const keep = routeToKeep(pathname, PANES);
     if (!keep || !foldScope) return;
     writeLastRoute(foldScope, keep.pane, keep.route);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the kept route follows the page
     setLastRoutes((prev) => (prev[keep.pane] === keep.route ? prev : { ...prev, [keep.pane]: keep.route }));
-  }, [pathname, foldScope]);
+  }, [pathname, foldScope, appHomeOn]);
   const openHrefOf = (pane: NavPane): string =>
     paneOpenHref(pane, {
       appHome: appHomeOn,
