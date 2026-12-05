@@ -80,31 +80,11 @@ export const DUE_SOON_LABEL = "Due in 7 days";
 // ── The gate ────────────────────────────────────────────────────────────────
 
 /**
- * Whether the Home draws (§4.6.6, D253.6). `APP_HOME_ORGS` arrives through
- * the shell read (`useAppHomeOn`). A failed read reads as off.
- *
- * - `wait`: the shell read has not answered yet. Draw no data, and read none.
- * - `on`: the flag holds the org. Draw the Home.
- * - `off`: the flag leaves the org out, or the shell does not read at all.
- *   The page sends the member to `/projects`, so nothing a member sees
- *   changes while the flag is off.
+ * Whether the Home draws (§4.6.6, D253.6). The rule lives in the frame's
+ * model since AH-5, so each Home reads one rule. With the flag off, this
+ * page sends the member to `/projects`.
  */
-export type HomeGate = "wait" | "on" | "off";
-
-export function homeGate(a: {
-  /** The shell read runs for this member (`useShellPrefs().enabled`). */
-  enabled: boolean;
-  /** The shell read of this page answered (`useShellPrefs().answered`). */
-  answered: boolean;
-  /** The flag, as the shell read said (`useAppHomeOn`). */
-  appHome: boolean;
-  /** The session or the access read still loads, so `enabled` can change. */
-  settling: boolean;
-}): HomeGate {
-  if (a.appHome) return "on";
-  if (a.enabled) return a.answered ? "off" : "wait";
-  return a.settling ? "wait" : "off";
-}
+export { homeGate, type HomeGate } from "@/components/appHome/model";
 
 // ── Need attention ──────────────────────────────────────────────────────────
 

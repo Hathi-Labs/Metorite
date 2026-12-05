@@ -349,9 +349,12 @@ describe("the wires of the page", () => {
 
   it("hides the controls that the filtered list cannot obey", () => {
     expect(page).toContain("const linked = hasLinked(view);");
-    // The pipeline picker, the board switch and the empty-slot suggestion.
-    expect(page).toContain("picker={linked ? null : picker}");
-    expect(page).toContain("!linked && hasBoard(view.tab)");
+    // The pipeline picker and the board switch. AH-5: `listOnly` holds the
+    // relation filter and the deal filters of a CRM Home link.
+    expect(page).toContain("const onlyList = listOnly(view);");
+    expect(page).toContain("picker={onlyList ? null : picker}");
+    expect(page).toContain("!onlyList && hasBoard(view.tab)");
+    // The empty-slot suggestion.
     expect(page).toMatch(/isEntity\(view\.tab\) && !linked \? suggestionFor/);
   });
 });

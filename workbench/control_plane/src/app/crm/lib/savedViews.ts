@@ -257,6 +257,9 @@ export function clearFilters(view: CrmView): CrmView {
     ranges: {},
     custom: {},
     linked: {},
+    // AH-5: the deal filters of a CRM Home link.
+    state: null,
+    closed: {},
   };
 }
 

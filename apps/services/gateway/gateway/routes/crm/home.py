@@ -278,6 +278,9 @@ class CrmHome(BaseModel):
     #: The CRM zone, which names the month.
     crm_zone: str
     today: date
+    #: Today in the CRM zone (AH-5). "Won this month" counts ``closed_at``
+    #: from ``month_start`` to this day, and its link sends the same range.
+    crm_today: date
     month_start: date
     header: Header
     numbers: Numbers
@@ -629,7 +632,8 @@ async def crm_home(user: UserContext = Depends(get_current_user)) -> CrmHome:
     return CrmHome(
         mode="mirror" if mirror else "native",
         hidden=hidden, overlays=overlays,
-        zone=zone, crm_zone=month_zone, today=today, month_start=month_start,
+        zone=zone, crm_zone=month_zone, today=today, crm_today=crm_today,
+        month_start=month_start,
         header=Header(open_deals=open_number.count if open_number else None,
                       pipelines=places.pipelines_total),
         numbers=Numbers(open=open_number, closing_this_month=closing,
