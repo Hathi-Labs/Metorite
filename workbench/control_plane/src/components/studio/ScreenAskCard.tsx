@@ -10,6 +10,9 @@
  * `screenAskModel.ts`. The client of the request routes is `appRequests.ts`.
  *
  * At most one card draws, because the dispatcher holds one open ask for each frame (D5).
+ *
+ * STU-L1d D3: the card passes `asker="app"`, because the request came from the screen of the
+ * cell. Only `CodeScreenCell` uses this hook, so no other host of the card passes it.
  */
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
@@ -47,7 +50,7 @@ export function useScreenAsk(door: StudioDataDoor): ScreenAsk {
   const card = open ? (
     <div data-screen-ask="" className="mt-2">
       <AppRequestCard key={open.request.request_id} request={open.request} onDecide={open.decide}
-        busy={open.busy} error={open.error} />
+        busy={open.busy} error={open.error} asker="app" />
     </div>
   ) : null;
   return { onAsk, card };
