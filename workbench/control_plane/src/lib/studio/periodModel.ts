@@ -278,16 +278,19 @@ function conditionKey(c: unknown): string {
  * - an own condition that is not in the tile filter would cut the list below the tile, so it gives `null`;
  * - a tile condition that is already in `own` is not sent twice;
  * - a join of more than `MAX_FILTERS` would be cut with no word (`mapView`), so it gives `null`.
+ *
+ * `bucket` holds the conditions of one group of a chart tile (STU-LY-7c-2, `bucketFilter.ts`). They come last.
  */
 export function tileListFilter(
   tile: readonly unknown[] | null, period: readonly PeriodFilter[] | null, own: readonly unknown[],
+  bucket: readonly unknown[] = [],
 ): unknown[] | null {
   if (tile === null) return null;
   const inTile = new Set(tile.map(conditionKey));
   if (own.some((c) => !inTile.has(conditionKey(c)))) return null;
   const seen = new Set(own.map(conditionKey));
   const add: unknown[] = [];
-  for (const c of [...tile, ...(period ?? [])]) {
+  for (const c of [...tile, ...(period ?? []), ...bucket]) {
     const k = conditionKey(c);
     if (seen.has(k)) continue;
     seen.add(k);
@@ -296,16 +299,21 @@ export function tileListFilter(
   return own.length + add.length > MAX_FILTERS ? null : add;
 }
 
-/** The state of a list that a tile opens: the tile, its dashboard page and the period, if one cuts the tile. */
-export function withTileLink(state: PageState, tile: string, from: string, period: string | null): PageState {
+/**
+ * The state of a list that a tile opens: the tile, its dashboard page and the period, if one cuts the tile.
+ * `bucket` is the group of a chart tile that the member chose (STU-LY-7c-2), or `null` for the whole tile.
+ */
+export function withTileLink(state: PageState, tile: string, from: string, period: string | null, bucket: string | null = null): PageState {
   const next: PageState = { ...state, tile, tpage: from };
   if (period === "7d" || period === "30d" || period === "90d") next.tperiod = period;
   else delete next.tperiod;
+  if (bucket) next.bucket = bucket;
+  else delete next.bucket;
   return next;
 }
 
 /** The state with no tile: the list shows every record that its own view and the bar let through. */
 export function clearedTile(state: PageState): PageState {
-  const { tile: _t, tpage: _p, tperiod: _r, ...rest } = state; // eslint-disable-line @typescript-eslint/no-unused-vars
+  const { tile: _t, tpage: _p, tperiod: _r, bucket: _b, ...rest } = state; // eslint-disable-line @typescript-eslint/no-unused-vars
   return rest;
 }

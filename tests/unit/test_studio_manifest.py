@@ -2760,6 +2760,47 @@ def test_a_row_action_never_sends_a_tenant_a_member_or_the_form_key() -> None:
             "$.views[0].row_actions[0].args", contains="from the session")
 
 
+
+# --- OPM-1e-4: the words of the question of a row action ----------------------
+
+_WORDED = {**_REVERSAL, "subject": "row.posting_id",
+           "confirm_text": "This reverses the whole posting, each of its lines, not only this row."}
+
+
+def test_a_row_action_takes_a_subject_field_and_a_question_text() -> None:
+    assert validate_manifest(_ledger(_WORDED)) == []
+    assert validate_manifest(_ledger({**_WORDED, "subject": "row.id"})) == []
+    # A known read that asks may carry a text too.
+    fetch = {"action": "fetch", "label": "Fetch", "args": {"id": "row.id"}, "confirm": True,
+             "confirm_text": "This fetches the deal again."}
+    assert validate_manifest(_ledger(fetch), catalog={"logic:ops_post_stock": "B",
+                                                      "integration:zoho.deal": "A"}) == []
+
+
+def test_the_subject_is_row_dot_a_field_of_the_object() -> None:
+    """Mutation M8: drop the field check of ``subject`` -> the unknown field passes, red."""
+    one(_ledger({**_WORDED, "subject": "row.nope"}), "$.views[0].row_actions[0].subject",
+        contains="not a field of object `entry`")
+    for bad in ("posting_id", "row.", "row.Posting", "row.a.b"):
+        one(_ledger({**_WORDED, "subject": bad}), "$.views[0].row_actions[0].subject",
+            contains="row.<field>")
+
+
+def test_the_question_text_is_one_short_line_on_a_button_that_asks() -> None:
+    """Mutation M9: drop the ``isprintable`` check -> the line break passes, red."""
+    one(_ledger({**_WORDED, "confirm_text": "x" * 161}), "$.views[0].row_actions[0].confirm_text")
+    one(_ledger({**_WORDED, "confirm_text": " "}), "$.views[0].row_actions[0].confirm_text")
+    one(_ledger({**_WORDED, "confirm_text": "Two\nlines."}),
+        "$.views[0].row_actions[0].confirm_text", contains="one line of plain text")
+    read = {"action": "fetch", "label": "Fetch", "args": {"id": "row.id"},
+            "confirm_text": "This fetches the deal again."}
+    one(_ledger(read), "$.views[0].row_actions[0].confirm_text", contains="asks first",
+        catalog={"logic:ops_post_stock": "B", "integration:zoho.deal": "A"})
+    for e in validate_manifest(_ledger({**_WORDED, "subject": "row.nope",
+                                        "confirm_text": "a\tb"})):
+        assert words(e.message) <= 25, e.message
+
+
 # --- STU-LY-5a: the steps of a form view -------------------------------------
 
 

@@ -235,6 +235,48 @@ def _host_only(url: str | None) -> str:
         return ""
 
 
+# ── API-10a-ui: an API connection whose template gained ops ────────────────
+
+#: ``last_error`` of an API row that the admin must approve again (§2.2).
+_ERR_OPS_CHANGED = "operations_changed"
+#: ``last_error`` of an API row whose template does not load.
+_ERR_NO_TEMPLATE = "template_unavailable"
+
+
+async def _approvals(db: Any, org: str, conns: list[store.Connection]) -> dict[str, str]:
+    """``{row id: code}`` for each connected API row that serves no call.
+
+    The call route answers 409 ``operations_changed`` when the row did not
+    approve the ops of its template, and 404 when the template does not load.
+    The list must not read such a row as usable, so it fails closed.
+    """
+    api_rows = [c for c in conns
+                if c.provider.startswith("api:") and c.status == store.STATUS_CONNECTED]
+    if not api_rows:
+        return {}
+    from gateway.connections import api_org_templates
+    from gateway.routes.api_connections import ops_approved
+
+    names = [c.provider.removeprefix("api:") for c in api_rows]
+    templates = await api_org_templates.load_many(db, org, names)
+    out: dict[str, str] = {}
+    for conn, name in zip(api_rows, names, strict=True):
+        template = templates.get(name)
+        if template is None:
+            out[conn.id] = _ERR_NO_TEMPLATE
+        elif not ops_approved(conn, template):
+            out[conn.id] = _ERR_OPS_CHANGED
+    return out
+
+
+def _unapproved(row: Row, code: str | None) -> Row:
+    """*row* as the console shows it when *code* says that no call works."""
+    if code is None:
+        return row
+    status = store.STATUS_NEEDS_RECONNECT if code == _ERR_OPS_CHANGED else "error"
+    return row.model_copy(update={"status": status, "last_error": code})
+
+
 # ── The five sources ────────────────────────────────────────────────────────
 
 
@@ -251,6 +293,19 @@ def _registry_label(provider: str) -> str:
         if row is not None:
             return str(row["label"])
     return provider.replace("_", " ").title()
+
+
+def _api_scope_missing(conn: store.Connection) -> bool:
+    """True for a connected ``api:`` row of a T1 template whose consent lacks
+    the scope of an op (API-10c). The row then reads ``needs_reconnect``, as
+    in the status route of API-2, so the console offers "Connect again".
+    ``connect.missing_scopes`` is the one rule."""
+    if conn.status != store.STATUS_CONNECTED or not conn.provider.startswith("api:"):
+        return False
+    from gateway.connections.api import connect
+
+    template = _api_templates().template(conn.provider[len("api:"):])
+    return template is not None and bool(connect.missing_scopes(template, conn.scopes))
 
 
 def _registry_row(conn: store.Connection, user: UserContext) -> Row:
@@ -274,8 +329,11 @@ def _registry_row(conn: store.Connection, user: UserContext) -> Row:
         # CRM-X0: `needs_reset` is the CRM's own state. The console has one
         # word for "an admin must act in the app". Its link opens the CRM,
         # and the CRM's banner leads to the setup hub and the start over.
+        # API-10c: an API row whose consent lacks the scope of an op reads
+        # ``needs_reconnect`` too.
         status=(
-            store.STATUS_NEEDS_RECONNECT if conn.status == store.STATUS_NEEDS_RESET
+            store.STATUS_NEEDS_RECONNECT
+            if conn.status == store.STATUS_NEEDS_RESET or _api_scope_missing(conn)
             else conn.status
         ),
         last_sync_at=_iso(conn.last_sync_at),
@@ -521,8 +579,10 @@ async def build_rows(org: str, user: UserContext) -> tuple[list[Row], list[str]]
     async def _registry() -> list[Row]:
         async with tenant_session(org) as db:
             conns = await store.list_all(db, org)
+            stale = await _approvals(db, org, conns)
         # An MCP server is listed by ``_mcp`` in its own row shape (H).
-        return [_registry_row(c, user) for c in conns if not _is_mcp(c)]
+        return [_unapproved(_registry_row(c, user), stale.get(c.id))
+                for c in conns if not _is_mcp(c)]
 
     async def _mailboxes() -> list[Row]:
         async with tenant_session(org) as db:

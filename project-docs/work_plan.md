@@ -7075,6 +7075,44 @@ This decision flips no flag. The flip is an owner act (D218 step 4).
 
 Fence: §4.6.9 names the test of each slice. Until a slice builds its fence, its rule is advisory (R7).
 
+### D254 — Metorite refuses a broken mail row, catches it within an hour and files it on the board (DECIDED, owner request, 2026-12-05)
+
+`specs/email_app_master_plan.md` §24 owns the design. Epic 5250 holds the slices.
+
+1. **Owner, 2026-12-05.** The system must stop such a defect from happening again. Epic 5250 holds the owner's words. The incident is task 5248: 213 empty mail rows, found by the owner after 8 days.
+2. **Six invariants** of a stored mail row, each with one class key, one predicate and one severity (§24.2).
+3. **An hourly health check** through the job queue's seed hook. It files one task for each (org, mailbox, class) through `intake.capture_task_in`, on the operator's board. By default the task holds no org id, mailbox id or row id, as D225 holds (§24.3).
+4. **The done rule.** A sync or connector feature is done only when its health check reads zero on a live canary 24 hours after the release (`engineering_practice.md` §7 item 7).
+5. **Proposed by gcp-rsa** under lane-orch's dispatch: the operator board as the target, the seams of point 3, and the cap of 10 tasks a run. The owner confirms what crosses the tenant boundary in DIG-Q1 (§24.10) before the flip.
+
+This decision flips no flag. `MAIL_HEALTH_ORGS` stays off, and the two settings stay empty, until the owner sets them (D218 step 4).
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: §24.8 names the test of each slice. Until a slice builds its fence, its rule is advisory (R7).
+
+### D255 — One Studio: an app is a folder, one three-pane IDE, the server join, the outside push (DECIDED, owner, 2026-12-05)
+
+Owner ask in chat, 2026-12-05, and an accepted recommendation, recorded on epic 5271. Owning spec: **`specs/ai_studio.md` §6.3, §6.5 and §6.7** (ONE-0, task 5272). It supersedes the IDE layout of D193 and the CLI join of D202.10.
+
+```text
+"Go ahead with all your recommended actions"
+```
+
+1. **One mode.** Studio has ONE mode for every member, with no simple mode and no complex mode. Chat is the main way to build, and the code stays one click away.
+2. **Three panes.** Files are on the left, and Ctrl+B folds them away. The running app is in the middle. Mira is open on the right. A file opens as an editor tab beside the app. The Data, Views, Pages and Code tabs go. The Problems panel shows only when a problem exists.
+3. **The real app in the middle.** The middle pane draws the app in the app frame of D219, on sample rows.
+4. **An app is a folder.** `app.json`, `data/*.json`, `pages/*.page.json` or `pages/*.tsx`, `logic/*`, `workflows/*.json`, `skill/SKILL.md` and `AGENTS.md`. The server joins the folder into the one manifest and splits it again, in `join_folder()` of `acb_common/studio_folder.py`. Studio, the MCP and the CLI use that one join.
+5. **The outside push.** Claude Code or Antigravity pushes the same folder through `studio_pull`, `studio_check` and `studio_push`, as a draft only. A push never publishes. The member previews and publishes in Studio.
+6. **The pause.** Until Demo A, a lane finishes only a Studio slice with an open PR. It takes no new Studio slice outside epic 5271. The CE slices do not pause: CE-3 (task 4792), CE-4 (task 4793) and its children 5047 and 5208 to 5211.
+7. **Kept.** Data only through the door, as the viewer (D146). Member code in the sandboxed frame, compiled in the browser, source only (D202.4). Server code on the off-box sandbox (D127.2). One UI kit (L4). Prebuilt first (D245).
+
+**Already done, 2026-12-05.** Custom screens are on for all orgs. `STUDIO_CODE_SCREENS_ORGS=*` and `STUDIO_CODE_APPROVAL_ORGS=*` are live, from a flag reload at 08:55:57 UTC. `NEXT_PUBLIC_STUDIO_CODE_SCREENS=1` and `NEXT_PUBLIC_STUDIO_FILES=1` go into the build at the 13:30 UTC release.
+
+**The ladder (D211).** Demo A (rung 1, task 5281): "I chat with Mira beside my real app, and I open its files." Demo B (rung 2, task 5282): "Claude Code on my laptop pushes an app into Studio, and I publish it."
+
+Fence: §6.7 of the spec names the test of each slice. Until a slice builds its fence, its rule is advisory (R7). The pause stays advisory, and the board order holds it. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 

@@ -10,6 +10,13 @@ every page scrolls its last line clear of the floating Ask bar (§7.1, "The last
 line of a page scrolls clear of the Ask bar"). It has no flag, and it ships
 live.
 
+**BUILT 2026-12-05 (task 4807):** a page keeps its state when the window
+crosses the phone width. `AppShell` renders the page through one portal at
+one place in the React tree. Only the chrome around the page changes. Before
+this fix, a turn of a tablet mounted the page again, and a box token that
+shows once was lost. It has no flag. Fence:
+`e2e/shell-breakpoint-keeps-page.spec.ts`.
+
 Email (2026-10-29, task #914): its own `CommandPalette`, its ⌘K listener and its
 `⌘K` button are gone. Its "Write an email" job is the one command that the shell
 carries. Fence: `src/app/email/emailShellSeam.test.ts`.

@@ -58,12 +58,23 @@ export const KIT_PICKER_MODULE = "@/components/studio/formPicker";
 export const KIT_PICKER_SHIM = "src/lib/studio/kitFormPicker.ts";
 
 /**
+ * May the Table and the Board write (STU-L4c-2, task 5076)? The app resolves this module to
+ * `true`. The kit build resolves it to `KIT_WRITES_SHIM`, which is `false`, so both blocks only
+ * show rows in the frame.
+ */
+export const KIT_WRITES_MODULE = "@/components/studio/gridWrites";
+export const KIT_WRITES_SHIM = "src/lib/studio/kitGridWrites.ts";
+
+/**
  * The icon names that the kit blocks draw by themselves: the spinner of `Button`,
  * the arrows of `StudioStat`, the states of `StudioBlockState`, the arrow of the
  * `Select` in `Input.tsx`, the glyphs of a toast, the marks of a `StudioDetail`
- * (its links, task lists, images, and its tag and agent pills) and the marks of a
- * `StudioForm` (the arrow of its `SelectButton`, "Add line" and the picker box). The parent adds
- * them to the icon map of each screen. `frameRuntime.test.ts` holds the list
+ * (its links, task lists, images, and its tag and agent pills), the marks of a
+ * `StudioForm` (the arrow of its `SelectButton`, "Add line" and the picker box) and the grid of a
+ * `StudioTable` (its title mark and its "more columns" arrow). The last five names are in files of
+ * the Table and the Board (the edit mark, the move button, the confirm dialog and the parent
+ * crumb). The frame draws none of them, because both blocks only show rows there. The parent adds
+ * these names to the icon map of each screen. `frameRuntime.test.ts` holds the list
  * equal to the names in the kit closure, plus the names that a table or a function picks.
  */
 export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
@@ -71,6 +82,9 @@ export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
   "ChevronDown", "CheckCircle2", "AlertCircle", "X",
   "ExternalLink", "SquareCheck", "Square", "ImageOff", "Tag", "Bot",
   "Plus", "Search", "ChevronsUpDown",
+  // The parent caps the icon map of a screen, so the names that the frame draws come first.
+  "Table2", "ArrowRight",
+  "Pencil", "ArrowRightLeft", "Play", "Info", "CornerDownRight",
 ]);
 
 const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;

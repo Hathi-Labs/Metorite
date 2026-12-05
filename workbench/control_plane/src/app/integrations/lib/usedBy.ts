@@ -117,6 +117,16 @@ export function itemLabel(item: UsedByItem): string {
   return `${item.name} (${kind})`;
 }
 
+/**
+ * IN-10c: the names of the apps that the member may open, for the result card.
+ * A workflow or a skill is left out, and a hidden item is never named. An empty
+ * list changes nothing on the card.
+ */
+export function appNames(users: ConnectionUsers | null | undefined): string[] {
+  if (!users) return [];
+  return users.items.filter((i) => i.kind === "app").map((i) => i.name);
+}
+
 /** The state of the read of the users: dark, not back yet, failed, or answered. */
 export type UsersStatus = "off" | "loading" | "error" | "ready";
 
