@@ -2503,6 +2503,91 @@ def _host_source_where_readers(source: str) -> list[str]:
     return sorted(found)
 
 
+#: Task 3887 (review P2). The two statements that may call
+#: ``box_checked_sql``, each in its SELECT list only: ``(path, owner)``.
+_PROOF_CALLERS = frozenset({
+    ("apps/services/gateway/gateway/routes/projects/agent_runs.py", "_RUN_SELECT"),
+    ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_SEEN_RUNS_SQL"),
+})
+
+
+def _owner_of(node: ast.stmt) -> str:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name
+    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+        return node.targets[0].id
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return node.target.id
+    return f"<line {node.lineno}>"
+
+
+def _proof_calls(rel: str, source: str) -> list[str]:
+    """Each call of ``box_checked_sql`` in *source* that is not in the SELECT
+    list of an allowed statement, and each import of it under another name.
+
+    The rendered text names ``bc.credential``, never ``box_checked``, so a
+    scan of string constants cannot see the call. This reads the calls. In an
+    allowed statement, the call must come before the first part that holds
+    ``FROM pm_agent_runs``, in source order, so a call in the WHERE fails."""
+    bad = []
+    for node in ast.parse(source).body:
+        owner = _owner_of(node)
+        if isinstance(node, ast.ImportFrom):
+            bad += [f"{rel}::import as {a.asname}" for a in node.names
+                    if a.name == "box_checked_sql" and a.asname]
+        calls = [sub for sub in ast.walk(node) if isinstance(sub, ast.Call) and (
+            getattr(sub.func, "id", None) == "box_checked_sql"
+            or getattr(sub.func, "attr", None) == "box_checked_sql")]
+        if not calls:
+            continue
+        if (rel, owner) not in _PROOF_CALLERS:
+            bad.append(f"{rel}::{owner}")
+            continue
+        froms = [(sub.lineno, sub.col_offset) for sub in ast.walk(node)
+                 if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                 and "FROM pm_agent_runs" in sub.value]
+        assert froms, f"{rel}::{owner} no longer reads FROM pm_agent_runs"
+        if any((c.lineno, c.col_offset) > min(froms) for c in calls):
+            bad.append(f"{rel}::{owner} (after FROM)")
+    return bad
+
+
+#: Review P2. A ``*_SQL`` text that names ``credential`` for another
+#: reason, and why. Its WHERE must still not name it.
+_CREDENTIAL_READS: dict[str, str] = {
+    "agent_runs._BOX_NAME_SQL": (
+        "SW-50. The name and the credential of the caller's own connection, in"
+        " the select list, for the box name of a run. It chooses no run."),
+}
+
+
+def _sql_texts_naming_the_credential() -> list[str]:
+    """Each module-level ``*_SQL`` string of ``gateway/routes/projects`` whose
+    rendered text names ``credential`` outside the SELECT list of
+    ``_RUN_SELECT`` and ``_SEEN_RUNS_SQL``.
+
+    The one lawful item is ``<box_checked_sql> AS box_checked``. Many map
+    reads embed ``_SEEN_RUNS_SQL``, and many run reads start with
+    ``_RUN_SELECT``, so each copy of that item leaves the text first. The
+    same call in a WHERE has no ``AS box_checked`` after it, so it stays."""
+    import importlib
+
+    item = f"{filters.box_checked_sql('r')} AS box_checked"
+    bad = []
+    for path in sorted(_GATEWAY.glob("*.py")):
+        module = importlib.import_module(f"gateway.routes.projects.{path.stem}")
+        for name, value in sorted(vars(module).items()):
+            if not (name.endswith("_SQL") or name == "_RUN_SELECT") or not isinstance(value, str):
+                continue
+            key = f"{path.stem}.{name}"
+            rest = value.replace(item, "")
+            if key in _CREDENTIAL_READS:
+                rest = " ".join(_where_clauses(rest))
+            if "credential" in rest:
+                bad.append(key)
+    return bad
+
+
 class TestTheHostSourceGrantsNothing:
     """Task 3887. ``host_source`` on the run reads, and ``box_checked``
     behind it, are display data. One SQL text and one rule serve the map
@@ -2602,6 +2687,43 @@ class TestTheHostSourceGrantsNothing:
             f" data only. Remove them from: {bad}")
         tail = agent_runs._LOAD_TASK_RUN_SQL.split("FROM pm_agent_runs r", 1)[1]
         assert not _HOST_SOURCE.search(tail), tail
+
+    def test_the_proof_is_called_only_in_two_select_lists(self) -> None:
+        """Review P2. A call of ``box_checked_sql`` in a WHERE, in an f-string
+        or in a list of filter clauses, renders ``bc.credential = 'box'`` and
+        never the word ``box_checked``. So this reads the calls themselves.
+
+        Mutations: ``f"... WHERE r.id = :i AND {box_checked_sql('r')}"`` in
+        ``_LOAD_TASK_RUN_SQL``, and ``clauses.append(box_checked_sql('r'))``
+        in ``list_agent_runs``. Each fails here."""
+        bad = []
+        for base in ("apps", "packages"):
+            for path in sorted((_REPO / base).rglob("*.py")):
+                if ".venv" in path.parts or "node_modules" in path.parts:
+                    continue
+                source = _read(path)
+                if "box_checked_sql" not in source:
+                    continue
+                bad += _proof_calls(path.relative_to(_REPO).as_posix(), source)
+        assert not bad, (
+            "Task 3887: only the SELECT lists of _RUN_SELECT and _SEEN_RUNS_SQL may"
+            f" call box_checked_sql. No WHERE and no filter may. Remove it from: {bad}")
+        # The fence still sees the two lawful calls.
+        assert _proof_calls(
+            "apps/services/gateway/gateway/routes/projects/agent_runs.py",
+            _read(_GATEWAY / "agent_runs.py")) == []
+        assert "box_checked_sql('r')" in _read(_GATEWAY / "agent_runs.py")
+
+    def test_no_sql_text_names_the_credential_outside_the_two_select_lists(self) -> None:
+        """Review P2. The rendered SQL of the projects routes names
+        ``credential`` only in the SELECT lists of ``_RUN_SELECT`` and
+        ``_SEEN_RUNS_SQL``."""
+        bad = _sql_texts_naming_the_credential()
+        assert not bad, (
+            "Task 3887: the box proof is display data. No SQL text may name the"
+            f" credential outside the two SELECT lists: {bad}")
+        assert "credential" in agent_runs._RUN_SELECT
+        assert "credential" in agent_summary._SEEN_RUNS_SQL
 
     def test_the_run_wire_and_my_work_send_it_as_a_fixed_word(self) -> None:
         assert "host_source" in tools.RUN_KEYS and "host_source" in tools.MY_WORK_ROW_KEYS
