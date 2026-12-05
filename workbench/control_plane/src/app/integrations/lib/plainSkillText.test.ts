@@ -16,6 +16,16 @@ describe("plainSkillText", () => {
     );
   });
 
+  it("keeps a standard or a product name that looks like an id", () => {
+    expect(plainSkillText("Reads SHA-256, UTF-8, ISO-8601 dates, GPT-4 output and VAT-5 returns.")).toBe(
+      "Reads SHA-256, UTF-8, ISO-8601 dates, GPT-4 output and VAT-5 returns.",
+    );
+  });
+
+  it("leaves no dangling see when a task number goes", () => {
+    expect(plainSkillText("Use ISO-8601 for dates (see task 12).")).toBe("Use ISO-8601 for dates.");
+  });
+
   it("leaves plain text alone", () => {
     expect(plainSkillText("Web access and file writing.")).toBe("Web access and file writing.");
   });

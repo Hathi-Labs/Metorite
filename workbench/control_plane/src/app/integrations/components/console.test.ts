@@ -164,7 +164,7 @@ describe("the stale text is gone (IN-D16)", () => {
 
   it("has no Email tab or EmailTab component", () => {
     for (const f of sources(DIR)) {
-      expect(read(f), f).not.toMatch(/function EmailTab|McpsTab|id: "email", label: "[^"]*", icon/);
+      expect(read(f), f).not.toMatch(/function EmailTab|McpsTab|id:\s*"email",\s*label:\s*"[^"]*",\s*icon/);
     }
   });
 });
