@@ -3,16 +3,15 @@
 // The window.cc of a custom screen. It is the only way out of the frame.
 
 export interface ScreenSdk {
-  door: {
-    read(source: StudioSource): Promise<unknown>;
-    run(action: string, args?: Record<string, unknown>): Promise<unknown>;
-  };
+    door: {
+        read(source: StudioSource): Promise<unknown>;
+        run(action: string, args?: Record<string, unknown>): Promise<unknown>;
+    };
 }
 
-/** What a page reads: a named action and its arguments. */
 export interface StudioSource {
-  action: string;
-  args?: Record<string, unknown>;
+    action: string;
+    args?: Record<string, unknown>;
 }
 
 declare global {

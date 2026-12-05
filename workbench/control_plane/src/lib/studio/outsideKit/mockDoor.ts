@@ -1,5 +1,5 @@
 /**
- * A mock door for a custom screen, outside Metorite (ONE-6, `ai_studio.md` §6.5).
+ * A mock door for a custom screen, outside Metorite (`ai_studio.md` §6.5).
  *
  * The outside kit ships a copy of this file as `mock/door.ts`
  * (`scripts/build-studio-kit.mjs`). A coding agent uses it for a local preview and for the
@@ -11,8 +11,14 @@
  *     installMockDoor({ visit: samples });   // window.cc.door now answers from the rows
  *
  * The read grammar is the grammar of the real door: `object:<name>.list` and
- * `object:<name>.get` with `{id}`. Each other read gives no rows. A write
- * (`object:<name>.create`, `.update`, `.delete`) changes the rows in memory only.
+ * `object:<name>.get` with `{id}`. Each other read gives no rows. A write has the args of the
+ * real door, as the sample door of the Studio preview (`sampleRows.ts` `makeDraftDoor`) takes them:
+ *
+ *     run("object:visit.create", { data: { title: "New" } })
+ *     run("object:visit.update", { id: "v1", data: { status: "Closed" } })   // a null clears a field
+ *     run("object:visit.delete", { id: "v1" })
+ *
+ * A write changes the rows in memory only. The mock checks no field type, and the real door does.
  *
  * This file imports nothing, so the copy in the kit runs alone.
  * Fence: `mockDoor.test.ts` beside it.
@@ -41,42 +47,53 @@ export interface MockDoor {
 
 const VERB = /^object:([a-z][a-z0-9_]{0,47})\.([a-z]+)$/;
 
+/** The words of a kept write and of a refusal: the words of the sample door of the Studio preview. */
+export const MOCK_KEPT = "Kept in this preview only. Nothing is saved.";
+export const MOCK_REFUSAL = "This is a sample. Nothing is saved.";
+const GONE = "That record is gone.";
+
+const isPlain = (v: unknown): v is MockRow => !!v && typeof v === "object" && !Array.isArray(v);
+
 /** A copy of a row, so a screen that changes a row it read changes no sample. */
 const copy = (row: MockRow): MockRow => JSON.parse(JSON.stringify(row)) as MockRow;
 
 /** A door over `{object name: rows}`. Each door keeps its own copy of the rows. */
 export function createMockDoor(samples: Record<string, readonly MockRow[]>): MockDoor {
-  const store = new Map<string, MockRow[]>();
-  for (const [name, rows] of Object.entries(samples)) store.set(name, rows.map(copy));
-  let next = 1;
+  const stores = new Map<string, { rows: MockRow[]; next: number }>();
+  for (const [name, rows] of Object.entries(samples)) stores.set(name, { rows: rows.map(copy), next: rows.length + 1 });
   return {
     async read(source: MockSource): Promise<MockRow[]> {
       const m = VERB.exec(String(source?.action ?? ""));
-      const rows = m ? store.get(m[1]) ?? [] : [];
+      const rows = m ? stores.get(m[1])?.rows ?? [] : [];
       if (m?.[2] === "list") return rows.map(copy);
       if (m?.[2] === "get") return rows.filter((r) => r.id === source.args?.id).map(copy);
       return [];
     },
-    async run(action: string, args: Record<string, unknown> = {}): Promise<MockResult> {
+    async run(action: string, args?: Record<string, unknown>): Promise<MockResult> {
       const m = VERB.exec(String(action));
-      if (!m) return { ok: false, message: "The mock door knows no such action." };
-      const rows = store.get(m[1]) ?? [];
-      store.set(m[1], rows);
-      const at = rows.findIndex((r) => r.id === args.id);
-      if (m[2] === "create") {
-        const row = { ...copy(args), id: args.id ?? `mock-${next++}` };
-        rows.push(row);
-        return { ok: true, data: copy(row) };
+      const store = m ? stores.get(m[1]) : undefined;
+      if (!m || !store || !["create", "update", "delete"].includes(m[2])) return { ok: false, message: MOCK_REFUSAL };
+      if (m[2] === "delete") {
+        const at = store.rows.findIndex((r) => r.id === args?.id);
+        if (at < 0) return { ok: false, message: GONE };
+        store.rows.splice(at, 1);
+        return { ok: true, message: MOCK_KEPT };
       }
-      if (m[2] === "update" && at >= 0) {
-        rows[at] = { ...rows[at], ...copy(args) };
-        return { ok: true, data: copy(rows[at]) };
+      const at = m[2] === "update" ? store.rows.findIndex((r) => r.id === args?.id) : -1;
+      if (m[2] === "update" && at < 0) return { ok: false, message: GONE };
+      const data = args?.data;
+      if (!isPlain(data)) return { ok: false, message: "The write has no data." };
+      let value: MockRow = copy(data);
+      if (at >= 0) {
+        // A patch joins the stored record, and a null clears the field.
+        const { id: _id, ...rest } = store.rows[at];
+        void _id;
+        value = { ...rest, ...value };
       }
-      if (m[2] === "delete" && at >= 0) {
-        rows.splice(at, 1);
-        return { ok: true };
-      }
-      return { ok: false, message: "The mock door found no such record." };
+      for (const k of Object.keys(value)) if (value[k] === null || k === "id") delete value[k];
+      if (at >= 0) store.rows[at] = { id: store.rows[at].id, ...value };
+      else store.rows.push({ id: `s${store.next++}`, ...value });
+      return { ok: true, message: MOCK_KEPT };
     },
   };
 }

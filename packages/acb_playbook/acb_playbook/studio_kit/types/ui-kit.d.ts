@@ -4,197 +4,111 @@
 
 import type * as React from "react";
 
-/** What a typed action returns. */
 export interface ActionResult {
-  ok: boolean;
-  message?: string;
-  data?: unknown;
+    ok: boolean;
+    message?: string;
+    data?: unknown;
 }
 
-/** STU-L1c D3. The answer of `ask`: a card that waits, or the answer of the door. */
 export type AskAnswer = AskAwaiting | DoorAnswer;
 
-/** STU-L1c D3. A request that waits for the member, from a 202 of the door. */
 export interface AskAwaiting {
-  state: "awaiting";
-  requestId: string;
-  expiresAt: string | null;
+    state: "awaiting";
+    requestId: string;
+    expiresAt: string | null;
 }
 
-/** The shape of the block that loads, so nothing moves when the rows land. */
 export type BlockShape = "rows" | "board" | "stats" | "tile";
 
 export interface BlockStateInput {
-  /** The read runs now and has no rows yet. */
-  loading: boolean;
-  /** The read failed. The text is never shown. */
-  error: string | null;
-  /** The viewer may not read the block (a 403 of the door). */
-  forbidden: boolean;
-  /** A second try may work. False for a refusal that would fail the same way (a 422, a gone record). Default true. */
-  retryable?: boolean;
-  /** The session ended (a 401 of the door). The member must sign in again, and a Retry cannot help. */
-  signedOut?: boolean;
-  /** The one record is gone, or the viewer may not read it. The door says one text for both (STU-LY-3). */
-  missing?: boolean;
-  /** The rows that the block draws now. */
-  rows: number;
-  /** True when a filter or a search narrows the rows. */
-  filtersActive: boolean;
+    loading: boolean;
+    error: string | null;
+    forbidden: boolean;
+    retryable?: boolean;
+    signedOut?: boolean;
+    missing?: boolean;
+    rows: number;
+    filtersActive: boolean;
 }
 
 export interface BlockStateWords {
-  /** What the block holds, in the plural and in lower case: "visits". */
-  noun: string;
-  /** The singular of the create act: "visit". Omit it when the viewer cannot create. */
-  create?: string;
-  /** Who to ask for access: "an admin of the app". */
-  askWho?: string;
-  /** A second try may work (see `BlockStateInput.retryable`). */
-  retryable?: boolean;
-  /** The session ended (see `BlockStateInput.signedOut`). */
-  signedOut?: boolean;
-  /** The hint of a refusal that is not a refused read, such as a screen that did not compile (task 5197). */
-  refusedHint?: string;
-  /**
-   * The words of one error, such as the text of a screen code (L1d D2). They replace the
-   * general text of the `error` case. Retry still follows `retryable`. Each other block omits it.
-   */
-  errorWords?: { message: string; hint?: string };
-  /** The period that cuts the block, in words: "the last 7 days" (STU-LY-7b). An empty block then says that the period holds nothing. */
-  period?: string | null;
-  /** A queue that is empty is a success, not a gap (STU-LY-6): "All clear." and no action. */
-  allClear?: boolean;
+    noun: string;
+    create?: string;
+    askWho?: string;
+    retryable?: boolean;
+    signedOut?: boolean;
+    refusedHint?: string;
+    errorWords?: {
+        message: string;
+        hint?: string;
+    };
+    period?: string | null;
+    allClear?: boolean;
 }
 
 export interface BulkAction {
-  /** The id of a declared action. */
-  action: string;
-  label: string;
-  /** True for the delete of the object. The words of the question then say so. */
-  remove: boolean;
+    action: string;
+    label: string;
+    remove: boolean;
 }
 
-/** A record that the run did not finish: it failed, or it waits for an approval. */
 export interface BulkProblem extends BulkTarget {
-  waiting: boolean;
-  /** The words of the door. */
-  message: string;
+    waiting: boolean;
+    message: string;
 }
 
 export interface BulkResult {
-  label: string;
-  total: number;
-  done: number;
-  problems: BulkProblem[];
+    label: string;
+    total: number;
+    done: number;
+    problems: BulkProblem[];
 }
 
 export interface BulkState {
-  selected: ReadonlySet<string>;
-  /** The open question: the action and the records that Confirm runs it on. */
-  asking: { action: BulkAction; targets: BulkTarget[] } | null;
-  running: boolean;
-  /** The records that the door has answered in the run in flight. */
-  answered: number;
-  /** The result of the last run, until the member closes it or asks again. */
-  result: BulkResult | null;
+    selected: ReadonlySet<string>;
+    asking: {
+        action: BulkAction;
+        targets: BulkTarget[];
+    } | null;
+    running: boolean;
+    answered: number;
+    result: BulkResult | null;
 }
 
 export interface BulkStore {
-  getState(): BulkState;
-  subscribe(fn: () => void): () => void;
-  toggle(id: string): void;
-  /** Drop the selection. */
-  clear(): void;
-  /** A new read: drop each selected id that is not in `present`. */
-  keep(present: ReadonlySet<string>): void;
-  /** A button was pressed: ask. `rows` are the rows of the read, in its order. Sends nothing. */
-  ask(action: BulkAction, rows: readonly BulkTarget[]): void;
-  /** Cancel, Escape or the close button. Sends nothing. A run in flight keeps the question. */
-  cancel(): void;
-  /** Confirm. Resolves with the result, or null when this press sent nothing. */
-  confirm(): Promise<BulkResult | null>;
-  /** Close the result. */
-  dismiss(): void;
-  /** True while a view listens. False after the member leaves the table, so no list can show a result. */
-  watched(): boolean;
+    getState(): BulkState;
+    subscribe(fn: () => void): () => void;
+    toggle(id: string): void;
+    clear(): void;
+    keep(present: ReadonlySet<string>): void;
+    ask(action: BulkAction, rows: readonly BulkTarget[]): void;
+    cancel(): void;
+    confirm(): Promise<BulkResult | null>;
+    dismiss(): void;
+    watched(): boolean;
 }
 
-/** One record of a run: its id and the words that name it. */
 export interface BulkTarget {
-  id: string;
-  name: string;
+    id: string;
+    name: string;
 }
 
 export declare function Button(props: ButtonProps): React.ReactElement | null;
 
 export type ButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "className"> & {
-  variant?: ButtonVariant;
-  size?: ButtonSize;
-  /** Lucide icon name rendered before the label; follows the active pack. */
-  icon?: string;
-  /**
-   * Swaps the icon for a spinner and disables the button. Kept as a prop
-   * rather than left to call sites because "disabled while pending" is the
-   * part everyone forgets, and a double-submit is a real bug.
-   */
-  loading?: boolean;
-  /**
-   * Whether the button takes the theme's button radius.
-   *
-   * `keep` omits it so an explicit `rounded-*` in `className` wins — for
-   * controls that predate the primitive and use a radius unrelated to the
-   * theme token. Adopting the primitive should give them the theme's label
-   * treatment, state layer and focus ring WITHOUT resizing their corners.
-   * Prefer `theme` for anything new.
-   */
-  radius?: "theme" | "keep";
-  /**
-   * Display and alignment classes, REPLACING the default.
-   *
-   * A prop rather than something `className` can override, because Tailwind
-   * cannot: `justify-center` and `justify-start` have equal specificity, so
-   * which applies depends on their order in the generated stylesheet, not the
-   * class attribute. An empty string is meaningful too — a bare `<button>` is
-   * `inline-block`, and forcing `inline-flex` on one moves its content.
-   */
-  layout?: string;
-  /**
-   * This control is ON — a view mode, a filter chip, a chooser cell.
-   *
-   * ⚠️ **It sets the STYLING and the SEMANTICS together, and that coupling
-   * is the point.** Measured across the 32 hand-rolled toggles: some set
-   * `aria-pressed` and styled nothing, others styled the state and told a
-   * screen reader nothing. Two halves of one fact, drifting apart. Passing
-   * one prop makes that impossible.
-   *
-   * 📌 A caller that supplies its own `role` or `aria-checked` — a radio in
-   * a `radiogroup`, say — keeps them. `aria-pressed` on a radio would be
-   * two conflicting answers to "what kind of control is this".
-   */
-  selected?: boolean;
-  /**
-   * Draw the control as a LINK: a Next `<Link href>` with the same classes,
-   * so a link act wears the variant, the state layer and the house focus
-   * ring of `.cc-control`. A link that goes somewhere is a link, never a
-   * button with a click handler (My Day's feed acts, MD-1b). A disabled or
-   * loading control has nowhere to go, so it draws as the disabled button.
-   */
-  href?: string;
-  /**
-   * Only with `href`: where the link opens. A link that leaves the app sets
-   * `target="_blank"` with `rel="noopener noreferrer"`. A button ignores both.
-   */
-  target?: React.HTMLAttributeAnchorTarget;
-  rel?: string;
-  /**
-   * Only with `href`: the link downloads the file under this name (a plain
-   * `<a download>`). A button ignores it. KIT-4b uses it for the kit zip.
-   */
-  download?: string;
-  /** Extra classes for layout only — never for colour, radius or weight. */
-  className?: string;
-  children?: React.ReactNode;
+    variant?: ButtonVariant;
+    size?: ButtonSize;
+    icon?: string;
+    loading?: boolean;
+    radius?: "theme" | "keep";
+    layout?: string;
+    selected?: boolean;
+    href?: string;
+    target?: React.HTMLAttributeAnchorTarget;
+    rel?: string;
+    download?: string;
+    className?: string;
+    children?: React.ReactNode;
 };
 
 export type ButtonSize = "sm" | "md" | "lg" | "icon-xs" | "icon-sm" | "icon" | "none";
@@ -203,471 +117,239 @@ export type ButtonVariant = "primary" | "secondary" | "ghost" | "destructive" | 
 
 export declare function Checkbox(props: CheckboxProps): React.ReactElement | null;
 
-export type CheckboxProps = Omit<
-  React.InputHTMLAttributes<HTMLInputElement>,
-  "type" | "size" | "className"
-> & {
-  size?: CheckboxSize;
-  /**
-   * Some children are picked and some are not — the parent's box shows a dash.
-   * This is a DOM property and not an attribute, so React cannot set it from
-   * JSX; the effect below is the only way to reach it.
-   */
-  indeterminate?: boolean;
-  className?: string;
-  ref?: React.Ref<HTMLInputElement>;
+export type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "size" | "className"> & {
+    size?: CheckboxSize;
+    indeterminate?: boolean;
+    className?: string;
+    ref?: React.Ref<HTMLInputElement>;
 };
 
 export type CheckboxSize = "sm" | "md";
 
-/**
- * STU-L1c D3. An answer of `ask` or `spend` that is not a card: the `ActionResult` of `mapAnswer`,
- * with the HTTP status and the refusal code of the door. `status` is 0 when no network call ran.
- */
 export interface DoorAnswer extends ActionResult {
-  state?: undefined;
-  status: number;
-  code?: string;
+    state?: undefined;
+    status: number;
+    code?: string;
 }
 
-/** One field of an object, as the form needs it. */
 export interface FieldSpec {
-  key: string;
-  type: FieldType;
-  label?: string;
-  required?: boolean;
-  many?: boolean;
-  options?: readonly string[];
-  /** The target object of a relation. The check does not read it. */
-  to?: string;
-  /** STU-C14. The bounds of a rating. */
-  min?: number;
-  max?: number;
-  /** STU-C14. The units of a quantity. */
-  units?: readonly string[];
-  /** STU-C24a. The ranges of a quantity, in its base unit (the first unit). A null bound is open. */
-  normal?: QuantityRange;
-  critical?: QuantityRange;
-  /** STU-C24a. A value in `from` times `factor` is in `to`, the base unit. */
-  conversions?: readonly QuantityConversion[];
-  /** STU-C14. The format of a barcode: `ean13`, `code128` or `qr`. */
-  format?: string;
-  /** C13. A lines relation: the field of the object `to` that names this record. It holds no value. */
-  lines?: string;
-  /** C15a. An autonumber: the text before the number, the pad width and `never` or `day`. */
-  prefix?: string;
-  pad?: number;
-  reset?: string;
-  /** C23a. The code system of a coded field, as `ICD-10`. */
-  system?: string;
+    key: string;
+    type: FieldType;
+    label?: string;
+    required?: boolean;
+    many?: boolean;
+    options?: readonly string[];
+    to?: string;
+    min?: number;
+    max?: number;
+    units?: readonly string[];
+    normal?: QuantityRange;
+    critical?: QuantityRange;
+    conversions?: readonly QuantityConversion[];
+    format?: string;
+    lines?: string;
+    prefix?: string;
+    pad?: number;
+    reset?: string;
+    system?: string;
 }
 
-export type FieldType =
-  | "text"
-  | "longText"
-  | "number"
-  | "money"
-  | "date"
-  | "datetime"
-  | "checkbox"
-  | "select"
-  | "multiSelect"
-  | "person"
-  | "relation"
-  | "file"
-  | "url"
-  | "email"
-  | "phone"
-  | "geo"
-  | "richText"
-  | "rating"
-  | "duration"
-  | "quantity"
-  | "percent"
-  | "barcode"
-  | "autonumber"
-  | "coded";
+export type FieldType = "text" | "longText" | "number" | "money" | "date" | "datetime" | "checkbox" | "select" | "multiSelect" | "person" | "relation" | "file" | "url" | "email" | "phone" | "geo" | "richText" | "rating" | "duration" | "quantity" | "percent" | "barcode" | "autonumber" | "coded";
 
-/**
- * The address of the image of one stored file, or null (STU-D19a). The Gallery reads it.
- * ⚠️ Only the sample door (`sampleDoor.ts`) has one, and it gives images that ship in this
- * repo. No Studio route serves the bytes of a file yet (D24), so the real door has none, and a
- * live card draws its placeholder. `realDoor.test.ts` fails when the real door gets one.
- */
 export type FileAddress = (fileId: string) => string | null;
 
 export declare function Icon(props: IconProps): React.ReactElement | null;
 
 export type IconProps = {
-  /** Lucide icon name, e.g. "Plus", "AlertTriangle", "MessageCircle". */
-  name: string;
-  /** Edge length in px. Matches Lucide's `size` prop. */
-  size?: number;
-  className?: string;
-  /** Lucide stroke weight. */
-  strokeWidth?: number;
-  /** SVG paint attributes some call sites set (e.g. a filled star). */
-  fill?: string;
-  color?: string;
-  style?: React.CSSProperties;
-  onClick?: React.MouseEventHandler<SVGSVGElement>;
-  "aria-label"?: string;
-  "aria-hidden"?: boolean;
-  /** `"img"` when the glyph carries meaning and an `aria-label`. */
-  role?: "img";
+    name: string;
+    size?: number;
+    className?: string;
+    strokeWidth?: number;
+    fill?: string;
+    color?: string;
+    style?: React.CSSProperties;
+    onClick?: React.MouseEventHandler<SVGSVGElement>;
+    "aria-label"?: string;
+    "aria-hidden"?: boolean;
+    role?: "img";
 };
 
 export declare function Input(props: InputProps): React.ReactElement | null;
 
 export type InputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "size" | "className"> & {
-  inputSize?: InputSize;
-  /** Lucide icon name shown inside the field's leading edge. */
-  icon?: string;
-  className?: string;
-  /**
-   * Forwarded to the underlying `<input>`. Declared rather than inherited
-   * because `InputHTMLAttributes` does not carry `ref`: on React 19 a function
-   * component receives it as an ordinary prop, so the spread below is all the
-   * plumbing needed — no `forwardRef` wrapper.
-   *
-   * Added for WS-27r's search palette, which has to focus its field the moment
-   * it opens; a palette you have to click into is a palette you stop using.
-   */
-  ref?: React.Ref<HTMLInputElement>;
+    inputSize?: InputSize;
+    icon?: string;
+    className?: string;
+    ref?: React.Ref<HTMLInputElement>;
 };
 
 export type InputSize = "sm" | "md" | "lg";
 
 export interface QuantityConversion {
-  from: string;
-  to: string;
-  factor: string;
+    from: string;
+    to: string;
+    factor: string;
 }
 
 export interface QuantityRange {
-  low?: string | null;
-  high?: string | null;
+    low?: string | null;
+    high?: string | null;
 }
 
-/**
- * The `names` of a get or a list answer (REL-R1): `{<record id>: <title or null>}`. A null
- * means that the viewer may not read the record, or that it is not there.
- */
 export type RelationNames = Readonly<Record<string, string | null>>;
 
-/** One object that a relation can pick from: its label and its fields. */
 export interface RelationTarget {
-  label: string;
-  fields: readonly FieldSpec[];
+    label: string;
+    fields: readonly FieldSpec[];
 }
 
-/** The objects of an app, by name, that a relation field can pick from. */
 export type RelationTargets = Readonly<Record<string, RelationTarget>>;
 
-/** One row of a source. The block reads the keys it needs. */
 export type Row = Record<string, unknown>;
 
-/** STU-E3-2a. The options of one `run`. */
 export interface RunOptions {
-  /** The id of the form view that sends its submit. */
-  view?: string;
+    view?: string;
 }
 
-/** Draws the state of a block, or nothing when the block has rows. */
 export declare function StudioBlockState(props: StudioBlockStateProps): React.ReactElement | null;
 
 export interface StudioBlockStateProps extends BlockStateInput, BlockStateWords {
-  shape?: BlockShape;
-  onCreate?: () => void;
-  onClearFilters?: () => void;
-  onRetry?: () => void;
+    shape?: BlockShape;
+    onCreate?: () => void;
+    onClearFilters?: () => void;
+    onRetry?: () => void;
 }
 
 export declare function StudioBoard(props: StudioBoardProps): React.ReactElement | null;
 
 export interface StudioBoardProps {
-  /** The `data` of the node: `fields`, `groupBy`, `titleField`, `cardFields`, `update`, `openBase`. */
-  data: unknown;
-  rows: Row[];
-  /** The door that a move writes through, or null for a board that only reads. */
-  door: StudioDataDoor | null;
+    data: unknown;
+    rows: Row[];
+    door: StudioDataDoor | null;
 }
 
-/** The page's side of the seam. */
 export interface StudioDataDoor {
-  /** The app id plus "draft" or "live". It scopes the cache keys of this door. */
-  scope: string;
-  read(source: StudioSource): Promise<Row[]>;
-  /** The image address of a file, for the Gallery. Optional: a door with none draws no image. */
-  fileAddress?: FileAddress;
-  /**
-   * Run a typed action. ⚠️ `action` and `args` are written by a model.
-   * The server side of the door (B2) must refuse an id that the package did
-   * not declare, with 403. The client check is only a courtesy.
-   *
-   * STU-E3-2a: `opts.view` is the id of the form view that sends its submit. Only a form view sets
-   * it. A dialog with no view, a row action and a board move send none. The real door sends it as
-   * `X-Studio-View`, and the gateway checks it against the manifest. A door that has no use for it
-   * ignores it.
-   */
-  run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
-  /**
-   * STU-L1c D3. Ask the member to approve one write of a custom screen: the door posts with `ask=1`,
-   * and the gateway opens ONE request (a card) and runs nothing. It takes only
-   * `object:<name>.create`, `.update` and `.delete`. Optional, because only the real door asks.
-   */
-  ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
-  /**
-   * STU-L1c D3. Spend one approved request: the door posts no body with `request_id=<id>`, and the
-   * gateway runs the stored write once. Only the parent calls it, with an id from its own ask.
-   */
-  spend?(action: string, requestId: string): Promise<DoorAnswer>;
+    scope: string;
+    read(source: StudioSource): Promise<Row[]>;
+    fileAddress?: FileAddress;
+    run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
+    ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
+    spend?(action: string, requestId: string): Promise<DoorAnswer>;
 }
 
 export declare function StudioDetail(props: StudioDetailProps): React.ReactElement | null;
 
 export interface StudioDetailProps {
-  fields: readonly FieldSpec[];
-  record: Record<string, unknown>;
-  title?: string;
-  /** The names of the linked records of the read (REL-R2). */
-  names?: RelationNames;
+    fields: readonly FieldSpec[];
+    record: Record<string, unknown>;
+    title?: string;
+    names?: RelationNames;
 }
 
 export declare function StudioForm(props: StudioFormProps): React.ReactElement | null;
 
 export interface StudioFormProps {
-  fields: readonly FieldSpec[];
-  door: StudioDataDoor;
-  /** The typed action that saves: `object:<name>.create` or `.update`. */
-  action: string;
-  /** The stored record of an edit. Omit it for a new record. */
-  initial?: Record<string, unknown>;
-  /** Sent with the record, as `{ id }` for an update. */
-  extraArgs?: Record<string, unknown>;
-  /**
-   * STU-E3-2a. The id of the form view that draws this form. The submit sends it, so the gateway can
-   * check the call against the view. A dialog has no view, so it passes none.
-   */
-  view?: string;
-  title?: string;
-  submitLabel?: string;
-  /** The names of the linked records of the stored record (REL-R2). */
-  names?: RelationNames;
-  /**
-   * REL-R3. The objects of the app, by name, that a relation field picks from through `door`.
-   * Absent: a relation keeps the plain control.
-   */
-  targets?: RelationTargets;
-  /**
-   * REL-R4c-3. The names of ALL the objects that the manifest declares. With `targets`, a bare
-   * `task`, `person` or `project` that it does not hold picks from Projects or People. Absent: such
-   * a relation keeps its id box.
-   */
-  declared?: readonly string[];
-  /** The toast sentence after a save that worked. */
-  savedMessage?: string;
-  /** Called after the door says ok. */
-  onSaved?: () => void;
+    fields: readonly FieldSpec[];
+    door: StudioDataDoor;
+    action: string;
+    initial?: Record<string, unknown>;
+    extraArgs?: Record<string, unknown>;
+    view?: string;
+    title?: string;
+    submitLabel?: string;
+    names?: RelationNames;
+    targets?: RelationTargets;
+    declared?: readonly string[];
+    savedMessage?: string;
+    onSaved?: () => void;
 }
 
-/** What a page reads: a named action and its arguments. */
 export interface StudioSource {
-  action: string;
-  args?: Record<string, unknown>;
+    action: string;
+    args?: Record<string, unknown>;
 }
 
-export declare function StudioStat(props: { data: unknown; rows: Row[] }): React.ReactElement | null;
+export declare function StudioStat(props: {
+    data: unknown;
+    rows: Row[];
+}): React.ReactElement | null;
 
 export declare function StudioTable(props: StudioTableProps): React.ReactElement | null;
 
 export interface StudioTableProps {
-  /** The `data` of the node: `fields`, `title`, `filterable`, `editable`, `computed`. */
-  data: Record<string, unknown>;
-  rows: Row[];
-  door: StudioDataDoor;
-  source: StudioSource;
-  /** The bulk store, for a test. The Table makes its own when none is given. */
-  bulkStore?: BulkStore;
+    data: Record<string, unknown>;
+    rows: Row[];
+    door: StudioDataDoor;
+    source: StudioSource;
+    bulkStore?: BulkStore;
 }
 
 export interface TabDef {
-  id: string;
-  label: string;
-  /**
-   * Lucide icon NAME, e.g. "Zap". A name rather than a component so a tab bar
-   * cannot pin its icons to one pack while the rest of the app follows the
-   * theme — see DESIGN_SYSTEM.md.
-   */
-  icon?: string;
-  /** Colour classes for the icon, e.g. an app's hue. */
-  iconClass?: string;
-  /** Optional badge count shown next to label */
-  count?: number;
-  /** Optional tooltip / aria-description */
-  note?: string;
-  /**
-   * Make this tab a real LINK rather than a button.
-   *
-   * Added for the People app, whose six surfaces are separate ROUTES rather
-   * than states of one page. Without it that app would need a second tab bar
-   * of its own — a parallel look nobody would keep in step with this one.
-   * A link is also the honest control for a navigation: it gets middle-click,
-   * open-in-new-tab, a real `href` on hover, and prefetch, none of which an
-   * `onClick` button can offer.
-   *
-   * When present, `onTabChange` is NOT called — the route change is the
-   * state change, and calling both would fire a redundant re-render.
-   */
-  href?: string;
-  /**
-   * The CRM record sheet names its Timeline tab as a guide anchor
-   * (`crm.timeline-tab`, WS-OB GD-10b). Only that call site sets it, and only
-   * the underline button reads it. Every other tab draws the same DOM as
-   * before. The attribute is a literal because fence F1 refuses an expression.
-   */
-  guideAnchor?: boolean;
-  /**
-   * The tab shows but does not open (underline button tabs only). It carries
-   * `aria-disabled`, and a click does nothing. Pair it with a visible hint.
-   */
-  disabled?: boolean;
+    id: string;
+    label: string;
+    icon?: string;
+    iconClass?: string;
+    count?: number;
+    note?: string;
+    href?: string;
+    guideAnchor?: boolean;
+    disabled?: boolean;
 }
 
-/**
- * Unified tab bar. Use this component on every page that has tabs
- * to keep the look-and-feel consistent across the Control Plane.
- */
 export declare function Tabs(props: TabsProps): React.ReactElement | null;
 
 export interface TabsProps {
-  tabs: TabDef[];
-  activeTab: string;
-  onTabChange: (id: string) => void;
-  /** Visual variant. Default: "segmented" */
-  variant?: "segmented" | "underline";
-  /** Extra className applied to the outer container */
-  className?: string;
-  /**
-   * Where this bar sits, which decides its OWN chrome.
-   *
-   * * `"page"` (the default, and every caller before 2026-09-21) tops a whole
-   *   surface: page gutters, and a rule under it separating it from content.
-   * * `"inline"` sits inside something that already has padding and a border
-   *   — a panel section, a card. It drops both.
-   *
-   * ⚠️ **A prop, and not a `className` the caller passes.** The container's
-   * padding is written as `px-4 sm:px-6`, and Tailwind decides precedence by
-   * the order rules appear in the generated stylesheet, never by the order of
-   * the class attribute. So a caller's `px-0` loses, silently. `Input.tsx`
-   * carries the long version of this lesson; eleven call sites paid for it
-   * there, and inventing a second tab bar to escape it would be worse.
-   */
-  chrome?: "page" | "inline";
-  /**
-   * The id of the panel these tabs control. When set, the underline variant
-   * follows the ARIA tabs pattern: each tab gets `aria-controls`, only the
-   * selected tab is in the tab order, and the arrow keys, Home and End move
-   * the selection. Without it, the bar draws as before.
-   */
-  panelId?: string;
-  /** Underline variant: less padding and gap, for a bar with many tabs. */
-  dense?: boolean;
+    tabs: TabDef[];
+    activeTab: string;
+    onTabChange: (id: string) => void;
+    variant?: "segmented" | "underline";
+    className?: string;
+    chrome?: "page" | "inline";
+    panelId?: string;
+    dense?: boolean;
 }
 
 export declare function Textarea(props: TextareaProps): React.ReactElement | null;
 
-export type TextareaProps = Omit<
-  React.TextareaHTMLAttributes<HTMLTextAreaElement>,
-  "className"
-> & {
-  inputSize?: InputSize;
-  className?: string;
-  /**
-   * Forwarded to the underlying `<textarea>` — declared for the same reason
-   * `InputProps.ref` is: the HTML-attribute types do not carry `ref`, and on
-   * React 19 a function component receives it as an ordinary prop, so the
-   * spread below is the whole plumbing. Projects' comment box needs it to
-   * restore the caret after inserting an @mention.
-   */
-  ref?: React.Ref<HTMLTextAreaElement>;
+export type TextareaProps = Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, "className"> & {
+    inputSize?: InputSize;
+    className?: string;
+    ref?: React.Ref<HTMLTextAreaElement>;
 };
 
-/** One button on a toast — the "Undo" / "Retry" shape. At most one. */
 export interface ToastAction {
-  label: string;
-  onClick: () => void;
+    label: string;
+    onClick: () => void;
 }
 
-/** An action that may be derived from the same. Return `null` for "no button". */
-export type ToastActionSpec<T> =
-  | ToastAction
-  | ((value: T) => ToastAction | null | undefined);
+export type ToastActionSpec<T> = ToastAction | ((value: T) => ToastAction | null | undefined);
 
 export interface ToastApi {
-  /**
-   * Run a promise and mutate ONE toast through `loading → success | error`.
-   *
-   * Returns a promise that settles exactly as the one passed in, rejection
-   * included — see this file's header before writing `void toast.promise(…)`.
-   */
-  promise<T>(work: Promise<T>, spec: ToastPromiseSpec<T>): Promise<T>;
-  /** A toast with no promise behind it. Same dedupe rules. */
-  show(spec: {
-    key?: string;
-    variant?: ToastVariant;
-    title: string;
-    description?: string;
-    action?: ToastAction;
-    /**
-     * A success toast's own window, in ms (`showTimeout`). My Tasks' undo
-     * toast closes on `UNDO_WINDOW_SECONDS`, the number its delete dialog
-     * quotes. Ignored for an error, which stays until dismissed.
-     */
-    timeout?: number;
-    /**
-     * Runs once when this toast closes: its timer ran out, the reader
-     * dismissed it, or its action ran. The substrate closes the toast BEFORE
-     * it runs the action, so a caller that must tell "dismissed" from
-     * "action taken" defers its check (`app/tasks/lib/undoToast.ts`).
-     * NOT run when a later `show` with the same key replaces the toast.
-     */
-    onClose?: () => void;
-  }): string;
-  /** Close one keyed toast. Silent when that key is not on screen. */
-  dismiss(key: string): void;
-  /** Close everything. For a route change, not for a mutation. */
-  dismissAll(): void;
+    promise<T>(work: Promise<T>, spec: ToastPromiseSpec<T>): Promise<T>;
+    show(spec: {
+        key?: string;
+        variant?: ToastVariant;
+        title: string;
+        description?: string;
+        action?: ToastAction;
+        timeout?: number;
+        onClose?: () => void;
+    }): string;
+    dismiss(key: string): void;
+    dismissAll(): void;
 }
 
-/** A message that may be derived from whatever the promise settled with. */
 export type ToastMessage<T> = string | ((value: T) => string);
 
-/** What `useToast().promise()` is handed. */
 export interface ToastPromiseSpec<T> {
-  /**
-   * Dedupe key. Two calls with the same key mutate ONE toast; without a key
-   * every call gets its own. Namespace it with the thing it is about
-   * (`"task-status:<id>"`) — a bare `"save"` makes two unrelated saves fight.
-   */
-  key?: string;
-  loading: string;
-  success: ToastMessage<T>;
-  /**
-   * The sentence naming what failed ("Couldn't change the status"). The
-   * rejection's own words are shown *underneath* it, so the call site never has
-   * to choose between context and the server's reason. Omit it and the
-   * rejection's words become the whole message.
-   */
-  error?: ToastMessage<unknown>;
-  /** One button on the success toast — the Undo shape. */
-  successAction?: ToastActionSpec<T>;
-  /** One button on the error toast — the Retry shape. */
-  errorAction?: ToastActionSpec<unknown>;
+    key?: string;
+    loading: string;
+    success: ToastMessage<T>;
+    error?: ToastMessage<unknown>;
+    successAction?: ToastActionSpec<T>;
+    errorAction?: ToastActionSpec<unknown>;
 }
 
-/** What a toast currently is. Mirrors Base UI's `type`, which draws `data-type`. */
 export type ToastVariant = "loading" | "success" | "error";
 
-/** Read the API out of a hook, hand it down as a context value. */
 export declare function useToast(): ToastApi;

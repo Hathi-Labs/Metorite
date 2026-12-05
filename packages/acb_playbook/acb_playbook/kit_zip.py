@@ -231,10 +231,19 @@ _STUDIO_GEMINI = (
 _STUDIO_TSCONFIG = {
     "compilerOptions": {
         "strict": True, "noEmit": True, "jsx": "react-jsx", "module": "esnext",
-        "moduleResolution": "bundler", "target": "es2022", "lib": ["dom", "es2022"],
+        "moduleResolution": "bundler", "target": "es2022", "lib": ["dom", "es2022"], "resolveJsonModule": True,
         "paths": {"@cc/ui/blocks": ["./types/ui-kit.d.ts"]},
     },
     "include": ["types/*.d.ts", "pages/*.tsx", "mock/*.ts"],
+}
+
+
+#: The packages that ``tsconfig.json`` needs to check a screen: TypeScript and the types of React.
+#: The versions follow ``workbench/control_plane/package.json``. Studio does not take this file.
+_STUDIO_PACKAGE = {
+    "private": True,
+    "scripts": {"check": "tsc -p ."},
+    "devDependencies": {"@types/react": "^19", "typescript": "^5"},
 }
 
 
@@ -295,7 +304,8 @@ def _studio_readme(version: int) -> str:
         "Unzip the files into an empty folder. The folder is one Studio app.",
         "Your coding agent reads AGENTS.md. CLAUDE.md and GEMINI.md point to it.",
         "The schemas folder checks each JSON file. The types folder holds the types of window.cc and of the UI kit.",
-        "tsconfig.json checks your screens against the types. mock/door.ts and samples/ serve a local preview and the tests.",
+        "Run npm install, then npm run check. tsconfig.json checks your screens against the types.",
+        "mock/door.ts and samples/ serve a local preview and the tests. Studio does not take package.json.",
         "The kit holds no token. Studio makes the sample rows of the real app.",
     ]
     return "\n".join(lines) + "\n"
@@ -316,6 +326,7 @@ def build_studio_files(live: dict | None = None) -> dict[str, bytes]:
         "CLAUDE.md": "@AGENTS.md\n",
         "GEMINI.md": _STUDIO_GEMINI,
         "tsconfig.json": json.dumps(_STUDIO_TSCONFIG, indent=2) + "\n",
+        "package.json": json.dumps(_STUDIO_PACKAGE, indent=2) + "\n",
     }
     for path, schema in studio_file_schemas(live).items():
         text[path] = json.dumps(schema, indent=2, sort_keys=True) + "\n"

@@ -6,7 +6,8 @@
 //   - share one store between two doors -> "each door keeps its own rows".
 import { describe, expect, it } from "vitest";
 
-import { createMockDoor, installMockDoor, type MockRow } from "./mockDoor";
+import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
+import { createMockDoor, installMockDoor, MOCK_KEPT, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
 const VISITS: MockRow[] = [
   { id: "v1", title: "Install the press", status: "Planned" },
@@ -36,23 +37,37 @@ describe("the mock door", () => {
     expect(VISITS[0].title).toBe("Install the press");
   });
 
-  it("creates, updates and deletes in memory", async () => {
+  it("creates, updates and deletes in memory, with the args of the real door", async () => {
     const door = createMockDoor({ visit: VISITS });
-    const made = await door.run("object:visit.create", { title: "New" });
-    expect(made.ok).toBe(true);
-    expect((made.data as MockRow).id).toBe("mock-1");
-    expect((await door.run("object:visit.update", { id: "v1", status: "Closed" })).ok).toBe(true);
-    expect((await door.read({ action: "object:visit.get", args: { id: "v1" } }))[0].status).toBe("Closed");
+    expect(await door.run("object:visit.create", { data: { title: "New" } })).toEqual({ ok: true, message: MOCK_KEPT });
+    expect(await door.run("object:visit.update", { id: "v1", data: { status: "Closed", title: null } })).toEqual({
+      ok: true, message: MOCK_KEPT,
+    });
+    expect(await door.read({ action: "object:visit.get", args: { id: "v1" } })).toEqual([{ id: "v1", status: "Closed" }]);
     expect((await door.run("object:visit.delete", { id: "v2" })).ok).toBe(true);
-    expect((await door.read({ action: "object:visit.list" })).map((r) => r.id)).toEqual(["v1", "mock-1"]);
-    expect((await door.run("object:visit.update", { id: "nope" })).ok).toBe(false);
-    expect((await door.run("fetch", {})).ok).toBe(false);
+    const rows = await door.read({ action: "object:visit.list" });
+    expect(rows).toEqual([{ id: "v1", status: "Closed" }, { id: "s3", title: "New" }]);
+  });
+
+  it("refuses a flat write, a gone record and an unknown action", async () => {
+    const door = createMockDoor({ visit: VISITS });
+    expect((await door.run("object:visit.create", { title: "Flat" })).ok).toBe(false);
+    expect((await door.run("object:visit.update", { id: "v1", status: "Closed" })).ok).toBe(false);
+    expect(await door.run("object:visit.update", { id: "nope", data: {} })).toEqual({ ok: false, message: "That record is gone." });
+    expect(await door.run("object:visit.delete", { id: "nope" })).toEqual({ ok: false, message: "That record is gone." });
+    expect(await door.run("object:customer.create", { data: {} })).toEqual({ ok: false, message: MOCK_REFUSAL });
+    expect(await door.run("fetch", {})).toEqual({ ok: false, message: MOCK_REFUSAL });
+  });
+
+  it("speaks the words of the sample door of the preview", () => {
+    expect(MOCK_KEPT).toBe(PREVIEW_KEPT);
+    expect(MOCK_REFUSAL).toBe(SAMPLE_REFUSAL);
   });
 
   it("each door keeps its own rows", async () => {
     const one = createMockDoor({ visit: VISITS });
     const two = createMockDoor({ visit: VISITS });
-    await one.run("object:visit.delete", { id: "v1" });
+    expect((await one.run("object:visit.delete", { id: "v1" })).ok).toBe(true);
     expect(await two.read({ action: "object:visit.list" })).toHaveLength(2);
   });
 

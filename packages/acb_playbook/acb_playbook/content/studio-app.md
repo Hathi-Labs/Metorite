@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 1
+version: 2
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -54,7 +54,7 @@ The schemas come from the live manifest schema of Studio, the one that the tool 
 1. Data comes only through the door: `door.read(source)` and `door.run(action, args)`, or `window.cc.door`. The types are in `types/cc.d.ts`.
 2. Never call `fetch`, `XMLHttpRequest`, a WebSocket or any other network call. The frame has no network.
 3. A read names an action of the grammar `object:<name>.list` or `object:<name>.get`.
-4. A write (`object:<name>.create`, `.update` or `.delete`) waits for the viewer to approve it.
+4. A write (`object:<name>.create`, `.update` or `.delete`) waits for the viewer to approve it. Send the record in `data`: `run("object:visit.create", {data: {...}})`, `run("object:visit.update", {id, data: {...}})` and `run("object:visit.delete", {id})`.
 5. Put no token, key, password or database address in any file.
 6. For a local preview and for unit tests, use `mock/door.ts` with the rows in `samples/`. The mock door answers in memory only.
 

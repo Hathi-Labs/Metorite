@@ -140,7 +140,7 @@ function bundler(checker) {
   /** The text of one declaration, exported, under *name*. */
   function render(name, decl) {
     const file = decl.getSourceFile();
-    const doc = docOf(decl);
+    const doc = "";
     if (ts.isInterfaceDeclaration(decl) || ts.isTypeAliasDeclaration(decl)) {
       for (const n of namesInNode(decl)) need(n, file);
       const body = decl.getText().replace(/^(export\s+)?(default\s+)?(declare\s+)?/, "");
@@ -192,13 +192,25 @@ function bundler(checker) {
     for (const [spec, ns] of [...namespaces].map(([n, s]) => [s, n]).sort()) lines.push(`import type * as ${ns} from "${spec}";`);
     for (const spec of [...imports.keys()].sort()) lines.push(`import type { ${[...imports.get(spec)].sort().join(", ")} } from "${spec}";`);
     const body = [...decls.keys()].sort().map((n) => decls.get(n));
-    return [lines.join("\n"), body.join("\n\n")].filter(Boolean).join("\n\n") + "\n";
+    return withoutComments([lines.join("\n"), body.join("\n\n")].filter(Boolean).join("\n\n"));
   }
 
   return { add, need, text, drain };
 }
 
-/** The first JSDoc block of a declaration, or "". */
+/**
+ * *text* with no comment, printed again by the TypeScript printer. A source comment names
+ * internal slice ids and header names that an outside agent must not see, and that a fence
+ * of the repo refuses (`test_studio_direct_proof.py`).
+ */
+function withoutComments(text) {
+  const sf = ts.createSourceFile("kit.d.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const printed = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed }).printFile(sf);
+  // One blank line between two declarations, so a reader sees where each one ends.
+  return printed.replace(/;\n(export |import )/g, ";\n\n$1").replace(/}\n(export )/g, "}\n\n$1");
+}
+
+/** The first JSDoc block of a declaration, or "". Unused: the made files hold no source comment. */
 function docOf(decl) {
   const stmt = ts.isVariableDeclaration(decl) ? statementOf(decl) : decl;
   const jsdoc = ts.getJSDocCommentsAndTags(stmt).find((d) => ts.isJSDoc(d));
