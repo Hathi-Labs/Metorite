@@ -364,8 +364,9 @@ class TestTheMetadataDocuments:
         assert doc["code_challenge_methods_supported"] == ["S256"]
         assert doc["client_id_metadata_document_supported"] is True
         assert doc["authorization_response_iss_parameter_supported"] is True
+        # STU-ONE-5: studio:write sits beside projects:write (ai_studio.md §6.5 rule 11).
         assert doc["scopes_supported"] == [
-            "projects:read", "projects:write", "context:read", "offline_access"]
+            "projects:read", "projects:write", "studio:write", "context:read", "offline_access"]
         assert doc["grant_types_supported"] == ["authorization_code", "refresh_token"]
         assert doc["response_types_supported"] == ["code"]
         assert doc["token_endpoint_auth_methods_supported"] == ["none"]
@@ -383,7 +384,8 @@ class TestTheMetadataDocuments:
         doc = r.json()
         assert doc["resource"] == RESOURCE
         assert doc["authorization_servers"] == [ISSUER]
-        assert doc["scopes_supported"] == ["projects:read", "projects:write", "context:read"]
+        assert doc["scopes_supported"] == [
+            "projects:read", "projects:write", "studio:write", "context:read"]
         assert "offline_access" not in doc["scopes_supported"]
 
     def test_the_addresses_are_settings_with_the_spec_defaults(self):

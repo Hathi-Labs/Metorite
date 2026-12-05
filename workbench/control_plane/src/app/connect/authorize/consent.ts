@@ -141,6 +141,12 @@ export const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
     label: "Change your projects and tasks",
     detail: "As you, where you may change them.",
   },
+  // STU-ONE-5 (ai_studio.md §6.5 rule 11): the three Studio folder tools.
+  // No other scope gives it, and it never publishes an app.
+  "studio:write": {
+    label: "Build your Studio apps",
+    detail: "Read and save the drafts of your Studio apps. You publish them yourself.",
+  },
   "context:read": {
     label: "Read company context",
     // EA-5 (D-EA-6): the tool get_company_context returns these two and no more.

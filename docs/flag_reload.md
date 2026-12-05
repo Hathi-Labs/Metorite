@@ -1255,9 +1255,12 @@ OWNER-GATE (`enforcement-flip`).
 with `GET /studio/packages/{id}/tree` and saves it with `PUT` on the same path.
 The server splits and joins the folder in `acb_common.studio_folder`. `*` lists
 every org, and the default is empty. Empty means both routes answer 404. Its one
-reader is `gateway.routes.studio.flags.folder_allowed`, and each request asks
-it. The routes also need `STUDIO_ORGS`. A reload applies a change, and the flip
-stays OWNER-GATE (`enforcement-flip`).
+reader is `acb_auth.agent_oauth.studio_folder_allowed`, and each request asks
+it. `gateway.routes.studio.flags.folder_allowed` calls it. The routes also need
+`STUDIO_ORGS`. STU-ONE-5 adds two check routes and the create route
+`POST /studio/packages/tree`. The MCP edge hides `studio_pull`, `studio_check` and
+`studio_push` for an org that the reader leaves out. A reload applies a change,
+and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a

@@ -133,6 +133,10 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-STU ONE-3, the draft as a folder (behind STUDIO_FOLDER_ORGS).
     ("GET", "/studio/packages/{package_id}/tree"),
     ("PUT", "/studio/packages/{package_id}/tree"),
+    # STU-ONE-5, the two checks and the create from a folder (same flag).
+    ("POST", "/studio/packages/{package_id}/tree/check"),
+    ("POST", "/studio/folder/check"),
+    ("POST", "/studio/packages/tree"),
     # WS-STU G8a, the draft files of a package (behind the code-right gate).
     ("GET", "/studio/packages/{package_id}/files"),
     ("PUT", "/studio/packages/{package_id}/files"),

@@ -1960,8 +1960,10 @@ class FlagRegistry(BaseSettings):
     # STU-ONE-3: STUDIO_FOLDER_ORGS lists the org ids where the owner of a
     # Studio draft reads and saves it as a folder (GET and PUT
     # /studio/packages/{id}/tree). `*` opens every org. Empty opens none, and
-    # both routes answer 404. Reader: `gateway.routes.studio.flags.folder_allowed`,
-    # which also needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # both routes answer 404. Reader: `acb_auth.agent_oauth.studio_folder_allowed`,
+    # which also needs STUDIO_ORGS. `gateway.routes.studio.flags.folder_allowed`
+    # calls it, and STU-ONE-5 adds the two check routes, the create route and
+    # the three Studio tools of the MCP edge. A SIGHUP reload applies a change
     # (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio.md section 6.5.
     studio_folder_orgs: str = ""

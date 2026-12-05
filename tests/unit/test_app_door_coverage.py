@@ -401,8 +401,9 @@ def test_ad9_a_schema_over_16_kib_keeps_its_names_only():
 
 def test_the_app_scopes_come_from_the_manifests_after_the_fixed_three():
     assert agent_oauth.APP_SCOPES == ("knowledge:read", "knowledge:write")
+    # STU-ONE-5 puts studio:write beside projects:write (ai_studio.md §6.5 rule 11).
     assert agent_oauth.SUPPORTED_SCOPES == (
-        "projects:read", "projects:write", "context:read", "knowledge:read",
+        "projects:read", "projects:write", "studio:write", "context:read", "knowledge:read",
         "knowledge:write", "offline_access")
     assert agent_oauth.SUPPORTED_SCOPES[:-1] == agent_oauth.RESOURCE_SCOPES
     assert agent_oauth.parse_scope("knowledge:write knowledge:read") == (
