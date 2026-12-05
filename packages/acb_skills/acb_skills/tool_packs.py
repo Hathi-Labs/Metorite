@@ -2421,7 +2421,7 @@ PACKS: dict[str, Pack] = {
     "people": Pack(
         slug="people",
         when=(
-            "Load for the people directory, your row or its changes, your absences, a colleague's work, the Reach preview, to send my brief, or which integrations you may use."),
+            "Load for the people directory, your row, changes or absences, a colleague's work, Reach preview, my brief or my integrations."),
         rules=_PEOPLE_RULES,
         words=_PEOPLE_WORDS,
         delegation_refusal=_PEOPLE_DELEGATION_REFUSED,
