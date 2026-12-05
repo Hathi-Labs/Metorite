@@ -46,6 +46,8 @@ pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import text
 
+from tests.unit.r8_roles import session_is_superuser
+
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     promoted,
@@ -92,6 +94,20 @@ def _apply(p, sql: str | None = None, *, as_role: str | None = None) -> None:
             with raw.cursor() as cur:
                 cur.execute("RESET ROLE")
             raw.commit()
+
+
+def _skip_without_superuser(p) -> None:
+    """A7 and A8 run the file AS a runner role that is a member of the owner.
+    The login must then SET ROLE to the runner, so it must be a member of the
+    runner too. That is a circular grant, which Postgres refuses to any login
+    that is not a superuser (Cloud SQL's ``postgres``). A superuser needs no
+    membership, so CI never skips here. A skip is not a pass (AROH-1i 2c-g,
+    task 5228)."""
+    with p.admin_engine.connect() as c:
+        if not session_is_superuser(c):
+            pytest.skip(
+                "the login is not a superuser (as on Cloud SQL): it may not SET ROLE to a "
+                "runner that is a member of the login, and this test needs that")
 
 
 def _owner(p) -> str:
@@ -223,6 +239,7 @@ def test_a7_a_grant_of_another_grantor_fails_the_file(probe) -> None:
     last block of the file finds it and fails, so a ledger line cannot say
     "applied" while ``anon`` still reads a table. The failure rolls back all."""
     p = probe
+    _skip_without_superuser(p)
     runner, other, table = "sec_anon_runner", "sec_anon_other", "sec_anon_foreign"
     for role in (runner, other):
         _run(p, f"DO $$ BEGIN CREATE ROLE {role} NOLOGIN NOSUPERUSER; "
@@ -254,6 +271,7 @@ def test_a8_a_dropped_column_grant_and_an_unreachable_table_do_not_block(probe) 
     A table that the runner holds no privilege on must not stop the bulk REVOKE:
     the file falls back to one REVOKE for each object and still clears the rest."""
     p = probe
+    _skip_without_superuser(p)
     runner, other = "sec_anon_runner2", "sec_anon_other2"
     for role in (runner, other):
         _run(p, f"DO $$ BEGIN CREATE ROLE {role} NOLOGIN NOSUPERUSER; "

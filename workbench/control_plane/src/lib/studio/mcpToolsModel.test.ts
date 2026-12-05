@@ -24,6 +24,9 @@ import {
   WHY_TOO_LARGE,
   WHY_NO_INPUT_SCHEMA,
   whyNotApprovable,
+  SCROLL_SENTENCE,
+  schemaNote,
+  schemaMayScroll,
   afterReread,
   approveOutcome,
   approvePath,
@@ -346,5 +349,23 @@ describe("B1b-5: a server with no tool list", () => {
       { server: "alpha", tools: [] },
       { server: "zeta", tools: [] },
     ]);
+  });
+});
+
+describe("the schema note (task 5204)", () => {
+  const lines = (n: number) => Array.from({ length: n }, () => "x").join("\n");
+  it("a 15 line schema may scroll", () => {
+    expect(schemaNote(lines(15))).toBe(`15 lines. ${SCROLL_SENTENCE}`);
+  });
+  it("a 5 line schema with a 300 character line may scroll", () => {
+    const t = `${lines(4)}\n${"y".repeat(300)}`;
+    expect(schemaMayScroll(t)).toBe(true);
+    expect(schemaNote(t)).toBe(`5 lines. ${SCROLL_SENTENCE}`);
+  });
+  it("3 short lines give the count and no scroll sentence", () => {
+    expect(schemaNote(lines(3))).toBe("3 lines.");
+  });
+  it("no schema gives no note", () => {
+    expect(schemaNote(null)).toBeNull();
   });
 });

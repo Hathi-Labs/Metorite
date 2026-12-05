@@ -3,7 +3,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { CONTACT_PATTERN, createFormsStub, seedForms, WORDING } from "./__fixtures__/formsStub";
 import { COMMON_FIELDS, commonField, SOURCE_TAG_PATTERN } from "./editorState";
+import { FORM_ERROR_WORDS, PRIVACY_CODE } from "./formsErrors";
 
 const gateway = (name: string) =>
   readFileSync(new URL(`../../../../../../../apps/services/gateway/gateway/routes/crm/${name}`, import.meta.url), "utf-8");
@@ -25,5 +27,51 @@ describe("the editor and the S2 server", () => {
   it("takes the same source tags", () => {
     const rule = /^TAG_RE = re\.compile\(r"\\A(.*)\\Z"\)$/m.exec(gateway("forms.py"));
     expect(`^${rule?.[1]}$`).toBe(SOURCE_TAG_PATTERN.source);
+  });
+});
+
+/** Each refusal code that the member routes raise, read from `forms.py`. */
+const serverCodes = () => {
+  const source = gateway("forms.py");
+  const found = [
+    ...source.matchAll(/\b_(?:refused|conflict)\(\s*"([a-z_]+)"/g),
+    ...source.matchAll(/"code": "([a-z_]+)"/g),
+  ].map((m) => m[1]);
+  return [...new Set(found)].sort();
+};
+
+describe("the refusals and the consent wording of the server (task 5201)", () => {
+  it("has plain words for each refusal code of the member routes", () => {
+    const codes = serverCodes();
+    expect(codes).toContain(PRIVACY_CODE);
+    expect(codes.length).toBeGreaterThan(15);
+    expect(codes.filter((c) => !FORM_ERROR_WORDS[c])).toEqual([]);
+  });
+  it("stubs the same wording and the same email rule", () => {
+    const source = gateway("form_consent.py");
+    // Python joins adjacent string parts. Join them the same way.
+    const text = (key: string) => {
+      const body = new RegExp(`${key}=\\(?((?:\\s*"[^"\\n]*")+)`).exec(source)?.[1] ?? "";
+      return [...body.matchAll(/"([^"\n]*)"/g)].map((m) => m[1]).join("");
+    };
+    for (const key of ["version", "notice", "box", "note"] as const) expect(text(key), key).toBe(WORDING[key]);
+    const email = /^EMAIL_RE = re\.compile\(r"\\A(.*)\\Z"\)$/m.exec(source);
+    expect(`^${email?.[1]}$`).toBe(CONTACT_PATTERN.source);
+  });
+  it("sends consent_wording with the keys of `wording_out`", () => {
+    const body = /def wording_out\([\s\S]*?return \{([\s\S]*?)\n {4}\}/.exec(gateway("form_consent.py"))?.[1] ?? "";
+    const keys = [...body.matchAll(/"([a-z]+)":/g)].map((m) => m[1]);
+    const stub = createFormsStub({ forms: seedForms() });
+    const sent = JSON.parse(stub.handle("GET", "/api/crm/forms/form-live").body) as { consent_wording: object };
+    expect(Object.keys(sent.consent_wording)).toEqual(keys);
+  });
+  it("refuses publish, resume and a live save with no contact, as the server does", () => {
+    const stub = createFormsStub();
+    const code = (method: string, path: string, body?: unknown) =>
+      (JSON.parse(stub.handle(method, path, body).body) as { detail?: { code?: string } }).detail?.code;
+    expect(code("POST", "/api/crm/forms/form-paused/publish")).toBe(PRIVACY_CODE);
+    const live = stub.forms.find((f) => f.id === "form-live")!;
+    expect(code("PATCH", "/api/crm/forms/form-live", { ...live, privacy_contact: null })).toBe(PRIVACY_CODE);
+    expect(code("PATCH", "/api/crm/forms/form-live", { ...live, privacy_contact: "nobody" })).toBe(PRIVACY_CODE);
   });
 });

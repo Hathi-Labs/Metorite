@@ -91,6 +91,8 @@ def test_the_route_walk_every_writer_needs_manage_and_the_read_needs_admin() -> 
             seen[(method, route.path)] = _permissions_of(route)
     assert seen == {
         ("GET", "/integrations/connections"): {"admin:members:read"},
+        # IN-10a: the used-by read is a read, so it takes the read floor.
+        ("GET", "/integrations/connections/{connection_id}/users"): {"admin:members:read"},
         ("POST", "/integrations/connections/{connection_id}/disconnect"): {"integrations:manage"},
         ("POST", "/integrations/mcp/{name}/test"): {"integrations:manage"},
     }

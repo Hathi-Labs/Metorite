@@ -16,7 +16,13 @@
  *     the app (`Input`, `Textarea`, `Checkbox`) and a toast, with each glyph;
  *  5. L4d-1 (task 4884): a `StudioDetail` draws its rich text with the frame
  *     renderer. A click on an in-app link posts `nav.open` through the real
- *     screen SDK of `ccBridge.ts`, and does not move the frame.
+ *     screen SDK of `ccBridge.ts`, and does not move the frame;
+ *  6. STU-L4b-2 (task 5070): a `StudioForm` checks its fields in the frame. A
+ *     relation is read-only. A submit goes through the real screen SDK as ONE
+ *     `door.run` (STU-L1c), and the page answers it as the parent does: after the
+ *     card, with the answer of the spend or a refusal. While it waits, the form
+ *     shows the waiting sentence, and a second Enter sends nothing. The sandbox has
+ *     no `allow-forms`, so the browser must run this case.
  *
  * Set `KIT_FRAME_SHOTS=<dir>` to write the captures of the visual review.
  */
@@ -125,6 +131,66 @@ function Detail() {
 (window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Detail);
 `;
 
+/** STU-L4b-2: a screen with a `StudioForm`, over the door that the mount of the runtime gives. */
+const FORM = `
+import "./src/lib/studio/screenRuntime";
+import { StudioForm, type FieldSpec, type StudioDataDoor } from "@cc/ui/blocks";
+const report = (kind: string, message: unknown) => parent.postMessage({ __cc: true, kind, message: String(message) }, "*");
+window.addEventListener("error", (e) => report("kit-error", e.message));
+window.addEventListener("unhandledrejection", (e) => report("kit-error", e.reason));
+document.addEventListener("securitypolicyviolation", (e) => report("kit-csp", e.violatedDirective + " " + e.blockedURI));
+const fields: FieldSpec[] = [
+  { key: "title", type: "text", label: "Title", required: true },
+  { key: "email", type: "email", label: "Contact email" },
+  { key: "stage", type: "select", label: "Stage", options: ["Quoted", "Won"] },
+  { key: "customer", type: "relation", label: "Customer", to: "customer" },
+  { key: "sites", type: "relation", label: "Sites", to: "site", many: true },
+  { key: "account", type: "relation", label: "Account", to: "crm.company" },
+  { key: "urgent", type: "checkbox", label: "Urgent" },
+  { key: "notes", type: "longText", label: "Notes" },
+];
+const names = { "rec-acme": "Acme Plant", "rec-north": "North yard", "rec-block": "Block C" };
+function Form({ door }: { door: StudioDataDoor }) {
+  return (
+    <div data-form="" className="p-3">
+      <StudioForm door={door} action="object:visit.create" title="New visit" fields={fields} names={names}
+        initial={{ title: "Pump service", customer: { id: "rec-acme" }, sites: [{ id: "rec-north" }, { id: "rec-block" }] }}
+        targets={{ customer: { label: "Customer", fields: [] }, site: { label: "Site", fields: [] } }} />
+    </div>
+  );
+}
+(window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Form);
+`;
+
+/**
+ * STU-L4b-2 fix round: a screen that gives its `StudioForm` a new `initial` after the mount. The
+ * draft stays the one of the first record, so the form must show the links that a save sends.
+ */
+const FORM_SWAP = `
+import "./src/lib/studio/screenRuntime";
+import { useState } from "react";
+import { StudioForm, type FieldSpec, type StudioDataDoor } from "@cc/ui/blocks";
+const fields: FieldSpec[] = [
+  { key: "title", type: "text", label: "Title", required: true },
+  { key: "customer", type: "relation", label: "Customer", to: "customer" },
+  { key: "sites", type: "relation", label: "Sites", to: "site", many: true },
+];
+const names = { "rec-acme": "Acme Plant", "rec-north": "North yard", "rec-block": "Block C" };
+const FIRST = { title: "Pump service", customer: { id: "rec-acme" }, sites: [{ id: "rec-north" }] };
+const SECOND = { title: "Valve check", customer: { id: "rec-north" }, sites: [{ id: "rec-block" }] };
+function Swap({ door }: { door: StudioDataDoor }) {
+  const [record, setRecord] = useState<Record<string, unknown>>(FIRST);
+  return (
+    <div data-form="" className="space-y-3 p-3">
+      <button type="button" data-swap="" onClick={() => setRecord(SECOND)}>Open the second record</button>
+      <StudioForm door={door} action="object:visit.update" extraArgs={{ id: "v1" }} title="Visit"
+        fields={fields} names={names} initial={record} />
+    </div>
+  );
+}
+(window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Swap);
+`;
+
 /** The screen SDK of a custom screen, as `CustomScreen.tsx` puts it before the runtime. */
 async function screenSdk(): Promise<string> {
   const out = await build({
@@ -157,6 +223,9 @@ let js = "";
 let controlsJs = "";
 let detailJs = "";
 let detailIcons: Record<string, string> = {};
+let formJs = "";
+let formIcons: Record<string, string> = {};
+let swapJs = "";
 let sdk = "";
 let css = "";
 
@@ -168,6 +237,9 @@ test.beforeAll(async () => {
   icons = await iconMap(screenIconNames({ "index.tsx": CONTROLS }));
   detailJs = (await buildFrameBundle(DETAIL, ROOT, ROOT, { iconShim: true })).js;
   detailIcons = await iconMap(screenIconNames({ "index.tsx": DETAIL }));
+  formJs = (await buildFrameBundle(FORM, ROOT, ROOT, { iconShim: true })).js;
+  formIcons = await iconMap(screenIconNames({ "index.tsx": FORM }));
+  swapJs = (await buildFrameBundle(FORM_SWAP, ROOT, ROOT, { iconShim: true })).js;
   sdk = await screenSdk();
 });
 
@@ -178,7 +250,10 @@ function host(srcDoc: string, width: number, height = 420): string {
     `srcdoc="${srcDoc.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"></iframe>` +
     `<script>window.__msgs=[];window.__sdk=[];addEventListener("message",e=>{` +
     `if(e.data&&e.data.__cc)window.__msgs.push(e.data);` +
-    `if(e.data&&e.data.__ccsdk)window.__sdk.push(e.data)});<` + `/script></body></html>`
+    `if(e.data&&e.data.__ccsdk)window.__sdk.push(e.data)});` +
+    // The page answers a call of the screen SDK as the parent does, with the id of the call.
+    `window.__reply=(id,part)=>document.getElementById("f").contentWindow.postMessage(Object.assign({__ccsdk:true,id},part),"*");<` +
+    `/script></body></html>`
   );
 }
 
@@ -427,4 +502,232 @@ test("captures for the visual review", async ({ page }) => {
   await fillControls(frame);
   await frame.getByRole("textbox", { name: "Name" }).focus();
   await shot("controls-compact-violet-light-720");
+});
+
+async function openForm(page: Page, mode: ThemeMode, width = 720, bundle = formJs): Promise<{ frame: Frame; errors: string[] }> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(`console: ${m.text()}`); });
+  await page.setViewportSize({ width: Math.max(width, 400), height: 900 });
+  const srcDoc = buildSrcDoc(sdk + frameMarkup(bundle, css), THEME, mode, formIcons, "classic", "screen");
+  await page.setContent(host(srcDoc, width, 840));
+  await expect(page.locator("#f")).toHaveAttribute("sandbox", "allow-scripts");
+  const frame = page.frames().find((f) => f !== page.mainFrame());
+  if (!frame) throw new Error("the frame did not load");
+  await expect(frame.locator("[data-form]")).toBeVisible({ timeout: 10_000 });
+  return { frame, errors };
+}
+
+/** `WAITING_SENTENCE` of `lib/studio/doorWords.ts`: the line of a save that waits for the card. */
+const WAITING = "This change waits for an approval, so it is not saved yet.";
+/** `DECLINED_SENTENCE` of `components/studio/screenAskModel.ts`. */
+const DECLINED = "The member declined this change.";
+/** `READ_ONLY_SENTENCE` of `lib/studio/realDoor.ts`: a viewer of an install. */
+const READ_ONLY = "You can read this app. Only its owner can change it.";
+/** `STUDIO_CODE_ERRORS.timeout`: the end of the 300 s wait, or of the call. */
+const TIMEOUT = "The call ran too long, so make it do less work and run it again.";
+
+type SdkCall = { id: string; method?: string; args?: unknown[] };
+
+/** Each `door.run` that the screen SDK posted to the page. */
+async function runs(page: Page): Promise<SdkCall[]> {
+  const all = await page.evaluate(() => (window as unknown as { __sdk: SdkCall[] }).__sdk);
+  return all.filter((m) => m.method === "door.run");
+}
+
+/** The page answers the last `door.run`, as the parent does after the card. */
+async function answer(page: Page, part: Record<string, unknown>): Promise<void> {
+  const last = (await runs(page)).at(-1);
+  if (!last) throw new Error("no door.run to answer");
+  await page.evaluate(([id, p]) => (window as unknown as { __reply: (i: string, x: unknown) => void }).__reply(id, p), [last.id, part] as const);
+}
+
+/** A refusal, as `bridgeErrorReply` of `ccBridge.ts` sends it. */
+const refusal = (code: string, error: string, reason?: string) => ({ error, code, ...(reason ? { reason } : {}) });
+
+test("a Form checks its fields in the frame, and a submit waits for the card of the member", async ({ page }) => {
+  const { frame, errors } = await openForm(page, "light");
+  // A relation is read-only: the name of each link as text, with no input and no button.
+  for (const [key, words] of [["customer", "Acme Plant"], ["sites", "North yard, Block C"], ["account", "—"]]) {
+    const row = frame.locator(`[data-field="${key}"]`);
+    await expect(row.locator("[data-read-only]")).toHaveText(words);
+    await expect(row.locator("input, textarea, button")).toHaveCount(0);
+  }
+  await expect(frame.locator("[data-form]")).not.toContainText("rec-");
+  // A bad field shows its sentence, and the focus moves to it.
+  const title = frame.getByRole("textbox", { name: /^Title/ });
+  const email = frame.getByRole("textbox", { name: "Contact email" });
+  const save = frame.getByRole("button", { name: "Save" });
+  await title.fill("");
+  await email.fill("not-an-email");
+  // Leave the box first. Its blur sentence moves the button down, so a press with the focus
+  // still in the box can miss. The app form does the same.
+  await email.blur();
+  await expect(frame.locator('[data-field="email"] [role="alert"]')).toBeVisible();
+  // The press itself runs the check: it moves the focus to the first bad control.
+  await save.click();
+  await expect(frame.locator('[data-field="title"] [role="alert"]')).toContainText("required");
+  await expect(frame.locator('[data-field="email"] [role="alert"]')).toBeVisible();
+  await expect(title).toBeFocused();
+  await expect(title).toHaveAttribute("aria-invalid", "true");
+  // A form that fails its check sends nothing.
+  expect(await runs(page)).toEqual([]);
+  // The select of the app opens in the frame, with its arrow glyph from the map of the bridge.
+  const glyph = frame.locator('[data-field="stage"] svg[data-cc-glyph="ChevronsUpDown"]');
+  await expect.poll(() => glyph.evaluate((el) => el.childElementCount)).toBeGreaterThan(0);
+  await frame.getByRole("button", { name: /Stage/ }).click();
+  await frame.getByRole("option", { name: "Won" }).click();
+  await expect(frame.locator('[data-field="stage"] button')).toContainText("Won");
+
+  // Enter in a box submits. A good form posts ONE door.run, and waits for the card.
+  await email.fill("asha@example.com");
+  await title.fill("Pump service, Block C");
+  await title.press("Enter");
+  await expect.poll(async () => (await runs(page)).length).toBe(1);
+  const status = frame.locator('[data-form] [role="status"]').filter({ hasText: WAITING });
+  await expect(status).toBeVisible();
+  await expect(save).toBeDisabled();
+  // Each field is locked while it waits: the boxes, the select, the tick and the text area. The
+  // answer writes back the drafts of the press, so an edit now would be lost or not saved.
+  const notes = frame.getByRole("textbox", { name: "Notes" });
+  const urgent = frame.getByRole("checkbox", { name: "Urgent" });
+  const stage = frame.getByRole("button", { name: /Stage/ });
+  for (const control of [title, email, notes, urgent, stage]) await expect(control).toBeDisabled();
+  await expect(frame.locator("fieldset[data-fields-lock]")).toHaveAttribute("aria-busy", "true");
+  // A member who types, ticks or opens the select in this time changes nothing.
+  await notes.click({ force: true });
+  await page.keyboard.type("typed while it waits");
+  await urgent.click({ force: true });
+  await stage.click({ force: true });
+  await expect(notes).toHaveValue("");
+  await expect(urgent).not.toBeChecked();
+  await expect(frame.getByRole("option", { name: "Quoted" })).toHaveCount(0);
+  await expect(stage).toContainText("Won");
+  // The record carries the stored links as they came, and no key for a relation with no link.
+  const [action, args] = (await runs(page))[0].args as [string, { data: Record<string, unknown> }];
+  expect(action).toBe("object:visit.create");
+  expect(args.data).toMatchObject({
+    title: "Pump service, Block C", email: "asha@example.com", stage: "Won",
+    customer: { id: "rec-acme" }, sites: [{ id: "rec-north" }, { id: "rec-block" }],
+  });
+  expect(args.data).not.toHaveProperty("account");
+  // A second Enter and a press while it waits send nothing, and they clear nothing.
+  await title.press("Enter");
+  await save.click({ force: true });
+  await page.waitForTimeout(400);
+  expect(await runs(page)).toHaveLength(1);
+  await expect(status).toBeVisible();
+  await expect(save).toBeDisabled();
+  await expect(frame.getByRole("alert")).toHaveCount(0);
+
+  // The member declines on the card. The form says so and keeps the values.
+  await answer(page, refusal("door_refused", "The door refused the call.", DECLINED));
+  await expect(frame.getByRole("alert")).toHaveText(DECLINED);
+  await expect(status).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  await expect(title).toHaveValue("Pump service, Block C");
+  await expect(notes).toHaveValue("");
+  for (const control of [title, email, notes, urgent, stage]) await expect(control).toBeEnabled();
+  await expect(frame.locator("fieldset[data-fields-lock]")).not.toHaveAttribute("aria-busy", /.*/);
+
+  // The button sends again: one more door.run. The 300 s end gives the timeout sentence.
+  await save.click();
+  await expect.poll(async () => (await runs(page)).length).toBe(2);
+  await expect(status).toBeVisible();
+  await answer(page, refusal("timeout", TIMEOUT));
+  await expect(frame.getByRole("alert")).toHaveText(TIMEOUT);
+
+  // A viewer of an install gets the sentence of the door.
+  await title.press("Enter");
+  await expect.poll(async () => (await runs(page)).length).toBe(3);
+  await answer(page, refusal("door_refused", "The door refused the call.", READ_ONLY));
+  await expect(frame.getByRole("alert")).toHaveText(READ_ONLY);
+  await expect(frame.getByText("Saved", { exact: true })).toHaveCount(0);
+
+  // After Approve the spend ran, and only then the member reads "Saved".
+  await title.press("Enter");
+  await expect.poll(async () => (await runs(page)).length).toBe(4);
+  await answer(page, { result: { ok: true, data: { record: { id: "v1" } } } });
+  await expect(frame.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(frame.getByRole("alert")).toHaveCount(0);
+  await expect(status).toHaveCount(0);
+  expect(await runs(page)).toHaveLength(4);
+  expect(frame.url()).toBe("about:srcdoc");
+  const msgs = await page.evaluate(() => (window as unknown as { __msgs: { kind: string }[] }).__msgs);
+  expect(msgs.filter((m) => m.kind.startsWith("kit-")), "an error inside the frame").toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a Form that gets a new initial shows the links that its save sends", async ({ page }) => {
+  const { frame, errors } = await openForm(page, "light", 720, swapJs);
+  const customer = frame.locator('[data-field="customer"] [data-read-only]');
+  const sites = frame.locator('[data-field="sites"] [data-read-only]');
+  await expect(customer).toHaveText("Acme Plant");
+  await expect(sites).toHaveText("North yard");
+  // The screen opens another record. The form keeps the drafts of the first one.
+  await frame.locator("[data-swap]").click();
+  await expect(frame.getByRole("textbox", { name: /^Title/ })).toHaveValue("Pump service");
+  // The read-only relations still name the links of the draft, not the stored links of the new
+  // record. Before this fix they read "North yard" and "Block C", and the save sent the others.
+  await expect(customer).toHaveText("Acme Plant");
+  await expect(sites).toHaveText("North yard");
+  await frame.getByRole("button", { name: "Save" }).click();
+  await expect.poll(async () => (await runs(page)).length).toBe(1);
+  const [, args] = (await runs(page))[0].args as [string, { id: string; data: Record<string, unknown> }];
+  expect(args.id).toBe("v1");
+  expect(args.data).toMatchObject({ customer: { id: "rec-acme" }, sites: [{ id: "rec-north" }] });
+  await answer(page, { result: { ok: true, data: { record: { id: "v1" } } } });
+  await expect(frame.getByText("Saved", { exact: true })).toBeVisible();
+  const msgs = await page.evaluate(() => (window as unknown as { __msgs: { kind: string }[] }).__msgs);
+  expect(msgs.filter((m) => m.kind.startsWith("kit-")), "an error inside the frame").toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("captures of the Form for the visual review", async ({ page }) => {
+  test.skip(!SHOTS, "set KIT_FRAME_SHOTS to write the captures");
+  // 18 captures from 9 frames do not fit in the default limit of one case.
+  test.setTimeout(240_000);
+  const dir = SHOTS as string;
+  fs.mkdirSync(dir, { recursive: true });
+  const shot = async (name: string) => {
+    await page.waitForTimeout(300);
+    await page.locator("#f").screenshot({ path: path.join(dir, `${name}.png`) });
+  };
+  const bad = async (frame: Frame) => {
+    await frame.getByRole("textbox", { name: /^Title/ }).fill("");
+    await frame.getByRole("textbox", { name: "Contact email" }).fill("not-an-email");
+    await frame.getByRole("textbox", { name: "Contact email" }).blur();
+    await frame.getByRole("button", { name: "Save" }).click();
+    await expect(frame.getByRole("textbox", { name: /^Title/ })).toBeFocused();
+  };
+  const waiting = async (frame: Frame) => {
+    const before = (await runs(page)).length;
+    await frame.getByRole("button", { name: "Save" }).click();
+    await expect.poll(async () => (await runs(page)).length).toBe(before + 1);
+    await expect(frame.getByText(WAITING)).toBeVisible();
+  };
+  const declined = async () => {
+    await answer(page, refusal("door_refused", "The door refused the call.", DECLINED));
+  };
+  for (const mode of ["light", "dark"] as const) {
+    for (const width of [720, 390]) {
+      let { frame } = await openForm(page, mode, width);
+      await shot(`form-${mode}-${width}`);
+      await bad(frame);
+      await shot(`form-bad-${mode}-${width}`);
+      ({ frame } = await openForm(page, mode, width));
+      await waiting(frame);
+      await shot(`form-waiting-${mode}-${width}`);
+      await declined();
+      await expect(frame.getByRole("alert")).toHaveText(DECLINED);
+      await shot(`form-declined-${mode}-${width}`);
+    }
+    const { frame } = await openForm(page, mode);
+    await frame.evaluate(() => {
+      document.documentElement.style.setProperty("--ui-scale", "0.875");
+      document.documentElement.style.setProperty("--cc-primary", "hsl(268 70% 55%)");
+    });
+    await frame.getByRole("button", { name: /Stage/ }).click();
+    await shot(`form-compact-violet-select-${mode}-720`);
+  }
 });
