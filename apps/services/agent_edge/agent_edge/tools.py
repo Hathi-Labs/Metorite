@@ -95,6 +95,7 @@ from typing import Any
 from acb_auth import agent_oauth, agent_signing
 from acb_auth import app_requests as approval_store
 from acb_common import app_manifests, get_logger, get_settings
+from acb_common._log import BOX_TOKEN_RE as _BOX_TOKEN_RE
 
 # AD-10 and §9.4. The wrap rule of an answer lives in acb_common.door_values,
 # once. This module imports it, with a few private names kept, and stays the ONE mapping
@@ -2663,13 +2664,19 @@ _WHOAMI_PROPERTIES: dict[str, Any] = {
     "left_out_projects": {"type": "array", "items": {"type": "string"}},
     "include_personal": {"type": "boolean"},
     "server_time": {"type": "string"},
+    #: BOX-ON-2 (task 4895). The name of the box, for a box token only, as
+    #: untrusted text. Null for every other credential. Optional, so a client
+    #: of the seven keys before it keeps working.
+    "connection_name": _UNTRUSTED_OR_NULL,
 }
 WHOAMI_KEYS: tuple[str, ...] = tuple(_WHOAMI_PROPERTIES)
+#: BOX-ON-2. The keys that a client may not find. Each call still sends them.
+WHOAMI_OPTIONAL_KEYS: frozenset[str] = frozenset({"connection_name"})
 
 _WHOAMI_OUTPUT: dict[str, Any] = {
     "type": "object",
     "properties": _WHOAMI_PROPERTIES,
-    "required": list(WHOAMI_KEYS),
+    "required": [k for k in WHOAMI_KEYS if k not in WHOAMI_OPTIONAL_KEYS],
     "additionalProperties": False,
 }
 
@@ -2698,7 +2705,50 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "left_out_projects": [str(p) for p in lookup.left_out_projects],
         "include_personal": bool(lookup.include_personal),
         "server_time": _server_time(),
+        "connection_name": box_connection_name(ctx.caller),
     }
+
+
+#: BOX-ON-2 fix round 1. The start of a box token: ``mbt_`` and 8 or more
+#: token characters, in any case. A name that holds it shows no name.
+_BOX_TOKEN_PART_RE = re.compile(r"mbt_[A-Za-z0-9_-]{8}", re.IGNORECASE)
+#: BOX-ON-2 fix round 2. A run of 24 or more token characters can be the
+#: body of a token with no ``mbt_`` before it. A name that holds one shows
+#: no name. The longest run of a real token is 43, so a token must break
+#: into runs of 23 or fewer to show, and then no run is a token.
+BOX_NAME_RUN_MAX = 23
+_BOX_TOKEN_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_RUN_MAX + 1}}}")
+
+
+def box_connection_name(caller: Any) -> dict[str, str] | None:
+    """BOX-ON-2 (task 4895). The name of the box of *caller* (a
+    ``bearer.Caller``) as untrusted text, or ``None``.
+
+    Only a box token has one: the test is the credential of the connection
+    row, as :func:`is_box_runner` reads it. The name is the ``client_name``
+    of that row, which the token lookup read bound to the token's tenant. No
+    request value names it. ``agent_oauth.clean_agent_name`` cleans it, the
+    one clean of ``agent_runs._box_place``.
+
+    ⚠️ The token check runs on the cleaned text BEFORE the cut to
+    :data:`AGENT_PLACE_MAX`. A cut first would shorten a token past the full
+    shape, and the rest of it would go out (BOX-ON-2 fix round 1). A whole
+    token, ``mbt_`` and 8 or more token characters, or a run of 24 or more
+    characters of ``[A-Za-z0-9_-]`` (fix round 2, a token body with no
+    prefix) gives ``None``. The
+    clean drops a zero-width character first, so a token split by one is
+    caught. A token split by a space is two words and no token. Fence:
+    ``tests/unit/test_whoami_box_name.py``.
+    """
+    lookup = caller.lookup
+    if lookup.credential != agent_oauth.BOX_CREDENTIAL:
+        return None
+    raw = lookup.client_name or ""
+    uncut = agent_oauth.clean_agent_name(raw, max(len(raw), 1))
+    if (uncut is None or _BOX_TOKEN_RE.search(uncut) or _BOX_TOKEN_PART_RE.search(uncut)
+            or _BOX_TOKEN_RUN_RE.search(uncut)):
+        return None
+    return untrusted(agent_oauth.clean_agent_name(uncut, AGENT_PLACE_MAX))
 
 
 WHOAMI = Tool(
@@ -2710,7 +2760,10 @@ WHOAMI = Tool(
         " use, the projects it is pinned to (an empty list means every project"
         " the member can see), the projects it leaves out with every project"
         " under them (a pinned project under one is still in), whether it may"
-        " read personal projects, and the server time in UTC.") + _UNTRUSTED_NOTE
+        " read personal projects, and the server time in UTC. For a box token,"
+        " connection_name is the name of the box. It is null for every other"
+        " connection, and for a box name that holds a run of 24 or more"
+        " letters, digits, '_' or '-'.") + _UNTRUSTED_NOTE
     ),
     required_scope=None,
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
@@ -3473,6 +3526,11 @@ _WAITING_SCHEMA = _object({
 #: of a session. ``agent_runs.AGENT_HOST_KINDS`` holds the same, and a pin
 #: test compares the two.
 HOST_KINDS: tuple[str, ...] = ("computer", "server", "cloud")
+#: SW-106 and task 3887. The source of the machine of a run: ``checked`` when
+#: the run's own connection is a box token, ``reported`` when the agent named
+#: it. ``filters.HOST_SOURCES`` of the gateway holds the same, and a pin test
+#: compares the two. Display data only: it grants nothing.
+HOST_SOURCES: tuple[str, ...] = ("checked", "reported")
 #: SW-59a (``agent_coordination.md`` SW-59 and §3.12.10). The roles of a
 #: session. ``agent_runs.AGENT_RUN_ROLES`` holds the same, and a pin test
 #: compares the two. Display data only: a role grants nothing.
@@ -3511,6 +3569,9 @@ _RUN_SCHEMA = _object({
     "agent_host": _UNTRUSTED_OR_NULL,
     "agent_model": _UNTRUSTED_OR_NULL,
     "agent_host_kind": {"type": ["string", "null"], "enum": [*HOST_KINDS, None]},
+    # Task 3887. Whether a box token proved the machine. A fixed word that the
+    # gateway derives, so (S). It is null when the run has no machine.
+    "host_source": {"type": ["string", "null"], "enum": [*HOST_SOURCES, None]},
     # SW-50. The box that the run runs on: the name of its box token
     # connection, from the server's own record, or null. A person named the
     # connection, so (U). Display data only.
@@ -3737,7 +3798,8 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
     The link is (S). The question and the line hold free text, so (U).
     SW-7b: ``agent_label`` is the name that an agent gave its session, so (U).
     SW-104: ``agent_host`` and ``agent_model`` are (U) for the same reason.
-    ``agent_host_kind`` leaves only as one of :data:`HOST_KINDS`. SW-59a:
+    ``agent_host_kind`` leaves only as one of :data:`HOST_KINDS`, and
+    ``host_source`` only as one of :data:`HOST_SOURCES` (task 3887). SW-59a:
     ``role`` leaves only as one of :data:`RUN_ROLES`. SW-107:
     ``dispatched_by_run_id`` leaves only in the shape of an id. SW-50:
     ``box`` is the name of the box token connection, so (U).
@@ -3764,6 +3826,8 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
         "agent_host": untrusted(host) if isinstance(host, str) else None,
         "agent_model": untrusted(model) if isinstance(model, str) else None,
         "agent_host_kind": kind if kind in HOST_KINDS else None,
+        "host_source": source if (source := row.get("host_source")) in HOST_SOURCES
+        else None,
         "box": untrusted(box) if isinstance(box, str) else None,
         "role": role if role in RUN_ROLES else None,
         "dispatched_by_run_id": _id(row.get("dispatched_by_run_id")),
@@ -6360,16 +6424,19 @@ PLAN_KEY = "plan"
 #: ``claim_task`` sends back as ``expected_version``. SW-104: the machine, its
 #: kind and the model of the row's run, as on the run wire, or null. SW-107:
 #: the run that dispatched the row's run, an id or null. SW-59a: the role of
-#: the row's run, one fixed word or null.
+#: the row's run, one fixed word or null. Task 3887: ``host_source`` of the
+#: row's run, ``checked``, ``reported`` or null.
 MY_WORK_ROW_KEYS: tuple[str, ...] = (
     "task_id", "task_number", "title", "status", "project_id", "version", "reason",
     "run_id", "held_by", "yours", "external_link",
-    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id", "role",
+    "agent_host", "agent_model", "agent_host_kind", "host_source", "dispatched_by_run_id",
+    "role",
 )
-#: SW-104, SW-107 and SW-59a. The keys of the run wire that a ``my_work`` row
-#: copies.
+#: SW-104, SW-107, SW-59a and task 3887. The keys of the run wire that a
+#: ``my_work`` row copies.
 _WORK_RUN_KEYS: tuple[str, ...] = (
-    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id", "role")
+    "agent_host", "agent_model", "agent_host_kind", "host_source", "dispatched_by_run_id",
+    "role")
 
 #: SW-7b (``agent_coordination.md`` §3.7 item 2). The most characters of
 #: ``agent_label``. The gateway cleans the value and caps it at the same
@@ -6415,6 +6482,7 @@ _MY_WORK_ROW_SCHEMA = _optional(_object({
     "agent_host": _RUN_SCHEMA["properties"]["agent_host"],
     "agent_model": _RUN_SCHEMA["properties"]["agent_model"],
     "agent_host_kind": _RUN_SCHEMA["properties"]["agent_host_kind"],
+    "host_source": _RUN_SCHEMA["properties"]["host_source"],
     "dispatched_by_run_id": _RUN_SCHEMA["properties"]["dispatched_by_run_id"],
     "role": _RUN_SCHEMA["properties"]["role"],
 }), GUIDANCE_REF_KEY, _GUIDANCE_REF_SCHEMA)
@@ -11133,7 +11201,7 @@ def _map_count(value: Any) -> int:
 #: The fixed words of the kind of machine and of its source (SW-104, SW-106).
 #: A copy of ``AGENT_HOST_KINDS`` of the gateway, which the edge may not import.
 _MAP_HOST_KINDS = frozenset({"computer", "server", "cloud"})
-_MAP_HOST_SOURCES = frozenset({"checked", "reported"})
+_MAP_HOST_SOURCES = frozenset(HOST_SOURCES)
 #: SW-59a. The fixed words of the role of a session (:data:`RUN_ROLES`).
 _MAP_ROLES = frozenset(RUN_ROLES)
 #: SW-116. The kinds of a job. :data:`JOB_KINDS` is defined further down, so
@@ -11807,14 +11875,56 @@ async def _start_answer(ctx: Context, task_id: str, key: str,
 
 
 async def _post_activity(ctx: Context, run_id: str, payload: Mapping[str, Any], *,
-                         conflict: str = TEXT_RUN_CONFLICT) -> dict[str, Any]:
+                         conflict: str = TEXT_RUN_CONFLICT,
+                         audience: bool = False) -> dict[str, Any]:
     """POST one activity. The body of the answer: ``activity``, ``run`` and
-    ``created``."""
+    ``created``. Task 5270: with *audience*, also :data:`ASK_AUDIENCE_KEY`
+    when the gateway names who sees a question with no ``for``."""
     status, body = await _write(
         ctx, "POST", RUN_ACTIVITIES_ROUTE, TEXT_RUN_NOT_FOUND,
         path_params={"run_id": run_id}, json_body=payload, texts={409: conflict},
         coded=ACTIVITY_TEXTS)
-    return _activity_result(status, body)
+    result = _activity_result(status, body)
+    line = audience_line(body.get(FOR_ME_KEY)) if audience else None
+    if line is not None:
+        result[ASK_AUDIENCE_KEY] = line
+    return result
+
+
+#: Task 5270. The key of the gateway answer that lists who sees a question
+#: with no ``for`` in For me (``agent_runs.FOR_ME_KEY``).
+FOR_ME_KEY = "for_me"
+#: Task 5270. The key of the ``ask_on_task`` result that holds the line.
+ASK_AUDIENCE_KEY = "audience"
+#: Task 5270. The line of a question with no ``for``. ``{who}`` is the list
+#: of addresses that the gateway read.
+TEXT_NO_DECIDER = (
+    "No decider named: only {who} {verb} this question in For me. When the"
+    " decision belongs to another person, name that person in for.")
+#: An address that the line may hold: no space, one @, and at most 254
+#: characters. Any other value drops out, so the line holds no free text.
+_LINE_ADDRESS = re.compile(r"[^\s@]{1,64}@[^\s@]{1,189}")
+
+
+def audience_line(for_me: Any) -> str | None:
+    """Task 5270. The audience line of ``ask_on_task``, or ``None``.
+
+    The gateway sends ``for_me`` only for a question with no ``for``, in an
+    organization with For me on. Each value must look like an address, so
+    the line is server text with data in it and never a person's words."""
+    if not isinstance(for_me, list):
+        return None
+    seen: list[str] = []
+    for value in for_me:
+        if (isinstance(value, str) and _LINE_ADDRESS.fullmatch(value)
+                and value.lower() not in {s.lower() for s in seen}):
+            seen.append(value)
+    if not seen:
+        return None
+    if len(seen) == 1:
+        return TEXT_NO_DECIDER.format(who=seen[0], verb="sees")
+    who = ", ".join(seen[:-1]) + " and " + seen[-1]
+    return TEXT_NO_DECIDER.format(who=who, verb="see")
 
 
 def _activity_result(status: int, body: Any) -> dict[str, Any]:
@@ -12011,6 +12121,19 @@ ASK_AUDIENCE_TEXT = (
     " off, For me is off. The notification then goes to the member, the"
     " assignees and the watchers of the task and of its projects."
 )
+#: Task 5270 (owner ask). The rule of ``for`` in the ``ask_on_task`` text. On
+#: production, 123 of 477 questions in 5 days named nobody, and many were
+#: owner gates that only an org owner can answer. Fence:
+#: ``test_mcp_edge_agent_runs.py`` ``TestTheForOfAnAsk``.
+ASK_FOR_RULE = (
+    " Name the decider in for: the email of the person that the decision"
+    " belongs to. A question on an owner gate names an org owner in for. An"
+    " owner gate is a merge approval, a flag flip, a deploy, production,"
+    " secrets, money, or a member or role write. For a review, name the"
+    " reviewer. With For me on, a question with no for reaches only the task"
+    " creator, the assignees and the member of the run in For me, and the"
+    " answer names them in audience. "
+)
 #: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
 #: gateway wrote no question, so the call released a run that it started.
 TEXT_ASK_FOR_REFUSED = (
@@ -12059,6 +12182,9 @@ _POST_ACTIVITY_INPUT: dict[str, Any] = {
 _ACTIVITY_OUTPUT: dict[str, Any] = _object({
     "activity": _RUN_ACTIVITY_SCHEMA, "run": _RUN_SCHEMA, "created": {"type": "boolean"},
 })
+#: Task 5270. ``ask_on_task`` adds :data:`ASK_AUDIENCE_KEY` for a question
+#: with no ``for``. The key is absent when the question names a person.
+_ASK_OUTPUT: dict[str, Any] = _optional(_ACTIVITY_OUTPUT, ASK_AUDIENCE_KEY, {"type": "string"})
 
 
 def _activity_payload(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -12156,11 +12282,11 @@ _ASK_INPUT: dict[str, Any] = {
         "for": {
             "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
             "description": (
-                "Optional. The email of the person that the decision belongs to."
-                " When the decision belongs to another person, such as the owner"
-                " for a merge approval, a flip or money, or a reviewer for a"
-                " review, set for to that person's email. The person must be the"
-                " creator, an assignee, a watcher or the lead of the task, or an"
+                "The decider: the email of the person that the decision belongs to."
+                " Name an org owner for an owner gate, and the reviewer for a"
+                " review. With no for, only the task creator, the assignees and the"
+                " member of the run see the question in For me. The person must be"
+                " the creator, an assignee, a watcher or the lead of the task, or an"
                 " owner, admin or manager, and must be able to open the task."),
         },
     },
@@ -12239,7 +12365,8 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     waits = run.get("status") == "awaiting"
     try:
         return await _post_activity(
-            ctx, run_id, payload, conflict=TEXT_QUESTION_WAITS if waits else TEXT_RUN_CONFLICT)
+            ctx, run_id, payload, conflict=TEXT_QUESTION_WAITS if waits else TEXT_RUN_CONFLICT,
+            audience=True)
     except ToolError as error:
         if created and _refused(error):
             # The release route of `release_task`. A failed release still
@@ -12274,16 +12401,14 @@ ASK_ON_TASK = Tool(
         " Send external_link, an https link to your session, when you have one."
         " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
-        " record_outside_decision at once. When the decision belongs to another"
-        " person, such as the owner for a merge approval, a flip or money, or a"
-        " reviewer for a review, set for to that person's email. "
-        + ASK_AUDIENCE_TEXT
+        " record_outside_decision at once."
+        + ASK_FOR_RULE + ASK_AUDIENCE_TEXT
         + " The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_ASK_INPUT,
-    output_schema=_ACTIVITY_OUTPUT,
+    output_schema=_ASK_OUTPUT,
     route=RUN_ACTIVITIES_ROUTE,
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",

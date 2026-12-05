@@ -584,6 +584,8 @@ export interface ObjectRow {
   rules: Array<Record<string, unknown>>;
   /** STU-AF5c. The record page of the manifest object (`RecordDef`). The store row has none, so `getPackage` copies it. */
   record?: { tabs?: unknown[] } | null;
+  /** STU-D22b-2. The parent of a notes object (D22b-1). The store row has none, so `getPackage` copies it. */
+  notes_of?: string | null;
 }
 
 /**
@@ -739,17 +741,21 @@ export function manifestDetail(
   const nav = Array.isArray(manifest.nav) ? (manifest.nav.filter(isObject) as unknown as NavSection[]) : [];
   const objectAccess: Record<string, Record<string, unknown>[] | null> = {};
   const records = new Map<string, NonNullable<ObjectRow["record"]>>();
+  const notesOf = new Map<string, string>();
   const objectNames: string[] = [];
   for (const o of Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : []) {
     if (typeof o.name !== "string") continue;
     objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
     objectNames.push(o.name);
     if (isObject(o.record)) records.set(o.name, o.record as NonNullable<ObjectRow["record"]>);
+    if (typeof o.notes_of === "string" && o.notes_of) notesOf.set(o.name, o.notes_of);
   }
   // STU-AF5c: the record page reads `record` from the row, so the manifest's value goes on it by name.
+  // STU-D22b-2: the same for `notes_of`, so the Activity tab finds the comments of a record.
   const rows = objects.map((row) => {
     const record = records.get(row.name);
-    return record ? { ...row, record } : row;
+    const notes = notesOf.get(row.name);
+    return record || notes ? { ...row, ...(record ? { record } : {}), ...(notes ? { notes_of: notes } : {}) } : row;
   });
   return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames };
 }
