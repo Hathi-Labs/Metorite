@@ -72,7 +72,9 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> _Rows:
 
     async def save_headers(db: Any, org: str, provider: str, owning_app: str,
                            headers: Any, *, provider_meta: dict[str, Any],
-                           connected_by: str, enabled: bool) -> store.Connection:
+                           connected_by: str, enabled: bool,
+                           break_hook: bool = True) -> store.Connection:
+        # Task 5292: the real save_headers takes break_hook since #3816.
         r.writes.append(provider)
         old = r.rows.get(provider)
         conn = store.Connection(

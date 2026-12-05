@@ -231,6 +231,21 @@ def test_the_row_action_caps_equal_the_ts_twin():
     assert m and set(re.findall(r'"([a-z_]+)"', m.group(1))) == set(sm.ROW_RESERVED_NAMES)
 
 
+def test_the_row_action_words_equal_the_ts_twin():
+    """OPM-1e-4. The question text cap and the two keys of the question are the same in
+    `manifest.ts`, `studio_manifest.py` and the schema file."""
+    from acb_common import studio_manifest as sm
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    m = re.search(r"export const MAX_CONFIRM_TEXT_CHARS = (\d+);", _ts())
+    assert m and int(m.group(1)) == sm.MAX_CONFIRM_TEXT_CHARS
+    props = schema["$defs"]["RowActionDef"]["properties"]
+    assert props["confirm_text"]["anyOf"][0]["maxLength"] == sm.MAX_CONFIRM_TEXT_CHARS
+    assert {"subject", "confirm_text"} <= _interface_keys("RowActionDef") == set(props)
+    assert _interface_types("RowActionDef")["subject"] == "string | null"
+    assert _interface_types("RowActionDef")["confirm_text"] == "string | null"
+
+
 def test_the_form_step_caps_equal_the_ts_twin():
     """STU-LY-5a. The caps of the steps of a form view are the same in `manifest.ts`,
     `studio_manifest.py` and the schema file."""

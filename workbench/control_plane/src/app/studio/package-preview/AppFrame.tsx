@@ -72,6 +72,8 @@ import {
   tileTarget, withPeriod, withTileLink, type PeriodField, type PeriodTile,
 } from "@/lib/studio/periodModel";
 import { resolveMe } from "@/lib/studio/meToken";
+import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, type BucketField } from "@/lib/studio/bucketFilter";
+import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, recordTitle } from "@/lib/studio/packagePreview";
 import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
@@ -377,7 +379,10 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   }, [built.pages, railed, shownPages, detail.views, objectOfView]);
   // The list that a tile opens keeps the filter of the tile and the period (STU-LY-7c). The page `to` builds the
   // conditions again from the manifest: the URL names only the tile, its page and the period. `null` means no link.
-  const tileRead = useCallback((vid: string, from: string | undefined, periodId: string | null | undefined, to: string) => {
+  // `bucket` is one group of a chart tile (STU-LY-7c-2): its conditions come last, and a group that cannot build them
+  // gives no link. The field and the grain come from the `group_by` of the tile source, never from the URL.
+  const tileRead = useCallback((vid: string, from: string | undefined, periodId: string | null | undefined, to: string,
+    bucket: string | null = null) => {
     // The floor view draws no list bar, so a list there cannot show the chip or take the conditions: no link.
     if (!parts.filterBar) return null;
     const fromPage = built.pages.find((p) => p.id === from);
@@ -401,14 +406,46 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
     const tile = resolved ? (resolved.args?.filter as unknown[]) : null;
     const p = periodOf(fromPage);
     const range = p ? periodRange(p.key, fieldsOf(object).find((f) => f.key === p.key)?.type ?? "", periodId, new Date()) : null;
-    const add = tileListFilter(tile, range, ownListArgs(arrival.view, fields, email).filter ?? []);
-    return add ? { tile: vid, add, view: arrival.view.id, title: view.title?.trim() || view.id } : null;
+    let group: { conds: unknown[]; words: string | null } | null = null;
+    if (bucket !== null) {
+      const kind = view.block === "chart" ? (view.source?.args as { kind?: unknown } | null | undefined)?.kind : undefined;
+      const g = typeof kind === "string" && LINK_KINDS.has(kind)
+        ? chartGroupOf((src.args as { group_by?: unknown } | undefined)?.group_by, fields as unknown as BucketField[]) : null;
+      const conds = bucketConditions(g, bucket);
+      if (!conds) return null;
+      group = { conds, words: bucketWords(g, bucket) };
+    }
+    const add = tileListFilter(tile, range, ownListArgs(arrival.view, fields, email).filter ?? [], group?.conds ?? []);
+    return add ? { tile: vid, add, view: arrival.view.id, title: view.title?.trim() || view.id, words: group?.words ?? null } : null;
   }, [parts.filterBar, built.pages, detail.views, detail.objects, manifest, controls.actions, baseCtx, email, objectOfView, linkFrom, periodOf, fieldsOf]);
   // The page that a tile of this page opens, or `null`: no list page, or a list that cannot keep the tile filter.
   const linkOf = useCallback((vid: string): string | null => {
     const to = linkFrom(vid, built.page.id);
     return to && tileRead(vid, built.page.id, activePeriod, to) ? to : null;
   }, [linkFrom, tileRead, built.page.id, activePeriod]);
+  // A chart tile with a list link opens the list of one group too (STU-LY-7c-2): a click on a mark, or the menu of
+  // the groups. A group gets a link only when its conditions build and the join fits (`tileRead` with a bucket).
+  const chartPicks = useMemo(() => {
+    const out = new Map<string, ChartPick>();
+    if (built.page.layout !== "dashboard" && built.page.layout !== "app_home") return out;
+    for (const vid of regionViews(built.page)) {
+      const view = detail.views.find((v) => v.id === vid);
+      const kind = (view?.source?.args as { kind?: unknown } | null | undefined)?.kind;
+      if (view?.block !== "chart" || typeof kind !== "string" || !LINK_KINDS.has(kind)) continue;
+      const to = linkOf(vid);
+      if (!to) continue;
+      const from = built.page.id;
+      out.set(vid, {
+        title: view.title?.trim() || view.id,
+        bucketOf: (g) => {
+          const b = encodeBucket(g.key);
+          return b && tileRead(vid, from, activePeriod, to, b) ? b : null;
+        },
+        open: (b) => go((s) => withTileLink(enterPage(s, to), vid, from, activePeriod, b)),
+      });
+    }
+    return out;
+  }, [built.page, detail.views, linkOf, tileRead, activePeriod, go]);
 
   // The list bar (STU-AF4) acts on the first table or board of the page. Its choices reach the door
   // as the `filter` and `sort` of the `list` read, so the rows are the store's and not a client cut.
@@ -420,9 +457,9 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // its chip: on another tab, or in the floor view, the list shows every record.
   const fromTile = useMemo(() => {
     if (!state.tile) return null;
-    const t = tileRead(state.tile, state.tpage, state.tperiod, built.page.id);
+    const t = tileRead(state.tile, state.tpage, state.tperiod, built.page.id, state.bucket ?? null);
     return t && target?.view.id === t.view ? t : null;
-  }, [state.tile, state.tpage, state.tperiod, tileRead, built.page.id, target]);
+  }, [state.tile, state.tpage, state.tperiod, state.bucket, tileRead, built.page.id, target]);
   const bar = useMemo(() => {
     const object = target ? detail.objects.find((o) => o.name === target.object) : undefined;
     // A dashboard has no list bar: its worklist is one short table, and the bar over the KPIs would push them
@@ -567,10 +604,13 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
               onClick={() => go((s) => withTileLink(enterPage(s, to), view.id, built.page.id, activePeriod))}
               aria-label={`Open the list: ${title}`}>Open the list</Button>
           ) : null;
+          const pick = chartPicks.get(view.id) ?? null;
           return (
             <div className="flex flex-col gap-1" data-dashboard-tile={view.id}>
               <LayoutList source={src} door={door} active={0} tile shape="tile" footer={link}
-                noun={title.toLowerCase()} onClear={() => update(clearedBar)}>{node}</LayoutList>
+                noun={title.toLowerCase()} onClear={() => update(clearedBar)}>
+                {pick ? <ChartPickContext.Provider value={pick}>{node}</ChartPickContext.Provider> : node}
+              </LayoutList>
             </div>
           );
         }
@@ -750,7 +790,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
           {/* The tile that opened this list (STU-LY-7c). Clear shows every record again, on the same page. */}
           {fromTile ? (
             <div role="group" aria-label="The filter of a dashboard tile" className="flex flex-wrap items-center gap-2" data-tile-from={fromTile.tile}>
-              <Badge tone="primary" icon="Filter">{`From ${fromTile.title}`}</Badge>
+              <Badge tone="primary" icon="Filter">{fromTile.words ? `From ${fromTile.title}: ${fromTile.words}` : `From ${fromTile.title}`}</Badge>
               <Button variant="ghost" size="sm" icon="X" aria-label={`Clear the filter from ${fromTile.title}`}
                 onClick={() => update(clearedTile)}>Clear</Button>
             </div>

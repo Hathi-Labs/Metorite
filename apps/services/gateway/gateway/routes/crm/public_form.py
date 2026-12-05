@@ -74,9 +74,13 @@ text and the version that the server rendered, never a value of the client.
 ``confirmed_at`` stays NULL: a tick is a record, not a permission to send.
 This module is the ONE writer of ``crm_consents``, and it only inserts.
 
+**The targets.** ``lead`` (``form_lead.py``, S3) and ``deal``
+(``form_deal.py``, S7, task 4940). The :class:`SubmitContext` carries the
+lead pipeline, and the deal pipeline and stage, of the form row.
+
 **The owner** (:class:`_Owner`). A member rule takes that member when the
 member is active. A round robin skips members who are not active, and moves
-``rr_cursor`` under the form lock for a new lead only. With no active member
+``rr_cursor`` under the form lock for a new record only. With no active member
 of the rule, the owner is the member who made the form. If that member left
 too, no owner and no task (S3 rule for FX-10 and FX-11).
 
@@ -518,9 +522,9 @@ def _tag(raw: Any, form: Any) -> str | None:
 # ── The SQL ─────────────────────────────────────────────────────────────────
 
 _FORM_COLUMNS = (
-    "id, name, target, lead_pipeline_id, fields, owner_rule, rr_cursor, allowed_origins, "
-    "thank_you, show_marketing_box, source_tags, daily_cap, privacy_contact, closes_at, "
-    "status, door_id, created_by, deleted_at"
+    "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, owner_rule, "
+    "rr_cursor, allowed_origins, thank_you, show_marketing_box, source_tags, daily_cap, "
+    "privacy_contact, closes_at, status, door_id, created_by, deleted_at"
 )
 _FORM_SQL = (
     f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:id AS uuid) "
@@ -867,6 +871,8 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             summary=summary(fields, answers), tag=tag,
             pipeline_id=str(form.lead_pipeline_id) if form.lead_pipeline_id else None,
             broken=broken, owner=owner.owner, active=owner.active, recent=recent,
+            deal_pipeline_id=str(form.deal_pipeline_id) if form.deal_pipeline_id else None,
+            deal_stage_id=str(form.deal_stage_id) if form.deal_stage_id else None,
         )
         async with db.begin_nested():
             made = await target.create(ctx)

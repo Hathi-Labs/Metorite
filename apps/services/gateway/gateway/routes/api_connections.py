@@ -228,6 +228,17 @@ def served(row: store.Connection | None) -> bool:
     return row is not None and row.status in SERVED_STATUSES
 
 
+def ops_approved(row: store.Connection, template: Template | None) -> bool:
+    """True when *row* approved the ops that *template* has now (§2.2).
+
+    False for a template that does not load (fail closed). :func:`_resolve`
+    and :func:`chat_connections` read it, and so do the two views that list a
+    connection: the console list and the self view of ACC-3 (API-10a-ui).
+    """
+    return (template is not None
+            and (row.provider_meta or {}).get(connect.META_OPS_HASH) == connect.ops_hash(template))
+
+
 def needs_manage(row: store.Connection) -> bool:
     """True when the grant mark of *row* asks for ``integrations:manage``.
 
@@ -278,7 +289,7 @@ async def _resolve(user: Caller, name: str) -> _Found:
             template = await api_org_templates.load(db, org, name)
     if template is None or row is None or not served(row) or not _granted(user, name, row):
         raise _not_found()
-    if row.provider_meta.get(connect.META_OPS_HASH) != connect.ops_hash(template):
+    if not ops_approved(row, template):
         # §2.2: a changed template asks the admin again. No op is approved.
         raise _refused(409, "operations_changed")
     return _Found(org=org, member=member, template=template, row=row)
@@ -616,8 +627,7 @@ async def chat_connections(user: Caller) -> list[ChatConnection]:
         row = rows[name]
         if template is None or row is None or not served(row) or not _granted(user, name, row):
             continue
-        usable = (row.status == store.STATUS_CONNECTED
-                  and row.provider_meta.get(connect.META_OPS_HASH) == connect.ops_hash(template))
+        usable = row.status == store.STATUS_CONNECTED and ops_approved(row, template)
         out.append(ChatConnection(
             name=name, label=template.label, summary=template.summary,
             ops=tuple(op.name for op in template.operations
