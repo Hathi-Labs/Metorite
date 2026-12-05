@@ -1782,6 +1782,7 @@ _BLOCK_WHY: dict[str, str] = {
     "map": "records on a map by place",
     "markdown": "free text with headings and lists",
     "tree": "records in a parent and child tree",
+    "code": "a custom screen of TSX files, after a publisher approves the version",
 }
 MAX_PIECE_CANDIDATES = 10
 _PIECES_NO_NEED = ("Give the need in words, such as a table of parts, "

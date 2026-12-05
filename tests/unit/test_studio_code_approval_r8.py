@@ -363,3 +363,123 @@ def test_r8_a_self_approval_is_403_and_another_org_is_404(world, flag_on) -> Non
     assert isinstance(other, HTTPException) and other.status_code == 404, other
     assert after == before
     assert _versions(world, pid)[0][3] == "pending"
+
+
+# ── L1b D3. A version of screen and module files (task 4877) ───────────────
+
+SCREEN = {"screens/kiosk/index.tsx": "export default function Kiosk() { return null }\n",
+          "screens/kiosk/parts/Tile.tsx": "export const Tile = () => null\n"}
+
+
+def _screen_flags(monkeypatch: pytest.MonkeyPatch, approval: str, screens: str) -> None:
+    monkeypatch.setattr(get_settings(), "studio_code_approval_orgs", approval)
+    monkeypatch.setattr(get_settings(), "studio_code_screens_orgs", screens)
+
+
+async def _files_package(owner: Any, files: dict[str, str]) -> str:
+    pid = await _create(owner)
+    saved = await _put(owner, pid, files)
+    assert not isinstance(saved, HTTPException), saved.detail
+    published = await _publish(owner, pid, files_based_on=saved["draft_files_sha256"])
+    assert not isinstance(published, HTTPException), published.detail
+    return pid
+
+
+def test_r8_l1b_a_version_of_screen_and_module_files_approves_with_both_flags(
+        world, app_engine, monkeypatch) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    _screen_flags(monkeypatch, world.a, world.a)
+    ana = _user("ana", world.a)
+    admin = _user("admin", world.a, publish_right=True)
+
+    async def go() -> Any:
+        mixed = await _modules_package(world, ana, SCREEN)
+        alone = await _files_package(ana, SCREEN)
+        got: dict[str, Any] = {}
+        for key, pid in (("mixed", mixed), ("alone", alone)):
+            got[f"{key}_ask"] = await _ask(ana, pid)
+            read = await _call(admin, packages.read_approval, package_id=pid, version="1")
+            got[f"{key}_approve"] = await _approve(admin, pid, {"files_sha256": read["files_sha256"]})
+        return mixed, alone, got
+
+    mixed, alone, got = _run(world, go)
+    for key, answer in got.items():
+        assert not isinstance(answer, HTTPException), (key, answer.detail)
+    held = {**SCREEN, **MODULES}
+    assert _versions(world, mixed) == [(1, held, _sha(held), "approved")]
+    assert _versions(world, alone) == [(1, SCREEN, _sha(SCREEN), "approved")]
+
+
+def test_r8_l1b_no_hash_or_another_hash_is_409_and_writes_nothing(world, monkeypatch) -> None:  # noqa: F811
+    _screen_flags(monkeypatch, world.a, world.a)
+    ana = _user("ana", world.a)
+    admin = _user("admin", world.a, publish_right=True)
+
+    async def go() -> Any:
+        pid = await _files_package(ana, SCREEN)
+        asked = await _ask(ana, pid)
+        before = _counts(world, pid)
+        got = {
+            "none": await _approve(admin, pid),
+            "null": await _approve(admin, pid, {"files_sha256": None}),
+            "other": await _approve(admin, pid, {"files_sha256": _sha(MODULES)}),
+        }
+        return pid, asked, before, got, _counts(world, pid)
+
+    pid, asked, before, got, after = _run(world, go)
+    assert not isinstance(asked, HTTPException), asked.detail
+    for key, answer in got.items():
+        assert _is_http(answer, 409, "review_conflict"), (key, answer)
+        assert answer.detail["message"] == store.FILES_NOT_READ, key
+    assert after == before, "no audit row and no version"
+    assert _versions(world, pid)[0][3] == "pending"
+
+
+@pytest.mark.parametrize("which", ["approval_off", "screens_off", "screens_of_org_b"])
+def test_r8_l1b_with_one_flag_off_a_screen_version_keeps_the_409(
+        world, monkeypatch, which) -> None:  # noqa: F811
+    flags = {"approval_off": ("", world.a), "screens_off": (world.a, ""),
+             "screens_of_org_b": (world.a, world.b)}[which]
+    _screen_flags(monkeypatch, *flags)
+    ana = _user("ana", world.a)
+    admin = _user("admin", world.a, publish_right=True)
+
+    async def go() -> Any:
+        pid = await _modules_package(world, ana, SCREEN)
+        asked = await _ask(ana, pid)
+        _pend(world, pid)
+        before = _counts(world, pid)
+        approve = await _approve(admin, pid, {"files_sha256": _versions(world, pid)[0][2]})
+        return pid, asked, before, approve, _counts(world, pid)
+
+    pid, asked, before, approve, after = _run(world, go)
+    for answer in (asked, approve):
+        assert _is_http(answer, 409, "review_conflict"), answer
+        assert answer.detail["message"] == store.SCREEN_REVIEW_WAITS
+    assert after == before
+    assert _versions(world, pid)[0][3] == "pending"
+
+
+@pytest.mark.parametrize("other", [
+    {"lib/util.ts": "export const two = 2\n"},
+    {"screens/App.tsx": "export default function App() { return null }\n"},
+])
+def test_r8_l1b_a_version_with_any_other_file_keeps_the_409(world, monkeypatch, other) -> None:  # noqa: F811
+    """D3: only module files and ``screens/<name>/<path>`` files open. A TS
+    file outside a screen folder keeps ``SCREEN_REVIEW_WAITS``, both flags on."""
+    _screen_flags(monkeypatch, world.a, world.a)
+    ana = _user("ana", world.a)
+    admin = _user("admin", world.a, publish_right=True)
+
+    async def go() -> Any:
+        pid = await _files_package(ana, {**SCREEN, **other})
+        asked = await _ask(ana, pid)
+        _pend(world, pid)
+        approve = await _approve(admin, pid, {"files_sha256": _versions(world, pid)[0][2]})
+        return pid, asked, approve
+
+    pid, asked, approve = _run(world, go)
+    for answer in (asked, approve):
+        assert _is_http(answer, 409, "review_conflict"), answer
+        assert answer.detail["message"] == store.SCREEN_REVIEW_WAITS
+    assert _versions(world, pid)[0][3] == "pending"
