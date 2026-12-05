@@ -1125,7 +1125,7 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 | S10. Chat tools | 4943 | 3 | STANDARD | One tool for each route. It clears the chat debt in `test_chat_parity.py` |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
 | S12. Studio target | 5010 | later | HIGH | A manifest target with one action, after S7 |
-| S13. Confirmation mail (CRM-M12) | 1440 | 2 | HIGH | `confirmation_mail {enabled,subject,body}` on a form, the queue, the checks, and items 3 and 4 of CRM-M11. Dark: it needs `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` |
+| S13. Confirmation mail (CRM-M12) | 1440 | 2 | HIGH | `confirmation_mail {enabled,subject,body}` on a form, the queue, the checks, and items 3 and 4 of CRM-M11. Dark: it needs `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS`. Sub-slices: S13a 5348, S13b 5349, S13c 5350, S13d 5351 ("S13 build notes") |
 
 **Done when (S1 to S7).**
 
@@ -1517,6 +1517,55 @@ Before each send, the queue checks the org switch, the suppression list and a na
 4. No mail goes out while the org's switch is off.
 
 **Fence.** `tests/unit/test_crm_thank_you_queue.py` (planned).
+
+#### S13 build notes (tasks 5348 to 5351, 2026-12-05, after the Opus audit)
+
+**Owner answers, 2026-12-05.** The owner answered "Yes to all six" on task 4933 (answer `c21c5cdd`). Items B1, B3, B5, B7 and the order below record those answers.
+
+**Gate.** The code ships dark. The `CRM_FORMS_MAIL_ORGS` flip and the first real send are owner acts (§3a rule 3). The `enforcement-flip` grant does not open them. A lawyer reads the mail footer and the opt-out words with the consent wording (D175.4) before the first real send. PR 3739 (the forms host) must merge before the flip, not before the build.
+
+**B1. Sender.** `confirmation_mail` stores `mailbox_account_id`. Only the member who owns that mailbox can set it, and that member is a CRM admin. At send time the job checks again that the member owns the mailbox and is active, as `send_later._member` does. A send never uses a platform address (D205.2), and never calls `provider_session` with no user.
+
+**B2. Approval.** The row stores the approver, the time and a hash of the subject and body. The job sends only when the hash still matches. A change to the mail block needs the approval again.
+
+**B3. Abuse.** The mail holds no visitor text. Only `{org}` and `{form}` fill in. It is plain text with no attachment.
+
+The caps are 1 mail for each address and form in 24 hours, and 3 for each address and org. A mailbox sends at most 100 in a day. The count runs under an advisory lock. The answer to the visitor never changes.
+
+**B4. Consent.** The permission for this one mail is D175.2. The send never reads `crm_consents` or `confirmed_at`. The mail holds no marketing text, and a ticked box changes nothing (D175.3).
+
+**B5. Suppression.** One gate module outside `routes/crm`, which STU-O9 reuses later. It blocks every unattended or bulk send to an outside person. Today that is only this queue.
+
+A member's own reply is not blocked. A static fence lists the callers. The list keeps a hash of the address for each org (FX-70), and the hash survives a CRM reset and a member purge. This narrows CRM-M11 item 3 to unattended and bulk sends.
+
+**B6. Unsubscribe link.** One door for each org, of a new kind `mail_optout`, with `ref_id` the org id. It is never rotated or closed.
+
+The link is `GET /f/<43>?u=<random>`, and the act is `POST /f/<43>/submit?u=<random>`. Both pass the PR 3739 allowlist with no Caddy change. Each queue row keeps a hash of `u`.
+
+GET only shows a button, because mail scanners follow links. POST suppresses at once. The handler takes a body that is not JSON.
+
+**B7. Flags.** The opt-out door kind is exempt from `PUBLIC_DOOR_ORGS` and from the `CRM_FORMS_*` flags, so the link keeps working when forms are off. This changes the shared door seam, with its own test.
+
+**B8. Mailbox states.** With no mailbox, enabling the mail answers 422 `mailbox_required`. A sign-in failure before the send call leaves the row queued, with back-off. 
+
+A row older than 7 days drops (FX-47). A deleted mailbox fails the row. A result that is not known after the send call never retries. A row stuck in `sending` fails.
+
+**B9. The switch.** The switch is `CRM_FORMS_MAIL_ORGS` plus `confirmation_mail.enabled`, with no third control. `campaign_id` is null until CRM-M8, so the mail names no campaign. At send time the job also checks `privacy_contact`, that the form is not deleted, `CRM_FORMS_ORGS` and native mode. A closed form still sends mail that is already queued.
+
+**The slices, all HIGH and dark, in this order.**
+
+- **S13a (5348).** The suppression table, the gate module, the `mail_optout` door kind and its flag exemption. `crm_forms_mail_orgs` in `flag_registry.py` and in `OWNER_ONLY_FLAGS`, a §6 entry in `work_plan.md`, and `MAIL` in the held list of `scripts/dev_up.sh`. No send. Demo: on the local stack a minted link suppresses the address.
+- **S13b (5349).** The flag, `confirmation_mail` with B1 and B2, the queue table, and the enqueue inside the submission savepoint for `created`, `linked` and `needs_fix`. The caps. No send.
+- **S13c (5350).** The job: claim, the checks, the send through a helper in `routes/email/transport`, the retry and expiry rules. Tests use a fake provider only. Demo: a captured mail with its link.
+- **S13d (5351).** The builder UI: the mail block, its preview and approval, and "No mail" notes on a row.
+
+**Not S13.** Bounces (FX-45), the bell notice for a mail that waits, `List-Unsubscribe` headers, the Zoho opt-out map (CRM-M11 item 5) and erasure (UX-7).
+
+**Migrations.** Expand only: a nullable `confirmation_mail` column, and the queue and suppression tables with FORCE RLS. Book the number at build time (R1).
+
+**Verify with.** `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`, then run `uv run pytest` on the files below.
+
+The new R8 files are `tests/unit/test_crm_thank_you_queue.py` and `tests/unit/test_crm_suppression.py` in `tests/fences.json`. The other files are `test_public_door.py`, `test_public_door_r8.py`, `test_crm_public_form_r8.py`, `test_crm_forms_r8.py`, `test_crm_consent_r8.py`, `test_default_deny_auth.py`, `test_forms_host.py`, `test_tenant_coverage.py`, `test_org_purge_tenant.py`, `test_crm_reset_r8.py`, `test_admin_member_purge.py`, `test_db_engine_seam.py` and `test_flag_reload.py`. R8 must not skip.
 
 ### CRM-M13. The CRM notices (#1441) — Wave 6
 
