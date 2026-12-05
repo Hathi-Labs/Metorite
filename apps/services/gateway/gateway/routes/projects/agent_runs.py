@@ -185,9 +185,11 @@ from gateway.routes.projects.filters import (
     app_lead_runs_allowed,
     ask_for_is_sql,
     attach_agent_state,
+    box_checked_sql,
     connection_gone_sql,
     holder_free,
     holder_free_sql,
+    host_source_of,
     lease_expired,
     lease_held_sql,
     live_answer_sql,
@@ -967,14 +969,10 @@ def clean_agent_label(value: str | None) -> str | None:
 
 
 def _clean_name(value: str | None, cap: int) -> str | None:
-    """The one clean of a name that an agent sends (SW-7b, SW-104)."""
-    cleaned = _clean_body(value)
-    if cleaned is None:
-        return None
-    kept = "".join(
-        " " if ch.isspace() else ch for ch in cleaned
-        if ch.isspace() or not unicodedata.category(ch).startswith("C"))
-    return _clean_body(" ".join(kept.split())[:cap])
+    """The one clean of a name that an agent sends (SW-7b, SW-104). It lives
+    in ``agent_oauth.clean_agent_name``, so the edge cleans a box name the
+    same way (BOX-ON-2)."""
+    return agent_oauth.clean_agent_name(value, cap)
 
 
 def clean_agent_place(value: str | None) -> str | None:
@@ -1335,12 +1333,15 @@ _RUN_BOX_SQL = (
 #: H-409 item 3 (task 748): the join to the org of the bound session
 #: (``filters.BOUND_ORG_SQL``) is defence in depth beside FORCE RLS. It is in
 #: the prefix, so each read that starts with it holds it, and the prefix
-#: keeps no WHERE of its own.
+#: keeps no WHERE of its own. Task 3887: ``box_checked``
+#: (``filters.box_checked_sql``) feeds ``host_source`` of the wire. It is
+#: display data, and no WHERE, gate or holder rule reads it.
 _RUN_SELECT = (
     f"SELECT r.*, {AGENT_RUN_STATE_SQL} AS state, "
     f" {_NEEDS_AGENT_REASON_SQL} AS needs_agent, "
     f" {run_idle_s_sql('r')} AS idle_s, "
     f" {connection_gone_sql('r')} AS connection_gone, "
+    f" {box_checked_sql('r')} AS box_checked, "
     f" {_RUN_BOX_SQL} AS box, "
     " (SELECT u.display_name FROM app_user u"
     "   WHERE lower(u.email) = lower(r.member_email) LIMIT 1) AS member_name "
@@ -1430,6 +1431,17 @@ def _waiting_out(row: Any, notes: dict[str, Any]) -> dict[str, Any] | None:
     if found is None:
         return None
     return {**found, "note": notes.get(str(row.id))}
+
+
+def _host_source_out(row: Any) -> str | None:
+    """Task 3887. ``host_source`` of one run on the wire, by the one rule
+    :func:`filters.host_source_of`. The row is of :data:`_RUN_SELECT`, which
+    carries ``box_checked``. A kind outside :data:`AGENT_HOST_KINDS` counts
+    as no kind, as on the map read."""
+    host = getattr(row, "agent_host", None) or None
+    kind = getattr(row, "agent_host_kind", None)
+    return host_source_of(host, kind if kind in AGENT_HOST_KINDS else None,
+                          getattr(row, "box_checked", None))
 
 
 #: The shape of one open strand. The one builder lives in ``filters``.
@@ -1523,6 +1535,11 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             "agent_host": getattr(row, "agent_host", None),
             "agent_model": getattr(row, "agent_model", None),
             "agent_host_kind": getattr(row, "agent_host_kind", None),
+            # Task 3887 (SW-106): ``checked`` when the run's own connection
+            # is a box token of its organization, ``reported`` for an agent's
+            # machine, else None. The one rule of the map read. Display data
+            # only: no gate, holder rule or WHERE reads it.
+            "host_source": _host_source_out(row),
             # SW-50: the box that the run runs on, from the server's own record
             # of the connection (`_RUN_BOX_SQL`), or None. A revoked or
             # expired box token reads None. Display data only.
@@ -5433,11 +5450,16 @@ async def post_agent_activity(
             response.status_code = 200
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
         out_activity = _activity_out(written.activity)
+        # Task 5270: after the write, because the audience reads the question.
+        # A replay reads the state of now, not of the write, so it gets none.
+        for_me = (await no_decider_audience(db, run, payload)
+                  if written.created else None)
     if written.commented:
         await emit("pm.task.comment_added", {"task_id": out_run["task_id"]})
     # AP-BUG-3: an answer closed the question, so its bell rows are read.
     await _bump_cleared(user, written.cleared)
-    return {"activity": out_activity, "run": out_run, "created": written.created}
+    return {"activity": out_activity, "run": out_run, "created": written.created,
+            FOR_ME_KEY: for_me}
 
 
 async def _refuse_an_outside_answer(
@@ -5988,6 +6010,32 @@ async def question_audience(db: Any, run: Any, pool: list[str | None]) -> list[s
     if row is None:
         return keep
     return keep + [a for i, a in enumerate(offered) if getattr(row, f"a{i}")]
+
+
+#: Task 5270. The key of the activity answer that names who sees a question
+#: with no ``for`` in For me. ``ask_on_task`` turns it into its audience line.
+FOR_ME_KEY = "for_me"
+
+
+async def no_decider_audience(db: Any, run: Any, payload: ActivityIn) -> list[str] | None:
+    """Task 5270. Who sees a question with no ``for`` in For me: the run's
+    member, the creator and the assignees, as :func:`question_audience` reads
+    them. The text is the one of the bell, so the line and For me cannot
+    drift.
+
+    ``None`` for each other write: an activity that is not a question, a
+    question that names a person in ``for``, and an organization off
+    ``AGENT_QUESTIONS_ORGS``, where For me is off. So a question with ``for``
+    costs no query here. The question row must exist first, because
+    :func:`question_audience` reads the open question.
+    """
+    if payload.type != "elicitation" or payload.ask_for is not None:
+        return None
+    if not agent_questions_allowed(getattr(run, "organization_id", None)):
+        return None
+    task_id = str(run.task_id)
+    return await question_audience(db, run, [
+        *await _task_assignees(db, task_id), await _task_creator(db, task_id)])
 
 
 # ── The lane of a released task (task 3648) ─────────────────────────────────
