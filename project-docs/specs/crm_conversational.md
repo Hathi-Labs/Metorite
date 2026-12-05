@@ -737,7 +737,7 @@ Answers of the submit route:
 
 **Edge cases the backend owns** (CRM-FORMS-UX, task 4963).
 
-- A page load keeps the parent origin as an install check. It sets no cookie and stores the origin only, in a bounded list (S6).
+- A page load keeps the parent origin as an install check. It sets no cookie and stores the origin only, in a bounded list. This moved from S6 to CRM-M10-UX-5 (task 5015), with the load beacon.
 - A target write that fails keeps the submission with the outcome `failed`. A job tries again, and the form owner gets a CRM task to check it (S3). The bell notice is S8.
 - A mapping whose field no longer exists never loses the submission. The answer stays on the row, and the form owner gets a CRM task to check it (S3).
 - A disconnected mailbox leaves the mail in the queue (S13).
@@ -977,6 +977,66 @@ These rules split slice S5 into two pull requests. They win over the text above 
 
 **Demo of S5 A.** On the local stack, a visitor opens `http://localhost:<gateway port>/f/<token>`, sends the form, and the lead shows in the CRM.
 
+#### S6 build notes (task 4939, 2026-12-05)
+
+These rules close the open points of slice S6, the script embed, the links and the QR code. They win over the text above where they differ. S6 adds no migration and no flag. It touches no file under `deploy/`.
+
+**Scope of S6.**
+
+1. `GET` and `HEAD /f/embed.js` serve `public/embed/form.js`. The route sits in `routes/public_door.py`, before `/f/{token}`, and it is in both `PUBLIC_ROUTES` sets.
+2. The hosted page posts its height to the parent page (B1).
+3. `GET /crm/forms/{id}/embed` gives the codes, the links and the QR addresses.
+4. `GET /crm/forms/{id}/qr.svg?tag=` gives one QR image.
+5. The Embed tab of the builder comes back, with "Make new code". The port is by hand from commit `aa0021d995`.
+6. The two new member routes get planned rows `CRM-M10 S10`. Task 4943 pays them.
+
+**B1. Resize.** The script of the live page posts only when the query holds `embed=1` and `window.parent !== window`.
+
+- The server picks the target origin. With an allowed list, it takes the `origin` query value only when the list holds it. Else the page posts nothing. A page with a list never posts to `*`.
+- With an empty list, the target is the `origin` value when it is a valid origin, else `*`.
+- The payload is `{type, token, height}` and nothing more. The token comes from `location.pathname`. The script measures the content element with a `ResizeObserver`.
+- A 200 answer with `ok:true` posts `form:done` by the same rule.
+- The closed, the paused and the 404 pages run no script. The bytes of the 404 page do not change. The CSP does not change, because the code sits in the one script with the nonce.
+- `form.js` takes a message only when `event.origin` is the forms host and `event.source` is its own frame.
+- The plain iframe code has a fixed height.
+
+**B2. FX-30.** `frame-ancestors` holds exactly the allowed list. An empty list gives `*`. A test holds it.
+
+**B3. Context.** Both sides strip the context. `form.js` sends `page_url` as the origin and the path plus the `utm_*` keys only. It sends `referrer` as the origin and the path.
+
+`public_form._context` does the same again. It takes `http` and `https` only, drops a user part, and caps a URL at 2048 letters and a utm value at 200. `form.js` stays under 3072 bytes.
+
+**B4. The script route.** `/f/embed.js` reads the file once from the checkout and keeps the bytes. It reads no database, no flag and no cookie. The answer is `application/javascript`, `nosniff` and `Cache-Control: public, max-age=300`.
+
+The gateway and the workbench run from one checkout (`/opt/acb/app`), so the file is there. A missing file gives a plain 404 and a log line, and the next request tries again.
+
+**B5. Bad characters.** `_context` drops each value with a NUL, a C0 control character or a lone surrogate. It does this on the page read and on the store. So a link with `utm_source=%00` does not block a submit.
+
+The encoded context has a byte bound, so it cannot push a long form past the 16 KiB cap. The answers keep their 400.
+
+**B6. The QR library.** The gateway uses `segno`. The browser draws no QR code and builds no snippet.
+
+**Member routes.** Each route has the CRM gate, `CRM_FORMS_ORGS` and the tenant seam of the other reads.
+
+| State | `/embed` and `/qr.svg` |
+|---|---|
+| `live`, `paused` | 200. The stored token, so a paused form keeps its code |
+| `draft` | 409 `form_not_live` |
+| `closed` | 409 `form_closed` |
+| Flag off, deleted, another org | 404 |
+| `forms_base_url()` is empty | 503 `forms_host_missing`. A link is never relative |
+
+- The base is `forms_base_url()`. `hosted_url` is the base plus `/f/` plus the token.
+- `links` holds one link with no tag, and one link for each source tag (`?tag=`). `qr` holds the same tags.
+- The script code is `<script src="{base}/f/embed.js" data-form="{token}" async></script>`. The server escapes each attribute value.
+- `/qr.svg` gives 422 `unknown_tag` for a tag that the form does not hold. The answer is `image/svg+xml`, `nosniff` and `Content-Security-Policy: default-src 'none'`.
+
+**Done when.** A live form gives its codes, its links and a QR image for each tag. A draft, a closed form, a dark org and another org get the codes of the table. A listed parent gets resize messages, and an unlisted parent gets none. The script stores `page_url` and `referrer` as an origin and a path, and five utm keys.
+
+**Demo of S6.** On the local stack, an admin opens the Embed tab of a live form. The tab shows the script, the iframe code, a link and a QR code for each tag. "Make new code" replaces the token.
+
+**Verification.** `tests/unit/test_crm_form_embed.py` (new, in `tests/fences.json`), `test_public_door.py`, `test_public_door_r8.py`, `test_crm_forms.py`, `test_crm_forms_r8.py`, `test_crm_public_form.py`, `test_crm_public_form_r8.py`, `test_default_deny_auth.py`, `test_crm_ui_actions.py`, `test_chat_parity.py`, `test_forms_host.py` and `test_doc_names_resolve.py`. Also the `tests/unit/*_scan.py` files, `scripts/sort_fence_lists.py --check`, and vitest for `src/app/crm` and `src/lib`. The R8 suites must not skip.
+
 **Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
 
 **Slice ladder (D211).** Each slice ships dark behind `CRM_FORMS_ORGS` (read in `routes/crm/flags.py`). Each slice has one task under task 4933. The slice tasks are in the table.
@@ -1181,7 +1241,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-18 | One address posts too fast | Visitor: "We could not send this. Please try again in a minute, or write to {contact}." | 429 `rate_limited` with `Retry-After`. Keeps the typed answers on the page | `test_public_door.py` | PLANNED (S1) |
 | FX-19 | The form is closed or past `closes_at` | The page shows "This form is closed." | The page answers 200 with that text. The submit route stays a flat 404 | `test_crm_public_form.py` | BUILT (S3) |
 | FX-63 | The form is paused | The page shows "This form is not taking answers right now." The owner sets it back at once | The page answers 200 with that text. The submit route stays a flat 404. S2 adds the `paused` status | `test_crm_public_form.py` | BUILT (S3) |
-| FX-20 | The form is deleted, or the token was rotated | The page shows "This form is not available." Never a broken frame | The same page for both. The script keeps the iframe at a small height | `test_crm_public_form.py` | BUILT (S3), with the page text of the S3 build notes. The iframe height is S6 |
+| FX-20 | The form is deleted, or the token was rotated | The page shows "This form is not available." Never a broken frame | The same page for both. The page runs no script and posts no height, so the frame keeps the fixed start height of the script | `test_crm_public_form.py`, `test_crm_form_embed.py` | BUILT (S3), with the page text of the S3 build notes. The iframe height is S6 |
 | FX-21 | The org is suspended or off `CRM_FORMS_ORGS` | The page shows "This form is not available." | Flat 404 on submit. Stores nothing | `test_public_door_r8.py` | BUILT (S1). The page text is BUILT (S3) |
 | FX-22 | The org is over its plan limit (seats or credits) | Owner banner: "Your plan is at its limit. Forms keep taking leads." | A form never drops a lead for a credit limit. The submission is stored and the owner is told. The thank-you mail waits | `test_crm_forms_plan.py` | GAP (CRM-M10-UX-8) |
 
@@ -1206,12 +1266,12 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-30 | The site is not on the allowed list | The form shows "This website may not show this form." Embed tab: "Add {site} to Where the form may show up." | The page sets `frame-ancestors` from the list. The submit route gives 403 | `test_crm_form_embed.py` | PLANNED (S3, S6). The Embed tab hint is a GAP |
+| FX-30 | The site is not on the allowed list | The form shows "This website may not show this form." Embed tab: "Add {site} to Where the form may show up." | The page sets `frame-ancestors` to exactly the list, and `*` for an empty list. The submit route gives 403. The page posts no height to a parent that is not on the list | `test_crm_form_embed.py` | PLANNED (S3, S6). The Embed tab hint is a GAP |
 | FX-31 | The site's CSP blocks the frame | Embed tab: "Your site blocks frames. Add this to `frame-src`: `{form host}`" | The install check sees no load. The tab shows the exact line for `frame-src` | `forms/embedDiagnose.test.ts` | GAP (CRM-M10-UX-5) |
 | FX-32 | The site's CSP blocks the script | Embed tab: "Your site blocks scripts. Add `{form host}` to `script-src`, or use the iframe." | Same check. The tab shows the line for `script-src` | same file | GAP (CRM-M10-UX-5) |
 | FX-33 | An ad blocker blocks the script | Visitor sees nothing from the script | The iframe code still works. The Embed tab says: "Use the iframe if visitors use ad blockers." | none | GAP (CRM-M10-UX-5) |
 | FX-34 | The page builder shows a preview mode | The Embed tab says: "The preview may stay blank. Publish the page." | The form host does not count a load from a builder preview host as "Connected" | `forms/embedDiagnose.test.ts` | GAP (CRM-M10-UX-5) |
-| FX-40 | The form shows on two sites | Embed tab lists "Seen on: a.example, b.example" | Stores `page_url` on each submission. The load beacon keeps a host list | `test_crm_form_embed.py` | GAP (CRM-M10-UX-5) |
+| FX-40 | The form shows on two sites | Embed tab lists "Seen on: a.example, b.example" | Stores `page_url` (the origin and the path) on each submission (S6). The load beacon keeps a host list. The install check moved from S6 to CRM-M10-UX-5 | `test_crm_form_embed.py` | GAP (CRM-M10-UX-5) |
 | FX-41 | A cookie-consent banner hides the form or blocks it until accepted | Embed tab: "Your cookie banner may hide the form." | The forms host sets no cookie and needs no consent. The doc says so | none | GAP (CRM-M10-UX-5) |
 | FX-42 | The embed token rotates | Embed tab: "Old snippets stopped. Paste the new code." | The old token gives FX-20 at once | `test_crm_forms.py` | BUILT (S2) |
 | FX-43 | The same snippet is pasted twice on one page | One form shows | The script skips a second frame for the same token | `forms/embedScript.test.ts` | BUILT (`public/embed/form.js`) |
