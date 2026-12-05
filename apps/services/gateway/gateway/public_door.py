@@ -84,7 +84,7 @@ of a kind in :data:`STANDING_KINDS` (CRM-FORMS S13a). Each takes the caller's
 
 **A standing door** (``mail_optout``). One row for each org, with ``ref_id``
 the org id. A rotate and a close never touch it, because a sent mail holds
-its token. The row keeps the plain token in ``public_token`` (migration 632),
+its token. The row keeps the plain token in ``public_token`` (migration 633),
 because every mail prints it again. The token of a standing door is not a
 secret. The value ``u`` of each link is the secret
 (``gateway/mail_suppression.py``).

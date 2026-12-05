@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/crm_conversational.md`` "S13 build notes" B5, B6
 and B7, and CRM-M11 items 3 and 4. Code: ``gateway/mail_suppression.py``,
-``gateway/mail_optout.py``, ``gateway/public_door.py`` and migration 632.
+``gateway/mail_optout.py``, ``gateway/public_door.py`` and migration 633.
 
 The static half runs everywhere:
 
@@ -28,7 +28,7 @@ the real door routes:
 8. Company B reads no row of company A.
 9. The row survives the CRM start over and the member purge.
 10. A rotate and a close never touch the standing door.
-11. Migration 632 is found by content and replays with no change.
+11. Migration 633 is found by content and replays with no change.
 
 Without the database the R8 tests SKIP, and the run reads green. A skip is
 not a pass.

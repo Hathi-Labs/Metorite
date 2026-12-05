@@ -1283,7 +1283,7 @@ async def test_app_role_cannot_bypass_rls() -> None:
 @pytest.mark.parametrize("table", ["mail_suppressions", "mail_optout_links"])
 def test_the_mail_suppression_tables_are_tenant_scoped(table: str) -> None:
     """CRM-FORMS S13a (task 5348, ``crm_conversational.md`` S13 build notes,
-    migration 632). The suppression list and the opt-out links hold the
+    migration 633). The suppression list and the opt-out links hold the
     address hashes of one organization, and a public door writes them. Neither
     may be exempt, and the committed policy phase must carry each (R5)."""
     gen = _generator()

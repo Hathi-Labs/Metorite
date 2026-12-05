@@ -1,5 +1,5 @@
 -- ============================================================================
--- 632_mail_suppressions.sql — the suppression list and the opt-out links
+-- 633_mail_suppressions.sql — the suppression list and the opt-out links
 -- (CRM-FORMS slice S13a, task 5348, CRM-M11 items 3 and 4).
 --
 -- What:

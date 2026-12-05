@@ -307,7 +307,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - The limiter is `acb_common.door_limiter`. It counts IPv6 by its /64 and an IPv4-mapped address as IPv4.
    - Only `public_door.py` runs SQL on `public_doors`. `create_door`, `rotate_door`, `close_door`, `set_door_origins` and `standing_door` take the caller's `tenant_session`. The caller commits (CRM-FORMS S2). A rotate writes a new hash, so the old token gives the flat 404 at once.
    - Fences: `test_public_door.py`, `test_public_door_r8.py` (R8), `test_default_deny_auth.py`, `test_crm_forms_r8.py` (R8).
-5d1a. mail_suppression.py and mail_optout.py -- **The suppression gate and the opt-out door** (CRM-FORMS S13a, task 5348, `crm_conversational.md` "S13 build notes" B5 to B7, migration 632). It sends no mail.
+5d1a. mail_suppression.py and mail_optout.py -- **The suppression gate and the opt-out door** (CRM-FORMS S13a, task 5348, `crm_conversational.md` "S13 build notes" B5 to B7, migration 633). It sends no mail.
    - `mail_suppression.py` is the ONE gate of every unattended or bulk send to an outside person. A member's own reply never calls it. Do not add a second list or a second check.
    - It keeps the SHA-256 of `mail-suppression:v1:<org>:<address>`, never the address (FX-70). The tables `mail_suppressions` and `mail_optout_links` have no `crm_` name and no member column. So the CRM start over and the purge of a member keep them. Only an org purge removes a row.
    - `mint_optout_link` gives `<forms base>/f/<token>?u=<u>`. The token is the standing `mail_optout` door of the org (`public_door.standing_door`, `ref_id` the org id). `u` is 256 random bits, and only its hash is kept.

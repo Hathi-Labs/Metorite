@@ -235,7 +235,7 @@ class TestThePurge:
                 _cleanup(conn, slug=bystander, org=b_org)
 
     async def test_an_org_holding_suppressions_purges_whole(self, eng):
-        """CRM-FORMS S13a (task 5348, migration 632). The suppression list and
+        """CRM-FORMS S13a (task 5348, migration 633). The suppression list and
         the opt-out links of an org go with the org by the cascade, and the
         neighbour keeps its rows. Only the org purge removes such a row."""
         from acb_auth.offboard import purge_tenant_organization
