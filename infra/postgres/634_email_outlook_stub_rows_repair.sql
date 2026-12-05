@@ -1,5 +1,5 @@
 -- ============================================================================
--- 633_email_outlook_stub_rows_repair.sql — delete the empty Outlook stub rows
+-- 634_email_outlook_stub_rows_repair.sql — delete the empty Outlook stub rows
 -- that have a real twin (task 5248, WS-17)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md (dated header, task 5248).
@@ -182,6 +182,6 @@ BEGIN
         EXECUTE kept INTO left_rows;
     END IF;
 
-    RAISE NOTICE '633: deleted % Outlook stub row(s) with a twin; % stub row(s) with no twin or with a link stay',
+    RAISE NOTICE '634: deleted % Outlook stub row(s) with a twin; % stub row(s) with no twin or with a link stay',
         total, left_rows;
 END $$;
