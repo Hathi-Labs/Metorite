@@ -12,7 +12,8 @@
  * Mutation 4 (STU-D23a-2): draw the page picker in the usual view too (`floorView(false)` with
  * `pagePicker: true`). "draws no picker in the usual view" turns red.
  * Mutation 5 (LOOK-4b-3): pass `liveDoor` and not `door` to the cells. "reads through the empty door" turns red.
- * Mutation 6 (LOOK-4b-3): mark the views when the empty pass is off. "marks no view" turns red.
+  * Mutation 6 (LOOK-4b-3): mark the views when the empty pass is off. "marks no view" turns red.
+ * Mutation 7 (LOOK-4b-3): make `framedNow` always true. "framedNow is false at the top of the window" turns red.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -94,7 +95,7 @@ vi.mock("@/components/ui/SelectButton", async () => {
   };
 });
 
-import AppFrame from "./AppFrame";
+import AppFrame, { framedNow } from "./AppFrame";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { PackageDetail } from "@/lib/studio/realDoor";
 import { sourceKey, withMeta } from "@/lib/studio/dataDoor";
@@ -510,5 +511,20 @@ describe("the empty pass of the layout probe (LOOK-4b-3)", () => {
     const html = drawCode("pkg=p1&layout_probe=empty");
     expect(html).not.toContain("data-probe-view");
     expect(codeCells[0].door).toBe(DOOR);
+  });
+});
+
+describe("framedNow (LOOK-4b-3)", () => {
+  it("framedNow is false at the top of the window and true inside a frame", () => {
+    const top: { top?: unknown } = {};
+    top.top = top;
+    vi.stubGlobal("window", top);
+    try {
+      expect(framedNow()).toBe(false);
+      vi.stubGlobal("window", { top: {} });
+      expect(framedNow()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

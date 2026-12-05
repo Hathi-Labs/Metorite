@@ -285,7 +285,7 @@ function HeaderCount({ object, label, door }: { object: string; label: string; d
 }
 
 /** True inside a frame. The server and the first render say false. */
-const framedNow = (): boolean => window.top !== window;
+export const framedNow = (): boolean => window.top !== window;
 const noSubscribe = () => () => {};
 
 export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard }: AppFrameProps) {
