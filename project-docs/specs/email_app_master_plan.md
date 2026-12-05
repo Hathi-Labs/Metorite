@@ -8,7 +8,7 @@
 
 > The list order (task 5254) and the refusal for each provider (DIG-1, task 5252) are separate tasks.
 
-> **Dated 2026-12-05, the upsert seam refuses an empty mail row for every provider (DIG-1, task 5252, Rung 0, §24.4).** Built on branch `devx-5252`, not merged. No flag and no migration. `persist.refusal_class` names an empty shell, and `persist.upsert_message` writes no row for it. Fence: `tests/unit/test_email_persist_refuse.py` (R8).
+> **Dated 2026-12-05, the upsert seam refuses an empty mail row for every provider (DIG-1, task 5252, Rung 0, §24.4).** Built, PR 3878. No flag and no migration. `persist.refusal_class` names an empty shell, and `persist.upsert_message` writes no row for it. Fence: `tests/unit/test_email_persist_refuse.py` (R8).
 
 > **Dated 2026-12-05, the sync window and the estimate (HIST-1, task 5262, §14.4.5b).** Built on branch `hist-1`, not merged. Dark behind `EMAIL_SYNC_WINDOW_CHOICE` (off, Flip C is owner only). Migration 632 adds `email_accounts.window_chosen_at`. `window_policy.window_max_days` is the one owner of `max_days`, and `GET /email/accounts/{id}/import/estimate` counts each window. With the flag off, or each row at `window_chosen_at` NULL, every floor stays at 180 days.
 >
@@ -24692,7 +24692,7 @@ decision.
 
 ## 24. Mail data integrity guards (DIG, epic 5250, D254, 2026-12-05)
 
-**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, on branch `devx-5252`, not merged: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section.
+**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section.
 
 ### 24.0 The answer, in six rules
 
@@ -24808,12 +24808,15 @@ The first flip of `MAIL_HEALTH_ORGS` reads both lines on production for the firs
 3. The sender address is empty.
 4. The subject is empty or `(no subject)`. Each parser puts `(no subject)` into a missing subject.
 5. `body_text`, `body_html` and `snippet` are each empty.
+6. No recipient in To, Cc or Bcc has an address. An empty list, or an entry with an empty address, counts as no recipient.
+7. The message has no attachment: `attachments` is empty and `has_attachments` is false.
 
 One field with a value keeps the message, so each real draft passes. The predicate reads no provider and no id form, because an IMAP id (`<mailbox>:<uid>`) can hold `/` or `+`.
 
 - **The order.** The check runs after the `update_only` branch, so an Outlook stub keeps its read and flag write (task 5248). It runs before the reclaim, so a refused shell never re-keys a row and never writes an attachment.
 - **The result.** A refusal returns False, never None, because the scheduler counts `is not False`. It raises nothing, writes nothing and marks no invite. So one bad message never stops a batch.
 - **The log.** Each refusal writes `email.upsert_refused account=<id> class=empty_shell`. Each write of the scheduler with a refusal writes one `email.sync_refused account=<id> count=<n>`. A line holds no subject, address, id value or body. `upsert_message` takes no provider parameter.
+- **The label learner.** `scheduler._write_messages` gives the learner no refused message, because the shell wrote no row.
 - **The counts.** `scheduler._storable` leaves out a refused message, so the cycle count, the import count and the import mark leave it out. `scheduler._write_messages` keeps it in the list that it returns, because the reconcile reads the listed set. The folder backfill (`transport/folders.py`) does not count it in `synced`.
 - **The Outlook id.** An id that holds `/` or `+` is done by task 5248 at parse (`update_only`). DIG-1 adds no id check.
 - **What stays.** DIG-2 reads no refusal count, so DIG-1 adds no table, column or migration. The inbound receiver stamps `received_at` with the arrival time, so it cannot make a shell.
@@ -24888,12 +24891,12 @@ The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with n
 
 1. For Gmail, IMAP and Outlook, the real parser gets an empty item, and `upsert_message` returns False with no SQL. The item is a Gmail message with no headers and no `internalDate`, a bare IMAP MIME with an `INTERNALDATE` that does not parse, or an Outlook item that task 5248 does not mark.
 2. Each refusal writes one `email.upsert_refused account=<id> class=empty_shell` line, and no value of the mail.
-3. A shell with an attachment writes no attachment row.
-4. These pass: a Gmail draft with `internalDate` and no From, Message-ID or subject. An IMAP draft with no subject and a recipient. An Outlook draft with a Message-ID and no date. An inbound mail with no Message-ID. A mail with only a body. The Gmail `[DELETED]` marker.
+3. A mail with only an attachment inserts its row and its attachment row.
+4. These pass: a Gmail draft with `internalDate` and no From, Message-ID or subject. An IMAP draft with no subject and a recipient. An Outlook draft with a Message-ID and no date. An inbound mail with no Message-ID. A mail with only a body, only a recipient or only an attachment. The Gmail `[DELETED]` marker.
 5. An Outlook stub with `isRead` still updates its stored row (task 5248).
-6. `_write_messages` still returns three values, keeps a refused message in its list, and writes one count line.
+6. `_write_messages` still returns three values, keeps a refused message in its list, and writes one count line. It gives the label learner no refused message.
 7. Only `persist.py` and `routes/email/automation/drafting.py` hold `INSERT INTO email_messages` in `apps/services`.
-8. On the R8 database, a shell of each provider writes no row, and a normal message and a draft still insert.
+8. On the R8 database, a shell of each provider writes no row. A normal message, a draft and a mail with only an attachment still insert.
 
 ### 24.10 Owner question and risks
 

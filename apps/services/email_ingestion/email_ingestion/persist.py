@@ -304,9 +304,11 @@ def refusal_class(msg: Any) -> str | None:
     DIG-1 (task 5252, ``email_app_master_plan.md`` §24.4). A message is an
     empty shell when ALL of these are true: ``received_at`` is None, the
     ``internet_message_id`` is empty, the sender address is empty, the
-    subject is empty or ``(no subject)``, and ``body_text``, ``body_html``
-    and ``snippet`` are each empty. One field with a value keeps the
-    message, so a real draft passes. The rule reads no provider and no id
+    subject is empty or ``(no subject)``, ``body_text``, ``body_html`` and
+    ``snippet`` are each empty, no recipient (To, Cc or Bcc) has an
+    address, and the message has no attachment (``attachments`` and
+    ``has_attachments``). One field with a value keeps the message, so a
+    real draft passes. The rule reads no provider and no id
     form. It is pure: it reads only the attributes of *msg*."""
     if getattr(msg, "received_at", None) is not None:
         return None
@@ -320,6 +322,12 @@ def refusal_class(msg: Any) -> str | None:
     for field in ("body_text", "body_html", "snippet"):
         if getattr(msg, field, None):
             return None
+    for field in ("to_addresses", "cc_addresses", "bcc_addresses"):
+        if any(getattr(a, "email", None)
+               for a in (getattr(msg, field, None) or [])):
+            return None
+    if getattr(msg, "attachments", None) or getattr(msg, "has_attachments", False):
+        return None
     return EMPTY_SHELL
 
 

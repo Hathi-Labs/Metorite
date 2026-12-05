@@ -818,7 +818,9 @@ async def _write_messages(
         if await upsert_message(db, account_id, msg, reclaim=reclaim,
                                 **marked) is not False:
             changed += 1
-        if old_categories is not None:
+        # DIG-1: a refused shell wrote no row, so it never feeds the label
+        # learner, which would read its empty categories as a change.
+        if old_categories is not None and refusal_class(msg) is None:
             label_changes.append((msg, old_categories))
     refused = _refused_count(kept)
     if refused:
@@ -1106,11 +1108,10 @@ def _storable(messages: list[Any]) -> list[Any]:
 
 def _refused_count(messages: list[Any]) -> int:
     """How many of *messages* the upsert refuses as an empty shell (DIG-1).
-    A stub (``update_only``) and a ``[DELETED]`` marker never count, because
-    the upsert does not refuse them."""
+    A stub (``update_only``) never counts, because the upsert does not
+    refuse it. A ``[DELETED]`` marker has a subject, so the rule keeps it."""
     return sum(1 for m in messages
                if not getattr(m, "update_only", False)
-               and getattr(m, "subject", None) != "[DELETED]"
                and refusal_class(m) is not None)
 
 

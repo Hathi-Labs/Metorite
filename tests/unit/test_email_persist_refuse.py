@@ -3,8 +3,9 @@
 The rule (``email_app_master_plan.md`` §24.4, R7). ``persist.refusal_class``
 gives ``empty_shell`` when ALL of these are true: ``received_at`` is None,
 the ``internet_message_id`` is empty, the sender address is empty, the
-subject is empty or ``(no subject)``, and ``body_text``, ``body_html`` and
-``snippet`` are each empty. ``persist.upsert_message`` then runs no SQL,
+subject is empty or ``(no subject)``, ``body_text``, ``body_html`` and
+``snippet`` are each empty, no recipient has an address, and the message
+has no attachment. ``persist.upsert_message`` then runs no SQL,
 writes one ``email.upsert_refused account=<id> class=empty_shell`` line and
 returns False. The check runs after the ``update_only`` branch of task 5248,
 so an Outlook stub keeps its state write, and before the reclaim.
@@ -14,11 +15,11 @@ message, because the parser decides the defaults (``(no subject)``, an
 empty snippet, a missing date).
 
 (a) Each provider can make a shell, and the upsert refuses it.
-(b) Each real draft, a mail with no Message-ID, a mail with only a body and
-    the Gmail ``[DELETED]`` marker pass.
+(b) Each real draft, a mail with no Message-ID, a mail with only a body,
+    a recipient or an attachment, and the Gmail ``[DELETED]`` marker pass.
 (c) Only ``persist.py`` and the drafting route insert into ``email_messages``.
-(d) R8: on a real database, a refused shell writes no row and no
-    attachment, and a normal message still inserts.
+(d) R8: on a real database, a refused shell writes no row, and a normal
+    message and a mail with only an attachment still insert.
 
 Mutation: drop the ``refusal_class`` branch of ``upsert_message``, and the
 tests of section (a) and the R8 class fail.
@@ -130,16 +131,30 @@ async def test_the_upsert_refuses_a_shell(provider, on_conflict, caplog):
     assert msg.provider_message_id not in lines[0]
 
 
-async def test_a_shell_with_an_attachment_writes_no_attachment(caplog):
+async def test_a_mail_with_only_an_attachment_is_kept(caplog):
+    """An attachment keeps the mail: the upsert inserts the row and the
+    attachment."""
     msg = _gmail_shell(payload={"parts": [{
-        "filename": "secret-plan.pdf", "mimeType": "application/pdf",
+        "filename": "plan.pdf", "mimeType": "application/pdf",
         "body": {"attachmentId": "att-1", "size": 10}}]})
-    assert msg.attachments
+    assert msg.attachments and msg.received_at is None
+    assert refusal_class(msg) is None
     db = _RecordingDb()
     with caplog.at_level(logging.INFO, logger=_PERSIST_LOGGER):
-        assert await upsert_message(db, _ACCOUNT, msg) is False
-    assert db.sql == []
-    assert "secret-plan" not in caplog.text
+        assert await upsert_message(db, _ACCOUNT, msg) is True
+    assert len(db.sql) == 2
+    assert "INSERT INTO email_messages" in db.sql[0]
+    assert "email_attachments" in db.sql[1]
+    assert _refusal_lines(caplog) == []
+
+
+@pytest.mark.parametrize("provider", sorted(_SHELLS))
+def test_a_parser_shell_has_no_recipient_and_no_attachment(provider):
+    """The empty lists of the parser count as empty."""
+    msg = _SHELLS[provider]()
+    assert not any(a.email for a in
+                   msg.to_addresses + msg.cc_addresses + msg.bcc_addresses)
+    assert not msg.attachments and not msg.has_attachments
 
 
 def test_the_inbound_receiver_never_makes_a_shell(monkeypatch):
@@ -272,12 +287,28 @@ def test_an_inbound_mail_with_no_message_id_is_not_refused(monkeypatch):
     ("body_text", "x"),
     ("body_html", "<p>x</p>"),
     ("snippet", "x"),
+    ("to_addresses", [EmailAddress(name="", email="to@b.test")]),
+    ("cc_addresses", [EmailAddress(name="", email="cc@b.test")]),
+    ("bcc_addresses", [EmailAddress(name="", email="bcc@b.test")]),
+    ("attachments", [SimpleNamespace(filename="a.pdf")]),
+    ("has_attachments", True),
 ])
 def test_one_field_keeps_the_message(field, value):
     msg = EmailMessage(provider_message_id="p1", thread_id=None, folder="INBOX")
     assert refusal_class(msg) == EMPTY_SHELL
     setattr(msg, field, value)
     assert refusal_class(msg) is None
+
+
+@pytest.mark.parametrize("field", ["to_addresses", "cc_addresses", "bcc_addresses"])
+@pytest.mark.parametrize("value", [
+    [], None, "[]", [EmailAddress(name="Bob", email="")],
+    [SimpleNamespace(name="", email=None)],
+])
+def test_an_empty_recipient_list_is_no_recipient(field, value):
+    msg = EmailMessage(provider_message_id="p1", thread_id=None, folder="INBOX")
+    setattr(msg, field, value)
+    assert refusal_class(msg) == EMPTY_SHELL
 
 
 def test_a_sender_with_no_address_is_no_sender():
@@ -311,6 +342,27 @@ async def test_no_refusal_writes_no_count_line(caplog):
         await scheduler._write_messages(
             db, _ACCOUNT, [_gmail_draft(), _deleted_marker(_GMAIL_ID)], floor)
     assert "email.sync_refused" not in caplog.text
+
+
+class _StoredCategoriesDb(_RecordingDb):
+    """A session whose category read finds a stored row for each id."""
+
+    async def execute(self, stmt: Any, params: Any = None) -> Any:
+        self.sql.append(str(stmt))
+        pids = (params or {}).get("pids") or []
+        rows = [SimpleNamespace(provider_message_id=p, categories=["Old"])
+                for p in pids]
+        return SimpleNamespace(first=lambda: ("row",), fetchall=lambda: rows,
+                               fetchone=lambda: None)
+
+
+async def test_a_refused_shell_never_feeds_the_label_learner():
+    shell, real = _gmail_shell(), _gmail_draft()
+    db = _StoredCategoriesDb()
+    floor = datetime(2000, 1, 1, tzinfo=UTC)
+    _, label_changes, _ = await scheduler._write_messages(
+        db, _ACCOUNT, [shell, real], floor, learn_labels=True)
+    assert [m for m, _ in label_changes] == [real]
 
 
 def test_the_backfill_route_does_not_count_a_refusal():
@@ -439,13 +491,13 @@ class TestTheRefusalOnARealDatabase:
         assert await self._upsert(private_db, t, msg, reclaim=True) is False
         assert _counts(private_db, t) == (0, 0)
 
-    async def test_a_shell_with_an_attachment_writes_nothing(self, private_db):
+    async def test_a_mail_with_only_an_attachment_inserts(self, private_db):
         t = _tenant(private_db, "gmail")
         msg = _gmail_shell(payload={"parts": [{
             "filename": "a.pdf", "mimeType": "application/pdf",
             "body": {"attachmentId": "att-1", "size": 10}}]})
-        assert await self._upsert(private_db, t, msg) is False
-        assert _counts(private_db, t) == (0, 0)
+        assert await self._upsert(private_db, t, msg) is True
+        assert _counts(private_db, t) == (1, 1)
 
     async def test_a_normal_message_and_a_draft_still_insert(self, private_db):
         t = _tenant(private_db, "imap")
