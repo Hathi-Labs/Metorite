@@ -43,7 +43,7 @@ from uuid import uuid4
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
-from email_ingestion.import_window import DEFAULT_IMPORT_MONTHS, since_for_months
+from email_ingestion.import_window import DEFAULT_IMPORT_MONTHS, first_connect_columns
 from email_ingestion.providers.app_credentials import MICROSOFT_OAUTH_BASE, oauth_app
 from email_ingestion.providers.gmail import GMAIL_SCOPES
 from email_ingestion.providers.outlook import GRAPH_SCOPES
@@ -811,7 +811,6 @@ async def _save_account(
         await enforce_mailbox_limit(db, member)
         # organization_id is set explicitly. The column default reads the same
         # GUC, but a write names its tenant (R5).
-        nothing_old = import_months == 0
         result = await db.execute(
             text(
                 # The first-mailbox test mirrors the partial unique index of
@@ -840,9 +839,7 @@ async def _save_account(
                 "color": "#6366f1",
                 "creds": encrypted_creds,
                 "org": org,
-                "import_since": since_for_months(import_months),
-                "initial_sync_done": nothing_old,
-                "import_phase": "done" if nothing_old else None,
+                **first_connect_columns(import_months),
             },
         )
         return str(result.fetchone()[0])

@@ -14,8 +14,11 @@ import { stubApi } from "./visual/harness";
  *
  * `?layout_report=1` on the app page makes the browser build the report at 390 px and at desktop
  * width. The fixture app opens on a table at desktop width, so `check_look` must fail check 2 ("first thing to
- * read is a sentence or a number"). The Python model parses the report and runs the check. No API
- * call carries the report (that is LOOK-4c). The API is stubbed, so no seeded package is needed.
+ * read is a sentence or a number"). The Python model parses the report and runs the check. The API
+ * is stubbed, so no seeded package is needed.
+ *
+ * LOOK-4c-2 (task 5183): the page of the owner sends the report in one PUT with the hash of the
+ * draft. The page of a viewer sends nothing.
  *
  * The app frame is behind `NEXT_PUBLIC_STUDIO_APP_FRAME`, a build-time flag. The dev server of this
  * run must start with it set to 1, and this spec skips without it.
@@ -55,11 +58,11 @@ const RECORDS = {
   total: 3,
 };
 
-async function open(page: Page): Promise<void> {
+async function open(page: Page, pkg: unknown = PACKAGE): Promise<void> {
   await stubApi(page, {
     "auth/me": ADMIN,
     health: { gateway: "up" },
-    [`studio/packages/${PKG}`]: PACKAGE,
+    [`studio/packages/${PKG}`]: pkg,
     [`studio/apps/${PKG}/actions/list_visits`]: RECORDS,
   }, { arrayPaths: /^(notes|chat|agent|apps|agents)\b/ });
 }
@@ -107,8 +110,28 @@ test.describe("the layout report of a Studio app", () => {
     expect(got.six).not.toBe("not_measured");
     // The page at the top of the window has no probe mark: only the hidden frame drew the empty pass.
     await expect(page.locator("[data-probe-view]")).toHaveCount(0);
-    // The report goes nowhere (LOOK-4c): no API call names a layout report.
-    expect(requests.filter((r) => /\/api\/.*layout/i.test(r))).toEqual([]);
+    // A viewer sends no report (LOOK-4c-2).
+    expect(requests.filter((r) => /layout-report/.test(r))).toEqual([]);
+  });
+
+  test("the owner page sends one report with the hash of the draft", async ({ page }) => {
+    test.setTimeout(120_000);
+    const hash = "a".repeat(64);
+    const sent: { method: string; body: { based_on: string; report: Record<string, unknown> } }[] = [];
+    await open(page, { ...PACKAGE, package: { name: "Visits", manifest: MANIFEST, manifest_hash: hash, live_version: null } });
+    await page.route(`**/api/studio/packages/${PKG}/layout-report`, async (route) => {
+      sent.push({ method: route.request().method(), body: route.request().postDataJSON() });
+      await route.fulfill({ status: 409, json: { detail: { code: "draft_changed" } } });
+    });
+    await page.goto(`/studio/package-preview?pkg=${PKG}&layout_report=1`);
+    await expect.poll(() => sent.length, { timeout: 90_000 }).toBe(1);
+    // A refusal is silent and is not tried again.
+    await page.waitForTimeout(2000);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe("PUT");
+    expect(sent[0].body.based_on).toBe(hash);
+    expect(sent[0].body.report).toEqual(await page.evaluate(() => (window as unknown as { __studioLayoutReport: unknown }).__studioLayoutReport));
+    expect(await page.evaluate(() => "__studioLayoutReportError" in window)).toBe(false);
   });
 
   test("with no probe key the page sets no report", async ({ page }) => {

@@ -18,6 +18,8 @@ pytest.importorskip("sqlalchemy")
 from gateway.routes.projects import search as projects_route
 from gateway.routes.shell import search as shell
 
+from tests.unit._projects_clone import module_clone
+
 # The seed, its URL guard and its helpers, shared rather than copied.
 from tests.unit.test_projects_search_r8 import (  # noqa: F401
     ACTOR,
@@ -26,6 +28,11 @@ from tests.unit.test_projects_search_r8 import (  # noqa: F401
     pytestmark,
     seeded,
 )
+
+# The R8 fixtures of test_projects_search_r8 (imported above) connect to the clone named
+# "search_r8". That module makes it only while its own tests run, so this
+# module makes the same clone too (AROH-1i 2d-3, task 5147).
+_search_r8_clone = module_clone("search_r8")
 
 
 async def _shell(seeded, monkeypatch, q: str) -> dict:  # noqa: F811

@@ -45,6 +45,13 @@ Target spec (matches `system_architecture.md` §5 v1 baseline):
 
 KVM 4 has enough headroom for Postgres + Redis + workbench. KVM 2 works for Phase 0/1 only.
 
+## The link to the sandbox box (SBX-G10)
+
+`sandbox_wireguard.sh` adds the WireGuard interface `wg-sbx` (10.77.0.1).
+It opens UDP 51820 in ufw from the Cloud NAT address of `aroh-sandbox-1`
+only. `docs/gcp_aroh.md` §4a has the steps for both ends. It sources
+`scripts/sandbox_box/common.sh`, so run it from a checkout.
+
 ## One-time: provision the server
 
 1. Buy a VPS plan from <https://www.hostinger.com/vps-hosting>.

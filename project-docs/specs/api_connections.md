@@ -74,6 +74,10 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   re-approval rule of D-API-10 (§2.2) and the missing-scope rule. The new
   Books read ops are not built in this slice. **No op has had a live read.**
 
+- **The connection lifecycle is specified and not built** (FLOW-0, task 5239,
+  epic 5236, D256). §2.2 and §2.11 name the target changes, and
+  `integrations_console.md` §3.11 owns the states.
+
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
 answer.
@@ -262,6 +266,77 @@ call.
   again". Only the operations of the missing scopes refuse, with 409
   `needs_reconnect` and no request (`api_egress.ready`). The other operations
   keep working.
+
+#### 2.2a Target: the granted scopes (FLOW-1, task 5240, not built)
+
+**Today the row holds the ASKED scopes, not the granted ones.**
+`exchange_code` takes `scopes` as an argument and writes it to the credential
+(`crm_sources/zoho/auth.py` lines 235 to 275). It reads no `scope` key of the
+token answer. The callback passes `connect.ZOHO_BOOKS_SCOPES`
+(`routes/integrations_api_connect.py` line 607), and `_finish` saves
+`credential.scopes` (line 524). So each existing row holds the asked list.
+
+⚠️ **Unverified: whether the Zoho token answer carries `scope`.** No fixture
+for Zoho in `tests/` holds one (`test_crm_sources_zoho.py` `token_body`, line
+605), and `docs/ZOHO_OAUTH_SETUP.md` does not say. Task 5240 states it as a
+claim. FLOW-1 checks Zoho's own documentation or one real consent first, and
+records the result here.
+
+**The rules of FLOW-1.**
+
+- `exchange_code` changes by opt-in. A new argument, off by default, turns on
+  the read of `scope`, and only the API connect passes it (through
+  `finish_consent`). So the CRM row stays as it is today.
+- An answer with a `scope` text: split it at each comma or space, and drop the
+  empty parts. Each name must match `^[A-Za-z][A-Za-z0-9_.]{0,80}$`. The list
+  holds at most 64 names. Store those names as the scopes of the row.
+- An answer with no `scope`, an empty one, a name that fails the pattern or more
+  than 64 names: store the asked list, as today, and mark the row.
+- The mark is the `provider_meta` key `scopes_unconfirmed`, with the value `1`.
+  A confirmed list has no such key. Add the key to `connect.PUBLIC_META_KEYS`.
+  `connect.provider_meta` copies only the keys that it names, so it must copy
+  this one explicitly.
+- A row of before FLOW-1 holds the asked list and no mark. So the lack of the
+  mark proves nothing, and no text reads it as proof.
+- A row with no confirmed list is never called "granted" in a text or an
+  answer. Metorite claims no access that it cannot know.
+- The mark alone never changes `attention`. So no existing row gets
+  `reconnect` or `more_access` because of FLOW-1. No backfill and no migration.
+- `missing` comes from the stored list only, with `connect.missing_scopes`.
+- The pending pick keeps the list and the mark (`connect.credential_text`).
+- The CRM and the other callers of `exchange_code` keep their behaviour.
+
+#### 2.2b Soft re-approval: built and target (FLOW-2, task 5241)
+
+| Case | Built (PR 3798, task 5219, D-API-10) | Target (FLOW-2, not built) |
+|---|---|---|
+| Zoho Books, new or changed class A op | Asks nothing (owner answer `67b1a13d`) | The same |
+| Zoho Books, an op whose scope the row lacks | Only that op answers 409 `needs_reconnect`. The list reads `needs_reconnect` | Only that op refuses. `attention` is `more_access` |
+| Zoho Books, new class B or C op | The whole connection answers 409 `operations_changed` | Only that op refuses, with `more_access`. The reads go on |
+| Zoho Books, changed class B or C op | The whole connection answers 409 `operations_changed` | Not changed by this text (open question FLOW-Q1) |
+| Org template (T2, T3) | Strict `ops_hash`: the whole connection asks again | The same rule as Zoho Books. **This changes D-API-10** |
+| Salesforce | Strict `ops_hash` | Strict. Not changed (open question FLOW-Q2) |
+
+**The ops_hash rule of the target.** A new class A operation that the granted
+scopes cover needs no re-approval.
+
+**The change to D-API-10.** D-API-10 says that the org templates keep the
+strict hash. FLOW-2 replaces that part for the org templates (D256). The build
+keeps these limits.
+
+- An operation that no admin approved never runs. D-API-6 stays: Metorite runs
+  no org operation that the admin did not approve.
+- A change of the host, the base URL or the sign-in of an org template stays
+  strict.
+- An org template has no scope list. So "the scopes cover it" never approves a
+  new org operation by itself.
+- Today the row holds one hash for all writes (`write_ops_hash`). To refuse one
+  write, the row needs the approval of each write. A row with no such record
+  refuses each new write.
+
+`connect.ops_approved` stays the one rule (`connections/api/connect.py` line
+581). The writes themselves stay with API-9 (D-API-4), so a test template is the
+fence of the write cases.
 
 ### 2.3 The gateway routes
 
@@ -785,6 +860,21 @@ hold, each route answers 404 before the feature gate and the permission.
    maps each op of the template to a granted scope. Zoho
    refuses a whole consent for one unknown scope, so each name is copied from
    Zoho's OAuth page (https://www.zoho.com/books/api/v3/oauth/).
+
+**Target: reconnect (FLOW-4, task 5243, not built).** A reconnect is a new
+consent on an org that has a row, connected or disconnected.
+
+| Rule | Today | Target |
+|---|---|---|
+| The row | The save updates the one row (AC8, `store.save_credential`) | The same |
+| The grant and the settings | The save replaces `provider_meta`, and `connect.provider_meta` writes `grant = admin` (`connect.py` line 619). No route writes another grant today | Keep the stored grant and each setting of the row. Take the sign-in facts from the new consent |
+| The Zoho organization | Several organizations always open the pick sheet. One organization connects with no check against the old one | When the consent names the stored `organization_id`, pick it with no sheet. Else show the sheet |
+| The test read and the old token | Run before the save, and the old refresh token is revoked after it | The same |
+
+A disconnect keeps `provider_meta` of the row (`store.disconnect`), so the
+stored organization is there for the next consent. Each connect also writes a
+new `consent_id` (`connections/store.py` line 41), so an account approval of
+Studio asks again (open question FLOW-Q4).
 
 **The console disconnect.** The row id of an API connection is
 `api:zoho_books:<uuid>`. The console splits an `api:` id at its last colon
@@ -1809,6 +1899,9 @@ every Zoho Books read, and each connected org would otherwise answer
 only a change of the class B and C operations asks again. Salesforce and the
 org templates keep the strict hash. A missing scope refuses only its own
 operations, with `needs_reconnect`.
+
+**To be changed by D256 (2026-12-05).** When FLOW-2 (task 5241) merges, the
+org templates leave the strict hash (§2.2b). Until then this rule is the code.
 
 **Owner answer (2026-12-05, task 5219, answer `67b1a13d`).** The soft rule
 ships as written. A changed read operation also asks no new approval. No test

@@ -29,6 +29,7 @@ export type NeedsKind =
   | "timer_soon"
   | "approval"
   | "connection_ask"
+  | "connection_broken"
   | "due_today"
   | "notification"
   | "needs_reply"
@@ -238,6 +239,12 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   // It sits beside the approvals, the other admin queue. The bell drops an unknown kind, so this
   // line must ship before STUDIO_CONNECTION_GATE_ORGS goes on for a real org.
   "connection_ask",
+  // WS-STU I10a-2b (`needs.py` `KIND_ORDER`): an org connection that an app needs broke, for its owner
+  // and the app owners. The bell drops an unknown kind while the badge counts it, so this line ships
+  // in the same change as the server kind. Its source `studio_connections` stays out of
+  // `NEEDS_SOURCE_APP`: `countsByApp` writes one count for each app, so a second source on
+  // `integrations` would overwrite the count of the asks.
+  "connection_broken",
   "due_today",
   "notification",
   "needs_reply",

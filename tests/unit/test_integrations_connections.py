@@ -159,9 +159,13 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
         "last_sync_at", "last_error", "setup_href", "can_disconnect", "detail",
         # IN-8c (D98): an admin email and a flag. Neither can hold a secret.
         "acts_as", "can_connect",
+        # INT-WALK-2: the last Test, a boolean, a short code and a time, and
+        # the flag of the console as a boolean.
+        "last_test", "test_state",
         # WS-STU I9b-2: the id and the consent of an org row. Two UUIDs, never a secret.
         "connection_id", "consent_id",
     }
+    assert set(mod.LastTestOut.model_fields) == {"ok", "code", "at"}
     assert mod.Row.model_fields["connection_id"].annotation == str | None
     assert mod.Row.model_fields["consent_id"].annotation == str | None
     assert mod.Row.model_fields["detail"].annotation == dict[str, str]

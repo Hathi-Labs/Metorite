@@ -46,6 +46,7 @@ import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
   withMeta, withRecordMeta,
 } from "./dataDoor";
+import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 
@@ -612,7 +613,15 @@ export interface PackageDetail {
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
   objectNames?: string[];
+  /**
+   * LOOK-4c-2. The `manifest_hash` of the draft that this answer holds, for the owner only. A viewer
+   * answer names the hash of the installed version, which is no draft, so it stays out.
+   */
+  draftHash?: string;
 }
+
+/** A `manifest_hash`: 64 hexadecimal digits. */
+export const MANIFEST_HASH = /^[0-9a-f]{64}$/;
 
 /**
  * The access of a package answer. The owner's answer names no `access`. Each other
@@ -707,7 +716,12 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   const body = await getJson(`/api/studio/packages/${id}`, fetchImpl);
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
-  return manifestDetail(id, String(pkg.name ?? ""), packageAccess(pkg), pkg.manifest, objects);
+  const access = packageAccess(pkg);
+  const detail = manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects);
+  // LOOK-4c-2: the owner's frame names the hash of its manifest. The draft pane (ONE-2) mounts no probe.
+  const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
+    ? pkg.manifest_hash : null;
+  return hash ? { ...detail, draftHash: hash } : detail;
 }
 
 /**
@@ -738,4 +752,25 @@ export function manifestDetail(
     return record ? { ...row, record } : row;
   });
   return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames };
+}
+
+/**
+ * LOOK-4c-2. One `PUT /packages/{id}/layout-report` of `{based_on, report}`. It never throws and
+ * never retries, and no caller shows the answer. A bad id, a bad hash or a body over the cap sends
+ * nothing.
+ */
+export async function sendLayoutReport(
+  id: string, basedOn: string, report: LayoutReport, fetchImpl: typeof fetch = fetch,
+): Promise<"stored" | "skipped" | "failed"> {
+  if (!PACKAGE_ID.test(id) || !MANIFEST_HASH.test(basedOn)) return "skipped";
+  const body = JSON.stringify({ based_on: basedOn, report: capReport(report) });
+  if (new TextEncoder().encode(body).length > MAX_REPORT_BODY_BYTES) return "skipped";
+  try {
+    const res = await fetchImpl(`/api/studio/packages/${id}/layout-report`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body,
+    });
+    return res.ok ? "stored" : "failed";
+  } catch {
+    return "failed";
+  }
 }
