@@ -228,7 +228,7 @@ All four slices are dark. Three are HIGH and need Opus. CE-4d-4 is STANDARD. No 
 1. `open_request` (`gateway/app_requests.py`, about :630) takes a keyword `expires_at`. The caller sets it to the batch deadline. It is never later than `REQUEST_TTL`.
 2. `content_metadata.request` takes a `held` object, with `card_id` and `row_id`.
 3. `_CAP_SQL` (about :508) counts one cap unit for each held card, not for each row. `OPEN_CAP` is 20, and a card holds up to `MAX_ROWS`, which is 25.
-4. A held request uses source `studio`, app `studio`, the `via` value `studio:module`, and the package id as its subject. Migration 342 already allows these values.
+4. A held request uses source `studio`, app `studio`, the `via` value `studio:module`, and the package id as its subject. `SOURCES` (`acb_auth/app_requests.py`, about :63) already holds `studio`, and migration 342 already allows the `studio:` stamp.
 5. A row larger than `MAX_CALL_BYTES` (32 KiB) fails closed. `ROW_CAP_BYTES` is 64 KiB, so the slice records this limit and does not raise it.
 
 **Done when.** On a real database (R8): 25 rows of one card open under one cap unit. The expiry equals the deadline. An approve after the deadline gets 409. `tests/unit/test_app_requests_r8.py` stays green. Fence: a new R8 file in `r8.must_run`.
@@ -251,7 +251,7 @@ Fence: `tests/unit/test_studio_module_cards_r8.py`.
 
 ### CE-4d-3, the run side (task 5210)
 
-1. With `show_cards` false, `ToolBuild` starts a requests watcher. The anchors are `user_tool_build.py` about :1193, and `run_module` about :3020. gcp-sbx decides where the watcher lives.
+1. With `show_cards` false, `ToolBuild` starts a requests watcher. The anchors are `user_tool_build.py` about :1193, and `run_module` about :2993. gcp-sbx decides where the watcher lives.
 2. Each second, the watcher calls requests, then settle, until the last deadline.
 3. A card answer ends the metered wait early. `test_every_lease_call_is_inside_metered_step` does not change.
 
