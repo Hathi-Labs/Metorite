@@ -1558,6 +1558,9 @@ BRIEF_MAX = 4000
 SESSION_COMMAND_MAX_S = 120
 #: The most characters of a command output that the session model reads.
 SESSION_OUTPUT_MAX = 8000
+#: The frame label of that output (task 4890). It is in
+#: ``untrusted.FRAME_LABELS``, so a fold keeps the block whole.
+SESSION_OUTPUT_LABEL = "SANDBOX OUTPUT"
 #: The fixed lines of the card (decision 12).
 CARD_TITLE = "Build a new tool for this need?"
 CARD_PYPI = "The build may download Python packages from PyPI."
@@ -3218,9 +3221,8 @@ async def _session_command(build: ToolBuild, command: str, timeout_s: Any) -> st
         ran = await broker.exec(build.handle, command, limit)
     except sb.SandboxError as exc:
         return f"run_command failed: {type(exc).__name__}. Nothing more ran."
-    out = str(ran.output or "")[-SESSION_OUTPUT_MAX:]
     state = "timed out" if ran.timed_out else f"exit code {ran.exit_code}"
-    return f"[{state}]\n{out}"
+    return _session_reply(f"[{state}]", ran.output, "run_command")
 
 
 async def _session_smoke(build: ToolBuild, done: asyncio.Event) -> str:
@@ -3236,9 +3238,30 @@ async def _session_smoke(build: ToolBuild, done: asyncio.Event) -> str:
         return "smoke_test passed. The build is done. Stop now."
     if build.rounds >= MAX_ROUNDS:
         done.set()
-    out = str(result.output or "")[-SESSION_OUTPUT_MAX:]
-    return (f"smoke_test failed: {result.error_class} (round {build.rounds} of "
-            f"{MAX_ROUNDS}).\n{out}")
+    return _session_reply(
+        f"smoke_test failed: {result.error_class} (round {build.rounds} of {MAX_ROUNDS}).",
+        result.output, "smoke_test")
+
+
+def _session_reply(state: str, output: Any, tool: str) -> str:
+    """The answer of a session tool (task 4890): *state* first, then the
+    note and one framed block of the sandbox output.
+
+    The order is fixed. The broker scrubs the WHOLE output first
+    (:func:`orchestrator.sandbox_broker.scrub_for_model`), so a cut never
+    splits a secret out of its shape. Then the tail of
+    :data:`SESSION_OUTPUT_MAX` characters stays. Then the frame neutralises
+    it and wraps it, so the close line always stays. *state* is text of
+    this module only, so it stays outside the frame."""
+    from orchestrator import sandbox_broker as sb
+
+    from acb_skills import untrusted
+
+    out = sb.scrub_for_model(str(output or ""))[-SESSION_OUTPUT_MAX:]
+    framed, note = untrusted.frame_untrusted(
+        SESSION_OUTPUT_LABEL, out,
+        what=f"The output of {tool} in the sandbox follows.")
+    return f"{state}\n{note}\n{framed}"
 
 
 def _session_pin() -> list[Any]:

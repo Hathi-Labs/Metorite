@@ -6433,7 +6433,8 @@ name the flag.
 (task 3427, read only, `main` `7a0b2d1fa`) gave NO-GO for code until this
 section. This section closes its four gaps. Its anchors were read again at
 `main` `cadc3c32c`. Open PR 3399 holds §12.8 to §12.11, so this section
-takes 12.12.
+takes 12.12. Task 4890 landed `scrub_for_model` on 2026-12-05, and SBX-12a
+reuses it (decision 4).
 
 Decisions 2 to 10 are **proposed, for Vijay's review in this PR**.
 Decision 1 and the narrowing of signal 3 in decision 3 **need Vijay's
@@ -6656,9 +6657,9 @@ section again there.
    into standard output (`ran.output`). The repair takes the last 4 KB of
    that one stream from the result of the failed run.
    - It passes the text through the scrub of SBX-15c.
-     `sandbox_broker.py` gets one public name, `scrub_for_model(text)`,
-     that calls `_scrub(text, model=True)` (`sandbox_broker.py:609`). No
-     second scrubber exists.
+     Task 4890 landed the one public name, `scrub_for_model(text)`, in
+     `sandbox_broker.py`. It calls `_scrub(text, model=True)`. SBX-12
+     reuses it. No second scrubber exists.
    - Then it puts the text inside the untrusted frame
      (`untrusted.frame_untrusted`), because input data can shape it.
    - The session text holds the five files of version N, the error class,
@@ -6706,9 +6707,24 @@ section again there.
    No file of the failed run is left when the session starts.
    Done-when 13 probes `/workspace/.run`, and checks the order of calls that empties `/tmp`.
 
-   **A related finding (task 4890).** The build session sends the smoke
-   output to its model with no scrub. Task 4890 owns that fix, and the
-   repair session inherits it. SBX-12a does not fix it.
+   **Task 4890 (landed 2026-12-05).** The build session sent the smoke
+   output to its model with no scrub. Now `_session_reply` of
+   `user_tool_build.py` builds each answer of `run_command` and
+   `smoke_test`. The state line comes first, outside the frame. Then
+   `scrub_for_model` scrubs the whole output, and the cut keeps the last
+   `SESSION_OUTPUT_MAX` characters. Then `untrusted.frame_untrusted` frames
+   it with the label `SANDBOX OUTPUT`, and the note goes before the block.
+
+   `REDACTION_SHAPES` now holds the `msbx_` shape of a sandbox capability.
+   The repair session inherits the fix. SBX-12a reuses `scrub_for_model`
+   and does not add a second scrubber.
+
+   Two limits stay open after task 4890:
+   - The harness file tool reads `pkg/` through `PackageFileStore.read`,
+     and that read gives the raw bytes of the file. No scrub runs on it.
+   - The broker cuts the output in `CappedOutput` before the scrub. A
+     secret that the cap splits can lose its prefix, and then no shape
+     finds the fragment.
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
    version N, byte for byte. A change to one of them refuses version N+1,
@@ -6971,7 +6987,7 @@ section again there.
 | `apps/services/gateway/gateway/studio/packages_store.py` | New: `persist_repair`, `REPAIR_NOTES` and the locked SELECT `_REPAIR_BASE_SQL`. `publish_version`, `get_version`, `_VERSION_GET_SQL` and `PackageVersion` do not change |
 | `packages/acb_auth/acb_auth/sandbox_door_faults.py` | New: `count_answer`, `door_answers` and the namespace `sandbox_door_answers` |
 | `apps/services/gateway/gateway/sandbox_door.py` | The status hook calls `count_answer` for 403, 404 and 429 |
-| `apps/services/orchestrator/orchestrator/sandbox_broker.py` | New: `scrub_for_model` |
+| `apps/services/orchestrator/orchestrator/sandbox_broker.py` | None. Task 4890 added `scrub_for_model` |
 | `packages/acb_common/acb_common/settings.py` | `user_tool_repairs_per_run: int = 1` |
 | `tests/unit/test_user_tool_repair.py` (new) | SBX-F17, done-when 1 to 4, 4b, 5, 6, 7b, 9 to 13, 16, 17, 17b, 17c and 17d |
 | `tests/unit/test_user_tool_repair_r8.py` (new) | Done-when 7, 8, 15, 15b and 15c |
