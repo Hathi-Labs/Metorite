@@ -10935,6 +10935,26 @@ async def run_agent_stream(
             yield _sse(_push_ev)
         yield _sse(run_error_event(exc, run_id=run_id, where="run_agent_stream"))
         return
+    except asyncio.CancelledError as exc:
+        # CSY-14 (task 5297, run e9f5c7c1). A Stop, a new run, a park and a
+        # shutdown each cancel the run task, so the task has a cancel
+        # request, and the cancel goes up. A cancel with NO request came
+        # from inside the run, for example an SDK task group. That is a
+        # fault: the run ends with a RUN_ERROR that offers Retry. It is
+        # yielded here, so it lands in Redis before the finally below
+        # clears the active flag.
+        current = asyncio.current_task()
+        if current is None or current.cancelling():
+            raise
+        _log.warning("executor.inner_cancel", agent=agent_name, run_id=run_id)
+        for _push_ev in _push_note_events(_drop_agent_push(run_id, "the turn failed")):
+            yield _sse(_push_ev)
+        yield _sse(run_error_event(
+            exc, run_id=run_id, code="unknown",
+            message="The run stopped, but no member stopped it.",
+            where="run_agent_stream.inner_cancel",
+        ))
+        return
     finally:
         # TOF-3a F12b: the rows of the skills of this run, in their own task,
         # while the tenant is still bound. No notes, no task (flag off).
