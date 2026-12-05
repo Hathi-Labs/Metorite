@@ -46,7 +46,7 @@ from typing import Any
 
 import pytest
 
-from tests.unit.r8_roles import alter_role
+from tests.unit.r8_roles import alter_role, member_of
 
 pytest.importorskip("sqlalchemy")
 
@@ -124,16 +124,30 @@ def world(promoted):
         c.execute(text(f"GRANT SELECT ON organization TO {_OWNER_ROLE}"))
         owner = c.execute(text("SELECT tableowner FROM pg_tables "
                                "WHERE tablename = 'user_settings'")).scalar_one()
-        c.execute(text(f"ALTER TABLE user_settings OWNER TO {_OWNER_ROLE}"))
-    promoted.owner_url = promoted.admin_engine.url.set(username=_OWNER_ROLE,
-                                                       password=_OWNER_PW)
-    promoted.pz32_made = []
-    yield promoted
-    with promoted.admin_engine.begin() as c:
-        for org, email in promoted.pz32_made:
-            c.execute(text("DELETE FROM user_settings WHERE organization_id = CAST(:o AS uuid)"
-                           " AND user_id = :u"), {"o": org, "u": email})
-        c.execute(text(f'ALTER TABLE user_settings OWNER TO "{owner}"'))
+    # AROH-1i 2c-f (task 5227): on Cloud SQL the admin is not a superuser.
+    # After the hand-over it reads and writes user_settings, and at the end it
+    # takes the table back. Both need the rights of the owner role, so
+    # ``member_of`` joins the admin to it for the module. The new owner needs
+    # CREATE on the schema for the move only, as in task 5059. Advisory (R7):
+    # CI runs as a superuser, so only the aroh-sql-test run
+    # (``scripts/aroh/sql_test.sh r8``) proves this path.
+    with member_of(promoted.admin_engine, _OWNER_ROLE):
+        with promoted.admin_engine.begin() as c:
+            c.execute(text(f"GRANT CREATE ON SCHEMA public TO {_OWNER_ROLE}"))
+            c.execute(text(f"ALTER TABLE user_settings OWNER TO {_OWNER_ROLE}"))
+            c.execute(text(f"REVOKE CREATE ON SCHEMA public FROM {_OWNER_ROLE}"))
+        promoted.owner_url = promoted.admin_engine.url.set(username=_OWNER_ROLE,
+                                                           password=_OWNER_PW)
+        promoted.pz32_made = []
+        try:
+            yield promoted
+        finally:
+            with promoted.admin_engine.begin() as c:
+                for org, email in promoted.pz32_made:
+                    c.execute(text("DELETE FROM user_settings"
+                                   " WHERE organization_id = CAST(:o AS uuid)"
+                                   " AND user_id = :u"), {"o": org, "u": email})
+                c.execute(text(f'ALTER TABLE user_settings OWNER TO "{owner}"'))
 
 
 def _put(world, org: str, profile: dict[str, Any]) -> str:

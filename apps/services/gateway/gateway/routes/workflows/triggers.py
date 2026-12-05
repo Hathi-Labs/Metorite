@@ -35,7 +35,9 @@ from gateway.routes.workflows import unattended
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb
 from gateway.routes.workflows.service import (
     RunRejected,
+    _change_link,
     _member_blind_write_nodes,
+    _record_link,
     load_version_serialized,
     start_run,
 )
@@ -144,6 +146,24 @@ async def _author_may_hear(
     return False
 
 
+def _checked_link(link: tuple[Any, ...] | None) -> tuple[str, str, int | None] | None:
+    """*link* in the form of ``service.start_run``: the package, the record
+    and the history row of the write, or None when it is not two UUIDs and a
+    change id or None (STU-D22c-1). A link of two items has no change id. A
+    bad link logs one line and starts the run with no link, so one bad value
+    never stops the other runs."""
+    if link is None:
+        return None
+    try:
+        if len(link) not in (2, 3):
+            raise ValueError("a link holds two or three items")
+        pkg, rec = _record_link(link[0], link[1])
+        return pkg, rec, _change_link(rec, link[2] if len(link) == 3 else None)  # type: ignore[return-value]
+    except ValueError:
+        _log.warning("workflows.event_record_link_dropped")
+        return None
+
+
 async def dispatch_event(
     source: str, event_type: str, payload: dict[str, Any]
 ) -> list[dict[str, str]]:
@@ -152,10 +172,23 @@ async def dispatch_event(
 
     Best-effort and never raises — event delivery must not break the webhook
     receivers that call it. Returns ``[{workflow_id, run_id}, …]``.
+
+    STU-D22c-1: a run of a Studio record event names its record. The link
+    comes only from ``preview.take_record_link``, which the door's emit set,
+    and only for the source ``studio``. ⚠️ Never read a link from *payload*: a
+    signed webhook (``routes/agent.py``) can send the source ``studio`` with
+    any payload. The take clears the value before a run starts, so the task of
+    a run copies no link.
     """
     from gateway.studio.access import members_holding_studio
-    from gateway.studio.preview import STUDIO_EVENT_SOURCES
+    from gateway.studio.preview import (
+        RECORD_EVENT_SOURCE,
+        STUDIO_EVENT_SOURCES,
+        take_record_link,
+    )
 
+    taken = take_record_link()  # always taken, so no run task copies it
+    link = _checked_link(taken) if source == RECORD_EVENT_SOURCE else None
     started: list[dict[str, str]] = []
     org = current_tenant()
     if not org or not unattended.org_allowed(org):
@@ -240,6 +273,9 @@ async def dispatch_event(
                     variables=parse_jsonb(row.variables, {}),
                     started_by=f"event:{source}",
                     organization_id=org,
+                    package_id=None if link is None else link[0],
+                    record_id=None if link is None else link[1],
+                    change_id=None if link is None else link[2],
                 )
                 started.append({"workflow_id": str(row.workflow_id), "run_id": run_id})
             except RunRejected as exc:
