@@ -35,7 +35,9 @@ the column.
   :func:`mark_needs_reconnect`, :func:`mark_needs_reset`, :func:`disconnect`,
   :func:`delete`, :func:`save_headers` and :func:`update_oauth_public`. A
   connect clears the row through :func:`_clear_asks`. Fence:
-  ``tests/unit/test_studio_connection_break.py``.
+  ``tests/unit/test_studio_connection_break.py``. :func:`set_status` and
+  :func:`save_headers` take ``break_hook=False`` for a row that was never
+  connected, so a new pair or a new disabled save is not a break (I10a-2a).
 * **A connect writes a new consent id (WS-STU I9b-2).** ``consent_id`` gets a
   new value from the column default on an insert, and from
   ``gen_random_uuid()`` in the update of four writers: :data:`_UPSERT_SQL`,
@@ -988,11 +990,16 @@ _EVENT_STATUSES = frozenset({STATUS_CONNECTED, STATUS_NEEDS_RECONNECT, STATUS_DI
 
 async def set_status(
     db: Any, org: str, connection_id: str, status: str, code: str | None,
+    *, break_hook: bool = True,
 ) -> Connection | None:
     """Set the status of one row after a provider event, and ``last_error``.
 
     *code* is kept only when it looks like a short word (:func:`safe_error_code`),
     and ``None`` clears it. ``disconnected`` also drops the blob.
+
+    With *break_hook* False, the write calls no :func:`_on_break`. A caller
+    sets it only for a row that was never connected, such as a new pair
+    (WS-STU I10a-2a). A row that was never met cannot break.
     """
     if status not in _EVENT_STATUSES:
         raise ValueError("an event sets connected, needs_reconnect or disconnected")
@@ -1002,7 +1009,8 @@ async def set_status(
     })).first()
     conn = _connection(row) if row is not None else None
     await _clear_asks(db, conn)
-    await _on_break(db, conn)
+    if break_hook:
+        await _on_break(db, conn)
     return conn
 
 
@@ -1224,6 +1232,7 @@ async def save_headers(
     only_if_absent: bool = False,
     scope_kind: str = SCOPE_ORG,
     member_email: str | None = None,
+    break_hook: bool = True,
 ) -> Connection | None:
     """Insert a static-header connection, or replace the one that exists.
 
@@ -1234,6 +1243,10 @@ async def save_headers(
     With *only_if_absent*, a row that exists stays as it is, and the answer is
     ``None``. The move of an old row uses it, so it never replaces a newer
     registration.
+
+    With *break_hook* False, the write calls no :func:`_on_break`. A caller
+    sets it only when no row existed before the save, so a new row that is
+    saved disabled writes no ``broken`` row (WS-STU I10a-2a).
     """
     params = _key(org, provider, owning_app, scope_kind, member_email)
     params["member_email"] = params.pop("member") or None
@@ -1249,7 +1262,8 @@ async def save_headers(
     row = (await db.execute(text(sql), params)).first()
     conn = _connection(row) if row is not None else None
     await _clear_asks(db, conn)
-    await _on_break(db, conn)
+    if break_hook:
+        await _on_break(db, conn)
     return conn
 
 

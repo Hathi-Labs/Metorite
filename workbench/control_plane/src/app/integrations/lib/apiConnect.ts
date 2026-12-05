@@ -56,6 +56,11 @@ export interface BooksStatus {
   connected_by: string | null;
   choices: BooksChoice[];
   card: ResultCard | null;
+  /**
+   * API-10a: the template now has ops that the admin did not approve (§2.2).
+   * Each call answers `operations_changed` until an admin connects again.
+   */
+  operations_changed: boolean;
 }
 
 function text(v: unknown): string | null {
@@ -104,6 +109,7 @@ export function parseBooksStatus(body: unknown): BooksStatus {
     connected_by: text(b.connected_by),
     choices,
     card: b.connected === true ? parseCard(b.card) : null,
+    operations_changed: b.operations_changed === true,
   };
 }
 
@@ -112,7 +118,12 @@ export function parseBooksStatus(body: unknown): BooksStatus {
 export type ApiRowState = "connected" | "needs_reconnect" | "not_connected";
 
 /** The state of the row, from the gateway's answer only. */
-export function apiRowState(status: Pick<BooksStatus, "connected" | "status"> | null): ApiRowState {
+export function apiRowState(
+  status: Pick<BooksStatus, "connected" | "status" | "operations_changed"> | null,
+): ApiRowState {
+  // API-10a: a row with ops that nobody approved asks for a new connect, as a
+  // dead sign-in does.
+  if (status?.connected === true && status.operations_changed) return "needs_reconnect";
   if (status?.connected === true) return "connected";
   if (status?.status === "needs_reconnect" || status?.status === "needs_reset") return "needs_reconnect";
   return "not_connected";
@@ -124,6 +135,45 @@ export function apiRowState(status: Pick<BooksStatus, "connected" | "status"> | 
  */
 export function chatLaterLine(c: Pick<Connector, "label" | "chat_reads">): string {
   return chatReads(c) ? "" : `The chat cannot read ${c.label} yet. That comes in a later release.`;
+}
+
+// ── Connect again from the Connected list (INT-RECON, task 5232) ───────────
+
+export const RECONNECT_LABEL = "Connect again";
+export const ASK_ADMIN_LINE = "Ask an admin to connect it again.";
+
+/** The T1 APIs that the console can start a sign-in for. */
+export function hasConsent(provider: string): boolean {
+  return provider === BOOKS_PROVIDER || provider === SALESFORCE_PROVIDER;
+}
+
+/**
+ * What a row of a T1 API that serves nothing offers: the button for a member
+ * with `integrations:manage`, the words for each other member, else nothing.
+ */
+export function reconnectOffer(
+  row: Pick<Connection, "provider" | "status">,
+  canManage: boolean,
+): "button" | "ask" | null {
+  if (!hasConsent(row.provider)) return null;
+  if (row.status !== "disconnected" && row.status !== "needs_reconnect") return null;
+  return canManage ? "button" : "ask";
+}
+
+/** The `last_error` that the connection list sends for such a row (API-10a). */
+export const OPS_CHANGED_CODE = "operations_changed";
+
+/** The one muted line of an API whose template gained ops (API-10a). */
+export function newReadsLine(label: string): string {
+  return `${label} has new reads. Connect again to approve them.`;
+}
+
+/** The line of a dialog row, or "" when the row asks for no new approval. */
+export function approveAgainLine(
+  status: Pick<BooksStatus, "connected" | "operations_changed"> | null,
+  label: string,
+): string {
+  return status?.connected === true && status.operations_changed ? newReadsLine(label) : "";
 }
 
 /** The button of the row. */
@@ -380,6 +430,8 @@ export interface SalesforceStatus {
   domain: string | null;
   connected_by: string | null;
   card: ResultCard | null;
+  /** API-10a: as on {@link BooksStatus}. */
+  operations_changed: boolean;
   /** The form of the dialog has no pick. The return reads this as empty. */
   choices: BooksChoice[];
 }
@@ -393,6 +445,7 @@ export function parseSalesforceStatus(body: unknown): SalesforceStatus {
     domain: text(b.domain),
     connected_by: text(b.connected_by),
     card: b.connected === true ? parseCard(b.card) : null,
+    operations_changed: b.operations_changed === true,
     choices: [],
   };
 }

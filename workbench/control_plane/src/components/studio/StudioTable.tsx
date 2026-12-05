@@ -14,9 +14,14 @@
  * ⚠️ This file never calls `door.run`. Only the edit store writes, and the
  * Table reads only through `door.read` in `GenerativeUINode`.
  *
+ * STU-L4c-2 (task 5076): in the frame of a custom screen this Table only shows rows. The kit
+ * build swaps `gridWrites.ts`, so `BLOCK_WRITES` is false there: no edit, no row action and no
+ * bulk bar, whatever the props say.
+ *
  * STU task 4849: a node with `data.rowActions` draws a button on each row
  * (`StudioRowAction.tsx`). The button takes its args from the row as the door
  * read it, never from a value that the member set and the door has not saved.
+ * OPM-1e-4: the question names the row by the `subject` field of the action, if it has one.
  *
  * STU-LY-2b: a node with `data.bulk` draws a checkbox on each row and the bulk
  * bar (`StudioBulkBar.tsx`). The store `lib/studio/bulkAction.ts` runs the
@@ -28,6 +33,7 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { DataGrid, type GridEdit, type GridRowEnd, type GridSelect } from "@/components/genui/DataGrid";
 import StudioBulkBar from "@/components/studio/StudioBulkBar";
+import { BLOCK_WRITES } from "@/components/studio/gridWrites";
 import { cellEditor } from "@/components/studio/StudioCellEditors";
 import StudioRowAction from "@/components/studio/StudioRowAction";
 import { parseFields } from "@/lib/studio/blocks";
@@ -36,7 +42,7 @@ import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { gridData, rowsMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { cellId, computedKeys, createEditor, type EditState } from "@/lib/studio/inlineEdit";
-import { parseRowActions } from "@/lib/studio/rowAction";
+import { parseRowActions, rowActionSubject } from "@/lib/studio/rowAction";
 
 const NO_UNSUBSCRIBE = () => {};
 const IDLE: EditState = { editing: null, shown: {}, pending: new Set(), alert: null, live: "" };
@@ -75,7 +81,7 @@ export default function StudioTable({ data, rows, door, source, bulkStore }: Stu
   const computedKey = computedList.join(",");
   const fields = useMemo(() => parseFields(data.fields), [fieldsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const computed = useMemo(() => computedKeys(computedList.map((target) => ({ kind: "formula", target }))), [computedKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const update = data.editable === true ? updateOf(source) : null;
+  const update = BLOCK_WRITES && data.editable === true ? updateOf(source) : null;
   const editor = useMemo(
     () => (update ? createEditor(door, update, fields, computed) : null),
     [door, update, fields, computed],
@@ -119,8 +125,9 @@ export default function StudioTable({ data, rows, door, source, bulkStore }: Stu
 
   // STU task 4849: the row actions. Each one reads its args from the stored row.
   const rowActionsKey = JSON.stringify(data.rowActions ?? null);
-  const rowActions = useMemo(() => parseRowActions(data.rowActions), [rowActionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rowActions = useMemo(() => (BLOCK_WRITES ? parseRowActions(data.rowActions) : []), [rowActionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const readById = useMemo(() => new Map(rows.map((r) => [String(r.id), r] as const)), [rows]);
+  const names = rowsMeta(rows)?.names;
   const rowEnd = useMemo<GridRowEnd | undefined>(() => {
     if (rowActions.length === 0) return undefined;
     return {
@@ -129,14 +136,18 @@ export default function StudioTable({ data, rows, door, source, bulkStore }: Stu
         const row = readById.get(id);
         if (!row) return null;
         const subject = rowSubject(fields, row);
-        return rowActions.map((a) => <StudioRowAction key={a.action + a.label} door={door} spec={a} row={row} subject={subject} />);
+        // OPM-1e-4: an action with a `subject` names the row by that field. A relation shows its title.
+        return rowActions.map((a) => (
+          <StudioRowAction key={a.action + a.label} door={door} spec={a} row={row}
+            subject={rowActionSubject(a, row, names) ?? subject} />
+        ));
       },
     };
-  }, [rowActions, readById, door, fields]);
+  }, [rowActions, readById, door, fields, names]);
 
   // STU-LY-2b: the bulk bar. Each record of a run takes its name from the row as the door read it.
   const bulkKey = JSON.stringify(data.bulk ?? null);
-  const bulkActions = useMemo(() => parseBulkActions(data.bulk), [bulkKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bulkActions = useMemo(() => (BLOCK_WRITES ? parseBulkActions(data.bulk) : []), [bulkKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const bulkScope = typeof data.bulkScope === "string" ? data.bulkScope : "";
   const bulk = useMemo(() => bulkStore ?? bulkStoreFor(door, bulkScope), [bulkStore, door, bulkScope, bulkKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const bulkState = useSyncExternalStore(bulk.subscribe, bulk.getState, bulk.getState);

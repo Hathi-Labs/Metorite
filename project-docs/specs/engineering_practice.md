@@ -670,6 +670,11 @@ A change is done when **all** of these hold — not when CI is green:
    ledger lines, the deployed SHA, the log line. "The deploy job passed" has been
    wrong four times in one day.
 6. The owning spec's status header is updated in the same PR (R4).
+7. **A sync or connector feature reads zero on its health check.** Its health
+   check reads zero on a live canary 24 hours after the release (D254). The lane
+   posts that evidence on the task before it moves the task to done. Advisory
+   until DIG-6 adds `tests/unit/test_data_health_coverage.py`.
+   `email_app_master_plan.md` §24.5 owns the rule.
 
 ## 7a. Two-speed delivery: build first, harden when the feature is done
 
