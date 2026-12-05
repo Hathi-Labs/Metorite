@@ -203,7 +203,9 @@ class EntryModel(BaseModel):
     #: CE-19. Where I answer a synced meeting: ``here`` (Outlook, from
     #: Metorite) or ``provider`` (Google, in Google Calendar). NULL with
     #: ``CALENDAR_RSVP_ORGS`` off, and where I have no answer to give.
-    answer: Literal["here", "provider"] | None = None
+    answer: Literal["here", "provider", "mail"] | None = None
+    #: CE-19b. With ``answer`` = ``mail``, the address that my reply goes to.
+    reply_to: str | None = None
 
 
 def _answer_place(data: dict[str, Any]) -> str | None:
@@ -213,6 +215,17 @@ def _answer_place(data: dict[str, Any]) -> str | None:
     if data["source"] == "outlook":
         return "here"
     return "provider" if data["source"] == "google" and data["external_url"] else None
+
+
+def _offer_mail_reply(data: dict[str, Any], row: Any, me: str) -> None:
+    """CE-19b: my invite takes an answer by mail when its organizer mailed it.
+    The route checks the same rule again, and more."""
+    if (not data["is_mine"] or data["kind"] != "invite" or data["my_rsvp"] is None
+            or data["status"] == "cancelled"):
+        return
+    who = (getattr(row, "organizer_email", None) or "").lower()
+    if who and who != me and who == (getattr(row, "invite_sender", None) or "").lower():
+        data["answer"], data["reply_to"] = "mail", who
 
 
 def _wire(value: Any) -> Any:
@@ -626,7 +639,7 @@ def _with_mail(data: dict[str, Any], row: Any) -> dict[str, Any]:
 
 async def read_my_entries(
     db: Any, me: str, start: datetime, end: datetime, *, invites: bool = False,
-    rsvp: bool = False,
+    rsvp: bool = False, mail_rsvp: bool = False,
 ) -> list[dict[str, Any]]:
     """The entries in ``[start, end)`` that I own or attend, on *db*.
 
@@ -650,6 +663,9 @@ async def read_my_entries(
     if rsvp:
         for data in found:
             data["answer"] = _answer_place(data)
+    if invites and mail_rsvp:
+        for data, row in zip(found, rows, strict=True):
+            _offer_mail_reply(data, row, me)
     return found
 
 

@@ -131,7 +131,11 @@ class TestOutboundStaysOff:
     def test_no_key_or_secret_reaches_the_stack(self, tmp_path):
         env = _print_env(tmp_path)
         # GATEWAY_URL (task 2455) is the loopback address of the stack's own gateway.
-        allowed = {"GATEWAY_INTERNAL_TOKEN", "DATABASE_URL", "REDIS_URL", "GATEWAY_BASE_URL", "GATEWAY_URL"}
+        # FORMS_PUBLIC_BASE_URL and GATEWAY_SESSION_SECRET (CRM-M10 S5 A, task
+        # 4938) are the stack's own loopback origin and a value made from its
+        # random token. tests/unit/test_forms_host.py holds both.
+        allowed = {"GATEWAY_INTERNAL_TOKEN", "DATABASE_URL", "REDIS_URL", "GATEWAY_BASE_URL", "GATEWAY_URL",
+                   "FORMS_PUBLIC_BASE_URL", "GATEWAY_SESSION_SECRET"}
         for section, values in env.items():
             for name in values:
                 if name in allowed:

@@ -12,6 +12,11 @@
  * The draft holds four screens and one module file. `Visits` reads through the
  * real door of the package. `Plain` draws a word. `Broken` has a syntax error.
  * `Pay` imports the module file, which is in no compile map.
+ *
+ * G16c-2 (task 5162, acceptance 13 and 14): the page PUTs each result to
+ * `/files/check` once per entry and draft hash, and reads the files again each
+ * 10 s. The mock counts each PUT. None goes out for `code_off` or a viewer, and a
+ * 403 or a 409 is not sent again.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -136,6 +141,10 @@ interface Seen {
   method: string;
   path: string;
   fromFrame: boolean;
+  /** The time of the request, in ms. */
+  at: number;
+  /** The body of a PUT. */
+  body?: string;
 }
 
 interface Mock {
@@ -143,7 +152,16 @@ interface Mock {
   /** The answer of each later files read. The first read gets `files`. */
   later?: { status: number; body: unknown };
   access?: "viewer";
+  /** The status of each check PUT. 200 when absent. */
+  check?: number;
+  /** The status of the first check PUT of each entry. Each later PUT gets `check`. */
+  checkFirst?: number;
 }
+
+const CHECK = `/api/studio/packages/${PKG}/files/check`;
+const FILES = `/api/studio/packages/${PKG}/files`;
+const puts = (seen: Seen[]) => seen.filter((s) => s.method === "PUT" && s.path === CHECK);
+const filesReads = (seen: Seen[]) => seen.filter((s) => s.method === "GET" && s.path === FILES);
 
 async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]> {
   const seen: Seen[] = [];
@@ -154,9 +172,10 @@ async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]>
     } catch {
       fromFrame = false; // a request of the worker has no frame
     }
-    seen.push({ method: r.method(), path: new URL(r.url()).pathname, fromFrame });
+    seen.push({ method: r.method(), path: new URL(r.url()).pathname, fromFrame, at: Date.now(), body: r.method() === "PUT" ? r.postData() ?? "" : undefined });
   });
   let filesReads = 0;
+  const checkSeen = new Set<string>();
   await page.setViewportSize({ width: 1200, height: 1000 });
   await page.route(`${ORIGIN}/**`, async (route) => {
     const req = route.request();
@@ -179,6 +198,13 @@ async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]>
       const f = filesReads > 1 && mock.later ? mock.later : first;
       return json(f.status, f.body);
     }
+    if (u.pathname === CHECK && req.method() === "PUT") {
+      const entry = String((JSON.parse(req.postData() ?? "{}") as { entry?: unknown }).entry);
+      const first = !checkSeen.has(entry);
+      checkSeen.add(entry);
+      const status = first && mock.checkFirst ? mock.checkFirst : mock.check ?? 200;
+      return json(status, status === 200 ? { ok: true } : { detail: { code: status === 409 ? "draft_changed" : status === 503 ? "unavailable" : "code_off", message: "No." } });
+    }
     if (u.pathname === `/api/studio/apps/${PKG}/actions/visits_list` && req.method() === "POST") {
       return json(200, { records: [{ id: "r1", data: { name: "Ada" } }, { id: "r2", data: { name: "Bo" } }, { id: "r3", data: { name: "Cy" } }] });
     }
@@ -187,7 +213,7 @@ async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]>
     return route.fulfill({ status: 404, contentType: "text/plain", body: "not here" });
   });
   await page.route((u) => !u.href.startsWith(ORIGIN) && !u.href.startsWith("about:") && !u.href.startsWith("data:"), (route) => {
-    seen.push({ method: route.request().method(), path: "OUTSIDE", fromFrame: false });
+    seen.push({ method: route.request().method(), path: "OUTSIDE", fromFrame: false, at: Date.now() });
     return route.abort();
   });
   await page.goto(`${ORIGIN}/studio/screen-preview${query}`);
@@ -197,6 +223,7 @@ async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]>
 const cell = (page: Page, entry: string) => page.locator(`[data-screen-entry="${entry}"] section`);
 
 test("1, 2, 3: one files read, one cell for each screen, each compiled in the worker over the real door", async ({ page }) => {
+  test.setTimeout(90_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const seen = await open(page, `?pkg=${PKG}`);
@@ -228,10 +255,29 @@ test("1, 2, 3: one files read, one cell for each screen, each compiled in the wo
   await expect(page.locator('[data-screen-entry="screens/Visits.tsx"]')).toHaveAttribute("data-check", "ok");
   await expect(page.locator('[data-screen-entry="screens/Pay.tsx"]')).toHaveAttribute("data-check", "failed");
 
-  // Acceptance 1 and 2: one files read, no compile route, no write route, and no fixture.
+  // G16c-2 acceptance 13: one PUT for each screen, with the six keys of the gateway.
+  await expect.poll(() => puts(seen).length, { timeout: 30_000 }).toBe(4);
+  const bodies = puts(seen).map((s) => JSON.parse(s.body ?? "{}") as Record<string, unknown>);
+  expect(bodies.map((b) => b.entry).sort()).toEqual(["screens/Broken.tsx", "screens/Pay.tsx", "screens/Plain.tsx", "screens/Visits.tsx"]);
+  for (const b of bodies) {
+    expect(Object.keys(b).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "runtime"]);
+    expect(b.based_on).toBe("a".repeat(64));
+    expect(String(b.compiler)).toMatch(/^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$/);
+  }
+  const byEntry = Object.fromEntries(bodies.map((b) => [b.entry, b]));
+  expect(byEntry["screens/Visits.tsx"]).toMatchObject({ ok: true, errors: [] });
+  expect(byEntry["screens/Broken.tsx"]).toMatchObject({ ok: false });
+  expect((byEntry["screens/Broken.tsx"].errors as string[])[0]).toMatch(/^screens\/Broken\.tsx:3:\d+ /);
+  // No file text goes in a body: only the error lines of the compile.
+  expect(JSON.stringify(bodies)).not.toMatch(/Visits of the draft|export const charge/);
+
+  // Acceptance 1 and 2: the first files read, no compile route, and no write route but the check PUT.
+  // G16c-2 reads the files again each 10 s, so a later read is at least 10 s after the one before it.
   const api = seen.filter((s) => s.path.startsWith("/api/"));
-  expect(api.filter((s) => s.path === `/api/studio/packages/${PKG}/files`)).toHaveLength(1);
-  expect(api.filter((s) => s.method !== "GET" && !s.path.endsWith("/actions/visits_list"))).toEqual([]);
+  const reads = filesReads(seen);
+  expect(reads.length).toBeGreaterThanOrEqual(1);
+  for (let i = 1; i < reads.length; i++) expect(reads[i].at - reads[i - 1].at).toBeGreaterThanOrEqual(9_000);
+  expect(api.filter((s) => s.method !== "GET" && !s.path.endsWith("/actions/visits_list") && s.path !== CHECK)).toEqual([]);
   expect(api.filter((s) => s.method === "POST").every((s) => s.path === `/api/studio/apps/${PKG}/actions/visits_list`)).toBe(true);
   expect(seen.some((s) => /compile/.test(s.path) && s.path !== "/studio/screen/compile-worker.js")).toBe(false);
   expect(seen.some((s) => s.path === "/studio/screen/fixture.json")).toBe(false);
@@ -267,6 +313,7 @@ test("4: a viewer reads no file and compiles nothing", async ({ page }) => {
   await expect(page.getByText("You view this app, and you do not own it.")).toBeVisible({ timeout: 20_000 });
   await page.waitForTimeout(300);
   expect(viewer.some((s) => s.path.endsWith("/files"))).toBe(false);
+  expect(puts(viewer)).toEqual([]);
   expect(viewer.some((s) => s.path.startsWith("/studio/screen/"))).toBe(false);
 });
 
@@ -282,6 +329,106 @@ for (const [name, files, sentence] of [
     await expect(page.locator("[data-screen-entry]")).toHaveCount(0);
     expect(seen.filter((s) => s.path.endsWith("/files"))).toHaveLength(1);
     expect(seen.some((s) => s.path.startsWith("/studio/screen/"))).toBe(false);
+    expect(puts(seen)).toEqual([]);
+  });
+}
+
+/** Watch the grid: each frame that leaves the page, and each change of a check to "none". */
+async function watchGrid(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __churn: { frames: number; none: number } };
+    w.__churn = { frames: 0, none: 0 };
+    new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of Array.from(r.removedNodes)) {
+          if (n instanceof Element && (n.tagName === "IFRAME" || n.querySelector("iframe"))) w.__churn.frames += 1;
+        }
+        if (r.type === "attributes" && (r.target as Element).getAttribute("data-check") === "none") w.__churn.none += 1;
+      }
+    }).observe(document.querySelector("[data-read]") as HTMLElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-check"] });
+  });
+}
+
+const churn = (page: Page) => page.evaluate(() => (window as unknown as { __churn: { frames: number; none: number } }).__churn);
+const jobs = (page: Page) => page.evaluate(() => (window as unknown as { __stats: () => { jobs: number } }).__stats().jobs);
+
+test("13, 14: a read each 10 s with the same hash sends nothing again, compiles nothing and redraws nothing", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const seen = await open(page, `?pkg=${PKG}`);
+  await expect(page.locator('[data-screen-entry="screens/Visits.tsx"]')).toHaveAttribute("data-check", "ok", { timeout: 30_000 });
+  await expect.poll(() => puts(seen).length, { timeout: 30_000 }).toBe(4);
+  const before = await jobs(page);
+  await watchGrid(page);
+  const readsBefore = filesReads(seen).length;
+  // The next tick of the 10 s timer reads the files again, with the same hash.
+  await expect.poll(() => filesReads(seen).length, { timeout: 15_000 }).toBeGreaterThan(readsBefore);
+  await page.waitForTimeout(500);
+  expect(puts(seen)).toHaveLength(4);
+  expect(await jobs(page)).toBe(before);
+  expect(await churn(page)).toEqual({ frames: 0, none: 0 });
+  await expect(page.locator("[data-read]")).toHaveAttribute("data-read", "a".repeat(64));
+  const reads = filesReads(seen);
+  for (let i = 1; i < reads.length; i++) expect(reads[i].at - reads[i - 1].at).toBeGreaterThanOrEqual(9_000);
+  expect(errors).toEqual([]);
+});
+
+test("14: a failed read each 10 s keeps the cells and their checks", async ({ page }) => {
+  test.setTimeout(90_000);
+  const seen = await open(page, `?pkg=${PKG}`, { later: { status: 500, body: {} } });
+  await expect(page.locator('[data-screen-entry="screens/Visits.tsx"]')).toHaveAttribute("data-check", "ok", { timeout: 30_000 });
+  await watchGrid(page);
+  const readsBefore = filesReads(seen).length;
+  await expect.poll(() => filesReads(seen).length, { timeout: 15_000 }).toBeGreaterThan(readsBefore);
+  await page.waitForTimeout(500);
+  await expect(page.locator("[data-screen-entry]")).toHaveCount(4);
+  expect(await churn(page)).toEqual({ frames: 0, none: 0 });
+  await expect(page.getByText("The files could not be read.")).toHaveCount(0);
+});
+
+test("13: code_off compiles each screen and sends no check", async ({ page }) => {
+  const seen = await open(page, `?pkg=${PKG}`, {
+    files: { status: 200, body: { files: DRAFT, draft_files_sha256: "e".repeat(64), writable: false, refusal: "code_off" } },
+  });
+  await expect(page.locator('[data-screen-entry="screens/Visits.tsx"]')).toHaveAttribute("data-check", "ok", { timeout: 30_000 });
+  await expect(page.locator('[data-screen-entry="screens/Broken.tsx"]')).toHaveAttribute("data-check", "failed", { timeout: 30_000 });
+  await page.waitForTimeout(500);
+  expect(puts(seen)).toEqual([]);
+});
+
+test("13: a 503 is sent again on a later tick, after the backoff, and then stops", async ({ page }) => {
+  test.setTimeout(90_000);
+  const seen = await open(page, `?pkg=${PKG}`, { checkFirst: 503 });
+  await expect.poll(() => puts(seen).length, { timeout: 30_000 }).toBe(4);
+  const firstAt = Math.max(...puts(seen).map((s) => s.at));
+  // The backoff is 10 s from the answer, and the poll ticks each 10 s, so the second send is on a later tick.
+  await expect.poll(() => puts(seen).length, { timeout: 30_000 }).toBe(8);
+  const again = puts(seen).slice(4);
+  expect(again.map((s) => (JSON.parse(s.body ?? "{}") as { entry: string }).entry).sort())
+    .toEqual(["screens/Broken.tsx", "screens/Pay.tsx", "screens/Plain.tsx", "screens/Visits.tsx"]);
+  for (const s of again) expect(s.at - firstAt).toBeGreaterThanOrEqual(9_000);
+  await page.waitForTimeout(1_000);
+  expect(puts(seen)).toHaveLength(8);
+});
+
+for (const status of [403, 409]) {
+  test(`13: a ${status} reply shows nothing new and is not sent again`, async ({ page }) => {
+    test.setTimeout(90_000);
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    const seen = await open(page, `?pkg=${PKG}`, { check: status });
+    await expect.poll(() => puts(seen).length, { timeout: 30_000 }).toBe(4);
+    await page.waitForTimeout(500);
+    const text = await page.locator("[data-read]").innerText();
+    const alerts = await page.getByRole("alert").count();
+    const readsBefore = filesReads(seen).length;
+    await expect.poll(() => filesReads(seen).length, { timeout: 15_000 }).toBeGreaterThan(readsBefore);
+    await page.waitForTimeout(500);
+    expect(puts(seen)).toHaveLength(4);
+    expect(await page.getByRole("alert").count()).toBe(alerts);
+    expect(await page.locator("[data-read]").innerText()).toBe(text);
+    expect(errors).toEqual([]);
   });
 }
 
@@ -297,6 +444,7 @@ for (const [name, files, sentence] of [
  *   - `if (loaded && !held)` -> the page keeps the old files, and nothing redraws.
  */
 test("10: a re-read with a new hash compiles again and drops the old results", async ({ page }) => {
+  test.setTimeout(90_000);
   const FIXED: Record<string, string> = { ...DRAFT, "screens/Broken.tsx": "export default function Broken() { return <p data-fixed=\"\">Fixed</p>; }\n" };
   FIXED["screens/Plain.tsx"] = 'export default function Plain() { return <p data-plain="two" className="p-3 text-sm">Plain screen two</p>; }\n';
   const seen = await open(page, `?pkg=${PKG}`, {
@@ -329,5 +477,8 @@ test("10: a re-read with a new hash compiles again and drops the old results", a
   await expect(brokenCell).toHaveAttribute("data-check", "ok", { timeout: 30_000 });
   await expect(page.frameLocator('[data-screen-entry="screens/Broken.tsx"] iframe').locator("[data-fixed]")).toBeVisible();
   await expect(page.frameLocator('[data-screen-entry="screens/Plain.tsx"] iframe').locator('[data-plain="two"]')).toBeVisible();
-  expect(seen.filter((s) => s.path === `/api/studio/packages/${PKG}/files`)).toHaveLength(2);
+  // The read each 10 s can add a read with the same new hash. It sends nothing again.
+  expect(filesReads(seen).length).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => puts(seen).filter((s) => s.body?.includes("d".repeat(64))).length, { timeout: 30_000 }).toBe(4);
+  expect(puts(seen)).toHaveLength(8);
 });

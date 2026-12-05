@@ -360,6 +360,7 @@ def test_r8_the_session_catalog_read_shows_only_the_members_packages(
     bobs = _run(world, bob_package)
     assert bob_row in _run(world, as_bob), "non-vacuity: Bob sees his own row"
     sent: list[str] = []
+    names: list[str | None] = []
 
     class _Route:
         def __init__(self, **_kw: Any) -> None:
@@ -372,13 +373,18 @@ def test_r8_the_session_catalog_read_shows_only_the_members_packages(
             return False
 
         async def get(self, url: str, headers: Any = None) -> Any:
+            from urllib.parse import parse_qs, urlsplit
+
             email = dict(headers or {})["X-User-Email"]
             sent.append(email)
-            app = url.split("?app=", 1)[1] if "?app=" in url else None
+            query = parse_qs(urlsplit(url).query)
+            app = query.get("app", [None])[0]
+            # CE-4c-1: the build session asks for own names only.
+            names.append(query.get("names", [None])[0])
             user = UserContext(email=email, role=UserRole.EMPLOYEE,
                                access=build_access(["feature:studio"]),
                                organization_id=current_tenant())
-            body = await actions.list_actions(user, app=app)
+            body = await actions.list_actions(user, app=app, names=names[-1])
             return httpx.Response(200, json=body, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(st.httpx, "AsyncClient", _Route)
@@ -418,3 +424,4 @@ def test_r8_the_session_catalog_read_shows_only_the_members_packages(
     assert seen["all"] == [], "no row of Bob's package is in Ana's whole list"
     assert "object:visit.list" in seen["visit"], "non-vacuity: the query reads Ana's rows"
     assert sent and set(sent) == {ana.email}
+    assert names and set(names) == {"own"}, names

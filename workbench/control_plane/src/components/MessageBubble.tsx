@@ -781,6 +781,7 @@ function MessageBubble({
         isThinkingActive={message.isThinkingActive}
         firstLine={message.firstLine}
         phaseWord={message.phaseWord}
+        quietStep={message.quietStep}
         reasoningBlocks={message.reasoningBlocks}
         segments={flow ? (head ? [{ id: "flow-head", text: head }] : undefined) : message.segments}
         onChoice={onChoice}

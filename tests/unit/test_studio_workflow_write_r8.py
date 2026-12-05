@@ -778,7 +778,7 @@ def w(world, monkeypatch):
     monkeypatch.setattr(broker, "submit", _submit)
     world.events = []
 
-    async def _emit(event_type: str, payload: dict) -> bool:
+    async def _emit(event_type: str, payload: dict, **_link: Any) -> bool:
         world.events.append((event_type, payload))
         return True
 

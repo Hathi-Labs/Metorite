@@ -161,7 +161,38 @@ export interface StudioDataDoor {
    * ignores it.
    */
   run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
+  /**
+   * STU-L1c D3. Ask the member to approve one write of a custom screen: the door posts with `ask=1`,
+   * and the gateway opens ONE request (a card) and runs nothing. It takes only
+   * `object:<name>.create`, `.update` and `.delete`. Optional, because only the real door asks.
+   */
+  ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
+  /**
+   * STU-L1c D3. Spend one approved request: the door posts no body with `request_id=<id>`, and the
+   * gateway runs the stored write once. Only the parent calls it, with an id from its own ask.
+   */
+  spend?(action: string, requestId: string): Promise<DoorAnswer>;
 }
+
+/**
+ * STU-L1c D3. An answer of `ask` or `spend` that is not a card: the `ActionResult` of `mapAnswer`,
+ * with the HTTP status and the refusal code of the door. `status` is 0 when no network call ran.
+ */
+export interface DoorAnswer extends ActionResult {
+  state?: undefined;
+  status: number;
+  code?: string;
+}
+
+/** STU-L1c D3. A request that waits for the member, from a 202 of the door. */
+export interface AskAwaiting {
+  state: "awaiting";
+  requestId: string;
+  expiresAt: string | null;
+}
+
+/** STU-L1c D3. The answer of `ask`: a card that waits, or the answer of the door. */
+export type AskAnswer = AskAwaiting | DoorAnswer;
 
 /** STU-E3-2a. The options of one `run`. */
 export interface RunOptions {

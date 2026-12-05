@@ -3,6 +3,7 @@
 Spec: ``project-docs/specs/integrations_console.md`` §3.2, §3.5, §4 and §7.2.
 
     GET   /integrations/connections
+    GET   /integrations/connections/{id}/users      (IN-10a, dark)
     POST  /integrations/connections/{id}/disconnect
     POST  /integrations/mcp/{name}/test
 
@@ -182,6 +183,13 @@ class Row(BaseModel):
     #: IN-8c: the caller may start an OAuth consent for this MCP row. Only
     #: with the flag on, and only for ``integrations:manage``.
     can_connect: bool = False
+    #: WS-STU I9b-2: the registry id and the consent of an ORG row of the
+    #: registry, which the body of an account approval names
+    #: (``POST /studio/packages/{id}/versions/{n}/approval/account``).
+    #: ``None`` on a member row and on each row outside the registry. Neither
+    #: is a secret.
+    connection_id: str | None = None
+    consent_id: str | None = None
 
 
 class ConnectionsOut(BaseModel):
@@ -276,6 +284,8 @@ def _registry_row(conn: store.Connection, user: UserContext) -> Row:
         can_disconnect=org_scope and conn.status != store.STATUS_DISCONNECTED
         and _can_manage(user),
         detail=detail,
+        connection_id=conn.id if org_scope else None,
+        consent_id=conn.consent_id if org_scope else None,
     )
 
 
@@ -438,6 +448,8 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             # IN-8c (D98): who the connection acts as. Dark with the flag.
             acts_as=(srv.connected_by or None) if oauth_on and srv.oauth else None,
             can_connect=_mcp_can_connect(srv, user, oauth_on),
+            connection_id=srv.connection_id or None,
+            consent_id=srv.consent_id or None,
         ))
     return out
 
@@ -558,6 +570,86 @@ async def list_connections(
         link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
         link_download=connector_download.download_on(),
     )
+
+
+# ── Used by (IN-10a) ────────────────────────────────────────────────────────
+
+#: The row kinds that carry no connection name: no list exists for them.
+_NO_NAME_PREFIXES = frozenset({"mailbox", "whatsapp", "key"})
+
+
+def _users_out(found: Any | None) -> dict[str, Any]:
+    """The answer of the used-by read. *found* is a ``used_by.UsedBy``, or
+    None for a row with no connection name (``listable`` false)."""
+    from gateway.connections import used_by
+
+    if found is None:
+        zero = dict.fromkeys(used_by.KINDS, 0)
+        return {"available": True, "listable": False, "items": [],
+                "total": zero, "hidden": dict(zero)}
+    return {
+        "available": True, "listable": True,
+        "items": [{"kind": i.kind, "id": i.id, "name": i.name} for i in found.items],
+        "total": dict(found.total), "hidden": dict(found.hidden),
+    }
+
+
+async def _named_row(db: Any, org: str, connection_id: str) -> Any | None:
+    """The registry row of *connection_id* in *org*, as the list shows it, or
+    None. An MCP row is ``mcp:<name>``. Each other row is
+    ``<provider>:<uuid>``, and an MCP row never answers to that form."""
+    provider, key = _split_id(connection_id)
+    if provider == "mcp":
+        from gateway.connections import mcp as mcp_registry
+
+        rows = await store.list_by_prefix(db, org, mcp_registry.PREFIX, mcp_registry.OWNING_APP)
+        return next((c for c in rows if c.provider == connection_id), None)
+    conn = await store.get_by_id(db, org, key)
+    if conn is None or conn.provider != provider or _is_mcp(conn):
+        return None
+    return conn
+
+
+@router.get(
+    "/connections/{connection_id}/users",
+    dependencies=[require_permission(READ_PERMISSION)],
+)
+async def connection_users(
+    connection_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Each app, workflow and skill of the org that names this connection
+    (IN-10a, spec §3.7 rule 2).
+
+    Dark: while ``STUDIO_CONNECTION_GATE_ORGS`` does not hold the org, it
+    answers ``{"available": false}`` and reads nothing. A mailbox, a WhatsApp
+    number and a key row have no connection name, so ``listable`` is false.
+    The caller sees the name of an item only when the reader of that item
+    lets the caller open it. Each other item is a count in ``hidden``
+    (``connections/used_by.py``). An id of another org is 404.
+    """
+    from acb_common.studio_flags import connection_gate_on
+    from gateway.connections import used_by
+
+    org = _org(user)
+    if not connection_gate_on(org):
+        return {"available": False}
+    provider, _key = _split_id(connection_id)
+    if provider in _NO_NAME_PREFIXES:
+        return _users_out(None)
+    async with tenant_session(org) as db:
+        conn = await _named_row(db, org, connection_id)
+        if conn is None:
+            raise _not_found()
+        kind = "mcp" if _is_mcp(conn) else "oauth"
+        name = used_by.connection_name_of(
+            {"id": connection_id, "kind": kind, "provider": conn.provider})
+        if name is None:
+            return _users_out(None)
+        found = await used_by.read_used_by(
+            db, name, viewer=user.email,
+            can_open_workflows=bool(user.can_use_feature(used_by.WORKFLOWS_FEATURE)))
+    return _users_out(found)
 
 
 # ── Disconnect ──────────────────────────────────────────────────────────────

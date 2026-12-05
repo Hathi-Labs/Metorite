@@ -125,6 +125,8 @@ NO_REACH: dict[str, str] = {
     "ViewDef.target": "the number that a stat tile draws a bar against, display only",
     "ViewDef.emphasis": "draws the rows of a table view as cards, display only",
     "ViewDef.cover": "a file field of the object that the view already reads, display only",
+    "ViewDef.screen": ("names the folder of a code view. The screen reads only the read actions "
+                       "that the manifest declares (realDoor), and each action carries its own part"),
     # STU task 4848: a form of a logic action sends what a member types only
     # through its `submit`, a counted action. These keys add no read and no write.
     "ViewDef.inputs": "the inputs of a form, sent only through its counted submit action",
@@ -142,6 +144,10 @@ NO_REACH: dict[str, str] = {
     "LinesDef.label": "display text",
     "LinesDef.fields": "the inputs of each row, sent only through the counted submit action",
     "LinesDef.max": "a cap on the rows that a member adds, inside the app",
+    # STU-LY-5a: the steps only order the fields that a form already asks for.
+    "ViewDef.steps": "the order of the fields of a form, inside the app",
+    "StepDef.title": "display text",
+    "StepDef.fields": "fields that the form already asks for, in one step",
     # STU task 4849: a row button runs a declared action, which `actions` counts.
     # Its args carry values of a row that the member already reads.
     "RowActionDef.label": "display text",
@@ -211,8 +217,12 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "card": "none", "start": "none", "end": "none", "columns": "none",
         "sort": "none", "actions": "sends", "text": "none", "icon": "none",
         "target": "none", "inputs": "none", "lines": "none", "row_actions": "sends",
+        "steps": "none",
         "emphasis": "none", "cover": "none",
+        # STU-L1b: the screen of a code view reads only through the door as the viewer.
+        "screen": "none",
     },
+    "StepDef": {"title": "none", "fields": "none"},
     # STU task 4849: a row button names an action, as `ViewDef.actions` does.
     "RowActionDef": {"action": "sends", "label": "none", "args": "none", "fixed": "none",
                      "confirm": "none"},

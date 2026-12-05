@@ -21,6 +21,8 @@
 #   3. Copy this unit and the timer to ~/.config/systemd/user/, then run
 #      systemctl --user daemon-reload and
 #      systemctl --user enable --now metorite-machine-health.timer
+#   4. On a box with no desktop session, run `loginctl enable-linger "$USER"`
+#      first, so the timer runs after you log out.
 # Logs: journalctl --user -u metorite-machine-health.service
 [Unit]
 Description=Metorite machine health report (MCAP-1)

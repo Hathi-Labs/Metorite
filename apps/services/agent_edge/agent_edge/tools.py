@@ -11128,9 +11128,11 @@ _MAP_HOST_KINDS = frozenset({"computer", "server", "cloud"})
 _MAP_HOST_SOURCES = frozenset({"checked", "reported"})
 #: SW-59a. The fixed words of the role of a session (:data:`RUN_ROLES`).
 _MAP_ROLES = frozenset(RUN_ROLES)
-#: SW-116. The five kinds of a job. :data:`JOB_KINDS` is defined further down,
-#: so the map holds the same list here, and a pin test holds the two equal.
-_MAP_JOB_KINDS = frozenset({"github_action", "ci_local", "merge_queue", "release", "review"})
+#: SW-116. The kinds of a job. :data:`JOB_KINDS` is defined further down, so
+#: the map holds the same list here, and a pin test holds the two equal.
+#: FLEET-9 adds ``account_switch``.
+_MAP_JOB_KINDS = frozenset({"github_action", "ci_local", "merge_queue", "release", "review",
+                            "account_switch"})
 #: SW-115. The fixed words of the kind of a line, of the kind of a child (a
 #: line kind or a job kind) and of a topology.
 _MAP_LINE_KINDS = frozenset(AGENT_MAP_LINE_KINDS)
@@ -13280,7 +13282,7 @@ REPORT_SUBAGENT = Tool(
     description=(
         "Report that a sub-agent of this session starts or stops, under your"
         " own open run. People then see the sub-agent under your run. A hook"
-        " of your client calls it, and you do not need to call it yourself."
+        " of your client can call it. With no such hook, call it yourself."
         " The run must be of this connection, and it must hold its task."
         " With no run_id, it uses the newest open run of this MCP session."
         " A run holds at most 20 open sub-agents. A sub-agent holds no task"
@@ -13306,10 +13308,12 @@ REPORT_SUBAGENT = Tool(
 #: SW-116. The jobs of one run. The first report of a job writes a child run
 #: with a job kind, and a later report moves it forward only.
 RUN_JOBS_ROUTE = "/projects/agent-runs/{run_id}/jobs"
-#: The five kinds of a job and the four states, in their order. Copies of
+#: The kinds of a job and the four states, in their order. Copies of
 #: ``agent_runs.JOB_KINDS`` and ``JOB_STATES``, because the edge may not
-#: import the gateway. A pin test holds each copy equal.
-JOB_KINDS: tuple[str, ...] = ("github_action", "ci_local", "merge_queue", "release", "review")
+#: import the gateway. A pin test holds each copy equal. FLEET-9 adds
+#: ``account_switch``.
+JOB_KINDS: tuple[str, ...] = (
+    "github_action", "ci_local", "merge_queue", "release", "review", "account_switch")
 JOB_STATES: tuple[str, ...] = ("queued", "running", "passed", "failed")
 #: The shape of ``job_id``: the rule of ``agent_id`` (SW-114).
 JOB_ID_MAX = SUBAGENT_ID_MAX
@@ -13326,9 +13330,20 @@ REVIEW_PR_MAX = 212
 REVIEW_PR_INPUT_PATTERN = (
     r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$")
 _REVIEW_KEYS: tuple[str, ...] = ("verdict", "round", "pr")
+#: FLEET-9 (agent_coordination.md §3.14 rules F4, F7). The switch record.
+#: ``SWITCH_TESTS`` is a copy of ``agent_runs.SWITCH_TESTS``, held equal by a
+#: pin test. The box takes the rule of a lane (``agent_oauth.box_lane_refused``),
+#: and each account takes the masked pattern of a limit item.
+SWITCH_TESTS: tuple[str, ...] = ("passed", "failed", "not_run")
+_SWITCH_KEYS: tuple[str, ...] = ("box", "from_account", "to_account", "test")
+_SWITCH_BOX_PATTERN = rf"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}@]+$"
+_SWITCH_ACCOUNT_PATTERN = f"^{agent_oauth.BOX_ACCOUNT_MASKED_PATTERN}$"
+#: The longest masked name that the pattern takes: one character, ``***@``
+#: and a domain of 253. A copy of ``agent_runs.SWITCH_ACCOUNT_MAX``.
+SWITCH_ACCOUNT_MAX = 258
 #: The body keys of the POST, and no other (agent edge rule 18).
 JOB_BODY_KEYS: tuple[str, ...] = (
-    "job_id", "kind", "name", "state", "link", *_REVIEW_KEYS)
+    "job_id", "kind", "name", "state", "link", *_REVIEW_KEYS, *_SWITCH_KEYS)
 #: Copies of the gateway's fixed details, read to choose a text and never
 #: sent on. A pin test holds each copy equal.
 JOB_CAP_DETAIL = (
@@ -13344,6 +13359,20 @@ REVIEW_STATE_DETAIL = (
 REVIEW_PR_DETAIL = "pr must be owner/repo#N, such as acme/app#12."
 REVIEW_KIND_DETAIL = (
     "That job_id is a job of another kind. Report a review under its own job_id.")
+#: FLEET-9. Copies of the six 422 details of a switch record.
+SWITCH_FIELDS_DETAIL = (
+    "box, to_account and test come together, only with kind account_switch and a"
+    " state of passed or failed. from_account comes only with them.")
+SWITCH_BOX_DETAIL = (
+    "box must be the label of the machine: 1 to 60 characters, with no @ and no"
+    " control or format character.")
+SWITCH_ACCOUNT_DETAIL = (
+    "from_account and to_account must be masked names, such as a***@example.com.")
+SWITCH_STATE_DETAIL = "state passed needs test passed."
+SWITCH_NAME_DETAIL = "The name of an account switch must not hold @."
+SWITCH_LINK_DETAIL = "An account switch takes no link."
+SWITCH_KIND_DETAIL = (
+    "That job_id is a job of another kind. Report a switch under its own job_id.")
 #: The one text of every gateway 404 of the route, as for ``report_subagent``.
 TEXT_JOB_RUN_NOT_FOUND = (
     "No open run of this session holds a task with that run_id, or job reports"
@@ -13368,6 +13397,21 @@ TEXT_REVIEW_PR = "Send pr as owner/repo#N, such as acme/app#12."
 TEXT_REVIEW_KIND = (
     "That job_id is a job of another kind. Send a new job_id for each review"
     " verdict.")
+TEXT_SWITCH_FIELDS = (
+    "Send box, to_account and test together, only with kind account_switch and"
+    " state passed or failed. Send from_account only with them.")
+TEXT_SWITCH_BOX = (
+    "Send box as the label of the machine: 1 to 60 characters, with no @ and no"
+    " control or format character.")
+TEXT_SWITCH_ACCOUNT = (
+    "Send from_account and to_account as masked names, such as a***@example.com."
+    " Never send a full address or a token.")
+TEXT_SWITCH_STATE = "Send state passed only with test passed."
+TEXT_SWITCH_NAME = "Send a name with no @ for an account switch."
+TEXT_SWITCH_LINK = "Send no link for an account switch."
+TEXT_SWITCH_KIND = (
+    "That job_id is a job of another kind. Send a new job_id for each account"
+    " switch.")
 _JOB_DETAILS: Mapping[tuple[int, str], str] = {
     (403, CHILD_OTHER_CONNECTION_DETAIL): TEXT_JOB_OTHER_CONNECTION,
     (429, JOB_CAP_DETAIL): TEXT_JOB_CAP,
@@ -13377,6 +13421,13 @@ _JOB_DETAILS: Mapping[tuple[int, str], str] = {
     (422, REVIEW_STATE_DETAIL): TEXT_REVIEW_STATE,
     (422, REVIEW_PR_DETAIL): TEXT_REVIEW_PR,
     (422, REVIEW_KIND_DETAIL): TEXT_REVIEW_KIND,
+    (422, SWITCH_FIELDS_DETAIL): TEXT_SWITCH_FIELDS,
+    (422, SWITCH_BOX_DETAIL): TEXT_SWITCH_BOX,
+    (422, SWITCH_ACCOUNT_DETAIL): TEXT_SWITCH_ACCOUNT,
+    (422, SWITCH_STATE_DETAIL): TEXT_SWITCH_STATE,
+    (422, SWITCH_NAME_DETAIL): TEXT_SWITCH_NAME,
+    (422, SWITCH_LINK_DETAIL): TEXT_SWITCH_LINK,
+    (422, SWITCH_KIND_DETAIL): TEXT_SWITCH_KIND,
 }
 
 _JOB_INPUT: dict[str, Any] = {
@@ -13392,7 +13443,8 @@ _JOB_INPUT: dict[str, Any] = {
                        " GitHub Actions run. It is the key: a second report with the"
                        " same job_id moves the same job.")},
         "kind": {"type": "string", "enum": list(JOB_KINDS), "description": (
-            "github_action, ci_local, merge_queue, release or review.")},
+            "github_action, ci_local, merge_queue, release, review or"
+            " account_switch.")},
         "name": {**_LABEL_INPUT, "description": (
             "The name of the job, such as pr-check. People see it under your"
             " run. It is display data only.")},
@@ -13413,6 +13465,26 @@ _JOB_INPUT: dict[str, Any] = {
         "pr": {"type": "string", "minLength": 1, "maxLength": REVIEW_PR_MAX,
                "pattern": REVIEW_PR_INPUT_PATTERN,
                "description": "Review only. The pull request, as owner/repo#N."},
+        "box": {"type": "string", "minLength": 1,
+                "maxLength": agent_oauth.BOX_HOST_LABEL_MAX,
+                "pattern": _SWITCH_BOX_PATTERN, "description": (
+                    "Account switch only. The label of the machine, as its"
+                    " host_label in list_agent_machines. Send box, to_account and"
+                    " test together with the final state.")},
+        "from_account": {"type": "string", "minLength": 1,
+                         "maxLength": SWITCH_ACCOUNT_MAX, "pattern": _SWITCH_ACCOUNT_PATTERN,
+                         "description": (
+                             "Account switch only, optional. The masked name of the"
+                             " account before the switch, such as a***@example.com."
+                             " Never a full address or a token.")},
+        "to_account": {"type": "string", "minLength": 1,
+                         "maxLength": SWITCH_ACCOUNT_MAX, "pattern": _SWITCH_ACCOUNT_PATTERN,
+                       "description": (
+                           "Account switch only. The masked name of the account"
+                           " after the switch, such as b***@example.com.")},
+        "test": {"type": "string", "enum": list(SWITCH_TESTS), "description": (
+            "Account switch only. The result of the test call after the switch:"
+            " passed, failed or not_run. State passed needs test passed.")},
     },
     "required": ["run_id", "job_id", "kind", "name", "state"],
     "additionalProperties": False,
@@ -13479,6 +13551,9 @@ async def _report_job(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         payload["round"] = int(args["round"])
     if args.get("pr") is not None:
         payload["pr"] = str(args["pr"])
+    for key in _SWITCH_KEYS:
+        if args.get(key) is not None:
+            payload[key] = str(args[key])
     _, body = await _write(
         ctx, "POST", RUN_JOBS_ROUTE, TEXT_JOB_RUN_NOT_FOUND,
         path_params={"run_id": str(args["run_id"])}, json_body=payload,
@@ -13494,12 +13569,16 @@ REPORT_JOB = Tool(
     title="Report a job",
     description=(
         "Report the state of an external job of your own open run: a GitHub"
-        " Actions run, local CI, the merge queue, a release or a review."
+        " Actions run, local CI, the merge queue, a release, a review or a"
+        " switch of the account of a machine."
         " People then see the job under your run. A lane hook usually calls"
         " it. Report each change of state, not each poll. A job moves only"
         " forward. For a review verdict, send verdict, round and pr with the"
         " final state, under a new job_id for each verdict: an ended job never"
-        " changes. The run must be of this connection, and it must hold its"
+        " changes. For an account switch, send box, to_account, test and"
+        " optional from_account with the final state. Send masked names only"
+        " and no link."
+        " The run must be of this connection, and it must hold its"
         " task for the first report. A run holds at most 20 open jobs. A job"
         " holds no task and no claim, and no merge gate reads it. It works"
         " only where the agent map is on for the organization, and elsewhere"
@@ -13511,7 +13590,8 @@ REPORT_JOB = Tool(
     route=RUN_JOBS_ROUTE,
     params={"run_id": "run_id", "job_id": "job_id", "kind": "kind", "name": "name",
             "state": "state", "link": "link", "verdict": "verdict", "round": "round",
-            "pr": "pr"},
+            "pr": "pr", "box": "box", "from_account": "from_account",
+            "to_account": "to_account", "test": "test"},
     not_found=TEXT_JOB_RUN_NOT_FOUND,
     run=_report_job,
     method="POST",
@@ -13955,6 +14035,16 @@ _MACHINE_SCHEMA = _object({
         "sign_in": {"anyOf": [{"type": "null"}, {"type": "array", "items": {
             "type": "string", "enum": list(agent_oauth.BOX_LIMIT_SIGN_INS)}}]},
     })}]},
+    # FLEET-9 (§3.14 rule F7). The newest switch record of the box, or null.
+    # The masked names are text of an orchestrator, so each leaves as
+    # untrusted text.
+    "last_switch": {"anyOf": [{"type": "null"}, _object({
+        "at": _NULLABLE_STRING,
+        "from": _UNTRUSTED_OR_NULL,
+        "to": _UNTRUSTED_OR_NULL,
+        "test": _NULLABLE_STRING,
+        "state": _NULLABLE_STRING,
+    })]},
 })
 # LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
 # does not hold the org, so the key is not required.
@@ -14037,6 +14127,26 @@ def _box_limits(value: Any) -> list[dict[str, Any]] | None:
     return out[:agent_oauth.BOX_LIMITS_MAX]
 
 
+#: FLEET-9. The closed words of ``test`` and ``state`` of ``last_switch``.
+_SWITCH_TEST_WORDS = frozenset(SWITCH_TESTS)
+_SWITCH_STATE_WORDS = frozenset({"passed", "failed"})
+
+
+def _box_switch(value: Any) -> dict[str, Any] | None:
+    """FLEET-9. The newest switch of a box with the pinned keys only, or
+    ``None``. A word out of its closed list and a time out of the ISO shape
+    read ``None``. The masked names leave as untrusted text."""
+    if not isinstance(value, dict):
+        return None
+    return {
+        "at": _map_time(value.get("at")),
+        "from": _box_text(value.get("from")),
+        "to": _box_text(value.get("to")),
+        "test": _map_word(value.get("test"), _SWITCH_TEST_WORDS),
+        "state": _map_word(value.get("state"), _SWITCH_STATE_WORDS),
+    }
+
+
 def machine(row: Mapping[str, Any]) -> dict[str, Any]:
     """One box of ``list_agent_machines``, with the pinned keys only. A value
     out of its shape reads ``None``, or leaves out its key in ``leases`` and
@@ -14077,6 +14187,8 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         "os": _map_word(row.get("os"), _BOX_OS_WORDS),
         "host_label": _box_text(row.get("host_label")),
         "reporter_version": _box_text(row.get("reporter_version")),
+        # FLEET-9: the newest switch of the box, or None.
+        "last_switch": _box_switch(row.get("last_switch")),
         # LIMIT-1b: the key only when the gateway sends it, that is while
         # AGENT_LIMIT_ALERTS_ORGS holds the org. Then a list or null.
         **({"limits": _box_limits(row.get("limits"))} if "limits" in row else {}),
@@ -14113,7 +14225,9 @@ LIST_AGENT_MACHINES = Tool(
         " sign-in, account and quota states, whether the CI lane is busy, the"
         " lease counts and the idle work counts. It also gives the totals, the"
         " CPU count and use, the busiest disk, the OS, the label and the"
-        " reporter version, or null when the box did not send one. offline is"
+        " reporter version, or null when the box did not send one."
+        " last_switch is the newest account switch of the box that an agent of"
+        " its member reported, or null. offline is"
         " true when the last report is older than 3 minutes. Each value is"
         " display data that the"
         " box sent. This changes nothing.") + _UNTRUSTED_NOTE
@@ -15159,12 +15273,15 @@ def _playbook_entry(topic: Any) -> dict[str, Any]:
 async def _read_playbook(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``read_playbook``: the topics of the playbook, or one topic with its body.
 
-    No gateway request. The text is the playbook of ``acb_playbook``, the same
-    for every organization, and it leaves as untrusted text (§9.4).
+    No gateway request. The text is the playbook of ``acb_playbook``, and it
+    leaves as untrusted text (§9.4). It is the same for every organization,
+    except a topic behind a second flag (``playbook_gate``).
     """
-    from acb_playbook import kit_version, kit_versions, load_all
+    from acb_playbook import kit_version, kit_versions
 
-    topics = load_all()
+    from agent_edge import playbook_gate
+
+    topics = playbook_gate.topics(ctx.caller.lookup.organization_id)
     wanted = args.get("topic")
     if wanted is None:
         return {"topics": [_playbook_entry(t) for t in topics], "topic": None,

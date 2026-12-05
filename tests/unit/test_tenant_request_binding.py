@@ -1495,8 +1495,22 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # ``a5a2d7f4…a0cf493``. CPython 3.12.16 and 3.13.18 gave the new pins
     # with this test's own function. This pin needs the diff-reviewer review
     # and the independent verification.
-    (3, 12): "82d896f96f09f2ea81bd91a440a378662415b58d183cf1062a2b635b3efcb295",
-    (3, 13): "20751d13ec1658257f59e243eda429327eb608f6df8b8a452e7f5d70bfb5e368",
+    # MCP-G28e (2026-12-05, task 4124): step 5d counts the rows of a write
+    # from its SIGNED body, through `agent_oauth.rows_of_write(pair, body)`,
+    # behind `agent_write_move_rows` (default off). Off, every write is 1 row,
+    # as before. On, `POST /projects/tasks/move` is 1 row for each distinct id
+    # of `task_ids`, and its preview is 0 rows. `_claim_call` passes `rows` on
+    # to `_claim_write`, keyword-only after the batch key. `_claim_write`
+    # charges the calls of the blocks of `WRITE_ROWS_PER_CALL` rows that the
+    # write crosses (1 row: the rule of MCP-G28a), and skips the row counter
+    # for 0 rows. `_count_write` takes the amount. Nothing new is read from
+    # the request: the body is the one branch 0 already read and verified.
+    # The pins before it were 3.12 ``82d896f9…3efcb295`` and 3.13
+    # ``20751d13…bfb5e368``. CPython 3.12 and 3.13 gave the new pins with this
+    # test's own function. This pin needs the diff-reviewer review and the
+    # independent verification.
+    (3, 12): "482a54588b6f1baa37837f305daf5e6d800e6193175e9b423ae2602cbb1e6dd5",
+    (3, 13): "e091732f79ff8f0bc603985cbdb2e8eeca77689bc982edeb31f1c6c8e0a3a278",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see

@@ -1069,6 +1069,10 @@ def _attachment_part(att: dict[str, Any]) -> Message:
         part = MIMEBase(main, sub)
         part.set_payload(content)
         encoders.encode_base64(part)
+        # CE-19b: an iTIP part names its method (RFC 6047 §2.4).
+        if (main, sub) == ("text", "calendar") and att.get("calendar_method"):
+            part.set_param("method", str(att["calendar_method"]))
+            part.set_param("charset", "utf-8")
     # ``add_header`` writes the name with RFC 2231 when it needs it, so a
     # quote or a letter outside ASCII survives (item 3).
     part.add_header("Content-Disposition", "attachment",

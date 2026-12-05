@@ -89,7 +89,9 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: notes", "Route ledger". S10 brings the ceiling down again.
 #: CRM-FORMS S3 (task 4937) raised it by one, for the preview page of a form
 #: (24 to 25), as the "S3 build notes" record ("Page and preview").
-PLANNED_CEILING = 25
+#: CRM-FORMS S6 (task 4939) raised it by two, for the codes and the QR image
+#: of a form (25 to 27). S10 (task 4943) pays both.
+PLANNED_CEILING = 27
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"

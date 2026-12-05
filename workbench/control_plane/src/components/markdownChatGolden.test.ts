@@ -7,6 +7,10 @@
  * change. This renders them again and compares the HTML, byte for byte. A
  * change to the chat's output fails here, and only a deliberate one should
  * write the file again.
+ *
+ * Task 4883 drew the linked pill with `next/link`, which puts `href` last. The
+ * golden took the new attribute order for those anchors only. The attributes
+ * and their values did not change.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

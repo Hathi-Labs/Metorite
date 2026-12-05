@@ -1044,6 +1044,7 @@ must go through the meter before it ships, or it is free forever.
 | `search` | `crm`. A server provider that searches the four entities in the caller's tenant |
 | `needs` | `crm`. Stale deals, deals assigned to me, a connection that needs a reconnect (admins only) |
 | `cards` | Pipeline summary for Home (later) |
+| `home` | `/crm/home`, behind `APP_HOME_ORGS`. `navigation_shell.md` §4.6.9a owns the CRM Home. AH-4 built its read, `GET /crm/home`. AH-5 draws the page |
 | `agent` | `crm-assistant` |
 
 The jobs go into both lists, `src/lib/shell/registry.ts` and
