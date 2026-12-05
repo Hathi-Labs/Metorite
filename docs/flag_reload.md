@@ -898,6 +898,20 @@ restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
 Only the owner flips it (`--owner-approved`), because a pairing gives a
 program on a customer's machine read access to the books.
 
+`MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
+(`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
+of a turn connect at the same time, 8 at a time in name order. The whole step
+ends within 15 s. A timeout or a transport fault gets one more try in the
+time left. A 401, a 403, a guard refusal and a Stop get no retry.
+
+`*` lists every org, and the default is empty. Empty keeps the old path: one
+server after another, 10 s each, and no retry. One `mcp.connect_retry` line
+names the outcome of each retry.
+
+Its one reader is `orchestrator._maf_mcp.connect_retry_org_allowed`, which
+`attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
 upload of a signed agent answers 404 and `attachment_ids` answers 422, and the
@@ -1235,6 +1249,15 @@ org, and the default is empty. Its one reader is
 `gateway.routes.studio.flags.door_ops_allowed`, and each request asks it. The
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_FOLDER_ORGS` opens the draft of a Studio app as a folder
+(`ai_studio.md` §6.5, ONE-3). For each listed org, the owner of a draft reads it
+with `GET /studio/packages/{id}/tree` and saves it with `PUT` on the same path.
+The server splits and joins the folder in `acb_common.studio_folder`. `*` lists
+every org, and the default is empty. Empty means both routes answer 404. Its one
+reader is `gateway.routes.studio.flags.folder_allowed`, and each request asks
+it. The routes also need `STUDIO_ORGS`. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a

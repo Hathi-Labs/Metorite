@@ -318,6 +318,15 @@ export default function Button({
     </>
   );
   if (href !== undefined && !disabled && !loading) {
+    // A download is a plain <a>. A Next <Link> prefetches its address, so it would fetch the
+    // file each time the page opens (ONE-6, the Studio app kit and the agent kit of KIT-4b).
+    if (rest.download !== undefined) {
+      return (
+        <a {...anchorAttributes(rest)} href={href} className={classes}>
+          {content}
+        </a>
+      );
+    }
     return (
       <Link {...anchorAttributes(rest)} href={href} className={classes}>
         {content}

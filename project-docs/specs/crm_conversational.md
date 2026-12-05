@@ -1124,7 +1124,7 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline (see S7 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |
 | S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it. S9b (task 5201) adds the privacy contact refusal and the consent wording view, built, in review |
-| S10. Chat tools | 4943 | 3 | STANDARD | One tool for each route. It clears the chat debt in `test_chat_parity.py` |
+| S10. Chat tools | 4943 | 3 | HIGH | One tool for each route. It clears the chat debt in `test_chat_parity.py`. S10a: the five reads, BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS`. S10b: the writes, after the owner answers |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
 | S12. Studio target | 5010 | later | HIGH | A manifest target with one action, after S7 |
 | S13. Confirmation mail (CRM-M12) | 1440 | 2 | HIGH | `confirmation_mail {enabled,subject,body}` on a form, the queue, the checks, and items 3 and 4 of CRM-M11. Dark: it needs `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS`. Sub-slices: S13a 5348, S13b 5349, S13c 5350, S13d 5351 ("S13 build notes") |
@@ -1151,6 +1151,36 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 - The owner flips `CRM_FORMS_ORGS` after the preview (D218). `PUBLIC_DOOR_ORGS` must hold the org too. `CRM_FORMS_MAIL_ORGS` turns the mail on, and only the owner flips it. The owner adds the DNS record and the Caddy block of the forms host. The host name comes from the brand (S5, task 4938). A customer of the Aroh build reads Aroh.
 - D175.4 binds: the lawyer reads wording v1 before the first real submission. No form goes live for a real person with wording that a lawyer did not read. The note "Not read by a lawyer" marks v1 until then.
 - The board links S1 to task 1506 and S4 to task 1439.
+
+#### S10 build notes (task 4943, 2026-12-05, after the Opus audit)
+
+**Tier.** HIGH, with a full review. A chat tool can make a public write door live, and a delete tool is HIGH (CRM-M2).
+
+**S10a, the reads.** Five tools in `apps/agents/agent-crm/agents.py`:
+
+- `crm_list_forms` sends `GET /crm/forms`.
+- `crm_form_targets` sends `GET /crm/forms/targets`.
+- `crm_get_form` sends `GET /crm/forms/{id}`.
+- `crm_form_submissions` sends `GET /crm/forms/{id}/submissions`, newest first. "Show today's form leads" pages back and stops before today.
+- `crm_form_embed` sends `GET /crm/forms/{id}/embed`.
+
+Rules for S10a:
+
+- The tool fences each form name, label, option, `tag`, `utm` and `page_url` with the fence of `acb_common.tool_refusals.data` (FX-62). A visitor writes `utm`, `tag` and `page_url`.
+- The answer never shows the token of a live form.
+- With the flag off, the tool relays the 404 in words, as the tools of `CRM_FIELD_STUDIO_ORGS` do. S10a adds no filter seam.
+- Each manifest row names its tool. The CRM chat debt drops by 3, and the planned ceiling drops by 5.
+- A test proves that a live chat turn loads each new tool (CRM-M2 done-when 6).
+
+**Built as (S10a, 2026-12-05).** The five tools are in `apps/agents/agent-crm/agents.py` and in `own_tool_scope`. The `crm-records` pack does not hold them. Three points differ from the notes above:
+
+- The CRM chat debt dropped by 4, from 12 to 8. The Embed tab sends `GET /crm/forms/{id}/embed`, so `crm_form_embed` paid a UI action too. The planned ceiling dropped by 5, from 27 to 22.
+- Each code and each share link of `/embed` holds the token. So `crm_form_embed` gives no code and no share link. It gives the link of the Embed tab, and the address of each QR image of the member route. `crm_get_form` gives the link of the editor and of the preview page.
+- A tool takes the id of a form or its exact name. A name reads the list first, and two forms of one name get a question.
+
+Fences: `tests/unit/test_crm_form_tools.py` and `tests/unit/test_crm_form_tools_r8.py`.
+
+**S10b, the writes.** They wait for the owner's answer on task 4933 or 4943. Proposal: create, update and pause on a card. Publish, close, rotate and delete always ask (D164), and a held chat drops them (D169). Each tool sends the body as the UI does, and relays each 422 code. It checks no field or target itself. The preview page and `qr.svg` are class X, because `crm_get_form` and `crm_form_embed` give their links.
 
 #### The builder (UI), tasks 4934 and 4942
 
@@ -1269,7 +1299,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 | 3.3 | A task for the owner, due today, in My Day | PLANNED | S3 |
 | 3.4 | A bell notice | PLANNED | S8, task 4941 |
 | 3.5 | Counts for each source tag | GAP | CRM-M10-UX-2. The list has `submissions_total` and `submissions_7d` only |
-| 3.6 | "Show today's form leads" in chat | PLANNED | S10, task 4943 |
+| 3.6 | "Show today's form leads" in chat | BUILT, dark | S10a, task 4943. `crm_form_submissions` with `since` |
 
 **Submission statuses** (Flow 3.2). Each row shows one: **Created**, **Linked to existing**, **Duplicate**, **Blocked as spam**, **Failed, retrying**, **Needs a fix** (the mapping broke), **Test**. The `outcome` field of the route must carry these values (CRM-M10-UX-1).
 
