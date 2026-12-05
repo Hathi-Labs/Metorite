@@ -447,6 +447,24 @@ async def forget_rule(db: Any, org_id: str, service: str) -> bool:
     return bool(getattr(result, "rowcount", 0))
 
 
+#: The ``cause`` of the audit line of a rule that a server remove deleted.
+FORGOT_WITH_SERVER = "mcp_server_removed"
+
+
+def record_rule_forgotten(actor: str | None, org_id: str, service: str) -> None:
+    """The audit line of a rule that :func:`forget_rule` deleted (task 5189).
+
+    ``mcp.remove`` calls it after its commit, as the PUT records after its
+    own. The action and the shape are the PUT's for ``everyone``, plus a
+    ``cause``. The org comes from the remove, never from the request (R5).
+    Best effort, as :func:`record_admin_change` is.
+    """
+    record_admin_change(
+        actor, "org.integration_access_set", f"integration:{service}",
+        organization_id=org_id, mode="everyone", subjects=[], cause=FORGOT_WITH_SERVER,
+    )
+
+
 async def scrub_member_rules(db: Any, org_id: str, email: str) -> int:
     """Take a purged member's address off each rule of *org_id* (ACC-1 fix round 1).
 

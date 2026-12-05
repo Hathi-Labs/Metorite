@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "./api";
-import { GRANT_CHANGED, GRANT_CHANGED_CODE } from "./connections";
+import { GRANT_REFUSED, GRANT_CHANGED_CODE } from "./connections";
 
 function stub(status: number, body: unknown) {
   const fn = vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -26,7 +26,7 @@ describe("getConnections", () => {
     await expect(api.getConnections()).rejects.toMatchObject({
       status: 403,
       code: GRANT_CHANGED_CODE,
-      message: GRANT_CHANGED,
+      message: GRANT_REFUSED,
     });
   });
 });

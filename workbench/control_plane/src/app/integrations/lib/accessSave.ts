@@ -49,7 +49,8 @@ export type SaveOutcome =
 /**
  * Save `rule` over `seen`, the rule that the screen shows as stored. It throws
  * for a read or a write that fails, and a failed read writes nothing. A 403
- * of either throws `api.grantChanged()`.
+ * of a permission check, on the read or on the PUT, throws
+ * `api.grantChanged()` (`api.isGrantChange` is true for it).
  */
 export async function saveAccessRule(seen: AccessItem, rule: RuleBody): Promise<SaveOutcome> {
   // Task 5189: a 403 here throws the permission refusal, and writes nothing.

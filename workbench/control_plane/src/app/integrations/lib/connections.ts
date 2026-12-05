@@ -631,9 +631,21 @@ export interface ConfirmCopy {
 export const RULE_GOES_TOO =
   "This also deletes its rule of who can use it. A new server with this name starts open to everyone.";
 
-export function disconnectCopy(row: Connection, opts: { ruled?: boolean } = {}): ConfirmCopy {
+/** Task 5189: the line when the console cannot read the rules (no right, flag off, unreadable). */
+export const RULE_MAY_GO =
+  "If a rule limits who can use it, that rule is deleted too. A new server with this name starts open to everyone.";
+
+/**
+ * What the console knows of the rule of a server (task 5189). `ruled`: a rule
+ * that is not Everyone. `none`: the rules are read and hold none for it.
+ * `unknown`: the rules are not readable here, but the remove still deletes one.
+ */
+export type RuleKnown = "ruled" | "none" | "unknown";
+
+export function disconnectCopy(row: Connection, opts: { rule?: RuleKnown } = {}): ConfirmCopy {
   // Task 5189: the remove of an MCP server deletes its access rule too.
-  const rule = row.kind === "mcp" && opts.ruled ? ` ${RULE_GOES_TOO}` : "";
+  const line = opts.rule === "ruled" ? RULE_GOES_TOO : opts.rule === "unknown" ? RULE_MAY_GO : "";
+  const rule = row.kind === "mcp" && line ? ` ${line}` : "";
   // LNK-4: a local connector ends its link. The machine must pair again.
   if (row.kind === "mcp" && row.detail?.transport === "link") {
     return {
@@ -962,6 +974,13 @@ export function mcpBody(f: McpForm): Record<string, unknown> {
  * each control shows what the member can do now.
  */
 export const GRANT_CHANGED = "You no longer have permission to do this. The page now shows what you can do.";
+
+/**
+ * The words that every permission refusal carries (task 5189). A path that
+ * does not read the access again shows only these, so it makes no promise.
+ * A path that reads it again shows `GRANT_CHANGED` (`useGrantRefusal`).
+ */
+export const GRANT_REFUSED = "You no longer have permission to do this.";
 
 /** The code that a permission refusal gets in the console (task 5189). */
 export const GRANT_CHANGED_CODE = "grant_changed";

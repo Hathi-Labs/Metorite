@@ -14,7 +14,9 @@
 > 🔨 **INT-WALK-4 is BUILT** (2026-12-05, task 5189). A 403 of a permission
 > check reads as plain words, and the console then reads the member's access
 > again. The remove of an MCP server deletes its access rule in the same
-> transaction, and the remove confirm says so (§3.9 fact 2). No flag.
+> transaction, and the admin audit log records it. The remove confirm says so,
+> or says that a rule may go when the member cannot read the rules (§3.9
+> fact 2). No flag.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
 > 🔨 **LNK-3a is BUILT** (2026-12-01, task 3660, repair round 1 on

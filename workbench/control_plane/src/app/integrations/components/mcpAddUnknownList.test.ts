@@ -17,7 +17,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mcpCatalog } from "@/lib/connectors";
 
 import * as api from "../lib/api";
-import { mcpName } from "../lib/connections";
+import { GRANT_CHANGED, mcpName } from "../lib/connections";
 import { NAMES_UNKNOWN } from "../lib/honest";
 import { row } from "../lib/testRows";
 import AddMcpModal, { McpFormFields, ReplaceServerNotice } from "./AddMcpModal";
@@ -28,6 +28,7 @@ const hooks = vi.hoisted(() => ({
   at: 0,
   dirty: false,
   effects: [] as Array<() => void>,
+  refreshes: 0,
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -69,6 +70,14 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/components/ViewModeProvider", () => ({ useViewMode: () => ({ isMobile: false }) }));
+vi.mock("@/components/AccessProvider", () => ({
+  useAccess: () => ({
+    access: { email: "a@x.test" },
+    refresh: async () => {
+      hooks.refreshes++;
+    },
+  }),
+}));
 
 function render<P>(component: (props: P) => unknown, props: P): ReactElement {
   for (let pass = 0; pass < 10; pass++) {
@@ -138,8 +147,19 @@ function takenGateway(): Array<Record<string, unknown>> {
   return bodies;
 }
 
+/** A gateway that refuses each add with the 403 of a permission check (task 5189). */
+function refusingGateway(): number[] {
+  const adds: number[] = [];
+  vi.stubGlobal("fetch", async () => {
+    adds.push(1);
+    return Response.json({ detail: "Forbidden: missing permission(s) ['integrations:manage']." }, { status: 403 });
+  });
+  return adds;
+}
+
 beforeEach(() => {
   hooks.cells = [];
+  hooks.refreshes = 0;
   vi.unstubAllGlobals();
 });
 
@@ -191,6 +211,13 @@ describe("AddMcpModal", () => {
     });
     // The Replace stays off until the member ticks the ask.
     expect(button(after, ["Replace server"])?.disabled).toBe(true);
+  });
+
+  it("after a grant changed, says so and reads the access again", async () => {
+    refusingGateway();
+    await button(fill([]), ["Add server"])!.onClick!();
+    expect(text(render(AddMcpModal, props([])))).toContain(GRANT_CHANGED);
+    expect(hooks.refreshes).toBe(1);
   });
 });
 
@@ -249,5 +276,13 @@ describe("McpConnectPanel", () => {
       agreed: false,
     });
     expect(button(drawn, ["Replace and connect"])?.disabled).toBe(true);
+  });
+
+  it("after a grant changed, says so and reads the access again", async () => {
+    refusingGateway();
+    form(withToken([])).onSubmit();
+    await settle();
+    expect(form(render(McpConnectPanel, props([]))).error).toBe(GRANT_CHANGED);
+    expect(hooks.refreshes).toBe(1);
   });
 });

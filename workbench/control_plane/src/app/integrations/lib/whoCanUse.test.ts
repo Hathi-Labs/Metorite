@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { getAccessGroups, getAccessPeople, getIntegrationAccess, setIntegrationAccess } from "./api";
-import { GRANT_CHANGED, GRANT_CHANGED_CODE } from "./connections";
+import { GRANT_REFUSED, GRANT_CHANGED_CODE } from "./connections";
 import { row } from "./testRows";
 import {
   LOAD_FAILED,
@@ -352,7 +352,7 @@ describe("the calls", () => {
   it("gives a 403 of a permission check plain words (task 5189)", async () => {
     reply(403, { detail: "Forbidden: missing permission 'integrations:manage'." });
     await expect(setIntegrationAccess("mcp-tally", ruleBody("admins", [], []))).rejects.toMatchObject({
-      message: GRANT_CHANGED,
+      message: GRANT_REFUSED,
       code: GRANT_CHANGED_CODE,
       status: 403,
     });

@@ -16,7 +16,15 @@ import { clearAll, put } from "@/lib/dataCache";
 
 import { ACCESS_KEY } from "../lib/accessSave";
 import * as api from "../lib/api";
-import { GRANT_CHANGED, GRANT_CHANGED_CODE, RULE_GOES_TOO, disconnectCopy, isGrantRefusal } from "../lib/connections";
+import {
+  GRANT_CHANGED,
+  GRANT_CHANGED_CODE,
+  GRANT_REFUSED,
+  RULE_GOES_TOO,
+  RULE_MAY_GO,
+  disconnectCopy,
+  isGrantRefusal,
+} from "../lib/connections";
 import { row } from "../lib/testRows";
 import type { AccessItem, AccessList } from "../lib/whoCanUse";
 import ConnectionList from "./ConnectionList";
@@ -205,9 +213,11 @@ describe("a 403 of a permission check reads as plain words", () => {
   it("gives Disconnect and Test the words and the code", async () => {
     refusingGateway();
     for (const call of [() => api.disconnect(MCP.id), () => api.testMcp("tally")]) {
-      await expect(call()).rejects.toMatchObject({ status: 403, code: GRANT_CHANGED_CODE, message: GRANT_CHANGED });
+      // The client makes no promise. Only a path that reads the access again does.
+      await expect(call()).rejects.toMatchObject({ status: 403, code: GRANT_CHANGED_CODE, message: GRANT_REFUSED });
     }
-    expect(GRANT_CHANGED).not.toMatch(/Forbidden|permission\(s\)|403/);
+    for (const words of [GRANT_CHANGED, GRANT_REFUSED]) expect(words).not.toMatch(/Forbidden|permission\(s\)|403/);
+    expect(GRANT_REFUSED).not.toContain("now shows");
   });
 });
 
@@ -238,6 +248,19 @@ describe("Disconnect and Test after a grant changed", () => {
   });
 });
 
+describe("the switches and the description after a grant changed", () => {
+  type Panel = { onSwitches: (p: object) => Promise<void>; onDescription: (t: string) => Promise<void> };
+
+  it("say the plain words and read the access again", async () => {
+    refusingGateway();
+    const sheet = openRow() as unknown as Panel;
+    await sheet.onSwitches({ always_confirm: true, read_only_key: false });
+    await sheet.onDescription("Docs.");
+    expect(hooks.toasts.map((t) => t.title)).toEqual([GRANT_CHANGED, GRANT_CHANGED]);
+    expect(hooks.refreshes).toBe(2);
+  });
+});
+
 describe("a save of Who can use after a grant changed", () => {
   it("the editor hands the words to the view, and writes nothing", async () => {
     const sent = refusingGateway();
@@ -253,7 +276,7 @@ describe("a save of Who can use after a grant changed", () => {
     ofType<WhoCanUseBodyProps>(render(WhoCanUseDialog, props), WhoCanUseBody).onMode("admins");
     await (ofType<WhoCanUseBodyProps>(render(WhoCanUseDialog, props), WhoCanUseBody).onSave as () => Promise<void>)();
     expect(sent).toEqual(["GET /api/admin/integration-access"]);
-    expect(denied).toEqual([GRANT_CHANGED]);
+    expect(denied).toEqual([GRANT_REFUSED]);
     expect(ofType<WhoCanUseBodyProps>(render(WhoCanUseDialog, props), WhoCanUseBody).saving).toBe(false);
   });
 
@@ -262,7 +285,7 @@ describe("a save of Who can use after a grant changed", () => {
     const extra = ofType<{ rowExtra: (r: unknown) => ReactElement }>(view(), ConnectionList).rowExtra(MCP);
     ofType<{ onOpen: () => void }>(extra, WhoCanUseRow).onOpen();
     const dialog = ofType<{ onDenied: (text: string, err: unknown) => void }>(view(), WhoCanUseDialog);
-    dialog.onDenied(GRANT_CHANGED, api.grantChanged());
+    dialog.onDenied(GRANT_REFUSED, api.grantChanged());
     expect(find(view(), (el) => el.type === WhoCanUseDialog)).toBeNull();
     expect(hooks.toasts).toEqual([expect.objectContaining({ variant: "error", title: GRANT_CHANGED })]);
     expect(hooks.refreshes).toBe(1);
@@ -276,8 +299,14 @@ describe("the remove confirm of an MCP server names its rule", () => {
     expect(removeConfirm(view())!.body).toBe(`Agents stop using it. ${RULE_GOES_TOO}`);
   });
 
-  it("says nothing of a rule when the server has none, or the rules are off", () => {
-    for (const rules of [null, { services: [item()], readable: true }]) {
+  it("says nothing of a rule when the rules are read and hold none for it", () => {
+    const none: AccessList[] = [
+      { services: [item()], readable: true },
+      { services: [], readable: true },
+      // A stored value that cannot be read stays on the server: nothing to say.
+      { services: [item({ mode: "admins", readable: false })], readable: false },
+    ];
+    for (const rules of none) {
       hooks.cells = [];
       hooks.rules = rules;
       openRow().onDisconnect();
@@ -285,9 +314,27 @@ describe("the remove confirm of an MCP server names its rule", () => {
     }
   });
 
+  it("says a rule may go when this member cannot read the rules, or its rule is unreadable", () => {
+    // null: no admin:access:manage (403), or an org off INTEGRATION_ACCESS_ORGS (404).
+    const unknown: Array<AccessList | null | undefined> = [
+      null,
+      undefined,
+      { services: [item({ mode: "admins", readable: false })], readable: true },
+    ];
+    for (const rules of unknown) {
+      hooks.cells = [];
+      hooks.rules = rules;
+      openRow().onDisconnect();
+      expect(removeConfirm(view())!.body).toBe(`Agents stop using it. ${RULE_MAY_GO}`);
+    }
+  });
+
   it("names the rule of a local connector too, and never of another kind", () => {
     const link = { ...MCP, detail: { name: "tally", transport: "link" } };
-    expect(disconnectCopy(link, { ruled: true }).body).toContain(RULE_GOES_TOO);
-    expect(disconnectCopy(row(), { ruled: true }).body).not.toContain(RULE_GOES_TOO);
+    expect(disconnectCopy(link, { rule: "ruled" }).body).toContain(RULE_GOES_TOO);
+    expect(disconnectCopy(link, { rule: "unknown" }).body).toContain(RULE_MAY_GO);
+    for (const rule of ["ruled", "unknown"] as const) {
+      expect(disconnectCopy(row(), { rule }).body).not.toMatch(/rule/);
+    }
   });
 });

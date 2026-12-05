@@ -1094,7 +1094,7 @@ def _drop_server(ns: Any, name: str) -> None:
                   {"p": f"mcp:{name}"})
 
 
-async def test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own(ns) -> None:
+async def test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own(ns, flag_on) -> None:
     """INT-WALK-4 (task 5189). The rule is keyed by the server name. A rule
     that outlived its server would bind a new server of the same name, and
     no admin would see why. So ``mcp.remove`` deletes it in the same
@@ -1120,7 +1120,12 @@ async def test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own(ns) 
         assert not (await _resolve(ns, MEMBER_B, ns.b)).has(_use(service))
 
         async with tenant_engine_scope(ns.dsn):
-            assert await mcp.remove(ns.a, name) is True
+            assert await mcp.remove(ns.a, name, actor=_email("admin")) is True
+        # The audit line of the deleted rule: the PUT's action, the remover, org A.
+        assert [(a[0], a[1], a[2], a[3]) for a in flag_on] == [
+            (_email("admin"), "org.integration_access_set", f"integration:{service}",
+             {"organization_id": ns.a, "mode": "everyone", "subjects": [],
+              "cause": "mcp_server_removed"})]
         after = _stored(ns, ns.a)
         assert after["integration_access"] == {"mcp-x": {"subjects": []}}, after
         assert after["theme"] == {"accent": "x"}, "the remove changed another setting"
@@ -1135,5 +1140,6 @@ async def test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own(ns) 
         async with tenant_engine_scope(ns.dsn):
             assert await mcp.remove(ns.a, name) is True
         assert _stored(ns, ns.a) == after
+        assert len(flag_on) == 1, "a remove with no rule records no audit line"
     finally:
         _drop_server(ns, name)

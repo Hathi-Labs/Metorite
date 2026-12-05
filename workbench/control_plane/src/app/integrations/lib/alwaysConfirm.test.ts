@@ -24,7 +24,7 @@ import {
   ALWAYS_CONFIRM_LABEL,
   connectDialogCopy,
   EMPTY_MCP_FORM,
-  GRANT_CHANGED,
+  GRANT_REFUSED,
   detailRows,
   heldSwitches,
   mcpActsThroughOAuth,
@@ -519,7 +519,7 @@ describe("setMcpSwitches", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Forbidden" }), { status: 403 })));
     await expect(api.setMcpSwitches("x", { always_confirm: true, read_only_key: false })).rejects.toMatchObject({
       status: 403,
-      message: GRANT_CHANGED,
+      message: GRANT_REFUSED,
     });
   });
 });

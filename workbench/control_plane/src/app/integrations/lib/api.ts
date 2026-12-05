@@ -15,8 +15,8 @@ import {
   type SalesforceStatus,
 } from "./apiConnect";
 import {
-  GRANT_CHANGED,
   GRANT_CHANGED_CODE,
+  GRANT_REFUSED,
   isGrantRefusal,
   parseMcpOAuthClient,
   refusalText,
@@ -54,9 +54,13 @@ export class IntegrationsError extends Error {
   }
 }
 
-/** Task 5189: the refusal of a grant that changed while the page was open. */
+/**
+ * Task 5189: the refusal of a grant that changed while the page was open. Its
+ * words make no promise. A caller that reads the access again shows
+ * `GRANT_CHANGED` instead (`useGrantRefusal`).
+ */
 export function grantChanged(): IntegrationsError {
-  return new IntegrationsError(GRANT_CHANGED, 403, GRANT_CHANGED_CODE);
+  return new IntegrationsError(GRANT_REFUSED, 403, GRANT_CHANGED_CODE);
 }
 
 /** True when `err` is a permission refusal. The caller then reads the access again. */
