@@ -68,7 +68,7 @@ describe("StudioActivity", () => {
   it("draws a run line: the sentence, the Running chip, the start time, and no link", () => {
     const [r] = parseRuns({ runs: [RUN], next: null })!.entries;
     const html = renderToStaticMarkup(createElement(RunLine, { run: r }));
-    expect(html).toContain("Workflow Notify ran when the record changed");
+    expect(html).toContain("Workflow “Notify” ran when the record changed");
     expect(html).toContain('data-flow-chip="running"');
     expect(html).toContain("Running");
     expect(html).toContain('<time dateTime="2026-11-15T10:00:05Z"');

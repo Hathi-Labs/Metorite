@@ -154,12 +154,12 @@ describe("parseRuns (STU-D22c-2)", () => {
   });
   it("words a run of a change: Workflow <name> ran when the record changed", () => {
     const [e] = parseRuns({ runs: [run()], next: null })!.entries;
-    expect(e.sentence).toBe("Workflow Notify the owner ran when the record changed");
+    expect(e.sentence).toBe("Workflow “Notify the owner” ran when the record changed");
     expect(e).toMatchObject({ state: "ok", stateWord: "Done", at: "2026-11-15T10:06:00Z", trigger: "updated" });
   });
   it("words a breach run with a sentence of its own, and never as a change", () => {
     const [e] = parseRuns({ runs: [run({ trigger: "breach" })], next: null })!.entries;
-    expect(e.sentence).toBe("Workflow Notify the owner ran when a due time of the record passed");
+    expect(e.sentence).toBe("Workflow “Notify the owner” ran when a due time of the record passed");
     expect(e.sentence).not.toContain("changed");
   });
   it("words each trigger of the door, and an unknown trigger as other", () => {
@@ -168,7 +168,7 @@ describe("parseRuns (STU-D22c-2)", () => {
     }
     const [odd] = parseRuns({ runs: [run({ trigger: "toString" })], next: null })!.entries;
     expect(odd.trigger).toBe("other");
-    expect(odd.sentence).toBe("Workflow Notify the owner ran for this record");
+    expect(odd.sentence).toBe("Workflow “Notify the owner” ran for this record");
   });
   it("shows Running for a run with no finish, and maps each status through the flow states", () => {
     const [live] = parseRuns({ runs: [run({ status: "running", finished_at: null })], next: null })!.entries;

@@ -228,7 +228,7 @@ export interface RunEntry {
   workflowName: string;
   /** The trigger word of the door. An unknown word reads as `other`. */
   trigger: string;
-  /** "Workflow <name> ran when the record changed". */
+  /** "Workflow “<name>” ran when the record changed". The quotes set the name apart from the words. */
   sentence: string;
   /** The state of the run, for the chip. A run with no finish that runs now is `running`. */
   state: FlowState;
@@ -246,11 +246,11 @@ export interface RunPage {
   next: string | null;
 }
 
-/** The sentence of a run. The name is cut at `MAX_NAME_CHARS`. */
+/** The sentence of a run. The name is cut at `MAX_NAME_CHARS`, and quotes set it apart. */
 export function runSentence(name: string, trigger: string): string {
   const words = Object.hasOwn(TRIGGER_WORDS, trigger) ? TRIGGER_WORDS[trigger] : TRIGGER_WORDS.other;
   const cut = name.length > MAX_NAME_CHARS ? `${name.slice(0, MAX_NAME_CHARS - 1).trimEnd()}…` : name;
-  return cut ? `Workflow ${cut} ${words}` : `A workflow ${words}`;
+  return cut ? `Workflow “${cut}” ${words}` : `A workflow ${words}`;
 }
 
 /**
