@@ -128,3 +128,222 @@ def member_of(engine, role: str):
     finally:
         with engine.begin() as c:
             c.execute(text(f'REVOKE "{role}" FROM CURRENT_USER'))
+
+
+# ── A replay of migration text, as the owner of each function it replaces ────
+#
+# AROH-1i 2c-e (task 5226). Migration 550 gives the cross-tenant lookups to
+# ``acb_definer``. Cloud SQL's ``postgres`` holds that role WITH INHERIT FALSE,
+# SET TRUE, so it is not the owner of the lookups. An old file that a test runs
+# again does ``CREATE OR REPLACE FUNCTION`` and ``COMMENT ON FUNCTION`` on them,
+# and PG16 refuses: "must be owner of function". A superuser never sees this.
+#
+# ``replay_as_owners`` runs only those statements under ``SET ROLE <owner>``.
+# The rest of the file (tables, policies, grants) still runs as the login, which
+# owns them. The membership options of the login do not change.
+
+#: The statements on a function that need its owner.
+_OWNED_STATEMENT = re.compile(
+    r"(?P<kind>CREATE\s+OR\s+REPLACE\s+FUNCTION|COMMENT\s+ON\s+FUNCTION|ALTER\s+FUNCTION"
+    # GRANT and REVOKE too (task 5247): run as the login, which holds X* from
+    # the owner, a GRANT adds a second grantor and the ACL no longer matches.
+    r"|(?:GRANT|REVOKE)\s+(?:GRANT\s+OPTION\s+FOR\s+)?[\w\s,]+?\s+ON\s+FUNCTION)"
+    r"\s+(?:\"?(?P<schema>\w+)\"?\s*\.\s*)?\"?(?P<name>\w+)\"?\s*\(",
+    re.IGNORECASE)
+_SET_ROLE = re.compile(r"SET\s+(?P<local>LOCAL\s+)?(?:SESSION\s+)?ROLE\s+(?!NONE\b)",
+                       re.IGNORECASE)
+_RESET_ROLE = re.compile(r"(?:RESET\s+ROLE|SET\s+(?:LOCAL\s+|SESSION\s+)?ROLE\s+NONE)\b",
+                         re.IGNORECASE)
+_TX_END = re.compile(r"(?:COMMIT|ROLLBACK|END|ABORT)\b", re.IGNORECASE)
+_DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$")
+
+
+def split_statements(sql: str) -> list[tuple[int, int]]:
+    """The ``(start, end)`` span of each top-level statement of *sql*. A span
+    ends after its ``;``. Comments, quoted text and dollar-quoted bodies do not
+    split a statement."""
+    spans: list[tuple[int, int]] = []
+    i, start, n = 0, 0, len(sql)
+    while i < n:
+        if sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j + 1
+        elif sql.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if sql.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif sql.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+        elif sql[i] in "'\"":
+            quote = sql[i]
+            backslash = quote == "'" and i > 0 and sql[i - 1] in "eE" and (
+                i < 2 or not (sql[i - 2].isalnum() or sql[i - 2] == "_"))
+            i += 1
+            while i < n:
+                if (backslash and sql[i] == "\\") or sql.startswith(quote * 2, i):
+                    i += 2  # an escaped character, or a doubled quote
+                elif sql[i] == quote:
+                    i += 1
+                    break
+                else:
+                    i += 1
+        elif sql[i] == "$" and (m := _DOLLAR.match(sql, i)) and not (
+                i > 0 and (sql[i - 1].isalnum() or sql[i - 1] == "_")):
+            j = sql.find(m.group(0), m.end())
+            i = n if j < 0 else j + len(m.group(0))
+        elif sql[i] == ";":
+            spans.append((start, i + 1))
+            i += 1
+            start = i
+        else:
+            i += 1
+    if sql[start:].strip():
+        spans.append((start, n))
+    return spans
+
+
+def _head(sql: str, start: int, end: int) -> int:
+    """The index of the first word of the statement in ``sql[start:end]``,
+    after white space and comments."""
+    i = start
+    while i < end:
+        if sql[i].isspace():
+            i += 1
+        elif sql.startswith("--", i):
+            j = sql.find("\n", i, end)
+            i = end if j < 0 else j + 1
+        elif sql.startswith("/*", i):
+            j = sql.find("*/", i + 2, end)
+            i = end if j < 0 else j + 2
+        else:
+            break
+    return i
+
+
+def _owners(conn, names: set[str]) -> dict[tuple[str, str], tuple[str, bool]]:
+    """For each ``(schema, function name)`` in *names* that the login may not
+    change as itself, but may SET ROLE to its owner: the owner, and whether
+    that owner may CREATE in the schema. A function that the login owns, or
+    whose owner it inherits, is left out, so a superuser gets an empty map."""
+    if not names:
+        return {}
+    rows = conn.execute(text(
+        "SELECT n.nspname, p.proname, r.rolname, "
+        "       has_schema_privilege(p.proowner, p.pronamespace, 'CREATE') AS can_create, "
+        "       pg_has_role(current_user, p.proowner, 'SET') AS can_set "
+        "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "JOIN pg_roles r ON r.oid = p.proowner "
+        "WHERE p.proname = ANY(:names) "
+        "  AND NOT pg_has_role(current_user, p.proowner, 'USAGE')"),
+        {"names": sorted(names)}).all()
+    found: dict[tuple[str, str], tuple[str, bool]] = {}
+    for schema, name, owner, can_create, can_set in rows:
+        if not can_set:
+            continue  # the statement fails as it would without this helper
+        prior = found.setdefault((schema, name), (owner, bool(can_create)))
+        assert prior[0] == owner, (
+            f"{schema}.{name} has overloads with two owners: {prior[0]} and {owner}")
+    return found
+
+
+def as_owners(conn, sql: str) -> str:
+    """*sql* with each ``CREATE OR REPLACE FUNCTION``, ``COMMENT ON FUNCTION``
+    and ``ALTER FUNCTION`` on a function that the login of *conn* does not
+    own put between ``SET ROLE <owner>`` and ``RESET ROLE``. When the owner
+    may not CREATE in the schema, a ``GRANT CREATE`` comes before and a
+    ``REVOKE CREATE`` after, as migration 550 does. A statement that the text
+    already runs under its own ``SET ROLE`` is not changed. On a superuser
+    session, or when the login owns each function, the text is returned
+    unchanged."""
+    spans = split_statements(sql)
+    targets: dict[int, tuple[str, str, bool]] = {}
+    for start, end in spans:
+        h = _head(sql, start, end)
+        m = _OWNED_STATEMENT.match(sql, h, end)
+        if m:
+            targets[h] = ((m.group("schema") or "public").lower(), m.group("name").lower(),
+                          m.group("kind").upper().startswith("CREATE"))
+    owners = _owners(conn, {name for _, name, _ in targets.values()})
+    if not owners:
+        return sql
+    out: list[str] = []
+    cursor, role, local = 0, False, False
+    for start, end in spans:
+        h = _head(sql, start, end)
+        if m := _SET_ROLE.match(sql, h, end):
+            role, local = True, bool(m.group("local"))
+        elif _RESET_ROLE.match(sql, h, end) or (local and _TX_END.match(sql, h, end)):
+            role = local = False
+        target = targets.get(h)
+        hit = owners.get(target[:2]) if target else None
+        if role or hit is None:
+            continue
+        schema, (owner, can_create) = target[0], hit
+        grant = target[2] and not can_create
+        before = (f'GRANT CREATE ON SCHEMA "{schema}" TO "{owner}";\n' if grant else ""
+                  ) + f'SET ROLE "{owner}";\n'
+        after = ("" if sql[start:end].rstrip().endswith(";") else ";") + "\nRESET ROLE;" + (
+            f'\nREVOKE CREATE ON SCHEMA "{schema}" FROM "{owner}";' if grant else "")
+        out += [sql[cursor:h], before, sql[h:end], after]
+        cursor = end
+    out.append(sql[cursor:])
+    return "".join(out)
+
+
+_LOGIN_GRANTS = """
+SELECT p.oid::regprocedure::text,
+       CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(g.rolname) END,
+       a.privilege_type, a.is_grantable, quote_ident(o.rolname)
+  FROM pg_proc p
+ CROSS JOIN LATERAL aclexplode(p.proacl) a
+  LEFT JOIN pg_roles g ON g.oid = a.grantee
+  JOIN pg_roles o ON o.oid = p.proowner
+ WHERE a.grantor = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+   AND p.proowner <> a.grantor
+   AND NOT pg_has_role(current_user, p.proowner, 'USAGE')
+"""
+
+
+def _login_grants(cur) -> set[tuple[str, str, str, bool, str]]:
+    """The grants on functions of an owner that the login does not inherit,
+    where the login is the grantor:
+    ``(regprocedure, grantee, privilege, grantable, owner)``."""
+    cur.execute(_LOGIN_GRANTS)
+    return {tuple(row) for row in cur.fetchall()}
+
+
+def replay_as_owners(conn, sql: str) -> None:
+    """Run migration text *sql* on the DBAPI cursor of the SQLAlchemy
+    connection *conn*, through :func:`as_owners`. It runs inside the open
+    transaction of *conn*, with no parameters (so a ``%`` needs no escape).
+
+    If the text fails, PG rolls back the ``SET ROLE`` and the ``GRANT CREATE``
+    with the transaction. The helper still rolls back and sends ``RESET ROLE``
+    before it raises again, so the pooled connection never keeps the owner."""
+    body = as_owners(conn, sql)
+    raw = conn.connection.dbapi_connection
+    try:
+        with raw.cursor() as cur:
+            before = _login_grants(cur)
+            cur.execute(body)
+            # A GRANT that the text builds at run time (EXECUTE format(...) in
+            # a DO block) is no top-level statement, so it ran as the login
+            # and made the login a second grantor (task 5247, migration 236).
+            # A fresh ladder runs that GRANT as the owner, so the owner makes
+            # each such new grant again, and the login takes its copy back.
+            for proc, grantee, privilege, grantable, owner in sorted(
+                    _login_grants(cur) - before):
+                option = " WITH GRANT OPTION" if grantable else ""
+                cur.execute(f"SET ROLE {owner}")
+                cur.execute(f"GRANT {privilege} ON FUNCTION {proc} TO {grantee}{option}")
+                cur.execute("RESET ROLE")
+                cur.execute(f"REVOKE {privilege} ON FUNCTION {proc} FROM {grantee}")
+    except Exception:
+        raw.rollback()
+        with raw.cursor() as cur:
+            cur.execute("RESET ROLE")
+        raw.commit()
+        raise
