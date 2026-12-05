@@ -523,9 +523,12 @@ export function newerDraft(
   b: { id: string; receivedAt: string | null },
 ): boolean {
   // A draft with no date (DIG-3) parses to NaN, so it is the oldest.
-  const ta = Date.parse(a.receivedAt ?? "");
-  const tb = Date.parse(b.receivedAt ?? "");
-  if (ta !== tb) return (Number.isNaN(ta) ? -Infinity : ta) > (Number.isNaN(tb) ? -Infinity : tb);
+  // Map NaN first: NaN !== NaN, so two undated drafts must still reach the id.
+  const pa = Date.parse(a.receivedAt ?? "");
+  const pb = Date.parse(b.receivedAt ?? "");
+  const ta = Number.isNaN(pa) ? -Infinity : pa;
+  const tb = Number.isNaN(pb) ? -Infinity : pb;
+  if (ta !== tb) return ta > tb;
   return a.id.toLowerCase() > b.id.toLowerCase();
 }
 
