@@ -329,3 +329,59 @@ describe("the core kind of a relation target (REL-R4c-3, the shared table)", () 
     expect(coreKindOf(c.to, c.objects)).toBe(c.kind);
   });
 });
+
+/**
+ * D22b-1: the quick checks of a notes object, the twin of `studio_manifest._check_notes` and
+ * `_check_notes_actions`. Mutation: drop the `checkNotes` call, and each refusal case turns red.
+ */
+describe("a notes object (D22b-1)", () => {
+  const notes = () => ({
+    studio: 1, id: "desk", name: "Desk", purpose: "p",
+    objects: [
+      { name: "ticket", fields: [{ key: "title", type: "text" }] },
+      {
+        name: "comment", notes_of: "ticket", append_only: true as boolean,
+        fields: [
+          { key: "on", type: "relation", to: "ticket", hot: true, required: true } as Record<string, unknown>,
+          { key: "body", type: "longText", required: true },
+          { key: "author", type: "person", hot: true, fill: "author" },
+          { key: "at", type: "datetime", hot: true, fill: "created" },
+        ],
+      } as Record<string, unknown>,
+    ],
+    actions: [
+      { id: "lt", uses: "object:ticket.list" }, { id: "lc", uses: "object:comment.list" },
+      { id: "post", uses: "object:comment.create" },
+    ] as Record<string, unknown>[],
+  });
+  const errs = (m: unknown) => only(m, "error");
+
+  it("takes the one shape", () => {
+    expect(errs(notes())).toEqual([]);
+  });
+
+  it.each([
+    ["names no object", (m: ReturnType<typeof notes>) => { m.objects[1].notes_of = "visit"; }, "$.objects[1].notes_of"],
+    ["names itself", (m: ReturnType<typeof notes>) => { m.objects[1].notes_of = "comment"; }, "$.objects[1].notes_of"],
+    ["has access", (m: ReturnType<typeof notes>) => { m.objects[1].access = [{ role: "r", read: "all" }]; }, "$.objects[1].notes_of"],
+    ["has a parent with access", (m: ReturnType<typeof notes>) => { (m.objects[0] as Record<string, unknown>).access = [{ role: "r", read: "all" }]; }, "$.objects[1].notes_of"],
+    ["is not append-only", (m: ReturnType<typeof notes>) => { m.objects[1].append_only = false; }, "$.objects[1].append_only"],
+    ["has rules", (m: ReturnType<typeof notes>) => { m.objects[1].rules = [{ name: "u", kind: "unique", keys: ["body"] }]; }, "$.objects[1].rules"],
+    ["has a fifth field", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as unknown[]).push({ key: "mood", type: "text" }); }, "$.objects[1].fields"],
+    ["has an author with no fill", (m: ReturnType<typeof notes>) => { delete (m.objects[1].fields as Record<string, unknown>[])[2].fill; }, "$.objects[1].fields"],
+    ["has an on to another object", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[0].to = "comment"; }, "$.objects[1].fields"],
+    ["has a fill outside a notes object", (m: ReturnType<typeof notes>) => { (m.objects[0].fields as unknown[]).push({ key: "by", type: "person", fill: "author" }); }, "$.objects[0].fields[1].fill"],
+    ["has an update action", (m: ReturnType<typeof notes>) => { m.actions.push({ id: "e", uses: "object:comment.update" }); }, "$.actions[3].uses"],
+    ["has a delete action", (m: ReturnType<typeof notes>) => { m.actions.push({ id: "d", uses: "object:comment.delete" }); }, "$.actions[3].uses"],
+    ["has an author that is required", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[2].required = true; }, "$.objects[1].fields[2].required"],
+    ["has an author that is a list", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[2].many = true; }, "$.objects[1].fields[2].many"],
+    ["has a fill on the body", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[1].fill = "author"; }, "$.objects[1].fields[1].fill"],
+    ["has a fill on on", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[0].fill = "created"; }, "$.objects[1].fields[0].fill"],
+    ["has a fill of the other type", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[3].fill = "author"; }, "$.objects[1].fields[3].fill"],
+    ["has a set of a filled field", (m: ReturnType<typeof notes>) => { m.actions.push({ id: "p2", uses: "object:comment.create", set: { at: "x" } }); }, "$.actions[3].set.at"],
+  ])("refuses a notes object that %s", (_name, change, path) => {
+    const m = notes();
+    change(m);
+    expect(errs(m)).toContain(path);
+  });
+});

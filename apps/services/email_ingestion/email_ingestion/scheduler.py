@@ -61,6 +61,7 @@ from email_ingestion import (
     import_window,
     mail_invites,
     storage,
+    window_policy,
 )
 from email_ingestion.auth_failure import AUTH_WAIT_LOG_ROWS, auth_wait_left
 from email_ingestion.persist import upsert_message
@@ -398,7 +399,7 @@ _ACCOUNT_ROW = text(
     """SELECT id, provider, credentials_encrypted, last_history_id,
               sync_interval_secs, initial_sync_done,
               import_since, import_reached_at, import_count,
-              import_phase, stored_bytes,
+              import_phase, stored_bytes, window_chosen_at,
               last_synced_at, created_at,
               clock_timestamp() AS db_now
        FROM email_accounts
@@ -1808,7 +1809,8 @@ async def _sync_cycle(
     (Process past emails, Clean older mail). Every sync passes a floor to the
     provider, deep or shallow (WS-17 EM-T6a, ``import_window.sync_floor``).
     With no ``since``, the floor is ``import_since``, the range that the member
-    chose. The ceiling of 180 days binds every floor (D-EM-10).
+    chose. ``window_policy.window_max_days(row)`` bounds every floor: 180
+    days, or the chosen window of the mailbox (D-EM-54, WS-17 HIST-1).
     """
     org = organization_id or current_tenant()
     if not org:
@@ -1909,9 +1911,15 @@ async def _sync_cycle(
 
         # The floor binds EVERY sync, deep or shallow (EM-T6a items 3 and 4).
         # An explicit ``since`` is a member act. Without one, the range that
-        # the member chose binds. The ceiling of 180 days binds both.
+        # the member chose binds. ``window_policy`` is the one owner of
+        # ``max_days``, so a member act never reaches past the window of its
+        # mailbox (WS-17 HIST-1, §14.4.5 item 1). A mailbox with no chosen
+        # window keeps 180 days. The IMAP import reads the same value.
+        max_days = window_policy.window_max_days(row)
+        provider.window_max_days = max_days
         floor = import_window.sync_floor(
-            since=since, import_since=getattr(row, "import_since", None))
+            since=since, import_since=getattr(row, "import_since", None),
+            max_days=max_days)
 
         # The first import, or the deep sync of a member act, runs in batches
         # newest first, and only the first import writes progress (EM-T6b

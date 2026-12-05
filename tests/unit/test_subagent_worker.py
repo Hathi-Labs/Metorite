@@ -294,17 +294,22 @@ def test_a_spawn_child_takes_the_key_of_its_own_pack_tools() -> None:
 
     WS-STU F10b-3 (a deliberate change of this pin): the mark of a viewer
     turn of the parent drops too. Mutation: drop ``_APP_VIEWER_KEY`` from
+    ``_without_pack_keys`` -> red.
+
+    WS-STU I10c-1 (a deliberate change of this pin): the skills to reconnect
+    of the parent drop too. Mutation: drop ``SKILL_RECONNECT_KEY`` from
     ``_without_pack_keys`` -> red."""
     from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
     from orchestrator import executor
     from orchestrator._tool_injection import (
         _APP_RECORDS_KEY,
         _APP_VIEWER_KEY,
+        SKILL_RECONNECT_KEY,
         SKILL_RUN_NOTES_KEY,
     )
 
     dropped = {PACK_RUN_KEY: None, PACKS_KEY: None, SKILL_RUN_NOTES_KEY: None,
-               _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None}
+               _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None, SKILL_RECONNECT_KEY: None}
     job = sc.Job(1, "Read.", (), "fast", packs=("crm-records",),
                  pack_tools=(counted("get_record", []),), pack_run="key-child")
     with artifact_context_scope():
@@ -317,7 +322,8 @@ def test_a_spawn_child_takes_the_key_of_its_own_pack_tools() -> None:
                                                          PACKS_KEY: None,
                                                          SKILL_RUN_NOTES_KEY: None,
                                                          _APP_RECORDS_KEY: None,
-                                                         _APP_VIEWER_KEY: None}
+                                                         _APP_VIEWER_KEY: None,
+                                                         SKILL_RECONNECT_KEY: None}
         assert executor._without_pack_keys("projects-assistant") == dropped
         assert executor._without_pack_keys() == dropped
     assert executor._job_pack_keys("worker", {sc.JOB_KEY: job}) == {PACK_RUN_KEY: "key-child"}
