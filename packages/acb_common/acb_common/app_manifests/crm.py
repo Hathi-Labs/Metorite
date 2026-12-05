@@ -429,6 +429,12 @@ CRM = App(
         # of the hosted page. S10 gives it its chat tool. The ceiling rises by one.
         Route("GET", "/crm/forms/{form_id}/preview", "", "A", planned="CRM-M10 S10",
               off_door=_DOOR_READ),
+        # CRM-FORMS S6 (task 4939): the codes, the links and the QR image of a
+        # form. S10 gives each its chat tool. The ceiling rises by two.
+        Route("GET", "/crm/forms/{form_id}/embed", "", "A", planned="CRM-M10 S10",
+              off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/{form_id}/qr.svg", "", "A", planned="CRM-M10 S10",
+              off_door=_DOOR_READ),
         # ── source-profile ──
         Route("GET", "/crm/source-profile", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
         # ── questions ──

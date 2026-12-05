@@ -21,6 +21,8 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   bad_origin: "A website address is not valid. Use an https:// address with no path and no *.",
   bad_redirect: "The web page after sending is not valid. Use an https:// address.",
   owner_not_member: "An owner is no longer a member. Pick another owner.",
+  forms_host_missing: "Forms have no public address yet. Ask your admin to set one.",
+  unknown_tag: "This form has no such source tag.",
 };
 
 export const FORM_GONE = "This form does not exist any more.";

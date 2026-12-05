@@ -1022,6 +1022,9 @@ flat 404 as a forged token. Its one reader is `gateway.public_door.door_allowed`
 and it reads the settings on each request, so a reload applies a change. The
 flip is owner-only, because it opens a surface with no sign-in to the internet.
 
+`GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
+binds no org.
+
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
 list and `API_CONNECTIONS_ORGS` hold the org. `*` lists every org, and the
