@@ -6,6 +6,14 @@ made. Cloud SQL's ``postgres`` is not a superuser. A new role already has the
 NO* defaults, so ``alter_role`` leaves those words out when the session is not
 a superuser, then reads ``pg_roles`` to prove the role is still bound by RLS.
 On a superuser session the statement runs exactly as written.
+
+Advisory (R7), AROH-1i 2c-g (task 5228): an R8 test that needs an act only a
+superuser has (SET ROLE to a role the login is not a member of, a SUSET
+parameter such as ``deadlock_timeout``, ending a superuser backend) takes the
+membership through :func:`member_of`, or skips by name when
+:func:`session_is_superuser` (or ``has_parameter_privilege`` for a
+parameter) is false. CI logs in as a superuser, so no CI test
+can fail on a new such act. The check is the census run on aroh-sql-test.
 """
 from __future__ import annotations
 

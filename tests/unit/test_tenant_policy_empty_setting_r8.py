@@ -35,7 +35,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
-from tests.unit._tenant_ladder import _rls_binds_owner, apply_ladder
+from tests.unit._tenant_ladder import (
+    _rls_binds_owner,
+    apply_ladder,
+    create_scratch_db,
+    owner_parity,
+)
 
 # ``promoted`` is used by name for pytest fixture injection: the import is
 # load-bearing even though it reads as unused.
@@ -144,6 +149,16 @@ class TestNoPolicyKeepsTheOldForm:
         """The production shape: generated/ phase 4 is not applied there."""
         eng = create_engine(_URL, future=True, poolclass=NullPool)
         try:
+            with eng.connect() as c:
+                can_create = c.execute(text(
+                    "SELECT has_schema_privilege(current_user, 'public', 'CREATE')"),
+                ).scalar_one()
+            if not can_create:
+                # On Cloud SQL the login owns the base, because it makes the
+                # shard databases. Only a local login that a test made bound,
+                # and that does not own the base, lands here.
+                pytest.skip("the login may not CREATE in public of the base "
+                            "database, so the ladder cannot run there")
             with eng.begin() as conn:
                 apply_ladder(conn)
             with eng.connect() as c:
@@ -169,7 +184,10 @@ def rls_bound_owner():
             c.execute(text(
                 f"CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER "
                 "NOBYPASSRLS CREATEDB CREATEROLE"))
-            c.execute(text(f'CREATE DATABASE "{database}" OWNER {role}'))
+            # PG16 gives the maker of a role ADMIN but no SET right. A login with
+            # no superuser needs SET to give the database to the role.
+            c.execute(text(f'GRANT "{role}" TO CURRENT_USER WITH SET TRUE'))
+            create_scratch_db(c, database, owner=role)
             # 550 makes acb_definer once for the server. When another owner
             # made it, this owner must be granted it (550's own message).
             if c.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'acb_definer'")).first():
@@ -201,6 +219,8 @@ def test_the_ladder_builds_as_an_owner_that_rls_binds(rls_bound_owner):
         with eng.begin() as conn:
             assert _rls_binds_owner(conn), "the precondition: RLS binds this owner"
             apply_ladder(conn)  # the auto path: one connection for each file
+            # No parity: this test reads as the bound owner and seeds nothing.
+            assert owner_parity(conn, drop=True) == 0
         with eng.connect() as conn:
             assert conn.execute(_OLD_FORM_LEFT).scalar_one() == 0
             assert conn.execute(text(
@@ -222,6 +242,9 @@ def test_a_superuser_keeps_the_one_connection_path():
     eng = create_engine(_URL, future=True, poolclass=NullPool)
     try:
         with eng.connect() as conn:
+            if _rls_binds_owner(conn):
+                pytest.skip("RLS binds this login (no superuser, no BYPASSRLS), "
+                            "so the one connection path does not apply to it")
             assert not _rls_binds_owner(conn)
     finally:
         eng.dispose()
