@@ -110,7 +110,10 @@ def _facts(path: Path) -> _Facts:
     # A file that also makes a database of its own (CREATE DATABASE) and builds
     # the schema in it is not covered by the template: that copy needs its own
     # owner_parity call (after mark_scratch).
-    own_db = builds and any(_CREATE_DB.search(t) for t in strings)
+    # create_scratch_db (from _tenant_ladder) is a CREATE DATABASE too.
+    scratch = ("create_scratch_db" in from_ladder and from_ladder["create_scratch_db"] in used) or any(
+        m in ladder_modules and a == "create_scratch_db" for m, a in attrs)
+    own_db = builds and (scratch or any(_CREATE_DB.search(t) for t in strings))
     covered = parity_call or (template and not own_db)
     reads = any(_POLICY_CATALOG.search(t) for t in strings)
     leaves_out = (any("r8_owner_parity" in t for t in strings)
@@ -131,9 +134,6 @@ def _scan() -> tuple[set[str], set[str]]:
 
 #: Frozen. May only shrink.
 _FROZEN = frozenset({
-    "test_agent_box_token_routes.py",
-    "test_agent_box_token_store.py",
-    "test_agent_connection_tokens.py",
     "test_app_user_upserts.py",
     "test_auth_sql_asyncpg.py",
     "test_background_ai_member.py",
@@ -141,22 +141,11 @@ _FROZEN = frozenset({
     "test_console_bootstrap.py",
     "test_crm_upsert_from_source.py",
     "test_dev_up_prod_r8.py",
-    "test_email_account_unique_per_tenant.py",
-    "test_email_auto_draft_defaults.py",
-    "test_email_from_nul_r8.py",
-    "test_email_import_floor.py",
-    "test_email_mailbox_identity.py",
-    "test_email_n_plus_one.py",
     "test_email_otp_token.py",
-    "test_email_upsert_guard.py",
     "test_every_app_by_default.py",
     "test_gtd_rename_upgrade.py",
     "test_h6_identity_shadow.py",
     "test_invited_member_promotion.py",
-    "test_mcp_edge_attachment_r8.py",
-    "test_mcp_edge_reserve_r8.py",
-    "test_mcp_upload_image_budget_r8.py",
-    "test_mcp_upload_image_tenant_r8.py",
     "test_org_provisioning.py",
     "test_org_provisioning_rls.py",
     "test_org_provisioning_tenancy.py",
@@ -167,49 +156,9 @@ _FROZEN = frozenset({
     "test_people_status_follows_member.py",
     "test_people_tenant_fences.py",
     "test_project_watchers.py",
-    "test_projects_analytics_capacity.py",
-    "test_projects_analytics_conflicts.py",
-    "test_projects_analytics_dataset.py",
-    "test_projects_analytics_finished.py",
-    "test_projects_analytics_load.py",
-    "test_projects_analytics_outlook.py",
-    "test_projects_analytics_rebalance.py",
-    "test_projects_analytics_scope.py",
-    "test_projects_analytics_throughput.py",
-    "test_projects_archived_filters_r8.py",
-    "test_projects_board_order.py",
-    "test_projects_calendar_subtree.py",
-    "test_projects_candidates.py",
-    "test_projects_create_custom_values.py",
-    "test_projects_create_tasks.py",
-    "test_projects_create_vocab.py",
-    "test_projects_done_guard.py",
-    "test_projects_move_sql_asyncpg.py",
-    "test_projects_node_summary.py",
-    "test_projects_plan_preview.py",
-    "test_projects_report_builder.py",
-    "test_projects_report_recipients.py",
     "test_projects_report_schedule.py",
     "test_projects_report_scope_r5.py",
-    "test_projects_report_sections_r3.py",
-    "test_projects_report_sections_r3b.py",
-    "test_projects_report_sections_r3c.py",
-    "test_projects_report_sections_r3d.py",
-    "test_projects_report_templates.py",
-    "test_projects_report_visuals.py",
-    "test_projects_reportable_reports.py",
-    "test_projects_reports.py",
-    "test_projects_search_r8.py",
-    "test_projects_space_holds_no_tasks_r8.py",
-    "test_projects_sql_asyncpg.py",
-    "test_projects_status_order_r8.py",
-    "test_projects_status_sets.py",
-    "test_projects_task_fields.py",
-    "test_projects_tree_progress.py",
     "test_signup_provision_route.py",
-    "test_task_fields_at_backfill_r8.py",
-    "test_tenant_ladder_ledger_r8.py",
-    "test_tenant_policy_empty_setting_r8.py",
 })
 
 
@@ -312,3 +261,78 @@ def test_the_literal_in_the_sweep_is_the_harness_policy() -> None:
     """The R5 sweep writes the literal ``'r8_owner_parity'``: it must stay the name."""
     from tests.unit._tenant_ladder import HARNESS_POLICY
     assert HARNESS_POLICY == "r8_owner_parity"
+
+
+
+_LADDER_IMPORT = "from tests.unit._tenant_ladder import apply_ladder, create_scratch_db, owner_parity\n"
+_ALIAS_FROM = "from tests.unit import _tenant_ladder as tl\n"
+_ALIAS_IMPORT = "import tests.unit._tenant_ladder as tl\n"
+_TEMPLATE_IMPORT = (
+    "from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database\n")
+
+
+def test_a_database_of_its_own_needs_its_own_parity_call(tmp_path: Path) -> None:
+    """Mutation check of the cover rule. A file that makes a database (a CREATE
+    DATABASE literal or create_scratch_db, by name or through a module alias)
+    and builds the ladder in it is caught when it does not call owner_parity,
+    also beside the template import."""
+    names = _LADDER_IMPORT + _TEMPLATE_IMPORT
+    cases = {
+        # name: (source, covered)
+        "literal_no_parity": (names + (
+            "def f(c, conn):\n"
+            "    c.execute('CREATE DATABASE x')\n"
+            "    apply_ladder(conn)\n"), False),
+        "helper_no_parity": (names + (
+            "def f(c, conn):\n"
+            "    create_scratch_db(c, 'x')\n"
+            "    apply_ladder(conn)\n"), False),
+        "helper_and_template_no_parity": (names + (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    create_scratch_db(c, 'x')\n"
+            "    apply_ladder(conn)\n"), False),
+        "literal_and_template_no_parity": (names + (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    c.execute('CREATE DATABASE x')\n"
+            "    apply_ladder(conn)\n"), False),
+        "helper_with_parity": (names + (
+            "def f(c, conn):\n"
+            "    create_scratch_db(c, 'x')\n"
+            "    apply_ladder(conn)\n"
+            "    owner_parity(conn)\n"), True),
+        "template_alone": (names + (
+            "def f(conn):\n"
+            "    _clone_promoted_database()\n"
+            "    apply_ladder(conn)\n"), True),
+        "from_alias_helper_and_template_no_parity": (_ALIAS_FROM + _TEMPLATE_IMPORT + (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    tl.create_scratch_db(c, 'x')\n"
+            "    tl.apply_ladder(conn)\n"), False),
+        "import_alias_helper_and_template_no_parity": (_ALIAS_IMPORT + _TEMPLATE_IMPORT + (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    tl.create_scratch_db(c, 'x')\n"
+            "    tl.apply_ladder(conn)\n"), False),
+        "mixed_alias_helper_and_template_no_parity": (
+            _ALIAS_FROM + "from tests.unit._tenant_ladder import apply_ladder\n"
+            + _TEMPLATE_IMPORT + (
+                "def f(c, conn):\n"
+                "    _clone_promoted_database()\n"
+                "    tl.create_scratch_db(c, 'x')\n"
+                "    apply_ladder(conn)\n"), False),
+        "import_alias_helper_with_parity": (_ALIAS_IMPORT + _TEMPLATE_IMPORT + (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    tl.create_scratch_db(c, 'x')\n"
+            "    tl.apply_ladder(conn)\n"
+            "    tl.owner_parity(conn)\n"), True),
+    }
+    for name, (source, covered) in cases.items():
+        path = tmp_path / f"test_{name}.py"
+        path.write_text(source, encoding="utf-8")
+        facts = _facts(path)
+        assert facts.builds, name
+        assert facts.covered is covered, name

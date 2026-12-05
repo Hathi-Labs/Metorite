@@ -59,7 +59,13 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 from tests.unit import _tenant_ladder as tl
-from tests.unit._tenant_ladder import _rls_binds_owner, apply_ladder, ladder
+from tests.unit._tenant_ladder import (
+    _rls_binds_owner,
+    apply_ladder,
+    create_scratch_db,
+    ladder,
+    owner_parity,
+)
 from tests.unit.r8_roles import session_is_superuser
 
 _SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
@@ -198,12 +204,12 @@ def owner() -> Iterator[SimpleNamespace]:
                 c.execute(text(
                     f"CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER "
                     "NOBYPASSRLS CREATEDB CREATEROLE"))
-                c.execute(text(f'CREATE DATABASE "{database}" OWNER {role}'))
+                create_scratch_db(c, database, owner=role)
                 _join_definer(c, role)
             owner_url = admin_url.set(database=database, username=role, password=password)
         elif binds:
             with maint.connect() as c:
-                c.execute(text(f'CREATE DATABASE "{database}"'))
+                create_scratch_db(c, database)
             owner_url = admin_url.set(database=database)
         else:
             pytest.skip("the URL login has BYPASSRLS but is no superuser: it "
@@ -239,6 +245,10 @@ def built(owner) -> SimpleNamespace:
                 assert _rls_binds_owner(conn), "the precondition: RLS binds the owner"
                 apply_ladder(conn)
             runs.append(ran)
+        with eng.begin() as conn:
+            # No parity: these tests prove the path of an owner that RLS binds.
+            # drop=True asserts the guard takes this scratch and no policy exists.
+            assert owner_parity(conn, drop=True) == 0
     finally:
         eng.dispose()
     return SimpleNamespace(first=runs[0], second=runs[1], ledger=_ledger(owner.url))
@@ -416,7 +426,7 @@ def test_a_superuser_replays_every_file_and_writes_no_row(owner) -> None:
         pytest.skip("the URL login is no superuser")
     database = f"{owner.admin_url.database}_ledger_su_{uuid.uuid4().hex[:10]}"
     with owner.maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{database}"'))
+        create_scratch_db(c, database)
     su_url = owner.admin_url.set(database=database)
     eng = _engine(su_url)
     names = [os.path.basename(p) for p in _files()]
@@ -449,7 +459,7 @@ def bypass_owner(owner) -> Iterator[Any]:
             c.execute(text(
                 f"CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER "
                 "BYPASSRLS CREATEDB CREATEROLE"))
-            c.execute(text(f'CREATE DATABASE "{database}" OWNER {role}'))
+            create_scratch_db(c, database, owner=role)
             _join_definer(c, role)
         setup = create_engine(owner.admin_url.set(database=database),
                               isolation_level="AUTOCOMMIT", poolclass=NullPool)

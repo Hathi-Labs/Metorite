@@ -2002,6 +2002,10 @@ class TestAnAppRequestOfADeadConnection:
     * O-M5005f. ``A`` ``open_request``: no check of the connection after an
       insert that wrote no row. ``test_a_revoke_after_the_checks_opens_no_run``
       (409 "Send the request again.").
+    * O-M5053a. ``A`` ``open_request``: no ``own=conn`` to
+      ``_write_app_activity``, so the move binds no connection.
+      ``test_a_revoke_after_the_insert_moves_no_run`` (201, and the run
+      reads ``awaiting``).
     """
 
     @pytest.mark.parametrize("how", ["revoked", "expired"])
@@ -2038,6 +2042,33 @@ class TestAnAppRequestOfADeadConnection:
         monkeypatch.setattr(agent_runs, "_clock", kill_then_clock)
         async with _session(w.p) as ctx:
             asked = await _ask(ctx, w, user=agent)
+        assert asked.status_code == 401, asked.text
+        assert asked.json()["detail"] == "Authentication required"
+        assert _app_writes(w) == (0, 0)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_revoke_after_the_insert_moves_no_run(self, w, monkeypatch, how):
+        """Task 5053. The connection is live at every check and at the
+        insert's live arm, and dies right after the insert, before the move to
+        ``awaiting``. The move binds the agent's connection, so it changes no
+        row, and the ask answers the 401. The transaction rolls back, so no
+        run row and no elicitation stay."""
+        conn = _seed_connection(w.p, w.p.org_a, w.a_email)
+        agent = _principal(w.a_email, w.p.org_a, connection=conn)
+        real = agent_runs._lock_run
+        killed: list[str] = []
+
+        async def lock_then_kill(db, run_id, **kw):
+            run = await real(db, run_id, **kw)
+            if kw.get("app") and not killed:
+                _kill(w.p, conn, how)
+                killed.append(run_id)
+            return run
+
+        monkeypatch.setattr(agent_runs, "_lock_run", lock_then_kill)
+        async with _session(w.p) as ctx:
+            asked = await _ask(ctx, w, user=agent)
+        assert killed, "the forced order never ran: open_request locked no app run"
         assert asked.status_code == 401, asked.text
         assert asked.json()["detail"] == "Authentication required"
         assert _app_writes(w) == (0, 0)

@@ -144,11 +144,12 @@ function declared(object: RecordObject): RecordTabId[] | null {
 /**
  * The tabs of the record page of `object`. Never empty: Details is always there.
  *
- * `historyDeclared` is true when the app declares `object:<name>.history`. Then Activity is the last
- * tab, also for an object that names its own tabs and leaves it out. With no such action the tab is
- * dropped. A `record.tabs` list cannot name it, because the schema does not allow it.
+ * `activityDeclared` is true when the app declares `object:<name>.history` or `object:<name>.runs`
+ * (`activityReads`, STU-D22c-2). Then Activity is the last tab, also for an object that names its own
+ * tabs and leaves it out. With neither action the tab is dropped. A `record.tabs` list cannot name
+ * it, because the schema does not allow it.
  */
-export function recordTabs(object: RecordObject, objects: readonly RecordObject[], historyDeclared = false): RecordTab[] {
+export function recordTabs(object: RecordObject, objects: readonly RecordObject[], activityDeclared = false): RecordTab[] {
   const ids = declared(object) ?? [
     "details" as const,
     ...(linesFields(object.name, objects).length ? ["lines" as const] : []),
@@ -157,9 +158,28 @@ export function recordTabs(object: RecordObject, objects: readonly RecordObject[
   ];
   const hasLines = linesFields(object.name, objects).length > 0;
   const kept = ids.filter((id) => (id !== "lines" || hasLines) && id !== "activity");
-  if (historyDeclared) kept.push("activity");
+  if (activityDeclared) kept.push("activity");
   if (kept.length === 0) kept.push("details");
   return kept.map((id) => ({ id, title: RECORD_TAB_TITLES[id] }));
+}
+
+/** The two reads of the Activity tab that an app may declare (STU-D22c-2). */
+export interface ActivityReads {
+  /** The app declares `object:<name>.history`. */
+  history: boolean;
+  /** The app declares `object:<name>.runs`. */
+  runs: boolean;
+}
+
+/**
+ * Which reads of the Activity tab the app declares, from the map of verb to action id. The tab
+ * shows when one of the two is true (`recordTabs`).
+ */
+export function activityReads(verbs: Readonly<Record<string, string>>, objectName: string): ActivityReads {
+  return {
+    history: Object.hasOwn(verbs, `object:${objectName}.history`),
+    runs: Object.hasOwn(verbs, `object:${objectName}.runs`),
+  };
 }
 
 /** The tab to show: the wanted one when the object has it, else the first. */

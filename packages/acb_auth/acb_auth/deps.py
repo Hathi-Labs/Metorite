@@ -603,16 +603,17 @@ def _writes_disabled() -> HTTPException:
 
 
 async def _count_write(client: tenant_redis.TenantRedis, counter: tenant_redis.TenantKey,
-                       cap: int, window: int) -> int | None:
-    """One ``INCR`` of one counter of the cap (EA3-30, MCP-G28a). The
-    seconds left in the window when the count is over *cap*, else ``None``.
+                       cap: int, window: int, amount: int = 1) -> int | None:
+    """One ``INCR`` of one counter of the cap by *amount* (EA3-30, MCP-G28a,
+    MCP-G28e). The seconds left in the window when the count is over *cap*,
+    else ``None``.
 
     The counter's life starts at its first count of the window. A counter
     whose expire was lost gets one again, so it never pins a connection for
     good. The caller binds the organization of the ROW first.
     """
-    count = int(await client.incr(counter))
-    if count == 1:
+    count = int(await client.incr(counter, amount))
+    if count == amount:
         await client.expire(counter, window)
     if count <= cap:
         return None
@@ -642,7 +643,7 @@ async def _drop_unpaid_batch(client: tenant_redis.TenantRedis, organization_id: 
 
 async def _claim_write(
     connection: agent_tokens.LiveConnection, nonce: str, scope: str,
-    batch: str | None = None,
+    batch: str | None = None, rows: int = 1,
 ) -> str | None:
     """Steps 5b to 5d of branch 0, for a write (EA-6a, EA3-28 to EA3-30).
 
@@ -672,6 +673,12 @@ async def _claim_write(
       gives no free rows.
     * The ROW counter (``write_row_cap``) counts 1 for each write that the
       call counter let through, with or without a batch key.
+    * MCP-G28e (task 4124): *rows* is what the write costs on the row counter
+      (``agent_oauth.rows_of_write``), 1 unless ``agent_write_move_rows`` is
+      on. A write of N rows pays N rows, and its calls by the same rule as a
+      batch: one call for the first row and one more for each further
+      ``WRITE_ROWS_PER_CALL`` rows, of the request or of its batch key. A
+      write of 0 rows (the move preview) pays one call and no row.
 
     Raises the 503 of a Redis outage or of a client that cannot be built
     (``Retry-After: 2``), never a 401 or a 500, and the 429 of the counter
@@ -699,30 +706,39 @@ async def _claim_write(
             # MCP-G20: the live caps and window, read at each write
             # (`AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP`, `AGENT_WRITE_WINDOW_S`).
             window = agent_oauth.write_window_s()
-            charge_call = True
+            # MCP-G28e: the rows that decide the calls. A write of 0 rows
+            # still pays its first call.
+            per_call = agent_oauth.WRITE_ROWS_PER_CALL
+            weight = max(rows, 1)
+            # The rows of this call before this write, and after it.
+            before, after = 0, weight
             if batch is not None:
                 batch_key = tenant_redis.key(
                     agent_oauth.WRITE_BATCH_NAMESPACE, connection_id, batch)
                 # Fix round 1: from here until the charge, the key may hold a
                 # row that has not paid its call. The `except` drops it.
                 unpaid = batch_key
-                rows_of_call = int(await client.incr(batch_key))
-                if rows_of_call == 1:
+                after = int(await client.incr(batch_key, weight))
+                if after == weight:
                     await client.expire(batch_key, window)
-                charge_call = (rows_of_call - 1) % agent_oauth.WRITE_ROWS_PER_CALL == 0
-                if not charge_call:
-                    unpaid = None
-            if charge_call:
+                before = after - weight
+            # One call for the first row and one for each further `per_call`
+            # rows: the starts of a block of `per_call` that this write
+            # crosses. With 1 row it is the rule of MCP-G28a.
+            calls = (after - 1) // per_call - (before - 1) // per_call
+            if calls == 0:
+                unpaid = None
+            else:
                 over = await _count_write(
                     client, tenant_redis.key(agent_oauth.WRITE_CAP_NAMESPACE, connection_id),
-                    agent_oauth.write_cap(), window)
+                    agent_oauth.write_cap(), window, calls)
                 if over is not None and unpaid is not None:
                     await client.delete(unpaid)
                 unpaid = None
-            if over is None:
+            if over is None and rows > 0:
                 over = await _count_write(
                     client, tenant_redis.key(agent_oauth.WRITE_ROW_CAP_NAMESPACE, connection_id),
-                    agent_oauth.write_row_cap(), window)
+                    agent_oauth.write_row_cap(), window, rows)
                 if over is not None:
                     detail = WRITE_ROW_CAP_DETAIL
     except Exception as exc:
@@ -841,6 +857,7 @@ async def _claim_call(
     connection: agent_tokens.LiveConnection, door: app_manifests.DoorOp | None,
     nonce: str | None, via: str, pair: tuple[str, str | None],
     *, approval: tuple[str, str | None] | None = None, batch: str | None = None,
+    rows: int = 1,
 ) -> str | None:
     """Steps 5a to 5e of branch 0: :func:`_door_gate` for a door pair, else
     :func:`_claim_write` for a write of ``MCP_WRITE_ROUTES``. A read of
@@ -892,7 +909,7 @@ async def _claim_call(
             scope = agent_oauth.request_write_scope(connection.scopes)
         if scope is None:
             return "write_scope"
-        return await _claim_write(connection, nonce, scope, batch)
+        return await _claim_write(connection, nonce, scope, batch, rows)
     return None
 
 
@@ -1244,7 +1261,8 @@ async def _agent_user(request: Request) -> UserContext:
     # batch key of a bulk call counts the call once, and each write still
     # counts its row.
     refused = await _claim_call(connection, door, nonce, expected_via, pair,
-                                 approval=approval, batch=batch)
+                                 approval=approval, batch=batch,
+                                 rows=agent_oauth.rows_of_write(pair, body))
     if refused is not None:
         return _refuse_agent(refused, **ids)
 

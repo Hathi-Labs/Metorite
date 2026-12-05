@@ -11,7 +11,6 @@ Each case runs in one transaction that rolls back, so it leaves nothing.
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -19,7 +18,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "")
+from tests.unit._projects_clone import clone_url, module_clone
+
+_URL = clone_url("space_holds_no_tasks_r8")
+_projects_clone = module_clone("space_holds_no_tasks_r8")
 
 pytestmark = [
     pytest.mark.skipif(
@@ -34,21 +36,9 @@ def _async_url() -> str:
 
 @pytest.fixture(scope="module", autouse=True)
 def _schema():
-    """Build the tenant schema before this file runs (``apply_ladder`` is
-    idempotent). The file once relied on an earlier R8 suite in the same
-    shard having built it. A reshuffled shard ran it first, on an empty
-    database, and it failed with ``relation "pm_tasks" does not exist``
-    (PR 1656, 2026-11-04)."""
-    from sqlalchemy import create_engine
-
-    from tests.unit._tenant_ladder import apply_ladder
-
-    engine = create_engine(_URL, future=True)
-    try:
-        with engine.begin() as connection:
-            apply_ladder(connection)
-    finally:
-        engine.dispose()
+    """The tenant schema comes from the H3 template clone (``_projects_clone``),
+    so this file never relies on an earlier suite having built it. (A reshuffled
+    shard once ran it first, on an empty database: PR 1656, 2026-11-04.)"""
 
 
 @pytest.fixture
