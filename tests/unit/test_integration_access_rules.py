@@ -735,11 +735,37 @@ async def test_a_remove_that_forgot_no_rule_records_no_audit_line(monkeypatch) -
     assert audit == []
 
 
-def test_both_remove_routes_name_the_remover() -> None:
-    """Task 5189: each route that removes a server passes its member as the actor."""
-    for rel in ("routes/integrations.py", "routes/integrations_connections.py"):
-        src = (REPO / "apps/services/gateway/gateway" / rel).read_text(encoding="utf-8")
-        assert "mcp_registry.remove(org," in src and ", actor=user.email)" in src, rel
+def test_an_object_with_a_bad_key_reads_as_unreadable_and_the_forget_still_acts() -> None:
+    """Task 5189: the console shows "a rule may go" for a list that does not
+    read. ``parse_rules`` gives readable False for an object with one bad key,
+    and the forget acts on any object that holds the key of the server."""
+    from acb_auth.integration_access import parse_rules
+
+    rules, readable = parse_rules(json.dumps(
+        {"mcp-docs": {"subjects": []}, "bad key!": {"subjects": []}}))
+    assert (rules, readable) == ({}, False)
+    flat = " ".join(routes.FORGET_RULE_SQL.split())
+    assert "service_name_ok" not in flat and "jsonb_typeof(" in flat
+
+
+def test_every_caller_of_the_mcp_remove_names_the_remover() -> None:
+    """Task 5189: each call of ``mcp.remove`` in the product passes ``actor=``,
+    so each deleted rule has an audit line with its remover. A new caller with
+    no actor fails here."""
+    call = re.compile(r"\b(?:mcp_registry|mcp)\.remove\(([^)]*)\)")
+    found: list[tuple[str, str]] = []
+    for root in ("apps", "packages"):
+        for path in (REPO / root).rglob("*.py"):
+            if {"node_modules", ".venv", "tests"} & set(path.parts):
+                continue
+            for args in call.findall(path.read_text(encoding="utf-8", errors="replace")):
+                found.append((path.relative_to(REPO).as_posix(), args))
+    assert {p for p, _ in found} >= {
+        "apps/services/gateway/gateway/routes/integrations.py",
+        "apps/services/gateway/gateway/routes/integrations_connections.py",
+    }, found
+    missing = [(p, a) for p, a in found if "actor=" not in a]
+    assert not missing, missing
 
 
 # ── 9. ACC-1 fix round 1: the purge scrub and the row lock ──────────────────

@@ -115,14 +115,14 @@ export function rowRule(list: AccessList | null | undefined, row: Connection): A
  * 5189). The gateway deletes the rule of a removed MCP server.
  *
  * - `unknown`: the rules are not read here (no right, the flag is off, or the
- *   read is not back), or the rule of the row cannot be read. A rule may exist.
- * - `none`: the whole stored value cannot be read. The gateway then deletes
- *   nothing, because it changes only an object that holds the key.
- * - `ruled` or `none`: from the rule of the row.
+ *   read is not back), or they cannot be read. A rule may exist.
+ *   `readable: false` on the list does not mean "no rule". `parse_rules`
+ *   gives it for an object with one bad key too, and the gateway still
+ *   deletes the key of the server from that object.
+ * - `ruled` or `none`: from the rule of the row, in a list that reads.
  */
 export function ruleKnown(list: AccessList | null | undefined, row: Connection): RuleKnown {
-  if (!list) return "unknown";
-  if (!list.readable) return "none";
+  if (!list || !list.readable) return "unknown";
   const item = rowRule(list, row);
   if (!item) return "none";
   if (!item.readable) return "unknown";

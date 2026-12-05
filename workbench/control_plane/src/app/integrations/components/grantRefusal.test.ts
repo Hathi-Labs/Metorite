@@ -303,8 +303,6 @@ describe("the remove confirm of an MCP server names its rule", () => {
     const none: AccessList[] = [
       { services: [item()], readable: true },
       { services: [], readable: true },
-      // A stored value that cannot be read stays on the server: nothing to say.
-      { services: [item({ mode: "admins", readable: false })], readable: false },
     ];
     for (const rules of none) {
       hooks.cells = [];
@@ -320,6 +318,8 @@ describe("the remove confirm of an MCP server names its rule", () => {
       null,
       undefined,
       { services: [item({ mode: "admins", readable: false })], readable: true },
+      // A list that does not read. The gateway still deletes the key from an object.
+      { services: [item({ mode: "admins", readable: false })], readable: false },
     ];
     for (const rules of unknown) {
       hooks.cells = [];
@@ -327,6 +327,20 @@ describe("the remove confirm of an MCP server names its rule", () => {
       openRow().onDisconnect();
       expect(removeConfirm(view())!.body).toBe(`Agents stop using it. ${RULE_MAY_GO}`);
     }
+  });
+
+  it("says a rule may go for a stored object with one bad key, as the gateway answers it", async () => {
+    // `parse_rules` reads `{"mcp-tally": ..., "bad key!": ...}` as not readable, so
+    // the GET answers each service as "admins" and the list as not readable.
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        services: [item({ mode: "admins", readable: false }), item({ service: "bad key!", kind: "", listed: false })],
+        readable: false,
+      }),
+    );
+    hooks.rules = await api.getIntegrationAccess();
+    openRow().onDisconnect();
+    expect(removeConfirm(view())!.body).toBe(`Agents stop using it. ${RULE_MAY_GO}`);
   });
 
   it("names the rule of a local connector too, and never of another kind", () => {

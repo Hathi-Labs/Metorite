@@ -17,7 +17,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mcpCatalog } from "@/lib/connectors";
 
 import * as api from "../lib/api";
-import { GRANT_CHANGED, mcpName } from "../lib/connections";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+
+import { removeCopy } from "../lib/catalog";
+import { GRANT_CHANGED, RULE_GOES_TOO, RULE_MAY_GO, mcpName } from "../lib/connections";
 import { NAMES_UNKNOWN } from "../lib/honest";
 import { row } from "../lib/testRows";
 import AddMcpModal, { McpFormFields, ReplaceServerNotice } from "./AddMcpModal";
@@ -276,6 +279,28 @@ describe("McpConnectPanel", () => {
       agreed: false,
     });
     expect(button(drawn, ["Replace and connect"])?.disabled).toBe(true);
+  });
+
+  it("its remove confirm says that a rule may go, because the remove deletes it (task 5189)", async () => {
+    // The add passes, the list holds the new row, and its Test fails, so the panel offers Remove.
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/api/integrations/mcp" && init?.method === "POST") return Response.json({ ok: true }, { status: 201 });
+      if (url.startsWith("/api/integrations/connections")) {
+        return Response.json({
+          connections: [row({ id: `mcp:${entry.id}`, kind: "mcp", provider: "mcp", detail: { name: entry.id } })],
+        });
+      }
+      return Response.json({ ok: false, tools: null, error: "unauthorized" });
+    });
+    form(withToken([])).onSubmit();
+    await settle();
+    await settle();
+    const confirm = ofType<{ body: string; title: string }>(render(McpConnectPanel, props([])), ConfirmDialog);
+    expect(confirm.title).toBe(`Remove the server ${entry.id}?`);
+    expect(confirm.body).toContain(RULE_MAY_GO);
+    // A panel that knew a rule would say it for sure, and one that knew none says nothing.
+    expect(removeCopy("x", "ruled").body).toContain(RULE_GOES_TOO);
+    expect(removeCopy("x", "none").body).not.toMatch(/rule/);
   });
 
   it("after a grant changed, says so and reads the access again", async () => {
