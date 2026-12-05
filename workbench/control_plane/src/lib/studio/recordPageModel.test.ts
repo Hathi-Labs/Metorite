@@ -11,7 +11,7 @@ import { verbMap } from "./realDoor";
 import { mergePageQuery } from "./usePageState";
 import { MAX_FACTS, fileCount, recordFacts,
   RELATED_LIMIT, closeRecord, fileFields, linkedDoor, openRecord, openedRecord, parseRecordLink, pickRecordTab,
-  recordLinkBase, linesFields, recordTabs, activityReads, fileLabel, newButtonState, relatedArgs, relatedLists, withFullPage, withRecordTab, type RecordObject,
+  recordLinkBase, linesFields, recordTabs, activityReads, activityShown, notesObjectOf, fileLabel, newButtonState, relatedArgs, relatedLists, withFullPage, withRecordTab, type RecordObject,
 } from "./recordPageModel";
 
 const visit: RecordObject = {
@@ -112,6 +112,29 @@ describe("the reads of the Activity tab (STU-D22c-2)", () => {
   it("reads neither for another object, a list action or a prototype key", () => {
     expect(activityReads({ "object:part.runs": "x", "object:visit.list": "find" }, "visit")).toEqual({ history: false, runs: false });
     expect(activityReads({}, "constructor")).toEqual({ history: false, runs: false });
+  });
+});
+
+describe("the comments of the Activity tab (STU-D22b-2)", () => {
+  const ticket: RecordObject = { name: "ticket", fields: [] };
+  const comment: RecordObject = { name: "comment", notes_of: "ticket", fields: [{ key: "on", type: "relation", to: "ticket", hot: true }] };
+  const selfish: RecordObject = { name: "loop", notes_of: "loop", fields: [] };
+  it("finds the notes object whose notes_of names the object", () => {
+    expect(notesObjectOf("ticket", [ticket, comment])).toBe("comment");
+    expect(notesObjectOf("comment", [ticket, comment])).toBeNull();
+    expect(notesObjectOf("loop", [selfish])).toBeNull();
+  });
+  it("reads the comments when the list of the notes object is declared, and the post box with its create", () => {
+    const verbs = { "object:comment.list": "notes", "object:comment.create": "post" };
+    expect(activityReads(verbs, "ticket", [ticket, comment])).toEqual({ history: false, runs: false, notes: { object: "comment", create: true } });
+    expect(activityReads({ "object:comment.list": "notes" }, "ticket", [ticket, comment]).notes).toEqual({ object: "comment", create: false });
+    expect(activityReads({ "object:comment.create": "post" }, "ticket", [ticket, comment]).notes).toBeUndefined();
+    expect(activityReads(verbs, "ticket").notes).toBeUndefined();
+  });
+  it("shows the tab for the comments alone", () => {
+    expect(activityShown({ history: false, runs: false, notes: { object: "comment", create: false } })).toBe(true);
+    expect(activityShown({ history: false, runs: false })).toBe(false);
+    expect(activityShown({ history: true, runs: false, notes: null })).toBe(true);
   });
 });
 

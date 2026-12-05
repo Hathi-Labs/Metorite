@@ -7,6 +7,9 @@
  * Mutation 4 (STU-D22c-2): draw the run line with a link. "draws a run line" turns red.
  * Mutation 5: drop the Load more of the stream that sets the frontier. "shows Load more" turns red.
  * Mutation 6: say "No changes or runs yet" when one read failed. "says which read failed" turns red.
+ * Mutation 7 (STU-D22b-2): draw the body of a comment as HTML. "draws a comment as plain text" turns red.
+ * Mutation 8: send `author` or `at` in a post. "sends only on and body" turns red.
+ * Mutation 9: show the post box with no declared create. "hides the post box" turns red.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -14,10 +17,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import StudioActivity, { ActivityEntry, RunLine, activityNoun, partFailedWords } from "@/components/studio/StudioActivity";
+import StudioActivity, {
+  ActivityEntry, NoteComposer, NoteLine, POST_FAILED, RunLine, activityNoun, partFailedWords, postNote,
+} from "@/components/studio/StudioActivity";
 import { clearAll, put } from "@/lib/dataCache";
-import { type StudioDataDoor, sourceKey } from "@/lib/studio/dataDoor";
-import { historySource, parseHistory, parseRuns, runsSource } from "@/lib/studio/historyFeed";
+import { type StudioDataDoor, sourceKey, withMeta } from "@/lib/studio/dataDoor";
+import { historySource, notesSource, parseHistory, parseNotes, parseRuns, runsSource } from "@/lib/studio/historyFeed";
 import type { ActivityReads } from "@/lib/studio/recordPageModel";
 import type { ObjectRow } from "@/lib/studio/realDoor";
 
@@ -38,6 +43,11 @@ const seed = (stream: "history" | "runs", answer: unknown) => {
   const source = stream === "history" ? historySource("visit", "r1", null) : runsSource("visit", "r1", null);
   put(sourceKey(door, source), [answer]);
 };
+/** Put the first page of the comments in the read cache: the rows of a list, with their total. */
+const seedNotes = (rows: Record<string, unknown>[], total = rows.length) =>
+  put(sourceKey(door, notesSource("comment", "r1", 0)), withMeta(rows, { total }));
+const NOTES: ActivityReads = { history: true, runs: true, notes: { object: "comment", create: true } };
+const NOTE_ROW = { id: "n1", on: { id: "R1" }, body: "<b>Hi</b>\nsecond line", author: "bo@acme.test", at: "2026-11-15T10:00:10Z" };
 const CHANGE = { id: 1, op: "update", actor: "ann@acme.test", via_kind: null, via_id: null, changes: { title: { old: "A", new: "B" } }, at: "2026-11-15T10:00:00Z" };
 const RUN = { id: "run-1", workflow_name: "Notify", status: "running", trigger: "updated", started_at: "2026-11-15T10:00:05Z", finished_at: null };
 
@@ -48,8 +58,11 @@ describe("StudioActivity", () => {
     expect(src).toContain("door.read(");
     expect(src).toContain("historySource(");
     expect(src).toContain("runsSource(");
+    expect(src).toContain("notesSource(");
     expect(src).not.toMatch(/fetch\(|XMLHttpRequest|studio_record_changes|workflow_runs|\.get"|\.list"/);
-    expect(src).not.toContain("door.run(");
+    // The one write is the post of a comment, through the declared create of the notes object.
+    expect(src.match(/door\.run\(/g)).toHaveLength(1);
+    expect(src).toContain("door.run(`object:${notes}.create`, noteCreateArgs(recordId, body))");
   });
   it("sends the cursor of the stream that sets the frontier when it loads more", () => {
     expect(src).toContain("historySource(object.name, recordId, changes.next)");
@@ -118,7 +131,7 @@ describe("StudioActivity", () => {
       expect(partFailedWords(stream, true)).toContain("can be out of date");
       expect(partFailedWords(stream, true)).not.toContain("only");
     }
-    expect(src).toContain('partFailedWords(partFailed, (partFailed === "changes" ? changes : runs) !== null)');
+    expect(src).toContain("partFailedWords(part, rowsOf[part] !== null, shownParts)");
   });
   it("starts a read for a declared stream only", () => {
     expect(src).toContain("reads.history ? sourceKey(door, firstChanges) : null");
@@ -149,8 +162,8 @@ describe("StudioActivity", () => {
   });
   it("is a tab of the record page, when the history or the runs are declared", () => {
     expect(record).toContain('from "@/components/studio/StudioActivity"');
-    expect(record).toContain("activityReads(verbMap(actions), object.name)");
-    expect(record).toContain("const activityDeclared = reads.history || reads.runs;");
+    expect(record).toContain("activityReads(verbMap(actions), object.name, objects)");
+    expect(record).toContain("const activityDeclared = activityShown(reads);");
     expect(record).toContain("recordTabs(object, objects, activityDeclared)");
     expect(record).toContain('active === "activity"');
   });
@@ -159,7 +172,87 @@ describe("StudioActivity", () => {
     expect(src).toContain('from "@/components/ui/Button"');
     expect(src).toContain('from "@/components/studio/FlowChip"');
     expect(src).toContain("<ol");
+    expect(src).toContain('from "@/components/ui/Input"');
     expect(src).not.toMatch(/<(button|select|input|textarea)[\s>]/);
+    expect(src).not.toContain("dangerouslySetInnerHTML");
     expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b|bg-(sky|red|green|blue)-|text-white/);
+  });
+
+  it("draws a comment as plain text: the author, the time, and the line breaks kept with CSS", () => {
+    const [n] = parseNotes([NOTE_ROW], "r1", 0)!.entries;
+    const html = renderToStaticMarkup(createElement(NoteLine, { note: n }));
+    expect(html).toContain("Comment by");
+    expect(html).toContain("bo@acme.test");
+    expect(html).toContain('<time dateTime="2026-11-15T10:00:10Z"');
+    expect(html).toContain("&lt;b&gt;Hi&lt;/b&gt;\nsecond line");
+    expect(html).not.toContain("<b>");
+    expect(html).toContain("whitespace-pre-wrap");
+  });
+  it("merges the comments with the changes and the runs in time order", () => {
+    seed("history", { history: [CHANGE], next: null });
+    seed("runs", { runs: [RUN], next: null });
+    seedNotes([NOTE_ROW, { ...NOTE_ROW, id: "n0", at: "2026-11-15T09:00:00Z", body: "first" }]);
+    const html = draw(NOTES);
+    const at = (s: string) => html.indexOf(s);
+    expect(at('data-note="n0"')).toBeGreaterThan(-1);
+    expect(at('data-note="n0"')).toBeLessThan(at('data-change="1"'));
+    expect(at('data-change="1"')).toBeLessThan(at('data-run="run-1"'));
+    expect(at('data-run="run-1"')).toBeLessThan(at('data-note="n1"'));
+  });
+  it("holds back the items after the last comment while the comments have a next page", () => {
+    seed("history", { history: [CHANGE], next: null });
+    seed("runs", { runs: [], next: null });
+    seedNotes([{ ...NOTE_ROW, at: "2026-11-15T09:00:00Z" }], 30);
+    const html = draw(NOTES);
+    expect(html).toContain('data-note="n1"');
+    expect(html).not.toContain('data-change="1"');
+    expect(html).toContain("Load more");
+    expect(src).toContain("notesSource(notesObject, recordId, notes.next)");
+  });
+  it("shows the post box only when the app declares the create of the notes object", () => {
+    seedNotes([]);
+    const withBox = draw(NOTES);
+    expect(withBox).toContain("Add comment");
+    expect(withBox).toContain('data-note-composer="comment"');
+    const readOnly = draw({ ...NOTES, notes: { object: "comment", create: false } });
+    expect(readOnly).not.toContain("Add comment");
+    expect(readOnly).not.toContain("<textarea");
+  });
+  it("names the comments in the empty words, and shows the tab for comments alone", () => {
+    seedNotes([]);
+    expect(draw({ history: false, runs: false, notes: { object: "comment", create: false } })).toContain("No comments yet.");
+    expect(activityNoun({ history: true, runs: true, notes: true })).toBe("changes, runs or comments");
+    expect(activityNoun({ history: true, runs: true, notes: true }, true)).toBe("changes, runs and comments");
+  });
+  it("says that the comments did not load and keeps the other streams", () => {
+    put(sourceKey(door, notesSource("comment", "r1", 0)), { records: [] } as never);
+    seed("history", { history: [CHANGE], next: null });
+    seed("runs", { runs: [RUN], next: null });
+    const html = draw(NOTES);
+    expect(html).toContain("The comments of this record did not load, so the list shows only the changes and the workflow runs.");
+    expect(partFailedWords("notes", true)).toContain("can be out of date");
+  });
+  it("draws the post box with a label, a text area and the Add comment button", () => {
+    const html = renderToStaticMarkup(createElement(NoteComposer, { notes: "comment", recordId: "r1", door, onPosted: () => {} }));
+    expect(html).toMatch(/<label[^>]*for="[^"]+-body"[^>]*>Comment<\/label>/);
+    expect(html).toContain("<textarea");
+    expect(html).toContain('type="submit"');
+    expect(html).toContain("Add comment");
+  });
+  it("sends only on and body to the declared create, and never author or at", async () => {
+    const calls: Array<{ action: string; args: unknown }> = [];
+    const spy: StudioDataDoor = { ...door, run: async (action, args) => { calls.push({ action, args }); return { ok: true }; } };
+    await expect(postNote(spy, "comment", "r1", "  Looks good\n  ")).resolves.toEqual({ ok: true });
+    expect(calls).toEqual([{ action: "object:comment.create", args: { data: { on: { id: "r1" }, body: "Looks good" } } }]);
+    expect(await postNote(spy, "comment", "r1", "   ")).toEqual({ ok: false, message: POST_FAILED });
+    expect(calls).toHaveLength(1);
+  });
+  it("gives the words of the server when a post fails, and its own words when there are none", async () => {
+    const refused: StudioDataDoor = { ...door, run: async () => ({ ok: false, message: "Field `on` names no record of ticket." }) };
+    expect(await postNote(refused, "comment", "r1", "x")).toEqual({ ok: false, message: "Field `on` names no record of ticket." });
+    const silent: StudioDataDoor = { ...door, run: async () => ({ ok: false }) };
+    expect(await postNote(silent, "comment", "r1", "x")).toEqual({ ok: false, message: POST_FAILED });
+    const broken: StudioDataDoor = { ...door, run: async () => { throw new Error("net"); } };
+    expect(await postNote(broken, "comment", "r1", "x")).toEqual({ ok: false, message: POST_FAILED });
   });
 });

@@ -4,8 +4,8 @@
  *
  * A record opens in the side panel, or as a full page with its own URL. Its tabs are Details (the
  * Detail block), Related (a table for each relation field of another object that points to this
- * object), Lines (the sheet of each `lines` field, STU-D17a) and Files (the `file` fields). The
- * Activity tab joins when D22 is built.
+ * object), Lines (the sheet of each `lines` field, STU-D17a), Files (the `file` fields) and Activity
+ * (the changes, the runs and the comments, D22).
  *
  * **The tabs.** An object may declare `record: { tabs: [...] }`. The tab ids it names, in its
  * order, win. The manifest schema has the `record` key (STU-AF5b). Without
@@ -60,6 +60,8 @@ export interface RecordObject {
   fields?: readonly RecordField[];
   /** The tabs of the record page. The manifest schema holds it as `RecordDef` (STU-AF5b). The model reads it loosely, so a stored value that is wrong gives the defaults. */
   record?: { tabs?: readonly unknown[] } | null;
+  /** D22b-1. The object holds the comments of the object that it names. `getPackage` copies it from the manifest. */
+  notes_of?: string | null;
 }
 
 export interface RelatedList {
@@ -144,9 +146,9 @@ function declared(object: RecordObject): RecordTabId[] | null {
 /**
  * The tabs of the record page of `object`. Never empty: Details is always there.
  *
- * `activityDeclared` is true when the app declares `object:<name>.history` or `object:<name>.runs`
- * (`activityReads`, STU-D22c-2). Then Activity is the last tab, also for an object that names its own
- * tabs and leaves it out. With neither action the tab is dropped. A `record.tabs` list cannot name
+ * `activityDeclared` is true when the app declares `object:<name>.history`, `object:<name>.runs`, or
+ * the list of a notes object of `<name>` (`activityShown`, STU-D22c-2 and STU-D22b-2). Then Activity is the last tab, also for an object that names its own
+ * tabs and leaves it out. With none of them the tab is dropped. A `record.tabs` list cannot name
  * it, because the schema does not allow it.
  */
 export function recordTabs(object: RecordObject, objects: readonly RecordObject[], activityDeclared = false): RecordTab[] {
@@ -163,23 +165,54 @@ export function recordTabs(object: RecordObject, objects: readonly RecordObject[
   return kept.map((id) => ({ id, title: RECORD_TAB_TITLES[id] }));
 }
 
-/** The two reads of the Activity tab that an app may declare (STU-D22c-2). */
+/** The comments of a record (STU-D22b-2): its notes object, and whether the app lets a member post. */
+export interface NotesReads {
+  /** The notes object, whose `notes_of` names the object of the record. */
+  object: string;
+  /** The app declares `object:<notes>.create`, so the tab shows the post box. */
+  create: boolean;
+}
+
+/** The reads of the Activity tab that an app may declare (STU-D22c-2, STU-D22b-2). */
 export interface ActivityReads {
   /** The app declares `object:<name>.history`. */
   history: boolean;
   /** The app declares `object:<name>.runs`. */
   runs: boolean;
+  /** The app has a notes object of `<name>` and declares its `list`. Absent when it has none. */
+  notes?: NotesReads | null;
+}
+
+/**
+ * The notes object of `name` (D22b-1): the first object whose `notes_of` names it, or null. A2
+ * refuses a `notes_of` that names no object of the app, so a match is always an object of this app.
+ */
+export function notesObjectOf(name: string, objects: readonly RecordObject[]): string | null {
+  return objects.find((o) => o.name !== name && o.notes_of === name)?.name ?? null;
 }
 
 /**
  * Which reads of the Activity tab the app declares, from the map of verb to action id. The tab
- * shows when one of the two is true (`recordTabs`).
+ * shows when one of them is there (`activityShown`). The comments need the notes object and its
+ * declared `list`. With no `objects`, the tab reads no comments.
  */
-export function activityReads(verbs: Readonly<Record<string, string>>, objectName: string): ActivityReads {
-  return {
+export function activityReads(
+  verbs: Readonly<Record<string, string>>, objectName: string, objects: readonly RecordObject[] = [],
+): ActivityReads {
+  const out: ActivityReads = {
     history: Object.hasOwn(verbs, `object:${objectName}.history`),
     runs: Object.hasOwn(verbs, `object:${objectName}.runs`),
   };
+  const notes = notesObjectOf(objectName, objects);
+  if (notes && Object.hasOwn(verbs, `object:${notes}.list`)) {
+    out.notes = { object: notes, create: Object.hasOwn(verbs, `object:${notes}.create`) };
+  }
+  return out;
+}
+
+/** True when the Activity tab has a stream to show: the history, the runs or the comments. */
+export function activityShown(reads: ActivityReads): boolean {
+  return reads.history || reads.runs || !!reads.notes;
 }
 
 /** The tab to show: the wanted one when the object has it, else the first. */

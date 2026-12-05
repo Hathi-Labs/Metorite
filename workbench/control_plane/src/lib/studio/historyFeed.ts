@@ -28,7 +28,14 @@
  * `(started_at, id)`. `next` is a run id. `parseRuns` turns it into run lines. A run line has no
  * link, and it shows no data of the run, because the door sends none.
  *
- * **The merge.** The tab reads two paged streams, and each one is oldest first. `mergeFeed` shows
+ * **The comments (STU-D22b-2).** A comment is a record of the notes object of the record's object
+ * (D22b-1). The tab reads it with the declared `object:<notes>.list`, with the filter `on eq <id>`
+ * and the sort `at` ascending, paged by `offset` (`notesSource`). The door gives rows
+ * `{id, on, body, author, at}`. The store fills `author` and `at`. `parseNotes` keeps a row only
+ * when its `on` names this record, compared without case. The list answer holds no `via`, so a
+ * comment line shows no origin. A post sends `on` and `body` only (`noteCreateArgs`).
+ *
+ * **The merge.** The tab reads up to three paged streams, and each one is oldest first. `mergeFeed` shows
  * each item up to the frontier: the earliest last time among the streams that still have a `next`.
  * An item after the frontier waits, because a page that is not read yet can hold an item before
  * it. "Load more" reads the next page of the stream that sets the frontier (`more`).
@@ -303,14 +310,130 @@ export function runsSource(object: string, recordId: string, after: string | nul
   };
 }
 
-/* ── The merge of the two streams (STU-D22c-2) ─────────────────────────────── */
+/* ── The comments of a record (STU-D22b-2) ─────────────────────────────────── */
 
-/** The two streams of the tab, in the order that wins a tie of time: a change comes before its run. */
-export type FeedStream = "changes" | "runs";
+/** The page size of a comment read. The list allows 1 to 100. */
+export const NOTES_LIMIT = 20;
+
+/** The highest `offset` that the list takes (`studio_query.MAX_OFFSET`). A later page is not read. */
+export const NOTES_MAX_OFFSET = 10_000;
+
+export interface NoteEntry {
+  /** The record id of the comment. */
+  id: string;
+  /** Who posted: the `author` that the store filled, or "Someone". */
+  author: string;
+  /** The text of the comment, as the member typed it. The line draws it as plain text. */
+  body: string;
+  /** The `at` that the store filled, for the `time` element, or "" when the row has none. */
+  at: string;
+  /** The words of the time, in the local time of the viewer. */
+  atText: string;
+}
+
+export interface NotePage {
+  entries: NoteEntry[];
+  /** The `offset` of the next page, or null on the last page. */
+  next: number | null;
+}
+
+/** True when two record ids are the same id. The store keeps an upper-case `on` as it was sent. */
+export function sameRecordId(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/** The id that a relation value names: `{id}` on the wire, or a bare id. Else "". */
+function relationId(v: unknown): string {
+  if (typeof v === "string") return v;
+  return isObject(v) && typeof v.id === "string" ? v.id : "";
+}
+
+/**
+ * The page of the rows of a comment read, or `null` when `rows` is no list (so the caller can
+ * fail). `offset` is the `offset` of this page, and `total` the count of the answer, when the
+ * store gave one. A row whose `on` names another record is left out, but it still counts for the
+ * next `offset`. With no `total`, a full page means that a next page can exist.
+ */
+export function parseNotes(
+  rows: unknown, recordId: string, offset: number, total?: number, limit: number = NOTES_LIMIT,
+): NotePage | null {
+  if (!Array.isArray(rows)) return null;
+  const entries: NoteEntry[] = [];
+  for (const raw of rows) {
+    if (!isObject(raw) || typeof raw.id !== "string" || !raw.id) continue;
+    if (!sameRecordId(relationId(raw.on), recordId)) continue;
+    const author = typeof raw.author === "string" ? raw.author.trim() : "";
+    const at = typeof raw.at === "string" ? raw.at : "";
+    entries.push({
+      id: raw.id,
+      author: author || "Someone",
+      body: typeof raw.body === "string" ? raw.body : "",
+      at,
+      atText: at ? timeWords(at) : "",
+    });
+  }
+  const end = offset + rows.length;
+  const more = typeof total === "number" ? total > end : rows.length >= limit;
+  return { entries, next: more && rows.length > 0 && end <= NOTES_MAX_OFFSET ? end : null };
+}
+
+/** The comment pages together, as `joinPages` joins the change pages. A repeated id adds nothing. */
+export function joinNotePages(first: NotePage, later: readonly NotePage[]): NotePage {
+  const seen = new Set<string>();
+  const entries: NoteEntry[] = [];
+  for (const page of [first, ...later]) {
+    for (const e of page.entries) {
+      if (!seen.has(e.id)) { seen.add(e.id); entries.push(e); }
+    }
+  }
+  const last = later.length ? later[later.length - 1] : first;
+  return { entries, next: last.next };
+}
+
+/**
+ * The door source of a page of the comments of one record: the list of the notes object, with the
+ * filter `on eq <record id>`, the sort `at` ascending, and the `offset` of the page.
+ */
+export function notesSource(notes: string, recordId: string, offset: number): {
+  action: string;
+  args: {
+    filter: { field: "on"; op: "eq"; value: string }[];
+    sort: { field: "at"; dir: "asc" };
+    limit: number;
+    offset?: number;
+  };
+} {
+  return {
+    action: `object:${notes}.list`,
+    args: {
+      filter: [{ field: "on", op: "eq", value: recordId }],
+      sort: { field: "at", dir: "asc" },
+      limit: NOTES_LIMIT,
+      ...(offset > 0 ? { offset } : {}),
+    },
+  };
+}
+
+/**
+ * The input of a post: `on` and `body`, and no other key. The store fills `author` and `at`, and
+ * it refuses a body that names either one (D22b-1 item 5).
+ */
+export function noteCreateArgs(recordId: string, body: string): { data: { on: { id: string }; body: string } } {
+  return { data: { on: { id: recordId }, body } };
+}
+
+/* ── The merge of the streams (STU-D22c-2, STU-D22b-2) ─────────────────────── */
+
+/**
+ * The streams of the tab, in the order that wins a tie of time: a change comes before its run,
+ * and a comment comes last.
+ */
+export type FeedStream = "changes" | "runs" | "notes";
 
 export type FeedItem =
   | { kind: "change"; key: string; time: number; change: HistoryEntry }
-  | { kind: "run"; key: string; time: number; run: RunEntry };
+  | { kind: "run"; key: string; time: number; run: RunEntry }
+  | { kind: "note"; key: string; time: number; note: NoteEntry };
 
 export interface MergedFeed {
   /** The items up to the frontier, oldest first. */
@@ -336,7 +459,7 @@ export function itemTime(at: string): number {
  * stream with a `next` and no item sets the frontier before every item. Each item at or before
  * the frontier shows, in time order. A tie keeps the stream order, then the order of the door.
  */
-export function mergeFeed(changes: HistoryPage | null, runs: RunPage | null): MergedFeed {
+export function mergeFeed(changes: HistoryPage | null, runs: RunPage | null, notes: NotePage | null = null): MergedFeed {
   const streams: Array<{ id: FeedStream; items: FeedItem[]; open: boolean }> = [];
   if (changes) {
     streams.push({
@@ -348,6 +471,12 @@ export function mergeFeed(changes: HistoryPage | null, runs: RunPage | null): Me
     streams.push({
       id: "runs", open: runs.next !== null,
       items: runs.entries.map((e) => ({ kind: "run" as const, key: `run:${e.id}`, time: itemTime(e.at), run: e })),
+    });
+  }
+  if (notes) {
+    streams.push({
+      id: "notes", open: notes.next !== null,
+      items: notes.entries.map((e) => ({ kind: "note" as const, key: `note:${e.id}`, time: itemTime(e.at), note: e })),
     });
   }
   let frontier = Number.POSITIVE_INFINITY;
