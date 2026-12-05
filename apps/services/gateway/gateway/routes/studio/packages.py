@@ -39,6 +39,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
                                          pending version (holders, SBX-6c)
 ``POST .../approval/approve``            a holder approves one version (200)
 ``POST .../approval/reject``             a holder rejects one version (200)
+``POST .../approval/account``            a holder approves the org account of
+                                         one version (200, WS-STU I9b-2)
 =======================================  ======================================
 
 **The switch.** The first line of each handler reads ``STUDIO_ORGS``. An org
@@ -474,8 +476,8 @@ from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_o
 from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
+from gateway.studio import account_approvals, objects_store, screen_checks
 from gateway.studio import catalog as studio_catalog
-from gateway.studio import objects_store, screen_checks
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
 from gateway.studio.access import members_holding_studio
@@ -621,6 +623,9 @@ NO_PRIVATE_INSTALL = ("Keep and Restore act only on your own private install, an
 #: The 409 of a review move that the state of the version does not allow
 #: (J2b-1). The answer names the state that the store read.
 REVIEW_CONFLICT = "review_conflict"
+#: WS-STU I9b-2: the 409 of an account approval whose org row has a new
+#: consent id since the read of the admin. Nothing was written.
+ACCOUNT_CHANGED = "account_changed"
 #: The one state that ``GET /approvals`` reads (J2b-1).
 PENDING = "pending"
 BAD_STATE = "state is pending, the one state that this list reads. Send it, or leave it out."
@@ -2756,6 +2761,64 @@ async def approve_approval(
     sent = _files_sha_sent(body.get("files_sha256"))
     return await _decide(user, package_id, version, "approve",
                          user.has_permission(SHARE_RIGHT), sent)
+
+
+@router.post("/packages/{package_id}/versions/{version}/approval/account")
+async def approve_account_approval(
+    package_id: str,
+    version: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """A holder of ``studio:publish`` approves the org ACCOUNT of one version
+    (WS-STU I9b-2, ``ai_studio_rows/I9b-2.md``). The body is
+    ``{"provider": <name>, "connection_id": <uuid>, "consent_id": <uuid>}``.
+    One org can hold more than one org row of a provider, so the body names
+    the row. ``consent_id`` is the one that the admin read
+    (``GET /integrations/connections``). A connect after that read writes a
+    new one, so the route answers 409 ``account_changed`` and writes nothing.
+
+    The store (``studio/account_approvals.approve_account``) does it in ONE
+    transaction: the right (the answer of ``user.has_permission`` goes to
+    the store as ``can_publish``), the version row ``FOR UPDATE OF v``, the
+    refusal of the publisher and the owner (403), the read of the connected
+    org row, the review move with ONE audit row, and the upsert of the
+    approval. A ``pending`` version moves to ``approved``. An ``approved``
+    version keeps its state, and the route writes the record again, so an
+    admin can approve a reconnected account. A ``rejected`` version is 409
+    ``review_conflict``. A version that nobody asked for (``auto``), another
+    org and an id that names nothing get 404, as for the approve (review P3
+    of J2b-1). A body that names no connected org row of the provider is
+    422, and nothing is written. The handler reads the body after the
+    switches, before any session."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    body = _parse_json(await _raw_body(request, MAX_APPROVE_BODY_BYTES))
+    pid = _package_id(package_id)
+    v = _path_version(version)
+    can = user.has_permission(SHARE_RIGHT)
+    async with _tenant_session() as db:
+        with _store_errors(), _review_errors():
+            try:
+                found = await account_approvals.approve_account(
+                    db, user.email, pid, v, org=str(user.organization_id),
+                    provider=body.get("provider"), connection_id=body.get("connection_id"),
+                    consent_id=body.get("consent_id"), can_publish=can,
+                    code_approval=flags.code_approval_allowed(user.organization_id))
+            except account_approvals.AccountChanged as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": ACCOUNT_CHANGED, "message": str(exc)}) from None
+        if found is None:
+            raise _not_found()
+    _log.info("studio.packages.account_approved", package_id=pid, version=v,
+              provider=found.provider)
+    return {"package_id": found.package_id, "version": found.version,
+            "review_status": found.review_status, "provider": found.provider,
+            "connection_id": found.connection_id, "consent_id": found.consent_id,
+            "approved_scopes": list(found.approved_scopes),
+            "approved_by": found.approved_by, "approved_at": _iso(found.approved_at)}
 
 
 @router.post("/packages/{package_id}/versions/{version}/approval/reject")

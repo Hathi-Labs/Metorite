@@ -1,6 +1,6 @@
 ---
 slug: kit/skill/orchestration
-version: 1
+version: 2
 title: Kit skill: orchestration
 summary: Lanes, worktrees, sub-agents under one run, hand-off notes and queue order.
 audience: both
@@ -23,6 +23,14 @@ Remove the worktree after the merge.
 
 The coordinator holds the run. Each sub-agent works under it and makes no run.
 The coordinator posts for the sub-agents. It posts at least once a minute while any of them works.
+
+Show the team on the Agents map.
+
+1. At the start of a team, call `set_run_plan` with your run id, the topology and your steps, with one step for each member. Each call replaces the whole checklist.
+2. In Claude Code with the kit hooks merged, each sub-agent reports by itself. Do nothing more.
+3. With no such hook, call `report_subagent` with a new id for the sub-agent, its type and `start`.
+4. When that sub-agent ends, call it again with the same id, the same type and `stop`.
+5. If the answer is not found, the Agents map is off for your organization. Go on with the work.
 
 ## Queue order
 

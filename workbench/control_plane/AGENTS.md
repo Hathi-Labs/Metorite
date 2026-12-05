@@ -480,6 +480,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    Fences: `dataCache.test.ts` (including a source grep for the storage APIs)
    and `useCachedResource.test.ts`. **Advisory:** nothing tests that a NEW
    surface adopts the cache instead of a cold fetch.
+   **A timed read goes through the cache too** (STU-G16c-2, task 5162). The
+   screen preview reads the draft files again each 10 s with `refresh` of
+   `useCachedResource`. It reads only while the tab shows, and never over a
+   read in flight. `startDraftPoll` in `lib/studio/draftScreens.ts` holds the timer,
+   and the unmount removes it. Fence: `draftScreens.test.ts`.
    **The chat caches in `localStorage` live in one namespace per account**
    (PR #652). Build every chat key with `chatKey` in `lib/sessions.ts`. A
    switch of accounts deletes nothing, and a sign-out clears that account

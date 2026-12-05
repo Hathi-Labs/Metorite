@@ -1,9 +1,9 @@
 """The playbook prompts (PB-2, D186, ``orchestration_playbook.md`` §5 and §7).
 
-Seven MCP prompts that teach an organization how to set up and run agents:
+Eight MCP prompts that teach an organization how to set up and run agents:
 ``set_up_agent_team``, ``plan_slices``, ``write_brief``, ``review_my_fleet``,
-``run_retro``, ``choose_topology`` and ``factory_protocol``. Claude Code lists
-each as ``/mcp__metorite__<name>``.
+``run_retro``, ``choose_topology``, ``factory_protocol`` and ``run_my_fleet``.
+Claude Code lists each as ``/mcp__metorite__<name>``.
 
 **Fixed text only (EA3-39 item 3).** A message holds server text, the text of
 the playbook topics (``acb_playbook``) and a validated argument. It makes no
@@ -16,7 +16,8 @@ prompt. The prompts of this module only read, so they need ``projects:read``.
 A prompt that writes needs ``projects:write`` (the session commands of SW-82
 use that). The prompt ``work_on_task`` keeps its own rule (``prompts.offered``).
 
-**Dark.** ``playbook_orgs`` is empty by default.
+**Dark.** ``playbook_orgs`` is empty by default. ``run_my_fleet`` also needs
+``fleet_playbook_orgs``, empty by default (``playbook_gate``).
 
 Fence: ``tests/unit/test_mcp_edge_prompts.py`` ``TestThePlaybookPrompts``.
 """
@@ -29,6 +30,8 @@ from typing import Any
 
 from acb_auth import agent_oauth
 from acb_playbook import load_topic
+
+from agent_edge import playbook_gate
 
 _UUID = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
@@ -194,6 +197,26 @@ PROMPTS: dict[str, PlaybookPrompt] = {p.name: p for p in (
             "For each missing thing, name the moment of the work when the session can send it.",
             "Show me the result as a short list. Ask me which things to add.",
         )),
+    PlaybookPrompt(
+        name="run_my_fleet",
+        title="Run my fleet",
+        description="Look at the machines that run the agents, name why one stopped, and plan the next step.",
+        scope=agent_oauth.PROJECTS_READ,
+        argument=None,
+        argument_about="",
+        topics=("fleet",),
+        steps=(
+            "Call list_agent_machines. List each machine, whether it is offline, and its account_state,"
+            " quota_state and sign_in_state. If the answer is that the tool is off, say so.",
+            "For each machine, read limits if the answer holds it. Give the kind of each limit, when it resets,"
+            " and its lanes. For a signed_out limit, give sign_in. Write \"unknown\" for a missing value.",
+            "Name the cause for each stopped machine: a usage limit, no credits or no sign-in."
+            " A person must do each sign-in.",
+            "Only if the machine offers a switch command, give me the switch steps of the playbook below for it."
+            " If it offers none, or you do not know, skip the switch steps.",
+            "Never print or copy a token, a key, a login file or an email address. Use masked names only.",
+            "Show me the result as a short list with the next step for each machine.",
+        )),
 )}
 
 
@@ -202,6 +225,7 @@ def offered(name: str, scopes: Iterable[str], organization_id: object) -> bool:
     prompt = PROMPTS.get(name)
     return (prompt is not None
             and agent_oauth.playbook_allowed(organization_id)
+            and all(playbook_gate.is_open(slug, organization_id) for slug in prompt.topics)
             and prompt.scope in set(scopes))
 
 

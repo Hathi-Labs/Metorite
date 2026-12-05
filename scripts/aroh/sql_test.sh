@@ -595,8 +595,10 @@ cmd_r8() {
     say "R8 files: $count, in $SHARDS shards"
 
     local pids=() i
-    # SIGINT or SIGTERM stops the shards that THIS run started, by PID.
-    trap 'say "stopping the shards"; kill -TERM "${pids[@]}" 2>/dev/null; exit 130' INT TERM
+    # SIGINT or SIGTERM stops the shards that THIS run started, by PID. Each
+    # shard gets SIGINT first: pytest then writes its junit file and its
+    # -rfE reasons before it ends. SIGTERM ends pytest with no summary.
+    trap 'say "stopping the shards"; stop_shards "${pids[@]}"; r8_leak_check; exit 130' INT TERM
     for i in $(seq 1 "$SHARDS"); do
         (
             cd "$REPO_ROOT"
@@ -610,8 +612,9 @@ cmd_r8() {
             # shellcheck disable=SC2046
             # exec: the shard PID IS timeout, and timeout passes a TERM on to
             # pytest. So the trap below stops a shard by its own PID.
-            exec timeout "$SHARD_TIMEOUT" uv run python -m pytest $(cat "$OUT/r8/files.txt") \
-                -q -rs --reruns 1 -p no:cacheprovider \
+            # -s INT: a shard past its deadline also writes its junit file.
+            exec timeout -s INT -k 120 "$SHARD_TIMEOUT" uv run python -m pytest $(cat "$OUT/r8/files.txt") \
+                -q -rfEs --reruns 1 -p no:cacheprovider \
                 --splits "$SHARDS" --group "$i" --splitting-algorithm duration_based_chunks \
                 -o junit_family=xunit1 --junitxml="$OUT/r8/shard-$i.xml"
         ) > "$OUT/r8/shard-$i.log" 2>&1 &
@@ -623,12 +626,33 @@ cmd_r8() {
     for i in "${!pids[@]}"; do
         wait "${pids[$i]}" || say "  shard $((i + 1)) ended with a failure"
     done
+    r8_leak_check
+    cmd_summary
+}
+
+# Check every R8 log and junit file for the password.
+r8_leak_check() {
     local leak=0 f
     for f in "$OUT"/r8/shard-*.log "$OUT"/r8/shard-*.xml; do
+        [ -e "$f" ] || continue
         if leaked "$f"; then leak=1; fi
     done
     [ "$leak" -eq 0 ] || die "the password reached an R8 log or junit file. Find the leak before the next run."
-    cmd_summary
+}
+
+# Stop the given shard PIDs: SIGINT, then up to 60 s for pytest to write its
+# junit file, then SIGTERM to any shard that still runs.
+stop_shards() {
+    local pid i live
+    kill -INT "$@" 2>/dev/null
+    for i in $(seq 1 60); do
+        live=0
+        for pid in "$@"; do kill -0 "$pid" 2>/dev/null && live=1; done
+        [ "$live" -eq 1 ] || break
+        sleep 1
+    done
+    kill -TERM "$@" 2>/dev/null
+    wait "$@" 2>/dev/null
 }
 
 # Count the junit files. A skip count near the total means the run did not
