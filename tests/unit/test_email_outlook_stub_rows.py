@@ -19,7 +19,7 @@ The rule (R7):
   alphabet, or with no ``receivedDateTime`` and no ``internetMessageId``.
 * ``persist.upsert_message`` inserts no marked item. It updates only the
   state fields that the item carries, on a row that is already stored.
-* Migration 627 deletes the old stubs that have a twin, and keeps the rest.
+* Migration 630 deletes the old stubs that have a twin, and keeps the rest.
 
 Mutation: drop the ``update_only`` branch in ``upsert_message``, and the R8
 tests ``test_a_stub_inserts_no_row`` and the list repro fail.
@@ -42,7 +42,7 @@ from email_ingestion.providers import outlook
 from email_ingestion.providers.outlook import OutlookProvider, partial_item_reason
 
 _ROOT = Path(__file__).resolve().parents[2]
-_MIGRATION = _ROOT / "infra" / "postgres" / "627_email_outlook_stub_rows_repair.sql"
+_MIGRATION = _ROOT / "infra" / "postgres" / "630_email_outlook_stub_rows_repair.sql"
 
 _REST_ID = "AAMkAGI2-THIS_is-REST_id="
 _EWS_ID = "AAMkAGI2/THIS+is/REST+id="  # translate(_EWS_ID, '/+', '-_') == _REST_ID
@@ -183,12 +183,12 @@ def test_migration_carries_every_condition_and_the_bind():
                  "m.subject = '(no subject)'", "m.internet_message_id IS NULL",
                  "translate(m.provider_message_id, '/+', '-_')",
                  "t.folder = m.folder", "set_config('app.tenant_id'",
-                 "RAISE NOTICE '627:"):
+                 "RAISE NOTICE '630:"):
         assert term in sql, term
 
 
 
-#: The links with no foreign key that 627 must respect (verifier P2).
+#: The links with no foreign key that 630 must respect (verifier P2).
 _SOFT_LINKS = (
     ("email_contacts", "source_message_id"),
     ("email_thread_status", "last_message_id"),
@@ -333,7 +333,7 @@ def _ids(db, t) -> set[str]:
 
 
 def _run_migration(db, role: str | None = None) -> None:
-    """Run 627 on a raw psycopg connection, as *role* when one is given."""
+    """Run 630 on a raw psycopg connection, as *role* when one is given."""
     raw = db.engine.raw_connection()
     try:
         cur = raw.cursor()
