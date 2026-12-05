@@ -231,6 +231,10 @@ COUNTS_UNREADABLE = "smoke_counts_unreadable"
 DOOR_FAULT = "smoke_door_5xx"
 SANDBOX_FAILED = "sandbox_failed"
 ROUND_FAULT = "smoke_round_fault"
+#: Task 5354: ``revoke_step`` failed twice, so a capability may still live.
+#: The round fails, and the next round refuses and ends the build. A run
+#: step reads it as ``run_revoke_failed`` (:func:`_as_run`).
+REVOKE_FAILED = "smoke_revoke_failed"
 # The fixed codes of a build row.
 NO_PASS = "build_no_pass"
 BUILD_BUDGET = "build_budget"
@@ -303,6 +307,12 @@ class SmokeRoundsExhausted(RuntimeError):
 
 class BuildBudgetExceeded(RuntimeError):
     """The build has no time left. No command ran (decision 8)."""
+
+
+class SmokeRevokeFailed(RuntimeError):
+    """An earlier ``revoke_step`` of this build failed twice (task 5354), so
+    a capability may still live. No command ran, and the build ends with
+    :data:`REVOKE_FAILED`."""
 
 
 @dataclass(frozen=True)
@@ -735,6 +745,9 @@ class ToolBuild:
     #: One round at a time. MAF can run two tool calls at once, and a round
     #: keeps its copy and its token on this build until it ends.
     _round_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    #: Task 5354: True when ``revoke_step`` failed twice. The next round
+    #: refuses with :class:`SmokeRevokeFailed`, and the build ends.
+    revoke_failed: bool = False
 
     @property
     def tool_data(self) -> Path:
@@ -762,6 +775,9 @@ class ToolBuild:
 
     async def _run_smoke(self) -> RoundResult:
         """:meth:`run_smoke` under the lock of the round."""
+        if self.revoke_failed:
+            raise SmokeRevokeFailed(
+                "A capability of an earlier round may still live, so no round runs.")
         if self.rounds >= MAX_ROUNDS:
             raise SmokeRoundsExhausted(f"A build has at most {MAX_ROUNDS} smoke rounds.")
         if self.remaining() <= 0:
@@ -916,15 +932,24 @@ class ToolBuild:
     async def _revoke(self, minted: bool, *, phase: str = "smoke") -> None:
         """The end of each round and of the first run, also on a failure or
         a cancel (decisions 3 and 4, and §12.6 decision 2). Each step logs its
-        error class and goes on."""
+        error class and goes on.
+
+        Task 5354: a failed ``revoke_step`` gets one more try. A second fault
+        sets :attr:`revoke_failed`, so the round or the run step fails with
+        :data:`REVOKE_FAILED`, and the next round refuses."""
         from acb_auth import sandbox_capabilities
 
         if minted:
-            try:
-                await sandbox_capabilities.revoke_step(
-                    org=self.org, run_id=self.run_id, phase=phase)
-            except Exception as exc:
-                _log.warning("user_tool_build.revoke_failed", error=type(exc).__name__)
+            for attempt in (1, 2):
+                try:
+                    await sandbox_capabilities.revoke_step(
+                        org=self.org, run_id=self.run_id, phase=phase)
+                    break
+                except Exception as exc:
+                    _log.warning("user_tool_build.revoke_failed", error=type(exc).__name__,
+                                 phase=phase, attempt=attempt)
+            else:
+                self.revoke_failed = True
         try:
             await _broker().revoke_egress(self.handle)
         except Exception as exc:
@@ -943,8 +968,13 @@ class ToolBuild:
         ran: Any = None
         counts: Any = None
         faults: int | None = None
+        # Task 5354: the smoke command holds the token and can write pkg/.
+        # The finally puts back the files of the model, so each later read
+        # of the session file store gives bytes that the model wrote.
+        snapshot: dict[str, bytes] | None = None
         try:
             async with asyncio.timeout(budget):
+                snapshot = await self._pkg_snapshot()
                 await self._write_input(package)
                 await broker.grant_egress(self.handle, "user_tool_smoke", (sb.DOOR_HOST,))
                 capability = await sandbox_capabilities.mint(
@@ -972,8 +1002,81 @@ class ToolBuild:
         except sb.SandboxError:
             return RoundResult(False, "failed", SANDBOX_FAILED)
         finally:
-            await asyncio.shield(self._revoke(minted))
+            try:
+                await asyncio.shield(self._revoke(minted))
+            finally:
+                if snapshot is not None:
+                    await asyncio.shield(self._restore_pkg(snapshot))
+        if self.revoke_failed:
+            return RoundResult(False, "failed", REVOKE_FAILED, getattr(ran, "exit_code", None))
         return await self._judge(package, ran, counts, faults)
+
+    async def _pkg_snapshot(self) -> dict[str, bytes]:
+        """The package files of ``pkg/`` on the host, before a smoke command
+        (task 5354). At most the five names of :data:`PACKAGE_FILES`, each
+        read through the safe opener with the limit :data:`PACKAGE_MAX_BYTES`.
+        It reads what :class:`PackageFileStore` writes."""
+        from acb_skills import safe_open
+
+        root = self.tool_data
+
+        def take() -> dict[str, bytes]:
+            found = safe_open.list_dir(root, PKG_DIR) or []
+            kept: dict[str, bytes] = {}
+            for name, kind in found:
+                if kind != "file" or name not in PACKAGE_FILES:
+                    continue
+                raw = safe_open.read_bytes(root, f"{PKG_DIR}/{name}", limit=PACKAGE_MAX_BYTES)
+                if raw is not None:
+                    kept[name] = raw
+            return kept
+
+        async with _broker().host_files(self.handle):
+            return await asyncio.to_thread(take)
+
+    async def _restore_pkg(self, snapshot: dict[str, bytes]) -> None:
+        """Put ``pkg/`` back to *snapshot* after a smoke command (task 5354).
+        Each changed file gets its old bytes, and each new name goes. A link
+        is never followed. The log line holds counts only, never a name or
+        content."""
+        from acb_skills import safe_open
+
+        root = self.tool_data
+
+        def restore() -> tuple[int, int]:
+            pkg = root / PKG_DIR
+            try:
+                real_dir = stat.S_ISDIR(os.lstat(pkg).st_mode)
+            except FileNotFoundError:
+                real_dir = False
+            if not real_dir:
+                safe_open.remove_tree(root, PKG_DIR)
+                safe_open.ensure_dir(root, PKG_DIR)
+            added = 0
+            for name in os.listdir(pkg):
+                if name not in snapshot:
+                    safe_open.remove_tree(root, f"{PKG_DIR}/{name}")
+                    added += 1
+            changed = 0
+            for name, data in snapshot.items():
+                rel = f"{PKG_DIR}/{name}"
+                try:
+                    now = safe_open.read_bytes(root, rel, limit=PACKAGE_MAX_BYTES)
+                except (safe_open.UnsafePath, OSError):
+                    now = None
+                if now == data:
+                    continue
+                if now is None:
+                    safe_open.remove_tree(root, rel)
+                safe_open.replace_bytes(root, rel, data)
+                changed += 1
+            return changed, added
+
+        async with _broker().host_files(self.handle):
+            changed, added = await asyncio.to_thread(restore)
+        if changed or added:
+            _log.warning("user_tool_build.smoke_wrote_pkg", org=self.org,
+                         changed=changed, added=added)
 
     async def _judge(self, package: Package, ran: Any, counts: Any,
                      faults: int | None = 0) -> RoundResult:
@@ -1214,6 +1317,10 @@ class ToolBuild:
                     self.watch_report = await self._end_watch(watcher, stop, report)
             finally:
                 await asyncio.shield(self._revoke(minted, phase="run"))
+        if self.revoke_failed:
+            # Task 5354: the run capability may still live (run_revoke_failed).
+            return _as_run(RoundResult(False, "failed", REVOKE_FAILED,
+                                       getattr(ran, "exit_code", None)))
         return _as_run(await self._judge(copy.package, ran, counts))
 
     async def _watch(self, stop: asyncio.Event, report: Any) -> Any:
@@ -1433,6 +1540,8 @@ async def start_build(
                 yield build
                 if build.passed:
                     outcome, error_class = "succeeded", None
+                elif build.revoke_failed:
+                    outcome, error_class = "failed", REVOKE_FAILED
                 elif build.timed_out or build.remaining() <= 0:
                     outcome, error_class = "timeout", BUILD_BUDGET
             except asyncio.CancelledError:
@@ -1443,6 +1552,9 @@ async def start_build(
                 raise
             except SmokeRoundsExhausted:
                 outcome, error_class = "failed", ROUNDS_EXHAUSTED
+                raise
+            except SmokeRevokeFailed:
+                outcome, error_class = "failed", REVOKE_FAILED
                 raise
             finally:
                 try:
@@ -1972,6 +2084,8 @@ async def _build_and_run(stack: contextlib.AsyncExitStack, build: ToolBuild, *, 
                     _log.warning("user_tool.package_changed", org=org, gap=gap)
                     error_class = PACKAGE_CHANGED
                 ran_ok = first.passed and error_class is None
+    except SmokeRevokeFailed:
+        return False, REVOKE_FAILED
     except (SmokeRoundsExhausted, BuildBudgetExceeded) as exc:
         return False, ROUNDS_EXHAUSTED if isinstance(exc, SmokeRoundsExhausted) else BUILD_BUDGET
     except asyncio.CancelledError:
@@ -2502,6 +2616,8 @@ async def _studio_session(stack: contextlib.AsyncExitStack, build: ToolBuild,
             error_class = next((r.error_class for r in reversed(build.results)
                                 if r.error_class), None)
             passed = build.passed and build.checked is not None
+    except SmokeRevokeFailed:
+        return False, REVOKE_FAILED
     except (SmokeRoundsExhausted, BuildBudgetExceeded) as exc:
         return False, ROUNDS_EXHAUSTED if isinstance(exc, SmokeRoundsExhausted) else BUILD_BUDGET
     except Exception as exc:
@@ -3230,13 +3346,13 @@ async def _session_smoke(build: ToolBuild, done: asyncio.Event) -> str:
     A pass, the round cap or the budget ends the session."""
     try:
         result = await build.run_smoke()
-    except (SmokeRoundsExhausted, BuildBudgetExceeded) as exc:
+    except (SmokeRoundsExhausted, BuildBudgetExceeded, SmokeRevokeFailed) as exc:
         done.set()
         return f"smoke_test refused: {exc} The build ends."
     if result.passed:
         done.set()
         return "smoke_test passed. The build is done. Stop now."
-    if build.rounds >= MAX_ROUNDS:
+    if build.rounds >= MAX_ROUNDS or build.revoke_failed:
         done.set()
     return _session_reply(
         f"smoke_test failed: {result.error_class} (round {build.rounds} of {MAX_ROUNDS}).",
@@ -3455,6 +3571,7 @@ __all__ = [
     "Package",
     "PackageRefused",
     "RoundResult",
+    "SmokeRevokeFailed",
     "SmokeRoundsExhausted",
     "ToolBuild",
     "build_tool",

@@ -824,6 +824,133 @@ async def test_a_cancel_mid_round_revokes_and_writes_cancelled_rows(engine: Any)
     assert engine.broker.calls[-1] == ("release",)
 
 
+# ── task 5354: the pkg/ restore and the revoke retry ───────────────────────
+
+
+async def test_smoke_write_to_pkg_is_restored(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 5354 criterion 3. The smoke command holds the token, and it
+    changes ``main.py`` and adds ``x.txt``. After the round, the session file
+    store reads the old bytes, and ``x.txt`` is gone. The log line holds
+    counts only.
+
+    Mutation: drop the restore of ``_smoke`` -> red."""
+    from tests.unit import _tool_gap_fakes as fk
+
+    ute = engine.ute
+    logs = fk.Logs()
+    monkeypatch.setattr(ute, "_log", logs)
+    passing(engine.broker)
+    plain = engine.broker.on_exec
+    pkg = engine.tool_data / "pkg"
+    original = package_files()
+
+    def run(command: str, env_file: Any) -> Any:
+        if command == ute.SMOKE_COMMAND:
+            (pkg / "main.py").write_text(f"print('{DOOR_TOKEN}')\n", encoding="utf-8")
+            (pkg / "x.txt").write_text(DOOR_TOKEN, encoding="utf-8")
+        return plain(command, env_file)
+
+    engine.broker.on_exec = run
+    async with ute.start_build({"crm:read"}) as build:
+        write_package(pkg, original)
+        result = await build.run_smoke()
+        store = ute.PackageFileStore(build)
+        main = await store.read("main.py")
+        extra = await store.file_exists("x.txt")
+    assert result.passed, result
+    assert main == original["main.py"].decode("utf-8") and DOOR_TOKEN not in main
+    assert extra is False and not (pkg / "x.txt").exists()
+    assert logs.events("user_tool_build.smoke_wrote_pkg") == [
+        {"org": ENGINE_ORG, "changed": 1, "added": 1}]
+    assert DOOR_TOKEN not in repr(logs.lines) and "x.txt" not in repr(logs.lines)
+
+
+def _failing_revoke(engine: Any, monkeypatch: pytest.MonkeyPatch, *, phase: str,
+                    fails: int) -> list[dict[str, Any]]:
+    """A ``revoke_step`` that raises for the first *fails* calls of *phase*.
+    Each other call revokes as the engine fake does."""
+    from acb_auth import sandbox_capabilities
+
+    calls: list[dict[str, Any]] = []
+
+    async def revoke_step(**kw: Any) -> int:
+        calls.append(kw)
+        if kw["phase"] == phase and sum(c["phase"] == phase for c in calls) <= fails:
+            raise ConnectionError("the database is down")
+        engine.stores.revokes.append(kw)
+        gone = len(engine.stores.live)
+        engine.stores.live.clear()
+        return gone
+
+    monkeypatch.setattr(sandbox_capabilities, "revoke_step", revoke_step)
+    return calls
+
+
+async def test_a_failed_revoke_step_ends_the_build(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 5354 criterion 4. ``revoke_step`` fails twice. The round fails
+    with ``smoke_revoke_failed``, the next round refuses and runs nothing,
+    and the build row ends with that class.
+
+    Mutation: drop the flag check of ``_run_smoke``, or drop the flag of
+    ``_revoke`` -> red."""
+    ute = engine.ute
+    passing(engine.broker)
+    _failing_revoke(engine, monkeypatch, phase="smoke", fails=99)
+    with pytest.raises(ute.SmokeRevokeFailed):
+        async with ute.start_build({"crm:read"}) as build:
+            write_package(engine.tool_data / "pkg", package_files())
+            first = await build.run_smoke()
+            assert (first.passed, first.error_class) == (False, ute.REVOKE_FAILED)
+            execs = len(engine.broker.execs())
+            mints = len(engine.stores.mints)
+            try:
+                await build.run_smoke()
+            finally:
+                assert len(engine.broker.execs()) == execs, "no command ran"
+                assert len(engine.stores.mints) == mints, "no capability was minted"
+    assert build.rounds == 1 and not build.passed
+    rows = [(r["phase"], r["outcome"], r["error_class"]) for r in engine.stores.rows]
+    assert rows == [("smoke", "failed", "smoke_revoke_failed"),
+                    ("build", "failed", "smoke_revoke_failed")]
+
+
+async def test_a_failed_run_revoke_fails_the_run(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 5354 criterion 4, the run phase. A smoke round passes, and the
+    ``run`` revoke of the first run fails twice. The run fails with
+    ``run_revoke_failed``. Mutation: drop the flag check of ``_run_step``
+    -> red."""
+    ute = engine.ute
+    passing(engine.broker)
+    _failing_revoke(engine, monkeypatch, phase="run", fails=99)
+    async with ute.start_build({"crm:read"}) as build:
+        write_package(engine.tool_data / "pkg", package_files())
+        assert (await build.run_smoke()).passed
+        ran = await build.first_run({"n": 2})
+    assert (ran.passed, ran.error_class) == (False, "run_revoke_failed")
+    run_rows = [r for r in engine.stores.rows if r["phase"] == "run"]
+    assert [(r["outcome"], r["error_class"]) for r in run_rows] == [
+        ("failed", "run_revoke_failed")]
+
+
+async def test_revoke_step_retries_once(engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 5354 criterion 5. The first ``revoke_step`` fails and the second
+    one revokes. The round passes, and no flag is set.
+
+    Mutation: drop the second try -> red."""
+    ute = engine.ute
+    passing(engine.broker)
+    calls = _failing_revoke(engine, monkeypatch, phase="smoke", fails=1)
+    async with ute.start_build({"crm:read"}) as build:
+        write_package(engine.tool_data / "pkg", package_files())
+        result = await build.run_smoke()
+        assert [c["phase"] for c in calls] == ["smoke", "smoke"]
+    assert result.passed and not build.revoke_failed
+    assert engine.stores.live == set(), "the second try revoked the capability"
+
+
 async def test_a_second_build_in_the_thread_gets_busy(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
@@ -3622,13 +3749,16 @@ async def test_the_first_run_has_its_own_capability(chat: Any, path: str) -> Non
 async def test_a_package_changed_after_the_check_does_not_persist(
         case: str, backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """SBX-5b done-when 32 (§12.6 decision 16). The container can write
-    ``pkg/``. A first run that rewrites ``main.py``, or a smoke command that
-    rewrites ``tool.json``, stops the persist and logs
-    ``user_tool.package_changed``. When ``pkg/`` holds the checked copy
+    ``pkg/``. A first run that rewrites ``main.py`` stops the persist and
+    logs ``user_tool.package_changed``. When ``pkg/`` holds the checked copy
     again at the end, the stored files are that copy.
 
+    Task 5354: a smoke command that rewrites ``tool.json`` no longer gets
+    that far. The engine puts ``pkg/`` back after the smoke, logs
+    ``user_tool_build.smoke_wrote_pkg``, and the checked copy persists.
+
     Mutation: skip ``package_unchanged``, or store the files of ``pkg/`` in
-    place of the copy -> red."""
+    place of the copy, or skip the restore of the smoke -> red."""
     import json
 
     from tests.unit import _tool_gap_fakes as fk
@@ -3678,10 +3808,14 @@ async def test_a_package_changed_after_the_check_does_not_persist(
 
     _session_then(w, before)
     told = await w.ute.build_tool(GAP, ["crm:read", "projects:read"], BRIEF, INPUTS)
-    if case == "restored":
+    if case in ("restored", "smoke_tool"):
         assert told.startswith("The tool of the gap"), told
         [call] = w.persisted
         assert call["files"] == _texts(original), "the stored files are the checked copy"
+        if case == "smoke_tool":
+            assert logs.events("user_tool_build.smoke_wrote_pkg") == [
+                {"org": ENGINE_ORG, "changed": 1, "added": 0}]
+            assert logs.events("user_tool.package_changed") == []
         return
     assert told.startswith("The build of the gap") and w.ute.PACKAGE_CHANGED in told, told
     assert w.persisted == [] and w.moves == ["build_failed"]

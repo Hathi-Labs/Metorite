@@ -511,30 +511,68 @@ async def test_an_error_before_the_command_needs_no_sweep(
 
 
 def test_capped_output_keeps_head_and_tail_and_the_total() -> None:
+    """The cap keeps the head, the tail and the total. Task 5354: the
+    token-like run at each side of the cut goes, and the marker counts it."""
     capped = sb.CappedOutput(6, 6)
-    for chunk in (b"ABCDEFGH", b"-" * 100, b"0123456789"):
+    for chunk in (b"ABC DEFGH", b"-" * 100, b"012345 789"):
         capped.feed(chunk)
-    assert capped.total == 118 and capped.truncated
+    assert capped.total == 119 and capped.truncated
     text = capped.text()
-    assert text.startswith("ABCDEF") and text.endswith("456789")
-    assert "118 bytes in total" in text
+    assert text.startswith("ABC \n... [output cut") and text.endswith("] ...\n 789")
+    assert "119 bytes in total" in text
+    assert "drops 4 characters of a token-like run" in text
     small = sb.CappedOutput(6, 6)
     small.feed(b"hello world")
     assert small.text() == "hello world" and not small.truncated
 
 
+def test_capped_output_drops_a_token_run_at_the_cut() -> None:
+    """Task 5354 criterion 1. A token sits across each cut: its two
+    fragments match no scrub shape, so the cut drops both.
+
+    Mutation: return the head and the tail as they are -> red."""
+    first = "msbx_" + "P" * 43
+    second = "msbx_" + "Q" * 43
+    capped = sb.CappedOutput(64, 40)
+    capped.feed(b"line one\n" + b"x" * 30 + b" " + first.encode() + b"\n")
+    capped.feed(b"#" * 5000 + b"\n")
+    capped.feed(second.encode() + b" tail end\n")
+    assert capped.truncated
+    text = capped.text()
+    head_part = first[: 64 - 40]
+    tail_part = second[-(40 - len(" tail end\n")):]
+    assert head_part not in text and tail_part not in text
+    assert "msbx_" not in text and "PPPP" not in text and "QQQQ" not in text
+    assert text.startswith("line one\n" + "x" * 30 + " \n... [output cut")
+    assert text.endswith("] ...\n tail end\n")
+    dropped = len(head_part) + len(tail_part)
+    assert f"drops {dropped} characters of a token-like run" in text
+
+
+def test_capped_output_untruncated_keeps_every_byte() -> None:
+    """Task 5354 criterion 2. An output inside the cap keeps every byte,
+    token-like runs too. Mutation: drop the runs when not truncated -> red."""
+    raw = "msbx_" + "R" * 43 + " plain\nend=abc+/~"
+    capped = sb.CappedOutput(40, 40)
+    capped.feed(raw.encode())
+    assert not capped.truncated and capped.text() == raw
+
+
 async def test_the_cli_stream_caps_five_million_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The real streaming path, with python in place of the docker binary."""
+    """The real streaming path, with python in place of the docker binary.
+    Lines of ten bytes: the head cut drops 4 characters, the tail cut 3."""
     cli = sb.DockerCLI()
     monkeypatch.setattr(cli, "_binary", lambda: sys.executable)
     result = await cli.stream(
-        ["-c", "import sys; sys.stdout.write('a' * 5_000_000 + 'END')"],
+        ["-c", "import sys; sys.stdout.write('aaaaaaaaa\\n' * 500_000)"],
         timeout=60, head=6144, tail=6144,
     )
-    assert result.rc == 0 and result.total_bytes == 5_000_003 and result.truncated
-    assert result.output.startswith("a" * 6144) and result.output.endswith("END")
+    assert result.rc == 0 and result.total_bytes == 5_000_000 and result.truncated
+    assert result.output.startswith("aaaaaaaaa\n" * 614 + "\n... [output cut")
+    assert result.output.endswith("] ...\n\n" + "aaaaaaaaa\n" * 614)
     assert len(result.output) < 12288 + 200
-    assert "5000003 bytes in total" in result.output
+    assert "5000000 bytes in total" in result.output
+    assert "drops 7 characters of a token-like run" in result.output
 
 
 async def test_the_cli_stream_kills_at_the_host_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -920,10 +958,13 @@ async def test_docker_a_timeout_kills(real: dict[str, Any]) -> None:
 @pytest.mark.sandbox_docker
 async def test_docker_output_is_capped(real: dict[str, Any]) -> None:
     handle = await _real_handle(real)
-    result = await real["broker"].exec(handle, "head -c 5000000 /dev/zero | tr '\\0' a", 60)
+    # Lines of ten bytes. Task 5354: the cut drops the token-like run on each
+    # side of it, 4 characters of the head and 3 of the tail.
+    result = await real["broker"].exec(handle, "yes aaaaaaaaa | head -c 5000000", 60)
     assert result.exit_code == 0
     assert result.output_bytes == 5_000_000 and result.truncated
-    assert result.output.startswith("a" * 6144) and result.output.endswith("a" * 6144)
+    assert result.output.startswith("aaaaaaaaa\n" * 614 + "\n... [output cut")
+    assert result.output.endswith("] ...\n\n" + "aaaaaaaaa\n" * 614)
     assert len(result.output) < 12288 + 200
     assert "5000000 bytes in total" in result.output
 
