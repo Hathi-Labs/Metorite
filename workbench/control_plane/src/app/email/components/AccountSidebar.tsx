@@ -12,6 +12,7 @@ import { useState } from "react";
 import { EmailAccount, EmailFolder, AutomationFeature } from "../lib/types";
 import { MailboxAvatar, mailboxLabel } from "./MailboxChip";
 import { allInboxesFolders } from "../lib/emailStore";
+import { IMPORT_OLDER_LABEL } from "../lib/connect";
 import { hasAllInboxes, pooledMailboxes, separateMark, separateToggle } from "../lib/mailbox";
 import { storageMark } from "../lib/storage";
 
@@ -32,6 +33,9 @@ interface AccountSidebarProps {
   onDisconnect?: (account: EmailAccount) => void;
   /** Rename and recolour a mailbox (EM-T8b). The page owns the dialog. */
   onEditMailbox?: (account: EmailAccount) => void;
+  /** "Import older mail" of an IMAP mailbox (task 5225). The page owns the
+   *  dialog. Gmail and Outlook do not offer it. */
+  onImportOlder?: (account: EmailAccount) => void;
   /** "Keep separate" (false) or "Show in All inboxes" (true): the store sends
    *  the `PATCH` (EM-T8g-2, D-EM-28). Without it the menu offers neither. */
   onToggleSeparate?: (id: string, pooled: boolean) => void;
@@ -63,12 +67,13 @@ export function accountMenuItems(
   accounts: ReadonlyArray<EmailAccount>,
   on: {
     onEditMailbox?: (account: EmailAccount) => void;
+    onImportOlder?: (account: EmailAccount) => void;
     onSetDefault?: (id: string) => void;
     onToggleSeparate?: (id: string, pooled: boolean) => void;
     onDisconnect?: (account: EmailAccount) => void;
   },
 ): CtxItem[] {
-  const { onEditMailbox, onSetDefault, onToggleSeparate, onDisconnect } = on;
+  const { onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect } = on;
   const items: CtxItem[] = [{ kind: "label", label: account.emailAddress }];
   if (onEditMailbox) {
     items.push({
@@ -76,6 +81,14 @@ export function accountMenuItems(
       label: "Name and colour",
       icon: themedIcon("Palette"),
       onSelect: () => onEditMailbox(account),
+    });
+  }
+  if (account.provider === "imap" && onImportOlder) {
+    items.push({
+      kind: "item",
+      label: IMPORT_OLDER_LABEL,
+      icon: themedIcon("History"),
+      onSelect: () => onImportOlder(account),
     });
   }
   if (!account.isDefault && onSetDefault) {
@@ -143,6 +156,7 @@ export function AccountSidebar({
   onSetDefault,
   onDisconnect,
   onEditMailbox,
+  onImportOlder,
   onToggleSeparate,
   viewAll = false,
   folderSums = null,
@@ -335,7 +349,7 @@ export function AccountSidebar({
           x={menu.x}
           y={menu.y}
           items={accountMenuItems(menu.account, accounts, {
-            onEditMailbox, onSetDefault, onToggleSeparate, onDisconnect,
+            onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect,
           })}
           onClose={() => setMenu(null)}
         />

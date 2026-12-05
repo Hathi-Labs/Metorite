@@ -207,6 +207,64 @@ export const IMPORT_RANGE_COPY = {
     provider === "microsoft" ? "Continue to Microsoft" : "Continue to Google",
 } as const;
 
+/** The providers of the range step. IMAP has no sign-in page (task 5225). */
+export type RangeStepProvider = ConnectProviderId | "imap";
+
+/** The words of one use of the range step. */
+export interface RangeStepCopy {
+  title: string;
+  body: string;
+  back: string;
+  /** The icon of the back button, or null for a "Cancel". */
+  backIcon: "ArrowLeft" | null;
+  next: string;
+}
+
+/**
+ * The words of the range step of a new mailbox. An IMAP mailbox imports its
+ * Inbox, Sent and Drafts (§10.4.18), and its body says so.
+ */
+export function rangeStepCopy(provider: RangeStepProvider): RangeStepCopy {
+  const { title, body, back } = IMPORT_RANGE_COPY;
+  if (provider !== "imap") {
+    return { title, body, back, backIcon: "ArrowLeft", next: IMPORT_RANGE_COPY.continueTo(provider) };
+  }
+  return {
+    title,
+    body: `${body} From an IMAP mailbox, it imports the Inbox, Sent and Drafts.`,
+    back,
+    backIcon: "ArrowLeft",
+    next: "Continue",
+  };
+}
+
+// ── "Import older mail" on a connected IMAP mailbox (task 5225) ────────────
+
+/** The menu item and the title of the dialog. */
+export const IMPORT_OLDER_LABEL = "Import older mail";
+
+/** The ranges of a connected mailbox: 1 to 6 months. "Only new mail" imports
+ *  nothing older, so it is not a choice here. */
+export const IMPORT_OLDER_CHOICES: readonly ImportRangeChoice[] = IMPORT_RANGE_CHOICES.filter(
+  (c) => c.months > 0,
+);
+
+/** The range the dialog selects when it opens. */
+export const IMPORT_OLDER_DEFAULT_MONTHS = 3;
+
+/** The words of the range step in the dialog. */
+export function importOlderCopy(): RangeStepCopy {
+  return {
+    title: `How far back should ${productName()} import?`,
+    body:
+      `${productName()} imports the Inbox, Sent and Drafts mail of this range. Mail that is already here stays. ` +
+      `${productName()} never imports mail older than ${MAX_IMPORT_MONTHS} months.`,
+    back: "Cancel",
+    backIcon: null,
+    next: "Import mail",
+  };
+}
+
 /**
  * Where the range step keeps the last range the member chose (fix round 1).
  *
