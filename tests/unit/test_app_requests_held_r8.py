@@ -26,6 +26,9 @@ rehearsal, with the fixtures of ``test_app_requests_r8``:
 5. A bad ``held`` link is refused, and nothing is stored.
 6. A request with no ``held`` link keeps the cap and the expiry of before.
 7. A held row over ``MAX_CALL_BYTES`` gets 413, and nothing is stored.
+8. A second request for one card and row id is 409 ``held_row_taken``,
+   when the first is open and when it has an answer. Two opens at once of
+   one pair give exactly one row.
 
 Run (a private ladder database, ONE R8 suite for each pytest process)::
 
@@ -37,6 +40,10 @@ Run (a private ladder database, ONE R8 suite for each pytest process)::
 ``test_01_25_rows_of_one_card_take_one_cap_unit`` and
 ``test_02_20_cards_fill_the_cap`` turn red. The record is in the report of
 the build of task 5208.
+
+The second mutation: ``_check_cap`` without the ``same_rows`` refusal. Then
+``test_08_a_second_request_for_one_row_is_409`` and
+``test_09_two_opens_at_once_of_one_row_give_one_row`` turn red.
 """
 
 from __future__ import annotations
@@ -342,3 +349,35 @@ class TestHeldRowsOnARealDatabase:
         assert large.value.status_code == 413
         assert large.value.detail["error"] == app_requests.PAYLOAD_TOO_LARGE
         assert _runs(w) == 0
+
+    async def test_08_a_second_request_for_one_row_is_409(self, w):
+        """A second request for one card and row id is 409, when the first
+        one waits and when it has an answer. Another row of the card opens."""
+        card = uuid.uuid4().hex
+        async with _session(w.p) as ctx:
+            first = await _open(w, card=card, row=0)
+            with pytest.raises(HTTPException) as open_dup:
+                await _open(w, card=card, row=0)
+            assert open_dup.value.status_code == 409
+            assert open_dup.value.detail["error"] == app_requests.HELD_ROW_TAKEN
+            assert (await _decide(ctx, w.a, first.request_id, "decline")).status_code == 200
+            with pytest.raises(HTTPException) as decided_dup:
+                await _open(w, card=card, row=0)
+            assert decided_dup.value.status_code == 409
+            assert decided_dup.value.detail["error"] == app_requests.HELD_ROW_TAKEN
+            assert (await _open(w, card=card, row=1)).created
+        assert _runs(w) == 2
+
+    async def test_09_two_opens_at_once_of_one_row_give_one_row(self, w):
+        """Two sessions open one card and row id at once. The lock of the
+        member serialises them, so one opens and the other is 409."""
+        card = uuid.uuid4().hex
+        async with _session(w.p):
+            got = await asyncio.gather(_open(w, card=card, row=3), _open(w, card=card, row=3),
+                                       return_exceptions=True)
+        opened = [g for g in got if isinstance(g, app_requests.Opened)]
+        refused = [g for g in got if isinstance(g, HTTPException)]
+        assert len(opened) == 1 and len(refused) == 1, got
+        assert refused[0].status_code == 409
+        assert refused[0].detail["error"] == app_requests.HELD_ROW_TAKEN
+        assert _runs(w) == 1

@@ -165,6 +165,7 @@ PAYLOAD_TOO_LARGE = "payload_too_large"
 SECRET_IN_PAYLOAD = "secret_in_payload"
 TOO_MANY_REQUESTS = "too_many_requests"
 TOO_MANY_ROWS = "too_many_rows"
+HELD_ROW_TAKEN = "held_row_taken"
 CLASS_REFUSED = "class_refused"
 KEY_REUSED = "idempotency_key_reused"
 ALREADY_DECIDED = "already_decided"
@@ -545,14 +546,16 @@ _CAP_SQL = (
 )
 
 #: The rows of one held card of one member (STU-CE-4d-1): all of them, in
-#: any state, and the live open ones. A held row expires inside
+#: any state, the live open ones, and the ones of one row id in any state. A held row expires inside
 #: :data:`REQUEST_TTL`, so the read looks back :data:`OPEN_WINDOW_SECONDS`
 #: only, on the index ``pm_agent_runs_app_member``.
 _HELD_CARD_SQL = (
     "SELECT count(*) AS held_rows,"
     "       count(*) FILTER (WHERE r.status IN ('awaiting', 'in_progress')"
     "         AND CAST(e.content_metadata->'request'->>'expires_at' AS timestamptz)"
-    "             > clock_timestamp()) AS open_rows"
+    "             > clock_timestamp()) AS open_rows,"
+    "       count(*) FILTER (WHERE"
+    "         e.content_metadata->'request'->'held'->>'row_id' = :row) AS same_rows"
     "  FROM pm_agent_runs r"
     "  JOIN pm_agent_run_activities e ON e.run_id = r.id AND e.type = 'elicitation'"
     " WHERE r.app IS NOT NULL AND r.organization_id = CAST(:org AS uuid)"
@@ -727,6 +730,12 @@ async def _check_cap(db: Any, *, org_id: str, me: str, conn: str | None, app: st
     A request with no ``held`` link adds one unit. A held row adds no unit
     when its card has a live open row already. A card that holds
     :data:`MAX_HELD_ROWS` rows, in any state, takes no more (STU-CE-4d-1).
+
+    A held row whose card already has a request for its row id, in any
+    state, is 409 :data:`HELD_ROW_TAKEN`. The settle of CE-4d-2 maps each
+    request to one held row, so a second request could tick one write
+    twice. The advisory lock of :func:`_lock_scope` serialises the opens of
+    one member. So a second open reads after the first one commits.
     """
     live = int((await db.execute(text(_CAP_SQL),
                                  {"org": org_id, "me": me, "conn": conn, "app": app}))
@@ -734,8 +743,11 @@ async def _check_cap(db: Any, *, org_id: str, me: str, conn: str | None, app: st
     if held is not None:
         card = (await db.execute(text(_HELD_CARD_SQL), {
             "org": org_id, "me": me, "app": app, "card": held["card_id"],
-            "window": OPEN_WINDOW_SECONDS,
+            "row": held["row_id"], "window": OPEN_WINDOW_SECONDS,
         })).one()
+        if int(card.same_rows) > 0:
+            raise _refuse(409, HELD_ROW_TAKEN,
+                          "This row of the card already has a request. Send no second one.")
         if int(card.held_rows) >= MAX_HELD_ROWS:
             raise _refuse(429, TOO_MANY_ROWS,
                           "This card holds the most rows that it can. Ask in a new run.")
