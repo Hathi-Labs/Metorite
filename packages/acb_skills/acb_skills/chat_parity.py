@@ -939,6 +939,8 @@ ALSO: dict[str, tuple[str, ...]] = {
     # PAR-8a: the change of the draft by the workflow helper saves its steps with the
     # PUT of the editor too.
     "PUT /api/workflows/{}": ("studio_workflow_build",),
+    # IN-10b (task 5215): the disconnect card reads what uses the connection first.
+    "GET /api/integrations/connections/{}/users": ("disconnect_integration",),
 }
 
 #: An action -> (kind, reason). The kind is a key of :data:`EXEMPT_KINDS`.
