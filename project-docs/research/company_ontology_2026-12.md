@@ -51,4 +51,34 @@ This record extends `research/company_intelligence_2026-11.md` (task 4150) and `
 
 ## 5. Sources
 
-palantir.com/docs/foundry/ontology/core-concepts/ · palantir.com/docs/foundry/ontologies/ontologies-proposals · palantir.com/docs/foundry/ontologies/branching-ontology · palantir.com/docs/foundry/use-case-patterns/alerting-workflow/ · learn.microsoft.com/en-us/fabric/iq/overview · learn.microsoft.com/en-us/fabric/iq/ontology/overview · gartner.com/en/insights/gartner-first-takes/microsoft-fabric-iq · docs.snowflake.com/en/user-guide/views-semantic/autopilot · snowflake.com/en/developers/guides/getting-started-with-apache-osi/ · docs.databricks.com/aws/en/genie/genie-ontology · tableau.com/products/tableau-semantics · architecture.learning.sap.com/docs/ref-arch/e15602 · servicenow.com/docs/r/intelligent-experiences/exploring-knowledge-graph.html · docs.celonis.com/en/process-intelligence-graph.html · o9solutions.com/resources/a-guide-to-the-o9-enterprise-knowledge-graph · aeratechnology.com/decision-intelligence-faq/ · arxiv.org/pdf/2604.12596 · docs.glean.com/security/knowledge-graph · collibra.com/blog/let-ai-do-the-mapping-introducing-collibra-s-semantic-agents · ycombinator.com/launches/PyU-ontora-read-your-company-like-a-book · fondo.com/blog/sona8-uses-voice-agents-to-uncover-how-employees-actually-work · arxiv.org/abs/2403.05921 · arxiv.org/html/2408.15256v3 · arxiv.org/html/2604.01344v1 · arxiv.org/html/2507.14552v1 · eprints.soton.ac.uk/252310/ · blog.getzep.com/beyond-static-knowledge-graphs/ · docs.thoughtspot.com/cloud/latest/monitor · docs.aws.amazon.com/wellarchitected/2023-10-03/framework/ops_workload_observability_create_alerts.html
+One source on each line:
+
+- palantir.com/docs/foundry/ontology/core-concepts/
+- palantir.com/docs/foundry/ontologies/ontologies-proposals
+- palantir.com/docs/foundry/ontologies/branching-ontology
+- palantir.com/docs/foundry/use-case-patterns/alerting-workflow/
+- learn.microsoft.com/en-us/fabric/iq/overview
+- learn.microsoft.com/en-us/fabric/iq/ontology/overview
+- gartner.com/en/insights/gartner-first-takes/microsoft-fabric-iq
+- docs.snowflake.com/en/user-guide/views-semantic/autopilot
+- snowflake.com/en/developers/guides/getting-started-with-apache-osi/
+- docs.databricks.com/aws/en/genie/genie-ontology
+- tableau.com/products/tableau-semantics
+- architecture.learning.sap.com/docs/ref-arch/e15602
+- servicenow.com/docs/r/intelligent-experiences/exploring-knowledge-graph.html
+- docs.celonis.com/en/process-intelligence-graph.html
+- o9solutions.com/resources/a-guide-to-the-o9-enterprise-knowledge-graph
+- aeratechnology.com/decision-intelligence-faq/
+- arxiv.org/pdf/2604.12596
+- docs.glean.com/security/knowledge-graph
+- collibra.com/blog/let-ai-do-the-mapping-introducing-collibra-s-semantic-agents
+- ycombinator.com/launches/PyU-ontora-read-your-company-like-a-book
+- fondo.com/blog/sona8-uses-voice-agents-to-uncover-how-employees-actually-work
+- arxiv.org/abs/2403.05921
+- arxiv.org/html/2408.15256v3
+- arxiv.org/html/2604.01344v1
+- arxiv.org/html/2507.14552v1
+- eprints.soton.ac.uk/252310/
+- blog.getzep.com/beyond-static-knowledge-graphs/
+- docs.thoughtspot.com/cloud/latest/monitor
+- docs.aws.amazon.com/wellarchitected/2023-10-03/framework/ops_workload_observability_create_alerts.html

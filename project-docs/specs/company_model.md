@@ -2,7 +2,9 @@
 
 > **Product:** Metorite · **Workstream:** WS-ONT · **Updated:** 2026-12-05 · **Owner:** vjvarada
 
-> **Status: ACTIVE (D257, owner in chat, 2026-12-05).** The owner accepted the seven recommendations O-1 to O-7 of the plan on task 5296. Nothing of this spec is built. ONT-0 (task 5311) writes it.
+> **Status: ACTIVE (D257, 2026-12-05), accepted by inference.** In chat, the owner wrote "okay, set up the plan on Metorite" as the answer to the plan of task 5296. The agent metorite-78 read that as a yes to the seven recommendations O-1 to O-7. The owner confirms or changes each point on epic task 5304. No build row starts before that answer.
+
+> **Built:** nothing yet. ONT-0 (task 5311) writes this spec.
 
 > **Verified against code on 2026-12-05** at `origin/main` `35cc7e6b0e`, for each path of §14.
 
@@ -28,7 +30,7 @@
 6. **It finds and forecasts.** A pack declares patterns that follow links across areas. One late supplier gives ONE finding to the owner of each affected customer order. Forecasts come last, and only with a measured hit rate.
 7. **It keeps up.** A weekly re-read, company events and conflicts between people and data give short questions to the right holder. Each certify makes a new version, with a change log in plain words.
 
-**The order (D257.7).** CI rungs 1, 2 and 4 go first. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only, with their own blockers: SEM-19 (task 4185, which needs a design section first), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
+**The order (D257.7).** CI rungs 1, 2 and 4 go first. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only. Their own blockers come with them: SEM-19 (task 4185, which needs a design section first), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
 
 ---
 
@@ -52,7 +54,7 @@
 4. **No score for a person.** A question about how work flows never rates a person (ALN-Q5).
 5. **No causal claim** below the hypothesis level of KG-26. Causal answers stay KG-28, Later.
 6. **No statutory accounting.** `operations_apps.md` §1.2 holds.
-7. **Later, not now:** an outside prediction model, CAD and PLM sources, the OSI export, and packs for a distributor and a service business.
+7. **Later:** an outside prediction model, CAD and PLM sources, the OSI export, and more packs (distributor, service business).
 
 ---
 
@@ -93,7 +95,7 @@ The full review is the plan of task 5296. "Dark" means built behind a flag that 
 | Attribute | A property of a type, in the one field vocabulary of `studio_fields.py` | Promised date, a date | The pack, the seed, or a certified proposal |
 | Link type | A named link between two types, with a direction and a count | Purchase order *orders* Item, one to many | The pack, or a certified proposal |
 | Life cycle | The ordered states of a type | Draft, Sent, Part received, Received, Billed | The pack, the source, or a certified proposal |
-| Rule | A constraint over types, in plain words, and a checkable form where code can test it | A purchase over ₹5 lakh needs the purchase head's approval | A certified proposal |
+| Rule | A constraint over types, in plain words, and a checkable form where code can test it | A purchase order over ₹5 lakh needs the approval of the head of procurement | A certified proposal |
 | Measure | One definition of a figure that every surface computes the same way | On-time delivery % | The pack, or a certified proposal |
 | Role question | A question that the company must answer, with its owning area | Which purchase orders are late, and which customer orders do they hold up? | The pack, a session, or the admin |
 | Binding | The source parts that hold a type, an attribute or a measure | Purchase order → Zoho Books purchase orders | The seed, SEM-20, or a certified proposal |
@@ -107,19 +109,23 @@ Each part carries its basis (pack, website, data, or a named member), a confiden
 2. **Pack types, as data.** An industry pack adds types such as item, supplier, purchase order and BOM. A pack type names the core type it is a kind of, or none. A Supplier is a kind of company. A Work order is a kind of task.
 3. **Company types, certified.** A company adds its own type, such as "Site" or "Dealer". A person certifies it. A rule or a detector that needs a type it does not know skips the record.
 
-SEM-20 maps a source to these types, not to the closed list of 10. A table that fits no type stays unmapped, and its gap becomes a question (§4.3).
+**SEM-20 v1** maps a source to the core types and to the types of the pack that the admin chose. It does not read company types. A company type exists only after a certify (ONT-1g), and ONT-1g waits on SEM-21 and SEM-20. ONT-5b adds the certified company types to the map. A table that fits no type stays unmapped, and its gap becomes a question (§4.3).
 
 ### 3.4 Bindings
 
-A binding says where the data of a part lives. A type can bind to several sources. Customer binds to the CRM company and to the Books customer. Item binds to the Operations-app item and to the Tally stock item. Identity (KG-20 to KG-23) says which records of those sources are the same thing. The binding says which sources hold the same kind of thing. Both are needed, and neither copies the other.
+A binding says where the data of a part lives. A type can bind to several sources. Customer binds to the CRM company and to the Books customer. Item binds to the Operations-app item and to the Tally stock item.
+
+Identity (KG-20 to KG-23) says which records of those sources are the same thing. The binding says which sources hold the same kind of thing. Both are needed, and neither copies the other.
 
 A binding names a certified part of a source model (SEM-21) or an object of a manifest (ONT-3e). It never names a record.
 
 ### 3.5 The store (ONT-1b)
 
-- **One table `company_models`.** One row for each version of the model of one org. The columns follow migration 464 (`connection_semantic_models`): organization_id, version, state (`draft`, `certified`, `retired`), body (JSONB, with a size cap), made_by, certified_by_role and certified_at, and valid_from.
+- **One table `company_models`.** One row for each version of the model of one org. It uses the words of migration 464 (`connection_semantic_models`). The columns are organization_id, version, state, body (JSONB, with a size cap), made_by, approved_role and approved_at. The states are `draft`, `approved` and `archived`. `made_by` is `code`, `ai` or `admin`.
+- **Two more columns.** `approved_by` names the member who certified, because a holder certifies as a named member and not by a role. `valid_from` is the date from which the version holds.
+- **The word.** In this spec, "certify" is the act that sets the state `approved`.
 - **FORCE ROW LEVEL SECURITY**, bound at the `get_db()` seam (D15, R5).
-- **One certified version for each org,** by a partial unique index.
+- **One approved version for each org,** by a partial unique index.
 - **One writer,** `apps/services/gateway/gateway/company_model/store.py`. No other code inserts or updates a row.
 - **The migration is expand only** and takes the next free number at build time (R1, R6).
 - **A proposal** is a part of a draft version, with its basis. The waiting seam shows a batch of proposals as ONE row (ONT-1g).
@@ -138,9 +144,21 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 | Product design | Product, Revision, Engineering change (task), **Drawing or spec** (document) |
 | After-sales | Installed unit, Service ticket (task), Warranty or AMC, Spare-part order |
 
-**Links (examples).** Customer *places* Sales order. Sales order *contains* Product. Product *has* BOM, for each Revision. BOM line *uses* Item. Item *is supplied by* Supplier, with a lead time. Purchase order *orders* Item *from* Supplier. Goods receipt *receives* Purchase order. Work order *builds* a Sales order line and *consumes* Items. Dispatch *ships* Sales order and *creates* Installed unit. Service ticket *is on* Installed unit. Engineering change *changes* Revision and BOM.
+**Links (examples).**
 
-**Rules (examples).** Every dispatch ties to a sales order. A purchase over a limit needs the purchase head's approval. An item with one supplier, used in 3 or more products, is single source.
+- Customer *places* Sales order.
+- Sales order *contains* Product.
+- Product *has* BOM, for each Revision.
+- BOM line *uses* Item.
+- Item *is supplied by* Supplier, with a lead time.
+- Purchase order *orders* Item *from* Supplier.
+- Goods receipt *receives* Purchase order.
+- Work order *builds* a Sales order line and *consumes* Items.
+- Dispatch *ships* Sales order and *creates* Installed unit.
+- Service ticket *is on* Installed unit.
+- Engineering change *changes* Revision and BOM.
+
+**Rules (examples).** Every dispatch ties to a sales order. A purchase order over a limit needs the approval of the head of procurement. An item with one supplier, used in 3 or more products, is single source.
 
 **Measures (examples).** On-time delivery %. Supplier lead time, observed from the order date to the receipt. Days of stock. First-time-fix rate. Warranty cost for each unit.
 
@@ -162,7 +180,7 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 
 1. **One model for each org.** Nothing learned in one org reaches another (D15). A pack is shared data. The answers to it are not.
 2. **The model is like a schema.** Every member of the org can read the certified model. A draft is for the admin and the holders.
-3. **A value follows read rights.** An example value in a part, a card or a best guess shows only when the reader can open its source record (D236.2). The value rule of ONT-2c ships under D247, dark and measured.
+3. **A value follows read rights.** An example value shows only when the reader can open its source record (D236.2). This holds for a part, a card and a best guess. The value rule of ONT-2c ships under D247, dark and measured.
 4. **A finding goes only to a person who can open each evidence record** (LOOP-30, `proactive_loop.md` §8.4).
 5. **Model calls go through the Router,** each under one usage name and a credit cap. An eval over USD 0.50 needs the owner.
 6. **A model proposes, a person certifies** (D235.4).
@@ -182,9 +200,9 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 
 When the admin turns the model on, the job `company_model.seed` drafts the first version from three inputs:
 
-1. the pack that the admin picks;
-2. each certified source model, mapped to company types by SEM-20;
-3. the company profile of SEM-HX7, when it exists.
+1. The pack that the admin picks.
+2. Each certified source model, mapped to core and pack types by SEM-20.
+3. The company profile of SEM-HX7, when it exists.
 
 The draft shows at once, as the result and not as a form. The admin says which areas apply, and names a holder for each area.
 
@@ -193,6 +211,7 @@ The draft shows at once, as the result and not as a form. The admin says which a
 - The model body names one holder for each area. A holder is a member.
 - A holder certifies the parts of the holder's own area. A part that two areas use needs the admin.
 - The admin can certify any part.
+- A part of a source model keeps its own certify: an admin with `integrations:manage` (D-SEM-4, SEM-21). A holder never certifies a source model.
 - No new grant subject exists, and the holder role opens no read (D12).
 
 ### 4.3 The role interview (ONT-2b)
@@ -215,18 +234,18 @@ It reuses the interview seam of `personalization.md` (PZ-26, PZ-32): the sitting
 
 The card follows the owner rule of 2026-10-18 and the shape of SEM-23:
 
-- the question, as one full sentence;
-- why Mira asks, in one sentence;
-- what the answer changes, with an example;
-- a best guess with labelled evidence ("41 purchase orders to this supplier took 18 to 25 days");
-- plain options, "Not sure, ask <member>", Skip and Stop.
+- The question, as one full sentence.
+- Why Mira asks, in one sentence.
+- What the answer changes, with an example.
+- A best guess with labelled evidence, such as: 41 purchase orders to this supplier took 18 to 25 days.
+- Plain options, "Not sure, ask <member>", Skip and Stop.
 
-A best guess with a data value changes one rule of SEM-23. It ships under D247: dark behind `COMPANY_MODEL_VALUES_ORGS`, measured by the share of best guesses kept with no edit, and each value only from a record that the member can open.
+A best guess with a data value changes one rule of SEM-23. It ships under D247, dark behind `COMPANY_MODEL_VALUES_ORGS`. Its measure is the share of best guesses that the member keeps with no edit. Each value comes only from a record that the member can open.
 
 ### 4.5 Routing and budget (O-3, O-4)
 
-- **Routing.** The one resolver of the block "Roles and reporting lines" (LOOP-30) gains one use: a model question goes to the holder of its area, then to the admin. A step that cannot open the evidence is skipped.
-- **The budget.** A session that the member starts holds at most 8 questions. Outside a session, at most 1 model question a day and 2 a week for each member, with the 14-day wait after a dismiss. This amends D-PZ-13 for a session that the member starts. All model questions share the one budget of the setup coach.
+- **Routing.** The one resolver of the block "Roles and reporting lines" (LOOP-30) gains one use. A model question goes to the holder of its area, then to the admin. A step that cannot open the evidence is skipped.
+- **The budget.** A session that the member starts holds at most 8 questions. Outside a session, a model question counts inside the daily budget of D-PZ-13 (1 question a day, and a 14-day wait after a dismiss). Model questions also have a cap of 2 a week. A setup-coach question keeps D-PZ-13 as it is, with no weekly cap.
 - **The My Day card.** "Teach Mira how <area> works", for each holder.
 
 ### 4.6 Review and certify (ONT-1g, ONT-2e)
@@ -311,10 +330,10 @@ A finding names its level (KG-26):
 
 | # | Pattern | Path through the model | Who gets it | Level | Row |
 |---|---|---|---|---|---|
-| 1 | A late supplier holds customer orders | Supplier → late purchase order → short item (stock plus incoming below need) → BOM → work order → sales order → customer | The owner of each order, then purchase | Fact | ONT-4d |
-| 2 | Stock runs out before resupply | Item: days of stock below the observed lead time | Stores, purchase | Forecast | ONT-6c |
+| 1 | A late supplier holds customer orders | Supplier → late purchase order → short item (stock plus incoming below need) → BOM → work order → sales order → customer | The owner of each order, then procurement | Fact | ONT-4d |
+| 2 | Stock runs out before resupply | Item: days of stock below the observed lead time | Stores, procurement | Forecast | ONT-6c |
 | 3 | Account at risk | Customer: overdue invoice, open tickets, quiet deal | The account owner | Association | LOOP-29 (task 4197) |
-| 4 | Single-source part | Item with one supplier, used in 3 or more products with open orders | The purchase head | Fact | ONT-4d |
+| 4 | Single-source part | Item with one supplier, used in 3 or more products with open orders | The head of procurement | Fact | ONT-4d |
 | 5 | Quality drift by revision | Tickets for each installed unit rise for one revision | Design and service leads | Association | ONT-6d |
 | 6 | An engineering change touches open orders | Engineering change → revision → BOM → open work orders and sales orders | Design, and the owners of those orders | Fact | ONT-4d |
 | 7 | Margin squeeze | The BOM cost roll-up rises while quoted prices stay | Owner, finance | Association | ONT-6d |
@@ -326,7 +345,7 @@ A finding names its level (KG-26):
 
 No source of the research proved a forecast method for a small company. This is our design, and we measure it.
 
-1. **Date propagation.** The promised date of a purchase order, plus the observed lead time of that supplier and item (the median and the spread). Then walk the links to the orders.
+1. **Date propagation.** Take the promised date of a purchase order. Add the observed lead time of that supplier and item (the median and the spread). Then walk the links to the orders.
 2. **Run rates.** Days of stock from consumption history, with a simple seasonal baseline.
 3. **Cycles.** The interval between repeat orders of a customer.
 
@@ -365,7 +384,9 @@ Code computes each one in `compute_run`, with no model. Each forecast kind runs 
 
 Each rung ends in its demo on production, on the Fracktal pilot (D211). Each slice blocks its demo, and demo N blocks demo N+1. Tags: `ONT Rung N` and `Demo`.
 
-**The order (D257.7).** CI rungs 1, 2 and 4 (tasks 4164, 4165, 4167) block ONT-1a. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only (tasks 3746, 4186, 4187). The other rows of CI rung 3 and its demo (task 4166) stay. ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
+**The order (D257.7).** CI rungs 1, 2 and 4 (tasks 4164, 4165, 4167) block ONT-1a. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only (tasks 3746, 4186, 4187). The other rows of CI rung 3 and its demo (task 4166) stay. That demo needs SEM-20 and SEM-21, so it now waits on ONT-1.
+
+ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 
 **Rows ONT-3 to ONT-6 need the design section of their rung first** (§11). Their "done when" is a draft until that section fixes it.
 
@@ -373,7 +394,7 @@ Each rung ends in its demo on production, on the Fracktal pilot (D211). Each sli
 
 | Row | Task | Outcome | Tier · gate | Flag | Fence (R7) | Depends on |
 |---|---|---|---|---|---|---|
-| ONT-0 | 5311 | This spec, its INDEX row, D257, the research note, the cohesion-map rows, the pointer lines | LOW docs · AGENT-SAFE · spec-auditor | none | `test_index_completeness.py`, `test_decision_ids.py`, `test_cohesion_map.py`, ste-lint | none |
+| ONT-0 | 5311 | This spec, its INDEX row, D257, the research note, the cohesion-map rows, the pointer lines | LOW docs · AGENT-SAFE · spec-auditor | none | `test_index_completeness.py`, `test_decision_ids.py`, `test_cohesion_map.py`, and ste-lint on the added lines | none |
 | ONT-1a | 5312 | Core, pack and company types in `company_types.py`, with one validator (§3.3) | STANDARD · AGENT-SAFE | none | `test_company_types.py` (new) | ONT-0, CI rungs 1, 2, 4 |
 | ONT-1b | 5313 | The store `company_models` and its one writer (§3.5) | HIGH (migration, tenancy) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_store_r8.py` (new) | ONT-1a |
 | ONT-1c | 5314 | The Manufacturer pack as data (§3.6) | STANDARD · AGENT-SAFE | none | `test_company_packs.py` (new) | ONT-1a |
@@ -384,7 +405,7 @@ Each rung ends in its demo on production, on the Fracktal pilot (D211). Each sli
 
 **Rows of other specs inside ONT Rung 1.** SEM-16 (task 3746), SEM-20 (task 4186) and SEM-21 (task 4187) keep their rows in `semantic_model.md` and their tasks. Their own blockers come with them, and the board links each one:
 
-- SEM-20 waits on SEM-19 (task 4185), which needs a design section first, and on ONT-1a (task 5312) for the type list.
+- SEM-20 waits on SEM-19 (task 4185), which needs a design section first, and on ONT-1a (task 5312) for the core list. SEM-20 v1 maps to core and pack types only (§3.3).
 - SEM-16 waits on SEM-13 (task 3743), CSY-9 (task 3409) and the repair task 4573.
 - SEM-21 waits on SEM-16 and SEM-20, and it blocks ONT-1g.
 
@@ -418,7 +439,7 @@ So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source sto
 | Row | Task | Outcome | Tier · gate | Depends on |
 |---|---|---|---|---|
 | ONT-4a | 5332 | The design section of rung 4 in §11 | LOW docs · spec-auditor | the Rung 3 demo |
-| ONT-4b | 5333 | Pattern kinds in the finding contract, company types in `ENTITY_TYPES` | HIGH · dark | ONT-4a |
+| ONT-4b | 5333 | Pattern kinds in the finding contract, company types in `ENTITY_TYPES`. A type that is a kind of person never enters it | HIGH · dark | ONT-4a |
 | ONT-4c | 5334 | The pattern runner, one finding for each root cause | HIGH · dark | ONT-4b, ONT-3c, KG-29, KG-30 |
 | ONT-4d | 5335 | Patterns 1, 4 and 6, and the "rule broken" kind | STANDARD · dark | ONT-4c |
 | ONT-4e | 5336 | The insight card with its chain and the verdict buttons | STANDARD UI · dark | ONT-4b, LOOP-32 |
@@ -429,7 +450,7 @@ So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source sto
 | Row | Task | Outcome | Tier · gate | Depends on |
 |---|---|---|---|---|
 | ONT-5a | 5338 | The design section of rung 5 in §11 | LOW docs · spec-auditor | the Rung 4 demo |
-| ONT-5b | 5339 | Drift, company events and "still true?" questions | STANDARD · dark | ONT-5a, ONT-2d |
+| ONT-5b | 5339 | Drift, company events, "still true?" questions, and the certified company types in the source map of SEM-20 | STANDARD · dark | ONT-5a, ONT-2d |
 | ONT-5c | 5340 | The impact check at company level | HIGH · dark | ONT-5a, SEM-HX2 |
 | ONT-5d | 5341 | Versions in time, retire and never delete | HIGH (possibly a migration) · dark | ONT-5a, ONT-1b |
 | ONT-5e | 5342 | Coverage gaps as setup items | STANDARD · dark | ONT-5a, ONT-2a |
@@ -489,7 +510,7 @@ Not written.
 
 ### 12.1 D257: the seven answers of 2026-12-05
 
-`work_plan.md` §3 records D257. In short:
+`work_plan.md` §3 records D257. The owner's answer was "okay, set up the plan", read as a yes to all seven. The owner confirms on epic task 5304. In short:
 
 | Id | The answer |
 |---|---|
@@ -505,7 +526,7 @@ Not written.
 
 - **D235.3:** the block "Roles and reporting lines" routes a model question too, not only a nudge.
 - **D235.5:** ONT-1 takes the place of CI rung 3.
-- **D-PZ-13:** a session that the member starts may hold up to 8 questions.
+- **D-PZ-13:** a session that the member starts may hold up to 8 questions. Model questions outside a session get a cap of 2 a week. A setup-coach question keeps D-PZ-13 as it is.
 - **The closed list of `knowledge_graph.md` §3.1a:** it stays the core, and pack and company types join it as data.
 
 ### 12.3 Owner gates and open questions
@@ -574,5 +595,5 @@ uv run pytest tests/unit/test_company_model_store_r8.py tests/unit/test_company_
 
 - **The large vendors** build the model from data and use (Snowflake, Databricks), from a BI model (Microsoft Fabric IQ), or by hand with consultants (Palantir). All of them let the AI draft and a person approve.
 - **We found no large vendor that builds a typed model by an interview of people.** Two 2026 startups (Ontora, Sona8) interview employees, and they output insights and process maps, not a typed model.
-- **The method** (OntoChat and the competency-question papers): start from a role story, keep each question as a test, and show the evidence so that a person does not accept a wrong draft.
-- **Our opening:** an interview by role that writes a typed model bound to real data, a check of claims against data, the small-company stack as sources, drift detection, and forecasts with a measured record.
+- **The method** (OntoChat and the competency-question papers): start from a role story, and keep each question as a test. Show the evidence, so that a person does not accept a wrong draft.
+- **Our opening:** an interview by role that writes a typed model bound to real data. We also found nobody who checks claims against data, reads the small-company stack, detects drift, or forecasts with a measured record.

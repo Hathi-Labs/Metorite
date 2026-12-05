@@ -7127,7 +7127,7 @@ Epic task 5236, FLOW-0 task 5239. Owning spec: **`specs/integrations_console.md`
 
 Out of scope: a mailbox reconnect, new providers and writes (API-9). Fence: §7.6 of the spec names the test of each slice. Until a slice builds its fence, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D256 entries exist. **Re-check this number at merge.**
 
-### D257 — The company model: one ontology of each company, with types in three layers, built with its members by role, in the place of CI rung 3 (DECIDED, owner in chat, 2026-12-05)
+### D257 — The company model: one ontology of each company, with types in three layers, built with its members by role, in the place of CI rung 3 (DECIDED by inference from the owner's chat answer, 2026-12-05, to confirm on task 5304)
 
 Owner ask in chat, 2026-12-05, then the owner's answer to the seven recommendations O-1 to O-7 of the plan on task 5296. Owning spec: **`specs/company_model.md`** (WS-ONT). Epic: task 5304. Research: `research/company_ontology_2026-12.md`.
 
@@ -7136,17 +7136,17 @@ Owner ask in chat, 2026-12-05, then the owner's answer to the seven recommendati
 "okay, set up the plan on Metorite. See if this needs to be part of an existing sub-project or a new sub-project you'll be creating, but create a proper ontology system that properly integrates with the rest of the application. Other building blocks of the application might need to be updated to ensure that it properly works with the ontology system."
 ```
 
-The owner did not tick the options on the task. metorite-78 read "okay, set up the plan" as "accept all seven, as recommended", and recorded it on task 5296 (answer a8d32f0e). The owner can change any point on task 5304.
+The owner did not tick the options on the task. The agent metorite-78 read the words "okay, set up the plan" as a yes to all seven, and recorded it on task 5296 (answer a8d32f0e). The owner confirms or changes each point on task 5304. No build row starts before that answer.
 
-1. **O-1, types in three layers.** The 10 core types of `knowledge_graph.md` §3.1a stay in code. An industry pack adds types as data. A company adds its own types, and a person certifies each one. This amends the closed list of §3.1a: the list stays the core, and SEM-20 maps a source to the company types.
+1. **O-1, types in three layers.** The 10 core types of `knowledge_graph.md` §3.1a stay in code. An industry pack adds types as data. A company adds its own types, and a person certifies each one. This amends the closed list of §3.1a. The list stays the core. SEM-20 v1 maps a source to the core and pack types, and company types join later (ONT-5b).
 2. **O-2, who certifies.** The admin, or the member that the admin names as the holder of an area, for that area only. A part of two areas needs the admin.
-3. **O-3, routing.** The block "Roles and reporting lines" may route a model question to the holder of its area, then to the admin. This amends D235.3, which named nudges only. It opens no read and adds no subject (D12).
-4. **O-4, the question budget.** A session that the member starts holds at most 8 questions. Outside a session, at most 1 model question a day and 2 a week for each member, with the 14-day wait after a dismiss. This amends D-PZ-13 for a session that the member starts.
-5. **O-5, one owning spec and no new block.** `specs/company_model.md` owns the new parts. The model is the company level of the block "Data meaning". The cohesion-map row of company terms and rules splits: a rule about how records relate goes to the company model, and terms and prose rules stay in org memory.
+3. **O-3, routing.** The block "Roles and reporting lines" may route a model question. It goes to the area holder, then to the admin. This amends D235.3, which named nudges only. It opens no read and adds no subject (D12).
+4. **O-4, the question budget.** A session that the member starts holds at most 8 questions. Outside a session, a model question counts inside the daily budget of D-PZ-13. That budget is 1 a day, with a 14-day wait after a dismiss. Model questions also get a cap of 2 a week. This amends D-PZ-13 in two ways: the session and the weekly cap. A setup-coach question keeps D-PZ-13 as it is.
+5. **O-5, one owning spec and no new block.** `specs/company_model.md` owns the new parts. The model is the company level of the block "Data meaning". The cohesion-map row of company terms and rules splits. A rule about how records relate goes to the company model. Terms and prose rules stay in org memory.
 6. **O-6, the name and the place.** Customers see "Company model", with the page title "How <company> works", in AI Studio. Every member reads it. The admin and the holders change it.
-7. **O-7, the order.** ONT-1 takes the place of CI rung 3 in the D235 order. CI rungs 1, 2 and 4 go first, and tasks 4164, 4165 and 4167 block ONT-1a (task 5312). ONT-1 absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of CI rung 3 and its demo (task 4166) stay. This amends D235.5.
+7. **O-7, the order.** ONT-1 takes the place of CI rung 3 in the D235 order. CI rungs 1, 2 and 4 go first. Tasks 4164, 4165 and 4167 block ONT-1a (task 5312). ONT-1 absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of CI rung 3 and its demo (task 4166) stay. This amends D235.5.
 
-The binding rules stay: D12, D15, D235.4 (a model proposes, a person certifies), D236.2, D247 with its measurement, no score for a person, and a finding's entity is never a person. This decision flips no flag and opens no owner gate.
+The binding rules stay. They are D12, D15, D235.4 (a model proposes, a person certifies), D236.2 and D247 with its measurement. No person gets a score, and a finding's entity is never a person. This decision flips no flag and opens no owner gate.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D257 entries merge. `tests/unit/test_cohesion_map.py` checks the new map row. The fences of each row of `company_model.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
 
