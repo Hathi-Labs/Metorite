@@ -141,6 +141,23 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(scripts[2]).not.toContain("0123456789abcdef0123456789abcdef");
   });
 
+  // STU-L1c D4 and D6a (H4). Mutation: pass `onAsk` from the preview page -> this case fails.
+  // Mutation: draw the card inside CustomScreen or its frame -> the second half fails.
+  it("takes an optional ask handler, and only CodeScreenCell passes one (STU-L1c D6a)", () => {
+    expect(SCREEN).toMatch(/const ask: ScreenAskHandler \| undefined = canAsk/);
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate: \(href\) => navRef\.current\(href\), ask \}\)/);
+    expect(SCREEN).not.toMatch(/AppRequestCard|decideRequest|readRequest/);
+    const preview = read("app/studio/screen-preview/page.tsx");
+    expect(preview).toMatch(/<CustomScreen\b/);
+    expect(preview).not.toMatch(/onAsk|useScreenAsk/);
+    const cell = read("components/studio/CodeScreenCell.tsx");
+    expect(cell).toMatch(/<CustomScreen [\s\S]*?onAsk=\{ask\.onAsk\} \/>\s*\{ask\.card\}/);
+    // The card is the one card, drawn by the parent beside the frame.
+    const card = read("components/studio/ScreenAskCard.tsx");
+    expect(card).toMatch(/<AppRequestCard key=/);
+    expect(card).not.toMatch(/<iframe|SandboxedHtml|srcDoc/);
+  });
+
   it("reads no network itself, and writes nothing to the device", () => {
     expect(SCREEN).not.toMatch(/\bfetch\(|XMLHttpRequest|WebSocket|localStorage|sessionStorage|indexedDB/);
   });

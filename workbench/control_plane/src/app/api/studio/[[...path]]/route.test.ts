@@ -259,6 +259,32 @@ POST
     }
   });
 
+  // STU-L1c D1. Mutation: drop `!askedCall(req)` and each asked case turns red, because the
+  // proxy signs it. Mutation: test `ask=1` only, and the `request_id`, `ask=0` and `a%73k` cases turn red.
+  it("signs no POST whose query holds ask or request_id, and still forwards the query (L1c D1)", async () => {
+    const action = ["apps", APP, "actions", "add"];
+    const post = (qs: string, headers: Record<string, string> = {}) =>
+      POST(req(`http://x/api/studio/a${qs}`, { method: "POST", body: "{}", headers: { ...SAME_ORIGIN, ...headers } }), ctx(action));
+    const asked = ["?ask=1", "?ask=0", "?ask=", "?ask", "?request_id=r-1", "?request_id=",
+      "?a%73k=1", "?x=1&request_id=r-2", "?ask=1&request_id=r-3"];
+    for (const qs of asked) await post(qs, { "x-studio-view": "new_order" });
+    expect(seen).toHaveLength(asked.length);
+    seen.forEach((call, i) => {
+      const h = call.init.headers as Record<string, string>;
+      expect(Object.keys(h)).not.toContain("X-Studio-Direct");
+      expect(Object.keys(h)).not.toContain("X-Studio-View");
+      const qs = new URLSearchParams(asked[i].slice(1)).toString();
+      expect(call.url).toBe(`http://gw.test/studio/apps/${APP}/actions/add?${qs}`);
+    });
+    seen.length = 0;
+    // A member's own Save holds neither key, so it keeps the proof. So does a key that only looks like one.
+    for (const qs of ["", "?asked=1", "?requestid=1", "?preview=1"]) await post(qs);
+    expect(seen).toHaveLength(4);
+    for (const call of seen) {
+      expect(Object.keys(call.init.headers as Record<string, string>)).toContain("X-Studio-Direct");
+    }
+  });
+
   it("forwards Retry-After on a 503", async () => {
     reply = () =>
       new Response(JSON.stringify({ detail: { code: "store_busy" } }), {

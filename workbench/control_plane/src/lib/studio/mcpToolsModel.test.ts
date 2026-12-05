@@ -19,7 +19,11 @@ import {
   MARK_NOTE,
   MAX_DESCRIPTION_CHARS,
   OVER_LIMIT_NOTE,
-  SCHEMA_NOTE,
+  COVERS_NOTE,
+  WHY_HIDDEN,
+  WHY_TOO_LARGE,
+  WHY_NO_INPUT_SCHEMA,
+  whyNotApprovable,
   afterReread,
   approveOutcome,
   approvePath,
@@ -48,6 +52,7 @@ const H = "a".repeat(64);
 const row = (over: Record<string, unknown> = {}) => ({
   id: "mcp:docs.search", source: "mcp", server: "docs", mcp_tool: "search", class: "A",
   changed: true, text_hash: H, description: "Finds a page.",
+  tool_title: "Search", input_schema: { type: "object", properties: { q: { type: "string" } } }, output_schema: null,
   hints: { readOnlyHint: true, destructiveHint: false }, ...over,
 });
 
@@ -127,21 +132,21 @@ describe("hostile text", () => {
     expect(descriptionNotes(t)[0]).toBe(OVER_LIMIT_NOTE);
     expect(canApprove(t, ["integrations:manage"])).toBe(false);
   });
-  it("description_cut decides: 1,000 characters with cut false is approvable, with no limit note", () => {
-    const t = mcpTools([row({ description: "x".repeat(1000), description_cut: false, changed: true })])[0];
+  it("description_cut decides: a text at the cap with cut false is approvable, with no limit note", () => {
+    const t = mcpTools([row({ description: "x".repeat(MAX_DESCRIPTION_CHARS), description_cut: false, changed: true })])[0];
     expect(t.whole).toBe(true);
     expect(t.atLimit).toBe(false);
-    expect(descriptionNotes(t)).toEqual([SCHEMA_NOTE]);
+    expect(descriptionNotes(t)).toEqual([COVERS_NOTE]);
     expect(canApprove(t, ["integrations:manage"])).toBe(true);
   });
   it("a row with no description_cut keeps the length guess", () => {
-    const t = mcpTools([row({ description: "x".repeat(1000) })])[0];
+    const t = mcpTools([row({ description: "x".repeat(MAX_DESCRIPTION_CHARS) })])[0];
     expect(t.atLimit).toBe(true);
     expect(t.whole).toBe(true);
-    expect(mcpTools([row({ description: "x".repeat(1001) })])[0].whole).toBe(false);
+    expect(mcpTools([row({ description: "x".repeat(MAX_DESCRIPTION_CHARS + 1) })])[0].whole).toBe(false);
   });
-  it("a description_cut that is not a boolean is ignored, and 1,001 characters stay cut", () => {
-    expect(mcpTools([row({ description: "x".repeat(1001), description_cut: false })])[0].whole).toBe(false);
+  it("a description_cut that is not a boolean is ignored, and a text over the cap stays cut", () => {
+    expect(mcpTools([row({ description: "x".repeat(MAX_DESCRIPTION_CHARS + 1), description_cut: false })])[0].whole).toBe(false);
     expect(mcpTools([row({ description: "x", description_cut: "true" })])[0].whole).toBe(true);
   });
   it("a text over the bound shows cut, and says so", () => {
@@ -192,10 +197,10 @@ describe("the walk of all code points", () => {
 
 describe("the notes", () => {
   it("the schema note is always there", () => {
-    expect(descriptionNotes({ atLimit: false, whole: true, marks: 0 })).toEqual([SCHEMA_NOTE]);
+    expect(descriptionNotes({ atLimit: false, whole: true, marks: 0 })).toEqual([COVERS_NOTE]);
   });
   it("a text at the bound says that the server may have cut it", () => {
-    expect(descriptionNotes({ atLimit: true, whole: true, marks: 2 })).toEqual([AT_LIMIT_NOTE, MARK_NOTE, SCHEMA_NOTE]);
+    expect(descriptionNotes({ atLimit: true, whole: true, marks: 2 })).toEqual([AT_LIMIT_NOTE, MARK_NOTE, COVERS_NOTE]);
   });
 });
 
@@ -216,7 +221,7 @@ describe("the paths", () => {
 });
 
 describe("who sees Approve", () => {
-  const t = { changed: true, textHash: H, server: "docs", tool: "search", whole: true };
+  const t = { changed: true, textHash: H, server: "docs", tool: "search", whole: true, hiddenText: false, tooLarge: false, inputSchema: "{}" as string | null };
   it("a member with integrations:manage sees it on a waiting tool", () => {
     expect(canApprove(t, ["integrations:manage"])).toBe(true);
   });
@@ -246,6 +251,48 @@ describe("the text that the member opened", () => {
   });
   it("the pick lives in the address", () => {
     expect(toolHref("mcp:docs.search")).toBe("/studio/mcp-tools?tool=mcp%3Adocs.search");
+  });
+});
+
+describe("B1b-6 S3: the full text, the schemas and the three cases with no Approve", () => {
+  const manage = ["integrations:manage"];
+  it("reads the title and pretty-prints both schemas", () => {
+    const t = mcpTools([row({ output_schema: { type: "object" } })])[0];
+    expect(t.title).toBe("Search");
+    expect(t.inputSchema).toBe(JSON.stringify({ type: "object", properties: { q: { type: "string" } } }, null, 2));
+    expect(t.outputSchema).toBe(JSON.stringify({ type: "object" }, null, 2));
+    expect(mcpTools([row()])[0].outputSchema).toBeNull();
+  });
+  it("shows a full description of 5,000 characters, whole", () => {
+    const t = mcpTools([row({ description: "w".repeat(5000), description_cut: false })])[0];
+    expect(t.whole).toBe(true);
+    expect(Array.from(t.description)).toHaveLength(5000);
+    expect(canApprove(t, manage)).toBe(true);
+  });
+  it("a row with no input schema has no Approve, and says why", () => {
+    const t = mcpTools([row({ input_schema: null })])[0];
+    expect(canApprove(t, manage)).toBe(false);
+    expect(whyNotApprovable(t)).toBe(WHY_NO_INPUT_SCHEMA);
+  });
+  it("a row with hidden text has no Approve, and says why", () => {
+    const t = mcpTools([row({ hidden_text: true })])[0];
+    expect(canApprove(t, manage)).toBe(false);
+    expect(whyNotApprovable(t)).toBe(WHY_HIDDEN);
+  });
+  it("a too large row has no Approve, and a schema marker counts as too large", () => {
+    const t = mcpTools([row({ too_large: true })])[0];
+    expect(canApprove(t, manage)).toBe(false);
+    expect(whyNotApprovable(t)).toBe(WHY_TOO_LARGE);
+    const m = mcpTools([row({ input_schema: { _too_large: true } })])[0];
+    expect(m.tooLarge).toBe(true);
+    expect(canApprove(m, manage)).toBe(false);
+  });
+  it("a plain row has no reason", () => {
+    expect(whyNotApprovable(mcpTools([row()])[0])).toBeNull();
+  });
+  it("maps the two new 409 codes to plain sentences", () => {
+    expect(approveOutcome(409, "mcp_tool_hidden_text", "x")).toEqual({ kind: "show", message: WHY_HIDDEN });
+    expect(approveOutcome(409, "mcp_tool_too_large", "x")).toEqual({ kind: "show", message: WHY_TOO_LARGE });
   });
 });
 

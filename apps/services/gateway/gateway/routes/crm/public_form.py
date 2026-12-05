@@ -53,6 +53,12 @@ and rolls the transaction back.
    A new person, a match, a duplicate, a failed write, a tick, no tick and a
    honeypot hit get the same bytes. The answer never says who is a contact
    (FX-61).
+9. The event (S3b, task 5009): for the outcomes ``created``, ``linked`` and
+   ``needs_fix``, the thank-you carries a ``BackgroundTask`` of
+   ``core_events.emit_form_submitted`` (:func:`with_event`). It runs after the
+   door commits and releases the tenant, with the org of the door row. The
+   payload holds ids, the target, the outcome and the checked tag, never an
+   answer. A failed commit gives no event.
 
 **The consent rows** (S4, task 1439). Each stored submission gets one
 ``enquiry_notice`` row. A ``marketing_email`` row goes in only when
@@ -104,13 +110,14 @@ from typing import Any
 from acb_common import get_logger, get_settings
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
-from gateway import form_targets, public_door
+from gateway import core_events, form_targets, public_door
 from gateway.routes.crm import flags, form_consent, form_page
 from gateway.routes.crm.core import is_mirror_mode
 from gateway.routes.crm.form_lead import phone_key
 from gateway.routes.crm.forms import DOOR_KIND, TAG_RE, redirect_ok
 from gateway.routes.crm.records import ACTIVE_MEMBER_RULE, refuse_nul_tree
 from sqlalchemy import text
+from starlette.background import BackgroundTask
 from starlette.responses import Response
 
 _log = get_logger("gateway.crm.public_form")
@@ -707,7 +714,21 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
         _log.warning("crm.public_form.store_failed", form_id=fid, error_class=type(exc).__name__)
         return _error(503, "unavailable")
     _log.info("crm.public_form.stored", form_id=fid, outcome=made.outcome, kind=made.record_kind)
-    return _thanks(form)
+    return with_event(_thanks(form), org, form, made, tag)
+
+
+def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,
+               tag: str | None) -> Response:
+    """Put the ``crm.form.submitted`` emit on the thank-you as a
+    ``BackgroundTask`` (S3b, B1). The door commits before it sends the answer,
+    so the task runs after the commit, and a failed commit sends the flat 404
+    with no task. *org* is the org of the door row. *tag* is the checked
+    ``_tag()``. Another outcome gets no task. The bytes do not change."""
+    if made.outcome in core_events.FORM_EMIT_OUTCOMES:
+        resp.background = BackgroundTask(
+            core_events.emit_form_submitted, str(org), str(form.id), str(form.target),
+            made.record_kind, made.record_id, made.outcome, tag)
+    return resp
 
 
 async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget | None,
@@ -783,4 +804,5 @@ __all__ = [
     "summary",
     "thank_you_body",
     "wants_marketing",
+    "with_event",
 ]
