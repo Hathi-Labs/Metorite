@@ -131,8 +131,8 @@ WHEN = {
         "move a file."),
     # Task 3970: the agent-registry pack of the same owner.
     "agent-registry": (
-        "Load for the agents of the Agent Registry, the mutation queue, the office roster, "
-        "the AI cost, the run history or an agent avatar."),
+        "Load for the Agent Registry, the mutation queue, the office roster, the AI cost, "
+        "the run history, the machines or an agent avatar."),
 }
 
 

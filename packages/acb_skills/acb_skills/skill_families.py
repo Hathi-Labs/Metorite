@@ -1648,8 +1648,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Agent Registry",
         "summary": (
             "Read the agents, their skill switches, an agent repository's config, the "
-            "self-mutation queue, the office roster, the AI cost, the activity and the run "
-            "history, and give an agent an avatar, turn its skill families off or on, set "
+            "self-mutation queue, the office roster, the AI cost, the activity, the run "
+            "history and the agent machines with their room, and give an agent an avatar, turn its skill families off or on, set "
             "its display name, or register, pull or remove an agent."
         ),
         "description": (
@@ -1668,6 +1668,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_mutations",
             "agent_registry_office",
             "agent_registry_runs",
+            "agent_registry_machines",
             "agent_registry_set_avatar",
             "agent_registry_set_skills",
             "agent_registry_rename",

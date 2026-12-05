@@ -509,6 +509,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_mutations": ("show the mutation queue", "show the pending commit diff"),
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
+    "agent_registry_machines": ("show the agent machines and their room for more agents",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
     "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
     "agent_registry_rename": ("rename the sales agent in the agent registry",),

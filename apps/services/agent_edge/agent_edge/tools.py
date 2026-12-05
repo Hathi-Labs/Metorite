@@ -100,6 +100,7 @@ from acb_common import app_manifests, get_logger, get_settings
 # once. This module imports it, with a few private names kept, and stays the ONE mapping
 # module (EA3-9). Fence: tests/unit/test_door_values_single_copy.py.
 from acb_common.brand import BRANDS, branded, product_name
+from acb_common.capacity_advice import ROOM_LIMITS
 from acb_common.door_values import ISO_TIME_RE as _ISO_TIME_RE
 from acb_common.door_values import KEY_RE as _KEY_RE
 from acb_common.door_values import (
@@ -13994,6 +13995,8 @@ _NULLABLE_NUMBER: dict[str, Any] = {"type": ["number", "null"]}
 _NULLABLE_BOOLEAN: dict[str, Any] = {"type": ["boolean", "null"]}
 #: MCAP-1. The closed OS words of a box.
 _BOX_OS_WORDS = frozenset(agent_oauth.BOX_OS_WORDS)
+#: MCAP-4. The closed words of ``room_limit``.
+_ROOM_LIMIT_WORDS = frozenset(ROOM_LIMITS)
 _MACHINE_SCHEMA = _object({
     "connection_id": _NULLABLE_STRING,
     "member": {"anyOf": [{"type": "string"}, _UNTRUSTED_SCHEMA, {"type": "null"}]},
@@ -14035,6 +14038,10 @@ _MACHINE_SCHEMA = _object({
         "sign_in": {"anyOf": [{"type": "null"}, {"type": "array", "items": {
             "type": "string", "enum": list(agent_oauth.BOX_LIMIT_SIGN_INS)}}]},
     })}]},
+    # MCAP-4 (§3.12.19). Room for N more agents and the limit that binds.
+    # The gateway computes both (capacity_advice.machine_room).
+    "room_for": _NULLABLE_INTEGER,
+    "room_limit": _NULLABLE_STRING,
     # FLEET-9 (§3.14 rule F7). The newest switch record of the box, or null.
     # The masked names are text of an orchestrator, so each leaves as
     # untrusted text.
@@ -14187,6 +14194,9 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         "os": _map_word(row.get("os"), _BOX_OS_WORDS),
         "host_label": _box_text(row.get("host_label")),
         "reporter_version": _box_text(row.get("reporter_version")),
+        # MCAP-4: room for N and its limit, or None out of its shape.
+        "room_for": _box_count(row.get("room_for")),
+        "room_limit": _map_word(row.get("room_limit"), _ROOM_LIMIT_WORDS),
         # FLEET-9: the newest switch of the box, or None.
         "last_switch": _box_switch(row.get("last_switch")),
         # LIMIT-1b: the key only when the gateway sends it, that is while
@@ -14226,6 +14236,9 @@ LIST_AGENT_MACHINES = Tool(
         " lease counts and the idle work counts. It also gives the totals, the"
         " CPU count and use, the busiest disk, the OS, the label and the"
         " reporter version, or null when the box did not send one."
+        " room_for is the count of more agents that the box has room for, and"
+        " room_limit names the limit that binds: ram, cpu, disk, quota, offline"
+        " or not_reported. room_for is null when the box sent no capacity."
         " last_switch is the newest account switch of the box that an agent of"
         " its member reported, or null. offline is"
         " true when the last report is older than 3 minutes. Each value is"
