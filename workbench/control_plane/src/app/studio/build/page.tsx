@@ -46,6 +46,7 @@ import { EmptyState } from "@/components/EmptyState";
 import CardMenu from "@/components/studio/CardMenu";
 import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import RecordsStatus from "@/components/studio/RecordsStatus";
+import RevisionsPanel from "@/components/studio/RevisionsPanel";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Tabs from "@/components/Tabs";
@@ -331,7 +332,12 @@ function Ide({ pkg }: { pkg: string }) {
     </>
   );
 
-  const explorer = <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />;
+  const explorer = (
+    <>
+      <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />
+      {ONE_IDE ? <RevisionsPanel pkg={pkg} draft={draft} dirty={editor.dirty} onRestored={(next) => { watch.adopt(next); editor.reload(); }} /> : null}
+    </>
+  );
   const stale = (
     <>
       {watch.stale ? <p role="status" className="border-b border-border px-3 py-1 text-xs text-muted-foreground">{watch.stale}</p> : null}

@@ -92,7 +92,7 @@ function packagePaths(): Map<string, string[]> {
  * layout report of the draft: the owner only. The preview page sends it only with the draft hash
  * that `getPackage` keeps for an owner answer (LOOK-4c-2).
  */
-const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|layout-report$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
+const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|layout-report$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the
