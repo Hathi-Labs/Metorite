@@ -95,6 +95,10 @@ async def test_the_whole_flow_saves_the_credential_as_the_admin(world, reg) -> N
     assert res.headers["location"] == "/integrations?mcp_connected=notion"
     assert len(reg.attached) == 1
     saved = reg.attached[0]
+    # INT-WALK-2: a new consent drops the result of an old Test.
+    assert reg.removed_keys == ["last_test"]
+    assert [list(m) for m in reg.merged_meta] == [["consent_id"]]
+    assert len(reg.merged_meta[0]["consent_id"]) == 16
     assert saved["org"] == ORG_A and saved["connected_by"] == ADMIN  # D98
     cred = saved["credential"]
     assert cred.access_token == f.SENTINEL_ACCESS
@@ -136,6 +140,8 @@ async def test_a_server_that_is_gone_saves_nothing_and_revokes_the_new_token(wor
     res = await f.finish(_admin(), code, state, iss=f.ISSUER)
     assert res.headers["location"] == "/integrations?mcp_connect_error=server_gone"
     assert reg.attached == []
+    assert reg.removed_keys == []
+    assert reg.merged_meta == []
     assert world.revoked == [f.SENTINEL_REFRESH]
 
 

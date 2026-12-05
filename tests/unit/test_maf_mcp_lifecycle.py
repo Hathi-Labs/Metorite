@@ -119,12 +119,11 @@ class _Server:
         if rid is None:
             return httpx.Response(202, headers=sid)
         if method == "tools/list" and self.inner_cancel:
-            # CSY-14: what the anyio task group of the MCP client does when a
-            # task in it fails. It cancels the task that owns the group, the
-            # MAF lifecycle task, and the group then closes with the fault.
-            for task in asyncio.all_tasks():
-                if task.get_name().startswith("mcp-lifecycle") and not task.done():
-                    task.cancel()
+            # CSY-14: a fault inside the anyio task group of the REAL MCP
+            # client. The group cancels the task that owns it, the MAF
+            # lifecycle task, and MAF gives that cancel to the caller. MAF
+            # then logs "Could not cleanly close MCP exit stack due to
+            # cleanup error group", as run e9f5c7c1 did.
             raise RuntimeError("a fault inside the task group of the server")
         if method == "tools/list":
             self.pages += 1
@@ -589,20 +588,49 @@ def test_a_second_cancel_in_the_finally_still_closes_the_mcp_tools(monkeypatch):
 # ── CSY-14: a cancel from inside the server is a connect fault ──────────────
 
 
+#: CSY-14 holds with ``MCP_CONNECT_RETRY_ORGS`` off (one server after
+#: another) and on (the connect window of CSY-11, task 5298).
+_RETRY_FLAG = pytest.mark.parametrize("retry_orgs", ["", "*"], ids=["retry_off", "retry_on"])
+
+
+def _retry_orgs(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "mcp_connect_retry_orgs", value, raising=False)
+    # The parameter really picks the path: the window with the flag on.
+    assert _maf_mcp.connect_retry_org_allowed("org-csy14") is bool(value)
+
+
+@_RETRY_FLAG
 @pytest.mark.usefixtures("fast_budgets")
-async def test_a_cancel_from_inside_the_server_leaves_it_out(monkeypatch):
+async def test_a_cancel_from_inside_the_server_leaves_it_out(monkeypatch, retry_orgs):
     """The handshake ends, then the server's task group cancels the MAF task.
 
     The attach gets a ``CancelledError`` while its own task has no cancel
     request. That is a fault of the server, not a Stop: the attach returns,
     the server is left out, and ``mcp.unreachable`` names it."""
+    _retry_orgs(monkeypatch, retry_orgs)
     _Server(inner_cancel=True).install(monkeypatch)
+    # Both paths give the cancel to _take_connect as the fault of the connect.
+    # The None fallback of the window does not run.
+    taken: list[str] = []
+    real_take = _maf_mcp._take_connect
+
+    async def _take(c: Any, **kw: Any) -> bool:
+        taken.append(type(c.error).__name__)
+        return await real_take(c, **kw)
+
+    monkeypatch.setattr(_maf_mcp, "_take_connect", _take)
     agent, opened = native_agent(), []
     failures: dict[str, str] = {}
     with structlog.testing.capture_logs() as logs:
         names = await _maf_mcp.attach_mcp_tools(
-            agent, _server_spec(), opened, failures=failures)
+            agent, _server_spec(), opened, failures=failures,
+            organization_id="org-csy14")
     assert names == [] and opened == [] and agent.mcp_tools == []
+    assert taken == ["CancelledError"], taken
+    # The fault is not a timeout or a transport fault, so no retry starts.
+    assert not [e for e in logs if e["event"] == "mcp.connect_retry"], logs
     down = [e for e in logs if e["event"] == "mcp.unreachable"]
     assert [e["name"] for e in down] == ["probe"], logs
     assert failures == {"probe": "unreachable"}
@@ -634,10 +662,13 @@ async def test_a_stop_after_an_inner_cancel_still_reaches_the_run() -> None:
     assert seen == [True]
 
 
+@_RETRY_FLAG
 @pytest.mark.usefixtures("_a_tenant", "fast_budgets")
-def test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer(monkeypatch):
+def test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer(
+        monkeypatch, retry_orgs):
     """The REAL run (CSY-14, run e9f5c7c1): the chat run ends with exactly one
     final event, the answer. The server that failed is left out."""
+    _retry_orgs(monkeypatch, retry_orgs)
     _Server(inner_cancel=True).install(monkeypatch)
     set_flag(monkeypatch, "*")
     RegistrySpy([row("probe-srv", org="org-native-maf-probe", url=URL)]).install(monkeypatch)

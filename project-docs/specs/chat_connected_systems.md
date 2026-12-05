@@ -20,6 +20,7 @@ The owner said yes to D-CSY-2 on 2026-11-20 (task 3403). D-CSY-4 is open.
 | CSY-7, description half | 3407 | 2026-11-16 | `496518c6d` | none |
 | CSY-8 | 3408 | 2026-11-21 | `cdedfb514` | none |
 | CSY-10 | 3410 | 2026-11-16 | `f19ed4135` | none |
+| CSY-11 | 5298 | 2026-12-05 | this change | `MCP_CONNECT_RETRY_ORGS` |
 | CSY-14 | 5297 | 2026-12-05 | this change | none |
 
 **CSY-3 (task 3402) is BUILT, 2026-11-27.** It is the scripted set `mcp` of
@@ -545,6 +546,38 @@ need mail." The text for `asks_each_call` tells the model that a new chat
 asks no card. A server that the member's grant refuses gets no line, so the
 member never learns of a server that they cannot use.
 
+**A slow handshake gets one retry (CSY-11, task 5298).** Run 66afa476 of
+2026-12-05 lost Shaurrya's server with `mcp.unreachable reason=TimeoutError`.
+Its handshake took 12.4 s, and the attach gave each server 10 s, one after
+another, with no retry. About 1 turn in 50 lost the server. With
+`MCP_CONNECT_RETRY_ORGS` on for the org, these rules apply:
+
+1. The servers of the turn connect at the same time, 8 at a time in name
+   order (`MAX_SERVERS`). The server cap and the clash check read the
+   results in name order.
+2. A server past the cap is never contacted while 8 servers before it can
+   still attach. When one of them fails or clashes, or the guard refuses
+   it, the next server in name order starts.
+3. Each try runs inside a wall of 15 s from the start of the step
+   (`MCP_STEP_BUDGET_S`). The wall covers the URL check, the client and the
+   connect. A first connect has 10 s of the wall. The step can still run
+   past its budget. The close of a try that the wall stopped comes after
+   the wall. So does the attach work in name order.
+4. A server whose turn comes with less than 1 s of the step left is not
+   contacted. It logs `mcp.server_no_time` and gets no reason line and no
+   failure record, as a server past the cap gets none.
+5. A timeout or a transport fault gets ONE more try in the time that is left.
+   A retry with less than 1 s left does not start.
+6. A 401 or a 403 gets no retry, and its reason stays `reconnect`. A guard
+   refusal, an error status and a Stop get no retry either.
+7. One `mcp.connect_retry` line names the server, the first reason and the
+   outcome: `connected`, `failed` or `no_time`.
+8. A Stop closes each client, also the client of a connect that ended. A
+   Stop between the two tries still closes the first try.
+
+With the flag off, the attach keeps the old path: one server after another,
+10 s each, and no retry. Fence: `test_maf_mcp_connect_retry.py`.
+
 **Two reads that CSY-5 adds.** The mail skip returns before the registry
 read (`_tool_injection.py:4536`). So the `mail` line needs one
 `enabled_meta` read in a run that skips the servers. That read holds no
@@ -559,10 +592,14 @@ to the attach, but the run's own task has no cancel request. The attach
 treats that cancel as `unreachable`. It logs `mcp.unreachable`, leaves the
 server out, and the run goes on.
 
-Only a cancel request on the run's own task is a Stop (`_maf_mcp._is_stop`).
-Before this rule, the cancel ended the run
-with no final event, and the member saw no reply (run e9f5c7c1,
-2026-12-04). Fence: `test_maf_mcp_lifecycle.py`.
+Only a cancel request on the task that runs the connect is a Stop
+(`_maf_mcp._is_stop`). With `MCP_CONNECT_RETRY_ORGS` on, that task is the
+connect task of the window. So `_connect_server` reads the count of that
+task. The wall of the step cancels that task, so the wall stays a timeout.
+Before this rule, the cancel ended the run with no final event, and the
+member saw no reply (run e9f5c7c1, 2026-12-04). Fences:
+`test_maf_mcp_lifecycle.py` with the flag off and on, and
+`test_the_wall_during_a_handshake_is_a_timeout`.
 
 ### 3.7 The console
 
@@ -628,8 +665,9 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
 |---|---|---|---|
 | `CONNECTED_SYSTEMS_ORGS` | The block of §3.2, its reasons line (§3.6) and the server's instructions in it (§3.5) | empty | `enforcement-flip`, after the owner's preview |
 | `MCP_MAIL_PRECEDENCE_ORGS` | The rule of §3.4 | empty | OWNER-GATE: it moves a security rule's precedence. The flip waits for task 3604 (§3.4) |
+| `MCP_CONNECT_RETRY_ORGS` | The connect at the same time and the one retry of §3.6 (CSY-11) | empty | `enforcement-flip` |
 
-Both are `*_ORGS` flags, so they reload with no restart
+All three are `*_ORGS` flags, so they reload with no restart
 (`docs/flag_reload.md`). Each one has its paragraph at its sorted place in
 that file. `tests/fences.json` lists test files, not flags. The fence file of
 a slice goes there, at its sorted place. The call line
@@ -642,6 +680,7 @@ model, so they ship with no flag.
   Shaurrya's admin, on a live org. An agent never ticks it.
 - **Each flag on a live org.** `CONNECTED_SYSTEMS_ORGS` after the owner sees
   the preview. `MCP_MAIL_PRECEDENCE_ORGS` only by the owner.
+  `MCP_CONNECT_RETRY_ORGS` under the `enforcement-flip` grant.
 - **A live eval run** past USD 0.50 needs its own owner OK and cap. Wait for
   PR 2379 (the cap reads the real bill), and read `stopped` in the out file
   after each run.
@@ -680,7 +719,8 @@ model, so they ship with no flag.
 | **CSY-8** | 3408 | 3 | The daily use counter (§3.7), and its read for the panel | Each call adds one to its org and server. A key holds the tenant prefix. The read gives 7 days | `test_mcp_use_counter.py`, new | STANDARD · AGENT-SAFE | CSY-2 · **BUILT 2026-11-20.** Keys: `mcp-use:<server>:<date>`, `mcp-use-last:<server>`, `mcp-left-out:<server>:<reason>:<date>`. Read: `GET /integrations/mcp/{name}/use` |
 | **CSY-9** | 3409 | 3 | The panel: what the chat reads, chat use, the left-out turns, the read-only nudge | Visual review in light and dark, compact density, a changed accent, and phone width. The nudge shows only for a destructive tool with no switch on | Vitest for `ConnectionSheet.tsx`, extended | STANDARD UI · the owner sees the captures before the merge | CSY-7, CSY-8 |
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
-| **CSY-14** | 5297 | 0 | BUILT, 2026-12-05. A cancel that the task group of a server raises inside MAF is a connect fault, not a Stop (§3.6) | The server is left out with `mcp.unreachable`. The chat run ends with exactly one final event, the answer. A Stop of the run still ends it | `test_maf_mcp_lifecycle.py`, extended: `test_a_cancel_from_inside_the_server_leaves_it_out`, `test_a_stop_after_an_inner_cancel_still_reaches_the_run`, `test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer` | STANDARD · AGENT-SAFE | none |
+| **CSY-11** | 5298 | 0 | BUILT dark, 2026-12-05. The servers of a turn connect at the same time, with one retry in a 15 s step (§3.6), behind `MCP_CONNECT_RETRY_ORGS` | A server that takes 12 s on the first connect and 1 s on the second attaches. Two servers that each take 6 s cost about 6 s. A ninth server gets no call while the first 8 can attach. A 401 marks `reconnect` and makes no retry. A refused URL makes no retry. A Stop closes every client. With the flag off, the path of main | `test_maf_mcp_connect_retry.py`, new. Kept green: `test_maf_mcp_lifecycle.py` and each `test_maf_mcp_*.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip` | none |
+| **CSY-14** | 5297 | 0 | BUILT, 2026-12-05. A cancel that the task group of a server raises inside MAF is a connect fault, not a Stop (§3.6) | The server is left out with `mcp.unreachable`. The chat run ends with exactly one final event, the answer. A Stop of the run still ends it | `test_maf_mcp_lifecycle.py`, extended: `test_a_cancel_from_inside_the_server_leaves_it_out`, `test_a_stop_after_an_inner_cancel_still_reaches_the_run`, `test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer`, each with `MCP_CONNECT_RETRY_ORGS` off and on. `test_maf_mcp_connect_retry.py`: `test_the_wall_during_a_handshake_is_a_timeout` | STANDARD · AGENT-SAFE | none |
 
 **The order.** CSY-R0 first, because it needs no code. Then CSY-2 and CSY-1
 in parallel, as soon as PR 2369 merges, then CSY-3 and demo 3396. In rung 2,
@@ -764,6 +804,9 @@ uv run pytest tests/unit/test_maf_mcp_injection.py tests/unit/test_maf_mcp_confi
 
 # The R8 suites need a database. A skip is not a pass
 uv run pytest tests/unit/test_maf_mcp_org_scope_r8.py tests/unit/test_integrations_connections_r8.py -q
+
+# CSY-11
+uv run pytest tests/unit/test_maf_mcp_connect_retry.py tests/unit/test_maf_mcp_lifecycle.py -q
 
 # CSY-4
 uv run pytest tests/unit/test_pack_choose_server_words.py tests/unit/test_loader_replaces_handoff.py \

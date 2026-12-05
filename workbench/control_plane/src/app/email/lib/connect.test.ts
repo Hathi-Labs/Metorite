@@ -677,7 +677,7 @@ describe("the range step (EM-T6d item 2)", () => {
     expect(src).toContain("onClick={() => p.available && setStep({ provider: p.id, months: storedImportMonths() })}");
     expect(src).toMatch(/if \(step\) \{\s*return \(\s*<ImportRangeStep/);
     expect(src).toMatch(
-      /onContinue=\{\(\) => \{\s*rememberImportMonths\(step\.months\);\s*onConnect\(step\.provider, step\.months\);\s*\}\}/,
+      /onContinue=\{\(\) => \{\s*rememberImportMonths\(step\.months\);\s*if \(step\.provider === "imap"\) setImapMonths\(step\.months\);\s*else onConnect\(step\.provider, step\.months\);\s*\}\}/,
     );
     expect(src).toMatch(/onBack=\{\(\) => \{\s*backFrom\.current = step\.provider;\s*setStep\(null\);\s*\}\}/);
     // The list click no longer starts the sign-in itself.
@@ -916,8 +916,8 @@ describe("the handlers of the range step (fix round 1, P3)", () => {
 
   it("Continue calls onContinue, and Back calls onBack", () => {
     const blocks = buttonBlocks();
-    const cont = blocks.filter((b) => b.includes("IMPORT_RANGE_COPY.continueTo(provider)"));
-    const back = blocks.filter((b) => b.includes("IMPORT_RANGE_COPY.back"));
+    const cont = blocks.filter((b) => b.includes("{copy.next}"));
+    const back = blocks.filter((b) => b.includes("{copy.back}"));
     expect(cont).toHaveLength(1);
     expect(back).toHaveLength(1);
     expect(cont[0]).toMatch(/\bonClick=\{onContinue\}/);
