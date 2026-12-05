@@ -31,6 +31,14 @@ page (Settled point 4).
   the honeypot name is. The words come from ``form_consent.py``, and the note
   "Not read by a lawyer" never reaches the page.
 
+**Resize** (CRM-FORMS S6, task 4939). ``C.pm`` is the target origin that
+``public_form.resize_target`` picks, or null. Only with a value, and only
+inside a frame (``window.parent !== window``), the script posts
+``{type, token, height}`` to that origin: ``form:resize`` from a
+``ResizeObserver`` on ``main``, and ``form:done`` on a 200 ``ok``. The token
+comes from ``location.pathname``. The code sits in the one script with the
+nonce, so the CSP does not change. A closed or paused page has no script.
+
 The script posts JSON to the path of the page plus ``/submit``, the submit
 route of the same door. The body carries ``consent: {marketing,
 notice_version}``: the state of the box, and the version of the texts that
@@ -130,8 +138,14 @@ if(e)e.textContent='';if(i)i.removeAttribute('aria-invalid');});}
 function value(x){var i=el('f_',x.key);if(!i)return null;
 return x.type==='checkbox'?i.checked:i.value;}
 function fail(m){btn.disabled=false;btn.textContent=C.t.send;show(m);}
+var W=window,M=document.querySelector('main'),
+TK=location.pathname.replace(/\/+$/,'').split('/').pop();
+function tell(t){if(!C.pm||W.parent===W||!M)return;
+try{W.parent.postMessage({type:t,token:TK,height:M.offsetTop+M.offsetHeight+16},C.pm);}catch(e){}}
+if(C.pm&&W.parent!==W&&M){if(W.ResizeObserver){new W.ResizeObserver(function(){tell('form:resize');}).observe(M);}
+tell('form:resize');}
 function done(s,j){
-if(s===200&&j&&j.ok===true){f.hidden=true;
+if(s===200&&j&&j.ok===true){f.hidden=true;tell('form:done');
 if(typeof j.redirect_url==='string'&&/^https:\/\//.test(j.redirect_url)){
 go.href=j.redirect_url;go.hidden=false;show('');
 try{window.top.location.href=j.redirect_url;}catch(e){}}

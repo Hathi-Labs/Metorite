@@ -329,6 +329,13 @@ export function pruneFilters(
       if (!removed.includes("Created")) removed.push("Created");
     }
   }
+  // AH-5: the sync writes no `closed_at`, and the gateway refuses the range
+  // (422 `closed_range_mirror`). The Home draws no such link in Mirror mode.
+  let closed = view.closed;
+  if (mirror && (closed?.closed_from || closed?.closed_to)) {
+    closed = {};
+    removed.push("Closed");
+  }
   if (removed.length === 0) return { view, removed, unchecked };
-  return { view: { ...view, custom, ranges }, removed, unchecked };
+  return { view: { ...view, custom, ranges, closed }, removed, unchecked };
 }

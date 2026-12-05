@@ -19,8 +19,8 @@ FX-51 and FX-56. Task 4936, epic 4933. migration 612.
     GET    /crm/forms/{form_id}/preview         text/html (S3)
 
 S3 (task 4937) adds ``/preview``: the page of ``form_page.render_form`` with
-submit off, no script, and a CSP with ``sandbox``. S6 adds ``/embed`` and
-``/qr.svg``. The hosted page and the submit route are
+submit off, no script, and a CSP with ``sandbox``. S6 (task 4939) adds
+``/embed`` and ``/qr.svg`` in ``routes/crm/form_embed.py``. The hosted page and the submit route are
 ``routes/crm/public_form.py``.
 
 **The gates, in order.** The CRM router runs the kill switch (404),

@@ -9,6 +9,7 @@ An MCP server that runs on the machine with TallyPrime. It reads Tally on
 - Spec: `project-docs/specs/integrations_console.md` §3.8. Where the two
   differ, the spec wins.
 - Task: TLY-1, Metorite task 3656.
+- The three-number check on a real office PC, and how to get the installer: `CHECK.md`.
 
 ## The three modules
 

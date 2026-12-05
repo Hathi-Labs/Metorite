@@ -56,12 +56,13 @@ import {
   type Issue,
   type IssueSection,
 } from "../../lib/forms/editorState";
-import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage } from "../../lib/forms/formsErrors";
+import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
 import type { FormTab } from "../../lib/urlState";
 import { Card } from "../SettingsCards";
+import ConsentWordingView from "./ConsentWordingView";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
 import EmbedTab from "./EmbedTab";
 import FieldRow from "./FieldRow";
@@ -71,6 +72,7 @@ export const LIVE_WORDS = "Anyone with the link can send you a submission.";
 export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
 export const CLOSED_NOTE = "A closed form cannot open again.";
 export const SAVE_FIRST = "Save or discard your changes first.";
+export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
 export type StatusAction = "publish" | "pause" | "close";
 const LIVE_ACK_KEY = "crm:forms:live-ack";
 
@@ -102,7 +104,9 @@ export default function FormEditor({
   onSave,
   onStatus,
   onReload,
+  onRotate,
   onBack,
+  contactRefused = false,
 }: {
   /** Null makes a new form. */
   form: Form | null;
@@ -114,7 +118,11 @@ export default function FormEditor({
   onStatus: (action: StatusAction) => Promise<Form>;
   /** Read the form again, after a version conflict. */
   onReload: () => Promise<Form>;
+  /** Replace the public token, and answer the form after it. */
+  onRotate: () => Promise<Form>;
   onBack: () => void;
+  /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
+  contactRefused?: boolean;
 }) {
   const uid = useId();
   const initial = useMemo(() => (form ? modelOf(form) : blankModel(lists)), [form, lists]);
@@ -132,12 +140,28 @@ export default function FormEditor({
   const [statusError, setStatusError] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [saved, setSaved] = useState<Form | null>(form);
+  // Counts the refusals that name the privacy contact. 0: none. Each new one moves the focus again.
+  const [contactAsk, setContactAsk] = useState(contactRefused ? 1 : 0);
 
   const dirty = isDirty(model, baseline);
   const issues = useMemo(() => validate(model, lists), [model, lists]);
   const bySection = (s: IssueSection) => (tried ? issues.filter((i) => i.section === s) : []);
   const fieldIssues = (key: string) => (tried ? issues.filter((i) => i.fieldKey === key).map((i) => i.message) : []);
   const looseFieldIssues = bySection("fields").filter((i) => !i.fieldKey);
+
+  /** Show the Edit settings, then the effect below moves to the field. */
+  function pointToContact(e: unknown) {
+    if (codeOfError(e) !== PRIVACY_CODE) return;
+    setContactAsk((n) => n + 1);
+    setMobilePreview(false);
+    if (tab !== "edit") onTab("edit");
+  }
+  useEffect(() => {
+    if (!contactAsk || tab !== "edit") return;
+    const input = document.getElementById(`${uid}-privacy`);
+    input?.scrollIntoView({ block: "center" });
+    input?.focus({ preventScroll: true });
+  }, [contactAsk, tab, uid]);
 
   useEffect(() => {
     setFormsDirty(dirty);
@@ -160,6 +184,7 @@ export default function FormEditor({
     setGeneration((n) => n + 1);
     setTried(false);
     setError(null);
+    setContactAsk(0);
   }
 
   const set = (patch: Partial<FormModel>) => setModel((m) => patchModel(m, patch));
@@ -175,6 +200,7 @@ export default function FormEditor({
     } catch (e) {
       if (codeOfError(e) === "version_conflict") setConflict(true);
       else setError(formsErrorMessage(e, "The form was not saved."));
+      pointToContact(e);
     } finally {
       setSaving(false);
     }
@@ -185,6 +211,8 @@ export default function FormEditor({
     setGeneration((n) => n + 1);
     setTried(false);
     setError(null);
+    setStatusError(null);
+    setContactAsk(0);
   }
 
   async function reload() {
@@ -196,7 +224,7 @@ export default function FormEditor({
     }
   }
 
-  /** Run a status change, and adopt what the server answers. */
+  /** Run a status change or a token change, and adopt what the server answers. */
   async function act(run: () => Promise<Form>, ask: "publish" | null = null) {
     setStatusError(null);
     setChanging(true);
@@ -211,6 +239,7 @@ export default function FormEditor({
       }
     } catch (e) {
       setStatusError(formsErrorMessage(e, "The status did not change."));
+      pointToContact(e);
     } finally {
       setChanging(false);
     }
@@ -223,6 +252,12 @@ export default function FormEditor({
   const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
   const stages = [...(pipelines.find((p) => p.id === model.deal_pipeline_id)?.stages ?? [])].sort((a, b) => a.position - b.position);
+
+  const staleContact = (model.privacy_contact?.trim() || null) !== (saved?.privacy_contact ?? null);
+
+  // Only the notice depends on the contact, so a typed change drops the notice alone.
+  const wording = saved?.consent_wording;
+  const previewWording = wording && staleContact ? { ...wording, notice: null } : wording;
 
   const settings = (
     <div className="space-y-4">
@@ -415,7 +450,7 @@ export default function FormEditor({
             onChange={(source_tags) => set({ source_tags })}
             take={takeTags}
             placeholder="poster"
-            hint="Use one tag for each place where you will share the form."
+            hint="The Embed tab gives a link and a QR code for each tag."
           />
           <IssueLines issues={bySection("tags")} />
         </div>
@@ -477,7 +512,7 @@ export default function FormEditor({
             />
           </div>
           <p className="text-xs text-muted-foreground">
-            The box starts unticked for the visitor. The privacy notice and the opt-in text come from your organization&apos;s settings.
+            The box starts unticked for the visitor. It shows only when the form has an Email field.
           </p>
           <div className="space-y-1">
             <label htmlFor={`${uid}-cap`} className="block text-xs font-medium text-foreground">Daily cap</label>
@@ -500,12 +535,25 @@ export default function FormEditor({
               type="email"
               value={model.privacy_contact ?? ""}
               placeholder="privacy@example.com"
-              onChange={(e) => set({ privacy_contact: e.target.value || null })}
+              aria-invalid={contactAsk ? true : undefined}
+              aria-describedby={contactAsk ? `${uid}-privacy-refused ${uid}-privacy-hint` : `${uid}-privacy-hint`}
+              onChange={(e) => {
+                setContactAsk(0);
+                set({ privacy_contact: e.target.value || null });
+              }}
               className="w-full sm:w-72"
             />
-            <p className="text-xs text-muted-foreground">The privacy notice tells visitors to write to this address.</p>
+            {contactAsk ? (
+              <p id={`${uid}-privacy-refused`} className="text-xs text-destructive" role="alert">
+                {FORM_ERROR_WORDS[PRIVACY_CODE]}
+              </p>
+            ) : null}
+            <p id={`${uid}-privacy-hint`} className="text-xs text-muted-foreground">{PRIVACY_HINT}</p>
           </div>
           <IssueLines issues={bySection("consent")} />
+          {saved?.consent_wording ? (
+            <ConsentWordingView wording={saved.consent_wording} form={model} stale={staleContact} />
+          ) : null}
         </div>
       </Card>
     </div>
@@ -571,7 +619,7 @@ export default function FormEditor({
       {tab === "embed" && saved ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <EmbedTab status={saved.status} />
+            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} />
           </div>
         </div>
       ) : (
@@ -592,7 +640,7 @@ export default function FormEditor({
             <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
               <div className={mobilePreview ? "hidden lg:block" : ""}>{settings}</div>
               <div className={`${mobilePreview ? "" : "hidden lg:block"} lg:sticky lg:top-0`}>
-                <FormPreview form={model} />
+                <FormPreview form={model} wording={previewWording} />
               </div>
             </div>
           </div>

@@ -2372,8 +2372,11 @@ async def share_package(
             raise _share_refused(user, exc) from None
         # The audit row commits with the share, or neither does. It holds
         # the addresses and their count, and no manifest or record value.
+        # SBX-F14: it names the live version, the version of the private
+        # install that a publish moves, under the row lock above.
         await record_app_audit_in(
             db, app_id=pid, user_email=user.email, kind="action",
+            app_version=target.live_version,
             detail={"op": "package.share", "install_id": install_id,
                     "count": len(people), "people": list(people)})
     _log.info("studio.packages.shared", package_id=pid, count=len(people))
@@ -2414,7 +2417,7 @@ async def unshare_package(
     async with _tenant_session() as db:
         # The apps row FOR KEY SHARE first, then the org lock of the unshare:
         # the lock order of a publish (``package_host.md`` §5.5).
-        _target, install_id = await _owned_private_install(db, user, pid)
+        target, install_id = await _owned_private_install(db, user, pid)
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
@@ -2425,8 +2428,10 @@ async def unshare_package(
             raise _share_refused(user, exc) from None
         # The audit row commits with the unshare, or neither does. It holds
         # the address and the result, and no manifest or record value.
+        # SBX-F14: it names the live version, as the share row does.
         await record_app_audit_in(
             db, app_id=pid, user_email=user.email, kind="action",
+            app_version=target.live_version,
             detail={"op": "package.unshare", "install_id": install_id,
                     "removed": removed, "person": person})
     _log.info("studio.packages.unshared", package_id=pid, removed=removed)

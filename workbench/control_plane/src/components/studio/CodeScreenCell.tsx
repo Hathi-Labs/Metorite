@@ -13,11 +13,17 @@
  * the draft files of G8a and sees the file, the line and the column of a failed compile.
  * A refusal, a missing screen and a failed read each draw the state of the kit in the
  * cell, and each other cell still draws.
+ *
+ * STU-L1c D4. A `cc.door.run` of the screen opens ONE request through the door (`ask=1`), and
+ * the cell draws the one card, `AppRequestCard`, under the frame (`useScreenAsk`). Approve
+ * spends the request once, and the screen gets the answer. A viewer of an install gets
+ * `read_only` from the gateway, as a built-in block does.
  */
 import { useRouter } from "next/navigation";
 import { useMemo } from "react";
 
-import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
+import CustomScreen, { ScreenCellBoundary, ScreenFailure } from "@/components/studio/CustomScreen";
+import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { PackageAccess } from "@/lib/studio/realDoor";
@@ -40,6 +46,7 @@ export interface CodeScreenCellProps {
 
 function ScreenRead({ pkg, access, screen, door }: CodeScreenCellProps) {
   const router = useRouter();
+  const ask = useScreenAsk(door);
   const read = useCachedResource<ScreenLoad>(`studio:screen:${access}:${pkg}:${screen}`,
     () => loadScreen(pkg, access, screen), { revalidateOnFocus: false });
   const load = read.data;
@@ -49,18 +56,25 @@ function ScreenRead({ pkg, access, screen, door }: CodeScreenCellProps) {
   const files = useMemo(() => (load?.kind === "ok" ? load.files : null), [text]);
   if (files) {
     return (
-      <CustomScreen screenId={`screen:${screen}`} files={files} door={door} author={access === "owner"}
-        onNavigate={(href) => router.push(href)} />
+      <div data-code-screen-cell="">
+        <CustomScreen screenId={`screen:${screen}`} files={files} door={door} author={access === "owner"}
+          onNavigate={(href) => router.push(href)} onAsk={ask.onAsk} />
+        {ask.card}
+      </div>
     );
   }
-  // The kit draws each state. A refusal is no permission, a missing screen and the one 404 are not found,
-  // and a failed read gets Retry. The viewer words of each state are L1d.
+  // L1d D2: a refusal of the read (`code_paused`, `not_approved`) draws the words of its code, so the
+  // member reads who can act. Neither code is retryable.
+  if (load?.kind === "refused") {
+    return <ScreenFailure error={{ code: load.code, message: load.message }} author={access === "owner"} onRetry={() => undefined} />;
+  }
+  // The kit draws each other state. A missing screen and the one 404 are not found, and a failed read gets Retry.
   const failed = load?.kind === "failed" || (!load && !!read.error);
   return (
     <div data-screen-state={load?.kind ?? (read.error ? "failed" : "loading")}>
       <StudioBlockState shape="tile" noun="screen" loading={!load && !read.error}
         error={failed ? (load?.kind === "failed" ? load.message : read.error) : null}
-        forbidden={load?.kind === "refused"} missing={load?.kind === "missing" || load?.kind === "off"}
+        forbidden={false} missing={load?.kind === "missing" || load?.kind === "off"}
         rows={0} filtersActive={false} retryable={failed} onRetry={failed ? read.refresh : undefined} />
     </div>
   );
