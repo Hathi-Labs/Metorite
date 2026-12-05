@@ -188,7 +188,10 @@ def _good(world, token: str, **over: Any) -> dict[str, Any]:
 def test_the_surface_of_crm_form_is_registered() -> None:
     assert isinstance(public_door.surface_for(forms.DOOR_KIND), public_form.FormSurface)
     assert form_targets.target_for("lead").create is not None
-    assert form_targets.target_for("deal").create is None
+    # S7 (task 4940): the deal target has its create in ``form_deal.py``.
+    from gateway.routes.crm import form_deal
+
+    assert form_targets.target_for("deal").create is form_deal.create_deal_from_form
 
 
 def test_the_page_of_a_live_form(world) -> None:

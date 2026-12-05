@@ -26,7 +26,11 @@ import type { DraftFiles } from "@/lib/studio/useDraftFiles";
 type Form = { kind: "add" | "rename"; value: string } | null;
 type Ask = "delete" | "clear" | "revert" | null;
 
-export default function FilesTab({ draft }: { draft: DraftFiles }) {
+/**
+ * `languageOf` gives the Monaco language of a file (ONE-1a, flag on only). Absent, each file is
+ * TypeScript, as before.
+ */
+export default function FilesTab({ draft, languageOf }: { draft: DraftFiles; languageOf?: (path: string) => string }) {
   const { state, files, dirty, readOnly, locked, notice } = draft;
   const { selected, saving, rev } = state;
   const [form, setForm] = useState<Form>(null);
@@ -86,7 +90,7 @@ export default function FilesTab({ draft }: { draft: DraftFiles }) {
           ) : null}
           <div className="min-h-0 flex-1" data-code-editor>
             <FileEditor key={`${selected}:${rev}`} selected={selected} text={text} draft={draft}
-              locked={locked || moduleLine !== null} />
+              locked={locked || moduleLine !== null} languageOf={languageOf} />
           </div>
         </>
       ) : (
@@ -113,9 +117,11 @@ export default function FilesTab({ draft }: { draft: DraftFiles }) {
  * The one TypeScript editor of a draft file. `locked` is the read-only state of the tab: the gate
  * refuses, a save is in flight, or the file is part of a module (CE-3a).
  */
-function FileEditor({ selected, text, draft, locked }: { selected: string; text: string; draft: DraftFiles; locked: boolean }) {
+function FileEditor({ selected, text, draft, locked, languageOf }: {
+  selected: string; text: string; draft: DraftFiles; locked: boolean; languageOf?: (path: string) => string;
+}) {
   return (
-    <CodeEditor path={selected} language="typescript" value={text} readOnly={locked}
+    <CodeEditor path={selected} language={languageOf?.(selected) ?? "typescript"} value={text} readOnly={locked}
       onChange={(t) => draft.type(selected, t)} onSave={draft.save} />
   );
 }

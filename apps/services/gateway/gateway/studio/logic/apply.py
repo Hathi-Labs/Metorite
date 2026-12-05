@@ -24,6 +24,11 @@ the object rows, and only after the shape checks.
   names the exception type and never its text, because a text can hold data.
 * A module that raises :class:`~gateway.studio.logic.ModuleRefused` (OPM-1c):
   its code, from the closed list ``MODULE_CODES``, with one fixed sentence.
+* An input that the model refuses: ``bad_input``. OPM-1e-3: :func:`input_problems`
+  names each input that does not fit, with one sentence. A sentence is fixed
+  here for each pydantic error type, or it is the text of an
+  :class:`~gateway.studio.logic.InputProblem`. The text of a plain error never
+  leaves. With no named input, the fixed sentence stays.
 * A read or a run past the deadline of a module under the org lock (OPM-1c):
   ``store_busy``. The door answers 503 with ``Retry-After``.
 
@@ -46,6 +51,7 @@ The module opens no session and holds no ``db``: ``db`` stays here.
 from __future__ import annotations
 
 import dataclasses
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
@@ -58,6 +64,7 @@ from pydantic import BaseModel, ValidationError
 from gateway.studio import logic as _logic
 from gateway.studio import objects_store
 from gateway.studio.logic import (
+    InputProblem,
     LogicModule,
     ModuleRefused,
     ModuleResult,
@@ -69,6 +76,7 @@ __all__ = [
     "AppliedWrite",
     "LogicRefused",
     "apply_proposed_writes",
+    "input_problems",
     "run_module",
     "unwrap",
 ]
@@ -119,13 +127,103 @@ class LogicRefused(Exception):
     """A refusal that the door answers. ``code`` is one of the codes above,
     and ``message`` is one fixed sentence. ``cause`` holds the error of the
     store for a batch that the store refused, so the door maps it as it maps
-    a direct write. The text holds no value."""
+    a direct write. The text holds no value.
 
-    def __init__(self, code: str, cause: Exception | None = None) -> None:
+    OPM-1e-3: ``fields`` holds the ``(field, sentence)`` pairs of a
+    ``bad_input`` that names its inputs (:func:`input_problems`). Then
+    ``message`` is the sentence of the first pair, after its line number."""
+
+    def __init__(self, code: str, cause: Exception | None = None, *,
+                 fields: tuple[tuple[str, str], ...] = ()) -> None:
         super().__init__(code)
         self.code = code
-        self.message = _TEXTS.get(code, _TEXTS[LOGIC_FAILED])
+        self.fields = fields
+        self.message = _where(*fields[0]) if fields else _TEXTS.get(code, _TEXTS[LOGIC_FAILED])
         self.cause = cause
+
+
+# --- OPM-1e-3: the inputs that a bad_input names ------------------------------
+
+#: The most inputs that one refusal names.
+MAX_FIELD_ERRORS = 10
+#: One key of a field path. The form of a body key of a manifest.
+_SEGMENT = re.compile(r"[a-z][a-z0-9_]{0,47}")
+#: The most rows of a lines group (``MAX_WRITES_PER_BATCH`` is far below it).
+_MAX_INDEX = 1000
+#: The sentence of an input that a pydantic error type names. Each is fixed
+#: here and never echoes the input. Pydantic's own text can quote the input.
+_TYPE_TEXTS = {
+    "missing": "This input is empty. Fill it in.",
+    "extra_forbidden": "This logic module does not take this input. Remove it.",
+    "string_too_long": "This text is too long. Make it shorter.",
+    "too_long": "This list has too many rows. Send fewer rows.",
+    "decimal_max_places": "This number has too many decimal places. Round it.",
+    "greater_than": "This number is too small. Enter a larger number.",
+    "greater_than_equal": "This number is too small. Enter a larger number.",
+    "less_than": "This number is too large. Enter a smaller number.",
+    "less_than_equal": "This number is too large. Enter a smaller number.",
+    "literal_error": "This value is not one of the values of the list. Choose one from the list.",
+    "uuid_parsing": "This input names no record. Choose a record again.",
+    "uuid_type": "This input names no record. Choose a record again.",
+}
+#: The sentence of an input that no entry above names.
+_FIELD_TEXT = "This input does not fit. Check it and send again."
+
+
+def _field_path(loc: tuple[Any, ...]) -> str | None:
+    """The input that *loc* names, as ``key`` or ``key.<index>.key``, or None.
+    A deeper path stops at the input of the line: ``lines.0.rate.currency``
+    names ``lines.0.rate``. A key out of the name grammar names nothing."""
+    def key(x: Any) -> bool:
+        return type(x) is str and _SEGMENT.fullmatch(x) is not None
+
+    if not loc or not key(loc[0]):
+        return None
+    if len(loc) >= 3 and type(loc[1]) is int and 0 <= loc[1] < _MAX_INDEX and key(loc[2]):
+        return f"{loc[0]}.{loc[1]}.{loc[2]}"
+    return loc[0]
+
+
+def _problem_text(text: Any) -> str | None:
+    """The sentence of an :class:`InputProblem`, or None when it does not fit:
+    one line of printable text, at most ``MAX_PROBLEM_TEXT`` characters."""
+    if type(text) is not str or not text.strip() or len(text) > _logic.MAX_PROBLEM_TEXT:
+        return None
+    return text if text.isprintable() else None
+
+
+def _where(field: str, text: str) -> str:
+    """The message of a refusal that names *field*: the sentence, after the
+    number of its line for an input of a line (``Line 1: ...``)."""
+    parts = field.split(".")
+    if len(parts) == 3:
+        return f"Line {int(parts[1]) + 1}: {text}"
+    return text
+
+
+def input_problems(exc: ValidationError) -> tuple[tuple[str, str], ...]:
+    """The ``(field, sentence)`` pairs of a refused input (OPM-1e-3), at most
+    :data:`MAX_FIELD_ERRORS`, one for each field. An
+    :class:`~gateway.studio.logic.InputProblem` gives its own path, after the
+    path of the model that raised it, and its own sentence. Each other error
+    takes the fixed sentence of its type. An error that names no input, such as a
+    plain ``ValueError`` of a model validator, gives no pair."""
+    out: dict[str, str] = {}
+    for err in exc.errors(include_url=False, include_input=False):
+        loc = tuple(err.get("loc") or ())
+        raised = (err.get("ctx") or {}).get("error")
+        if isinstance(raised, InputProblem):
+            path, text = _field_path(loc + raised.field), _problem_text(raised.text)
+            if text is None:
+                path = None
+        else:
+            path = _field_path(loc)
+            text = _TYPE_TEXTS.get(str(err.get("type")), _FIELD_TEXT)
+        if path is not None and text is not None and path not in out:
+            out[path] = text
+        if len(out) >= MAX_FIELD_ERRORS:
+            break
+    return tuple(out.items())
 
 
 @dataclasses.dataclass(frozen=True)
@@ -268,7 +366,8 @@ async def run_module(db: Any, *, module: LogicModule, body: Mapping[str, Any],
     """Parse *body* with the input model of *module*, then run it. Answers
     what the module returned, unchecked: :func:`apply_proposed_writes` checks it.
 
-    A body that the model refuses is ``bad_input``. A module that raises
+    A body that the model refuses is ``bad_input``, with the inputs that
+    :func:`input_problems` names (OPM-1e-3). A module that raises
     :class:`~gateway.studio.logic.ModuleRefused` gets its code (OPM-1c). A
     module that raises anything else is ``logic_failed``, and the log holds the
     exception type only. That holds for each other exception type, a
@@ -278,8 +377,9 @@ async def run_module(db: Any, *, module: LogicModule, body: Mapping[str, Any],
     back. *budget* goes to the reader (see :func:`_reader`)."""
     try:
         parsed: BaseModel = module.input_model.model_validate(dict(body))
-    except ValidationError:
-        raise LogicRefused(BAD_INPUT) from None
+    except ValidationError as exc:
+        # OPM-1e-3: name each input that does not fit. No text of pydantic leaves.
+        raise LogicRefused(BAD_INPUT, fields=input_problems(exc)) from None
     own: list[BaseException] = []
     reader = _reader(db, package_id=package_id, viewer=viewer, module=module, store=store,
                      own=own, budget=budget)
