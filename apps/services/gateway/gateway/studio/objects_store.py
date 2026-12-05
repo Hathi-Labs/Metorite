@@ -2690,12 +2690,13 @@ async def _read_record(db: Any, object_id: str, record_id: str, *, package_id: s
 
 #: The history row of the write that caused a workflow run, as the history
 #: shows it to a strict viewer (D22c-1). ``routes/workflows/record_runs.py``
-#: puts it in its WHERE on ``workflow_runs``, with the binds ``org``, ``rec``,
-#: ``since`` and ``keys``. It lives here because only this module holds SQL
+#: puts it in its WHERE on ``workflow_runs``, with the binds ``rec``,
+#: ``since`` and ``keys``. The org comes from the bound session. It lives
+#: here because only this module holds SQL
 #: on ``studio_record_changes``. It is the predicate of the history page.
-RUN_CHANGE_SHOWN_SQL = """EXISTS (
+RUN_CHANGE_SHOWN_SQL = f"""EXISTS (
                 SELECT 1 FROM studio_record_changes c
-                 WHERE c.organization_id = CAST(:org AS uuid)
+                 WHERE c.organization_id = {_BOUND_ORG}
                    AND c.record_id = CAST(:rec AS uuid)
                    AND c.id = workflow_runs.change_id
                    AND (CAST(:since AS bigint) IS NULL OR c.id >= CAST(:since AS bigint))
