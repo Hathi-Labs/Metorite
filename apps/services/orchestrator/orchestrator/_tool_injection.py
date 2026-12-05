@@ -7579,6 +7579,8 @@ async def _inject_mcp_servers(
                 # Task 3924, review P2: a first-party name never autoloads a server tool.
                 reserved=reserved,
                 skill_pins=skill_pins,  # B1b-6 S4
+                # CSY-11: the run's org reads MCP_CONNECT_RETRY_ORGS.
+                organization_id=str(org),
             )
             # CSY-10: only a server that attached (after the grant check and
             # the connect) gets a label, so a refused one never shows.
