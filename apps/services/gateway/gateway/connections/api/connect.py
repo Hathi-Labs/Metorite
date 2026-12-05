@@ -104,38 +104,10 @@ ZOHO_BOOKS_SCOPES: tuple[str, ...] = (
 #: segment after ``/books/v3/``. Zoho's API reference names the scope of each
 #: endpoint. ``test_each_op_has_its_scope`` holds each op of the template to
 #: this map, so a new op whose module has no entry fails the test.
-#: API-10c: each entry is the scope that Zoho's OpenAPI documents name for
-#: the GET ops of that module (the source and its sha256 are in §2.10).
-#: Some modules take the scope of another: ``items``, ``users`` and
-#: ``settings`` take ``settings``, the recurring and retainer invoices and the
-#: sales receipts take ``invoices``, the vendor credits take ``debitnotes``.
 ZOHO_BOOKS_SCOPE_OF_MODULE: dict[str, str] = {
     "organizations": "ZohoBooks.settings.READ",
     "contacts": "ZohoBooks.contacts.READ",
     "invoices": "ZohoBooks.invoices.READ",
-    "recurringinvoices": "ZohoBooks.invoices.READ",
-    "retainerinvoices": "ZohoBooks.invoices.READ",
-    "salesreceipts": "ZohoBooks.invoices.READ",
-    "estimates": "ZohoBooks.estimates.READ",
-    "salesorders": "ZohoBooks.salesorders.READ",
-    "customerpayments": "ZohoBooks.customerpayments.READ",
-    "creditnotes": "ZohoBooks.creditnotes.READ",
-    "vendorcredits": "ZohoBooks.debitnotes.READ",
-    "expenses": "ZohoBooks.expenses.READ",
-    "recurringexpenses": "ZohoBooks.expenses.READ",
-    "bills": "ZohoBooks.bills.READ",
-    "recurringbills": "ZohoBooks.bills.READ",
-    "recurring_bills": "ZohoBooks.bills.READ",
-    "purchaseorders": "ZohoBooks.purchaseorders.READ",
-    "vendorpayments": "ZohoBooks.vendorpayments.READ",
-    "bankaccounts": "ZohoBooks.banking.READ",
-    "banktransactions": "ZohoBooks.banking.READ",
-    "chartofaccounts": "ZohoBooks.accountants.READ",
-    "journals": "ZohoBooks.accountants.READ",
-    "projects": "ZohoBooks.projects.READ",
-    "items": "ZohoBooks.settings.READ",
-    "users": "ZohoBooks.settings.READ",
-    "settings": "ZohoBooks.settings.READ",
 }
 
 #: The id of the template whose ops each map to a consented scope (API-10c).

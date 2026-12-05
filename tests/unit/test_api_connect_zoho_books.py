@@ -1048,5 +1048,4 @@ async def test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it(
     assert res.status_code == 200, res.text
     body = res.json()
     assert (body["op"], body["class"]) == ("list_contacts", "A")
-    assert [a["name"] for a in body["arguments"]] == [
-        "page", "per_page", "contact_type", "search_text", "sort_column"]
+    assert [a["name"] for a in body["arguments"]] == ["page", "per_page"]

@@ -207,25 +207,17 @@ def test_list_contacts_is_a_paged_class_a_read_with_no_total():
     validate(ZOHO_BOOKS, CLIENT_HOSTS)
 
 
-def test_list_contacts_takes_its_documented_keys_only():
-    """API-10c: the page keys, the contact type, one search word and the
-    sort column. Each key comes from Zoho's OpenAPI document."""
+def test_list_contacts_takes_the_page_keys_only():
     op = ZOHO_BOOKS.op("list_contacts")
-    assert [k for k, _ in op.query] == [
-        "page", "per_page", "contact_type", "search_text", "sort_column"]
+    assert [k for k, _ in op.query] == ["page", "per_page"]
     call = build(ZOHO_BOOKS, "list_contacts", {"page": 3, "per_page": op.paging.size})
     assert call.method == "GET" and call.path == "/books/v3/contacts"
     assert call.query == (("page", "3"), ("per_page", str(op.paging.size)))
     assert build(ZOHO_BOOKS, "list_contacts", {}).query == ()
-    assert build(ZOHO_BOOKS, "list_contacts", {"search_text": "Acme"}).query == (
-        ("search_text", "Acme"),)
-    for key in ("contact_name", "filter_by", "email", "contact_id"):
+    for key in ("contact_name", "search_text", "filter_by", "email", "contact_id"):
         with pytest.raises(BadCall) as caught:
             build(ZOHO_BOOKS, "list_contacts", {key: "x"})
         assert (caught.value.name, caught.value.why) == (key, "unknown")
-    with pytest.raises(BadCall) as caught:
-        build(ZOHO_BOOKS, "list_contacts", {"search_text": "Acme Corp"})
-    assert caught.value.why == "shape"
     with pytest.raises(BadCall) as caught:
         build(ZOHO_BOOKS, "list_contacts", {"organization_id": "60001"})
     assert caught.value.why == "context"
@@ -489,7 +481,7 @@ def test_each_zoho_query_shape_is_closed_and_takes_its_real_values():
     for shape in shapes.values():
         assert query_shape_is_closed(shape)
     for key, value in (("date_start", "2026-01-31"), ("status", "partially_paid"),
-                       ("sort_column", "due_date"), ("search_text", "INV-0042"),
+                       ("sort_column", "due_date"), ("sort_order", "D"),
                        ("customer_id", "4600000000012345"), ("page", "12"), ("per_page", "49")):
         assert build(ZOHO_BOOKS, "list_invoices", {key: value}).query == ((key, value),)
 

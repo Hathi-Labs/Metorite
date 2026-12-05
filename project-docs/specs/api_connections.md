@@ -68,11 +68,6 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   `test_s3c_load_many_gives_the_none_of_load`) and `test_api_org_templates_r8.py`
   (`test_s3c_the_stored_size_edge_65536_is_saved_and_65537_is_refused`,
   `test_s3c_the_batched_read_gives_the_rows_and_the_nones_of_the_one_by_one_read`).
-- **API-10c is built dark (task 5219, 2026-12-05).** It holds the
-  re-approval rule of D-API-10 (§2.2) and the missing-scope rule. It adds 56
-  class A reads of Zoho Books, a list op and a get op for each read module
-  (§2.10, §4.0).
-  **No op of API-10c has had a live read.**
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -721,36 +716,6 @@ the mechanism must carry for Zoho Books.
   amount field of the invoice list op for it. API-1 also checks whether Zoho
   Books has a report operation, such as profit and loss. A report op is one
   more class A read, and its answer already holds the totals.
-- **Every read (API-10c, task 5219, amended 2026-12-05).** The template has
-  one list op and one get op for each read module of Zoho's own reference:
-  56 class A ops. Each path, query key and scope comes from Zoho's OpenAPI
-  documents. The source is `https://www.zoho.com/books/api/v3/openapi-all.zip`,
-  fetched on 2026-12-05. Its sha256 is
-  `4bf1b06648894e6afe7d8eb4f9a6ebcf654195864241af428d884c0b9f2395fc`.
-  `test_api_zoho_books_reads.py` pins the documented scope of each path.
-- **The query of a list op.** A closed list of documented keys, each with a
-  shape. The keys are the status, the dates, the customer or vendor id, one
-  search word, the sort column and the page keys. A search of two words is refused,
-  because the closed shape grammar has no space. `organization_id` stays a
-  context key. The undocumented key `sort_order` of `list_invoices` is gone.
-- **The pages.** `list_invoices` keeps 49 and `list_contacts` keeps 19. Each
-  other list takes 19, because nobody measured those pages and a cut answer
-  fails closed.
-- **The totals.** Ten list ops carry a total mark. Each has a documented
-  amount field and `currency_code`, so the one-currency rule holds. The
-  bank transactions mix deposits and withdrawals, so they carry no mark.
-  The other money lists document no `currency_code` or no amount in the
-  list item, so they carry no mark.
-- **No file read.** No op path holds `attachment`, `pdf`, `print`, `email` or
-  `document`, and no op takes the key `accept` or `print`. Fence:
-  `test_no_op_reads_a_file_and_none_takes_accept_or_print`.
-- **Not added.** The delivery challans need `ZohoBooks.deliverychallans.READ`,
-  which the consent does not ask for. The customer debit notes use the paths
-  of the invoices, so `list_invoices` and `get_invoice` read them. The
-  organization reads are left out: the get path takes the context key, and
-  the list names the other Books organizations of the admin.
-- **The order.** The most used ops come first. The brief names each op in
-  that order, and the find route keeps that order for ties.
 
 ### 2.11 The connect flow (API-2)
 
@@ -1667,7 +1632,6 @@ call door and its egress steps. metorite-78 decided both on 2026-11-29
 |---|---|---|---|
 | API-10a (task 4274) | The Zoho Books template gains the class A read op `list_contacts`, with a closed query shape and pages. The new op changes `connect.ops_hash`. So each connected org answers "operations changed" until an admin approves again (`routes/api_connections.py` `_resolve`). The console names that step. Fences: `test_api_templates.py` (extended), `test_api_connect_zoho_books.py` (the re-approval case) | HIGH (egress) | **BUILT dark (task 4274).** The query takes `page` and `per_page` only, and a page holds at most 19 contacts, so a page with custom fields fits the answer cap. The status route sends `operations_changed`. The console shows it in API-10a-ui (task 4278). No live call ran with a real credential |
 | API-10b (task 4275) | A background org read with no member, for the graph sweep. Steps 6 to 9 of the route (the guard, the host check, the secret forms and the scrub) move into one shared function. The route and the new `org_read` entry both call it, so no second egress seam exists. `org_read` takes a tenant session, a connection name and a class A op. It refuses each class B or C op. It spends from its own capped share of the daily budget, and it logs one line with no credential. The grant mark of the connection still decides who sees a result: the graph hides a node from a member without the grant (KG-20). Fences: `test_api_call_egress.py`, `test_api_no_env_credentials.py`, `test_api_connections_r8.py` (extended: no read across orgs, no write, no spend past the share) | HIGH (egress, identity) | **BUILT dark (task 4275).** `connections/api_egress.py` holds steps 5 to 9 and the daily counter. The route and `org_read` call it. The session tenant must equal the org argument. The share is a quarter of the daily budget, so the members keep three quarters. The share counts before the connection budget. KG-20 (task 4175) is the first and only caller: `kb_entities/graph_connections.py`. `test_nothing_calls_org_read_yet` names it and refuses each other caller. No live call ran with a real credential |
-| API-10c (task 5219) | Every Zoho Books read. First the re-approval rule (D-API-10, §2.2): `connect.ops_approved` is the one rule of the five sites, a new class A op of a scoped template asks nothing, and a change of a write asks again. Then the missing-scope rule: a row whose stored scopes lack the scope of an op reads `needs_reconnect`, and only that op refuses. Then one list op and one get op for each documented read module (§2.10). **Done when:** the five sites call `ops_approved`, a row of the first consent runs `list_invoices` and refuses `list_bills` with `needs_reconnect`, and each op maps to its documented scope. Fences: `test_api_ops_approval.py`, `test_api_zoho_books_reads.py`, `test_api_templates.py`, `test_api_connections_r8.py` | HIGH (egress, consent) | **BUILT dark (task 5219).** 56 class A ops. No op of API-10c has had a live read. The owner decides the first live read (D-API-10) |
 
 The first live call with a real credential stays an owner act (§4).
 
