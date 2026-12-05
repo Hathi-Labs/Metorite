@@ -683,15 +683,28 @@ def _scrub(text: str, *, model: bool = False) -> str:
     for rx in (REDACTION_BEARER, *REDACTION_SHAPES):
         out = rx.sub("(secret)", out)
     if model:
-        # The model also gets no host of the sandbox box and no port.
+        # The model also gets no host of the sandbox box and no port. The
+        # dialled address goes first (task 4890): after the host swap, the
+        # \S+ of _DIAL ate only "(sandbox" and left "box):<port>".
+        out = _PORT_WORDS.sub(r"\1(port)", out)
+        out = _DIAL.sub(r"\1(sandbox box)", out)
         raw = str(getattr(settings, "sandbox_docker_host", "") or "").strip()
         with contextlib.suppress(ValueError):
             host = urlsplit(raw).hostname if raw else None
             if host:
                 out = re.sub(rf"(?<![\w.-]){re.escape(host)}(?![\w-]|\.[\w-])", "(sandbox box)", out)
-        out = _PORT_WORDS.sub(r"\1(port)", out)
-        out = _DIAL.sub(r"\1(sandbox box)", out)
     return out
+
+
+def scrub_for_model(text: str) -> str:
+    """*text* as the model may read it: :func:`_scrub` with ``model=True``.
+
+    Task 4890: the public door to the one scrub of the broker, for a caller
+    outside this module (the tool build session, and SBX-12 next). It adds
+    no rule of its own, so no second scrubber exists. Scrub the WHOLE text
+    first, and cut it after, so a cut never splits a secret out of its shape.
+    """
+    return _scrub(text, model=True)
 
 
 def _scrub_address(text: str, raw: str) -> str:
