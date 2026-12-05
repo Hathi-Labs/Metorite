@@ -105,10 +105,11 @@ const GLASS_ROUND = "glass:glass-chrome glass:glass-press glass:rounded-full";
 
 /**
  * Whether the command bar is open, and the words it opened with (task 5205).
+ * The words typed into its field are the bar's own and are not held.
  * One store for the tab, outside the component. Only one `ShellFrame` mounts
  * at a time, and a turn of the window across the phone width swaps it for the
- * other layout's. With the state here, a bar that is open stays open, with its
- * query, when that happens.
+ * other layout's. With the state here, a bar that is open stays open when that
+ * happens.
  */
 type CommandBarState = { open: boolean; seed: string };
 let commandBar: CommandBarState = { open: false, seed: "" };

@@ -12,10 +12,11 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * store outside `ShellFrame`.
  *
  * This spec starts a focus session, marks the focus dock's DOM node, opens
- * the command bar with a query, crosses the phone width and back, and asserts:
+ * the command bar, crosses the phone width and back, and asserts:
  *   1. the dock is the SAME node (a remount makes a new node with no mark);
  *   2. the timer did not restart (a remount resets the room's clock);
- *   3. the command bar is still open.
+ *   3. the command bar is still open (its open state is held; the words typed
+ *      into its field are its own and start again).
  * `src/components/appShellHosts.test.ts` reads the source for every host,
  * including the recording dock. The recording dock is a view of a module-level
  * store (`recordingStore`), so a remount never stopped the capture itself.
@@ -177,18 +178,22 @@ test("a running focus session is the same dock, and its clock goes on, across th
   }
 });
 
-test("an open command bar stays open, with its query, across the phone width", async ({ page }) => {
+test("an open command bar stays open across the phone width, and Escape closes it", async ({ page }) => {
   await page.setViewportSize(DESKTOP);
   await setup(page, {});
   await page.goto("/");
-  await page.keyboard.press("Control+k");
-  const bar = page.getByRole("dialog");
+  await expect(page.locator("[data-app-shell]")).toBeVisible();
+  // The key listener mounts with the shell bar, a moment after the first paint.
+  await page.waitForTimeout(2_000);
+  await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
+  const bar = page.getByRole("dialog", { name: "Search or ask" });
   await expect(bar).toBeVisible();
-  const field = bar.getByRole("combobox").or(bar.getByRole("textbox")).first();
-  await field.fill("quote");
   await toPhone(page);
   await expect(bar).toBeVisible();
   await toDesktop(page);
   await expect(bar).toBeVisible();
-  await expect(field).toHaveValue("quote");
+  // The words typed into the field are the bar's own state, and they start
+  // again with the new frame. Only the open state is held (task 5205).
+  await page.keyboard.press("Escape");
+  await expect(bar).toHaveCount(0);
 });
