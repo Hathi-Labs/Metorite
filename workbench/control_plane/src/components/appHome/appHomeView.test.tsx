@@ -23,7 +23,9 @@ import { describe, expect, it } from "vitest";
 import { PANES } from "@/lib/nav";
 
 import { HomeHeader } from "./AppHomeFrame";
-import { HomeNavRow, homeHrefOf, isHomePath } from "./appHomeView";
+import CrmRail from "@/app/crm/components/CrmRail";
+
+import { HOME_NAV_APP_SIZE, HomeNavRow, homeHrefOf, homeViewOf, isHomePath } from "./appHomeView";
 import { HOME_NAV_LABEL, dashboardName } from "./model";
 import { OPEN_ON_LABELS } from "./OpenOnControl";
 
@@ -100,5 +102,50 @@ describe("the member reads '<App> dashboard'", () => {
       expect(src).not.toMatch(/(title|label|aria-label)=?\{?\s*"[^"]*\bHome\b[^"]*"/);
       expect(src).not.toMatch(/Loading the \w+ Home/);
     }
+  });
+});
+
+describe("the gate decides whether the address is the dashboard (§4.6.6)", () => {
+  it("off: the page shows the pane, its landing runs, and the address goes to the pane", () => {
+    expect(homeViewOf(true, "off", "/crm/home")).toEqual({ href: "/crm/home", onHome: false, homeOn: false, leave: true, navEntry: false });
+  });
+  it("wait: the frame shows its loading state, and nothing decides the landing yet", () => {
+    expect(homeViewOf(true, "wait", "/crm/home")).toMatchObject({ onHome: true, homeOn: false, leave: false, navEntry: false });
+  });
+  it("on: the dashboard shows and is the landing", () => {
+    expect(homeViewOf(true, "on", "/crm/home")).toMatchObject({ onHome: true, homeOn: true, leave: false, navEntry: true });
+    expect(homeViewOf(false, "on", "/crm/home")).toMatchObject({ onHome: false, homeOn: false, leave: false, navEntry: true });
+  });
+});
+
+describe("each rail draws the Dashboard entry first", () => {
+  it("the CRM rail draws it first, and only when the page passes it", () => {
+    const on = renderToStaticMarkup(<CrmRail tab={null} onSelect={() => {}} home={{ selected: true, onOpen: () => {} }} />);
+    expect(on).toContain("data-home-nav=");
+    const first = on.indexOf("data-rail-row=");
+    expect(first).toBeGreaterThan(on.indexOf("data-home-nav="));
+    expect(on.slice(on.indexOf("data-home-nav="), on.indexOf("data-home-nav=") + 2000)).toContain("Dashboard");
+    const off = renderToStaticMarkup(<CrmRail tab="deals" onSelect={() => {}} />);
+    expect(off).not.toContain("data-home-nav=");
+  });
+
+  it("the Projects nav draws it first, at the size of its app rows", () => {
+    const page = read("projects/page.tsx");
+    const start = page.indexOf("function ProjectNav(");
+    const nav = page.slice(start, page.indexOf("\nfunction ", start + 10));
+    const row = nav.indexOf("<HomeNavRow");
+    expect(row).toBeGreaterThan(0);
+    expect(row).toBeLessThan(nav.indexOf("PROJECT_APP_SECTIONS.map("));
+    expect(nav).toMatch(/<HomeNavRow\s+size="app"/);
+  });
+
+  it("the app size is the Projects app row: 36 px high, 14 px text, 12 px in", () => {
+    const m = renderToStaticMarkup(<HomeNavRow size="app" selected={false} onSelect={() => {}} />);
+    const esc = (c: string) => c.replace(/&/g, "&amp;").replace(/>/g, "&gt;");
+    for (const c of HOME_NAV_APP_SIZE.split(" ")) expect(m).toContain(esc(c));
+    expect(HOME_NAV_APP_SIZE).toContain("min-h-9!");
+    expect(HOME_NAV_APP_SIZE).toContain("px-3!");
+    expect(HOME_NAV_APP_SIZE).toContain("text-sm!");
+    expect(renderToStaticMarkup(<HomeNavRow selected={false} onSelect={() => {}} />)).not.toContain("min-h-9!");
   });
 });

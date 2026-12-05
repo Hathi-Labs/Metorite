@@ -334,6 +334,7 @@ import { QuestionsView } from "./components/QuestionsView";
 import { useQuestionsBadge } from "./components/useQuestionsBadge";
 import NodeDashboard from "./components/NodeDashboard";
 import ProjectsHome from "./components/ProjectsHome";
+import { defaultSelection, newSpaceHref, phoneSheetFor } from "./lib/homeSelection";
 import SpaceSettings from "./components/SpaceSettings";
 import {
   chatEnabled,
@@ -648,6 +649,7 @@ function ProjectNav({
     <>
       {home ? (
         <HomeNavRow
+          size="app"
           selected={home.selected}
           onSelect={() => {
             home.onOpen();
@@ -1067,6 +1069,11 @@ function ProjectsWorkspace() {
   // bar, the side navigation and the phone drawer of every other Projects view.
   const homeView = useAppHome("/projects");
   const showHome = homeView.onHome;
+  // The phone tab listener mounts once, so it reads the dashboard through a ref.
+  const showHomeRef = useRef(showHome);
+  useEffect(() => {
+    showHomeRef.current = showHome;
+  }, [showHome]);
   const center = searchParams.get("center");
   // WS-28e §6.4 — "Assign work" from the People Center lands here with the
   // assignee pre-filled. Held in STATE seeded from the param rather than read
@@ -1412,7 +1419,7 @@ function ProjectsWorkspace() {
   };
   const navSelect = (project: ProjectRow) => {
     if (showHome) {
-      router.push(`/projects?project=${encodeURIComponent(project.id)}`);
+      router.push(newSpaceHref(project.id));
       return;
     }
     setApp(null);
@@ -1876,7 +1883,8 @@ function ProjectsWorkspace() {
       if (tab === "projects-tree" || tab === "projects-views") {
         setSearching(false);
         useTaskStore.getState().closeQuickCapture();
-        const which = tab === "projects-tree" ? "tree" : "views";
+        // AH-6: on the dashboard "Views" opens the Projects sheet.
+        const which = phoneSheetFor(tab, showHomeRef.current);
         setSheet((s) => (s === which ? null : which));
       } else if (tab === "projects-capture") {
         // WS-64 OP-4 — Capture must work with no My work view open. The quick
@@ -2368,7 +2376,8 @@ function ProjectsWorkspace() {
    * Each read settles on its own, so one slow panel never blanks the others.
    */
   const analyticsNode = selected?.id;
-  const wantsAnalytics = dashboardOnly || overview;
+  // AH-6: the dashboard reads no analytics of its own canvas.
+  const wantsAnalytics = !showHome && (dashboardOnly || overview);
   useEffect(() => {
     if (!wantsAnalytics) return;
     let cancelled = false;
@@ -2407,18 +2416,14 @@ function ProjectsWorkspace() {
 
   // Selecting nothing is a real state (an empty portfolio), so the default is
   // applied only when the current selection has fallen out of the filtered set.
+  // WS-64: the default is never a filed space. A member may still open one
+  // from the rail's Archived section, and a selection still visible stands.
+  // AH-6: the dashboard selects no space, so nothing reads or acts on a space
+  // that is not on screen (`lib/homeSelection.ts`).
   useEffect(() => {
-    if (visibleRoots.length === 0) {
-      setSelected(null);
-      return;
-    }
-    const stillVisible =
-      selected &&
-      JSON.stringify(visibleRoots).includes(`"${selected.id}"`);
-    // WS-64: the default is never a filed space. A member may still open one
-    // from the rail's Archived section, and `stillVisible` lets that stand.
-    if (!stillVisible) setSelected(visibleRoots.find((root) => !root.archived_at) ?? null);
-  }, [visibleRoots, selected]);
+    const next = defaultSelection(visibleRoots, selected, showHome);
+    if (next !== undefined) setSelected(next);
+  }, [visibleRoots, selected, showHome]);
 
   // The drawer holds a SNAPSHOT — AppShell keeps injected content in its own
   // state, so a sheet handed over once keeps rendering the props it was built
@@ -4042,6 +4047,17 @@ function ProjectsWorkspace() {
       });
       setCreating(undefined);
       setTreeKey((k) => k + 1);
+      // AH-6: the dashboard reads the summary, so it reads it again. A new
+      // space opens on `/projects`, as a press on a space of the nav does.
+      if (showHome) {
+        invalidate(projectsKey("summary"));
+        if (!creating.parent) {
+          // The next mount reads the tree that carries the new space.
+          invalidate(projectsKey("tree"));
+          router.push(newSpaceHref(created.id));
+          return;
+        }
+      }
       // The draft held its parent open. The new child must stay in view
       // when the draft goes, or a closed rail reads as a failed create.
       if (creating.parent) openFolds([creating.parent.id]);

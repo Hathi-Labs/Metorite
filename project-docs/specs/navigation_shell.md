@@ -1158,7 +1158,11 @@ Two rules bind each App Home. The App Home frame holds both once (`src/component
 - The Dashboard entry shows only while `APP_HOME_ORGS` holds the organization, by the gate of §4.6.6.
 - On the Projects dashboard, a press in the side navigation opens its place through the deep links `?app=` and `?project=`. The CRM changes the address through `pushView`, as each CRM view does, so its page stays mounted.
 - On the CRM dashboard, the page skips the landing of a bare `/crm`, and it loads no list until the member leaves the dashboard.
-- Fence: `src/components/appHome/appHomeView.test.tsx`. It fails when a Home route draws its own layout. It fails when the page of a pane with a Home draws no `AppHomeCanvas` or no Dashboard entry. It fails when the frame's title is not "<App> dashboard".
+- The gate decides whether the address is the dashboard (`homeViewOf`). With the gate off, the address becomes the pane, and the bare `/crm` landing runs. Only a dashboard with the gate on decides the CRM landing.
+- The Projects dashboard selects no space. So no board read, no analytics, no command for a space and no Views sheet acts on a space that is not on screen. Bare `/projects` still selects its first live space (`lib/homeSelection.ts`).
+- A new space made on the Projects dashboard opens on `/projects`, and the dashboard reads its summary again.
+- In Projects, the Dashboard entry has the size of the app rows (`HomeNavRow size="app"`). In the CRM rail, it has the size of the other `RailRow`s.
+- Fence: `src/components/appHome/appHomeView.test.tsx`. It fails when a Home route draws its own layout. It fails when the page of a pane with a Home draws no `AppHomeCanvas` or no Dashboard entry. It fails when the frame's title is not "<App> dashboard". It fails when the CRM rail or the Projects nav draws no Dashboard entry first. `app/projects/lib/homeSelection.test.ts` fails when the dashboard selects a space.
 
 #### 4.6.10 Open questions, each with the default that an agent builds to
 

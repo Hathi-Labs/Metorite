@@ -415,7 +415,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   });
   // State that follows the address: settled during the render, so no
   // effect sets state (the React rule for derived state).
-  if (plan.decide || (showHome && !landed)) setLanded(true);
+  // AH-6: only a dashboard with the gate on decides the landing. With the
+  // gate off, the address becomes `/crm` and the bare landing runs.
+  if (plan.decide || (homeView.homeOn && !landed)) setLanded(true);
   const landingPending = plan.pending;
   useEffect(() => {
     if (plan.redirect) replaceView(plan.redirect);

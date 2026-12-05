@@ -25,7 +25,7 @@
  */
 import { useSession } from "next-auth/react";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
@@ -33,7 +33,7 @@ import RailRow from "@/components/ui/RailRow";
 import { PANES } from "@/lib/nav";
 import { useAppHomeOn, useShellPrefs } from "@/lib/shell/shellPrefs";
 
-import { HOME_NAV_ICON, HOME_NAV_LABEL, homeGate } from "./model";
+import { HOME_NAV_ICON, HOME_NAV_LABEL, homeGate, type HomeGate } from "./model";
 
 // The words live in `model.ts`, so the frame reads them with no React import.
 export { HOME_NAV_ICON, HOME_NAV_LABEL, dashboardName } from "./model";
@@ -51,10 +51,33 @@ export function isHomePath(pathname: string | null | undefined, homeHref: string
 export interface AppHomeView {
   /** The Home route of the app, or null when it has none. */
   href: string | null;
-  /** The address is the Home, so the page draws the frame in its canvas. */
+  /**
+   * The address is the Home and the gate is not off, so the page draws the
+   * frame in its canvas. While the gate waits, the frame shows its loading
+   * state, and the page reads nothing of its own.
+   */
   onHome: boolean;
+  /** The Home shows and the gate is on: the dashboard is the landing. */
+  homeOn: boolean;
+  /** The address is the Home, and the gate is off: the page goes to the pane. */
+  leave: boolean;
   /** The side navigation draws the Dashboard entry: the Home is on for the org. */
   navEntry: boolean;
+}
+
+/**
+ * The view of a Home from the address and the gate (§4.6.6). With the gate
+ * off, the address is not the dashboard: the page shows the pane, and its
+ * own landing runs.
+ */
+export function homeViewOf(onAddress: boolean, gate: HomeGate, href: string | null): AppHomeView {
+  return {
+    href,
+    onHome: onAddress && gate !== "off",
+    homeOn: onAddress && gate === "on",
+    leave: onAddress && gate === "off",
+    navEntry: href !== null && gate === "on",
+  };
 }
 
 /**
@@ -77,7 +100,14 @@ export function useAppHome(paneHref: string): AppHomeView {
     appHome,
     settling: accessLoading || status === "loading",
   });
-  return { href, onHome: isHomePath(pathname, href), navEntry: href !== null && gate === "on" };
+  const view = homeViewOf(isHomePath(pathname, href), gate, href);
+  // With the Home off, the address becomes the pane. `replaceState` changes
+  // the address only (`crm/lib/history.ts`), so the page stays mounted and
+  // shows the pane, with its own landing.
+  useEffect(() => {
+    if (view.leave) window.history.replaceState(null, "", paneHref);
+  }, [view.leave, paneHref]);
+  return view;
 }
 
 /**
@@ -92,17 +122,34 @@ export function AppHomeCanvas({ children }: { children: ReactNode }) {
   );
 }
 
+/** The `app` size of `HomeNavRow`: the size of the Projects app rows. */
+export const HOME_NAV_APP_SIZE = "min-h-9! rounded-lg! px-3! [&_[data-rail-label]>span]:text-sm!";
+
 /**
  * The first entry of an app's side navigation: "Dashboard". One `RailRow`
  * (AGENTS.md rule 12), so each app draws the entry with the same words, icon
  * and selected state. The app decides where a press goes.
  */
-export function HomeNavRow({ selected, onSelect }: { selected: boolean; onSelect: () => void }) {
+export function HomeNavRow({
+  selected,
+  onSelect,
+  size = "rail",
+}: {
+  selected: boolean;
+  onSelect: () => void;
+  /**
+   * `rail` is the `RailRow` size, beside other `RailRow`s (the CRM rail).
+   * `app` matches the app rows of a nav that draws them larger, as the Projects
+   * nav does: 36 px high, 14 px text and 12 px in from the edge.
+   */
+  size?: "rail" | "app";
+}) {
   return (
-    <div data-home-nav="" className="mb-2">
+    <div data-home-nav="" data-home-nav-size={size} className="mb-2">
       <RailRow
         label={HOME_NAV_LABEL}
         selected={selected}
+        className={size === "app" ? HOME_NAV_APP_SIZE : ""}
         icon={<Icon name={HOME_NAV_ICON} className="h-4 w-4 shrink-0" />}
         buttonProps={{ "aria-current": selected ? "page" : undefined }}
         onSelect={onSelect}
