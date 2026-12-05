@@ -647,11 +647,53 @@ async def people_directory(
     }
 
 
+_ME_NO_VERIFIED = ("This run has no verified member, so your people row cannot be read "
+                   "here. Nothing was read.")
+_ME_NOT_SOLO = ("Other people can read this chat, so your people row is not shown here. "
+                "Ask in your own chat. Nothing was read.")
+
+
+def _solo() -> bool:
+    """True only when this run is the member's own solo chat
+    (``home_tools._solo_run``, ``executor.run_is_solo``). Never raises: a
+    failed import reads False, so the read refuses."""
+    try:
+        from acb_skills.home_tools import _solo_run
+    except Exception:
+        return False
+    return _solo_run()
+
+
+def _own_row_reader() -> tuple[str, str | None]:
+    """``(the verified member, None)``, or ``("", the refusal)``. Task 5249.
+
+    ``people_me`` prints the member's own row, so it acts as the VERIFIED
+    member of the run (:func:`_run_member`), never the memory id. A caller
+    that holds the internal token can name the memory id in the body of a
+    run (``executor._payload_user``), and ``gateway.routes.agent.
+    _drop_identity_claims`` keeps that claim for a service caller. A shared
+    room is refused by its memory id first. A room of one that other members
+    can read is refused by :func:`_solo` (task 4017,
+    ``memory_tools.run_member_address``)."""
+    memory = _current_user_email()
+    if memory and run_member_address(memory) is None:
+        return "", _SHARED_ROOM
+    member = _run_member()
+    if not member:
+        return "", _ME_NO_VERIFIED
+    if not _solo():
+        return "", _ME_NOT_SOLO
+    return member, None
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def people_me() -> dict[str, Any]:
     """Read your own row of the people directory, or the reason why the directory has no row for you."""
+    member, refused = _own_row_reader()
+    if refused:
+        return _refusal(refused)
     try:
-        reply = await _get(ME_PATH)
+        reply = await _get(ME_PATH, member=member)
     except _Refused as exc:
         return _refusal(str(exc))
     if not reply.ok:

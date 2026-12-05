@@ -128,6 +128,14 @@ def gw(monkeypatch) -> _Gateway:
 
 
 @pytest.fixture
+def mgw(gw, monkeypatch) -> _Gateway:
+    """Task 5249: people_me reads as the VERIFIED member of a solo chat."""
+    monkeypatch.setattr(pt, "_run_member", lambda: MEMBER)
+    monkeypatch.setattr(pt, "_solo", lambda: True)
+    return gw
+
+
+@pytest.fixture
 def marks(monkeypatch) -> list[int]:
     seen: list[int] = []
 
@@ -153,10 +161,10 @@ async def test_the_directory_sends_get_people_with_the_filters(gw) -> None:
     assert out["total"] == 2 and out["shown"] == 2 and out["self_person_id"] == PERSON
 
 
-async def test_me_sends_get_people_me(gw) -> None:
+async def test_me_sends_get_people_me(mgw) -> None:
     out = await pt.people_me()
     assert out["ok"] is True and out["state"] == "resolved"
-    assert gw.paths() == ["/people/me"] and "Mel" in out["person"]
+    assert mgw.paths() == ["/people/me"] and "Mel" in out["person"]
 
 
 async def test_work_of_me_and_of_a_uuid_send_their_routes(gw) -> None:
@@ -1582,3 +1590,59 @@ def test_no_test_of_this_slice_calls_an_unstubbed_provider() -> None:
         assert not {c for c in calls if c.endswith("setenv")}, source
     for word in ("os.environ", "graph.facebook.com"):
         assert word not in r8_text, word
+
+
+# ── Task 5249: people_me reads as the verified member ───────────────────────
+
+
+async def test_people_me_sends_as_the_verified_member_and_never_the_memory_id(
+        mgw, monkeypatch) -> None:
+    """A caller that holds the internal token can name the memory id in the
+    body of a run (``executor._payload_user``), and the gateway keeps that
+    claim for a service caller. Mutation: send ``_get(ME_PATH)`` with no
+    member -> the fake sees the claimed address -> red."""
+    monkeypatch.setattr(pt, "_current_user_email", lambda: "claimed@example.test")
+    out = await pt.people_me()
+    assert out["ok"] is True and mgw.emails == [MEMBER]
+
+
+async def test_people_me_reads_with_the_real_verified_member(gw, monkeypatch) -> None:
+    """Non-vacuity of the refusals below: the real ``_run_member`` passes a
+    verified run. Mutation: ``_run_member`` returns "" always -> red."""
+    monkeypatch.setattr(pt, "_solo", lambda: True)
+    with _run(verified=True, member=MEMBER):
+        out = await pt.people_me()
+    assert out["ok"] is True and gw.emails == [MEMBER]
+
+
+@pytest.mark.parametrize(("verified", "bound"), [(False, MEMBER), (True, "other@example.test"),
+                                                 (True, "")])
+async def test_people_me_with_no_verified_member_reads_nothing(gw, monkeypatch, verified,
+                                                              bound) -> None:
+    """The real ``_run_member``. Mutation: read the memory id in place of the
+    verified member -> a request goes out -> red."""
+    monkeypatch.setattr(pt, "_solo", lambda: True)
+    with _run(verified=verified, member=bound):
+        out = await pt.people_me()
+    assert out == {"ok": False, "error": pt._ME_NO_VERIFIED}
+    assert gw.calls == []
+
+
+async def test_people_me_in_a_chat_that_others_can_read_reads_nothing(mgw, monkeypatch) -> None:
+    """A room of one that other members can read binds the member's own
+    address (task 4017). Mutation: drop the solo check -> red."""
+    monkeypatch.setattr(pt, "_solo", lambda: False)
+    out = await pt.people_me()
+    assert out == {"ok": False, "error": pt._ME_NOT_SOLO}
+    assert mgw.calls == []
+
+
+def test_the_solo_check_is_the_one_of_home(monkeypatch) -> None:
+    """One solo rule (``home_tools._solo_run``). Mutation: return True in
+    ``_solo`` -> red."""
+    import acb_skills.home_tools as ht
+
+    for value in (True, False):
+        monkeypatch.setattr(ht, "_solo_run", lambda v=value: v)
+        assert pt._solo() is value
+
