@@ -39,7 +39,17 @@ class _NoDb:
 _VIS = SimpleNamespace(params={}, project_clause=lambda: "TRUE")
 
 
-@pytest.mark.parametrize("bad", ["not-a-uuid", "", "1", "' OR 1=1 --", "0" * 40])
+_GOOD = "0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+
+@pytest.mark.parametrize("bad", [
+    "not-a-uuid", "", "1", "' OR 1=1 --", "0" * 40,
+    # Python's UUID() takes these, and Postgres refuses them (the verifier's
+    # finding). Each one must be 404 too, never a cast error.
+    f"urn:uuid:{_GOOD}", f"{_GOOD}\n", "0x" + "a" * 30,
+    "1-2345678123456781234567812345678",
+    "\uff11" * 8 + _GOOD[8:],  # full-width digits
+])
 def test_a_bad_id_is_404_before_any_read(bad):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(load_visible_project(_NoDb(), _VIS, bad))
@@ -55,12 +65,26 @@ def test_a_good_id_still_reads_and_an_unseen_one_is_the_same_404():
             calls.append(params)
             return SimpleNamespace(fetchone=lambda: None)
 
-    pid = "00000000-0000-0000-0000-0000000000e2"
+    pid = _GOOD.upper()
     with pytest.raises(HTTPException) as exc:
         asyncio.run(load_visible_project(_Db(), _VIS, pid))
     assert exc.value.status_code == 404
     assert exc.value.detail == "Project not found"
     assert calls == [{"project_id": pid}]
+
+
+def test_a_uuid_object_still_reads():
+    import uuid
+
+    calls: list[dict] = []
+
+    class _Db:
+        async def execute(self, _sql, params):
+            calls.append(params)
+            return SimpleNamespace(fetchone=lambda: SimpleNamespace(id=1))
+
+    asyncio.run(load_visible_project(_Db(), _VIS, uuid.UUID(_GOOD)))
+    assert calls == [{"project_id": _GOOD}]
 
 
 def test_the_offset_is_capped_and_a_normal_page_is_unchanged():

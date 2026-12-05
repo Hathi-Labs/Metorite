@@ -1255,6 +1255,12 @@ class ListResponse(BaseModel):
     total: int
 
 
+#: A uuid in the one form that both Python and Postgres read the same way
+#: (task 4513). ASCII hex only, so no full-width digit and no newline passes.
+_PLAIN_UUID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
 #: The largest row offset that a paged read sends (task 4513). Far past any
 #: real table, and inside a Postgres bigint.
 MAX_OFFSET = 2**62
@@ -2120,11 +2126,14 @@ async def load_visible_project(
 
     An id that is not a uuid names no project, so it is 404 too (task 4513).
     Without this check the database refuses the cast, and the answer is 500.
+    The check is stricter than ``UUID()``, which also takes "urn:uuid:", a
+    trailing newline, full-width digits and "0x". Postgres refuses those, so
+    only the plain ASCII 8-4-4-4-12 form passes here.
     """
-    try:
-        UUID(str(project_id))
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Project not found") from None
+    if isinstance(project_id, UUID):
+        project_id = str(project_id)
+    if not isinstance(project_id, str) or not _PLAIN_UUID.fullmatch(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
     row = (await db.execute(
         text(
             f"SELECT * FROM pm_projects "
