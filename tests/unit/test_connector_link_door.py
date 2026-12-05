@@ -1399,23 +1399,70 @@ def test_the_load_script_refuses_no_port_and_the_default_port() -> None:
         assert load.main(["--connectors", "1", "--redis-url", url]) == 2
 
 
-def test_the_load_script_refuses_a_live_environment(monkeypatch, tmp_path) -> None:
-    """``ACB_ENV`` of prod or staging, in the environment or in a ``.env``,
-    stops the script before it starts a process."""
+def test_the_load_script_runs_only_with_acb_env_dev(monkeypatch, tmp_path) -> None:
+    """An allow-list: only ``ACB_ENV=dev`` runs. ``production``, ``prod``,
+    ``staging`` and an unset value (``Settings`` reads it as prod) refuse,
+    in the environment or in a ``.env``. The refusal comes before any process."""
     load = _load_script()
     empty = tmp_path / "empty"
     empty.mkdir()
-    assert load.live_environment({}, (empty,)) is None
-    assert load.live_environment({"ACB_ENV": "dev"}, (empty,)) is None
-    assert load.live_environment({"ACB_ENV": "prod"}, (empty,)) == "prod"
-    assert load.live_environment({"ACB_ENV": " Staging "}, (empty,)) == "staging"
+    assert load.environment_refusal({"ACB_ENV": "dev"}, (empty,)) is None
+    assert load.environment_refusal({"ACB_ENV": " DEV "}, (empty,)) is None
+    assert load.environment_refusal({}, (empty,)) is not None  # unset
+    for value in ("production", "prod", "staging", "test", "local", ""):
+        assert load.environment_refusal({"ACB_ENV": value}, (empty,)) is not None, value
+    dev_file = tmp_path / "dev"
+    dev_file.mkdir()
+    (dev_file / ".env").write_text("ACB_ENV=dev\n", encoding="utf-8")
+    assert load.environment_refusal({}, (dev_file,)) is None
     live = tmp_path / "live"
     live.mkdir()
-    (live / ".env").write_text("REDIS_URL=redis://x\nexport ACB_ENV='prod'\n",
+    (live / ".env").write_text("REDIS_URL=redis://x\nexport ACB_ENV='production'\n",
                                encoding="utf-8")
-    assert load.live_environment({}, (empty, live)) == "prod"
-    monkeypatch.setenv("ACB_ENV", "prod")
-    assert load.main(["--connectors", "1", "--redis-url", "redis://127.0.0.1:6391/0"]) == 2
+    assert load.environment_refusal({"ACB_ENV": "dev"}, (empty, live)) is not None
+    url = ["--connectors", "1", "--redis-url", "redis://127.0.0.1:6391/0"]
+    monkeypatch.chdir(empty)
+    monkeypatch.setattr(load, "_REPO", empty)
+    monkeypatch.setattr(load, "run_main", lambda _args: 0)  # never starts a process
+    monkeypatch.setenv("ACB_ENV", "production")
+    assert load.main(url) == 2
+    monkeypatch.delenv("ACB_ENV")
+    assert load.main(url) == 2
+    monkeypatch.setenv("ACB_ENV", "dev")
+    assert load.main(url) == 0
+
+
+def test_the_load_script_stops_the_process_group_of_each_child() -> None:
+    """``stop_children`` ends a child and a grandchild of its group, by the
+    group id that is the PID of the child it started."""
+    import os
+    import subprocess
+    import sys
+
+    load = _load_script()
+    code = ("import subprocess, sys, time; "
+            "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+            "print(g.pid, flush=True); time.sleep(60)")
+    child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE,
+                             start_new_session=True)
+    try:
+        assert child.stdout is not None
+        grandchild = int(child.stdout.readline())
+        load.stop_children([child])
+        assert child.poll() is not None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild, 0)  # a signal of 0 only asks if it runs
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("the grandchild still runs")
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
 
 
 def test_the_load_script_gives_a_child_a_minimal_environment(monkeypatch) -> None:
@@ -1434,7 +1481,8 @@ def test_the_load_script_gives_a_child_a_minimal_environment(monkeypatch) -> Non
 
 
 def test_the_slot_wait_ends_at_the_hold_time() -> None:
-    """R7 (LNK-4a repair 1): ``_door_slot`` waits for :data:`HOLD_S` at most,
+    """R7 (LNK-4a repairs 1 and 2): ``_door_slot`` waits for
+    :data:`DOOR_SLOT_WAIT_S` at most, not for the hold time of a poll,
     read from the module at each call, and the only thing it waits for is
     the semaphore."""
     import ast
@@ -1442,19 +1490,21 @@ def test_the_slot_wait_ends_at_the_hold_time() -> None:
     [fn] = [n for n in _link_tree().body
             if isinstance(n, ast.AsyncFunctionDef) and n.name == "_door_slot"]
     text = ast.unparse(fn)
-    assert "asyncio.timeout(HOLD_S)" in text and "raise DoorBusy" in text
+    assert "asyncio.timeout(DOOR_SLOT_WAIT_S)" in text and "raise DoorBusy" in text
+    assert "HOLD_S" not in text
+    assert link.DOOR_SLOT_WAIT_S == 25.0
     assert issubclass(link.DoorBusy, tenant_redis.OUTAGE_ERRORS)
 
 
 @pytest.mark.parametrize("act", sorted(_DOOR_ACTS))
 async def test_a_9th_act_gives_up_at_the_deadline_as_a_redis_fault(act, monkeypatch, redis):
     """A hung Redis holds all 8 slots. The 9th act stops waiting after
-    ``HOLD_S`` and fails as a Redis fault fails it today: ``claim`` gives
+    ``DOOR_SLOT_WAIT_S`` and fails as a Redis fault fails it today: ``claim`` gives
     ``failed`` and no item, each other act raises an outage error. No slot
     leaks."""
     rid = await _enqueue()
     entries = await link.look(ORG, CONN)
-    monkeypatch.setattr(link, "HOLD_S", 0.2)
+    monkeypatch.setattr(link, "DOOR_SLOT_WAIT_S", 0.2)
     fields = link.PollFields(tally="up", version="0.1.0", copy_at=None)
     start = {
         "look": lambda: link.look(ORG, CONN),

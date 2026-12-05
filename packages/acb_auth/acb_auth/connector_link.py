@@ -49,7 +49,7 @@ calls :func:`enqueue` and :func:`take_reply`. The run read of
 :func:`claim`, :func:`answer`, :func:`note_health` and
 :func:`first_use_this_hour`) takes a slot of :func:`door_slots` for its
 commands only. A held poll sleeps between two short reads with no slot. A
-full slot waits, for :data:`HOLD_S` at most. Then the act fails with
+full slot waits, for :data:`DOOR_SLOT_WAIT_S` at most. Then the act fails with
 :class:`DoorBusy`, as a Redis fault fails it, so a hung Redis cannot pile up
 waiters with no end. The gateway acts take the slots of the
 gateway (``link_transport.redis_slots``) instead.
@@ -149,6 +149,12 @@ HEALTH_FRESH_S = 60
 #: slot in place of a refusal. The idiom of ``LINK_REDIS_SLOTS`` of the
 #: gateway (``gateway/connections/link_transport.py``).
 DOOR_REDIS_SLOTS = 8
+#: The longest wait of a door act for a slot (LNK-4a repair 2). In the normal
+#: case a slot comes free in milliseconds. Only a hung Redis, which holds
+#: all 8 slots, reaches this limit. Then the act fails as a Redis fault, and
+#: waiters cannot pile up with no end. The value is near :data:`HOLD_S`, but
+#: it is its own constant: the hold time of a poll is not the outage limit.
+DOOR_SLOT_WAIT_S = 25.0
 _DOOR_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary())
 
@@ -266,7 +272,7 @@ class BodyNotText(ValueError):
 
 
 class DoorBusy(TimeoutError):
-    """No door slot came free in :data:`HOLD_S` (LNK-4a). It is a
+    """No door slot came free in :data:`DOOR_SLOT_WAIT_S` (LNK-4a). It is a
     ``TimeoutError``, so it is one of ``tenant_redis.OUTAGE_ERRORS``, and
     each caller handles it as a Redis fault: an empty step of a hold, a
     stopped claim, or 503."""
@@ -469,11 +475,11 @@ def door_slots() -> asyncio.Semaphore:
 @contextlib.asynccontextmanager
 async def _door_slot() -> AsyncIterator[None]:
     """One door slot for the block, or :class:`DoorBusy` after
-    :data:`HOLD_S`. A full slot waits in the normal case. The deadline only
+    :data:`DOOR_SLOT_WAIT_S`. A full slot waits in the normal case. The deadline only
     ends the wait when Redis hangs and all the slots stay taken."""
     slots = door_slots()
     try:
-        async with asyncio.timeout(HOLD_S):
+        async with asyncio.timeout(DOOR_SLOT_WAIT_S):
             await slots.acquire()
     except TimeoutError:
         raise DoorBusy("no door slot came free") from None
@@ -726,6 +732,7 @@ __all__ = [
     "BODY_READ_TIMEOUT_S",
     "DEADLINE_S",
     "DOOR_REDIS_SLOTS",
+    "DOOR_SLOT_WAIT_S",
     "HEADER_VALUE_MAX",
     "HEALTH_FRESH_S",
     "HEALTH_TTL_S",

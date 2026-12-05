@@ -7,7 +7,7 @@ command, so a slice that changes the door or the transport can measure again.
 Usage::
 
     docker run -d --rm --name lnk-load-redis -p 127.0.0.1:6391:6379 redis:7
-    uv run python scripts/link_load.py --connectors 500 --concurrent-calls 20 \\
+    ACB_ENV=dev uv run python scripts/link_load.py --connectors 500 --concurrent-calls 20 \\
         --redis-url redis://127.0.0.1:6391/0
     docker stop lnk-load-redis
 
@@ -29,17 +29,22 @@ the p50, p95 and count over 10 s of the 20 connects.
 
 The script floods its Redis, so it refuses three things. It refuses a URL
 whose host is not ``127.0.0.1`` or ``localhost``, or that names no port or
-port 6379, the default of a real Redis. It also refuses when ``ACB_ENV`` in
-the environment or in a ``.env`` file names ``prod`` or ``staging``. Each
-child gets a minimal environment, with ``REDIS_URL`` set to the checked URL,
-and runs in a new empty folder, so no ``.env`` reaches it. Each process
-reaches Redis only through ``acb_common.tenant_redis`` (R5). Exit codes: 0
-done, 1 the measure failed, 2 bad arguments.
+port 6379, the default of a real Redis. It runs only when ``ACB_ENV`` is
+``dev``, in the environment and in each ``.env`` that it finds. An unset
+``ACB_ENV`` reads as ``prod`` in ``Settings``, so the script refuses it too.
+Set ``ACB_ENV=dev`` before the command. Each child gets a minimal
+environment, with ``REDIS_URL`` set to the checked URL, and runs in a new
+empty folder, so no ``.env`` reaches it. On exit, on SIGTERM and on SIGINT,
+the script stops the process group of each child. Each process reaches Redis
+only through ``acb_common.tenant_redis`` (R5). Exit codes: 0 done, 1 the
+measure failed, 2 bad arguments.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import atexit
+import contextlib
 import inspect
 import json
 import os
@@ -67,8 +72,10 @@ CONNECTS = 20
 
 #: The default port of Redis. A real Redis listens here, so the script refuses it.
 DEFAULT_REDIS_PORT = 6379
-#: The values of ``ACB_ENV`` (``Settings.acb_env``) that the script refuses.
-LIVE_ENVS = frozenset({"prod", "staging"})
+#: The only values of ``ACB_ENV`` that the script runs with. ``Settings.acb_env``
+#: takes ``dev``, ``staging`` or ``prod``, and an unset value reads as ``prod``.
+#: So ``dev`` is the one value of a development box.
+ALLOWED_ENVS = frozenset({"dev"})
 #: The variables that a child takes from this process. Nothing else passes.
 CHILD_PASS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
 
@@ -98,17 +105,24 @@ def _dotenv_value(path: Path, name: str) -> str | None:
     return value
 
 
-def live_environment(environ: dict[str, str] | None = None,
-                     folders: tuple[Path, ...] | None = None) -> str | None:
-    """The live value of ``ACB_ENV`` that the environment or a ``.env`` in
-    *folders* (the cwd and the repo root) names, or ``None``."""
+def environment_refusal(environ: dict[str, str] | None = None,
+                        folders: tuple[Path, ...] | None = None) -> str | None:
+    """The reason to refuse, or ``None`` when ``ACB_ENV`` allows the run.
+
+    The script reads ``ACB_ENV`` in the environment and in each ``.env`` of
+    *folders* (the cwd and the repo root). Each value that it finds must be
+    in :data:`ALLOWED_ENVS`. When it finds no value, ``Settings`` reads
+    ``prod``, so the script refuses that too."""
     env = os.environ if environ is None else environ
     seen = [env.get("ACB_ENV")]
     for folder in folders if folders is not None else (Path.cwd(), _REPO):
         seen.append(_dotenv_value(folder / ".env", "ACB_ENV"))
-    for value in seen:
-        if value is not None and value.strip().lower() in LIVE_ENVS:
-            return value.strip().lower()
+    found = [v.strip().lower() for v in seen if v is not None]
+    if not found:
+        return "ACB_ENV is not set, and Settings reads that as prod"
+    bad = [v for v in found if v not in ALLOWED_ENVS]
+    if bad:
+        return f"ACB_ENV is {bad[0]!r}, and only dev is allowed"
     return None
 
 
@@ -482,6 +496,32 @@ def _read(path: Path) -> dict[str, Any]:
         return {}
 
 
+def stop_children(children: list[subprocess.Popen[bytes]]) -> None:
+    """Stop each child and its whole process group. Each child starts its own
+    session, so its group id is its own PID. SIGTERM first, so the edge
+    writes its stats, then SIGKILL after 15 s. A signal goes to a group only
+    while its leader is not reaped yet."""
+    for child in children:
+        if child.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGTERM)
+    for child in children:
+        try:
+            child.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=5)
+    # No signal goes to a group after its leader is reaped, because the
+    # system can give that id to another process.
+
+
+def _on_signal(signum: int, _frame: Any) -> None:
+    """SIGTERM or SIGINT: leave through the ``finally`` of :func:`run_main`,
+    which stops the children."""
+    raise SystemExit(128 + signum)
+
+
 def run_main(args: argparse.Namespace) -> int:
     org = str(uuid.uuid4())
     work = Path(tempfile.mkdtemp(prefix="link_load_"))
@@ -491,6 +531,9 @@ def run_main(args: argparse.Namespace) -> int:
     errors.install()
     port = args.edge_port or _free_port()
     children: list[subprocess.Popen[bytes]] = []
+    atexit.register(stop_children, children)  # a last net, after the finally
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
     result: dict[str, Any] = {"connectors": args.connectors,
                               "concurrent_calls": args.concurrent_calls, "work_dir": str(work)}
     try:
@@ -511,15 +554,7 @@ def run_main(args: argparse.Namespace) -> int:
     except Exception as exc:
         result["failed"] = type(exc).__name__
     finally:
-        for child in children:
-            if child.poll() is None:
-                child.send_signal(signal.SIGTERM)
-        for child in children:
-            try:
-                child.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=5)
+        stop_children(children)
     edge = _read(work / "edge.json")
     programs = _read(work / "programs.json")
     result["too_many_connections"] = {"edge": edge.get("too_many_connections"),
@@ -559,9 +594,9 @@ def main(argv: list[str] | None = None) -> int:
         print("refused: --redis-url must be redis://127.0.0.1:<port> or "
               "redis://localhost:<port>, with a port that is not 6379", file=sys.stderr)
         return 2
-    live = live_environment() if args.role == "main" else None
-    if live is not None:
-        print(f"refused: ACB_ENV names {live}. Run the measure on a dev box only",
+    refusal = environment_refusal() if args.role == "main" else None
+    if refusal is not None:
+        print(f"refused: {refusal}. Run the measure on a dev box with ACB_ENV=dev",
               file=sys.stderr)
         return 2
     if args.connectors < 1 or args.concurrent_calls < 1 or args.rounds < 1:
