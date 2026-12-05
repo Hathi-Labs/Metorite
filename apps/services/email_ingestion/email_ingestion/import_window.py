@@ -35,6 +35,7 @@ __all__ = [
     "MAX_IMPORT_MONTHS",
     "below_floor",
     "ceiling",
+    "first_connect_columns",
     "is_import_months",
     "since_for_months",
     "sync_floor",
@@ -93,6 +94,26 @@ def since_for_months(months: int, now: datetime | None = None) -> datetime:
     if not is_import_months(months):
         raise ValueError(f"an import range is 0 to {MAX_IMPORT_MONTHS} months")
     return _now(now) - timedelta(days=DAYS_PER_MONTH * months)
+
+
+def first_connect_columns(
+    months: int, now: datetime | None = None,
+) -> dict[str, Any]:
+    """The import columns of a NEW mailbox with a range of ``months``.
+
+    The OAuth callback and the IMAP create route write them (EM-T6a items 9
+    and 10, task 5225). A range of 0 imports no old mail, so the first import
+    is done at once.
+
+    Raises:
+        ValueError: ``months`` is not an integer from 0 to 6.
+    """
+    nothing_old = months == 0
+    return {
+        "import_since": since_for_months(months, now),
+        "initial_sync_done": nothing_old,
+        "import_phase": "done" if nothing_old else None,
+    }
 
 
 def sync_floor(

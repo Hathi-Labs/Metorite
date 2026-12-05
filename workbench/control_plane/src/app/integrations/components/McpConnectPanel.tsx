@@ -25,6 +25,7 @@ import type { McpCatalogEntry } from "@/lib/connectors";
 import { productName } from "@/lib/brand";
 
 import * as api from "../lib/api";
+import { useGrantRefusal } from "../lib/grantRefusal";
 import {
   NOT_CONNECTED_YET,
   REPLACED_NOT_CONNECTED,
@@ -242,7 +243,12 @@ export function McpConnectResult({
         {result.text}
       </p>
       {result.ok && card ? (
-        <ConnectResultCardView card={card} onNext={(href) => onStudio?.(href)} className="mt-0 mx-0" />
+        <ConnectResultCardView
+          card={card}
+          onNext={(href) => onStudio?.(href)}
+          className="mt-0 mx-0"
+          connection={result.rowId ? { id: result.rowId, kind: "mcp" } : null}
+        />
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         {!result.ok && result.rowId ? (
@@ -288,6 +294,7 @@ export default function McpConnectPanel({
 }) {
   const { isMobile } = useViewMode();
   const router = useRouter();
+  const grantRefusal = useGrantRefusal();
   // "Add another" opens on a name that the org does not use yet.
   const [variantId, setVariantId] = useState(() => freeVariant(entry, existingNames ?? []).id);
   const [name, setName] = useState(() => serverName(entry, freeVariant(entry, existingNames ?? [])));
@@ -358,7 +365,8 @@ export default function McpConnectPanel({
       onChanged();
       await finish(form.name, replaced);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The request failed. Try again.");
+      // Task 5189: a grant that changed reads the access again, and says so.
+      setError(grantRefusal(err) ?? (err instanceof Error ? err.message : "The request failed. Try again."));
     } finally {
       setBusy(false);
     }
@@ -418,7 +426,8 @@ export default function McpConnectPanel({
       onChanged();
       onClose();
     } catch (err) {
-      setResult({ ...result, text: err instanceof Error ? err.message : "The server was not removed. Try again." });
+      const text = grantRefusal(err) ?? (err instanceof Error ? err.message : "The server was not removed. Try again.");
+      setResult({ ...result, text });
     } finally {
       setConfirmRemove(false);
       setBusy(false);

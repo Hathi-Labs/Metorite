@@ -87,6 +87,8 @@
 
 **P10 (§3.11, §5.11, D186) was planned on 2026-11-06. The backend of SW-94 (the policy store) is built and dark, 2026-11-08. Its Settings tab is not built. No other P10 slice is built.** The know-how for other organizations is in `orchestration_playbook.md`.
 
+**SW-50 (the box on each run, task 1883): the server half is built, 2026-12-04, not merged.** The run wire and `get_agent_run` give `box`. It adds no migration and no flag. The card words wait for an AMR lane.
+
 **SW-45 (own apps in `my_work` and the claim scope, task 1878) is built and dark behind `AGENT_CLAIM_SCOPE_MODES`, 2026-11-26, branch `sw45-own-apps`. It is not merged yet.**
 
 **P9 (§3.10, §5.10, D183) was planned on 2026-11-06.** **Only the code part of SW-44 (item 4) is built, and it is dark (2026-11-07). SW-63 is built. SW-53 (GitHub per organization) is built and dark, 2026-11-07. Its backfill is not built.**
@@ -1939,7 +1941,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 ### 3.14 Machines, accounts and the outside orchestrator (FLEET, epic 5078, D252)
 
-**Status: SPEC, 2026-12-04 (FLEET-0, task 5079). FLEET-9 (task 5090) is BUILT, dark behind `AGENT_MAP_ORGS` for the write and `AGENT_BOX_HEALTH_ORGS` for the read.** FLEET-9b (task 5157) is built: the Machines panel shows that read. FLEET-10a (the skill text and the prompt) is built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. FLEET-18 (task 5102, the topology recipes) is built, dark behind the same two flags, 2026-12-05. Each other row holds its state in its own task. §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
+**Status: SPEC, 2026-12-04 (FLEET-0, task 5079). FLEET-9 (task 5090) is BUILT, dark behind `AGENT_MAP_ORGS` for the write and `AGENT_BOX_HEALTH_ORGS` for the read.** FLEET-9c (task 5160) is built: one index for that read. FLEET-9b (task 5157) is built: the Machines panel shows that read. FLEET-10a (the skill text and the prompt) is built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. FLEET-18 (task 5102, the topology recipes) is built, dark behind the same two flags, 2026-12-05. Each other row holds its state in its own task. §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
 
 **The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
 
@@ -1980,6 +1982,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | FLEET-8 | 5089 | 3 | HIGH | The box heartbeat carries each account on the machine record, with no token field | Metorite |
 | FLEET-9 | 5090 | 3 | STANDARD | A switch leaves a record: `report_job` kind `account_switch`. Built: four nullable columns on the job, `switch_box`, `switch_from`, `switch_to` and `switch_test`. `GET /agent-machines` shows `last_switch` on a machine of the same organization and member when `switch_box` equals `host_label` after trim and lower case | Metorite |
 | FLEET-9b | 5157 | 3 | STANDARD | The Machines panel shows `last_switch`: the time, both masked names, the state and the test call. Built, display only. It shows no history, account use or reset time (FLEET-11). Fence: `MachinesPanel.test.ts` | Metorite |
+| FLEET-9c | 5160 | 3 | HIGH | One partial index for the `last_switch` read: `pm_agent_runs_switch_box` on `(organization_id, member_email, lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC)` where `switch_box IS NOT NULL`. The migration is a plain build with `lock_timeout` 5s. The task text asked for `CONCURRENTLY`. The build follows the owner decision of SW-107b (2026-11-23) for this table and this fence instead, because the table is small. The label fence takes this one statement word for word. The owner allowed that exemption (task 5160, 2026-12-05). Fence: `test_agent_switch_index_r8.py` | Metorite |
 | FLEET-10 | 5091 | 3 | STANDARD | The fleet skill v1, as an MCP prompt, a playbook page and a kit skill file | Metorite, coding-agent-setup |
 | FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use | Metorite |
 | FLEET-12 | 5094 | 4 | STANDARD | An allow list of account hashes on each box | claude-hub, boxes |
@@ -2866,6 +2869,8 @@ They keep their own gates.
 - **Scope.** The run wire gains `for_member` and `box`. `box` is the name of the connection when the connection is a box token, else null. Read it through `pm_agent_runs.connection_id`. Add a column only if the join is not enough. The card, the run panel, the bell, the fleet view and `get_agent_run` show "Claude Code for Ravi · on metorite-home".
 - **Done when.** A run of a box token shows the box. A run of a revoked connection shows `box` null and does not fail.
 - **Fence.** `agentCardLook.test.ts` and a route test.
+- **Server half built, 2026-12-04 (task 1883), not merged.** Each read of the task-run wire (`agent_runs._RUN_SELECT`) gives `box` live. The read joins the connection of the run, in the same organization, with `credential = 'box'`, and not gone (`filters.connection_gone_sql`). A revoked or expired box reads null, and the read answers 200. `get_agent_run` and the run shape of the edge give `box` as `untrusted_text`. It is display data only, so it has no flag.
+- **Fence of the server half.** `tests/unit/test_agent_run_box_r8.py`. Not built: `for_member`, the `my_work` rows and the words on the card, the panel, the bell and the fleet view. The card words wait for an AMR lane.
 - **Risk.** STANDARD. **Gate.** AGENT-SAFE. D145 owner preview. **Depends on.** The box token slices of task 1819 (PR 1764, task 1838), SW-7b.
 
 #### SW-51 · The fleet view
@@ -3428,7 +3433,7 @@ They keep their own gates.
 - **Done when.** R8: a claim with both values stores them, and a later claim replaces them. A control character gets 422 at the schema. A run with no value reads null. One exception (MCP-HOST, owner 2026-11-30): a new run takes the host and the kind of the newest run of the same connection within 12 hours. It takes the model only from the same session.
 - **Fence.** `tests/unit/test_agent_run_place_model_r8.py` (new), `tests/unit/test_agent_label_fence.py` (extended), `tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (a migration). **Gate.** AGENT-SAFE. **Depends on.** Q19. The map read needs SW-102.
-- **Built (task 3625), 2026-11-21.** Migration 470 adds the three columns. The map read is not built, because SW-102 is not on main. No box token wire exists yet (SW-50), so the claim and the start read the name of the box connection when they write.
+- **Built (task 3625), 2026-11-21.** Migration 470 adds the three columns. The map read is not built, because SW-102 is not on main. The claim and the start also write the name of the box connection into `agent_host` (`_box_place`). Since 2026-12-04, the run wire also reads the live name of the box as `box` (SW-50).
 
 #### SW-105 · The agent sends its name, machine and model
 
@@ -3580,6 +3585,7 @@ They keep their own gates.
 - **Fence.** `lib/agentGraph.test.ts`, `lib/agentScale.test.ts`, `lib/agentMapPrefs.test.ts`, `components/AgentLenses.test.ts` and `components/AgentMapNodes.test.ts`.
 - **Risk.** STANDARD UI on a live screen. **Gate.** AGENT-SAFE. D145 owner preview before the merge. `AGENT_LENSES_ORGS` is on for one org, so the next release shows it there. **Depends on.** AMR-1, AMR-3, AMR-4.
 - **Built, 2026-11-27,** on branch `amr5-mt-e85b25cc-one-agents-map`.
+- **AMR-5d (task 4651), 2026-12-05: fenced, no code change.** The screen checks of AMR-20d and AMR-5c found three faults. A count button covered the foot text. A sub-agent line crossed a lane card, and a baton crossed sub-agent rows. AMR-22 and AMR-23 repaired all three before this slice. A browser check of main found none, at 1440 and at compact density, with "Group by machine" on and off. The fence now holds an open head. `lib/agentActiveMap.test.ts` routes two open heads, and `components/AgentMapNodes.test.ts` pins the foot of the two stress heads.
 
 #### AMR-5b · The orchestrator outside the project
 
@@ -4571,7 +4577,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-47 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py` |
 | SW-48 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_runs_r8.py tests/unit/test_agent_run_exclusive.py` |
 | SW-49 | `uv run pytest -q -p no:cacheprovider tests/unit/test_review_capacity_r8.py` (new) |
-| SW-50 | `npx vitest run src/app/projects/lib/agentCardLook.test.ts`, and the route test (new) |
+| SW-50 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_box_r8.py` (the server half). `npx vitest run src/app/projects/lib/agentCardLook.test.ts` for the card words |
 | SW-51 | `uv run pytest -q -p no:cacheprovider tests/unit/test_projects_agent_focus_r8.py tests/unit/test_projects_chat_coverage.py`, and the vitest of the tab (new) |
 | SW-52 | `uv run pytest -q -p no:cacheprovider tests/unit/test_conflict_radar_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_tenant_coverage.py` |
 | SW-53 | `uv run pytest -q -p no:cacheprovider tests/unit/test_github_webhook_r8.py tests/unit/test_github_reconcile_r8.py` |

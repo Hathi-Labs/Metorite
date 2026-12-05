@@ -38,6 +38,15 @@ export function isTypingTarget(
   return tag === "input" || tag === "textarea" || tag === "select";
 }
 
+/**
+ * Is this browser on a Mac, an iPhone or an iPad? Only for the WORDS of a key, such as "⌘B" or
+ * "Ctrl+B". A key check takes Ctrl or Cmd on every platform (`hasCommandModifier`).
+ * `SidebarFold.tsx` and the Studio IDE share it (ONE-1a), so the rule has one copy.
+ */
+export function isMacPlatform(nav: { platform?: string } | undefined = typeof navigator === "undefined" ? undefined : navigator): boolean {
+  return nav !== undefined && /mac|iphone|ipad/i.test(nav.platform ?? "");
+}
+
 /** The modifier that means "application command" on this platform. */
 function hasCommandModifier(event: {
   ctrlKey: boolean;

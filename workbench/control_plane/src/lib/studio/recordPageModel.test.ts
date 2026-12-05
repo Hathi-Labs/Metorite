@@ -11,7 +11,7 @@ import { verbMap } from "./realDoor";
 import { mergePageQuery } from "./usePageState";
 import { MAX_FACTS, fileCount, recordFacts,
   RELATED_LIMIT, closeRecord, fileFields, linkedDoor, openRecord, openedRecord, parseRecordLink, pickRecordTab,
-  recordLinkBase, linesFields, recordTabs, fileLabel, newButtonState, relatedArgs, relatedLists, withFullPage, withRecordTab, type RecordObject,
+  recordLinkBase, linesFields, recordTabs, activityReads, fileLabel, newButtonState, relatedArgs, relatedLists, withFullPage, withRecordTab, type RecordObject,
 } from "./recordPageModel";
 
 const visit: RecordObject = {
@@ -94,6 +94,24 @@ describe("the Activity tab (STU-C4b)", () => {
     const only: RecordObject = { ...note, record: { tabs: ["activity"] } };
     expect(recordTabs(only, [only], false).map((t) => t.id)).toEqual(["details"]);
     expect(recordTabs(only, [only], true).map((t) => t.id)).toEqual(["details", "activity"]);
+  });
+});
+
+describe("the reads of the Activity tab (STU-D22c-2)", () => {
+  it("shows the tab when the app declares the history OR the runs", () => {
+    const history = activityReads({ "object:visit.history": "past" }, "visit");
+    const runs = activityReads({ "object:visit.runs": "ran" }, "visit");
+    const both = activityReads({ "object:visit.history": "past", "object:visit.runs": "ran" }, "visit");
+    expect(history).toEqual({ history: true, runs: false });
+    expect(runs).toEqual({ history: false, runs: true });
+    expect(both).toEqual({ history: true, runs: true });
+    for (const r of [history, runs, both]) {
+      expect(recordTabs(note, [note], r.history || r.runs).map((t) => t.id)).toEqual(["details", "activity"]);
+    }
+  });
+  it("reads neither for another object, a list action or a prototype key", () => {
+    expect(activityReads({ "object:part.runs": "x", "object:visit.list": "find" }, "visit")).toEqual({ history: false, runs: false });
+    expect(activityReads({}, "constructor")).toEqual({ history: false, runs: false });
   });
 });
 

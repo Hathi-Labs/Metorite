@@ -171,7 +171,12 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 
 - `studio_files`, `studio_file_save` and `studio_check_screen` are their own tool pack, `studio-code`. Only a member with the code right gets them. They act as the member of the run, and take no member and no org.
 - Blocks first. Build each part with a block of the kit when one fits. Write a file only where no block fits.
-- The kit has 10 blocks today: `StudioStat`, `StudioBlockState`, `StudioDetail`, `StudioForm`, `Tabs`, `Button`, `Input`, `Textarea`, `Checkbox` and `Icon`. It has one hook: `useToast`. These are the names that `@cc/ui/blocks` exports.
+- The kit has 12 blocks today: `StudioStat`, `StudioBlockState`, `StudioDetail`, `StudioForm`, `StudioTable`, `StudioBoard`, `Tabs`, `Button`, `Input`, `Textarea`, `Checkbox` and `Icon`. It has one hook: `useToast`. These are the names that `@cc/ui/blocks` exports.
+- `StudioTable` draws rows as a grid. It takes `data` (with `fields`, an optional `title` and `filterable`), `rows`, `door` and `source`.
+- `StudioBoard` draws rows as lanes of one select field. It takes `data` (with `fields`, `groupBy`, and optional `titleField` and `cardFields`), `rows` and `door`.
+- For `StudioBoard`, `groupBy` is the key of a select field, and that field holds its `options`.
+- In a screen, both blocks only show rows. A member sorts and filters the table, and no cell edits, no row has an action and no card moves. For a change, use `StudioForm`.
+- A screen reads the rows with `door.read`, and gives them to the block as `rows`.
 - `StudioDetail` draws one record, read-only. It takes `fields` (each with `key`, `type` and `label`), `record`, and an optional `title`.
 - `StudioForm` draws a form and checks its fields. It takes `fields`, `door`, `action`, and an optional `initial`, `extraArgs`, `title` and `names`.
 - An update sends the record id in `extraArgs`, as `extraArgs={{ id }}`, with the action `object:<name>.update`.

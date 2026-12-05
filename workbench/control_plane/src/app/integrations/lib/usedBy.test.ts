@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { SheetBody } from "../components/ConnectionSheet";
 import { apiDisconnectCopy } from "./apiConnect";
-import { disconnectCopy } from "./connections";
+import { RULE_GOES_TOO, RULE_MAY_GO, disconnectCopy } from "./connections";
 import { row } from "./testRows";
 import {
   NO_USERS_LINE,
@@ -151,6 +151,19 @@ describe("the disconnect dialog names the users, and asks once", () => {
     );
     const mcp = disconnectCopy(row({ kind: "mcp", id: "mcp:tally", provider: "mcp" }), users(THREE));
     expect(mcp.body).toContain("Agents stop using it. 2 apps and 1 workflow stop working.");
+  });
+
+  it("one MCP confirm says the rule goes and names the users (task 5189 + IN-10a)", () => {
+    const mcpRow = row({ kind: "mcp", id: "mcp:tally", provider: "mcp" });
+    const copy = disconnectCopy(mcpRow, users(THREE), "ready", { rule: "ruled" });
+    expect(copy.title).toBe("Remove this MCP server?");
+    expect(copy.body).toBe(
+      `Agents stop using it. ${RULE_GOES_TOO} 2 apps and 1 workflow stop working. ` +
+        "These stop: Board, Ledger and Nightly sync.",
+    );
+    const unknown = disconnectCopy(mcpRow, users(THREE), "ready", { rule: "unknown" }).body;
+    expect(unknown).toContain(RULE_MAY_GO);
+    expect(unknown).toContain("These stop: Board, Ledger and Nightly sync.");
   });
 
   it("counts what the member cannot open, and names none of it", () => {

@@ -2509,7 +2509,9 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
 
 def _logic_refused(out: _Outcome, exc: logic_apply.LogicRefused) -> None:
     """Map a refusal of a logic run to *out* (B4a). A refusal of the store maps as
-    a direct write maps it, and a fault that the map does not know stays a fault."""
+    a direct write maps it, and a fault that the map does not know stays a fault.
+    OPM-1e-3: ``fieldErrors`` holds the inputs that a ``bad_input`` names, as
+    ``key`` or ``<lines key>.<index>.<key>``. With none, it is empty."""
     if exc.code == logic_apply.OBJECT_MISSING:
         out.object_missing = True
     elif exc.code == logic_apply.STORE_BUSY:
@@ -2519,9 +2521,11 @@ def _logic_refused(out: _Outcome, exc: logic_apply.LogicRefused) -> None:
         if exc.cause is None or not _set_write_error(out, exc.cause):
             raise exc.cause or exc
     else:
+        # OPM-1e-3: a bad_input names each input that does not fit, with one sentence.
         kind = "failed" if exc.code == logic_apply.LOGIC_FAILED else "refused"
+        errors = [{"field": f, "message": m} for f, m in exc.fields]
         out.fail = _Fail(kind, exc.code, HTTPException(status_code=422, detail={
-            "code": exc.code, "message": exc.message, "rule": None, "fieldErrors": []}))
+            "code": exc.code, "message": exc.message, "rule": None, "fieldErrors": errors}))
 
 
 #: The clock of the deadline of a module under the org lock (OPM-1c). A test
