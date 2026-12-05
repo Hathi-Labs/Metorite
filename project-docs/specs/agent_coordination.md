@@ -1950,7 +1950,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 **The order.** Each rung ends in a demo that the owner sees (D211). Rung 1 shows a stall (the rollout of §3.12.19 and §3.12.20). Rung 2 shows each cause on the board. Rung 3 switches one machine from the orchestrator. Rung 4 is the view of all machines. Rung 5 adds other providers. Rung 6 runs a team topology through the MCP. Demo tasks: 5082, 5085, 5092, 5097, 5101 and 5105.
 
-**The skill.** `orchestration_playbook.md` §6f holds its text. FLEET-10a (task 5091) is built, dark: the playbook topic `fleet` and the prompt `run_my_fleet`. The kit skill file is not built. The account list waits for FLEET-8, the switch record for FLEET-9 and the switch commands for FLEET-7. It needs a second flag, `FLEET_PLAYBOOK_ORGS`, because `PLAYBOOK_ORGS` alone can already be open.
+**The skill.** `orchestration_playbook.md` §6f holds its text. FLEET-10a (task 5091) is built, dark: the playbook topic `fleet` and the prompt `run_my_fleet`. The kit skill file is not built. The account list waits for FLEET-8 and the switch commands for FLEET-7. FLEET-9 is built, dark, and the page does not name its switch record yet. It needs a second flag, `FLEET_PLAYBOOK_ORGS`, because `PLAYBOOK_ORGS` alone can already be open.
 
 **The slices.** Each task holds the acceptance. A flag flip, a key on a machine and a redeploy stay owner acts unless a dated grant covers them.
 
