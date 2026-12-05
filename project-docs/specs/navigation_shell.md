@@ -1704,7 +1704,9 @@ feature, then calls the app's own read:
 `crm_forms`, app `crm`, feature `crm`, kind `form_record`, id
 `crm_forms:<record kind>:<record id>`, with a null `act`. In the order it comes
 after `notification` and before `needs_reply`, newest first.
-`crm_conversational.md` "S8 build notes" owns the rules.
+`crm_conversational.md` "S8 build notes" owns the rules. **Built 2026-12-05,
+dark behind `CRM_FORMS_ORGS`.** The function is `my_form_records` in
+`routes/crm/activities.py`.
 
 **Each read is one bounded query.** `my_due_tasks` reads the lens rows that
 are due before the member's tomorrow, in the member's zone. It gives the

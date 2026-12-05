@@ -113,7 +113,7 @@ def _one_instant(monkeypatch):
 #: WS-66 RM-2b: `reminders` is a needs source, absent while the flag is off.
 SOURCES = {"tasks": "ok", "reminders": "absent", "studio": "absent", "approvals": "absent",
            "projects": "ok", "email": "ok", "providers": "absent",
-           "integrations": "absent", "studio_timers": "absent"}
+           "integrations": "absent", "studio_timers": "absent", "crm_forms": "absent"}
 
 
 def _member(email: str, *extra: str, is_admin: bool = False) -> UserContext:

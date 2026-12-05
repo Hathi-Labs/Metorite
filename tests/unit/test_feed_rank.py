@@ -56,6 +56,9 @@ class TestTheTable:
             # `approval` as in KIND_ORDER.
             "timer_soon": 61,
             "overdue": 63, "approval": 59, "due_today": 55, "notification": 51,
+            # CRM-FORMS S8: a form record, between `notification` and
+            # `needs_reply` as in KIND_ORDER.
+            "form_record": 49,
             "needs_reply": 47, "agent_asks": 43, "decision": 43,
             "agent_questions": 43, "promise_due": 42,
             # IDLE-6d: the idle work of the machines, below `agent_questions`.

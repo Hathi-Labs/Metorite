@@ -59,6 +59,8 @@ NO_BUILDER = {
     "connection_ask": "integrations:ask:mcp:tally",
     # STU-E9c-1: the timer bell gives no feed signal. Its entity is the record.
     "timer_soon": "studio-timer:pkg-1:claim:sla:rec-1",
+    # CRM-FORMS S8: the form bell gives no feed signal. Its entity is the record.
+    "form_record": "crm_forms:lead:l-1",
 }
 
 

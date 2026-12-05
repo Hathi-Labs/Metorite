@@ -1572,6 +1572,11 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
+    # CRM-FORMS S8: a record that holds an open form task of the member. The
+    # source gives no feed signal today, so no card uses it. A fixed
+    # sentence: never a word that a visitor wrote.
+    "form_record": ("form_record",
+                    lambda _f, _tz, _today: "A person sent a web form. A task waits for you."),
 }
 
 
