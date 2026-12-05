@@ -476,9 +476,8 @@ from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_o
 from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
-from gateway.studio import account_approvals, objects_store
+from gateway.studio import account_approvals, objects_store, screen_checks
 from gateway.studio import catalog as studio_catalog
-from gateway.studio import objects_store, screen_checks
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
 from gateway.studio.access import members_holding_studio
