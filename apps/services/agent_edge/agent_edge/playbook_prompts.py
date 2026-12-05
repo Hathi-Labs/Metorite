@@ -19,6 +19,12 @@ use that). The prompt ``work_on_task`` keeps its own rule (``prompts.offered``).
 **Dark.** ``playbook_orgs`` is empty by default. ``run_my_fleet`` also needs
 ``fleet_playbook_orgs``, empty by default (``playbook_gate``).
 
+**Pointers (FLEET-18).** ``get`` adds one fixed sentence of :data:`POINTERS`
+after the text of a prompt, only when the gate opens the topic that the
+sentence names. The prompt keeps that topic out of ``topics``, because a gated
+topic there hides the whole prompt from a refused organization. With the gate
+closed, the message is byte for byte the text of ``text``.
+
 Fence: ``tests/unit/test_mcp_edge_prompts.py`` ``TestThePlaybookPrompts``.
 """
 from __future__ import annotations
@@ -220,6 +226,17 @@ PROMPTS: dict[str, PlaybookPrompt] = {p.name: p for p in (
 )}
 
 
+#: FLEET-18 (task 5102). ``{prompt name: (gated topic, the fixed sentence)}``.
+#: The sentence names no harness, and the edge detects none: the agent knows
+#: which tool it runs in.
+POINTERS: dict[str, tuple[str, str]] = {
+    "choose_topology": (
+        "fleet/recipes",
+        "When I accept a topology, call read_playbook with the topic fleet/recipes."
+        " Read the section of that topology, and the line for the tool that you run in."),
+}
+
+
 def offered(name: str, scopes: Iterable[str], organization_id: object) -> bool:
     """True while the prompt shows for this token."""
     prompt = PROMPTS.get(name)
@@ -298,7 +315,11 @@ def get(name: str, scopes: Iterable[str], organization_id: object,
         return None
     prompt = PROMPTS[name]
     argument = _check_argument(prompt, arguments)
-    return prompt.description, text(prompt, argument)
+    body = text(prompt, argument)
+    pointer = POINTERS.get(name)
+    if pointer is not None and playbook_gate.is_open(pointer[0], organization_id):
+        body += "\n\n" + pointer[1]
+    return prompt.description, body
 
 
-__all__ = ["PROMPTS", "PlaybookPrompt", "get", "listed", "offered", "text", "wrapper"]
+__all__ = ["POINTERS", "PROMPTS", "PlaybookPrompt", "get", "listed", "offered", "text", "wrapper"]
