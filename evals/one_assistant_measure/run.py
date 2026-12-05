@@ -1012,7 +1012,8 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
         work = wg.WorkGateway(mode=sc.mode)
         work.install(harness._mp)
         # CSY-3: the fake MCP server of the connected-systems chats, behind the real path.
-        server = (mcp_fixture.install(harness._mp, ds.ORG, servers)
+        server = (mcp_fixture.install(harness._mp, ds.ORG, servers,
+                                      is_down=sc.id in mcp_fixture.DOWN_SCENARIOS)
                   if sc.set == MCP_SET else None)
         from acb_skills import crm_tools, tool_packs
 

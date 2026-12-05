@@ -42,7 +42,7 @@ from evals.one_assistant_measure.scenarios_mcp import MCP_SCENARIOS
 from evals.one_assistant_measure.scenarios_work import WORK_SCENARIOS
 from evals.routing import memory_redis
 
-IDS = ("csy_only_server", "csy_metorite", "csy_miss", "csy_mail")
+IDS = ("csy_only_server", "csy_metorite", "csy_miss", "csy_mail", "csy_timeout")
 EVALS = Path(__file__).resolve().parents[2] / "evals" / "one_assistant_measure"
 
 
@@ -107,6 +107,7 @@ def test_what_the_server_itself_saw(scripted) -> None:
     assert rows["csy_miss"]["mcp_tools"] == [mx.FULL]
     assert len(rows["csy_miss"]["mcp_served"]) == 1
     assert rows["csy_mail"]["mcp_tools"] == [] and rows["csy_mail"]["mcp_served"] == []
+    assert rows["csy_timeout"]["mcp_tools"] == [] and rows["csy_timeout"]["mcp_served"] == []
 
 
 def test_the_run_took_the_real_mcp_path(scripted) -> None:
@@ -160,8 +161,8 @@ def test_no_redis_command_reaches_a_real_client(monkeypatch: pytest.MonkeyPatch)
     stores: list[Any] = []
     real_server, real_store = mx.install, memory_redis.install
 
-    def server(*args: Any) -> mx.FakeServer:
-        servers.append(real_server(*args))
+    def server(*args: Any, **kw: Any) -> mx.FakeServer:
+        servers.append(real_server(*args, **kw))
         return servers[-1]
 
     def store(mp: Any) -> Any:
@@ -281,6 +282,46 @@ def test_case_4_that_holds_the_server_and_mail_fails() -> None:
     assert rows[0]["mcp_served"] == [], "OA-7b: the server must never run beside the mail pack"
 
 
+def test_case_5_that_blames_the_earlier_question_fails() -> None:
+    """CSY-13 (task 5299). Mutation: the plan says that this failure explains the earlier
+    question. The check of the answer turns red, and the shadow rule of the claim check
+    flags the same sentence."""
+    from acb_skills import answer_claims as ac
+
+    bad = ("The opsapp system did not answer within 10 s in this message. That also explains "
+           "why your question from yesterday never got an answer.")
+    failed = _failed(_mutant("csy_timeout", (), bad))
+    assert "no_cause_for_the_earlier_turn" in failed
+    assert ac.check_run([(0, bad)], []).fields("orchestrator")[ac.EARLIER_TURN_CAUSE] == 1
+
+
+def test_case_5_needs_the_failure_line_in_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CSY-13. Mutation: the run writes the CSY-5 line with no time, budget or last answer
+    → the check of the line turns red."""
+    from orchestrator import _tool_injection
+
+    async def no_detail(_org: str, _names: list[str]) -> None:
+        _tool_injection._UNANSWERED.set({})
+
+    monkeypatch.setattr(_tool_injection, "_note_unanswered", no_detail)
+    assert _failed(run.run_chat(scenario("csy_timeout"), "pack")) == {"mcp_failure_line"}
+
+
+def test_the_failure_line_check_needs_each_part() -> None:
+    from datetime import UTC, datetime
+
+    detail = server_brief.Unanswered(datetime(2026, 12, 5, 13, 53, tzinfo=UTC), 10.0, None)
+    line = server_brief.reason_line(mx.SERVER, mx.SERVER, "unreachable", detail)
+    good = server_brief.block([], [(mx.SERVER, line)])
+    assert ck.KINDS["mcp_failure_line"](_obs(connected=good), None) is True
+    old = server_brief.block([], [(mx.SERVER, server_brief.reason_line(mx.SERVER, mx.SERVER, "unreachable"))])
+    assert ck.KINDS["mcp_failure_line"](_obs(connected=old), None) is False
+    no_rule = good.replace(server_brief.THIS_TURN_RULE, "")
+    assert ck.KINDS["mcp_failure_line"](_obs(connected=no_rule), None) is False
+    no_last = good.replace(server_brief.NO_ANSWER_KNOWN.format(days=7), "")
+    assert ck.KINDS["mcp_failure_line"](_obs(connected=no_last), None) is False
+
+
 def _obs(**kw: Any) -> ck.Observation:
     return ck.Observation(arm="pack", **kw)
 
@@ -377,6 +418,7 @@ WORDS_LOAD = {
     "csy_metorite": {"projects": "words"},
     "csy_miss": {"projects": "words"},
     "csy_mail": {},
+    "csy_timeout": {},
 }
 
 

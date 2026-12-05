@@ -38,6 +38,8 @@ import contextvars
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from acb_common.brand import BRANDS, branded
 
@@ -312,12 +314,67 @@ MIRROR_LINE = (
 )
 
 
-def reason_line(label: str, name: str, reason: str) -> str:
+#: CSY-13 (task 5299, §3.6): the parts of the line of a server that did not
+#: answer, when the run knows when the connect failed. The connect budget comes
+#: from ``_maf_mcp.CONNECT_BUDGET_S``. The last answer comes from the CSY-8
+#: counter (``mcp_use.read_use``). Pinned texts.
+UNANSWERED_AT = "This system did not answer within {budget} s at {at} UTC, in this message."
+LAST_ANSWER = "It last answered at {at} UTC."
+LAST_ANSWER_DAY = "It last answered at {at} UTC on {day}."
+NO_ANSWER_KNOWN = branded("Metorite has no record that it answered in the last {days} days.")
+ANSWER_UNKNOWN = branded("Metorite cannot read when it last answered.")
+UNANSWERED_TAIL = "Say so, and do not guess its data."
+#: CSY-13: the standing rule of a failure. It binds the cause to THIS message.
+THIS_TURN_RULE = ("This failure is about this message only. Do not give it as the cause of "
+                  "an earlier message unless a tool result here shows that.")
+
+
+@dataclass(frozen=True)
+class Unanswered:
+    """CSY-13: what the run knows of ONE connect that failed. *failed_at* is the
+    time of this failure, and *budget_s* the connect budget. *last_ok_at* is the
+    last chat call of the counter, or None. *known* is False when the counter
+    read failed. *days* is the window of the counter."""
+
+    failed_at: datetime
+    budget_s: float
+    last_ok_at: datetime | None = None
+    known: bool = True
+    days: int = 7
+
+
+def _hhmm(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%H:%M")
+
+
+def unanswered_text(detail: Unanswered) -> str:
+    """CSY-13: the text of the ``unreachable`` line: when it failed, the budget,
+    the last answer, and the rule of this message. Pure."""
+    failed = detail.failed_at.astimezone(UTC)
+    parts = [UNANSWERED_AT.format(budget=f"{detail.budget_s:g}", at=_hhmm(failed))]
+    if not detail.known:
+        parts.append(ANSWER_UNKNOWN)
+    elif detail.last_ok_at is None:
+        parts.append(NO_ANSWER_KNOWN.format(days=detail.days))
+    else:
+        last = detail.last_ok_at.astimezone(UTC)
+        day = last.strftime("%Y-%m-%d")
+        parts.append(LAST_ANSWER.format(at=_hhmm(last)) if day == failed.strftime("%Y-%m-%d")
+                     else LAST_ANSWER_DAY.format(at=_hhmm(last), day=day))
+    parts += [UNANSWERED_TAIL, THIS_TURN_RULE]
+    return " ".join(parts)
+
+
+def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = None) -> str:
     """One line for a server that is out of reach: its label and the fixed text of
-    its reason. An unknown reason gives no line."""
+    its reason. An unknown reason gives no line. CSY-13: *detail* gives the
+    ``unreachable`` line the time, the budget and the last answer. With no
+    *detail*, the bytes are those of CSY-5."""
     text = REASON_TEXT.get(reason)
     if text is None:
         return ""
+    if reason == "unreachable" and detail is not None:
+        text = unanswered_text(detail)
     shown = escape(" ".join(str(label or name or "").split())) or escape(name)
     return f"- {shown} ({escape(name)}): {text}"
 

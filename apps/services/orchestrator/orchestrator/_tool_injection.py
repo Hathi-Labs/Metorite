@@ -7837,6 +7837,47 @@ async def _count_left_out(org: str, reasons: dict[str, str]) -> None:
         _log.warning("mcp_use.counter_fault", op="count_left_out", error=type(exc).__name__)
 
 
+#: CSY-13 (task 5299, §3.6): ``{server name: server_brief.Unanswered}`` of the
+#: servers that did not answer in THIS run. :func:`_mcp_reasons` sets it, and
+#: :func:`_note_mcp_briefs` reads it. Empty when ``CONNECTED_SYSTEMS_ORGS`` is off.
+_UNANSWERED: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "acb_mcp_unanswered", default=None)
+
+
+async def _note_unanswered(org: str, names: list[str]) -> None:
+    """CSY-13: for each server in *names* (each one ``unreachable`` in this run),
+    keep the time of this failure, the connect budget and the last chat call of
+    the CSY-8 counter. The counter read is ``mcp_use.read_use``: one Redis read
+    with its own deadline, through the tenant wrapper, with no call to the
+    server. A fault gives ``known`` False. Never raises."""
+    from datetime import UTC, datetime
+
+    from acb_skills import server_brief
+
+    _UNANSWERED.set({})
+    if not names:
+        return
+    try:
+        from acb_common import mcp_use
+
+        from orchestrator import _maf_mcp
+
+        now = datetime.now(UTC)
+        reads = await asyncio.gather(*(mcp_use.read_use(org, n, ()) for n in names),
+                                     return_exceptions=True)
+        found: dict[str, Any] = {}
+        for name, read in zip(names, reads, strict=True):
+            ok = isinstance(read, dict) and bool(read.get("available"))
+            last = read.get("last_call_at") if ok else None
+            found[name] = server_brief.Unanswered(
+                failed_at=now, budget_s=float(_maf_mcp.CONNECT_BUDGET_S),
+                last_ok_at=datetime.fromtimestamp(int(last), UTC) if last else None,
+                known=ok, days=mcp_use.DAYS)
+        _UNANSWERED.set(found)
+    except Exception as exc:  # the class only
+        _log.warning("mcp.unanswered_unavailable", error=type(exc).__name__)
+
+
 async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures: dict[str, str],
                        tools: Any, member_present: bool) -> dict[str, str]:
     """CSY-5: ``{server name: reason}`` for each server of this run that is out of reach or
@@ -7849,6 +7890,7 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
         if not _maf_mcp.connected_systems_org_allowed(org):
             return {}
         out = {str(n): r for n, r in failures.items() if r in ("unreachable", "reconnect")}
+        await _note_unanswered(org, [n for n, r in out.items() if r == "unreachable"])
         names = {str(n) for n in (attached or [])}
         from acb_skills.egress import session_is_marked
         from acb_skills.permission_policy import MCP_READ_ONLY, MCP_READ_ONLY_KEY, decide
@@ -7961,8 +8003,11 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
                 (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
+        # CSY-13: a server that did not answer gets its time, budget and last answer.
+        unanswered = (_UNANSWERED.get() or {}) if reasons else {}
         notes = [
-            (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)]))
+            (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)],
+                                                   unanswered.get(str(s.name))))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
         server_brief.set_attached(briefs, notes)
