@@ -445,15 +445,39 @@ export function postedNote(answer: unknown, body: string, local: string, now: st
 }
 
 /**
- * The posted comments that the list does not show yet: each one whose id is not among the shown
- * comment items. A comment with a local id (no id in the answer) matches a shown comment with the
- * same body. These show at the end of the list, outside the frontier hold, so a post never seems
- * lost behind an open stream or a later page.
+ * A posted comment that the tab holds on screen. `local` is true when the create answer gave no
+ * record id, so `note.id` is the id of the post box. `readAtPost` is the comment read that the tab
+ * held when the post ended.
  */
-export function pendingToShow(items: readonly FeedItem[], pending: readonly NoteEntry[], localPrefix = "posted:"): NoteEntry[] {
-  const shown = items.flatMap((it) => (it.kind === "note" ? [it.note] : []));
-  return pending.filter((p) => !shown.some((n) =>
-    p.id.startsWith(localPrefix) ? n.body === p.body : sameRecordId(n.id, p.id)));
+export interface PendingNote {
+  note: NoteEntry;
+  local: boolean;
+  readAtPost: unknown;
+}
+
+/**
+ * The posted comments that the list does not show yet.
+ * - A comment with a record id stays until a shown comment item has that id, compared without case.
+ * - A comment with a local id stays until the first comment read that completes after the post:
+ *   `currentRead` is no longer `readAtPost`. The gateway always gives `record.id` on a good create,
+ *   so this case is a fallback, and the tab never matches a comment by its text.
+ */
+export function pendingToShow(items: readonly FeedItem[], pending: readonly PendingNote[], currentRead: unknown): NoteEntry[] {
+  const shown = items.flatMap((it) => (it.kind === "note" ? [it.note.id] : []));
+  return pending
+    .filter((p) => (p.local ? currentRead === p.readAtPost : !shown.some((id) => sameRecordId(id, p.note.id))))
+    .map((p) => p.note);
+}
+
+/**
+ * The lines of the tab, in the order that it draws them: the items of the feed up to the frontier,
+ * then each posted comment that the list does not show yet, with the key `posted:<id>`.
+ */
+export function feedLines(items: readonly FeedItem[], posted: readonly NoteEntry[]): FeedItem[] {
+  return [
+    ...items,
+    ...posted.map((n) => ({ kind: "note" as const, key: `posted:${n.id}`, time: itemTime(n.at), note: n })),
+  ];
 }
 
 /* ── The merge of the streams (STU-D22c-2, STU-D22b-2) ─────────────────────── */

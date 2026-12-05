@@ -18,14 +18,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import StudioActivity, {
-  ActivityEntry, NoteComposer, NoteLine, POSTED, POST_FAILED, RunLine, activityNoun, moreSource, partAlerts, partFailedWords,
-  postNote, postOutcome,
+  ActivityEntry, NoteComposer, NoteLine, POSTED, POST_FAILED, RunLine, activityNoun, moreSource, parseMore, partAlerts,
+  partFailedWords, postNote, postOutcome, runPost,
 } from "@/components/studio/StudioActivity";
 import { WAITING_SENTENCE } from "@/lib/studio/doorWords";
 import { clearAll, put } from "@/lib/dataCache";
 import { type StudioDataDoor, sourceKey, withMeta } from "@/lib/studio/dataDoor";
 import {
-  POSTED_AUTHOR, historySource, mergeFeed, notesSource, parseHistory, parseNotes, parseRuns, pendingToShow, postedNote, runsSource,
+  POSTED_AUTHOR, feedLines, historySource, mergeFeed, notesSource, parseHistory, parseNotes, parseRuns, pendingToShow, postedNote, runsSource,
 } from "@/lib/studio/historyFeed";
 import type { ActivityReads } from "@/lib/studio/recordPageModel";
 import type { ObjectRow } from "@/lib/studio/realDoor";
@@ -287,46 +287,93 @@ describe("StudioActivity", () => {
   it("a good post clears the box, reads the comments again and keeps the comment on screen", () => {
     const answer = { record: { id: "n9", data: { on: { id: "r1" }, body: "Done", author: "ann@acme.test", at: "2026-11-15T13:00:00Z" } } };
     const next = postOutcome({ ok: true, data: answer }, "Done ", "Done", "posted:1", "2026-11-15T13:00:01Z");
-    expect(next).toMatchObject({ draft: "", error: null, notice: POSTED, refresh: true });
+    expect(next).toMatchObject({ draft: "", error: null, notice: POSTED, refresh: true, local: false });
     expect(next.pending).toMatchObject({ id: "n9", author: "ann@acme.test", body: "Done", at: "2026-11-15T13:00:00Z" });
     // The box hands the comment to the tab, and the tab reads the comments again.
-    expect(src).toContain("if (next.refresh && next.pending) onPosted(next.pending);");
-    expect(src).toContain("setPending((p) => [...p, note]);\n    notesRead.refresh();");
+    expect(src).toContain("if (out.posted) onPosted(out.posted.note, out.posted.local);");
+    expect(src).toContain("setPending((p) => [...p, { note, local, readAtPost: notesRead.data }]);\n    notesRead.refresh();");
     expect(src).toContain("onPosted={onPosted}");
   });
   it("a failed post keeps the text, shows the words of the server, and reads nothing", () => {
     const next = postOutcome({ ok: false, message: "Field `on` names no record of ticket." }, "My text", "My text", "posted:1", "now");
-    expect(next).toEqual({ draft: "My text", error: "Field `on` names no record of ticket.", notice: "", refresh: false, pending: null });
+    expect(next).toEqual({ draft: "My text", error: "Field `on` names no record of ticket.", notice: "", refresh: false, pending: null, local: false });
   });
   it("a post that waits for an approval clears the box and shows the words as a note, not an error", async () => {
     const waits: StudioDataDoor = { ...door, run: async () => ({ ok: false, message: WAITING_SENTENCE }) };
     const result = await postNote(waits, "comment", "r1", "x");
     expect(result).toEqual({ ok: "waiting", message: WAITING_SENTENCE });
     expect(postOutcome(result, "x", "x", "posted:1", "now")).toEqual({
-      draft: "", error: null, notice: WAITING_SENTENCE, refresh: false, pending: null,
+      draft: "", error: null, notice: WAITING_SENTENCE, refresh: false, pending: null, local: false,
     });
   });
-  it("shows a posted comment at the end while an open history holds the frontier", () => {
-    const changes = parseHistory({ history: [CHANGE], next: 9 }, [])!;
-    const notes = parseNotes([], "r1", 0)!;
-    const feed = mergeFeed(changes, null, notes);
-    const mine = postedNote({}, "Hello", "posted:a", "2026-11-15T12:00:00Z");
-    expect(mine).toMatchObject({ id: "posted:a", author: POSTED_AUTHOR, body: "Hello" });
-    expect(pendingToShow(feed.items, [mine])).toEqual([mine]);
-    // The read returns it, but the frontier of the open history still holds it back: it stays.
-    const held = mergeFeed(changes, null, parseNotes([{ id: "n9", on: { id: "r1" }, body: "Hello", author: "ann@acme.test", at: "2026-11-15T12:00:00Z" }], "r1", 0)!);
-    expect(held.items.some((it) => it.kind === "note")).toBe(false);
-    expect(pendingToShow(held.items, [mine])).toEqual([mine]);
-    // Once the list shows it in its place, the posted copy goes.
-    const done = mergeFeed(parseHistory({ history: [CHANGE], next: null }, [])!, null, parseNotes([{ id: "n9", on: { id: "r1" }, body: "Hello", at: "2026-11-15T12:00:00Z" }], "r1", 0)!);
-    expect(pendingToShow(done.items, [mine])).toEqual([]);
+  it("the post box takes its next state from the post: cleared on a good post, kept on a refusal", async () => {
+    const box = { draft: "  Ship it\n", error: "old error", notice: "" };
+    const good: StudioDataDoor = { ...door, run: async () => ({ ok: true, data: { record: { id: "n5", data: { body: "Ship it" } } } }) };
+    const ok = await runPost(box, good, "comment", "r1", "posted:x", "2026-11-15T12:00:00Z");
+    expect(ok.box).toEqual({ draft: "", error: null, notice: POSTED });
+    expect(ok.posted).toMatchObject({ local: false, note: { id: "n5", body: "Ship it" } });
+    const bad: StudioDataDoor = { ...door, run: async () => ({ ok: false, message: "Too long." }) };
+    const no = await runPost(box, bad, "comment", "r1", "posted:x", "now");
+    expect(no).toEqual({ box: { draft: "  Ship it\n", error: "Too long.", notice: "" }, posted: null });
+    const empty = await runPost({ draft: "  ", error: null, notice: "" }, good, "comment", "r1", "posted:x", "now");
+    expect(empty).toEqual({ box: { draft: "  ", error: null, notice: "" }, posted: null });
+    // The box draws the state that `runPost` gives.
+    expect(src).toContain("setBox(out.box);");
+    expect(src).toContain("value={box.draft}");
   });
-  it("shows a posted comment at the end when the comments have more than one page", () => {
+  it("reads a Load more page of comments at the offset that the read sent", () => {
+    const rows = Array.from({ length: 20 }, (_, i) => ({ id: `m${i}`, on: { id: "r1" }, body: "x", at: "2026-11-15T10:00:00Z" }));
+    const more = parseMore("notes", withMeta(rows, { total: 70 }), notesSource("comment", "r1", 40), [], "r1");
+    expect(more).toMatchObject({ stream: "notes", page: { next: 60 } });
+    const last = parseMore("notes", withMeta(rows.slice(0, 5), { total: 65 }), notesSource("comment", "r1", 60), [], "r1");
+    expect(last).toMatchObject({ stream: "notes", page: { next: null } });
+    expect(parseMore("changes", [{ history: [CHANGE], next: 3 }], historySource("visit", "r1", 1), [], "r1"))
+      .toMatchObject({ stream: "changes", page: { next: 3 } });
+    expect(parseMore("runs", [{ records: [] }], runsSource("visit", "r1", "x"), [], "r1")).toBeNull();
+    expect(src).toContain("parseMore(stream, await door.read(source), source, fields, recordId)");
+  });
+  it("draws the posted comments after the feed, in the order of feedLines", () => {
+    const changes = parseHistory({ history: [CHANGE], next: 9 }, [])!;
+    const feed = mergeFeed(changes, null, parseNotes([], "r1", 0)!);
+    const mine = postedNote({ record: { id: "n9" } }, "Hello", "posted:a", "2026-11-15T12:00:00Z");
+    const lines = feedLines(feed.items, [mine]);
+    expect(lines.map((l) => l.key)).toEqual(["change:1", "posted:n9"]);
+    const html = renderToStaticMarkup(createElement("ol", null, lines.map((it) => (it.kind === "note"
+      ? createElement(NoteLine, { key: it.key, note: it.note }) : null))));
+    expect(html).toContain('data-note="n9"');
+    expect(src).toContain("const lines = useMemo(() => feedLines(feed.items, posted), [feed.items, posted]);");
+    expect(src).toContain("{lines.map((it) =>");
+  });
+  it("keeps a posted comment while an open history holds the frontier, and drops it when the list shows it", () => {
+    const changes = parseHistory({ history: [CHANGE], next: 9 }, [])!;
+    const read0 = [] as unknown[];
+    const mine = { note: postedNote({ record: { id: "n9" } }, "Hello", "posted:a", "2026-11-15T12:00:00Z"), local: false, readAtPost: read0 };
+    expect(pendingToShow(mergeFeed(changes, null, parseNotes([], "r1", 0)!).items, [mine], read0)).toEqual([mine.note]);
+    // The read returns it, but the open history still holds it back: it stays.
+    const row = { id: "N9", on: { id: "r1" }, body: "Hello", at: "2026-11-15T12:00:00Z" };
+    const held = mergeFeed(changes, null, parseNotes([row], "r1", 0)!);
+    expect(held.items.some((it) => it.kind === "note")).toBe(false);
+    expect(pendingToShow(held.items, [mine], [row])).toEqual([mine.note]);
+    // Once the list shows it in its place (the id compared without case), the posted copy goes.
+    const done = mergeFeed(parseHistory({ history: [CHANGE], next: null }, [])!, null, parseNotes([row], "r1", 0)!);
+    expect(pendingToShow(done.items, [mine], [row])).toEqual([]);
+  });
+  it("keeps a posted comment while the comments have a later page", () => {
     const rows = Array.from({ length: 20 }, (_, i) => ({ id: `n${i}`, on: { id: "r1" }, body: `c${i}`, at: `2026-11-15T10:${String(i).padStart(2, "0")}:00Z` }));
     const feed = mergeFeed(null, null, parseNotes(rows, "r1", 0, 25)!);
     expect(feed.more).toBe("notes");
-    const mine = postedNote({ record: { id: "n24", data: { body: "Last", at: "2026-11-15T11:00:00Z" } } }, "Last", "posted:b", "x");
-    expect(pendingToShow(feed.items, [mine])).toEqual([mine]);
-    expect(pendingToShow(feed.items, [{ ...mine, id: "N3" }])).toEqual([]);
+    const mine = { note: postedNote({ record: { id: "n24", data: { body: "Last" } } }, "Last", "posted:b", "x"), local: false, readAtPost: rows };
+    expect(pendingToShow(feed.items, [mine], rows)).toEqual([mine.note]);
+  });
+  it("keeps a comment with no record id until the first read after the post, and never matches its text", () => {
+    const before = [] as unknown[];
+    const note = postedNote({}, "c3", "posted:a", "2026-11-15T12:00:00Z");
+    expect(note).toMatchObject({ id: "posted:a", author: POSTED_AUTHOR, body: "c3" });
+    expect(postOutcome({ ok: true, data: {} }, "c3", "c3", "posted:a", "now").local).toBe(true);
+    const mine = { note, local: true, readAtPost: before };
+    // A shown comment with the same text does not drop it: only a new read does.
+    const same = mergeFeed(null, null, parseNotes([{ id: "n3", on: { id: "r1" }, body: "c3", at: "2026-11-15T10:00:00Z" }], "r1", 0)!);
+    expect(pendingToShow(same.items, [mine], before)).toEqual([note]);
+    expect(pendingToShow(same.items, [mine], [])).toEqual([]);
   });
 });
