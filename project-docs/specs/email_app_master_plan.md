@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-05, IMAP imports by date (task 5225, §10.4.18).** Built on branch `imap-mt-34faf4e6`, not merged. No flag and no migration. Before it, an IMAP mailbox read the newest 100 INBOX mails only, and no control loaded older mail.
+> **Dated 2026-12-05, IMAP imports by date (task 5225, §10.4.18).** Built on branch `imap-mt-34faf4e6`, not merged. No flag and no migration. Before it, an IMAP mailbox read the newest 100 INBOX mails only, and no control loaded older mail. The import now reads INBOX, Sent and Drafts.
 
 > **Dated 2026-12-01, a click in Notes sends once, and only to an attendee (task 4778, §12.3.13.7 item 1).** Built on branch `fix-4778-notes-rls` (PR 3344), not merged. No flag and no migration. The owner answered on 2026-12-01 (2e1a8c31): "Fix the two send risks before 3344 merges." A dispatch claims the item before the send, so two tabs, a retry or approve-all send one mail. A member's click sends only to an attendee of the meeting or to the owner. Any other address gets a draft.
 
@@ -6873,8 +6873,9 @@ A fifth defect was in the recurring sweep. It sent a bare set `n:*` to `UID SEAR
 **The import.** `IMAPProvider.import_batches` owns it.
 
 - The floor is `import_window.sync_floor`. So the ceiling of 180 days binds (D-EM-10).
+- It reads INBOX, Sent and Drafts. The range, the ceiling, the storage limit and the resume point bind all three.
 - `UID SEARCH SINCE` gives the UIDs. `SINCE` compares days, so the search takes one day of margin. The exact test uses the internal date.
-- One `FETCH` of `INTERNALDATE` orders the UIDs by date. A client can move old mail into INBOX, so a UID order is not a date order.
+- A `FETCH` of `INTERNALDATE` orders the mails of the three folders by date. A client can move old mail into a folder, so a UID order is not a date order.
 - It reads the mails newest first, in batches. So the resume point `import_reached_at` is true.
 - It gives an estimate, so the progress bar shows a share.
 - It pauses after 500 mails in a cycle (`IMPORT_CYCLE_MAILS`), so new mail lands between the shares.
@@ -6898,16 +6899,20 @@ A fifth defect was in the recurring sweep. It sent a bare set `n:*` to `UID SEAR
 - It writes the new `import_since` and starts the first import again, with progress. An upsert makes a mail that it reads again harmless. A mailbox from before EM-T6 also closes its guided setup, which it never saw.
 - A new IMAP mailbox with a range now shows the guided setup, as Gmail and Outlook do.
 
-**The Sent folder (decision of the build).** The import and the sweep read INBOX only. Gmail and Outlook import Sent, and IMAP does not yet. The reasons are these.
+**Sent and Drafts (decision, 2026-12-05).** The IMAP import reads INBOX, Sent and Drafts, as the Gmail and Outlook imports read them. A scope addition to task 5225 replaced the first decision of the build, which was INBOX only.
 
-1. The IMAP cursor holds one UIDVALIDITY and one UID. A current copy of Sent needs a second cursor.
-2. A one-time import of Sent goes stale at once, and a stale Sent folder misleads the member.
-3. The IMAP trash moves INBOX rows only (task 4025), so a member could not trash an imported Sent row.
-
-The member loads Sent on demand with "Load older" in the Sent folder. A later slice can add the Sent sync with its own cursor.
+- The `\Sent` and `\Drafts` flags of RFC 6154 find each folder. A server with no flag gives it by a known name (`IMPORT_FOLDERS`).
+- A mail outside INBOX has the id `<mailbox>:<uid>` (task 4100). "Load older" gives the same id, so the two make one row.
+- A Sent or Drafts mail that a client flagged `\Deleted` stays out.
+- A folder that the server will not open is skipped, with a warning. INBOX still imports.
+- The recurring sweep stays on INBOX. Its cursor holds one UIDVALIDITY and one UID, so Sent and Drafts need their own cursors.
 
 **Known limits.**
 
+- After the import, new Sent mail and draft changes from another mail app do not arrive, because the sweep reads INBOX only. "Load older" or "Import older mail" reads them again. A later slice must add the sweep of both.
+- A draft that Metorite saves on IMAP has the local id `draft-<folder>`. An import also reads the server copy, so the Drafts list can show one draft twice.
+- A send of an imported IMAP draft uses the fallback send. That send takes no files of the draft, and the server copy stays. This path is older, and this task makes more drafts reach it.
+- A Sent row that "Load older" stored before task 4100 has a bare id, so the import can add that mail a second time.
 - IMAP names a row by its UID. After a change of UIDVALIDITY, a new UID can equal an old one, and the upsert then writes over that row. This is older than this task.
 - The new window choices of §14.4.5 (EM-S6) are not built. This task keeps the choices of 0 to 6 months.
 - After "Load older", the list can skip some stored mail when its last page was part full. A reload shows it. This is older than this task, in `emailStore.backfillOlder`, and it affects each provider.
