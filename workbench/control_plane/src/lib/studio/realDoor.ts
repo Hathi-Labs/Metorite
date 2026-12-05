@@ -14,8 +14,8 @@
  *
  * 1. The client guard: `door.read` accepts only `object:<name>.list`,
  *    `object:<name>.get`, `object:<name>.aggregate` (STU-D4b), `object:<name>.tree`
- *    (STU-D18-2b) and `object:<name>.history` (STU-C4b), and refuses every
- *    other source with no network call. It
+ *    (STU-D18-2b), `object:<name>.history` (STU-C4b) and `object:<name>.runs` (STU-D22c-2), and
+ *    refuses every other source with no network call. It
  *    holds for the manifest that the page read at open. The door maps a verb to the
  *    action id of that manifest. A later draft can re-point an id at a write, and the
  *    page does not know until it reads the package again.
@@ -30,6 +30,8 @@
  * 4. The history body (STU-C4b): the door takes only `id`, `after` and `limit`, and refuses a
  *    `read` marker. So the body holds `id` and ALWAYS a `limit` (`historyBody`). A delete takes
  *    exactly `{id}`, an update `{id, data}`, so a re-pointed id still cannot match a write.
+ * 5. The runs body (STU-D22c-2): the same rule as the history, with `RUNS_KEYS` (`runsBody`). The
+ *    body holds `id` and ALWAYS a `limit`, so it is never the `{id}` of a delete.
  *
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
@@ -48,7 +50,7 @@ import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 
 /** The one shape of a source that a read may name. */
-const READ_SOURCE = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history)$/;
+const READ_SOURCE = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history|runs)$/;
 /**
  * The keys of an aggregate body: the C2b input schema (`AGGREGATE_INPUT_KEYS` of
  * `gateway/routes/studio/invoke.py`). `realDoor.test.ts` holds the two equal.
@@ -216,6 +218,22 @@ export function historyBody(args: Record<string, unknown> | undefined): Record<s
   const out: Record<string, unknown> = {};
   for (const k of HISTORY_KEYS) if (args && args[k] !== undefined && args[k] !== null) out[k] = args[k];
   if (typeof out.limit !== "number") out.limit = HISTORY_LIMIT;
+  return out;
+}
+
+/** The keys of a runs body: the D22c-1 input (`RUNS_INPUT_KEYS` of `invoke.py`). `after` is a run id. */
+export const RUNS_KEYS = ["id", "after", "limit"] as const;
+/** The page size of a runs read. The door allows 1 to 50. */
+export const RUNS_LIMIT = 20;
+
+/**
+ * The body of a runs read: `id`, `after` when a cursor is given, and ALWAYS a `limit`, so the body
+ * is never the `{id}` of a delete (see the file header, guard 5).
+ */
+export function runsBody(args: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of RUNS_KEYS) if (args && args[k] !== undefined && args[k] !== null) out[k] = args[k];
+  if (typeof out.limit !== "number") out.limit = RUNS_LIMIT;
   return out;
 }
 
@@ -411,11 +429,13 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       const isAggregate = source.action.endsWith(".aggregate");
       const isTree = source.action.endsWith(".tree");
       const isHistory = source.action.endsWith(".history");
+      const isRuns = source.action.endsWith(".runs");
       // A tree body holds `root_id`, `depth` and `limit` only, as the aggregate body holds its keys.
       const out = await post(id, isGet ? { ...(source.args ?? {}), read: true }
         : isAggregate ? aggregateBody(source.args)
           : isTree ? treeBody(source.args)
-            : isHistory ? historyBody(source.args) : (source.args ?? {}));
+            : isHistory ? historyBody(source.args)
+              : isRuns ? runsBody(source.args) : (source.args ?? {}));
       if (out.status < 200 || out.status >= 300) {
         const failed = mapAnswer(out.status, out.body, out.wait);
         throw new DoorReadError(failed.message ?? ACTION_FAILED, out.status);
@@ -439,6 +459,11 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       // A history answers ONE row, `{history, next}`, as `parseHistory` reads it.
       if (isHistory) {
         if (!isObject(out.body) || !Array.isArray(out.body.history)) throw new DoorReadError(ACTION_FAILED, 502);
+        return [out.body];
+      }
+      // The runs answer ONE row, `{runs, next}`, as `parseRuns` reads it.
+      if (isRuns) {
+        if (!isObject(out.body) || !Array.isArray(out.body.runs)) throw new DoorReadError(ACTION_FAILED, 502);
         return [out.body];
       }
       const rows = flattenRecords(out.body);
