@@ -3580,6 +3580,7 @@ They keep their own gates.
 - **Fence.** `lib/agentGraph.test.ts`, `lib/agentScale.test.ts`, `lib/agentMapPrefs.test.ts`, `components/AgentLenses.test.ts` and `components/AgentMapNodes.test.ts`.
 - **Risk.** STANDARD UI on a live screen. **Gate.** AGENT-SAFE. D145 owner preview before the merge. `AGENT_LENSES_ORGS` is on for one org, so the next release shows it there. **Depends on.** AMR-1, AMR-3, AMR-4.
 - **Built, 2026-11-27,** on branch `amr5-mt-e85b25cc-one-agents-map`.
+- **AMR-5d (task 4651), 2026-12-05: fenced, no code change.** The screen checks of AMR-20d and AMR-5c found three faults. A count button covered the foot text. A sub-agent line crossed a lane card, and a baton crossed sub-agent rows. AMR-22 and AMR-23 repaired all three before this slice. A browser check of main found none, at 1440 and at compact density, with "Group by machine" on and off. The fence now holds an open head. `lib/agentActiveMap.test.ts` routes two open heads, and `components/AgentMapNodes.test.ts` pins the foot of the two stress heads.
 
 #### AMR-5b · The orchestrator outside the project
 
