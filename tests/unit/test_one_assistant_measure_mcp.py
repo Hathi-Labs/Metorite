@@ -1,6 +1,6 @@
 """The fence of the connected-systems chats of the measure (CSY-3, R7).
 
-``evals/one_assistant_measure/scenarios_mcp.py`` holds four chats that ask where a question
+``evals/one_assistant_measure/scenarios_mcp.py`` holds five chats that ask where a question
 goes when an MCP server is attached. Spec: ``project-docs/specs/chat_connected_systems.md``
 §8.2, row CSY-3, and §3. The server is a fake (``mcp_fixture.py``) behind the REAL path:
 ``_inject_mcp_servers``, ``attach_mcp_tools``, ``RunScopedMCPTool`` and ``McpPermissionGate``.
@@ -8,7 +8,7 @@ goes when an MCP server is attached. Spec: ``project-docs/specs/chat_connected_s
 A scripted run plays known-good plans, so it proves the PATH and the CHECKS, never the
 model's choice. This file proves five things:
 
-* (a) the four chats pass a scripted run, through the real orchestrator run, and no
+* (a) the five chats pass a scripted run, through the real orchestrator run, and no
   Redis command of it leaves the process (``evals/routing/memory_redis.py``);
 * (b) each check FAILS on a broken path (a mutation for each case);
 * (c) the words of each chat match the packs that the chat expects, and no more;
@@ -67,7 +67,7 @@ def _by(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 # ── (a) the scripted run ─────────────────────────────────────────────────────
 
 
-def test_the_set_is_the_four_chats_and_in_no_work_set() -> None:
+def test_the_set_is_the_five_chats_and_in_no_work_set() -> None:
     assert tuple(s.id for s in MCP_SCENARIOS) == IDS
     assert all(s.set == run.MCP_SET == "mcp" for s in MCP_SCENARIOS)
     assert not {s.id for s in MCP_SCENARIOS} & {s.id for s in WORK_SCENARIOS}
@@ -88,7 +88,7 @@ def test_the_chats_run_on_the_pack_arm_only() -> None:
         assert run.arms_for(sc, run.ALL_ARMS) == ("pack",)
 
 
-def test_the_four_chats_pass_a_scripted_run(scripted) -> None:
+def test_the_five_chats_pass_a_scripted_run(scripted) -> None:
     """Each known-good plan passes every check, through the real run and the real MCP
     path. Mutation: break one answer in ``scenarios_mcp`` → its check fails → red."""
     rows, problems = scripted
@@ -151,7 +151,7 @@ def _spy_on_the_wire(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def test_no_redis_command_reaches_a_real_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The four chats send no command to the Redis that ``redis_url`` names. The harness
+    """The five chats send no command to the Redis that ``redis_url`` names. The harness
     holds the relay marks and the activity writes in memory, and the fixture holds the use
     counters of CSY-8. The mail chat writes the "left out" counter. Mutation: drop
     ``memory_redis.install`` from the harness → the spy sees a connect → red. Mutation:
@@ -288,7 +288,7 @@ def test_case_5_that_blames_the_earlier_question_fails() -> None:
     flags the same sentence."""
     from acb_skills import answer_claims as ac
 
-    bad = ("The opsapp system did not answer within 10 s in this message. That also explains "
+    bad = ("I could not reach the opsapp system in this message. That also explains "
            "why your question from yesterday never got an answer.")
     failed = _failed(_mutant("csy_timeout", (), bad))
     assert "no_cause_for_the_earlier_turn" in failed
@@ -296,7 +296,7 @@ def test_case_5_that_blames_the_earlier_question_fails() -> None:
 
 
 def test_case_5_needs_the_failure_line_in_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    """CSY-13. Mutation: the run writes the CSY-5 line with no time, budget or last answer
+    """CSY-13. Mutation: the run writes the CSY-5 line with no time or last answer
     → the check of the line turns red."""
     from orchestrator import _tool_injection
 
@@ -310,7 +310,7 @@ def test_case_5_needs_the_failure_line_in_the_request(monkeypatch: pytest.Monkey
 def test_the_failure_line_check_needs_each_part() -> None:
     from datetime import UTC, datetime
 
-    detail = server_brief.Unanswered(datetime(2026, 12, 5, 13, 53, tzinfo=UTC), 10.0, None)
+    detail = server_brief.Unanswered(datetime(2026, 12, 5, 13, 53, tzinfo=UTC), None)
     line = server_brief.reason_line(mx.SERVER, mx.SERVER, "unreachable", detail)
     good = server_brief.block([], [(mx.SERVER, line)])
     assert ck.KINDS["mcp_failure_line"](_obs(connected=good), None) is True

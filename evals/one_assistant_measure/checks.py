@@ -1484,14 +1484,14 @@ def _connected_block(obs: Observation, _arg: Any) -> bool:
 
 
 def _mcp_failure_line(obs: Observation, _arg: Any) -> bool:
-    """CSY-13 (§3.6). The request told the model WHEN the server failed and within what
-    budget, what it knows of the last answer, and that the failure is about this message."""
+    """CSY-13 (§3.6). The request told the model WHEN the server failed, what it knows of
+    the last answer, and that the failure is about this message."""
     from acb_skills.server_brief import ANSWER_UNKNOWN, NO_ANSWER_KNOWN, THIS_TURN_RULE
 
     from evals.one_assistant_measure.mcp_fixture import SERVER
 
     last = ("It last answered at ", NO_ANSWER_KNOWN.split("{")[0], ANSWER_UNKNOWN)
-    return bool(re.search(rf"\({SERVER}\): This system did not answer within [0-9.]+ s at "
+    return bool(re.search(rf"\({SERVER}\): \w+ could not reach this system at "
                           r"\d\d:\d\d UTC, in this message\. ", obs.connected)) \
         and any(part in obs.connected for part in last) and THIS_TURN_RULE in obs.connected
 

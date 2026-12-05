@@ -2,9 +2,10 @@
 
 Spec: ``project-docs/specs/chat_connected_systems.md`` §3.6 and §8.2 row CSY-13.
 
-1. The ``unreachable`` line names the time of THIS failure (HH:MM UTC), the
-   connect budget (``_maf_mcp.CONNECT_BUDGET_S``) and the last answer of the
-   CSY-8 counter. With no answer on record, it says so. It guesses nothing.
+1. The ``unreachable`` line names the time of THIS failure (HH:MM UTC) and the
+   last answer of the CSY-8 counter. With no answer on record, it says so. The
+   reason holds no kind of fault, so the line never says "timed out" and names
+   no time budget: a refused connection gives the same words as a timeout.
 2. The line carries the rule of this message: no cause for an earlier turn.
 3. The flag off: ``_mcp_reasons`` gives nothing, and the line with no detail is
    the byte-identical CSY-5 line.
@@ -35,10 +36,10 @@ def _line(detail: sb.Unanswered | None) -> str:
     return sb.reason_line("Shaurrya App", "shaurrya-app", "unreachable", detail)
 
 
-def test_the_line_names_the_time_the_budget_and_the_last_answer_today() -> None:
+def test_the_line_names_the_time_and_the_last_answer_today() -> None:
     last = datetime(2026, 12, 5, 13, 30, 5, tzinfo=UTC)
-    assert _line(sb.Unanswered(FAILED, 10.0, last)) == (
-        "- Shaurrya App (shaurrya-app): This system did not answer within 10 s at 13:53 UTC, "
+    assert _line(sb.Unanswered(FAILED, last)) == (
+        "- Shaurrya App (shaurrya-app): Metorite could not reach this system at 13:53 UTC, "
         "in this message. It last answered at 13:30 UTC. Say so, and do not guess its data. "
         "This failure is about this message only. Do not give it as the cause of an earlier "
         "message unless a tool result here shows that.")
@@ -46,29 +47,29 @@ def test_the_line_names_the_time_the_budget_and_the_last_answer_today() -> None:
 
 def test_a_last_answer_of_another_day_names_the_day() -> None:
     last = datetime(2026, 12, 4, 9, 7, tzinfo=UTC)
-    assert "It last answered at 09:07 UTC on 2026-12-04." in _line(sb.Unanswered(FAILED, 10.0, last))
+    assert "It last answered at 09:07 UTC on 2026-12-04." in _line(sb.Unanswered(FAILED, last))
 
 
 def test_no_answer_on_record_says_so_and_guesses_nothing() -> None:
-    text = _line(sb.Unanswered(FAILED, 10.0, None))
+    text = _line(sb.Unanswered(FAILED, None))
     assert "Metorite has no record that it answered in the last 7 days." in text
     assert "last answered at" not in text
 
 
 def test_a_counter_that_cannot_be_read_says_so() -> None:
-    text = _line(sb.Unanswered(FAILED, 10.0, None, known=False))
+    text = _line(sb.Unanswered(FAILED, None, known=False))
     assert "Metorite cannot read when it last answered." in text
     assert "no record" not in text and "last answered at" not in text
 
 
 def test_the_rule_of_this_message_is_in_the_line() -> None:
-    assert sb.THIS_TURN_RULE in _line(sb.Unanswered(FAILED, 10.0, None))
+    assert sb.THIS_TURN_RULE in _line(sb.Unanswered(FAILED, None))
 
 
 def test_with_no_detail_the_line_is_the_csy5_line() -> None:
     assert _line(None) == CSY5_LINE
     # The other reasons never take the detail.
-    detail = sb.Unanswered(FAILED, 10.0, None)
+    detail = sb.Unanswered(FAILED, None)
     assert sb.reason_line("S", "s", "reconnect", detail) == sb.reason_line("S", "s", "reconnect")
 
 
@@ -114,16 +115,39 @@ async def test_the_run_reads_the_last_answer_from_the_counter(monkeypatch) -> No
     counter = _Counter({"cc:org-a:mcp-use-last:shaurrya-app": str(last)})
     _install(monkeypatch, counter)
     text = await _note({"shaurrya-app": "unreachable"})
-    budget = f"{_maf_mcp.CONNECT_BUDGET_S:g}"
-    assert f"did not answer within {budget} s at " in text
+    assert "Metorite could not reach this system at " in text
     assert "It last answered at 09:07 UTC on 2026-12-04." in text
     assert counter.reads == 1
 
 
-async def test_the_budget_is_the_connect_constant(monkeypatch) -> None:
+@pytest.mark.parametrize("fault", [
+    TimeoutError(),
+    ConnectionRefusedError(),
+    OSError("Name or service not known"),
+])
+async def test_each_kind_of_connect_fault_gives_the_neutral_words(monkeypatch, fault) -> None:
+    """A timeout, a refused connection and a DNS fault all reach the line as the one
+    reason ``unreachable``, through the REAL ``_note_unreachable``. So no line may
+    claim a timeout or a time budget. Mutation: put "within 10 s" back → red."""
+    failures: dict[str, str] = {}
+    _maf_mcp._note_unreachable("shaurrya-app", "x.example", fault, [], failures)
+    assert failures == {"shaurrya-app": "unreachable"}
     _install(monkeypatch, _Counter())
-    monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", 7.5)
-    assert "did not answer within 7.5 s at " in await _note({"shaurrya-app": "unreachable"})
+    text = await _note(failures)
+    assert "Metorite could not reach this system at " in text
+    assert "within" not in text and "timed out" not in text
+    assert f"{_maf_mcp.CONNECT_BUDGET_S:g} s" not in text
+
+
+async def test_an_outbound_refusal_gives_the_neutral_words(monkeypatch) -> None:
+    from gateway import outbound_guard
+
+    failures: dict[str, str] = {}
+    _maf_mcp._note_unreachable("shaurrya-app", "x.example",
+                               outbound_guard.OutboundRefused("x.example", "blocked"), [], failures)
+    _install(monkeypatch, _Counter())
+    text = await _note(failures)
+    assert "Metorite could not reach this system at " in text and "within" not in text
 
 
 async def test_no_call_in_the_counter_says_no_record(monkeypatch) -> None:

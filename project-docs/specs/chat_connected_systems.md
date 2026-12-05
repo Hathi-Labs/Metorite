@@ -553,18 +553,21 @@ header and refreshes no token. The `unreachable` and `reconnect` reasons need
 Today it returns the names of the servers that attached, and nothing more.
 
 **CSY-13 (task 5299): the `unreachable` line says when and what.** The run
-adds the time of this failure, the connect budget and the last answer. An
-example:
+adds the time of this failure and the last answer. An example:
 
-> Shaurrya App (shaurrya-app): This system did not answer within 10 s at
+> Shaurrya App (shaurrya-app): Metorite could not reach this system at
 > 08:23 UTC, in this message. It last answered at 13:30 UTC on 2026-12-04.
 > Say so, and do not guess its data. This failure is about this message
 > only. Do not give it as the cause of an earlier message unless a tool
 > result here shows that.
 
-The budget is `_maf_mcp.CONNECT_BUDGET_S`. The last answer is the last chat
-call of the CSY-8 counter, read through `mcp_use.read_use`. A chat call needs
-a connect that worked in its run. With no call in the 7 days of the counter,
+The reason `unreachable` holds no kind of fault. A timeout, a refused
+connection, a DNS fault and an outbound refusal all give it. So the line says
+"could not reach", and it names no time budget.
+
+The last answer is the last
+chat call of the CSY-8 counter, read through `mcp_use.read_use`. A chat call
+needs a connect that worked in its run. With no call in the 7 days of the counter,
 the line says "Metorite has no record that it answered in the last 7 days."
 When the read fails, it says "Metorite cannot read when it last answered."
 The shadow rule `earlier_turn_cause` (`answer_claims.py`) counts each answer
@@ -685,7 +688,7 @@ model, so they ship with no flag.
 | **CSY-7** | 3407 | 3 | The description half is BUILT, 2026-11-16. `words` is held by D-CSY-4. `PATCH /integrations/mcp/{name}` takes `description` and `words`. The Add form's hint (§3.7) | An admin with `integrations:manage` edits both. A member without it gets 403. Org B cannot touch org A's row | `test_integrations_connections.py`, `test_integrations_connections_r8.py`, extended | STANDARD · AGENT-SAFE | none |
 | **CSY-8** | 3408 | 3 | The daily use counter (§3.7), and its read for the panel | Each call adds one to its org and server. A key holds the tenant prefix. The read gives 7 days | `test_mcp_use_counter.py`, new | STANDARD · AGENT-SAFE | CSY-2 · **BUILT 2026-11-20.** Keys: `mcp-use:<server>:<date>`, `mcp-use-last:<server>`, `mcp-left-out:<server>:<reason>:<date>`. Read: `GET /integrations/mcp/{name}/use` |
 | **CSY-9** | 3409 | 3 | The panel: what the chat reads, chat use, the left-out turns, the read-only nudge | Visual review in light and dark, compact density, a changed accent, and phone width. The nudge shows only for a destructive tool with no switch on | Vitest for `ConnectionSheet.tsx`, extended | STANDARD UI · the owner sees the captures before the merge | CSY-7, CSY-8 |
-| **CSY-13** | 5299 | 2 | BUILT dark, 2026-12-05. The `unreachable` line of §3.6 names the time, the budget and the last answer. The shadow rule `earlier_turn_cause` | The line names the time, the budget and the last answer, or says that none is on record. The flag off gives the CSY-5 bytes. The scripted case `csy_timeout` names the timeout and gives no cause for the earlier question | `test_mcp_failure_line.py`, new. `test_answer_claims_earlier_cause.py`, new. `test_one_assistant_measure_mcp.py` and `test_answer_claims.py`, extended | STANDARD · AGENT-SAFE dark | CSY-5, CSY-8 |
+| **CSY-13** | 5299 | 2 | BUILT dark, 2026-12-05. The `unreachable` line of §3.6 names the time and the last answer. The shadow rule `earlier_turn_cause` | The line names the time and the last answer, or says that none is on record. It claims no timeout. The flag off gives the CSY-5 bytes. The scripted case `csy_timeout` names the failure and gives no cause for the earlier question | `test_mcp_failure_line.py`, new. `test_answer_claims_earlier_cause.py`, new. `test_one_assistant_measure_mcp.py` and `test_answer_claims.py`, extended | STANDARD · AGENT-SAFE dark | CSY-5, CSY-8 |
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
 
 **The order.** CSY-R0 first, because it needs no code. Then CSY-2 and CSY-1
