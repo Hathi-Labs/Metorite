@@ -62,13 +62,41 @@ STATE_PURPOSE = "api.zoho_books.connect"
 #: object (``eyJ``), so a CRM state never starts with this mark.
 STATE_MARK = "zb."
 
-#: The Books read scopes (§2.10). ``settings`` reads the organizations, and
-#: ``invoices`` reads the invoices of the template. To confirm by the first
-#: real consent (an owner act).
+#: The Books read scopes (§2.10): the READ scope of each of the 15 modules
+#: that Zoho's OAuth page lists (https://www.zoho.com/books/api/v3/oauth/,
+#: read on 2026-12-05). ``settings`` reads the organizations. One consent
+#: asks for all of them, so a new read op of the template needs no second
+#: consent (API-10b, task 5217). Zoho refuses a whole consent for one unknown
+#: scope, so each name is copied from that page, and
+#: ``test_each_op_has_its_scope`` maps each op of the template to one of them.
+#: Reads only: a write scope waits for API-9 (D-API-4).
 ZOHO_BOOKS_SCOPES: tuple[str, ...] = (
     "ZohoBooks.settings.READ",
+    "ZohoBooks.contacts.READ",
     "ZohoBooks.invoices.READ",
+    "ZohoBooks.estimates.READ",
+    "ZohoBooks.salesorders.READ",
+    "ZohoBooks.customerpayments.READ",
+    "ZohoBooks.creditnotes.READ",
+    "ZohoBooks.debitnotes.READ",
+    "ZohoBooks.expenses.READ",
+    "ZohoBooks.bills.READ",
+    "ZohoBooks.purchaseorders.READ",
+    "ZohoBooks.vendorpayments.READ",
+    "ZohoBooks.banking.READ",
+    "ZohoBooks.accountants.READ",
+    "ZohoBooks.projects.READ",
 )
+
+#: The scope that each path of the Books v3 API needs: the first path
+#: segment after ``/books/v3/``. Zoho's API reference names the scope of each
+#: endpoint. ``test_each_op_has_its_scope`` holds each op of the template to
+#: this map, so a new op whose module has no entry fails the test.
+ZOHO_BOOKS_SCOPE_OF_MODULE: dict[str, str] = {
+    "organizations": "ZohoBooks.settings.READ",
+    "contacts": "ZohoBooks.contacts.READ",
+    "invoices": "ZohoBooks.invoices.READ",
+}
 
 #: The context read of the connect step.
 ORGANIZATIONS_PATH = "/books/v3/organizations"
@@ -525,6 +553,7 @@ __all__ = [
     "TEST_READ_ARGS",
     "TEST_READ_OP",
     "ZOHO_BOOKS_SCOPES",
+    "ZOHO_BOOKS_SCOPE_OF_MODULE",
     "ZOHO_ORG_ID",
     "ContextUnreadable",
     "PendingPick",
