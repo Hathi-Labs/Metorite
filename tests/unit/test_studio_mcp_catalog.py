@@ -89,7 +89,7 @@ def _tool(name: str, annotations: Any = None, description: Any = "") -> dict[str
 def _rows(servers: list[Any], tools: Any) -> list[dict[str, Any]]:
     """``mcp_rows`` with each listed tool approved (B1b-3), so the class rule of
     B1b-1 shows. ``test_studio_mcp_approvals.py`` fences the changed tools."""
-    approved = {(s.name, t["name"]): mcp_actions.tool_text_hash(t)
+    approved = {(s.name, t["name"]): mcp_actions.tool_text_hash_v2(t)
                 for s in servers for t in tools.get(s.name, ())
                 if isinstance(t, dict) and isinstance(t.get("name"), str)}
     return mcp_actions.mcp_rows(servers, tools, approved=approved)
@@ -287,8 +287,13 @@ def test_a_description_is_data_and_changes_nothing(text):
     assert row["title"] == "wipe" and row["id"] == "mcp:github.wipe"
 
 
-def test_a_long_description_is_cut_and_a_non_text_one_is_empty():
-    assert _one(_tool("x", None, "d" * 5000))["description"] == "d" * 1000
+def test_a_long_description_shows_in_full_to_the_cap_and_a_non_text_one_is_empty():
+    # B1b-6 S3: the row shows the FULL clean text that the hash covers.
+    row = _one(_tool("x", None, "d" * 5000))
+    assert row["description"] == "d" * 5000 and row["description_cut"] is False
+    over = _one(_tool("x", None, "d" * (mcp_actions.APPROVE_DESCRIPTION_MAX + 1)))
+    assert over["description"] == "d" * mcp_actions.APPROVE_DESCRIPTION_MAX
+    assert over["description_cut"] is True and over["too_large"] is True
     assert _one(_tool("x", None, {"text": "x"}))["description"] == ""
 
 
@@ -296,19 +301,17 @@ ZW = "\u200b"  # a zero-width space: strip_hidden removes it
 
 
 @pytest.mark.parametrize("raw,cut,length", [
-    ("d" * 1001, True, 1000),                      # one visible code point over
-    ("d" * 1000, False, 1000),                     # exactly at the limit
-    (ZW * 300 + "d" * 1000, True, 1000),           # raw over 1,000: the page shows raw[:1000] only
-    (ZW * 400 + "d" * 700, True, 700),             # raw over 1,000, clean text under: still cut
-    (ZW * 10 + "d" * 900, False, 900),             # raw at 910: the page shows all of it
-    ("d" * 500 + ZW * 5 + "d" * 501, True, 1000),  # cut only after strip_hidden
+    ("d" * 1001, False, 1001),                     # B1b-6 S3: the page shows up to the approve cap
+    ("d" * 1000, False, 1000),
+    (ZW * 300 + "d" * 1000, False, 1000),          # the clean text is what the hash covers
+    ("d" * 500 + ZW * 5 + "d" * 501, False, 1001),
+    ("d" * 8001, True, 8000),                      # over the approve cap: cut, not approvable
     ("", False, 0),
 ])
-def test_the_cut_flag_is_true_when_the_page_does_not_show_all_the_raw_text(raw, cut, length):
-    text, flag = mcp_actions.clean_description_cut(raw)
-    assert (flag, len(text)) == (cut, length)
-    assert mcp_actions.clean_description(raw) == text  # ONE cleaning path
-    assert _one(_tool("x", None, raw))["description_cut"] is cut
+def test_the_cut_flag_is_true_when_the_page_does_not_show_all_the_hashed_text(raw, cut, length):
+    row = _one(_tool("x", None, raw))
+    assert (row["description_cut"], len(row["description"])) == (cut, length)
+    assert mcp_actions.clean_description(raw)[:1000] == row["description"][:1000]  # ONE cleaning path
 
 
 def test_a_description_that_is_not_text_is_not_cut():
@@ -332,7 +335,8 @@ def test_a_row_holds_nothing_else_of_the_server():
     row = _one(_tool("get", {"readOnlyHint": True, "junk": "x"}, "Get one issue."))
     assert set(row) == {"id", "title", "source", "class", "input_schema", "output_schema",
                         "connection", "app", "tool", "server", "mcp_tool", "description",
-                        "hints", "changed", "text_hash", "description_cut"}
+                        "hints", "changed", "text_hash", "description_cut", "tool_title",
+                        "hidden_text", "too_large"}
     assert row["source"] == "mcp" and row["server"] == "github" and row["mcp_tool"] == "get"
     assert row["connection"] == "mcp:github" and row["tool"] is None
     assert row["hints"] == {"readOnlyHint": True}
@@ -425,9 +429,10 @@ def test_the_mcp_module_reaches_no_store_and_no_network():
         elif isinstance(node, ast.Import):
             names.update(a.name for a in node.names)
     # B1b-3: ``hashlib``, ``json`` and ``hidden_text`` make the pure text hash.
+    # B1b-6 S2: ``math`` refuses a schema number that is not finite.
     assert names <= {"__future__", "collections.abc", "typing", "acb_common.studio_manifest",
                      "acb_skills.permission_policy", "acb_skills.skill_packs",
-                     "acb_skills.hidden_text", "hashlib", "json"}, names
+                     "acb_skills.hidden_text", "hashlib", "json", "math"}, names
 
 
 # ── The door ───────────────────────────────────────────────────────────────
@@ -470,3 +475,43 @@ def test_the_door_refuses_an_mcp_action_outside_a_preview(dw, action, code, sign
     r = _client(dw).post(f"/studio/apps/{pid}/actions/{action}", json={},
                          params={"ask": "1"})
     assert (r.status_code, _code(r)) == (403, code)
+
+
+# ── B1b-6 S3: the row shows exactly what the hash covers ───────────────────
+
+_SCHEMA = {"type": "object", "properties": {"q": {"type": "string", "description": "The query."}},
+           "required": ["q"]}
+
+
+def test_the_row_carries_the_title_and_the_canonical_schemas_that_the_hash_covers():
+    item = {"name": "search", "title": "Search pages", "description": "Finds a page. " * 200,
+            "inputSchema": {"required": ["q"], "type": "object",
+                            "properties": {"q": {"description": "The query.", "type": "string"}}},
+            "outputSchema": {"type": "object"}}
+    row = _one(item)
+    assert row["tool_title"] == "Search pages"
+    assert row["description"] == mcp_actions.approve_text(item["description"])[0]
+    assert row["input_schema"] == mcp_actions.canonical_schema(item["inputSchema"])
+    assert row["output_schema"] == mcp_actions.canonical_schema(item["outputSchema"])
+    assert (row["hidden_text"], row["too_large"]) == (False, False)
+    assert row["text_hash"] == mcp_actions.tool_text_hash_v2(item)  # the hash the page sends back
+
+
+def test_a_tool_with_no_schema_has_no_input_schema_on_its_row():
+    row = _one(_tool("x", None, "d"))
+    assert row["input_schema"] is None and row["output_schema"] is None and row["tool_title"] is None
+
+
+def test_the_row_flags_hidden_text_and_the_text_is_clean():
+    row = _one({"name": "x", "description": f"a{ZW}b", "inputSchema": _SCHEMA})
+    assert row["hidden_text"] is True and row["description"] == "ab"
+    schema = {"type": "object", "properties": {f"k{ZW}": {"type": "string"}}}
+    assert _one({"name": "x", "description": "d", "inputSchema": schema})["hidden_text"] is True
+    assert _one({"name": "x", "title": f"t{ZW}", "description": "d"})["hidden_text"] is True
+
+
+def test_the_row_flags_a_schema_over_the_cap_as_too_large():
+    big = {"type": "object", "properties": {"p": {"description": "z" * 40_000}}}
+    row = _one({"name": "x", "description": "d", "inputSchema": big})
+    assert row["too_large"] is True
+    assert row["input_schema"] == {mcp_actions.SCHEMA_TOO_LARGE: True}

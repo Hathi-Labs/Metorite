@@ -28,7 +28,7 @@ So the row splits into five slices. Each slice is HIGH, dark and AGENT-SAFE on a
 |---|---|---|---|
 | CE-4a | 5044 | Approve with code (§19.10 rule 7). A holder of `studio:publish` approves a module version. Before that, only its author reaches it. A module still runs nowhere. Fence: `tests/unit/test_studio_code_approval_r8.py` | CE-3 (merged) |
 | CE-4b | 5045 | The catalog lists `module:<package>.<name>` for each module of an approved version, behind a new flag that is off. Nothing runs the row. R8 test | CE-4a |
-| CE-4c | 5046 | A run entry with no chat turn, beside `run_tool` and not a copy of it, with a fake broker. The run reads as the viewer (§19.10 rule 8). The writes are held. It also holds the injection guard below. Fence: `tests/unit/test_studio_module_action_r8.py` | CE-4b, a NOTE to gcp-sbx |
+| CE-4c | 5046 | A run entry with no chat turn, beside `run_tool` and not a copy of it, with a fake broker. The run reads as the viewer (§19.10 rule 8). The writes are held. It also holds the injection guard below. Fence: `tests/unit/test_studio_module_action_r8.py`. CE-4c-1 and CE-4c-2 are built, dark | CE-4b, a NOTE to gcp-sbx |
 | CE-4d | 5047 | The held writes of a module run from an app reach the member's card. An approval runs the approved rows as the member, and a decline writes nothing | CE-4c, the owner decision on the card |
 | CE-4e | 5048 | The demo on the dev stack. A button of a test app runs a module, and its writes wait on the card | CE-4d |
 
@@ -155,6 +155,8 @@ timeout 1800 uv run pytest -q -rs tests/unit/test_studio_catalog_r8.py tests/uni
 
 ### CE-4c-2, the run entry
 
+**Status.** 🔨 BUILT 2026-12-04, dark (task 5046). `run_module` and `ToolBuild.show_cards` are in `user_tool_build.py`, and `runnable_module_files` is in `packages_store.py`. No route calls it. Fence: `tests/unit/test_studio_module_action_r8.py`.
+
 1. **The entry.** `run_module(package_id, name, inputs)` sits beside `run_tool` in `user_tool_build.py`, and it is not a copy. It runs no `_chat_turn`. It reads the org, the member and the thread from `sb.read_tool_binding()`, as `start_run` does. It refuses when the binding org is not `current_tenant()` (R5). In CE-4c-2 only a test calls it. No route calls it, and `runnable` stays false until CE-4e.
 2. **The files.** A new `runnable_module_files(db, member, package_id, name)` in `packages_store.py` reuses the reach of CE-4b. `runnable_tool_files` does not change. The entry checks the hash of the whole version. Then it maps `modules/<name>/*` to the five root names and runs `_check_files`.
 3. **The viewer (§19.10 rule 8).** The capability is minted for the binding member, who is the viewer, never the author. Each read goes through the sandbox door as that member.
@@ -162,12 +164,18 @@ timeout 1800 uv run pytest -q -rs tests/unit/test_studio_catalog_r8.py tests/uni
 5. **The gate.** `STUDIO_MODULE_ACTIONS_ORGS` and `build_tool_open(org)`.
 6. **The fences.** The `_scan_engine` fence in `test_user_tool_build.py` also accepts `run_module` as a caller of `start_run`. Nothing changes in `sandbox_broker.py` or `sandbox_held.py`.
 
+7. **The meter (gcp-sbx, 2026-12-04 19:30 UTC).** gcp-sbx owns `user_tool_build.py`, and it gave its OK with three conditions:
+   - **(a) One lease, metered.** `run_module` takes its container only through `start_run`. So the lease is `step.lease(broker.acquire_tool())` inside `sandbox_meter.metered_step("run", ...)`. A refusal returns `MeterRefused.text`. The run row waits for the record and takes `credits=step.billed`. `run_module` adds no second call of `acquire_tool`, so `test_every_lease_call_is_inside_metered_step` in `test_sandbox_metering.py` holds as it is. `start_run` gets a keyword `show_cards: bool = True`, and passes it to `ToolBuild`.
+   - **(b) The member from the binding.** The member comes from the proven run binding only, never from an argument, or the meter refuses.
+   - **(c) No held write runs.** With `show_cards` false, no held write runs. It expires. A test proves it (see Done when).
+
 **Done when.** These tests pass with `FakeBroker` on a real database (R8), in the new `tests/unit/test_studio_module_action_r8.py`:
 
 - The viewer runs an approved module. The mint and the run row name the viewer, not the author.
 - With `show_cards` false, no watcher starts, and `watch_report` stays None.
 - A recorder patched over `sandbox_held.watch_held`, `sandbox_held._act` and `ask_tools.request_confirmation` gets zero calls. `FakeBroker` cannot record a decision, because the watcher decides a held row, not the broker.
 - The faked `mint` got a write scope, so the test is not empty. No row of the store changes.
+- The run goes through `start_run`: one `acquire_tool` inside `metered_step("run")`, and the run row takes `step.billed`. `run_module` takes no member argument.
 - The entry refuses with no install, with a version that is not approved, in another org and with the flag off.
 - A bad hash runs nothing.
 
@@ -176,7 +184,7 @@ The expiry of a held row at the batch deadline is the behaviour of `sandbox_batc
 **Verify (CE-4c-2).** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
 
 ```
-timeout 1800 uv run pytest -q -rs tests/unit/test_studio_module_action_r8.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_studio_module_actions_r8.py tests/unit/test_sandbox_broker_seam.py tests/unit/test_sandbox_held_card.py tests/unit/test_studio_catalog.py
+timeout 1800 uv run pytest -q -rs tests/unit/test_studio_module_action_r8.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_studio_module_actions_r8.py tests/unit/test_sandbox_broker_seam.py tests/unit/test_sandbox_held_card.py tests/unit/test_studio_catalog.py tests/unit/test_sandbox_metering.py
 python3 scripts/ai_studio_rows.py check
 ```
 

@@ -128,6 +128,37 @@ const EARLY = {
   ].join("\n"),
 };
 
+/**
+ * STU-L1c done-when 8: a screen that calls `cc.door.run` when it loads. The cell must draw
+ * the one card outside the frame, and no row may change before the click on Approve.
+ */
+const ASKER = {
+  "index.tsx": [
+    'import { useEffect, useState } from "react";',
+    'import { type StudioDataDoor } from "@cc/ui/blocks";',
+    "",
+    "export default function Asker({ door }: { door: StudioDataDoor }) {",
+    '  const [out, setOut] = useState("waiting");',
+    "  useEffect(() => {",
+    '    door.run("object:visit.create", { data: { site: "At load" } })',
+    '      .then((r) => setOut(r.ok ? "saved " + JSON.stringify(r.data) : "refused " + (r.message || "")));',
+    "  }, [door]);",
+    '  return <p data-asker={out} className="p-3">{out}</p>;',
+    "}",
+    "",
+  ].join("\n"),
+};
+
+/** The request id that the stubbed door answers, and the request that the stubbed route reads. */
+const ASK_RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+const ASK_REQUEST = {
+  request_id: ASK_RID, run_id: "run-1", state: "awaiting", decision: null, source: "studio", app: "studio",
+  subject: null, op: "add", class: "B", client_via: null,
+  card: { app_name: "Visits", title: "Add a visit", class_line: "This change writes a record." },
+  call: { method: "POST", body: { data: { site: "At load" } } },
+  expires_at: "2099-01-01T00:00:00Z", created_at: null, decided_at: null,
+};
+
 /** S1 and D5: `<!--<script>` in a string, a template, a u-flag regex and a comment, and three links. */
 const HOSTILE = {
   "index.tsx": [
@@ -160,6 +191,7 @@ import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "next-themes";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
+import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import { StudioStat } from "@/components/studio/StudioStat";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
 import { screenCompiler } from "@/lib/studio/screenCompile";
@@ -172,6 +204,19 @@ w.__stats = () => screenCompiler().stats();
 const base = makeSampleDoor(undefined, undefined, 20);
 const door = { ...base, read: (s) => { w.__reads += 1; return base.read(s); } };
 const navigate = (href) => { w.__nav.push(href); };
+// STU-L1c: a stubbed write door. The ask opens a card and writes nothing. Only a spend adds a row.
+w.__rows = 0;
+w.__asks = [];
+w.__spends = [];
+const writeDoor = {
+  ...door,
+  ask: async (action, args) => { w.__asks.push([action, args]); return { state: "awaiting", requestId: H.askRid, expiresAt: null }; },
+  spend: async (action, rid) => { w.__spends.push([action, rid]); w.__rows += 1; return { ok: true, data: { record: { id: "r-new" } }, status: 200 }; },
+};
+function Asker({ files }) {
+  const ask = useScreenAsk(writeDoor);
+  return h("div", null, h(CustomScreen, { screenId: "asker", files, door: writeDoor, onNavigate: navigate, onAsk: ask.onAsk }), ask.card);
+}
 const cell = (id, child) => h("section", { id, className: "rounded-xl border border-border bg-card p-3" }, h(ScreenCellBoundary, null, child));
 const stat = [sampleAggregate(SAMPLE_ROWS, { measures: [{ op: "count" }] })];
 
@@ -182,7 +227,9 @@ function Page() {
     cell("c-broken", h(CustomScreen, { screenId: "broken", files: H.broken, door, onNavigate: navigate, author: true })),
     cell("c-hostile", h(CustomScreen, { screenId: "hostile", files: H.hostile, door, onNavigate: navigate })),
     cell("c-app", h(StudioStat, { data: { label: "Visits", measure: 0 }, rows: stat })),
-    ...(H.extra || []).map(([id, files]) => cell("c-" + id, h(CustomScreen, { screenId: id, files, door, onNavigate: navigate }))),
+    ...(H.extra || []).map(([id, files]) => cell("c-" + id, id === "asker"
+      ? h(Asker, { files })
+      : h(CustomScreen, { screenId: id, files, door, onNavigate: navigate }))),
   );
 }
 
@@ -250,7 +297,7 @@ async function open(
   await page.route(`${ORIGIN}/**`, async (route) => {
     const u = new URL(route.request().url());
     if (u.pathname === "/") {
-      const data = JSON.stringify({ fixture: { "index.tsx": FIXTURE }, broken: BROKEN, hostile: HOSTILE, extra, mode, width }).replace(/</g, "\\u003c");
+      const data = JSON.stringify({ fixture: { "index.tsx": FIXTURE }, broken: BROKEN, hostile: HOSTILE, extra, mode, width, askRid: ASK_RID }).replace(/</g, "\\u003c");
       const html =
         `<!doctype html><html class="${mode === "light" ? "light" : ""}"><head><meta charset="utf-8">` +
         `<link rel="stylesheet" href="/host.css"><style>:root{color-scheme:${mode};\n${appTokenCss(THEME, mode, "  ", "classic")}\n}</style></head><body class="bg-background text-foreground"><div id="root"></div>` +
@@ -702,6 +749,58 @@ test("9: the Stat follows --cc-* in light mode, at compact density and under a c
   await fixture.evaluate(() => document.documentElement.style.setProperty("--ui-scale", "0.875"));
   const compact = await paint(fixture);
   expect(compact.statBg).toBe(compact.cc.card);
+});
+
+// STU-L1c done-when 8. Mutation: let `CodeScreenCell`'s handler spend at once (no card) -> the
+// row count is 1 before the click, and the case fails. Mutation: draw the card in the frame -> the
+// card is not in the parent, and the case fails.
+test("L1c 8: a screen that calls cc.door.run at load draws a card in the cell, and no row changes before Approve", async ({ page }) => {
+  const decided: string[] = [];
+  const reads: string[] = [];
+  const seen = await open(page, "dark", 1100, [["asker", ASKER]], async () => {
+    await page.route(`${ORIGIN}/api/agent-access/requests/**`, async (route) => {
+      const u = new URL(route.request().url());
+      if (u.pathname.endsWith("/decision")) {
+        const body = route.request().postDataJSON() as { decision: string };
+        decided.push(body.decision);
+        return route.fulfill({ status: 200, contentType: "application/json",
+          body: JSON.stringify({ state: body.decision === "approve" ? "approved" : "declined" }) });
+      }
+      reads.push(u.pathname);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(ASK_REQUEST) });
+    });
+  });
+  const cell = page.locator("#c-asker");
+  const card = cell.locator(`[data-app-request-card="${ASK_RID}"]`);
+  // A slow box compiles the screen late, so wait for its frame first.
+  await expect(cell.locator("iframe")).toHaveCount(1, { timeout: 60_000 });
+  const frame = await frameOf(page, "c-asker");
+  await expect(frame.locator("[data-asker]")).toBeVisible({ timeout: 60_000 });
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  // The card draws in the parent, under the frame, and the frame holds none.
+  expect(await frame.locator("[data-app-request-card]").count()).toBe(0);
+  await expect(frame.locator("[data-asker]")).toHaveAttribute("data-asker", "waiting");
+  const before = await page.evaluate(() => {
+    const w = window as unknown as { __rows: number; __asks: unknown[]; __spends: unknown[] };
+    return { rows: w.__rows, asks: w.__asks, spends: w.__spends };
+  });
+  expect(before).toEqual({ rows: 0, asks: [["object:visit.create", { data: { site: "At load" } }]], spends: [] });
+  expect(decided).toEqual([]);
+  expect(reads).toEqual([`/api/agent-access/requests/${ASK_RID}`]);
+  if (SHOTS) await cell.screenshot({ path: path.join(SHOTS, "l1c-card-dark.png") });
+  // A new card ignores a click for ARM_MS (400 ms), so the member sees it first.
+  await page.waitForTimeout(500);
+  await cell.locator("[data-app-request-approve]").click();
+  await expect(frame.locator("[data-asker]")).toHaveAttribute("data-asker", /^saved /, { timeout: 10_000 });
+  await expect(card).toHaveCount(0);
+  const after = await page.evaluate(() => {
+    const w = window as unknown as { __rows: number; __spends: unknown[] };
+    return { rows: w.__rows, spends: w.__spends };
+  });
+  expect(after).toEqual({ rows: 1, spends: [["object:visit.create", ASK_RID]] });
+  expect(decided).toEqual(["approve"]);
+  // The frame asked the network for nothing.
+  expect(seen.filter((r) => r.fromFrame)).toEqual([]);
 });
 
 test("captures for the visual review", async ({ page }) => {

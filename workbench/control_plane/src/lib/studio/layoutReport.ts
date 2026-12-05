@@ -170,6 +170,35 @@ export function buildViewportReport(root: LNode, m: Measure, emptyStates: EmptyP
   };
 }
 
+/** The mark of one view in the empty pass (LOOK-4b-3). The app frame sets it only in that pass. */
+export const VIEW_ATTR = "data-probe-view";
+/** The mark of the shared empty box (`components/EmptyState.tsx`). */
+export const EMPTY_ATTR = "data-empty-state";
+
+/** True when any element carries the view mark. A frame with none opened no view. */
+export function hasViewMark(root: LNode): boolean {
+  return [root, ...descendants(root)].some((n) => VIEW_ATTR in n.attrs);
+}
+
+/**
+ * The empty states of a page that the empty pass drew (LOOK-4b-3). Each marked view gives the
+ * first empty box inside it. A view that draws no empty box, such as a form, gives no row. A view
+ * id that the page draws twice gives one row.
+ */
+export function emptyProbes(root: LNode): EmptyProbe[] {
+  const out: EmptyProbe[] = [];
+  const seen = new Set<string>();
+  for (const v of [root, ...descendants(root)]) {
+    const id = v.attrs[VIEW_ATTR];
+    if (id === undefined || seen.has(id)) continue;
+    const box = descendants(v).find((n) => EMPTY_ATTR in n.attrs);
+    if (!box) continue;
+    seen.add(id);
+    out.push({ viewId: id, node: box });
+  }
+  return out;
+}
+
 export function buildLayoutReport(mobile: ViewportReport, desktop: ViewportReport): LayoutReport {
   return { mobile_390: mobile, desktop };
 }

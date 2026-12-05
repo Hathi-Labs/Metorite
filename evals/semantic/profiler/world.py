@@ -146,7 +146,7 @@ def _approvals(server: Server) -> dict[tuple[str, str], str]:
             item["description"] = _OLD_TEXT
         # A name that the grammar refuses is not in the cleaned list.
         for clean in mcp_tools.clean_tools([item]).tools:
-            out[(SERVER_NAME, tool.name)] = mcp_actions.tool_text_hash(clean)
+            out[(SERVER_NAME, tool.name)] = mcp_actions.tool_text_hash_v2(clean)
     return out
 
 
