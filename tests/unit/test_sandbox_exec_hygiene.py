@@ -959,8 +959,10 @@ async def test_docker_a_timeout_kills(real: dict[str, Any]) -> None:
 async def test_docker_output_is_capped(real: dict[str, Any]) -> None:
     handle = await _real_handle(real)
     # Lines of ten bytes. Task 5354: the cut drops the token-like run on each
-    # side of it, 4 characters of the head and 3 of the tail.
-    result = await real["broker"].exec(handle, "yes aaaaaaaaa | head -c 5000000", 60)
+    # side of it, 4 characters of the head and 3 of the tail. The exec runs
+    # with pipefail, and `yes` dies by SIGPIPE, so `|| true` keeps rc 0.
+    result = await real["broker"].exec(
+        handle, "(yes aaaaaaaaa || true) | head -c 5000000", 60)
     assert result.exit_code == 0
     assert result.output_bytes == 5_000_000 and result.truncated
     assert result.output.startswith("aaaaaaaaa\n" * 614 + "\n... [output cut")

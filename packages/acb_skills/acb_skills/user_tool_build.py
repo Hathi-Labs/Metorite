@@ -235,6 +235,10 @@ ROUND_FAULT = "smoke_round_fault"
 #: The round fails, and the next round refuses and ends the build. A run
 #: step reads it as ``run_revoke_failed`` (:func:`_as_run`).
 REVOKE_FAILED = "smoke_revoke_failed"
+#: Task 5354: the restore of ``pkg/`` after a smoke command failed, so
+#: ``pkg/`` may hold bytes that a command with the token wrote. The round
+#: fails, and the next round refuses and ends the build.
+RESTORE_FAILED = "smoke_restore_failed"
 # The fixed codes of a build row.
 NO_PASS = "build_no_pass"
 BUILD_BUDGET = "build_budget"
@@ -309,10 +313,26 @@ class BuildBudgetExceeded(RuntimeError):
     """The build has no time left. No command ran (decision 8)."""
 
 
-class SmokeRevokeFailed(RuntimeError):
+class BuildClosed(RuntimeError):
+    """An earlier round left the build unsafe (task 5354). No command ran,
+    and the build ends with :attr:`code`."""
+
+    code = REVOKE_FAILED
+
+
+class SmokeRevokeFailed(BuildClosed):
     """An earlier ``revoke_step`` of this build failed twice (task 5354), so
     a capability may still live. No command ran, and the build ends with
     :data:`REVOKE_FAILED`."""
+
+    code = REVOKE_FAILED
+
+
+class SmokeRestoreFailed(BuildClosed):
+    """The restore of ``pkg/`` after an earlier smoke command failed (task
+    5354). No command ran, and the build ends with :data:`RESTORE_FAILED`."""
+
+    code = RESTORE_FAILED
 
 
 @dataclass(frozen=True)
@@ -748,10 +768,20 @@ class ToolBuild:
     #: Task 5354: True when ``revoke_step`` failed twice. The next round
     #: refuses with :class:`SmokeRevokeFailed`, and the build ends.
     revoke_failed: bool = False
+    #: Task 5354: True when the restore of ``pkg/`` after a smoke failed. The
+    #: next round refuses with :class:`SmokeRestoreFailed`, and the session
+    #: file store refuses each read.
+    restore_failed: bool = False
 
     @property
     def tool_data(self) -> Path:
         return Path(self.handle.binding.tool_data)
+
+    def closed_class(self) -> str | None:
+        """The error class that closed this build (task 5354), or None."""
+        if self.revoke_failed:
+            return REVOKE_FAILED
+        return RESTORE_FAILED if self.restore_failed else None
 
     def remaining(self) -> float:
         """The seconds left of the whole build (decision 8)."""
@@ -778,6 +808,9 @@ class ToolBuild:
         if self.revoke_failed:
             raise SmokeRevokeFailed(
                 "A capability of an earlier round may still live, so no round runs.")
+        if self.restore_failed:
+            raise SmokeRestoreFailed(
+                "The package of an earlier round could not be put back, so no round runs.")
         if self.rounds >= MAX_ROUNDS:
             raise SmokeRoundsExhausted(f"A build has at most {MAX_ROUNDS} smoke rounds.")
         if self.remaining() <= 0:
@@ -1006,9 +1039,17 @@ class ToolBuild:
                 await asyncio.shield(self._revoke(minted))
             finally:
                 if snapshot is not None:
-                    await asyncio.shield(self._restore_pkg(snapshot))
+                    try:
+                        await asyncio.shield(self._restore_pkg(snapshot))
+                    except Exception as exc:
+                        # Fail closed: pkg/ may hold bytes of the command.
+                        _log.warning("user_tool_build.restore_failed",
+                                     error=type(exc).__name__)
+                        self.restore_failed = True
         if self.revoke_failed:
             return RoundResult(False, "failed", REVOKE_FAILED, getattr(ran, "exit_code", None))
+        if self.restore_failed:
+            return RoundResult(False, "failed", RESTORE_FAILED, getattr(ran, "exit_code", None))
         return await self._judge(package, ran, counts, faults)
 
     async def _pkg_snapshot(self) -> dict[str, bytes]:
@@ -1037,8 +1078,10 @@ class ToolBuild:
     async def _restore_pkg(self, snapshot: dict[str, bytes]) -> None:
         """Put ``pkg/`` back to *snapshot* after a smoke command (task 5354).
         Each changed file gets its old bytes, and each new name goes. A link
-        is never followed. The log line holds counts only, never a name or
-        content."""
+        is never followed. First the owner gets ``rwx`` on ``pkg/`` and each
+        dir below it, so a ``chmod 555`` of the command cannot stop the
+        restore. A fault goes up, and :meth:`_smoke` then fails closed. The
+        log line holds counts only, never a name or content."""
         from acb_skills import safe_open
 
         root = self.tool_data
@@ -1049,7 +1092,9 @@ class ToolBuild:
                 real_dir = stat.S_ISDIR(os.lstat(pkg).st_mode)
             except FileNotFoundError:
                 real_dir = False
-            if not real_dir:
+            if real_dir:
+                safe_open.make_tree_writable(root, PKG_DIR)
+            else:
                 safe_open.remove_tree(root, PKG_DIR)
                 safe_open.ensure_dir(root, PKG_DIR)
             added = 0
@@ -1540,8 +1585,8 @@ async def start_build(
                 yield build
                 if build.passed:
                     outcome, error_class = "succeeded", None
-                elif build.revoke_failed:
-                    outcome, error_class = "failed", REVOKE_FAILED
+                elif (closed_class := build.closed_class()) is not None:
+                    outcome, error_class = "failed", closed_class
                 elif build.timed_out or build.remaining() <= 0:
                     outcome, error_class = "timeout", BUILD_BUDGET
             except asyncio.CancelledError:
@@ -1553,8 +1598,8 @@ async def start_build(
             except SmokeRoundsExhausted:
                 outcome, error_class = "failed", ROUNDS_EXHAUSTED
                 raise
-            except SmokeRevokeFailed:
-                outcome, error_class = "failed", REVOKE_FAILED
+            except BuildClosed as closed:
+                outcome, error_class = "failed", closed.code
                 raise
             finally:
                 try:
@@ -2084,8 +2129,8 @@ async def _build_and_run(stack: contextlib.AsyncExitStack, build: ToolBuild, *, 
                     _log.warning("user_tool.package_changed", org=org, gap=gap)
                     error_class = PACKAGE_CHANGED
                 ran_ok = first.passed and error_class is None
-    except SmokeRevokeFailed:
-        return False, REVOKE_FAILED
+    except BuildClosed as closed:
+        return False, closed.code
     except (SmokeRoundsExhausted, BuildBudgetExceeded) as exc:
         return False, ROUNDS_EXHAUSTED if isinstance(exc, SmokeRoundsExhausted) else BUILD_BUDGET
     except asyncio.CancelledError:
@@ -2616,8 +2661,8 @@ async def _studio_session(stack: contextlib.AsyncExitStack, build: ToolBuild,
             error_class = next((r.error_class for r in reversed(build.results)
                                 if r.error_class), None)
             passed = build.passed and build.checked is not None
-    except SmokeRevokeFailed:
-        return False, REVOKE_FAILED
+    except BuildClosed as closed:
+        return False, closed.code
     except (SmokeRoundsExhausted, BuildBudgetExceeded) as exc:
         return False, ROUNDS_EXHAUSTED if isinstance(exc, SmokeRoundsExhausted) else BUILD_BUDGET
     except Exception as exc:
@@ -3253,6 +3298,10 @@ class PackageFileStore:
     async def read(self, path: str) -> str | None:
         from acb_skills import safe_open
 
+        if self._build.restore_failed:
+            # Task 5354: pkg/ may hold bytes of a command with the token.
+            raise ValueError("The package could not be put back after the smoke test, "
+                             "so no file of it is read.")
         rel = f"{PKG_DIR}/{self._name(path)}"
         async with self._held() as root:
             raw = await asyncio.to_thread(safe_open.read_bytes, root, rel,
@@ -3346,13 +3395,13 @@ async def _session_smoke(build: ToolBuild, done: asyncio.Event) -> str:
     A pass, the round cap or the budget ends the session."""
     try:
         result = await build.run_smoke()
-    except (SmokeRoundsExhausted, BuildBudgetExceeded, SmokeRevokeFailed) as exc:
+    except (SmokeRoundsExhausted, BuildBudgetExceeded, BuildClosed) as exc:
         done.set()
         return f"smoke_test refused: {exc} The build ends."
     if result.passed:
         done.set()
         return "smoke_test passed. The build is done. Stop now."
-    if build.rounds >= MAX_ROUNDS or build.revoke_failed:
+    if build.rounds >= MAX_ROUNDS or build.revoke_failed or build.restore_failed:
         done.set()
     return _session_reply(
         f"smoke_test failed: {result.error_class} (round {build.rounds} of {MAX_ROUNDS}).",
@@ -3571,6 +3620,7 @@ __all__ = [
     "Package",
     "PackageRefused",
     "RoundResult",
+    "SmokeRestoreFailed",
     "SmokeRevokeFailed",
     "SmokeRoundsExhausted",
     "ToolBuild",

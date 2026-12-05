@@ -866,6 +866,92 @@ async def test_smoke_write_to_pkg_is_restored(
     assert DOOR_TOKEN not in repr(logs.lines) and "x.txt" not in repr(logs.lines)
 
 
+@pytest.mark.parametrize("case", ["chmod", "symlink", "dir"])
+async def test_a_locked_or_swapped_pkg_is_restored(engine: Any, case: str, tmp_path: Path) -> None:
+    """Task 5354, the review cases. The smoke command makes ``pkg/`` and a new
+    sub dir read only (``chmod 555``), or swaps ``pkg/`` for a link to a dir
+    outside, or turns ``main.py`` into a dir. Each time the round passes and
+    ``pkg/`` holds the five files of the model again. No link is followed.
+
+    Mutation: drop ``make_tree_writable`` from the restore -> the chmod case
+    is red."""
+    import os
+
+    ute = engine.ute
+    passing(engine.broker)
+    plain = engine.broker.on_exec
+    pkg = engine.tool_data / "pkg"
+    original = package_files()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "main.py").write_text(DOOR_TOKEN, encoding="utf-8")
+
+    def run(command: str, env_file: Any) -> Any:
+        if command == ute.SMOKE_COMMAND:
+            if case == "chmod":
+                (pkg / "main.py").write_text(DOOR_TOKEN, encoding="utf-8")
+                (pkg / "sub").mkdir()
+                (pkg / "sub" / "leak.txt").write_text(DOOR_TOKEN, encoding="utf-8")
+                os.chmod(pkg / "sub", 0o555)
+                os.chmod(pkg, 0o555)
+            elif case == "symlink":
+                pkg.rename(engine.tool_data / "old-pkg")
+                pkg.symlink_to(outside, target_is_directory=True)
+            else:
+                (pkg / "main.py").unlink()
+                (pkg / "main.py").mkdir()
+                (pkg / "main.py" / "leak.txt").write_text(DOOR_TOKEN, encoding="utf-8")
+        return plain(command, env_file)
+
+    engine.broker.on_exec = run
+    async with ute.start_build({"crm:read"}) as build:
+        write_package(pkg, original)
+        result = await build.run_smoke()
+        main = await ute.PackageFileStore(build).read("main.py")
+    assert result.passed and not build.restore_failed, result
+    assert not pkg.is_symlink() and pkg.is_dir()
+    assert {p.name: p.read_bytes() for p in pkg.iterdir()} == original
+    assert main == original["main.py"].decode("utf-8")
+    assert (outside / "main.py").read_text(encoding="utf-8") == DOOR_TOKEN, "no link followed"
+
+
+async def test_a_failed_restore_ends_the_build(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 5354, fail closed. The restore of ``pkg/`` raises. The round fails
+    with ``smoke_restore_failed``, the file store refuses each read, the next
+    round refuses and runs nothing, and the build row ends with that class.
+
+    Mutations: let the restore fault go up as a round fault, or drop the
+    flag check of ``_run_smoke``, or drop the read refusal -> red."""
+    from acb_skills import safe_open
+
+    ute = engine.ute
+    passing(engine.broker)
+
+    def locked(root: Any, rel: str, **kw: Any) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(safe_open, "make_tree_writable", locked)
+    with pytest.raises(ute.SmokeRestoreFailed):
+        async with ute.start_build({"crm:read"}) as build:
+            write_package(engine.tool_data / "pkg", package_files())
+            first = await build.run_smoke()
+            assert (first.passed, first.error_class) == (False, ute.RESTORE_FAILED)
+            with pytest.raises(ValueError):
+                await ute.PackageFileStore(build).read("main.py")
+            execs = len(engine.broker.execs())
+            mints = len(engine.stores.mints)
+            try:
+                await build.run_smoke()
+            finally:
+                assert len(engine.broker.execs()) == execs, "no command ran"
+                assert len(engine.stores.mints) == mints, "no capability was minted"
+    assert build.rounds == 1 and not build.passed
+    rows = [(r["phase"], r["outcome"], r["error_class"]) for r in engine.stores.rows]
+    assert rows == [("smoke", "failed", "smoke_restore_failed"),
+                    ("build", "failed", "smoke_restore_failed")]
+
+
 def _failing_revoke(engine: Any, monkeypatch: pytest.MonkeyPatch, *, phase: str,
                     fails: int) -> list[dict[str, Any]]:
     """A ``revoke_step`` that raises for the first *fails* calls of *phase*.

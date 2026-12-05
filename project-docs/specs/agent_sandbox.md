@@ -1441,6 +1441,13 @@ command, a `finally` puts back each changed file and removes each new name.
 It logs `user_tool_build.smoke_wrote_pkg` with counts only. So each read of
 the session file store gives bytes that the model wrote.
 
+(Task 5354) The command can `chmod 555` the package dir. So the restore first
+gives the owner `rwx` on `pkg/` and each dir below it, through
+`safe_open.make_tree_writable`, and follows no link. A restore that still
+fails closes the build. The round fails with `smoke_restore_failed`, the
+session file store refuses each read, and the next round refuses and ends
+the build.
+
 (Task 5354) A `revoke_step` that fails gets one more try. A second fault
 fails the round with `smoke_revoke_failed`, and the next round refuses and
 ends the build. A run step reads it as `run_revoke_failed`.
@@ -6743,7 +6750,8 @@ section again there.
      and that read gives the raw bytes of the file. Now `_smoke` puts
      `pkg/` back after each smoke command (§6.3). So each byte that a file
      read gives came from the model, and never from a command that held the
-     token.
+     token. A restore that fails ends the build with `smoke_restore_failed`,
+     and the file store then refuses each read.
    - The broker cuts the output in `CappedOutput` before the scrub. Now a
      truncated output drops the token-like run (`[A-Za-z0-9_\-.+/=~]+`) at
      the end of the head and at the start of the tail. The marker names
