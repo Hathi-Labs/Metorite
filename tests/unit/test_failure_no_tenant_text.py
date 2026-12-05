@@ -49,6 +49,7 @@ from gateway import build_info
 from gateway.failures import sync
 from sqlalchemy import text
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit import _github_r8 as g
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.r8_roles import replay_as_owners
@@ -103,6 +104,9 @@ def test_p1_no_marker_reaches_a_platform_row_or_a_task(promoted, app_engine,  # 
     # it replaces the function as that owner (AROH-1i 2c-e).
     with p.admin_engine.begin() as c:
         replay_as_owners(c, body)
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(p.admin_engine)
     project, _ = seed_failure_project(p, p.org_a)
     s = get_settings()
     # Org B is a customer. Org A is the internal org, and its own failures
