@@ -6127,7 +6127,7 @@ async def _write_take(
     if named is not None:
         shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar()
         raise _refusal(409, TAKE_HAS_DECIDER, TAKE_HAS_DECIDER_TEXT.format(
-            named="you" if named == me else (shown or named)))
+            named="you" if named == me else (shown or "a member")))
     try:
         address = await ask_for_of(db, run, me)
     except HTTPException as exc:
@@ -6192,8 +6192,8 @@ async def take_agent_question(
                    else await _write_take(db, run, user, question_id, key))
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
         out_activity = _activity_out(written.activity)
-    if written.commented:
-        await emit("pm.task.comment_added", {"task_id": out_run["task_id"]})
+    # No `pm.task.comment_added`, as Resume: the line says that a person took
+    # the question, and a workflow that fires on a comment must not run on it.
     if not written.created:
         response.status_code = 200
     return {"activity": out_activity, "run": out_run, "created": written.created}
