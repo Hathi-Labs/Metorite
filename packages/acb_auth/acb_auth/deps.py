@@ -960,7 +960,9 @@ async def _spend_approval(
     for another call (the request stays approved), 409 ``approval_used`` for
     a spent, declined or expired request, and 403 ``approval_required`` for
     a request with no decision or one that this member, app and connection
-    do not hold. Each refusal writes its audit row. A failure of the
+    do not hold. Task 5267: a connection that step 4 read live, and that a
+    revoke or an expiry killed before the spend, answers the 401 of a dead
+    connection (``signed_out``). Each refusal writes its audit row. A failure of the
     database is the ONE 503 of :func:`_identity_unavailable`, never a 401.
     """
     from acb_common.db import tenant_session
@@ -996,7 +998,7 @@ async def _spend_approval(
     status, code = _SPEND_REFUSALS.get(why, (403, agent_oauth.APPROVAL_REQUIRED_CODE))
     # The audit row names the refusal. A 401 detail is not a decision code.
     _audit_door(connection, door, via, why if status == 401 else code, request_id)
-    _log.info("auth.agent_refused", reason=code, why=why,
+    _log.info("auth.agent_refused", reason=why if status == 401 else code, why=why,
               connection_id=connection.connection_id)
     raise HTTPException(status_code=status, detail=code)
 
