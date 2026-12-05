@@ -671,7 +671,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // A merged board where a card moves keeps each won and lost stage, to drop on.
     boardShape.shape.mergeClosed && ctx.mode !== "mirror",
   );
-  const dealBoard = boardOn && view.tab === "deals";
+  // AH-6: the dashboard is no board, so its rail follows `rail`, as on a list.
+  const dealBoard = !showHome && boardOn && view.tab === "deals";
   // CRM-UX-3: on the Deals board the rail starts folded at every width, and
   // the member's call is kept per member. Off the board `rail` rules as before.
   const savedBoardRail = useMemo(() => readBoardRail(memberScope), [memberScope]);
@@ -947,13 +948,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     if (!isMobile) return;
     const detail = phoneNav(
       railEntries(modules, labels, overlays, coreStates),
-      { tab: view.tab, module: view.module },
+      // AH-6: the dashboard is no tab of the bar. "More" holds it, in the drawer.
+      { tab: showHome ? "home" : view.tab, module: view.module },
       navBadge,
       modules,
       coreStates
     );
     window.dispatchEvent(new CustomEvent("cc-crm-nav", { detail }));
-  }, [isMobile, modules, labels, overlays, coreStates, view.tab, view.module, navBadge]);
+  }, [isMobile, modules, labels, overlays, coreStates, view.tab, view.module, navBadge, showHome]);
   useEffect(
     () => () => {
       window.dispatchEvent(new CustomEvent("cc-crm-nav", { detail: null }));

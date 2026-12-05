@@ -96,6 +96,20 @@ function frame(over: Partial<AppHomeFrameProps> = {}): AppHomeFrameProps {
   };
 }
 
+describe("/crm/home: in the CRM layout (AH-6, §4.6.9b)", () => {
+  const CRM = readFileSync(path.join(__dirname, "..", "page.tsx"), "utf8");
+
+  it("keeps the rail open, as on a list, and loads no list while the dashboard shows", () => {
+    // The Deals board folds the rail. The dashboard is no board.
+    expect(CRM).toContain('const dealBoard = !showHome && boardOn && view.tab === "deals";');
+    expect(CRM).toMatch(/if \(landingPending\) return;\s*\/\/[^\n]*\n\s*if \(showHome\) return;/);
+  });
+
+  it("marks More on the phone bar, because the drawer holds the Dashboard entry", () => {
+    expect(CRM).toContain('{ tab: showHome ? "home" : view.tab, module: view.module }');
+  });
+});
+
 describe("/crm/home: the route", () => {
   it("is gated by the feature of /crm, and is no pane", () => {
     expect(featureForPath("/crm/home")).toBe(featureForPath("/crm"));
