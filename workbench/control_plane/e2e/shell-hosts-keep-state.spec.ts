@@ -197,3 +197,20 @@ test("an open command bar stays open across the phone width, and Escape closes i
   await page.keyboard.press("Escape");
   await expect(bar).toHaveCount(0);
 });
+
+test("with the chat bar on, a bar that the phone opened does not draw its modal on the desktop (D102)", async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const k of ["cc-shell-bar", "cc-shell-nav", "cc-shell-chat"]) localStorage.setItem(k, "1");
+  });
+  await page.setViewportSize(PHONE);
+  await setup(page, {});
+  await page.goto("/");
+  await expect(page.locator("[data-phone-nav-bar]")).toBeVisible();
+  await page.waitForTimeout(2_000);
+  // The phone has no field in a row, so the key opens the modal.
+  await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
+  const bar = page.getByRole("dialog", { name: "Search or ask" });
+  await expect(bar).toBeVisible();
+  await toDesktop(page);
+  await expect(bar).toHaveCount(0);
+});

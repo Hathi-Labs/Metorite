@@ -118,15 +118,12 @@ function setCommandBar(next: CommandBarState) {
   commandBar = next;
   commandBarListeners.forEach((l) => l());
 }
+function subscribeCommandBar(l: () => void) {
+  commandBarListeners.add(l);
+  return () => void commandBarListeners.delete(l);
+}
 function useCommandBarState() {
-  const state = useSyncExternalStore(
-    (l) => {
-      commandBarListeners.add(l);
-      return () => void commandBarListeners.delete(l);
-    },
-    () => commandBar,
-    () => commandBar,
-  );
+  const state = useSyncExternalStore(subscribeCommandBar, () => commandBar, () => commandBar);
   const openWith = useCallback((query: string) => setCommandBar({ open: true, seed: query }), []);
   const close = useCallback(() => setCommandBar({ ...commandBar, open: false }), []);
   const toggle = useCallback(() => setCommandBar({ open: !commandBar.open, seed: "" }), []);
@@ -216,6 +213,12 @@ export function ShellFrame({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [chatOn, unified, search, toggle]);
 
+  // A bar that the phone opened must not carry its modal onto a desktop that
+  // has the one field (D102): the modal never opens there. Drop the held flag.
+  useEffect(() => {
+    if (unified && open) close();
+  }, [unified, open, close]);
+
   useEffect(() => {
     const onOpen = (e: Event) => search((e as CustomEvent<{ query?: string }>).detail?.query ?? "");
     window.addEventListener(OPEN_COMMAND_BAR, onOpen);
@@ -256,7 +259,7 @@ export function ShellFrame({
       ) : null}
       {children}
       <CommandBar
-        open={open}
+        open={open && !unified}
         seed={seed}
         onClose={close}
         panes={panes}

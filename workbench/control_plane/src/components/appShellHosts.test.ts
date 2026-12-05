@@ -41,10 +41,10 @@ describe("the chrome hosts of the shell", () => {
     expect(OUTSIDE.match(new RegExp(`<${name}[\\s/>]`, "g"))).toBeNull();
   });
 
-  it("the shell wrapper draws the list once, after the page", () => {
+  it("the shell wrapper draws the list once, before the chrome, so the drawer and the pill paint over it", () => {
     const wrapper = SRC.slice(to);
     expect(wrapper.match(/\{hosts\}/g)?.length).toBe(1);
-    expect(wrapper.indexOf("{page}")).toBeLessThan(wrapper.indexOf("{hosts}"));
+    expect(wrapper.indexOf("{hosts}")).toBeLessThan(wrapper.indexOf("{chrome}"));
   });
 
   it("the guide's phone form is a prop, not a second mount", () => {
@@ -58,5 +58,11 @@ describe("the chrome hosts of the shell", () => {
     expect(frame).toMatch(/useCommandBarState\(\)/);
     // No local copy of the open flag or the seed inside the frame.
     expect(frame.slice(0, frame.indexOf("return (")).match(/useState\(\s*(false|"")\s*\)/g)).toBeNull();
+  });
+
+  it("a bar that the phone opened never draws its modal on a desktop with the one field (D102)", () => {
+    const bar = readFileSync(join(fileURLToPath(new URL("../lib/shell/", import.meta.url)), "ShellBar.tsx"), "utf8");
+    expect(bar).toMatch(/<CommandBar\s+open=\{open && !unified\}/);
+    expect(bar).toMatch(/if \(unified && open\) close\(\)/);
   });
 });

@@ -314,19 +314,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // With no host (no document), the page draws in `<main>` itself.
   const page = pageHost ? createPortal(pageBody, pageHost, "page") : null;
   const inMain = page ? null : pageBody;
-  // Both layouts return this one wrapper, so React matches the two trees down
-  // to `page`, and only the chrome changes. The fold has no rail on a phone,
-  // so it is off there. The drawer is a phone's only, so a desktop gets none.
   // ── The chrome hosts, at one place in the tree (task 5205) ────────────────
   // Each one holds state that a resize must not lose: a running focus timer
   // (`FocusSession`), a live recording (`RecordingDock`, `LiveDock`), an open
   // dialog (`ModeQuestion`, `WelcomeDialog`) and the guide's step
   // (`GuideHost`). They draw as fixed layers or in a portal, so they need no
-  // frame to sit in. Both layouts get this one list, after the page, and the
-  // phone's one difference is a prop: `GuideHost` takes `phone`. The docks
-  // place themselves with responsive classes and `--phone-bar-h`. Before, each frame mounted its
-  // own copy, and a turn of a tablet stopped the timer and dropped the
-  // recording. Fence: `e2e/shell-breakpoint-keeps-page.spec.ts`.
+  // frame to sit in. Both layouts get this one list, and it comes BEFORE the
+  // chrome, so a drawer and the "Mobile view" pill still paint over a dock of
+  // the same layer, as they did. The phone's one difference is a prop:
+  // `GuideHost` takes `phone`. The docks place themselves with responsive
+  // classes and `--phone-bar-h`. Before, each frame mounted its own copy, and
+  // a turn of a tablet stopped the timer and dropped the recording. Fences:
+  // `src/components/appShellHosts.test.ts` and
+  // `e2e/shell-hosts-keep-state.spec.ts`.
   const hosts = (
     <>
       <GuideHost phone={isMobile} />
@@ -346,6 +346,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <LiveDock />
     </>
   );
+  // Both layouts return this one wrapper, so React matches the two trees down
+  // to `page`, and only the chrome changes. The fold has no rail on a phone,
+  // so it is off there. The drawer is a phone's only, so a desktop gets none.
   const shell = (chrome: ReactNode) => (
     <SidebarFoldProvider placement="rail" off={isMobile}>
       <MobileDrawerCtx.Provider
@@ -355,9 +358,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             : NO_DRAWER
         }
       >
+        {hosts}
         {chrome}
         {page}
-        {hosts}
       </MobileDrawerCtx.Provider>
     </SidebarFoldProvider>
   );
