@@ -994,13 +994,14 @@ def test_the_operator_console_unit_is_a_repo_file() -> None:
 # the repo, never the box. They hold four things:
 #
 # - the unit runs as acb-sandbox, on a socket in its own runtime dir, with
-#   the BH-2 set of the gateway except the Docker socket line;
+#   the BH-2 set of the gateway, the Docker socket line included;
 # - a release starts nothing: no unit pulls the broker in, no deploy script
 #   names it, and the unit is skipped while its own env file is absent;
 # - the docker-remote key, its env lines and the broker socket setting are
 #   never in acb-gateway.service, its drop-ins or a committed env file;
-# - the sysusers.d file makes a user with no shell, in docker and in no
-#   other group.
+# - the sysusers.d file makes a user with no shell, in no supplementary
+#   group. Owner decision 2026-12-05 (task 5068): the broker runs on
+#   docker-remote only, and the docker group is root on the box.
 
 BROKER_UNIT = UNITS / "acb-sandbox-broker.service"
 BROKER_USERS = UNITS / "sysusers.d" / "acb-sandbox.conf"
@@ -1031,7 +1032,7 @@ BROKER_LINES = (
     f"BindReadOnlyPaths={STATE_ROOT}",
     f"BindPaths={STATE_ROOT}/.run-data",
     "InaccessiblePaths=/opt/acb/app/.env",
-    "InaccessiblePaths=-/run/user -/etc/acb -/etc/sudoers.d",
+    "InaccessiblePaths=-/run/user -/run/docker.sock -/var/run/docker.sock -/etc/acb -/etc/sudoers.d",
 )
 
 #: The names that carry the docker-remote key, its path or the broker switch.
@@ -1156,7 +1157,7 @@ def test_no_broker_exec_line_has_a_prefix() -> None:
 
 
 def test_the_broker_unit_has_no_supplementary_group() -> None:
-    """The user gets docker from sysusers.d. The unit adds no group."""
+    """The user is in no supplementary group, and the unit adds none."""
     bad = [f"{f}: {k}={v}" for f, k, v in _broker_assignments() if k == "SupplementaryGroups"]
     assert not bad, f"the broker unit adds a group: {bad}"
 
@@ -1167,15 +1168,22 @@ def test_no_broker_unset_line_is_empty() -> None:
     assert not bad, f"an empty UnsetEnvironment= resets the list in {bad}"
 
 
-def test_the_broker_unit_gets_the_bh2_set_but_keeps_the_docker_socket() -> None:
-    """Spec BH-3: "the BH-2 set except the socket line". The broker user is in
-    docker, so the unit does not hide the socket. Each other line is there."""
+def test_the_broker_unit_gets_the_bh2_set_and_hides_the_docker_socket() -> None:
+    """Spec BH-3: the BH-2 set of the gateway. Owner decision 2026-12-05
+    (task 5068): the broker runs on docker-remote only, so the unit hides
+    the local Docker socket too, as defense in depth."""
     lines = _conf_lines(BROKER_UNIT)
     missing = [ln for ln in _hardening_lines() if ln not in lines]
     assert not missing, f"the broker unit lacks the BH-2 lines {missing}"
     assert "NoNewPrivileges=yes" in _hardening_lines()
-    hidden = " ".join(_values(BROKER_UNIT, "InaccessiblePaths"))
-    assert "docker.sock" not in hidden
+    values = [v for _f, k, v in _broker_assignments() if k == "InaccessiblePaths"]
+    # An empty `InaccessiblePaths=` resets the list, so only the lines after
+    # the last empty one count.
+    resets = [i for i, v in enumerate(values) if not v.strip()]
+    live = values[resets[-1] + 1:] if resets else values
+    hidden = {p.lstrip("-") for v in live for p in v.split()}
+    shown = {"/run/docker.sock", "/var/run/docker.sock"} - hidden
+    assert not shown, f"the broker unit does not hide the Docker socket {sorted(shown)}"
 
 
 def test_the_broker_unit_writes_only_its_own_dirs_and_run_data() -> None:
@@ -1321,13 +1329,14 @@ def test_the_key_env_is_only_in_the_broker_unit() -> None:
 
 def test_the_sandbox_user_file() -> None:
     """One system user with no shell, its home the state dir of the unit, in
-    docker and in no other group (spec BH-3 scope: not in sudo)."""
+    no supplementary group. Owner decision 2026-12-05 (task 5068): no `m`
+    line, so not docker and not sudo. The broker runs on docker-remote only."""
     lines = _conf_lines(BROKER_USERS)
     users = [ln for ln in lines if ln.startswith("u ")]
     assert users == [
         f'u acb-sandbox - "Metorite sandbox broker (BH-3)" {BROKER_HOME} /usr/sbin/nologin'
     ]
-    assert [ln for ln in lines if ln.startswith("m ")] == ["m acb-sandbox docker"]
-    assert [ln.split()[0] for ln in lines] == ["u", "m"]
+    assert [ln for ln in lines if ln.startswith("m ")] == []
+    assert [ln.split()[0] for ln in lines] == ["u"]
     assert BROKER_USERS.parent.name == "sysusers.d"
     assert not BROKER_USERS.parent.name.endswith(".service.d")

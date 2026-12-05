@@ -25,7 +25,9 @@ Type=simple
 # ── The identity ──────────────────────────────────────────────────────────
 # A system user of its own. deploy/hostinger/sysusers.d/acb-sandbox.conf
 # makes it, with the home /var/lib/acb-sandbox and no login shell. It is in
-# the docker group and not in sudo (spec BH-3 scope).
+# no supplementary group: not docker and not sudo. Owner decision
+# 2026-12-05 (task 5068): the broker runs on docker-remote only, so it
+# needs no local Docker daemon.
 User=acb-sandbox
 # The primary group is acb, so the socket and the run-data dirs that the
 # broker makes belong to group acb. The gateway (User=acb) connects to the
@@ -76,7 +78,7 @@ ExecStart=/usr/bin/env PATH=/opt/acb/app/.venv/bin:/usr/local/bin:/usr/bin:/bin 
 # A broker that is down stops every covered run (spec BH-3 risks).
 Restart=always
 RestartSec=5
-# ── The sandbox: the BH-2 set of acb-gateway, except the Docker socket ────
+# ── The sandbox: the BH-2 set of acb-gateway ──────────────────────────────
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
@@ -92,7 +94,9 @@ BindPaths=/home/acb/.acb/agents/state/.run-data
 InaccessiblePaths=/opt/acb/app/.env
 InaccessiblePaths=-/opt/acb/app/workbench -/opt/acb/app/data -/opt/acb/app/.git
 InaccessiblePaths=-/var/lib/acb-gateway -/var/cache/acb-gateway -/opt/acb/backups -/opt/acb/data
-InaccessiblePaths=-/run/user -/etc/acb -/etc/sudoers.d
+# The broker talks to the remote daemon only, so the local Docker socket is
+# hidden too. This is defense in depth: the user is in no docker group.
+InaccessiblePaths=-/run/user -/run/docker.sock -/var/run/docker.sock -/etc/acb -/etc/sudoers.d
 ProtectProc=invisible
 RestrictSUIDSGID=yes
 CapabilityBoundingSet=

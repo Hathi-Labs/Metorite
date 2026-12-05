@@ -2093,10 +2093,13 @@ They do no harm. The containers recreate one more time.
 WS43-S2, and it is the gate WS43-G1. The anchors below are symbol names. They
 were read in the code on 2026-12-04.
 
-- A new system user `acb-sandbox`, in the `docker` group. It is not in
-  `sudo`.
+- A new system user `acb-sandbox`, in no supplementary group. It is not in
+  `docker` and not in `sudo`. Owner decision 2026-12-05 (task 5068):
+  acb-sandbox is in no docker group. The broker runs on docker-remote only.
+  The `docker` group gives root on the box to any code that runs as
+  `acb-sandbox`.
 - A new unit `acb-sandbox-broker.service`, `User=acb-sandbox`, with the BH-2
-  set except the socket line. It listens on a Unix socket under
+  set, the Docker socket line included. It listens on a Unix socket under
   `RuntimeDirectory=acb-sandbox` (`/run/acb-sandbox/broker.sock`, mode
   `0660`, group `acb`).
 - The API is the broker's own verbs, not Docker's. No caller sends a raw
@@ -2284,8 +2287,8 @@ were read in the code on 2026-12-04.
   the ssh key and `known_hosts` of an `ssh://` daemon in `.ssh`, the cert dir
   of a `tcp://` daemon, and `SANDBOX_STATE_DIR`. `acb` cannot read it.
 - `deploy/hostinger/sysusers.d/acb-sandbox.conf` makes the user: no shell,
-  the home above, in `docker`, in no other group. The repo used no
-  sysusers.d before. The other service user, `acb`, comes from a manual
+  the home above, in no supplementary group (owner decision 2026-12-05,
+  task 5068). The repo used no sysusers.d before. The other service user, `acb`, comes from a manual
   `adduser`. A sysusers file is the declarative form, and the fence reads it.
 - The env. systemd reads ONE env file, `/etc/acb/sandbox-broker.env`
   (root:root 0600), as root. The broker never loads `/opt/acb/app/.env`.
@@ -2316,9 +2319,11 @@ were read in the code on 2026-12-04.
   a read of the state root. `BindPaths=` of `.run-data` puts back a write
   of that one dir. No group of `acb`, no ACL and no capability gives this
   access. Plain file modes still apply, and `Group=acb` covers a 0750 dir.
-- The sandbox is the BH-2 set of the gateway, except the Docker socket line.
-  The unit also hides the root `.env` from its own process, as the agent edge
-  does, and the workbench, the gateway data and `/etc/acb`.
+- The sandbox is the BH-2 set of the gateway, the Docker socket line
+  included. The broker runs on docker-remote only, so it needs no local
+  socket. The hidden socket is defense in depth. The unit also hides the
+  root `.env` from its own process, as the agent edge does, and the
+  workbench, the gateway data and `/etc/acb`.
 - `ConditionPathExists=/etc/acb/sandbox-broker.env`. With no such file, a
   start skips the unit. It stays inactive, not failed, and it does not
   restart.
@@ -2350,7 +2355,8 @@ a sudo user. Steps 2 to 4 read no secret into the chat.
 2. Make the user.
    `sudo install -m 0644 /opt/acb/app/deploy/hostinger/sysusers.d/acb-sandbox.conf /etc/sysusers.d/`,
    then `sudo systemd-sysusers /etc/sysusers.d/acb-sandbox.conf`.
-   `id acb-sandbox` must show `acb-sandbox` and `docker`, and no `sudo`.
+   `id acb-sandbox` must show only the group `acb-sandbox`: no `docker`
+   and no `sudo`.
 3. Check the state root. `grep -c '^AGENTS_CLONE_DIR=' /opt/acb/app/.env` must
    print 0, because the binds name `/home/acb/.acb/agents`. Do not make the
    run-data dir yet. Step 7 makes it.
@@ -2744,7 +2750,7 @@ P1 to P5, and it cannot reach the off-box key.
 |---|---|---|
 | BH-F1 | `tests/unit/test_child_env_seam.py` | a spawn with no `env=` from the helper (through an alias too), `os.environ` in `extra=`, an `.update(os.environ)`, a new `os.system`, `os.exec*`, `os.spawn*` or `pty.spawn`, a `CopilotClient(` with no `env=` |
 | BH-F2 | `tests/unit/test_copilot_child_env.py` | a secret in the env of a stub CLI |
-| BH-F3 | `tests/unit/test_unit_hardening.py` | an `acb` unit with no NoNewPrivileges, a line of `50-hardening.conf` removed, a new write path, `.venv` on the write list, no strict check in `vps_apply.sh`, `acb.service` missing or with `--profile memory`. BH-3c: a broker unit with another user, runtime dir, socket path or condition, a BH-2 line removed, the Docker socket hidden, a new write path. A later line or a drop-in that changes the user or a sandbox line. A unit of `acb-sandbox` that loads `/opt/acb/app/.env`, or an env file other than `/etc/acb/sandbox-broker.env`. A `PATH` that an env file can change. A `vps_apply.sh` loop that enables each `*.service`. A docker-remote key, a credential or the broker socket in a gateway unit. A unit that pulls the broker in, or a deploy script that names it. A committed env value of the broker. A sandbox user with a shell or a group other than `docker` |
+| BH-F3 | `tests/unit/test_unit_hardening.py` | an `acb` unit with no NoNewPrivileges, a line of `50-hardening.conf` removed, a new write path, `.venv` on the write list, no strict check in `vps_apply.sh`, `acb.service` missing or with `--profile memory`. BH-3c: a broker unit with another user, runtime dir, socket path or condition, a BH-2 line removed, the Docker socket not hidden, a new write path. A later line or a drop-in that changes the user or a sandbox line. A unit of `acb-sandbox` that loads `/opt/acb/app/.env`, or an env file other than `/etc/acb/sandbox-broker.env`. A `PATH` that an env file can change. A `vps_apply.sh` loop that enables each `*.service`. A docker-remote key, a credential or the broker socket in a gateway unit. A unit that pulls the broker in, or a deploy script that names it. A committed env value of the broker. A sandbox user with a shell or with any supplementary group (an `m` line) |
 | BH-F3 (strict check) | `tests/unit/test_bh2_strict_check.py` | a strict check that passes a gateway that is inactive or not sandboxed, honours an expired rollback, or runs after the marker. A watchdog that does not log `WARN BH-2 rolled back` |
 | BH-F3 (`.env` inode) | `tests/unit/test_env_inode.py` | a `sed -i` or a `mv` onto `.env` in `scripts/` or `deploy/`, an edit that replaces the inode |
 | BH-F3 (lock, drain) | `tests/unit/test_bh2_rollback.py` · `tests/unit/test_gateway_drain.py` | an `on` or `off` that does not take the deploy lock. An effective `ExecStart` with no `--timeout-graceful-shutdown` |
