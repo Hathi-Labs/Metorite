@@ -184,17 +184,27 @@ export interface ActivityReads {
 }
 
 /**
- * The notes object of `name` (D22b-1): the first object whose `notes_of` names it, or null. A2
- * refuses a `notes_of` that names no object of the app, so a match is always an object of this app.
+ * The notes object of `name` (D22b-1), or null. With `verbs`, it is the first object whose
+ * `notes_of` names `name` AND whose `object:<notes>.list` the app declares, so an earlier notes
+ * object with no declared list never hides a later one that has it. With no `verbs`, it is the
+ * first object whose `notes_of` names `name`. A2 refuses a `notes_of` that names no object of the
+ * app, so a match is always an object of this app.
  */
-export function notesObjectOf(name: string, objects: readonly RecordObject[]): string | null {
-  return objects.find((o) => o.name !== name && o.notes_of === name)?.name ?? null;
+export function notesObjectOf(
+  name: string, objects: readonly RecordObject[], verbs?: Readonly<Record<string, string>>,
+): string | null {
+  for (const o of objects) {
+    if (o.name === name || o.notes_of !== name) continue;
+    if (!verbs || Object.hasOwn(verbs, `object:${o.name}.list`)) return o.name;
+  }
+  return null;
 }
 
 /**
  * Which reads of the Activity tab the app declares, from the map of verb to action id. The tab
- * shows when one of them is there (`activityShown`). The comments need the notes object and its
- * declared `list`. With no `objects`, the tab reads no comments.
+ * shows when one of them is there (`activityShown`). The comments come from the first notes object
+ * with a declared `list`, and the post box from the `create` of that same object. With no
+ * `objects`, the tab reads no comments.
  */
 export function activityReads(
   verbs: Readonly<Record<string, string>>, objectName: string, objects: readonly RecordObject[] = [],
@@ -203,10 +213,8 @@ export function activityReads(
     history: Object.hasOwn(verbs, `object:${objectName}.history`),
     runs: Object.hasOwn(verbs, `object:${objectName}.runs`),
   };
-  const notes = notesObjectOf(objectName, objects);
-  if (notes && Object.hasOwn(verbs, `object:${notes}.list`)) {
-    out.notes = { object: notes, create: Object.hasOwn(verbs, `object:${notes}.create`) };
-  }
+  const notes = notesObjectOf(objectName, objects, verbs);
+  if (notes) out.notes = { object: notes, create: Object.hasOwn(verbs, `object:${notes}.create`) };
   return out;
 }
 

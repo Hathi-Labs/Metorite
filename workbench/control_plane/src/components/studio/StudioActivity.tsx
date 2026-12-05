@@ -13,7 +13,9 @@
  *
  * ⚠️ THE WRITE. The one write is a post: `door.run` of the declared `object:<notes>.create`, with
  * `on` and `body` only (`noteCreateArgs`). The store fills the author and the time. The post box
- * shows only when the app declares that create.
+ * shows only when the app declares that create. A posted comment stays at the end of the list
+ * until the list shows it in its place (`pendingToShow`), so a frontier hold or a later page
+ * never hides a post that the tab called added.
  *
  * Each read is oldest first. `mergeFeed` shows each item up to the frontier, and "Load more" reads
  * the next page of the stream that sets it. An app may declare some of the reads. Then the tab
@@ -21,18 +23,19 @@
  * others and says which one is missing, with Retry.
  * Fence: `StudioActivity.test.ts`.
  */
-import { type FormEvent, useCallback, useEffect, useId, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import FlowChip from "@/components/studio/FlowChip";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import Button from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Input";
-import { type Row, type StudioDataDoor, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
+import { type Row, type StudioDataDoor, type StudioSource, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
+import { WAITING_SENTENCE } from "@/lib/studio/doorWords";
 import { fieldSpecs } from "@/lib/studio/packagePreview";
 import {
   type FeedStream, type HistoryEntry, type HistoryPage, type NoteEntry, type NotePage, type RunEntry, type RunPage,
   historySource, joinNotePages, joinPages, joinRunPages, mergeFeed, noteCreateArgs, notesSource, parseHistory,
-  parseNotes, parseRuns, runsSource,
+  parseNotes, parseRuns, pendingToShow, postedNote, runsSource,
 } from "@/lib/studio/historyFeed";
 import { type ActivityReads, activityShown } from "@/lib/studio/recordPageModel";
 import type { ObjectRow } from "@/lib/studio/realDoor";
@@ -184,6 +187,75 @@ export function NoteLine({ note }: { note: NoteEntry }) {
   );
 }
 
+/** What the tab knows when "Load more" runs: the loaded streams and their cursors. */
+export interface MoreContext {
+  object: string;
+  recordId: string;
+  notesObject: string | null;
+  changes: HistoryPage | null;
+  runs: RunPage | null;
+  notes: NotePage | null;
+}
+
+/**
+ * The door source of the next page of `stream`, with the cursor of that stream: the `next` of the
+ * changes, of the runs, or the `offset` of the comments. Null when that stream has no next page.
+ */
+export function moreSource(stream: FeedStream, c: MoreContext): StudioSource | null {
+  if (stream === "changes") return c.changes && c.changes.next !== null ? historySource(c.object, c.recordId, c.changes.next) : null;
+  if (stream === "runs") return c.runs && c.runs.next !== null ? runsSource(c.object, c.recordId, c.runs.next) : null;
+  return c.notesObject && c.notes && c.notes.next !== null ? notesSource(c.notesObject, c.recordId, c.notes.next) : null;
+}
+
+/**
+ * The alert lines of the streams that did not load while another stream shows. A stream with rows
+ * in the cache says that the list can be out of date. Else the line names the streams still shown.
+ * When every stream failed, the block state speaks, so this gives no line.
+ */
+export function partAlerts(
+  failed: Readonly<Record<FeedStream, boolean>>, shown: Readonly<Record<FeedStream, boolean>>,
+  hasRows: Readonly<Record<FeedStream, boolean>>, allFailed: boolean,
+): Array<{ stream: FeedStream; words: string }> {
+  if (allFailed) return [];
+  const order = ["changes", "runs", "notes"] as const;
+  const shownParts = order.filter((s) => shown[s]);
+  return order.filter((s) => failed[s]).map((s) => ({ stream: s, words: partFailedWords(s, hasRows[s], shownParts) }));
+}
+
+/** The answer of a post, as `postNote` gives it. */
+export type PostResult =
+  | { ok: true; data?: unknown }
+  | { ok: false; message: string }
+  | { ok: "waiting"; message: string };
+
+/** What the post box does after a post. */
+export interface PostOutcome {
+  /** The text that stays in the box. */
+  draft: string;
+  /** The error under the box, or null. */
+  error: string | null;
+  /** The quiet words beside the button, or "". */
+  notice: string;
+  /** Read the comments again. */
+  refresh: boolean;
+  /** The comment to show until a read returns it, or null. */
+  pending: NoteEntry | null;
+}
+
+/**
+ * The post box after a post. A post that the door took clears the box, reads the comments again,
+ * and keeps the comment on screen. A refusal keeps the text and shows the words of the server. A
+ * post that waits for an approval clears the box, because the approval card holds the post, and
+ * shows the words as a note, not as an error.
+ */
+export function postOutcome(result: PostResult, draft: string, body: string, local: string, now: string): PostOutcome {
+  if (result.ok === true) {
+    return { draft: "", error: null, notice: POSTED, refresh: true, pending: postedNote(result.data, body, local, now) };
+  }
+  if (result.ok === "waiting") return { draft: "", error: null, notice: result.message, refresh: false, pending: null };
+  return { draft, error: result.message, notice: "", refresh: false, pending: null };
+}
+
 export default function StudioActivity({ object, recordId, door, reads }: StudioActivityProps) {
   const fields = useMemo(() => fieldSpecs(object), [object]);
   const notesObject = reads.notes?.object ?? null;
@@ -201,6 +273,7 @@ export default function StudioActivity({ object, recordId, door, reads }: Studio
   const [laterChanges, setLaterChanges] = useState<HistoryPage[]>([]);
   const [laterRuns, setLaterRuns] = useState<RunPage[]>([]);
   const [laterNotes, setLaterNotes] = useState<NotePage[]>([]);
+  const [pending, setPending] = useState<NoteEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [moreError, setMoreError] = useState<FeedStream | null>(null);
 
@@ -208,6 +281,7 @@ export default function StudioActivity({ object, recordId, door, reads }: Studio
   useEffect(() => { setLaterChanges([]); setMoreError(null); }, [changesRead.data, recordId]);
   useEffect(() => { setLaterRuns([]); setMoreError(null); }, [runsRead.data, recordId]);
   useEffect(() => { setLaterNotes([]); setMoreError(null); }, [notesRead.data, recordId]);
+  useEffect(() => { setPending([]); }, [recordId]);
 
   const changesFirst = useMemo(
     () => (changesRead.data?.[0] ? parseHistory(changesRead.data[0], fields) : null), [changesRead.data, fields]);
@@ -227,6 +301,8 @@ export default function StudioActivity({ object, recordId, door, reads }: Studio
     || (declared.notes && !notes && !notesFailed);
   const allFailed = (!reads.history || changesFailed) && (!reads.runs || runsFailed) && (!declared.notes || notesFailed);
   const feed = useMemo(() => mergeFeed(changes, runs, notes), [changes, runs, notes]);
+  // A posted comment shows at the end until the list shows it in its place (review P2-2).
+  const posted = useMemo(() => pendingToShow(feed.items, pending), [feed.items, pending]);
 
   const retry = useCallback(() => {
     if (changesFailed) changesRead.refresh();
@@ -234,23 +310,29 @@ export default function StudioActivity({ object, recordId, door, reads }: Studio
     if (notesFailed) notesRead.refresh();
   }, [changesFailed, runsFailed, notesFailed, changesRead, runsRead, notesRead]);
 
+  const onPosted = useCallback((note: NoteEntry) => {
+    setPending((p) => [...p, note]);
+    notesRead.refresh();
+  }, [notesRead]);
+
   const loadMore = useCallback(async () => {
     const stream = feed.more;
     if (stream === null || busy) return;
+    const source = moreSource(stream, { object: object.name, recordId, notesObject, changes, runs, notes });
+    if (!source) return;
     setBusy(true);
     setMoreError(null);
     try {
-      if (stream === "changes" && changes && changes.next !== null) {
-        const rows = await door.read(historySource(object.name, recordId, changes.next));
+      const rows = await door.read(source);
+      if (stream === "changes") {
         const more = rows[0] ? parseHistory(rows[0], fields) : null;
         if (more) setLaterChanges((p) => [...p, more]); else setMoreError(stream);
-      } else if (stream === "runs" && runs && runs.next !== null) {
-        const rows = await door.read(runsSource(object.name, recordId, runs.next));
+      } else if (stream === "runs") {
         const more = rows[0] ? parseRuns(rows[0]) : null;
         if (more) setLaterRuns((p) => [...p, more]); else setMoreError(stream);
-      } else if (stream === "notes" && notesObject && notes && notes.next !== null) {
-        const rows = await door.read(notesSource(notesObject, recordId, notes.next));
-        const more = parseNotes(rows, recordId, notes.next, rowsMeta(rows)?.total);
+      } else {
+        const offset = typeof source.args?.offset === "number" ? source.args.offset : 0;
+        const more = parseNotes(rows, recordId, offset, rowsMeta(rows)?.total);
         if (more) setLaterNotes((p) => [...p, more]); else setMoreError(stream);
       }
     } catch {
@@ -268,32 +350,30 @@ export default function StudioActivity({ object, recordId, door, reads }: Studio
   const shownOf: Record<FeedStream, boolean> = {
     changes: reads.history && !changesFailed, runs: reads.runs && !runsFailed, notes: declared.notes && !notesFailed,
   };
-  const failedParts = allFailed ? [] : (["changes", "runs", "notes"] as const).filter((s) => failedOf[s]);
-  const shownParts = (["changes", "runs", "notes"] as const).filter((s) => shownOf[s]);
-  const rowsOf: Record<FeedStream, unknown> = { changes, runs, notes };
+  const alerts = partAlerts(failedOf, shownOf, { changes: changes !== null, runs: runs !== null, notes: notes !== null }, allFailed);
   const shown = allFailed ? declared : { history: shownOf.changes, runs: shownOf.runs, notes: shownOf.notes };
   const error = allFailed ? changesRead.error ?? runsRead.error ?? notesRead.error ?? "bad answer" : null;
+  const count = feed.items.length + posted.length;
   return (
     <section aria-label="Activity" className="min-w-0 space-y-2" data-activity={recordId}>
       <StudioBlockState
         loading={loading && !allFailed} error={error}
-        forbidden={false} rows={loading ? 0 : feed.items.length} filtersActive={false}
+        forbidden={false} rows={loading ? 0 : count} filtersActive={false}
         noun={activityNoun(shown, allFailed)} onRetry={retry} />
-      {failedParts.length && !loading ? (
+      {alerts.length && !loading ? (
         <div role="alert" className="flex flex-wrap items-center gap-2">
-          {failedParts.map((part) => (
-            <p key={part} className="text-xs text-destructive">{partFailedWords(part, rowsOf[part] !== null, shownParts)}</p>
-          ))}
+          {alerts.map((a) => <p key={a.stream} className="text-xs text-destructive">{a.words}</p>)}
           <Button variant="secondary" size="sm" onClick={retry}>Retry</Button>
         </div>
       ) : null}
-      {!loading && feed.items.length ? (
+      {!loading && count ? (
         <>
           <p className={NOTE}>Oldest first</p>
           <ol aria-label="Activity of this record" className="space-y-2">
             {feed.items.map((it) => (it.kind === "change"
               ? <ActivityEntry key={it.key} entry={it.change} />
               : it.kind === "run" ? <RunLine key={it.key} run={it.run} /> : <NoteLine key={it.key} note={it.note} />))}
+            {posted.map((n) => <NoteLine key={`posted:${n.id}`} note={n} />)}
           </ol>
         </>
       ) : null}
@@ -302,7 +382,7 @@ export default function StudioActivity({ object, recordId, door, reads }: Studio
         <Button variant="secondary" size="sm" loading={busy} onClick={loadMore}>Load more</Button>
       ) : null}
       {canPost && notesObject ? (
-        <NoteComposer notes={notesObject} recordId={recordId} door={door} onPosted={notesRead.refresh} />
+        <NoteComposer notes={notesObject} recordId={recordId} door={door} onPosted={onPosted} />
       ) : null}
     </section>
   );
@@ -310,35 +390,35 @@ export default function StudioActivity({ object, recordId, door, reads }: Studio
 
 /**
  * Post one comment: `door.run` of the declared `object:<notes>.create`, with `on` and `body` only.
- * It never throws. A refusal gives the words of the server, or `POST_FAILED` when it has none. An
- * empty text posts nothing.
+ * It never throws. A post that waits for an approval gives `ok: "waiting"`. A refusal gives the
+ * words of the server, or `POST_FAILED` when it has none. An empty text posts nothing.
  */
-export async function postNote(
-  door: StudioDataDoor, notes: string, recordId: string, text: string,
-): Promise<{ ok: true } | { ok: false; message: string }> {
+export async function postNote(door: StudioDataDoor, notes: string, recordId: string, text: string): Promise<PostResult> {
   const body = text.trim();
   if (!body) return { ok: false, message: POST_FAILED };
   try {
     const result = await door.run(`object:${notes}.create`, noteCreateArgs(recordId, body));
-    return result.ok ? { ok: true } : { ok: false, message: result.message?.trim() || POST_FAILED };
+    if (result.ok) return { ok: true, data: result.data };
+    if (result.message === WAITING_SENTENCE) return { ok: "waiting", message: WAITING_SENTENCE };
+    return { ok: false, message: result.message?.trim() || POST_FAILED };
   } catch {
     return { ok: false, message: POST_FAILED };
   }
 }
 
 /**
- * The post box: a text area and "Add comment". It posts through `door.run` of the declared
- * `object:<notes>.create`, with `on` and `body` only. A second click while a post runs does
- * nothing. A failed post keeps the text and shows the words of the server under the box.
+ * The post box: a text area and "Add comment". It posts with `postNote`, and `postOutcome` says
+ * what the box does next. A second click while a post runs does nothing.
  */
 export function NoteComposer({ notes, recordId, door, onPosted }: {
-  notes: string; recordId: string; door: StudioDataDoor; onPosted: () => void;
+  notes: string; recordId: string; door: StudioDataDoor; onPosted: (note: NoteEntry) => void;
 }) {
   const id = useId();
   const [draft, setDraft] = useState("");
   const [posting, setPosting] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
-  const [posted, setPosted] = useState(false);
+  const [notice, setNotice] = useState("");
+  const seq = useRef(0);
   const body = draft.trim();
 
   const post = useCallback(async (e: FormEvent) => {
@@ -346,30 +426,29 @@ export function NoteComposer({ notes, recordId, door, onPosted }: {
     if (posting || !body) return;
     setPosting(true);
     setPostError(null);
-    setPosted(false);
+    setNotice("");
     const result = await postNote(door, notes, recordId, body);
+    seq.current += 1;
+    const next = postOutcome(result, draft, body, `posted:${id}:${seq.current}`, new Date().toISOString());
     setPosting(false);
-    if (result.ok) {
-      setDraft("");
-      setPosted(true);
-      onPosted();
-    } else {
-      setPostError(result.message);
-    }
-  }, [posting, body, door, notes, recordId, onPosted]);
+    setDraft(next.draft);
+    setPostError(next.error);
+    setNotice(next.notice);
+    if (next.refresh && next.pending) onPosted(next.pending);
+  }, [posting, body, draft, door, notes, recordId, onPosted]);
 
   return (
     <form aria-label="Add a comment" className="space-y-2 pt-1" onSubmit={post} data-note-composer={notes}>
       <label htmlFor={`${id}-body`} className="block text-xs font-medium text-muted-foreground">Comment</label>
       <Textarea id={`${id}-body`} rows={3} className="w-full" value={draft} readOnly={posting}
         aria-invalid={postError ? true : undefined} aria-describedby={postError ? `${id}-error` : undefined}
-        onChange={(e) => { setDraft(e.target.value); setPosted(false); }} />
+        onChange={(e) => { setDraft(e.target.value); setNotice(""); }} />
       {postError ? <p id={`${id}-error`} role="alert" className="text-xs text-destructive">{postError}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" variant="primary" size="sm" loading={posting} disabled={!body}>
           {posting ? "Posting…" : "Add comment"}
         </Button>
-        <p role="status" className={NOTE}>{posted ? POSTED : ""}</p>
+        <p role="status" className={NOTE}>{notice}</p>
       </div>
     </form>
   );

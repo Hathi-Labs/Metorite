@@ -131,6 +131,17 @@ describe("the comments of the Activity tab (STU-D22b-2)", () => {
     expect(activityReads({ "object:comment.create": "post" }, "ticket", [ticket, comment]).notes).toBeUndefined();
     expect(activityReads(verbs, "ticket").notes).toBeUndefined();
   });
+  it("takes the first notes object whose list is declared, with its own create, in either order", () => {
+    const memo: RecordObject = { name: "memo", notes_of: "ticket", fields: [] };
+    const verbs = { "object:comment.list": "notes", "object:comment.create": "post", "object:memo.create": "jot" };
+    for (const objects of [[ticket, memo, comment], [ticket, comment, memo]]) {
+      expect(notesObjectOf("ticket", objects, verbs)).toBe("comment");
+      expect(activityReads(verbs, "ticket", objects).notes).toEqual({ object: "comment", create: true });
+    }
+    const both = { "object:comment.list": "a", "object:memo.list": "b", "object:memo.create": "c" };
+    expect(activityReads(both, "ticket", [ticket, memo, comment]).notes).toEqual({ object: "memo", create: true });
+    expect(activityReads(both, "ticket", [ticket, comment, memo]).notes).toEqual({ object: "comment", create: false });
+  });
   it("shows the tab for the comments alone", () => {
     expect(activityShown({ history: false, runs: false, notes: { object: "comment", create: false } })).toBe(true);
     expect(activityShown({ history: false, runs: false })).toBe(false);

@@ -422,6 +422,40 @@ export function noteCreateArgs(recordId: string, body: string): { data: { on: { 
   return { data: { on: { id: recordId }, body } };
 }
 
+/** The author of a posted comment when the create answer names none. */
+export const POSTED_AUTHOR = "You";
+
+/**
+ * The comment that a post made, for the tab to show until a read returns it. It reads the create
+ * answer `{record: {id, data: {author, at, ...}}}`. When the answer lacks a value, the comment takes
+ * the sent body, `POSTED_AUTHOR`, the time `now` and the id `local`.
+ */
+export function postedNote(answer: unknown, body: string, local: string, now: string): NoteEntry {
+  const rec = isObject(answer) && isObject(answer.record) ? answer.record : {};
+  const data = isObject(rec.data) ? rec.data : {};
+  const author = typeof data.author === "string" && data.author.trim() ? data.author.trim() : POSTED_AUTHOR;
+  const at = typeof data.at === "string" && data.at ? data.at : now;
+  return {
+    id: typeof rec.id === "string" && rec.id ? rec.id : local,
+    author,
+    body: typeof data.body === "string" ? data.body : body,
+    at,
+    atText: timeWords(at),
+  };
+}
+
+/**
+ * The posted comments that the list does not show yet: each one whose id is not among the shown
+ * comment items. A comment with a local id (no id in the answer) matches a shown comment with the
+ * same body. These show at the end of the list, outside the frontier hold, so a post never seems
+ * lost behind an open stream or a later page.
+ */
+export function pendingToShow(items: readonly FeedItem[], pending: readonly NoteEntry[], localPrefix = "posted:"): NoteEntry[] {
+  const shown = items.flatMap((it) => (it.kind === "note" ? [it.note] : []));
+  return pending.filter((p) => !shown.some((n) =>
+    p.id.startsWith(localPrefix) ? n.body === p.body : sameRecordId(n.id, p.id)));
+}
+
 /* ── The merge of the streams (STU-D22c-2, STU-D22b-2) ─────────────────────── */
 
 /**
