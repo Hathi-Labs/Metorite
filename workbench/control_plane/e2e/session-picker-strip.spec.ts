@@ -16,7 +16,7 @@ import { expect, test, type Page } from "@playwright/test";
 const LONG = "A very long chat title about the quarterly vendor contract review and renewal terms for next year";
 /**
  * The browser clock stops at noon on 2 Dec 2026 (task 5196). With the real
- * clock, a chat dated 1 h or 2 h ago fell on yesterday from 00:00 to 02:00,
+ * clock, a chat dated 1 h ago fell on yesterday from 00:00 to 01:00 local,
  * the "Today" group was missing, and every PR in that window failed.
  */
 const NOW = new Date(2026, 11, 2, 12, 0, 0).getTime();
