@@ -1068,11 +1068,11 @@ def _fake_db(monkeypatch, since: Any) -> list[str]:
     async def _session(_org: str) -> AsyncIterator[_Session]:
         yield _Session()
 
-    async def _since(_db: Any, _org: str, _conn: str) -> Any:
+    async def _since(_db: Any, _org: str, _conn_id: str) -> Any:
         acts.append("credential")
         return since
 
-    async def _lock(_db: Any, _org: str, _conn: str) -> Any:
+    async def _lock(_db: Any, _org: str, _conn_id: str) -> Any:
         acts.append("lock")
         return _conn("connected", "link_no_poll")
 
