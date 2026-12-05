@@ -179,13 +179,22 @@ describe("the disconnect dialog names the users, and asks once", () => {
     expect(disconnectCopy(api, null)).toEqual(apiDisconnectCopy(api));
   });
 
-  it("says the list did not load, never that nothing stops, on an error or a wait", () => {
+  it("says the list did not load, never that nothing stops, on an error only", () => {
     const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
     const said = "The list of what uses this connection did not load.";
     expect(disconnectCopy(api, null, "error").body).toContain(said);
     expect(disconnectCopy(api, null, "error").body).not.toContain("Nothing uses this connection now");
-    expect(disconnectCopy(api, null, "loading").body).toContain(said);
+  });
+
+  it("shows main's words while the first read is in flight", () => {
+    const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
+    expect(disconnectCopy(api, null, "loading")).toEqual(disconnectCopy(api, null, "off"));
+    expect(disconnectCopy(api, null, "loading").body).not.toContain("did not load");
     expect(disconnectCopy(api, null, "loading").title).toBe("Disconnect Zoho Books?");
+    const html = renderToStaticMarkup(
+      createElement(SheetBody, { row: api, canManage: true, onNavigate: noop, onDisconnect: noop, onTest: noop, users: null, usersStatus: "loading" }),
+    );
+    expect(html).not.toContain("did not load");
   });
 
   it("keeps the old words with the flag off, and the list when it is ready", () => {

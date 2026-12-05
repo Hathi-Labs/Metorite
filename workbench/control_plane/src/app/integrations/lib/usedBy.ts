@@ -133,10 +133,10 @@ export function usersStatus(res: {
   return res.data === null ? "off" : "loading";
 }
 
-/** True when an API row must not claim "nothing stops": the list is not known. */
+/** True when an API row must not claim "nothing stops": the read failed. A read still in flight shows main's words. */
 export function usersUnknown(row: Pick<Connection, "provider" | "kind">, status?: UsersStatus): boolean {
   return (
-    hasUsersList(row) && row.provider.startsWith("api:") && (status === "loading" || status === "error")
+    hasUsersList(row) && row.provider.startsWith("api:") && status === "error"
   );
 }
 
