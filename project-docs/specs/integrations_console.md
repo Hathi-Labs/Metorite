@@ -1424,13 +1424,15 @@ TLY-2a builds the program's side first, against a fake link (`tests/unit/test_ta
 - An answer that comes back at once with no requests makes the program wait 1 s before the next poll.
 - Each poll carries `copy_at` (TLY-2b). The console can then say "Reads use the copy of 14:05" (§3.8.13 point 7). It is `null` when the copy is off or empty.
 
-### 3.9 Who can use an integration (task 3985, ACC-1 and ACC-2 MERGED, ACC-3 BUILT)
+### 3.9 Who can use an integration (task 3985, ACC-1 and ACC-2 MERGED, ACC-3 and ACC-3b BUILT)
 
 > **Status:** ✅ **ACC-1 MERGED** (task 3987, #2889), dark behind `INTEGRATION_ACCESS_ORGS`. The flag flip waits for the owner preview.
 
 > ✅ **ACC-2 MERGED** (task 3988, #2900, and the follow-on #2909), the console control of §3.9.5, dark behind the same flag.
 
 > 🔨 **ACC-3 BUILT** (2026-11-27, task 3989, branch `mt-fbef9dab-my-integrations`), the backend only: `GET /auth/me/integrations` (§3.9.4), dark behind the same flag. Another member builds the People tab. Review fix 1 (2026-11-27): an API row follows the grant of the call route (§3.9.4).
+
+> 🔨 **ACC-3b BUILT** (2026-12-05, task 4093), dark behind the same flag. The "My access" tab lists the integrations (§3.9.5), through the relay `GET /api/me/integrations`. Its chat parity row is debt of the wave P-5. The repair: a disabled MCP server shows no row now (§3.9.4).
 
 > ACC-4 is a 📝 PLAN. The owner approved teams on 2026-11-26 (ACC-Q2), and ACC-Q4 in §10 is open.
 
@@ -1565,8 +1567,8 @@ Each site below reads the resolved access, so the rule reaches it with no change
 
 The answer is `{"services": [...], "source": "integration-rule"}`. Each row is exactly `{"service", "kind", "name", "allowed", "reason"}`, and the rows are in the order of `service`. `kind` is `mcp` or `api`, and `name` is the service without its prefix.
 
-- The list starts as `closed_list` of `integration_access.py`, with no change. A stored rule of a service off the list does not show.
-- An MCP row shows for each MCP server of the list. Its `allowed` is `user.access.has(integrations:use:<service>)`. It is the same resolver and the same cache that the chat's `_integration_authorizer` reads.
+- The list is `closed_list` of `integration_access.py`, with `connected_only=True` (ACC-3b). A stored rule of a service off the list does not show.
+- An MCP row shows for each MCP server of the list whose status is `connected`. The chat attaches no other row (`connections/mcp.py` `_read`). Its `allowed` is `user.access.has(integrations:use:<service>)`. It is the same resolver and the same cache that the chat's `_integration_authorizer` reads.
 - An API row shows only when the call route can serve it. `API_CONNECTIONS_ORGS` must hold the organization, because each `/connections/api` route answers 404 when it does not. The organization must also hold the org-scope row of the template, with the status `connected` or `needs_reconnect`. The view reads the row with `api_connections.read_row` and `served`, the reads of the call route. So a template that the organization did not connect does not show.
 - The `allowed` of an API row is `api_connections.granted` over the access of the session. It is the one grant of the call route: the use right, and then the grant mark of the row. The mark `grant = admin` asks for `integrations:manage` (D-API-3). So a plain member reads No on a connected API row today.
 - The reason comes from `_common.member_rule_access`. It is the one step of roles, overrides and `narrow`, and the admin preview calls it too.
@@ -1592,7 +1594,7 @@ A No row follows the order of `members._explain_ruled`. When the code cannot rea
 
 `admin-only` comes after each other No. The call route reads the use right first and the grant mark second. So an inactive row, a rule, an unreadable rule, a deny override or a missing role keeps its own reason. A member who is on the list of a rule, and who holds no `integrations:manage`, reads `admin-only`.
 
-**Limits of a row, stated.** An MCP row says the access of the member, and not the state of the server. A disabled MCP server (`disconnected`) still shows, and a `needs_reconnect` API row shows too. The chat does not attach a disabled server, and the call of a `needs_reconnect` row answers 409. The scope of an agent, `MAF_MCP_ORGS` and a changed API template are also outside the answer.
+**Limits of a row, stated.** A disabled MCP server shows no row (ACC-3b), because the chat does not attach it. The console list of `GET /admin/integration-access` keeps it, so an admin can still set a rule on it. A `connected` MCP row can still fail at run time: a `link` row with no live machine, or an OAuth row with no token. A `needs_reconnect` API row shows, and its call answers 409. The scope of an agent, `MAF_MCP_ORGS` and a changed API template are also outside the answer.
 
 #### 3.9.5 The screens and the chat
 
@@ -1609,7 +1611,12 @@ A No row follows the order of `members._explain_ruled`. When the code cannot rea
   - A stopped save moves the focus to "Reload the rule", or to the line that says why.
   - Fences: `app/integrations/lib/whoCanUse.test.ts`, `app/integrations/lib/accessSave.test.ts`, `app/integrations/components/WhoCanUse.test.tsx` and `app/integrations/components/accessWiring.test.ts`.
 - **My access (slice c).** The People app tab "My access" lists the integrations of the organization for the member, each with "Yes" or "No" and the reason. It never shows another member's name or list.
-  - **Backend built (ACC-3).** The tab reads `GET /auth/me/integrations` (§3.9.4). Another member builds the tab, and that work adds its own chat parity row.
+  - **Backend built (ACC-3).** The tab reads `GET /auth/me/integrations` (§3.9.4).
+  - **Tab built (ACC-3b, task 4093).** The section "Integrations" sits at the end of `app/people/access/page.tsx`, and the page stays ungated. It reads the relay `app/api/me/integrations/route.ts`. Each row shows the name, Yes or No in the hues of `statusAccent.ts`, and the reason in member words.
+  - A fixed line under the list says that a shared chat can still refuse an integration that shows Yes.
+  - A 404 or a 403 draws no section and no error. Another failure draws one line with "Try again". An empty list, which a guest gets, draws one short line and no names.
+  - The chat parity row `GET /api/me/integrations` is debt of the wave P-5, because no chat tool reads the route yet.
+  - Fences: `app/people/lib/myIntegrations.test.ts` and `app/api/me/integrations/route.test.ts`.
   - The tab lists an API connection only when the organization connected it, and only with `API_CONNECTIONS_ORGS` on. A plain member reads "No" on it with the reason `admin-only`, because each API connection holds `grant = admin` today.
   - The answer is the member's solo access, and never the access of a room or a session. A shared room can still refuse a "Yes". A room of more than 200 members, or a failed read of a room, does not narrow. A delegated run acts as its parent, and a run with no member gets no filter. No field of the answer says these.
 - **Chat (slice d).** An admin asks the assistant to change a rule, and a card confirms it. This waits for the owner decision of PAR-6b (task 3932).
@@ -1939,7 +1946,7 @@ ACC-1 comes first. ACC-2 and ACC-3 need it.
 |---|---|---|---|---|
 | **ACC-1** (task 3987) 🔨 BUILT 2026-11-26, dark | 1 | Backend: the storage, the resolver step, the two routes, the audit line and the flag (§3.9.2 to §3.9.4). Modes: everyone, chosen people, chosen teams and admins only, with the two group-write rules | 🟢 AGENT-SAFE to build dark. HIGH risk. The flag flip waits for the owner preview | Rows ACC-a to ACC-g below |
 | **ACC-2** (task 3988) 🔨 BUILT 2026-11-26, dark | 1 | The "Who can use" control on each connection (§3.9.5) | 🟢 AGENT-SAFE to build. STANDARD: UI, with an owner preview | Visual review passes in four contexts |
-| **ACC-3** (task 3989) 🔨 backend BUILT 2026-11-27, dark | 1 | The integrations list in My access, and `GET /auth/me/integrations`. This slice builds the route only. Another member builds the tab | 🟢 AGENT-SAFE to build. HIGH: it shows access | A member sees their own result only. Each reason of §3.9.4 maps to its case. The `allowed` of an MCP row equals the resolver and the chat authorizer. The `allowed` of an API row equals the `_resolve` of the call route, and only a connection of the organization shows, with `API_CONNECTIONS_ORGS` on. A member of the seeded role reads `admin-only` on a connected API row. No body names another member, a team or `set_by`. A guest sees no service name. Org B changes nothing in org A (`test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py`, which is on `r8.must_run`) |
+| **ACC-3** (task 3989) 🔨 backend BUILT 2026-11-27, dark. ACC-3b (task 4093) 🔨 tab BUILT 2026-12-05, dark | 1 | The integrations list in My access, and `GET /auth/me/integrations`. ACC-3 builds the route. ACC-3b builds the tab, the relay and the repair of a disabled MCP server | 🟢 AGENT-SAFE to build. HIGH: it shows access | A member sees their own result only. Each reason of §3.9.4 maps to its case. The `allowed` of an MCP row equals the resolver and the chat authorizer. The `allowed` of an API row equals the `_resolve` of the call route, and only a connection of the organization shows, with `API_CONNECTIONS_ORGS` on. A member of the seeded role reads `admin-only` on a connected API row. No body names another member, a team or `set_by`. A guest sees no service name. Org B changes nothing in org A (`test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py`, which is on `r8.must_run`) |
 | **ACC-4** (task 3990) | 2 | The chat tool for admins, behind a card | 🔴 Waits for the owner decision of PAR-6b | Chat parity row |
 
 **ACC-1 acceptance, R8** (`test_integration_access_r8.py`, two organizations, a real database):
@@ -2018,6 +2025,14 @@ timeout 900 uv run pytest tests/unit/test_auth_me_integrations.py tests/unit/tes
   tests/unit/test_api_call_egress.py tests/unit/test_api_call_limits.py tests/unit/test_api_connections_r8.py -v -rs
 uv run ruff check packages/acb_auth apps/services/gateway/gateway/routes/admin \
   apps/services/gateway/gateway/routes/api_connections.py
+```
+
+**Verify ACC-3b (§3.9.5).** Run the ACC-3 block first. Then run these.
+
+```bash
+timeout 540 uv run pytest tests/unit/test_chat_parity.py -q
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run \
+  src/app/people/lib/myIntegrations.test.ts src/app/api/me/integrations/route.test.ts src/lib/theme/
 ```
 
 **Verify ACC-2 (§3.9.5).**
