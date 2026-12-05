@@ -2100,7 +2100,9 @@ fires wins:
 3. **One person holds most of the open approvals.** Route the approvals for
    this project to a second person.
 4. **Ready work waits, and a machine is idle.** Start a lane on that machine.
-   The member's harness starts it.
+   The member's harness starts it. MCAP-4 (task 4491, built 2026-12-05) names
+   the idle machine with the largest room for N. A machine with no N comes
+   last. The rule of "idle" does not change.
 5. **The first-pass rate is low.** Improve the briefs before you add agents.
 
 A rule with no source never fires. Each rule has a floor of 5 items. The
@@ -2133,6 +2135,7 @@ FLOOR_ITEMS = 5
 class StationConstraint: station: str; waiting: int     # AMR-15
 @dataclass(frozen=True)
 class Machine: connection_id: str; label: str; offline: bool; sign_in_state: str; account_state: str; quota_state: str; sessions: int   # SW-77b
+    # MCAP-4: mem_free_mb, mem_free_min_15m_mb, mem_total_mb, cpu_count, load_1m, cpu_pct, disk_busy_pct, each optional
 @dataclass(frozen=True)
 class PersonWaits: member: str; open_waits: int           # SW-117
 @dataclass(frozen=True)
