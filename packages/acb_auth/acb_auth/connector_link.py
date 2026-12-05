@@ -49,7 +49,9 @@ calls :func:`enqueue` and :func:`take_reply`. The run read of
 :func:`claim`, :func:`answer`, :func:`note_health` and
 :func:`first_use_this_hour`) takes a slot of :func:`door_slots` for its
 commands only. A held poll sleeps between two short reads with no slot. A
-full slot waits and never refuses. The gateway acts take the slots of the
+full slot waits, for :data:`HOLD_S` at most. Then the act fails with
+:class:`DoorBusy`, as a Redis fault fails it, so a hung Redis cannot pile up
+waiters with no end. The gateway acts take the slots of the
 gateway (``link_transport.redis_slots``) instead.
 
 **No secret and no body in a log.** No line of this module holds a body, a
@@ -58,13 +60,14 @@ header value or a credential. A line names a connection id or a count only.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import re
 import secrets
 import time
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -262,6 +265,13 @@ class BodyNotText(ValueError):
     refusal of the call. No such body goes to the stream or to a reply key."""
 
 
+class DoorBusy(TimeoutError):
+    """No door slot came free in :data:`HOLD_S` (LNK-4a). It is a
+    ``TimeoutError``, so it is one of ``tenant_redis.OUTAGE_ERRORS``, and
+    each caller handles it as a Redis fault: an empty step of a hold, a
+    stopped claim, or 503."""
+
+
 class NotQueued(OSError):
     """A Redis fault before :func:`enqueue` sent the ``xadd``. No item went to
     the queue, so the caller may try again with a new id. A fault at or
@@ -456,6 +466,23 @@ def door_slots() -> asyncio.Semaphore:
     return sem
 
 
+@contextlib.asynccontextmanager
+async def _door_slot() -> AsyncIterator[None]:
+    """One door slot for the block, or :class:`DoorBusy` after
+    :data:`HOLD_S`. A full slot waits in the normal case. The deadline only
+    ends the wait when Redis hangs and all the slots stay taken."""
+    slots = door_slots()
+    try:
+        async with asyncio.timeout(HOLD_S):
+            await slots.acquire()
+    except TimeoutError:
+        raise DoorBusy("no door slot came free") from None
+    try:
+        yield
+    finally:
+        slots.release()
+
+
 async def enqueue(organization_id: str, connection_id: str, *, method: str,
                   headers: Mapping[str, Any], body: str,
                   deadline_s: float = DEADLINE_S, now: float | None = None) -> str:
@@ -509,7 +536,7 @@ async def look(organization_id: str, connection_id: str) -> list[tuple[str, str]
     """The waiting entries of a connection: ``(entry id, item JSON)``, at
     most :data:`READ_COUNT`. One ``xrange`` with no block. It takes nothing."""
     client = _client()
-    async with door_slots():
+    async with _door_slot():
         with tenant_redis.organization_scope(str(organization_id)):
             rows = await client.xrange(queue_key(connection_id), "-", "+", count=READ_COUNT)
     out: list[tuple[str, str]] = []
@@ -532,26 +559,32 @@ async def claim(organization_id: str, connection_id: str,
     taken: list[Item] = []
     dropped = 0
     failed = False
-    async with door_slots():
-        with tenant_redis.organization_scope(str(organization_id)):
-            stream = queue_key(connection_id)
-            for entry_id, raw in entries:
-                try:
-                    won = int(await client.xdel(stream, entry_id) or 0) == 1
-                except tenant_redis.OUTAGE_ERRORS as exc:
-                    # Keep what this poll took already: each of those is gone
-                    # from the stream, so it must reach the program now.
-                    _log.warning("connector_link.claim_failed", connection=str(connection_id),
-                                 error=type(exc).__name__)
-                    failed = True
-                    break
-                if not won:
-                    continue
-                item = decode_item(raw)
-                if item is None or item.deadline_at <= at:
-                    dropped += 1
-                    continue
-                taken.append(item)
+    try:
+        async with _door_slot():
+            with tenant_redis.organization_scope(str(organization_id)):
+                stream = queue_key(connection_id)
+                for entry_id, raw in entries:
+                    try:
+                        won = int(await client.xdel(stream, entry_id) or 0) == 1
+                    except tenant_redis.OUTAGE_ERRORS as exc:
+                        # Keep what this poll took already: each of those is gone
+                        # from the stream, so it must reach the program now.
+                        _log.warning("connector_link.claim_failed", connection=str(connection_id),
+                                     error=type(exc).__name__)
+                        failed = True
+                        break
+                    if not won:
+                        continue
+                    item = decode_item(raw)
+                    if item is None or item.deadline_at <= at:
+                        dropped += 1
+                        continue
+                    taken.append(item)
+    except DoorBusy:
+        # The same answer as a Redis fault before the first ``xdel``.
+        _log.warning("connector_link.claim_failed", connection=str(connection_id),
+                     error=DoorBusy.__name__)
+        failed = True
     if dropped:
         _log.info("connector_link.items_dropped", connection=str(connection_id), count=dropped)
     return Claimed(items=taken, failed=failed)
@@ -579,7 +612,7 @@ async def answer(organization_id: str, connection_id: str, request_id: str, repl
         return False
     at = time.time() if now is None else float(now)
     client = _client()
-    async with door_slots():
+    async with _door_slot():
         with tenant_redis.organization_scope(str(organization_id)):
             marker_key = pending_key(connection_id, request_id)
             marker = await client.get(marker_key)
@@ -617,7 +650,7 @@ async def note_health(organization_id: str, connection_id: str, fields: PollFiel
     before it: ``up``, ``down``, or ``None`` when no key was there."""
     at = time.time() if now is None else float(now)
     client = _client()
-    async with door_slots():
+    async with _door_slot():
         with tenant_redis.organization_scope(str(organization_id)):
             k = health_key(connection_id)
             before = await client.hget(k, "tally")
@@ -684,7 +717,7 @@ async def first_use_this_hour(organization_id: str, credential_id: str) -> bool:
     """True once in each :data:`USED_EVERY_S` for one credential (D10). One
     ``SET NX EX``, so two pollers in two processes write the column once."""
     client = _client()
-    async with door_slots():
+    async with _door_slot():
         with tenant_redis.organization_scope(str(organization_id)):
             return bool(await client.set(used_key(credential_id), "1", nx=True, ex=USED_EVERY_S))
 
@@ -717,6 +750,7 @@ __all__ = [
     "BodyNotText",
     "BodyTooLarge",
     "Claimed",
+    "DoorBusy",
     "Health",
     "Item",
     "NotQueued",

@@ -27,10 +27,14 @@ It prints one JSON object: the count of "Too many connections" errors in the
 edge and in this process, the p50 and p95 of one call, the failed calls, and
 the p50, p95 and count over 10 s of the 20 connects.
 
-The script refuses a Redis URL whose host is not ``127.0.0.1`` or
-``localhost``, because it writes keys and floods the server. Each process
-reaches Redis only through ``acb_common.tenant_redis`` (R5). Exit codes:
-0 done, 1 the measure failed, 2 bad arguments.
+The script floods its Redis, so it refuses three things. It refuses a URL
+whose host is not ``127.0.0.1`` or ``localhost``, or that names no port or
+port 6379, the default of a real Redis. It also refuses when ``ACB_ENV`` in
+the environment or in a ``.env`` file names ``prod`` or ``staging``. Each
+child gets a minimal environment, with ``REDIS_URL`` set to the checked URL,
+and runs in a new empty folder, so no ``.env`` reaches it. Each process
+reaches Redis only through ``acb_common.tenant_redis`` (R5). Exit codes: 0
+done, 1 the measure failed, 2 bad arguments.
 """
 from __future__ import annotations
 
@@ -53,6 +57,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
+_REPO = Path(__file__).resolve().parents[1]
 #: The namespace of the made-up org and connections. Each run takes a new org.
 _NS = uuid.UUID("6c1f8a52-4f0e-4c4b-9a59-1b7a3d1c4e01")
 POLL_BODY = {"tally": "up", "version": "0.1.0", "copy_at": None}
@@ -60,13 +65,51 @@ CONNECT_LIMIT_S = 10.0
 CONNECTS = 20
 
 
+#: The default port of Redis. A real Redis listens here, so the script refuses it.
+DEFAULT_REDIS_PORT = 6379
+#: The values of ``ACB_ENV`` (``Settings.acb_env``) that the script refuses.
+LIVE_ENVS = frozenset({"prod", "staging"})
+#: The variables that a child takes from this process. Nothing else passes.
+CHILD_PASS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
+
+
 def local_redis_url(url: str) -> bool:
-    """True when *url* is a ``redis://`` URL of this machine."""
+    """True when *url* is a ``redis://`` URL of this machine with an explicit
+    port that is not :data:`DEFAULT_REDIS_PORT`."""
     try:
         parts = urlsplit(url)
+        port = parts.port
     except ValueError:
         return False
-    return parts.scheme == "redis" and (parts.hostname or "") in LOCAL_HOSTS
+    return (parts.scheme == "redis" and (parts.hostname or "") in LOCAL_HOSTS
+            and port is not None and port != DEFAULT_REDIS_PORT)
+
+
+def _dotenv_value(path: Path, name: str) -> str | None:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    value = None
+    for line in lines:
+        key, sep, raw = line.strip().removeprefix("export ").partition("=")
+        if sep and key.strip() == name:
+            value = raw.strip().strip("'\"")
+    return value
+
+
+def live_environment(environ: dict[str, str] | None = None,
+                     folders: tuple[Path, ...] | None = None) -> str | None:
+    """The live value of ``ACB_ENV`` that the environment or a ``.env`` in
+    *folders* (the cwd and the repo root) names, or ``None``."""
+    env = os.environ if environ is None else environ
+    seen = [env.get("ACB_ENV")]
+    for folder in folders if folders is not None else (Path.cwd(), _REPO):
+        seen.append(_dotenv_value(folder / ".env", "ACB_ENV"))
+    for value in seen:
+        if value is not None and value.strip().lower() in LIVE_ENVS:
+            return value.strip().lower()
+    return None
 
 
 def connection_id(org: str, index: int) -> str:
@@ -79,9 +122,11 @@ def credential(index: int) -> str:
 
 
 def _env(local_redis: str, org: str) -> dict[str, str]:
-    env = dict(os.environ)
+    """The minimal environment of a child: a few plain variables, and the
+    checked URL, the edge flag, the org flag and ``ACB_ENV=dev``."""
+    env = {k: os.environ[k] for k in CHILD_PASS if k in os.environ}
     env.update({"REDIS_URL": local_redis, "AGENT_ACCESS_ENABLED": "true",
-                "LINK_CONNECTOR_ORGS": org})
+                "LINK_CONNECTOR_ORGS": org, "ACB_ENV": "dev"})
     return env
 
 
@@ -219,6 +264,7 @@ def _rpc_answer(body: str) -> tuple[int, str]:
 
 def run_programs(args: argparse.Namespace) -> int:
     import httpx
+    from acb_auth import connector_link as link
 
     stats: dict[str, Any] = {"polls": 0, "answered_polls": 0, "items": 0, "replies": 0,
                              "poll_status": {}, "reply_status": {}, "errors": {}}
@@ -238,6 +284,7 @@ def run_programs(args: argparse.Namespace) -> int:
             _count("errors", type(exc).__name__)
 
     ages: list[float] = []
+    replies: set[asyncio.Task[None]] = set()
 
     async def _program(index: int) -> None:
         # Each program has its own client, as each real program does.
@@ -265,8 +312,11 @@ def run_programs(args: argparse.Namespace) -> int:
                 stats["answered_polls"] += 1
                 stats["items"] += len(items)
             for item in items:
-                ages.append(30.0 - float(item.get("deadline_s", 30.0)))
-                asyncio.create_task(_reply(client, auth, item))
+                left = float(item.get("deadline_s", link.DEADLINE_S))
+                ages.append(float(link.DEADLINE_S) - left)
+                task = asyncio.create_task(_reply(client, auth, item))
+                replies.add(task)  # keep a reference, so the loop never drops it
+                task.add_done_callback(replies.discard)
 
     def _all() -> dict[str, Any]:
         # The age of an item when the door handed it out: the wait in the queue.
@@ -421,7 +471,7 @@ def _spawn(role: str, args: argparse.Namespace, org: str, work: Path,
     cmd = [sys.executable, str(Path(__file__).resolve()), "--role", role,
            "--connectors", str(args.connectors), "--redis-url", args.local_redis,
            "--org", org, "--stats", str(work / f"{role}.json"), *extra]
-    return subprocess.Popen(cmd, env=_env(args.local_redis, org), stdout=log,
+    return subprocess.Popen(cmd, env=_env(args.local_redis, org), cwd=work, stdout=log,
                             stderr=subprocess.STDOUT, start_new_session=True)
 
 
@@ -434,10 +484,11 @@ def _read(path: Path) -> dict[str, Any]:
 
 def run_main(args: argparse.Namespace) -> int:
     org = str(uuid.uuid4())
+    work = Path(tempfile.mkdtemp(prefix="link_load_"))
+    os.chdir(work)  # the settings of this process read no .env either
     os.environ.update(_env(args.local_redis, org))
     errors = Errors()
     errors.install()
-    work = Path(tempfile.mkdtemp(prefix="link_load_"))
     port = args.edge_port or _free_port()
     children: list[subprocess.Popen[bytes]] = []
     result: dict[str, Any] = {"connectors": args.connectors,
@@ -505,7 +556,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--edge-url", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if not local_redis_url(args.local_redis):
-        print("refused: --redis-url must be redis://127.0.0.1 or redis://localhost",
+        print("refused: --redis-url must be redis://127.0.0.1:<port> or "
+              "redis://localhost:<port>, with a port that is not 6379", file=sys.stderr)
+        return 2
+    live = live_environment() if args.role == "main" else None
+    if live is not None:
+        print(f"refused: ACB_ENV names {live}. Run the measure on a dev box only",
               file=sys.stderr)
         return 2
     if args.connectors < 1 or args.concurrent_calls < 1 or args.rounds < 1:
