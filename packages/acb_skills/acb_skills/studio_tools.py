@@ -3768,6 +3768,8 @@ _KIND_WORDS = {
     "access_refused": "The store refused the access of this table.",
     # OPM-1a: an append-only table turned back.
     "option_changed": "The manifest turns off append_only on a table.",
+    # D22b-1: a filled field added to a stored table.
+    "fill_added": "The manifest adds a field with fill to a published table.",
 }
 _FIX_LINES = {
     "object_removed": ("Put it back: a published object cannot go yet. Or create a new "
@@ -3781,6 +3783,7 @@ _FIX_LINES = {
                       "remove a package."),
     "access_refused": "Make each row rule name a hot person field, and hide only its fields.",
     "option_changed": "Keep append_only true. An append-only table stays append-only.",
+    "fill_added": "Remove the field. A notes table must be a new table with all four fields.",
 }
 _OTHER_WORDS = "The manifest does not fit the stored tables."
 _OTHER_FIX = "Change the manifest so that it fits the stored tables."

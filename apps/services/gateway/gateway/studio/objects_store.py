@@ -1427,6 +1427,9 @@ async def add_field(db: Any, object_id: str, spec: Mapping[str, Any]) -> FieldSp
     fields = await _fields(db, oid)
     if field.key in {f.key for f in fields}:
         raise FieldKeyTaken("This object has a field with this key. Choose another key.")
+    if field.fill is not None:
+        # D22b-1, belt and braces: `_plan_fields` refuses it first (`FILL_ADDED`).
+        raise ObjectStoreError("A field with fill comes only with a new object.")
     if len(fields) >= MAX_FIELDS_PER_OBJECT:
         raise BudgetExceeded(f"An object holds at most {MAX_FIELDS_PER_OBJECT} fields.")
     if field.required and (await db.execute(text(_HAS_RECORDS_SQL), {"oid": oid})).scalar_one():
@@ -1732,11 +1735,18 @@ STORE_REFUSED = "store_refused"
 ACCESS_REFUSED = "access_refused"
 #: OPM-1a. An object option that a sync cannot change: append_only turned off.
 OPTION_CHANGED = "option_changed"
+#: D22b-1. A new field with ``fill`` on an object that the rows hold already.
+FILL_ADDED = "fill_added"
 
 #: The parts of a field that a sync cannot change. ``hot`` is not one of them.
 _FIELD_ATTRS = (
     "type", "many", "options", "to", "required", "label", "lines", "min", "max", "units", "format",
     "normal", "critical", "conversions", "system", "fill")
+
+
+#: D22b-1. The one text of a filled field that a sync adds to a stored object.
+_FILL_ADDED_TEXT = ("Field `{key}` of `{name}` is new and has `fill`, but `{name}` is "
+                    "published already. A notes object must be new. Make a new object.")
 
 
 #: C15a. The parts of an autonumber field that a sync cannot change, each read
@@ -1913,6 +1923,14 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
     has_records: bool | None = None
     for raw, spec in zip(item.raw_fields, item.fields, strict=True):
         cur = old.get(spec.key)
+        if cur is None and spec.fill is not None:
+            # D22b-1: a filled field comes only with its object. Records written
+            # before it would read as notes with no author, no time and an
+            # unchecked parent. So the rule holds with records and without.
+            problems.append(SyncProblem(
+                FILL_ADDED, item.name, field=spec.key,
+                message=_FILL_ADDED_TEXT.format(key=spec.key, name=item.name)))
+            continue
         if cur is None:
             if spec.required:
                 if has_records is None:

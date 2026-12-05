@@ -306,6 +306,9 @@ const NOTES_FIELDS: Record<string, { type: string; parts: Record<string, unknown
   at: { type: "datetime", parts: { hot: true, fill: "created" } },
 };
 
+/** D22b-1. The one value of `fill` that each type takes, the twin of `studio_fields.FILL_KINDS`. */
+const FILL_KINDS: Record<string, string> = { person: "author", datetime: "created" };
+
 /**
  * D22b-1. The quick checks of a notes object, the twin of `studio_manifest._check_notes` and
  * `_check_notes_actions`. A notes object names another object, is append-only, holds no rules and no
@@ -325,6 +328,19 @@ function checkNotes(
     const name = text(o.name);
     const fields = list(o.fields);
     filled.set(name, new Set(fields.filter((f) => f.fill != null).map((f) => text(f.key))));
+    // The twin of `studio_fields._check_fill`: one fill value for each of two types, and a filled field
+    // takes no `required` and no `many`, because the store fills it.
+    fields.forEach((f, j) => {
+      if (f.fill == null) return;
+      const fat = `${at}.fields[${j}]`;
+      if (FILL_KINDS[text(f.type)] !== f.fill) {
+        err(`${fat}.fill`, "Only a person field takes fill author, and only a datetime field takes fill created.");
+        return;
+      }
+      for (const flag of ["required", "many"]) {
+        if (f[flag] === true) err(`${fat}.${flag}`, `A filled field takes no ${flag}. The store fills it.`);
+      }
+    });
     if (o.notes_of == null) {
       fields.forEach((f, j) => {
         if (f.fill != null) err(`${at}.fields[${j}].fill`, "Only a notes object takes fill. Add notes_of, or remove it.");

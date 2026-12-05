@@ -27,6 +27,8 @@ c. Org B sees nothing of org A.
 d. ``on`` cannot name a record of another package, of another org, or no record.
 e. A sent ``author`` or ``at`` is refused at the store, the door (422) and the
    logic apply step. An update and a delete of a note are refused.
+f. Fix round 1 (F1). A publish that adds a filled field to a stored object is
+   409 ``fill_added``, so old records never read as notes.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ from tests.unit.test_studio_action_door_r8 import (
     _run,
     _user,
 )
+from tests.unit.test_studio_package_delete_r8 import _call
 
 pytestmark = _DB_GATE
 
@@ -383,3 +386,100 @@ def test_r8_an_update_that_sends_the_author_is_refused_too(world) -> None:
     assert isinstance(caught.value.cause, objects_store.AppendOnly | objects_store.FieldError)
     [(_, kept, _, _)] = _rows(w, w.ids["comment"])
     assert kept["author"] == ANA
+
+
+# ── f. Fix round 1 (F1): a filled field never joins a stored object ───────
+
+
+def _remark_v1(mid: str) -> dict[str, Any]:
+    """Version 1: a plain object ``remark``. Its ``on`` may name any id."""
+    doc = _manifest(mid)
+    doc["objects"] = [doc["objects"][0], {"name": "remark", "fields": [
+        {"key": "on", "type": "relation", "to": "ticket", "hot": True, "required": True},
+        {"key": "body", "type": "longText", "required": True}]}]
+    doc["actions"] = [{"id": "list_remarks", "uses": "object:remark.list"},
+                      {"id": "add_remark", "uses": "object:remark.create"}]
+    return doc
+
+
+def _remark_v2(v1: dict[str, Any]) -> dict[str, Any]:
+    """Version 2: the same object turns into a notes object, with two new
+    filled fields. A2 takes it, because A2 does not read the stored app."""
+    doc = {**v1, "objects": [v1["objects"][0], {
+        "name": "remark", "notes_of": "ticket", "append_only": True,
+        "fields": [*v1["objects"][1]["fields"],
+                   {"key": "author", "type": "person", "hot": True, "fill": "author"},
+                   {"key": "at", "type": "datetime", "hot": True, "fill": "created"}]}]}
+    assert validate_manifest(doc) == []
+    return doc
+
+
+@pytest.mark.parametrize("with_records", [True, False])
+def test_r8_a_publish_cannot_add_a_filled_field_to_a_stored_object(world, with_records) -> None:
+    """The verifier's case. Without the rule, the second publish passes, and the
+    old remark reads as a note with no author, no time and an unchecked parent."""
+    w = world
+    v1 = _remark_v1(f"{w.mid}-r{int(with_records)}")
+    v2 = _remark_v2(v1)
+
+    async def go() -> tuple[Any, ...]:
+        status, got = await _call("create_package", w.a, ANA, payload=v1)
+        assert status in (200, 201), got
+        pid = str(got["package"]["id"])
+        first = await _call("publish", w.a, ANA, pid, payload={})
+        if with_records:
+            async with tenant_session(w.a) as db:
+                obj = await objects_store.get_object_by_name(db, "remark", package_id=pid)
+                assert obj is not None
+                await objects_store.apply_writes(
+                    db, ANA, package_id=pid, viewer=Viewer(ANA), writes=[Write(
+                        "create", obj.id, data={"on": {"id": str(uuid.uuid4())}, "body": "old"})])
+        saved = await _call("save_draft", w.a, ANA, pid, payload=v2)
+        second = await _call("publish", w.a, ANA, pid, payload={})
+        return pid, first, saved, second
+
+    pid, first, saved, (status, got) = _run(w, go)
+    assert first[0] == 200 and saved[0] == 200, (first, saved)
+    assert status == 409, got
+    assert [(p["kind"], p["object"], p["field"]) for p in got["problems"]] == [
+        ("fill_added", "remark", "author"), ("fill_added", "remark", "at")]
+    with w.p.admin_engine.connect() as c:
+        keys = {str(r[0]) for r in c.execute(text(
+            "SELECT f.key FROM studio_object_fields f JOIN studio_objects o ON o.id = f.object_id "
+            "WHERE o.package_id = CAST(:p AS uuid) AND o.name = 'remark'"), {"p": pid}).all()}
+        live = c.execute(text("SELECT live_version FROM apps WHERE id = CAST(:p AS uuid)"),
+                         {"p": pid}).scalar_one()
+    assert keys == {"on", "body"} and live == 1
+
+
+def test_r8_sync_objects_refuses_a_filled_field_on_a_stored_object(world) -> None:
+    """The store half, with no route: ``sync_objects`` and ``add_field``."""
+    w = world
+    v1 = _remark_v1(f"{w.mid}-s")
+    v2 = _remark_v2(v1)
+
+    async def go() -> Any:
+        async with tenant_session(w.a) as db:
+            made = await packages_store.create_package(db, ANA, v1,
+                                                       author=packages_store.NO_HISTORY)
+            await objects_store.sync_objects(db, ANA, package_id=made.id, objects=v1["objects"])
+            obj = await objects_store.get_object_by_name(db, "remark", package_id=made.id)
+            assert obj is not None
+            try:
+                await objects_store.sync_objects(db, ANA, package_id=made.id,
+                                                 objects=v2["objects"])
+            except objects_store.ObjectsOutOfSync as exc:
+                kinds = [(p.kind, p.field) for p in exc.problems]
+            else:
+                kinds = []
+            try:
+                await objects_store.add_field(db, obj.id, v2["objects"][1]["fields"][2])
+            except objects_store.ObjectStoreError as exc:
+                refused = str(exc)
+            else:
+                refused = ""
+        return kinds, refused
+
+    kinds, refused = _run(w, go)
+    assert kinds == [(objects_store.FILL_ADDED, "author"), (objects_store.FILL_ADDED, "at")]
+    assert "new object" in refused

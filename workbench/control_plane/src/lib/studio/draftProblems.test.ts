@@ -373,6 +373,11 @@ describe("a notes object (D22b-1)", () => {
     ["has a fill outside a notes object", (m: ReturnType<typeof notes>) => { (m.objects[0].fields as unknown[]).push({ key: "by", type: "person", fill: "author" }); }, "$.objects[0].fields[1].fill"],
     ["has an update action", (m: ReturnType<typeof notes>) => { m.actions.push({ id: "e", uses: "object:comment.update" }); }, "$.actions[3].uses"],
     ["has a delete action", (m: ReturnType<typeof notes>) => { m.actions.push({ id: "d", uses: "object:comment.delete" }); }, "$.actions[3].uses"],
+    ["has an author that is required", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[2].required = true; }, "$.objects[1].fields[2].required"],
+    ["has an author that is a list", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[2].many = true; }, "$.objects[1].fields[2].many"],
+    ["has a fill on the body", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[1].fill = "author"; }, "$.objects[1].fields[1].fill"],
+    ["has a fill on on", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[0].fill = "created"; }, "$.objects[1].fields[0].fill"],
+    ["has a fill of the other type", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[3].fill = "author"; }, "$.objects[1].fields[3].fill"],
     ["has a set of a filled field", (m: ReturnType<typeof notes>) => { m.actions.push({ id: "p2", uses: "object:comment.create", set: { at: "x" } }); }, "$.actions[3].set.at"],
   ])("refuses a notes object that %s", (_name, change, path) => {
     const m = notes();

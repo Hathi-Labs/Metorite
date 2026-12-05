@@ -153,37 +153,40 @@ def test_the_schema_declares_notes_of_and_fill() -> None:
     assert "fill" in schema["$defs"]["FieldDef"]["properties"]
 
 
+def _set_roles_and_access(doc: dict[str, Any], index: int) -> None:
+    doc["roles"] = ["agent"]
+    doc["objects"][index]["access"] = [{"role": "agent", "read": "all", "write": "all"}]
+
+
+#: Each bad case: a change of the good manifest, by name.
+_CHANGES: dict[str, Any] = {
+    "no_parent": lambda d, c: c.update(notes_of="visit"),
+    "self": lambda d, c: c.update(notes_of="comment"),
+    "access_on_note": lambda d, c: _set_roles_and_access(d, 1),
+    "access_on_parent": lambda d, c: _set_roles_and_access(d, 0),
+    "not_append_only": lambda d, c: c.update(append_only=False),
+    "rules": lambda d, c: c.update(rules=[{"name": "u", "kind": "unique", "keys": ["body"]}]),
+    "fifth_field": lambda d, c: c["fields"].append({"key": "mood", "type": "text"}),
+    "wrong_parent_on": lambda d, c: c["fields"][0].update(to="comment"),
+    "fill_outside": lambda d, c: d["objects"][0]["fields"].append(
+        {"key": "maker", "type": "person", "fill": "author"}),
+    "update_action": lambda d, c: d["actions"].append(
+        {"id": "edit", "uses": "object:comment.update"}),
+    "delete_action": lambda d, c: d["actions"].append(
+        {"id": "drop", "uses": "object:comment.delete"}),
+    "author_required": lambda d, c: c["fields"][2].update(required=True),
+    "author_many": lambda d, c: c["fields"][2].update(many=True),
+    "fill_on_body": lambda d, c: c["fields"][1].update(fill="author"),
+    "fill_on_on": lambda d, c: c["fields"][0].update(fill="created"),
+    "fill_of_other_type": lambda d, c: c["fields"][3].update(fill="author"),
+    "set_author": lambda d, c: d["actions"].append(
+        {"id": "post_as", "uses": "object:comment.create", "set": {"author": "x@y.co"}}),
+}
+
+
 def _case(name: str) -> dict[str, Any]:
     doc = copy.deepcopy(_manifest())
-    c = _comment(doc)
-    if name == "no_parent":
-        c["notes_of"] = "visit"
-    elif name == "self":
-        c["notes_of"] = "comment"
-    elif name == "access_on_note":
-        doc["roles"] = ["agent"]
-        c["access"] = [{"role": "agent", "read": "all", "write": "all"}]
-    elif name == "access_on_parent":
-        doc["roles"] = ["agent"]
-        doc["objects"][0]["access"] = [{"role": "agent", "read": "all", "write": "all"}]
-    elif name == "not_append_only":
-        c["append_only"] = False
-    elif name == "rules":
-        c["rules"] = [{"name": "u", "kind": "unique", "keys": ["body"]}]
-    elif name == "fifth_field":
-        c["fields"].append({"key": "mood", "type": "text"})
-    elif name == "wrong_parent_on":
-        c["fields"][0]["to"] = "comment"
-    elif name == "fill_outside":
-        doc["objects"][0]["fields"].append(
-            {"key": "maker", "type": "person", "fill": "author"})
-    elif name == "update_action":
-        doc["actions"].append({"id": "edit", "uses": "object:comment.update"})
-    elif name == "delete_action":
-        doc["actions"].append({"id": "drop", "uses": "object:comment.delete"})
-    elif name == "set_author":
-        doc["actions"].append({"id": "post_as", "uses": "object:comment.create",
-                               "set": {"author": "x@y.co"}})
+    _CHANGES[name](doc, _comment(doc))
     return doc
 
 
@@ -200,6 +203,12 @@ def _case(name: str) -> dict[str, Any]:
     ("update_action", "$.actions[3].uses"),
     ("delete_action", "$.actions[3].uses"),
     ("set_author", "$.actions[3].set.author"),
+    # Fix round 1 (F2): `draftProblems.test.ts` holds the same five cases and paths.
+    ("author_required", "$.objects[1].fields[2].required"),
+    ("author_many", "$.objects[1].fields[2].many"),
+    ("fill_on_body", "$.objects[1].fields[1].fill"),
+    ("fill_on_on", "$.objects[1].fields[0].fill"),
+    ("fill_of_other_type", "$.objects[1].fields[3].fill"),
 ])
 def test_a2_refuses_each_bad_notes_shape(name, path) -> None:
     errors = _errors(_case(name))
@@ -226,6 +235,10 @@ def test_the_ts_twin_holds_the_same_rules() -> None:
                    'm[2] === "update" || m[2] === "delete"', "Only a notes object takes fill"):
         assert needle in body, needle
     assert "checkNotes(objects, list(manifest.actions), err);" in ts
+    # Fix round 1 (F2): the twin of `_check_fill`.
+    assert 'const FILL_KINDS: Record<string, string> = { person: "author", datetime: "created" };' in ts
+    assert sf.FILL_KINDS == {"person": "author", "datetime": "created"}
+    assert 'for (const flag of ["required", "many"])' in body
 
 
 # ── the store ──────────────────────────────────────────────────────────────
@@ -357,3 +370,17 @@ def test_the_consent_reads_fill_and_keeps_each_other_field_text() -> None:
     del _comment(plain)["fields"][2]["fill"]
     assert sc.widens(plain, doc)
     assert sc.FIELD_PARTS["ObjectDef"]["notes_of"] == "none" and "ObjectDef.notes_of" in sc.NO_REACH
+
+
+
+# ── fix round 1 (F1): a filled field never joins a stored object ──────────
+
+
+def test_the_sync_refuses_a_filled_field_on_a_stored_object() -> None:
+    src = _source(objects_store._plan_fields)
+    assert "cur is None and spec.fill is not None" in src and "FILL_ADDED" in src
+    assert "field.fill is not None" in _source(objects_store.add_field)
+    assert objects_store.FILL_ADDED == "fill_added"
+    from acb_skills import studio_tools as st
+
+    assert "fill_added" in st._KIND_WORDS and "fill_added" in st._FIX_LINES
