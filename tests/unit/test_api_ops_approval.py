@@ -225,6 +225,14 @@ def test_a_path_that_only_starts_with_a_module_name_has_no_scope() -> None:
     assert connect.path_scope("/books/v3/invoices/123") == INVOICES
 
 
+def test_an_op_with_no_scope_is_refused_in_a_scoped_template() -> None:
+    """A gap in the map fails closed, even for a row with each consented scope."""
+    stray = dataclasses.replace(
+        ZOHO_BOOKS.operations[0], name="stray_read", path="/books/v3/unmapped"
+    )
+    assert connect.scope_missing(ZOHO_BOOKS, stray, connect.ZOHO_BOOKS_SCOPES) is True
+
+
 def test_missing_scopes_names_contacts_for_a_two_scope_row() -> None:
     assert CONTACTS in connect.missing_scopes(ZOHO_BOOKS, TWO_SCOPES)
     assert connect.missing_scopes(ZOHO_BOOKS, connect.ZOHO_BOOKS_SCOPES) == ()
