@@ -13,7 +13,6 @@ position. This file pins the rule against a real Postgres (R8):
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import uuid
 from pathlib import Path
@@ -34,9 +33,10 @@ from gateway.routes.projects.core import (
 from gateway.routes.projects.personal import reopen_if_closed
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("status_order_r8")
+_projects_clone = module_clone("status_order_r8")
 _DB_GATE = pytest.mark.skipif(
     not _TENANT_URL,
     reason="TENANT_LADDER_DATABASE_URL unset — R8 needs a real Postgres",
@@ -58,19 +58,17 @@ def test_stage_order_matches_the_typescript_vocabulary():
 
 def test_both_orders_and_the_rank_array_derive_from_one_list():
     # Board order: triage first. List sort by Status: triage last. One source.
-    assert STATUS_STAGE_ORDER == ("triage", *_LIFECYCLE)
-    assert STATUS_CATEGORIES == (*_LIFECYCLE, "triage")
+    assert ("triage", *_LIFECYCLE) == STATUS_STAGE_ORDER
+    assert (*_LIFECYCLE, "triage") == STATUS_CATEGORIES
     assert _LIFECYCLE == ("backlog", "todo", "in_progress", "done", "cancelled")
     expected = "ARRAY[" + ", ".join(f"'{c}'" for c in STATUS_CATEGORIES) + "]"
-    assert _CATEGORY_RANK_ARRAY == expected
+    assert expected == _CATEGORY_RANK_ARRAY
     assert _CATEGORY_RANK_ARRAY.index("'triage'") > _CATEGORY_RANK_ARRAY.index("'cancelled'")
 
 
 @pytest.fixture(scope="module")
 def db():
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 

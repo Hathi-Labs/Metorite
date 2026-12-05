@@ -219,8 +219,9 @@ class TestTheLimits:
         # reminder kinds (§5.9 item 10.6: a ticket that adds a kind raises the cap).
         # 32 since AO-2 added `provider_alert`, 33 since WS-STU I8b-1b added
         # `connection_ask`, and 34 since IDLE-6d added `idle_work`.
-        # 35 since STU-E9c-1 added `timer_soon`, 36 since CRM-FORMS S8 added `form_record`.
-        assert prefs.MAX_KINDS == 36 == len(prefs.feed_kinds())
+        # 35 since STU-E9c-1 added `timer_soon`, 36 since WS-STU I10a-2b
+        # added `connection_broken`, and 37 since CRM-FORMS S8 added `form_record`.
+        assert prefs.MAX_KINDS == 37 == len(prefs.feed_kinds())
 
     def test_a_list_keeps_its_order_and_loses_its_repeats(self, fake: _FakeDB) -> None:
         res = _put({"key": "mutes", "value": ["block_soon", "overdue", "block_soon"]})

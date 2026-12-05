@@ -55,6 +55,9 @@ class TestTheTable:
             # STU-E9c-1: a timer that ends soon, between `overdue` and
             # `approval` as in KIND_ORDER.
             "timer_soon": 61,
+            # WS-STU I10a-2b: a broken connection, between `connection_ask`
+            # and `due_today` as in KIND_ORDER.
+            "connection_broken": 56,
             "overdue": 63, "approval": 59, "due_today": 55, "notification": 51,
             # CRM-FORMS S8: a form record, between `notification` and
             # `needs_reply` as in KIND_ORDER.

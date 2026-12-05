@@ -98,6 +98,20 @@ def test_each_shape_is_found_and_scrubbed(sample: str) -> None:
     assert sample[6:] not in scrubbed
 
 
+def test_a_sandbox_capability_is_scrubbed() -> None:
+    """Task 4890: a sandbox capability (``msbx_`` and 43 URL-safe
+    characters) and a fragment of one go. The bare prefix stays. Mutation:
+    drop the ``msbx_`` row of ``REDACTION_SHAPES`` -> red."""
+    for sample in ("msbx_" + "aB3-_" * 8 + "xyz", "msbx_abc123"):
+        out = f"x {sample} y"
+        for rx in REDACTION_SHAPES:
+            out = rx.sub("#", out)
+        assert out == "x # y", sample
+    text = "the prefix msbx_ and amsbx_abcdef stay"
+    for rx in REDACTION_SHAPES:
+        assert rx.sub("#", text) == text
+
+
 def test_cc_live_and_aiza_are_in_the_key_view() -> None:
     assert any(rx.search("cc_live_abcdef_secret") for rx in KEY_SHAPES)
     assert any(rx.search("AIza" + "q" * 35) for rx in KEY_SHAPES)
@@ -124,6 +138,7 @@ def test_every_pattern_is_linear() -> None:
         "AKIA" + "A" * 20000,
         "AIza" + "-" * 20000,
         "cc_live_" + "_" * 20000,
+        "msbx_" + "-" * 20000,
     ]
     patterns = [rx for _, rx in SECRET_SHAPES] + list(REDACTION_SHAPES) + [REDACTION_BEARER]
     start = time.perf_counter()

@@ -353,7 +353,7 @@ class TestTheFeatureGate:
                                       "approvals": "absent", "projects": "absent",
                                       "email": "absent", "providers": "absent",
                                       "integrations": "absent", "studio_timers": "absent",
-                                      "crm_forms": "absent"}}
+                                      "studio_connections": "absent", "crm_forms": "absent"}}
         assert fakes.calls == []
 
     def test_a_member_without_approvals_gets_no_pending_action(self, fakes):
@@ -575,7 +575,7 @@ class TestTheAnswer:
                                      "approvals": "absent", "projects": "ok",
                                      "email": "ok", "providers": "absent",
                                      "integrations": "absent", "studio_timers": "absent",
-                                     "crm_forms": "absent"}
+                                     "studio_connections": "absent", "crm_forms": "absent"}
 
 
 class TestTheClock:
@@ -847,6 +847,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("integrations") == "absent"
         # E9c-1: `studio_timers` is absent for a member without `feature:studio`.
         assert answer["sources"].pop("studio_timers") == "absent"
+        # I10a-2b: `studio_connections` is absent for a member without `feature:studio`.
+        assert answer["sources"].pop("studio_connections") == "absent"
         # CRM-FORMS S8: `crm_forms` is absent for a member without `feature:crm`.
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
@@ -858,6 +860,7 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("providers") == "absent"
         assert answer["sources"].pop("integrations") == "absent"
         assert answer["sources"].pop("studio_timers") == "absent"
+        assert answer["sources"].pop("studio_connections") == "absent"
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
@@ -1594,8 +1597,234 @@ class TestTheConnectionAskSource:
         assert provider.kinds == {"connection_ask"}
         order = [p.source for p in shell.needs_providers()]
         assert order.index("integrations") == order.index("email") + 1
-        assert order.index("integrations") == order.index("studio") - 1
+        # WS-STU I10a-2b: `studio_connections` sits between the asks and `studio`.
+        assert order.index("integrations") == order.index("studio_connections") - 1
+        assert order.index("studio_connections") == order.index("studio") - 1
         assert order[-1] == "approvals"
+
+
+class TestTheConnectionBrokenSource:
+    """WS-STU I10a-2b (``ai_studio_rows/I10a.md``, "The decisions of
+    I10a-2b"): an open ``broken`` row of the org is ONE needs source,
+    ``studio_connections``, kind ``connection_broken``, app ``integrations``.
+    The member who connected an org row of the provider gets the row, and so
+    does each owner of an app that a live org install names. Nobody else does.
+    The R8 twin is ``TestTheConnectionBrokenSource`` in ``test_shell_needs_r8.py``.
+
+    The fake session runs the three statements of the source by their text.
+    It applies a filter only while the text of the statement holds it. So a
+    statement that drops ``scope_kind = 'org'`` or the published-version rule
+    gives a row to the wrong member, and a test here fails.
+
+    Mutations, each killed here: drop either flag gate (the flag tests), drop
+    the org filter of ``store.broken_by`` (the member-row test), drop
+    ``ORG_LIVE_FILTER_SQL`` from ``OWNERS_NAMING_SQL`` (the draft and private
+    tests), give the row to each member (the other-member test), read the
+    audience with no break (the no-break test)."""
+
+    ORG_ID = "5b0c6a1e-2f44-4c1d-9a55-3b7f00a1c0de"
+    OWNER = "owner@customer.example"
+    PROVIDER = "mcp:tally"
+
+    def _user(self, email: str = ME, features: frozenset[str] | None = None) -> UserContext:
+        return UserContext(
+            email=email, role=UserRole.EMPLOYEE, organization_id=self.ORG_ID,
+            access=EffectiveAccess(role_granted=features or frozenset({"feature:studio"})))
+
+    def _on(self, monkeypatch, *, breaks=None, conns=None, installs=None,
+            studio: bool = True, gate: bool = True) -> list:
+        """The two flags, and one fake session for the three statements. The
+        list that comes back holds ``("session", org)`` for each session and
+        ``("sql", <which>)`` for each statement."""
+        from collections import namedtuple
+
+        from acb_common import studio_flags as gate_flags
+        from gateway.connections import attention, store
+        from gateway.package_host import resolve
+        from gateway.routes.studio import flags as studio_flags
+
+        breaks = [(self.PROVIDER, NOW - timedelta(minutes=40))] if breaks is None else breaks
+        conns = [] if conns is None else conns
+        installs = [] if installs is None else installs
+        log: list = []
+        brk = namedtuple("brk", "provider asked_at")
+
+        class _Result:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def all(self):
+                return list(self._rows)
+
+        class _DB:
+            async def execute(self, clause, params=None):
+                sql, params = str(clause.text), dict(params or {})
+                if sql == attention._OPEN_BREAKS_SQL:
+                    log.append(("sql", "open_breaks"))
+                    assert params["org"] == TestTheConnectionBrokenSource.ORG_ID
+                    return _Result([brk(p, at) for p, at in breaks])
+                if sql == store._BROKEN_BY_SQL:
+                    log.append(("sql", "broken_by"))
+                    rows = [c for c in conns if c["provider"] in params["providers"]]
+                    if "scope_kind = 'org'" in sql:
+                        rows = [c for c in rows if c["scope"] == "org"]
+                    if "status <> 'connected'" in sql:
+                        rows = [c for c in rows if c["status"] != "connected"]
+                    return _Result([(c["provider"], c["by"]) for c in rows])
+                if sql == resolve.OWNERS_NAMING_SQL:
+                    log.append(("sql", "owners_naming"))
+                    rows = list(installs)
+                    if "package_install.scope_kind = 'org'" in sql:
+                        rows = [i for i in rows if i["scope"] == "org"]
+                    if "package_install.version IS NOT NULL" in sql:
+                        rows = [i for i in rows if i["version"] is not None]
+                    return _Result([({"connections": i["names"]}, i["owner"].lower())
+                                    for i in rows])
+                raise AssertionError(f"an unknown statement: {sql[:80]}")
+
+        @asynccontextmanager
+        async def session(org):
+            log.append(("session", org))
+            yield _DB()
+
+        monkeypatch.setattr(studio_flags, "studio_allowed", lambda org: studio)
+        monkeypatch.setattr(gate_flags, "connection_gate_on", lambda org: gate)
+        monkeypatch.setattr(attention, "tenant_session", session)
+        return log
+
+    def _conn(self, by: str | None, *, scope: str = "org", status: str = "needs_reconnect") -> dict:
+        return {"provider": self.PROVIDER, "scope": scope, "status": status, "by": by}
+
+    def _install(self, owner: str, *, scope: str = "org", version: int | None = 1) -> dict:
+        return {"owner": owner, "scope": scope, "version": version, "names": [self.PROVIDER]}
+
+    def _mine(self, answer: dict) -> list[dict]:
+        return [i for i in answer["items"] if i["kind"] == "connection_broken"]
+
+    def _go(self, email: str = ME) -> dict:
+        return run(self._user(email), org=self.ORG_ID)
+
+    @pytest.mark.parametrize("off", ["studio", "gate"])
+    def test_with_either_flag_off_the_source_is_absent_and_sends_no_sql(
+        self, fakes, monkeypatch, off,
+    ):
+        log = self._on(monkeypatch, conns=[self._conn(ME)],
+                       installs=[self._install(self.OWNER)],
+                       studio=off != "studio", gate=off != "gate")
+        answer = self._go()
+        assert answer["sources"]["studio_connections"] == "absent"
+        assert "studio_connections" not in answer["totals"]
+        assert not self._mine(answer)
+        assert log == []
+
+    def test_the_connection_owner_gets_one_row(self, fakes, monkeypatch):
+        from gateway.routes.integrations_connections import setup_href_for
+
+        log = self._on(monkeypatch, conns=[self._conn(ME)])
+        answer = self._go()
+        assert answer["sources"]["studio_connections"] == "ok"
+        assert answer["totals"]["studio_connections"] == 1
+        [row] = self._mine(answer)
+        assert row == {
+            "id": "studio_connections:broken:mcp:tally", "app": "integrations",
+            "kind": "connection_broken", "title": "Reconnect the MCP server tally",
+            "detail": "An app needs this connection, and it stopped working.",
+            "href": setup_href_for(self.PROVIDER),
+            "at": (NOW - timedelta(minutes=40)).isoformat(), "act": None, "act_ref": None}
+        # ONE session reads the breaks, and ONE more reads the audience.
+        assert [e for e in log if e[0] == "session"] == [("session", self.ORG_ID)] * 2
+        assert [e[1] for e in log if e[0] == "sql"] == ["open_breaks", "broken_by",
+                                                        "owners_naming"]
+
+    def test_each_app_owner_gets_one_row(self, fakes, monkeypatch):
+        self._on(monkeypatch, conns=[self._conn(OTHER)],
+                 installs=[self._install(self.OWNER), self._install("Two@Customer.Example")])
+        for email in (self.OWNER, "two@customer.example"):
+            assert [r["id"] for r in self._mine(self._go(email))] == [
+                "studio_connections:broken:mcp:tally"], email
+
+    def test_any_other_member_gets_no_row(self, fakes, monkeypatch):
+        self._on(monkeypatch, conns=[self._conn(OTHER)], installs=[self._install(self.OWNER)])
+        answer = self._go(ME)
+        assert answer["sources"]["studio_connections"] == "ok"
+        assert not self._mine(answer)
+
+    def test_after_a_delete_only_the_app_owners_get_the_row(self, fakes, monkeypatch):
+        self._on(monkeypatch, conns=[], installs=[self._install(self.OWNER)])
+        assert not self._mine(self._go(ME))
+        assert len(self._mine(self._go(self.OWNER))) == 1
+
+    def test_a_member_row_gives_its_member_no_row(self, fakes, monkeypatch):
+        self._on(monkeypatch, conns=[self._conn(ME, scope="member")])
+        assert not self._mine(self._go(ME))
+
+    def test_a_connected_org_row_gives_no_row(self, fakes, monkeypatch):
+        self._on(monkeypatch, conns=[self._conn(ME, status="connected")])
+        assert not self._mine(self._go(ME))
+
+    @pytest.mark.parametrize("install", [{"scope": "org", "version": None},
+                                         {"scope": "private", "version": 1},
+                                         {"scope": "group", "version": 1}])
+    def test_a_draft_or_a_private_install_gives_its_owner_no_row(
+        self, fakes, monkeypatch, install,
+    ):
+        self._on(monkeypatch, installs=[self._install(self.OWNER, **install)])
+        assert not self._mine(self._go(self.OWNER))
+
+    def test_the_member_compare_folds_case_and_spaces_and_skips_a_sentinel(
+        self, fakes, monkeypatch,
+    ):
+        self._on(monkeypatch, conns=[self._conn("  Member@Customer.EXAMPLE "),
+                                     self._conn(None), self._conn("migrated-from-provider-keys")])
+        assert len(self._mine(self._go(ME))) == 1
+        self._on(monkeypatch, conns=[self._conn(None), self._conn("migrated-from-provider-keys")])
+        assert not self._mine(self._go("migrated-from-provider-keys"))
+
+    def test_no_break_stops_the_source_after_one_read(self, fakes, monkeypatch):
+        log = self._on(monkeypatch, breaks=[], conns=[self._conn(ME)])
+        answer = self._go()
+        assert answer["sources"]["studio_connections"] == "ok"
+        assert not self._mine(answer)
+        assert log == [("session", self.ORG_ID), ("sql", "open_breaks")]
+
+    def test_the_row_names_no_member_and_no_app(self, fakes, monkeypatch):
+        self._on(monkeypatch, conns=[self._conn(ME)], installs=[self._install(self.OWNER)])
+        [row] = self._mine(self._go(ME))
+        assert "@" not in repr(row)
+        assert "owner" not in repr(row).lower()
+
+    def test_a_member_without_the_feature_gets_absent_and_no_sql(self, fakes, monkeypatch):
+        log = self._on(monkeypatch, conns=[self._conn(ME)])
+        user = self._user(features=frozenset({"feature:projects"}))
+        answer = run(user, org=self.ORG_ID)
+        assert answer["sources"]["studio_connections"] == "absent"
+        assert log == []
+
+    def test_the_kind_sorts_after_the_asks_oldest_first_and_does_not_yield(self):
+        order = [k for k, _ in sorted(shell.KIND_ORDER.items(), key=lambda kv: kv[1])]
+        assert shell.KIND_ORDER["connection_broken"] == 7
+        assert order.index("connection_broken") == order.index("connection_ask") + 1
+        assert shell.NEWEST_FIRST["connection_broken"] is False
+        assert "connection_broken" not in shell.YIELDING_KINDS
+
+    def test_the_source_registers_right_after_integrations(self):
+        provider = shell.REGISTRY["studio_connections"]
+        assert (provider.needs, provider.gated, provider.admin) == (True, False, False)
+        assert provider.features == ("studio",)
+        assert provider.permission is None
+        assert provider.app == "integrations"
+        assert provider.kinds == {"connection_broken"}
+        order = [p.source for p in shell.needs_providers()]
+        assert order.index("studio_connections") == order.index("integrations") + 1
+
+    def test_one_filter_decides_a_live_org_install(self):
+        from gateway.connections import store
+        from gateway.package_host import resolve
+
+        assert resolve.NAMED_IN_ORG_SQL.endswith(resolve.ORG_LIVE_FILTER_SQL)
+        assert resolve.OWNERS_NAMING_SQL.endswith(resolve.ORG_LIVE_FILTER_SQL)
+        assert resolve.INSTALL_LIVE_FROM_SQL in resolve.OWNERS_NAMING_SQL
+        assert "scope_kind = 'org'" in store._BROKEN_BY_SQL
 
 
 class TestTheTimerBell:

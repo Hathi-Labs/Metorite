@@ -37,6 +37,7 @@ run bash "$here/egress_firewall.sh" --check
 run bash "$here/build_image.sh" --check
 run bash "$here/prune.sh" --check
 run bash "$here/docker_tls.sh" --check
+run bash "$here/wireguard.sh" --check
 
 (( fail == 0 )) && echo "ALL PASS" || echo "SOME FAIL"
 exit "$fail"

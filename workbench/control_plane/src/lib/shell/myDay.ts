@@ -130,6 +130,7 @@ export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   timer_soon: "Timer ends soon",
   approval: "Waiting for your approval",
   connection_ask: "Asked to connect",
+  connection_broken: "Connection broken",
   due_today: "Due today",
   notification: "From your projects",
   form_record: "New from a form",

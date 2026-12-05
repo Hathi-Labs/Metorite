@@ -272,6 +272,10 @@ def test_the_migration_revokes_delete_from_the_app_role() -> None:
 # ── The seed of `email:shared:manage` ───────────────────────────────────────
 
 def _held(conn: Any, org: str) -> dict[str, set[str]]:
+    # org_role_permission has FORCE row level security. An owner without
+    # BYPASSRLS sees no row until this binds the tenant (task 5207).
+    # The bind is local to the open transaction of the caller.
+    conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
     return {
         row[0]: set(row[1] or [])
         for row in conn.execute(

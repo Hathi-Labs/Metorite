@@ -86,7 +86,7 @@ logger = logging.getLogger(__name__)
 PREF_KEYS: tuple[str, ...] = ("mutes", "open_in_app", "corrections", "hide_push_details",
                               "push_prompt", "rule_mutes", "block_notify", "setup")
 #: The longest list of kinds that ``mutes`` and ``open_in_app`` take.
-MAX_KINDS = 36
+MAX_KINDS = 37
 #: The most lines that ``corrections`` takes.
 MAX_CORRECTIONS = 10
 #: The longest correction line.
@@ -108,8 +108,8 @@ def feed_kinds() -> frozenset[str]:
     WS-55 EA-18c added ``agent_questions``, 32 after AO-2 added
     ``provider_alert``, 33 after WS-STU I8b-1b added ``connection_ask``,
     34 after IDLE-6d added ``idle_work``, 35 after STU-E9c-1 added
-    ``timer_soon``, and 36 after CRM-FORMS S8 added ``form_record``, which
-    is ``MAX_KINDS``
+    ``timer_soon``, 36 after WS-STU I10a-2b added ``connection_broken``,
+    and 37 after CRM-FORMS S8 added ``form_record``, which is ``MAX_KINDS``
     (§5.9 item 10.6: a ticket that adds a kind raises the cap)."""
     return frozenset(feed_rank.BASE)
 

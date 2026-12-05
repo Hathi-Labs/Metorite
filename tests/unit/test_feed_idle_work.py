@@ -95,9 +95,9 @@ def test_the_kind_is_in_each_place_a_feed_kind_must_be() -> None:
     assert feed_rank.BASE["idle_work"] < feed_rank.BASE["agent_questions"]
     assert feed_rank.BASE["idle_work"] == 42
     assert "idle_work" in shell_prefs.feed_kinds()
-    # 34 since WS-STU I8b-1b also added `connection_ask`, 35 since STU-E9c-1 added `timer_soon`,
-    # 36 since CRM-FORMS S8 added `form_record`.
-    assert shell_prefs.MAX_KINDS == 36 == len(shell_prefs.feed_kinds())
+    # 34 since WS-STU I8b-1b also added `connection_ask`, 35 since STU-E9c-1 added `timer_soon`.
+    # 36 since WS-STU I10a-2b added `connection_broken`, 37 since CRM-FORMS S8 added `form_record`.
+    assert shell_prefs.MAX_KINDS == 37 == len(shell_prefs.feed_kinds())
     assert feed_rank.group("idle_work", {}, NOW, TODAY) == "needs_you"
     ts = (_REPO / "workbench/control_plane/src/lib/shell/feed.ts").read_text(encoding="utf-8")
     assert 'idle_work: "Idle work"' in ts
