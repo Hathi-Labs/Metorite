@@ -49,7 +49,9 @@ then the ``ai`` section of the draft is empty.
 
 **The sample figures (SEM-18, task 4184, §10.9).** ``_Shape`` counts the
 distinct records of each entity from the results that ``_Reads.one``
-passes, so each cap holds. Each field gets ``fill``, ``distinct``, a length
+passes, so each cap holds. A record with an ``id`` counts once over all
+reads (task 4573). An entity that two or more reads fill gets no figure when
+a record holds no ``id``. The body holds no ``records`` count. Each field gets ``fill``, ``distinct``, a length
 range and the shares of the closed pattern words (:func:`pattern_word`),
 only at ``catalogue.SAMPLE_FLOOR`` records. A field that names a secret gets
 ``fill`` only. The figures never hold a value, never go to a model and stay
@@ -381,6 +383,18 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _record_id(obj: Mapping[str, Any]) -> str | int | float | None:
+    """The value of the ``id`` field of one record, else ``None``. The raw
+    name must normalise to ``id``, and the value must be a text, an integer
+    or a number that is not null (task 4573, §10.9). It lives in memory for
+    one run only."""
+    for name, value in obj.items():
+        if (normalise_key(name) == "id" and not isinstance(value, bool)
+                and isinstance(value, str | int | float) and not _is_null(value)):
+            return value.strip() if isinstance(value, str) else value
+    return None
+
+
 def _names_secret(key: str) -> bool:
     """True when the field key holds a word of ``catalogue._SECRET_WORDS``,
     in any case, as ``_key_problem`` reads a key name."""
@@ -443,7 +457,6 @@ class _Figures:
 class _Entity:
     def __init__(self, key: str) -> None:
         self.key = key
-        self.records = 0
         self.fields: dict[str, str | None] = {}
         self.sources: dict[str, str] = {}
         #: The raw name of each field key of :attr:`sources`, the other way.
@@ -454,19 +467,33 @@ class _Entity:
         #: counts of each field over them (§10.9). Never written or logged.
         self.seen: set[str] = set()
         self.figures: dict[str, _Figures] = {}
+        #: Task 4573: the reads that gave the entity a record, and whether a
+        #: record held no ``id``. Never written or logged.
+        self.reads: set[int] = set()
+        self.unkeyed = False
 
     @property
     def sample(self) -> int:
-        """The count of the distinct records of the entity that the run read."""
+        """The count of the distinct records of the entity that the run
+        read. It is 0 when two or more reads gave records and a record held
+        no ``id``: the run cannot tell one record in two forms (§10.9)."""
+        if len(self.reads) > 1 and self.unkeyed:
+            return 0
         return len(self.seen)
 
-    def record(self, cells: Iterable[tuple[Any, Any]]) -> None:
-        """Count one record for the figures (§10.9 "One entity over several
-        reads"). The record is the object from each ``str`` name to its
-        value. A record that the run already read adds nothing. A field
-        reads only the raw name that :attr:`sources` keeps for its key."""
+    def record(self, cells: Iterable[tuple[Any, Any]], read: int) -> None:
+        """Count one record of the read *read* for the figures (§10.9 "One
+        entity over several reads"). The record is the object from each
+        ``str`` name to its value. Its identity is its ``id`` when it holds
+        one, else the whole object. A record whose identity the run already
+        read adds nothing, so the first form wins. A field reads only the
+        raw name that :attr:`sources` keeps for its key."""
         obj = {name: value for name, value in cells if isinstance(name, str)}
-        digest = _digest(obj)
+        self.reads.add(read)
+        ident = _record_id(obj)
+        if ident is None:
+            self.unkeyed = True
+        digest = _digest(obj if ident is None else ["id", ident])
         if digest in self.seen:
             return
         self.seen.add(digest)
@@ -492,6 +519,8 @@ class _Shape:
         #: the only words that may fill a required argument.
         self.keys: list[str] = []
         self.fields = 0
+        #: The number of the current read: one call of :meth:`add`.
+        self.read = 0
 
     @property
     def left_out(self) -> int:
@@ -522,7 +551,6 @@ class _Shape:
         ent.fields[key] = _merge_type(ent.fields[key], kind)
 
     def _records(self, ent: _Entity, records: list[Mapping[str, Any]]) -> None:
-        ent.records = max(ent.records, len(records))
         for record in records:
             for raw, value in record.items():
                 kind = _value_type(value)
@@ -530,13 +558,12 @@ class _Shape:
                 found = _date_of(value)
                 if found is not None:
                     ent.date(found)
-            ent.record(record.items())
+            ent.record(record.items(), self.read)
 
     def _table(self, ent: _Entity, columns: list[Any], rows: Any) -> None:
         """A table of named, typed columns and rows. A column name is a key
         and its declared type is a type, so neither is a value."""
         rows = rows if isinstance(rows, list) else []
-        ent.records = max(ent.records, len(rows))
         names: list[Any] = []
         for col in columns:
             name = col.get("name") if isinstance(col, Mapping) else None
@@ -556,11 +583,13 @@ class _Shape:
                 if isinstance(name, str) and found is not None:
                     ent.date(found)
             if isinstance(row, list | Mapping):
-                ent.record(cells)
+                ent.record(cells, self.read)
 
     def add(self, tool: str, result: Mapping[str, Any], named: str | None = None) -> None:
         """Add the shape of one cut, cleaned result of *tool*. *named* is the
-        key that filled the argument of the call, when one did."""
+        key that filled the argument of the call, when one did. Each call
+        is one read of §10.9."""
+        self.read += 1
         datas: list[Any] = []
         if isinstance(result.get("structured"), Mapping):
             datas.append(result["structured"])
@@ -605,7 +634,7 @@ class _Shape:
         entities: list[dict[str, Any]] = []
         fields: list[dict[str, Any]] = []
         for ent in self.entities.values():
-            item: dict[str, Any] = {"key": ent.key, "records": ent.records}
+            item: dict[str, Any] = {"key": ent.key}
             if ent.first is not None and ent.last is not None:
                 item["first_date"], item["last_date"] = ent.first, ent.last
             # SEM-18: the figures, only at the record floor (§10.9).
