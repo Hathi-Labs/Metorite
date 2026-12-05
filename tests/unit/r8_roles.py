@@ -245,6 +245,28 @@ def as_owners(conn, sql: str) -> str:
     return "".join(out)
 
 
+_LOGIN_GRANTS = """
+SELECT p.oid::regprocedure::text,
+       CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(g.rolname) END,
+       a.privilege_type, a.is_grantable, quote_ident(o.rolname)
+  FROM pg_proc p
+ CROSS JOIN LATERAL aclexplode(p.proacl) a
+  LEFT JOIN pg_roles g ON g.oid = a.grantee
+  JOIN pg_roles o ON o.oid = p.proowner
+ WHERE a.grantor = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+   AND p.proowner <> a.grantor
+   AND NOT pg_has_role(current_user, p.proowner, 'USAGE')
+"""
+
+
+def _login_grants(cur) -> set[tuple[str, str, str, bool, str]]:
+    """The grants on functions of an owner that the login does not inherit,
+    where the login is the grantor:
+    ``(regprocedure, grantee, privilege, grantable, owner)``."""
+    cur.execute(_LOGIN_GRANTS)
+    return {tuple(row) for row in cur.fetchall()}
+
+
 def replay_as_owners(conn, sql: str) -> None:
     """Run migration text *sql* on the DBAPI cursor of the SQLAlchemy
     connection *conn*, through :func:`as_owners`. It runs inside the open
@@ -257,7 +279,20 @@ def replay_as_owners(conn, sql: str) -> None:
     raw = conn.connection.dbapi_connection
     try:
         with raw.cursor() as cur:
+            before = _login_grants(cur)
             cur.execute(body)
+            # A GRANT that the text builds at run time (EXECUTE format(...) in
+            # a DO block) is no top-level statement, so it ran as the login
+            # and made the login a second grantor (task 5247, migration 236).
+            # A fresh ladder runs that GRANT as the owner, so the owner makes
+            # each such new grant again, and the login takes its copy back.
+            for proc, grantee, privilege, grantable, owner in sorted(
+                    _login_grants(cur) - before):
+                option = " WITH GRANT OPTION" if grantable else ""
+                cur.execute(f"SET ROLE {owner}")
+                cur.execute(f"GRANT {privilege} ON FUNCTION {proc} TO {grantee}{option}")
+                cur.execute("RESET ROLE")
+                cur.execute(f"REVOKE {privilege} ON FUNCTION {proc} FROM {grantee}")
     except Exception:
         raw.rollback()
         with raw.cursor() as cur:
