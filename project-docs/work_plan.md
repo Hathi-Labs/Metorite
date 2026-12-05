@@ -7075,6 +7075,28 @@ This decision flips no flag. The flip is an owner act (D218 step 4).
 
 Fence: §4.6.9 names the test of each slice. Until a slice builds its fence, its rule is advisory (R7).
 
+### D255 — One Studio: an app is a folder, one three-pane IDE, the server join, the outside push (DECIDED, owner, 2026-12-05)
+
+Owner ask in chat, 2026-12-05, and an accepted recommendation, recorded on epic 5271. Owning spec: **`specs/ai_studio.md` §6.3, §6.5 and §6.7** (ONE-0, task 5272). It supersedes the IDE layout of D193 and the CLI join of D202.10.
+
+```text
+"Go ahead with all your recommended actions"
+```
+
+1. **One mode.** Studio has ONE mode for every member, with no simple mode and no complex mode. Chat is the main way to build, and the code stays one click away.
+2. **Three panes.** Files are on the left, and Ctrl+B folds them away. The running app is in the middle. Mira is open on the right. A file opens as an editor tab beside the app. The Data, Views, Pages and Code tabs go. The Problems panel shows only when a problem exists.
+3. **The real app in the middle.** The middle pane draws the app in the app frame of D219, on sample rows.
+4. **An app is a folder.** `app.json`, `data/*.json`, `pages/*.page.json` or `pages/*.tsx`, `logic/*`, `workflows/*.json`, `skill/SKILL.md` and `AGENTS.md`. The server joins the folder into the one manifest and splits it again, in `join_folder()` of `acb_common/studio_folder.py`. Studio, the MCP and the CLI use that one join.
+5. **The outside push.** Claude Code or Antigravity pushes the same folder through `studio_pull`, `studio_check` and `studio_push`, as a draft only. A push never publishes. The member previews and publishes in Studio.
+6. **The pause.** Until Demo A, a lane finishes only a Studio slice with an open PR. It takes no new Studio slice outside epic 5271. The CE slices do not pause: CE-3 (task 4792), CE-4 (task 4793) and its children 5047 and 5208 to 5211.
+7. **Kept.** Data only through the door, as the viewer (D146). Member code in the sandboxed frame, compiled in the browser, source only (D202.4). Server code on the off-box sandbox (D127.2). One UI kit (L4). Prebuilt first (D245).
+
+**Already done, 2026-12-05.** Custom screens are on for all orgs. `STUDIO_CODE_SCREENS_ORGS=*` and `STUDIO_CODE_APPROVAL_ORGS=*` are live, from a flag reload at 08:55:57 UTC. `NEXT_PUBLIC_STUDIO_CODE_SCREENS=1` and `NEXT_PUBLIC_STUDIO_FILES=1` go into the build at the 13:30 UTC release.
+
+**The ladder (D211).** Demo A (rung 1, task 5281): "I chat with Mira beside my real app, and I open its files." Demo B (rung 2, task 5282): "Claude Code on my laptop pushes an app into Studio, and I publish it."
+
+Fence: §6.7 of the spec names the test of each slice. Until a slice builds its fence, its rule is advisory (R7). The pause stays advisory, and the board order holds it. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
