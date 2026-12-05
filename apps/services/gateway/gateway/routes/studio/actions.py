@@ -613,6 +613,14 @@ _APPROVE_STALE = (
 _APPROVE_SOON = "This tool was approved a moment ago. Try again in {s} seconds."
 _APPROVE_DOWN = "The approval cannot be saved now. Try again later."
 _APPROVE_NO_TOOL = "The tool list of this server holds no tool of that name."
+#: B1b-6 S2: the title, the description or a schema is over the approve cap.
+_APPROVE_TOO_LARGE = (
+    "This tool has too much text to check, so it cannot be approved. Ask the owner of "
+    "the server to make its description or its schema shorter.")
+#: B1b-6 S2 review P1: the text of the tool holds a hidden character.
+_APPROVE_HIDDEN = (
+    "This tool holds hidden characters in its text, so it cannot be approved. Ask the "
+    "owner of the server to remove them.")
 _APPROVE_TEXT_CHANGED = (
     "The text of this tool changed after you read it. Read the catalog again, check the "
     "tool, then approve it.")
@@ -671,7 +679,9 @@ async def approve_mcp_tool(
     ``{"expected_hash": "<64 hex>"}``, the ``text_hash`` of the catalog row
     that the admin read (422 ``mcp_expected_hash`` without it). A tool whose
     text hashes another way now is 409 ``mcp_tool_text_changed``, and
-    nothing is written."""
+    nothing is written. B1b-6 S2: a tool over the approve cap of
+    ``mcp_actions`` is 409 ``mcp_tool_too_large``, and a tool with a hidden
+    character is 409 ``mcp_tool_hidden_text``. Nothing is written."""
     org = getattr(user, "organization_id", None)
     if not flags.studio_allowed(org):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
@@ -687,6 +697,12 @@ async def approve_mcp_tool(
     except mcp_tools.ToolNotListed:
         raise HTTPException(status_code=404, detail={
             "code": "mcp_tool_unknown", "message": _APPROVE_NO_TOOL}) from None
+    except mcp_tools.ToolTooLarge:
+        raise HTTPException(status_code=409, detail={
+            "code": "mcp_tool_too_large", "message": _APPROVE_TOO_LARGE}) from None
+    except mcp_tools.ToolHiddenText:
+        raise HTTPException(status_code=409, detail={
+            "code": "mcp_tool_hidden_text", "message": _APPROVE_HIDDEN}) from None
     except mcp_tools.TextChanged:
         raise HTTPException(status_code=409, detail={
             "code": "mcp_tool_text_changed", "message": _APPROVE_TEXT_CHANGED}) from None

@@ -30,6 +30,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { auth, isAuthEnabled, isAuthConfigured } from "@/auth";
 import { isSlotCookieName } from "@/lib/accountSlots";
+import { MACHINE_HEALTH_PATHS } from "@/lib/machineHealthNames";
 
 /** NextAuth's own endpoints, which must stay reachable to sign anybody in. */
 const AUTH_ROUTES = "/api/auth";
@@ -88,6 +89,11 @@ const PUBLIC_PAGES = new Set([
   // and no value of the request (`lib/connectBoxScripts.ts`). This exact path
   // only. Fences: `proxy.test.ts` and `lib/connectBoxScripts.test.ts`.
   "/connect-box.sh",
+  // MCAP-5a (task 5122): the five files that a box fetches to report its
+  // health. Fixed text of this build, with no member data and no value of the
+  // request (`lib/machineHealthFiles.ts`). These exact paths only, from the
+  // fixed allow-list. Fences: `proxy.test.ts` and `lib/machineHealthFiles.test.ts`.
+  ...MACHINE_HEALTH_PATHS,
 ]);
 
 /**

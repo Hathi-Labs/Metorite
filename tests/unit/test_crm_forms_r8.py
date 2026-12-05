@@ -169,6 +169,7 @@ def ns(promoted, monkeypatch):  # noqa: F811 — a fixture
     with promoted.admin_engine.begin() as c:
         for org in (promoted.org_a, promoted.org_b):
             o = {"o": org}
+            c.execute(text("DELETE FROM crm_consents WHERE organization_id = CAST(:o AS uuid)"), o)
             c.execute(text("DELETE FROM crm_form_submissions WHERE organization_id = CAST(:o AS uuid)"), o)
             c.execute(text("DELETE FROM crm_forms WHERE organization_id = CAST(:o AS uuid)"), o)
             c.execute(text("DELETE FROM public_doors WHERE organization_id = CAST(:o AS uuid)"), o)
@@ -195,6 +196,8 @@ def _body(**over: Any) -> dict[str, Any]:
         ],
         "allowed_origins": ["https://www.shop.example/"],
         "source_tags": ["website", "stall"],
+        # CRM-FORMS S4 (B4): a publish needs the address for privacy requests.
+        "privacy_contact": "privacy@shop.example",
     }
     body.update(over)
     return body

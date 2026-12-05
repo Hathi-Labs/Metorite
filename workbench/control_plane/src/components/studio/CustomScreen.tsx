@@ -37,6 +37,11 @@
  * `frame_left`. Each frame gets its own dispatcher, and the dispatcher stops when
  * its frame goes (P1-2).
  *
+ * A write (STU-L1c D2 to D6a). `cc.door.run` goes to `onAsk`, the ask handler of the
+ * cell, which draws the one card outside the frame. With no `onAsk`, `door.run` gets
+ * `door_refused` and opens no request. When the dispatcher stops, it aborts the open
+ * ask, and the handler declines the request and spends nothing.
+ *
  * The beat (L1b D6). The SDK posts `beat` every 2 s, and the block checks each
  * second. A frame with no `beat` for longer than `BEAT_LIMIT_MS` dies the same way,
  * so it goes within 10 s of its last `beat`. While the tab is hidden the browser
@@ -47,9 +52,12 @@ import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useL
 import SandboxedHtml from "@/components/SandboxedHtml";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import {
+  BridgeCallError,
+  NO_ASK_REASON,
   type BridgeCall,
   type BridgeDispatcher,
   type CcConsoleEvent,
+  type ScreenAskHandler,
   type ScreenDispatcher,
   buildScreenSdk,
   newBridgeNonce,
@@ -60,7 +68,7 @@ import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
 import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
 import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
-import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS } from "@/lib/studio/screenErrors";
+import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS, screenFailureHint } from "@/lib/studio/screenErrors";
 
 export interface CustomScreenProps {
   /** The id of the screen. The broker answers only a message that names it. */
@@ -79,6 +87,11 @@ export interface CustomScreenProps {
   onConsoleEvent?: (e: CcConsoleEvent) => void;
   /** The verdict of each compile. A compile of an older job never reports. */
   onResult?: (outcome: ScreenCompileOutcome) => void;
+  /**
+   * STU-L1c D6a. The ask handler of the cell, for `cc.door.run`. With none, `door.run` gets
+   * `door_refused` and opens no request. Only `CodeScreenCell` passes one.
+   */
+  onAsk?: ScreenAskHandler;
 }
 
 type ScreenState =
@@ -96,7 +109,7 @@ interface ScreenJob {
 }
 
 /** The words of a failed screen. The code and its sentence come from `codeErrors.ts`. */
-function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
+export function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
   // A second try helps only for a fact of the time or the network, never of the source.
   const retryable = RETRYABLE_SCREEN_ERRORS.has(error.code);
   return (
@@ -110,6 +123,7 @@ function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; aut
         rows={0}
         filtersActive={false}
         retryable={retryable}
+        refusedHint={screenFailureHint(author)}
         onRetry={retryable ? onRetry : undefined}
       />
       {author ? (
@@ -155,7 +169,7 @@ function createDispatcherSlot() {
   };
 }
 
-export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult }: CustomScreenProps) {
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onAsk }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, attempt }), [files, entry, screenId, nonce, attempt]);
@@ -178,20 +192,30 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   // One dispatcher for each frame, so the limits of the frame hold across renders,
   // and a queued read of a frame that went never runs.
   const [slot] = useState(createDispatcherSlot);
+  // STU-L1c: the latest ask handler. Only whether one exists makes a new dispatcher.
+  const askRef = useRef(onAsk);
+  const canAsk = !!onAsk;
   useEffect(() => {
     navRef.current = onNavigate;
+    askRef.current = onAsk;
   });
   const frameJob = state.phase === "ready" ? job : null;
   // A layout effect: the dispatcher exists before the srcdoc of the frame can run.
   useLayoutEffect(() => {
     if (!frameJob) return;
-    const d = screenDispatcher({ door, navigate: (href) => navRef.current(href) });
+    const ask: ScreenAskHandler | undefined = canAsk
+      ? (action, args, gone) => {
+          const handler = askRef.current;
+          return handler ? handler(action, args, gone) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
+        }
+      : undefined;
+    const d = screenDispatcher({ door, navigate: (href) => navRef.current(href), ask });
     slot.set(d);
     return () => {
       d.dispose();
       slot.clear(d);
     };
-  }, [door, frameJob, slot]);
+  }, [door, frameJob, slot, canAsk]);
   const die = () => {
     slot.dispose();
     setDeadJob(job);
@@ -319,6 +343,7 @@ export class ScreenCellBoundary extends Component<BoundaryProps, { failed: boole
           rows={0}
           filtersActive={false}
           retryable={false}
+          refusedHint={screenFailureHint(false)}
         />
       </div>
     );

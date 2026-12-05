@@ -60,8 +60,17 @@ and stage, and the owner members. ``textarea`` is stored as ``longText``.
 A refusal is 422 with a code: ``unknown_target``, ``bad_origin``,
 ``bad_redirect``, ``invalid_field_spec`` (with ``problems``),
 ``unknown_field_key``, ``duplicate_mapping`` (FX-2), ``pipeline_not_found``,
-``stage_not_in_pipeline`` or ``owner_not_member``. Publish adds
-``target_not_ready`` and ``required_unmapped`` (FX-1).
+``stage_not_in_pipeline``, ``owner_not_member`` or
+``privacy_contact_required`` (a ``privacy_contact`` that is not an email
+address). Publish adds ``target_not_ready``, ``required_unmapped`` (FX-1)
+and ``privacy_contact_required`` for a form with no ``privacy_contact``
+(S4, B4). The server never uses the address of a member in its place.
+
+**The consent wording** (S4, task 1439). Each ``Form`` answer carries
+``consent_wording`` ``{version, note, notice, box}`` from
+``form_consent.wording_out``, for members only. The note "Not read by a
+lawyer" shows there and never on the page. The preview shows the notice and,
+when it shows, the marketing box. This module writes no consent row.
 
 **A PATCH** (FX-13, FX-15). The body holds ``version``. A stale version is
 409 ``version_conflict``. A change of the target, a pipeline or the stage is
@@ -103,7 +112,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_page
+from gateway.routes.crm import flags, form_consent, form_page
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -143,6 +152,9 @@ DEFAULT_THANK_YOU: dict[str, str] = {"kind": "message", "text": "Thank you. We g
 MIRROR_TEXT = "Forms are not available while your CRM is synced from Zoho."
 ADMIN_TEXT = "Ask a CRM admin."
 NOT_FOUND_TEXT = "Form not found"
+#: The ``{contact}`` of the preview of a form with no ``privacy_contact``.
+#: Only a member sees the preview. A visitor sees no form until it has one.
+PREVIEW_NO_CONTACT = "(add a privacy contact)"
 
 
 # ── The body ────────────────────────────────────────────────────────────────
@@ -359,9 +371,10 @@ def _field_out(stored: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def form_out(row: Any) -> dict[str, Any]:
-    """One form as the routes answer it. The token shows on a live form only."""
-    return {
+def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
+    """One form as the routes answer it. The token shows on a live form only.
+    With *org_name*, the answer carries ``consent_wording`` (S4)."""
+    out = {
         "id": str(row.id),
         "name": row.name,
         "target": row.target,
@@ -386,6 +399,15 @@ def form_out(row: Any) -> dict[str, Any]:
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
     }
+    if org_name is not None:
+        out["consent_wording"] = form_consent.wording_out(org_name, row.privacy_contact)
+    return out
+
+
+async def _out(db: Any, row: Any) -> dict[str, Any]:
+    """:func:`form_out` with ``consent_wording``, read in the session of the
+    request. The org is the bound tenant, never a value of the request."""
+    return form_out(row, await form_consent.org_name(db, current_tenant()))
 
 
 def _form_in_of(row: Any) -> dict[str, Any]:
@@ -578,6 +600,9 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
     await check_pipelines(db, body)
     rule = body.owner_rule.model_dump() if body.owner_rule else {"kind": "member", "email": member}
     rule = await check_owner(db, rule)
+    contact = body.privacy_contact.strip() if body.privacy_contact else None
+    if contact and not form_consent.is_email(contact):
+        raise _privacy_contact_required()
     return {
         "name": body.name,
         "target": body.target,
@@ -591,10 +616,15 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         "show_marketing_box": body.show_marketing_box,
         "source_tags": list(body.source_tags),
         "daily_cap": body.daily_cap,
-        "privacy_contact": body.privacy_contact.strip() if body.privacy_contact else None,
+        "privacy_contact": contact or None,
         "campaign_id": body.campaign_id,
         "closes_at": body.closes_at,
     }
+
+
+def _privacy_contact_required() -> HTTPException:
+    return _refused("privacy_contact_required",
+                    "Add the email address that takes privacy requests for this form.")
 
 
 def required_unmapped(target_fields: dict[str, form_targets.TargetField],
@@ -616,6 +646,8 @@ async def check_publish(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         raise _refused("target_not_ready",
                        f"A {target.label} form cannot go live yet.", target=body.target)
     values = await check_form(db, body, member)
+    if not values["privacy_contact"]:
+        raise _privacy_contact_required()
     by_key = await check_mappings(db, target, body.fields)
     missing = required_unmapped(by_key, body.fields)
     if missing:
@@ -803,8 +835,9 @@ async def create_form(request: Request, user: UserContext = Depends(get_current_
         await _refuse_mirror(db)
         values = await check_form(db, body, member)
         row = (await db.execute(text(_INSERT_SQL), {**values, "created_by": member})).first()
+        out = await _out(db, row)
     _log.info("crm.forms.created", form_id=str(row.id), target=row.target)
-    return form_out(row)
+    return out
 
 
 @router.get("/forms/{form_id}", dependencies=_GATE)
@@ -813,7 +846,7 @@ async def get_form(form_id: str, user: UserContext = Depends(get_current_user)) 
     fid = _form_id(form_id)
     async with _tenant_session() as db:
         row = await _load(db, fid)
-    return form_out(row)
+        return await _out(db, row)
 
 
 @router.patch("/forms/{form_id}", dependencies=_GATE)
@@ -868,7 +901,7 @@ async def patch_form(form_id: str, request: Request,
                 await public_door.set_door_origins(db, str(row.door_id), values["allowed_origins"])
             except public_door.DoorMissing:
                 raise _door_missing() from None
-    return form_out(updated)
+        return await _out(db, updated)
 
 
 @router.post("/forms/{form_id}/publish", dependencies=_GATE)
@@ -885,19 +918,20 @@ async def publish_form(form_id: str, user: UserContext = Depends(get_current_use
         if row.status == "closed":
             raise _refused("form_closed", "This form is closed.", status=409)
         if row.status == "live":
-            return form_out(row)
+            return await _out(db, row)
         body = FormIn.model_validate(_form_in_of(row))
         values = await check_publish(db, body, member)
         if row.status == "paused":
             row = (await db.execute(text(_STATUS_SQL), {"status": "live", "id": fid})).first()
-            return form_out(row)
+            return await _out(db, row)
         door_id, token = await public_door.create_door(
             db, kind=DOOR_KIND, ref_id=fid, allowed_origins=values["allowed_origins"],
             created_by=member)
         row = (await db.execute(text(_PUBLISH_SQL), {"door": door_id, "token": token,
                                                      "id": fid})).first()
+        out = await _out(db, row)
     _log.info("crm.forms.published", form_id=fid)
-    return form_out(row)
+    return out
 
 
 @router.post("/forms/{form_id}/pause", dependencies=_GATE)
@@ -914,9 +948,9 @@ async def pause_form(form_id: str, user: UserContext = Depends(get_current_user)
         if row.status == "draft":
             raise _refused("form_not_live", "This form is not live.", status=409)
         if row.status == "paused":
-            return form_out(row)
+            return await _out(db, row)
         row = (await db.execute(text(_STATUS_SQL), {"status": "paused", "id": fid})).first()
-    return form_out(row)
+        return await _out(db, row)
 
 
 @router.post("/forms/{form_id}/close", dependencies=_GATE)
@@ -933,7 +967,7 @@ async def close_form(form_id: str, user: UserContext = Depends(get_current_user)
         if row.status == "draft":
             raise _refused("form_not_live", "This form is not live.", status=409)
         row = (await db.execute(text(_STATUS_SQL), {"status": "closed", "id": fid})).first()
-    return form_out(row)
+        return await _out(db, row)
 
 
 @router.post("/forms/{form_id}/rotate-token", dependencies=_GATE)
@@ -1018,8 +1052,12 @@ async def preview_form(form_id: str, user: UserContext = Depends(get_current_use
     fid = _form_id(form_id)
     async with _tenant_session() as db:
         row = await _load(db, fid)
+        name = await form_consent.org_name(db, current_tenant())
     nonce = secrets.token_urlsafe(16)
-    page = form_page.render_form(row.name, list(_json(row.fields) or []), nonce, None)
+    fields = list(_json(row.fields) or [])
+    wording = form_consent.render(name, str(row.privacy_contact or "").strip() or PREVIEW_NO_CONTACT)
+    box = wording.box if form_consent.box_shows(fields, row.show_marketing_box) else None
+    page = form_page.render_form(row.name, fields, nonce, None, notice=wording.notice, box=box)
     return HTMLResponse(page, headers={
         "Content-Security-Policy": form_page.page_csp(nonce, (), script=False, preview=True),
         "Cache-Control": "no-store",

@@ -1,6 +1,6 @@
 ---
 slug: index
-version: 4
+version: 5
 title: Orchestration playbook
 summary: What this playbook holds, and how to use it in your first week.
 audience: both
@@ -31,6 +31,7 @@ This playbook helps a team set up agents that work on a shared board. It gives p
 - `patterns/structural-failures`: fix the structure, not the prompt.
 - `start-here`: the words, a week of work and the first steps, in plain language.
 - `brief-contract`, `gates`, `failures`, `cost-model`.
+- `fleet`: run your machines and accounts, and switch an account and prove it.
 - `kit/team-setup`: the setup for a team of people and agents on one board.
 - `kit/paste-in`: one block of rules to paste into the rules file of an agent.
 - `kit/plan-the-work`: plan a goal on the board, with the approval of a person at each gate.

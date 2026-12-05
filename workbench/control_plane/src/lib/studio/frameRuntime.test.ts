@@ -445,6 +445,32 @@ describe("a kit link never moves the frame", () => {
   });
 });
 
+// STU-L1c D2 (done-when 2). The door of the frame writes through `cc.door.run` only, and the
+// frame names no request id. Mutation: let `run` refuse again (the L1a READS_ONLY) -> this case fails.
+describe("the door of the frame writes through cc.door.run (STU-L1c D2)", () => {
+  it("maps run to cc.door.run with the action and the args, and a refusal to its reason", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const runs: unknown[][] = [];
+    let answer: () => Promise<unknown> = async () => ({ ok: true, data: { record: { id: "r1" } }, status: 200, extra: 1 });
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = { cc: { door: { read: async () => [], run: (...a: unknown[]) => { runs.push(a); return answer(); } } } };
+    try {
+      const door = frameDoor();
+      expect(await door.run("object:visit.create", { data: { site: "A" } })).toEqual({ ok: true, data: { record: { id: "r1" } } });
+      expect(runs).toEqual([["object:visit.create", { data: { site: "A" } }]]);
+      answer = async () => { throw Object.assign(new Error("The door refused the call."), { code: "door_refused", reason: "The member declined this change." }); };
+      expect(await door.run("object:visit.delete", { id: "a" })).toEqual({ ok: false, message: "The member declined this change." });
+      answer = async () => { throw Object.assign(new Error("Try again in a few seconds."), { code: "runtime_busy" }); };
+      expect(await door.run("object:visit.delete", { id: "a" })).toEqual({ ok: false, message: "Try again in a few seconds." });
+    } finally {
+      g.window = before;
+    }
+    const src = readFileSync(path.join(__dirname, "screenRuntime.ts"), "utf8");
+    expect(src).not.toMatch(/request_id|ask=1/);
+  });
+});
+
 describe("the fixture screen uses the kit only", () => {
   it("imports react and @cc/ui/blocks, and nothing else", () => {
     expect(specifiers(FIXTURE).sort()).toEqual(["@cc/ui/blocks", "react"]);
