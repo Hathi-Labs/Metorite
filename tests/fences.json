@@ -333,6 +333,7 @@
       "tests/unit/test_app_audit_bound_r8.py",
       "tests/unit/test_app_create_slug_r8.py",
       "tests/unit/test_app_delete_workspace_r8.py",
+      "tests/unit/test_app_requests_held_r8.py",
       "tests/unit/test_app_requests_r8.py",
       "tests/unit/test_app_rollback_review_r8.py",
       "tests/unit/test_app_user_upserts.py",
