@@ -74,7 +74,7 @@ def test_concurrent_alters_of_one_role_all_succeed(scratch_role):
                 else:
                     with tx.begin() as c:
                         alter_role(c, sql)
-        except BaseException as exc:  # noqa: BLE001 - the test reports every failure
+        except BaseException as exc:  # the test reports every failure
             errors.append(exc)
 
     threads = [threading.Thread(target=worker, args=(n,)) for n in range(_THREADS)]
@@ -109,7 +109,7 @@ def test_another_error_is_not_tried_again(scratch_role, monkeypatch):
 def test_a_lost_try_in_a_transaction_keeps_the_transaction(scratch_role):
     """Inside a transaction, a try runs in a savepoint. After it, the
     caller's transaction still works and commits."""
-    admin, role = scratch_role
+    _, role = scratch_role
     tx = create_engine(make_url(_URL))
     try:
         with tx.begin() as c:
