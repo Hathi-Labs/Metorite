@@ -10,7 +10,7 @@
  * every other app byte for byte" turns red.
  */
 import { readFileSync } from "node:fs";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -19,11 +19,15 @@ vi.mock("@/components/AppShell", () => ({ useMobileDrawer: () => ({ open: () => 
 
 import StudioAppFrame, { type StudioAppFrameProps } from "./StudioAppFrame";
 import { AppTopBar, BACK_LINK_FLOOR } from "@/components/AppTopBar";
+import { ViewModeScope } from "@/components/ViewModeProvider";
 import { useFloor } from "@/lib/floorContext";
 
 const read = (url: string) => readFileSync(new URL(url, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const strip = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 const frame = strip(read("./StudioAppFrame.tsx"));
+
+/** An element with one child, passed as the third argument and not as a prop. */
+const nest = (type: unknown, props: object, child: ReactNode) => createElement(type as never, props as never, child);
 
 describe("StudioAppFrame", () => {
   it("draws the rows with RailRow", () => {
@@ -131,5 +135,39 @@ describe("the floor context and the back link (STU-D23a-2)", () => {
     const html = renderToStaticMarkup(createElement(AppTopBar, { title: "Teams", back: BACK }));
     expect(html).toContain(USUAL_LINK);
     expect(html).not.toContain("pointer-coarse");
+  });
+});
+
+/**
+ * ONE-2 (task 5274): the app pane of the Studio IDE draws the frame at a phone width on a desktop
+ * page. The frame keeps its sheet of pages inside itself, so the shell's drawer never opens there.
+ *
+ * Mutation: open the shell's drawer before the `contained` check in `openPages`. "never opens the
+ * shell's drawer" turns red. Mutation: put `relative` on every root. "keeps the root of every other
+ * frame" turns red.
+ */
+describe("the contained frame (ONE-2)", () => {
+  const RAIL = { sections: [{ title: "", rows: [{ page: "a", label: "A", icon: "FileText" as const }] }], activePage: "a", onPick: () => {} };
+  const drawPhone = (props: Partial<StudioAppFrameProps>) => renderToStaticMarkup(nest(ViewModeScope, { mobile: true },
+    nest(StudioAppFrame, { title: "Shop jobs", rail: RAIL, ...props }, createElement("i"))));
+
+  it("draws the phone frame inside a phone scope: the title opens the pages, and no rail column", () => {
+    const html = drawPhone({ contained: true });
+    expect(html).toContain('aria-label="Show pages"');
+    expect(html).not.toContain('aria-label="Pages"');
+    expect(html).not.toContain("data-pages-sheet");
+  });
+
+  it("never opens the shell's drawer when it is contained", () => {
+    const open = frame.slice(frame.indexOf("const openPages"), frame.indexOf("openDrawer(\n"));
+    expect(open).toMatch(/if \(contained\) \{\s*setSheet\(true\);\s*return;\s*\}/);
+    expect(frame).toMatch(/if \(contained\) setSheet\(false\);\s*else if \(isMobile\) closeDrawer\(\);/);
+    expect(frame).toContain("{contained && isMobile && sheet && rail ? (");
+  });
+
+  it("keeps the root of every other frame byte for byte", () => {
+    const usual = renderToStaticMarkup(nest(StudioAppFrame, { title: "Shop jobs", rail: RAIL }, createElement("i")));
+    expect(usual.startsWith('<div class="flex h-full w-full flex-col overflow-hidden bg-background">')).toBe(true);
+    expect(drawPhone({ contained: true }).startsWith('<div class="flex h-full w-full flex-col overflow-hidden bg-background relative">')).toBe(true);
   });
 });

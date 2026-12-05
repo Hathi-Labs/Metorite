@@ -8,10 +8,14 @@
  * the rows with `RailRow`. The frame owns the toggle and the phone drawer. A phone has no column:
  * the title opens the pages in the shell's drawer, and a row choice closes it.
  *
+ * `contained` (ONE-2) keeps the phone drawer inside the frame: the app pane of the Studio IDE draws
+ * the app at a phone width on a desktop page, so the shell's drawer must never open. The frame then
+ * draws its own sheet of pages over its own area.
+ *
  * This file knows no page model and no view. The caller gives it the sections and the children.
  * Labels and titles come from a manifest, so they draw as text and nothing else.
  */
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import Icon from "@/components/Icon";
 import { AppTopBar, type AppTopBarBack } from "@/components/AppTopBar";
@@ -48,6 +52,11 @@ export interface StudioAppFrameProps {
    * Off, the root has no attribute and no class changes.
    */
   floor?: boolean;
+  /**
+   * ONE-2. The frame draws inside a part of a page, at a width of its own. On a phone layout the
+   * title opens a sheet of pages inside the frame, and never the shell's drawer.
+   */
+  contained?: boolean;
   children: ReactNode;
 }
 
@@ -77,18 +86,25 @@ function RailRows({ rail, onChoose }: { rail: StudioAppRail; onChoose: (page: st
   );
 }
 
-export default function StudioAppFrame({ title, back, actions, rail, subtitle, floor = false, children }: StudioAppFrameProps) {
+export default function StudioAppFrame({ title, back, actions, rail, subtitle, floor = false, contained = false, children }: StudioAppFrameProps) {
   const { isMobile } = useViewMode();
   const { open: openDrawer, close: closeDrawer } = useMobileDrawer();
   const fold = useRailFold();
+  // ONE-2: the sheet of pages of a contained frame. The shell's drawer stays shut.
+  const [sheet, setSheet] = useState(false);
 
   const choose = (page: string) => {
     rail?.onPick(page);
-    if (isMobile) closeDrawer();
+    if (contained) setSheet(false);
+    else if (isMobile) closeDrawer();
   };
 
   const openPages = () => {
     if (!rail) return;
+    if (contained) {
+      setSheet(true);
+      return;
+    }
     openDrawer(
       <nav aria-label="Pages" className="p-2">
         <RailRows rail={rail} onChoose={choose} />
@@ -108,7 +124,8 @@ export default function StudioAppFrame({ title, back, actions, rail, subtitle, f
   // link and the cell edit button, which have no touch size outside the floor view (STU-D23a-2).
   return (
     <FloorContext.Provider value={floor}>
-    <div data-floor={floor ? "" : undefined} className="flex h-full w-full flex-col overflow-hidden bg-background">
+    <div data-floor={floor ? "" : undefined}
+      className={`flex h-full w-full flex-col overflow-hidden bg-background${contained ? " relative" : ""}`}>
       <AppTopBar
         title={barTitle}
         subtitle={subtitle}
@@ -124,6 +141,18 @@ export default function StudioAppFrame({ title, back, actions, rail, subtitle, f
         ) : null}
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
       </div>
+      {contained && isMobile && sheet && rail ? (
+        <div data-pages-sheet="" className="absolute inset-0 z-20 flex">
+          <nav aria-label="Pages" className="flex w-64 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-card p-2 shadow-lg">
+            <div className="flex items-center justify-between gap-2 pl-2">
+              <p className="text-xs font-medium text-muted-foreground">Pages</p>
+              <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close pages" title="Close pages" onClick={() => setSheet(false)} />
+            </div>
+            <RailRows rail={rail} onChoose={choose} />
+          </nav>
+          <div aria-hidden className="min-w-0 flex-1 bg-background/60" onClick={() => setSheet(false)} />
+        </div>
+      ) : null}
     </div>
     </FloorContext.Provider>
   );

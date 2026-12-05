@@ -159,6 +159,21 @@ export default function ViewModeProvider({
   );
 }
 
+/**
+ * A part of a page that draws in a fixed width of its own (ONE-2: the Phone switch of the app pane
+ * of the Studio IDE). Inside it, `isMobile` is `mobile`, so the parts below draw their phone or
+ * desktop layout for that width. Each other value comes from the page. It changes no viewport meta
+ * and no stored choice.
+ */
+export function ViewModeScope({ mobile, children }: { mobile: boolean; children: React.ReactNode }) {
+  const parent = useViewMode();
+  const value = useMemo<ViewModeContextValue>(
+    () => ({ ...parent, isNarrow: mobile, isMobile: mobile }),
+    [parent, mobile],
+  );
+  return <ViewModeContext.Provider value={value}>{children}</ViewModeContext.Provider>;
+}
+
 export function useViewMode(): ViewModeContextValue {
   const ctx = useContext(ViewModeContext);
   if (!ctx) {
