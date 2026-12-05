@@ -15,6 +15,7 @@
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "./codeErrors";
 import { checkFilePaths, isModulePath } from "./filePaths";
 import { STUDIO_LIMITS } from "./limits";
+import type { CheckBody } from "./draftScreens";
 import { serverMessage } from "./draftSave";
 
 export type FilesMap = Record<string, string>;
@@ -173,9 +174,10 @@ export type CheckSendResult = "stored" | "refused" | "stale" | "invalid" | "fail
  * acceptance 13). The body comes from `checkBody` of `draftScreens.ts`. The send
  * ledger of that file decides each send: a 403 (`code_off`, `code_paused`), a 404,
  * a 409 (`draft_changed`) and a 422 end it, and a fault ("failed") sends again
- * later. The body holds no file text, only the error lines of the compile.
+ * later. The body holds no file map. ⚠️ Its error lines can quote pieces of file
+ * text, such as the code near an error, cleaned and capped by `checkBody`.
  */
-export async function sendScreenCheck(pkg: string, body: unknown, fetchImpl: typeof fetch = fetch): Promise<CheckSendResult> {
+export async function sendScreenCheck(pkg: string, body: CheckBody, fetchImpl: typeof fetch = fetch): Promise<CheckSendResult> {
   let res: Response;
   try {
     res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/files/check`, {
