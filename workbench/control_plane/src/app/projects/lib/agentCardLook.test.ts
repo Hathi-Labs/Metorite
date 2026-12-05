@@ -284,6 +284,7 @@ describe("agentPlaceLine (SW-106)", () => {
       machine: "VJ laptop (Computer)",
       model: "Sonnet 5.5",
       line: "Machine: VJ laptop (Computer) \u00b7 Model: Sonnet 5.5",
+      source: null,
       none: false,
     });
   });
@@ -308,8 +309,44 @@ describe("agentPlaceLine (SW-106)", () => {
     expect(look.line).toBe("Machine: a b \u00b7 Model: Not reported");
     expect(look.icon).toBe("CircleHelp");
   });
-  it("makes no claim of a box check, because the run read has no proof", () => {
-    expect(agentPlaceLine({ agent_host: "box", agent_host_kind: "server" }).line).not.toMatch(/checked/i);
+  it("makes no claim of a box check when the run read sends no proof", () => {
+    const look = agentPlaceLine({ agent_host: "box", agent_host_kind: "server" });
+    expect(look.line).not.toMatch(/checked/i);
+    expect(look.source).toBeNull();
+  });
+  it("shows the mark of the run read, as the Map does (task 3887)", () => {
+    const checked = agentPlaceLine({
+      agent_host: "metorite-home",
+      agent_host_kind: "server",
+      agent_model: "Sonnet 5.5",
+      host_source: "checked",
+    });
+    expect(checked.source).toBe("checked");
+    expect(checked.line).toBe("Machine: metorite-home (Server), checked \u00b7 Model: Sonnet 5.5");
+    const reported = agentPlaceLine({ agent_host: "VJ laptop", host_source: "reported" });
+    expect(reported.source).toBe("reported");
+    expect(reported.line).toBe("Machine: VJ laptop, reported \u00b7 Model: Not reported");
+    // A kind alone is a machine, so it keeps its mark.
+    expect(agentPlaceLine({ agent_host_kind: "cloud", host_source: "reported" }).source).toBe("reported");
+  });
+  it("the run panel draws the mark as the Map does, and passes the run to the line", () => {
+    const src = readFileSync(
+      fileURLToPath(new URL("../components/AgentRunPanel.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(src).toContain("const placeLook = agentPlaceLine(run);");
+    expect(src).toContain("data-agent-place-source={placeLook.source}");
+    expect(src).toContain("{hostSourceWord(placeLook.source)}");
+  });
+  it("drops a bad mark, and a mark with no machine and no kind", () => {
+    for (const odd of ["proved", "Checked", 1, true, null, { untrusted_text: "checked" }]) {
+      const look = agentPlaceLine({ agent_host: "box", host_source: odd });
+      expect(look.source).toBeNull();
+      expect(look.line).toBe("Machine: box \u00b7 Model: Not reported");
+    }
+    const bare = agentPlaceLine({ agent_model: "Opus 5.5", host_source: "checked" });
+    expect(bare.source).toBeNull();
+    expect(bare.line).toBe("Machine: Not reported \u00b7 Model: Opus 5.5");
   });
   it("shows no place line for a run with no place, and one line for a run with a value", () => {
     expect(agentPlaceLine({ agent_host: null, agent_host_kind: null, agent_model: null }).none).toBe(true);

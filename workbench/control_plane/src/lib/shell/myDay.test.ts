@@ -134,6 +134,11 @@ describe("Needs you", () => {
     ]);
     expect(KIND_LABELS.needs_reply).toBe("Waiting for your reply");
     expect(KIND_LABELS.approval).toBe("Waiting for your approval");
+    // CRM-FORMS S8: the group of the form rows.
+    expect(KIND_LABELS.form_record).toBe("New from a form");
+    expect(failedLines({ crm_forms: "failed" })).toEqual([
+      "CRM did not answer, so its form records may be missing.",
+    ]);
   });
 
   it("keeps the server's order inside a group, and drops an empty group", () => {

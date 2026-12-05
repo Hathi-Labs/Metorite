@@ -589,6 +589,7 @@ At publish, `sync_objects` refuses a published object or field that the manifest
 
 - `FileTreeView` (line 265) becomes the Files pane.
 - `CheckpointsPanel` (line 99) becomes the history list. It reads the revisions of G17, not the git checkpoints of the Workshop.
+  - 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE` (2026-12-05, ONE-1c, task 5294). `RevisionsPanel` sits under the Explorer. It lists the revisions, newest first, with Load more. Restore asks to confirm, reverts with `based_on`, and the page adopts the new draft. Save, Revert and Undo stay as they were. The captures wait for the owner preview.
 - The preview switch `previewDevice` (line 829) becomes the desktop and phone switch of ONE-2.
 - Both pages share `CodeEditor` and `UnsavedMark` since G3c.
 - Publish stays `app/studio/build/components/PublishDialog.tsx` (G5). The Workshop `PublishModal` (line 436) posts to the route of Workshop apps, so it does not move.

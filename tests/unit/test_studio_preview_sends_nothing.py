@@ -325,7 +325,7 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(actions, "current_tenant", lambda: "org-a")
     # STU-I11a-f1: the member check. A cold cache reads the server list only.
-    async def _no_meta(_org):
+    async def _no_meta(_org, **_k):
         return []
 
     from gateway.connections import mcp as _mcp
@@ -339,7 +339,7 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
                     "identity": mcp_tools._identity(SimpleNamespace(url="")), "tools": [
             {"name": "get_issue", "description": "", "annotations": {"readOnlyHint": True}}]}))
 
-    async def _meta(_org):
+    async def _meta(_org, **_k):
         return [SimpleNamespace(name="github", enabled=True, always_confirm=False,
                                 agent_scope=("*",))]
 
