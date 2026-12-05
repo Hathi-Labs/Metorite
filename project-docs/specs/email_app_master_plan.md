@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-05, documented mail provider shapes and parser tests (DIG-4, task 5255, §24.9b).** Built on branch `devx-5255`, not merged. Tests, fixtures and docs only. No flag and no migration. Fence: `tests/unit/test_mail_provider_fixtures.py`. One known gap stays as a strict xfail: an Outlook draft with no `receivedDateTime` gets no date.
+> **Dated 2026-12-05, documented mail provider shapes and parser tests (DIG-4, task 5255, §24.9b).** Built (task 5255). Tests, fixtures and docs only. No flag and no migration. Fence: `tests/unit/test_mail_provider_fixtures.py`. One known gap stays as a strict xfail: an Outlook draft with no `receivedDateTime` gets no date.
 
 > **Dated 2026-12-05, the Outlook sync stores no empty stub row (task 5248, Rung 0).** Built, PR 3823. No flag. Fence: `tests/unit/test_email_outlook_stub_rows.py` (R8).
 
@@ -24694,7 +24694,7 @@ decision.
 
 ## 24. Mail data integrity guards (DIG, epic 5250, D254, 2026-12-05)
 
-**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, branch `devx-5255`, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5.
+**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5.
 
 ### 24.0 The answer, in six rules
 
