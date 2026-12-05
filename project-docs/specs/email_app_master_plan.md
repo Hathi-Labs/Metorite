@@ -19215,8 +19215,9 @@ text.
 - Until HIST-1 lands, a start more than `CEILING_DAYS` (180) back answers 409. After HIST-1, `window_policy.window_max_days(None)` gives the bound.
 - It answers 409 for each of these: the first import is not done, the phase is `awaiting_range`, a history run is open, the mailbox is at the storage limit, or a sync holds the mailbox lock.
 - It holds the mailbox lock (`scheduler.hold_mailbox`). One UPDATE writes `import_since`, `window_chosen_at = now()`, `import_phase = 'history'`, `import_reached_at` (the old start), `import_count = 0`, `import_estimate = NULL`, `history_before` and `history_set_at`.
-- `history_before` and `history_set_at` get a value only when they are NULL. A later extend keeps both. `history_before` takes the old start, and `history_set_at` takes `now()`.
-- A row with `import_since` NULL takes `now()` for `history_before`, and NULL for `import_reached_at`.
+- Each extend sets `history_before` to the later of its stored value and the current old start. A removal can move the old start later, and the mail that then returns is history.
+- `history_set_at` takes `now()` only when it is NULL. A later extend keeps it.
+- A row with `import_since` NULL has a different old start. It is `last_synced_at` less `CATCH_UP_MARGIN`, or `now()` when the mailbox never synced. So mail that is not yet synced is not lost, and it is not history. `import_reached_at` is NULL for such a row.
 - It never writes `initial_sync_done`. It keeps the guided setup rule of §10.4.18 for a row with `import_since` NULL.
 - Then it restarts the sync loop of the mailbox.
 
@@ -19313,8 +19314,9 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 | Newest first from the old start, and a resume | `test_history_run_reads_newest_first_and_resumes` |
 | Stop wins over a batch in flight | `test_stop_is_not_overwritten_by_a_batch` (R8) |
 | The limit ends the run without the phase `limit` | `test_history_run_ends_at_the_storage_limit` |
-| The one UPDATE of the extend act, and the history columns only when NULL | `test_extend_writes_one_update_and_keeps_history_marks` (R8) |
-| A row with `import_since` NULL | `test_extend_of_a_row_with_no_start` (R8) |
+| The one UPDATE of the extend act, `history_before` takes the later value, and `history_set_at` only when NULL | `test_extend_writes_one_update_and_keeps_history_marks` (R8) |
+| Remove, then extend: connect with a start of 1 June, extend, remove mail before 1 September, extend again. The returned mail is history | `test_mail_returned_after_removal_is_history` (R8) |
+| A row with `import_since` NULL takes the last sync less the margin, or `now()` when never synced. Unsynced mail lands and is not history | `test_extend_of_a_row_with_no_start` (R8) |
 | The extend act restarts the sync loop | `test_extend_restarts_the_sync_loop` |
 | New mail syncs between shares | `test_new_mail_syncs_between_history_shares` |
 | No calendar invite and no label learner | `test_history_run_marks_no_invite_and_learns_no_label` |
