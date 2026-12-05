@@ -868,7 +868,7 @@ def _model_body() -> dict:
     }
 
 
-async def _approve_model(p: Any, org: str, name: str) -> dict:
+async def _approve_model(p: Any, org: str, name: str, *, untrusted: bool = False) -> dict:
     """Save and approve a model of the MCP row *name*, through the one seam."""
     from acb_common.db import tenant_session
     from gateway.connections import mcp as mcp_registry
@@ -878,7 +878,8 @@ async def _approve_model(p: Any, org: str, name: str) -> dict:
     async with tenant_engine_scope(_app_dsn(p)):
         (server,) = [s for s in await mcp_registry.list_servers(org) if s.name == name]
         async with tenant_session(org) as db:
-            version = await sm.save_draft(db, server.connection_id, body, "0123456789abcdef" * 4, False)
+            version = await sm.save_draft(db, server.connection_id, body, "0123456789abcdef" * 4,
+                                          untrusted)
         async with tenant_session(org) as db:
             await sm.approve(db, server.connection_id, version, "admin")
     return body
@@ -915,3 +916,19 @@ async def test_the_brief_holds_no_model_summary_with_the_model_flag_off(ns, app_
     monkeypatch.setattr(get_settings(), "connection_model_orgs", "", raising=False)
     out = (await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)).json()
     assert out["model_shown"] is False and "Revenue" not in out["brief"]
+
+
+async def test_the_brief_holds_no_summary_of_a_model_of_untrusted_origin(ns, app_engine, tools_redis, monkeypatch) -> None:  # noqa: F811
+    """The chat leaves out a model of untrusted origin (``_mcp_models``), so the panel does too."""
+    from acb_common import get_settings
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    a = await _seed(ns, ns.org_a, "a")
+    await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    await _approve_model(ns, ns.org_a, a.mcp, untrusted=True)
+    res = await _brief(ns, _user(ADMIN_A, ns.org_a), a.mcp)
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["model_shown"] is False
+    assert "Revenue" not in out["brief"] and "Sales vouchers" not in out["brief"]
