@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from gateway.studio.objects_store import RUN_CHANGE_SHOWN_SQL
 from sqlalchemy import text
 
 __all__ = [
@@ -95,14 +96,7 @@ _VISIBLE = """
    AND (CAST(:cut AS boolean) IS NOT TRUE
         OR (trigger_payload->>'event_type' IN
                 ('studio.record.created', 'studio.record.updated', 'studio.record.deleted')
-            AND EXISTS (
-                SELECT 1 FROM studio_record_changes c
-                 WHERE c.organization_id = CAST(:org AS uuid)
-                   AND c.record_id = CAST(:rec AS uuid)
-                   AND c.id = workflow_runs.change_id
-                   AND (CAST(:since AS bigint) IS NULL OR c.id >= CAST(:since AS bigint))
-                   AND (c.op <> 'update'
-                        OR jsonb_exists_any(c.changes, CAST(:keys AS text[])))))
+            AND """ + RUN_CHANGE_SHOWN_SQL + """)
         OR (trigger_payload->>'event_type' = 'studio.record.breached'
             AND trigger_payload->>'rule' = ANY(CAST(:timers AS text[]))
             AND change_id IS NOT NULL
