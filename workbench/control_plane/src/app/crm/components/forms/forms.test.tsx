@@ -2,12 +2,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { OWNERS, PIPELINES, seedForms, TARGETS, wordingOf } from "../../lib/forms/__fixtures__/formsStub";
-import type { FormStatus, FormSummary, FormsLists } from "../../lib/forms/types";
+import { createFormsStub, OWNERS, PIPELINES, seedForms, TARGETS, wordingOf } from "../../lib/forms/__fixtures__/formsStub";
+import type { FormEmbed, FormStatus, FormSummary, FormsLists } from "../../lib/forms/types";
 import { BOX_NEEDS_EMAIL, BOX_OFF, NO_NOTICE_YET } from "./ConsentWordingView";
 import { FORM_ERROR_WORDS } from "../../lib/forms/formsErrors";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
-import EmbedTab, { CLOSED_LINE, NO_CODE_YET } from "./EmbedTab";
+import EmbedTab, { copyText, EmbedCodes, STATUS_LINES } from "./EmbedTab";
 import FormEditor, { CLOSED_NOTE, PRIVACY_HINT } from "./FormEditor";
 import FormPreview, { LOCAL_PREVIEW_NOTE } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
@@ -49,7 +49,7 @@ describe("FormsList", () => {
   });
 });
 
-const editor = { lists, tab: "edit" as const, onTab: noop, onSave: vi.fn(), onStatus: vi.fn(), onReload: vi.fn(), onBack: noop };
+const editor = { lists, tab: "edit" as const, onTab: noop, onSave: vi.fn(), onStatus: vi.fn(), onReload: vi.fn(), onRotate: vi.fn(), onBack: noop };
 /** The words of the status buttons in the header. */
 const moves = (out: string) => {
   const header = out.slice(out.indexOf("data-forms-status"), out.indexOf("</header>"));
@@ -170,13 +170,39 @@ describe("FormPreview", () => {
 });
 
 describe("EmbedTab", () => {
-  it("shows no code and no button, only a plain line", () => {
-    for (const status of ["draft", "live", "paused", "closed"] as const) {
-      const out = html(createElement(EmbedTab, { status }));
-      expect(out).toContain(status === "closed" ? CLOSED_LINE : NO_CODE_YET);
+  const tab = (status: FormStatus) => html(createElement(EmbedTab, { form: of(status), dirty: false, onRotate: async () => {} }));
+  it("shows no code for a draft or a closed form", () => {
+    for (const status of ["draft", "closed"] as const) {
+      const out = tab(status);
+      expect(out).toContain(STATUS_LINES[status]);
       expect(out).not.toContain("<" + "textarea");
-      expect(out).not.toContain("<" + "button");
+      expect(out).not.toContain("Make new code");
+      expect(out).not.toContain("Loading the code");
     }
+  });
+  it("loads the code of a live and a paused form", () => {
+    for (const status of ["live", "paused"] as const) expect(tab(status)).toContain("Loading the code");
+  });
+  it("draws the server codes, a link and an SVG download for each tag", () => {
+    const stub = createFormsStub();
+    const embed = JSON.parse(stub.handle("GET", "/api/crm/forms/form-live/embed").body) as FormEmbed;
+    const out = html(createElement(EmbedCodes, { formId: "form-live", name: "Website contact form", embed }));
+    expect(out).toContain("/f/embed.js");
+    expect(out).toContain("data-form=&quot;demo_form_live&quot;");
+    for (const label of ["No tag", "website", "poster"]) expect(out).toContain(`Download SVG: ${label}`);
+    expect(out).toContain('href="/api/crm/forms/form-live/qr.svg?tag=poster"');
+    expect(out).toContain('download="Website-contact-form-poster-qr.svg"');
+    const labels = [...out.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+  it("copies, and says a failure plainly", async () => {
+    const write = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: write } });
+    expect(await copyText("abc")).toBeNull();
+    expect(write).toHaveBeenCalledWith("abc");
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("no")) } });
+    expect(await copyText("abc")).toBe("Could not copy. Select the text and copy it by hand.");
+    vi.unstubAllGlobals();
   });
 });
 

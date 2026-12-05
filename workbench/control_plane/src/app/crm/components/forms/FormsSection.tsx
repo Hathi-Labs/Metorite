@@ -293,6 +293,13 @@ export default function FormsSection({
           }}
           onStatus={(action) => (current ? status(current.id, action) : Promise.reject(new Error("Save the form first.")))}
           onReload={async () => adopt(await getFormsApi().get(view.form as string))}
+          onRotate={async () => {
+            const api = getFormsApi();
+            const id = view.form as string;
+            await api.rotateToken(id);
+            say("New code made");
+            return adopt(await api.get(id));
+          }}
         />
         {dialogs}
       </>

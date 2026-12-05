@@ -8620,6 +8620,11 @@ async def run_agent_stream(
             # that can change data runs with no card. A run with no member
             # (no authority), a body's claim of a member, or a batch run has
             # nobody behind it, so such a tool is refused there.
+            # B1b-6 S4: a tool that a kept skill brings runs only when its LIVE
+            # item hashes to the approval, with the cleaned cached text.
+            from orchestrator._tool_injection import skill_mcp_pins
+
+            _skill_pins = skill_mcp_pins(_pack_apply)
             for _a in agents if not _stream_no_egress else []:
                 await _inject_mcp_servers(
                     _a, agent_name,
@@ -8628,6 +8633,7 @@ async def run_agent_stream(
                     opened=_mcp_opened,
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
+                    skill_pins=_skill_pins,
                 )
                 # API-4 (api_connections.md §2.4): the shared API tools, with
                 # the same org and grant check. It needs a verified member, and

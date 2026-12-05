@@ -435,13 +435,13 @@ def test_a_body_that_is_not_an_object_or_holds_nul_is_400(world, body) -> None:
     {"fields": {"first_name": "a\ud800"}},
     {"fields": {"first_name": "Asha", "old_\udfff": "a"}},
     {"fields": {"first_name": "Asha", "note": "\udfff"}},
-    {"context": {"page_url": "https://shop.test/\ud83d"}},
-    {"context": {"utm": {"utm_source": "\udc00"}}},
     {"tag": "\ud800", "fields": {"first_name": "Asha"}},
 ])
 def test_a_lone_surrogate_anywhere_is_400(world, over) -> None:
     """A lone UTF-16 surrogate passes JSON and every value check, and then no
-    UTF-8 write takes it: each retry would be 503. It is 400, as a NUL is."""
+    UTF-8 write takes it: each retry would be 503. It is 400, as a NUL is.
+    The ``context`` is the exception: ``_context`` drops a bad value in it, so
+    it never blocks a submit (CRM-FORMS S6, B5, ``test_crm_form_embed.py``)."""
     token = world.add(_form())
     res = _post(world, token, _good(world, token, **over))
     assert (res.status_code, res.json()) == (400, {"error": "invalid", "fields": {}})

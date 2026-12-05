@@ -25,6 +25,8 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
     "This form needs a privacy contact email. Enter one in Privacy contact email, under Consent and limits, and save.",
   bad_status: "The list cannot show that status. Reload the page.",
   bad_cursor: "The next page of the list did not load. Reload the page.",
+  forms_host_missing: "Forms have no public address yet. Ask your admin to set one.",
+  unknown_tag: "This form has no such source tag.",
 };
 
 /** The 422 that points the editor to the privacy contact field (S4 build notes, B4). */
