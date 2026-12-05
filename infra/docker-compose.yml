@@ -317,6 +317,42 @@ services:
       # Host 8096. Loopback only: nothing outside the box may send a job.
       - "127.0.0.1:8096:8080"
 
+  # WEB-5 (web_research.md section 5.1, task 1263): the SearXNG meta search
+  # that web_search calls with SEARXNG_URL=http://127.0.0.1:8888. It is the
+  # official image, unmodified (AGPL-3.0, WEB-Q1). Its settings are
+  # apps/services/searxng/settings.yml, bound read-only. Six engines, and
+  # Google is off (WEB-Q4). No profile of the deploy starts it. A granted
+  # session starts it on the box:
+  #
+  #   docker compose --env-file /etc/acb/root.env -p acb \
+  #     -f /usr/local/lib/acb/infra/docker-compose.yml --profile searxng up -d searxng
+  #
+  # The image pin is a dated tag and its digest, read from Docker Hub on
+  # 2026-12-02. searxng_net holds no other service, so no compose name of
+  # postgres or redis resolves here. Fence: tests/unit/test_searxng_deploy.py.
+  searxng:
+    image: searxng/searxng:2026.12.1-21ec6283b@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e
+    container_name: acb-searxng
+    profiles: ["searxng"]
+    <<: *restart
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+    volumes:
+      - ./../apps/services/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 256
+    cap_drop: [ALL]
+    # The image entrypoint changes the owner of its cache and drops to the
+    # searxng user. These three caps are what it needs for that.
+    cap_add: [CHOWN, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    networks: [searxng_net]
+    ports:
+      # Host 8888. Loopback only: nothing outside the box may search.
+      - "127.0.0.1:8888:8080"
+
 volumes:
   acb-postgres-data:
   acb-redis-data:
@@ -328,4 +364,7 @@ volumes:
 networks:
   # WEB-6: the web worker alone. No other service joins this network.
   web_worker_net:
+    driver: bridge
+  # WEB-5: SearXNG alone. No other service joins this network.
+  searxng_net:
     driver: bridge
