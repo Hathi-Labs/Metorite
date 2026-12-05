@@ -62,7 +62,10 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 pytestmark = _DB_GATE
 
 #: Owns ``user_settings`` and is NOT a superuser, as the production runner.
-_OWNER_ROLE = "acb_owner_pz32stop"
+#: The name is new for each run, and the module drops the role at the end
+#: (task 5231). On Cloud SQL a role is cluster-wide, so a fixed name stayed
+#: behind and two runs at once could collide on it.
+_OWNER_ROLE = f"acb_owner_pz32stop_{uuid.uuid4().hex[:8]}"
 _OWNER_PW = "pz32stop_owner_pw"
 
 #: Found by content, never by number (R1): a renumber at merge must not read
@@ -131,23 +134,32 @@ def world(promoted):
     # CREATE on the schema for the move only, as in task 5059. Advisory (R7):
     # CI runs as a superuser, so only the aroh-sql-test run
     # (``scripts/aroh/sql_test.sh r8``) proves this path.
-    with member_of(promoted.admin_engine, _OWNER_ROLE):
-        with promoted.admin_engine.begin() as c:
-            c.execute(text(f"GRANT CREATE ON SCHEMA public TO {_OWNER_ROLE}"))
-            c.execute(text(f"ALTER TABLE user_settings OWNER TO {_OWNER_ROLE}"))
-            c.execute(text(f"REVOKE CREATE ON SCHEMA public FROM {_OWNER_ROLE}"))
-        promoted.owner_url = promoted.admin_engine.url.set(username=_OWNER_ROLE,
-                                                           password=_OWNER_PW)
-        promoted.pz32_made = []
-        try:
-            yield promoted
-        finally:
+    try:
+        with member_of(promoted.admin_engine, _OWNER_ROLE):
             with promoted.admin_engine.begin() as c:
-                for org, email in promoted.pz32_made:
-                    c.execute(text("DELETE FROM user_settings"
-                                   " WHERE organization_id = CAST(:o AS uuid)"
-                                   " AND user_id = :u"), {"o": org, "u": email})
-                c.execute(text(f'ALTER TABLE user_settings OWNER TO "{owner}"'))
+                c.execute(text(f"GRANT CREATE ON SCHEMA public TO {_OWNER_ROLE}"))
+                c.execute(text(f"ALTER TABLE user_settings OWNER TO {_OWNER_ROLE}"))
+                c.execute(text(f"REVOKE CREATE ON SCHEMA public FROM {_OWNER_ROLE}"))
+            promoted.owner_url = promoted.admin_engine.url.set(
+                username=_OWNER_ROLE, password=_OWNER_PW)
+            promoted.pz32_made = []
+            try:
+                yield promoted
+            finally:
+                with promoted.admin_engine.begin() as c:
+                    for org, email in promoted.pz32_made:
+                        c.execute(text("DELETE FROM user_settings"
+                                       " WHERE organization_id = CAST(:o AS uuid)"
+                                       " AND user_id = :u"), {"o": org, "u": email})
+                    c.execute(text(f'ALTER TABLE user_settings OWNER TO "{owner}"'))
+                    # The admin is a member here, so it may drop the grants of
+                    # the role (the database, the schema, organization).
+                    c.execute(text(f"DROP OWNED BY {_OWNER_ROLE}"))
+    finally:
+        # After ``member_of`` has revoked the membership (task 5231).
+        with create_engine(promoted.admin_engine.url,
+                           isolation_level="AUTOCOMMIT").connect() as c:
+            c.execute(text(f"DROP ROLE IF EXISTS {_OWNER_ROLE}"))
 
 
 def _put(world, org: str, profile: dict[str, Any]) -> str:
