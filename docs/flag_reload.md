@@ -935,6 +935,16 @@ Its one reader is
 `gateway.routes.integrations_connections.mcp_test_state_allowed`. A reload
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`MCP_URL_SEALED_ORGS` seals the full URL of an MCP server in the encrypted
+blob of its row (`integrations_console.md` §3.4, INT-SEC-1 release 1, task
+4722). For a listed org, each writer of the URL seals it beside the headers or
+the OAuth tokens, and still writes it to `provider_meta.url`. `*` lists every
+org, and the default is empty. Empty writes what main wrote before. Each
+reader prefers a sealed URL with the flag on or off.
+
+Its one reader is `gateway.connections.mcp.mcp_url_sealed_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MEMBER_ACTIONS_ORGS` turns on the act record of each listed org
 (`personalization.md` §19.4, MM-1). The email send, reply, forward, mark done,
 archive, snooze and label of a member then write one row of `member_action`.
