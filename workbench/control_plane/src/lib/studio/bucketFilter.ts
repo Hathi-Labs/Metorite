@@ -89,16 +89,23 @@ export function encodeBucket(key: unknown): string | null {
   return out && isBucket(out) ? out : null;
 }
 
-/** A real calendar day, as `YYYY-MM-DD`. */
+/** A real calendar day, as `YYYY-MM-DD`. The text is a calendar day, so no clock or zone reads it. */
 function realDay(s: string): boolean {
   if (!DAY.test(s)) return false;
-  const t = Date.UTC(Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1, Number(s.slice(8, 10)));
-  return new Date(t).toISOString().slice(0, 10) === s;
+  const y = Number(s.slice(0, 4));
+  const m = Number(s.slice(5, 7));
+  const d = Number(s.slice(8, 10));
+  return m >= 1 && m <= 12 && d >= 1 && d <= daysIn(y, m);
 }
 
-/** The last day of a month `YYYY-MM`, in UTC. */
+/** The count of days in the month `m` (1 to 12) of the year `y`. */
+function daysIn(y: number, m: number): number {
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+/** The last day of a month `YYYY-MM`. */
 function lastDay(month: string): string {
-  return new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  return `${month}-${String(daysIn(Number(month.slice(0, 4)), Number(month.slice(5, 7)))).padStart(2, "0")}`;
 }
 
 /**
