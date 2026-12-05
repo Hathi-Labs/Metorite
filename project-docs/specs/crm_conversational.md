@@ -23,6 +23,8 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 **Task 1439 (CRM-FORMS slice S4) merged (2026-12-05, PR #3680, migration 622, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** It builds the consent record and the table `crm_consents`. Wording v1 is in `routes/crm/form_consent.py`, with the note "Not read by a lawyer". The page shows the notice and the box, and a form needs a `privacy_contact` to go live. It builds items 1, 2 and 6 of CRM-M11. No real person submits a form before the lawyer reads v1 (D175.4).
 
+**Task 5348 (CRM-FORMS slice S13a) is built (2026-12-05, in review, migration 632, sends no mail).** It builds the suppression list `mail_suppressions`, the opt-out links `mail_optout_links` and the gate `gateway/mail_suppression.py`. It also builds the door kind `mail_optout` in `gateway/mail_optout.py`. The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_registry.py` holds `crm_forms_mail_orgs` as an owner-only flag, with no reader yet. See "S13 build notes".
+
 **Task 5009 (CRM-FORMS slice S3b) is built (2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS`).** A stored post that makes or links a record emits `crm.form.submitted` after the commit, on the one workflow bus. The Trigger panel offers "CRM forms" when the org takes forms. See "S3b build notes".
 
 The door gives one static HTML 404 page to a page read. The CRM agent fences the text of a form record, a note and a task (FX-62). Do not flip `CRM_FORMS_ORGS` for a real site before S4 and S5 merge.
@@ -1484,7 +1486,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | Item | Owner | State |
 |---|---|---|
 | 1, 2 and 6 | S4 (task 1439) | See the S4 build notes |
-| 3 and 4, suppression and unsubscribe | S13 (task 1440) | Open |
+| 3 and 4, suppression and unsubscribe | S13 (task 1440) | S13a built (task 5348): the list, the gate and the link. The checks of the send paths come with S13b and S13c |
 | 5, the Zoho `Email_Opt_Out` map | No slice yet. It needs a task under epic 4933 | Open |
 
 **Fence.** `tests/unit/test_crm_consent.py` and `tests/unit/test_crm_consent_r8.py` (S4, items 1, 2 and 6). `tests/unit/test_crm_suppression.py` (planned, items 3 and 4).
@@ -1554,7 +1556,11 @@ A row older than 7 days drops (FX-47). A deleted mailbox fails the row. A result
 
 **The slices, all HIGH and dark, in this order.**
 
-- **S13a (5348).** The suppression table, the gate module, the `mail_optout` door kind and its flag exemption. `crm_forms_mail_orgs` in `flag_registry.py` and in `OWNER_ONLY_FLAGS`, a §6 entry in `work_plan.md`, and `MAIL` in the held list of `scripts/dev_up.sh`. No send. Demo: on the local stack a minted link suppresses the address.
+- **S13a (5348).** The suppression table, the gate module, the `mail_optout` door kind and its flag exemption. `crm_forms_mail_orgs` in `flag_registry.py` and in `OWNER_ONLY_FLAGS`, a §6 entry in `work_plan.md`, and `MAIL` in the held list of `scripts/dev_up.sh`. No send. Demo: on the local stack a minted link suppresses the address. **Built 2026-12-05, in review (migration 632).**
+  - The link row is the table `mail_optout_links`. It keeps the SHA-256 of `u` and the address hash. S13b and S13c reuse it: the job calls `mail_suppression.mint_optout_link` for each mail, and the queue row keeps the id of the link row. This replaces "each queue row keeps a hash of `u`" in B6.
+  - The door token of the org is kept in plain text in `public_doors.public_token`. A CHECK allows it for the kind `mail_optout` only. Each mail prints the token again, so it is not a secret, and `u` is the secret.
+  - The door now runs the token lookup while `PUBLIC_DOOR_ORGS` is empty, because only the row names the kind. Each forged token costs one indexed lookup, the cost that the door limiter already accepts.
+  - A rotate and a close never touch a `mail_optout` door.
 - **S13b (5349).** The flag, `confirmation_mail` with B1 and B2, the queue table, and the enqueue inside the submission savepoint for `created`, `linked` and `needs_fix`. The caps. No send.
 - **S13c (5350).** The job: claim, the checks, the send through a helper in `routes/email/transport`, the retry and expiry rules. Tests use a fake provider only. Demo: a captured mail with its link.
 - **S13d (5351).** The builder UI: the mail block, its preview and approval, and "No mail" notes on a row.

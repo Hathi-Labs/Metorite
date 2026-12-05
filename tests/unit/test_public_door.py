@@ -21,6 +21,9 @@ What it pins:
 * The door reads no cookie and sets none, and each answer is ``no-store``.
 * The 11th post in a minute from one address gives 429 with ``Retry-After``.
 * The table keeps only the SHA-256 of a token.
+* CRM-FORMS S13a (B7): the kind ``mail_optout`` skips ``PUBLIC_DOOR_ORGS``,
+  so it works while the list is empty or does not hold the org. Every other
+  kind keeps the flat 404. A rotate and a close never touch a standing door.
 """
 
 from __future__ import annotations
@@ -225,9 +228,11 @@ def test_every_failure_is_the_same_flat_404(world, action: str) -> None:
     assert world.raw.data == {}, "no failure counts in Redis"
 
 
-def test_an_empty_flag_is_the_flat_404_with_no_lookup(world, monkeypatch) -> None:
-    """While no org has a door, an anonymous request costs no query. Each
-    failure kind still gets the same bytes."""
+def test_an_empty_flag_is_the_flat_404_for_every_kind_but_the_optout(world, monkeypatch) -> None:
+    """While no org has a door, each failure kind gets the same bytes, and no
+    request reaches a handler or counts. CRM-FORMS S13a (B7): the lookup runs
+    now, because only the row names its kind, and the kind ``mail_optout``
+    must pass."""
     tokens = [world.add(ORG_A), public_door.mint_token(), "abc"]
     for raw in ("", " , "):
         monkeypatch.setattr(get_settings(), "public_door_orgs", raw)
@@ -237,7 +242,53 @@ def test_an_empty_flag_is_the_flat_404_with_no_lookup(world, monkeypatch) -> Non
                  for r in (_submit(world, t) for t in tokens)}
         assert views == {(404, public_door.NOT_FOUND_PAGE, "no-store")}
         assert posts == {(404, b'{"error":"not_found"}', "no-store")}
-    assert world.lookups == [] and world.raw.data == {} and world.handler.seen == []
+    assert world.raw.data == {} and world.handler.seen == []
+
+
+@pytest.mark.parametrize("flag", ["", " , ", "ORG_B_ONLY"])
+def test_the_optout_kind_skips_the_door_flag(world, monkeypatch, flag: str) -> None:
+    """CRM-FORMS S13a, B7. A link in a sent mail works when the door is off
+    for the org. A form door of the same org in the same state stays the flat
+    404. Mutation: drop ``mail_optout`` from ``FLAG_EXEMPT_KINDS``. This test
+    fails."""
+    optout = _Handler()
+    monkeypatch.setitem(public_door._SURFACES, "mail_optout", optout)
+    monkeypatch.setattr(get_settings(), "public_door_orgs",
+                        ORG_B if flag == "ORG_B_ONLY" else flag)
+    link = world.add(ORG_A, kind="mail_optout")
+    form = world.add(ORG_A)
+    for res, action in ((world.client.get(f"/f/{link}?u=x"), "view"),
+                        (_submit(world, link, b"u=x"), "submit")):
+        assert res.status_code == 200, res.text
+        assert res.json() == {"ok": True, "org": ORG_A, "action": action}
+        assert res.headers["cache-control"] == "no-store"
+    view, post = optout.seen
+    assert view.path == f"/f/{link}" and post.path == f"/f/{link}/submit"
+    assert view.query == {"u": "x"}
+    assert world.client.get(f"/f/{form}").status_code == 404
+    assert _submit(world, form).status_code == 404
+    assert world.handler.seen == []
+
+
+def test_the_optout_kind_keeps_the_limit_and_the_origin_rule(world, monkeypatch) -> None:
+    """The exemption skips the flag only. The Origin rule and the rate limit
+    still apply."""
+    monkeypatch.setitem(public_door._SURFACES, "mail_optout", _Handler())
+    monkeypatch.setattr(get_settings(), "public_door_orgs", "")
+    link = world.add(ORG_A, kind="mail_optout", origins=("https://shop.example",))
+    assert _submit(world, link, Origin="https://evil.example").status_code == 403
+    codes = [_submit(world, link).status_code for _ in range(11)]
+    assert codes[:10] == [200] * 10 and codes[10] == 429
+
+
+def test_the_exempt_and_standing_kinds_are_the_optout_only() -> None:
+    """A new exempt kind skips the owner's flag of the door. It joins this
+    list in a reviewed PR."""
+    assert frozenset({"mail_optout"}) == public_door.FLAG_EXEMPT_KINDS
+    assert frozenset({"mail_optout"}) == public_door.STANDING_KINDS
+    for sql in (public_door._ROTATE_SQL, public_door._CLOSE_SQL):
+        for kind in public_door.STANDING_KINDS:
+            assert f"kind <> '{kind}'" in sql
 
 
 def test_a_bad_shape_still_runs_one_lookup_of_a_hash_no_row_holds(world) -> None:
@@ -435,7 +486,9 @@ def test_the_door_reads_no_cookie(world) -> None:
     assert res.status_code == 200
     req = world.handler.seen[0]
     fields = set(public_door.DoorRequest.__dataclass_fields__)
-    assert fields == {"door", "action", "db", "body", "query", "origin", "address"}
+    # CRM-FORMS S13a adds ``path``: the URL path, never a header or a cookie.
+    assert fields == {"door", "action", "db", "body", "query", "origin", "address", "path"}
+    assert req.path == f"/f/{token}"
     assert "secret-value" not in repr(req)
 
 
