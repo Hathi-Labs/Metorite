@@ -19288,16 +19288,18 @@ The history run also marks no calendar invite and runs no label learner. Search 
 - HIST-1 builds the core of EM-S6: the window rules, `window_policy.py`, `max_days` in `sync_floor`, and the bound of 24 months.
 - HIST-1 builds all of EM-S7.
 - The rest of EM-S6 stays under EM-S6: `awaiting_range`, the scheduler skip, the callback and the confirm route. EM-S8 stays as it is.
-- HIST-1 owns the migration of `window_chosen_at` (`632_email_accounts_window_chosen_at.sql`). HIST-2 reuses it, and EM-S6 adds no second column. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 builds first.*
+- HIST-1 owns the migration of `window_chosen_at` (`632_email_accounts_window_chosen_at.sql`). HIST-2 reuses it, and EM-S6 adds no second column. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.*
 - The confirm of EM-S6 sets a first window. The extend act changes it later. Both write `import_since` and `window_chosen_at`, and the rules of `import_window.py` bind both.
 
-**The order (owner, 2026-12-05).** HIST-2, then HIST-3, inside 6 months. Neither waits for HIST-1. HIST-1 then widens the window to 12 and 24 months.
+**The order (owner, 2026-12-05).** HIST-2, then HIST-3, inside 6 months. HIST-1 then widens the window to 12 and 24 months.
+
+**The column lands first (agent decision, 2026-12-05, task 5262).** HIST-1 was built before HIST-2, so HIST-1 adds `window_chosen_at` (migration 632). HIST-2 needs that one column from HIST-1, and no other part of HIST-1. The window past 6 months stays dark behind `EMAIL_SYNC_WINDOW_CHOICE`. So the owner's order of what a member sees does not change.
 
 | Slice | Task | Tier | Builds without | Acceptance |
 |---|---|---|---|---|
-| **HIST-2** | 5263 | HIGH, migration, R8, dark behind `EMAIL_HISTORY_EXTEND` | HIST-1 and HIST-3. It uses `CEILING_DAYS` as the bound | The extend act, the Stop route, the history run, the sweep floor and the history predicate, as above, for Gmail, Outlook and IMAP. The migration adds `history_before` and `history_set_at`, each NULL (R6, number at build time, R1). It reuses `window_chosen_at` of HIST-1. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 builds first.* |
+| **HIST-2** | 5263 | HIGH, migration, R8, dark behind `EMAIL_HISTORY_EXTEND` | HIST-3. It needs migration 632 of HIST-1, and no other part of HIST-1. It uses `CEILING_DAYS` as the bound | The extend act, the Stop route, the history run, the sweep floor and the history predicate, as above, for Gmail, Outlook and IMAP. The migration adds `history_before` and `history_set_at`, each NULL (R6, number at build time, R1). It reuses `window_chosen_at` of HIST-1. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.* |
 | **HIST-3** | 5264 | UI, captures, the same flag | HIST-1. It needs HIST-2 | Both doors open one dialog, up to 6 months. The banner shows the count and Stop. Captures in light mode, at compact density and on a phone |
-| **HIST-1** | 5262 · 🔨 BUILT 2026-12-05, branch `hist-1`, not merged | HIGH, migration, R8, behind `EMAIL_SYNC_WINDOW_CHOICE` | HIST-3. It owns the migration of `window_chosen_at` | A start of 12 or 24 months works when `html_tier.hot_only()` is true, else 409. The IMAP import passes `max_days` and no longer clamps at 180 days. The estimate route answers as EM-S7 says. The dialog gets the longer choices and the counts |
+| **HIST-1** | 5262 · 🔨 BUILT 2026-12-05, branch `hist-1`, not merged | HIGH, migration, R8, behind `EMAIL_SYNC_WINDOW_CHOICE` | HIST-3. It owns the migration of `window_chosen_at` | A start of 12 or 24 months works when `html_tier.hot_only()` is true, else 409. The IMAP import passes `max_days` and no longer clamps at 180 days. The estimate route answers as EM-S7 says. The dialog choices of 12 and 24 months and the counts go to HIST-3, because no dialog exists yet (task 5262) |
 | **Demo** | 5265 | The rung demo | — | On production, a member extends one mailbox, sees the count, presses Stop, extends again, and the run ends at the date |
 
 A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
@@ -19451,7 +19453,7 @@ section names the split. HIST-1 (§14.4.5b) owns the one migration that adds
 `email_accounts.window_chosen_at timestamptz NULL` (`632_email_accounts_window_chosen_at.sql`).
 It is expand-only (R6), with the number taken at build time (R1). EM-S6 and HIST-2 read that
 column and add no second one. No other EM-S slice needs a migration. *Agent decision,
-2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 builds first.*
+2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.*
 
 | Slice | Gate | Dark | Scope | Done when |
 |---|---|---|---|---|
@@ -19794,7 +19796,7 @@ stops there. Else a later spec decides where the quote goes, because the Insight
    `max_days = window_policy.window_max_days(row)` to `sync_floor`.
 5. **`email_ingestion/window_policy.py`** with `window_max_days(row)`, as §14.4.5 item 1 says.
 6. `POST /email/accounts/{id}/import/range`, with the writes of §14.4.5 item 4.
-7. No migration here. HIST-1 owns `email_accounts.window_chosen_at` (§14.4.5b). *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 builds first.*
+7. No migration here. HIST-1 owns `email_accounts.window_chosen_at` (§14.4.5b). *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.*
 8. The OAuth state keeps reading `import_months` from a state that the gateway signed before.
 
 **Acceptance.**
