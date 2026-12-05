@@ -1135,6 +1135,23 @@ async def list_accounts(organization: bool = False) -> str:
     return "\n".join(lines)
 
 
+async def _import_older_mail(account_id: str, where: str, months: Any) -> str:
+    """The ``import_months`` part of ``update_account`` (task 5225). The route
+    refuses another provider than IMAP and a full mailbox."""
+    if isinstance(months, bool) or not isinstance(months, int) or not 1 <= months <= 6:
+        return "Nothing changed. import_months is a whole number from 1 to 6."
+    span = "1 month" if months == 1 else f"{months} months"
+    refusal = await _card_refusal(
+        f"Import the mail of {where} back {span}?",
+        branded("It reads older mail into Metorite. It changes nothing at the provider."),
+        "No mail was imported.",
+    )
+    if refusal:
+        return refusal
+    await _patch(f"/email/accounts/{account_id}", {"import_months": months})
+    return f"The import of {where} started. It goes back {span}."
+
+
 @_annotate_risk(destructive=True, open_world=False)
 async def update_account(
     account_id: str,
@@ -1144,6 +1161,7 @@ async def update_account(
     make_default: bool = False,
     disconnect: bool = False,
     remove_before: str | None = None,
+    import_months: int | None = None,
 ) -> str:
     """Change a mailbox: ``name`` ("" restores the default), ``color_slot``
     (1 to 12), ``in_all_inboxes``, or ``make_default=true`` to open the Email
@@ -1153,9 +1171,11 @@ async def update_account(
     ``remove_before`` (a past date, YYYY-MM-DD) removes older mail from
     Metorite only. The card shows the count. The provider keeps the mail.
     ``disconnect`` and ``remove_before`` each go alone. ``remove_before`` acts
-    only in the main chat, before it reads any email."""
+    only in the main chat, before it reads any email.
+
+    ``import_months`` (1 to 6, IMAP only, alone) imports older mail."""
     if remove_before is not None:
-        alone = all(v is None for v in (name, color_slot, in_all_inboxes)) \
+        alone = all(v is None for v in (name, color_slot, in_all_inboxes, import_months)) \
             and not (make_default or disconnect)
         return await _remove_older_mail(account_id, remove_before, alone=alone)
     where = await _mailbox_name(account_id)
@@ -1164,7 +1184,7 @@ async def update_account(
                 "Call list_accounts for the ids.")
     if disconnect:
         if name is not None or color_slot is not None or in_all_inboxes is not None \
-                or make_default:
+                or make_default or import_months is not None:
             return "Nothing changed. A disconnect changes nothing else. Ask for it alone."
         refusal = await _card_refusal(
             f"Disconnect {where}?",
@@ -1177,6 +1197,11 @@ async def update_account(
             return refusal
         await _delete(f"/email/accounts/{account_id}")
         return f"Disconnected {where}."
+    if import_months is not None:
+        if name is not None or color_slot is not None or in_all_inboxes is not None \
+                or make_default:
+            return "Nothing changed. An import range changes nothing else. Ask for it alone."
+        return await _import_older_mail(account_id, where, import_months)
     body: dict[str, Any] = {}
     lines: list[str] = []
     if name is not None:

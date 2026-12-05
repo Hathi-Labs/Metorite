@@ -60,7 +60,7 @@ All providers implement the `BaseEmailProvider` abstract interface:
 3. **history_id format is provider-specific:**
    - Gmail: the historyId as ASCII digits, or `{"held_cycles": <n>, "history_id": <id>, "v": 1}` while a failed fetch holds it. Other text is no cursor.
    - Outlook: NULL, or the JSON cursor of the delta shadow. The sweep never reads it.
-   - IMAP: `"{last_uid}:{uidvalidity}"`. A UIDVALIDITY change forces a full resync.
+   - IMAP: `"{last_uid}:{uidvalidity}"`. A UIDVALIDITY change reads the newest mails and the mail since the catch-up point.
 4. **Credentials** are AES-256-GCM encrypted JSONB in `email_accounts.credentials_encrypted`, decrypted at sync time through `acb_llm.key_store`.
    - The blob holds the member's tokens only. The OAuth app credentials come from settings through `oauth_app`, and `build_provider` passes them in.
    - Do not add a fallback to the blob, because that keeps a revoked secret alive. The Microsoft authority for mail is always `common`. Fence: `test_email_connect_backend.py`.
@@ -117,6 +117,16 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - The capture of an email (`gateway/routes/tasks/capture_email.py`) shows a stored sender through `_sender_label`. A name that holds `@` or `<`, and is not the address, shows the real address. Fence: `test_capture_email_sender_label.py`.
    - ⚠️ Only the capture does this. The mail list, the conversation view and the CRM timeline still show the display name alone.
    - A body charset that Python does not know reads as UTF-8 with each bad byte replaced (`imap._decode_body`), so the sync stores that mail. Fence: `test_email_imap_body_charset.py`.
+
+21. **The IMAP import by date** (task 5225, `email_app_master_plan.md` §10.4.18). `IMAPProvider.import_batches` plans INBOX and Sent with `UID SEARCH SINCE`, orders them by `INTERNALDATE`, and reads newest first.
+   - A UID order is not a date order. Do not read the newest N UIDs as an import.
+   - Each UID search says `UID <set>`. A bare set names sequence numbers.
+   - A change of UIDVALIDITY plans the rest again by date. A read uses `BODY.PEEK[]`.
+   - The sweep cursor never passes a mail that the sweep did not read.
+   - `list_messages` pages down to the ceiling. Its token holds the UIDVALIDITY and the lowest UID.
+   - A Sent mail has the id `<mailbox>:<uid>`. The sweep reads INBOX only, because its cursor covers one folder.
+   - Do not import IMAP Drafts. The send and the edit of an IMAP draft row can lose data (§10.4.18).
+   - Fences: `test_email_imap_import.py`, `test_email_imap_import_r8.py` (R8).
 
 ## Inbound SMTP Server
 

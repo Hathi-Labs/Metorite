@@ -739,6 +739,137 @@
       ]
     },
     {
+      "id": "movement",
+      "block": "form",
+      "title": "Stock movement",
+      "submit": "post_stock",
+      "inputs": [
+        {
+          "key": "kind",
+          "type": "select",
+          "label": "Kind",
+          "required": true,
+          "options": [
+            "receipt",
+            "issue",
+            "transfer",
+            "adjustment"
+          ]
+        },
+        {
+          "key": "source",
+          "type": "text",
+          "label": "Source document"
+        }
+      ],
+      "lines": {
+        "label": "Lines",
+        "max": 50,
+        "fields": [
+          {
+            "key": "item",
+            "type": "relation",
+            "label": "Item",
+            "to": "item_stock",
+            "required": true
+          },
+          {
+            "key": "location",
+            "type": "relation",
+            "label": "Location",
+            "to": "location",
+            "required": true
+          },
+          {
+            "key": "qty",
+            "type": "number",
+            "label": "Quantity",
+            "required": true
+          },
+          {
+            "key": "direction",
+            "type": "select",
+            "label": "Direction",
+            "required": true,
+            "options": [
+              "in",
+              "out"
+            ],
+            "when": {
+              "field": "kind",
+              "values": [
+                "adjustment"
+              ]
+            }
+          },
+          {
+            "key": "rate",
+            "type": "money",
+            "label": "Rate",
+            "when": {
+              "field": "kind",
+              "values": [
+                "receipt",
+                "adjustment"
+              ]
+            }
+          },
+          {
+            "key": "batch",
+            "type": "relation",
+            "label": "Batch",
+            "to": "batch"
+          },
+          {
+            "key": "to_location",
+            "type": "relation",
+            "label": "To location",
+            "to": "location",
+            "required": true,
+            "when": {
+              "field": "kind",
+              "values": [
+                "transfer"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ledger",
+      "block": "table",
+      "title": "Stock ledger",
+      "source": {
+        "object": "stock_ledger"
+      },
+      "columns": [
+        "entry_no",
+        "posted_at",
+        "kind",
+        "item",
+        "location",
+        "qty",
+        "rate",
+        "value",
+        "posting_id",
+        "source"
+      ],
+      "row_actions": [
+        {
+          "action": "post_stock",
+          "label": "Reverse",
+          "args": {
+            "reverses": "row.posting_id"
+          },
+          "fixed": {
+            "kind": "reversal"
+          },
+          "confirm": true
+        }
+      ]
+    },
+    {
       "id": "items",
       "block": "table",
       "title": "Stock items",
@@ -847,6 +978,10 @@
   },
   "shell": {
     "jobs": [
+      {
+        "verb": "Receive goods",
+        "view": "movement"
+      },
       {
         "verb": "Check stock",
         "view": "stock"

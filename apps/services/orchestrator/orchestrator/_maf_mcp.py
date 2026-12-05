@@ -211,6 +211,8 @@ from urllib.parse import unquote
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded, product_name
 from acb_common.secret_shapes import REDACTION_SHAPES
+from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
+from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
 
 if TYPE_CHECKING:
@@ -2055,8 +2057,10 @@ ERROR_RETRY_MAX = 3
 #: cut to :data:`ERROR_TEXT_MAX` comes after the redaction.
 _ERROR_SCAN_MAX = 4_000
 #: The shortest value of a header part or a URL part that the redaction masks
-#: as it is. A shorter part is a word such as ``mcp`` or ``Bearer``.
-_HELD_MIN = 8
+#: as it is. A shorter part is a word such as ``mcp`` or ``Bearer``. It is the
+#: value of ``acb_common.url_mask``, so the key rule agrees (task 5154). The
+#: length rule on each query value is of this scrub only.
+_HELD_MIN = _SHARED_HELD_MIN
 #: The shortest password of a Basic header or of the URL's user info that the
 #: redaction masks. A password is a secret even when it is short.
 _PASSWORD_MIN = 4
@@ -2146,11 +2150,8 @@ def server_tool_error(exc: BaseException) -> ServerToolError | None:
         return None
 
 
-def _key_like(part: str) -> bool:
-    """True for a URL part that can be a key: long, or letters with digits."""
-    return len(part) >= 16 or (
-        len(part) >= _HELD_MIN and any(c.isdigit() for c in part)
-        and any(c.isalpha() for c in part))
+# ``_key_like`` is ``acb_common.url_mask.key_like``, the ONE rule of a
+# key-like URL part. The display mask of a server URL reads it too (task 5154).
 
 
 def _basic_parts(value: str) -> list[str]:

@@ -49,6 +49,11 @@ def test_each_template_names_only_declared_blocks_and_fields(tid: str) -> None:
         ):  # a stat or chart reads an action
             assert v["source"]["action"] in actions, v["id"]
             continue
+        if v["block"] == "form" and ("inputs" in v or "lines" in v):
+            # OPM-1e-2: a form of a logic action reads no object. It declares its own
+            # inputs (D32), and validate_manifest checks them above.
+            assert v["submit"] in actions, v["id"]
+            continue
         obj = (v.get("source") or {}).get("object") or v.get("object")
         assert obj in objects, v["id"]
         used = [*v.get("fields", []), *v.get("columns", [])]
