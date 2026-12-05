@@ -12,6 +12,14 @@
  *   - read the files for a viewer -> "a viewer reads no file and compiles nothing".
  *   - compile on `code_paused` -> "code_paused compiles nothing".
  *   - draw the fixture under `?pkg=` -> "with ?pkg= no fixture and no repo screen draws".
+ *
+ * G16c-2 (task 5162): the check PUT and the read each 10 s.
+ *   - drop `mayStoreChecks(now)` from `record` -> "sends each result through the send ledger".
+ *   - send the due checks with no gate -> "sends each due check on a poll tick".
+ *   The ledger itself (once, again after a fault, again before the TTL, final refusals) is
+ *   fenced by behaviour in `draftScreens.test.ts`.
+ *   - poll for a viewer or after a 404 -> "reads the files again each 10 s while it shows".
+ *   - return no stop function from the poll effect -> "reads the files again each 10 s while it shows".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -120,5 +128,37 @@ describe("/studio/screen-preview?pkg= (G16b-2)", () => {
     // Only `Preview` reaches the draft page, so the flag gates each read of it.
     expect([...PAGE.matchAll(/<DraftPreview\b/g)]).toHaveLength(1);
     expect(between("function Preview()", "export default function ScreenPreviewPage()")).toContain("<DraftPreview");
+  });
+});
+
+describe("/studio/screen-preview?pkg= (G16c-2)", () => {
+  it("sends each result through the send ledger, only for a writable read of now", () => {
+    const draft = between("function DraftPreview(", "function Preview()");
+    expect(draft).toMatch(/if \(!now \|\| now\.sha !== basedOn \|\| !mayStoreChecks\(now\)\) return;/);
+    expect(draft).toMatch(/const offer = offerCheck\(sends\.current, body\);\s*sends\.current = offer\.ledger;\s*if \(offer\.send\) send\(body\);/);
+    // Each answer goes back to the ledger. The ledger, not the page, decides what is final (draftScreens.test.ts).
+    expect(draft).toMatch(/sends\.current = answerCheck\(sends\.current, sentKey\(body\), answer, Date\.now\(\)\);/);
+    expect(draft.match(/sendScreenCheck\(/g)).toHaveLength(1);
+    expect(draft).toMatch(/latest\.current = loaded;/);
+  });
+
+  it("sends each due check on a poll tick, only while the read of now may store", () => {
+    const draft = between("function DraftPreview(", "function Preview()");
+    expect(draft).toMatch(/if \(!now \|\| !now\.sha \|\| !mayStoreChecks\(now\)\) return;\s*const \{ ledger, due \} = dueChecks\(sends\.current, now\.sha, Date\.now\(\)\);/);
+    expect(draft).toMatch(/tick: \(\) => sendDueRef\.current\(\),/);
+  });
+
+  it("reads the files again each 10 s while it shows, and stops on unmount", () => {
+    const draft = between("function DraftPreview(", "function Preview()");
+    expect(draft).toMatch(/const polling = mayReadDraftFiles\(pkgRead\) && read\.data\?\.kind !== "off";/);
+    expect(draft).toMatch(/if \(!polling\) return;\s*return startDraftPoll\(\{/);
+    expect(draft).toMatch(/\}, \[polling\]\);/);
+    expect(draft).toMatch(/busy: \(\) => reading\.current/);
+    expect(draft).toMatch(/reading\.current = read\.loading \|\| read\.refreshing;/);
+    // A failed timed read keeps the good read, so the cells never swap for an error.
+    expect(draft).toMatch(/\(\) => loadFiles\(pkg\)\.then\(\(r\) => keptRead\(lastRead\.current, r\)\)\);/);
+    expect(draft).toMatch(/lastRead\.current = read\.data;/);
+    // A read with the same hash keeps the held files, so nothing compiles again.
+    expect(draft).toMatch(/if \(loaded && \(!held \|\| held\.sha !== loaded\.sha\)\) \{/);
   });
 });

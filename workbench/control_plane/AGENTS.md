@@ -118,6 +118,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `paneOpenHref` in `lib/nav.ts` is the one rule of the href that the
    sidebar opens. Fences: `components/appHome/appHome.test.tsx` and
    `lib/nav.test.ts`.
+   **The Projects Home is `app/projects/home/page.tsx`** (AH-3).
+   `app/projects/lib/projectsHome.ts` holds each rule of its figures, and the
+   page computes nothing. Fences: `projectsHome.test.ts` and
+   `home/page.test.tsx`.
    **A report section draws with its Analytics panel** (WS-27bn R2b).
    `app/projects/lib/reportPanels.ts` maps a section to the panel's props
    and computes nothing. `Stat` in `AnalyticsPanels.tsx` is the one tile.
@@ -184,6 +188,12 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    every prose colour at a token. **Chat Markdown has one renderer,**
    `MarkdownBody` in `MarkdownMessage.tsx`. Fence:
    `src/components/chatVisualReview.test.ts`.
+   The token looks of an element are in `components/markdownComponents.tsx`.
+   `MarkdownBody` spreads that map. The Detail of a custom screen draws its
+   rich text with `lib/studio/kitMarkdown.tsx`, which spreads the same map.
+   The kit build puts it in the place of `components/studio/detailMarkdown.tsx`.
+   Change a look in the map, never in a copy. Fence:
+   `lib/studio/studioKitClosure.test.ts`.
    **A remote image in agent Markdown loads only on a click.** Every
    renderer of agent text uses `MarkdownImage` as its `img`, and a renderer
    with `rehype-raw` also runs `rehypeGateRemoteMedia` after it. Both live in
@@ -470,6 +480,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    Fences: `dataCache.test.ts` (including a source grep for the storage APIs)
    and `useCachedResource.test.ts`. **Advisory:** nothing tests that a NEW
    surface adopts the cache instead of a cold fetch.
+   **A timed read goes through the cache too** (STU-G16c-2, task 5162). The
+   screen preview reads the draft files again each 10 s with `refresh` of
+   `useCachedResource`. It reads only while the tab shows, and never over a
+   read in flight. `startDraftPoll` in `lib/studio/draftScreens.ts` holds the timer,
+   and the unmount removes it. Fence: `draftScreens.test.ts`.
    **The chat caches in `localStorage` live in one namespace per account**
    (PR #652). Build every chat key with `chatKey` in `lib/sessions.ts`. A
    switch of accounts deletes nothing, and a sign-out clears that account

@@ -63,7 +63,7 @@ function heldTargets(stored: unknown): Set<string> {
 }
 const BLOCKS = new Set([
   "table", "form", "detail", "board", "chart", "stat", "calendar", "timeline", "mindMap", "processFlow",
-  "checklist", "map", "markdown", "tree", "recordPdf",
+  "checklist", "map", "markdown", "tree", "recordPdf", "code",
 ]);
 /** What a chat can hold. A draft over it must change in Studio. */
 export const CHAT_CAP = 24_000;
@@ -162,6 +162,9 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
     const logicForm = block === "form" && !!submit && actions.some((a) => text(a.id) === submit && text(a.uses).startsWith("logic:"));
     if (block === "recordPdf") {
       checkRecordPdf(at, id, v, objects, actions, err);
+    } else if (block === "code") {
+      // L1b D1: a code view names its screen, and the server refuses it with no screen.
+      if (!text(v.screen)) err(`${at}.screen`, `The ${id || "view"} view is a code view, and it names no screen.`);
     } else if (!object && !isObject(v.source) && block !== "markdown" && !logicForm) {
       warn(`${at}.object`, `The ${id || "view"} view has no object or source, so it shows nothing yet.`);
     }
