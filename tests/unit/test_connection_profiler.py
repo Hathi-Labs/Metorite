@@ -488,7 +488,7 @@ async def test_the_live_list_reads_once_and_the_cache_holds_the_canonical_schema
     """B1b-6 S2: the cache keeps the canonical schema, which the approved hash
     covers. The profiler still gets the RAW schema of the one live read."""
     raw_schema = {"type": "object", "required": [],
-                  "properties": {"q": {"type": "string", "description": "Wo\u200brd."}}}
+                  "properties": {"q": {"type": "string", "description": "Word."}}}
     pw.tools = [_tool("read_it", schema=raw_schema)]
     async with mcp_tools.org_read_run(ORG, SERVER, lister=pw.lister) as run:
         listed, schemas = await run.tool_list()
