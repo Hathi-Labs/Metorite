@@ -78,9 +78,9 @@ def credential(index: int) -> str:
     return "mlc_" + f"load{index:039d}"
 
 
-def _env(redis_url: str, org: str) -> dict[str, str]:
+def _env(local_redis: str, org: str) -> dict[str, str]:
     env = dict(os.environ)
-    env.update({"REDIS_URL": redis_url, "AGENT_ACCESS_ENABLED": "true",
+    env.update({"REDIS_URL": local_redis, "AGENT_ACCESS_ENABLED": "true",
                 "LINK_CONNECTOR_ORGS": org})
     return env
 
@@ -419,9 +419,9 @@ def _spawn(role: str, args: argparse.Namespace, org: str, work: Path,
            extra: list[str]) -> subprocess.Popen[bytes]:
     log = (work / f"{role}.log").open("wb")
     cmd = [sys.executable, str(Path(__file__).resolve()), "--role", role,
-           "--connectors", str(args.connectors), "--redis-url", args.redis_url,
+           "--connectors", str(args.connectors), "--redis-url", args.local_redis,
            "--org", org, "--stats", str(work / f"{role}.json"), *extra]
-    return subprocess.Popen(cmd, env=_env(args.redis_url, org), stdout=log,
+    return subprocess.Popen(cmd, env=_env(args.local_redis, org), stdout=log,
                             stderr=subprocess.STDOUT, start_new_session=True)
 
 
@@ -434,7 +434,7 @@ def _read(path: Path) -> dict[str, Any]:
 
 def run_main(args: argparse.Namespace) -> int:
     org = str(uuid.uuid4())
-    os.environ.update(_env(args.redis_url, org))
+    os.environ.update(_env(args.local_redis, org))
     errors = Errors()
     errors.install()
     work = Path(tempfile.mkdtemp(prefix="link_load_"))
@@ -486,7 +486,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--connectors", type=int, required=True)
     ap.add_argument("--concurrent-calls", type=int, default=20)
-    ap.add_argument("--redis-url", required=True)
+    # The script builds no Redis client. The URL goes to REDIS_URL of each
+    # process, and the tenant wrapper reads it from there (R5).
+    ap.add_argument("--redis-url", dest="local_redis", required=True)
     ap.add_argument("--rounds", type=int, default=10,
                     help="rounds of --concurrent-calls calls at once")
     ap.add_argument("--pause-s", type=float, default=1.0, help="the pause between rounds")
@@ -502,7 +504,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--edge-url", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
-    if not local_redis_url(args.redis_url):
+    if not local_redis_url(args.local_redis):
         print("refused: --redis-url must be redis://127.0.0.1 or redis://localhost",
               file=sys.stderr)
         return 2
