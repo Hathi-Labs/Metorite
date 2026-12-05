@@ -898,6 +898,18 @@ restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
 Only the owner flips it (`--owner-approved`), because a pairing gives a
 program on a customer's machine read access to the books.
 
+`MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
+(`chat_connected_systems.md` §3.6, CSY-11). For each listed org, every server
+of a turn connects at the same time, within 15 s for the whole step. A
+timeout or a transport fault gets one more try in the time left, and one
+`mcp.connect_retry` line names the outcome. A 401, a 403, a guard refusal and
+a Stop get no retry. `*` lists every org, and the default is empty. Empty
+keeps the old path: one server after another, 10 s each, and no retry.
+
+Its one reader is `orchestrator._maf_mcp.connect_retry_org_allowed`, which
+`attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
 upload of a signed agent answers 404 and `attachment_ids` answers 422, and the

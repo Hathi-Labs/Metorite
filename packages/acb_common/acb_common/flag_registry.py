@@ -1410,6 +1410,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_maf_mcp_injection.py.
     maf_mcp_orgs: str = ""
 
+    # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
+    # the organization ids whose chat connects every MCP server of a turn at
+    # the same time, within 15 s for the whole step. A timeout or a transport
+    # fault gets one more try in the time left. A 401, a 403, a guard refusal
+    # and a Stop get none. Comma list, `*` for all, empty (default) for none.
+    # Empty keeps the path of main: one server after another, 10 s each, no
+    # retry. The reader is `orchestrator._maf_mcp.connect_retry_org_allowed`,
+    # on the run's org. A reload of the gateway applies a change. A flip on a
+    # box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_maf_mcp_connect_retry.py.
+    mcp_connect_retry_orgs: str = ""
+
     # CIV-14b (external_agent_access.md §12.9): the organizations where an
     # outside agent may upload an image to a task (`upload_task_image`) and
     # put up to 4 images on a question or an activity (`attachment_ids`). The
