@@ -403,6 +403,11 @@ async def mcp_oauth_callback(
             connected_by=member, scopes=credential.scopes,
             check=lambda row: str(row.provider_meta.get("url") or "") == pending.server_url,
         )
+        if attached is not None:
+            # INT-WALK-2: a new consent is a new credential. An old Test result
+            # does not cover it, so the key goes in the same commit.
+            await store.remove_meta_keys(
+                db, org, attached.after.id, [mcp_registry.LAST_TEST_KEY])
     if attached is None:
         _log.info("mcp.oauth_revoke", why="server_gone",
                   outcome=await mcp_oauth.revoke(credential))

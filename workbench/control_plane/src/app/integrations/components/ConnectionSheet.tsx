@@ -36,9 +36,11 @@ import {
   errorMessage,
   lastSyncLabel,
   mcpSwitches,
+  mcpTestState,
   panelPlan,
   rowLabel,
   scopeLabel,
+  testStateLine,
   tickSwitch,
   type Connection,
   type McpSwitches,
@@ -139,6 +141,8 @@ export interface SheetBodyProps {
   onConnect?: () => void;
   /** True while the consent starts, before the browser leaves. */
   connecting?: boolean;
+  /** INT-WALK-2: `MCP_TEST_STATE_ORGS` holds the org. An MCP row then says its last Test. */
+  testState?: boolean;
 }
 
 export function SheetBody({
@@ -158,11 +162,12 @@ export function SheetBody({
   savingDescription,
   onConnect,
   connecting,
+  testState = false,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
-  const error = errorMessage(row.last_error);
+  const error = errorMessage(row.last_error) || testStateLine(row, testState);
   // API-5 (IN-10): an API connection lists what uses it.
   const uses = usedBy(row);
   const fields = [
@@ -174,7 +179,7 @@ export function SheetBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
       <div className="flex items-center gap-2">
-        <ConnectionState status={row.status} />
+        <ConnectionState status={row.status} test={mcpTestState(row, testState)} />
         <span className="text-xs text-muted-foreground">{row.provider}</span>
       </div>
       {plan.actsAs ? (

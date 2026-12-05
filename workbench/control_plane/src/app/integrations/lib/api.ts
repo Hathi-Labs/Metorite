@@ -22,6 +22,7 @@ import {
   type McpOAuthClient,
   type McpSwitches,
   type OwnClientBody,
+  mcpTestStateOf,
 } from "./connections";
 import {
   LOAD_FAILED,
@@ -94,6 +95,21 @@ export async function getLinkDownloadFlag(): Promise<boolean> {
     const res = await fetch("/api/integrations/connections", { cache: "no-store" });
     if (!res.ok) return false;
     return linkDownloadOf(await res.json().catch(() => null));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * INT-WALK-2: true when `MCP_TEST_STATE_ORGS` holds the org of the session.
+ * The connections read carries it. Any failure reads as false, so a row says
+ * what it said before the flag.
+ */
+export async function getMcpTestStateFlag(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/integrations/connections", { cache: "no-store" });
+    if (!res.ok) return false;
+    return mcpTestStateOf(await res.json().catch(() => null));
   } catch {
     return false;
   }

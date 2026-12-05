@@ -1434,6 +1434,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_mcp_oauth_own_client.py.
     mcp_oauth_own_client_orgs: str = ""
 
+    # `MCP_TEST_STATE_ORGS` (INT-WALK-2, task 5187, integrations_console.md
+    # §7.2) lists the organization ids where the console says "Not tested
+    # yet" or "Test failed" on an MCP row, from the last Test that the row
+    # stores. Comma list, `*` for all, empty (default) for none. Off, the row
+    # says "Connected" from its status, as before. The Test writes its result
+    # with the flag on or off. The one reader is
+    # `gateway.routes.integrations_connections.mcp_test_state_allowed`, and
+    # `GET /integrations/connections` serves it as `mcp_test_state`. A SIGHUP
+    # reload applies a change. A flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_mcp_last_test.py.
+    mcp_test_state_orgs: str = ""
+
     # MM-1: MEMBER_ACTIONS_ORGS lists the org ids where the act record
     # (`member_action`) takes rows. `*` opens every org. Empty opens none, and
     # the writer then records nothing. A SIGHUP reload applies a change

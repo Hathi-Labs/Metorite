@@ -111,6 +111,9 @@ export default function ConnectionsView({
   const router = useRouter();
   const toast = useToast();
   const res = useCachedResource(CONNECTIONS_KEY, api.getConnections);
+  // INT-WALK-2: the server says whether MCP_TEST_STATE_ORGS holds this org. A failed read is off.
+  const testFlag = useCachedResource("integrations:mcp-test-state-flag", api.getMcpTestStateFlag);
+  const testState = testFlag.data === true;
   const [app, setApp] = useState<AppFilter>("all");
   const [status, setStatus] = useState<StatusFilter>("all");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -274,7 +277,8 @@ export default function ConnectionsView({
       });
       // IN-8c: the Test of an OAuth server refreshes as a run does, and a
       // dead token turns the row to `needs_reconnect`. Read the list again.
-      if (r.error === "token_expired") invalidateConnections();
+      // INT-WALK-2: the row now holds the result of this Test, so read it again.
+      if (r.error === "token_expired" || testState) invalidateConnections();
     } catch (err) {
       toast.show({
         key: "integrations-test",
@@ -458,6 +462,7 @@ export default function ConnectionsView({
       ) : null}
       <AccessNotice list={rules.data} error={rules.error} onRetry={rules.refresh} />
       <ConnectionList
+        testState={testState}
         rows={rows}
         total={all.length}
         loading={res.loading || holding}
@@ -523,6 +528,7 @@ export default function ConnectionsView({
       )}
       {open && (
         <ConnectionSheet
+          testState={testState}
           row={open}
           canManage={canManage}
           viewer={access.email}

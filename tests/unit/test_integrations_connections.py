@@ -157,7 +157,10 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
         "last_sync_at", "last_error", "setup_href", "can_disconnect", "detail",
         # IN-8c (D98): an admin email and a flag. Neither can hold a secret.
         "acts_as", "can_connect",
+        # INT-WALK-2: the last Test, a boolean, a short code and a time.
+        "last_test",
     }
+    assert set(mod.LastTestOut.model_fields) == {"ok", "code", "at"}
     assert mod.Row.model_fields["detail"].annotation == dict[str, str]
     assert mod.Row.model_fields["acts_as"].annotation == str | None
     assert mod.Row.model_fields["can_connect"].annotation is bool

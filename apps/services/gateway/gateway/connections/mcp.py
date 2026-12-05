@@ -71,6 +71,13 @@ and §7.3. The shape follows :mod:`gateway.connections.github`.
   poll moves a waiting row to ``connected``, and a revoke moves it back.
   :func:`remove` deletes the link keys after the commit (D12). Fences:
   ``test_connector_link_transport.py``, ``test_connector_link_transport_r8.py``.
+* **The last Test (INT-WALK-2, task 5187).** :func:`record_test` writes the
+  result of the console Test into ``provider_meta.last_test``: ``ok``, a code
+  of ``mcp_probe.CODES`` or ``token_expired``, and the UTC time. It holds no
+  header, no token and no message. A :func:`save` of a header row replaces
+  ``provider_meta``, so a new URL or new headers drop the key. A new consent
+  drops it too (``routes/integrations_mcp_oauth.py``). The console reads it
+  through ``StoredServer.last_test``. Fence: ``test_mcp_last_test.py``.
 """
 
 from __future__ import annotations
@@ -122,6 +129,9 @@ LINK_CONNECTOR_KEYS = frozenset({
 _LINK_NEW: dict[str, Any] = {"always_confirm": False, "read_only_key": True}
 #: The keys that a ``link`` row never holds. :func:`save_link` drops them.
 _LINK_DROPPED = frozenset({"url", "auth"})
+
+#: INT-WALK-2: the key of ``provider_meta`` that holds the last console Test.
+LAST_TEST_KEY = "last_test"
 
 #: The lock of one server name of one org, for the length of the transaction
 #: (LNK-1a). :func:`store.lock_row` cannot lock a row that does not exist yet,
@@ -237,6 +247,9 @@ class StoredServer:
     #: They come from the row, never from a request input (R5).
     connection_id: str = field(default="", compare=False)
     organization_id: str = field(default="", compare=False)
+    #: INT-WALK-2: the last console Test, as :func:`_last_test` reads it.
+    #: ``None`` when no Test ran since the last save.
+    last_test: dict[str, Any] | None = field(default=None, compare=False)
 
 
 def provider_for(name: str) -> str:
@@ -356,7 +369,32 @@ def _server(
         connector=_connector_facts(meta),
         connection_id=str(conn.id or ""),
         organization_id=str(conn.organization_id or ""),
+        last_test=_last_test(meta),
     )
+
+
+def _test_codes() -> frozenset[str]:
+    """The codes that a stored Test may hold. ``mcp_probe`` imports this
+    module through ``mcp_tools``, so the import waits for the call."""
+    from gateway.connections import mcp_probe
+
+    return mcp_probe.CODES | {TEST_BEARER_EXPIRED}
+
+
+def _last_test(meta: dict[str, Any]) -> dict[str, Any] | None:
+    """The last Test of one row, or ``None``. The ONE parse of the key.
+
+    Only a real boolean ``ok`` and a string ``at`` count. A code that is not
+    a known code reads as ``None``, so a damaged value shows no text."""
+    raw = meta.get(LAST_TEST_KEY)
+    if not isinstance(raw, dict) or not isinstance(raw.get("ok"), bool):
+        return None
+    at = raw.get("at")
+    if not isinstance(at, str) or not at:
+        return None
+    code = raw.get("code")
+    ok = raw["ok"]
+    return {"ok": ok, "code": None if ok or code not in _test_codes() else code, "at": at}
 
 
 def _connector_facts(meta: dict[str, Any]) -> dict[str, str]:
@@ -1376,6 +1414,50 @@ async def set_switches(
     if conn is None:
         return None
     return _server(conn, {}, with_headers=False)
+
+
+async def record_test(
+    org: str, tested: StoredServer, *, ok: bool, code: str | None = None,
+) -> bool:
+    """Write the result of a console Test of *tested* into its row
+    (INT-WALK-2, task 5187). ``True`` when the row took it.
+
+    *tested* is the server that :func:`get_one` gave the Test. The write
+    runs in ``tenant_session(org)``, under the row lock, and merges one key.
+    The row must still be the server that the Test reached: the same URL,
+    the same transport, the same kind (OAuth or header), and for a header
+    row the same header map. A save during the Test changed one of them,
+    and then nothing is written, so an old result never covers a new
+    server. A ``link`` row takes no result.
+
+    The key holds ``ok``, a known code or ``None``, and the UTC time. It
+    holds no header, no token and no message of the server.
+    """
+    if not NAME_RE.match(tested.name or ""):
+        return False
+    org = _org(org)
+    provider = provider_for(tested.name)
+    value = {
+        "ok": bool(ok),
+        "code": None if ok or code not in _test_codes() else code,
+        "at": _utcnow().isoformat(),
+    }
+    async with tenant_session(org) as db:
+        locked = await store.lock_row(db, org, provider, OWNING_APP)
+        if locked is None:
+            return False
+        conn = locked[0]
+        meta = conn.provider_meta or {}
+        if (_is_link(conn) or _is_oauth(conn) != tested.oauth
+                or str(meta.get("url") or "") != tested.url
+                or str(meta.get("transport") or "http-sse") != tested.transport):
+            return False
+        if not tested.oauth:
+            sealed = (await store.load_headers_by_prefix(db, org, PREFIX, OWNING_APP)).get(provider)
+            if sealed is None or dict(sealed) != dict(tested.headers):
+                return False
+        await store.merge_meta_by_key(db, org, provider, OWNING_APP, {LAST_TEST_KEY: value})
+    return True
 
 
 async def remove(org: str, name: str) -> bool:
