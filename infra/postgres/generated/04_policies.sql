@@ -1974,3 +1974,10 @@ DROP POLICY IF EXISTS studio_codes_tenant_isolation ON studio_codes;
 CREATE POLICY studio_codes_tenant_isolation ON studio_codes
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE studio_code_favourites ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_code_favourites FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_code_favourites_tenant_isolation ON studio_code_favourites;
+CREATE POLICY studio_code_favourites_tenant_isolation ON studio_code_favourites
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

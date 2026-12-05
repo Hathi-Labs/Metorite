@@ -1433,7 +1433,8 @@
             "map",
             "markdown",
             "tree",
-            "recordPdf"
+            "recordPdf",
+            "code"
           ],
           "title": "Block",
           "type": "string"
@@ -1611,6 +1612,19 @@
           "maxItems": 3,
           "title": "Row Actions",
           "type": "array"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Screen"
         },
         "sort": {
           "anyOf": [

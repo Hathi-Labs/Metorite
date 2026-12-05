@@ -381,6 +381,14 @@ acceptance 9). The body takes an optional ``files_based_on``: the
 A TS draft onto a stored tool is 409 ``sandbox_tool_publish_refused``.
 ``routes/studio/files.py`` serves the files of a record (D13b), not these.
 
+**The compile results of the draft screens (G16c-1).** ``PUT
+/packages/{id}/files/check`` keeps the result of one screen that the browser
+of the author compiled, and ``GET`` of the same path gives the results of the
+current draft hash. Both read the draft through ``_checked_draft``: the owner
+only, and the gate must answer None. The store is
+``studio/screen_checks.py``, a hash in the tenant Redis. The server never
+compiles (D202.4).
+
 **Create.** There is no idempotency key. A second create with the same
 manifest id by the same member answers 409 ``package_exists`` with the id of
 the first. Two creates at the same moment can both pass, and that is
@@ -467,7 +475,7 @@ from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import catalog as studio_catalog
-from gateway.studio import objects_store
+from gateway.studio import objects_store, screen_checks
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
 from gateway.studio.access import members_holding_studio
@@ -1163,6 +1171,54 @@ async def get_draft_files(
     return _draft_files_out(found)
 
 
+# --- L1b, the viewer read of a screen (ai_studio_rows/L1.md, D4) --------------
+
+#: L1b D4. The 403 of a screen read in a paused org, and of a version that is
+#: not approved. The body is ``{code, message}`` from ``ERROR_CODES``.
+SCREEN_PAUSED = "code_paused"
+SCREEN_NOT_APPROVED = "not_approved"
+
+
+def _screen_refused(code: str) -> HTTPException:
+    return HTTPException(status_code=403, detail={"code": code, "message": ERROR_CODES[code]})
+
+
+@router.get("/packages/{package_id}/screen")
+async def get_screen_files(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The screen files of the installed version that the caller sees (L1b D4).
+
+    The answer is ``{"files": {...}, "files_sha256": "<hex>"}``: the paths of
+    ``store.is_screen_path`` only, and the stored hash of the version, an
+    opaque id. The checks, in order: the two flags, then the install of the
+    caller, then the org pause (a fault of its read is a pause too), then the
+    approval, then a screen file. Each miss is the one 404 body. The org is the
+    bound session, and the version comes from the install, never from request
+    input (R5). The route runs no SQL of its own. It never calls
+    ``code_refusal``, because a viewer is not a writer."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.code_screens_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    async with _tenant_session() as db:
+        app = await viewer.installed_app(db, viewer=user.email, app_id=pid)
+        if app is None:
+            raise _not_found()
+        if await store.screen_paused(db):
+            raise _screen_refused(SCREEN_PAUSED)
+        if app.review_status != "approved":
+            raise _screen_refused(SCREEN_NOT_APPROVED)
+        found = await store.approved_screen_files(db, app.id, app.version)
+    if found is None:
+        raise _not_found()
+    return {"files": found.files, "files_sha256": found.files_sha256}
+
+
 #: G8a. The cap of the body of a file save. The binding limit is the jsonb
 #: text of the files (``store.MAX_FILES_BYTES``). A client may escape each
 #: character that is not ASCII, so the body may be longer than that text.
@@ -1202,6 +1258,93 @@ async def save_draft_files(
         if found is None:
             raise _not_found()
     return _draft_files_out(found)
+
+
+async def _checked_draft(user: UserContext, pid: str) -> store.DraftFiles:
+    """The draft files of the package *pid* of the caller, for the two check
+    routes (G16c-1). Only the owner reads them: each other caller gets the one
+    404 body of :func:`get_draft_files`. The code-right gate must answer None
+    (decision D). ``code_off`` and ``code_paused`` are 403 with the code, and a
+    fault of the pause read is ``code_off`` (``code_right.code_refusal``). It
+    asks ``members_holding_studio`` before it opens its session (J7a)."""
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            found = await store.get_draft_files(db, user.email, pid, studio_held=held)
+    if found is None:
+        raise _not_found()
+    if found.refusal is not None:
+        raise HTTPException(status_code=403, detail={
+            "code": found.refusal, "message": ERROR_CODES[found.refusal]})
+    return found
+
+
+def _check_unavailable() -> HTTPException:
+    return HTTPException(status_code=503, detail={
+        "code": "check_unavailable", "message": screen_checks.CHECK_UNAVAILABLE})
+
+
+@router.put("/packages/{package_id}/files/check")
+async def save_screen_check(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Keep the compile result of one draft screen, from the browser of the
+    author (G16c-1). The body is ``{based_on, entry, compiler, runtime, ok,
+    errors}``, at most 16 KiB. ``based_on`` must be the current
+    ``draft_files_sha256``, or the answer is 409 ``draft_changed``. ``entry``
+    must be a screen (``screens/<Name>.tsx``) of the current draft, or 422. A
+    hidden character is 422. Only the owner with the code right stores, and
+    each refusal stores nothing. The server never compiles (D202.4)."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    raw = await _raw_body(request, screen_checks.MAX_CHECK_BODY_BYTES,
+                          screen_checks.CHECK_BODY_OVER_CAP)
+    try:
+        check = screen_checks.parse_check(_parse_json(raw))
+    except screen_checks.CheckRefused as exc:
+        raise _unprocessable(exc.message, [{"path": exc.path, "message": exc.message}]) from None
+    found = await _checked_draft(user, pid)
+    if found.sha256 is None or check.based_on != found.sha256:
+        raise HTTPException(status_code=409, detail={
+            "code": DRAFT_CHANGED,
+            "message": "The draft files changed after the compile. Nothing was stored."})
+    if check.entry not in found.files:
+        raise _unprocessable(screen_checks.CHECK_NOT_A_SCREEN, [
+            {"path": "$.entry", "message": screen_checks.CHECK_NOT_A_SCREEN}])
+    try:
+        await screen_checks.store_check(str(user.organization_id), user.email, pid, check)
+    except screen_checks.CheckUnavailable:
+        raise _check_unavailable() from None
+    return {"based_on": check.based_on, "entry": check.entry, "ok": check.ok}
+
+
+@router.get("/packages/{package_id}/files/check")
+async def get_screen_checks(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The compile results of the screens of the current draft (G16c-1):
+    ``based_on`` (the current ``draft_files_sha256``), ``screens`` (each
+    ``screens/<Name>.tsx`` of the draft) and ``results`` (path to ``{ok,
+    errors, compiler, runtime}``, only for a screen with a result). It reads
+    only the results of the current hash. The owner, flag and code-right rules
+    are the rules of the PUT. A Redis fault is 503."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    found = await _checked_draft(user, pid)
+    screens = screen_checks.screen_paths(found.files)
+    results: dict[str, dict[str, Any]] = {}
+    if found.sha256 is not None and screens:
+        try:
+            results = await screen_checks.read_checks(
+                str(user.organization_id), user.email, pid, found.sha256, screens)
+        except screen_checks.CheckUnavailable:
+            raise _check_unavailable() from None
+    return {"based_on": found.sha256, "screens": screens, "results": results}
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
@@ -1658,7 +1801,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     with _review_errors():
         asked = await store.request_org_approval(
             db, user.email, pid, version.version,
-            code_approval=flags.code_approval_allowed(user.organization_id))
+            code_approval=flags.code_approval_allowed(user.organization_id),
+            code_screens=flags.code_screens_allowed(user.organization_id))
     if asked is None:
         raise _not_found()
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
@@ -2478,7 +2622,8 @@ async def request_approval(
         with _store_errors(), _review_errors():
             found = await store.request_org_approval(
                 db, user.email, pid, v,
-                code_approval=flags.code_approval_allowed(user.organization_id))
+                code_approval=flags.code_approval_allowed(user.organization_id),
+                code_screens=flags.code_screens_allowed(user.organization_id))
         if found is None:
             raise _not_found()
     _log.info("studio.packages.approval_asked", package_id=pid, version=v)
@@ -2576,7 +2721,8 @@ async def _decide(user: UserContext, package_id: str, version: str, move: str,
                 found = await store.approve_version(
                     db, user.email, pid, v, can_publish=can,
                     code_approval=flags.code_approval_allowed(user.organization_id),
-                    files_sha256=sent)
+                    files_sha256=sent,
+                    code_screens=flags.code_screens_allowed(user.organization_id))
             else:
                 found = await store.reject_version(db, user.email, pid, v, can_publish=can)
         if found is None:

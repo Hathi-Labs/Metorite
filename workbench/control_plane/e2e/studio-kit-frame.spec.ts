@@ -13,7 +13,10 @@
  *     and after a live theme patch of the bridge;
  *  3. the React in the frame is the React of package.json;
  *  4. L4b (task 4882): a screen that `__ccScreen.mount` draws gets the controls of
- *     the app (`Input`, `Textarea`, `Checkbox`) and a toast, with each glyph.
+ *     the app (`Input`, `Textarea`, `Checkbox`) and a toast, with each glyph;
+ *  5. L4d-1 (task 4884): a `StudioDetail` draws its rich text with the frame
+ *     renderer. A click on an in-app link posts `nav.open` through the real
+ *     screen SDK of `ccBridge.ts`, and does not move the frame.
  *
  * Set `KIT_FRAME_SHOTS=<dir>` to write the captures of the visual review.
  */
@@ -78,6 +81,62 @@ function Controls() {
 (window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Controls);
 `;
 
+/** L4d-1: a screen that draws one record with `StudioDetail`, with rich text and an in-app link. */
+const NOTES = [
+  "## Visit notes",
+  "See [the open quotes](/crm?stage=quoted) and [the pump sheet](https://example.com/p100).",
+  "- Pump checked\n- [x] Seal replaced\n- [ ] Order a spare",
+  "> The seal wears fast in summer.",
+  "| Part | Qty |\n|---|---|\n| Seal | 2 |\n| Gasket | 1 |",
+  "Part `P-100`.",
+  "```\nflow 12.4\nhead 31.0\n```",
+  "![site photo](https://attacker.example/p.png)",
+  "![dot](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7)",
+].join("\n\n");
+const DETAIL = `
+import "./src/lib/studio/screenRuntime";
+import { StudioDetail, type FieldSpec } from "@cc/ui/blocks";
+const report = (kind: string, message: unknown) => parent.postMessage({ __cc: true, kind, message: String(message) }, "*");
+window.addEventListener("error", (e) => report("kit-error", e.message));
+window.addEventListener("unhandledrejection", (e) => report("kit-error", e.reason));
+document.addEventListener("securitypolicyviolation", (e) => report("kit-csp", e.violatedDirective + " " + e.blockedURI));
+const fields: FieldSpec[] = [
+  { key: "title", type: "text", label: "Title" },
+  { key: "stage", type: "select", label: "Stage", options: ["Quoted", "Won"] },
+  { key: "tags", type: "multiSelect", label: "Tags", options: ["pump", "warranty", "urgent"] },
+  { key: "owner", type: "person", label: "Owner" },
+  { key: "agent", type: "person", label: "Agent" },
+  { key: "site", type: "url", label: "Site" },
+  { key: "phone", type: "text", label: "Phone" },
+  { key: "notes", type: "richText", label: "Notes" },
+];
+const record = {
+  title: "Pump service, Block C", stage: "Quoted", tags: ["pump", "warranty"],
+  owner: "priya@example.com", agent: "agent:mira", site: "https://example.com/block-c",
+  notes: ${JSON.stringify(NOTES)},
+};
+function Detail() {
+  return (
+    <div data-detail="" className="p-3">
+      <StudioDetail title="Visit 14" fields={fields} record={record} />
+    </div>
+  );
+}
+(window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Detail);
+`;
+
+/** The screen SDK of a custom screen, as `CustomScreen.tsx` puts it before the runtime. */
+async function screenSdk(): Promise<string> {
+  const out = await build({
+    entryPoints: [path.join(ROOT, "src/app/build/apps/lib/ccBridge.ts")],
+    bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic",
+    tsconfig: path.join(ROOT, "tsconfig.json"), logLevel: "silent",
+  });
+  const mod = { exports: {} as { buildScreenSdk: (o: { slug: string; nonce: string }) => string } };
+  new Function("module", "exports", "require", out.outputFiles[0].text)(mod, mod.exports, createRequire(__filename));
+  return mod.exports.buildScreenSdk({ slug: "detail", nonce: "nonce-1" });
+}
+
 /**
  * The icon map that the parent sends, from `buildIconMap` of the app. esbuild
  * builds it for node, because the loader of the spec does not map `@/`.
@@ -96,6 +155,9 @@ async function iconMap(names: string[]): Promise<Record<string, string>> {
 let icons: Record<string, string> = {};
 let js = "";
 let controlsJs = "";
+let detailJs = "";
+let detailIcons: Record<string, string> = {};
+let sdk = "";
 let css = "";
 
 test.beforeAll(async () => {
@@ -104,15 +166,19 @@ test.beforeAll(async () => {
   // The icon shim, as in the runtime asset, so each glyph comes from the map of the bridge.
   controlsJs = (await buildFrameBundle(CONTROLS, ROOT, ROOT, { iconShim: true })).js;
   icons = await iconMap(screenIconNames({ "index.tsx": CONTROLS }));
+  detailJs = (await buildFrameBundle(DETAIL, ROOT, ROOT, { iconShim: true })).js;
+  detailIcons = await iconMap(screenIconNames({ "index.tsx": DETAIL }));
+  sdk = await screenSdk();
 });
 
-function host(srcDoc: string, width: number): string {
+function host(srcDoc: string, width: number, height = 420): string {
   return (
     `<!doctype html><html><body style="margin:0;background:#888">` +
-    `<iframe id="f" sandbox="allow-scripts" style="width:${width}px;height:420px;border:0" ` +
+    `<iframe id="f" sandbox="allow-scripts" style="width:${width}px;height:${height}px;border:0" ` +
     `srcdoc="${srcDoc.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"></iframe>` +
-    `<script>window.__msgs=[];addEventListener("message",e=>{` +
-    `if(e.data&&e.data.__cc)window.__msgs.push(e.data)});<` + `/script></body></html>`
+    `<script>window.__msgs=[];window.__sdk=[];addEventListener("message",e=>{` +
+    `if(e.data&&e.data.__cc)window.__msgs.push(e.data);` +
+    `if(e.data&&e.data.__ccsdk)window.__sdk.push(e.data)});<` + `/script></body></html>`
   );
 }
 
@@ -231,6 +297,90 @@ test("the controls and a toast draw in a screen that the runtime mounts", async 
   const msgs = await page.evaluate(() => (window as unknown as { __msgs: { kind: string }[] }).__msgs);
   expect(msgs.filter((m) => m.kind.startsWith("kit-")), "an error inside the frame").toEqual([]);
   expect(errors).toEqual([]);
+});
+
+async function openDetail(page: Page, mode: ThemeMode, width = 720): Promise<{ frame: Frame; errors: string[] }> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(`console: ${m.text()}`); });
+  await page.setViewportSize({ width: Math.max(width, 400), height: 1000 });
+  const srcDoc = buildSrcDoc(sdk + frameMarkup(detailJs, css), THEME, mode, detailIcons, "classic", "screen");
+  await page.setContent(host(srcDoc, width, 940));
+  const frame = page.frames().find((f) => f !== page.mainFrame());
+  if (!frame) throw new Error("the frame did not load");
+  await expect(frame.locator("[data-detail]")).toBeVisible({ timeout: 10_000 });
+  return { frame, errors };
+}
+
+type SdkMessage = { method?: string; event?: string; args?: unknown[]; nonce?: string };
+const sdkMessages = (page: Page) => page.evaluate(() => (window as unknown as { __sdk: SdkMessage[] }).__sdk);
+
+test("a Detail draws its rich text, and an in-app link asks the parent and does not move the frame", async ({ page }) => {
+  const { frame, errors } = await openDetail(page, "light");
+  const notes = frame.locator('[data-field="notes"]');
+  await expect(notes.getByRole("heading", { name: "Visit notes" })).toBeVisible();
+  await expect(notes.getByRole("table")).toContainText("Gasket");
+  await expect(notes.locator("pre")).toContainText("head 31.0");
+  // The frame loads no remote file: the remote image draws as its alt text. A `data:` image draws.
+  await expect(notes.locator("img")).toHaveCount(1);
+  await expect(notes.getByRole("img", { name: "dot" })).toHaveAttribute("src", /^data:image\/gif/);
+  await expect(notes).toContainText("site photo");
+  // A link to another site names its host, as in the app.
+  await expect(notes.locator('[data-external-link="example.com"]')).toContainText("example.com");
+  await expect(frame.locator('[data-field="tags"]')).toContainText("warranty");
+  await expect(frame.locator('[data-field="owner"]')).toContainText("priya");
+  await expect(frame.locator('[data-field="phone"] dd')).toHaveText("—");
+  // The marks of the Detail come from the icon map of the screen.
+  for (const name of ["ExternalLink", "SquareCheck", "Square", "Tag", "Bot"]) {
+    const glyph = frame.locator(`svg[data-cc-glyph="${name}"]`).first();
+    await expect.poll(() => glyph.evaluate((el) => el.childElementCount), { message: name }).toBeGreaterThan(0);
+  }
+
+  const link = notes.getByRole("link", { name: "the open quotes" });
+  await expect(link).toHaveAttribute("href", "/crm?stage=quoted");
+  await frame.evaluate(() => { (window as unknown as { __here: number }).__here = 1; });
+  await link.click();
+  await expect.poll(async () => (await sdkMessages(page)).filter((m) => m.method === "nav.open").length).toBe(1);
+  // A moment for a second post, or for a navigation, to show itself.
+  await page.waitForTimeout(500);
+  const sent = await sdkMessages(page);
+  expect(sent.filter((m) => m.method === "nav.open").map((m) => [m.args, m.nonce]))
+    .toEqual([[["/crm?stage=quoted"], "nonce-1"]]);
+  expect(sent.filter((m) => m.event === "left"), "the frame did not leave its document").toEqual([]);
+  expect(frame.url()).toBe("about:srcdoc");
+  expect(await frame.evaluate(() => (window as unknown as { __here?: number }).__here)).toBe(1);
+  await expect(notes).toBeVisible();
+
+  const msgs = await page.evaluate(() => (window as unknown as { __msgs: { kind: string }[] }).__msgs);
+  expect(msgs.filter((m) => m.kind.startsWith("kit-")), "an error inside the frame").toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("captures of the Detail for the visual review", async ({ page }) => {
+  test.skip(!SHOTS, "set KIT_FRAME_SHOTS to write the captures");
+  const dir = SHOTS as string;
+  fs.mkdirSync(dir, { recursive: true });
+  const shot = async (name: string) => {
+    await page.waitForTimeout(300);
+    await page.locator("#f").screenshot({ path: path.join(dir, `${name}.png`) });
+  };
+  await openDetail(page, "light");
+  await shot("detail-light-720");
+  await openDetail(page, "dark");
+  await shot("detail-dark-720");
+  await openDetail(page, "light", 390);
+  await shot("detail-light-390");
+  await openDetail(page, "dark", 390);
+  await shot("detail-dark-390");
+  for (const mode of ["light", "dark"] as const) {
+    const { frame } = await openDetail(page, mode);
+    await frame.evaluate(() => {
+      document.documentElement.style.setProperty("--ui-scale", "0.875");
+      document.documentElement.style.setProperty("--cc-primary", "hsl(268 70% 55%)");
+    });
+    await frame.getByRole("link", { name: "the open quotes" }).focus();
+    await shot(`detail-compact-violet-${mode}-720`);
+  }
 });
 
 test("captures for the visual review", async ({ page }) => {

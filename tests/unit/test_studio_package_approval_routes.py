@@ -99,14 +99,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return _version(pid, v, state) if w.found else None
 
     async def ask(db: Any, member: str, pid: str, version: int, *,
-                  code_approval: bool = False) -> Any:
+                  code_approval: bool = False, code_screens: bool = False) -> Any:
         # CE-4a: the route passes the flag. It is off here, so the call reads as before.
         assert code_approval is False
         w.calls.append(("ask", member, pid, version))
         return _out(pid, version, "pending")
 
     async def approve(db: Any, who: str, pid: str, version: int, *, can_publish: Any,
-                      code_approval: bool = False, files_sha256: str | None = None) -> Any:
+                      code_approval: bool = False, files_sha256: str | None = None,
+                      code_screens: bool = False) -> Any:
         # CE-4a: the flag is off here, and no body sends a hash.
         assert code_approval is False and files_sha256 is None
         w.calls.append(("approve", who, pid, version, can_publish))

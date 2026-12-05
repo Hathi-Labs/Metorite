@@ -11,6 +11,7 @@ from gateway.routes.tasks import calendar_connections as _calendar_connections  
 from gateway.routes.tasks import capability as _capability  # noqa: F401
 from gateway.routes.tasks import capture_email as _capture_email  # noqa: F401
 from gateway.routes.tasks import entries as _entries  # noqa: F401
+from gateway.routes.tasks import invite_reply as _invite_reply  # noqa: F401
 from gateway.routes.tasks import people as _people  # noqa: F401
 from gateway.routes.tasks import planning as _planning  # noqa: F401
 from gateway.routes.tasks import settings as _settings  # noqa: F401
