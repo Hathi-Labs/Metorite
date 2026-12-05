@@ -148,6 +148,12 @@ export interface StudioDataDoor {
   /** The app id plus "draft" or "live". It scopes the cache keys of this door. */
   scope: string;
   read(source: StudioSource): Promise<Row[]>;
+  /**
+   * ONE-2. True for a door of SAMPLE rows that may reach no live data (the app pane of the Studio
+   * IDE). A relation picker of a CRM or core target then offers sample names and reads nothing
+   * (`relationPick.ts` `pickerOf`). Absent: the picker reads its live list, as before.
+   */
+  sample?: boolean;
   /** The image address of a file, for the Gallery. Optional: a door with none draws no image. */
   fileAddress?: FileAddress;
   /**
