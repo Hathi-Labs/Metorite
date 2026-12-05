@@ -1017,3 +1017,19 @@ async def test_s4fu_a_record_fault_leaves_no_item_for_the_hold(monkeypatch, offl
         await tool.load_tools()
     assert S4_LOCAL not in _s4_functions(tool)
     assert [e["reason"] for e in _s4_refused(logs)] == ["live_changed"]
+
+
+async def test_s4fu_a_second_load_on_the_same_session_does_not_see_a_false_duplicate(
+        monkeypatch, offline):
+    """One session, two loads (a ``list_changed`` reload). Each starts at the
+    page with no cursor, so the name set resets and the pinned tool passes
+    again. Mutation: ``on_first_page=None`` in ``_cap_list_tools`` → red."""
+    tool, _logs, _state = await _s4_attach(monkeypatch, [S4_TOOL, S4_PLAIN],
+                                           {S4_SERVER: {S4_LOCAL: _s4_pin()}})
+    assert S4_LOCAL in _s4_functions(tool), "non-vacuity: the first load passed"
+    session = tool.session
+    with structlog.testing.capture_logs() as logs:
+        await tool.load_tools()
+    assert tool.session is session, "the reload keeps the same session object"
+    assert S4_LOCAL in _s4_functions(tool)
+    assert _s4_refused(logs) == []
