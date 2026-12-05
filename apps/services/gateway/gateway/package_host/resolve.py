@@ -629,17 +629,12 @@ INSTALL_REACH_SQL = (
     f" WHERE {SHARE_ROW} AND lower(g.subject) = :viewer))))"
 )
 
-#: Each active install of the bound org, with no rule of who it reaches
-#: (WS-54 IN-10a). :data:`INSTALLS_SQL` is this text with the reach rule, so the
-#: two never differ in what an active install is. Only the "used by" read of a
-#: connection (``connections/used_by.py``) runs it alone, and it shows the name
-#: of an app only when :func:`visible_installs` of the caller holds it.
-ORG_INSTALLS_SQL = (
-    "SELECT CAST(package_install.id AS text), CAST(package_install.app_id AS text),"
-    " package_install.scope_kind, package_install.scope_subject,"
-    " package_install.created_at,"
-    " CASE WHEN package_install.version IS NULL THEN a.manifest ELSE v.manifest END,"
-    " package_install.version, v.review_status, lower(a.owner_email)"
+#: The joins and the filters of an install that shows (§5.2 step 2), with no
+#: viewer: an ``active`` install of the bound org that has not ended, of a
+#: Studio package that is not archived and not paused. :data:`ORG_INSTALLS_SQL`
+#: (and so :data:`INSTALLS_SQL`) and :data:`NAMED_IN_ORG_SQL` all start from
+#: it, so one text decides which install is live (WS-STU I10a-1).
+INSTALL_LIVE_FROM_SQL = (
     " FROM package_install"
     " JOIN apps AS a ON a.organization_id = package_install.organization_id"
     " AND a.id = package_install.app_id"
@@ -651,6 +646,20 @@ ORG_INSTALLS_SQL = (
     " AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"
 )
 
+#: Each active install of the bound org, with no rule of who it reaches
+#: (WS-54 IN-10a). :data:`INSTALLS_SQL` is this text with the reach rule, so the
+#: two never differ in what an active install is. Only the "used by" read of a
+#: connection (``connections/used_by.py``) runs it alone, and it shows the name
+#: of an app only when :func:`visible_installs` of the caller holds it.
+ORG_INSTALLS_SQL = (
+    "SELECT CAST(package_install.id AS text), CAST(package_install.app_id AS text),"
+    " package_install.scope_kind, package_install.scope_subject,"
+    " package_install.created_at,"
+    " CASE WHEN package_install.version IS NULL THEN a.manifest ELSE v.manifest END,"
+    " package_install.version, v.review_status, lower(a.owner_email)"
+    + INSTALL_LIVE_FROM_SQL
+)
+
 #: The installs that the viewer sees (§5.2 step 2). ``package_install`` has
 #: no alias, because :data:`SHARE_ROW` names it so. The resolve adds the
 #: viewer to the share rule, and keeps no copy of it.
@@ -659,6 +668,17 @@ INSTALLS_SQL = (
     + " AND (package_install.version IS NOT NULL"
     " OR package_install.scope_subject = :viewer)"
     " AND " + INSTALL_REACH_SQL
+)
+
+#: WS-STU I10a-1. The manifest of each live ORG install of the bound org: an
+#: install that shows (:data:`INSTALL_LIVE_FROM_SQL`), at org scope, of a
+#: published version. A draft (``version`` NULL) never counts, and the
+#: manifest is the one of the version that the install pins.
+NAMED_IN_ORG_SQL = (
+    "SELECT v.manifest"
+    + INSTALL_LIVE_FROM_SQL +
+    " AND package_install.scope_kind = 'org'"
+    " AND package_install.version IS NOT NULL"
 )
 
 #: WS-STU B6b. The one install of the id ``:install`` that the viewer sees.
@@ -822,6 +842,21 @@ async def install_seen_by(db: Any, *, viewer: str, install_id: str) -> InstallRo
     row = (await db.execute(text(INSTALL_SEEN_SQL), {
         "viewer": member, "groups": groups, "install": install})).first()
     return None if row is None else _install_row(row)
+
+
+async def named_in_org(db: Any, provider: str) -> bool:
+    """True when a live org install of the bound org names *provider* in the
+    ``connections`` of its manifest (WS-STU I10a-1).
+
+    "Live" is the rule of :data:`NAMED_IN_ORG_SQL`: an install that shows, at
+    org scope, of a published version. A draft, a private install and a group
+    install never count. A manifest whose ``connections`` has a wrong shape
+    names nothing (:func:`connection_names`). The break hook of
+    ``connections/attention.on_break`` is the caller. *db* is a session that
+    the caller opened with ``tenant_session(org)``, and a session with no
+    bound tenant reads no row."""
+    rows = (await db.execute(text(NAMED_IN_ORG_SQL))).all()
+    return any(provider in (connection_names(r[0]) or ()) for r in rows)
 
 
 async def met_connections(db: Any, *, viewer: str) -> Met:
