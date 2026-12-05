@@ -1094,7 +1094,9 @@ def _hold_skill_pins(tool: Any) -> None:
             meta[pin.tool] = dataclasses.replace(
                 meta[pin.tool], description=built.description[:_DESCRIPTION_CHARS])
         kept.append(built)
-    for local in sorted(set(pins) - seen):
+    # A pin whose function an earlier refusal dropped keeps that one line.
+    gone = {name for name, _reason in tool.__dict__.get(_SKILL_REFUSED_KEY, set())}
+    for local in sorted(set(pins) - seen - gone):
         _refuse_skill_tool(tool, server, local, "live_changed")
     functions[:] = kept
 
