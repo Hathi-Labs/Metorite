@@ -214,7 +214,7 @@ def pw(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(profiler, "_clock", _clock)
 
-    async def _enabled_meta(org: str) -> list[Any]:
+    async def _enabled_meta(org: str, **_k: Any) -> list[Any]:
         return [w.server] if org == ORG else []
 
     async def _servers_for_org(org: str, *, oauth_wanted: Any = None) -> list[Any]:

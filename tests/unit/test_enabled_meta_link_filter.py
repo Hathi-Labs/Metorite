@@ -15,8 +15,12 @@ file pins:
 - ``"flag"`` keeps a stale ``link`` row of an org on the flag, drops it for
   an org off the flag, and reads no health;
 - the read writes no row and sets no recheck marker;
+- the health reads come after the tenant session closes;
+- an unknown filter raises ``ValueError`` before any read;
 - the callers: ``catalog_tools`` and ``call_read_tool`` take ``"fresh"``,
-  and ``approve_tool`` takes ``"flag"``.
+  and ``approve_tool`` takes ``"flag"``. ``refresh``, ``org_read_run`` and
+  ``_attachable_rows`` send ``"fresh"``. The catalog check of a skill
+  (``skills._catalog_ids``) sends ``"flag"``, the owner's choice (task 5190).
 
 Run::
 
@@ -28,6 +32,7 @@ import contextlib
 import time
 import uuid
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -218,3 +223,128 @@ async def test_approve_finds_no_link_server_of_an_org_off_the_flag(
     with pytest.raises(mcp_tools.ServerNotFound):
         await mcp_tools.approve_tool(ORG, "tally", "ledger_balance", member="a@example.com",
                                      expected_hash="x")
+
+
+# ── The order of the reads, and a bad filter ────────────────────────────────
+
+
+async def test_the_health_read_comes_after_the_session_closes(
+        lnk, rows, monkeypatch) -> None:  # noqa: F811 - a fixture
+    """The PR relies on this order: ``enabled_meta`` holds no DB session
+    while it waits for a link slot or reads the health."""
+    from acb_auth import connector_link
+    from gateway.connections import mcp
+
+    state = SimpleNamespace(open=False, sessions=0, reads=[])
+
+    @contextlib.asynccontextmanager
+    async def _session(_org: str) -> AsyncIterator[object]:
+        state.open = True
+        state.sessions += 1
+        try:
+            yield object()
+        finally:
+            state.open = False
+
+    real = connector_link.read_health
+
+    async def _read(*a: Any, **k: Any) -> Any:
+        state.reads.append(state.open)
+        return await real(*a, **k)
+
+    monkeypatch.setattr(mcp, "tenant_session", _session)
+    monkeypatch.setattr(connector_link, "read_health", _read)
+    rows.extend([_row("tally", CONN), _row("tally2", OTHER_CONN)])
+    await _health(ORG, CONN)
+    await _health(ORG, OTHER_CONN)
+    assert _names(await mcp.enabled_meta(ORG, link_filter="fresh")) == ["tally", "tally2"]
+    assert state.sessions == 1
+    assert state.reads == [False, False]
+
+
+@pytest.mark.parametrize("bad", ["", "FRESH", "full", "flag ", None, 1])
+async def test_an_unknown_filter_raises_before_any_read(
+        lnk, rows, monkeypatch, bad) -> None:  # noqa: F811 - a fixture
+    from gateway.connections import mcp
+
+    @contextlib.asynccontextmanager
+    async def _no_session(_org: str) -> AsyncIterator[object]:
+        raise AssertionError("a bad filter opens no session")
+        yield object()  # pragma: no cover
+
+    monkeypatch.setattr(mcp, "tenant_session", _no_session)
+    rows.append(_row("tally", CONN))
+    with pytest.raises(ValueError, match="link_filter"):
+        await mcp.enabled_meta(ORG, link_filter=bad)
+    assert lnk.calls == {}
+
+
+# ── The filter that each caller sends ───────────────────────────────────────
+
+
+@pytest.fixture
+def sent(monkeypatch) -> list[str]:
+    """A spy on ``enabled_meta``: it records the filter of each call, and it
+    gives no server."""
+    from gateway.connections import mcp
+
+    seen: list[str] = []
+
+    async def _spy(org: str, *, link_filter: str) -> list[Any]:
+        assert org == ORG
+        seen.append(link_filter)
+        return []
+
+    monkeypatch.setattr(mcp, "enabled_meta", _spy)
+    return seen
+
+
+async def test_the_refresh_and_the_no_member_run_send_fresh(sent) -> None:
+    from gateway.connections import mcp_tools
+
+    with pytest.raises(mcp_tools.RefreshRefused):
+        await mcp_tools.refresh(ORG, "tally", may_use=lambda _p: True)
+    with pytest.raises(mcp_tools.LiveRefused) as refused:
+        async with mcp_tools.org_read_run(ORG, "tally"):
+            pass  # pragma: no cover
+    assert refused.value.reason == mcp_tools.LIVE_NO_SERVER
+    assert sent == ["fresh", "fresh"]
+
+
+async def test_the_run_lookahead_sends_fresh(sent, monkeypatch) -> None:
+    from orchestrator import _maf_mcp, _tool_injection
+
+    monkeypatch.setattr(_maf_mcp, "maf_mcp_org_allowed", lambda org: bool(org))
+    monkeypatch.setattr(_maf_mcp, "is_native_maf_agent", lambda _agent: True)
+    assert await _tool_injection._attachable_rows(object(), "a", ORG, lambda *_a: True) == []
+    assert sent == ["fresh"]
+
+
+async def test_the_catalog_sends_its_filter_and_fresh_by_default(sent, monkeypatch) -> None:
+    from gateway.connections import mcp_tools
+    from gateway.routes.studio import actions
+
+    for link_filter in ("fresh", "flag"):
+        await mcp_tools.catalog_tools(ORG, may_use=lambda _p: True, link_filter=link_filter)
+    await mcp_tools.catalog_tools(ORG, may_use=lambda _p: True)
+    monkeypatch.setattr(actions, "current_tenant", lambda: ORG)
+    await actions._mcp_rows(lambda _p: True, link_filter="flag")
+    await actions._mcp_rows(lambda _p: True)
+    assert sent == ["fresh", "flag", "fresh", "flag", "fresh"]
+
+
+async def test_the_catalog_check_of_a_skill_sends_flag(monkeypatch) -> None:
+    """The owner chose "flag" for the catalog check of a skill (task 5190,
+    5 Dec 2026). The check makes no call through the link."""
+    from gateway.routes.studio import actions, skills
+
+    seen: list[dict[str, Any]] = []
+
+    async def _catalog(**k: Any) -> list[dict[str, Any]]:
+        seen.append(k)
+        return []
+
+    monkeypatch.setattr(actions, "catalog_rows", _catalog)
+    user = SimpleNamespace(email="a@example.com", has_permission=lambda _p: True)
+    await skills._catalog_ids(user)  # type: ignore[arg-type]
+    assert [k.get("link_filter") for k in seen] == ["flag"]

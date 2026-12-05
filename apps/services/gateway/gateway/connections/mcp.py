@@ -1213,6 +1213,8 @@ async def servers_for_org(
 #: ``"fresh"``: the flag and the 60 s rule, as a run read. ``"flag"``: the
 #: flag only, for a caller that makes no call through the link.
 LinkFilter = Literal["fresh", "flag"]
+#: The values of :data:`LinkFilter`. :func:`enabled_meta` refuses each other value.
+LINK_FILTERS: frozenset[str] = frozenset({"fresh", "flag"})
 
 
 async def _link_meta_pass(org: str, conns: list[store.Connection],
@@ -1262,7 +1264,11 @@ async def enabled_meta(org: str, *, link_filter: LinkFilter = "fresh") -> list[S
 
     LNK-4b part b: *link_filter* sets the filter of the ``link`` rows
     (:func:`_link_meta_pass`). The default ``"fresh"`` is the filter of a run
-    read. The health reads come after the session closes."""
+    read. The health reads come after the session closes. An unknown
+    *link_filter* raises ``ValueError`` before any read, so a typo never
+    falls back to a filter by chance."""
+    if link_filter not in LINK_FILTERS:
+        raise ValueError(f"enabled_meta: unknown link_filter {link_filter!r}")
     org = _org(org)
     async with tenant_session(org) as db:
         await migrate_legacy(db, org)

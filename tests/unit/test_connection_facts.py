@@ -78,7 +78,8 @@ def world(monkeypatch):
     async def _meta(org: str, *, link_filter: str = "fresh") -> list[Any]:
         assert org == ORG
         # LNK-4b part b: the facts make no call through the link, so they
-        # take the flag only. The owner has not yet confirmed this choice.
+        # take the flag only. The owner confirmed this choice on
+        # 5 Dec 2026 (task 5190).
         assert link_filter == "flag"
         w.registry += 1
         return list(w.servers)
