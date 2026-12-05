@@ -23,7 +23,6 @@ where none does, and never drops a row. And `view_position` survives
 """
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -34,9 +33,10 @@ from gateway.routes.projects.core import TaskModel
 from gateway.routes.projects.tasks import VIEW_POSITION_JOIN
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("board_order")
+_projects_clone = module_clone("board_order")
 
 pytestmark = pytest.mark.skipif(
     not _TENANT_URL,
@@ -47,8 +47,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def db():
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 
