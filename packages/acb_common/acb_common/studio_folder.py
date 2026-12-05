@@ -369,6 +369,12 @@ def _load(folder: Mapping[str, Any], path: str, problems: list[dict[str, Any]]
         problems.append(_problem(folder, path, [], "$",
                                  "This file nests too deep to read. Flatten it.", line=1))
         return None
+    except ValueError:
+        # A plain ValueError of the parser: an integer past the digit limit of Python.
+        problems.append(_problem(folder, path, [], "$",
+                                 "This file holds a number that is too long. Shorten it.",
+                                 line=1))
+        return None
     if not isinstance(doc, dict):
         problems.append(_problem(folder, path, [], "$", "This file holds one JSON object."))
         return None
@@ -407,7 +413,7 @@ def _read_skill_md(folder: Mapping[str, Any], problems: list[dict[str, Any]]
             continue
         try:
             value = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             bad(k + 1, f"The value of {key} is a JSON string, such as \"Track visits\".")
             continue
         if key == _SKILL_FRONT:
@@ -438,11 +444,12 @@ def _ordered(folder: Mapping[str, Any], kind: str,
     ``(name, item, place)`` in path order."""
     if listed is None:
         return [(item, place) for _, item, place in items]
-    by_name: dict[Any, list[tuple[Any, tuple[str, list[str | int]]]]] = {}
+    by_name: dict[str, list[tuple[Any, tuple[str, list[str | int]]]]] = {}
     for name, item, place in items:
-        by_name.setdefault(name, []).append((item, place))
+        if isinstance(name, str):  # an item with no text name is never listed
+            by_name.setdefault(name, []).append((item, place))
     out: list[tuple[Any, tuple[str, list[str | int]]]] = []
-    seen: set[Any] = set()
+    seen: set[str] = set()
     for k, name in enumerate(listed):
         inner: list[str | int] = [ORDER_KEY, kind, k]
         if name in seen:
@@ -457,7 +464,8 @@ def _ordered(folder: Mapping[str, Any], kind: str,
                                      "holds it. Add it, or remove the name from the order."))
             continue
         out.extend(got)
-    out.extend((item, place) for name, item, place in items if name not in seen)
+    out.extend((item, place) for name, item, place in items
+               if not isinstance(name, str) or name not in seen)
     return out
 
 
@@ -488,6 +496,18 @@ def _read_files(folder: Mapping[str, Any], problems: list[dict[str, Any]]
     return files, docs
 
 
+def _order_names(folder: Mapping[str, Any], kind: str, names: list[Any],
+                 problems: list[dict[str, Any]]) -> list[str]:
+    """The text names of one list of ``order``. Each other value is a problem
+    at its place, and the join leaves it out."""
+    for k, name in enumerate(names):
+        if not isinstance(name, str):
+            inner: list[str | int] = [ORDER_KEY, kind, k]
+            problems.append(_problem(folder, APP_FILE, inner, _json_path(inner),
+                                     "Each name of the order is text."))
+    return [n for n in names if isinstance(n, str)]
+
+
 def _read_order(folder: Mapping[str, Any], app: dict[str, Any],
                 problems: list[dict[str, Any]]) -> dict[str, list[Any]]:
     """Take ``order`` out of *app* (rule 1), and check the keys that app.json
@@ -501,7 +521,8 @@ def _read_order(folder: Mapping[str, Any], app: dict[str, Any],
                                      "The order maps objects, views, actions, pages and "
                                      "workflows to lists of names."))
         else:
-            order = order_raw
+            order = {kind: _order_names(folder, kind, names, problems)
+                     for kind, names in order_raw.items()}
     for kind, folder_dir in _FILE_KINDS.items():
         if kind in app:
             problems.append(_problem(folder, APP_FILE, [kind], f"$.{kind}",
@@ -519,8 +540,14 @@ def _gather_list(folder: Mapping[str, Any], gathered: _Gathered, path: str, kind
     if not isinstance(items, list):
         problems.append(_problem(folder, path, [kind], f"$.{kind}", f"{kind} is a list."))
         return
-    gathered[kind].extend((it.get("id") if isinstance(it, dict) else None, it, (path, [kind, j]))
-                          for j, it in enumerate(items))
+    gathered[kind].extend((_text_id(it), it, (path, [kind, j])) for j, it in enumerate(items))
+
+
+def _text_id(item: Any) -> str | None:
+    """The ``id`` of a view or an action when it is text. Each other value
+    gives None, so the item is never listed, and the validator names the id."""
+    found = item.get("id") if isinstance(item, dict) else None
+    return found if isinstance(found, str) else None
 
 
 def _gather(folder: Mapping[str, Any], app: dict[str, Any], docs: Mapping[str, dict[str, Any]],
@@ -694,8 +721,9 @@ def _added_place(folder: Mapping[str, Any], kind: str, index: int,
     item = items[index] if isinstance(items, list) and 0 <= index < len(items) else None
     if kind in _OBJECT_LISTS:
         objects = manifest.get("objects") if isinstance(manifest, Mapping) else None
-        names = {o.get("name") for o in objects or [] if isinstance(o, Mapping)}
-        owner = _owner(kind, item, {n for n in names if isinstance(n, str)})
+        names = {o["name"] for o in (objects if isinstance(objects, list) else [])
+                 if isinstance(o, Mapping) and isinstance(o.get("name"), str)}
+        owner = _owner(kind, item, names)
         if owner is not None and _item_path("objects", owner) in folder:
             return _item_path("objects", owner), [kind]
         return APP_FILE, [kind]

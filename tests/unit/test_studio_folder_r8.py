@@ -345,3 +345,36 @@ def test_r8_a_member_without_the_code_right_saves_app_json_but_no_file(world) ->
     assert _manifest_of(world, pid)["name"] == "Visits two"
     assert _is_http(filed, 403) and filed.detail["code"] == "code_off"
     assert _stored(world, pid) == (None, None)
+
+
+# ── 8. Member input that crashed the join is 422 (review round 1) ──────────
+
+
+def test_r8_an_odd_order_and_a_long_number_are_422_through_put_tree(world) -> None:  # noqa: F811
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        read = await _get_tree(ana, pid)
+        app = json.loads(_folder(read)["app.json"])
+        app["order"]["views"] = [{}]
+        before = _revisions(world, pid)
+        odd_order = await _put_tree(ana, pid, read["tree_sha"], {"app.json": json.dumps(app)})
+        app["order"]["views"] = ["a"]
+        app["views"] = [{"id": ["a"], "block": "markdown", "text": "x"}]
+        odd_id = await _put_tree(ana, pid, read["tree_sha"], {"app.json": json.dumps(app)})
+        long_number = await _put_tree(ana, pid, read["tree_sha"], {
+            "data/visit.json": '{"name": "visit", "n": ' + "1" * 5000 + "}"})
+        return pid, before, odd_order, odd_id, long_number
+
+    pid, before, odd_order, odd_id, long_number = _run(world, go)
+    assert _is_http(odd_order, 422)
+    assert odd_order.detail["errors"][0]["path"] == "$.order.views[0]"
+    assert _is_http(odd_id, 422)
+    assert {e["file"] for e in odd_id.detail["errors"]} == {"app.json"}
+    assert _is_http(long_number, 422)
+    assert long_number.detail["errors"] == [{
+        "file": "data/visit.json", "line": 1, "path": "$",
+        "message": "This file holds a number that is too long. Shorten it."}]
+    assert _revisions(world, pid) == before
+    assert _stored(world, pid) == (None, None)

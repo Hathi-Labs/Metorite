@@ -357,7 +357,40 @@ _DEF = re.compile(r"\bdef\s+(join|split)_folder\b|\bfunction\s+(join|split)Folde
                   r"|\b(const|let)\s+(join|split)Folder\s*=")
 #: The layout names that only a reader of the folder needs. A Python module that
 #: names one parses the folder itself, and that is a second join.
-_LAYOUT = re.compile(r"""["'](?:[^"'\n]*\.page\.json|skill/SKILL\.md|skill/skill\.json)["']""")
+_LAYOUT = re.compile(r"""["'`](?:[^"'`\n]*\.page\.json|skill/SKILL\.md|skill/skill\.json)["'`]""")
+#: The other keys of the layout. A TypeScript file that names a layout name of
+#: :data:`_LAYOUT` and one of these reads the folder itself (review round 1, P3).
+_LAYOUT_KEYS = re.compile(r"""["'`](?:app\.json|data/[^"'`\n]*)["'`]""")
+#: TypeScript files that may name the layout, each with its reason. Empty on
+#: 2026-12-05: no file of workbench/ names it. A new entry needs a reason here.
+_TS_ALLOWED: dict[str, str] = {}
+
+
+def _ts_reads_the_layout(text: str) -> bool:
+    return bool(_LAYOUT.search(text) and _LAYOUT_KEYS.search(text))
+
+
+def _workbench_sources() -> list[Path]:
+    base = _ROOT / "workbench"
+    skip = {"node_modules", ".next", "dist", "build", "coverage"}
+    return [p for suffix in ("*.ts", "*.tsx", "*.mjs", "*.js") for p in base.rglob(suffix)
+            if not skip & set(p.parts)]
+
+
+def test_no_workbench_file_reads_the_folder_layout() -> None:
+    """A TypeScript file outside ``studio_folder.py`` that names
+    ``skill/SKILL.md`` (or ``skill.json``, or a ``.page.json`` path) and
+    ``app.json`` or a ``data/`` path joins the folder itself."""
+    found = sorted(str(p.relative_to(_ROOT)) for p in _workbench_sources()
+                   if _ts_reads_the_layout(p.read_text(encoding="utf-8", errors="replace")))
+    assert [f for f in found if f not in _TS_ALLOWED] == [], "the folder has ONE join"
+    assert set(_TS_ALLOWED) <= set(found), "drop an allow-list entry that no file needs"
+
+
+def test_the_workbench_fence_finds_a_layout_reader() -> None:
+    assert _ts_reads_the_layout("const a = folder['skill/SKILL.md'] ?? folder['app.json'];")
+    assert _ts_reads_the_layout("const p = `pages/${id}.page.json`; const d = `data/${o}.json`;")
+    assert not _ts_reads_the_layout("const a = folder['app.json'];")
 
 
 def _sources() -> list[Path]:
@@ -394,3 +427,115 @@ def test_the_fence_finds_a_second_join() -> None:
     assert _DEF.search("export function splitFolder(m) {")
     assert _LAYOUT.search('open(root / "skill/SKILL.md")')
     assert _LAYOUT.search("p = f'pages/{name}.page.json'")
+
+
+# ── member input never gives a 500 (ONE-3 review round 1) ─────────────────
+
+
+def test_a_name_of_the_order_that_is_not_text_is_a_problem() -> None:
+    """Review P1: ``{"views": [{}]}`` crashed the join with a TypeError."""
+    folder = split_folder(_valid(), {})
+    app = json.loads(folder["app.json"])
+    app["order"]["views"] = [{}, "all", ["x"]]
+    folder["app.json"] = json.dumps(app, indent=2)
+    manifest, _, problems = join_folder(folder)
+    assert manifest is not None
+    paths = [p["path"] for p in problems]
+    assert "$.order.views[0]" in paths and "$.order.views[2]" in paths
+    assert all(p["file"] == "app.json" for p in problems)
+
+
+def test_an_id_that_is_not_text_is_never_listed_and_the_validator_names_it() -> None:
+    """Review P1: a view ``{"id": ["a"]}`` with ``order`` ``["a"]`` crashed the join."""
+    folder = split_folder(_valid(), {})
+    app = json.loads(folder["app.json"])
+    app["order"]["views"] = ["a", "all", "people"]
+    app["views"] = [{"id": ["a"], "block": "markdown", "text": "x"}]
+    folder["app.json"] = json.dumps(app, indent=2)
+    _, _, problems = join_folder(folder)
+    assert any(p["path"] == "$.order.views[0]" for p in problems)  # "a" has no item
+    folder["app.json"] = json.dumps({**app, "order": {**app["order"], "views": ["all", "people"]}})
+    manifest, _, problems = join_folder(folder)
+    assert manifest is not None and manifest["views"][-1]["id"] == ["a"]
+    assert any(p["path"].startswith("$.views[2].id") and p["file"] == "app.json"
+               for p in problems)
+
+
+def test_a_number_too_long_for_python_is_a_problem_at_line_1() -> None:
+    """Review P1: an integer past 4300 digits raised a plain ValueError."""
+    folder = split_folder(_valid(), {})
+    folder["data/crew.json"] = '{"name": "crew", "n": ' + "1" * 5000 + "}"
+    manifest, _, problems = join_folder(folder)
+    assert manifest is None
+    assert problems == [{"file": "data/crew.json", "line": 1, "path": "$",
+                         "message": "This file holds a number that is too long. Shorten it."}]
+    folder = split_folder(_valid(), {})
+    folder["skill/SKILL.md"] = "---\ndescription: " + "9" * 5000 + "\n---\n"
+    assert join_folder(folder)[2][0]["file"] == "skill/SKILL.md"
+
+
+def _odd(rng: random.Random, depth: int = 0) -> Any:
+    """A JSON value of a random type, sometimes deep or huge."""
+    roll = rng.random()
+    if depth > 3 or roll < 0.25:
+        return rng.choice([None, True, 0, -1.5, "", "x", "a" * 30, {}, []])
+    if roll < 0.45:
+        return [_odd(rng, depth + 1) for _ in range(rng.randint(0, 3))]
+    if roll < 0.65:
+        keys = ["id", "name", "views", "actions", "order", "fields", "object", "source",
+                "uses", "skill", "objects", "pages", "description", "instructions"]
+        return {rng.choice(keys): _odd(rng, depth + 1) for _ in range(rng.randint(0, 4))}
+    return rng.choice([[{}], {"views": [{}]}, {"views": [1, None, ["a"]]}, {"x": []},
+                       [{"id": ["a"]}], {"id": {"a": 1}}])
+
+
+_RAW_ODD = ["1" * 5000, "[" * 3000 + "]" * 3000, '{"a": ' + "[" * 3000 + "]" * 3000 + "}",
+            "", "nul", '"text"', "[]", "{", '{"a": 1} x', "﻿{}", '{"a": NaN}']
+
+
+def _mutate(rng: random.Random, folder: dict[str, str]) -> dict[str, str]:
+    out = dict(folder)
+    for _ in range(rng.randint(1, 4)):
+        roll = rng.random()
+        if roll < 0.15:
+            out[rng.choice(sorted(out))] = rng.choice(_RAW_ODD)
+        elif roll < 0.35:
+            path = rng.choice(["app.json", "data/visit.json", "data/new.json",
+                               "pages/home.page.json", "workflows/run.json", "skill/skill.json"])
+            out[path] = json.dumps(_odd(rng))
+        elif roll < 0.55:
+            try:
+                app = json.loads(out.get("app.json", "{}"))
+            except (ValueError, RecursionError):
+                app = None
+            if isinstance(app, dict):
+                app[rng.choice(["order", "views", "actions", "skill", "objects", "id"])] = _odd(rng)
+                out["app.json"] = json.dumps(app)
+        elif roll < 0.7:
+            doc = {"name": "visit", rng.choice(["views", "actions", "fields"]): _odd(rng)}
+            out["data/visit.json"] = json.dumps(doc)
+        elif roll < 0.85:
+            out["skill/SKILL.md"] = rng.choice([
+                "", "---", "---\n", "---\ndescription: " + json.dumps(_odd(rng)) + "\n---\nx",
+                "---\nname: [[[[\n---\n", "---\nbad line\n---", "---\ndescription: " + "[" * 3000])
+        else:
+            out.pop(rng.choice(sorted(out)), None)
+    return out
+
+
+@pytest.mark.parametrize("seed", range(400))
+def test_a_malformed_folder_gives_problems_and_never_raises(seed: int) -> None:
+    """Each malformed folder joins to problems. Only ``FolderRefused`` may
+    raise, and the route answers it with 409. Any other class is a 500."""
+    from acb_skills.studio_tools import complete_record_actions
+
+    rng = random.Random(seed)
+    folder = _mutate(rng, split_folder(_manifest(rng), _files(rng)))
+    for complete in (None, lambda m: complete_record_actions(m)[0]):
+        try:
+            manifest, _, problems = join_folder(folder, complete=complete)
+        except FolderRefused:
+            continue
+        assert manifest is not None or problems, seed
+        for p in problems:
+            assert set(p) == {"file", "line", "path", "message"}, seed
