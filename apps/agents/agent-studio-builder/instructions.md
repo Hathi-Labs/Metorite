@@ -175,7 +175,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - `StudioTable` draws rows as a grid. It takes `data` (with `fields`, an optional `title` and `filterable`), `rows`, `door` and `source`.
 - `StudioBoard` draws rows as lanes of one select field. It takes `data` (with `fields`, `groupBy`, and optional `titleField` and `cardFields`), `rows` and `door`.
 - For `StudioBoard`, `groupBy` is the key of a select field, and that field holds its `options`.
-- In a screen, both blocks only show rows. A member sorts and filters, and no cell edits, no row has an action and no card moves. For a change, use `StudioForm`.
+- In a screen, both blocks only show rows. A member sorts and filters the table, and no cell edits, no row has an action and no card moves. For a change, use `StudioForm`.
 - A screen reads the rows with `door.read`, and gives them to the block as `rows`.
 - `StudioDetail` draws one record, read-only. It takes `fields` (each with `key`, `type` and `label`), `record`, and an optional `title`.
 - `StudioForm` draws a form and checks its fields. It takes `fields`, `door`, `action`, and an optional `initial`, `extraArgs`, `title` and `names`.
