@@ -85,7 +85,7 @@ def _skip_without_replica_mode(eng) -> None:
             "'SET')")).scalar_one()
     if not may_set:
         pytest.skip(
-            "the admin may not set session_replication_role (no superuser, "
+            "the admin lacks the SET privilege on session_replication_role (no superuser, "
             "as on Cloud SQL), and minimise.sql needs it"
         )
 
