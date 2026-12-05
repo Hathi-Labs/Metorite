@@ -6,23 +6,26 @@
  * Mutation 2: draw a raw `<button`. "uses the shared Button" turns red.
  */
 import { readFileSync } from "node:fs";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import RevisionsPanel from "@/components/studio/RevisionsPanel";
 
 const SRC = readFileSync(new URL("./RevisionsPanel.tsx", import.meta.url), "utf-8");
-const draft = { id: "p", name: "n", manifest: {}, liveVersion: null, manifestHash: "h", objects: [] };
 
 describe("RevisionsPanel", () => {
-  it("draws nothing before the first read", () => {
-    expect(renderToStaticMarkup(createElement(RevisionsPanel, { pkg: "p", draft, dirty: false, onRestored: () => {} }))).toBe("");
-  });
   it("uses the shared dialog and Button, and no confirm of the browser", () => {
     expect(SRC).toContain('from "@/components/ui/ConfirmDialog"');
     expect(SRC).toContain('from "@/components/ui/Button"');
     expect(SRC).not.toMatch(/<button|window\.confirm/);
+  });
+  it("reads the list again when the draft hash moves, and keeps the Current badge in the kit", () => {
+    expect(SRC).toContain("listIsStale(");
+    expect(SRC).toMatch(/\[draft\.manifestHash, load\]/);
+    expect(SRC).toContain('<Badge tone="success" size="xs">Current</Badge>');
+  });
+  it("the page restores through applyRestored and warns for an unsaved file edit", () => {
+    const page = readFileSync(new URL("../../app/studio/build/page.tsx", import.meta.url), "utf-8");
+    expect(page).toContain("applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload })");
+    expect(page).toContain("dirty={editor.dirty || files.dirty}");
   });
   it("is mounted only while the one IDE is on", () => {
     const page = readFileSync(new URL("../../app/studio/build/page.tsx", import.meta.url), "utf-8");

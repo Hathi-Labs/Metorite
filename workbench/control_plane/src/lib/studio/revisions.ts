@@ -159,3 +159,17 @@ export function relativeTime(iso: string, now: number = Date.now()): string {
   const days = Math.floor(hrs / 24);
   return days < 7 ? `${days}d ago` : new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+
+/** What the page does when a restore lands: adopt the new draft first, then drop the local edits. */
+export function applyRestored(
+  next: PackageDraft, parts: { adopt: (d: PackageDraft) => void; reloadEditor: () => void; reloadFiles: () => void },
+): void {
+  parts.adopt(next);
+  parts.reloadEditor();
+  parts.reloadFiles();
+}
+
+/** True when the list must read again: the draft hash moved since the last read, and no restore runs. */
+export function listIsStale(seen: string | null | undefined, hash: string | null, busy: boolean): boolean {
+  return seen !== undefined && seen !== hash && !busy;
+}

@@ -10,10 +10,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import type { PackageDraft } from "@/lib/studio/packageDraft";
 import {
-  LIST_FAILED, appendPage, listRevisions, relativeTime, restoreCopy, restoreRevision, revisionLine, whoLine,
+  LIST_FAILED, appendPage, listIsStale, listRevisions, relativeTime, restoreCopy, restoreRevision, revisionLine, whoLine,
   type Revision,
 } from "@/lib/studio/revisions";
 
@@ -47,6 +48,14 @@ export default function RevisionsPanel({ pkg, draft, dirty, onRestored }: Revisi
     else setView({ kind: "rows", rows: got.page.revisions, next: got.page.nextBefore });
   }, [pkg]);
   useEffect(() => { void load(); }, [load]);
+  // A save, an Undo or a save of Mira moves the hash. The list then reads again, unless a restore runs.
+  const seen = useRef<string | null | undefined>(undefined);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  useEffect(() => {
+    if (listIsStale(seen.current, draft.manifestHash, busyRef.current)) void load();
+    seen.current = draft.manifestHash;
+  }, [draft.manifestHash, load]);
 
   async function loadMore() {
     if (view.kind !== "rows" || view.next === null || more) return;
@@ -67,7 +76,7 @@ export default function RevisionsPanel({ pkg, draft, dirty, onRestored }: Revisi
     const end = await restoreRevision(pkg, asked.seq, draft.manifestHash, draft);
     if (!alive.current) return;
     setBusy(false);
-    if (end.kind === "restored") { setAsked(null); onRestored(end.draft); void load(); return; }
+    if (end.kind === "restored") { setAsked(null); onRestored(end.draft); return; }
     if (end.kind === "off") { setAsked(null); setView({ kind: "off" }); return; }
     if (end.kind === "changed") { setProblem(end.message); void load(); return; }
     setProblem(end.message);
@@ -95,7 +104,7 @@ export default function RevisionsPanel({ pkg, draft, dirty, onRestored }: Revisi
                 <div className="truncate text-[10px] text-muted-foreground">{relativeTime(r.createdAt)} · {whoLine(r)}</div>
               </div>
               {i === 0 ? (
-                <span className="shrink-0 rounded-full bg-success/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-success">Current</span>
+                <Badge tone="success" size="xs">Current</Badge>
               ) : (
                 <Button variant="secondary" size="sm" aria-label={`Restore version ${r.seq}`} onClick={() => { setProblem(null); setLines([]); setAsked(r); }}>
                   Restore

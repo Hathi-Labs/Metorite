@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PackageDraft } from "./packageDraft";
 import {
-  RESTORE_CHANGED, RESTORE_CODE_OFF, RESTORE_DROPS_LIVE, appendPage, listRevisions, parsePage, restoreCopy, restoreRevision,
+  RESTORE_CHANGED, RESTORE_CODE_OFF, RESTORE_DROPS_LIVE, appendPage, applyRestored, listIsStale, listRevisions, parsePage, restoreCopy, restoreRevision,
   revisionLine, whoLine,
 } from "./revisions";
 
@@ -101,5 +101,21 @@ describe("the restore", () => {
     expect(restoreCopy(r, false).note).toBeNull();
     expect(restoreCopy(r, true).note).toContain("not saved");
     expect(restoreCopy(r, false).body).toContain("Add visit");
+  });
+});
+
+describe("the page wiring of a restore", () => {
+  it("adopts the new draft first, then reloads the editor and the files", () => {
+    const log: string[] = [];
+    applyRestored({ ...prev, manifestHash: "new" }, {
+      adopt: (d) => log.push(`adopt:${d.manifestHash}`), reloadEditor: () => log.push("editor"), reloadFiles: () => log.push("files"),
+    });
+    expect(log).toEqual(["adopt:new", "editor", "files"]);
+  });
+  it("the list reads again only when the hash moved and no restore runs", () => {
+    expect(listIsStale(undefined, "a", false)).toBe(false);
+    expect(listIsStale("a", "a", false)).toBe(false);
+    expect(listIsStale("a", "b", false)).toBe(true);
+    expect(listIsStale("a", "b", true)).toBe(false);
   });
 });
