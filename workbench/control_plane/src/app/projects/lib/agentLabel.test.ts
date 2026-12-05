@@ -93,8 +93,9 @@ describe("the run panel, the card and the held-by line show the label", () => {
       client_name: "Claude Code",
       agent_label: "worker-2",
     };
-    expect(heldByLine(run)).toBe("Held by Priya Rao via Claude Code (worker-2)");
-    expect(heldByLine({ ...run, agent_label: null })).toBe("Held by Priya Rao via Claude Code");
+    // No started_at, so no "since" (task 3913 gives the panel the card's wording).
+    expect(heldByLine(run)).toBe("Worked by Claude Code (worker-2) for Priya Rao");
+    expect(heldByLine({ ...run, agent_label: null })).toBe("Worked by Claude Code for Priya Rao");
   });
 
   it("the card line names the session", () => {
