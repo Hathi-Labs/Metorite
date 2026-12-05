@@ -6901,6 +6901,8 @@ A fifth defect was in the recurring sweep. It sent a bare set `n:*` to `UID SEAR
 - It writes the new `import_since` and starts the first import again, with progress. An upsert makes a mail that it reads again harmless. A mailbox from before EM-T6 also closes its guided setup, which it never saw.
 - A new IMAP mailbox with a range now shows the guided setup, as Gmail and Outlook do.
 
+**Next.** §14.4.5b (epic 5260) puts this range act behind one extend act, for each provider. Drafts stay out (task 5287).
+
 **Sent (decision, 2026-12-05).** The IMAP import reads INBOX and Sent. A scope addition to task 5225 replaced the first decision of the build, which was INBOX only.
 
 - The `\\Sent` flag of RFC 6154 finds the folder. A server with no flag gives it by a known name (`IMPORT_FOLDERS`).
@@ -18910,6 +18912,7 @@ owner's, except where a row says "agent decision".
 | **D-EM-59** | **After the first import, the setup invites the member to set up AI rules, when the mailbox has none.** It happens on the first connect of a mailbox only. A sort of the imported mail costs AI compute, so it stays opt-in, and the step shows its estimate first. (Owner, 2026-10-07.) |
 | **D-EM-60** | **A second mailbox goes through the same flow, plus one choice.** The member copies the rules of a mailbox that they pick, or sets up new rules. The copy keeps each folder and label name. The answer names each name that the new mailbox does not hold, and the provider makes it on first use. (Owner, 2026-10-07. The rule for a missing name is an agent decision.) |
 | **D-EM-73** | **Background work that changes a mailbox shows in the sync banner.** It extends D-EM-58 from a sync to a run of the rules over older mail (EM-S11), and then to the cleaner sweep (EM-S11b). One row for each mailbox. The end is honest: done, failed or stopped, and never "done" for a run that a restart ended. A test run shows no row. (Owner, 2026-11-14, task 3165.) |
+| **D-EM-74** | **A member can extend the window of a mailbox after the connect.** This holds for Gmail, Outlook and IMAP. The extension only moves the start earlier. The bound of 24 months of D-EM-56 stays. The imported history gets no rules and no Insights unless the member starts them, which amends D-EM-50 for that mail. (Owner, 2026-12-05, epic 5260. The hold-back mechanism is an agent decision.) §14.4.5b holds the design. |
 
 ### 14.4 The design
 
@@ -19189,6 +19192,111 @@ text.
    - The Insights throttle reads the backlog at 50 % of the daily budget (§13.6). At about 1,000
      calls each day, 24 months of a busy mailbox takes weeks, not months.
 
+#### 14.4.5b Mail history after connect (epic 5260, HIST-0 task 5261)
+
+**Status.** 📝 SPECIFIED 2026-12-05, not built. Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inbox and Sent by date, up to 180 days, with the dialog "Import older mail". This part gives each provider (Gmail, Outlook and IMAP) a later extension of the window (D-EM-74).
+
+**What exists today.**
+
+- `PATCH /email/accounts/{id}` with `import_months` (1 to 6) serves IMAP only (`transport/accounts.py`, `_check_import_range`).
+- It runs the first import again from now (`_IMPORT_RANGE_CLAUSES`). It sets `initial_sync_done` to false.
+- Gmail and Outlook have no act that changes the window after the connect.
+- `scheduler._run_import` writes progress for the first import only. `import_batches(since, until)` already reads a range between two dates.
+
+**One seam: the extend act.**
+
+- The route is `POST /email/accounts/{id}/import/extend`. It takes `{months}` or `{since}`, and not both. `months` is 1 to 24.
+- One function owns the checks and the write. The route calls it. The PATCH with `import_months` calls the same function.
+- The PATCH stays for the old client and for the chat tool `update_account` (R6). It keeps its refusals of a range outside 1 to 6 and of a provider other than IMAP. It gains no new range. A later release removes it, after each caller uses the POST.
+- While `EMAIL_HISTORY_EXTEND` is off, the POST answers 404 and the PATCH behaves as it does today. With the flag on, the PATCH starts the history run and no longer restarts the first import.
+- The owner check runs first. A stranger gets 404.
+- It accepts only a start earlier than the current start (`import_since`). Another start answers 422. A row with `import_since` NULL accepts each start inside the bound.
+- The bound is 24 months back (D-EM-56). A start before the bound answers 422.
+- Until HIST-1 lands, a start more than `CEILING_DAYS` (180) back answers 409. After HIST-1, `window_policy.window_max_days(None)` gives the bound.
+- It answers 409 for each of these: the first import is not done, the phase is `awaiting_range`, a history run is open, the mailbox is at the storage limit, or a sync holds the mailbox lock.
+- It holds the mailbox lock (`scheduler.hold_mailbox`). One UPDATE writes `import_since`, `window_chosen_at = now()`, `import_phase = 'history'`, `import_reached_at` (the old start), `import_count = 0`, `import_estimate = NULL` and `history_before`.
+- `history_before` gets the old start only when it is NULL. It marks where the mail of the connect ends and the history begins. A row with `import_since` NULL takes `now()` for it, and NULL for `import_reached_at`.
+- It never writes `initial_sync_done`. It keeps the guided setup rule of §10.4.18 for a row with `import_since` NULL.
+- Then it restarts the sync loop of the mailbox.
+
+**The history run.**
+
+- The scheduler runs it when `initial_sync_done` is true and `import_phase` is `history`. It uses `import_batches`, with `since` as the floor and `until` as `import_reached_at`.
+- It reads newest first. So it begins at the old start, where the stored mail ends, and goes back. An upsert makes the overlap harmless.
+- A row with `import_since` NULL reads from now.
+- IMAP reads Inbox and Sent. Drafts stay out (task 5287). Gmail and Outlook read the folders of their first import.
+- It takes one share in each cycle, as the first import does. So new mail syncs between the shares.
+- Each batch writes `import_reached_at` and `import_count`, in a statement with `WHERE import_phase = 'history'`. A statement that finds no row ends the run.
+- It never writes `initial_sync_done`, and it never writes the phase `counting` or `importing`.
+- A failed batch records the error. The phase stays `history`, and the next cycle resumes.
+- A Resync writes no progress while the phase is `history`.
+- A removal of older mail ends the run, because it moves `import_since` later.
+- It ends in one of three ways, and each one writes `import_phase = 'done'`:
+  1. **The date.** The run read down to `import_since`.
+  2. **Stop.** `POST /email/accounts/{id}/import/stop` checks the owner. It takes no lock, so it works during a share. It writes `import_since = import_reached_at`. When `import_reached_at` is NULL, it keeps `history_before`.
+  3. **The storage limit** (D-EM-14). The run writes `import_since = import_reached_at`. It never writes the phase `limit`, because the resume of EM-T6f sets `initial_sync_done` to false.
+- After Stop or the limit, the window says what Metorite holds. The member can extend again.
+
+**No rules and no Insights on the history (D-EM-74).**
+
+- Each row that the history run inserts gets `rules_held_back_at = now()`. This is the mark of "Clean older mail". The automatic rules run skips it. "Process past emails" still reaches it.
+- The Reply Zero backfill (`replyzero.py`) skips an Inbox or Sent thread whose latest message is held back. So it makes no model call for it.
+- The history run marks no calendar invite and runs no label learner.
+- The Insights job of EM-T14b-2 is not built. When it is built, it reads no mail older than `history_before` unless the member starts that run. HIST-2 adds no start button for Insights.
+- Search embeddings follow their setting of today. They are not rules and not Insights.
+
+**Two doors, one dialog.**
+
+- The door in mailbox settings is the mailbox menu of the left rail. "Import older mail" shows for each provider.
+- The door in AI settings is a section with the title "What your AI can read". It shows each mailbox of the view with its start date, and the same action.
+- Both doors open one component. It grows from `ImportOlderMailDialog` and `ImportRangeStep`. No second dialog exists.
+- The dialog offers only starts that are earlier than the current start. Before HIST-1 it offers up to 6 months. After HIST-1 it adds 12 months, 24 months and a custom date, with the warning of D-EM-56.
+- The sync banner (§14.4.6) draws the run: "Getting older mail", the count, and a bar when `import_estimate` is known. It holds Stop. `syncBanners` takes the phase `history`.
+- The chat gets the same two acts, extend and stop, each with a card (`tests/unit/test_chat_parity.py`).
+
+**The estimate.** The dialog uses the estimate of EM-S7 (§14.4.5 item 3, §14.6.7). It builds no second count. HIST-1 gives `estimate_window` an optional `until`, so the count covers only the new history. Until the route exists, the dialog shows no count and says nothing about one.
+
+**How EM-S6 and EM-S7 fold in.**
+
+- HIST-1 builds the core of EM-S6: the window rules, `window_policy.py`, `max_days` in `sync_floor`, and the bound of 24 months.
+- HIST-1 builds all of EM-S7.
+- The rest of EM-S6 stays under EM-S6: `awaiting_range`, the scheduler skip, the callback and the confirm route. EM-S8 stays as it is.
+- The column `window_chosen_at` goes into the migration of the first slice that merges. With the order below, that is HIST-2. The other slice adds no second column.
+- The confirm of EM-S6 sets a first window. The extend act changes it later. Both write `import_since` and `window_chosen_at`, and the rules of `import_window.py` bind both.
+
+**The order (owner, 2026-12-05).** HIST-2, then HIST-3, inside 6 months. Neither waits for HIST-1. HIST-1 then widens the window to 12 and 24 months.
+
+| Slice | Task | Tier | Builds without | Acceptance |
+|---|---|---|---|---|
+| **HIST-2** | 5263 | HIGH, migration, R8, dark behind `EMAIL_HISTORY_EXTEND` | HIST-1 and HIST-3. It uses `CEILING_DAYS` as the bound | The extend act, the Stop route, the history run and the hold-back, as above, for Gmail, Outlook and IMAP. The migration adds `window_chosen_at` and `history_before`, both NULL (R6, number at build time, R1) |
+| **HIST-3** | 5264 | UI, captures, the same flag | HIST-1. It needs HIST-2 | Both doors open one dialog, up to 6 months. The banner shows the count and Stop. Captures in light mode, at compact density and on a phone |
+| **HIST-1** | 5262 | HIGH, R8, behind `EMAIL_SYNC_WINDOW_CHOICE` | HIST-3. It reuses the column of HIST-2 | A start of 12 or 24 months works when `html_tier.hot_only()` is true, else 409. The IMAP import passes `max_days` and no longer clamps at 180 days. The estimate route answers as EM-S7 says. The dialog gets the longer choices and the counts |
+| **Demo** | 5265 | The rung demo | — | On production, a member extends one mailbox, sees the count, presses Stop, extends again, and the run ends at the date |
+
+A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
+
+**Fences (R7).** `tests/unit/test_email_history_extend.py` holds the first group, and `tests/unit/test_email_history_extend_r8.py` holds the SQL (R8).
+
+| Rule | Test |
+|---|---|
+| A later or equal start is refused | `test_extend_refuses_a_start_that_is_not_earlier` |
+| No start before 24 months, and none past 180 days before HIST-1 | `test_extend_binds_the_window` |
+| A stranger gets 404 and changes no row | `test_extend_and_stop_check_the_owner` (R8) |
+| Each 409 case | `test_extend_refuses_a_busy_or_full_mailbox` |
+| The PATCH and the POST use one function | `test_patch_import_months_calls_the_extend_function` |
+| With the flag off, nothing changes | `test_flag_off_keeps_the_behaviour_of_today` |
+| The run never changes `initial_sync_done` | `test_history_run_keeps_initial_sync_done` (R8) |
+| Newest first from the old start, and a resume | `test_history_run_reads_newest_first_and_resumes` |
+| Stop wins over a batch in flight | `test_stop_is_not_overwritten_by_a_batch` (R8) |
+| The limit ends the run without the phase `limit` | `test_history_run_ends_at_the_storage_limit` |
+| A history row is held back from the rules | `test_history_rows_are_held_back` (R8) |
+| Reply Zero asks no model for held mail | `test_reply_zero_skips_held_history` (R8) |
+| The Insights job skips history | `test_insights_skips_mail_before_history`, in the PR of EM-T14b-2 |
+| IMAP imports no Drafts | `tests/unit/test_email_imap_import.py` (task 5287 changes it) |
+| One dialog for both doors, one estimate | `workbench/control_plane/src/app/email/lib/mailHistory.test.ts` (HIST-3) |
+| The banner shows the phase `history` with Stop | `lib/onboarding.test.ts` (HIST-3) |
+| The window past 180 days | The fences of §14.6.6 and §14.6.7 (HIST-1) |
+
 #### 14.4.6 The sync banner
 
 - **One helper decides.** `lib/onboarding.ts` gains `syncBanners(accounts)`. It returns each
@@ -19319,6 +19427,8 @@ migration.
 | **Flip A** | 🟡 GRANT `enforcement-flip` | — | `EMAIL_HTML_FROM_PROVIDER=true`, then `EMAIL_HTML_HOT_ONLY=true` | The live check of §14.6.3 |
 | **Flip B** | 🔴 OWNER ONLY | — | `EMAIL_HTML_CLEAR=on` | The live check of §14.6.4 |
 | **Flip C** | 🔴 OWNER ONLY | — | `EMAIL_SYNC_WINDOW_CHOICE=true` | The live check of §14.6.8 |
+
+**Mail history after connect** (epic 5260) has its own slices, HIST-1 to HIST-3, in §14.4.5b. HIST-1 builds the core of EM-S6 and all of EM-S7.
 
 **The order.** Storage safety comes before the bigger windows.
 
@@ -19626,6 +19736,8 @@ stops there. Else a later spec decides where the quote goes, because the Insight
 
 #### 14.6.6 EM-S6 — the window rules and the confirm
 
+**HIST-1 (task 5262)** builds items 1, 5 and 7 of this scope. §14.4.5b says what stays here.
+
 **Scope.**
 
 1. `import_window.py` gains the rules of §14.4.5 item 1, and `sync_floor` gains `max_days`. It
@@ -19694,6 +19806,8 @@ uv run pytest tests/unit/test_email_import_floor.py tests/unit/test_email_schedu
 ```
 
 #### 14.6.7 EM-S7 — the estimate
+
+**HIST-1 (task 5262)** builds this slice (§14.4.5b).
 
 **Scope.**
 
