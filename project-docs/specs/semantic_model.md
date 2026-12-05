@@ -3691,7 +3691,7 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
     signal A. **Mutation:** drop the signal B exclusion of rule 4, and the
     row of signal B fails.
   - The signals: `test_each_name_signal_gives_its_pairs`. One row for each
-    stem rule, each suffix and signal B in both directions. A self-join and
+    stem rule, each suffix and signal B in its one kept direction. A self-join and
     a `boolean` field give no pair. **Mutation:** drop the `ies` stem, or
     allow E1 to equal E2, and its row fails.
   - The normalisation: `test_values_compare_after_normalisation`. `42`
