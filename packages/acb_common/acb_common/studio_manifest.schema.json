@@ -993,6 +993,21 @@
           "title": "Confirm",
           "type": "boolean"
         },
+        "confirm_text": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirm Text"
+        },
         "fixed": {
           "additionalProperties": {
             "anyOf": [
@@ -1021,6 +1036,18 @@
           "pattern": "\\S",
           "title": "Label",
           "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
         }
       },
       "required": [

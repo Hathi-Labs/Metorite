@@ -1065,7 +1065,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113. PAR-13b exempted the link code as `member-only` |
-| people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload` |
+| people | 19 | 2 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload`. ACC-3b added `GET /api/me/integrations`, and no task of P-5 pays it yet |
 | knowledge | 17 | 19 | P-5 | 3105 |
 | memory | 5 | 5 | P-5 | 3114 |
 | workflows | 24 | 0 | P-6 | 3115, 3903 (PAR-8a built) |

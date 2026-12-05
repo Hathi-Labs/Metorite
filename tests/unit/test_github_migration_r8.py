@@ -47,6 +47,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from tests.unit import _github_r8 as g
+from tests.unit.r8_roles import replay_as_owners
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -78,9 +79,10 @@ def _clean(p):
 
 
 def _apply_migration(p) -> None:
+    # acb_definer owns the lookup (550). A login that does not inherit it
+    # replaces the function as that owner (AROH-1i 2c-e).
     with p.admin_engine.connect() as c:
-        with c.connection.dbapi_connection.cursor() as cur:
-            cur.execute(g.migration().read_text(encoding="utf-8"))
+        replay_as_owners(c, g.migration().read_text(encoding="utf-8"))
         c.connection.dbapi_connection.commit()
     # The old file put its old guard back on a lookup that acb_definer owns.
     # The ladder runs 550 after it, so the replay does too (AROH-1c).

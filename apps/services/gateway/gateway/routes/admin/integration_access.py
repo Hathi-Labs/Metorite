@@ -148,8 +148,14 @@ async def require_rule_admin(
     return admin
 
 
-async def closed_list(db: Any, org_id: str) -> dict[str, str]:
+async def closed_list(db: Any, org_id: str, *, connected_only: bool = False) -> dict[str, str]:
     """``{service: kind}`` for each service that may hold a rule in *org_id*.
+
+    The console lists each MCP row, whatever its status, because an admin may
+    set a rule on a disabled server. With *connected_only*, an MCP row whose
+    status is not ``connected`` stays off the list, as the chat attaches only
+    those rows (``connections.mcp._read``). The self view
+    (``my_integrations``, ACC-3b) asks for that. It is the same store read.
 
     *kind* is ``mcp`` or ``api``. ⚠️ No key of ``acb_skills.integrations._REGISTRY``
     is on the list (ACC-1 fix round 2). A tool reads those credentials through
@@ -169,6 +175,8 @@ async def closed_list(db: Any, org_id: str) -> dict[str, str]:
     out.update({f"api-{tid}": "api" for tid in api_templates.TEMPLATES})
     out.update({f"api-{tid}": "api" for tid in await api_org_templates.org_ids(db, org_id)})
     for conn in await store.list_by_prefix(db, org_id, mcp.PREFIX, mcp.OWNING_APP):
+        if connected_only and conn.status != store.STATUS_CONNECTED:
+            continue
         out[mcp_service(conn.provider[len(mcp.PREFIX):])] = "mcp"
     return {name: kind for name, kind in out.items() if service_name_ok(name)}
 

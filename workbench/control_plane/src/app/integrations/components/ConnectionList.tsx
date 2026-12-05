@@ -11,10 +11,12 @@ import type { ReactNode } from "react";
 
 import { providerLabel } from "../lib/providerLabel";
 import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { statusAccent } from "@/lib/statusAccent";
 
+import { ASK_ADMIN_LINE, RECONNECT_LABEL, reconnectOffer } from "../lib/apiConnect";
 import { linkStateLine } from "../lib/connectorLink";
 import {
   APP_LABEL,
@@ -23,6 +25,7 @@ import {
   TEST_STATE_COLOR,
   TEST_STATE_LABEL,
   actsAsLine,
+  approvalLine,
   errorMessage,
   lastSyncLabel,
   rowLabel,
@@ -77,6 +80,9 @@ export default function ConnectionList({
   onClearFilters,
   rowExtra,
   footer,
+  canManage = false,
+  onApiReconnect,
+  reconnecting = null,
 }: {
   rows: Connection[];
   /** Rows before the filters. Zero means there are none at all. */
@@ -85,6 +91,12 @@ export default function ConnectionList({
   selectedId?: string | null;
   now?: number;
   onOpen: (id: string) => void;
+  /** INT-RECON: the member holds `integrations:manage`. */
+  canManage?: boolean;
+  /** INT-RECON: start the sign-in of a T1 API row again. */
+  onApiReconnect?: (row: Connection) => void;
+  /** The provider whose sign-in starts now. */
+  reconnecting?: string | null;
   onClearFilters?: () => void;
   rowExtra?: (row: Connection) => ReactNode;
   footer?: ReactNode;
@@ -127,10 +139,13 @@ export default function ConnectionList({
         {rows.map((row) => {
           // LNK-4: a local connector row says its state in plain words.
           const linkLine = linkStateLine(row, now);
-          const error = linkLine ? "" : errorMessage(row.last_error) || testStateLine(row);
+          const approve = approvalLine(row);
+          const error = linkLine || approve ? "" : errorMessage(row.last_error) || testStateLine(row);
           // IN-8c (D98): who an OAuth MCP connection acts as. React draws it
           // as text, so a name with markup in it stays text.
           const actsAs = actsAsLine(row);
+          // INT-RECON: outside the row button, because a button holds no button.
+          const offer = reconnectOffer(row, canManage);
           return (
             <li key={row.id}>
               <button
@@ -155,6 +170,11 @@ export default function ConnectionList({
                       {linkLine}
                     </span>
                   ) : null}
+                  {approve ? (
+                    <span className="block break-words text-xs text-muted-foreground" data-approve-again="">
+                      {approve}
+                    </span>
+                  ) : null}
                   {error ? <span className="block truncate text-xs text-destructive">{error}</span> : null}
                 </span>
                 <ConnectionState status={row.status} test={mcpTestState(row)} />
@@ -162,6 +182,24 @@ export default function ConnectionList({
                   {lastSyncLabel(row.last_sync_at, now)}
                 </span>
               </button>
+              {offer ? (
+                <div className="px-4 pb-2.5 pl-11 pt-1" data-api-reconnect={offer}>
+                  {offer === "button" ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon="LogIn"
+                      loading={reconnecting === row.provider}
+                      disabled={reconnecting !== null}
+                      onClick={() => onApiReconnect?.(row)}
+                    >
+                      {RECONNECT_LABEL}
+                    </Button>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">{ASK_ADMIN_LINE}</p>
+                  )}
+                </div>
+              ) : null}
               {rowExtra?.(row)}
             </li>
           );

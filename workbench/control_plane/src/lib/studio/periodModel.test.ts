@@ -293,4 +293,19 @@ describe("withTileLink and clearedTile", () => {
     const s = clearedTile({ ...withTileLink(EMPTY_PAGE_STATE, "open", "home", "30d"), page: "list", q: "x" });
     expect(s).toEqual({ ...EMPTY_PAGE_STATE, page: "list", q: "x" });
   });
+  it("a chart group joins as `bucket` (STU-LY-7c-2), a new link with no group drops it, and Clear takes it away", () => {
+    const s = withTileLink(EMPTY_PAGE_STATE, "byst", "home", null, "v.won");
+    expect(decodePageState(encodePageState(s))).toMatchObject({ tile: "byst", tpage: "home", bucket: "v.won" });
+    expect(withTileLink(s, "byst", "home", null).bucket).toBeUndefined();
+    expect(clearedTile({ ...s, page: "list" })).toEqual({ ...EMPTY_PAGE_STATE, page: "list" });
+  });
+  it("the conditions of a group come last, and count toward MAX_FILTERS", () => {
+    const open = { field: "status", op: "eq", value: "open" };
+    const won = { field: "stage", op: "eq", value: "won" };
+    const p = [{ field: "d", op: "gte" as const, value: "2026-01-01" }, { field: "d", op: "lte" as const, value: "2026-01-07" }];
+    expect(tileListFilter([open], p, [], [won])).toEqual([open, ...p, won]);
+    const many = Array.from({ length: MAX_FILTERS - 1 }, (_, i) => ({ field: "t", op: "ne", value: `x${i}` }));
+    expect(tileListFilter(many, null, [], [won])).toHaveLength(MAX_FILTERS);
+    expect(tileListFilter(many, null, [], [won, won, { ...won, value: "lost" }])).toBeNull();
+  });
 });
