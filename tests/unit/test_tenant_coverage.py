@@ -934,7 +934,8 @@ def test_the_package_field_value_table_is_tenant_scoped() -> None:
               "studio_record_changes", "studio_batches", "studio_batch_items",
               "studio_saved_views", "studio_object_counters", "integration_attention",
               "studio_mcp_tool_approvals", "member_action",
-              "studio_record_files", "studio_code_lists", "studio_codes"],
+              "studio_record_files", "studio_code_lists", "studio_codes",
+              "studio_code_favourites"],
 )
 def test_the_studio_object_tables_are_tenant_scoped(table: str) -> None:
     """WS-STU C1 (``ai_studio.md`` §3.1). An object, its fields, its records,

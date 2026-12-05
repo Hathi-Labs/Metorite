@@ -31,7 +31,9 @@
 # The header helper of box_connect.sh (~/.local/bin/metorite-box-headers,
 # scripts/metorite_box_headers.sh) reads it, with the same checks as box.env.
 # With no such file, it writes one log line that names the path and sends
-# nothing. A failed send writes one log line, and the TSV line still stands.
+# nothing. With machine-health.env AND a fresh sent-stamp, it sends nothing
+# (MCAP-5b, task 5123): machine_health_report.py sends the one report.
+# A failed send writes one log line, and the TSV line still stands.
 #
 # It never names an account. The token goes to builtins and to the stdin of
 # curl (-H @-), never to argv, a log, the TSV or a file. Fence:
@@ -53,6 +55,11 @@ CURL="${BOX_HEALTH_CURL:-curl}"
 MCP_URL="${METORITE_MCP_URL:-https://mcp.metorite.com/mcp}"
 # The runner token file. On purpose, no environment variable moves it.
 RUNNER_ENV="$HOME/.config/metorite/box-runner.env"
+# MCAP-5b: the token file of machine_health_report.py. If it exists, that
+# script sends the one report, and this script sends nothing.
+MACHINE_ENV="$HOME/.config/metorite/machine-health.env"
+# The sent-stamp that machine_health_report.py writes after an accepted send.
+MACHINE_STAMP="${XDG_STATE_HOME:-$HOME/.local/state}/metorite/machine-health.sent"
 # A copy of agent_oauth.BOX_IDLE_KEYS. test_box_health_send.py holds the two equal.
 BOX_IDLE_KEYS="S1 S2 S3 S4 S5 S6 S7 UNKNOWN"
 
@@ -162,6 +169,23 @@ PY
 
 send_record() { # <memavail_mb> <load1> <lanes_live> <quota>
   umask 077
+  # MCAP-5b (task 5123): ONE script sends for a box. The route sets every
+  # column from the newest report, so a second sender nulls the fields of the
+  # first. Skip only when machine_health_report.py proved a send lately: the
+  # token file exists AND its sent-stamp is under 5 minutes old.
+  if [ -e "$MACHINE_ENV" ] || [ -L "$MACHINE_ENV" ]; then
+    local age
+    age=$(python3 -c '
+import os, sys, time
+try:
+    print(int(time.time() - os.stat(sys.argv[1]).st_mtime))
+except OSError:
+    print("none")' "$MACHINE_STAMP" 2>/dev/null)
+    if [[ "$age" =~ ^-?[0-9]+$ ]] && [ "$age" -ge -300 ] && [ "$age" -le 300 ]; then
+      log "machine_health_report.py sends for this box (stamp ${age}s). No send here."
+      return 0
+    fi
+  fi
   if [ ! -e "$RUNNER_ENV" ] && [ ! -L "$RUNNER_ENV" ]; then
     log "no runner token file at $RUNNER_ENV. The machine record is not sent."
     return 0

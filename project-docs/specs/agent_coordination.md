@@ -1925,7 +1925,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 ### 3.14 Machines, accounts and the outside orchestrator (FLEET, epic 5078, D252)
 
-**Status: SPEC, 2026-12-04 (FLEET-0, task 5079).** FLEET-10a (the skill text and the prompt) is built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. The other rows of this section are not built. §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
+**Status: SPEC, 2026-12-04 (FLEET-0, task 5079). FLEET-9 (task 5090) is BUILT, dark behind `AGENT_MAP_ORGS` for the write and `AGENT_BOX_HEALTH_ORGS` for the read.** FLEET-10a (the skill text and the prompt) is built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. Each other row holds its state in its own task. §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
 
 **The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
 
@@ -1945,7 +1945,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | F4 | For an account, Metorite stores only five things: the masked name, the provider, the plan, the use and the reset time. The record has no token field | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8): it fails on any other account field |
 | F5 | Signing in stays the job of a person. A switch goes only to an account that is already signed in on that machine | A test in the switch repository (planned, FLEET-7). Advisory here |
 | F6 | A switch is proven by a test call before a lane wakes. Auto-switch is off by default, and a machine gets it only after each switch runs the test call | Tests in the switch repository (planned, FLEET-7 and FLEET-14). Advisory here |
-| F7 | A switch leaves a record on the run of the orchestrator (`report_job`, kind `account_switch`). The record holds masked names only | Planned with FLEET-9. Advisory until then |
+| F7 | A switch leaves a record on the run of the orchestrator (`report_job`, kind `account_switch`). The record holds masked names only | `tests/unit/test_agent_account_switch_r8.py` and `TestTheSwitchRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` |
 | F8 | A customer who gets the switcher gets the switch core only. The CloudCLI application is under the AGPL, so it does not ship to a customer. No customer gets it before the terms check of FLEET-20 | Advisory (R7) |
 
 **The order.** Each rung ends in a demo that the owner sees (D211). Rung 1 shows a stall (the rollout of §3.12.19 and §3.12.20). Rung 2 shows each cause on the board. Rung 3 switches one machine from the orchestrator. Rung 4 is the view of all machines. Rung 5 adds other providers. Rung 6 runs a team topology through the MCP. Demo tasks: 5082, 5085, 5092, 5097, 5101 and 5105.
@@ -1964,7 +1964,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | FLEET-6 | 5087 | 3 | STANDARD | Keep the account core a separate package with no CloudCLI code | claude-hub |
 | FLEET-7 | 5088 | 3 | HIGH | `hub status --json`, `hub switch` and `hub verify`, only for accounts already signed in on the box | claude-hub |
 | FLEET-8 | 5089 | 3 | HIGH | The box heartbeat carries each account on the machine record, with no token field | Metorite |
-| FLEET-9 | 5090 | 3 | STANDARD | A switch leaves a record: `report_job` kind `account_switch` | Metorite |
+| FLEET-9 | 5090 | 3 | STANDARD | A switch leaves a record: `report_job` kind `account_switch`. Built: four nullable columns on the job, `switch_box`, `switch_from`, `switch_to` and `switch_test`. `GET /agent-machines` shows `last_switch` on a machine of the same organization and member when `switch_box` equals `host_label` after trim and lower case | Metorite |
 | FLEET-10 | 5091 | 3 | STANDARD | The fleet skill v1, as an MCP prompt, a playbook page and a kit skill file | Metorite, coding-agent-setup |
 | FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use | Metorite |
 | FLEET-12 | 5094 | 4 | STANDARD | An allow list of account hashes on each box | claude-hub, boxes |

@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { answerMeeting, FAILED_LINE, UNKNOWN_LINE } from "../lib/answerMeeting";
+import { answerMeeting, FAILED_LINE, MAIL_UNKNOWN_LINE, replyToInvite, UNKNOWN_LINE } from "../lib/answerMeeting";
 import { readExternal, sheetFacts } from "../lib/externalEntries";
 import { SheetBody } from "./ExternalSheet";
 
@@ -58,7 +58,7 @@ describe("the answer of a synced meeting", () => {
 
   it("asks before a Decline, in the shared dialog", () => {
     const src = readFileSync(new URL("./ExternalSheet.tsx", import.meta.url), "utf8");
-    expect(src).toContain('if (a === "declined") setConfirming(true)');
+    expect(src).toContain('a === "declined") setConfirming(a)');
     expect(src).toContain("<ConfirmDialog");
   });
 });
@@ -90,5 +90,47 @@ describe("answerMeeting", () => {
     expect(await say(409, { detail: "organizer" })).toMatchObject({ message: expect.stringContaining("You organize") });
     expect(await say(502, { detail: "refused" })).toEqual({ kind: "error", message: FAILED_LINE });
     expect(await say(404, { detail: "Meeting not found." })).toEqual({ kind: "error", message: FAILED_LINE });
+  });
+});
+
+describe("the answer of a mailed invite (CE-19b)", () => {
+  const mail = { kind: "invite", source: "email", answer: "mail", reply_to: "host@example.test" };
+
+  it("draws the buttons only when the read offers the answer and an address", () => {
+    const html = draw(mail);
+    for (const word of ["Accept", "Maybe", "Decline", "goes by mail to host@example.test"]) {
+      expect(html).toContain(word);
+    }
+    expect(draw({ ...mail, answer: null })).not.toContain("Accept<");
+    expect(draw({ ...mail, reply_to: null })).not.toContain("Decline<");
+    expect(draw({ ...mail, status: "cancelled" })).not.toContain("Decline<");
+  });
+
+  it("asks before each answer, and sends nothing without it", () => {
+    const src = readFileSync(new URL("./ExternalSheet.tsx", import.meta.url), "utf8");
+    expect(src).toContain('if (f.replyTo || a === "declined") setConfirming(a);');
+    expect(src).toContain('defaultFocus={f.replyTo ? "cancel" : undefined}');
+    expect(src).toContain('icon={f.replyTo ? "Send" : undefined}');
+    // A long address wraps, so the member can read the whole domain.
+    expect(draw(mail)).toContain("[overflow-wrap:anywhere]");
+  });
+
+  it("sends the answer and the shown address once, and says when it does not know", async () => {
+    const calls: Array<[string, unknown]> = [];
+    const out = await replyToInvite("e1", "accepted", "host@example.test", (async (url: string, init: RequestInit) => {
+      calls.push([url, JSON.parse(String(init.body))]);
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch);
+    expect(out).toEqual({ kind: "ok" });
+    expect(calls).toEqual([
+      ["/api/tasks/calendar/invites/e1/reply", { answer: "accepted", to: "host@example.test" }],
+    ]);
+    const dead = (async () => {
+      throw new Error("net");
+    }) as typeof fetch;
+    expect(await replyToInvite("e1", "declined", "h@x.test", dead)).toEqual({
+      kind: "error",
+      message: MAIL_UNKNOWN_LINE,
+    });
   });
 });
