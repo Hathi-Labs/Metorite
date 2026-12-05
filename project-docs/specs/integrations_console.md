@@ -16,6 +16,14 @@
 > 🔨 **LNK-5 is BUILT** (2026-12-04, task 3662) and dark behind `LINK_DOWNLOAD_ON`.
 > The agent edge serves the download and the signed update file of the program.
 > The owner still decides LNK-Q3 (the certificate) and LNK-Q4 (the serving place).
+> 🔨 **INT-SEC-1a is BUILT** (2026-12-04, task 5154, repair round 5), with no
+> flag and no migration. The MCP list and the test error show only the mask of
+> an MCP server URL. So does each stdlib log record at a root handler. The mask
+> hides a query value of 8 or more characters, or a value under a secret name.
+> The name check reads the whole name, brackets included. Only a short list of
+> plain names keeps a long value in clear. It keeps it only when the value is
+> made of `A-Z a-z 0-9 . _ : -` only, holds one of `. _ : -`, and is not
+> key-like. §3.4 names the gaps.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
 > `STUDIO_CONNECTION_GATE_ORGS`. The sheet of a connection lists the apps,
 > workflows and skills that use it, and the disconnect dialog names them (§3.7 rule 2).
@@ -410,6 +418,29 @@ integration resolvers. IN-5 removes the old writes.
   to MAF. IN-4 moves the rows and repoints the WS-8c reader.
 - **MCP calls are egress.** They pass the egress guard and the per-run
   `integrations:use:<svc>` grant, as every tool does (H-236).
+- **The URL of a server can hold a key** (INT-SEC-1a, task 5154). A Zoho
+  generated URL holds it in the path (`/mcp/<key>/message`). The registry keeps
+  the full URL, because the run sends to it. `GET /integrations/mcp` and the
+  error of `POST /integrations/mcp/test` show the mask of
+  `acb_common.url_mask.mask_server_url`.
+  - A filter on the `httpx` logger and a filter on each root handler mask each
+    stdlib log record. They mask the exception text too, from any logger, such
+    as the `mcp` library.
+  - The mask hides each path segment after the first `mcp` segment on a Zoho
+    host, except an endpoint word such as `message`. It hides a query value
+    under a name that holds a secret word, and a value of 8 or more
+    characters. The name check reads the whole name, brackets included.
+  - A plain name such as `version` keeps a long value only when three things
+    are true. The value is made of `A-Z a-z 0-9 . _ : -` only. It holds one
+    of `. _ : -`. And it is not key-like. So `version=2025-03-26` stays.
+    `page=12345678` and `mode=read;sig=abcd` are masked. A name with brackets
+    is never plain. `acb_common/url_mask.py` names the list.
+  - A save that sends the mask back keeps the stored URL. A save of any other
+    URL that holds the mask gets 409, and the row stays.
+  - Gaps that stay open: a structlog event of our own code does not pass the
+    root handlers. A logger that does not send to the root gets no filter. A
+    handler added after the install and the last-resort handler get no filter.
+    In free text, a quote inside a URL ends the URL for the mask.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.
@@ -2164,6 +2195,7 @@ uv run python scripts/gen_tenant_migration.py --dry-run
 | The pending record serves one approval and one poll | R8, `test_connector_pairing_r8.py` | LNK-2 |
 | A link credential opens no other door: not `/mcp`, not an agent token, not the sandbox door. A box token is not a link credential | R8, `test_connector_pairing_r8.py` (the hole fence) | LNK-2 |
 | Only the approval calls `mcp.save_link`, also through an alias, a bare reference or `getattr` | `test_connector_link_shape.py` | LNK-2 |
+| The MCP list, the test error and a log record at a root handler show only the mask of an MCP server URL, and the run gets the full URL. A save of a stale or changed mask gets 409. No route returns a raw server URL in the shapes that the docstring of the reader fence names. The fence is advisory beyond them (R7) | `test_mcp_url_mask.py`, `test_mcp_url_reader_fence.py` and R8, `test_mcp_url_masked_r8.py` (new) | INT-SEC-1a |
 | The self view names no other member | R8, `test_auth_me_integrations_r8.py` (new), and the sentinel of `test_auth_me_integrations.py` | ACC-3 |
 
 ---
