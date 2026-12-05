@@ -2356,7 +2356,9 @@ a sudo user. Steps 2 to 4 read no secret into the chat.
    `sudo install -m 0644 /opt/acb/app/deploy/hostinger/sysusers.d/acb-sandbox.conf /etc/sysusers.d/`,
    then `sudo systemd-sysusers /etc/sysusers.d/acb-sandbox.conf`.
    `id acb-sandbox` must show only the group `acb-sandbox`: no `docker`
-   and no `sudo`.
+   and no `sudo`. `systemd-sysusers` never removes a group that the user
+   already has. If `docker` shows, run `sudo gpasswd -d acb-sandbox docker`
+   and check again. If `sudo` shows, stop and ask.
 3. Check the state root. `grep -c '^AGENTS_CLONE_DIR=' /opt/acb/app/.env` must
    print 0, because the binds name `/home/acb/.acb/agents`. Do not make the
    run-data dir yet. Step 7 makes it.
