@@ -857,12 +857,12 @@ test("captures for the visual review", async ({ page }) => {
   await shot("dark-390-quotes");
 });
 
-// STU-L1d done-when 6: the owner preview. Set `L1D_SHOTS=<dir>` to write the captures of the failed
+// STU-L1d done-when 6: the owner preview. Set `CUSTOM_SCREEN_SHOTS=<dir>` to write the captures of the failed
 // cell (frame_left, code_paused, compile_failed, as a member and as the author) and of the card of a
 // screen, in light mode, at compact density, under a changed accent and at 390 px.
 test("L1d captures: the failed cell of each state and the card of a screen", async ({ page }) => {
-  const dir = process.env.L1D_SHOTS;
-  test.skip(!dir, "set L1D_SHOTS to write the captures");
+  const dir = SHOTS;
+  test.skip(!dir, "set CUSTOM_SCREEN_SHOTS to write the captures");
   fs.mkdirSync(dir as string, { recursive: true });
   const ids = ["frame_left", "code_paused", "compile_failed"].flatMap((c) => [`f-${c}-member`, `f-${c}-author`]).concat("f-card");
   const style = async (compact: boolean, accent: boolean) => {
