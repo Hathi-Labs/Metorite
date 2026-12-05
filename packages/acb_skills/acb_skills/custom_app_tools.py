@@ -30,6 +30,8 @@ change, and the tenant under RLS. No tool sends an org or a member.
   ``POST /apps/{slug}/tools/{tool}``. The code of an app calls them through
   the ``cc`` bridge, and no member click sends them. No kind of
   ``EXEMPT_KINDS`` fits, so they wait for the owner (``chat_parity.md`` §6.4).
+  A third row is ``DELETE /apps/{slug}``, from the library card. Task 5291
+  builds its tool.
 * They sit in the dark pack ``studio-apps`` of the owner ``studio-builder``.
 
 Fence: ``tests/unit/test_custom_app_tools.py``.
