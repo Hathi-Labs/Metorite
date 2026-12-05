@@ -269,11 +269,11 @@ const LIST_KEYS = ["q", "sort", "layout"] as const;
 
 /**
  * The page state with no filter, search, sort or layout: the default view of the list. The tile of a dashboard
- * that opened the list (`tile`, `tpage`, `tperiod`, STU-LY-7c) is a filter too, so it leaves as well.
+ * that opened the list (`tile`, `tpage`, `tperiod`, `bucket`, STU-LY-7c) is a filter too, so it leaves as well.
  */
 export function defaultListState<S extends PageStateLike>(s: S): S {
   const out: Record<string, unknown> = { ...s, filters: {} };
-  for (const k of [...LIST_KEYS, "tile", "tpage", "tperiod"]) delete out[k];
+  for (const k of [...LIST_KEYS, "tile", "tpage", "tperiod", "bucket"]) delete out[k];
   return out as S;
 }
 

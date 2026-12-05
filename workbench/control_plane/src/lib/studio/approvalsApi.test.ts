@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
-import { approveVersion, listApprovals, refusalOf, rejectVersion } from "./approvalsApi";
+import { approveVersion, listApprovals, readToolVersion, refusalOf, rejectVersion } from "./approvalsApi";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -27,6 +27,18 @@ describe("the approval client", () => {
     expect(f.mock.calls[0][1]?.method).toBe("POST");
     expect(f.mock.calls[0][1]?.body).toBeUndefined();
     expect(r.ok).toBe(true);
+  });
+  it("reads the code of one version by GET (SBX-6d)", async () => {
+    const f = answer(200, { files: {}, runs: [] });
+    await readToolVersion("p q", 3);
+    expect(f.mock.calls[0][0]).toBe("/api/studio/approvals/p%20q/versions/3");
+    expect(f.mock.calls[0][1]?.method).toBeUndefined();
+  });
+  it("approves a code version with the hash of the files on screen (CE-4a)", async () => {
+    const f = answer(200, { package_id: "p", version: 2, review_status: "approved" });
+    await approveVersion("p", 2, "a".repeat(64));
+    expect(f.mock.calls[0][1]?.method).toBe("POST");
+    expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toEqual({ files_sha256: "a".repeat(64) });
   });
   it("rejects by POST, with no reason", async () => {
     const f = answer(200, { package_id: "p", version: 2, review_status: "rejected" });
