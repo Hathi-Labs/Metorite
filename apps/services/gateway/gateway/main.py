@@ -698,6 +698,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
     try:
+        # The mail health kind and its seed hook register at import (DIG-2,
+        # gateway/mail_health.py, D254). Dark: the seed needs MAIL_HEALTH_ORGS.
+        # Its own try, for the reason above.
+        from gateway import mail_health as _mail_health  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.mail_health_jobs_skipped", error=type(exc).__name__)
+    try:
         # The write-back kind of GitHub issues registers at import (WS-SF
         # SF-8a, gateway/github_writeback.py). Dark: no hook enqueues it yet
         # (SF-8b), and GITHUB_WRITEBACK_ORGS ships empty. Its own try, as above.
