@@ -228,7 +228,7 @@ class _Harness:
     open, and the fake provider fails when a session is open during its
     call. The fake session honours the owner predicate as text."""
 
-    def __init__(self, monkeypatch, *, owners: frozenset[str] = frozenset({OWNER}),
+    def __init__(self, monkeypatch, *, owners: frozenset[str] = frozenset({OWNER}),  # noqa: C901
                  count: Any = 10, opt_in: bool = False) -> None:
         self.redis = _TextRedis()
         self.session_open = False
@@ -242,6 +242,7 @@ class _Harness:
         self.auth_ok = True
         self.counts_at_once: int | None = None
         self.exact = True
+        self.released = 0
         self.row = SimpleNamespace(
             id=ACCOUNT, provider="microsoft", credentials_encrypted="blob",
             insights_opt_in=opt_in)
@@ -301,6 +302,10 @@ class _Harness:
 
             def export_credentials(self) -> dict[str, str]:
                 return {"access_token": "new"}
+
+            async def release(self) -> None:
+                assert not h.session_open, "a session is open across release"
+                h.released += 1
 
         class _Store:
             def encrypt(self, value: str) -> str:
@@ -505,7 +510,9 @@ async def test_a_second_call_within_ten_minutes_makes_no_provider_call(monkeypat
     assert h.provider_calls == calls
     assert second.source == "cache" and second.choices == first.choices
     [(_op, name)] = [c for c in h.redis.calls if c[0] == "setex"]
-    assert name == f"cc:{ORG_A}:email-import-estimate:{ACCOUNT}:{MAX_WINDOW_DAYS}:-"
+    assert name == (f"cc:{ORG_A}:email-import-estimate:{ACCOUNT}:"
+                    f"{MAX_WINDOW_DAYS}:-:no-insights")
+    assert h.released == 1, "the route releases the provider after its counts"
     # The bound is in the key: an answer of a wider bound never serves a
     # request after hot_only() became false.
     _flags(monkeypatch, hot=False)
@@ -519,6 +526,125 @@ async def test_gmail_says_the_count_is_rough(monkeypatch) -> None:
     _flags(monkeypatch)
     answer = await _estimate()
     assert {c.exact for c in answer.choices} == {False}
+
+
+async def test_a_change_of_insights_is_not_served_from_the_cache(monkeypatch) -> None:
+    h = _Harness(monkeypatch, count=1000, opt_in=True)
+    _flags(monkeypatch)
+    s = get_settings()
+    monkeypatch.setattr(s, "email_insights_orgs", ORG_A, raising=False)
+    token = bind_tenant(ORG_A)
+    try:
+        monkeypatch.setattr(s, "email_insights", False, raising=False)
+        off = await _estimate()
+        calls = h.provider_calls
+        monkeypatch.setattr(s, "email_insights", True, raising=False)
+        on = await _estimate()
+    finally:
+        release_tenant(token)
+    assert {c.insights_calls for c in off.choices} == {0}
+    assert on.source == "provider" and h.provider_calls > calls
+    assert {c.insights_calls for c in on.choices} == {490}
+
+
+@pytest.mark.parametrize(("days_back", "status"), [(CEILING_DAYS, 200),
+                                                    (CEILING_DAYS + 1, 409)])
+async def test_a_custom_date_on_the_bound_is_inside_it(
+    monkeypatch, days_back: int, status: int,
+) -> None:
+    """Whole days: a date exactly 180 days back is inside the bound, as the
+    6-month preset is, while ``hot_only()`` is false (review round 1)."""
+    h = _Harness(monkeypatch)
+    _flags(monkeypatch, hot=False)
+    day = _now().date() - timedelta(days=days_back)
+    if status == 200:
+        answer = await _estimate(since=day)
+        assert answer.choices[-1].months is None
+        assert answer.choices[-1].since.startswith(day.isoformat())
+        assert max(m for m in _months(answer) if m) == 6
+    else:
+        calls = h.provider_calls
+        with pytest.raises(HTTPException) as err:
+            await _estimate(since=day)
+        assert err.value.status_code == 409 and h.provider_calls == calls
+
+
+# ── 2b. IMAP logs out after a count that timed out or failed ───────────────
+
+
+class _CountingImap(DatedImap):
+    """A fake IMAP whose search can block or fail, and that records LOGOUT."""
+
+    def __init__(self, mode: str) -> None:
+        super().__init__(_daily(30))
+        self.mode = mode
+        self.go = __import__("threading").Event()
+        self.logouts = 0
+        self.searching = False
+
+    def uid(self, command: str, *args: Any):
+        if command == "SEARCH" and self.mode == "hang":
+            self.searching = True
+            self.go.wait(5)
+            self.searching = False
+        if command == "SEARCH" and self.mode == "fail":
+            raise RuntimeError("server dropped the search")
+        return super().uid(command, *args)
+
+    def logout(self):
+        assert not self.searching, "LOGOUT ran during a count"
+        self.logouts += 1
+        return ("BYE", [b""])
+
+
+async def _wait_for(check, seconds: float = 3.0) -> bool:
+    end = asyncio.get_running_loop().time() + seconds
+    while asyncio.get_running_loop().time() < end:
+        if check():
+            return True
+        await asyncio.sleep(0.02)
+    return check()
+
+
+@pytest.mark.parametrize("mode", ["hang", "fail"])
+async def test_imap_logs_out_after_a_count_that_timed_out_or_failed(
+    monkeypatch, mode: str,
+) -> None:
+    from email_ingestion.providers.imap import IMAPProvider
+
+    _Harness(monkeypatch)
+    _flags(monkeypatch)
+    server = _CountingImap(mode)
+    provider = IMAPProvider({})
+    provider._connect_imap = AsyncMock(return_value=server)  # type: ignore[method-assign]
+    provider.authenticate = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    monkeypatch.setattr(ie, "_instantiate_provider", lambda _n, _c: provider)
+    monkeypatch.setattr(ie, "ESTIMATE_TIMEOUT_S", 0.3)
+    try:
+        answer = await _estimate()
+    finally:
+        server.go.set()
+    assert answer.choices and all(c.messages is None for c in answer.choices)
+    assert provider._imap is None, "the route left the connection open"
+    assert await _wait_for(lambda: server.logouts == 1), "no LOGOUT after the count"
+
+
+async def test_imap_release_does_not_wait_for_a_running_count() -> None:
+    from email_ingestion.providers.imap import IMAPProvider
+
+    server = _CountingImap("hang")
+    provider = IMAPProvider({})
+    provider._connect_imap = AsyncMock(return_value=server)  # type: ignore[method-assign]
+    count = asyncio.create_task(provider.estimate_window(_ago(10)))
+    assert await _wait_for(lambda: server.searching)
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    await provider.release()
+    assert loop.time() - began < 0.5, "release waited for the count"
+    assert server.logouts == 0, "LOGOUT ran during the count"
+    server.go.set()
+    await count
+    assert await _wait_for(lambda: server.logouts == 1)
 
 
 # ── 3. R8: the owner check on a real database ──────────────────────────────

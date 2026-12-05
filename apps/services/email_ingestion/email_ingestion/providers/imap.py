@@ -291,6 +291,9 @@ class IMAPProvider(BaseEmailProvider):
     def __init__(self, credentials: dict[str, Any]):
         super().__init__(credentials)
         self._imap: imaplib.IMAP4 | None = None
+        # A count of the estimate holds it on its worker thread, so
+        # :meth:`release` logs out only after that count ends (WS-17 HIST-1).
+        self._estimate_lock = threading.Lock()
 
     # -- IMAP connection management ------------------------------------------
 
@@ -1010,9 +1013,40 @@ class IMAPProvider(BaseEmailProvider):
         as the import reads none (task 5225). A Sent mail that a client
         flagged ``\\Deleted`` stays out, as in the plan of the import. A
         folder that the server will not open counts 0. A refusal of INBOX
-        raises."""
-        return await self._in_imap(_count_import, _aware(since),
-                                   None if until is None else _aware(until))
+        raises.
+
+        The count holds ``_estimate_lock`` on its worker thread. A timeout of
+        the route does not stop that thread, so :meth:`release` waits for the
+        lock before its LOGOUT."""
+        imap = await self._get_imap()
+        start = _aware(since)
+        top = None if until is None else _aware(until)
+
+        def _step() -> int:
+            with self._estimate_lock:
+                return _count_import(imap, start, top)
+
+        return await asyncio.to_thread(_step)
+
+    async def release(self) -> None:
+        """Log out of the open connection, with no wait (WS-17 HIST-1).
+
+        A daemon thread takes ``_estimate_lock`` first, so the LOGOUT never
+        runs during a count that a timeout left on its worker thread. The
+        caller does not wait for it, so the 20 s budget of the estimate
+        holds. A failed LOGOUT is ignored, because the server then drops the
+        connection."""
+        imap, self._imap = self._imap, None
+        if imap is None:
+            return
+        lock = self._estimate_lock
+
+        def _logout() -> None:
+            with lock, contextlib.suppress(Exception):
+                imap.logout()
+
+        threading.Thread(target=_logout, name="imap-estimate-logout",
+                         daemon=True).start()
 
     async def _in_imap(self, step: Callable[..., Any], *args: Any) -> Any:
         """Run ``step(imap, *args)`` on a worker thread. ``_get_imap``

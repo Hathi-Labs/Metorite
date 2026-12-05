@@ -1316,6 +1316,15 @@ class BaseEmailProvider(ABC):
         """
         return None
 
+    async def release(self) -> None:
+        """Close a connection that this provider holds open, with no wait.
+
+        The estimate route calls it in a ``finally``, after a count that
+        succeeded, failed or timed out (WS-17 HIST-1). An HTTP provider
+        holds no connection of its own, so this default does nothing. IMAP
+        logs out."""
+        return None
+
     @abstractmethod
     async def get_attachment(
         self, provider_message_id: str, provider_attachment_id: str

@@ -149,10 +149,12 @@ def _custom_start(since: date | None, now: datetime, bound: int) -> datetime | N
     more than ``MAX_WINDOW_DAYS`` back. 409 for a date past ``bound``."""
     if since is None:
         return None
-    start = datetime(since.year, since.month, since.day, tzinfo=UTC)
-    if start > now:
+    # Whole days, so a date exactly ``bound`` days back is inside the bound,
+    # as the preset of the same length is (review round 1).
+    back = (now.date() - since).days
+    if back < 0:
         raise HTTPException(status_code=422, detail="The start date is in the future.")
-    back = (now - start).total_seconds() / 86400
+    start = datetime(since.year, since.month, since.day, tzinfo=UTC)
     if back > MAX_WINDOW_DAYS:
         raise HTTPException(
             status_code=422, detail="The start date is more than 24 months back.")
@@ -162,24 +164,29 @@ def _custom_start(since: date | None, now: datetime, bound: int) -> datetime | N
     return start
 
 
-def _cache_key(account_id: str, bound: int, custom: datetime | None) -> Any:
+def _cache_key(account_id: str, bound: int, custom: datetime | None,
+               insights_on: bool) -> Any:
     """The cache key of one answer. Call it inside ``organization_scope``.
 
     The bound is part of the key, so an answer cached while ``hot_only()``
-    was true never serves a request after it became false."""
+    was true never serves a request after it became false. So is the state
+    of Insights, so a change of it never serves a stale ``insights_calls``."""
     day = custom.date().isoformat() if custom is not None else "-"
-    return key(ESTIMATE_CACHE_NAMESPACE, account_id, str(bound), day)
+    return key(ESTIMATE_CACHE_NAMESPACE, account_id, str(bound), day,
+               "insights" if insights_on else "no-insights")
 
 
 async def _cached(
     org_id: str | None, account_id: str, bound: int, custom: datetime | None,
+    insights_on: bool,
 ) -> ImportEstimateModel | None:
     """A cached answer, or None. A Redis failure or a bad entry is a miss."""
     if not org_id:
         return None
     try:
         with organization_scope(org_id):
-            raw = await get_tenant_redis().get(_cache_key(account_id, bound, custom))
+            raw = await get_tenant_redis().get(
+                _cache_key(account_id, bound, custom, insights_on))
         if not raw:
             return None
         answer = ImportEstimateModel.model_validate(json.loads(raw))
@@ -190,7 +197,8 @@ async def _cached(
 
 
 async def _remember(
-    org_id: str | None, custom: datetime | None, answer: ImportEstimateModel,
+    org_id: str | None, custom: datetime | None, insights_on: bool,
+    answer: ImportEstimateModel,
 ) -> None:
     """Cache a complete answer for 10 minutes. Best effort."""
     if not org_id:
@@ -198,7 +206,7 @@ async def _remember(
     try:
         with organization_scope(org_id):
             await get_tenant_redis().setex(
-                _cache_key(answer.account_id, answer.max_days, custom),
+                _cache_key(answer.account_id, answer.max_days, custom, insights_on),
                 ESTIMATE_CACHE_TTL_SECS, answer.model_dump_json())
     except Exception:  # the cache is best effort
         pass
@@ -293,11 +301,11 @@ async def import_estimate(
 
     # Ownership is proved. Only NOW is the cache safe to read.
     org_id = user.organization_id
-    hit = await _cached(org_id, aid, bound, custom)
+    insights_on = _insights_on(getattr(row, "insights_opt_in", False))
+    hit = await _cached(org_id, aid, bound, custom, insights_on)
     if hit is not None:
         return hit
 
-    insights_on = _insights_on(getattr(row, "insights_opt_in", False))
     windows = _windows(now, bound, custom)
     creds, store = _decrypt_credentials(row.credentials_encrypted)
     provider = _instantiate_provider(row.provider, creds)
@@ -309,6 +317,13 @@ async def import_estimate(
         else:
             _log.warning("email.import_estimate.sign_in_failed", account_id=aid)
     finally:
+        # Close a connection that a count left open, also after a timeout,
+        # with no wait (IMAP logs out on a thread of its own).
+        try:
+            await provider.release()
+        except Exception as exc:  # never fail the estimate on it
+            _log.warning("email.import_estimate.release_failed",
+                         account_id=aid, error=type(exc).__name__)
         # Block B: keep a token that the provider rotated, also after a
         # failed count. It writes `email_accounts` only.
         if provider.credentials_dirty():
@@ -328,5 +343,5 @@ async def import_estimate(
             rules_calls=rules, insights_calls=insights, exact=exact))
     answer = ImportEstimateModel(account_id=aid, max_days=bound, choices=choices)
     if all(c is not None for c in counts):
-        await _remember(org_id, custom, answer)
+        await _remember(org_id, custom, insights_on, answer)
     return answer
