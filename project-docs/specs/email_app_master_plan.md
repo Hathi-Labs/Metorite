@@ -24793,6 +24793,8 @@ The first flip of `MAIL_HEALTH_ORGS` reads both lines on production for the firs
 
 **DIG-1 (the write).** `persist.upsert_message` refuses a message that has no date, no sender, no subject and no `internet_message_id`, for every provider. It also refuses a `microsoft` id that holds `/` or `+`, unless task 5248 normalises that id first. A refusal writes `email.upsert_refused provider=<p> class=<key>` and returns no row. It raises nothing, so one bad message never stops a batch.
 
+**DIG-3b (the other apps, task 5268).** The Projects and CRM reads of the DIG-3 baseline order `DESC NULLS LAST`, and their lines leave the baseline. Postgres does not use NOT NULL to match a sort order. So a `DESC NULLS LAST` read cannot take its top rows from a `DESC` index, even on a NOT NULL column. Migration 635 adds `crm_sync_runs (organization_id, started_at DESC NULLS LAST)` and `agent_run (agent_name, started_at DESC NULLS LAST, run_id DESC)`. `tests/unit/test_nulls_last_run_indexes_r8.py` holds their plans.
+
 **DIG-3 (the list).** Each query of a mail list orders `received_at DESC NULLS LAST`. A source fence fails a new list query that orders `received_at DESC` without `NULLS LAST`. A row with no date shows "No date", never "now". The indexes `(account_id, folder, received_at DESC)` and `(account_id, received_at DESC)` put NULLs first. So DIG-3 runs `EXPLAIN` on the largest seeded mailbox, and it changes an index when a sort replaces the index scan.
 
 **DIG-7 (the database).** A CHECK constraint refuses an empty shell row. DIG-7 adds it `NOT VALID` first. `VALIDATE CONSTRAINT` runs in a later release, after the clean-up of the 23 rows (R6).
@@ -24822,6 +24824,7 @@ The first flip of `MAIL_HEALTH_ORGS` reads both lines on production for the firs
 | DIG-1 | 5252 | The upsert seam refuses an empty row (§24.4) | HIGH | AGENT-SAFE | 5248 | 0 |
 | DIG-2 | 5253 | The hourly health check and the board task (§24.3), dark | HIGH, R8 | AGENT-SAFE to build. OWNER-GATE to flip, after DIG-Q1 | DIG-0 | 0 |
 | DIG-3 | 5254 | `NULLS LAST` in each list query, "No date", and the source fence | STANDARD | AGENT-SAFE | — | 0 |
+| DIG-3b | 5268 | `NULLS LAST` in the list queries of Projects and CRM, with an index in the new order for each top-N read (migration 635). Calendar has no read in the baseline | HIGH, migration, R8 | AGENT-SAFE | DIG-3 | 0 |
 | DIG-4 | 5255 | Recorded provider responses for Outlook, Gmail and IMAP. They pin the id forms of `bad_id_form` | STANDARD | AGENT-SAFE | — | 1 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |
 | DIG-6 | 5257 | `CHECKS` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence | STANDARD | AGENT-SAFE | DIG-2 | 2 |
