@@ -1255,6 +1255,11 @@ class ListResponse(BaseModel):
     total: int
 
 
+#: The largest row offset that a paged read sends (task 4513). Far past any
+#: real table, and inside a Postgres bigint.
+MAX_OFFSET = 2**62
+
+
 class Page:
     """Pagination, declared once and bound by every paginated route.
 
@@ -1284,7 +1289,10 @@ class Page:
 
     @property
     def offset(self) -> int:
-        return (self.page - 1) * self.page_size
+        """A page past the last one is empty. The cap keeps the offset in a
+        Postgres bigint, so a huge ``page`` is an empty page and not a 500
+        (task 4513)."""
+        return min((self.page - 1) * self.page_size, MAX_OFFSET)
 
 
 #: The deterministic tail EVERY sort ends with (WS-27w item 4, P-6). Without
@@ -2109,7 +2117,14 @@ async def load_visible_project(
     404 and not 403 (R5): "no such project" and "not yours" must be the same
     answer, or the error code becomes an oracle for what exists in another
     department.
+
+    An id that is not a uuid names no project, so it is 404 too (task 4513).
+    Without this check the database refuses the cast, and the answer is 500.
     """
+    try:
+        UUID(str(project_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Project not found") from None
     row = (await db.execute(
         text(
             f"SELECT * FROM pm_projects "
