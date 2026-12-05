@@ -349,6 +349,12 @@ export interface RouteOptions {
   group?: string;
   /** A large map: skip the widest search, so the layout stays fast. */
   quick?: boolean;
+  /**
+   * AMR-25: a dispatch line. A run ON another line weighs half a card, and a
+   * route through a node tries the shortest stub. A tree line keeps the old
+   * weights, so the search for it stays as fast as before.
+   */
+  strict?: boolean;
 }
 
 /**
@@ -437,7 +443,7 @@ function routeLevel(
       const lo = level ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
       const hi = level ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
       // AMR-25: a run ON another line (closer than 2) reads as one line with it. It weighs half a card.
-      for (const r of list) if (Math.abs(r.at - at) < lane - 0.01 && Math.min(hi, r.hi) - Math.max(lo, r.lo) > 1) n += Math.abs(r.at - at) < 2 ? 25 : 1;
+      for (const r of list) if (Math.abs(r.at - at) < lane - 0.01 && Math.min(hi, r.hi) - Math.max(lo, r.lo) > 1) n += opts.strict && Math.abs(r.at - at) < 2 ? 25 : 1;
     }
     return n;
   };
@@ -537,7 +543,7 @@ function routeLevel(
   // AMR-25: only when each route so far goes through a node: the shortest stub, for a card with another node
   // close in front of the side. A route through that node is worse than a short turn.
   const xr = sx + dS * r;
-  if (best && (best as { key: Key }).key[0] >= 1000 && startOk(xr) && !x1s.includes(xr)) {
+  if (opts.strict && best && (best as { key: Key }).key[0] >= 1000 && startOk(xr) && !x1s.includes(xr)) {
     x1s.push(xr);
     for (const y of tried.ys)
       for (const x2 of x2s)
@@ -752,18 +758,12 @@ export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
     if (Math.abs(r.a.y - r.b.y) < 0.01) level.push({ at: r.a.y, lo: Math.min(r.a.x, r.b.x), hi: Math.max(r.a.x, r.b.x) });
     else upright.push({ at: r.a.x, lo: Math.min(r.a.y, r.b.y), hi: Math.max(r.a.y, r.b.y) });
   }
-  const xs = axis(
-    [trunk.x, goal.x],
-    [...boxes.flatMap((k) => [k.x - clear, k.x + k.w + clear]), ...upright.flatMap((r) => [r.at - lane, r.at + lane]), x0, x1],
-    x0,
-    x1,
-  );
-  const ys = axis(
-    [trunk.y, goal.y],
-    [...boxes.flatMap((k) => [k.y - clear, k.y + k.h + clear]), ...level.flatMap((r) => [r.at - lane, r.at + lane]), y0, y1],
-    y0,
-    y1,
-  );
+  const moreX = [...boxes.flatMap((k) => [k.x - clear, k.x + k.w + clear]), ...upright.flatMap((r) => [r.at - lane, r.at + lane]), x0, x1];
+  const moreY = [...boxes.flatMap((k) => [k.y - clear, k.y + k.h + clear]), ...level.flatMap((r) => [r.at - lane, r.at + lane]), y0, y1];
+  // The channels close to the two ends stay when the grid thins: a narrow gap there may be the only way out.
+  const close = (v: number, a: number, b: number) => Math.abs(v - a) <= 2 * clear || Math.abs(v - b) <= 2 * clear;
+  const xs = axis([trunk.x, goal.x, ...moreX.filter((v) => v >= x0 && v <= x1 && close(v, trunk.x, goal.x))], moreX, x0, x1);
+  const ys = axis([trunk.y, goal.y, ...moreY.filter((v) => v >= y0 && v <= y1 && close(v, trunk.y, goal.y))], moreY, y0, y1);
   const nx = xs.length;
   const ny = ys.length;
   // The cost of each step of the grid, set once: the search reads a step many times.

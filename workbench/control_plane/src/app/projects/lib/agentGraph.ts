@@ -1780,7 +1780,7 @@ function routeCards(graph: Graph, u: number): void {
       let near = nearBlocks(l.s, l.t);
       const group = groupOf(l);
       // A target at the left: under the cards. A line of one column that loops keeps to the gap.
-      const opts = { below: l.to === "left" && l.from === "left" && !l.looped, unit: u, runs: runsNear(l, runs), group, quick: lines.length > RETRY_LINES };
+      const opts = { below: l.to === "left" && l.from === "left" && !l.looped, unit: u, runs: runsNear(l, runs), group, quick: lines.length > RETRY_LINES, strict: l.edge.kind === "dispatch" };
       // A joined line runs to a point just out of the card, then in, so the lines share one head.
       const out = ROUTE.offset * u;
       const e = l.end;
@@ -1800,12 +1800,16 @@ function routeCards(graph: Graph, u: number): void {
         near = seen;
         points = route(near);
       }
-      // AMR-25: a route ON another line, or through a node, asks the grid search of the trunks for a way.
-      // It may turn as often as it needs, so it finds the way round that the few shapes of routeLine miss.
+      // AMR-25: a dispatch line ON another line, or a line through a node or a frame head, asks the grid search
+      // of the trunks for a way. It may turn as often as it needs, so it finds the way round that the few shapes
+      // of routeLine miss. A tree line asks only when it goes through a box: a search for each tree line, on each
+      // try, cost more than it gained.
       {
+        const dispatch = l.edge.kind === "dispatch";
         const foreign = opts.runs.filter((r) => r.group !== group);
-        const solidOf = (p: readonly Pt[]) => routeHits(p, blocks.filter((k) => k.weight >= 10 && !(k.x === l.s.x && k.y === l.s.y) && !(k.x === l.t.x && k.y === l.t.y)));
-        const badness = (p: readonly Pt[]) => solidOf(p) * 1000 + closeRuns(p, foreign, group, 2) * 100;
+        const others = blocks.filter((k) => !(k.x === l.s.x && k.y === l.s.y) && !(k.x === l.t.x && k.y === l.t.y)).map((k) => ({ ...k, weight: 10 }));
+        const solidOf = (p: readonly Pt[]) => routeHits(p, others);
+        const badness = (p: readonly Pt[]) => solidOf(p) * 1000 + (dispatch ? closeRuns(p, foreign, group, 2) * 100 : 0);
         const was = badness(points);
         if (was > 0) {
           const input = {

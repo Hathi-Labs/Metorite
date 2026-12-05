@@ -134,7 +134,7 @@ const sameGroup = (p: GraphEdge, q: GraphEdge): boolean => {
 };
 
 /** The measures of one graph, over every routed line of every kind. */
-export function measure(graph: Graph) {
+export function measure(graph: Graph, unit = 1) {
   const lines = graph.edges.filter((e) => e.kind === "dispatch" && e.route);
   const routed = graph.edges.filter((e) => e.route);
   const segs = routed.flatMap(segmentsOf);
@@ -154,7 +154,7 @@ export function measure(graph: Graph) {
   let hits = 0;
   const hitList: string[] = [];
   // The head band of each frame is solid too.
-  const heads = (graph.frames ?? []).map((f) => ({ id: f.id, x: f.x, y: f.y, w: f.w, h: f.nested ? 24 : 28 }));
+  const heads = (graph.frames ?? []).map((f) => ({ id: f.id, x: f.x, y: f.y, w: f.w, h: (f.nested ? 24 : 28) * unit }));
   for (const e of routed) {
     for (const s of segmentsOf(e)) {
       for (const n of [...graph.nodes.filter((x) => SOLID.has(x.kind)), ...heads]) {
@@ -269,9 +269,9 @@ export function expectTrunks(graph: Graph) {
     exits.add([...starts][0]);
     const card = graph.nodes.find((n) => n.id === list[0].from)!;
     const start = list[0].route!.points[0];
-    expect(start.x, key).toBe(card.x + card.w);
+    expect(start.x, key).toBeCloseTo(card.x + card.w, 6);
     expect(start.y, key).toBeGreaterThan(card.y + card.h / 2);
-    const xs = new Set(list.map((e) => e.route!.dot!.x));
+    const xs = new Set(list.map((e) => Math.round(e.route!.dot!.x * 1e6) / 1e6));
     expect(xs.size, `${key} trunks ${[...xs]}`).toBe(1);
     const x = [...xs][0];
     for (const other of lanes) expect(Math.abs(other - x), `lane ${x} of ${key}`).toBeGreaterThanOrEqual(3);
@@ -280,11 +280,11 @@ export function expectTrunks(graph: Graph) {
     for (const e of list) {
       const p = e.route!.points;
       const dot = e.route!.dot!;
-      expect(p[1].y, e.id).toBe(start.y);
+      expect(p[1].y, e.id).toBeCloseTo(start.y, 6);
       if (Math.abs(dot.y - start.y) < 0.01) expect(p[1].x, e.id).toBeGreaterThanOrEqual(x - 0.01);
       else {
-        expect(p[1].x, e.id).toBe(x);
-        expect(p[2].x, e.id).toBe(x);
+        expect(p[1].x, e.id).toBeCloseTo(x, 6);
+        expect(p[2].x, e.id).toBeCloseTo(x, 6);
         expect((p[2].y - dot.y) * (dot.y - start.y), e.id).toBeGreaterThanOrEqual(0);
       }
     }
@@ -381,14 +381,20 @@ const FIXTURES: Array<[string, () => AgentMap]> = [
   ["ten(true)", () => tenOf(true)],
 ];
 
-describe.each([true, false])("no shared run and no line through a node, on every fixture (AMR-25), byMachine %s", (byMachine) => {
+// Unit 1 is the default density, and 0.92 is compact.
+describe.each([
+  [true, 1],
+  [false, 1],
+  [true, 0.92],
+  [false, 0.92],
+] as const)("no shared run and no line through a node, on every fixture (AMR-25), byMachine %s, unit %s", (byMachine, unit) => {
   it.each(FIXTURES)("%s", (_name, make) => {
-    const graph = layoutGraph(buildLensModel(make(), new Map(), { email: "ana@x.test" }), options(byMachine));
+    const graph = layoutGraph(buildLensModel(make(), new Map(), { email: "ana@x.test" }), { ...options(byMachine), unit });
     expect(graph.edges.filter((e) => e.kind === "dispatch").every((e) => e.route)).toBe(true);
     expectTrunks(graph);
     const shared = sharedRuns(graph);
     expect(shared.length, shared.slice(0, 4).join("; ")).toBe(0);
-    const m = measure(graph);
+    const m = measure(graph, unit);
     expect(m.hits, m.hitList.slice(0, 4).join("; ")).toBe(0);
   });
 });
