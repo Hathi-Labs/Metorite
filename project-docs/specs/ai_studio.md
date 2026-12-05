@@ -1513,7 +1513,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G14** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G14.md) |
 | **G15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G15.md) |
 | **G16** | 🔨 G16a BUILT, dark (2026-12-02, task 4787). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
-| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
+| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390). Routes BUILT, dark (2026-12-05, task 5293) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
 | **G17b** | 🔨 BUILT, dark (2026-12-02, task 4866) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17b.md) |
 | **G18** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G18.md) |
 | **G19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G19.md) |

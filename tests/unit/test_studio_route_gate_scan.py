@@ -312,6 +312,7 @@ def test_a_second_read_of_the_admin_right_fails() -> None:
 #: ONE-3 (task 5275) adds ``save_draft_tree``, the save of the draft as a folder.
 _FILE_ROUTES = {"get_draft_files": "get_draft_files", "save_draft_files": "save_draft_files",
                 "_publish_draft": "publish_version", "_checked_draft": "get_draft_files",
+                "revert_draft_revision": "revert_to_revision",
                 "save_draft_tree": "save_draft_tree"}
 
 
@@ -377,7 +378,7 @@ def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
     publish path too. Then drop ``studio_held`` from the publish call."""
     src = _studio_sources()["packages.py"].replace("\r\n", "\n")
     ask = "    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
-    assert src.count(ask) == 5
+    assert src.count(ask) == 6
     moved = src.replace(ask, "    async with _tenant_session() as db:\n"
                              "        held = await _studio_held(user)\n")
     assert file_route_order_gaps(moved) == [
@@ -385,6 +386,7 @@ def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
         "save_draft_files: the session opens before the feature answer",
         "_publish_draft: the session opens before the feature answer",
         "_checked_draft: the session opens before the feature answer",
+        "revert_draft_revision: the session opens before the feature answer",
         "save_draft_tree: the session opens before the feature answer"]
     keyword = "                                                  studio_held=held)"
     assert src.count(keyword) == 1
@@ -393,13 +395,14 @@ def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
 
 
 def test_a_file_route_that_passes_a_constant_fails_the_scan() -> None:
-    """G8b review, P3. Non-vacuity: ``studio_held=True`` in each of the five
-    routes (G16c-1 adds ``_checked_draft``, ONE-3 adds ``save_draft_tree``) gives a gap, and so does a name that is not the answer of
+    """G8b review, P3. Non-vacuity: ``studio_held=True`` in each of the six
+    routes (G16c-1 adds ``_checked_draft``, task 5293 adds ``revert_draft_revision``,
+    ONE-3 adds ``save_draft_tree``) gives a gap, and so does a name that is not the answer of
     ``_studio_held``. Each route still asks the feature, so only the value
     is wrong."""
     src = _studio_sources()["packages.py"].replace("\r\n", "\n")
     keyword = "studio_held=held)"
-    assert src.count(keyword) == 5, "the save, the read, the publish, the check read and the tree"
+    assert src.count(keyword) == 6, "the save, the read, the publish, the check read, the revert and the tree"
     for name in _FILE_ROUTES:
         fn = src.index(f"def {name}(")
         at = src.index(keyword, fn)
