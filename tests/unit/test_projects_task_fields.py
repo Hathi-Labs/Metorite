@@ -34,7 +34,6 @@ value leaves no row. A fake stores whatever it is handed.
 from __future__ import annotations
 
 import json
-import os
 import re
 import uuid
 from types import SimpleNamespace
@@ -934,7 +933,12 @@ async def test_a_p6_refusal_reaches_the_model_as_text(monkeypatch) -> None:
 
 # ── R8 — the write the chat sends, on asyncpg, over the tenant ladder ───────
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+# The R8 fixtures of test_projects_create_custom_values (imported below) connect
+# to the clone named "create_custom_values", so this module makes that clone too.
+_TENANT_URL = clone_url("create_custom_values")
+_projects_clone = module_clone("create_custom_values")
 _r8 = pytest.mark.skipif(
     not _TENANT_URL, reason="TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres."
 )
@@ -947,11 +951,8 @@ def ladder():
         pytest.skip("TENANT_LADDER_DATABASE_URL unset")
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 

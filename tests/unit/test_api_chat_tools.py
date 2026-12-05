@@ -511,6 +511,8 @@ async def test_a_connection_to_reconnect_gets_a_line_and_no_tool(world) -> None:
     """Trap 11: ``operations_changed`` and ``needs_reconnect``."""
     stale = f.credential()
     stale.provider_meta[f.connect.META_OPS_HASH] = "0" * 64
+    # API-10c (D-API-10): for Zoho Books only a changed write asks again.
+    stale.provider_meta[f.connect.META_WRITE_OPS_HASH] = "0" * 64
     world.rows.put(f.ORG_A, stale)
     agent = await _attach()
     assert _tools(agent) == {}
@@ -851,6 +853,8 @@ async def test_10_a_reconnect_line_of_a_template_that_is_not_t1_names_no_label(
     f.use_template(monkeypatch, double)
     stale = f.credential(template=double)
     stale.provider_meta[f.connect.META_OPS_HASH] = "0" * 64
+    # API-10c (D-API-10): for Zoho Books only a changed write asks again.
+    stale.provider_meta[f.connect.META_WRITE_OPS_HASH] = "0" * 64
     world.rows.put(f.ORG_A, stale)
     await _attach()
     assert server_brief.REASON_TEXT["reconnect"] in _brief()

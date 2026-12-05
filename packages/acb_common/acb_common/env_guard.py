@@ -340,6 +340,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the org's own OAuth client for an MCP server. It opens a path for a
     # client secret, so only the owner writes it.
     "MCP_OAUTH_OWN_CLIENT_ORGS",
+    # INT-WALK-2 (integrations_console.md §3.5): the orgs whose console shows
+    # the last Test of an MCP row. It changes what an admin reads about each
+    # server, so only the operator writes it.
+    "MCP_TEST_STATE_ORGS",
     # WS-63 PZ-34: the orgs whose chat opens with the briefing block. It puts
     # the member's other chats into a run, so only the operator writes it. The
     # `ASSISTANT_PROFILE_` prefix below does not cover it.

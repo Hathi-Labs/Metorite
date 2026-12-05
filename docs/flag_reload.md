@@ -925,6 +925,16 @@ Its one reader is `acb_skills.egress.mcp_mail_precedence_on`, which
 on the run's org. A reload applies a change. Any value other than empty is
 owner-only (`work_plan.md` §6 D4), and the §3a window does not open it.
 
+`MCP_TEST_STATE_ORGS` lets the Integrations console show the last Test of an
+MCP row (`integrations_console.md` §7.2, INT-WALK-2). For a listed org, a
+connected MCP row says "Not tested yet" until a Test passes, and "Test failed"
+after a Test that failed. Off, the row says "Connected" from its status. The
+Test stores its result with the flag on or off.
+
+Its one reader is
+`gateway.routes.integrations_connections.mcp_test_state_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MEMBER_ACTIONS_ORGS` turns on the act record of each listed org
 (`personalization.md` §19.4, MM-1). The email send, reply, forward, mark done,
 archive, snooze and label of a member then write one row of `member_action`.

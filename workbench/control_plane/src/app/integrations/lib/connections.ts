@@ -59,6 +59,22 @@ export interface Connection {
   acts_as?: string | null;
   /** IN-8c: this member may start an OAuth consent for the row. */
   can_connect?: boolean;
+  /**
+   * INT-WALK-2 (task 5187): the last Test of an MCP row. `null` when no Test
+   * ran since the last save. A short code, never a message.
+   */
+  last_test?: LastTest | null;
+  /**
+   * INT-WALK-2: `MCP_TEST_STATE_ORGS` holds the org. The gateway sends it on
+   * each MCP row, so the flag comes in the same read as the rows.
+   */
+  test_state?: boolean;
+}
+
+export interface LastTest {
+  ok: boolean;
+  code: string | null;
+  at: string;
 }
 
 // ── Words ─────────────────────────────────────────────────────────────────
@@ -101,6 +117,46 @@ const ERROR_TEXT: Record<string, string> = {
   sync_failed: "The last sync failed.",
   template_unavailable: "This connection has no setup that can run. Nothing reads it.",
 };
+
+// ── The last Test of an MCP row (INT-WALK-2, task 5187) ──────────────────
+
+/** What the last Test says about a connected MCP row. */
+export type McpTestState = "passed" | "failed" | "untested";
+
+/** The words of a row that no passed Test proves. "Not tested yet" is the word of `agents.ts`. */
+export const TEST_STATE_LABEL: Record<Exclude<McpTestState, "passed">, string> = {
+  untested: "Not tested yet",
+  failed: "Test failed",
+};
+
+/** The colour NAME of each of the two states, from the one status vocabulary. */
+export const TEST_STATE_COLOR: Record<Exclude<McpTestState, "passed">, string> = {
+  untested: "amber",
+  failed: "red",
+};
+
+/** The next step of a row that no Test reached yet. */
+export const TEST_HINT = "Run Test to check this server.";
+
+/**
+ * The Test state of a row, or `null` when the status alone speaks. Only when
+ * the row says that `MCP_TEST_STATE_ORGS` is on (`test_state`), only for a
+ * connected MCP row, and never for a local connector row, whose link says
+ * its state.
+ */
+export function mcpTestState(row: Connection): McpTestState | null {
+  if (row.test_state !== true || row.kind !== "mcp" || row.status !== "connected") return null;
+  if (row.detail?.transport === "link") return null;
+  const last = row.last_test;
+  if (!last) return "untested";
+  return last.ok ? "passed" : "failed";
+}
+
+/** The reason of a failed Test, in the words of the Test toast. Empty otherwise. */
+export function testStateLine(row: Connection): string {
+  if (mcpTestState(row) !== "failed") return "";
+  return testMessage({ ok: false, error: row.last_test?.code ?? null });
+}
 
 /** A human line for a stored error code. Unknown codes still get a sentence. */
 export function errorMessage(code: string | null | undefined): string {
