@@ -146,6 +146,24 @@ export const LINKED_PARAMS = ["company_id", "contact_id"] as const;
 export type LinkedParam = (typeof LINKED_PARAMS)[number];
 export type Linked = Partial<Record<LinkedParam, string>>;
 
+/**
+ * The deal filters of a CRM Home link (AH-5, `navigation_shell.md` §4.6.9a).
+ * "Closing this month" opens the deal list with `?state=open`, and "Won this
+ * month" with `?state=won` and a `closed_*` range. The gateway applies each
+ * one (`core.deal_state_filter`, `core.extra_filters`), so the count of the
+ * list equals its tile.
+ *
+ * They are not `RANGE_KEYS`. A saved view refuses them (`views.FILTER_KEYS`),
+ * and the "+ Filter" panel offers no editor. Each one shows as a fixed chip
+ * that the member can only remove. A list with one draws no board, and it
+ * covers every pipeline, as the tile counts every pipeline.
+ */
+export const DEAL_STATES = ["open", "won"] as const;
+export type DealState = (typeof DEAL_STATES)[number];
+export const CLOSED_KEYS = ["closed_from", "closed_to"] as const;
+export type ClosedKey = (typeof CLOSED_KEYS)[number];
+export type ClosedRange = Partial<Record<ClosedKey, string>>;
+
 export type CrmView = {
   /** Which view is behind the sheet. `deals` is the landing tab. */
   tab: NonEntityTab | EntitySlug;
@@ -196,6 +214,13 @@ export type CrmView = {
    */
   linked?: Linked;
   /**
+   * The deal state of a CRM Home link (`?state=`, AH-5). Deals only. Optional,
+   * so an older view still type-checks: absent reads as none.
+   */
+  state?: DealState | null;
+  /** The `closed_at` range of a CRM Home link (`?closed_from=`, AH-5). Deals only. */
+  closed?: ClosedRange;
+  /**
    * The generic module of a `module` tab (`?module=`, WS-53 CRM-Q6b). Optional,
    * so a view built before CRM-Q6b still type-checks: absent reads as none.
    */
@@ -239,6 +264,8 @@ export const DEFAULT_VIEW: CrmView = {
   custom: {},
   viewId: null,
   linked: {},
+  state: null,
+  closed: {},
   module: null,
   moduleRecord: null,
   section: null,
@@ -308,6 +335,9 @@ export function parseView(search: string | URLSearchParams): CrmView {
     custom: parseCustom(params),
     viewId: params.get("view") || null,
     linked: isEntity(tab) ? parseLinked(params) : {},
+    // AH-5: the deal filters of a Home link. Only the deal list takes them.
+    state: tab === "deals" ? parseDealState(params.get("state")) : null,
+    closed: tab === "deals" ? parseClosed(params) : {},
     module: tab === "module" ? moduleName : null,
     moduleRecord: record ? null : moduleRecord,
     // Only the settings tab has a section, as only a module tab has a module.
@@ -350,6 +380,36 @@ export function hasLinked(view: Pick<CrmView, "linked">): boolean {
   return LINKED_PARAMS.some((key) => Boolean(view.linked?.[key]));
 }
 
+/** `?state=`, or null for a value that is not a deal state (AH-5). */
+function parseDealState(value: string | null): DealState | null {
+  return (DEAL_STATES as readonly string[]).includes(value ?? "") ? (value as DealState) : null;
+}
+
+function parseClosed(params: URLSearchParams): ClosedRange {
+  const out: ClosedRange = {};
+  for (const key of CLOSED_KEYS) {
+    const value = params.get(key);
+    // A hand-edited date would be a 422 that empties the list.
+    if (value && ISO_DATE.test(value)) out[key] = value;
+  }
+  return out;
+}
+
+/** Does the view carry a deal filter of a CRM Home link (AH-5)? */
+export function hasHomeFilter(view: Pick<CrmView, "state" | "closed">): boolean {
+  return Boolean(view.state) || CLOSED_KEYS.some((key) => Boolean(view.closed?.[key]));
+}
+
+/**
+ * A list that no board can draw, and that covers every pipeline: a relation
+ * filter (CRM-UI-4) or a deal filter of a Home link (AH-5). The board would
+ * drop the filter without a word, and the remembered pipeline would narrow
+ * the list below the count of its link.
+ */
+export function listOnly(view: Pick<CrmView, "linked" | "state" | "closed">): boolean {
+  return hasLinked(view) || hasHomeFilter(view);
+}
+
 function parseRanges(params: URLSearchParams): Partial<Record<RangeKey, string>> {
   const out: Partial<Record<RangeKey, string>> = {};
   for (const key of RANGE_KEYS) {
@@ -380,6 +440,10 @@ function parseLayout(
   if (!hasBoard(tab)) return "list";
   // A board cannot filter by a relation (CRM-UI-4), whatever the URL says.
   if (LINKED_PARAMS.some((key) => params.get(key))) return "list";
+  // Nor by a deal filter of a Home link (AH-5): the link names a list.
+  if (tab === "deals" && hasHomeFilter({ state: parseDealState(params.get("state")), closed: parseClosed(params) })) {
+    return "list";
+  }
   if (raw === "board" || raw === "list") return raw;
   if (legacy) return legacy;
   // An old list link such as `?tab=deals&status=X` carries a filter. The board
@@ -459,6 +523,13 @@ export function serializeView(view: CrmView): string {
   if (isEntity(view.tab)) {
     for (const key of LINKED_PARAMS) {
       const value = view.linked?.[key];
+      if (value) params.set(key, value);
+    }
+  }
+  if (view.tab === "deals") {
+    if (view.state) params.set("state", view.state);
+    for (const key of CLOSED_KEYS) {
+      const value = view.closed?.[key];
       if (value) params.set(key, value);
     }
   }
@@ -543,6 +614,8 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     custom: {},
     viewId: null,
     linked: {},
+    state: null,
+    closed: {},
     module: null,
     moduleRecord: null,
     section: null,
@@ -597,8 +670,9 @@ export function applySort(view: CrmView, key: string): CrmView {
 /** The list or board switch. A tab with no board stays a list. */
 export function selectLayout(view: CrmView, layout: CrmLayout): CrmView {
   if (!hasBoard(view.tab) || layout === view.layout) return view;
-  // The board would drop the relation filter without a word (CRM-UI-4).
-  if (layout === "board" && hasLinked(view)) return view;
+  // The board would drop the relation filter without a word (CRM-UI-4), and
+  // the deal filter of a Home link too (AH-5).
+  if (layout === "board" && listOnly(view)) return view;
   // A status lane is a list filter and a board column at once. Keep it off the
   // board, where the columns already are the statuses.
   return { ...view, layout, record: view.record, statusId: layout === "board" ? null : view.statusId };

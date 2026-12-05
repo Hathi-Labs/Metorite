@@ -19,6 +19,7 @@ interface FakeEl {
   href?: string;
   protocol?: string;
   host?: string;
+  pathname?: string;
   src?: string;
   getAttribute(k: string): string | null;
   setAttribute(k: string, v: string): void;
@@ -69,6 +70,7 @@ function makePage(search = "", referrer = "") {
             const u = new URL(v);
             el.protocol = u.protocol;
             el.host = u.host;
+            el.pathname = u.pathname;
           },
           get: () => "",
         });
@@ -80,7 +82,7 @@ function makePage(search = "", referrer = "") {
     },
   };
   const win = {
-    location: { href: "https://customer.example.org/page" + search, search, origin: "https://customer.example.org" },
+    location: { href: "https://customer.example.org/page" + search, search, origin: "https://customer.example.org", pathname: "/page" },
     addEventListener(t: string, fn: Listener) {
       (listeners[t] ||= []).push(fn);
     },
@@ -114,8 +116,8 @@ function makePage(search = "", referrer = "") {
   function post(data: unknown, origin: string, source: unknown) {
     (listeners.message || []).forEach((l) => l({ data, origin, source }));
   }
-  const setHref = (h: string) => { win.location.href = h; };
-  return { addScript, run, frames, post, fired, listeners, setHref };
+  const setPath = (path: string) => { win.location.pathname = path; };
+  return { addScript, run, frames, post, fired, listeners, setPath };
 }
 
 function query(src: string): Record<string, string> {
@@ -152,13 +154,31 @@ describe("form.js iframe", () => {
     const src = (f as unknown as { src: string }).src;
     expect(src.startsWith(`${ORIGIN}/f/${TOKEN}?`)).toBe(true);
     const q = query(src);
-    expect(q.page_url).toBe("https://customer.example.org/page?utm_source=a&utm_medium=b&utm_campaign=c&utm_term=d&utm_content=e&x=1");
+    expect(q.page_url).toBe("https://customer.example.org/page?utm_source=a&utm_medium=b&utm_campaign=c&utm_term=d&utm_content=e");
     expect(q.referrer).toBe("https://ref.example/");
     expect(q.origin).toBe("https://customer.example.org");
     expect(q.embed).toBe("1");
     expect(q.tag).toBeUndefined();
     expect([q.utm_source, q.utm_medium, q.utm_campaign, q.utm_term, q.utm_content]).toEqual(["a", "b", "c", "d", "e"]);
     expect(q.x).toBeUndefined();
+  });
+  it("sends the page as its origin and path plus the utm keys only (S6, B3)", () => {
+    const p = makePage("?token=secret&email=a%40b.example&utm_source=a");
+    p.run(p.addScript(TOKEN));
+    const q = query((p.frames()[0] as unknown as { src: string }).src);
+    expect(q.page_url).toBe("https://customer.example.org/page?utm_source=a");
+    expect(q.token).toBeUndefined();
+    const bare = makePage();
+    bare.run(bare.addScript(TOKEN));
+    expect(query((bare.frames()[0] as unknown as { src: string }).src).page_url).toBe("https://customer.example.org/page");
+  });
+  it("sends the referrer as its origin and path, with no user part, query or fragment", () => {
+    const p = makePage("", "https://user:pw@ref.example:8443/a/b?q=secret#h");
+    p.run(p.addScript(TOKEN));
+    expect(query((p.frames()[0] as unknown as { src: string }).src).referrer).toBe("https://ref.example:8443/a/b");
+    const other = makePage("", "android-app://com.example/x");
+    other.run(other.addScript(TOKEN));
+    expect(query((other.frames()[0] as unknown as { src: string }).src).referrer).toBeUndefined();
   });
   it("passes data-tag as tag, and drops a bad one", () => {
     const ok = makePage();
@@ -328,10 +348,10 @@ describe("form.js never throws on a bad value", () => {
     p.run(p.addScript(TOKEN));
     expect(p.frames()).toHaveLength(1);
     const q = query(src(p));
-    expect(q.referrer).toBe("https://ref.example/");
+    expect(q.referrer).toBe("https://ref.example/%EF%BF%BD");
     expect(q.utm_medium).toBe("m");
     const p2 = makePage("?utm_medium=m");
-    p2.setHref("https://c.example/\uD83D\uD83D");
+    p2.setPath("/\uD83D\uD83D");
     p2.run(p2.addScript(TOKEN));
     expect(p2.frames()).toHaveLength(1);
     expect(query(src(p2)).utm_medium).toBe("m");

@@ -22,7 +22,7 @@
 import { useRouter } from "next/navigation";
 import { useMemo } from "react";
 
-import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
+import CustomScreen, { ScreenCellBoundary, ScreenFailure } from "@/components/studio/CustomScreen";
 import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
@@ -63,14 +63,18 @@ function ScreenRead({ pkg, access, screen, door }: CodeScreenCellProps) {
       </div>
     );
   }
-  // The kit draws each state. A refusal is no permission, a missing screen and the one 404 are not found,
-  // and a failed read gets Retry. The viewer words of each state are L1d.
+  // L1d D2: a refusal of the read (`code_paused`, `not_approved`) draws the words of its code, so the
+  // member reads who can act. Neither code is retryable.
+  if (load?.kind === "refused") {
+    return <ScreenFailure error={{ code: load.code, message: load.message }} author={access === "owner"} onRetry={() => undefined} />;
+  }
+  // The kit draws each other state. A missing screen and the one 404 are not found, and a failed read gets Retry.
   const failed = load?.kind === "failed" || (!load && !!read.error);
   return (
     <div data-screen-state={load?.kind ?? (read.error ? "failed" : "loading")}>
       <StudioBlockState shape="tile" noun="screen" loading={!load && !read.error}
         error={failed ? (load?.kind === "failed" ? load.message : read.error) : null}
-        forbidden={load?.kind === "refused"} missing={load?.kind === "missing" || load?.kind === "off"}
+        forbidden={false} missing={load?.kind === "missing" || load?.kind === "off"}
         rows={0} filtersActive={false} retryable={failed} onRetry={failed ? read.refresh : undefined} />
     </div>
   );
