@@ -2275,6 +2275,13 @@ async def _run_test(service: str, settings: Any) -> dict[str, Any]:
 # MCP Server Registry — CRUD + connection test
 # ---------------------------------------------------------------------------
 
+#: Task 5186: the 409 of an add whose name the org already uses.
+MCP_NAME_TAKEN = "name_taken"
+_MCP_NAME_TAKEN_TEXT = (
+    "A server with this name is already connected. Choose another name, or replace it."
+)
+
+
 class McpServerRequest(BaseModel):
     name: str
     label: str = ""
@@ -2297,6 +2304,10 @@ class McpServerRequest(BaseModel):
     #: the server waits for the card. Off for a new server. A register is a
     #: full register, so a body with no key turns it off. Strict too.
     read_only_key: StrictBool = False
+    #: Task 5186: an add asks for a new name only. A server of that name
+    #: answers 409 ``name_taken``, and nothing is written. A body with no key
+    #: adds or replaces, as before. Strict, so "false" is 422, never a replace.
+    create_only: StrictBool = False
 
 
 #: CSY-7: the longest description that the PATCH stores. The chat reads at
@@ -2516,6 +2527,7 @@ async def register_mcp_server(
             description=req.description, transport=req.transport,
             agent_scope=req.agent_scope, enabled=req.enabled,
             always_confirm=req.always_confirm, read_only_key=req.read_only_key,
+            create_only=req.create_only,
         )
     except mcp_registry.McpSwitchRefused as exc:
         # MCP-C2: both switches on, or the read-only key on an OAuth row.
@@ -2528,6 +2540,15 @@ async def register_mcp_server(
             status_code=status.HTTP_409_CONFLICT,
             detail="A local connector uses this name, and a local connector has no URL. "
                    "Use a different name, or remove the connector first.",
+        ) from None
+    except mcp_registry.McpNameTaken:
+        # Task 5186: an add with ``create_only`` named a server that the org
+        # has. The row stays as it was. The console reads the code and asks
+        # the member before a replace.
+        _log.info("mcp.register_name_taken", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": MCP_NAME_TAKEN, "message": _MCP_NAME_TAKEN_TEXT},
         ) from None
     except mcp_registry.OAuthUrlChange:
         # WS-54 IN-8a (review of #931): the token of an OAuth server is for
