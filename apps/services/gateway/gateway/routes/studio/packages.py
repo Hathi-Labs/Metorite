@@ -389,6 +389,13 @@ only, and the gate must answer None. The store is
 ``studio/screen_checks.py``, a hash in the tenant Redis. The server never
 compiles (D202.4).
 
+**The layout report of the first page (LOOK-4c-1).** ``PUT
+/packages/{id}/layout-report`` keeps one report that the browser of the owner
+measured, and ``GET`` of the same path gives the report of the current
+``manifest_hash``. Only the owner stores or reads, and the code right is not
+necessary. The store is ``studio/layout_reports.py``, a key in the tenant
+Redis. ``studio_layouts.md`` §11.7 owns it.
+
 **Create.** There is no idempotency key. A second create with the same
 manifest id by the same member answers 409 ``package_exists`` with the id of
 the first. Two creates at the same moment can both pass, and that is
@@ -475,7 +482,7 @@ from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import catalog as studio_catalog
-from gateway.studio import objects_store, screen_checks
+from gateway.studio import layout_reports, objects_store, screen_checks
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
 from gateway.studio.access import members_holding_studio
@@ -1297,6 +1304,74 @@ async def get_screen_checks(
         except screen_checks.CheckUnavailable:
             raise _check_unavailable() from None
     return {"based_on": found.sha256, "screens": screens, "results": results}
+
+
+async def _owned_draft_hash(user: UserContext, pid: str) -> str:
+    """The ``manifest_hash`` of the draft of the package *pid* of the caller,
+    for the two layout-report routes (LOOK-4c-1). Only the owner reads it:
+    each other caller gets the one 404 body. The code right is not necessary,
+    because a block page holds no code."""
+    async with _tenant_session() as db:
+        package = await store.get_package(db, user.email, pid)
+    if package is None:
+        raise _not_found()
+    return manifest_hash(package.manifest)
+
+
+def _report_unavailable() -> HTTPException:
+    return HTTPException(status_code=503, detail={
+        "code": "report_unavailable", "message": layout_reports.REPORT_UNAVAILABLE})
+
+
+@router.put("/packages/{package_id}/layout-report")
+async def save_layout_report(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Keep the layout report of the first page of the draft, from the
+    browser of the owner (LOOK-4c-1). The body is ``{based_on, report}``, at
+    most 16 KiB. ``based_on`` must be the current ``manifest_hash`` of the
+    draft, or the answer is 409 ``draft_changed``. An extra key or a hidden
+    character is 422. Only the owner stores, and each refusal stores nothing."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    raw = await _raw_body(request, layout_reports.MAX_REPORT_BODY_BYTES,
+                          layout_reports.REPORT_BODY_OVER_CAP)
+    try:
+        found = layout_reports.parse_report(_parse_json(raw))
+    except layout_reports.ReportRefused as exc:
+        raise _unprocessable(exc.message, [{"path": exc.path, "message": exc.message}]) from None
+    if found.based_on != await _owned_draft_hash(user, pid):
+        raise HTTPException(status_code=409, detail={
+            "code": DRAFT_CHANGED,
+            "message": "The draft changed after the page was measured. Nothing was stored."})
+    try:
+        await layout_reports.store_report(str(user.organization_id), user.email, pid, found)
+    except layout_reports.ReportUnavailable:
+        raise _report_unavailable() from None
+    return {"based_on": found.based_on, "stored": True}
+
+
+@router.get("/packages/{package_id}/layout-report")
+async def get_layout_report(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The layout report of the current draft (LOOK-4c-1): ``based_on`` (the
+    current ``manifest_hash``) and ``report`` (the stored report of that hash,
+    or null). It never reads the report of an older draft. The owner and flag
+    rules are the rules of the PUT. A Redis fault is 503."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    sha = await _owned_draft_hash(user, pid)
+    try:
+        report = await layout_reports.read_report(str(user.organization_id), user.email, pid, sha)
+    except layout_reports.ReportUnavailable:
+        raise _report_unavailable() from None
+    return {"based_on": sha, "report": report}
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,

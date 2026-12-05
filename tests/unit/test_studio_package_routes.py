@@ -1020,18 +1020,21 @@ def test_there_are_thirty_two_handlers():
     approver's read of one pending version. WS-STU B6c-2 adds the consent of
     the member of a run with no viewer, and its withdraw. STU-B6c-3b adds the
     list of the installs that name the session member. WS-STU G16c-1 adds the
-    save and the read of the compile results of the draft screens."""
+    save and the read of the compile results of the draft screens. WS-STU
+    LOOK-4c-1 adds the save and the read of the layout report."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_approval", "consent_run_as", "create_from_template",
                      "create_package",
-                     "delete_package", "delete_preview", "get_draft_files", "get_package",
+                     "delete_package", "delete_preview", "get_draft_files",
+                     "get_layout_report", "get_package",
                      "get_screen_checks", "get_version",
                      "install_consent", "install_package", "keep_package",
                      "list_app_templates",
                      "list_approvals", "list_packages", "list_run_as_consent", "list_versions",
                      "package_lifetime", "publish", "read_approval", "reject_approval",
                      "request_approval",
-                     "restore_package", "save_draft", "save_draft_files", "save_screen_check",
+                     "restore_package", "save_draft", "save_draft_files", "save_layout_report",
+                     "save_screen_check",
                      "set_install_run_as",
                      "share_package", "uninstall_package", "unshare_package",
                      "withdraw_run_as_consent"]

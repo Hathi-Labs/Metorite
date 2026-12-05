@@ -573,6 +573,7 @@
       "tests/unit/test_studio_formula_r8.py",
       "tests/unit/test_studio_hierarchy_r8.py",
       "tests/unit/test_studio_install_tool_r8.py",
+      "tests/unit/test_studio_layout_report_r8.py",
       "tests/unit/test_studio_lines_r8.py",
       "tests/unit/test_studio_lines_r8_sheet.py",
       "tests/unit/test_studio_live_preview_r8.py",

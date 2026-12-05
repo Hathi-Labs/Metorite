@@ -136,6 +136,9 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-STU G16c-1, the compile results of the draft screens.
     ("GET", "/studio/packages/{package_id}/files/check"),
     ("PUT", "/studio/packages/{package_id}/files/check"),
+    # WS-STU LOOK-4c-1, the layout report of the first page of a draft.
+    ("GET", "/studio/packages/{package_id}/layout-report"),
+    ("PUT", "/studio/packages/{package_id}/layout-report"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
