@@ -245,15 +245,17 @@ describe("mapVisual", () => {
   });
 
   it("a table caps its columns and rows, and a cell is never an object", () => {
+    // CAPS-4 (task 5431): a table takes 15 columns and 500 rows.
+    const wide = Array.from({ length: 16 }, (_, i) => `c${i}`);
     const m = mapVisual(v("table", {
-      columns: ["a", "b", "c", "d", "e", "f", "g"],
-      rows: [...Array.from({ length: 25 }, () => [1, "x", { o: 1 }, null, true, 2, 3]), { cells: ["c"] }],
+      columns: wide,
+      rows: [...Array.from({ length: 505 }, () => [1, "x", { o: 1 }, null, true, ...Array(11).fill(2)]), { cells: ["c"] }],
     }, "Deals"));
     expect(m?.template).toBe("dataGrid");
-    expect(m?.data.columns).toHaveLength(6);
+    expect(m?.data.columns).toHaveLength(15);
     const rows = m?.data.rows as { cells: unknown[] }[];
-    expect(rows).toHaveLength(20);
-    expect(rows[0].cells).toEqual([1, "x", "", "", "Yes", 2]);
+    expect(rows).toHaveLength(500);
+    expect(rows[0].cells).toEqual([1, "x", "", "", "Yes", ...Array(10).fill(2)]);
     expect(m?.data.title).toBe("Deals");
     expect(m?.data.openBase).toBe("");
   });
@@ -293,7 +295,8 @@ describe("a cut always says how much it left out", () => {
   });
 
   it("a table names the rows and the columns it cut", () => {
-    const m = mapVisual(v("table", { columns: "abcdefgh".split(""), rows: Array.from({ length: 25 }, () => [1, 2, 3, 4, 5, 6, 7, 8]) }));
+    const cols = Array.from({ length: 17 }, (_, i) => `c${i}`);
+    const m = mapVisual(v("table", { columns: cols, rows: Array.from({ length: 505 }, () => cols.map(() => 1)) }));
     expect(m?.more).toEqual(["+5 more rows", "+2 more columns"]);
     expect(mapVisual(v("table", { columns: ["a"], rows: [[1]] }))?.more).toEqual([]);
   });

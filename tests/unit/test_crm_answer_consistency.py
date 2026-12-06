@@ -433,7 +433,8 @@ async def test_a_client_refusal_keeps_its_aggregate_count(
 
 
 def test_the_budget_numbers_are_the_spec_s() -> None:
-    assert (crm_tools.AGGREGATE_BUDGET, crm_tools.READ_BUDGET) == (8, 20)
+    # CAPS-4 (task 5431): the owner table of task 5428 raised 8 and 20.
+    assert (crm_tools.AGGREGATE_BUDGET, crm_tools.READ_BUDGET) == (50, 200)
     assert crm_tools.FOLLOW_UP_PARK_SECONDS == 2.0
 
 

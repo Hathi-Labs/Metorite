@@ -335,7 +335,8 @@ describe("the view says what it left out", () => {
     sections: [
       { heading: "Board", bullets: Array.from({ length: 18 }, (_, i) => `b${i}`),
         visual: { kind: "board", columns: [{ name: "Doing", cards: Array.from({ length: 9 }, (_, i) => ({ title: `c${i}` })) }] } },
-      { visual: { kind: "table", columns: ["a"], rows: Array.from({ length: 25 }, () => [1]) } },
+      // CAPS-4 (task 5431): a table draws 500 rows, so 505 leave 5 out.
+      { visual: { kind: "table", columns: ["a"], rows: Array.from({ length: 505 }, () => [1]) } },
       ...Array.from({ length: 31 }, (_, i) => ({ heading: `h${i}` })),
     ],
     sources: Array.from({ length: 33 }, (_, i) => `src${i}`),
