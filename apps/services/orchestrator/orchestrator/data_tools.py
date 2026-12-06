@@ -145,20 +145,24 @@ def _over(text: str) -> bool:
 def answer_text(body: Mapping[str, Any]) -> str:
     """The framed answer of one query, at most :data:`MAX_ANSWER_BYTES`.
 
-    A list that does not fit loses rows from its end, and ``more`` says so.
-    An aggregate that does not fit gets its values cut harder. A list has
-    at most 20 rows, so this renders at most a few dozen times."""
+    An answer that does not fit gets its values cut harder, to 50 and then 16
+    characters. A list that still does not fit loses rows from its end, and
+    ``more`` says so. A list has at most 20 rows, so this renders at most a
+    few dozen times."""
     clean = _clean(dict(body))
     text = _framed(clean)
+    # The values are cut first (200, then 50, then 16 characters). A row is
+    # dropped only when the cut values still do not fit.
+    for limit in (50, 16):
+        if not _over(text):
+            break
+        clean = _clean(dict(body), limit)
+        text = _framed(clean)
     rows = clean.get("rows")
     while _over(text) and isinstance(rows, list) and rows:
         rows = rows[:-1]
         clean = {**clean, "rows": rows, "more": True}
         text = _framed(clean)
-    for limit in (50, 16):
-        if not _over(text):
-            break
-        text = _framed(_clean(dict(clean), limit))
     return text if not _over(text) else branded(
         "The answer is too large to show. Ask for fewer groups or fewer rows.")
 
@@ -184,7 +188,9 @@ def _input_schema() -> dict[str, Any]:
             "group_by": agg["group_by"],
             "measures": agg["measures"],
             "sort": listed["sort"],
-            "limit": {"type": "integer", "minimum": 1, "maximum": dq.MAX_GROUPS},
+            "limit": {"type": "integer", "minimum": 1, "maximum": dq.MAX_GROUPS,
+                      "description": ("At most 20 for rows and 50 for groups. A list "
+                                      "with a limit over 20 is refused.")},
         },
     }
     return {

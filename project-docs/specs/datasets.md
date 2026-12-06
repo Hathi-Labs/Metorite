@@ -640,8 +640,8 @@ point here.
   host check, guard or scrub exists. The secret fields go before a row is
   written.
 - **Untrusted text.** A value from a source is data. The answer of a query
-  keeps the frame of its source. A value never becomes an instruction
-  (`building_blocks.md` §6.4).
+  goes into one `TOOL DATA` frame for each template, as §6.3 says. A value
+  never becomes an instruction (`building_blocks.md` §6.4).
 - **Logs.** A line holds the handle, counts, the state and the time. It holds
   no value, no argument value and no token (D247.4(f)).
 - **Mail.** No dataset from a mail run or a mail source (§4.4).
@@ -782,10 +782,15 @@ until DATA-5a adds its grant check.
   folded check come from the run. A room run reads with the intersection of
   its members (§5.3).
 
-Two parts of §11.2 and §12 are not built yet. The limit of 60 queries a
-minute for a member (the `data_query` namespace of `tenant_redis`) waits for a
-later slice. The three numbers of a query (5 seconds, 50 groups, 20 rows)
-live in `query.py`, and move to `bounds.py` after DATA-2a merges.
+The three numbers of a query (5 seconds, 50 groups, 20 rows) live in
+`gateway/datasets/bounds.py`, with the other numbers of §11.2.
+
+Two parts are not built in DATA-2c:
+
+- The limit of 60 queries a minute for a member (§11.2, the `data_query`
+  namespace of `tenant_redis`). Task 5508 builds it. It must merge before
+  the `DATASETS_ORGS` flip.
+- The `usage_event` of each query at price 0 (§13). A later slice writes it.
 
 **Rung 1 needs no DATA code.** Task 5396 builds it. DATA-1a proves it on
 production. The DATA store starts at rung 2, and DATA-2b moves the walk of

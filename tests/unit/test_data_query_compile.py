@@ -355,6 +355,50 @@ def test_6_the_framed_answer_is_capped_and_cleaned() -> None:
     assert "[cut: 5001 characters in all]" in text  # "x" and 5000 "y", the hidden one gone
 
 
+@pytest.mark.parametrize("value", ["y" * 400, "é" * 400, "日" * 400])
+def test_6_one_huge_row_keeps_its_row_with_the_values_cut(value: str) -> None:
+    from orchestrator import data_tools
+
+    # One row of about 40 KiB or more, with a long text in each of 100 keys.
+    # ``ensure_ascii`` makes each non-ASCII character 6 bytes of JSON.
+    row = {f"c{i:03d}": value for i in range(100)}
+    body = {"dataset": _HANDLE, "matched": 7, "rows": [row], "more": False}
+    text = data_tools.answer_text(body)
+    assert len(text.encode("utf-8")) <= data_tools.MAX_ANSWER_BYTES
+    assert '"rows": []' not in text and '"c000"' in text and "[cut:" in text
+    assert '"more": false' in text  # no row was dropped, so none is reported as dropped
+
+
+def test_6_rows_are_dropped_only_after_the_values_are_cut() -> None:
+    from orchestrator import data_tools
+
+    rows = [{f"c{i:03d}": "日" * 400 for i in range(100)} for _ in range(20)]
+    body = {"dataset": _HANDLE, "matched": 20, "rows": rows, "more": False}
+    text = data_tools.answer_text(body)
+    assert len(text.encode("utf-8")) <= data_tools.MAX_ANSWER_BYTES
+    assert '"rows": []' not in text
+
+
+def test_6_an_average_and_a_fold_stay_exact_past_28_digits() -> None:
+    query = {"group_by": {"field": "customer_name"},
+             "measures": [{"op": "sum", "field": "balance"}, {"op": "average", "field": "balance"}],
+             "limit": 1}
+    compiled = dq.compile_query(COLUMNS, query)
+    e30 = 10**30  # a Decimal made of an int is exact, and a sum of ints is too
+    big = Decimal(e30)
+    rows = [
+        {"total": 1, "g": None, "n": 3, "s0": Decimal(e30 * 3 + 1), "c0": 3, "x0": 0},
+        {"total": 0, "g": "A", "n": 1, "s0": big, "c0": 1, "x0": 0},
+        {"total": 0, "g": "B", "n": 2, "s0": Decimal(e30 * 2 + 1), "c0": 2, "x0": 0},
+    ]
+    body = dq.answer(_set(), compiled, rows, query)
+    assert body["totals"]["sum(balance)"] == str(e30 * 3 + 1)
+    assert body["totals"]["average(balance)"] == "1000000000000000000000000000000.333333"
+    assert body["groups"][0]["average(balance)"] == str(e30)
+    assert body["other"]["sum(balance)"] == str(e30 * 2 + 1)
+    assert body["other"]["average(balance)"] == "1000000000000000000000000000000.5"
+
+
 # ── 7. The chat tool ───────────────────────────────────────────────────────
 
 
@@ -500,3 +544,35 @@ async def test_7_a_grammar_refusal_and_a_timeout_give_fixed_texts(
     assert got.refusal == dq.FAILED_TEXT and "hunter2" not in got.refusal
     got = await dq.run_query(caller, _HANDLE, ["not", "a", "query"])
     assert got.code == VALUE_INVALID
+
+
+async def test_7_an_answer_that_raises_gives_the_failed_text(
+        flag_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    caller = SimpleNamespace(organization_id=_ORG, email="a@x.test", has_permission=lambda _p: True)
+
+    async def _got(_caller: Any, _handle: Any, make: Any, **_k: Any) -> Any:
+        return _set(), make(_set()), []
+
+    def _raise(*_a: Any, **_k: Any) -> Any:
+        raise ArithmeticError("secret-value-42")
+
+    monkeypatch.setattr(store, "query_set", _got)
+    monkeypatch.setattr(dq, "answer", _raise)
+    got = await dq.run_query(caller, _HANDLE, {})
+    assert (got.body, got.refusal, got.code) == (None, dq.FAILED_TEXT, "failed")
+
+
+def test_7_the_limit_schema_says_the_two_caps() -> None:
+    from orchestrator import data_tools
+
+    limit = data_tools._input_schema()["properties"]["query"]["properties"]["limit"]
+    assert limit["maximum"] == dq.MAX_GROUPS == 50 and dq.MAX_LIST_ROWS == 20
+    assert "20" in limit["description"] and "50" in limit["description"]
+
+
+def test_7_the_query_numbers_live_in_bounds() -> None:
+    from gateway.datasets import bounds
+
+    assert (dq.QUERY_SECONDS, dq.MAX_LIST_ROWS, dq.MAX_GROUPS) == (
+        bounds.QUERY_SECONDS, bounds.MAX_LIST_ROWS, bounds.MAX_GROUPS)
+    assert "QUERY_SECONDS =" not in Path(dq.__file__).read_text(encoding="utf-8")

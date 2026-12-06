@@ -48,7 +48,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Context, Decimal
 from typing import Any
 
 from acb_common import get_logger, jsonb_casts, studio_query
@@ -63,20 +63,14 @@ from acb_common.studio_query import (
 )
 
 from gateway.datasets import store
+from gateway.datasets.bounds import MAX_GROUPS, MAX_LIST_ROWS, QUERY_SECONDS
 
 _log = get_logger("gateway.datasets.query")
 
 # ── The caps of a query (§11.2) ─────────────────────────────────────────────
 #
-# ``bounds.py`` is the home of the numbers of the store. The three numbers of
-# a query live here until DATA-2a merges (task 5408), and then move there.
-
-#: The time cap of each statement of a query, in seconds (§11.2: 5 seconds).
-QUERY_SECONDS = 5
-#: The most rows of a list answer (§11.2: 20 rows).
-MAX_LIST_ROWS = 20
-#: The most groups of an aggregate answer (§6.3: ``studio_query.MAX_GROUPS``).
-MAX_GROUPS = studio_query.MAX_GROUPS
+# ``bounds.py`` is the one home of each number. The names are imported, so a
+# test and a caller still read ``query.QUERY_SECONDS`` and the like.
 
 # ── The fixed texts ─────────────────────────────────────────────────────────
 
@@ -334,6 +328,13 @@ def compile_query(columns: Sequence[Any], query: Any) -> Compiled:
 # ── The answer ──────────────────────────────────────────────────────────────
 
 
+#: The context of every sum, mean and difference of an answer. The default
+#: context has 28 digits, so a mean of 1e22 or more raises on ``quantize``.
+#: A Postgres numeric is exact, and so is this. A number past 1,000 digits
+#: raises, and :func:`run_query` turns that into the failed text.
+_EXACT = Context(prec=1000)
+
+
 def _figure(value: Any) -> str | None:
     """A number as exact decimal text, with no exponent, or None."""
     if value is None:
@@ -345,8 +346,9 @@ def _figure(value: Any) -> str | None:
 def _average(total: Any, count: Any) -> str | None:
     if not count:
         return None
-    mean = (Decimal(total) / Decimal(count)).quantize(Decimal("0.000001"))
-    text = format(mean.normalize(), "f")
+    mean = _EXACT.divide(Decimal(total), Decimal(count)).quantize(
+        Decimal("0.000001"), context=_EXACT)
+    text = format(mean.normalize(_EXACT), "f")
     return text
 
 
@@ -381,8 +383,10 @@ def _other(compiled: Compiled, total: Mapping[str, Any],
     shown. A sum and an average stay exact."""
     rest: dict[str, Any] = {"n": int(total["n"] or 0) - sum(int(r["n"] or 0) for r in shown)}
     for i in range(len(compiled.slots)):
-        rest[f"s{i}"] = Decimal(total[f"s{i}"] or 0) - sum(
-            (Decimal(r[f"s{i}"] or 0) for r in shown), Decimal(0))
+        taken = Decimal(0)
+        for r in shown:
+            taken = _EXACT.add(taken, Decimal(r[f"s{i}"] or 0))
+        rest[f"s{i}"] = _EXACT.subtract(Decimal(total[f"s{i}"] or 0), taken)
         rest[f"c{i}"] = int(total[f"c{i}"] or 0) - sum(int(r[f"c{i}"] or 0) for r in shown)
     return _measures(compiled, rest)
 
@@ -483,7 +487,12 @@ async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
     if got is None:
         return Outcome(None, store.NOT_FOUND, "not_found")
     found, compiled, rows = got
-    return Outcome(answer(found, compiled, rows, q), None, "ok")  # type: ignore[arg-type]
+    try:
+        body = answer(found, compiled, rows, q)  # type: ignore[arg-type]
+    except Exception as exc:  # the class only: a row can echo a value
+        _log.warning("datasets.query_answer_failed", error=type(exc).__name__)
+        return Outcome(None, FAILED_TEXT, "failed")
+    return Outcome(body, None, "ok")
 
 
 __all__ = [

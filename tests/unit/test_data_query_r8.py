@@ -292,6 +292,27 @@ async def test_1_the_top_10_of_one_branch_and_the_average_match_the_fixture(db) 
     assert Decimal(avg.body["totals"]["average(balance)"]) == want
 
 
+async def test_1_an_average_of_numbers_past_28_digits_is_exact_and_does_not_raise(db) -> None:
+    from gateway.datasets import store
+
+    alice = _Caller(db.org_a, "alice@dq.test")
+    conn = await _connect(db, db.org_a)
+    run = store.RunRef(agent_name="orchestrator", thread_id=f"t-{uuid.uuid4().hex[:12]}")
+    made = await _in(db, store.create_data_set, alice, run, source_kind="api",
+                     connection_id=conn.id, op="list_invoices", args={"status": "unpaid"},
+                     columns=COLUMNS)
+    big = str(10**29)  # 30 digits, the most of a plain number text, so the mean needs past 28
+    rows = [{"invoice_number": f"INV-{i}", "customer_name": "A", "branch_name": "Pune",
+             "due_date": "2026-01-01", "balance": big} for i in range(3)]
+    await _in(db, store.append_rows, alice, made.handle, rows)
+    await _in(db, store.finish_set, alice, made.handle, "ready", stopped_by=None)
+    out = await _ask(db, alice, made.handle, {
+        "measures": [{"op": "sum", "field": "balance"}, {"op": "average", "field": "balance"}]})
+    assert out.refusal is None, out.refusal
+    assert out.body["totals"]["sum(balance)"] == str(3 * 10**29)
+    assert out.body["totals"]["average(balance)"] == big
+
+
 async def test_1_a_date_filter_over_days_that_are_not_real_does_not_fail(db) -> None:
     alice = _Caller(db.org_a, "alice@dq.test")
     handle = await _invoices_set(db, alice)
