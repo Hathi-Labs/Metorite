@@ -25054,7 +25054,7 @@ DIG-7a is task 5258. The R8 file is `tests/unit/test_email_messages_shell_check_
 10. The fixtures that the CHECK refuses get a valid shape. In `test_mail_health_r8.py`, the shell of `_seed_file_classes` gets an id in E, and its expected refs gain `("shell", "bad_id_form")`. DIG-2 acceptance item 2 still holds. In `test_email_outlook_stub_rows.py`, the draft of `TestRepairMigration` gets one To recipient. Migration 634 does not read recipients, so the draft still tests condition 7 of 634. Both files pass with no skip.
 11. `tests/fences.json` lists the R8 file in `r8.must_run`. A skip in it is a fail.
 
-**The merge gate.** Before the pull request merges, a person allowed on production runs the read of §24.14. It counts the rows that break the CHECK with no term E, by provider. One such row stops the merge. A lane may not run this read.
+**The merge gate.** Before the pull request merges, a person allowed on production runs the read of §24.14. It counts the rows that break the whole CHECK, term E included, by provider. A row in E passes the CHECK, so the read does not count it. One counted row stops the merge, because any UPDATE of that row would fail after the deploy. The read also shows the count of E rows for each provider. That count is information only. A lane may not run this read.
 
 **Non-goals of DIG-7a.** It does no row clean-up and no VALIDATE. It adds no trigger. It does not change the predicates of `mail_health`.
 
@@ -25075,8 +25075,12 @@ A skip in an R8 file is a fail. pr-check also runs the migration ladder.
 **The read of the merge gate.** Only a person allowed on production runs it. `email_messages` has FORCE RLS, so a role with no tenant bound sees no row, and the read then gives a false zero. Run it as a role with BYPASSRLS, or once for each organization after `set_config('app.tenant_id', <org>, true)`, as migration 634 does.
 
 ```sql
-SELECT a.provider, count(*) AS rows_outside_e
-  FROM email_messages m JOIN email_accounts a ON a.id = m.account_id
+SELECT a.provider,
+       count(*) FILTER (WHERE NOT e_row) AS rows_failing_check,
+       count(*) FILTER (WHERE e_row)     AS rows_in_e
+  FROM (SELECT m.*, (strpos(m.provider_message_id, ':') = 0 AND m.provider_message_id ~ '[/+]') AS e_row
+          FROM email_messages m) m
+  JOIN email_accounts a ON a.id = m.account_id
  WHERE (    m.received_at IS NOT NULL
          OR COALESCE(m.internet_message_id, '') <> ''
          OR COALESCE(m.from_address->>'email', '') <> ''
@@ -25091,4 +25095,6 @@ SELECT a.provider, count(*) AS rows_outside_e
  GROUP BY a.provider;
 ```
 
-The merge goes on only when the read gives no row. DIG-7b runs the same read, with the term E added, before its VALIDATE.
+The merge goes on only when `rows_failing_check` is 0 for each provider. `rows_in_e` is the count of old EWS stub rows (8 on production at 2026-12-06 06:36 UTC). DIG-7b runs the same read before its VALIDATE.
+
+Known, not blocking: two hydrate writers can raise a CheckViolation on an old row that holds only `body_html`, or only `has_attachments`. They are `core.py` `_store_hydrated_body` and `transport/messages.py` near line 1040. Each runs in a savepoint or logs `get_message.hydrate_failed`, so the sync is safe. The open loses the attachment metadata of that one row.
