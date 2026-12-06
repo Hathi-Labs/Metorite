@@ -1974,6 +1974,14 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 **FLEET-8 (task 5089) is BUILT, dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-12-06, not merged.** Migration 642 adds `accounts` and `accounts_at` to the machine record. The fences of F2, F3 and F4 are built.
 
+**FLEET-11 (task 5093) is BUILT, dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-12-06, not merged, stacked on FLEET-8.** Each machine row of the Machines panel shows the live account (provider, plan and hub id), the 5-hour and weekly use, and the reset times. A value that the box does not report reads "Not reported", never zero.
+
+The panel names the machine with the most room, from `room_for` of MCAP-4. That figure counts the quota state of the box, and it does not count the account use of FLEET-8. A machine with no room, a machine that is offline and a machine with no figure never win. The advice starts and assigns nothing (D237.5).
+
+The key of an account is the 12-hex hub id. A row shows the double-use warning when its live hub id is live on a second machine too. The warning proves only that two machines report the same hub id as live in their last list. It cannot prove that both lanes run now. It cannot see a machine with no list or a list older than 30 minutes. A saved account (not live) never counts.
+
+The hub id is the only cross-machine key, so a hub that gives the same id to two logins would warn in error. Fence: `workbench/control_plane/src/app/projects/lib/agentAccounts.test.ts` and `MachinesPanel.test.ts`. The slice adds no route, no migration and no flag.
+
 **The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
 
 **The nouns.**
@@ -2015,7 +2023,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | FLEET-9b | 5157 | 3 | STANDARD | The Machines panel shows `last_switch`: the time, both masked names, the state and the test call. Built, display only. It shows no history, account use or reset time (FLEET-11). Fence: `MachinesPanel.test.ts` | Metorite |
 | FLEET-9c | 5160 | 3 | HIGH | One partial index for the `last_switch` read: `pm_agent_runs_switch_box` on `(organization_id, member_email, lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC)` where `switch_box IS NOT NULL`. The migration is a plain build with `lock_timeout` 5s. The task text asked for `CONCURRENTLY`. The build follows the owner decision of SW-107b (2026-11-23) for this table and this fence instead, because the table is small. The label fence takes this one statement word for word. The owner allowed that exemption (task 5160, 2026-12-05). Fence: `test_agent_switch_index_r8.py` | Metorite |
 | FLEET-10 | 5091 | 3 | STANDARD | The fleet skill v1, as an MCP prompt, a playbook page and a kit skill file | Metorite, coding-agent-setup |
-| FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use | Metorite |
+| FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use. Built, display only, dark behind `AGENT_BOX_HEALTH_ORGS`, stacked on FLEET-8. Fence: `agentAccounts.test.ts`, `MachinesPanel.test.ts` | Metorite |
 | FLEET-12 | 5094 | 4 | STANDARD | An allow list of account hashes on each box | claude-hub, boxes |
 | FLEET-13 | 5095 | 4 | STANDARD | The limit alarm of the Hub becomes the LIMIT notification | claude-hub, Metorite |
 | FLEET-14 | 5096 | 4 | HIGH | Auto-switch on, one box at a time, only after `hub verify` and a report | claude-hub, boxes |
