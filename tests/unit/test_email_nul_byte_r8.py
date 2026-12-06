@@ -189,3 +189,22 @@ def test_a_refused_row_class_is_not_a_connection_fault():
     assert scheduler._is_row_error(err) is True
     _Orig.sqlstate = "08006"
     assert scheduler._is_row_error(scheduler.DBAPIError("s", {}, _Orig())) is False
+
+
+async def test_the_body_backfill_binds_no_nul():
+    """The second body writer (review of task 5395, P1): ``write_bodies``."""
+    from email_ingestion import body_backfill
+
+    bound: list[dict] = []
+
+    class _Db:
+        async def execute(self, stmt, params=None):
+            bound.append(params)
+
+    fetched = [body_backfill.FetchedBody(
+        id="1", body_text="a" + _NUL, body_html="<p>" + _NUL + "</p>",
+        snippet="s" + _NUL, has_attachments=None)]
+    await body_backfill.write_bodies(_Db(), "acct", fetched)
+    assert bound[0]["bt"] == "a"
+    assert bound[0]["bh"] == "<p></p>"
+    assert bound[0]["sn"] == "s"

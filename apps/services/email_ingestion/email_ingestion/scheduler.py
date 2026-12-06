@@ -55,7 +55,7 @@ from acb_common.db import (
     tenant_session,
 )
 from sqlalchemy import text
-from sqlalchemy.exc import DataError, DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError
 
 from email_ingestion import (
     body_backfill,
@@ -857,15 +857,19 @@ async def _upsert_isolated(
         return _ROW_REFUSED
 
 
+#: The SQLSTATE codes of a row that Postgres cannot store: 22021 (a byte
+#: sequence that is not valid, the NUL), 22P05 (a character with no match in
+#: the encoding) and 22001 (a value too long). Other data and integrity
+#: faults mean a code or schema defect, and they must fail the cycle loud.
+_ROW_ERROR_CODES = frozenset({"22021", "22P05", "22001"})
+
+
 def _is_row_error(exc: DBAPIError) -> bool:
-    """True when *exc* is about the data of one row: SQLSTATE class 22 (a
-    data exception, such as a NUL in text) or 23 (an integrity violation).
-    The asyncpg driver gives a plain ``Error`` and not a ``DataError``, so the
-    code of the database decides. Any other fault stops the batch."""
+    """True when *exc* is about the data of one row (``_ROW_ERROR_CODES``).
+    The asyncpg driver gives a plain ``Error``, so the code decides."""
     code = (getattr(exc.orig, "sqlstate", None)
             or getattr(exc.orig, "pgcode", None) or "")
-    return str(code)[:2] in ("22", "23") or isinstance(
-        exc, (DataError, IntegrityError))
+    return str(code) in _ROW_ERROR_CODES
 
 
 async def _write_messages(
@@ -2339,7 +2343,7 @@ async def _sync_cycle(
                 {
                     "log_id": sync_log_id,
                     "synced": persisted_count,
-                    "skipped": 0,
+                    "skipped": skip_stats.get("skipped", 0),
                     "history_id": None if delta_shadow else _log_cursor(cursor),
                 },
             )
