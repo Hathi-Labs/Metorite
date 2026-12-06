@@ -313,8 +313,11 @@ def _seed_file_classes(w: W) -> set[str]:
     a = _account(w, "nosender")
     _mail(w, a, sender=None)
     _mail(w, a, sender=None, folder="Drafts")  # a draft: not a no_sender row
-    _mail(w, _account(w, "shell"), sender=None, subject="(no subject)", body=None,
-          imid=None, received=None)
+    # DIG-7a (task 5258): the CHECK of migration 647 refuses an empty shell
+    # unless its id has the EWS form (exemption E). So the shell gets such an
+    # id, as each shell left on production has, and it also breaks bad_id_form.
+    _mail(w, _account(w, "shell"), pmid=f"AAMk{uuid.uuid4().hex}/a+b=", sender=None,
+          subject="(no subject)", body=None, imid=None, received=None)
     a = _account(w, "badid")
     _mail(w, a, pmid="AAMkQ/x+y")
     _mail(w, a, pmid="AAMkQ-x_y")  # the translate twin
@@ -323,6 +326,7 @@ def _seed_file_classes(w: W) -> set[str]:
     _mail(w, a, imid="<same@dig2.test>", folder="INBOX")  # one folder kind
     return _refs(w, [("nodate", "no_date"), ("nosender", "no_sender"),
                      ("shell", "no_date"), ("shell", "no_sender"), ("shell", "empty_shell"),
+                     ("shell", "bad_id_form"),
                      ("badid", "bad_id_form"), ("badid", "duplicate"),
                      ("dupmid", "duplicate")])
 

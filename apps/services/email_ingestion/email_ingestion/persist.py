@@ -307,7 +307,12 @@ def _message_params(
         "body_text": body_text,
         "body_html": body_html,
         "snippet": msg.snippet[:200] if msg.snippet else "",
-        "has_attachments": msg.has_attachments,
+        # DIG-7a (task 5258, §24.4): an attachment list counts, as it does in
+        # `refusal_class`. The CHECK `email_messages_not_empty_shell` reads
+        # only this column, so without it the database would refuse a mail
+        # with only an attachment that the seam keeps.
+        "has_attachments": bool(
+            msg.has_attachments or getattr(msg, "attachments", None)),
         "is_read": msg.is_read,
         "is_starred": msg.is_starred,
         "is_flagged": msg.is_flagged,

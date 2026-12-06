@@ -303,7 +303,7 @@ def _tenant(db, provider: str = "microsoft") -> SimpleNamespace:
 
 def _add_row(db, t, pmid: str, *, folder: str = "inbox", received: bool = True,
              subject: str = "Hello", sender: str = "a@b.test", body: str = "x",
-             imid: str | None = "<m@x>") -> str:
+             imid: str | None = "<m@x>", to: str | None = None) -> str:
     from sqlalchemy import text
 
     with db.engine.begin() as conn:
@@ -314,10 +314,12 @@ def _add_row(db, t, pmid: str, *, folder: str = "inbox", received: bool = True,
             " folder, from_address, to_addresses, subject, body_text, snippet, "
             " internet_message_id, received_at, organization_id) "
             "VALUES (:a, :p, :f, jsonb_build_object('name', '', 'email', CAST(:s AS text)), "
-            " '[]'::jsonb, :subj, :b, :b, :imid, "
+            " CASE WHEN CAST(:to AS text) IS NULL THEN '[]'::jsonb ELSE "
+            " jsonb_build_array(jsonb_build_object('name', '', 'email', CAST(:to AS text))) END, "
+            " :subj, :b, :b, :imid, "
             " CASE WHEN CAST(:r AS boolean) THEN now() END, :o) RETURNING id"),
             {"a": t.account, "p": pmid, "f": folder, "s": sender, "subj": subject,
-             "b": body, "imid": imid, "r": received, "o": t.org}).scalar())
+             "b": body, "imid": imid, "r": received, "o": t.org, "to": to}).scalar())
 
 
 def _stub(db, t, pmid: str, folder: str = "inbox") -> str:
@@ -387,8 +389,12 @@ class TestRepairMigration:
         _add_row(db, t, other_folder, folder="sent")
         _stub(db, t, _ews(other_folder))              # twin in another folder: stays
         draft = _pid()
+        # DIG-7a (task 5258): one To recipient, so the CHECK of migration 647
+        # keeps the row. 634 does not read recipients, so the REST id still
+        # tests its condition 7.
         _add_row(db, t, draft, folder="drafts", received=False,
-                 subject="(no subject)", sender="", body="", imid=None)  # REST id: stays
+                 subject="(no subject)", sender="", body="", imid=None,
+                 to="bob@stub.test")  # REST id: stays
         with db.engine.begin() as conn:
             conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
                          {"o": t.org})

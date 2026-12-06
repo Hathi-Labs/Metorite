@@ -1364,12 +1364,14 @@ def _sign(m: SimpleNamespace, signature: str) -> None:
 
 
 def _seed_row(admin: Any, *, org: str, account_id: str, pmid: str) -> str:
+    # DIG-7a (task 5258): a date, so the CHECK of migration 647 keeps the
+    # row. An empty draft of the drafting route has one too (received_at).
     with admin.begin() as c:
         return str(c.execute(text(
             "INSERT INTO email_messages (account_id, provider_message_id, "
-            "folder, from_address, to_addresses, organization_id) VALUES "
-            "(CAST(:a AS uuid), :p, 'drafts', '{}'::jsonb, '[]'::jsonb, "
-            "CAST(:o AS uuid)) RETURNING id::text"),
+            "folder, from_address, to_addresses, received_at, organization_id) "
+            "VALUES (CAST(:a AS uuid), :p, 'drafts', '{}'::jsonb, '[]'::jsonb, "
+            "now(), CAST(:o AS uuid)) RETURNING id::text"),
             {"a": account_id, "p": pmid, "o": org}).scalar_one())
 
 
