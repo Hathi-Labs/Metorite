@@ -149,6 +149,9 @@ _LINK_DROPPED = frozenset({"url", "auth"})
 
 #: INT-WALK-2: the key of ``provider_meta`` that holds the last console Test.
 LAST_TEST_KEY = "last_test"
+#: WS-STU I1d. ``provider_meta`` key that :func:`save` writes on a header row
+#: whose header map is empty. ``store._MCP_PROVEN_SQL`` reads it.
+KEYLESS_KEY = "keyless"
 #: INT-WALK-2: the key of ``provider_meta`` that names the OAuth consent of an
 #: OAuth row. Each new consent writes a new random value. It is not a secret
 #: and it opens nothing. :func:`record_test` compares it, so the result of a
@@ -1545,6 +1548,11 @@ async def save(
                                                    credential=reseal)
             # The merged meta holds ``url`` too, so the row now reads *url*.
             return _server(conn, {}, with_headers=False)
+        if not headers:
+            # WS-STU I1d: a row with no header is not met until a sign-in or a
+            # passing Test proves it (``store._MCP_PROVEN_SQL``). A save with a
+            # header replaces ``provider_meta``, so the key goes.
+            meta[KEYLESS_KEY] = True
         conn = await store.save_headers(
             db, org, provider_for(name), OWNING_APP, headers,
             provider_meta=meta, connected_by=connected_by, enabled=enabled,
