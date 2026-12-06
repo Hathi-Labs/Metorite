@@ -297,6 +297,34 @@ class TestTheCap:
         limits = rb.limits_for(rb.ReadbackPolicy(cap_messages=5000, cap_days=90))
         assert (limits.cap_messages, limits.cap_days) == (500, 7)
 
+    def test_an_admin_raises_the_days_up_to_the_retention_period(self):
+        limits = rb.limits_for(rb.ReadbackPolicy(retention_days=30, cap_days=20))
+        assert limits.cap_days == 20
+        r = FakeReader()
+        _chat(r, 300, start=NOW - timedelta(days=25), step=timedelta(hours=2))
+        window = _open(r, policy=rb.ReadbackPolicy(retention_days=30, cap_days=20))
+        _page_all(window)
+        floor = NOW - timedelta(days=20)
+        assert window.run.read == len([x for x in r.rows if x["at"] >= floor])
+        assert window.run.read > len([x for x in r.rows if x["at"] >= NOW - timedelta(days=7)])
+
+    def test_admin_days_above_the_retention_period_are_clamped(self):
+        limits = rb.limits_for(rb.ReadbackPolicy(retention_days=30, cap_days=45))
+        assert (limits.cap_days, limits.retention_days) == (30, 30)
+
+    def test_admin_messages_above_five_hundred_are_clamped(self):
+        limits = rb.limits_for(rb.ReadbackPolicy(retention_days=30, cap_messages=900))
+        assert limits.cap_messages == 500
+        r = FakeReader()
+        _chat(r, 900, start=NOW - timedelta(days=2), step=timedelta(minutes=1))
+        window = _open(r, policy=rb.ReadbackPolicy(retention_days=30, cap_messages=900))
+        _page_all(window)
+        assert window.run.read == 500
+
+    def test_with_no_admin_value_a_short_retention_clamps_the_default(self):
+        limits = rb.limits_for(rb.ReadbackPolicy(retention_days=2))
+        assert (limits.cap_messages, limits.cap_days) == (500, 2)
+
     def test_a_cap_above_the_retention_period_is_clamped(self):
         limits = rb.limits_for(rb.ReadbackPolicy(retention_days=3, cap_days=7))
         assert limits.cap_days == 3

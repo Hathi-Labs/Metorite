@@ -179,13 +179,16 @@ def _positive(value: int | None) -> int | None:
 def limits_for(policy: ReadbackPolicy) -> Limits:
     """The limits of a run of an org with *policy*.
 
-    The admin cap can only lower :data:`CAP_MESSAGES` and :data:`CAP_DAYS`.
-    The retention period clamps the days. A value that is not set, not a
-    number or not positive keeps the default.
+    The decision of this build (the owner may change it): an admin can lower
+    or raise the cap. The retention period clamps the days (D241.11), and
+    :data:`CAP_MESSAGES` clamps the messages, because the owner accepted
+    "500 messages or 7 days". With no admin value, the defaults are
+    :data:`CAP_MESSAGES` and :data:`CAP_DAYS`, under the same clamps. A value
+    that is not set, not a number or not positive keeps the default.
     """
     retention = _positive(policy.retention_days) or DEFAULT_RETENTION_DAYS
-    messages = min(CAP_MESSAGES, _positive(policy.cap_messages) or CAP_MESSAGES)
-    days = min(CAP_DAYS, _positive(policy.cap_days) or CAP_DAYS, retention)
+    messages = min(_positive(policy.cap_messages) or CAP_MESSAGES, CAP_MESSAGES)
+    days = min(_positive(policy.cap_days) or CAP_DAYS, retention)
     return Limits(cap_messages=messages, cap_days=days, retention_days=retention)
 
 
@@ -344,29 +347,110 @@ class DefaultPolicy:
         return ReadbackPolicy()
 
 
-class InboxVoiceTranscriber:
-    """The real transcriber: ``automation.transcription.transcribe_message``.
+#: The pending voice media of one message of the one group of the scope.
+_VOICE_MEDIA = """
+SELECT md.id::text AS media_id, md.wa_media_id, md.mime_type, m.kind
+  FROM wa_media md
+  JOIN wa_messages m ON m.id = md.message_id
+  JOIN wa_chats c ON c.id = m.chat_id
+ WHERE md.message_id = CAST(:mid AS uuid)
+   AND m.chat_id = CAST(:chat AS uuid)
+   AND m.organization_id = CAST(:org AS uuid)
+   AND c.kind = 'group'
+   AND m.transcript_text IS NULL
+   AND md.transcription_status = 'pending'
+ ORDER BY md.created_at ASC
+ LIMIT 1
+"""
+#: The one end of a pending media row. Only a row that is still pending moves,
+#: so two runs at once write the text once.
+_END_MEDIA = """
+UPDATE wa_media SET transcription_status = :status
+ WHERE id = CAST(:media AS uuid) AND transcription_status = 'pending'
+"""
+#: The text on the event, with the classifier marks reset, as
+#: ``automation.transcription.transcribe_message`` writes them.
+_KEEP_TEXT = """
+UPDATE wa_messages
+   SET transcript_text = :t, rules_processed_at = NULL,
+       commitment_checked_at = NULL, intent = NULL, updated_at = now()
+ WHERE id = CAST(:mid AS uuid) AND transcript_text IS NULL
+"""
 
-    It downloads the audio through the provider of the account of the message,
-    runs ``tier-stt``, and writes ``wa_messages.transcript_text`` and
-    ``wa_media.transcription_status``. So a second window finds the note done
-    and calls no STT. A fault gives None, and the log names the class only.
+
+class InboxVoiceTranscriber:
+    """The real transcriber: ``tier-stt`` with no session open while it runs.
+
+    1. One short ``tenant_session`` reads the pending media row of the message
+       and builds the provider of the account. Then the session closes.
+    2. The download and the STT call run outside every transaction.
+    3. A second short session ends the media row (``done``, ``failed`` or
+       ``skipped``) only while it is still ``pending``. Only that move writes
+       ``wa_messages.transcript_text``, so the event gets its text once.
+
+    The rules of ``automation.transcription`` hold: the same size limit, the
+    same file name and no made-up text. That module stays as it is, and its
+    batch keeps its own session over the call. A fault gives None, and the
+    log names the class only.
     """
 
     async def transcribe(self, scope: GroupScope, message: GroupMessage) -> str | None:
         from acb_common.db import tenant_session
-        from gateway.routes.whatsapp.automation.transcription import transcribe_message
+        from gateway.routes.whatsapp.automation.transcription import (
+            _MAX_AUDIO_BYTES,
+            _filename_for,
+        )
         from gateway.routes.whatsapp.core import _provider_for_account
+        from sqlalchemy import text
+        from whatsapp_ingestion.persist import is_transcribable
 
         try:
             async with tenant_session(scope.organization_id) as db:
-                provider, _store, _row = await _provider_for_account(db, message.account_id)
-                return await transcribe_message(
-                    db, message.account_id, message.message_id, provider)
+                row = (await db.execute(text(_VOICE_MEDIA), {
+                    "mid": message.message_id, "chat": scope.chat_id,
+                    "org": scope.organization_id})).fetchone()
+                if row is None or not row.wa_media_id:
+                    return None
+                media = str(row.media_id)
+                if not is_transcribable(row.kind, row.mime_type):
+                    await db.execute(text(_END_MEDIA), {"media": media, "status": "skipped"})
+                    return None
+                provider, _store, _acct = await _provider_for_account(db, message.account_id)
         except Exception as exc:  # the record names the class only
             _log.warning("whatsapp_channel.readback.transcribe_failed",
                          error=type(exc).__name__)
             return None
+
+        said: str | None
+        try:
+            from acb_stt import AudioInput, SttOptions, resolve_stt_provider
+
+            content, mime = await provider.download_media(row.wa_media_id)
+            if not content or len(content) > _MAX_AUDIO_BYTES:
+                raise ValueError("audio unusable")
+            stt = await resolve_stt_provider()
+            result = await stt.transcribe(
+                AudioInput(data=content, filename=_filename_for(mime or row.mime_type),
+                           mime=mime or row.mime_type or "audio/ogg"),
+                SttOptions(diarize=False))
+            said = (result.text or "").strip()
+            status = "done"
+        except Exception as exc:  # the record names the class only
+            _log.warning("whatsapp_channel.readback.transcribe_failed",
+                         error=type(exc).__name__)
+            said, status = None, "failed"
+
+        try:
+            async with tenant_session(scope.organization_id) as db:
+                moved = (await db.execute(
+                    text(_END_MEDIA), {"media": media, "status": status})).rowcount
+                if moved and said:
+                    await db.execute(text(_KEEP_TEXT), {"t": said, "mid": message.message_id})
+        except Exception as exc:  # the record names the class only
+            _log.warning("whatsapp_channel.readback.transcribe_failed",
+                         error=type(exc).__name__)
+            return None
+        return said if moved else None
 
 
 # ── The run ─────────────────────────────────────────────────────────────────

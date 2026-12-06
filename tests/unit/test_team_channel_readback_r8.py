@@ -352,8 +352,13 @@ def test_a_voice_note_goes_through_stt_once_and_the_text_stays(world, monkeypatc
         async def download_media(self, media_id):
             return b"OggS-voice", "audio/ogg"
 
+    open_during_stt: list[int] = []
+
     class _Stt:
         async def transcribe(self, audio, options):
+            from acb_common import db as shared
+
+            open_during_stt.append(shared.get_engine().pool.checkedout())
             calls.append(audio.filename)
             return types.SimpleNamespace(text="please send the invoice")
 
@@ -369,6 +374,7 @@ def test_a_voice_note_goes_through_stt_once_and_the_text_stays(world, monkeypatc
     first = _open(w, org, w.a1, stt=rb.InboxVoiceTranscriber())
     assert [m.text for m in first.messages] == ["please send the invoice"]
     assert len(calls) == 1
+    assert open_during_stt == [0], "a database session was open while STT ran"
     second = _open(w, org, w.a1, stt=rb.InboxVoiceTranscriber())
     assert [m.text for m in second.messages] == ["please send the invoice"]
     assert len(calls) == 1
@@ -378,3 +384,41 @@ def test_a_voice_note_goes_through_stt_once_and_the_text_stays(world, monkeypatc
             "JOIN wa_media md ON md.message_id = m.id WHERE m.wa_message_id = :w"),
             {"w": voice}).first()
     assert tuple(row) == ("please send the invoice", "done")
+
+
+def test_a_failed_stt_ends_the_note_failed_and_tries_no_more(world, monkeypatch):
+    import acb_stt
+    from gateway.routes.whatsapp import core
+    from gateway.routes.whatsapp_channel import readback as rb
+
+    w, org = world, world.p.org_a
+    calls: list[str] = []
+
+    class _Provider:
+        async def download_media(self, media_id):
+            return b"OggS-voice", "audio/ogg"
+
+    class _Stt:
+        async def transcribe(self, audio, options):
+            calls.append(audio.filename)
+            raise RuntimeError("stt down")
+
+    async def _provider_for_account(db, account_id):
+        return _Provider(), None, None
+
+    async def _resolve():
+        return _Stt()
+
+    monkeypatch.setattr(core, "_provider_for_account", _provider_for_account)
+    monkeypatch.setattr(acb_stt, "resolve_stt_provider", _resolve)
+    voice = w.msg(w.a1, NOW - timedelta(minutes=5), body="", kind="voice", voice=True)
+    first = _open(w, org, w.a1, stt=rb.InboxVoiceTranscriber())
+    assert [m.text for m in first.messages] == [""]
+    _open(w, org, w.a1, stt=rb.InboxVoiceTranscriber())
+    assert len(calls) == 1
+    with w.p.admin_engine.connect() as c:
+        row = c.execute(text(
+            "SELECT m.transcript_text, md.transcription_status FROM wa_messages m "
+            "JOIN wa_media md ON md.message_id = m.id WHERE m.wa_message_id = :w"),
+            {"w": voice}).first()
+    assert tuple(row) == (None, "failed")
