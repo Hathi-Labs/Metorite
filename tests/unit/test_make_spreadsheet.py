@@ -138,7 +138,7 @@ async def test_a_shared_room_reads_nothing(chat, monkeypatch: pytest.MonkeyPatch
     ({}, 'needs "sheets"'),
     ({"sheets": [{"source": {"type": "sql"}}]}, 'needs "type"'),
     ({"sheets": [_crm()["sheets"][0], ROWS["sheets"][0]]}, "Make one file for each"),
-    ({"sheets": [{"source": {"type": "rows", "rows": [{}] * 501}}]}, "at most 500 rows"),
+    ({"sheets": [{"source": {"type": "rows", "rows": [{}] * 5001}}]}, "at most 5000 rows"),
     ({"sheets": [{"source": {"type": "rows", "rows": []}, "chart": 1}]}, "unknown keys"),
 ])
 async def test_a_bad_spec_writes_nothing(

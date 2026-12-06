@@ -589,6 +589,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.email_send_later_loop_skipped", error=str(exc))
 
+    # Start the thank-you mail job of the web forms (routes/crm/form_mail_job.py;
+    # spec crm_conversational.md "S13c build notes" N1). It starts with no
+    # condition. Each tick checks CRM_FORMS_MAIL_ORGS first, so with the flag
+    # empty it reads nothing and sends nothing. Fence: test_crm_thank_you_send.py.
+    try:
+        from gateway.routes.crm.form_mail_job import start_form_mail_loop
+        _log.info("gateway.crm_form_mail_loop", started=await start_form_mail_loop())
+    except Exception as exc:
+        _log.warning("gateway.crm_form_mail_loop_skipped", error=str(exc))
+
     # Start the reminder loop (gateway/reminders/loop.py; spec
     # calendar_events_reminders.md §5.4, WS-66 RM-2). Every 60 s it fires the
     # reminders that are due, checks back, and reschedules. Dark by default:
@@ -929,6 +939,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.routes.email.automation.send_later import stop_send_later_loop
         await stop_send_later_loop()
+    except Exception:
+        pass
+
+    # Stop the thank-you mail job and wait for a tick in progress.
+    try:
+        from gateway.routes.crm.form_mail_job import stop_form_mail_loop
+        await stop_form_mail_loop()
     except Exception:
         pass
 

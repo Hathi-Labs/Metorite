@@ -85,8 +85,11 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   walk, the due-date and `filter_by` filters of `list_invoices`, and the file
   of the walk (§2.16). The owner limits of task 5428 apply. An answer is at
   most 1 MiB, and a page is 200. A walk stops at 100,000 rows or 5 minutes.
-  A member makes 60 API calls a minute, and an org 300. A sub-agent still cannot use the API reads (§2.16). It has no flag of its own. `API_CHAT_ORGS` keeps the
+  A member makes 60 API calls a minute, and an org 300. A sub-agent may use the API reads since API-10c-S (§4.0). It has no flag of its own. `API_CHAT_ORGS` keeps the
   tools of the chat dark. No call ran with a real credential.
+- **API-10c-S is built dark (task 5435, 2026-12-06).** A `spawn_subagents`
+  job may name `api_read`. The worker acts as the parent's verified member,
+  and the class gate stays at the call. §4.0 holds the row.
 
 - **The connection lifecycle is specified** (FLOW-0, task 5239,
   epic 5236, D256). §2.2 and §2.11 name the target changes, and
@@ -1878,8 +1881,8 @@ its query and the ladder. This section owns the API side of the fetch.
 
 **Status: BUILT (task 5396, 2026-12-06), with the owner limits of task 5428
 and fix round 1.** No call ran with a real credential. Row 7 of the
-addendum (a sub-agent holds the API reads) is NOT delivered. The last part
-of this section says why.
+addendum (a sub-agent holds the API reads) is delivered by API-10c-S
+(task 5435). The last part of this section says how.
 
 **The problem.** A member of Total Tools asked the chat for "unpaid invoices
 over 90 days". A page of 49 invoices passed the 64 KiB answer cap, and the
@@ -2037,22 +2040,16 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
 - No new table, no SQL and no new connection site. No new flag:
   `API_CHAT_ORGS` keeps the tools of the chat dark.
 
-**Not delivered: a sub-agent cannot use the API reads (addendum row 7).**
+**Delivered by API-10c-S (task 5435): a sub-agent may use the API reads.**
 `tool_annotations` holds `api_find_operations`, `api_describe_operation` and
-`api_read` as read-only, and `api_tools` reads its hints from there. That
-alone changes nothing for a sub-agent.
-
-The executor builds the parent's
-`run_tools` before `_inject_api_connections`, so that set holds no API tool,
-and the spawn refuses a job that names one. The worker run of a sub-agent
-never calls `_inject_api_connections`, and `api_read` is a closure of each
-run.
-
-A safe fix adds the API names to `run_tools` after the attach. It also
-attaches the tools in the worker run with the same gates. The gates are a
-person present, a verified member, the flags, the grant and the gate. That is an executor
-change of its own, with an end-to-end test of the spawn path. A later slice
-owns it.
+`api_read` as read-only, and `api_tools` reads its hints from there. The
+executor adds the names that attached to `run_tools`, so the spawn accepts a
+job that names one. The worker run attaches the tools through the same gate,
+with the parent's verified member. §4.0 holds the row. A spawned read counts against the same member limiter and the same budget
+keys as a chat read. A walk of a worker is limited as a walk of the chat. The
+answer cap of a worker is the 64 KiB of its own agent, unless it holds
+`read_tool_result`. A file of a walk needs `make_document` in the worker's
+`run_tools`.
 
 `api_read` runs class A only. A later slice can add a write op. The row
 then asks the admin again, and the read route gives that op its one 404.
@@ -2127,6 +2124,7 @@ call door and its egress steps. metorite-78 decided both on 2026-11-29
 | API-10a (task 4274) | The Zoho Books template gains the class A read op `list_contacts`, with a closed query shape and pages. The new op changes `connect.ops_hash`. So each connected org answers "operations changed" until an admin approves again (`routes/api_connections.py` `_resolve`). The console names that step. Fences: `test_api_templates.py` (extended), `test_api_connect_zoho_books.py` (the re-approval case) | HIGH (egress) | **BUILT dark (task 4274).** The query takes `page` and `per_page` only, and a page holds at most 19 contacts, so a page with custom fields fits the answer cap. The status route sends `operations_changed`. API-10a-ui (task 4278) shows it in the console. No live call ran with a real credential |
 | API-10b (task 4275) | A background org read with no member, for the graph sweep. Steps 6 to 9 of the route (the guard, the host check, the secret forms and the scrub) move into one shared function. The route and the new `org_read` entry both call it, so no second egress seam exists. `org_read` takes a tenant session, a connection name and a class A op. It refuses each class B or C op. It spends from its own capped share of the daily budget, and it logs one line with no credential. The grant mark of the connection still decides who sees a result: the graph hides a node from a member without the grant (KG-20). Fences: `test_api_call_egress.py`, `test_api_no_env_credentials.py`, `test_api_connections_r8.py` (extended: no read across orgs, no write, no spend past the share) | HIGH (egress, identity) | **BUILT dark (task 4275).** `connections/api_egress.py` holds steps 5 to 9 and the daily counter. The route and `org_read` call it. The session tenant must equal the org argument. The share is a quarter of the daily budget, so the members keep three quarters. The share counts before the connection budget. KG-20 (task 4175) is the first and only caller: `kb_entities/graph_connections.py`. `test_nothing_calls_org_read_yet` names it and refuses each other caller. No live call ran with a real credential |
 | API-10c (task 5219) | Every Zoho Books read. Slice 1 is the rule: `connect.ops_approved` is the one approval of the five sites (D-API-10, §2.2). A new class A op of a scoped template asks nothing, and a change of a write asks again. A row whose stored scopes lack the scope of an op reads `needs_reconnect`, and only that op refuses. Slice 2 adds a list op and a get op for each documented read module. **Done when (slice 1):** the five sites call `ops_approved`, and a row of the first consent runs `list_invoices` and refuses `list_contacts` with `needs_reconnect`. Fences: `test_api_ops_approval.py`, `test_api_connections_r8.py` | HIGH (egress, consent) | **Slice 1 BUILT dark (task 5219).** **Slice 2 (API-10c-2) BUILT dark (task 5219, 2026-12-06):** the sales reads, filters and totals of §2.10a. No op has had a live read. The owner runs one 15-scope consent before slice 2 ships (D-API-10) |
+| API-10c-S (task 5435) | A `spawn_subagents` job may name an API tool. The chat run adds the API tools that attached to `run_tools`, so `parse_jobs` lets a job name them. The worker run asks the one gate of the API tools again (`_tool_injection._api_run_gate`): the parent's org, the parent's verified member and the check folded on the parent's chat. The worker gets only the API tools that its job names. A class B or C op stays refused at the call, because the read route reads the class from the template then. The member limiter and the daily budget count a spawned read as the member's call. The tool registry marks the three tools read-only. **Done when:** in the Total Tools chat, a spawn job that names `api_read` runs and returns rows or a total. Fences: `test_spawn_api_tools.py`, `test_spawn_api_tools_r8.py` | HIGH (identity, egress) | **BUILT dark (task 5435).** No new flag: the flags of the API tools and `SPAWN_SUBAGENTS_ORGS` gate it. No spawn has made a live read |
 
 The first live call with a real credential stays an owner act (§4).
 

@@ -756,13 +756,13 @@ def test_the_invoice_page_takes_200_and_refuses_201() -> None:
     assert dict(dict(OP.choices)["filter_by"])["debit_notes"] == "Type.DebitNote"
 
 
-# ── The risk hints and the class rule (addendum row 7, not delivered) ───────
+# ── The risk hints and the class rule (addendum row 7, delivered by API-10c-S) ───────
 
 
 def test_the_api_tools_are_read_only_in_the_one_risk_registry() -> None:
     """The tools take their hints from the one registry. Row 7 (a sub-agent
-    holds the API reads) is NOT delivered (§2.16): the parent's ``run_tools``
-    holds no API tool, and the worker run attaches none."""
+    holds the API reads) is delivered by API-10c-S (task 5435, §2.16 and
+    §4.0): a spawn job may name them, and the worker run attaches them."""
     from acb_skills import subagent_contract as sc
     from acb_skills.tool_annotations import get_annotations, risk_summary_block
     from orchestrator import api_tools
