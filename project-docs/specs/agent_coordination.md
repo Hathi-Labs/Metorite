@@ -4384,7 +4384,7 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
     - **An agent connection** gets 403 on each of the four routes, the reads too. The table of the routes says "A person" for each.
     - **Repair round (2026-12-06).** The stand-in must still be an active member of the bound org. So a member who left does not answer on a session that still says admin. The stamp reads the record again. A revoke that commits between the two reads gives the 403 of a revoked record. No answer is stored as `stand_in` without a live record. The lock of the cap names the org. The comment shows the display name of the addressee.
     - Deferred: the actor `stand_in` of the matrix (`test_signal_matrix_r8.py`). The SW-121d notes leave it to this slice. The SW-121a row names no matrix cell, so it waits for SW-121e, which adds the reader cells of `stand_in` beside it.
-- **SW-121b · The settings surface and the card action (task 5038).**
+- **SW-121b · The settings surface and the card action (task 5038). BUILT, dark, 2026-12-06, not merged.** The card has no menu, so the card action is a small text button under the card. A 404 on `GET /answer-stand-ins` hides the door, the panel and the card action, as `questionsApi.list` does.
   - **Scope.** The panel, the header button and the menu item of the card. Client only.
   - **Done when.** A person adds a stand-in, sees the row and removes it. Each state of items 5 to 7 draws. The captures hold light, dark, compact, a changed accent and 390 px.
   - **Fence.** `src/app/projects/lib/answerStandIns.test.ts` (new) and `e2e/answer-stand-ins.spec.ts` (new). `nav.test.ts`, `projectApps.test.ts` and `seams.test.ts` stay green with no `SEAM_DEBT` change.
