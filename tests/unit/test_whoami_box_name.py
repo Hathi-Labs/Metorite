@@ -317,10 +317,10 @@ def test_a_null_name_names_the_member_only(box: Box) -> None:
 
 
 #: BOX-ON-3 item 1. The line before the last when the name is hidden.
-_WHY = ("box-connect: the box name is not shown here or on the Agents map. It holds"
-        " a run of 24 or more letters, digits, dashes and underscores, which can be"
-        " a box token. To show a name, make the next token with a space or a dot in"
-        " that run.")
+_WHY = ("box-connect: the box name is not shown here or on the Agents map, because it"
+        " can hold a box token: mbt_ and 8 more characters, or a run of 24 or more"
+        " letters, digits, dashes and underscores. To show a name, make the next token"
+        " with a space or a dot in that run.")
 
 
 @pytestmark_posix
@@ -601,6 +601,7 @@ def _drift_names() -> list[str]:
              # Only the probe joins these: each run is 23 or fewer, and no
              # ASCII "mbt_" and 8 characters stand together.
              "box " + tok[:7] + "\u034f" + tok[7:30] + "\u034f" + tok[30:],
+             "box " + tok[:7] + "\u3164" + tok[7:30] + "\u3164" + tok[30:],
              "box \uff4d\uff42\uff54\uff3f" + tok[4:14]]
     names += [make() for make in _TOKEN_NAMES.values()]
     names += [make(tok) for make in _BODY_NAMES.values()]

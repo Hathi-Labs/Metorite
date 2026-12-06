@@ -600,7 +600,7 @@ if [ "$list_rc" -eq 0 ] && [[ "$line" == *Connected* ]] && [[ "$line" != *Failed
   # hides it by the same rule (agent_oauth.box_name_shown). Say why, before
   # the last line.
   if [ -n "$who_email" ] && [ -z "$who_name" ]; then
-    say "the box name is not shown here or on the Agents map. It holds a run of 24 or more letters, digits, dashes and underscores, which can be a box token. To show a name, make the next token with a space or a dot in that run."
+    say "the box name is not shown here or on the Agents map, because it can hold a box token: mbt_ and 8 more characters, or a run of 24 or more letters, digits, dashes and underscores. To show a name, make the next token with a space or a dot in that run."
   fi
   # The last line. Step 5 of the Connect a box dialog reads it.
   if [ -n "$who_email" ] && [ -n "$who_name" ]; then
