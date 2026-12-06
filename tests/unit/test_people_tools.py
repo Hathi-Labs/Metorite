@@ -1807,6 +1807,53 @@ def test_the_solo_check_is_the_one_of_home(monkeypatch) -> None:
         assert pt._solo() is value
 
 
+# ── Task 5266: the writes whose card shows HR data act only in a solo chat ──
+
+#: The two writes whose card shows HR data (owner answer ee9ddff1, option A).
+HR_CARD_WRITES = {
+    "update_my_profile": lambda: pt.update_my_profile(pronouns="she/her", phone="+44 1"),
+    "set_work_schedule": lambda: pt.set_work_schedule({"hours_per_day": 6}),
+}
+
+
+@pytest.mark.parametrize("name", sorted(HR_CARD_WRITES))
+async def test_a_chat_that_others_can_read_refuses_an_hr_card_write(wgw, card, monkeypatch,
+                                                                   name) -> None:
+    """A room of one that other members can read (task 4017). The card of
+    update_my_profile shows the member's old phone and emergency contact,
+    and the card of set_work_schedule names people with their hours.
+    Mutation: drop the solo check of either tool -> a GET goes out -> red."""
+    monkeypatch.setattr(pt, "_solo", lambda: False)
+    out = await HR_CARD_WRITES[name]()
+    assert out == {"ok": False, "error": pt._W_NOT_SOLO}
+    assert "Ask in your own chat" in pt._W_NOT_SOLO
+    assert wgw.calls == [] and card.shown == []
+
+
+@pytest.mark.parametrize("name", sorted(HR_CARD_WRITES))
+async def test_a_shared_room_refusal_comes_before_the_solo_refusal(wgw, card, monkeypatch,
+                                                                    name) -> None:
+    """The order of the checks stays: a shared room, then no verified
+    member, then the solo chat. Mutation: check the solo chat first -> red."""
+    monkeypatch.setattr(pt, "_solo", lambda: False)
+    monkeypatch.setattr(pt, "_current_user_email", lambda: "room:7f1c")
+    assert await HR_CARD_WRITES[name]() == {"ok": False, "error": pt._W_SHARED}
+    monkeypatch.setattr(pt, "_current_user_email", lambda: MEMBER)
+    monkeypatch.setattr(pt, "_run_member", lambda: "")
+    assert await HR_CARD_WRITES[name]() == {"ok": False, "error": pt._W_NO_VERIFIED}
+    assert wgw.calls == [] and card.shown == []
+
+
+async def test_the_profile_write_in_a_solo_chat_still_shows_its_card(wgw, card) -> None:
+    """Non-vacuity of the refusal above: with ``_solo`` True (the ``wgw``
+    fixture), the write reads the row, shows one card and saves."""
+    out = await HR_CARD_WRITES["update_my_profile"]()
+    assert out["ok"] is True and out["decision"] == "approved", out
+    assert len(card.shown) == 1 and wgw.writes() == [("PATCH", "/people/me",
+                                                      {"pronouns": "she/her",
+                                                       "phone": "+44 1"})]
+
+
 # ── Task 5249: people_me reads as the verified member ───────────────────────
 
 
