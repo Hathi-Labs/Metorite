@@ -3212,6 +3212,14 @@ preview).**
    that the row lacks. Then the run saves a new draft that holds it
    (`profiler._base_of`). A row made by `admin` still asks no new
    question (§10.10 D7). A weekly run or an approve run restores nothing.
+
+   **What a restore keeps.** The run copies the `ai` items of each entity
+   from the base row, also when the field shape of that entity changed. It
+   copies an `ai` field item only when its `code` field is in the new body.
+   The words come again from the closed words (D5), and the run sends no
+   request for the restored entity. Nothing else carries over. The new
+   draft holds `admin: {}`, because the run never copies an `admin` item
+   (D7). SEM-21 owns that carry-over.
 2. **Approve asks first, and takes only the highest draft.** The panel opens
    `ConfirmDialog`. Its words name the count of new items and of removed
    items. They say that the approved version moves to the archive. Under its
@@ -3220,6 +3228,12 @@ preview).**
    draft too. The panel shows a warning line before Approve. The confirm
    words say that the chat does not read that version. After the approve,
    the message says only "Approved.".
+4. **"Read it again" asks first when a draft waits.** The panel opens
+   `ConfirmDialog` with the name of the system, for example "Read Tally
+   again?". The words say that a new draft replaces draft N. The accepts
+   and rejects on draft N do not carry over. The items from an admin do not
+   carry over either. With no draft, the press starts the read at once. The confirm
+   step of Approve shows the icon `Check`, not the trash icon of a delete.
 
 **Done when:** the commands of §14 for SEM-16a pass.
 
