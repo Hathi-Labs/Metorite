@@ -23,7 +23,9 @@ books connectors. This file only names what the mechanism carries.
   field for the gateway total (§2.3). The total gives one sum for each
   currency (API-10c-P). An op whose list answer has no currency field gets
   no total: the recurring invoices (no amount either) and the customer
-  payments.
+  payments. API-10c-3 adds the vendor payments (no currency field) and the
+  recurring bills (no amount). The recurring expenses have an amount of one
+  cycle, and two profiles can have two cycles, so they have no total either.
 * **The projection and the summary (API-10c-P, task 5396).**
   ``list_invoices`` keeps the 13 fields of ``_INVOICE_FIELDS`` of each row,
   reads up to 200 rows a page, and has a summary walk of ``balance`` or
@@ -46,6 +48,15 @@ books connectors. This file only names what the mechanism carries.
   (``customer-debit-notes.yml``). The list is ``list_invoices`` with the
   choice ``filter_by=debit_notes`` (``Type.DebitNote``), and the read of one
   is ``get_invoice`` by its id, with the scope of the invoices.
+* **The purchase reads (API-10c-3, task 5391).** Each purchase module has a
+  list op and a get op: the expenses, the recurring expenses, the purchase
+  orders, the bills, the recurring bills, the vendor credits and the vendor
+  payments. Each path, key and field comes from the same OpenAPI files, and
+  the fixture holds each row. Each module maps to a scope of the 15. The
+  bills have a summary of ``balance`` by vendor, branch or location, with
+  age buckets from ``due_date``. The vendor credits have a summary of
+  ``balance`` with no age buckets. The recurring bills read 130 rows a page,
+  because each row holds its lines.
 * **No delivery challans.** ``delivery-challans.yml`` names the scope
   ``ZohoBooks.deliverychallans.READ``. Zoho's OAuth page does not list it,
   and Zoho refuses a whole consent for one unknown scope. Task 5392 holds
@@ -238,6 +249,66 @@ _CONTACT_PERSON_FIELDS: tuple[str, ...] = (
     "designation", "department", "is_primary_contact",
 )
 
+#: The projections of the purchase lists (API-10c-3, task 5391). Each one
+#: keeps the ids, the number, the vendor, the dates, the status, the money
+#: fields, ``currency_code`` and the branch or location of each row, as the
+#: sales lists do. Each row drops its addresses, custom fields, line items,
+#: notes, terms and tags. The expense rows of Zoho's OpenAPI file name the
+#: customer that an expense is billed to, and no vendor. The expense list
+#: takes ``vendor_id`` and ``vendor_name`` as filters, so its projection keeps
+#: them. A field that a row does not hold reads null.
+_EXPENSE_FIELDS: tuple[str, ...] = (
+    "expense_id", "date", "account_name", "description", "reference_number", "vendor_id",
+    "vendor_name", "customer_id", "customer_name", "status", "is_billable", "total",
+    "bcy_total", "currency_code", "branch_name", "location_name",
+)
+_RECURRING_EXPENSE_FIELDS: tuple[str, ...] = (
+    "recurring_expense_id", "recurrence_name", "account_name", "description", "customer_id",
+    "customer_name", "status", "recurrence_frequency", "repeat_every", "last_created_date",
+    "next_expense_date", "is_billable", "total", "currency_code", "branch_name", "location_name",
+)
+_PURCHASE_ORDER_FIELDS: tuple[str, ...] = (
+    "purchaseorder_id", "purchaseorder_number", "reference_number", "vendor_id", "vendor_name",
+    "date", "delivery_date", "status", "total", "currency_code", "branch_name", "location_name",
+)
+_BILL_FIELDS: tuple[str, ...] = (
+    "bill_id", "bill_number", "reference_number", "vendor_id", "vendor_name", "date",
+    "due_date", "status", "total", "balance", "currency_code", "branch_name", "location_name",
+)
+_RECURRING_BILL_FIELDS: tuple[str, ...] = (
+    "recurring_bill_id", "recurrence_name", "vendor_id", "vendor_name", "status", "start_date",
+    "end_date", "payment_terms_label", "currency_code", "branch_name", "location_name",
+)
+_VENDOR_CREDIT_FIELDS: tuple[str, ...] = (
+    "vendor_credit_id", "vendor_credit_number", "reference_number", "vendor_id", "vendor_name",
+    "date", "status", "total", "balance", "currency_code", "branch_name", "location_name",
+)
+_VENDOR_PAYMENT_FIELDS: tuple[str, ...] = (
+    "payment_id", "payment_number", "reference_number", "vendor_id", "vendor_name", "date",
+    "payment_mode", "paid_through_account_name", "bill_numbers", "amount", "bcy_amount",
+    "balance", "bcy_balance", "branch_name", "location_name",
+)
+
+#: The page of the recurring bills (API-10c-3). Zoho's list row of a
+#: recurring bill holds its ``line_items``, its addresses and near 50 more
+#: fields (``recurring-bills.yml``). ``test_api_zoho_books_projection.py``
+#: builds a large row with 30 lines, near 23 KiB raw. 200 such rows pass the
+#: raw cap. 130 are near 3 MiB, the largest round page that keeps a quarter
+#: of the raw cap free, as on the sales receipts.
+_RECURRING_BILLS_PAGE_SIZE = 130
+
+#: A status word with a dash. The expense status ``non-billable`` holds one
+#: (``expenses.yml``). A dash is in the closed grammar, and a dot is not.
+_DASH_WORD = r"[a-z_\-]{1,24}"
+
+#: The groupings of a purchase summary. An older org sends ``branch_name``
+#: and no ``location_name``, as on the invoices.
+_VENDOR_GROUPS: tuple[GroupBy, ...] = (
+    GroupBy(word="vendor", key="vendor_id", label="vendor_name"),
+    GroupBy(word="branch", key="branch_name", label="branch_name"),
+    GroupBy(word="location", key="location_name", label="location_name"),
+)
+
 #: The top-level keys that each projected list keeps beside its rows.
 _KEEP = ("page_context",)
 
@@ -261,8 +332,9 @@ ZOHO_BOOKS = Template(
     id="zoho_books",
     label="Zoho Books",
     summary=(
-        "The sales and the inventory of the company in Zoho Books: invoices, estimates, sales"
-        " orders, receipts, credit notes, payments, contacts and stock levels."
+        "Sales, purchases and inventory in Zoho Books: invoices, estimates, orders, receipts,"
+        " credit notes, payments, contacts, expenses, purchase orders, bills, vendor credits"
+        " and stock."
     ),
     hosts=tuple((region, f"https://{dc.api_host}") for region, dc in ZOHO_DATA_CENTRES.items()),
     sign_in=SignIn(kind="oauth_code", header="Authorization", scheme="Zoho-oauthtoken",
@@ -688,6 +760,293 @@ ZOHO_BOOKS = Template(
             cls="A",
             title="Read one retainer invoice, with its lines.",
             path_shapes=(("retainerinvoice_id", _NUMBER_ID),),
+        ),
+        # ── The purchase reads (API-10c-3, task 5391) ──────────────────────
+        # expenses.yml, GET /expenses. Each ``filter_by`` value holds a dot,
+        # and ``status`` takes the same words, ``non-billable`` too. The row
+        # has no balance and no due date, so it has no summary.
+        Operation(
+            name="list_expenses",
+            method="GET",
+            path="/books/v3/expenses",
+            cls="A",
+            title=(
+                "List the expenses. Filter by status, vendor_id, customer_id, one word of the"
+                " vendor, customer or account name or the reference, the date, or search_text."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("status", _DASH_WORD),
+                ("vendor_id", _NUMBER_ID),
+                *_word_keys("vendor_name", *_NAME_VARIANTS),
+                ("customer_id", _NUMBER_ID),
+                *_word_keys("customer_name", *_NAME_VARIANTS),
+                *_word_keys("account_name", *_NAME_VARIANTS),
+                *_word_keys("reference_number", *_NAME_VARIANTS),
+                *_date_keys("date", *_DATE_VARIANTS),
+                ("search_text", _SEARCH_WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            total=Total(items="expenses", field="total", currency="currency_code"),
+            projection=Projection(items="expenses", fields=_EXPENSE_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+        ),
+        # expenses.yml, GET /expenses/{expense_id}.
+        Operation(
+            name="get_expense",
+            method="GET",
+            path="/books/v3/expenses/{expense_id}",
+            cls="A",
+            title="Read one expense, with its account, its tax and its customer.",
+            path_shapes=(("expense_id", _NUMBER_ID),),
+        ),
+        # recurring-expenses.yml, GET /recurringexpenses. The scope is the
+        # expenses scope. Its row has ``total``, the amount of ONE cycle, and
+        # the cycles of two profiles differ (``recurrence_frequency``). A sum
+        # would add a week to a year, so it has no total and no summary.
+        Operation(
+            name="list_recurring_expenses",
+            method="GET",
+            path="/books/v3/recurringexpenses",
+            cls="A",
+            title=(
+                "List the recurring expense profiles. Filter by status, customer_id, one word of"
+                " the profile, customer or account name, the next or last expense date, or"
+                " search_text."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("status", _WORD),
+                ("customer_id", _NUMBER_ID),
+                *_word_keys("customer_name", *_NAME_VARIANTS),
+                *_word_keys("recurrence_name", *_NAME_VARIANTS),
+                *_word_keys("account_name", *_NAME_VARIANTS),
+                *_date_keys("next_expense_date", *_DATE_VARIANTS),
+                *_date_keys("last_created_date", *_DATE_VARIANTS),
+                ("search_text", _SEARCH_WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="recurring_expenses", fields=_RECURRING_EXPENSE_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+        ),
+        # recurring-expenses.yml, GET /recurringexpenses/{recurring_expense_id}.
+        Operation(
+            name="get_recurring_expense",
+            method="GET",
+            path="/books/v3/recurringexpenses/{recurring_expense_id}",
+            cls="A",
+            title="Read one recurring expense profile, with its schedule.",
+            path_shapes=(("recurring_expense_id", _NUMBER_ID),),
+        ),
+        # purchase-order.yml, GET /purchaseorders. An open order is not money
+        # that the company owes yet, and the delivery date is not a due date.
+        # So it has a total and no summary.
+        Operation(
+            name="list_purchase_orders",
+            method="GET",
+            path="/books/v3/purchaseorders",
+            cls="A",
+            title=(
+                "List the purchase orders. Filter by status, vendor_id, one word of the vendor"
+                " name, the order number or the reference, the date, or search_text."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("status", _WORD),
+                ("vendor_id", _NUMBER_ID),
+                *_word_keys("vendor_name", *_NAME_VARIANTS),
+                *_word_keys("purchaseorder_number", *_NAME_VARIANTS),
+                *_word_keys("reference_number", *_NAME_VARIANTS),
+                *_date_keys("date", *_DATE_VARIANTS),
+                ("search_text", _SEARCH_WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            total=Total(items="purchaseorders", field="total", currency="currency_code"),
+            projection=Projection(items="purchaseorders", fields=_PURCHASE_ORDER_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+        ),
+        # purchase-order.yml, GET /purchaseorders/{purchaseorder_id}.
+        Operation(
+            name="get_purchase_order",
+            method="GET",
+            path="/books/v3/purchaseorders/{purchaseorder_id}",
+            cls="A",
+            title="Read one purchase order, with its lines.",
+            path_shapes=(("purchaseorder_id", _NUMBER_ID),),
+        ),
+        # bills.yml, GET /bills. ``status`` takes ``overdue``, ``unpaid`` and
+        # ``partially_paid``, so the chat needs no ``filter_by``. The summary
+        # adds ``balance``, the part not paid yet, by vendor, with age buckets
+        # from ``due_date``.
+        Operation(
+            name="list_bills",
+            method="GET",
+            path="/books/v3/bills",
+            cls="A",
+            title=(
+                "List the vendor bills. Filter by status, vendor_id, a word of the vendor name,"
+                " the bill number or reference, the dates or search_text. For unpaid amounts by"
+                " vendor or age, ask a summary of balance."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("status", _WORD),
+                ("vendor_id", _NUMBER_ID),
+                *_word_keys("vendor_name", *_NAME_VARIANTS),
+                *_word_keys("bill_number", *_NAME_VARIANTS),
+                *_word_keys("reference_number", *_NAME_VARIANTS),
+                ("purchaseorder_id", _NUMBER_ID),
+                *_date_keys("date", *_DATE_VARIANTS),
+                *_date_keys("due_date", *_DATE_VARIANTS),
+                ("search_text", _SEARCH_WORD),
+                ("sort_column", _COLUMN),
+                ("sort_order", _SORT_ORDER),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            total=Total(items="bills", field="total", currency="currency_code"),
+            projection=Projection(items="bills", fields=_BILL_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            summary=Summary(
+                fields=("balance", "total"),
+                by=_VENDOR_GROUPS,
+                age_from="due_date",
+                currency="currency_code",
+            ),
+        ),
+        # bills.yml, GET /bills/{bill_id}.
+        Operation(
+            name="get_bill",
+            method="GET",
+            path="/books/v3/bills/{bill_id}",
+            cls="A",
+            title="Read one bill, with its lines and its payments.",
+            path_shapes=(("bill_id", _NUMBER_ID),),
+        ),
+        # recurring-bills.yml, GET /recurringbills. The scope is the bills
+        # scope. Its list row names no amount, so it has no total and no
+        # summary. The row holds ``line_items``, so its page is smaller.
+        Operation(
+            name="list_recurring_bills",
+            method="GET",
+            path="/books/v3/recurringbills",
+            cls="A",
+            title=(
+                "List the recurring bill profiles. Filter by status, vendor_id, one word of the"
+                " vendor name or the profile name, or the start or end date."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("status", _WORD),
+                ("vendor_id", _NUMBER_ID),
+                *_word_keys("vendor_name", *_NAME_VARIANTS),
+                *_word_keys("recurrence_name", *_NAME_VARIANTS),
+                *_date_keys("start_date", *_DATE_VARIANTS),
+                ("end_date", _DATE),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_RECURRING_BILLS_PAGE_SIZE),
+            projection=Projection(items="recurringbills", fields=_RECURRING_BILL_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+        ),
+        # recurring-bills.yml names the read of one profile on
+        # ``/recurring_bills/{recurring_bill_id}``, with an underscore. Its
+        # update and its list use ``/recurringbills``. The op takes the path
+        # of the file, and the first live read checks it (§2.10b).
+        Operation(
+            name="get_recurring_bill",
+            method="GET",
+            path="/books/v3/recurring_bills/{recurring_bill_id}",
+            cls="A",
+            title="Read one recurring bill profile, with its lines and its schedule.",
+            path_shapes=(("recurring_bill_id", _NUMBER_ID),),
+        ),
+        # vendor-credits.yml, GET /vendorcredits. Zoho calls a vendor credit a
+        # debit note in its scopes: the file names ZohoBooks.debitnotes.READ.
+        # The file names no vendor filter, so the chat finds a vendor with
+        # search_text. The summary adds ``balance``, the credit not used yet.
+        # A vendor credit has no due date, so it has no age buckets.
+        Operation(
+            name="list_vendor_credits",
+            method="GET",
+            path="/books/v3/vendorcredits",
+            cls="A",
+            title=(
+                "List the vendor credits. Filter by status, one word of the credit number, the"
+                " reference, the date, or search_text. For unused credit by vendor, ask a"
+                " summary of balance."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("status", _WORD),
+                *_word_keys("vendor_credit_number", *_NAME_VARIANTS),
+                ("reference_number", _SEARCH_WORD),
+                *_date_keys("date", *_DATE_VARIANTS),
+                ("search_text", _SEARCH_WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            total=Total(items="vendorcredits", field="total", currency="currency_code"),
+            projection=Projection(items="vendorcredits", fields=_VENDOR_CREDIT_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            summary=Summary(
+                fields=("balance", "total"),
+                by=_VENDOR_GROUPS,
+                currency="currency_code",
+            ),
+        ),
+        # vendor-credits.yml, GET /vendorcredits/{vendor_credit_id}.
+        Operation(
+            name="get_vendor_credit",
+            method="GET",
+            path="/books/v3/vendorcredits/{vendor_credit_id}",
+            cls="A",
+            title="Read one vendor credit, with its lines and the bills that it pays.",
+            path_shapes=(("vendor_credit_id", _NUMBER_ID),),
+        ),
+        # vendor-payments.yml, GET /vendorpayments. Its row has ``amount``
+        # but no currency field, as on the customer payments, so it has no
+        # total and no summary.
+        Operation(
+            name="list_vendor_payments",
+            method="GET",
+            path="/books/v3/vendorpayments",
+            cls="A",
+            title=(
+                "List the payments made to vendors. Filter by vendor_id, bill_id, one word of the"
+                " vendor name, the payment number or the reference, the date, or search_text."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("vendor_id", _NUMBER_ID),
+                *_word_keys("vendor_name", *_NAME_VARIANTS),
+                ("bill_id", _NUMBER_ID),
+                *_word_keys("payment_number", *_NAME_VARIANTS),
+                *_word_keys("reference_number", *_NAME_VARIANTS),
+                *_date_keys("date", *_DATE_VARIANTS),
+                ("search_text", _SEARCH_WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="vendorpayments", fields=_VENDOR_PAYMENT_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+        ),
+        # vendor-payments.yml, GET /vendorpayments/{payment_id}.
+        Operation(
+            name="get_vendor_payment",
+            method="GET",
+            path="/books/v3/vendorpayments/{payment_id}",
+            cls="A",
+            title="Read one vendor payment, with the bills that it pays.",
+            path_shapes=(("payment_id", _NUMBER_ID),),
         ),
     ),
     # Third-party guides give 100 calls a minute for each organization

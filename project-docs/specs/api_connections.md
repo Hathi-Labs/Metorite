@@ -81,6 +81,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   have a summary of `balance` by customer. A find lists up to 60 ops. No op
   needs a reconnect for a row of the 15-scope consent. **No op has had a
   live read.**
+- **API-10c-3 is built dark (task 5391, 2026-12-06).** The Zoho Books
+  template has the vendor reads of §2.10b: 14 new class A ops, for 37 in
+  all. Each path, key and field comes from Zoho's OpenAPI files. Each
+  vendor list has a projection, and four have a total. The bills have a
+  summary of `balance` by vendor with age buckets. Each module maps to a
+  scope of the 15, so no org connects again. **No op has had a live read.**
 - **API-10c-P is built (task 5396, 2026-12-06).** The projection, the summary
   walk, the due-date and `filter_by` filters of `list_invoices`, and the file
   of the walk (§2.16). The owner limits of task 5428 apply. An answer is at
@@ -975,20 +981,124 @@ holds that decision.
 
 **The op search.** A find with no words lists each op of the template, so
 `MAX_FIND` in `routes/api_connections.py` is 60. That is above the op count
-of each template and above `MAX_ORG_OPS` (50). The vendor side (task 5391)
-adds near 14 ops to the 23.
+of each template and above `MAX_ORG_OPS` (50). The vendor reads of
+§2.10b (task 5391) add 14 ops to the 23, for 37. A find of the 37 ops is
+near 6 KiB.
 
 **The slices.**
 
 | Slice | What | State |
 |---|---|---|
 | API-10c-2 (task 5219) | The sales reads above, the filters, the totals, the projections, the pages, the two summaries and `MAX_FIND` | Built dark behind `API_CONNECTIONS_ORGS`. No op has had a live read |
-| Task 5391 | API-10c-3: the vendor side (expenses, recurring expenses, purchase orders, bills, recurring bills, vendor credits, vendor payments) | Not built |
+| API-10c-3 (task 5391) | The vendor reads of §2.10b: expenses, recurring expenses, purchase orders, bills, recurring bills, vendor credits and vendor payments | Built dark behind `API_CONNECTIONS_ORGS`. No op has had a live read |
 | Task 5392 | API-10c-4: the ledger and settings reads, and the decision on the delivery challan scope | Not built |
 
 A name with a space needs a change of the closed grammar. No slice holds
 that change yet. The choices of §2.16 give the debit note list and a
 `filter_by` with a dot.
+
+#### 2.10b The vendor reads (API-10c-3, task 5391, built dark)
+
+**The source.** Each path, query key, list key, amount field and scope comes
+from the same OpenAPI files as §2.10a (`openapi-all.zip`, read on
+2026-12-06). The same script made the 14 new rows of
+`tests/unit/fixtures/zoho_books_oas_sales.json`. It also gave each of the 22
+older rows back with no change. The two fences of §2.10a hold the new ops
+too.
+
+**The operations.** Each op is a class A GET. The template has 37 ops.
+
+| Op | Path under `/books/v3` | Scope | Page | Projection | Total | Summary |
+|---|---|---|---|---|---|---|
+| `list_expenses` | `/expenses` | expenses | 200 | 16 fields | `total`, `currency_code` | none |
+| `get_expense` | `/expenses/{expense_id}` | expenses | | full record | | |
+| `list_recurring_expenses` | `/recurringexpenses` | expenses | 200 | 16 fields | none: the amount of one cycle | none |
+| `get_recurring_expense` | `/recurringexpenses/{recurring_expense_id}` | expenses | | full record | | |
+| `list_purchase_orders` | `/purchaseorders` | purchaseorders | 200 | 12 fields | `total`, `currency_code` | none |
+| `get_purchase_order` | `/purchaseorders/{purchaseorder_id}` | purchaseorders | | full record | | |
+| `list_bills` | `/bills` | bills | 200 | 13 fields | `total`, `currency_code` | `balance` or `total`, by vendor, branch or location, with age buckets |
+| `get_bill` | `/bills/{bill_id}` | bills | | full record | | |
+| `list_recurring_bills` | `/recurringbills` | bills | 130 | 11 fields | none: the list item has no amount | none |
+| `get_recurring_bill` | `/recurring_bills/{recurring_bill_id}` | bills | | full record | | |
+| `list_vendor_credits` | `/vendorcredits` | debitnotes | 200 | 12 fields | `total`, `currency_code` | `balance` or `total`, by vendor, branch or location, no age buckets |
+| `get_vendor_credit` | `/vendorcredits/{vendor_credit_id}` | debitnotes | | full record | | |
+| `list_vendor_payments` | `/vendorpayments` | vendorpayments | 200 | 15 fields | none: the list item has no currency | none |
+| `get_vendor_payment` | `/vendorpayments/{payment_id}` | vendorpayments | | full record | | |
+
+**The scopes.** Each scope is one of the 15 of `connect.ZOHO_BOOKS_SCOPES`.
+`connect.ZOHO_BOOKS_SCOPE_OF_MODULE` maps each new module to the scope that
+its OpenAPI file names. Zoho names the scope of a vendor credit
+`ZohoBooks.debitnotes.READ`. The recurring expenses take the expenses scope,
+and the recurring bills take the bills scope. No file names a scope outside
+the 15.
+
+So `connect.scoped` stays true, and a row of the 15-scope consent runs each
+new op with no reconnect.
+
+**The projection.** Each vendor list keeps the ids, the number, the vendor,
+the dates and the status of each row. It also keeps the money fields,
+`currency_code` and the branch or location. It drops the addresses, the
+custom fields, the line items, the notes, the terms and the tags. A field
+that a row does not hold reads null.
+
+The expense row of the file names the customer that an expense bills, and
+no vendor. The expense list takes `vendor_id` and `vendor_name` as filters,
+so its projection keeps both.
+
+**The pages.** Each vendor list reads 200 rows a page, with one exception.
+The row of a recurring bill holds its `line_items` and near 50 more fields.
+A large one is near 23 KiB raw, so 200 of them pass the raw cap of 4 MiB.
+130 are near 3 MiB, the largest round page that keeps a quarter of the raw
+cap free. The fence of §2.10a holds both rules.
+
+**The totals.** Four lists have a total: the expenses, the purchase orders,
+the bills and the vendor credits. Each row has `total` and `currency_code`.
+Three lists have none:
+
+- `list_vendor_payments`. Its row has `amount` and no currency field, as on
+  the customer payments.
+- `list_recurring_bills`. Its row has no amount.
+- `list_recurring_expenses`. Its row has `total`, but that is the amount of
+  one cycle, and `recurrence_frequency` changes from row to row. A sum would
+  add a weekly amount to a yearly amount.
+
+**The summaries.**
+
+- `list_bills` adds `balance`, the part that is not paid yet, by vendor,
+  branch or location. The age buckets come from `due_date`, as of the UTC
+  date of the walk (§2.16 rule 14). So the chat can answer "the unpaid bills
+  over 30 days, by vendor": `status=unpaid` and a summary of `balance` by
+  vendor. The answer gives the buckets `31_60`, `61_90` and `over_90`.
+- `list_vendor_credits` adds `balance`, the credit that is not used yet. A
+  vendor credit has no due date, so it has no age buckets.
+- The expenses, the purchase orders and the recurring lists have no
+  summary. An expense and an order hold no open balance. The vendor
+  payments have no currency field.
+
+**The filters.** The rules of §2.10a apply. Each list takes the status, the
+vendor id, the dates and the name and number keys that its file documents.
+A name takes one word. `organization_id` stays a context key.
+
+- `status` takes the words with no dot, such as `overdue` and `unpaid` on
+  the bills. So no vendor list needs a `filter_by`. Each `filter_by` value
+  of these files holds a dot, such as `Status.Open` or `PaymentMode.Cash`,
+  and the builder refuses the key.
+- The expense status `non-billable` holds a dash. Its shape takes a dash,
+  and the closed grammar still refuses a dot and a space.
+- `vendor-credits.yml` names no vendor filter. The chat finds a vendor with
+  `search_text`.
+- `recurring-bills.yml` documents many body fields as query keys. The op
+  takes only the status, the vendor, the profile name and the dates.
+
+**Before the first live read.** Each list key of the seven files is an
+array, so no vendor list has the risk of `list_credit_notes`. One path
+needs the first live read:
+
+- `recurring-bills.yml` reads one profile on
+  `/recurring_bills/{recurring_bill_id}`, with an underscore. The list and
+  the update use `/recurringbills`. `get_recurring_bill` takes the path of
+  the file. If Zoho answers 404 there, a later slice moves the op to
+  `/recurringbills/{recurring_bill_id}`.
 
 ### 2.11 The connect flow (API-2)
 
@@ -2132,7 +2242,7 @@ call door and its egress steps. metorite-78 decided both on 2026-11-29
 |---|---|---|---|
 | API-10a (task 4274) | The Zoho Books template gains the class A read op `list_contacts`, with a closed query shape and pages. The new op changes `connect.ops_hash`. So each connected org answers "operations changed" until an admin approves again (`routes/api_connections.py` `_resolve`). The console names that step. Fences: `test_api_templates.py` (extended), `test_api_connect_zoho_books.py` (the re-approval case) | HIGH (egress) | **BUILT dark (task 4274).** The query takes `page` and `per_page` only, and a page holds at most 19 contacts, so a page with custom fields fits the answer cap. The status route sends `operations_changed`. API-10a-ui (task 4278) shows it in the console. No live call ran with a real credential |
 | API-10b (task 4275) | A background org read with no member, for the graph sweep. Steps 6 to 9 of the route (the guard, the host check, the secret forms and the scrub) move into one shared function. The route and the new `org_read` entry both call it, so no second egress seam exists. `org_read` takes a tenant session, a connection name and a class A op. It refuses each class B or C op. It spends from its own capped share of the daily budget, and it logs one line with no credential. The grant mark of the connection still decides who sees a result: the graph hides a node from a member without the grant (KG-20). Fences: `test_api_call_egress.py`, `test_api_no_env_credentials.py`, `test_api_connections_r8.py` (extended: no read across orgs, no write, no spend past the share) | HIGH (egress, identity) | **BUILT dark (task 4275).** `connections/api_egress.py` holds steps 5 to 9 and the daily counter. The route and `org_read` call it. The session tenant must equal the org argument. The share is a quarter of the daily budget, so the members keep three quarters. The share counts before the connection budget. KG-20 (task 4175) is the first and only caller: `kb_entities/graph_connections.py`. `test_nothing_calls_org_read_yet` names it and refuses each other caller. No live call ran with a real credential |
-| API-10c (task 5219) | Every Zoho Books read. Slice 1 is the rule: `connect.ops_approved` is the one approval of the five sites (D-API-10, §2.2). A new class A op of a scoped template asks nothing, and a change of a write asks again. A row whose stored scopes lack the scope of an op reads `needs_reconnect`, and only that op refuses. Slice 2 adds a list op and a get op for each documented read module. **Done when (slice 1):** the five sites call `ops_approved`, and a row of the first consent runs `list_invoices` and refuses `list_contacts` with `needs_reconnect`. Fences: `test_api_ops_approval.py`, `test_api_connections_r8.py` | HIGH (egress, consent) | **Slice 1 BUILT dark (task 5219).** **Slice 2 (API-10c-2) BUILT dark (task 5219, 2026-12-06):** the sales reads, filters and totals of §2.10a. No op has had a live read. The owner runs one 15-scope consent before slice 2 ships (D-API-10) |
+| API-10c (task 5219) | Every Zoho Books read. Slice 1 is the rule: `connect.ops_approved` is the one approval of the five sites (D-API-10, §2.2). A new class A op of a scoped template asks nothing, and a change of a write asks again. A row whose stored scopes lack the scope of an op reads `needs_reconnect`, and only that op refuses. Slice 2 adds a list op and a get op for each documented read module. **Done when (slice 1):** the five sites call `ops_approved`, and a row of the first consent runs `list_invoices` and refuses `list_contacts` with `needs_reconnect`. Fences: `test_api_ops_approval.py`, `test_api_connections_r8.py` | HIGH (egress, consent) | **Slice 1 BUILT dark (task 5219).** **Slice 2 (API-10c-2) BUILT dark (task 5219, 2026-12-06):** the sales reads, filters and totals of §2.10a. **Slice 3 (API-10c-3) BUILT dark (task 5391, 2026-12-06):** the vendor reads, filters, totals and the bill summary of §2.10b. No op has had a live read. The owner runs one 15-scope consent before slice 2 ships (D-API-10) |
 | API-10c-S (task 5435) | A `spawn_subagents` job may name an API tool. The chat run adds the API tools that attached to `run_tools`, so `parse_jobs` lets a job name them. The worker run asks the one gate of the API tools again (`_tool_injection._api_run_gate`): the parent's org, the parent's verified member and the check folded on the parent's chat. The worker gets only the API tools that its job names. A class B or C op stays refused at the call, because the read route reads the class from the template then. The member limiter and the daily budget count a spawned read as the member's call. The tool registry marks the three tools read-only. **Done when:** in the Total Tools chat, a spawn job that names `api_read` runs and returns rows or a total. Fences: `test_spawn_api_tools.py`, `test_spawn_api_tools_r8.py` | HIGH (identity, egress) | **BUILT dark (task 5435).** No new flag: the flags of the API tools and `SPAWN_SUBAGENTS_ORGS` gate it. No spawn has made a live read |
 
 The first live call with a real credential stays an owner act (§4).
@@ -2237,6 +2347,7 @@ The R8 files must show no skip.
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
 | API-10c-2: each sales op of Zoho Books has the path, the scope and the documented query keys of its OpenAPI row. Each money list op marks the list key, the amount and the currency of its row. A filter takes one word, and the total gives one sum for each currency (§2.10a) | `tests/unit/test_api_zoho_books_oas.py` (new), `tests/unit/fixtures/zoho_books_oas_sales.json` |
 | API-10c-2: each list op of Zoho Books has a projection or a named reason. Each kept field is in the OAS row or named. Each summary adds money fields of its OAS row. A walk follows `has_more_page`, and an empty page with more pages stops it. A page of large rows fits the raw cap and a quarter of the answer cap. A find with no words lists each op. Each op maps to one of the 15 read scopes, and an org of the old consent needs no reconnect (§2.10a) | `tests/unit/test_api_zoho_books_projection.py` (new) |
+| API-10c-3: each vendor op has the path, the scope and the documented query keys of its OpenAPI row. Each vendor list has a projection that keeps the vendor. The recurring bill page is set by the raw cap. The unpaid bills fall in age buckets by vendor as of the UTC date. The vendor credits add `balance` by vendor. Each new module maps to a scope of the 15 (§2.10b) | `tests/unit/test_api_zoho_books_oas.py`, `tests/unit/test_api_zoho_books_projection.py`, `tests/unit/test_api_connect_zoho_books.py` |
 | API-10c-P: the projection fits 200 large rows in the cap and drops each key that it does not name. A get op keeps the full record. The walk adds `balance` by age bucket over 3 pages. It stops at its row, byte, time and budget bounds with `partial`. A row with no date or a bad date is in a visible bucket. The filter keys reach Zoho, and the builder refuses an unknown key or word. The page takes 200 and refuses 201. The file has one total line for each currency (§2.16) | `tests/unit/test_api_projection.py` (new), `test_api_call_limits.py` |
 | API-10c-P: only `crm_sources/salesforce/`, `connections/api_discovery.py` and `connections/api_egress.py` pass a cap to the guard | `tests/unit/test_outbound_guard_cap.py` |
 
