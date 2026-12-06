@@ -172,6 +172,27 @@ def test_a_parent_key_that_repeats_refutes_the_join() -> None:
     assert [i["verdict"] for i in items] == ["confirmed"]
 
 
+def test_an_unknown_record_count_gives_a_question_and_no_refute() -> None:
+    """``regions`` holds no ``id``, and two reads give its 6 records in two
+    forms, so ``n`` is 12, ``p`` is 6 and ``sample`` is 0 (task 4573). The
+    pair is a question with no figure, never a refute. Mutation: drop the
+    ``sample == 0`` branch of ``_join_item``, and rule 1 refutes the pair,
+    so this fails."""
+    codes = ["r1", "r2", "r3", "r4", "r5", "r6"]
+    shape = profiler._Shape()
+    shape.add("invoices", {"content": [{"type": "json",
+                                        "data": _col("region_code", codes)}]})
+    regions = [{"code": c, "name": f"Region {_letters(i)}"} for i, c in enumerate(codes)]
+    shape.add("regions", {"content": [{"type": "json", "data": regions}]})
+    shape.add("regions", {"content": [{"type": "json", "data": [
+        {**r, "label": r["name"]} for r in regions]}]})
+    ent = shape.entities["regions"]
+    assert ent.sample == 0 and ent.keyed_count["code"] == 12 and len(ent.keyed["code"]) == 6
+    items = shape.body()["code"].get("joins", [])
+    assert [_only(items, ("invoices", "region_code", "regions", "code"))] == [
+        {"verdict": "question"}]
+
+
 def test_no_match_of_one_kind_is_a_question() -> None:
     """Ten child values of the same word, and none in the parent sample,
     give a ``question`` with ``matched`` 0.0 and ``checked`` 10. Mutation:
@@ -403,6 +424,59 @@ def test_the_run_key_is_new_each_run_and_forgotten() -> None:
         assert ent.run_key is None and not ent.keyed and not ent.keyed_count
 
 
+def _forgotten(shape: profiler._Shape) -> bool:
+    return shape.run_key is None and all(
+        ent.run_key is None and not ent.keyed and not ent.keyed_count
+        for ent in shape.entities.values())
+
+
+@pytest.mark.parametrize("error", [RuntimeError("read broke"), asyncio.CancelledError()])
+def test_a_read_that_raises_still_forgets_the_hashes(pw, monkeypatch, error) -> None:  # noqa: F811
+    """The second read raises after the first read kept key hashes. After
+    ``_run`` raises, the run key is None and each key set is empty.
+    Mutation: drop the outer ``finally: reads.shape.forget()`` of ``_run``,
+    and the hashes of ``customers`` stay, so this fails."""
+    shapes: list[profiler._Shape] = []
+
+    class _Kept(profiler._Shape):
+        def __init__(self) -> None:
+            super().__init__()
+            shapes.append(self)
+
+    monkeypatch.setattr(profiler, "_Shape", _Kept)
+    reads = _fixture()
+    _world(pw, {"customers": reads["customers"], "invoices": reads["invoices"]})
+    real = profiler.mcp_tools.OrgReadRun.call
+
+    async def _call(self, tool: str, args: dict[str, Any], **kw: Any) -> Any:
+        if tool == "invoices":
+            raise error
+        return await real(self, tool, args, **kw)
+
+    monkeypatch.setattr(profiler.mcp_tools.OrgReadRun, "call", _call)
+    with pytest.raises(type(error)):
+        _run(pw)
+    [shape] = shapes
+    assert "customers" in shape.entities and _forgotten(shape)
+
+
+def test_an_error_in_the_joins_still_forgets_the_hashes(monkeypatch) -> None:
+    """``_joins`` raises inside ``_Shape.body``. The run key is None and each
+    key set is empty after the error. Mutation: call ``self.forget()`` after
+    ``self._joins()`` with no ``finally`` in ``_Shape.body``, and the sets
+    stay, so this fails."""
+    shape = _shape(**_fixture())
+    assert shape.entities["customers"].keyed
+
+    def _broken(self: profiler._Shape) -> list[dict[str, Any]]:
+        raise RuntimeError("joins broke")
+
+    monkeypatch.setattr(profiler._Shape, "_joins", _broken)
+    with pytest.raises(RuntimeError):
+        shape.body()
+    assert _forgotten(shape)
+
+
 def test_a_join_makes_no_new_read(pw, monkeypatch) -> None:  # noqa: F811
     """The fake caller counts the same calls with and without the joins.
     Each argument of each call is an entity key. Mutation: add a keyed
@@ -469,10 +543,12 @@ def test_model_joins_gives_no_question() -> None:
     assert model_joins(None) == []
 
 
-def test_a_drop_of_the_figures_drops_the_joins(pw, monkeypatch) -> None:  # noqa: F811
+def test_a_drop_of_the_figures_drops_the_joins(pw, monkeypatch, logs) -> None:  # noqa: F811
     """``_without_figures`` removes ``code.joins``, and ``Profile.joins`` is
-    0. Mutation: keep the joins in ``_without_figures``, and ``code.joins``
-    stays, so this fails."""
+    0. No field held a figure, so no ``figures_dropped`` event logs
+    ``fields=0``. Mutation: keep the joins in ``_without_figures``, and
+    ``code.joins`` stays, so this fails. Mutation: drop ``had and`` from the
+    log condition of ``_write``, and the event logs, so this fails."""
     _sized_writer(pw, monkeypatch)
     cap = semantic_model.BODY_BYTES_MAX
     body = _big_code_body(cap - 3000)
@@ -486,6 +562,7 @@ def test_a_drop_of_the_figures_drops_the_joins(pw, monkeypatch) -> None:  # noqa
     out = asyncio.run(profiler._write(ORG, CID, body, "ab" * 32, reads, PAYER))
     assert out.outcome == profiler.SAVED and out.joins == 0
     assert "joins" not in pw.saved[0]["body"]["code"]
+    assert logs.named("connections.profiler.figures_dropped") == []
 
 
 def test_profile_joins_is_zero_with_no_saved_row(pw) -> None:  # noqa: F811

@@ -855,9 +855,12 @@ class _Shape:
                         sample, secret=_names_secret(k)))
                 fields.append(field)
         code: dict[str, Any] = {"entities": entities, "fields": fields}
-        # SEM-19: the joins that the sample tests, then no key hash is left.
-        joins = self._joins()
-        self.forget()
+        # SEM-19: the joins that the sample tests, then no key hash is left,
+        # also when ``_joins`` raises.
+        try:
+            joins = self._joins()
+        finally:
+            self.forget()
         if joins:
             code["joins"] = joins
         return {"v": 1, "code": code, "ai": {}, "admin": {}}
@@ -900,19 +903,27 @@ def _join_item(child: _Entity, c: str, parent: _Entity, p: str, *,
        ``catalogue.JOIN_SHARE`` or more: confirmed.
     5. Each other case, ``m`` of 0 included: a question.
 
+    A side whose record count is unknown (``sample`` 0, task 4573) gives a
+    question with no figure before rule 1, because a record in two forms
+    looks like a repeat.
+
     The item holds the share ``matched`` and the count ``checked`` only,
     never a value or a hash."""
     child_set = child.keyed.get(c, set())
     parent_set = parent.keyed.get(p, set())
     k, distinct = len(child_set), len(parent_set)
     m = len(child_set & parent_set)
+    item: dict[str, Any] = {"kind": KIND_JOIN, "module": child.key, "field": c,
+                            "target": parent.key, "target_field": p}
+    if child.sample == 0 or parent.sample == 0:
+        # The run cannot count the records of a side (task 4573), so a
+        # record in two forms can look like a repeat. No refute rests on it.
+        return {**item, "verdict": _QUESTION}
     if parent.keyed_count.get(p, 0) > distinct:
         return None
     words_c, words_p = child.words(c), parent.words(p)
     if words_c is not None and words_p is not None and not words_c & words_p and m == 0:
         return None
-    item: dict[str, Any] = {"kind": KIND_JOIN, "module": child.key, "field": c,
-                            "target": parent.key, "target_field": p}
     if k < SAMPLE_FLOOR or distinct < SAMPLE_FLOOR:
         return {**item, "verdict": _QUESTION}
     share = m / k
@@ -1076,24 +1087,28 @@ async def _run(run: mcp_tools.OrgReadRun) -> Profile | tuple[dict[str, Any], str
         elif len(required) == 1 and next(iter(required.values())) == "string":
             keyed.append((name, next(iter(required))))
     reads = _Reads(run, start)
+    # SEM-19 (§10.12.3): each exit of the reads and of the body empties the
+    # key hashes and drops the run key: a stop, an empty run, an error and a
+    # cancel.
     try:
-        # The plan, in one fixed order: the reads with no argument by tool
-        # name, then the keyed reads by tool name and key. Each part is cut
-        # to the calls that are left, so the hash of a run does not depend
-        # on where a cap would fall.
-        for name in reads.cut(plain):
-            await reads.one(name, {}, None)
-        found = sorted(reads.shape.keys)
-        for name, arg, key in reads.cut([(n, a, k) for n, a in keyed for k in found]):
-            await reads.one(name, {arg: key}, key)
-    except _Stop as stop:
+        try:
+            # The plan, in one fixed order: the reads with no argument by tool
+            # name, then the keyed reads by tool name and key. Each part is cut
+            # to the calls that are left, so the hash of a run does not depend
+            # on where a cap would fall.
+            for name in reads.cut(plain):
+                await reads.one(name, {}, None)
+            found = sorted(reads.shape.keys)
+            for name, arg, key in reads.cut([(n, a, k) for n, a in keyed for k in found]):
+                await reads.one(name, {arg: key}, key)
+        except _Stop as stop:
+            _log.info("connections.profiler.stopped", cap=stop.cap, calls=reads.calls)
+            return Profile(f"stopped:{stop.cap}", calls=reads.calls, left_out=reads.left_out)
+        if not reads.shape.entities:
+            return Profile(EMPTY, calls=reads.calls, left_out=reads.left_out)
+        body = reads.shape.body()
+    finally:
         reads.shape.forget()
-        _log.info("connections.profiler.stopped", cap=stop.cap, calls=reads.calls)
-        return Profile(f"stopped:{stop.cap}", calls=reads.calls, left_out=reads.left_out)
-    if not reads.shape.entities:
-        reads.shape.forget()
-        return Profile(EMPTY, calls=reads.calls, left_out=reads.left_out)
-    body = reads.shape.body()
     digest = shape_hash({"tools": tools, "entities": reads.shape.reduced()})
     return body, digest, reads
 
@@ -1356,7 +1371,7 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
     except semantic_model.ModelRefused as no:
         return Profile(f"refused:model:{no.code}", **done)
     saved = _figure_count(body)
-    if computed and dropped is not None and _without_figures(body) == body:
+    if computed and had and dropped is not None and _without_figures(body) == body:
         # The event holds a closed cause and one count, never a figure.
         _log.info("connections.profiler.figures_dropped", cause=dropped, fields=had)
     return Profile(SAVED, version=version, figures=saved,
