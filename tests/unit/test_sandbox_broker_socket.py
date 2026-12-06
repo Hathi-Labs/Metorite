@@ -219,6 +219,69 @@ async def test_a_compute_input_over_the_old_12_mib_cap_runs_through_the_socket(
         assert member is not None and member.read() == big["inputs/tr_0123abcd.txt"]
 
 
+async def test_the_client_drops_the_base64_text_and_the_frame_before_the_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 5399 fix round 1: the copies of the input end before the long wait
+    for the reply. Only the caller's input bytes stay for the run."""
+    import gc
+    import weakref
+
+    class _Text(dict):  # a dict subclass takes a weak reference
+        pass
+
+    class _Frame(bytearray):
+        pass
+
+    refs: dict[str, Any] = {}
+    real_encode_files, real_encode_frame = client.encode_files, client.encode_frame
+
+    def encode_files(files: dict[str, bytes]) -> Any:
+        text = _Text(real_encode_files(files))
+        refs["text"] = weakref.ref(text)
+        return text
+
+    def encode_frame(message: dict[str, Any], *, cap: int) -> Any:
+        frame = _Frame(real_encode_frame(message, cap=cap))
+        refs["frame"] = weakref.ref(frame)
+        return frame
+
+    class _Writer:
+        def write(self, data: Any) -> None:
+            refs["sent"] = len(data)
+
+        async def drain(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+        async def wait_closed(self) -> None:
+            return None
+
+    async def open_unix_connection(path: str, limit: int) -> Any:
+        return object(), _Writer()
+
+    alive: dict[str, bool] = {}
+
+    async def read_frame(reader: Any, *, cap: int) -> dict[str, Any]:
+        gc.collect()
+        alive.update(text=refs["text"]() is not None, frame=refs["frame"]() is not None)
+        wire = client.result_to_wire(sb.ComputeResult(0, "", "", False, {}, 1))
+        return {"ok": True, "result": wire}
+
+    monkeypatch.setattr(client, "encode_files", encode_files)
+    monkeypatch.setattr(client, "encode_frame", encode_frame)
+    monkeypatch.setattr(client, "read_frame", read_frame)
+    monkeypatch.setattr(client.asyncio, "open_unix_connection", open_unix_connection)
+    got = await client.run_compute(
+        "/nowhere.sock", org=ORG, member="m@example.com", thread="t-1",
+        files={"main.py": MAIN, "inputs/tr_0123abcd.txt": b"x" * 1024 * 1024}, timeout_s=5,
+    )
+    assert got.exit_code == 0 and refs["sent"] > 1024 * 1024
+    assert alive == {"text": False, "frame": False}
+
+
 async def test_a_status_frame_over_12_mib_is_refused_by_the_size_cap(
     served: BrokerServer,
 ) -> None:

@@ -263,7 +263,8 @@ class TestTheCaps:
         assert cr.MAX_STREAM_CHARS == 32 * 1024
         assert broker.COMPUTE_MAX_INPUT_BYTES == 2 * cr.MAX_INPUT_BYTES
 
-    async def test_64_refs_run_and_the_65th_is_refused(self, box) -> None:
+    async def test_64_refs_run_and_the_65th_is_refused(self, box, monkeypatch) -> None:
+        monkeypatch.setattr(trs, "MAX_OWNER_ENTRIES", 256)  # as task 5429 sets it
         refs = [_put(ROWS) for _ in range(cr.MAX_REFS)]
         assert (await cr.compute_run("pass", refs))["ok"] is True
         assert len(box["calls"][0][0]) == cr.MAX_REFS + 1  # and main.py
@@ -286,10 +287,29 @@ class TestTheCaps:
         assert "over 64 MB" in await cr.compute_run("pass", refs)
         assert box["calls"] == []
 
-    def test_the_tool_text_names_the_caps(self) -> None:
+    def test_the_tool_text_names_the_caps_that_the_spill_store_keeps(self) -> None:
         doc = " ".join((cr.compute_run.__doc__ or "").split())
-        assert f"Up to {cr.MAX_REFS} refs" in doc
-        assert f"at most {cr.MAX_INPUT_BYTES // (1024 * 1024)} MB of text in all" in doc
+        assert "@" not in doc
+        assert f"Up to {min(cr.MAX_REFS, trs.MAX_OWNER_ENTRIES)} refs" in doc
+        assert (f"keeps only its newest {trs.MAX_OWNER_ENTRIES} results and "
+                f"{trs.MAX_OWNER_CHARS:,} characters of them") in doc
+        assert "an older ref is gone" in doc
+        assert f"at most {cr.MAX_INPUT_BYTES // (1024 * 1024)} MB of text" in doc
+
+    async def test_more_refs_than_the_chat_keeps_get_their_own_text(
+            self, box, monkeypatch) -> None:
+        # Task 5399 review: the spill store keeps 32 results of a chat until
+        # task 5429. A 33rd ref is gone for good, so the text never says
+        # "call the tool again", which would make the model loop.
+        read: list[str] = []
+        monkeypatch.setattr(trs, "peek_entry", lambda ref: read.append(ref))
+        kept = trs.MAX_OWNER_ENTRIES
+        assert kept < cr.MAX_REFS
+        refs = [f"tr_{i:08x}" for i in range(kept + 1)]
+        out = await cr.compute_run("pass", refs)
+        assert out.startswith(f"compute_run: at most {kept} inputs. This chat keeps only")
+        assert out != cr.NOT_FOUND and "again" not in out
+        assert read == [] and box["calls"] == [] and box["redis"].n == {}
 
     @pytest.mark.parametrize(("given", "sent"), [(0, 1), (-5, 1), (500, 60), (45, 45), ("x", 30)])
     async def test_the_timeout_is_clamped_to_1_to_60(self, box, given, sent) -> None:
@@ -363,9 +383,93 @@ class TestTheOutput:
         box["result"] = _Result(exit_code=None, timed_out=True)
         out = await cr.compute_run("pass", [])
         assert out["ok"] is False and out["timed_out"] is True
+        assert cr.STOPPED not in out["stderr"]
+
+    async def test_a_run_stopped_with_no_exit_code_says_so_in_the_frame(self, box) -> None:
+        # Task 5399: a kill at the memory limit gives rc 137, and the broker
+        # gives exit_code None with no timeout. The slot stays spent.
+        box["result"] = _Result(exit_code=None, timed_out=False, stdout="", stderr="")
+        out = await cr.compute_run("pass", [])
+        assert out["ok"] is False and out["exit_code"] is None and out["timed_out"] is False
+        assert cr.STOPPED in out["stderr"] and "1 GB" in cr.STOPPED
+        assert out["stderr"].startswith("<<<COMPUTE STDERR")  # inside the frame, as data
+        assert sum(box["redis"].n.values()) == 2  # the org slot and the member slot
+
+    async def test_a_normal_exit_gets_no_stopped_note(self, box) -> None:
+        box["result"] = _Result(exit_code=1, stderr="Traceback")
+        out = await cr.compute_run("pass", [])
+        assert cr.STOPPED not in out["stderr"]
 
 
 # ── the daily cap ────────────────────────────────────────────────────────────
+
+class TestTheGate:
+    """Task 5399: one gate of ``compute_max_total`` places for the gateway."""
+
+    @staticmethod
+    def _hold(box, monkeypatch) -> dict[str, Any]:
+        import asyncio
+
+        seen: dict[str, Any] = {"now": 0, "most": 0, "order": [], "go": asyncio.Event()}
+        real_build = cr._build_files
+
+        def _build(code, held):
+            seen["order"].append("build")
+            return real_build(code, held)
+
+        async def _run(files, *, timeout_s):
+            seen["now"] += 1
+            seen["most"] = max(seen["most"], seen["now"])
+            seen["order"].append("run")
+            await seen["go"].wait()
+            seen["now"] -= 1
+            seen["order"].append("end")
+            return _Result()
+
+        monkeypatch.setattr(cr, "_build_files", _build)
+        monkeypatch.setattr(broker, "run_compute", _run, raising=False)
+        monkeypatch.setattr(cr, "_gate_size", lambda: 1)
+        return seen
+
+    async def test_one_place_lets_one_call_build_and_run_at_a_time(
+            self, box, monkeypatch) -> None:
+        import asyncio
+
+        seen = self._hold(box, monkeypatch)
+        ref = box["keep"](ROWS)
+        calls = [asyncio.create_task(cr.compute_run("pass", [ref])) for _ in range(3)]
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert seen["order"] == ["build", "run"]  # the waiters built nothing
+        seen["go"].set()
+        outs = await asyncio.gather(*calls)
+        assert all(o["ok"] is True for o in outs)
+        assert seen["most"] == 1
+        assert seen["order"] == ["build", "run", "end"] * 3
+
+    async def test_a_waiter_past_the_deadline_is_refused_and_gives_its_slot_back(
+            self, box, monkeypatch) -> None:
+        import asyncio
+
+        seen = self._hold(box, monkeypatch)
+        monkeypatch.setattr(cr, "GATE_WAIT_S", 0.05)
+        first = asyncio.create_task(cr.compute_run("pass", []))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert await cr.compute_run("pass", []) == cr.GATE_BUSY
+        assert sorted(box["redis"].n.values()) == [1, 1]  # only the first run counts
+        seen["go"].set()
+        assert (await first)["ok"] is True
+        assert seen["order"] == ["build", "run", "end"]
+
+    def test_the_gate_size_is_compute_max_total(self, monkeypatch) -> None:
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "compute_max_total", 3)
+        assert cr._gate_size() == 3
+        monkeypatch.setattr(get_settings(), "compute_max_total", 0)
+        assert cr._gate_size() == 1
+
 
 class TestTheDailyCap:
     async def test_a_member_stops_at_300_and_the_refusal_gives_the_slot_back(self, box) -> None:

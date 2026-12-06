@@ -33,6 +33,12 @@ Rules that bind:
 7. **Meter (SBX-7b).** Each call is one ``metered_step``: the Console admits
    it before ``run_compute`` and records it after. A meter refusal gives the
    cap slot back and answers the fixed text of the meter.
+8. **Gate (task 5399).** One ``asyncio.Semaphore`` of ``compute_max_total``
+   places bounds the input copies of the gateway, on both paths of
+   ``run_compute``. A call copies its inputs only inside the gate. A wait
+   past ``GATE_WAIT_S`` gives the daily slot back and answers ``GATE_BUSY``.
+9. **Refs.** A call takes at most ``min(MAX_REFS, MAX_OWNER_ENTRIES)`` refs,
+   because the spill store keeps only the newest results of a chat.
 
 Fence: ``tests/unit/test_compute_run.py`` (SBX-F25).
 """
@@ -41,10 +47,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import weakref
 from typing import Any
 
 from acb_common import get_logger
 
+from acb_skills import tool_result_spill as _spill
 from acb_skills.tool_result_spill import TTL_S as _SPILL_TTL_S
 
 _log = get_logger("acb_skills.compute_run")
@@ -74,6 +82,10 @@ DEFAULT_TIMEOUT_S = 30
 COMPUTE_LEASE_SLACK_S = 30
 #: Each of stdout and stderr, in characters of text, before the cut.
 MAX_STREAM_CHARS = 32 * 1024
+#: Task 5399: the longest wait for a place in the gateway gate. A call that
+#: waits longer gives its daily slot back and runs nothing.
+GATE_WAIT_S = 30.0
+
 
 def _lifetime(seconds: int) -> str:
     """The life of a stored result in words, from ``tool_result_spill.TTL_S``."""
@@ -96,6 +108,16 @@ PARTIAL = (
 )
 CAP_UNKNOWN = "compute_run: the daily count is not available now, so nothing ran. Try again later."
 CAP_REACHED = "compute_run: the daily limit of runs is reached. Try again tomorrow."
+GATE_BUSY = (
+    "compute_run: other runs hold the sandbox now, so nothing ran. Try again in a minute."
+)
+#: Task 5399: the fixed note when the run ended with no exit code and no
+#: timeout. The kernel stops a run at the memory limit of its container.
+STOPPED = (
+    "[compute_run: the run was stopped before it ended, probably because it "
+    "used more than the 1 GB memory limit of its container. Read less data, "
+    "or fewer columns. This run counts against the daily limit.]"
+)
 
 _REF = re.compile(r"^tr_[0-9a-f]{8}$")
 _FILE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -116,6 +138,80 @@ def compute_enabled_for(org: str | None) -> bool:
         return bool(reader is not None and reader(org))
     except Exception:
         return False
+
+
+def _ref_bound() -> int:
+    """The most refs of one call: :data:`MAX_REFS`, or fewer when the spill
+    store keeps fewer results for one chat (``MAX_OWNER_ENTRIES``)."""
+    return min(MAX_REFS, int(_spill.MAX_OWNER_ENTRIES))
+
+
+def _too_many(bound: int) -> str:
+    """The refusal for more refs than :func:`_ref_bound`. It never says to
+    call the tool again, because an older ref is gone for good."""
+    if bound < MAX_REFS:
+        return (
+            f"compute_run: at most {bound} inputs. This chat keeps only its newest "
+            f"{bound} results, so an older ref is gone. Pass at most {bound} refs "
+            "of the newest results.")
+    return f"compute_run: at most {bound} inputs."
+
+
+#: Task 5399: one gate for each event loop of this process, of the size
+#: ``compute_max_total``. Both paths of ``sandbox_broker.run_compute`` (in
+#: process and the broker socket) pass through ``compute_run``, so this one
+#: gate bounds the input copies of the gateway for both.
+_GATES: weakref.WeakKeyDictionary[Any, tuple[int, asyncio.Semaphore]] = (
+    weakref.WeakKeyDictionary())
+
+
+def _gate_size() -> int:
+    try:
+        from acb_common import get_settings
+
+        return max(1, int(getattr(get_settings(), "compute_max_total", 1)))
+    except Exception:
+        return 1
+
+
+def _gate() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    size = _gate_size()
+    held = _GATES.get(loop)
+    if held is None or held[0] != size:
+        held = (size, asyncio.Semaphore(size))
+        _GATES[loop] = held
+    return held[1]
+
+
+def _utf8_len(text: str) -> int:
+    """The UTF-8 bytes of *text*. An ASCII text makes no copy."""
+    return len(text) if text.isascii() else len(text.encode("utf-8"))
+
+
+def _build_files(code: str, held: list[tuple[str, Any]]) -> dict[str, bytes]:
+    """The input files of one run. Only a call inside the gate builds them."""
+    files: dict[str, bytes] = {"main.py": code.encode("utf-8")}
+    for ref, entry in held:
+        files[f"inputs/{ref}.txt"] = entry.text.encode("utf-8")
+    return files
+
+
+async def _gated_run(org: str, member: str, code: str, held: list[tuple[str, Any]],
+                     timeout: int) -> Any:
+    """:func:`_run_or_refusal` inside the gate. The input copies are made only
+    inside it, so a call that waits holds no copy. A wait past
+    :data:`GATE_WAIT_S` gives the daily slot back and runs nothing."""
+    gate = _gate()
+    try:
+        await asyncio.wait_for(gate.acquire(), GATE_WAIT_S)
+    except TimeoutError:
+        await _give_back(org, member)
+        return _refused("gate_busy", GATE_BUSY)
+    try:
+        return await _run_or_refusal(org, member, _build_files(code, held), timeout)
+    finally:
+        gate.release()
 
 
 def _refused(reason: str, text: str) -> str:
@@ -289,8 +385,9 @@ async def compute_run(
 
     Args:
         code: The Python source, at most 20 KB. It runs as main.py.
-        inputs: Up to 64 refs, such as tr_3f9c0a1b, with at most 64 MB of
-            text in all.
+        inputs: Up to @REFS@ refs, such as tr_3f9c0a1b. This chat keeps
+            only its newest @KEPT@ results and @CHARS@ characters of them, so
+            an older ref is gone. The inputs hold at most @MB@ MB of text.
         timeout_s: 1 to 60 seconds. The default is 30.
 
     Returns {"ok", "exit_code", "stdout", "stderr", "files": [{name, size}]}.
@@ -312,14 +409,15 @@ async def compute_run(
     if len(code.encode("utf-8")) > MAX_CODE_BYTES:
         return _refused("code_size", f"compute_run: code is over {MAX_CODE_BYTES // 1024} KB.")
     refs = list(dict.fromkeys(str(r or "").strip() for r in (inputs or [])))
-    if len(refs) > MAX_REFS:
-        return _refused("too_many_inputs", f"compute_run: at most {MAX_REFS} inputs.")
+    bound = _ref_bound()
+    if len(refs) > bound:
+        return _refused("too_many_inputs", _too_many(bound))
     try:
         timeout = max(MIN_TIMEOUT_S, min(MAX_TIMEOUT_S, int(timeout_s)))
     except (TypeError, ValueError):
         timeout = DEFAULT_TIMEOUT_S
 
-    files: dict[str, bytes] = {"main.py": code.encode("utf-8")}
+    held: list[tuple[str, Any]] = []
     untrusted = False
     in_bytes = 0
     for ref in refs:
@@ -331,13 +429,12 @@ async def compute_run(
             return _refused("not_found", NOT_FOUND)
         if entry.total != len(entry.text):
             return _refused("partial", PARTIAL)
-        raw = entry.text.encode("utf-8")
-        in_bytes += len(raw)
+        in_bytes += _utf8_len(entry.text)
         if in_bytes > MAX_INPUT_BYTES:
             return _refused(
                 "input_size",
                 f"compute_run: the inputs are over {MAX_INPUT_BYTES // (1024 * 1024)} MB.")
-        files[f"inputs/{ref}.txt"] = raw
+        held.append((ref, entry))  # the entry, not a copy of its text
         untrusted = untrusted or entry.untrusted
 
     member = owner[1].lower()
@@ -349,12 +446,14 @@ async def compute_run(
         "compute_run.started", org=org,
         thread_hash=hashlib.blake2b(owner[2].encode("utf-8"), digest_size=6).hexdigest(),
         n_inputs=len(refs), in_bytes=in_bytes)
-    result = await _run_or_refusal(org, member, files, timeout)
+    result = await _gated_run(org, member, code, held, timeout)
     if isinstance(result, str):
         return result
 
     out, out_cut = _cut(str(result.stdout or ""))
     err, err_cut = _cut(str(result.stderr or ""))
+    if result.exit_code is None and not result.timed_out:
+        err = f"{err}\n{STOPPED}" if err else STOPPED
     if untrusted:  # hold the chat first, then show the output
         await mark_untrusted_answer()
     saved = await _save_files(dict(result.files or {}))
@@ -381,11 +480,20 @@ def _risk() -> dict[str, bool]:
     return TOOL_ANNOTATIONS["compute_run"]
 
 
+#: The tool text names the bounds of the spill store, which can be lower
+#: than MAX_REFS until task 5429 raises them.
+compute_run.__doc__ = (
+    (compute_run.__doc__ or "")
+    .replace("@REFS@", str(_ref_bound()))
+    .replace("@KEPT@", str(_spill.MAX_OWNER_ENTRIES))
+    .replace("@CHARS@", f"{_spill.MAX_OWNER_CHARS:,}")
+    .replace("@MB@", str(MAX_INPUT_BYTES // (1024 * 1024))))
 compute_run.__tool_risk__ = _risk()  # type: ignore[attr-defined]
 
 TOOLS = (compute_run,)
 
 __all__ = [
-    "CAP_NAMESPACE", "DAILY_MEMBER_CAP", "DAILY_ORG_CAP", "NOT_FOUND", "TOOLS",
+    "CAP_NAMESPACE", "DAILY_MEMBER_CAP", "DAILY_ORG_CAP", "GATE_BUSY", "NOT_FOUND",
+    "STOPPED", "TOOLS",
     "compute_enabled_for", "compute_run",
 ]

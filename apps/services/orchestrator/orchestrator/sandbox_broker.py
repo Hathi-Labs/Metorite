@@ -374,6 +374,14 @@ _RUN_TIMEOUT_SECONDS = 60.0
 #: that timed out. The daemon can make it after the CLI died.
 _LATE_START_WINDOW_SECONDS = 600.0
 _SMALL_TIMEOUT_SECONDS = 30.0
+#: Task 5399: the age at which the reaper takes a compute container for a
+#: crashed run. A run that works holds it at most for the put of the inputs
+#: (``_SMALL_TIMEOUT_SECONDS``), the script and its grace, and the collect
+#: of ``out/`` (``_SMALL_TIMEOUT_SECONDS``). One more grace covers the end.
+COMPUTE_STALE_AFTER_S = (
+    _SMALL_TIMEOUT_SECONDS + COMPUTE_MAX_TIMEOUT_S + _HOST_GRACE_SECONDS
+    + _SMALL_TIMEOUT_SECONDS + _HOST_GRACE_SECONDS
+)
 #: Task 4003: a container of ``docker run --rm`` that stopped is in removal
 #: by the daemon, so an ``rm -f`` answers "already in progress". The broker
 #: polls for at most that much time on its clock, in steps of
@@ -6230,8 +6238,7 @@ class SandboxBroker:
                 h for h in self._compute_live.values()
                 if not h.starting and (
                     not compute_enabled(h.org)
-                    or now - h.started_at
-                    > COMPUTE_MAX_TIMEOUT_S + 2 * _HOST_GRACE_SECONDS + _SMALL_TIMEOUT_SECONDS
+                    or now - h.started_at > COMPUTE_STALE_AFTER_S
                 )
             ]
             for victim in stale:

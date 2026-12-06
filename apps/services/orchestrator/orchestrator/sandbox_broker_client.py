@@ -354,15 +354,30 @@ async def call(
     """
     if not path:
         raise SandboxUnavailable(NOT_ANSWERING)
+    return await _exchange(path, [_encode_request(request, cap)], wait_s=wait_s)
+
+
+def _encode_request(request: dict[str, Any], cap: int) -> bytes:
     try:
-        frame = encode_frame(request, cap=cap)
+        return encode_frame(request, cap=cap)
     except FrameError:
         raise SandboxRefused("The request is too large for the sandbox broker.") from None
+
+
+async def _exchange(path: str, held: list[bytes], *, wait_s: float) -> Any:
+    """Send the one frame in *held*, and give back the ``result`` of the reply.
+
+    Task 5399: *held* is a list so that the send can drop the frame. After the
+    drain no name holds it, and a compute frame (up to about 172 MiB) is
+    freed before the long wait for the reply.
+    """
+    if not path:
+        raise SandboxUnavailable(NOT_ANSWERING)
     writer: asyncio.StreamWriter | None = None
     try:
         async with asyncio.timeout(wait_s):
             reader, writer = await asyncio.open_unix_connection(path, limit=2**16)
-            writer.write(frame)
+            writer.write(held.pop())
             await writer.drain()
             reply = await read_frame(reader, cap=REPLY_MAX_BYTES)
     except FrameError:
@@ -402,14 +417,20 @@ async def run_compute(
         seconds = int(timeout_s)
     except (TypeError, ValueError):
         seconds = COMPUTE_MAX_TIMEOUT_S  # as the in-process path reads it
+    if not path:
+        raise SandboxUnavailable(NOT_ANSWERING)
     if any(not isinstance(data, bytes) for data in files.values()):
         raise SandboxRefused("A compute input must be bytes.")
     request = {
         "verb": VERB_COMPUTE_RUN, "org": org, "member": member, "thread": thread,
         "files": encode_files(files), "timeout_s": seconds,
     }
+    held = [_encode_request(request, COMPUTE_REQUEST_MAX_BYTES)]
+    # Task 5399: the base64 text ends here, and _exchange drops the frame
+    # after the send. Only the caller's input bytes stay for the run.
+    del request
     wait_s = max(1, min(seconds, COMPUTE_MAX_TIMEOUT_S)) + _RUN_GRACE_S
-    result = await call(path, request, wait_s=wait_s, cap=COMPUTE_REQUEST_MAX_BYTES)
+    result = await _exchange(path, held, wait_s=wait_s)
     try:
         return result_from_wire(result)
     except FrameError:

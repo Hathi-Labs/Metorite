@@ -338,6 +338,21 @@ def test_the_tar_takes_128_mib_and_refuses_one_byte_more() -> None:
         sb.build_compute_tar({"main.py": code, "inputs/tr_0123abcd.txt": raw + b"x"})
 
 
+async def test_an_input_over_the_old_8_mib_cap_runs(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5399 review: 16 MiB was refused by the 8 MiB cap before."""
+    big = b"1,2\n" * (4 * 1024 * 1024)
+    with bound_run(ORG):
+        result = await broker.run_compute(
+            {"main.py": MAIN, "inputs/tr_0123abcd.txt": big}, timeout_s=5)
+    assert result.exit_code == 0
+    (stdin,) = docker.stdins
+    with tarfile.open(fileobj=io.BytesIO(stdin or b"")) as tar:
+        member = tar.extractfile("inputs/tr_0123abcd.txt")
+        assert member is not None and member.read() == big
+
+
 async def test_an_input_over_128_mib_is_refused_before_docker(
     broker: sb.SandboxBroker, docker: ComputeDocker,
 ) -> None:
@@ -966,6 +981,29 @@ async def test_the_reaper_stops_a_compute_container_past_the_longest_run(
     assert await broker.reap_once() == 1
     gate.set()
     with pytest.raises(sb.SandboxRefused):  # the next step sees the drop
+        await task
+
+
+def test_the_stale_window_holds_the_longest_working_run() -> None:
+    """Task 5399 review: 30 s put, 60 s script, 15 s grace and 30 s collect."""
+    longest = (sb._SMALL_TIMEOUT_SECONDS + sb.COMPUTE_MAX_TIMEOUT_S + sb._HOST_GRACE_SECONDS
+               + sb._SMALL_TIMEOUT_SECONDS)
+    assert longest == 135
+    assert sb.COMPUTE_STALE_AFTER_S == 150 > longest
+
+
+async def test_the_reaper_keeps_a_run_inside_the_window_and_takes_it_after(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    now = [0.0]
+    broker._clock = lambda: now[0]
+    task, gate = await _hold(broker, docker, ORG, "t-1")
+    now[0] = 140.0  # a slow put and a slow collect: still a working run
+    assert await broker.reap_once() == 0
+    now[0] = sb.COMPUTE_STALE_AFTER_S + 1
+    assert await broker.reap_once() == 1
+    gate.set()
+    with pytest.raises(sb.SandboxRefused):
         await task
 
 
