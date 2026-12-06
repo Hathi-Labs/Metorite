@@ -74,6 +74,9 @@ STATEMENT_TIMEOUT_MS = 10_000
 SLOW_MS = 1_000
 #: The SQLSTATE of a statement that ``statement_timeout`` cancelled.
 _QUERY_CANCELED = "57014"
+# The message of a cancel by statement_timeout. An operator cancel says
+# "canceling statement due to user request" under the same SQLSTATE.
+_TIMEOUT_MESSAGE = "statement timeout"
 #: The sample row ids of one finding, in the log only.
 SAMPLES = 5
 #: The most rows that the duplicate read takes for one run.
@@ -343,6 +346,7 @@ async def scan(org: str) -> list[Finding]:
             _log.warning("mail_health.mailbox_cap", org=org, read=len(accounts))
         ids = [str(a.id) for a in accounts]
         folders: list[tuple[str, str, int]] | None = None
+        started = time.monotonic()
         try:
             async with db.begin_nested():
                 folders = [(str(r.account_id), str(r.folder), int(r.n)) for r in (
@@ -350,6 +354,8 @@ async def scan(org: str) -> list[Finding]:
         except Exception as exc:  # the class only: a DB message can echo a value
             _log.warning("mail_health.class_failed", org=org, **{"class": "folders"},
                          error=type(exc).__name__, timeout=_timed_out(exc))
+        else:
+            _log_slow(org, "folders", started)
         ctx = _Ctx(ids=ids, providers={str(a.id): str(a.provider) for a in accounts},
                    folders=folders)
         for klass, read in CHECKS:
@@ -365,9 +371,7 @@ async def scan(org: str) -> list[Finding]:
                 _log.warning("mail_health.class_failed", org=org, **{"class": klass},
                              error=type(exc).__name__, timeout=_timed_out(exc))
                 continue
-            ms = int((time.monotonic() - started) * 1000)
-            if ms > SLOW_MS:
-                _log.warning("mail_health.class_slow", org=org, **{"class": klass}, ms=ms)
+            _log_slow(org, klass, started)
     # One order, so two runs take the advisory locks in the same order.
     findings.sort(key=lambda f: (f.account_id, f.klass))
     return findings
@@ -376,11 +380,22 @@ async def scan(org: str) -> list[Finding]:
 # ── The task ────────────────────────────────────────────────────────────────
 
 
+def _log_slow(org: str, klass: str, started: float) -> None:
+    """Log one read that took longer than SLOW_MS: the sign that the
+    query needs an index (§24.3)."""
+    ms = int((time.monotonic() - started) * 1000)
+    if ms > SLOW_MS:
+        _log.warning("mail_health.class_slow", org=org, **{"class": klass}, ms=ms)
+
+
 def _timed_out(exc: BaseException) -> bool:
     """True when *exc* is a statement that the timeout cancelled. The
-    asyncpg dialect wraps it, so the SQLSTATE sits on the cause."""
+    asyncpg dialect wraps it, so the SQLSTATE sits on the cause. An
+    operator's cancel has the same SQLSTATE, so the message decides: only
+    "statement timeout" counts. The message is read, never logged."""
     for err in (exc, getattr(exc, "orig", None), getattr(exc, "__cause__", None)):
-        if err is not None and getattr(err, "sqlstate", None) == _QUERY_CANCELED:
+        if (err is not None and getattr(err, "sqlstate", None) == _QUERY_CANCELED
+                and _TIMEOUT_MESSAGE in str(err)):
             return True
     return False
 

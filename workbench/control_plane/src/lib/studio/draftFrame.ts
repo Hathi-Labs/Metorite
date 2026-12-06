@@ -1,0 +1,68 @@
+/**
+ * The app pane of the Studio IDE (ONE-2, `ai_studio.md` §6.3 and §6.7). Pure: no React, no I/O.
+ *
+ * The middle pane draws the DRAFT in the app frame of §5.5 (`package-preview/AppFrame.tsx` in its
+ * draft mode). The frame reads a `PackageDetail`. A published package gets its object rows from the
+ * store. A draft has no rows yet, so this makes them from `manifest.objects`, and the manifest goes
+ * through the same reader as `getPackage` (`manifestDetail`).
+ *
+ * The draft is the member's own, so the frame offers the owner's controls: the forms, the dialogs
+ * and the record page. Every write still goes to the refusing door of `sampleRows.ts`.
+ * `frameControls` drops each `object:<name>.history` and `object:<name>.runs` action, so the record
+ * page mounts no Activity tab and no list of workflow runs: both read live records.
+ */
+import { draftObjects } from "./draftObjects";
+import type { FieldSpec } from "./fieldCheck";
+import type { PreviewControls } from "./packagePreview";
+import { type ObjectRow, type PackageDetail, manifestDetail } from "./realDoor";
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The rows of the objects of a draft, as the store would give them after a publish. */
+export function draftObjectRows(manifest: unknown): ObjectRow[] {
+  const raw = isObject(manifest) && Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : [];
+  const out: ObjectRow[] = [];
+  for (const o of raw) {
+    if (typeof o.name !== "string" || !o.name.trim()) continue;
+    const name = o.name.trim();
+    const fields = (Array.isArray(o.fields) ? o.fields.filter(isObject) : []).map((f) => ({
+      ...f,
+      key: String(f.key ?? ""),
+      type: String(f.type ?? ""),
+      label: typeof f.label === "string" ? f.label : null,
+      required: f.required === true,
+      many: f.many === true,
+      options: Array.isArray(f.options) ? f.options.filter((x): x is string => typeof x === "string") : null,
+      to: typeof f.to === "string" ? f.to : null,
+      hot: f.hot === true,
+    }));
+    out.push({
+      id: `draft:${name}`,
+      name,
+      label: typeof o.label === "string" && o.label.trim() ? o.label.trim() : null,
+      fields: fields as ObjectRow["fields"],
+      rules: Array.isArray(o.rules) ? o.rules.filter(isObject) : [],
+    });
+  }
+  return out;
+}
+
+/** The name of the draft app, or "App". */
+export function draftName(manifest: unknown): string {
+  return isObject(manifest) && typeof manifest.name === "string" && manifest.name.trim() ? manifest.name.trim() : "App";
+}
+
+/** The detail of a draft, for the app frame. */
+export function draftDetail(pkg: string, manifest: unknown): PackageDetail {
+  return manifestDetail(pkg, draftName(manifest), "owner", manifest, draftObjectRows(manifest));
+}
+
+/** The controls of the frame: the owner's, with no action that reads the history or the runs of live records. */
+export function frameControls(detail: Pick<PackageDetail, "actions">): PreviewControls {
+  return { owner: true, actions: detail.actions.filter((a) => !/^object:[^.]+\.(history|runs)$/.test(String(a.uses))) };
+}
+
+/** The fields of each object of the draft, for the refusing door. */
+export function frameDoorFields(manifest: unknown): Record<string, FieldSpec[]> {
+  return Object.fromEntries(draftObjects(manifest).map((o) => [o.name, o.fields]));
+}

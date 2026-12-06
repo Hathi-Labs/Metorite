@@ -59,8 +59,110 @@ if [ -z "${BASH_VERSION:-}" ]; then
   exit 0
 fi
 
-# When box_connect.sh sources this file, stop here: define the two constants.
+# When box_connect.sh sources this file, stop here: define the constants.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  # BOX-ON-2 (task 4895). The one identity proof of a box, for
+  # box_connect.sh and metorite_switch_org.sh. Run it as
+  #   python3 -I -c "$BOX_WHOAMI_PY" URL HELPER BOX_ENV REFUSED LABEL CLIENT
+  # It runs the header helper in a child, so the header stays in that child,
+  # and argv holds only paths. It calls initialize, then tools/call whoami.
+  # It follows no redirect, so the header never goes to another address. It
+  # prints "<email>\t<organization id>\t<box name>", and the box name can be
+  # empty. A failure prints "LABEL: <reason>" on stderr, never a header, and
+  # exits 1. Any other fault, such as a cut body or a bad address, also
+  # prints one reason and exits 1, with no traceback. The box name is
+  # untrusted text: it keeps no control or format character, and it has at
+  # most 60 characters. The token check runs on the whole cleaned name
+  # BEFORE the cut: a token, "mbt_" and 8 or more token characters, or a run
+  # of 24 or more of [A-Za-z0-9_-] (a token body) shows no name. The line leaves as UTF-8 bytes, so a latin-1 locale cannot stop
+  # the proof of a good token.
+  # shellcheck disable=SC2034  # the scripts that source this file read it.
+  BOX_WHOAMI_PY='import json, re, subprocess, sys, unicodedata, urllib.error, urllib.request
+url, helper, box_env, refused, label, client = sys.argv[1:7]
+
+def fail(msg):
+    print(f"{label}: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+try:
+    run = subprocess.run([helper, box_env], capture_output=True, text=True, timeout=30, check=False)
+    auth = json.loads(run.stdout).get("Authorization", "")
+except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+    fail("the header helper gave no header.")
+if not isinstance(auth, str) or not auth or refused in auth:
+    fail("the header helper refused box.env.")
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+opener = urllib.request.build_opener(NoRedirect)
+version = "2025-06-18"
+session = None
+
+def call(n, method, params):
+    headers = {"Content-Type": "application/json",
+               "Accept": "application/json, text/event-stream",
+               "Authorization": auth}
+    if method != "initialize":
+        headers["MCP-Protocol-Version"] = version
+        if session:
+            headers["Mcp-Session-Id"] = session
+    body = json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}).encode()
+    try:
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with opener.open(req, timeout=20) as resp:
+            sid = resp.headers.get("Mcp-Session-Id")
+            text = resp.read(1 << 20).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        fail(f"{method} answered HTTP {exc.code}.")
+    except (urllib.error.URLError, OSError) as exc:
+        fail(f"{method} did not reach the server ({type(exc).__name__}).")
+    except Exception as exc:
+        fail(f"{method} failed ({type(exc).__name__}).")
+    if text.lstrip().startswith(("event:", "data:")):
+        datas = [ln[5:].strip() for ln in text.splitlines() if ln.startswith("data:")]
+        text = datas[-1] if datas else ""
+    try:
+        msg = json.loads(text)
+    except ValueError:
+        fail(f"{method} did not answer JSON.")
+    if not isinstance(msg, dict) or "result" not in msg:
+        fail(f"{method} answered an error.")
+    return msg["result"], sid
+
+result, sid = call(1, "initialize", {
+    "protocolVersion": version, "capabilities": {},
+    "clientInfo": {"name": client, "version": "1"}})
+if isinstance(result, dict) and isinstance(result.get("protocolVersion"), str):
+    version = result["protocolVersion"]
+session = sid
+result, _ = call(2, "tools/call", {"name": "whoami", "arguments": {}})
+if not isinstance(result, dict) or result.get("isError"):
+    fail("whoami answered a tool error.")
+who = result.get("structuredContent")
+if not isinstance(who, dict):
+    try:
+        who = json.loads(result["content"][0]["text"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        who = {}
+if not isinstance(who, dict):
+    who = {}
+clean = lambda v: re.sub(r"[^A-Za-z0-9_.@+:-]", "", str(v or ""))[:120]
+email, org = clean(who.get("email")), clean(who.get("organization_id"))
+if not email or not org:
+    fail("whoami gave no email or no organization id.")
+name = who.get("connection_name")
+name = name.get("untrusted_text") if isinstance(name, dict) else None
+name = "".join(" " if c.isspace() else c for c in str(name or "")
+               if c.isspace() or not unicodedata.category(c).startswith("C"))
+name = " ".join(name.split())
+if (re.search(r"mbt_[A-Za-z0-9_-]{43}", name) or re.search(r"mbt_[A-Za-z0-9_-]{8}", name, re.I)
+        or re.search(r"[A-Za-z0-9_-]{24}", name)):
+    name = ""
+name = name[:60].strip()
+sys.stdout.buffer.write(f"{email}\t{org}\t{name}\n".encode("utf-8"))
+sys.stdout.buffer.flush()'
   return 0
 fi
 

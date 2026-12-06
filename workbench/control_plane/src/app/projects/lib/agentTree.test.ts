@@ -38,7 +38,6 @@ import {
   machineCount,
   machineNodeId,
   machinesTip,
-  machineSessions,
   namedMachines,
   noMachineHint,
   openAll,
@@ -49,6 +48,7 @@ import {
   rollupParts,
   rollupText,
   scaleCounts,
+  sessionsOfChip,
   subsNodeId,
   toggleFold,
   treeNodeCount,
@@ -692,10 +692,12 @@ describe("AMR-20: no machine level with Group by machine off (task 4374)", () =>
     expect(chip.icon).toBe("CircleHelp");
     // A kind with no host name is not a name either.
     expect(machineChip({ host: null, hostKind: "server", hostSource: "reported" }).label).toBe(NO_MACHINE_WORD);
-    // The machine card lists every session on the machine of the chip.
-    expect(machineSessions(model.sessions, "none").map((s) => s.id).sort()).toEqual(["lane-2", "old"]);
+    // MCAP-2: the machine card lists the sessions of the member of the chip on its machine.
+    expect(sessionsOfChip(model.sessions, ANA, "none").map((s) => s.id).sort()).toEqual(["lane-2", "old"]);
     const laptop = machineChip(model.byId.get("lone")!).key;
-    expect(machineSessions(model.sessions, laptop).map((s) => s.id).sort()).toEqual(["lane-1", "lone"]);
+    expect(sessionsOfChip(model.sessions, ANA, laptop).map((s) => s.id).sort()).toEqual(["lane-1", "lone"]);
+    // Another member on the same label is another machine (B6).
+    expect(sessionsOfChip(model.sessions, BEN, laptop)).toEqual([]);
   });
   it("folds, finds and counts with no machine fold id", () => {
     expect(branchIds(flat, `p:${BEN}`)).toEqual([`p:${BEN}`, "s:b-orch", subsNodeId("b-2")]);
@@ -1105,7 +1107,7 @@ describe("AMR-20c: the machine count is the distinct named hosts (task 4418)", (
       expect(nodes[0].place).toMatchObject({ kind: "server", source: "reported" });
       const keys = new Set(m.sessions.map((s) => machineChip(s).key));
       expect([...keys]).toEqual(["host|metorite-home"]);
-      expect(machineSessions(m.sessions, [...keys][0])).toHaveLength(3);
+      expect(sessionsOfChip(m.sessions, ANA, [...keys][0])).toHaveLength(3);
       expect(namedMachines(m.sessions).named.map((x) => x.place.kind)).toEqual(["server"]);
     });
   }
@@ -1374,7 +1376,7 @@ describe("AMR-20d: every agent stands under the machine of its own host (task 45
       for (const n of machines) {
         for (const s of n.sessions) expect([s.id, machineChip(s).key]).toEqual([s.id, n.machineKey]);
         // The truth check: the machine card of that name for that person counts the same agents.
-        const card = machineSessions(t.sessions.filter((s) => s.person === n.person), n.machineKey);
+        const card = sessionsOfChip(t.sessions, n.person, n.machineKey);
         expect(sorted(n.sessions), n.id).toEqual(sorted(card));
       }
       // One "Machine not named" node for each person at most.

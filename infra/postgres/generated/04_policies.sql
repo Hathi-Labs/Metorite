@@ -750,6 +750,20 @@ CREATE POLICY live_session_tenant_isolation ON live_session
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE mail_optout_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mail_optout_links FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS mail_optout_links_tenant_isolation ON mail_optout_links;
+CREATE POLICY mail_optout_links_tenant_isolation ON mail_optout_links
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE mail_suppressions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mail_suppressions FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS mail_suppressions_tenant_isolation ON mail_suppressions;
+CREATE POLICY mail_suppressions_tenant_isolation ON mail_suppressions
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE meeting ENABLE ROW LEVEL SECURITY;
 ALTER TABLE meeting FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS meeting_tenant_isolation ON meeting;

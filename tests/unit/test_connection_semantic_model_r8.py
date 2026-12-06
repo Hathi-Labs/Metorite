@@ -108,10 +108,16 @@ def _migration() -> Path:
     return hits[0]
 
 
-def _body(label: str = "Sales vouchers", admin: bool = False) -> dict[str, Any]:
+def _body(label: str = "Sales vouchers", admin: bool = False,
+          old: bool = False) -> dict[str, Any]:
+    """A body of one entity. *old* adds ``records``, which the profiler no
+    longer writes, as a draft saved before task 4573 holds it."""
+    entity: dict[str, Any] = {"key": "Sales", "label": label}
+    if old:
+        entity["records"] = 12
     body: dict[str, Any] = {
         "v": 1,
-        "code": {"entities": [{"key": "Sales", "label": label, "records": 12}]},
+        "code": {"entities": [entity]},
         "ai": {},
         "admin": {},
     }
@@ -432,6 +438,19 @@ async def test_7_approve_leaves_one_approved_row_and_archives_the_old(db) -> Non
     assert await _refused(db, db.org_a, "approve", cid, 2, "Admin Of Acme") == "role"
 
 
+async def test_7_an_old_draft_with_records_still_approves(db) -> None:
+    """Task 4573: the profiler no longer writes ``records``. A draft saved
+    before that still holds it, and ``approve`` runs ``shape_only`` on the
+    stored body again. So the old draft must still pass. Mutation: drop
+    ``records`` from ``catalogue._CODE_ENTITY_KEYS``, and the approve
+    refuses."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(old=True), _HASH, False)
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
+    got = await _call(db, db.org_a, "read_approved", cid)
+    assert got.version == 1 and got.body["code"]["entities"][0]["records"] == 12
+
+
 async def test_7_the_two_steps_of_approve_are_one_transaction(db, monkeypatch) -> None:
     """When the second step fails, the archive of the first step is undone,
     so the old version stays approved."""
@@ -587,7 +606,7 @@ async def test_10_a_body_with_float_figures_is_written_and_the_check_agrees(db) 
     from gateway.crm_sync.catalogue import shape_only
 
     body: dict[str, Any] = {"v": 1, "code": {
-        "entities": [{"key": "Sales", "records": 10, "sample": 10}],
+        "entities": [{"key": "Sales", "sample": 10}],
         "fields": [
             {"entity": "Sales", "key": "city", "type": "string", "fill": 0.8, "distinct": 6,
              "len_min": 3, "len_max": 10,

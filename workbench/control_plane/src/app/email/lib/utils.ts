@@ -1,13 +1,25 @@
 import { Email } from "./types";
 
+/** DIG-3 (task 5254): the label of a mail that the provider sent with no date. */
+export const NO_DATE = "No date";
+
+/** The date of an ISO string, or null when it is empty or not a date. */
+function parseDate(dateStr: string | null | undefined): Date | null {
+  if (!dateStr) return null;
+  const date = new Date(dateStr);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 /**
  * Format a date for email list display.
  * - < 24h ago: time only (e.g. "2:30 PM")
  * - < 48h ago: "Yesterday"
  * - older: short date (e.g. "Jun 15")
+ * - no date, or not a date: "No date". Never the time now (incident 5248).
  */
-export function timeLabel(dateStr: string): string {
-  const date = new Date(dateStr);
+export function timeLabel(dateStr: string | null | undefined): string {
+  const date = parseDate(dateStr);
+  if (!date) return NO_DATE;
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
   const hours = diffMs / (1000 * 60 * 60);
@@ -21,10 +33,11 @@ export function timeLabel(dateStr: string): string {
 
 /**
  * Format full date for email detail view.
- * e.g. "Wednesday, June 17, 2026 at 2:30 PM"
+ * e.g. "Wednesday, June 17, 2026 at 2:30 PM", or "No date" (DIG-3).
  */
-export function fullDateLabel(dateStr: string): string {
-  const date = new Date(dateStr);
+export function fullDateLabel(dateStr: string | null | undefined): string {
+  const date = parseDate(dateStr);
+  if (!date) return NO_DATE;
   return date.toLocaleString([], {
     weekday: "long",
     year: "numeric",

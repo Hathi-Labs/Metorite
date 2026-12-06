@@ -1315,6 +1315,9 @@ class GmailProvider(BaseEmailProvider):
     # Gmail can list message ids per label, so labels really can be read back.
     SUPPORTS_LABEL_READBACK = True
 
+    #: ``resultSizeEstimate`` is rough, so the estimate says "about" (EM-S7).
+    ESTIMATE_EXACT = False
+
     def __init__(
         self, credentials: dict[str, Any], *, app: OAuthApp | None = None,
     ):
@@ -3200,6 +3203,24 @@ class GmailProvider(BaseEmailProvider):
             users.append((f.provider_folder_id, canon))
         return ([(label, None) for label in _SWEEP_FIRST] + users
                 + [(label, None) for label in _SWEEP_LAST])
+
+    async def estimate_window(
+        self, since: datetime, until: datetime | None = None,
+    ) -> int | None:
+        """The ``resultSizeEstimate`` of the import list (WS-17 EM-S7).
+
+        One ``messages.list`` with ``maxResults=1`` and the ``q`` of the
+        import (``_import_query``), so the count covers the mail that
+        :meth:`import_batches` reads. Gmail gives a rough number, so
+        ``ESTIMATE_EXACT`` is False. A failed request raises."""
+        client = await self._get_client()
+        params: dict[str, Any] = {"maxResults": 1, "includeSpamTrash": "true"}
+        query = _import_query(since, until)
+        if query:
+            params["q"] = query
+        resp = await client.get("/users/me/messages", params=params)
+        resp.raise_for_status()
+        return _estimate_of(resp.json())
 
     async def import_batches(
         self,

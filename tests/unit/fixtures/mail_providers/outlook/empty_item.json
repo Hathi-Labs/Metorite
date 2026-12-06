@@ -1,0 +1,11 @@
+{
+  "_provenance": {
+    "source": "repo",
+    "ref": "tests/unit/test_email_persist_refuse.py:79"
+  },
+  "response": {
+    "id": "AAMkAGZpeHR1cmU-empty_0001AAA=",
+    "receivedDateTime": "not a date",
+    "subject": ""
+  }
+}

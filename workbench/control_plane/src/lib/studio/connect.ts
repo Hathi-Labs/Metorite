@@ -46,7 +46,8 @@ export interface ConnectionRow {
   canConnect: boolean;
   /**
    * Why the need is unmet (WS-STU I9b-1): `reconnect` when a row exists and grants fewer scopes than the
-   * app asks, `org_approval` when an `org` need waits for an admin to approve the app. `missing` otherwise.
+   * app asks, `org_approval` when an `org` need waits for an admin to approve the app. `broken` (WS-STU
+   * I10a-3) when the caller's OWN member row of a `member` need stopped working. `missing` otherwise.
    */
   reason?: ConnectReason;
   /** The account of the need (`org` or `member`). An older gateway sends none: it reads as `member`. */
@@ -56,7 +57,7 @@ export interface ConnectionRow {
 }
 
 /** The reasons that a row is not met, as the gateway answers them (`ok` for a met row). */
-export type ConnectReason = "ok" | "missing" | "reconnect" | "org_approval";
+export type ConnectReason = "ok" | "missing" | "reconnect" | "org_approval" | "broken";
 
 /** One line of the IDE. */
 export type ConnectLine =
@@ -156,6 +157,13 @@ export function connectLines(rows: readonly ConnectionRow[], pkg: string, return
         ? { kind: "connect", row, text, href: connectHref(row, pkg, returnTo) }
         : askLine(row, pkg, text);
     }
+    if (row.reason === "broken") {
+      // WS-STU I10a-3: the caller's own member row stopped working. Only a `member` need reads it.
+      const text = `Reconnect ${what}: your connection stopped working.`;
+      return row.canConnect
+        ? { kind: "connect", row, text, href: connectHref(row, pkg, returnTo) }
+        : askLine(row, pkg, text);
+    }
     if (!row.canConnect) {
       return askLine(row, pkg, `An admin must connect ${what}. Ask one, then come back.`);
     }
@@ -207,9 +215,11 @@ export function phoneProblemsCount(problems: number, rows: readonly ConnectionRo
 
 /** The words of the Connect sheet for one row. */
 export function sheetCopy(row: ConnectionRow): { title: string; body: string; action: string } {
+  // WS-STU I10a-3: the caller's own connection stopped working, so the sheet says Reconnect.
+  const verb = row.reason === "broken" ? "Reconnect" : "Connect";
   if (row.name.startsWith(MCP_PREFIX)) {
     return {
-      title: `Connect ${row.label}`,
+      title: `${verb} ${row.label}`,
       body:
         `${productName()} opens Integrations with the server name ${row.label} filled in. ` +
         `Add the address of the server there, and ${productName()} brings you back to this app.`,
@@ -217,7 +227,7 @@ export function sheetCopy(row: ConnectionRow): { title: string; body: string; ac
     };
   }
   return {
-    title: `Connect ${row.label}`,
+    title: `${verb} ${row.label}`,
     body: `${productName()} opens the page where ${row.label} connects. When you finish there, come back to this app.`,
     action: "Open the connect page",
   };
@@ -243,7 +253,8 @@ export function parseConnections(body: unknown): ConnectionRow[] {
       as: item.as === "org" ? "org" : "member",
       asked: item.asked === true,
       // An older gateway sends no key: a met row is ok, any other row is missing.
-      reason: item.reason === "reconnect" || item.reason === "org_approval" || item.reason === "ok"
+      reason: item.reason === "reconnect" || item.reason === "org_approval" || item.reason === "ok" ||
+        item.reason === "broken"
         ? item.reason
         : item.met === true ? "ok" : "missing",
     });

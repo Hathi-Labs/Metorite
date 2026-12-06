@@ -1278,6 +1278,8 @@ SAMPLE_FLOOR = 5
 #: The most words of ``patterns`` on one field.
 PATTERNS_MAX = 3
 
+#: ``records`` stays accepted for an old draft only. The profiler no longer
+#: writes it (task 4573, §10.9). A later slice removes it after SEM-16.
 _CODE_ENTITY_KEYS = frozenset({"key", "label", "records", "first_date", "last_date",
                                "sample"})
 _CODE_FIELD_KEYS = frozenset({"entity", "key", "label", "type", "fill", "grain", "options",

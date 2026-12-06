@@ -3724,6 +3724,39 @@ async def get_revision(db: Any, member: str, package_id: str, seq: int) -> Draft
     return None if row is None else _revision(row)
 
 
+#: The refusal of a revert that would remove a published part.
+REVERT_DROPS_LIVE_TEXT = ("This revert would remove a published record type or field, and a "
+                          "published part cannot be removed yet. Nothing was written.")
+
+
+class RevertDropsLive(Exception):
+    """A revert would remove a published record type or field that the draft
+    holds now (G17 routes, task 5293). ``problems`` names each part, as the
+    ``objects_store.SyncProblem`` of the sync plan. Nothing was written."""
+
+    def __init__(self, problems: Sequence[objects_store.SyncProblem]) -> None:
+        super().__init__(REVERT_DROPS_LIVE_TEXT)
+        self.problems: list[objects_store.SyncProblem] = list(problems)
+
+
+async def _check_keeps_live(db: Any, pid: str, now: Mapping[str, Any],
+                            back: Mapping[str, Any]) -> None:
+    """The rule of the G5 undo, for a revert: a revert must not remove a
+    published record type or field that the draft *now* holds. The sync plan
+    of ``objects_store`` names the removals (:func:`objects_store.removed_parts`)
+    of each draft. A removal of *back* that *now* already has is no new
+    removal, and neither is a field of an object that *now* already lacks. So
+    a part that the draft lacks never blocks. A new removal raises
+    :class:`RevertDropsLive`. The caller holds the package row lock and calls
+    this before any write."""
+    had = {(p.object, p.field)
+           for p in await objects_store.removed_parts(db, pid, now.get("objects"))}
+    lost = [p for p in await objects_store.removed_parts(db, pid, back.get("objects"))
+            if (p.object, p.field) not in had and (p.object, None) not in had]
+    if lost:
+        raise RevertDropsLive(lost)
+
+
 async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
                              author: Author, expected_hash: str | None = None,
                              message: str = "",
@@ -3755,11 +3788,16 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     :func:`_check_restored_files` refuses a module under a live tool version,
     and writes nothing.
 
+    **The published parts (G17 routes, task 5293).** Then
+    :func:`_check_keeps_live` runs the rule of the G5 undo: a revert that
+    would remove a published record type or field that the draft holds now
+    raises :class:`RevertDropsLive`, and writes nothing.
+
     Answers None for a missing package or a missing revision. Raises
     :class:`PackageStoreError` (:data:`REVERT_SAME`) when the draft holds that
     manifest and those files now, and :class:`DraftChanged` for a stale
-    *expected_hash*. Each refusal writes nothing. No route calls this
-    function today.
+    *expected_hash*. Each refusal writes nothing. The route
+    ``POST /studio/packages/{id}/revisions/{seq}/revert`` calls this function.
     """
     m = _member(member)
     pid = _package_id(package_id)
@@ -3793,6 +3831,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         await _check_restored_files(db, m, pid, current.live_version, back.doc)
         files_encoded, files_sha = check_draft_files(back.doc)
         back = _Files(back.doc, files_encoded, files_sha)
+    await _check_keeps_live(db, pid, current.manifest, old.manifest)
     row = (await db.execute(text(_UPDATE_SQL), {
         "m": m, "id": pid, "manifest": encoded, "name": old.manifest["name"],
         "desc": old.manifest["purpose"]})).first()
@@ -3835,12 +3874,15 @@ _DRAFT_TREE_LOCK_SQL = (
 class DraftTree:
     """The draft of one package as a folder (ONE-3). ``folder`` maps each
     folder path to its text (``studio_folder.split_folder``). ``tree_sha`` is
-    the base that a save names (``studio_folder.tree_sha``)."""
+    the base that a save names (``studio_folder.tree_sha``). ``files`` is the
+    stored file map, so a folder route checks the files only when a save
+    changes them, as :func:`save_draft_tree` does (STU-ONE-5)."""
 
     folder: dict[str, str]
     tree_sha: str
     manifest_hash: str
     files_sha256: str | None
+    files: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
 
 def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
@@ -3848,7 +3890,7 @@ def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
     found = manifest_hash(manifest)
     folder = split_folder(manifest, files) if split else {}
     return DraftTree(folder=folder, tree_sha=tree_sha(found, files_sha), manifest_hash=found,
-                     files_sha256=files_sha)
+                     files_sha256=files_sha, files=dict(files))
 
 
 async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | None:
@@ -3863,6 +3905,20 @@ async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | N
         return None
     sha = None if row[2] is None else str(row[2])
     return _draft_tree(_json_doc(row[0]), _draft_snap(row[1], sha).doc, sha)
+
+
+async def tree_code_refusal(db: Any, member: str, files: Mapping[str, str],
+                            stored: Mapping[str, str], *, studio_held: bool | None
+                            ) -> code_right.Refusal | None:
+    """The code-right gate of :func:`save_draft_tree`, for a check that
+    writes nothing (STU-ONE-5 review P2b). The save asks
+    ``code_right.code_refusal`` only when the file map changed and is not
+    empty, and so does this. So ``POST .../tree/check`` and ``POST
+    /studio/folder/check`` agree with the push. *stored* is the stored file
+    map, and empty for a new draft. Ask *studio_held* before *db*."""
+    if not files or dict(files) == dict(stored):
+        return None
+    return await code_right.code_refusal(db, member, studio_held=studio_held)
 
 
 async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[str, Any],
