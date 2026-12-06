@@ -9,7 +9,7 @@ holds, so no pack line changes:
   ``POST /email/accounts/{id}/import/extend``, after ONE card;
 * ``update_account(stop_history=true)`` sends ``POST .../import/stop``, after
   ONE card;
-* ``get_account_overview(import_estimate=true)`` sends
+* ``get_rules_and_settings(import_estimate=true)`` sends
   ``GET .../import/estimate``.
 
 The gateway is faked at ``_request``, the one seam under ``_get`` and
@@ -302,7 +302,7 @@ async def test_stop_does_not_claim_a_stop_while_the_run_is_open(gw: Gateway) -> 
 
 
 async def test_the_estimate_reads_the_route(gw: Gateway) -> None:
-    out = await agents.get_account_overview(BOX, import_estimate=True)
+    out = await agents.get_rules_and_settings(BOX, import_estimate=True)
     assert [(m, p) for m, p in gw.paths() if m == "GET" and p == ESTIMATE] == [("GET", ESTIMATE)]
     assert gw.writes == [] and gw.cards == []
     assert "3 months, from 2026-09-07: 410 mail(s), 410 rule calls, 90 Insights calls" in out
@@ -311,14 +311,14 @@ async def test_the_estimate_reads_the_route(gw: Gateway) -> None:
 
 
 async def test_the_estimate_sends_the_custom_date(gw: Gateway) -> None:
-    await agents.get_account_overview(BOX, import_estimate=True, estimate_since="2026-02-01")
+    await agents.get_rules_and_settings(BOX, import_estimate=True, estimate_since="2026-02-01")
     [(_m, _p, _b, query)] = [c for c in gw.calls if c[1] == ESTIMATE]
     assert query == {"since": "2026-02-01"}
 
 
 async def test_the_estimate_says_that_it_is_off(gw: Gateway) -> None:
     gw.fail[("GET", ESTIMATE)] = _not_found()
-    out = await agents.get_account_overview(BOX, import_estimate=True)
+    out = await agents.get_rules_and_settings(BOX, import_estimate=True)
     assert out == agents._ESTIMATE_OFF
 
 
@@ -327,7 +327,7 @@ async def test_the_estimate_of_a_mailbox_that_the_member_does_not_manage_is_off(
     """The route answers 404 for the mailbox of another member. The tool says so
     and shows no count."""
     gw.fail[("GET", f"/email/accounts/{FOREIGN}/import/estimate")] = _not_found()
-    out = await agents.get_account_overview(FOREIGN, import_estimate=True)
+    out = await agents.get_rules_and_settings(FOREIGN, import_estimate=True)
     assert out == agents._ESTIMATE_OFF
     assert "mail(s)" not in out
 
@@ -342,8 +342,8 @@ def test_each_mode_is_a_parameter_of_a_pack_tool() -> None:
         ("update_account", "extend_months"),
         ("update_account", "extend_since"),
         ("update_account", "stop_history"),
-        ("get_account_overview", "import_estimate"),
-        ("get_account_overview", "estimate_since"),
+        ("get_rules_and_settings", "import_estimate"),
+        ("get_rules_and_settings", "estimate_since"),
     ):
         assert any(tool in SKILL_FAMILIES[slug]["tools"] for slug in ("email", "email-setup")), tool
         assert param in inspect.signature(getattr(agents, tool)).parameters, (tool, param)
@@ -360,7 +360,7 @@ def test_the_parity_table_has_no_debt_row_of_the_mail_history() -> None:
     from acb_skills import chat_parity as cp
 
     for key, tool in (
-        ("GET /api/email/accounts/{}/import/estimate", "get_account_overview"),
+        ("GET /api/email/accounts/{}/import/estimate", "get_rules_and_settings"),
         ("POST /api/email/accounts/{}/import/extend", "update_account"),
         ("POST /api/email/accounts/{}/import/stop", "update_account"),
     ):

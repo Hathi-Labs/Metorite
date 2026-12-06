@@ -1157,8 +1157,9 @@ async def _import_older_mail(account_id: str, where: str, months: Any) -> str:
 # ``email_app_master_plan.md`` §14.4.5b. The member moves the start of the
 # window of a mailbox earlier, and ends the run with Stop. The two acts are
 # modes of ``update_account``, and the estimate is a mode of
-# ``get_account_overview``. So no tool joins the email pack, and the pack size
-# and the request cap do not change (P-2a and P-2b did the same).
+# ``get_rules_and_settings``. Both tools sit in the pack ``email-setup``, so no
+# tool joins a pack, the pack size and the request cap do not change (P-2a and
+# P-2b did the same), and the ``email`` pack gains no schema token.
 #
 # The gateway routes are dark. ``EMAIL_HISTORY_EXTEND`` gates extend and Stop,
 # and ``EMAIL_SYNC_WINDOW_CHOICE`` gates the estimate. Each route answers 404
@@ -1306,7 +1307,7 @@ async def _history_stop(box: str, label: str) -> str:
 
 
 async def _history_estimate(account_id: str, since: Any) -> str:
-    """``get_account_overview(import_estimate=true)``: the count of mail and the
+    """``get_rules_and_settings(import_estimate=true)``: the count of mail and the
     AI calls of each window that the member can choose, as the dialog "Import
     older mail" shows them (``GET .../import/estimate``). It is a read."""
     day = ""
@@ -1315,7 +1316,7 @@ async def _history_estimate(account_id: str, since: Any) -> str:
         if not _past_day(day):
             return "Give estimate_since as a date in the past, for example 2025-01-01."
         day = day.partition("T")[0].partition(" ")[0]
-    box, question = await _read_mailbox(account_id, "get_account_overview")
+    box, question = await _read_mailbox(account_id, "get_rules_and_settings")
     if question:
         return question
     try:
@@ -1385,8 +1386,8 @@ async def update_account(
     The mail history (it may be off): ``extend_months`` (1 to 24) or
     ``extend_since`` (a past date, YYYY-MM-DD), not both, moves the start of
     the mail that Metorite keeps earlier, and reads the older mail in. The
-    estimate (get_account_overview with import_estimate=true) is optional, and
-    its tool may not be in this turn. ``stop_history=true`` ends a run. Each goes alone, on one card, for a
+    estimate is get_rules_and_settings with import_estimate=true.
+    ``stop_history=true`` ends a run. Each goes alone, on one card, for a
     mailbox that you manage."""
     if extend_months is not None or extend_since is not None or stop_history:
         if name is not None or color_slot is not None or in_all_inboxes is not None \
@@ -2600,9 +2601,7 @@ async def _older_mail(account_id: str, before: str) -> str:
 
 @_annotate_risk(open_world=False)
 async def get_account_overview(account_id: str, days: int = 30,
-                               older_than: str | None = None,
-                               import_estimate: bool = False,
-                               estimate_since: str | None = None) -> str:
+                               older_than: str | None = None) -> str:
     """High-level snapshot: totals, read-rate, top senders, sender categories.
     ``days`` sets the window, 1 to 365 (default 30).
 
@@ -2610,13 +2609,7 @@ async def get_account_overview(account_id: str, days: int = 30,
     snapshot how many emails Metorite keeps from before that date, and their
     size. It changes nothing.
 
-    ``import_estimate=true`` gives in place of the snapshot the count of mail
-    and the AI calls of each start that the member can choose for the mail
-    history (it may be off). ``estimate_since`` (a past date) adds one start."""
-    if import_estimate:
-        if older_than:
-            return "Nothing read. Ask for the estimate alone, without older_than."
-        return await _history_estimate(account_id, estimate_since)
+    """
     if older_than:
         return await _older_mail(account_id, older_than)
     try:
@@ -5685,8 +5678,17 @@ def _held_widening_refusal(rule: dict[str, Any], widens: bool) -> str | None:
 
 
 @_annotate_risk(open_world=False)
-async def get_rules_and_settings(account_id: str) -> str:
-    """List the account's automation rules and assistant settings."""
+async def get_rules_and_settings(
+    account_id: str, import_estimate: bool = False,
+    estimate_since: str | None = None,
+) -> str:
+    """List the account's automation rules and assistant settings.
+
+    ``import_estimate=true`` gives in place of the rules the count of mail and
+    the AI calls of each start that the member can choose for the mail history
+    (it may be off). ``estimate_since`` (a past date) adds one start."""
+    if import_estimate:
+        return await _history_estimate(account_id, estimate_since)
     rules = (await _get("/email/rules", {"account_id": account_id})).get("rules", [])
     settings_obj = await _get(
         "/email/assistant/settings", {"account_id": account_id}
