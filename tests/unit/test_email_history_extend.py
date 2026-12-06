@@ -20,6 +20,7 @@ R7 fences named here:
 from __future__ import annotations
 
 import ast
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -586,9 +587,53 @@ def test_history_predicate_has_one_owner() -> None:
     assert "em.created_at >= hist_ea.history_set_at" in pred
     with pytest.raises(ValueError):
         import_window.history_sql("em; DROP")
-    automation = REPO / "apps/services/gateway/gateway/routes/email/automation"
-    for name, alias in (("runner.py", "em"), ("replyzero.py", "l")):
-        assert f'history_sql("{alias}")' in (automation / name).read_text(encoding="utf-8")
+    for path, alias in _HISTORY_CONSUMERS:
+        src = (REPO / path).read_text(encoding="utf-8")
+        assert re.search(rf"""history_sql\(["']{alias}["']\)""", src), path
+
+
+#: Each consumer of the history predicate, and the alias that it passes
+#: (§14.4.5b). HIST-2 wired the first two, and HIST-2b the rest.
+_HISTORY_CONSUMERS = (
+    ("apps/services/gateway/gateway/routes/email/automation/runner.py", "em"),
+    ("apps/services/gateway/gateway/routes/email/automation/replyzero.py", "l"),
+    ("apps/services/gateway/gateway/routes/email/automation/cleanup.py", "em"),
+    ("apps/services/gateway/gateway/routes/email/automation/senders.py", "em"),
+    ("apps/services/gateway/gateway/routes/crm/auto_lead.py", "email_messages"),
+)
+
+
+def _keywords(fn: Any, callee: str) -> list[dict[str, Any]]:
+    """The keywords of each call of ``callee`` inside ``fn``, as values."""
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    return [{k.arg: getattr(k.value, "value", k.value) for k in c.keywords}
+            for c in ast.walk(tree) if isinstance(c, ast.Call)
+            and getattr(c.func, "id", getattr(c.func, "attr", None)) == callee]
+
+
+def test_the_sync_hook_marks_its_runs_automatic() -> None:
+    """HIST-2b: the sync hook is the one automatic caller. It passes
+    ``obey_auto_run=True`` to the sweep and ``automatic=True`` to the sender
+    categories, so both skip history. Each run that the member starts, and
+    "Clean older mail", passes neither, so it reaches history."""
+    from gateway.routes.email import scheduler_hooks
+    from gateway.routes.email.automation import cleanup, senders
+
+    hook = scheduler_hooks.process_new_mail.__wrapped__
+    assert _keywords(hook, "sweep_uncategorized") == [
+        {"owner": "scheduler", "dry_run": False, "max_apply": 100,
+         "obey_auto_run": True}]
+    assert _keywords(hook, "_categorize_senders_job") == [{"automatic": True}]
+    for fn in (cleanup._sweep_job, cleanup._backfill_and_clean_job,
+               cleanup.auto_categorize_inbox):
+        calls = _keywords(fn, "sweep_uncategorized")
+        assert calls and all("obey_auto_run" not in kws for kws in calls), \
+            fn.__name__
+    route = _keywords(senders.categorize_senders, "add_task")
+    assert route == [{}], "the member run counts history"
 
 
 def test_the_fence_sees_a_copy_that_names_only_history_before(tmp_path) -> None:
@@ -623,7 +668,69 @@ def test_the_history_migration_is_expand_only() -> None:
 
 
 async def test_extend_takes_only_the_owner_predicate(history_flag) -> None:
-    """A caller cannot pass a weaker owner check (owner scope fence)."""
-    with pytest.raises(ValueError):
-        await import_history.extend_window(
-            AID, ME.email, ME.organization_id, owned="true", months=3)
+    """A caller cannot pass a weaker owner check (owner scope fence). A plain
+    text, and a proof that ``owner_sql`` did not build, both raise."""
+    forged = import_history.OwnerProof("true", object())
+    for owned in ("true", import_history.OwnerProof("true"), forged):
+        with pytest.raises(ValueError):
+            await import_history.extend_window(
+                AID, ME.email, ME.organization_id, owned=owned, months=3)
+
+
+@pytest.mark.parametrize("route", ["post", "patch"])
+async def test_a_flag_reload_between_two_builds_answers_no_500(
+        monkeypatch, history_flag, route) -> None:
+    """HIST-2b (task 5363): the text of ``mailbox_predicate`` follows the flag
+    of the shared mailbox. Before, the route built the text and
+    ``extend_window`` built it again, to compare. A reload of the flag
+    between the two builds made them differ, so ``extend_window`` raised
+    ValueError and the request answered 500. Now the route builds the proof
+    once, and the read and the UPDATE both use that one text."""
+    from gateway.routes.email import mailbox_access
+
+    builds: list[bool] = []
+
+    def _reloads() -> bool:  # off at the first build, on after a reload
+        builds.append(not builds)
+        return not builds[-1]
+
+    monkeypatch.setattr(mailbox_access, "shared_enabled", _reloads)
+    row = _owned()
+    answers = iter([row, _written(row)])
+    seen: list[str] = []
+
+    class _Db:
+        async def execute(self, stmt, *_a, **_k):
+            seen.append(str(stmt))
+            got = next(answers)
+            return SimpleNamespace(fetchone=lambda: got)
+
+    @asynccontextmanager
+    async def _session(*_a, **_k):
+        yield _Db()
+
+    @asynccontextmanager
+    async def _lock(_aid, *, wait_secs):
+        yield
+
+    async def _resolve(_db, aid, _owner, **_kw):
+        return aid
+
+    async def _refresh(_aid, *, organization_id=None):
+        return None
+
+    monkeypatch.setattr(import_history, "_tenant_session", _session)
+    monkeypatch.setattr(import_history, "resolve_account_filter", _resolve)
+    monkeypatch.setattr(sched, "hold_mailbox", _lock)
+    monkeypatch.setattr(sched, "refresh_account_sync", _refresh)
+    if route == "post":
+        state = await import_history.extend_import(
+            AID, import_history.ExtendRequest(months=3), user=ME)
+        assert state.import_phase == "history"
+    else:
+        _lock_back, extended = await accounts._extend_if_on(
+            AID, ME.email, ME, 3, asynccontextmanager(lambda: (yield))())
+        assert extended is True
+    assert builds == [True], "the owner text is built once"
+    assert len(seen) == 2
+    assert all("user_id = :uid" in s and "shared_since" not in s for s in seen)

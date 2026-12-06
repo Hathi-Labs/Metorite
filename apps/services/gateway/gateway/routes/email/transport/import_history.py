@@ -33,6 +33,7 @@ Fences: ``tests/unit/test_email_history_extend.py`` and
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, NoReturn
 
@@ -206,16 +207,35 @@ def _state(row: Any) -> HistoryStateModel:
         import_count=row.import_count)
 
 
-def owner_sql() -> str:
-    """The owner predicate of an extend: the member ``:uid`` manages the
-    mailbox (``mailbox_predicate``). Each caller of :func:`extend_window`
-    passes it, so the owner proof sits in the caller too."""
-    return mailbox_predicate(uid="uid", level="manage")
+#: The key that only :func:`owner_sql` puts in an :class:`OwnerProof`.
+_PROOF_KEY = object()
+
+
+@dataclass(frozen=True)
+class OwnerProof:
+    """The owner predicate of one extend, built ONCE by :func:`owner_sql`.
+
+    WS-17 HIST-2b (task 5363). The text of ``mailbox_predicate`` follows the
+    flag of the shared mailbox. Before, :func:`extend_window` built the text
+    again and compared it with the text of the caller. A flag reload between
+    the two builds made them differ, and the request answered 500. Now the
+    caller builds the proof once, and :func:`extend_window` checks the key
+    and uses that one text for the read and the UPDATE."""
+
+    sql: str
+    _key: object = field(default=None, repr=False, compare=False)
+
+
+def owner_sql() -> OwnerProof:
+    """The owner proof of an extend: the member ``:uid`` manages the mailbox
+    (``mailbox_predicate``). Each caller of :func:`extend_window` passes it,
+    so the owner proof sits in the caller too."""
+    return OwnerProof(mailbox_predicate(uid="uid", level="manage"), _PROOF_KEY)
 
 
 async def extend_window(
     account_id: str, owner: str, organization_id: str | None, *,
-    owned: str, months: int | None = None, since: date | None = None,
+    owned: OwnerProof, months: int | None = None, since: date | None = None,
 ) -> HistoryStateModel:
     """Check and write one extend, then restart the sync loop.
 
@@ -225,9 +245,9 @@ async def extend_window(
     stranger gets 404 and learns nothing else."""
     from email_ingestion.scheduler import CATCH_UP_MARGIN, MailboxBusy, hold_mailbox
 
-    if owned != owner_sql():
-        raise ValueError("extend_window takes the owner predicate of owner_sql()")
-    pred = owned
+    if not isinstance(owned, OwnerProof) or owned._key is not _PROOF_KEY:
+        raise ValueError("extend_window takes the owner proof of owner_sql()")
+    pred = owned.sql
     params = {"id": account_id, "uid": owner}
     async with _tenant_session() as db:
         row = (await db.execute(text(_OWNED_SQL + pred), params)).fetchone()
@@ -302,8 +322,9 @@ async def extend_import(
     aid = await resolve_account_filter(
         None, account_id, owner, required=True, bad_is_not_found=True)
     # The owner proof: the read and the UPDATE of the extend both hold the
-    # mailbox predicate of this member, so a stranger gets 404.
-    owned = mailbox_predicate(uid="uid", level="manage")
+    # mailbox predicate of this member, so a stranger gets 404. It is built
+    # once, so a flag reload cannot make two texts differ (HIST-2b).
+    owned = owner_sql()
     return await extend_window(aid, owner, user.organization_id, owned=owned,
                                months=body.months, since=body.since)
 
