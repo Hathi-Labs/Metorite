@@ -2304,8 +2304,8 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-5** | 2446 | Metorite's own number and Mira's email address | HIGH | Unblocked by the answer to Q-CHT-4 (2026-11-08). AGENT-SAFE build. **Do not dispatch before PR 1999 merges.** **OWNER-GATE** for the OBA and a live address | CH-TEAM-1, task 733 (SM-3 to SM-9), `ai_studio.md` O17 (task 2421), Q-CHT-4 | `tests/unit/test_mira_inbound_address.py` (planned) |
 | **CH-TEAM-6** | 2447 | Slack, later | HIGH | Unblocked by the answer to Q-CHT-6 (2026-11-08). AGENT-SAFE build. **OWNER-GATE** for the Slack app and its secrets | CH-TEAM-1, CH-TEAM-2, Q-CHT-6 | `tests/unit/test_slack_connector.py` (planned) |
 | **CH-TEAM-1b** | 5124 | The read rule `channel_read_scope`, the named tool list and the send check. | HIGH. | AGENT-SAFE. Do not dispatch before FO-43b merges (D-CHT-1). | CH-TEAM-1a (branch `ch-team-1`, task 2442), FO-43b. | `tests/unit/test_team_channel_audience.py` and `tests/unit/test_team_channel_read_scope_r8.py` (planned). |
-| **FO-43b** | none yet | The policy store `team_channel_policies` and its admin API. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (branch `ch-team-1`, task 2442). | `tests/unit/test_team_channel_policy_r8.py` (planned). |
-| **FO-43c** | none yet | The run-time guards: rules 3a, 3b, 4 and 7 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. Rule 4: C9 (FO-8, task 1417). | Four files (planned), named in the FO-43c block. |
+| **FO-43b** | 5512 | The policy store `team_channel_policies` and its admin API. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (branch `ch-team-1`, task 2442). | `tests/unit/test_team_channel_policy_r8.py` (planned). |
+| **FO-43c** | 5513 | The run-time guards: rules 3a, 3b, 4 and 7 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. Rule 4: C9 (FO-8, task 1417). | Four files (planned), named in the FO-43c block. |
 
 #### CH-TEAM-1. The team channel and the audience check (task 2442)
 
@@ -2408,7 +2408,7 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 
 **Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py -q` and the `ruff` line.
 
-#### FO-43b. The policy store and its admin API (task: none yet)
+#### FO-43b. The policy store and its admin API (task 5512)
 
 **Gate.** AGENT-SAFE. **HIGH tier**: a migration, privacy and an admin write. R1, R5 and R6 bind. The migration takes the next free number at build time (R1).
 
@@ -2441,7 +2441,7 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 
 **Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_tenant_coverage.py -q` and the `ruff` line.
 
-#### FO-43c. The run-time guards (task: none yet)
+#### FO-43c. The run-time guards (task 5513)
 
 **Gate.** AGENT-SAFE. **HIGH tier**: identity and the write path. No live send.
 
