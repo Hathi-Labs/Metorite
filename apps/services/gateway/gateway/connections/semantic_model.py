@@ -14,13 +14,14 @@ check and lock the connection. The two statements live in
 before it writes. A problem refuses the write with ``shape:<code>``. This
 module keeps no second copy of the checks.
 
-**The callers.** No caller exists in SEM-12. SEM-13 (the profiler) and
+**The callers.** SEM-13 (the profiler) and
 SEM-16 (an admin's edit) call :func:`save_draft`. SEM-16 calls
 :func:`accept_part` and :func:`approve`, behind ``integrations:manage``.
 SEM-14b and SEM-15 call :func:`read_approved`. Only the profiler calls
 :func:`read_shape` (SEM-13e-1, §10.10) and :func:`read_model_row`
-(SEM-13e-2), so no read of a draft reaches the chat (D-SEM-11). Fence:
-``test_semantic_shape_only.py``.
+(SEM-13e-2). The panel routes of SEM-16a in ``routes/integrations.py`` also
+call :func:`read_model_row`, behind ``integrations:manage``. So no read of
+a draft reaches the chat (D-SEM-11). Fence: ``test_semantic_shape_only.py``.
 
 **Tenancy (R5).** Each function takes a session that the caller opened with
 ``tenant_session()``, so RLS binds each statement, and each statement also
@@ -192,11 +193,15 @@ _TOP_ROW_SQL = (
 )
 
 
+#: The default of ``expected`` of :func:`accept_part`: no check.
+_ANY: Any = object()
+
+
 class ModelRefused(Exception):
     """A write that the writer refused. ``code`` is the short reason:
     ``off``, ``connection``, ``shape:<code>``, ``shape_hash``, ``origin``,
-    ``too_big``, ``version``, ``not_draft``, ``section``, ``part`` or
-    ``role``. The text of the exception is the code."""
+    ``too_big``, ``version``, ``not_draft``, ``section``, ``part``,
+    ``role`` or ``stale``. The text of the exception is the code."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -362,12 +367,17 @@ async def save_draft(db: Any, connection_id: Any, body: Any, shape_hash: Any,
 
 
 async def accept_part(db: Any, connection_id: Any, version: Any, section: Any, key: Any,
-                      change: Any) -> dict[str, Any]:
+                      change: Any, *, expected: Any = _ANY) -> dict[str, Any]:
     """Set the part *key* of *section* of the draft *version* to *change*, a
     list of items, or remove the part when *change* is None. It runs
     ``shape_only`` on the new body, writes the row again, and returns the
     new body. It refuses a row that is not a draft. Raises
-    :class:`ModelRefused`."""
+    :class:`ModelRefused`.
+
+    SEM-16a: with *expected*, a list of items, it refuses with ``stale``
+    unless the part of the locked row holds exactly those items (a missing
+    part holds none). The panel route builds *change* from a read with no
+    lock, so a write of another admin between the two never gets lost."""
     await _on(db)
     number = _version(version)
     if section not in MODEL_SECTIONS:
@@ -382,6 +392,8 @@ async def accept_part(db: Any, connection_id: Any, version: Any, section: Any, k
         raise ModelRefused("not_draft")
     body = copy.deepcopy(dict(row.body))
     parts = dict(body.get(section) or {})
+    if expected is not _ANY and list(parts.get(key) or []) != list(expected or []):
+        raise ModelRefused("stale")
     if change is None:
         parts.pop(key, None)
     else:

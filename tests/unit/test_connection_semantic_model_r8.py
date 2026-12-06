@@ -168,21 +168,21 @@ def _rows(ns, cid: str) -> list[tuple]:
             "WHERE connection_id = CAST(:c AS uuid) ORDER BY version"), {"c": cid})]
 
 
-async def _call(ns, org: str, fn: str, *args: Any) -> Any:
+async def _call(ns, org: str, fn: str, *args: Any, **kw: Any) -> Any:
     """Call one function of the writer in a session bound to *org*, as the app
     role."""
     from acb_common.db import tenant_session
     from gateway.connections import semantic_model as sm
 
     async with tenant_engine_scope(_app_dsn(ns)), tenant_session(org) as s:
-        return await getattr(sm, fn)(s, *args)
+        return await getattr(sm, fn)(s, *args, **kw)
 
 
-async def _refused(ns, org: str, fn: str, *args: Any) -> str:
+async def _refused(ns, org: str, fn: str, *args: Any, **kw: Any) -> str:
     from gateway.connections.semantic_model import ModelRefused
 
     with pytest.raises(ModelRefused) as err:
-        await _call(ns, org, fn, *args)
+        await _call(ns, org, fn, *args, **kw)
     return str(err.value)
 
 
@@ -488,6 +488,27 @@ async def test_8_accept_part_changes_one_part_of_a_draft(db) -> None:
     await _call(db, db.org_a, "approve", cid, 1, "admin")
     assert await _refused(db, db.org_a, "accept_part", cid, 1, "admin", "instructions",
                           [{"text": "Too late."}]) == "not_draft"
+
+
+async def test_8_accept_part_with_expected_refuses_a_stale_part(db) -> None:
+    """SEM-16a (task 3746, §10.13): the panel route reads with no lock, and
+    passes the items it read as ``expected``. A part that another write
+    changed in between refuses with ``stale`` and writes nothing. Mutation:
+    drop the check, and the second write wins over the first."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(admin=True), _HASH, False)
+    seen = [{"text": "Revenue is billed, not draft."}]
+    await _call(db, db.org_a, "accept_part", cid, 1, "admin", "instructions",
+                [*seen, {"text": "Count only paid vouchers."}], expected=seen)
+    assert await _refused(db, db.org_a, "accept_part", cid, 1, "admin", "instructions",
+                          None, expected=seen) == "stale"
+    with db.admin_engine.connect() as c:
+        body = c.execute(text("SELECT body FROM connection_semantic_models "
+                             "WHERE connection_id = CAST(:c AS uuid)"), {"c": cid}).scalar_one()
+    assert len(body["admin"]["instructions"]) == 2
+    # A missing part holds no items.
+    assert await _call(db, db.org_a, "accept_part", cid, 1, "admin", "synonyms", None,
+                       expected=[])
 
 
 async def test_8_a_body_that_is_not_shape_only_writes_no_row(db) -> None:

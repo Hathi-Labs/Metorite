@@ -805,3 +805,53 @@ async def test_request_refuses_a_week_reason(w) -> None:
     with pytest.raises(ValueError):
         await profile_job.request(ORG, CID, profile_job.WEEK)
     assert w.q.jobs == []
+
+
+# ── SEM-16a: the door of "Read it again" (task 3746, §10.13) ────────────────
+
+
+async def test_the_door_queues_one_admin_job_and_a_second_press_adds_none(w) -> None:
+    """Mutation: call ``request`` with another reason, or drop the guard's
+    reading of ``created``, and this fails."""
+    from gateway.connections import profile_trigger
+
+    assert await profile_trigger.request_profile(ORG, CID) == profile_trigger.QUEUED
+    assert await profile_trigger.request_profile(ORG, CID) == profile_trigger.LIVE
+    [job] = w.q.jobs
+    assert job["key"] == f"profile:{CID}:admin" and job["run_at"] == NOW
+    assert job["payload"] == {"connection_id": CID, "reason": "admin", "try": 1}
+
+
+@pytest.mark.parametrize("off", ["connection_model_orgs", "job_queue"])
+async def test_the_door_answers_off_and_queues_nothing_when_off(w, monkeypatch, off) -> None:
+    from gateway.connections import profile_trigger
+
+    monkeypatch.setattr(get_settings(), off, "" if off == "connection_model_orgs" else False,
+                        raising=False)
+    assert await profile_trigger.request_profile(ORG, CID) == profile_trigger.OFF
+    assert w.q.jobs == []
+
+
+async def test_the_door_answers_off_for_a_connection_that_the_org_does_not_hold(w) -> None:
+    from gateway.connections import profile_trigger
+
+    assert await profile_trigger.request_profile(ORG, OTHER_CID) == profile_trigger.OFF
+    assert w.q.jobs == []
+
+
+async def test_the_door_answers_failed_on_a_fault_and_logs_the_class_only(w, monkeypatch) -> None:
+    """Mutation: drop the guard of ``request_profile``, and this raises."""
+    from gateway.connections import profile_trigger
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(profile_trigger._log, "warning",
+                        lambda event, **kw: seen.append((event, kw)))
+    monkeypatch.setattr(queue, "enqueue", _fault)
+    assert await profile_trigger.request_profile(ORG, CID) == profile_trigger.FAILED
+    assert seen == [("connections.profile_job.request_failed", {"error": "RuntimeError"})]
+
+
+async def test_the_door_answers_failed_when_profile_job_cannot_import(broken_import) -> None:
+    from gateway.connections import profile_trigger
+
+    assert await profile_trigger.request_profile(ORG, CID) == profile_trigger.FAILED

@@ -14,8 +14,12 @@ of the error only.
 cannot fail to import when ``profile_job`` does. Do not add an import of a
 gateway module here. A route imports this module, never ``profile_job``.
 
+SEM-16a (task 3746, §10.13): :func:`request_profile` is the door of the
+admin's "Read it again". It calls ``profile_job.request`` with ``ADMIN`` in
+the same guard, so the panel route never imports ``profile_job`` either.
+
 Fence: ``tests/unit/test_connection_profile_job.py`` (the import failure and
-the fault cases of B10).
+the fault cases of B10, and the cases of the door of SEM-16a).
 """
 
 from __future__ import annotations
@@ -32,7 +36,14 @@ _log = get_logger("connections.profile_trigger")
 CONNECT = "connect"
 APPROVE = "approve"
 
-__all__ = ["APPROVE", "CONNECT", "queue_profile"]
+#: The answers of :func:`request_profile`.
+QUEUED = "queued"
+LIVE = "live"
+OFF = "off"
+FAILED = "failed"
+
+__all__ = ["APPROVE", "CONNECT", "FAILED", "LIVE", "OFF", "QUEUED", "queue_profile",
+           "request_profile"]
 
 
 async def queue_profile(org: Any, server: str, reason: str) -> bool:
@@ -49,3 +60,25 @@ async def queue_profile(org: Any, server: str, reason: str) -> bool:
         _log.warning("connections.profile_job.queue_failed", reason=reason,
                      error=type(exc).__name__)
         return False
+
+
+async def request_profile(org: Any, connection_id: Any) -> str:
+    """Queue the admin's "Read it again" of the connection *connection_id*
+    of *org*, due now, with the key ``profile:<id>:admin``.
+
+    It answers :data:`QUEUED` for a new job, :data:`LIVE` when a live job
+    already holds the key, :data:`OFF` when ``profile_job.request`` gives
+    None (the worker or the flag is off, or the org holds no such
+    connection), and :data:`FAILED` on a fault. It never raises. A fault
+    logs ``connections.profile_job.request_failed`` with the error class
+    only. *org* comes from the session of the member, and *connection_id*
+    from the registry row of that org."""
+    try:
+        profile_job = importlib.import_module("gateway.connections.profile_job")
+        done = await profile_job.request(org, connection_id, profile_job.ADMIN)
+    except Exception as exc:
+        _log.warning("connections.profile_job.request_failed", error=type(exc).__name__)
+        return FAILED
+    if done is None:
+        return OFF
+    return QUEUED if done.created else LIVE
