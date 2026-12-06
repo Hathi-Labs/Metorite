@@ -2817,11 +2817,21 @@ routes stay off the door. The owner decided it on task 4128 (activity
   gets the same "not found" as a ref that is gone. The model passes the ref
   only, and the answer holds counts and the file, never the rows. A result
   that is no JSON list of objects fails with the shape that it needs.
-- **The bound of one file (CAPS-4).** The writer takes at most 200,000 rows and
-  2,000,000 cells. A build holds every row in memory, and these values fit a
-  budget of 512 MB. A `stored` source over the bound is cut, and the answer
-  says "the first N of M stored rows". Fences: `test_xlsx_export.py` and
-  `test_make_spreadsheet_stored.py`.
+- **The bound of one file (CAPS-4).** A file of a `stored` source holds up to
+  200,000 rows and 2,000,000 cells, when the stored entry fits. Today a stored
+  entry keeps at most 2,000,000 characters, about 10,000 rows of 10 columns.
+  A larger entry is not cut: the answer says that the data is too big for one
+  file, and it gives the number of characters. A `stored` source over the row
+  or cell bound is cut, and the answer says "the first N of M stored rows". A
+  build holds every row in memory, and these values fit a budget of 512 MB.
+  One process runs at most 2 large exports at once. A third one gets "Another
+  large export is running. Try again in a minute." Fences:
+  `test_xlsx_export.py` and `test_make_spreadsheet_stored.py`.
+- **Follow-ups (CAPS-4).** The CRM and task sources keep 10,000 rows until a
+  measured streaming read raises them. CAPS-2 (task 5429) raises the spill
+  store, and so the real size of a `stored` source. The cells and headers of
+  a `stored` source come from outside keys and reach the model with no frame,
+  as the output of `compute_run` does.
 - There is one XLSX writer, `gateway/xlsx_export.py`. Task 4139 (Excel in the
   Export menus) uses it. Its cell rule is the rule of the sandbox data engine.
 - **The cap.** A file of a core CRM entity holds at most 10,000 rows, the cap
@@ -2837,6 +2847,8 @@ routes stay off the door. The owner decided it on task 4128 (activity
   the shape and the cap.
 - `tests/unit/test_make_spreadsheet.py`: the tool.
 - `tests/unit/test_make_spreadsheet_stored.py`: the `stored` source (CAPS-4).
+- `tests/unit/test_crm_spreadsheet_cell_bound.py`: the cell bound of the CRM
+  module route counts only the columns that the file writes (CAPS-4).
 - `tests/unit/test_make_spreadsheet_r8.py`: a member who cannot see a record
   never gets it.
 

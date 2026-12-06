@@ -24,10 +24,12 @@ sends cells for a record: it sends a query and this shape.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import re
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -40,18 +42,28 @@ from gateway.csv_export import csv_cell
 MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 #: The longest ``spec`` query parameter of an export route.
 MAX_SPEC_CHARS = 8000
-#: The most data rows of one file, over all its sheets. Above it the file is
-#: refused whole: this writer never makes a partial file. CAPS-4 (task 5431)
-#: raised it from 10,000. The owner asked for 500,000, and the memory budget
-#: of one build is 512 MB: a build holds every row, a typed copy and the
-#: lines in memory before the write-only sheet streams them out. Measured on
-#: 2026-12-06 (RSS of one process, short text cells): 100,000 x 20 = 371 MB,
+#: The most data rows of one file of a CRM or a Projects source, over all its
+#: sheets. Above it the file is refused whole: this writer never makes a
+#: partial file. CAPS-4 (task 5431) keeps it at 10,000: the CRM module route
+#: holds the raw records and the table together, and a read of 200,000 rows
+#: is not measured. A measured streaming read raises it (follow-up).
+MAX_EXPORT_ROWS = 10_000
+#: The most data rows of one file built from a ``stored`` source (CAPS-4). The
+#: owner asked for 500,000, and the memory budget of one build is 512 MB: a
+#: build holds every row, a typed copy and the lines in memory before the
+#: write-only sheet streams them out. Measured on 2026-12-06 (RSS of one
+#: process, short text cells): 100,000 x 20 = 371 MB, 200,000 x 10 = 376 MB,
 #: 400,000 x 5 = 476 MB, 20,000 x 100 = 394 MB. So the bound is 200,000 rows
 #: AND :data:`MAX_EXPORT_CELLS`. Fence: ``tests/unit/test_xlsx_export.py``.
-MAX_EXPORT_ROWS = 200_000
+MAX_STORED_ROWS = 200_000
 #: The most cells (rows x fields of the source) of one file. It keeps a wide
 #: table inside the same 512 MB budget as a long one.
 MAX_EXPORT_CELLS = 2_000_000
+#: The most large exports that run at once in one process (CAPS-4). A third
+#: one is refused at once and never waits, so the process holds at most two
+#: builds of the memory budget. Fence: ``tests/unit/test_xlsx_export.py``.
+MAX_BUSY_EXPORTS = 2
+BUSY_TEXT = "Another large export is running. Try again in a minute."
 MAX_SHEETS = 10
 MAX_COLUMNS = 100
 MAX_SORTS = 5
@@ -145,12 +157,29 @@ class Built:
     rows: int
 
 
-def too_many(rows: int, *, at_least: bool = False) -> SpreadsheetError:
+def too_many(rows: int, *, at_least: bool = False, cap: int | None = None) -> SpreadsheetError:
     counted = f"at least {rows}" if at_least else str(rows)
     return SpreadsheetError(
-        f"{counted} rows match, and the export cap is {MAX_EXPORT_ROWS} rows in one "
+        f"{counted} rows match, and the export cap is {cap or MAX_EXPORT_ROWS} rows in one "
         "file. Nothing was exported. Add a filter and export again."
     )
+
+
+_BUSY = threading.BoundedSemaphore(MAX_BUSY_EXPORTS)
+
+
+@contextlib.contextmanager
+def export_slot() -> Iterator[None]:
+    """One of the :data:`MAX_BUSY_EXPORTS` slots of a large export, or
+    :class:`SpreadsheetError` with :data:`BUSY_TEXT` at once. The acquire never
+    blocks, so neither the event loop nor a worker thread waits. The slot is
+    freed when the block ends, also after an error."""
+    if not _BUSY.acquire(blocking=False):
+        raise SpreadsheetError(BUSY_TEXT)
+    try:
+        yield
+    finally:
+        _BUSY.release()
 
 
 def too_wide(rows: int, columns: int) -> SpreadsheetError:
@@ -162,13 +191,16 @@ def too_wide(rows: int, columns: int) -> SpreadsheetError:
     )
 
 
-def check_size(rows: int, columns: int, *, at_least: bool = False) -> None:
+def check_size(rows: int, columns: int, *, at_least: bool = False,
+               max_rows: int | None = None) -> None:
     """Refuse *rows* of *columns* fields that pass a bound of one file.
 
     A route calls it before it reads every page, so the memory bound holds
-    for the read as well as for the build (CAPS-4)."""
-    if rows > MAX_EXPORT_ROWS:
-        raise too_many(rows, at_least=at_least)
+    for the read as well as for the build (CAPS-4). *columns* is the count of
+    the columns that the file writes."""
+    cap = max_rows or MAX_EXPORT_ROWS
+    if rows > cap:
+        raise too_many(rows, at_least=at_least, cap=cap)
     if rows * max(1, columns) > MAX_EXPORT_CELLS:
         raise too_wide(rows, max(1, columns))
 
@@ -635,18 +667,21 @@ def _width(value: Any) -> int:
     return max((len(part) for part in str(value or "").split("\n")), default=0)
 
 
-def build(plans: Sequence[SheetPlan], tables: Sequence[Table]) -> Built:
+def build(plans: Sequence[SheetPlan], tables: Sequence[Table], *,
+          max_rows: int | None = None) -> Built:
     """One ``.xlsx`` from the shape and the rows of each sheet.
 
     The row cap holds for the whole file, over the rows that the sources read.
+    It is :data:`MAX_EXPORT_ROWS`, or *max_rows* for a ``stored`` source.
     """
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
 
     read = sum(len(t.rows) for t in tables)
-    if read > MAX_EXPORT_ROWS:
-        raise too_many(read)
+    cap = max_rows or MAX_EXPORT_ROWS
+    if read > cap:
+        raise too_many(read, cap=cap)
     cells = sum(len(t.rows) * max(1, len(t.fields)) for t in tables)
     if cells > MAX_EXPORT_CELLS:
         raise too_wide(read, -(-cells // max(1, read)))
@@ -757,9 +792,12 @@ def list_workbook(
 
 
 __all__ = [
+    "BUSY_TEXT",
+    "MAX_BUSY_EXPORTS",
     "MAX_EXPORT_CELLS",
     "MAX_EXPORT_ROWS",
     "MAX_SPEC_CHARS",
+    "MAX_STORED_ROWS",
     "MEDIA_TYPE",
     "Built",
     "Column",
@@ -771,6 +809,7 @@ __all__ = [
     "build",
     "cell_value",
     "check_size",
+    "export_slot",
     "infer_type",
     "list_workbook",
     "parse_query_spec",

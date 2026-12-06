@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import sys
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -170,22 +171,42 @@ def test_currencies_that_differ_are_never_added() -> None:
     assert _grid(book.worksheets[0])[-1][1] == "mixed currencies"
 
 
-def test_the_cap_refuses_the_whole_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The real bound is pinned below. A small one keeps this test fast.
-    monkeypatch.setattr(xe, "MAX_EXPORT_ROWS", 10_000)
+def test_the_cap_refuses_the_whole_file() -> None:
     table = xe.Table(fields=_fields("n"), rows=[{"n": i} for i in range(xe.MAX_EXPORT_ROWS + 1)])
     with pytest.raises(xe.SpreadsheetError, match="10001 rows match"):
         _make(_sheet(), table)
 
 
 def test_the_bounds_of_one_file_are_pinned() -> None:
-    """CAPS-4 (task 5431), R7. The owner asked for 500,000 rows. A build holds
-    every row in memory, so the bound is what fits a budget of 512 MB:
-    200,000 rows and 2,000,000 cells (measured in the comment of the
-    constant). Mutation: raise either value with no new measurement, and
-    this test turns red."""
-    assert xe.MAX_EXPORT_ROWS == 200_000
+    """CAPS-4 (task 5431), R7. A build holds every row in memory, so each
+    bound is what fits a budget of 512 MB (measured in the comment of the
+    constant). A stored source gets 200,000 rows. A CRM or a Projects
+    source keeps 10,000 until a measured streaming read raises it. Mutation:
+    raise a value with no new measurement, and this test turns red."""
+    assert xe.MAX_EXPORT_ROWS == 10_000
+    assert xe.MAX_STORED_ROWS == 200_000
     assert xe.MAX_EXPORT_CELLS == 2_000_000
+    assert xe.MAX_BUSY_EXPORTS == 2
+
+
+def test_a_stored_build_takes_its_own_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xe, "MAX_EXPORT_ROWS", 3)
+    table = xe.Table(fields=_fields("n"), rows=[{"n": i} for i in range(5)])
+    with pytest.raises(xe.SpreadsheetError, match="cap is 3 rows"):
+        xe.build([xe.parse_spec(_sheet())[0]], [table])
+    assert xe.build([xe.parse_spec(_sheet())[0]], [table], max_rows=5).rows == 5
+
+
+def test_a_third_large_export_is_refused_at_once_and_slots_free_after_an_error() -> None:
+    """Mutation: drop the release in the finally of export_slot, and the slot
+    taken by the failed export stays held, so the last block turns red."""
+    busy = pytest.raises(xe.SpreadsheetError, match=f"^{re.escape(xe.BUSY_TEXT)}$")
+    with xe.export_slot(), xe.export_slot(), busy, xe.export_slot():
+        pass  # pragma: no cover - never entered
+    with pytest.raises(RuntimeError), xe.export_slot():
+        raise RuntimeError("the build failed")
+    with xe.export_slot(), xe.export_slot():
+        pass
 
 
 def test_the_cell_bound_refuses_a_wide_file(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,7 +222,7 @@ def test_check_size_names_the_bound_that_binds(monkeypatch: pytest.MonkeyPatch) 
     xe.check_size(10, 10)
     with pytest.raises(xe.SpreadsheetError, match="110 cells"):
         xe.check_size(11, 10)
-    with pytest.raises(xe.SpreadsheetError, match="200001 rows match"):
+    with pytest.raises(xe.SpreadsheetError, match="10001 rows match"):
         xe.check_size(xe.MAX_EXPORT_ROWS + 1, 0)
 
 

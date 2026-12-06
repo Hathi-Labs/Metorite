@@ -183,6 +183,13 @@ async def _core_table(entity: Entity, args: dict[str, Any], user: UserContext) -
     )
 
 
+def _written_columns(definitions: list[Any]) -> int:
+    """The columns of the file of a module, as the table below builds them:
+    Name, each visible field (a field ``name`` too, as ``fields.name``), and
+    Owner, Created and Last modified. The same count as ``xe.build`` takes."""
+    return 4 + sum(1 for d in definitions if d.visible)
+
+
 async def _module_table(
     module: str, args: dict[str, Any], user: UserContext,
 ) -> xe.Table:
@@ -216,8 +223,10 @@ async def _module_table(
             module_name = str(found.module or module)
             definitions = list(found.field_defs)
             # CAPS-4: the cell bound before every page is read, so a wide
-            # module cannot fill memory (the four record columns added).
-            xe.check_size(total, len(definitions) + 4)
+            # module cannot fill memory. It counts the columns that the file
+            # writes: Name, each visible field and the three record columns,
+            # as the table below builds them. A hidden field is no column.
+            xe.check_size(total, _written_columns(definitions))
             known = {d.key for d in definitions}
             # The list route drops a custom key that no field has. Here that
             # would export every record, so it is refused.
@@ -288,13 +297,16 @@ async def export_workbook(
     """The records that the sources of *spec* pick, as one Excel file."""
     try:
         plans = xe.parse_query_spec(spec, "crm")
-        tables: list[xe.Table] = []
-        for plan in plans:
-            tables.append(await _table(plan, user))
-            read = sum(len(t.rows) for t in tables)
-            if read > xe.MAX_EXPORT_ROWS:
-                raise xe.too_many(read, at_least=True)
-        built = await asyncio.to_thread(xe.build, plans, tables)
+        # CAPS-4: the page read and the build hold one of the process's
+        # slots of a large export. A third export is refused at once.
+        with xe.export_slot():
+            tables: list[xe.Table] = []
+            for plan in plans:
+                tables.append(await _table(plan, user))
+                read = sum(len(t.rows) for t in tables)
+                if read > xe.MAX_EXPORT_ROWS:
+                    raise xe.too_many(read, at_least=True)
+            built = await asyncio.to_thread(xe.build, plans, tables)
     except xe.SpreadsheetError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return xe.workbook_response(built)

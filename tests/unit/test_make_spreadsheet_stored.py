@@ -194,13 +194,14 @@ async def test_a_partly_stored_result_fails_plainly(run, monkeypatch) -> None:
     "not JSON" error or a short file."""
     monkeypatch.setattr(trs, "MAX_STORED_CHARS", 200)
     out = await _make(run.keep(_invoices(20)))
-    assert out["ok"] is False and "holds only the first 200 of" in out["error"], out
+    assert out["ok"] is False and "too big for one file" in out["error"], out
+    assert "keeps at most 200 characters" in out["error"]
 
 
 async def test_the_row_bound_cuts_and_says_so(run, monkeypatch) -> None:
     """A bound that is hit is said plainly. Mutation: cut with no "cut" entry
     or no words in the note, and this turns red."""
-    monkeypatch.setattr(xe, "MAX_EXPORT_ROWS", 50)
+    monkeypatch.setattr(xe, "MAX_STORED_ROWS", 50)
     out = await _make(run.keep(_invoices(80)))
     assert out["ok"] is True and out["rows"] == 50, out
     assert out["cut"] == [{"sheet": "Invoices", "rows": 50, "of": 80}]
@@ -240,3 +241,42 @@ def test_the_schema_tells_the_model_about_the_stored_source() -> None:
     desc = " ".join(tool_json_schema(documents.make_document)["function"]["description"].split())
     assert '{"type": "stored", "ref": "tr_...", "path"}' in desc
     assert "5,000 rows you hold" in desc and "If \"cut\" comes back, say it." in desc
+
+
+async def test_json_nested_too_deep_fails_plainly(run) -> None:
+    """Mutation: catch ValueError only, and the RecursionError escapes."""
+    out = await _make(run.keep("[" * 100_000))
+    assert out["ok"] is False and "This result is not JSON." in out["error"], out
+
+
+async def test_inline_rows_after_a_cut_stored_sheet_still_build(run, monkeypatch) -> None:
+    """The inline rows are held back first. Mutation: count them after the
+    stored cut, and the whole file is refused with too_many."""
+    monkeypatch.setattr(xe, "MAX_STORED_ROWS", 50)
+    spec = {"format": "spreadsheet", "sheets": [
+        {"name": "Invoices", "source": {"type": "stored", "ref": run.keep(_invoices(80))}},
+        {"name": "Notes", "source": {"type": "rows", "rows": [{"a": i} for i in range(5)]}}]}
+    out = await documents.make_document(spec)
+    assert out["ok"] is True and out["rows"] == 50, out
+    assert out["cut"] == [{"sheet": "Invoices", "rows": 45, "of": 80}]
+
+
+async def test_a_third_export_is_busy_and_writes_nothing(run) -> None:
+    ref = run.keep(_invoices(3))
+    with xe.export_slot(), xe.export_slot():
+        out = await _make(ref)
+    assert out == {"ok": False, "error": f"{xe.BUSY_TEXT} Nothing was exported."}
+    assert run.files() == []
+    assert (await _make(ref))["ok"] is True
+
+
+async def test_the_row_cap_is_the_cap_of_the_source(run) -> None:
+    """Finding 6: the cap that the answer gives is the cap of its source."""
+    from gateway.routes.crm import export as crm_export
+    from gateway.routes.projects import export as pm_export
+
+    out = await _make(run.keep(_invoices(2)))
+    assert out["row_cap"] == xe.MAX_STORED_ROWS
+    assert spreadsheets._row_cap(["rows"]) == spreadsheets.MAX_INLINE_ROWS
+    assert spreadsheets._row_cap(["crm"]) == crm_export.MAX_EXPORT_ROWS
+    assert spreadsheets._row_cap(["tasks"]) == pm_export.MAX_EXPORT_ROWS

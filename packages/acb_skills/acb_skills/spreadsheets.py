@@ -104,8 +104,9 @@ STORED_NOT_FOUND = (
     "the stored result was not found. It is gone, or it never existed in this "
     "chat. Call the tool again, then pass its new ref.")
 STORED_PARTIAL = (
-    "the stored result holds only the first {stored:,} of {total:,} characters, "
-    "so it is not whole JSON. Ask the tool for a smaller page.")
+    "the stored result is too big for one file. It holds {total:,} characters, and "
+    "a stored result keeps at most {stored:,} characters, so it is not whole JSON. "
+    "Ask the tool for a smaller page, or add a filter.")
 STORED_SHAPE = (
     "a \"stored\" source needs a tool result in JSON: a list of objects, one for "
     "each row, or an object that holds such a list (for example "
@@ -234,7 +235,7 @@ def stored_rows(text: str, path: str = "") -> list[dict[str, Any]]:
 
     try:
         data = json.loads(_unframed(text))
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: JSON nested too deep
         raise xe.SpreadsheetError(STORED_SHAPE.format(why="This result is not JSON.")) from None
     if path:
         for part in path.split("."):
@@ -301,17 +302,17 @@ def _build_local(
     from gateway import xlsx_export as xe
 
     plans = xe.parse_spec(spec)
-    budget = _Budget(xe.MAX_EXPORT_ROWS, xe.MAX_EXPORT_CELLS)
-    tables = []
-    for plan in plans:
-        if plan.source.get("type") == "stored":
-            tables.append(_stored(plan, texts, budget))
-        else:
-            table = _inline(plan)
-            budget.rows -= len(table.rows)
-            budget.cells -= len(table.rows) * max(1, len(table.fields))
-            tables.append(table)
-    built = xe.build(plans, tables)
+    budget = _Budget(xe.MAX_STORED_ROWS, xe.MAX_EXPORT_CELLS)
+    # The inline rows are held back from the budget FIRST, so a cut of a
+    # stored sheet leaves room for them, and the file is built with the note.
+    inline = {i: _inline(p) for i, p in enumerate(plans)
+              if p.source.get("type") != "stored"}
+    for table in inline.values():
+        budget.rows -= len(table.rows)
+        budget.cells -= len(table.rows) * max(1, len(table.fields))
+    tables = [inline[i] if i in inline else _stored(p, texts, budget)
+              for i, p in enumerate(plans)]
+    built = xe.build(plans, tables, max_rows=xe.MAX_STORED_ROWS)
     return built.data, built.rows, built.sheets, budget.cuts
 
 
@@ -334,12 +335,30 @@ async def _stored_texts(spec: dict[str, Any]) -> dict[str, str]:
         if entry is None:
             raise ValueError(STORED_NOT_FOUND)
         if entry.total != len(entry.text):
-            raise ValueError(STORED_PARTIAL.format(stored=len(entry.text), total=entry.total))
+            raise ValueError(STORED_PARTIAL.format(stored=spill.MAX_STORED_CHARS,
+                                                   total=entry.total))
         texts[ref] = entry.text
         untrusted = untrusted or entry.untrusted
     if untrusted:
         await mark_untrusted_answer()
     return texts
+
+
+def _row_cap(kinds: list[str]) -> int:
+    """The row cap of the source of a file, read from its owner (CAPS-4)."""
+    if "stored" in kinds:
+        from gateway.xlsx_export import MAX_STORED_ROWS
+
+        return MAX_STORED_ROWS
+    if kinds[0] == "rows":
+        return MAX_INLINE_ROWS
+    if kinds[0] == "crm":
+        from gateway.routes.crm.export import MAX_EXPORT_ROWS as crm_cap
+
+        return crm_cap
+    from gateway.routes.projects.export import MAX_EXPORT_ROWS as tasks_cap
+
+    return tasks_cap
 
 
 def _cut_note(cuts: list[dict[str, Any]]) -> str:
@@ -398,8 +417,14 @@ async def make_file(spec: dict[str, Any]) -> dict[str, Any]:
         checked = _normalised(spec)
         cuts: list[dict[str, Any]] = []
         if kind in LOCAL_KINDS:
-            texts = await _stored_texts(checked)
-            data, rows, sheets, cuts = await asyncio.to_thread(_build_local, checked, texts)
+            from gateway import xlsx_export as xe
+
+            # CAPS-4: the read and the build hold one of the process's slots
+            # of a large export. A third export is refused at once.
+            with xe.export_slot():
+                texts = await _stored_texts(checked)
+                data, rows, sheets, cuts = await asyncio.to_thread(
+                    _build_local, checked, texts)
         else:
             from acb_skills.memory_tools import run_member_address
 
@@ -433,12 +458,10 @@ async def make_file(spec: dict[str, Any]) -> dict[str, Any]:
     if "error" in saved:
         return _error(f"the spreadsheet was made but not saved: {saved['error']}")
     written = saved["files"][".xlsx"]
-    from gateway.xlsx_export import MAX_EXPORT_ROWS
-
     out = {"ok": True, "path": written["path"],
            "download_url": written.get("download_url"),
            "rows": rows, "sheets": sheets, "filters": _filters(checked),
-           "row_cap": MAX_EXPORT_ROWS,
+           "row_cap": _row_cap(kinds),
            "note": "A card in the chat shows the file. Name it, say how many rows each "
                    "sheet holds and which filters picked them, and paste no link."}
     if cuts:

@@ -277,7 +277,9 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
     JSON rows of a stored tool result, such as an api_read answer. "path"
     picks a list, as "data.invoices") or {"type": "rows", "rows": [{key:
     value}]} (5,000 rows you hold). One file takes crm, or tasks, or rows and
-    stored sources. If "cut" comes back, say it. columns: field names or {"field",
+    stored sources. A file holds at most 200,000 rows from a stored result,
+    10,000 CRM rows, 5,000 task rows. If "cut" comes back, say it. columns:
+    field names or {"field",
     "header", "type": text|number|integer|currency|date|datetime}. where:
     [{"field", "equals"|"contains"|"in"|"empty": value}]. sort: ["-amount"].
     group_by: a field, with a subtotal for each group. totals: true. A wrong
