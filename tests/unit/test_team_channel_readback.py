@@ -334,11 +334,29 @@ class TestTheCap:
         _page_all(window)
         assert window.run.oldest.at >= NOW - timedelta(days=3)
 
-    @pytest.mark.parametrize("bad", [0, -4, None, "x"])
-    def test_a_bad_value_keeps_the_default(self, bad):
-        limits = rb.limits_for(rb.ReadbackPolicy(retention_days=bad, cap_messages=bad,
-                                                 cap_days=bad))
+    def test_not_set_keeps_the_default(self):
+        limits = rb.limits_for(rb.ReadbackPolicy())
         assert (limits.cap_messages, limits.cap_days, limits.retention_days) == (500, 7, 7)
+        assert not limits.reads_nothing
+
+    @pytest.mark.parametrize("field,value", [
+        ("cap_messages", 0), ("cap_messages", -3), ("cap_days", 0), ("cap_days", -1),
+        ("retention_days", 0), ("retention_days", -7), ("cap_messages", "x"),
+    ])
+    def test_zero_or_less_reads_nothing(self, field, value):
+        policy = rb.ReadbackPolicy(**{field: value})
+        assert rb.limits_for(policy).reads_nothing
+        r = FakeReader()
+        _chat(r, 20, start=NOW - timedelta(hours=1), step=timedelta(minutes=1))
+        quoted = r.add(ORG_A, CHAT_A1, NOW - timedelta(days=1), text="quoted")
+        voice = r.add(ORG_A, CHAT_A1, NOW - timedelta(minutes=2), kind="voice", text="",
+                      voice_pending=True)
+        stt = FakeStt(r)
+        window = _open(r, quoted=quoted["wamid"], policy=policy, stt=stt)
+        assert window.messages == () and window.quoted is None
+        assert window.run.exhausted
+        assert _run(rb.read_earlier_group_messages(window.run)).startswith("No earlier message")
+        assert r.calls == [] and stt.calls == [] and voice["message_id"] not in r.kept
 
     def test_the_limits_have_one_owner(self):
         assert (rb.FIRST_WINDOW, rb.PAGE_SIZE, rb.CAP_MESSAGES, rb.CAP_DAYS) == (50, 50, 500, 7)

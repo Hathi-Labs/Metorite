@@ -167,13 +167,22 @@ class Limits:
     cap_days: int
     retention_days: int
 
+    @property
+    def reads_nothing(self) -> bool:
+        """True when a limit is 0: the run reads no message at all."""
+        return min(self.cap_messages, self.cap_days, self.retention_days) <= 0
 
-def _positive(value: int | None) -> int | None:
+
+def _setting(value: int | None, default: int) -> int:
+    """*value* as a count. None is "not set" and gives *default*. A value of 0
+    or less, or one that is not a whole number, gives 0: read nothing."""
+    if value is None:
+        return default
     try:
-        number = int(value) if value is not None else None
+        number = int(value)
     except (TypeError, ValueError):
-        return None
-    return number if number is not None and number > 0 else None
+        return 0
+    return max(0, number)
 
 
 def limits_for(policy: ReadbackPolicy) -> Limits:
@@ -183,12 +192,13 @@ def limits_for(policy: ReadbackPolicy) -> Limits:
     or raise the cap. The retention period clamps the days (D241.11), and
     :data:`CAP_MESSAGES` clamps the messages, because the owner accepted
     "500 messages or 7 days". With no admin value, the defaults are
-    :data:`CAP_MESSAGES` and :data:`CAP_DAYS`, under the same clamps. A value
-    that is not set, not a number or not positive keeps the default.
+    :data:`CAP_MESSAGES` and :data:`CAP_DAYS`, under the same clamps. None is
+    "not set". A cap or a retention period of 0 or less, or a value that is
+    not a whole number, means "read nothing" (:attr:`Limits.reads_nothing`).
     """
-    retention = _positive(policy.retention_days) or DEFAULT_RETENTION_DAYS
-    messages = min(_positive(policy.cap_messages) or CAP_MESSAGES, CAP_MESSAGES)
-    days = min(_positive(policy.cap_days) or CAP_DAYS, retention)
+    retention = _setting(policy.retention_days, DEFAULT_RETENTION_DAYS)
+    messages = min(_setting(policy.cap_messages, CAP_MESSAGES), CAP_MESSAGES)
+    days = min(_setting(policy.cap_days, CAP_DAYS), retention)
     return Limits(cap_messages=messages, cap_days=days, retention_days=retention)
 
 
@@ -274,7 +284,7 @@ _LAST_ANSWER = """
 
 _BEFORE = "   AND (m.sent_at, m.id) < (:before_at, CAST(:before_id AS uuid))\n"
 _BEFORE_OUT = "AND (o.sent_at, o.id) < (:before_at, CAST(:before_id AS uuid))"
-_NEWEST = " ORDER BY m.sent_at DESC, m.id DESC LIMIT :limit"
+_NEWEST = " ORDER BY m.sent_at DESC NULLS LAST, m.id DESC LIMIT :limit"
 
 
 def _params(scope: GroupScope, not_before: datetime, before: Cursor | None,
@@ -359,7 +369,7 @@ SELECT md.id::text AS media_id, md.wa_media_id, md.mime_type, m.kind
    AND c.kind = 'group'
    AND m.transcript_text IS NULL
    AND md.transcription_status = 'pending'
- ORDER BY md.created_at ASC
+ ORDER BY md.created_at ASC NULLS LAST, md.id ASC
  LIMIT 1
 """
 #: The one end of a pending media row. Only a row that is still pending moves,
@@ -565,6 +575,12 @@ async def open_tag_window(
     kept_from = now - timedelta(days=limits.retention_days)
     run = ReadbackRun(scope=scope, limits=limits, floor=floor,
                       frame=UntrustedFrame.new(), reader=reader, transcriber=transcriber)
+    if limits.reads_nothing:
+        # A cap or a retention period of 0: no read, no quoted message, no STT.
+        run.exhausted = True
+        return TagWindow(run=run, messages=(), quoted=None,
+                         text="The read of group messages is set to read nothing.",
+                         note=_note(run.frame))
 
     tag = None
     if tag_message_id:
