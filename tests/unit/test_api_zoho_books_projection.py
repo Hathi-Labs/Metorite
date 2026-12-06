@@ -1,7 +1,8 @@
-"""API-10c-2 (task 5219) and API-10c-3 (task 5391): the sales lists and the
-purchase lists of Zoho Books on the projection seam of API-10c-P (hermetic).
+"""API-10c-2 (task 5219), API-10c-3 (task 5391) and API-10c-4 (task 5392):
+the sales, purchase, ledger and settings lists of Zoho Books on the
+projection seam of API-10c-P (hermetic).
 
-Spec: ``project-docs/specs/api_connections.md`` §2.10a, §2.10b and §2.16. The seam
+Spec: ``project-docs/specs/api_connections.md`` §2.10a, §2.10b, §2.10c and §2.16. The seam
 is ``connections/api/template.py`` (``Projection``, ``Summary``),
 ``connections/api/call.py`` (``project``, ``table``, ``Summarizer``) and
 ``connections/api_egress.fetch``. No real network and no real data: each row
@@ -24,6 +25,8 @@ The rules (R7):
 * Each op maps to a scope of the 15 read scopes that the connect asks for.
   So an org that connected before this slice runs each new op with no
   reconnect.
+* API-10c-4: no projection keeps a bank number. Each contact report is a get
+  op with an answer cap of 64 KiB, and a larger answer is refused.
 
 Mutation table. Each row names a mutation and the test that it breaks.
 
@@ -46,8 +49,17 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | Q15 | ``_PURCHASE_ORDER_FIELDS`` keeps ``customer_name`` and no ``vendor_name`` | ``test_no_projection_keeps_a_large_part_of_a_row`` |
 | Q16 | ``list_vendor_payments`` drops its projection | ``test_each_list_op_has_a_projection_or_a_named_reason`` |
 
+| Q17 | ``MAX_FIND`` is 60 | ``test_a_find_with_no_words_lists_each_op_of_each_template`` |
+| Q18 | ``_JOURNAL_FIELDS`` keeps ``routing_number`` | ``test_no_projection_keeps_a_large_part_of_a_row`` |
+| Q19 | ``_REPORT_ANSWER_CAP`` is 1 MiB | ``test_each_contact_report_is_a_get_with_the_report_cap`` |
+| Q20 | ``list_users`` drops its projection | ``test_each_list_op_has_a_projection_or_a_named_reason`` |
+
 The fix round of the review (2026-12-06) added Q8 to Q12. API-10c-3 added
-Q13 to Q16, each made by hand on 2026-12-06. Only
+Q13 to Q16, each made by hand on 2026-12-06. API-10c-4 (task 5392) added Q17
+to Q20, each made by hand on 2026-12-06. A bank account projection that
+keeps ``account_number`` fails earlier: the field is in the op's
+``secret_fields``, so the validator refuses the template at import
+(``projection``). Only
 ``invoices.yml`` names 200 as the largest page. Zoho may give fewer rows on
 another list, so ``page_context.has_more_page`` decides the end of a walk.
 """
@@ -101,7 +113,7 @@ EXTRA_FIELDS: dict[str, str] = {
     "customer_id": ("the payment and recurring expense filters take it, and the read of one"
                     " names it"),
     "customer_name": "the payment filter takes it, and the payment read names it",
-    "status": "the recurring invoice filter takes it",
+    "status": "the recurring invoice filter and the journal filter (API-10c-4) take it",
     "currency_code": "the recurring invoice read names it",
     "vendor_id": "the expense filter takes it (API-10c-3). It reads null where a row lacks it",
     "vendor_name": "the expense filter takes it (API-10c-3). It reads null where a row lacks it",
@@ -112,6 +124,13 @@ EXTRA_FIELDS: dict[str, str] = {
 #: the customer that it bills, and the expense list keeps the vendor too.
 VENDOR_LISTS = frozenset({"list_purchase_orders", "list_bills", "list_recurring_bills",
                           "list_vendor_credits", "list_vendor_payments", "list_expenses"})
+
+#: The ledger and settings lists of API-10c-4 (task 5392). A row of these
+#: names no party, or names a customer that is not the subject of the row
+#: (a project, a time entry, a bank transaction).
+LEDGER_LISTS = frozenset({"list_bank_accounts", "list_bank_transactions",
+                          "list_chart_of_accounts", "list_journals", "list_projects",
+                          "list_time_entries", "list_users", "list_taxes", "list_currencies"})
 
 #: The pages below 200, each set by the raw cap: the rows hold their lines.
 LINED_PAGES = frozenset({"list_sales_receipts", "list_recurring_bills"})
@@ -216,7 +235,8 @@ def large_page(op: Operation, rows: list[dict[str, Any]], *, more: bool = True) 
 def test_each_list_op_has_a_projection_or_a_named_reason() -> None:
     lists = [op for op in ZOHO_BOOKS.operations if op.name.startswith("list_") or op.paging]
     # API-10c-3 adds 7 purchase lists, each with a projection (was 12).
-    assert len(lists) == 19
+    # API-10c-4 adds 9 ledger and settings lists (was 19, a change on purpose).
+    assert len(lists) == 28
     for op in lists:
         assert (op.projection is None) == (op.name in UNPROJECTED), op.name
     assert set(UNPROJECTED) <= {op.name for op in lists}, "a stale line in UNPROJECTED"
@@ -226,8 +246,9 @@ def test_each_list_op_has_a_projection_or_a_named_reason() -> None:
 
 def test_each_get_op_keeps_the_full_record() -> None:
     gets = [op for op in ZOHO_BOOKS.operations if op.name.startswith("get_")]
-    # API-10c-3 adds 7 purchase gets (was 11).
-    assert len(gets) == 18
+    # API-10c-3 adds 7 purchase gets (was 11). API-10c-4 adds 9 ledger and
+    # settings gets and the 2 contact reports (was 18, a change on purpose).
+    assert len(gets) == 29
     for op in gets:
         assert (op.projection, op.summary, op.paging) == (None, None, None), op.name
 
@@ -250,8 +271,11 @@ def test_no_projection_keeps_a_large_part_of_a_row() -> None:
         # each list kept the customer before).
         if name in VENDOR_LISTS:
             assert {"vendor_id", "vendor_name"} <= set(proj.fields), name
-        if name != "list_contact_persons" and name not in VENDOR_LISTS - {"list_expenses"}:
+        # API-10c-4: a ledger list has no party rule (a change on purpose).
+        if (name != "list_contact_persons" and name not in VENDOR_LISTS - {"list_expenses"}
+                and name not in LEDGER_LISTS):
             assert {"customer_id", "customer_name"} <= set(proj.fields), name
+        assert not {f for f in proj.fields if "account_number" in f or "routing" in f}, name
         total = OPS[name].total
         if total is not None:
             assert {total.field, total.currency} <= set(proj.fields), name
@@ -406,6 +430,12 @@ async def test_the_unpaid_bills_by_vendor_fall_in_age_buckets_as_of_utc(monkeypa
     assert [(q["page"], q["status"]) for q in asked] == [("1", "unpaid"), ("2", "unpaid")]
 
 
+#: The largest answer of a find with no words of the Zoho Books template
+#: (API-10c-4). The 57 ops are 8,693 bytes (2026-12-06), near 2,200 tokens
+#: of the model at 4 bytes a token. 80 ops would be near 12 KiB.
+FIND_ANSWER_MOST = 16 * 1024
+
+
 async def test_a_find_with_no_words_lists_each_op_of_each_template(monkeypatch) -> None:
     for template in api_templates.TEMPLATES.values():
         assert len(template.operations) <= routes.MAX_FIND, template.id
@@ -415,8 +445,11 @@ async def test_a_find_with_no_words_lists_each_op_of_each_template(monkeypatch) 
     assert r.status_code == 200, r.text
     found = [o["op"] for o in r.json()["operations"]]
     assert found == sorted(op.name for op in ZOHO_BOOKS.operations if op.cls == "A")
-    # API-10c-3 adds 14 purchase ops (was 23). 37 stays under MAX_FIND (60).
-    assert len(found) == 37 <= routes.MAX_FIND
+    # API-10c-3 adds 14 purchase ops (was 23). API-10c-4 adds 20 ledger,
+    # settings and report ops (was 37), and raises MAX_FIND from 60 to 80 so
+    # that a later slice has room (a change on purpose).
+    assert len(found) == 57 <= routes.MAX_FIND == 80
+    assert len(r.content) <= FIND_ANSWER_MOST, len(r.content)
 
 
 # ── The scopes ──────────────────────────────────────────────────────────────
@@ -440,6 +473,75 @@ def test_each_op_maps_to_one_of_the_15_read_scopes_and_needs_no_reconnect() -> N
             connect.META_WRITE_OPS_HASH: connect.write_ops_hash(before)}
     assert connect.ops_verdict(ZOHO_BOOKS, meta) == connect.OPS_SOFT
     assert connect.ops_approved(ZOHO_BOOKS, meta)
+
+
+def test_after_the_ledger_reads_each_of_the_15_scopes_has_an_op() -> None:
+    """API-10c-4 (task 5392): the banking, accountants and projects scopes get
+    their first ops. Each of the 15 scopes now has an op, and the consent
+    still asks the same 15. A row of the 15-scope consent misses none."""
+    used = {connect.op_scope(ZOHO_BOOKS, op) for op in ZOHO_BOOKS.operations}
+    assert used == set(connect.ZOHO_BOOKS_SCOPES)
+    before = dataclasses.replace(ZOHO_BOOKS, operations=tuple(
+        op for op in ZOHO_BOOKS.operations
+        if connect.op_scope(ZOHO_BOOKS, op) not in {
+            "ZohoBooks.banking.READ", "ZohoBooks.accountants.READ", "ZohoBooks.projects.READ"}))
+    meta = {connect.META_OPS_HASH: connect.ops_hash(before),
+            connect.META_WRITE_OPS_HASH: connect.write_ops_hash(before)}
+    assert connect.ops_verdict(ZOHO_BOOKS, meta) == connect.OPS_SOFT
+    assert connect.missing_scopes(ZOHO_BOOKS, connect.ZOHO_BOOKS_SCOPES) == ()
+
+
+# ── The contact reports (API-10c-4): a get op with a small answer cap ───────
+
+REPORTS = ("get_contact_income_and_expense", "get_contact_profit_and_loss")
+
+
+def test_each_contact_report_is_a_get_with_the_report_cap() -> None:
+    """A report is nested objects, not a list. So it has no paging, no
+    projection and no total. Its answer cap is 64 KiB, the answer of a chat
+    with no spill, so the guard reads no more than that."""
+    from gateway import outbound_guard as guard
+    from gateway.connections import api_egress
+
+    for name in REPORTS:
+        op = OPS[name]
+        assert (op.paging, op.projection, op.total, op.summary) == (None, None, None, None), name
+        assert op.answer_cap == 64 * 1024 == guard.MAX_ANSWER_BYTES, name
+        assert api_egress.raw_read_cap(op) == op.answer_cap, name
+        assert connect.op_scope(ZOHO_BOOKS, op) == "ZohoBooks.contacts.READ", name
+
+
+def _report(pad: int) -> bytes:
+    return json.dumps({"code": 0, "message": "success", "income_and_expense": {
+        "contact_id": "460000000026049", "currency_code": "INR",
+        "periods": [{"month": f"2026-{m:02d}", "income": 1250.5 * m, "expense": 310.25 * m}
+                    for m in range(1, 13)],
+        "pad": "p" * pad}}).encode()
+
+
+@pytest.mark.parametrize("name", REPORTS)
+async def test_a_contact_report_under_the_cap_reads_whole(monkeypatch, name: str) -> None:
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=_ok(_report(10))))
+    r = await f.call(f.user(), "POST", READ, body=f.read(name, contact_id="460000000026049"))
+    assert r.status_code == 200, r.text
+    periods = r.json()["data"]["income_and_expense"]["periods"]
+    assert len(periods) == 12 and periods[11]["income"] == 1250.5 * 12
+    (sent,) = wire.sent
+    assert urlsplit(sent.url).path == OPS[name].path.replace("{contact_id}", "460000000026049")
+    assert wire.caps == [None], "the guard reads its own 64 KiB"
+
+
+@pytest.mark.parametrize("name", REPORTS)
+async def test_a_contact_report_over_the_cap_is_refused(monkeypatch, name: str) -> None:
+    """The real guard reads 64 KiB and marks the answer cut. The gateway
+    refuses it, and no part of the answer goes on."""
+    f.hermetic(monkeypatch)
+    big = _report(OPS[name].answer_cap + 10)
+    f.mock_wire(monkeypatch, lambda req: f.streamed(big))
+    r = await f.call(f.user(), "POST", READ, body=f.read(name, contact_id="460000000026049"))
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"code": "answer_too_large", "page_argument": None}
+    assert "ppppp" not in r.text and "periods" not in r.text
 
 
 # ── The summaries (fix round, review M12 and the branch grouping) ───────────
