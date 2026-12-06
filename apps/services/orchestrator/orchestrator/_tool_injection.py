@@ -3565,7 +3565,7 @@ def _inject_agent_tools(
     # HRD-13: the orchestrator's run gets the claim check, in shadow. It reads
     # the whole run at its end and changes nothing. Off for the org, nothing.
     _apply_claim_check(agents, agent_name)
-    # HRD-5: after 3 empty or refused answers from one read tool in a turn, its
+    # HRD-5: after 6 empty or refused answers from one read tool in a turn, its
     # next call gets a stop line. Dark behind TOOL_TURN_BUDGET_ORGS. It runs
     # before the notice, so a stopped call starts no timer.
     _apply_tool_turn_budget(agents)

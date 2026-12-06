@@ -761,9 +761,12 @@ async def test_a_loader_is_egress(monkeypatch):
 # ── A27: the caps ────────────────────────────────────────────────────────────
 
 
-async def test_a_server_with_a_129th_tool_is_left_out_and_logged(monkeypatch):
+async def test_a_server_with_a_1001st_tool_is_left_out_and_logged(monkeypatch):
+    """CAPS-2: the tool cap is 1000, and a server past it is left out and
+    logged. The page cap stays above it."""
+    assert _maf_mcp.MAX_TOOLS == 1000 and _maf_mcp.MAX_TOOL_PAGES == 100
     agent, opened, _fleet, logs = await _attach(
-        monkeypatch, {"huge": _many(129, params=1), "ok": _many(2, params=1)})
+        monkeypatch, {"huge": _many(1001, params=1), "ok": _many(2, params=1)})
     try:
         assert [t.name for t in agent.mcp_tools] == ["ok"]
         down = [e for e in logs if e["event"] == "mcp.unreachable" and e["name"] == "huge"]
@@ -772,16 +775,17 @@ async def test_a_server_with_a_129th_tool_is_left_out_and_logged(monkeypatch):
         await _maf_mcp.close_mcp_tools(opened)
 
 
-async def test_a_ninth_server_is_left_out_in_name_order_and_logged(monkeypatch):
-    names = ["s9", "s3", "s1", "s7", "s5", "s2", "s8", "s4", "s6"]
+async def test_a_21st_server_is_left_out_in_name_order_and_logged(monkeypatch):
+    """CAPS-2: the server cap is 20."""
+    names = [f"s{i:02d}" for i in (21, 3, 1, 7, 5, 2, 8, 4, 6, *range(9, 21))]
     agent, opened, fleet, logs = await _attach(
         monkeypatch, {n: _many(1, params=1) for n in names})
     try:
-        assert _maf_mcp.MAX_SERVERS == 8
-        assert [t.name for t in agent.mcp_tools] == [f"s{i}" for i in range(1, 9)]
-        assert "s9.example.com" not in fleet.hosts_reached(), "the 9th server was reached"
+        assert _maf_mcp.MAX_SERVERS == 20
+        assert [t.name for t in agent.mcp_tools] == [f"s{i:02d}" for i in range(1, 21)]
+        assert "s21.example.com" not in fleet.hosts_reached(), "the 21st server was reached"
         cap = [e for e in logs if e["event"] == "mcp.server_cap"]
-        assert cap and cap[0]["left_out"] == ["s9"]
+        assert cap and cap[0]["left_out"] == ["s21"]
     finally:
         await _maf_mcp.close_mcp_tools(opened)
 
@@ -808,7 +812,9 @@ async def test_a_server_that_does_not_attach_takes_no_slot(monkeypatch, why, ext
     """The cap counts the servers that ATTACH, not the candidates (review of
     #922, P2). ``a-bad`` sorts first and never attaches: it answers HTTP 500,
     or its tool clashes with a platform tool. The 8 healthy servers after it
-    still attach, and only a server past them is left out."""
+    still attach, and only a server past them is left out. A cap of 8: the
+    case is the count of the cap, not its value (CAPS-2 made it 20)."""
+    monkeypatch.setattr(_maf_mcp, "MAX_SERVERS", 8)
     names = ["a-bad", *(f"s{i}" for i in range(1, 9 + extra))]
     agent = _agent_holding("a-bad_t000") if why == "clash" else None
     agent, opened, fleet, logs = await _attach(

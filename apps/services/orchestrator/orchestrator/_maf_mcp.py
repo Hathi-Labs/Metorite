@@ -245,11 +245,13 @@ CLOSE_TOTAL_S = 5.0
 #: Seconds that :func:`_stop_owner` waits for the MAF task to end after its
 #: cancel. A task that ends later is left to end on its own.
 STOP_WAIT_S = 0.5
-#: The most ``tools/list`` pages that one server may send in one load.
-MAX_TOOL_PAGES = 10
-#: The most tools that one server may expose. A server past it is left out,
-#: because hundreds of tools crowd the model and each one is egress.
-MAX_TOOLS = 128
+#: The most ``tools/list`` pages that one server may send in one load. It
+#: stays above :data:`MAX_TOOLS` at 10 tools a page (CAPS-2).
+MAX_TOOL_PAGES = 100
+#: The most tools that one server may expose. A server past it is left out
+#: and logged. A server above :data:`DIRECT_TOOLS_MAX` shows the three MAF
+#: loaders only, so a large server does not crowd the model (CAPS-2).
+MAX_TOOLS = 1000
 #: A server with this many tools or fewer may show its full schemas (WS-8c
 #: item 23). A server with more shows the three MAF loaders only.
 DIRECT_TOOLS_MAX = 12
@@ -257,8 +259,8 @@ DIRECT_TOOLS_MAX = 12
 SERVER_SCHEMA_TOKENS = 1500
 #: The most MCP schema tokens that all servers of one run may cost (item 24).
 RUN_SCHEMA_TOKENS = 4000
-#: The most servers that one run attaches, in name order (item 28).
-MAX_SERVERS = 8
+#: The most servers that one run attaches, in name order (item 28, CAPS-2).
+MAX_SERVERS = 20
 #: The longest line of one tool in the index (item 25).
 INDEX_LINE_CHARS = 80
 #: The action of each MAF loader, in the order that MAF builds them.

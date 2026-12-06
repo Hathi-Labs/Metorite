@@ -491,7 +491,9 @@ and the trade-off.
 
 `call_agent` returns the final text of the sub-agent, and never its whole
 transcript. `call_agents_parallel` joins the replies as `[agent-name]` blocks.
-`_run_sub_agent_streaming` cuts each reply at 8000 characters
+`_run_sub_agent_streaming` keeps a reply above `TOOL_RESULT_SPILL_CHARS` as a
+stored result under the parent's key, and returns its preview (CAPS-2, task
+5429). With the spill off, it cuts the reply at 100,000 characters
 (`SUB_AGENT_MAX_RESULT_CHARS`).
 
 That shape makes it easy for a model to paste the blocks one after another.

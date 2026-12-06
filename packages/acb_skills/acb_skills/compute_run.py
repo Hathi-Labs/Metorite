@@ -68,7 +68,7 @@ MAX_STREAM_CHARS = 8 * 1024
 
 NOT_FOUND = (
     "compute_run: an input was not found. A ref is gone, or it never existed in "
-    "this chat. A stored result lives for 30 minutes in this chat only. Call the "
+    "this chat. A stored result lives for 4 hours in this chat only. Call the "
     "tool again, and pass the ref that its last line names."
 )
 PARTIAL = (

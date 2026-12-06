@@ -475,8 +475,9 @@ class TestKeepForCompute:
 
 class TestThePerOwnerCap:
     def test_the_numbers(self) -> None:
-        assert (trs.MAX_OWNER_ENTRIES, trs.MAX_OWNER_CHARS) == (32, 8_000_000)
-        assert (trs.MAX_ENTRIES, trs.MAX_TOTAL_CHARS) == (512, 64_000_000)
+        assert (trs.MAX_OWNER_ENTRIES, trs.MAX_OWNER_CHARS) == (256, 20_000_000)
+        assert (trs.MAX_ENTRIES, trs.MAX_TOTAL_BYTES) == (8_192, 256 * 1024 * 1024)
+        assert "4 hours" in cr.NOT_FOUND
 
     def test_org_a_activity_cannot_evict_org_b(self) -> None:
         b = ("org-b", "bob@b.test", "t-9")
@@ -506,15 +507,15 @@ class TestThePerOwnerCap:
                 trs._keep(owner, "s" * 10, False, "t")
         assert (*large, keep) in trs._STORE and len(trs._STORE) <= 40
 
-    def test_the_character_cap_takes_from_the_owner_with_most_characters(
+    def test_the_byte_cap_takes_from_the_owner_with_most_bytes(
             self, monkeypatch) -> None:
-        monkeypatch.setattr(trs, "MAX_TOTAL_CHARS", 5_000)
+        monkeypatch.setattr(trs, "MAX_TOTAL_BYTES", 5_000)
         small = ("org-b", "bob@b.test", "t-9")
         keep = trs._keep(small, "y" * 50, False, "t")
         big = ("org-a", "ann@a.test", "t-1")
         for _ in range(20):
             trs._keep(big, "x" * 1000, False, "t")
-        assert (*small, keep) in trs._STORE and trs._total_chars() <= 5_000
+        assert (*small, keep) in trs._STORE and trs._STORE.bytes <= 5_000
 
 
 # ── the marker: where the member does not see it, and one real footer ────────

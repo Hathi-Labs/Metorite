@@ -104,27 +104,30 @@ SPAWN_TOOL = "spawn_subagents"
 
 #: The most jobs that run in one spawn call. It is the cap of the one fan-out,
 #: ``agent_tools._PARALLEL_MAX``, and the fence pins the two together.
-MAX_JOBS = 5
+MAX_JOBS = 10
 
 #: The most jobs past the cap that a refusal line names. The rest are counted.
 MAX_NAMED_OVERFLOW = 10
 
-#: The most spawn calls in one turn, so a turn runs at most 10 children.
-MAX_SPAWNS_PER_TURN = 2
+#: The most spawn calls in one turn, so a turn runs at most 40 children.
+MAX_SPAWNS_PER_TURN = 4
 
-#: The most model rounds of one child.
-MAX_CHILD_ROUNDS = 4
+#: The most model calls of one child of a spawn: 14 tool rounds, then the one
+#: final call with the tools off. :attr:`Job.rounds` holds the value of ONE
+#: job, and a job of another runner can bind less (CAPS-2).
+MAX_CHILD_ROUNDS = 15
 
 #: A job stops after this many seconds and gives an error item.
-JOB_TIMEOUT_S = 120.0
+JOB_TIMEOUT_S = 900.0
 
 #: The time that the tool loop of a child may use. It is below
 #: :data:`JOB_TIMEOUT_S`, which also holds the loads, so the final call with
 #: no tools runs before the job clock stops the child (§6.6).
-CHILD_LOOP_BUDGET_S = 90.0
+#: :attr:`Job.loop_budget_s` holds the value of ONE job.
+CHILD_LOOP_BUDGET_S = 870.0
 
 #: A whole fan-out stops after this many seconds.
-FANOUT_TIMEOUT_S = 180.0
+FANOUT_TIMEOUT_S = 960.0
 
 #: The tiers a job may ask for. ``fast`` sends ``tier-fast``, and ``main``
 #: sends the resolved tier of the parent (§6.6).
@@ -217,6 +220,15 @@ class Job:
     #: OA-9c. The run key of :attr:`pack_tools`. The spawn mints it for this
     #: child only, so a pack tool of the child acts in no other run.
     pack_run: str = field(default="", compare=False, repr=False)
+    #: CAPS-2. The most model calls of the child, the final call with the
+    #: tools off included. A spawn job takes :data:`MAX_CHILD_ROUNDS`. The
+    #: headless AUTO runner binds its own smaller value, because its round
+    #: has a shorter clock (``gateway.jobs.headless_turn.run_worker``).
+    rounds: int = field(default_factory=lambda: MAX_CHILD_ROUNDS)
+    #: CAPS-2. The seconds that the tool loop of the child may use. A spawn
+    #: job takes :data:`CHILD_LOOP_BUDGET_S`, and the headless runner binds
+    #: its own value.
+    loop_budget_s: float = field(default_factory=lambda: CHILD_LOOP_BUDGET_S)
 
 
 @dataclass(frozen=True)
@@ -774,7 +786,7 @@ _SPAWNS_KEPT = 2048
 
 #: One lock for each run, so two spawn calls of one model step run one after
 #: the other. Then at most :data:`MAX_JOBS` children of a run run at once
-#: (§6.2), and not 2 x 5. The table keeps the newest runs only.
+#: (§6.2), and not 2 x 10. The table keeps the newest runs only.
 _SPAWN_LOCKS: dict[str, asyncio.Lock] = {}
 
 
@@ -792,7 +804,8 @@ def spawn_lock(run_id: object) -> asyncio.Lock:
 
 
 def take_spawn(run_id: object) -> bool:
-    """Count one spawn call of the run *run_id*. False when the run used its 2.
+    """Count one spawn call of the run *run_id*. False when the run used its
+    :data:`MAX_SPAWNS_PER_TURN`.
 
     The run id comes from the run binding of the executor, never from the
     model. A call with no run id is refused (fail closed).
