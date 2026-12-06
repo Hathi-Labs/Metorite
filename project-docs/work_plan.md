@@ -5138,7 +5138,7 @@ pages, or efficiently reading HTML pages and returning Markdown?"
 5. **A browse write asks every time.** A form submit is class C (D124).
 6. **The coding half stays in WS-43** (CA-1 to CA-15, D139).
 
-**What stays open.** WEB-Q1 to WEB-Q4 (`web_research.md` §15). WEB-5, the SearXNG container, waits on WEB-Q1 and WEB-Q4.
+**What stays open.** WEB-Q2 and WEB-Q3 (`web_research.md` §15). Ishaan answered WEB-Q1 and WEB-Q4 on 2026-12-02 (D243.6). WEB-5 is built as files, and its start on the box waits for a granted session.
 
 
 ### D149 — Glass is the only look. The Design switch goes (2026-10-31)
