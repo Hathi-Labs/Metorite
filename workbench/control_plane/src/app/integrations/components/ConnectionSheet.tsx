@@ -18,6 +18,9 @@
  * MIR-2a: the `api:salesforce` row of an admin shows the Salesforce copy
  * (`SalesforceMirror`). The section draws nothing while its flag is off.
  *
+ * SEM-16a: an MCP row of an admin shows the data model under the chat part
+ * (`McpModelSection`). The section draws nothing while its flag is off.
+ *
  * IN-10a: a registry or MCP row shows "Used by": each app, workflow and skill
  * that the member may open, the count sentence, and a count of the rest. It
  * draws nothing new while the used-by route is dark.
@@ -32,6 +35,7 @@ import { useViewMode } from "@/components/ViewModeProvider";
 
 import type { McpBrief, McpUse, PanelRead } from "../lib/mcpUse";
 import McpChatSection from "./McpChatSection";
+import McpModelSection from "./McpModelSection";
 
 import {
   APP_LABEL,
@@ -39,6 +43,7 @@ import {
   DESCRIPTION_HINT,
   MCP_DESCRIPTION_MAX,
   mcpDescription,
+  mcpName,
   detailRows,
   approvalLine,
   errorMessage,
@@ -283,6 +288,9 @@ export function SheetBody({
           keyEditable={plan.readOnlyKey === "edit"}
           now={now}
         />
+      ) : null}
+      {row.kind === "mcp" && canManage && chat && mcpName(row) ? (
+        <McpModelSection name={mcpName(row) ?? ""} label={row.label} canManage={canManage} />
       ) : null}
       {plan.memberNote ? (
         <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">{plan.memberNote}</p>

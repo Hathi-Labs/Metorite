@@ -190,6 +190,8 @@ CONTENT_DROPPED: dict[str, str] = {
     "review_changes": "The body holds the review request. SW-124 decides the wake kinds.",
     "read_at": "When the agent's read returned the answer. The run's state says it.",
     "rule_bound": "The stamp of SW-121. steers reads it, and the edge passes steers.",
+    # Task 5284.
+    "question": "The question that a person took (type addressed). It is the open one.",
 }
 
 
