@@ -189,30 +189,36 @@ HOST_SUFFIXES: tuple[str, ...] = (".my.salesforce.com",)
 HOST_PARTITIONS: tuple[str, ...] = (
     "develop", "sandbox", "scratch", "trailblaze", "demo", "patch")
 
-#: The largest answer cap of an op. It is the cap of
-#: ``outbound_guard.MAX_ANSWER_BYTES``. ``test_api_templates.py`` checks that
-#: the two agree. This module does not import the guard, because the guard
-#: holds the network code.
-MAX_ANSWER_CAP = 64 * 1024
+#: The largest answer of an op, in raw bytes (owner, task 5428: 1 MiB). It is
+#: the cap that a page or an answer must fit, and the default of each op.
+#: The guard reads 64 KiB by default (``outbound_guard.MAX_ANSWER_BYTES``), so
+#: ``api_egress.fetch`` passes the op's cap to the guard as ``max_bytes``. A
+#: chat answer of this size reaches the model as a preview and a handle of
+#: ``TOOL_RESULT_SPILL`` (``tool_result_spill.MAX_STORED_CHARS`` holds it
+#: whole). ``test_api_projection.py`` checks that the caps agree. This module
+#: does not import the guard, because the guard holds the network code.
+MAX_ANSWER_CAP = 1024 * 1024
 
-# ── The bounds of a walk (API-10c-P, addendum of task 5396) ───────────────
+# ── The bounds of a walk (API-10c-P, owner limits of task 5428) ───────────
 #
 # The gateway total and the summary walk read the pages themselves. A walk is
 # ONE call of the member's limiter, and each later page is one call of the
-# daily budget of the connection (§2.15). So no page bound ties a walk to the
-# member's ten calls a minute. Three bounds stop a walk, and each one says
-# ``partial``: the rows, the raw bytes and the seconds.
+# daily budget of the connection, inside the share of a walk (§2.15). No
+# bound counts pages. These bounds stop a walk, and each one says
+# ``partial``: the rows, the raw bytes, the seconds and the budget share.
 
-#: The most rows of one walk. It equals ``xlsx_export.MAX_EXPORT_ROWS``, so
-#: the file of a walk holds each row that the walk read.
-#: ``test_api_projection.py`` checks that the two agree.
-WALK_MAX_ROWS = 10_000
+#: The most rows of one walk (owner: 100,000).
+WALK_MAX_ROWS = 100_000
 
-#: The most raw bytes of one walk, over all its pages.
-WALK_MAX_BYTES = 64 * 1024 * 1024
+#: The most raw bytes of one walk, over all its pages. It is sized for
+#: :data:`WALK_MAX_ROWS` raw rows of 5 KiB each, the size of a large Zoho
+#: invoice row with custom fields. The walk holds one raw page at a time, so
+#: this bounds the network and the time, not the memory.
+WALK_MAX_BYTES = WALK_MAX_ROWS * 5 * 1024
 
-#: The time of a walk when its op names none, in seconds.
-WALK_SECONDS = 60
+#: The time of a walk, in seconds (owner: 5 minutes). The walk starts no page
+#: whose guard deadline could end past it.
+WALK_SECONDS = 300
 
 #: The largest page size of an op. The spec names no number. API-1 takes 200,
 #: the largest page that a list read needs for the rung 1 demo.
@@ -232,7 +238,7 @@ MAX_RAW_CAP = 4 * 1024 * 1024
 
 #: The longest time of one walk, in seconds. A walk stops before the next
 #: page when its time is gone, and says ``partial``.
-MAX_WALK_SECONDS = 120
+MAX_WALK_SECONDS = WALK_SECONDS
 
 #: The most groups of the top list of a summary.
 MAX_TOP = 20
@@ -354,7 +360,8 @@ class Total:
     #: The most rows that the total reads. At most :data:`WALK_MAX_ROWS`.
     max_rows: int = WALK_MAX_ROWS
     #: The currency field of each item, or empty. With one, the gateway total
-    #: refuses a list of more than one currency (§2.3a, decision d).
+    #: gives one sum for each currency (API-10c-P), and no one total when the
+    #: list holds more than one.
     currency: str = ""
 
 
@@ -378,6 +385,10 @@ class Projection:
     #: :data:`MAX_ANSWER_CAP` to :data:`MAX_RAW_CAP`. The answer after the
     #: projection must still fit the op's ``answer_cap``.
     raw_cap: int = MAX_ANSWER_CAP
+    #: The top-level keys of the answer that the gateway keeps beside the
+    #: list, such as ``page_context``. Each other key of the answer goes, so
+    #: a key that a later version of the API adds never reaches the chat.
+    keep: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -406,8 +417,8 @@ class Summary:
     by: tuple[GroupBy, ...]
     #: The date field of the age buckets, or empty for no buckets.
     age_from: str = ""
-    #: The currency field of each row, or empty. With one, a walk of more
-    #: than one currency is refused, as the gateway total does.
+    #: The currency field of each row, or empty. With one, the walk gives one
+    #: sum for each currency, and the file one total line for each.
     currency: str = ""
     #: The most rows of one walk. At most :data:`WALK_MAX_ROWS`.
     max_rows: int = WALK_MAX_ROWS
@@ -791,6 +802,10 @@ def _check_projection(where: str, op: Operation) -> None:
                             f"a projection keeps 1 to {MAX_PROJECTION_FIELDS} keys, each once")
     if set(proj.fields) & set(op.secret_fields):
         raise TemplateError("projection", where, "a projection never keeps a secret field")
+    if (not isinstance(proj.keep, tuple) or (proj.keep and not _keys(proj.keep))
+            or proj.items in proj.keep or set(proj.keep) & set(op.secret_fields)):
+        raise TemplateError("projection", where,
+                            "a kept top-level key is a key, named once, never the list or a secret")
     if not _positive(proj.raw_cap) or not op.answer_cap <= proj.raw_cap <= MAX_RAW_CAP:
         raise TemplateError("over_cap", where,
                             f"the raw cap is the answer cap to {MAX_RAW_CAP} bytes")
@@ -872,6 +887,34 @@ def _size_shape_exceeds(pattern: str, size: int) -> bool:
     return any(compiled.fullmatch(p) and int(p) > size for p in probes)
 
 
+_SHAPE_TOKEN = re.compile(r"\[[^\]]+\]\{([0-9]{1,3})(?:,([0-9]{1,3}))?\}|\\-|.")
+
+
+def shape_most_chars(pattern: str) -> int:
+    """The most characters that a closed shape *pattern* can match: each
+    class token counts its largest count, and each literal counts one. The
+    closed grammar has no ``+``, ``*`` or group, so the sum is exact."""
+    most = 0
+    for token in _SHAPE_TOKEN.finditer(pattern):
+        low, high = token.group(1), token.group(2)
+        most += int(high or low) if low is not None else 1
+    return most
+
+
+def _size_digits_held(pattern: str, size: int) -> bool:
+    """True when the size shape *pattern* takes no more digits than *size*
+    has, and no leading zero (API-10c-P, owner task 5428).
+
+    The closed grammar has no alternation, so no shape takes 1 to 200 and
+    refuses 201. Such a shape bounds the digits, and the ONE builder bounds
+    the value: :func:`_check_size` refuses each number above the page size at
+    each call, before any request (fence: ``test_api_projection.py``,
+    ``test_the_invoice_page_takes_200_and_refuses_201``)."""
+    compiled = re.compile(pattern)
+    return (shape_most_chars(pattern) <= len(str(size))
+            and not any(compiled.fullmatch(p) for p in ("0", "00", "000", "0" + str(size))))
+
+
 def _check_bounds(where: str, op: Operation) -> None:
     """Each bound names a query key once, with 1 to :data:`MAX_PAGE_SIZE`, and
     the shape of the key allows no larger number (API-11)."""
@@ -898,7 +941,9 @@ def _check_paging_and_total(where: str, op: Operation) -> None:
             raise TemplateError("page", where, "the paging names query keys of the op")
         if paging.page_key == paging.size_key:
             raise TemplateError("page", where, "the page key and the size key differ")
-        if _size_shape_exceeds(dict(op.query)[paging.size_key], paging.size):
+        size_shape = dict(op.query)[paging.size_key]
+        if _size_shape_exceeds(size_shape, paging.size) and not _size_digits_held(
+                size_shape, paging.size):
             raise TemplateError("page", where,
                                 f"the shape of {paging.size_key!r} allows a page above {paging.size}")
     if op.total is not None:

@@ -64,12 +64,15 @@ TOOL_NAMES = (FIND_TOOL, DESCRIBE_TOOL, READ_TOOL)
 
 #: Metorite's own hints of ``api_read``, in the MCP form (§2.4).
 READ_HINTS: Mapping[str, bool] = {"readOnlyHint": True, "destructiveHint": False}
+
+
 def _risk(name: str) -> dict[str, bool]:
     """The risk note of the tool *name*, from the ONE risk registry
     (``acb_skills.tool_annotations``, API-10c-P). Find and describe read our
     template and send nothing off the platform. ``api_read`` reaches an
-    outside API. Each one reads only, so a spawn job may name it
-    (``subagent_contract.annotated_read_only``)."""
+    outside API. ⚠️ A sub-agent still cannot use them: the parent's
+    ``run_tools`` holds no API tool, and the worker run attaches none
+    (``api_connections.md`` §2.15, "Not delivered")."""
     from acb_skills.tool_annotations import get_annotations
 
     return dict(get_annotations(name) or {})
@@ -95,17 +98,37 @@ TOO_LARGE_TEXT = "The answer is too large. Ask for a smaller page{page}, or use 
 UPSTREAM_TEXT = "The API answered with an error{status}. Say so, and do not guess its data."
 NOT_EXACT_TEXT = ("The gateway cannot add up this total exactly. Say so, and do not add "
                   "the numbers yourself.")
-MIXED_TEXT = "The pages hold more than one currency, so there is no one total. Say so."
 NO_SUMMARY_TEXT = "This operation has no summary. Call it without summary."
 BAD_SUMMARY_TEXT = "The summary takes field {fields} and by {by}. Call it again with these."
 TOTAL_OR_SUMMARY_TEXT = "Ask for total or for summary, not both."
 FILE_NEEDS_SUMMARY_TEXT = ("A file comes only from a summary. Send summary with file, or "
                            "call it without file.")
 #: The fixed reasons of a file that the tool did not make (API-10c-P).
-FILE_NO_TOOL_TEXT = ("No file was made: this assistant cannot make files. The sums below "
-                     "are complete.")
+FILE_NO_TOOL_TEXT = "No file was made: this assistant cannot make files."
 FILE_WHATSAPP_TEXT = "No file was made: a file cannot be sent on WhatsApp yet."
-FILE_FAILED_TEXT = "No file was made: the file could not be written. The sums below are complete."
+FILE_FAILED_TEXT = "No file was made: the file could not be written."
+#: The second sentence of each reason above. It reads the ``partial`` of
+#: the walk, so the text never calls a partial sum complete.
+SUMS_COMPLETE = " The sums below are complete."
+SUMS_PARTIAL = (" The sums below are partial: the walk stopped at {bound}. Say so, and "
+                "do not call them a full total.")
+#: The answer of ``api_read`` when it is larger than the chat takes whole.
+NO_SPILL_TOO_LARGE_TEXT = ("The answer is too large for this chat. Ask for a summary, a "
+                           "smaller page or a narrower filter.")
+#: The most characters of an ``api_read`` answer when ``TOOL_RESULT_SPILL`` is
+#: not ``on`` (API-10c-P, owner task 5428). With the spill on, an answer up
+#: to the 1 MiB cap reaches the model as a preview and a handle
+#: (``tool_result_spill.MAX_STORED_CHARS`` holds it whole). With it off, the
+#: answer would go whole into each later model call, so the tool keeps the
+#: older 64 KiB cap. ``test_api_projection.py`` holds the caps together.
+NO_SPILL_ANSWER_CHARS = 64 * 1024
+#: The seconds that a walk of the chat tool leaves before the tool limit of
+#: the watchdog (``COPILOT_TOOL_TIMEOUT_SECONDS``, 300 s), for the last page,
+#: the file and the answer. So the watchdog never cuts a walk that is in time.
+TOOL_LIMIT_MARGIN_S = 40.0
+#: The note of a file that holds fewer rows than the walk read.
+FILE_FIRST_ROWS = ("The file holds the first {rows} rows only. The sums count every row "
+                   "that the walk read. Say so.")
 FILE_NOTE = ("A card in the chat shows the file. Name it and say how many rows it holds. "
              "Paste no link. The rows are in the file, not in this answer.")
 NOT_GATED_TEXT = branded("api_read did not run: Metorite could not check this call.")
@@ -165,7 +188,8 @@ _FIXED_TEXTS: Mapping[str, str] = {
     "bad_body": BAD_CALL_TEXT,
     "no_total": NO_TOTAL_TEXT,
     "not_exact": NOT_EXACT_TEXT,
-    "mixed_currency": MIXED_TEXT,
+    "walk_too_large": ("One page or the answer of the walk is too large. Use a narrower "
+                       "filter, such as a status or a date range."),
     "no_summary": NO_SUMMARY_TEXT,
     "total_or_summary": TOTAL_OR_SUMMARY_TEXT,
 }
@@ -291,6 +315,46 @@ _READ_DESCRIPTION = (
 )
 
 
+def _spill_on() -> bool:
+    """True when ``TOOL_RESULT_SPILL`` is ``on``. A fault reads as off."""
+    try:
+        from acb_common.settings import tool_result_spill_mode
+
+        return tool_result_spill_mode() == "on"
+    except Exception:
+        return False
+
+
+def fit_answer(text: str) -> str:
+    """*text*, or :data:`NO_SPILL_TOO_LARGE_TEXT` when it passes
+    :data:`NO_SPILL_ANSWER_CHARS` and the spill is not on."""
+    if len(text) > NO_SPILL_ANSWER_CHARS and not _spill_on():
+        return NO_SPILL_TOO_LARGE_TEXT
+    return text
+
+
+def walk_seconds() -> float:
+    """The time of a walk of the chat tool: the tool limit of the watchdog
+    less :data:`TOOL_LIMIT_MARGIN_S`. The route takes the smaller of this
+    and ``WALK_SECONDS``."""
+    from orchestrator.watchdog import default_watchdog
+
+    return max(0.0, default_watchdog().tool_execution - TOOL_LIMIT_MARGIN_S)
+
+
+def _sums_line(out: Mapping[str, Any]) -> str:
+    """The sentence about the sums, from the ``partial`` of the walk."""
+    if not out.get("partial"):
+        return SUMS_COMPLETE
+    bound = out.get("stopped_by")
+    return SUMS_PARTIAL.format(bound=bound if isinstance(bound, str) and _KEY.fullmatch(bound)
+                               else "a bound")
+
+
+def _not_made(why: str, out: Mapping[str, Any]) -> dict[str, Any]:
+    return {"made": False, "why": why + _sums_line(out)}
+
+
 async def _save_file(connection: str, op_name: str, words: str,
                      rows: list[dict[str, Any]], out: Mapping[str, Any]) -> dict[str, Any]:
     """The Excel file of the rows of a summary walk (API-10c-P, DOC-6).
@@ -301,7 +365,9 @@ async def _save_file(connection: str, op_name: str, words: str,
     run's artifact context, never from the model (R5). The file stays in
     Metorite: nothing here sends it. A run that does not hold
     ``make_document`` gets no file, so the file follows the same tool grant
-    as each other file of the chat. It never raises."""
+    as each other file of the chat. Each reason of a file that was not made
+    says whether the sums are complete (:func:`_sums_line`). It never
+    raises."""
     try:
         from acb_skills import documents as docs
         from acb_skills.spreadsheets import filename_of
@@ -311,13 +377,13 @@ async def _save_file(connection: str, op_name: str, words: str,
         from gateway.routes import api_connections as routes
 
         if current_run() is not None:
-            return {"made": False, "why": FILE_WHATSAPP_TEXT}
+            return _not_made(FILE_WHATSAPP_TEXT, out)
         if not run_holds_tool("make_document"):
-            return {"made": False, "why": FILE_NO_TOOL_TEXT}
+            return _not_made(FILE_NO_TOOL_TEXT, out)
         template = api_templates.template(connection)
         op = template.op(op_name) if template is not None else None
         if template is None or op is None or op.summary is None:
-            return {"made": False, "why": FILE_FAILED_TEXT}
+            return _not_made(FILE_FAILED_TEXT, out)
         built = await asyncio.to_thread(routes.workbook, op, rows)
         name = filename_of(f"{template.label} {op_name} {words}")
         data = built.data
@@ -325,12 +391,15 @@ async def _save_file(connection: str, op_name: str, words: str,
                                         lambda _rels: {".xlsx": data}, announce=True)
     except Exception as exc:  # the class only: a text can hold a value
         _log.warning("api.file_failed", error=type(exc).__name__)
-        return {"made": False, "why": FILE_FAILED_TEXT}
+        return _not_made(FILE_FAILED_TEXT, out)
     if "error" in saved:
-        return {"made": False, "why": FILE_FAILED_TEXT}
+        return _not_made(FILE_FAILED_TEXT, out)
     written = saved["files"][".xlsx"]
+    note = FILE_NOTE
+    if not out.get("file_complete", True):
+        note = f"{FILE_FIRST_ROWS.format(rows=built.rows)} {FILE_NOTE}"
     return {"made": True, "path": written["path"], "download_url": written.get("download_url"),
-            "rows": built.rows, "partial": bool(out.get("partial")), "note": FILE_NOTE}
+            "rows": built.rows, "partial": bool(out.get("partial")), "note": note}
 
 
 def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
@@ -372,7 +441,8 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         # the model. The route never passes this list.
         rows: list[dict[str, Any]] | None = [] if file is True else None
         out, refused = await _guarded(READ_TOOL, lambda: routes.read_for(
-            caller, connection, routes.chat_body(op, args, total, summary), rows_out=rows))
+            caller, connection, routes.chat_body(op, args, total, summary), rows_out=rows,
+            walk_seconds=walk_seconds()))
         if refused is not None:
             return refused
         # The gateway answered with the API's data: the gate frames it.
@@ -380,7 +450,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         if rows is not None and isinstance(summary, dict):
             words = f"{summary.get('field', '')} by {summary.get('by', '')}"
             out = {**out, "file": await _save_file(connection, str(op), words, rows, out)}
-        return json.dumps(out, ensure_ascii=False, default=str)
+        return fit_answer(json.dumps(out, ensure_ascii=False, default=str))
 
     # The risk note of each tool rides on its function (``egress._risk_of``).
     for fn in (api_find_operations, api_describe_operation, api_read):

@@ -11,11 +11,10 @@ books connectors. This file only names what the mechanism carries.
   that names it is refused.
 * **Reads only.** Each op is class A. Writes wait for D-API-4.
 * **The total.** The gateway total adds the ``total`` field of each invoice
-  of ``list_invoices`` (§2.3). It refuses a list of more than one
-  ``currency_code``.
+  of ``list_invoices`` (§2.3). It gives one sum for each ``currency_code``.
 * **The projection, the summary and the filters (API-10c-P, task 5396).**
   ``list_invoices`` keeps the 13 fields of ``_INVOICE_FIELDS`` of each row,
-  reads up to 199 rows a page, and has a summary walk of ``balance`` or
+  reads up to 200 rows a page, and has a summary walk of ``balance`` or
   ``total`` by customer, branch, location or salesperson, with age buckets
   from ``due_date``. It takes the due-date keys of Zoho's reference and a
   closed list of ``filter_by`` words. ``get_invoice`` keeps the full record.
@@ -62,16 +61,15 @@ _PAGE = r"[0-9]{1,4}"
 _WORD = r"[a-z_]{1,24}"
 _SORT_ORDER = r"[AD]{1}"
 
-#: The invoice page (API-10c-P, task 5396). Zoho's reference gives 200 as the
-#: largest ``per_page`` of ``GET /invoices`` (openapi-all.zip, invoices.yml,
-#: read on 2026-12-06). The closed shape grammar has no alternation, so no
-#: shape takes 1 to 200 and refuses 201. The largest page that a shape can
-#: bound is 199, with the shape ``[1]{0,1}[0-9]{1,2}`` (0 to 199). ``build``
-#: refuses ``0`` at each call. The projection keeps 13 fields of each
-#: invoice, so a page of 199 fits the answer cap of 64 KiB
-#: (``test_api_projection.py``).
-_PAGE_SIZE = 199
-_PER_PAGE = r"[1]{0,1}[0-9]{1,2}"
+#: The invoice page (API-10c-P, task 5396, owner task 5428): the largest
+#: ``per_page`` of ``GET /invoices`` in Zoho's reference (openapi-all.zip,
+#: invoices.yml, read on 2026-12-06). The closed shape grammar has no
+#: alternation, so the shape takes 1 to 999 with no leading zero, and the
+#: one builder refuses each value above 200 at each call
+#: (``template._size_digits_held``). The projection keeps 13 fields of each
+#: invoice, so a page of 200 fits the answer cap (``test_api_projection.py``).
+_PAGE_SIZE = 200
+_PER_PAGE = r"[1-9]{1}[0-9]{0,2}"
 
 #: The fields of each invoice that the gateway keeps (API-10c-P). A list row
 #: of Zoho also holds the custom fields, the documents, the tags and more,
@@ -86,8 +84,9 @@ _INVOICE_FIELDS: tuple[str, ...] = (
 )
 
 #: The raw page that the gateway reads before the projection. A list row with
-#: many custom fields and addresses can be near 5 KiB, so 199 rows can pass
-#: 1 MiB. The answer after the projection still has the cap of 64 KiB.
+#: many custom fields and addresses can be near 5 KiB, so 200 rows can be near
+#: 1 MiB. The answer after the projection is a tenth of that, and it has the
+#: answer cap of the op (1 MiB).
 _INVOICE_RAW_CAP = MAX_RAW_CAP
 
 #: The filter ``filter_by`` takes one word of this closed list. Zoho's
@@ -116,6 +115,11 @@ _FILTER_BY: tuple[tuple[str, str], ...] = (
 #: answer is refused, so the page must fit (review of API-10a). The size shape
 #: takes 0 to 19 (the closed grammar has no number bound), and ``build``
 #: refuses ``0``.
+#: API-10c-P (owner task 5428) gives each page the largest page of the
+#: provider. The contacts and the items have no projection yet, and a page of
+#: 200 contacts with many custom fields can pass the 1 MiB cap. So they keep
+#: 19 until the slice of task 5219 gives them a projection. The KG-20 graph
+#: read pages the contacts by this size.
 _CONTACTS_PAGE_SIZE = 19
 _CONTACTS_PER_PAGE = r"[1]{0,1}[0-9]{1}"
 
@@ -173,7 +177,7 @@ ZOHO_BOOKS = Template(
             total=Total(items="invoices", field="total", currency="currency_code"),
             shape_read=True,
             projection=Projection(items="invoices", fields=_INVOICE_FIELDS,
-                                  raw_cap=_INVOICE_RAW_CAP),
+                                  raw_cap=_INVOICE_RAW_CAP, keep=("page_context",)),
             summary=Summary(
                 fields=("balance", "total"),
                 by=(

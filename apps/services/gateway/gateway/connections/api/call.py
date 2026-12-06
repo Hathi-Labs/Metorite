@@ -459,33 +459,45 @@ class Adder:
 # ── The projection (API-10c-P) ──────────────────────────────────────────────
 
 
+#: The types of a value that a projection keeps. A list or an object of a
+#: kept field reads ``None``, so a nested record never rides on a kept field.
+_SCALARS = (str, int, float, Decimal, bool)
+
+
+def _scalar(value: Any) -> Any:
+    return value if value is None or isinstance(value, _SCALARS) else None
+
+
 def project(data: Any, projection: Projection) -> dict[str, Any]:
-    """*data* with each row of ``projection.items`` cut to the kept fields.
+    """*data* cut to the projection: the list, and the top-level keys of
+    ``projection.keep``. Each other top-level key goes.
 
     Each row becomes an object of the kept fields, in their order. A field
-    that a row does not hold reads ``None``, and a row that is not an object
-    reads ``None`` in each field. The other keys of the answer stay. Raises
-    :class:`AnswerRefused` (``not_a_list``) when the answer holds no list
-    under the key, so a projected op never passes on an unknown shape.
+    that a row does not hold, and a field whose value is a list or an
+    object, reads ``None``. A row that is not an object reads ``None`` in
+    each field. Raises :class:`AnswerRefused` (``not_a_list``) when the
+    answer holds no list under the key, so a projected op never passes on an
+    unknown shape.
     """
     items = data.get(projection.items) if isinstance(data, dict) else None
     if not isinstance(items, list):
         raise AnswerRefused("not_a_list")
     fields = projection.fields
-    rows = [{f: row.get(f) for f in fields} if isinstance(row, dict) else dict.fromkeys(fields)
-            for row in items]
-    return {**{k: v for k, v in data.items() if k != projection.items}, projection.items: rows}
+    rows = [{f: _scalar(row.get(f)) for f in fields} if isinstance(row, dict)
+            else dict.fromkeys(fields) for row in items]
+    kept = {k: data[k] for k in projection.keep if k in data}
+    return {**kept, projection.items: rows}
 
 
 def table(data: dict[str, Any], projection: Projection) -> dict[str, Any]:
     """The projected *data* as ``{"columns": [...], "rows": [[...], ...]}``
-    under the list key. Each field name goes once, so 199 rows fit the cap.
-    The chat gets this form, and the size check measures it."""
+    under the list key, with the kept top-level keys. Each field name goes
+    once. The chat gets this form, and the size check measures it."""
     rows = data.get(projection.items) or []
     fields = projection.fields
-    return {**{k: v for k, v in data.items() if k != projection.items},
-            projection.items: {"columns": list(fields),
-                               "rows": [[row.get(f) for f in fields] for row in rows]}}
+    kept = {k: data[k] for k in projection.keep if k in data}
+    return {**kept, projection.items: {"columns": list(fields),
+                                       "rows": [[row.get(f) for f in fields] for row in rows]}}
 
 
 # ── The summary walk (API-10c-P) ────────────────────────────────────────────
@@ -672,7 +684,9 @@ class Summarizer:
         out: dict[str, Any] = {
             "field": self.amount,
             "by": self.group.word,
-            "currency": one["currency"] if one else None,
+            # The text ``unknown`` names a block of ``currencies`` only. The
+            # top-level currency is null for it, as in the gateway total.
+            "currency": one["currency"] if one and one["currency"] != "unknown" else None,
             "sum": one["sum"] if one else ("0" if not blocks else None),
             "rows": self.rows,
             "numbers": self.numbers,

@@ -12,8 +12,8 @@ Mutation table. Each row names a mutation and the test that it breaks.
 
 | # | Mutation | Test that fails |
 |---|---|---|
-| P1 | ``fetch`` sizes the rows before the projection, or drops it | ``test_a_page_of_199_large_invoices_fits_the_cap`` |
-| P2 | ``fetch`` reads the projected op with the 64 KiB guard cap | ``test_a_page_of_199_large_invoices_fits_the_cap`` |
+| P1 | ``fetch`` sizes the rows before the projection, or drops it | ``test_a_page_of_200_large_invoices_fits_the_cap`` |
+| P2 | ``fetch`` reads the projected op with the 64 KiB guard cap | ``test_a_page_of_200_large_invoices_fits_the_cap`` |
 | P3 | the projection keeps the fields of a get op | ``test_a_get_op_keeps_the_full_record`` |
 | P4 | ``age_bucket`` drops a row with no date, or a bad date | ``test_a_row_with_no_date_or_a_bad_date_is_in_a_visible_bucket`` |
 | P5 | the summary adds ``total`` and not the field asked | ``test_the_balance_by_age_bucket_is_right_across_3_pages`` |
@@ -25,12 +25,19 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | P11 | an org template takes a projection | ``test_an_org_template_takes_no_projection_summary_or_choice`` |
 | P12 | the summary answer holds rows | ``test_the_summary_answer_holds_no_row`` |
 | P13 | the HTTP route gives the rows of a walk | ``test_the_rows_of_a_walk_go_only_to_rows_out`` |
-| P14 | ``_walk`` keeps a page bound, or drops the row bound | ``test_the_walk_has_no_page_bound_and_stops_at_its_row_bound`` |
+| P14 | ``_walk`` keeps a page bound, or drops the row bound | ``test_the_walk_has_no_page_bound_and_stops_at_its_budget_share`` |
 | P15 | ``_walk`` drops the byte bound | ``test_the_walk_stops_at_its_byte_bound_with_partial`` |
 | P16 | a later page spends the member's limiter | ``test_a_walk_is_one_member_call_and_one_budget_call_a_page`` |
 | P17 | a later page skips the daily budget | ``test_the_walk_stops_with_partial_before_the_budget_is_passed`` |
 | P18 | a mixed currency walk is refused or summed together | ``test_a_mixed_currency_walk_gives_one_sum_for_each_currency`` |
-| P19 | ``api_read`` leaves the risk registry | ``test_a_spawn_job_may_name_api_read_and_never_a_write_tool`` |
+| P19 | ``api_read`` takes hints that are not the registry's | ``test_the_api_tools_are_read_only_in_the_one_risk_registry`` |
+| P20 | ``project`` keeps an unnamed top-level key or a nested value | ``test_the_projection_drops_each_top_level_key_and_nested_value_it_does_not_name`` |
+| P21 | the file adds two currencies, or reads ``1e5`` as a number | ``test_the_file_has_one_total_line_for_each_currency_and_no_mixed_sum`` |
+| P22 | a reason of a file not made calls partial sums complete | ``test_a_file_not_made_never_calls_partial_sums_complete`` |
+| P23 | the page shape takes 201, or the builder drops the size check | ``test_the_invoice_page_takes_200_and_refuses_201`` |
+| P24 | the API namespace keeps the Studio limits, or the Studio takes 60 | ``test_the_api_limits_are_60_and_300_and_the_studio_keeps_10_and_60`` |
+| P25 | the walk passes the reserve of the org read | ``test_the_walk_stops_with_partial_before_the_budget_is_passed`` |
+| P26 | an answer past 64 KiB goes whole with the spill off | ``test_an_answer_past_64_kib_needs_the_spill`` |
 """
 
 from __future__ import annotations
@@ -47,11 +54,14 @@ import pytest
 
 pytest.importorskip("gateway.routes.api_connections", reason="gateway not installed")
 
+from acb_common.app_manifests.base import BadCall
 from gateway import outbound_guard
+from gateway.connections import api_egress
 from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
     MAX_ANSWER_CAP,
     MAX_RAW_CAP,
+    MAX_WALK_SECONDS,
     WALK_MAX_BYTES,
     WALK_MAX_ROWS,
     WALK_SECONDS,
@@ -139,28 +149,40 @@ def _fixed_day(monkeypatch: Any) -> None:
 # ── The projection and the page ──────────────────────────────────────────────
 
 
-def test_the_raw_cap_is_under_the_guard_ceiling() -> None:
+def test_the_caps_agree_with_the_guard_the_spill_and_the_file() -> None:
+    """Owner limits (task 5428): the answer cap is 1 MiB raw. The raw cap of
+    a projected op is at least that, under the guard's ceiling. A chat
+    answer at the cap fits ONE entry of the spill store whole, so the model
+    gets a preview and a handle. The file keeps the rows that the DOC-6
+    writer takes, and a page ends by the guard's deadline."""
+    from acb_skills import tool_result_spill as spill
     from gateway import xlsx_export
+    from orchestrator import api_tools
 
-    # The file of a walk holds each row that the walk read.
-    assert WALK_MAX_ROWS == xlsx_export.MAX_EXPORT_ROWS
-    assert MAX_ANSWER_CAP == outbound_guard.MAX_ANSWER_BYTES
-    assert MAX_ANSWER_CAP < MAX_RAW_CAP <= outbound_guard.MAX_ANSWER_CEILING
-    assert OP.projection is not None and OP.projection.raw_cap <= MAX_RAW_CAP
+    assert MAX_ANSWER_CAP == 1024 * 1024
+    assert MAX_ANSWER_CAP <= OP.projection.raw_cap <= MAX_RAW_CAP <= outbound_guard.MAX_ANSWER_CEILING
+    # A JSON answer has no more characters than bytes. The frame and the
+    # keys of the tool add less than a page of the spill.
+    assert MAX_ANSWER_CAP + spill.PAGE_CHARS <= spill.MAX_STORED_CHARS <= spill.MAX_OWNER_CHARS
+    assert api_tools.NO_SPILL_ANSWER_CHARS == outbound_guard.MAX_ANSWER_BYTES
+    assert routes.FILE_MAX_ROWS == xlsx_export.MAX_EXPORT_ROWS
+    assert routes.PAGE_SECONDS_MOST == outbound_guard.TOTAL_TIMEOUT_S
 
 
-def test_200_projected_large_invoices_fit_the_cap() -> None:
-    """Zoho's own largest page is 200. The full rows pass the cap many times
-    over, and the projected rows fit it."""
+def test_200_projected_large_invoices_fit_even_the_chat_cap_with_no_spill() -> None:
+    """Zoho's largest page is 200. The projected rows are a tenth of the raw
+    page, and they fit the 64 KiB that a chat with no spill takes."""
+    from orchestrator import api_tools
+
     rows = [invoice(n) for n in range(200)]
     raw = page(rows)
-    assert len(raw) > 10 * MAX_ANSWER_CAP, len(raw)
     projected = call.project(call.parse(raw), OP.projection)
     size = call.size_of(call.table(projected, OP.projection))
-    assert size <= MAX_ANSWER_CAP, size
+    assert len(raw) > 10 * size, (len(raw), size)
+    assert size <= api_tools.NO_SPILL_ANSWER_CHARS, size
 
 
-async def test_a_page_of_199_large_invoices_fits_the_cap(monkeypatch) -> None:
+async def test_a_page_of_200_large_invoices_fits_the_cap(monkeypatch) -> None:
     rows = [invoice(n) for n in range(SIZE)]
     _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=_ok(page(rows))))
     r = await f.call(f.user(), "POST", READ, body=f.read(per_page=str(SIZE)))
@@ -168,12 +190,29 @@ async def test_a_page_of_199_large_invoices_fits_the_cap(monkeypatch) -> None:
     data = r.json()["data"]
     table = data["invoices"]
     assert table["columns"] == list(OP.projection.fields)
-    assert len(table["rows"]) == SIZE
+    assert len(table["rows"]) == SIZE == 200
     first = dict(zip(table["columns"], table["rows"][0], strict=True))
     assert first["invoice_number"] == "TT/2026-27/000000" and first["balance"] == "1250.50"
     assert "custom_fields" not in r.text and "billing_address" not in r.text
+    assert set(data) == {"invoices", "page_context"}
     assert data["page_context"]["has_more_page"] is True
     assert wire.caps == [MAX_RAW_CAP]
+
+
+def test_the_projection_drops_each_top_level_key_and_nested_value_it_does_not_name() -> None:
+    """Review: a key that a later API version adds, and an object on a kept
+    field, never ride through the projection."""
+    data = {"code": 0, "message": "ok", "secret_blob": {"token": "x" * 40}, "debug": [1, 2],
+            "page_context": {"page": 2, "has_more_page": False},
+            "invoices": [{**invoice(1), "customer_name": {"name": "A", "token": "y" * 40},
+                          "balance": [1, 2]}, "not a row"]}
+    out = call.project(data, OP.projection)
+    assert set(out) == {"invoices", "page_context"}
+    assert out["invoices"][0]["customer_name"] is None and out["invoices"][0]["balance"] is None
+    assert out["invoices"][1] == dict.fromkeys(OP.projection.fields)
+    assert "token" not in json.dumps(call.table(out, OP.projection))
+    bare = replace(OP.projection, keep=())
+    assert set(call.project(data, bare)) == {"invoices"}
 
 
 async def test_a_get_op_keeps_the_full_record(monkeypatch) -> None:
@@ -185,7 +224,8 @@ async def test_a_get_op_keeps_the_full_record(monkeypatch) -> None:
     assert set(got) == set(invoice(7))
     assert len(got["custom_fields"]) == 8 and got["billing_address"]["city"] == "Coimbatore"
     assert ZOHO_BOOKS.op("get_invoice").projection is None
-    assert wire.caps == [None]
+    # Owner limits: each op reads up to its 1 MiB answer cap.
+    assert wire.caps == [MAX_ANSWER_CAP]
 
 
 # ── The summary walk ─────────────────────────────────────────────────────────
@@ -287,18 +327,26 @@ def _counts(raw: f.FakeRedis, namespace: str, part: str = "") -> list[int]:
     return [int(v) for k, v in raw.data.items() if namespace in k and part in k]
 
 
-async def test_the_walk_has_no_page_bound_and_stops_at_its_row_bound(monkeypatch) -> None:
-    """Addendum row 2: no page bound. With the default bound the walk reads
-    ``WALK_MAX_ROWS // 199`` = 50 pages, far past the 10 pages of before."""
+def test_the_owner_bounds_of_a_walk() -> None:
+    """Owner limits (task 5428): 100,000 rows or 5 minutes. The byte bound
+    is sized for 100,000 raw rows of 5 KiB."""
+    assert WALK_MAX_ROWS == 100_000 and OP.summary.max_rows == WALK_MAX_ROWS
+    assert WALK_SECONDS == MAX_WALK_SECONDS == 300 and OP.summary.max_seconds == 300
+    assert WALK_MAX_BYTES == 100_000 * 5 * 1024
+
+
+async def test_the_walk_has_no_page_bound_and_stops_at_its_budget_share(monkeypatch) -> None:
+    """Addendum row 2 and review P2: no page bound, and one walk spends at
+    most a quarter of the daily budget (125 of 500 Zoho calls), 25,000 rows
+    of 200."""
     _fixed_day(monkeypatch)
     _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(f.books_page(SIZE))))
     r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "total", "by": "customer"}))
     assert r.status_code == 200, r.text
     out = r.json()
-    assert OP.summary.max_rows == WALK_MAX_ROWS == 10_000
-    assert out["pages_read"] == len(wire.sent) == WALK_MAX_ROWS // SIZE == 50
-    assert out["rows"] <= WALK_MAX_ROWS
-    assert out["partial"] is True and out["stopped_by"] == routes.ROW_LIMIT
+    assert out["pages_read"] == len(wire.sent) == api_egress.walk_budget(ZOHO_BOOKS) == 125
+    assert out["rows"] == 125 * SIZE
+    assert out["partial"] is True and out["stopped_by"] == routes.WALK_BUDGET
 
 
 async def test_the_walk_stops_at_a_smaller_row_bound(monkeypatch) -> None:
@@ -320,24 +368,46 @@ async def test_the_walk_stops_at_its_byte_bound_with_partial(monkeypatch) -> Non
     _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(full)))
     r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "balance", "by": "customer"}))
     out = r.json()
-    assert WALK_MAX_BYTES == 64 * 1024 * 1024
     assert out["pages_read"] == len(wire.sent) == 2
     assert out["partial"] is True and out["stopped_by"] == routes.BYTE_LIMIT
 
 
 async def test_the_walk_stops_at_its_time_bound_with_partial(monkeypatch) -> None:
+    """The walk starts no page that could end past its 300 s: 291 s gone and
+    a page of up to 10 s do not fit."""
     _fixed_day(monkeypatch)
-    clock = iter(range(0, 10_000, 61))
+    clock = iter(range(0, 100_000, 291))
     monkeypatch.setattr(routes, "_monotonic", lambda: float(next(clock)))
     full = page([invoice(n) for n in range(SIZE)])
     _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(full)))
     r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "total", "by": "salesperson"}))
     assert r.status_code == 200, r.text
     out = r.json()
-    assert OP.summary.max_seconds == WALK_SECONDS == 60
     assert len(wire.sent) == 1 and out["pages_read"] == 1
     assert out["partial"] is True and out["stopped_by"] == routes.TIME_LIMIT
     assert out["sum"] == str(Decimal("2500.00") * SIZE)
+
+
+async def test_the_chat_tool_walk_ends_before_the_tool_limit(monkeypatch) -> None:
+    """The chat tool passes the tool limit of the watchdog less 40 s, so the
+    watchdog never cuts a walk that is in time. ``walk_seconds`` can only
+    shorten the walk."""
+    from orchestrator import api_tools
+
+    monkeypatch.setenv("COPILOT_TOOL_TIMEOUT_SECONDS", "300")
+    assert api_tools.walk_seconds() == 260.0
+    _fixed_day(monkeypatch)
+    clock = iter(range(0, 100_000, 251))
+    monkeypatch.setattr(routes, "_monotonic", lambda: float(next(clock)))
+    _, _, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(f.books_page(SIZE))))
+    caller = routes.ChatCaller(organization_id=f.ORG_A, email=f.ADMIN, has_permission=lambda _p: True)
+    out = await routes.read_for(caller, "zoho_books", routes.chat_body(
+        "list_invoices", {}, False, {"field": "total", "by": "customer"}),
+        walk_seconds=api_tools.walk_seconds())
+    assert out["pages_read"] == 1 and out["stopped_by"] == routes.TIME_LIMIT
+    longer = await routes.read_for(caller, "zoho_books", routes.chat_body(
+        "list_invoices", {}, False, {"field": "total", "by": "customer"}), walk_seconds=10_000)
+    assert longer["stopped_by"] == routes.TIME_LIMIT  # capped at WALK_SECONDS, not 10,000
 
 
 async def test_a_walk_is_one_member_call_and_one_budget_call_a_page(monkeypatch) -> None:
@@ -349,26 +419,70 @@ async def test_a_walk_is_one_member_call_and_one_budget_call_a_page(monkeypatch)
     r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "total", "by": "customer"}))
     out = r.json()
     assert out["pages_read"] == len(wire.sent) == 12 and out["partial"] is False
-    assert _counts(raw, "api-call", ":m:") == [1]
-    assert _counts(raw, "api-budget") == [12]
-    # The member still has nine calls of the minute.
+    assert _counts(raw, ":api-call:", ":m:") == [1]
+    assert _counts(raw, ":api-budget:") == [12]
+    assert _counts(raw, ":api-budget-member:") == [12]
+    # The member still has 59 calls of the minute (owner limit: 60).
     wire.answer = lambda sent: _ok(f.books_page(1))
-    for _ in range(9):
+    for _ in range(api_egress.API_MEMBER_CALLS_PER_MINUTE - 1):
         assert (await f.call(f.user(), "POST", READ, body=f.read())).status_code == 200
     assert (await f.call(f.user(), "POST", READ, body=f.read())).status_code == 429
 
 
 async def test_the_walk_stops_with_partial_before_the_budget_is_passed(monkeypatch) -> None:
+    """A budget of 20 a day: the members spend at most 15, and two other
+    members spent 14. The walk reads one page and stops on ``daily_budget``,
+    so the reserve of the nightly org read stays."""
     from gateway.connections.api.template import Limits
 
     _fixed_day(monkeypatch)
     _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(f.books_page(SIZE))))
-    f.use_template(monkeypatch, replace(ZOHO_BOOKS, limits=Limits(per_minute=100, per_day=8)))
+    small = replace(ZOHO_BOOKS, limits=Limits(per_minute=100, per_day=40))
+    f.use_template(monkeypatch, small)
+    assert (api_egress.members_budget(small), api_egress.member_budget(small),
+            api_egress.walk_budget(small)) == (15, 10, 5)
+    for other in ("two@api3.test", "three@api3.test"):
+        for _ in range(7):
+            r = await f.call(f.user(email=other), "POST", READ, body=f.read())
+            assert r.status_code == 200, r.text
+    wire.sent.clear()
     r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "total", "by": "customer"}))
     out = r.json()
-    assert call.daily_budget(replace(ZOHO_BOOKS, limits=Limits(per_minute=100, per_day=8))) == 4
-    assert out["pages_read"] == len(wire.sent) == 4
+    assert out["pages_read"] == len(wire.sent) == 1
     assert out["partial"] is True and out["stopped_by"] == "daily_budget"
+
+
+async def test_the_api_limits_are_60_and_300_and_the_studio_keeps_10_and_60(monkeypatch) -> None:
+    """Owner limits (task 5428): only the API namespace takes 60 and 300."""
+    from gateway.connections import mcp_tools
+
+    seen: list[dict[str, Any]] = []
+    real = mcp_tools._spend
+
+    async def _spy(org: str, member: str, **kw: Any) -> None:
+        seen.append(kw)
+        await real(org, member, **kw)
+
+    f.hermetic(monkeypatch)
+    monkeypatch.setattr(mcp_tools, "_spend", _spy)
+    assert (await f.call(f.user(), "POST", READ, body=f.read())).status_code == 200
+    assert seen == [{"namespace": "api-call", "member_cap": 60, "org_cap": 300}]
+    assert (api_egress.API_MEMBER_CALLS_PER_MINUTE, api_egress.API_ORG_CALLS_PER_MINUTE) == (60, 300)
+    assert (mcp_tools.MEMBER_CALLS_PER_WINDOW, mcp_tools.ORG_CALLS_PER_WINDOW) == (10, 60)
+
+
+async def test_the_org_window_of_the_api_takes_300(monkeypatch) -> None:
+    from acb_common import tenant_redis
+    from gateway.connections import mcp_tools
+
+    f.hermetic(monkeypatch)
+    with tenant_redis.organization_scope(f.ORG_A):
+        for n in range(300):
+            await mcp_tools._spend(f.ORG_A, f"m{n % 6}@api3.test", namespace="api-call",
+                                   member_cap=60, org_cap=300)
+        with pytest.raises(mcp_tools.LiveLimited):
+            await mcp_tools._spend(f.ORG_A, "m9@api3.test", namespace="api-call",
+                                   member_cap=60, org_cap=300)
 
 
 async def test_a_429_of_zoho_on_a_later_page_stops_the_walk_with_partial(monkeypatch) -> None:
@@ -454,7 +568,8 @@ async def test_the_chat_tool_saves_the_file_through_the_doc6_store(monkeypatch) 
     monkeypatch.setattr(write_artifact, "run_holds_tool", lambda name: False)
     refused = await api_tools._save_file("zoho_books", "list_invoices", "balance by customer",
                                          rows, {"partial": False})
-    assert refused == {"made": False, "why": api_tools.FILE_NO_TOOL_TEXT}
+    assert refused == {"made": False,
+                       "why": api_tools.FILE_NO_TOOL_TEXT + api_tools.SUMS_COMPLETE}
     saved: dict[str, Any] = {}
 
     async def _save(stem: str, suffixes: tuple[str, ...], contents: Any, *, announce: bool) -> Any:
@@ -572,7 +687,7 @@ def _clients() -> Any:
      "summary"),
     ({"summary": Summary(fields=("amount",), by=(GroupBy("who", "who", "who"),), max_rows=WALK_MAX_ROWS + 1)},
      "over_cap"),
-    ({"summary": Summary(fields=("amount",), by=(GroupBy("who", "who", "who"),), max_seconds=121)},
+    ({"summary": Summary(fields=("amount",), by=(GroupBy("who", "who", "who"),), max_seconds=301)},
      "over_cap"),
     ({"choices": (("nope", (("open", "Status.Open"),)),)}, "query_choice"),
     ({"choices": (("kind", (("Open", "Status.Open"),)),)}, "query_choice"),
@@ -606,21 +721,40 @@ def test_an_org_template_takes_no_projection_summary_or_choice() -> None:
         assert caught.value.rule == "org_op"
 
 
-def test_the_zoho_invoice_page_is_the_largest_that_a_closed_shape_bounds() -> None:
-    """Zoho's largest page is 200, and no closed shape takes 1 to 200 only.
-    199 is the largest page that a shape bounds."""
-    assert SIZE == 199 and dict(OP.query)["per_page"] == r"[1]{0,1}[0-9]{1,2}"
+def test_the_invoice_page_takes_200_and_refuses_201() -> None:
+    """Owner limits (task 5428): the page is Zoho's largest, 200. The shape
+    bounds the digits (no leading zero, 3 digits), and the one builder
+    refuses each value above 200 before any request."""
+    from gateway.connections.api.template import _size_digits_held, build, shape_most_chars
+
+    assert SIZE == 200 and dict(OP.query)["per_page"] == r"[1-9]{1}[0-9]{0,2}"
+    assert build(ZOHO_BOOKS, "list_invoices", {"per_page": 200}).query == (("per_page", "200"),)
+    for value in (201, "201", "999", 0, "0"):
+        with pytest.raises(BadCall) as caught:
+            build(ZOHO_BOOKS, "list_invoices", {"per_page": value})
+        assert caught.value.why in ("size", "shape"), value
+    for value in ("0200", "1000", "20a"):
+        with pytest.raises(BadCall):
+            build(ZOHO_BOOKS, "list_invoices", {"per_page": value})
+    assert shape_most_chars(r"[1-9]{1}[0-9]{0,2}") == 3
+    assert _size_digits_held(r"[1-9]{1}[0-9]{0,2}", 200)
+    # A shape with more digits, or a leading zero, is still refused.
+    assert not _size_digits_held(r"[1-9]{1}[0-9]{0,3}", 200)
+    assert not _size_digits_held(r"[0-9]{1,3}", 200)
+    assert _rule(_list_op(query=(("page", r"[0-9]{1,4}"), ("per_page", r"[1-9]{1}[0-9]{0,3}"),
+                                 ("kind", r"[a-z_]{1,24}")),
+                          paging=Paging("page", "per_page", 200))) == "page"
     assert "filter_by" in dict(OP.choices)
     assert dict(dict(OP.choices)["filter_by"])["debit_notes"] == "Type.DebitNote"
 
 
-# ── A sub-agent may name the API reads (addendum row 7) ─────────────────────
+# ── The risk hints and the class rule (addendum row 7, not delivered) ───────
 
 
 def test_the_api_tools_are_read_only_in_the_one_risk_registry() -> None:
-    """``annotated_read_only`` reads only the registry, so a spawn job that
-    named ``api_read`` was refused before. The tools take their hints from
-    the same entries, so there is one source."""
+    """The tools take their hints from the one registry. Row 7 (a sub-agent
+    holds the API reads) is NOT delivered (§2.15): the parent's ``run_tools``
+    holds no API tool, and the worker run attaches none."""
     from acb_skills import subagent_contract as sc
     from acb_skills.tool_annotations import get_annotations, risk_summary_block
     from orchestrator import api_tools
@@ -634,24 +768,6 @@ def test_the_api_tools_are_read_only_in_the_one_risk_registry() -> None:
         assert tool.func.__tool_risk__ == get_annotations(tool.name), tool.name
     # The risk block of each agent stays byte-identical.
     assert "api_read" not in risk_summary_block()
-
-
-def test_a_spawn_job_may_name_api_read_and_never_a_write_tool() -> None:
-    from acb_skills import subagent_contract as sc
-
-    parent = {"api_read", "api_find_operations", "api_describe_operation", "api_write",
-              "api_write_invoice"}
-    plan = sc.parse_jobs([
-        {"job": "Sum the unpaid invoices over 90 days.",
-         "tools": ["api_find_operations", "api_describe_operation", "api_read"]},
-        {"job": "Write an invoice.", "tools": ["api_write"]},
-        {"job": "Write an invoice.", "tools": ["api_read", "api_write_invoice"]},
-    ], parent_tools=parent)
-    assert [j.number for j in plan.jobs] == [1]
-    assert set(plan.jobs[0].tools) == {"api_read", "api_find_operations", "api_describe_operation"}
-    assert len(plan.refused) == 2
-    # Fail closed: a name with no entry in the registry is not read-only.
-    assert not sc.annotated_read_only("api_write")
 
 
 async def test_a_class_b_op_added_later_is_still_refused_by_api_read(monkeypatch) -> None:
@@ -671,3 +787,146 @@ async def test_a_class_b_op_added_later_is_still_refused_by_api_read(monkeypatch
     r = await f.call(f.user(), "POST", READ, body=f.read("create_invoice"))
     assert (r.status_code, r.json()["detail"]["code"]) == (404, "operation_not_found")
     assert wire.sent == []
+
+
+# ── Fix round 1: the file, the texts and the currency (task 5396) ──────────
+
+
+def _sheet_lines(built: Any) -> list[tuple[Any, ...]]:
+    from openpyxl import load_workbook
+
+    sheet = load_workbook(io.BytesIO(built.data), read_only=True).worksheets[0]
+    return list(sheet.iter_rows(values_only=True))
+
+
+def test_the_file_has_one_total_line_for_each_currency_and_no_mixed_sum() -> None:
+    """Review P1: no line of the file adds two currencies. ``1e5`` is no
+    number in the file, as in the summary (``plain_number``)."""
+    rows = [{**invoice(1, balance="10"), "days_past_due": 5, "age_bucket": "0_30"},
+            {**invoice(2, balance="5", currency="USD"), "days_past_due": 5, "age_bucket": "0_30"},
+            {**invoice(3, balance="1e5"), "days_past_due": 5, "age_bucket": "0_30"},
+            {**invoice(4, balance="7"), "days_past_due": 5, "age_bucket": "0_30"}]
+    projected = [{**{k: r.get(k) for k in OP.projection.fields},
+                  "days_past_due": r["days_past_due"], "age_bucket": r["age_bucket"]} for r in rows]
+    lines = _sheet_lines(routes.workbook(OP, projected))
+    head = list(lines[0])
+    balance, code = head.index("balance"), head.index("currency_code")
+    totals = [line for line in lines[1:] if line[0] and str(line[0]).endswith(("row", "rows"))]
+    got = {str(line[0]).split(":")[0]: line[balance] for line in totals}
+    assert got == {"INR": 17, "USD": 5}
+    assert not any(line[balance] == 22 or line[balance] == 100022 for line in lines[1:])
+    cells = [line[balance] for line in lines[1:] if line[code] == "INR"]
+    assert "1e5" + routes.NOT_A_NUMBER in cells
+    days = head.index("days_past_due")
+    assert all(line[days] in (5, None) for line in lines[1:])  # no line adds days
+
+
+def test_the_file_of_one_currency_still_has_its_total_line() -> None:
+    rows = [{**{k: invoice(n, balance=str(n)).get(k) for k in OP.projection.fields},
+             "days_past_due": 1, "age_bucket": "0_30"} for n in (1, 2, 3)]
+    lines = _sheet_lines(routes.workbook(OP, rows))
+    balance = list(lines[0]).index("balance")
+    assert lines[-1][balance] == 6
+
+
+async def test_the_file_keeps_at_most_its_row_cap_and_says_so(monkeypatch) -> None:
+    _fixed_day(monkeypatch)
+    monkeypatch.setattr(routes, "FILE_MAX_ROWS", 250)
+    pages, _, _ = _three_pages()
+    f.hermetic(monkeypatch, wire=f.Wire(answer=[_ok(p) for p in pages]))
+    caller = routes.ChatCaller(organization_id=f.ORG_A, email=f.ADMIN,
+                               has_permission=lambda _p: True)
+    rows: list[dict[str, Any]] = []
+    out = await routes.read_for(caller, "zoho_books", routes.chat_body(
+        "list_invoices", {}, False, {"field": "balance", "by": "customer"}), rows_out=rows)
+    assert len(rows) == out["file_rows"] == 250 and out["rows"] == 2 * SIZE + 5
+    assert out["file_complete"] is False and out["partial"] is False
+
+
+@pytest.mark.parametrize("case", ["no_tool", "whatsapp", "no_op", "raises", "save_error"])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_a_file_not_made_never_calls_partial_sums_complete(monkeypatch, case,
+                                                                 partial) -> None:
+    """Review P1: each reason of a file that was not made reads ``partial``."""
+    import importlib
+
+    from acb_skills import documents as docs
+    from orchestrator import api_tools
+
+    write_artifact = importlib.import_module("acb_skills.write_artifact")
+    whatsapp = importlib.import_module("acb_skills.whatsapp_ui")
+    monkeypatch.setattr(write_artifact, "run_holds_tool", lambda name: case != "no_tool")
+    monkeypatch.setattr(whatsapp, "current_run", lambda: object() if case == "whatsapp" else None)
+    if case == "raises":
+        def _boom(op: Any, rows: Any) -> Any:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(routes, "workbook", _boom)
+    if case == "save_error":
+        async def _save(*a: Any, **k: Any) -> Any:
+            return {"error": "quota"}
+
+        monkeypatch.setattr(docs, "save_outputs", _save)
+    op_name = "get_invoice" if case == "no_op" else "list_invoices"
+    out = {"partial": partial, "stopped_by": "walk_budget" if partial else None}
+    made = await api_tools._save_file("zoho_books", op_name, "balance by customer", [], out)
+    assert made["made"] is False
+    if partial:
+        assert "complete" not in made["why"] and "partial" in made["why"]
+        assert "walk_budget" in made["why"]
+    else:
+        assert made["why"].endswith(api_tools.SUMS_COMPLETE)
+
+
+async def test_a_file_of_the_first_rows_says_so(monkeypatch) -> None:
+    import importlib
+
+    from acb_skills import documents as docs
+    from orchestrator import api_tools
+
+    write_artifact = importlib.import_module("acb_skills.write_artifact")
+    monkeypatch.setattr(write_artifact, "run_holds_tool", lambda name: True)
+
+    async def _save(stem: str, suffixes: Any, contents: Any, *, announce: bool) -> Any:
+        return {"files": {".xlsx": {"path": f"outputs/{stem}.xlsx"}}}
+
+    monkeypatch.setattr(docs, "save_outputs", _save)
+    rows = [{**dict.fromkeys(OP.projection.fields), "balance": "1", "days_past_due": 1,
+             "age_bucket": "0_30"}]
+    made = await api_tools._save_file("zoho_books", "list_invoices", "x", rows,
+                                      {"partial": False, "file_complete": False})
+    assert made["note"].startswith(api_tools.FILE_FIRST_ROWS.format(rows=1))
+
+
+def test_the_texts_of_the_walk_and_the_currency_agree() -> None:
+    """Review: a walk names no page argument, and ``unknown`` is null at the
+    top of both the total and the summary."""
+    from fastapi import HTTPException
+    from gateway.connections.api.template import Total
+    from orchestrator import api_tools
+
+    text = api_tools.refusal_text(HTTPException(422, {"code": routes.WALK_TOO_LARGE}))
+    assert "narrower filter" in text and "page" not in text.split(".")[1]
+    assert not hasattr(api_tools, "MIXED_TEXT")
+    adder = call.Adder(Total(items="invoices", field="total", currency="currency_code"))
+    adder.add_page({"invoices": [{"total": 1, "currency_code": "??"}]})
+    summ = call.Summarizer(summary=OP.summary, items="invoices", amount="balance",
+                           group=OP.summary.by[0], as_of=AS_OF)
+    summ.add_page({"invoices": [{"balance": 1, "currency_code": "??", "due_date": None}]})
+    total_out = adder.answer(incomplete=False, stopped_by=None)
+    summary_out = summ.answer(partial=False, stopped_by=None)
+    assert total_out["currency"] is None and summary_out["currency"] is None
+    assert total_out["currencies"][0]["currency"] == summary_out["currencies"][0]["currency"] == "unknown"
+
+
+def test_an_answer_past_64_kib_needs_the_spill(monkeypatch) -> None:
+    """With ``TOOL_RESULT_SPILL`` on, a 1 MiB answer reaches the model as a
+    preview and a handle. With it off, the tool keeps the older 64 KiB cap."""
+    from orchestrator import api_tools
+
+    big = "x" * (api_tools.NO_SPILL_ANSWER_CHARS + 1)
+    monkeypatch.setattr(api_tools, "_spill_on", lambda: True)
+    assert api_tools.fit_answer(big) == big
+    monkeypatch.setattr(api_tools, "_spill_on", lambda: False)
+    assert api_tools.fit_answer(big) == api_tools.NO_SPILL_TOO_LARGE_TEXT
+    assert api_tools.fit_answer("small") == "small"

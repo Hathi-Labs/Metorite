@@ -103,7 +103,6 @@ from gateway.connections import api as api_templates
 from gateway.connections import api_egress, api_org_templates, mcp_tools, store
 from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
-    MAX_ANSWER_CAP,
     MAX_WALK_SECONDS,
     TEMPLATE_ID_PATTERN,
     WALK_MAX_BYTES,
@@ -347,7 +346,9 @@ def _http(refused: api_egress.Refused) -> HTTPException:
 
 async def _spend_limiter(found: _Found) -> None:
     try:
-        await mcp_tools._spend(found.org, found.member, namespace=API_NAMESPACE)
+        await mcp_tools._spend(found.org, found.member, namespace=API_NAMESPACE,
+                               member_cap=api_egress.API_MEMBER_CALLS_PER_MINUTE,
+                               org_cap=api_egress.API_ORG_CALLS_PER_MINUTE)
     except mcp_tools.LiveLimited as exc:
         raise _limited(exc.retry_after, "rate_limit") from None
     except mcp_tools.ListFailed:
@@ -355,11 +356,22 @@ async def _spend_limiter(found: _Found) -> None:
 
 
 async def _spend_day(found: _Found) -> None:
-    """One call of the connection's daily budget (``api_egress.spend_day``)."""
+    """One call of the connection's daily budget (``api_egress.spend_day``).
+
+    API-10c-P (review P2): the member's own share counts first
+    (``api_egress.member_budget``, code ``member_budget``). Then the
+    connection counter, whose cap for the members keeps the reserve of the
+    nightly org read (``api_egress.members_budget``, code ``daily_budget``).
+    So one member, or one long walk, never spends the whole day."""
+    now = _utcnow()
     try:
         await api_egress.spend_day(
-            found.org, _redis, _utcnow(), namespace=BUDGET_NAMESPACE,
-            counter=str(found.row.id), cap=call.daily_budget(found.template),
+            found.org, _redis, now, namespace=api_egress.MEMBER_BUDGET_NAMESPACE,
+            counter=f"{found.row.id}:{mcp_tools._member_part(found.member)}",
+            cap=api_egress.member_budget(found.template), code="member_budget")
+        await api_egress.spend_day(
+            found.org, _redis, now, namespace=BUDGET_NAMESPACE,
+            counter=str(found.row.id), cap=api_egress.members_budget(found.template),
             code="daily_budget")
     except api_egress.Refused as exc:
         raise _http(exc) from None
@@ -410,20 +422,31 @@ async def _fetch(ready: api_egress.Ready, args: dict[str, Any], record: _Record,
 TIME_LIMIT = "time_limit"
 ROW_LIMIT = "row_limit"
 BYTE_LIMIT = "byte_limit"
+#: The walk spent its share of the daily budget (``api_egress.walk_budget``).
+WALK_BUDGET = "walk_budget"
 #: Zoho answered 429 to a later page of a walk.
 PROVIDER_LIMIT = "provider_rate_limit"
+
+#: The most seconds of one page of a walk: the deadline of the guard
+#: (``outbound_guard.TOTAL_TIMEOUT_S``). A walk starts no page that could end
+#: past its time. ``test_api_projection.py`` checks that the two agree.
+PAGE_SECONDS_MOST = 10.0
+
+#: The refusal of a page or an answer of a walk over the cap. The walk sets
+#: the page size itself, so it names no page argument: the caller narrows
+#: the filter.
+WALK_TOO_LARGE = "walk_too_large"
+
+#: The most rows of a walk that go to the file of the chat tool. It equals
+#: ``xlsx_export.MAX_EXPORT_ROWS``, the row cap of the DOC-6 writer, so the
+#: walk never keeps more rows than the writer takes. The sums count each row
+#: of the walk. The file then says that it holds the first rows only.
+FILE_MAX_ROWS = 10_000
 
 
 def _monotonic() -> float:
     """The clock of the time bound of a walk. A test replaces it."""
     return time.monotonic()
-
-
-def _next_page_bytes(op: Operation) -> int:
-    """The most raw bytes of the next page of *op*: its raw cap, or the cap
-    of the guard (``MAX_ANSWER_CAP`` equals it, ``test_api_templates.py``)."""
-    cap = op.projection.raw_cap if op.projection is not None else 0
-    return max(cap, MAX_ANSWER_CAP)
 
 
 async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
@@ -438,22 +461,28 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
 
     **The meter.** The walk is ONE call of the member's limiter: page 1
     spent it, with one call of the daily budget, before the walk. Each later
-    page spends one call of the daily budget of the connection only
-    (``_spend_day``), so the pages count against Zoho's budget and not
-    against the member's ten calls a minute. A budget that the next page
-    would pass stops the walk with its code (``daily_budget``).
+    page spends one call of the daily budget only (``_spend_day``: the
+    member's share, then the connection, less the reserve of the org read).
+    One walk spends at most ``api_egress.walk_budget`` calls
+    (:data:`WALK_BUDGET`). A spent share stops the walk with its code.
 
     **The bounds.** Before each later page: the rows (the next full page
     must fit *max_rows*, :data:`ROW_LIMIT`), the raw bytes (the next page at
     its raw cap must fit ``WALK_MAX_BYTES``, :data:`BYTE_LIMIT`) and the
-    time (*seconds*, :data:`TIME_LIMIT`). A 429 of Zoho on a later page
-    stops it too (:data:`PROVIDER_LIMIT`). No bound counts pages.
+    time (the next page must end by *seconds*, :data:`TIME_LIMIT`). A 429 of
+    Zoho on a later page stops it too (:data:`PROVIDER_LIMIT`). No bound
+    counts pages. A page over the cap is :data:`WALK_TOO_LARGE`.
+
+    **The memory.** The walk holds one raw page at a time. *on_page* keeps
+    sums, and the summary keeps at most :data:`FILE_MAX_ROWS` projected rows
+    for the file.
     """
     op = ready.op
     if op.paging is None:
         raise _refused(422, "no_total")
     size = op.paging.size
     started = _monotonic()
+    share = api_egress.walk_budget(found.template)
     rows = 0
     page = 0
     while True:
@@ -461,10 +490,12 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
         if page > 1:
             if rows + size > max_rows:
                 return ROW_LIMIT
-            if record.size + _next_page_bytes(op) > WALK_MAX_BYTES:
+            if record.size + api_egress.raw_read_cap(op) > WALK_MAX_BYTES:
                 return BYTE_LIMIT
-            if _monotonic() - started >= seconds:
+            if _monotonic() - started + PAGE_SECONDS_MOST > seconds:
                 return TIME_LIMIT
+            if page > share:  # page 1 was the first call of the share
+                return WALK_BUDGET
             try:
                 await _spend_day(found)
             except HTTPException as exc:
@@ -480,6 +511,8 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
             if (page > 1 and detail.get("code") == "upstream_error"
                     and detail.get("status") == 429):
                 return PROVIDER_LIMIT
+            if detail.get("code") == "answer_too_large":
+                raise _refused(422, WALK_TOO_LARGE) from None
             raise
         try:
             count = on_page(data)
@@ -491,7 +524,7 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
 
 
 async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
-                 record: _Record) -> dict[str, Any]:
+                 record: _Record, seconds: float) -> dict[str, Any]:
     """The gateway total (§2.3a, decision d). Page 1 has spent already.
     API-10c-P: it walks with the bounds of :func:`_walk`, and gives one sum
     for each currency."""
@@ -501,13 +534,13 @@ async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
     adder = call.Adder(op.total)
     stopped = await _walk(found, ready, args, record,
                           max_rows=min(op.total.max_rows, WALK_MAX_ROWS),
-                          seconds=float(WALK_SECONDS), on_page=adder.add_page)
+                          seconds=seconds, on_page=adder.add_page)
     try:
         out = adder.answer(incomplete=stopped is not None, stopped_by=stopped)
     except call.AnswerRefused as exc:
         raise _refused(422, exc.code) from None
     if call.size_of(out) > op.answer_cap:
-        raise _too_large(op)
+        raise _refused(422, WALK_TOO_LARGE)
     return out
 
 
@@ -528,15 +561,16 @@ def _summary_of(op: Operation, want: SummaryIn) -> tuple[Summary, GroupBy]:
 
 async def _summary(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                    record: _Record, want: SummaryIn,
-                   rows_out: list[dict[str, Any]] | None) -> dict[str, Any]:
+                   rows_out: list[dict[str, Any]] | None, seconds: float) -> dict[str, Any]:
     """The summary walk (API-10c-P). Page 1 has spent already.
 
-    The walk reads the pages through :func:`_walk`, bounded by the rows, the
-    raw bytes and the time. Each currency has its own sum (no refusal). The answer holds the sums, the age buckets
-    and a short top list, never the rows. *rows_out*, when a list, gets each
-    projected row of the walk, with its days past due and its bucket. Only
-    the chat tool passes it, for the file (DOC-6). The route never does, so
-    no row leaves in an HTTP answer."""
+    The walk reads the pages through :func:`_walk`, with its bounds. Each
+    currency has its own sum. The answer holds the sums, the age buckets and
+    a short top list, never the rows. *rows_out*, when a list, gets at most
+    :data:`FILE_MAX_ROWS` projected rows of the walk, with the days past due
+    and the bucket of each. ``file_rows`` and ``file_complete`` say how many
+    it holds. Only the chat tool passes it, for the file (DOC-6). The route
+    never does, so no row leaves in an HTTP answer."""
     op = ready.op
     summ, group = _summary_of(op, want)
     assert op.projection is not None  # _summary_of checked it
@@ -548,7 +582,7 @@ async def _summary(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
     def _on_page(data: Any) -> int:
         count = adder.add_page(data)
         if rows_out is not None:
-            for row in data[items]:
+            for row in data[items][:max(0, FILE_MAX_ROWS - len(rows_out))]:
                 extra: dict[str, Any] = {}
                 if summ.age_from:
                     bucket, days = call.age_bucket(row.get(summ.age_from), as_of)
@@ -558,14 +592,17 @@ async def _summary(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
 
     stopped = await _walk(found, ready, args, record,
                           max_rows=min(summ.max_rows, WALK_MAX_ROWS),
-                          seconds=float(min(summ.max_seconds, MAX_WALK_SECONDS)),
+                          seconds=min(seconds, float(summ.max_seconds), float(MAX_WALK_SECONDS)),
                           on_page=_on_page)
     try:
         out = adder.answer(partial=stopped is not None, stopped_by=stopped)
     except call.AnswerRefused as exc:
         raise _refused(422, exc.code) from None
+    if rows_out is not None:
+        out["file_rows"] = len(rows_out)
+        out["file_complete"] = stopped is None and len(rows_out) == out["rows"]
     if call.size_of(out) > op.answer_cap:
-        raise _too_large(op)
+        raise _refused(422, WALK_TOO_LARGE)
     return out
 
 
@@ -573,15 +610,33 @@ async def _summary(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
 #: fields, when the summary has age buckets (API-10c-P).
 FILE_AGE_COLUMNS: tuple[str, ...] = ("days_past_due", "age_bucket")
 
+#: The mark of an amount that is not a plain number (``call.plain_number``).
+#: The cell keeps the text with this mark, so the writer reads no number from
+#: it, and the file adds what the summary adds.
+NOT_A_NUMBER = " (not a number)"
+
+
+def _file_amount(value: Any) -> Any:
+    """An amount of the file, by the rule of the summary: a plain number is a
+    number, an empty value is empty, and any other value is its text with
+    :data:`NOT_A_NUMBER`. So ``1e5`` is no number in the file either."""
+    if value is None or value == "":
+        return None
+    number = call.plain_number(value)
+    return number if number is not None else f"{value}{NOT_A_NUMBER}"
+
 
 def workbook(op: Operation, rows: list[dict[str, Any]]) -> Any:
     """The Excel file of the rows of a summary walk, through the ONE XLSX
     writer of DOC-6 (``gateway.xlsx_export``). Returns its ``Built``.
 
     The columns are the projected fields of *op*, then
-    :data:`FILE_AGE_COLUMNS`. The summed fields are numbers with a totals
-    row, and the date of the buckets is a date. Each cell passes the cell
-    guard of the writer. The caller saves the file through
+    :data:`FILE_AGE_COLUMNS`. Each summed field follows the number rule of
+    the summary (:func:`_file_amount`). With a currency field, the rows group
+    by currency, each currency gets its own total line, and no line adds two
+    currencies. With none, one totals line. The days past due are whole
+    numbers that no line adds. Each cell passes the cell guard of the
+    writer. The caller saves the file through
     ``acb_skills.documents.save_outputs``. This function sends nothing."""
     from gateway import xlsx_export as xe
 
@@ -590,13 +645,20 @@ def workbook(op: Operation, rows: list[dict[str, Any]]) -> Any:
     summ = op.summary
     keys = [*op.projection.fields, *(FILE_AGE_COLUMNS if summ.age_from else ())]
     types = {**dict.fromkeys(summ.fields, "number"),
-             **({summ.age_from: "date", "days_past_due": "integer"} if summ.age_from else {})}
-    table = xe.Table(fields=[xe.Field(k, k) for k in keys],
-                     rows=[{k: row.get(k) for k in keys} for row in rows],
-                     noun=("row", "rows"))
+             # "text" keeps an int an int, and the writer adds no text column.
+             **({summ.age_from: "date", "days_past_due": "text"} if summ.age_from else {})}
+    table = xe.Table(
+        fields=[xe.Field(k, k) for k in keys],
+        rows=[{k: (_file_amount(row.get(k)) if k in summ.fields else row.get(k)) for k in keys}
+              for row in rows],
+        noun=("row", "rows"))
+    by_currency = bool(summ.currency)
     plan = xe.SheetPlan(name=xe.sheet_names([op.projection.items.capitalize()])[0], source={},
                         columns=tuple(xe.Column(field=k, type=types.get(k, "")) for k in keys),
-                        totals=tuple(summ.fields))
+                        group_by=summ.currency if by_currency else "",
+                        # A grouped sheet adds the number columns of each
+                        # group, and with ``False`` it adds no grand total.
+                        totals=False if by_currency else tuple(summ.fields))
     return xe.build([plan], [table])
 
 
@@ -708,7 +770,8 @@ async def describe_for(user: Caller, name: str, op: str) -> dict[str, Any]:
 
 async def read_for(user: Caller, name: str,
                    body_of: Callable[[], Awaitable[CallIn]], *,
-                   rows_out: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                   rows_out: list[dict[str, Any]] | None = None,
+                   walk_seconds: float | None = None) -> dict[str, Any]:
     """The body of the read route (§2.3), for a route user or a chat caller.
 
     *body_of* gives the body AFTER the grant and the row, so a dark or
@@ -716,7 +779,9 @@ async def read_for(user: Caller, name: str,
     (:func:`_body`), and a chat tool checks its own arguments
     (:func:`chat_body`). With ``total``, the gateway total. With
     ``summary``, the summary walk (API-10c-P), and *rows_out* gets the rows
-    of the walk for the file of the chat tool. ONE ``api.call`` line in each
+    of the walk for the file of the chat tool. *walk_seconds* can only
+    shorten the time of a walk (``WALK_SECONDS``): the chat tool passes the
+    time that its own tool limit leaves. ONE ``api.call`` line in each
     case. An op with a projection answers its rows as columns and rows."""
     started = time.monotonic()
     record = _Record()
@@ -746,13 +811,15 @@ async def read_for(user: Caller, name: str,
             args.update({op.paging.page_key: "1", op.paging.size_key: str(op.paging.size)})
         _check_args(found, op, args)
         ready = await _ready(found, op)
+        seconds = float(WALK_SECONDS if walk_seconds is None
+                        else max(0.0, min(float(walk_seconds), WALK_SECONDS)))
         if body.total:
             out = {"connection": found.template.id, "op": op.name,
-                   **await _total(found, ready, dict(body.args), record)}
+                   **await _total(found, ready, dict(body.args), record, seconds)}
         elif body.summary is not None:
             out = {"connection": found.template.id, "op": op.name,
                    **await _summary(found, ready, dict(body.args), record, body.summary,
-                                    rows_out)}
+                                    rows_out, seconds)}
         else:
             data = await _fetch(ready, args, record)
             if op.projection is not None:
@@ -922,9 +989,14 @@ __all__ = [
     "BUDGET_NAMESPACE",
     "BYTE_LIMIT",
     "FILE_AGE_COLUMNS",
+    "FILE_MAX_ROWS",
+    "NOT_A_NUMBER",
+    "PAGE_SECONDS_MOST",
     "PROVIDER_LIMIT",
     "ROW_LIMIT",
     "TIME_LIMIT",
+    "WALK_BUDGET",
+    "WALK_TOO_LARGE",
     "WRITES_OFF",
     "ChatCaller",
     "ChatConnection",

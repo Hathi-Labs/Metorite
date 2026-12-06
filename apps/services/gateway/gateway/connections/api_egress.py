@@ -101,6 +101,52 @@ API_NAMESPACE = "api-call"
 #: The namespace of the daily budget of each connection.
 BUDGET_NAMESPACE = "api-budget"
 
+#: The namespace of the share of each member of the daily budget of a
+#: connection (API-10c-P).
+MEMBER_BUDGET_NAMESPACE = "api-budget-member"
+
+# ── The limits of an API call (owner, task 5428) ────────────────────────────
+#
+# The limiter of ``mcp_tools._spend`` takes these values for the namespace
+# :data:`API_NAMESPACE` only, so the Studio live read and the API discovery
+# keep 10 and 60. A whole walk is ONE call.
+
+#: The calls of one member to the API connections in one minute.
+API_MEMBER_CALLS_PER_MINUTE = 60
+#: The calls of one org to the API connections in one minute.
+API_ORG_CALLS_PER_MINUTE = 300
+
+# ── The shares of the daily budget (API-10c-P, review P2) ────────────────────
+#
+# The daily budget of a connection is ``call.daily_budget`` (500 Zoho calls).
+# Each value below is a divisor of it, so a small budget keeps the same shape.
+
+#: The calls of members never use the last ``budget // ORG_READ_RESERVE`` of
+#: the day, which the nightly org read (``api_org_read``) keeps. It equals the
+#: share of that read.
+ORG_READ_RESERVE = 4
+#: One member spends at most ``budget // MEMBER_BUDGET_PART`` calls in a day.
+MEMBER_BUDGET_PART = 2
+#: One walk spends at most ``budget // WALK_BUDGET_PART`` calls.
+WALK_BUDGET_PART = 4
+
+
+def member_budget(template: Template) -> int:
+    """The most calls of the connection's day that one member spends."""
+    return max(1, call.daily_budget(template) // MEMBER_BUDGET_PART)
+
+
+def members_budget(template: Template) -> int:
+    """The most calls of the connection's day that the members spend in
+    all. The rest is the reserve of the org read."""
+    budget = call.daily_budget(template)
+    return max(1, budget - budget // ORG_READ_RESERVE)
+
+
+def walk_budget(template: Template) -> int:
+    """The most calls of the daily budget that one walk spends."""
+    return max(1, call.daily_budget(template) // WALK_BUDGET_PART)
+
 #: The most argument keys of one call.
 MAX_ARGS = 32
 
@@ -159,9 +205,9 @@ async def _https(method: str, url: str, headers: dict[str, str],
                  max_bytes: int | None = None) -> outbound_guard.Answer:
     """One request to a template host: https on 443 only, through the guard.
 
-    *max_bytes* is the raw cap of a projected op only (API-10c-P,
-    ``template.Projection.raw_cap``). Every other op reads at most the 64 KiB
-    of the guard. This file is on the allow list of the cap fence
+    *max_bytes* is the raw cap of the op (API-10c-P): its ``answer_cap``, or
+    the larger ``Projection.raw_cap``. An op whose cap is the 64 KiB of the
+    guard passes none. This file is on the allow list of the cap fence
     (``tests/unit/test_outbound_guard_cap.py``)."""
     if max_bytes is None:
         return await outbound_guard.request_https(method, url, headers=headers)
@@ -399,6 +445,12 @@ async def ready(org: str, template: Template, row: store.Connection, op: Operati
 # ── Steps 7 to 9: one request ───────────────────────────────────────────────
 
 
+def raw_read_cap(op: Operation) -> int:
+    """The raw bytes that the guard reads for *op*: its answer cap, or the
+    larger raw cap of its projection (API-10c-P)."""
+    return max(op.answer_cap, op.projection.raw_cap if op.projection is not None else 0)
+
+
 def too_large(op: Operation) -> Refused:
     """The refusal of an answer over its cap. It names the page argument."""
     page = op.paging.size_key if op.paging is not None else None
@@ -428,9 +480,9 @@ async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
     except BadCall as exc:
         raise Refused(422, "bad_argument", why=exc.why) from None
     headers = connect.auth_headers(template, ready_call.token)
-    raw_cap = op.projection.raw_cap if op.projection is not None else None
+    raw_cap = raw_read_cap(op)
     try:
-        if raw_cap is not None and raw_cap > outbound_guard.MAX_ANSWER_BYTES:
+        if raw_cap > outbound_guard.MAX_ANSWER_BYTES:
             answer = await _https(op.method, url, headers, max_bytes=raw_cap)
         else:
             answer = await _https(op.method, url, headers)
@@ -519,22 +571,32 @@ test_read.__test__ = False  # type: ignore[attr-defined]
 
 
 __all__ = [
+    "API_MEMBER_CALLS_PER_MINUTE",
     "API_NAMESPACE",
+    "API_ORG_CALLS_PER_MINUTE",
     "BUDGET_NAMESPACE",
     "MAX_ARGS",
+    "MEMBER_BUDGET_NAMESPACE",
+    "MEMBER_BUDGET_PART",
     "NOT_FOUND",
+    "ORG_READ_RESERVE",
     "OWNING_APP",
     "STATIC_SIGN_INS",
+    "WALK_BUDGET_PART",
     "Ready",
     "Record",
     "Refused",
     "check_args",
     "client_token",
     "fetch",
+    "member_budget",
+    "members_budget",
+    "raw_read_cap",
     "ready",
     "refresher",
     "revoke_client_token",
     "spend_day",
     "test_read",
     "too_large",
+    "walk_budget",
 ]

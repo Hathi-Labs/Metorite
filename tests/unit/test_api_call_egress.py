@@ -391,7 +391,7 @@ async def test_a_denied_grant_is_the_same_404_as_an_unknown_name(monkeypatch) ->
     assert wire.sent == []
 
 
-@pytest.mark.parametrize("size", ["0", "00", "200", "999"])
+@pytest.mark.parametrize("size", ["0", "00", "201", "999", "0200", "1000"])
 async def test_a_page_size_outside_1_to_the_page_size_is_refused(monkeypatch, size) -> None:
     _, wire, _ = f.hermetic(monkeypatch)
     r = await f.call(f.user(), "POST", READ, body=f.read(per_page=size))

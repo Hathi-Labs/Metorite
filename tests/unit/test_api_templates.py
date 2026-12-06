@@ -120,7 +120,12 @@ def test_no_op_has_a_free_path():
 
 
 def test_the_answer_cap_is_the_cap_of_the_guard():
-    assert MAX_ANSWER_CAP == outbound_guard.MAX_ANSWER_BYTES
+    """API-10c-P (owner task 5428): the answer cap of an op is 1 MiB raw. The
+    guard keeps its 64 KiB default for each other caller, and the one egress
+    seam passes the op's cap as ``max_bytes``, under the guard's ceiling."""
+    assert MAX_ANSWER_CAP == 1024 * 1024
+    assert outbound_guard.MAX_ANSWER_BYTES == 64 * 1024
+    assert MAX_ANSWER_CAP <= outbound_guard.MAX_ANSWER_CEILING
 
 
 # ── Zoho Books ──────────────────────────────────────────────────────────────
@@ -525,7 +530,7 @@ def test_build_refuses_a_size_above_the_page_size():
         assert (caught.value.name, caught.value.why) == ("per_page", "size")
     assert build(tpl, "list_loose", {"per_page": 50}).query == (("per_page", "50"),)
     with pytest.raises(BadCall) as caught:
-        build(ZOHO_BOOKS, "list_invoices", {"per_page": 200})
+        build(ZOHO_BOOKS, "list_invoices", {"per_page": 201})
     assert caught.value.why == "size"
 
 

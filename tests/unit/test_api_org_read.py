@@ -207,13 +207,17 @@ async def test_the_share_stops_the_org_read_and_the_members_keep_the_budget(monk
     assert len(wire.sent) == 1
     (budget,) = _budget_keys(raw, api_egress.BUDGET_NAMESPACE)
     assert int(raw.data[budget]) == 1  # the refused read spent no budget call
-    # A member's chat read still has the rest of the budget.
-    for _ in range(3):
+    # A member's chat read still has its share of the budget. API-10c-P: one
+    # member spends at most half the day (2), and the members never pass the
+    # budget less the reserve of the org read (3, the org read took 1).
+    for _ in range(2):
         r = await f.call(f.user(), "POST", READ, body=f.read())
         assert r.status_code == 200, r.text
     r = await f.call(f.user(), "POST", READ, body=f.read())
+    assert (r.status_code, r.json()["detail"]["code"]) == (429, "member_budget")
+    r = await f.call(f.user(email="admin2@api3.test"), "POST", READ, body=f.read())
     assert (r.status_code, r.json()["detail"]["code"]) == (429, "daily_budget")
-    assert len(wire.sent) == 4
+    assert len(wire.sent) == 3
 
 
 @pytest.mark.parametrize("where", ["limiter", "budget"])
