@@ -174,15 +174,14 @@ class Limits:
 
 
 def _setting(value: int | None, default: int) -> int:
-    """*value* as a count. None is "not set" and gives *default*. A value of 0
-    or less, or one that is not a whole number, gives 0: read nothing."""
+    """*value* as a count. None is "not set" and gives *default*. Only an
+    ``int`` that is not a ``bool`` counts. Any other type (a bool, a float, a
+    string, a list) and an ``int`` of 0 or less give 0: read nothing."""
     if value is None:
         return default
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
+    if type(value) is not int:
         return 0
-    return max(0, number)
+    return max(0, value)
 
 
 def limits_for(policy: ReadbackPolicy) -> Limits:
@@ -193,8 +192,9 @@ def limits_for(policy: ReadbackPolicy) -> Limits:
     :data:`CAP_MESSAGES` clamps the messages, because the owner accepted
     "500 messages or 7 days". With no admin value, the defaults are
     :data:`CAP_MESSAGES` and :data:`CAP_DAYS`, under the same clamps. None is
-    "not set". A cap or a retention period of 0 or less, or a value that is
-    not a whole number, means "read nothing" (:attr:`Limits.reads_nothing`).
+    "not set". Only an ``int`` that is not a ``bool`` counts. A value of any
+    other type, or an ``int`` of 0 or less, means "read nothing"
+    (:attr:`Limits.reads_nothing`).
     """
     retention = _setting(policy.retention_days, DEFAULT_RETENTION_DAYS)
     messages = min(_setting(policy.cap_messages, CAP_MESSAGES), CAP_MESSAGES)

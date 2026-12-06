@@ -297,7 +297,7 @@ The trial amends the founder decision of July 2026 in `whatsapp_message_manager.
 
 - `routes/whatsapp_channel/readback.py` reads `wa_messages` of one `wa_chats` row of kind `group`. That is the store of WB-46 decision 2, so FO-74 adds no migration.
 - An admin can lower or raise the cap. The retention period clamps the days, and 500 clamps the messages. This is a decision of the build, and the owner may change it.
-- A cap or a retention period of 0 or less reads nothing. A value that is not set gives the default.
+- Only an integer counts, and a bool is not an integer. A cap or a retention period of 0 or less reads nothing, and so does a value of any other type. A value that is not set gives the default.
 - No database session is open while `tier-stt` runs. A second short session writes the text once.
 - Until FO-46 sets a retention period, the default is 7 days.
 - Three protocols hold the parts that FO-46, FO-71 and FO-73 decide: `GroupHistoryReader`, `ReadbackPolicySource` and `VoiceTranscriber`.

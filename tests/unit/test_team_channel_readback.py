@@ -342,6 +342,9 @@ class TestTheCap:
     @pytest.mark.parametrize("field,value", [
         ("cap_messages", 0), ("cap_messages", -3), ("cap_days", 0), ("cap_days", -1),
         ("retention_days", 0), ("retention_days", -7), ("cap_messages", "x"),
+        ("cap_messages", True), ("cap_days", False), ("cap_messages", 3.7),
+        ("cap_days", "5"), ("retention_days", float("inf")), ("cap_messages", [5]),
+        ("retention_days", True),
     ])
     def test_zero_or_less_reads_nothing(self, field, value):
         policy = rb.ReadbackPolicy(**{field: value})
