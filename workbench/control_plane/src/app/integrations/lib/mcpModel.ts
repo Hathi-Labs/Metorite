@@ -44,7 +44,7 @@ export interface ModelJoin {
 
 export interface McpModel {
   state: "none" | "draft" | "approved";
-  draft: { version: number; madeBy: string } | null;
+  draft: { version: number; madeBy: string; untrusted: boolean } | null;
   approved: { version: number; role: string; untrusted: boolean } | null;
   sections: { section: ModelSection; parts: ModelPart[] }[];
   links: ModelJoin[];
@@ -68,6 +68,8 @@ export const MODEL_NO_DRAFT = "No draft waits for you.";
 export const MODEL_NO_BASE = "No version is approved yet, so each item is new.";
 export const MODEL_UNTRUSTED =
   "The approved model came from a source that is not trusted. The chat does not read it.";
+export const MODEL_DRAFT_UNTRUSTED =
+  "This draft came from a source that is not trusted. If you approve it, the chat does not read it.";
 export const LINKS_HEADING = "Links the sample shows";
 export const QUESTIONS_HEADING = "Questions";
 export const YES_LINK = "Yes, they link";
@@ -98,8 +100,9 @@ export const ACT_MESSAGES = {
   accepted: "Saved. The item stays in the draft.",
   rejected: "Saved. The item left the draft.",
   approved: "Approved. The chat reads this version now.",
-  queued: `${productName()} reads this system again now. The new draft shows here when it is ready.`,
-  live: `${productName()} already reads this system. The new draft shows here when it is ready.`,
+  approved_untrusted: "Approved.",
+  queued: `${productName()} reads this system again now. When the read ends, any new draft shows here.`,
+  live: `${productName()} already reads this system. When the read ends, any new draft shows here.`,
   off: "The read cannot start now. Try again later.",
   stale: "The draft changed. The panel shows the new draft now.",
   refused: "This change was not saved.",
@@ -162,7 +165,9 @@ export function parseMcpModel(raw: unknown): McpModel | null {
   const joins = (v: unknown) => (Array.isArray(v) ? v : []).flatMap((j) => parseJoin(j) ?? []);
   return {
     state: r.state,
-    draft: draftVersion ? { version: draftVersion, madeBy: str(draft?.made_by) } : null,
+    draft: draftVersion
+      ? { version: draftVersion, madeBy: str(draft?.made_by), untrusted: draft?.untrusted_origin === true }
+      : null,
     approved: approvedVersion
       ? { version: approvedVersion, role: str(approved?.approved_role), untrusted: approved?.untrusted_origin === true }
       : null,
@@ -220,4 +225,28 @@ export function actMessage(status: number, detail: unknown, ok: ActMessage): Act
   if (status === 409 && detail === "off") return "off";
   if (status === 409 || status === 422 || status === 404) return "refused";
   return "failed";
+}
+
+/** The message after an approve. The chat does not read an untrusted version, so it says less. */
+export function approvedMessage(model: McpModel | null, msg: ActMessage): ActMessage {
+  return msg === "approved" && model?.draft?.untrusted ? "approved_untrusted" : msg;
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** The words of the confirm step before an approve: the counts, the archive, the origin. */
+export function approveConfirmCopy(model: McpModel): { title: string; body: string; note: string | null } {
+  const parts = model.sections.flatMap((s) => s.parts);
+  const fresh = parts.reduce((n, p) => n + p.items.filter((i) => i.change === "new").length, 0);
+  const gone = parts.reduce((n, p) => n + p.removed.length, 0);
+  const version = model.draft?.version ?? "";
+  const notes = [
+    model.approved ? `Approved version ${model.approved.version} moves to the archive.` : null,
+    model.draft?.untrusted ? "This draft came from a source that is not trusted, so the chat does not read it." : null,
+  ].filter(Boolean);
+  return {
+    title: `Approve draft version ${version}?`,
+    body: `The draft has ${plural(fresh, "new item")} and ${plural(gone, "removed item")}.`,
+    note: notes.length ? notes.join(" ") : null,
+  };
 }

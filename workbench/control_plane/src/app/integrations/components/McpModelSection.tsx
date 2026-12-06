@@ -5,12 +5,14 @@
  * the side panel of an MCP server, under its chat part. An admin sees:
  *
  * - the draft of the model, by section and part, as a diff against the
- *   approved version. Each item says New or No change, and has Accept and
- *   Reject. An item that the draft lost shows as removed.
+ *   approved version. Each item says New or No change. A new item has Accept
+ *   and Reject, and an item with no change has Reject, at the end of its row.
+ *   An item that the draft lost shows as removed.
  * - the two lists of §10.12: "Links the sample shows" and "Questions", with
  *   "Yes, they link" and "No".
- * - Approve, and "Read it again".
- * - a warning line when the approved model came from a source that is not trusted.
+ * - Approve, behind a confirm step that names the counts, and "Read it again".
+ * - a warning line when the approved model or the draft came from a source
+ *   that is not trusted.
  *
  * The panel sends ids only. It shows no figure: the read holds none. It draws
  * nothing for a member without `integrations:manage`, nothing with the flag
@@ -22,6 +24,7 @@
 import { useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { approveMcpModel, getMcpModel, readMcpModelAgain, setMcpModelPart } from "../lib/api";
@@ -29,6 +32,7 @@ import {
   ACT_MESSAGES,
   CHANGE_LABEL,
   LINKS_HEADING,
+  MODEL_DRAFT_UNTRUSTED,
   MODEL_FAILED,
   MODEL_HEADING,
   MODEL_NO_BASE,
@@ -40,6 +44,8 @@ import {
   QUESTIONS_HEADING,
   SECTION_LABEL,
   YES_LINK,
+  approveConfirmCopy,
+  approvedMessage,
   itemLine,
   joinLine,
   joinVerdict,
@@ -59,6 +65,9 @@ export interface ModelViewProps {
   failed?: boolean;
   busy: ModelBusy;
   message: ActMessage | null;
+  /** True while the confirm step of Approve is open. */
+  confirming?: boolean;
+  onConfirming?: (open: boolean) => void;
   onVerdict: (body: VerdictBody) => void;
   onApprove: (version: number) => void;
   onReadAgain: () => void;
@@ -111,7 +120,18 @@ function joinList(
 }
 
 /** The section as a pure view of one read. */
-export function ModelView({ model, canManage, failed, busy, message, onVerdict, onApprove, onReadAgain }: ModelViewProps) {
+export function ModelView({
+  model,
+  canManage,
+  failed,
+  busy,
+  message,
+  confirming = false,
+  onConfirming = () => {},
+  onVerdict,
+  onApprove,
+  onReadAgain,
+}: ModelViewProps) {
   if (!canManage) return null;
   if (!model && !failed) return null;
   const draft = model?.draft ?? null;
@@ -136,6 +156,14 @@ export function ModelView({ model, canManage, failed, busy, message, onVerdict, 
               {`Version ${model.approved?.version ?? ""} is approved. ${MODEL_NO_DRAFT}`}
             </p>
           ) : null}
+          {draft?.untrusted ? (
+            <p
+              className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
+              data-model-draft-untrusted=""
+            >
+              {MODEL_DRAFT_UNTRUSTED}
+            </p>
+          ) : null}
           {draft ? (
             <p className="text-xs text-muted-foreground" data-model-draft={draft.version}>
               {model.approved
@@ -151,8 +179,12 @@ export function ModelView({ model, canManage, failed, busy, message, onVerdict, 
                   <span className="text-xs text-muted-foreground">{PART_LABEL[p.key] ?? p.key}</span>
                   <ul className="flex flex-col gap-2 text-sm">
                     {p.items.map((i, n) => (
-                      <li key={`${i.id}:${n}`} className="flex flex-col gap-1" data-model-item={i.id}>
-                        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                      <li
+                        key={`${i.id}:${n}`}
+                        className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
+                        data-model-item={i.id}
+                      >
+                        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
                           <span className="min-w-0 break-words text-foreground [overflow-wrap:anywhere]">
                             {itemLine(s.section, p.key, i.item)}
                           </span>
@@ -161,19 +193,21 @@ export function ModelView({ model, canManage, failed, busy, message, onVerdict, 
                           </span>
                         </span>
                         {draft ? (
-                          <span className="flex flex-wrap gap-2">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              loading={busy === `${i.id}:accept`}
-                              disabled={busy !== null}
-                              onClick={() =>
-                                onVerdict({ section: s.section, key: p.key, item_id: i.id, verdict: "accept" })
-                              }
-                              data-model-accept={i.id}
-                            >
-                              Accept
-                            </Button>
+                          <span className="ml-auto flex shrink-0 gap-1">
+                            {i.change === "new" ? (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                loading={busy === `${i.id}:accept`}
+                                disabled={busy !== null}
+                                onClick={() =>
+                                  onVerdict({ section: s.section, key: p.key, item_id: i.id, verdict: "accept" })
+                                }
+                                data-model-accept={i.id}
+                              >
+                                Accept
+                              </Button>
+                            ) : null}
                             <Button
                               variant="secondary"
                               size="sm"
@@ -229,7 +263,7 @@ export function ModelView({ model, canManage, failed, busy, message, onVerdict, 
             icon="Check"
             loading={busy === "approve"}
             disabled={busy !== null}
-            onClick={() => onApprove(draft.version)}
+            onClick={() => onConfirming(true)}
             data-model-approve={draft.version}
           >
             Approve
@@ -249,6 +283,20 @@ export function ModelView({ model, canManage, failed, busy, message, onVerdict, 
           </Button>
         ) : null}
       </div>
+      {model && draft ? (
+        <ConfirmDialog
+          open={confirming}
+          {...approveConfirmCopy(model)}
+          confirmLabel="Approve"
+          confirmVariant="primary"
+          busy={busy === "approve"}
+          onCancel={() => onConfirming(false)}
+          onConfirm={() => {
+            onConfirming(false);
+            onApprove(draft.version);
+          }}
+        />
+      ) : null}
     </section>
   );
 }
@@ -258,6 +306,7 @@ export default function McpModelSection({ name, canManage }: { name: string; can
   const read = useCachedResource(canManage && name ? mcpModelKey(name) : null, () => getMcpModel(name));
   const [busy, setBusy] = useState<ModelBusy>(null);
   const [message, setMessage] = useState<ActMessage | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const acting = useRef(false);
 
   async function act(mark: string, run: () => Promise<ActMessage>) {
@@ -282,11 +331,15 @@ export default function McpModelSection({ name, canManage }: { name: string; can
       failed={read.data === undefined && Boolean(read.error)}
       busy={busy}
       message={message}
+      confirming={confirming}
+      onConfirming={setConfirming}
       onVerdict={(body) => void act(`${body.item_id}:${body.verdict}`, () => {
         const version = model?.draft?.version;
         return version ? setMcpModelPart(name, version, body) : Promise.resolve<ActMessage>("refused");
       })}
-      onApprove={(version) => void act("approve", () => approveMcpModel(name, version))}
+      onApprove={(version) =>
+        void act("approve", async () => approvedMessage(model, await approveMcpModel(name, version)))
+      }
       onReadAgain={() => void act("again", () => readMcpModelAgain(name))}
     />
   );

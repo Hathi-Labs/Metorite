@@ -6,6 +6,7 @@
 // lists of §10.12, Approve and "Read it again". The runner has no DOM, so each
 // view renders to a string, and a press is the onClick of the element that the
 // view returns. Each request runs over a stubbed fetch.
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,11 +16,14 @@ import type { Connection } from "../lib/connections";
 import {
   ACT_MESSAGES,
   LINKS_HEADING,
+  MODEL_DRAFT_UNTRUSTED,
   MODEL_FAILED,
   MODEL_UNTRUSTED,
   NO_LINK,
   QUESTIONS_HEADING,
   YES_LINK,
+  approveConfirmCopy,
+  approvedMessage,
   parseMcpModel,
   type McpModel,
   type VerdictBody,
@@ -172,6 +176,14 @@ describe("Accept and Reject send only the ids", () => {
     });
   });
 
+  it("Accept shows only on a new item, and Reject on each item", () => {
+    const out = html(props());
+    expect(out).toContain(`data-model-accept="${ID(2)}"`);
+    expect(out).toContain(`data-model-accept="${ID(3)}"`);
+    expect(out).not.toContain(`data-model-accept="${ID(1)}"`);
+    for (const n of [1, 2, 3]) expect(out).toContain(`data-model-reject="${ID(n)}"`);
+  });
+
   it("each button is off while an act is on its way", () => {
     const view = ModelView(props({ busy: `${ID(2)}:accept` }));
     expect(find(view, "data-model-reject", ID(3)).disabled).toBe(true);
@@ -210,12 +222,36 @@ describe("the two join lists of §10.12", () => {
 });
 
 describe("Approve and Read it again", () => {
-  it("Approve names the draft version, and Read it again calls its act", () => {
-    const p = props();
+  it("Approve opens the confirm step and approves nothing, and Read it again calls its act", () => {
+    const opened: boolean[] = [];
+    const p = props({ onConfirming: (o) => opened.push(o) });
     const view = ModelView(p);
     find(view, "data-model-approve").onClick();
     find(view, "data-model-again").onClick();
-    expect(p.acts).toEqual(["approve:2", "again"]);
+    expect(opened).toEqual([true]);
+    expect(p.acts).toEqual(["again"]);
+  });
+
+  it("the confirm step approves the draft version, and Cancel closes it", () => {
+    const opened: boolean[] = [];
+    const p = props({ confirming: true, onConfirming: (o) => opened.push(o) });
+    const dialog = elements(ModelView(p)).find((el) => el.type === ConfirmDialog);
+    const d = dialog?.props as { open: boolean; onConfirm: () => void; onCancel: () => void };
+    expect(d.open).toBe(true);
+    d.onCancel();
+    expect(p.acts).toEqual([]);
+    d.onConfirm();
+    expect(p.acts).toEqual(["approve:2"]);
+    expect(opened).toEqual([false, false]);
+  });
+
+  it("the confirm words name the new and removed counts and the archive", () => {
+    const copy = approveConfirmCopy(MODEL);
+    expect(copy.title).toBe("Approve draft version 2?");
+    expect(copy.body).toBe("The draft has 2 new items and 1 removed item.");
+    expect(copy.note).toBe("Approved version 1 moves to the archive.");
+    const first = approveConfirmCopy(parseMcpModel({ ...RAW, approved: null }) as McpModel);
+    expect(first.note).toBeNull();
   });
 
   it("with no draft there is no Approve and no Accept", () => {
@@ -252,6 +288,25 @@ describe("Approve and Read it again", () => {
     body = { detail: "off" };
     expect(await readMcpModelAgain("tally")).toBe("off");
     expect(calls.at(-1)?.url).toBe("/api/integrations/mcp/tally/model/read-again");
+  });
+
+  it("an untrusted draft warns before Approve, in the confirm words and in the message", () => {
+    const model = parseMcpModel({ ...RAW, draft: { ...RAW.draft, untrusted_origin: true } }) as McpModel;
+    expect(model.draft?.untrusted).toBe(true);
+    expect(html(props({ model }))).toContain(MODEL_DRAFT_UNTRUSTED);
+    expect(html(props())).not.toContain(MODEL_DRAFT_UNTRUSTED);
+    expect(approveConfirmCopy(model).note).toContain("the chat does not read it");
+    expect(approvedMessage(model, "approved")).toBe("approved_untrusted");
+    expect(ACT_MESSAGES.approved_untrusted).toBe("Approved.");
+    expect(approvedMessage(MODEL, "approved")).toBe("approved");
+    expect(approvedMessage(model, "stale")).toBe("stale");
+  });
+
+  it("the read-again words promise no new draft", () => {
+    for (const m of [ACT_MESSAGES.queued, ACT_MESSAGES.live]) {
+      expect(m).toContain("When the read ends, any new draft shows here.");
+      expect(m).not.toMatch(/the new draft/i);
+    }
   });
 
   it("shows the message of the last act", () => {
