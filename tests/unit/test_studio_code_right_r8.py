@@ -39,7 +39,8 @@ is not a pass.
    draft and publishes a version.
 
 **The repair round (findings 1, 2, 4 and 5).** Each statement names the bound
-org without RLS too (a role that bypasses RLS). A paused org answers
+org without RLS too (a superuser on CI, the tables' owner with FORCE lifted for
+one transaction on Cloud SQL, task 5373). A paused org answers
 ``code_paused`` for an empty list and for a bad address. A write answers the
 stored ``updated_by`` and ``updated_at``. A ``PUT`` with a stale ``If-Match``
 answers 412 and writes nothing.
@@ -500,31 +501,81 @@ class _SyncDB:
             yield self
 
 
+#: The tables that the store's statements read: the setting, and the groups
+#: of ``_MY_GROUPS_SQL``. On CI the admin is a superuser, and RLS binds it on
+#: none of them. On Cloud SQL the admin is their OWNER and not a superuser,
+#: and FORCE binds it where a table has it (task 5373). ``NO FORCE``, inside a
+#: transaction that rolls back, frees the owner in the same way, and the
+#: rollback restores each flag.
+_STORE_TABLES = ("org_settings", "org_group", "org_group_member", "app_user")
+
+
+def _value(raw: Any) -> Any:
+    return raw if isinstance(raw, dict) or raw is None else json.loads(raw)
+
+
+def _forced(world: Any) -> dict[str, bool]:
+    """The FORCE flag of each store table, as committed."""
+    with world.p.admin_engine.connect() as c:
+        return dict(c.execute(text(
+            "SELECT relname, relforcerowsecurity FROM pg_class "
+            "WHERE relname = ANY(:t) AND relkind = 'r'"), {"t": list(_STORE_TABLES)}).all())
+
+
 def test_r8_each_statement_names_the_bound_org_without_rls(world) -> None:
-    """A role that bypasses RLS, bound to org B. The read, the gate and the
-    update still reach only the row of org B, because each statement names
-    the bound org. Drop the clause, and org B reads or writes the row of org A."""
+    """A session that RLS does not bind, bound to org B. The read, the gate and
+    the update still reach only the row of org B, because each statement names
+    the bound org. Drop the clause, and org B reads or writes the row of org A.
+
+    The session is the admin: a superuser on CI, or the owner of the store's
+    tables with FORCE lifted for one transaction on Cloud SQL (task 5373).
+    """
     async def seed() -> None:
         await _route("put_code_writers", _admin(world.a), {"writers": [_email("ana")]})
         await _route("post_code_pause", _admin(world.a))
 
     _run(world, seed)
     a_before = _stored(world, world.a)
+    forced_before = _forced(world)
+    assert set(forced_before) == set(_STORE_TABLES)
     bob = f"bob.{TAG}@stuj7b.test"
-    with world.p.admin_engine.begin() as c:
-        role = c.execute(text(
-            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")).scalar()
-        assert role is True, "this test needs a role that bypasses RLS"
-        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.b})
-        db = _SyncDB(c)
-        read = asyncio.run(code_right.read_setting(db))
-        refusal = asyncio.run(code_right.code_refusal(db, _email("ana"), studio_held=True))
-        old, new = asyncio.run(code_right.save_writers(db, writers=[bob], by=_email("admin")))
+    seen: dict[str, Any] = {}
+    with world.p.admin_engine.connect() as c:
+        tx = c.begin()
+        try:
+            bypass = c.execute(text(
+                "SELECT rolsuper OR rolbypassrls FROM pg_roles "
+                "WHERE rolname = current_user")).scalar()
+            if not bypass:
+                for table in _STORE_TABLES:
+                    c.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.b})
+            # Non-vacuity: bound to org B, this session still sees the row of
+            # org A, so RLS binds nothing here and only the statements can.
+            visible = c.execute(text(
+                "SELECT count(*) FROM org_settings WHERE key = :k "
+                "AND organization_id = CAST(:o AS uuid)"),
+                {"k": code_right.SETTING_KEY, "o": world.a}).scalar()
+            assert visible == 1, "RLS still binds this session, so the case proves nothing"
+            db = _SyncDB(c)
+            read = asyncio.run(code_right.read_setting(db))
+            refusal = asyncio.run(code_right.code_refusal(db, _email("ana"), studio_held=True))
+            old, new = asyncio.run(code_right.save_writers(db, writers=[bob], by=_email("admin")))
+            for org in (world.a, world.b):
+                seen[org] = _value(c.execute(text(
+                    "SELECT value FROM org_settings WHERE key = :k "
+                    "AND organization_id = CAST(:o AS uuid)"),
+                    {"k": code_right.SETTING_KEY, "o": org}).scalar())
+        finally:
+            tx.rollback()
     assert read == code_right.CodeSetting()
     assert refusal == "code_off"  # org A is paused, so a read of org A says code_paused
     assert old.writers == () and new.writers == (bob,)
-    assert _stored(world, world.a) == a_before
-    assert _stored(world, world.b) == {"writers": [bob], "paused_at": None, "paused_by": None}
+    assert seen[world.a] == a_before
+    assert seen[world.b] == {"writers": [bob], "paused_at": None, "paused_by": None}
+    # The rollback kept nothing, and each table has its FORCE flag back.
+    assert _stored(world, world.a) == a_before and _stored(world, world.b) is None
+    assert _forced(world) == forced_before
 
 
 # ── Finding 4: a write answers the stored writer and time ──────────────────

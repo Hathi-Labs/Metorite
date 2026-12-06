@@ -438,6 +438,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sweep for an org. A tenant must not open it for another org, so only the
     # operator writes it.
     "GRAPH_KEYS_ORGS",
+    # WS-KG KG-22a: GRAPH_NAME_MATCH_ORGS turns on the name scorer of the
+    # graph sweep for an org. A tenant must not open it for another org, so
+    # only the operator writes it.
+    "GRAPH_NAME_MATCH_ORGS",
     # WS-KG KG-23a: GRAPH_REVIEW_ORGS opens the graph review routes, which
     # confirm and remove the links of an org. A tenant must not open it for
     # another org, so only the operator writes it.

@@ -6778,10 +6778,101 @@ section again there.
      Python buffers a pipe. Then the stdout and the stderr each drop their
      edge.
 
-   Two limits stay open. `REDACTION_SHAPES` has no PEM private-key body and
-   no `password=` pair, so the scrub does not take them. Task 5381 adds
-   them. The one list also changes member text that matches a shape,
-   for example `pk_order_id`. That is by design of the one list.
+   Task 5381 closed the PEM body and the `password=` pair (2026-12-06).
+   `REDACTION_SHAPES` now has a PEM private key row, an SSH2 private key
+   row and a password row.
+   - The PEM row takes the BEGIN line, up to 8 armor header lines, the
+     body and the END line. The PGP form (`PRIVATE KEY BLOCK`) counts too.
+     The SSH2 row takes the form `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`
+     in the same way. A header line has the form `Name: text` or
+     `Name:text`. The name holds letters, digits, `_` and `-`. The text
+     can hold any character, as in `Comment: Alice <a@x.com>`. A line can
+     end with a new line or with the JSON escape `\n`, so a block inside
+     JSON goes too. A block that the cap cut has no END line, so the row
+     takes it to the end of the text. The row never takes text after an
+     END line.
+   - The password row takes the value of a pair whose key ends with
+     `password` or `passwd`, and the key and the separator stay. Text may
+     stand before the key word, so `PGPASSWORD=x` and `mypassword=x` lose
+     the value. `password_hash` and `passwords=3` stay, because the
+     separator must follow the key. One space or one tab may stand before
+     the separator.
+   - The separator is `=`, `=>` or `:`. After `=` or `=>`, each value goes
+     except code (`os.environ[...]`, `getpass()`). After `:`, a quoted
+     value goes. An unquoted value goes only when it holds a digit or a
+     symbol. So `password: required` and `Enter your password:` stay.
+   - A quoted value runs to its closing quote and skips an escaped quote.
+     A triple quote (`"""x"""` or `'''x'''`) runs to its triple quote. A
+     value that was encoded more than once (`\"x\"` or `\'x\'`, up to 32
+     backslashes) runs to a quote with the same count of backslashes. An
+     unquoted value can hold a quote after its first character.
+   - A value that is a whole marker of a consumer stays, so a second pass
+     changes nothing. The markers are `(secret)`, `[redacted]`, `{secret}`,
+     `<secret removed>`, `<link removed>`, `<address removed>`,
+     `<path removed>`, `<redacted>` and `<secret>`. A bare marker is whole
+     when white space, `&`, `,`, `;` or the end of the text follows it. A
+     quote after a bare marker is no end, because the value opened no
+     quote. A quoted marker is whole only when the same quote, with the
+     same count of backslashes, closes it.
+   - A marker with text after it goes, with the text. A key row can run
+     first and leave `password=(secret)!tail9`, and the row then takes
+     `(secret)!tail9`. A value that starts with `<` and is no marker goes,
+     so `password=<hunter2>` gives `password=(secret)`.
+   - A value that starts with `$`, `%`, `*`, `=`, `>` or `|` stays, so
+     `${DB_PASS}` and `****` stay. Bare text in brackets that is no marker
+     stays too, as in `password: (required)`.
+   - The SECRET_SHAPES row "named secret with a value" skips only a whole
+     `<` marker, bare or in quotes. So `looks_like_secret` flags
+     `password=<hunter2>` and `password=<redacted>hunter2`, and
+     `api_key="<secret removed>"` stays whole. The row takes a quoted value
+     with a marker as one unit, so `token = "sk-abcdef!tail9"` gives one
+     `<secret removed>`. `agent_registry_tools._scrub` writes one clean
+     `<secret removed>` marker, and `_scrub_line` keeps a marker only when
+     it is the whole value by the same rule.
+   - Closed in the fourth round: an armor header in a block inside JSON,
+     a header name with a digit or `_`, and `Comment:x` with no space.
+     Before, each of them left the body.
+
+   These limits stay open:
+   - After `:`, a value of letters alone stays, as in YAML
+     `password: letmein`. A YAML block (`password: >-` or `|`) stays, and
+     its lines stay too.
+   - Two or more spaces before the separator stop the match. `pwd=` and
+     `MYSQL_PWD` are not keys of the row.
+   - The row knows a key quote with 0, 1 or 3 backslashes. A key in JSON
+     that a writer encoded four times or more is not a key of the row, so
+     its value stays.
+   - An unquoted value stops at `&`, `,` or `;`. A password that holds one
+     of them keeps its tail, as in `password=ab,cd`.
+   - The row also takes some prose and code, for example
+     `password: 8 characters` and `password = self.pw`. That is the safe
+     direction.
+   - A PEM body longer than 16384 characters keeps its tail.
+   - Some headers stop the row: more than 8 header lines, a header line
+     longer than 512 characters, a header that goes on to a second line
+     (the `\` of RFC 4716), a space before the colon, and a dotted header
+     name. Each stops the row only when the header text holds a character
+     outside the body class, such as `<`. Then the body stays.
+   - A block in JSON that a writer encoded twice keeps its body, when a
+     header holds a character outside the body class.
+   - `looks_like_secret` flags less than main for a whole marker, such as
+     `token=<secret>`. It flags more than main for a marker with a tail,
+     such as `token=<link removed>x`. That is by design.
+   - `agent_registry_tools._scrub` also runs the SECRET_SHAPES rows. So it
+     turns `password=[redacted]`, `password={secret}` and
+     `password: (required)` into a bare `<secret removed>`. The model scrub
+     keeps all three.
+   - A second pass reads a bare marker before `}` or `)` as a marker with
+     a tail. So `{"password":(secret)}` loses its `}`. No secret stays.
+   - The PEM body stops at a character outside its class. An HTML tag, the
+     `> ` of a quoted mail or a `#` prefix stops it, and the lines after
+     that character stay.
+   - `scripts/home_server/orch_watch.py` runs SECRET_SHAPES first. Its
+     header row takes the BEGIN line, so the PEM row does not match there.
+     That is not a regression, because the text is a lane log.
+
+   The one list also changes member text that matches a shape, for example
+   `pk_order_id`. That is by design of the one list.
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
    version N, byte for byte. A change to one of them refuses version N+1,
@@ -7194,6 +7285,22 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-06: task 5381. `REDACTION_SHAPES` takes a PEM private key block,
+  with or without its END line, and the value of a `password` or `passwd`
+  pair. A cap cut in a PEM body leaves no body line now. The password rule
+  keeps prose, a column name, code and a scrubbed value (§12.12 decision 4).
+  The rule changed in a fix round. A key can have text before `password`.
+  A quoted value skips an escaped quote, and `=>` is a separator. The PGP
+  and SSH2 key forms count. The Agent Registry scrub writes one clean
+  marker. In a third round, the two password rules skip only the exact
+  markers. The rows of a key block take the armor headers. The password
+  row takes `\'`, a triple quote and a value in JSON encoded up to three
+  times. In a fourth round, a marker protects only a whole value, and the
+  armor headers of a block inside JSON go. §12.12 decision 4 lists the
+  limits that stay open. In a fifth round, a quote after a bare marker
+  no longer ends the value, and the "named secret" row reads a marker
+  in quotes.
 
 - 2026-12-05: task 5376. The compute stdout gets the model scrub in
   `run_compute_bound`, so the remote broker unit gets it too. A stream that

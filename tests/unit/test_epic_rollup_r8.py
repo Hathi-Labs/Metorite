@@ -299,6 +299,35 @@ class TestTheRollupOnARealDatabase:
         assert item["person"] == named
         assert item["person"] != w.OWNER
 
+    async def test_a_waiting_run_shows_the_person_who_took_it(self, live):
+        """Task 5284. The open question names nobody, and a person took it (an
+        ``addressed`` row). The roll-up reads ``filters.addressee_sql``, so the
+        taker comes first, before the creator. A read of the raw ``for``
+        names the creator."""
+        _setup(live)
+        epic = _epic(live, "t5284 waits")
+        leaf = _mk(live, "t5284 w leaf", parent=epic)
+        s = live.seeder
+        taker = "t5284-taker@rollup.test"
+        run = str(s.one(
+            "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via,"
+            " status, started_by) VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :m, :v,"
+            " 'awaiting', :v) RETURNING id", o=live.org, t=leaf, m=w.MEMBER, v=t.R8_VIA))
+        question = str(s.one(
+            "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id,"
+            " type, content, actor, actor_via) VALUES (CAST(:o AS uuid),"
+            " CAST(:r AS uuid), CAST(:t AS uuid), 'elicitation', CAST(:c AS jsonb),"
+            " :m, :v) RETURNING id", o=live.org, r=run, t=leaf, m=w.MEMBER,
+            v=t.R8_VIA, c=json.dumps({"body": "Merge it?"})))
+        s.one("INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id,"
+              " type, content, actor, actor_via) VALUES (CAST(:o AS uuid),"
+              " CAST(:r AS uuid), CAST(:t AS uuid), 'addressed', CAST(:c AS jsonb),"
+              " :m, NULL) RETURNING id", o=live.org, r=run, t=leaf, m=taker,
+              c=json.dumps({"body": "took", "for": taker, "question": question}))
+        (item,) = (await _get(live, epic))["rollup"]["waits"]["items"]
+        assert item["run_id"] == run
+        assert item["person"] == taker
+
     async def test_the_extra_time_on_a_seeded_epic(self, live):
         """Not a fence on speed. It prints the time (run with ``-s``) for the report."""
         _setup(live)

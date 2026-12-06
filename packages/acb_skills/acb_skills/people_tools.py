@@ -341,6 +341,10 @@ _REACH_NOTE = ("The block holds what Reach would send you now. It can hold the s
 _W_NO_MEMBER = "There is no member for this run, so nothing was saved."
 _W_SHARED = "A shared room cannot change a People record. Ask in your own chat."
 _W_NO_VERIFIED = "This run has no verified member, so nothing was saved."
+#: Task 5266 (owner answer ee9ddff1, option A): the card of these writes shows
+#: HR data, so they act only in the member's own solo chat (task 4017).
+_W_NOT_SOLO = ("Other people can read this chat, so this change is not made here. "
+               "Ask in your own chat. Nothing was read or saved.")
 _W_NONE = ("Name at least one field to change. Nothing was saved. The fields are: "
            + ", ".join(SELF_PROFILE_FIELDS) + ".")
 _W_SAME = "Your record holds these values already. Nothing was saved."
@@ -1114,7 +1118,8 @@ def _member_headers() -> dict[str, str]:
     before any request, with the words of a write. The member who acts is
     the VERIFIED member of the run (:func:`_run_member`), never the memory
     id, as for a read (:func:`_headers`, task 5249). A write shows its card
-    to the member first, so it needs no solo chat."""
+    to the member first. A write whose card shows HR data also needs a solo
+    chat (:func:`_solo_writer`, task 5266)."""
     user = _current_user_email()
     if not user:
         raise _Refused(_W_NO_MEMBER)
@@ -1124,6 +1129,21 @@ def _member_headers() -> dict[str, str]:
     if not member:
         raise _Refused(_W_NO_VERIFIED)
     return _as_member(member)
+
+
+def _solo_writer() -> None:
+    """The check of a write whose card shows HR data, before any request.
+
+    Task 5266, owner answer ee9ddff1 (option A, one rule for the pack). The
+    card of :func:`update_my_profile` shows the member's own old values (the
+    phone, the emergency contact). The card of :func:`set_work_schedule`
+    names people with their contracted hours. So both refuse in a room of one
+    that other members can read (task 4017), as the reads do (:func:`_solo`).
+    The refusals of :func:`_member_headers` come first, so a shared room
+    still gets :data:`_W_SHARED`."""
+    _member_headers()
+    if not _solo():
+        raise _Refused(_W_NOT_SOLO)
 
 
 async def _send(method: str, path: str, body: Any = None, act: str = "") -> _Reply:
@@ -1411,10 +1431,10 @@ async def update_my_profile(
     max_concurrent_tasks: int | None = None, phone: str | None = None,
     emergency_contact: dict[str, Any] | None = None, birthday: str | None = None,
 ) -> dict[str, Any]:
-    """Change fields of your OWN People record after one card. Send only the fields to change: "" or [] clears one. For working_hours, links and emergency_contact send only the keys to change: the tool keeps each other stored key, null clears one key, and {} clears the whole field. working_hours keys: days (weekday numbers 1 to 7), start and end (HH:MM), hours_per_day (above 0, at most 24), fraction (0 to 1), shift (a shift name), timezone. links keys: github, linkedin, website. emergency_contact keys: name, relation, phone. It never changes your email, title, manager or status."""
+    """Change fields of your OWN People record after one card. Send only the fields to change: "" or [] clears one. For working_hours, links and emergency_contact send only the keys to change: the tool keeps each other stored key, null clears one key, and {} clears the whole field. working_hours keys: days (weekday numbers 1 to 7), start and end (HH:MM), hours_per_day (above 0, at most 24), fraction (0 to 1), shift (a shift name), timezone. links keys: github, linkedin, website. emergency_contact keys: name, relation, phone. It never changes your email, title, manager or status. It works only in your own chat, because its card shows your private values."""
     given = dict(locals())
     try:
-        _member_headers()
+        _solo_writer()
         wanted = {field: _profile_value(field, given[field])
                   for field in SELF_PROFILE_FIELDS if given.get(field) is not None}
         if not wanted:
@@ -1937,7 +1957,7 @@ def _schedule_rows(now: dict[str, Any], policy: dict[str, Any],
 
 @annotate(read_only=False, idempotent=False, open_world=False)
 async def set_work_schedule(changes: dict[str, Any]) -> dict[str, Any]:
-    """Change the work schedule of your company, after one card that shows who it moves. It needs the admin right to manage members. The fields are working_days (1 Monday to 7 Sunday), hours_per_day, start and end (HH:MM), week_start (1 to 7), default_timezone, shifts and holidays (YYYY-MM-DD). Send only the fields to change. working_days, shifts and holidays REPLACE the whole list: send changes={} first to read the schedule of now, then send the full list."""
+    """Change the work schedule of your company, after one card that shows who it moves. It needs the admin right to manage members. The fields are working_days (1 Monday to 7 Sunday), hours_per_day, start and end (HH:MM), week_start (1 to 7), default_timezone, shifts and holidays (YYYY-MM-DD). Send only the fields to change. working_days, shifts and holidays REPLACE the whole list: send changes={} first to read the schedule of now, then send the full list. It works only in your own chat, because its card names people and their hours."""
     wanted = _changes_arg(changes)
     if wanted is None:
         return _refusal(_BAD_CHANGES.format(keys=", ".join(SCHEDULE_KEYS)))
@@ -1945,6 +1965,7 @@ async def set_work_schedule(changes: dict[str, Any]) -> dict[str, Any]:
     if problem is not None:
         return _refusal(problem)
     try:
+        _solo_writer()
         me = await _send("GET", AUTH_ME_PATH)
         caps = me.data.get("capabilities") if isinstance(me.data, dict) else None
         if not me.ok or not isinstance(caps, list):

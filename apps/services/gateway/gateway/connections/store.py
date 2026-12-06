@@ -477,6 +477,19 @@ _DELETE_SQL = (
     f"DELETE FROM integration_connections WHERE {_KEY_WHERE} RETURNING {_PUBLIC_COLUMNS}"
 )
 
+#: WS-STU I1d. True for each row EXCEPT an ``mcp:`` row that no sign-in and no
+#: passing Test proved: no ``auth = 'oauth'``, ``keyless = true`` (``mcp.save``
+#: writes it for an empty header map), and no ``last_test.ok = true``. Each term
+#: is NOT NULL, so a row with no such key keeps the rule of before. The two
+#: reads of the met set (:data:`_MET_SQL`, :data:`_ORG_ACCOUNT_SQL`) append it,
+#: and nothing else reads it. Neither read has a column alias.
+_MCP_PROVEN_SQL = (
+    "NOT (provider LIKE 'mcp:%' "
+    f"AND COALESCE(provider_meta->>'auth', '') <> '{AUTH_OAUTH}' "
+    "AND (provider_meta->'keyless') IS NOT DISTINCT FROM CAST('true' AS jsonb) "
+    "AND (provider_meta->'last_test'->'ok') IS DISTINCT FROM CAST('true' AS jsonb))"
+)
+
 #: The providers that one member may use now (WS-STU I1a, split by I9a): each
 #: ``connected`` org row, and each ``connected`` member row of that member.
 #: The row of another member never counts. It reads the provider, the kind and
@@ -487,7 +500,8 @@ _MET_SQL = (
     "FROM integration_connections "
     f"WHERE organization_id = CAST(:org AS uuid) AND status = '{STATUS_CONNECTED}' "
     f"AND (scope_kind = '{SCOPE_ORG}' OR (scope_kind = '{SCOPE_MEMBER}' "
-    "AND member_email = :member))"
+    "AND member_email = :member)) "
+    f"AND {_MCP_PROVEN_SQL}"
 )
 
 #: WS-STU I10a-2b. The ``connected_by`` of each ORG row of a set of providers
@@ -519,7 +533,7 @@ _ORG_ACCOUNT_SQL = (
     "SELECT CAST(id AS text), CAST(consent_id AS text), scopes FROM integration_connections "
     "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid) "
     f"AND provider = :provider AND scope_kind = '{SCOPE_ORG}' "
-    f"AND status = '{STATUS_CONNECTED}' FOR KEY SHARE"
+    f"AND status = '{STATUS_CONNECTED}' AND {_MCP_PROVEN_SQL} FOR KEY SHARE"
 )
 
 #: The table that holds the connection of an owning app OUTSIDE this
@@ -776,8 +790,10 @@ def _url_of(data: Any, key: str = SEALED_URL_KEY) -> str:
 def _seal_headers(headers: dict[str, Any] | None, url: str = "") -> str:
     """The second sealed shape: a static header map, ``{"headers": {...}}``.
 
-    An empty map is sealed too, so every row of the family holds a blob and
-    the plain columns never say how many headers a server has.
+    An empty map is sealed too, so every row of the family holds a blob.
+    The plain columns do not say how many headers a server has, with one
+    exception: ``mcp.save`` writes ``provider_meta.keyless`` for an empty map
+    (WS-STU I1d). No API answer copies that key.
 
     INT-SEC-1: a non-empty *url* goes in beside the map, under
     :data:`SEALED_URL_KEY`. An empty one adds no key, so the blob is the shape
@@ -921,7 +937,9 @@ async def met_providers(
     the id. The rows are never merged: a need with scopes is met only when one
     row holds all of them, so no union appears that no single account has. The
     member row of another member never counts, and ``needs_reconnect``,
-    ``needs_reset`` and ``disconnected`` never count. The two maps stay apart,
+    ``needs_reset`` and ``disconnected`` never count. WS-STU I1d: an ``mcp:``
+    row with no header that no sign-in and no passing Test proved never counts
+    (:data:`_MCP_PROVEN_SQL`). The two maps stay apart,
     because a need that asks for the member's own account is never met by an
     org row, and an org need is never met by a member row. It reads the
     ``provider``, ``scope_kind``, ``scopes``, ``id`` and ``consent_id``
@@ -995,7 +1013,8 @@ async def own_broken_providers(db: Any, org: str, member: str,
 
 async def org_account(db: Any, org: str, connection_id: str, provider: str) -> OrgAccount | None:
     """The ``connected`` org row *connection_id* of *provider* in *org*, or
-    None (WS-STU I9b-2). The approval of an org account reads it, in the
+    None (WS-STU I9b-2). An unproven ``mcp:`` row is None too
+    (:data:`_MCP_PROVEN_SQL`, WS-STU I1d). The approval of an org account reads it, in the
     transaction of the approval, and holds the row with ``FOR KEY SHARE``. A
     malformed id is None. It reads no blob."""
     try:
