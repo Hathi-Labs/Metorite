@@ -152,3 +152,42 @@ def test_the_budget_line_comes_at_the_raised_budget() -> None:
     for _ in range(tools.READ_BUDGET - tools.AGGREGATE_BUDGET):
         assert reads.spend("crm_list_records") is None
     assert (reads.spend("crm_get_record") or "").startswith("BUDGET:")
+
+
+def _is_bounded(fn: Any) -> bool:
+    return getattr(fn, "__answer_bound__", False) is True
+
+
+def test_only_a_tool_with_page_size_is_cut_by_characters() -> None:
+    """Fix round 1: the CUT note names ``page_size``, so a tool with no
+    ``page_size`` is never cut by characters. It keeps its whole answer
+    under its page of :data:`LIST_PAGE` rows, as before CAPS-4.
+
+    Mutation: let ``_bounded`` wrap every tool, and the tools with no
+    ``page_size`` fail here."""
+    for name in ("crm_list_records", "crm_list_module_records"):
+        assert _is_bounded(getattr(tools, name)), name
+    for name in ("crm_get_record", "crm_change_history", "crm_list_owners",
+                 "crm_stage_dwell", "crm_list_fields", "crm_aggregate"):
+        assert not _is_bounded(getattr(tools, name)), name
+
+    async def _long() -> str:
+        return "Changes:\n" + "\n".join(f"- change {i} " + "x" * 200 for i in range(500))
+
+    assert tools._bounded(_long) is _long
+    assert "page_size" in tools.CUT_ROWS_LINE
+
+
+def test_a_first_row_over_the_bound_is_cut_and_marked() -> None:
+    """Fix round 1: one row line over the bound keeps a cut of that row,
+    with a mark, so the answer is never empty.
+
+    Mutation: drop the cut of the first row, and the answer shows 0 rows."""
+    text = "Deals: 2 match.\n- " + "y" * 20_000 + "\n- short"
+    out = tools.bounded_answer(text, 5000)
+    assert len(out) <= 5000
+    lines = out.splitlines()
+    assert lines[1].startswith("- yyy") and lines[1].endswith(tools.LINE_CUT_MARK)
+    assert "first 1 of the 2 rows" in lines[-1]
+    alone = tools.bounded_answer("z" * 20_000, 5000)
+    assert len(alone) <= 5000 and alone.startswith("zzz") and tools.LINE_CUT_MARK in alone

@@ -98,3 +98,31 @@ def test_a_stopped_read_says_so_plainly() -> None:
                        stopped=True)
     out = attachment_tools._render("book.xlsx", got, 0)
     assert "[The read stopped at a limit after 250000 cells. Say so to the member" in out
+
+
+def test_a_pdf_stopped_by_the_text_limit_names_it() -> None:
+    """Fix round 1: the stop line names the text limit when
+    ``MAX_EXTRACT_CHARS`` stopped the read."""
+    from acb_skills import attachment_tools
+
+    got = at.Extracted(text="x", kind="pdf", unit="page", read=911, total=1_000,
+                       stopped=True, limit="text")
+    out = attachment_tools._render("big.pdf", got, 0)
+    assert "[The read stopped at the text limit after 911 pages of 1000." in out
+    other = at.Extracted(text="x", kind="pdf", unit="page", read=3, total=9, stopped=True)
+    assert "stopped at a limit after 3 pages" in attachment_tools._render("a.pdf", other, 0)
+
+
+def test_the_pdf_reader_sets_the_text_limit(monkeypatch) -> None:
+    pytest.importorskip("pypdf")
+    import pypdf
+
+    writer = pypdf.PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=200, height=200)
+    buf = io.BytesIO()
+    writer.write(buf)
+    monkeypatch.setattr(at, "_page_text", lambda _p, i, _d: (f"[Page {i + 1}]\n" + "w " * 400, 400))
+    monkeypatch.setattr(at, "MAX_EXTRACT_CHARS", 1_000)
+    got = at._pdf_text(buf.getvalue(), at._Deadline(5))
+    assert got.stopped and got.limit == "text" and got.read == 2

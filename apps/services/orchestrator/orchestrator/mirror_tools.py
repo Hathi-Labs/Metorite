@@ -79,6 +79,10 @@ MAX_ANSWER_BYTES = 32 * 1024
 #: and gives the model a preview and a ``tr_`` handle, so the prompt holds
 #: the preview only. Fence: ``tests/unit/test_caps4_files_mirror.py``.
 SPILLED_ANSWER_BYTES = 1024 * 1024
+#: CAPS-4 fix round 1: the most records of one read when the spill does not
+#: cover the run. A 32 KiB answer shows about 30 records, so a read of
+#: ``salesforce_mirror_read.MAX_LIMIT`` (1,000) would only waste memory.
+INLINE_LIMIT = 50
 #: The cut of one text value, as the reader cuts it. A guard of this side.
 CUT = 2000
 #: The cuts that ONE record, object or group takes, in order, when it alone
@@ -104,6 +108,15 @@ BAD_ARGUMENT_TEXT = ("An argument is not allowed or has the wrong shape. Use the
                      "eq, contains, gte or lte, and values of at most 200 characters.")
 TOO_SLOW_TEXT = ("The copy did not answer in time. Narrow the filter, then ask again. Do not "
                  "guess a number.")
+#: CAPS-4 fix round 1: the refusals and notes of a sum.
+SUM_PERCENT_TEXT = ("A percent field is not added: a sum of rates means nothing. Count the "
+                    "records, or give the value of each record.")
+MIXED_CURRENCY_TEXT = ("This org holds more than one currency, so a plain sum of an amount adds "
+                       "unlike money. Group by CurrencyIsoCode, then give the sum of each "
+                       "currency.")
+NO_CURRENCY_NOTE = "No currency field: the amounts are added as numbers."
+BY_CURRENCY_NOTE = ("Each group is one currency. The whole sum adds more than one currency, so "
+                    "give the sum of each group and not the whole sum.")
 EMPTY_TEXT = branded("The Metorite copy of Salesforce holds no records yet. An admin syncs it on "
                      "the Salesforce mirror. Say so, and do not guess its data.")
 FAILED_TEXT = "The read failed. Say so, and do not guess its data."
@@ -144,6 +157,8 @@ def refusal_text(code: str) -> str:
         reader.BAD_ARGUMENT: BAD_ARGUMENT_TEXT,
         reader.TOO_SLOW: TOO_SLOW_TEXT,
         reader.EMPTY: EMPTY_TEXT,
+        reader.SUM_PERCENT: SUM_PERCENT_TEXT,
+        reader.MIXED_CURRENCY: MIXED_CURRENCY_TEXT,
     }.get(code) or (next_step_text(code) if code in (
         reader.SOURCE_CHANGED, reader.CREDENTIAL_UNREADABLE, reader.ORG_ID_UNKNOWN,
         reader.COPY_ORG_UNKNOWN, reader.NEEDS_RECONNECT) else FAILED_TEXT)
@@ -169,6 +184,14 @@ class Binding:
     def cap(self) -> int:
         """The most bytes of one answer of this run."""
         return SPILLED_ANSWER_BYTES if self.spill else MAX_ANSWER_BYTES
+
+    def limit(self, asked: Any) -> Any:
+        """*asked*, cut to :data:`INLINE_LIMIT` when the spill does not
+        cover the run. Each other shape goes on to the reader, which refuses
+        it with the fixed text."""
+        if self.spill or isinstance(asked, bool) or not isinstance(asked, int):
+            return asked
+        return min(asked, INLINE_LIMIT)
 
 
 def flags_on(org: str) -> bool:
@@ -461,6 +484,8 @@ def count_answer(counted: Any, cap: int | None = None) -> str:
     CAPS-4: with a ``sum_field``, the answer holds ``sum`` (all matching
     records) and ``summed`` (the values that it added), each group holds its
     ``sum``, and ``rest_sum`` is the sum of the groups not shown."""
+    from gateway.crm_sync import salesforce_mirror_read as reader
+
     summing = getattr(counted, "sum_field", None)
     sums = list(getattr(counted, "group_sums", ()) or ())
     groups = [_clean({"value": v, "count": n}
@@ -474,6 +499,11 @@ def count_answer(counted: Any, cap: int | None = None) -> str:
         if summing:
             parts += [("sum_field", _dumps(_clean(summing))),
                       ("sum", _dumps(counted.sum)), ("summed", str(counted.summed))]
+            note = {reader.NO_CURRENCY_FIELD: NO_CURRENCY_NOTE,
+                    reader.BY_CURRENCY: BY_CURRENCY_NOTE}.get(
+                        getattr(counted, "sum_note", ""))
+            if note:
+                parts.append(("sum_note", _dumps(note)))
         if counted.group_by:
             shown = sum(g["count"] for g in groups[:k])
             more = k < len(groups) or counted.rest > 0
@@ -569,7 +599,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
             _logged(READ_TOOL, None, None, reader.NOT_FOUND)
             return NOT_FOUND_TEXT
         page, refused, code = await _guarded(READ_TOOL, lambda: reader.read_records(
-            caller, object, filters, fields, limit, after))
+            caller, object, filters, fields, binding.limit(limit), after))
         if refused is not None:
             _logged(READ_TOOL, None, None, code)
             return refused
@@ -609,7 +639,8 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
             "source": _SOURCE_SCHEMA, "object": _OBJECT_SCHEMA, "filters": _FILTERS_SCHEMA,
             "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 20,
                        "description": "Field keys to show. Empty: the main fields."},
-            "limit": {"type": "integer", "minimum": 1, "maximum": reader.MAX_LIMIT},
+            "limit": {"type": "integer", "minimum": 1,
+                      "maximum": reader.MAX_LIMIT if binding.spill else INLINE_LIMIT},
             "after": {"type": "string"},
         }, "required": ["source", "object"], "additionalProperties": False},
     )

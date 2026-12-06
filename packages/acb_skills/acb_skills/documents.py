@@ -155,18 +155,34 @@ def _table_page(data: dict[str, Any], where: str, *, table_file: bool) -> dict[s
             f"{where}.visual: a table holds at most {TABLE_MAX_COLUMNS} columns and "
             f"{TABLE_MAX_ROWS} rows. For more, make a spreadsheet with format "
             '"spreadsheet"')
+    # Fix round 1: a row with more cells than the header is cut to the
+    # header, here and in the Excel file, and the subtitle says so.
+    heads = len(columns)
+    over_wide = any(isinstance(r, list) and len(r) > heads for r in rows)
+    if over_wide:
+        rows = [r[:heads] if isinstance(r, list) else r for r in rows]
+    width_note = "Cells past the header are cut." if over_wide else ""
     if not _over_page(data):
-        return data
+        if not over_wide:
+            return data
+        return {**data, "rows": rows, "subtitle": _with_note(data, width_note)}
     wide, long = min(len(columns), render.MAX_COLUMNS), min(len(rows), render.MAX_ROWS)
     note = f"The first {long} of {len(rows)} rows"
     if len(columns) > wide:
         note += f" and {wide} of {len(columns)} columns"
     note += (". Every row is in the Excel file of the same name." if table_file
              else " are on this page.")
-    given = str(data.get("subtitle") or "").strip()
-    subtitle = f"{given} · {note}" if given and len(given) + len(note) + 3 <= 120 else note
-    return {**data, "columns": columns[:wide], "subtitle": subtitle,
+    if width_note:
+        note += f" {width_note}"
+    return {**data, "columns": columns[:wide], "subtitle": _with_note(data, note),
             "rows": [r[:wide] if isinstance(r, list) else r for r in rows[:long]]}
+
+
+def _with_note(data: dict[str, Any], note: str) -> str:
+    """The subtitle of a cut table: the given subtitle and *note*, or *note*
+    alone when both pass 120 characters."""
+    given = str(data.get("subtitle") or "").strip()
+    return f"{given} · {note}" if given and len(given) + len(note) + 3 <= 120 else note
 
 
 def full_tables(spec: Any) -> list[tuple[str, list[Any], list[Any]]]:
@@ -198,9 +214,9 @@ def table_workbook(tables: list[tuple[str, list[Any], list[Any]]]) -> bytes:
     names = xe.sheet_names([title or f"Table {i + 1}" for i, (title, _c, _r) in enumerate(tables)])
     plans, data = [], []
     for name, (_title, columns, rows) in zip(names, tables, strict=True):
-        width = max([len(columns), *(len(r) for r in rows if isinstance(r, list))])
-        keys = [f"c{j + 1}" for j in range(width)]
-        heads = [str(columns[j]) if j < len(columns) else f"Column {j + 1}" for j in range(width)]
+        # Fix round 1: a row is cut to the header, as on the page.
+        keys = [f"c{j + 1}" for j in range(len(columns))]
+        heads = [str(c) for c in columns]
         plans.append(xe.SheetPlan(name=name, source={"type": "rows"},
                                   columns=tuple(xe.Column(field=k, header=h)
                                                 for k, h in zip(keys, heads, strict=True))))

@@ -12387,8 +12387,13 @@ No agent gets SQL. `acb_skills/history_tools.py` records that rule.
    tool reads route pages of 100, the route cap. A tool answer holds 500
    rows and `TOOL_RESULT_SPILL_CHARS` (24,000) characters at most. A cut
    answer ends with one CUT line, which names the rows shown and the file
-   path for every row. A list that a tool pages itself, with no
-   `page_size`, keeps pages of 50 (`LIST_PAGE`). When
+   path for every row. Only a tool with `page_size` takes the 24,000
+   bound. A tool with no `page_size` keeps its whole answer. A list that a
+   tool pages itself keeps pages of 50 (`LIST_PAGE`). The route pages by
+   offset, with no snapshot and no cursor. So a write between two route
+   reads can move a page edge by one row. Each route read runs its own
+   count. `READ_BUDGET` counts tool calls and not route reads, so a run
+   makes at most 200 x 6 = 1,200 route reads. When
    more rows exist, it ends with "More: page=N". `search_crm` and
    `get_pipeline` take the same cap of 50, in place of 25.
 3. **The aggregate routes.** New `routes/crm/aggregate.py`. Any member that
@@ -12542,7 +12547,7 @@ build follows the resolutions D1 to D11 of the dispatch.
 
 - **The tools.** `packages/acb_skills/acb_skills/crm_tools.py` holds the 12
   read tools. An answer holds 50 rows at most, and `page_size` goes up to 50
-  (D1). `search_crm` caps at 50. A 404 from the kill switch and a 403 from
+  (D1). CAPS-4 (task 5431) later raised `page_size` to 500 (item 2 above). `search_crm` caps at 50. A 404 from the kill switch and a 403 from
   the access rule each come back as a sentence (D3). A missing record is
   still an error.
 - **The family.** `crm` is `scope_governed` and in `DEFAULT_PROFILE` (D2).

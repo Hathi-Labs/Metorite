@@ -18,9 +18,19 @@ Mutations (each one fails a test here):
 - ``attach`` builds the binding with no ``spill``:
   ``test_the_attach_reads_the_spill_rule``.
 - ``count_answer`` drops ``rest_sum``: ``test_a_count_answer_holds_the_sums``.
+- ``Binding.limit`` returns *asked* with no spill:
+  ``test_with_no_spill_a_read_takes_at_most_50_records``.
+- ``check_sum_field`` skips the percent or the currency check:
+  ``test_a_percent_or_a_mixed_currency_sum_is_refused``.
+
+Fix round 1: with no spill, a read takes at most ``INLINE_LIMIT`` (50)
+records, in the schema and at the call. A ``percent`` field is never added.
+A ``currency`` field on an object with ``CurrencyIsoCode`` is added only
+when the count groups by that field.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -90,8 +100,8 @@ def test_a_count_answer_holds_the_sums() -> None:
 
 def test_a_sum_of_a_text_field_is_refused() -> None:
     defs = [reader.Field("Amount", "Amount", "currency"), reader.Field("Name", "Name", "string")]
-    assert reader.check_sum_field("Amount", defs) == "Amount"
-    assert reader.check_sum_field(None, defs) is None
+    assert reader.check_sum_field("Amount", defs) == ("Amount", reader.NO_CURRENCY_FIELD)
+    assert reader.check_sum_field(None, defs) == (None, "")
     for bad in ("Name", "Nope", 5):
         with pytest.raises(reader.Refused):
             reader.check_sum_field(bad, defs)
@@ -104,7 +114,12 @@ def test_the_count_tool_takes_sum_field() -> None:
     read = tools[mirror_tools.READ_TOOL]
     count = tools[mirror_tools.COUNT_TOOL]
     schema = read.input_model if isinstance(read.input_model, dict) else read.parameters()
-    assert schema["properties"]["limit"]["maximum"] == reader.MAX_LIMIT
+    assert schema["properties"]["limit"]["maximum"] == mirror_tools.INLINE_LIMIT == 50
+    spilled = mirror_tools.build_tools(mirror_tools.Binding(
+        org="o", member="m", has=lambda _p: True, spill=True))
+    wide = {t.name: t for t in spilled}[mirror_tools.READ_TOOL]
+    wide_schema = wide.input_model if isinstance(wide.input_model, dict) else wide.parameters()
+    assert wide_schema["properties"]["limit"]["maximum"] == reader.MAX_LIMIT
     counted = count.input_model if isinstance(count.input_model, dict) else count.parameters()
     assert "sum_field" in counted["properties"]
 
@@ -129,3 +144,52 @@ async def test_the_attach_reads_the_spill_rule(monkeypatch) -> None:
         monkeypatch.setattr(_tool_injection, "spill_covers", lambda _a, c=covered: c)
         await mirror_tools.attach(agent, org="o", member="m", has=lambda _p: True)
         assert built[-1].spill is covered
+
+
+def test_with_no_spill_a_read_takes_at_most_50_records(monkeypatch) -> None:
+    seen: list[Any] = []
+
+    async def _read(_caller: Any, _obj: Any, _filters: Any, _fields: Any, limit: Any,
+                    _after: Any) -> Any:
+        seen.append(limit)
+        return _page(1)
+
+    monkeypatch.setattr(reader, "read_records", _read)
+    monkeypatch.setattr(mirror_tools, "_caller", lambda _b: object())
+    for spill, asked, sent in ((False, 1_000, 50), (False, 20, 20), (True, 1_000, 1_000),
+                               (False, "x", "x")):
+        binding = mirror_tools.Binding(org="o", member="m", has=lambda _p: True, spill=spill)
+        read = {t.name: t for t in mirror_tools.build_tools(binding)}[mirror_tools.READ_TOOL]
+        asyncio.run(read.func(source="salesforce", object="Opportunity", limit=asked))
+        assert seen[-1] == sent
+
+
+def test_a_percent_or_a_mixed_currency_sum_is_refused() -> None:
+    plain = [reader.Field("Amount", "Amount", "currency"),
+             reader.Field("Probability", "Probability", "percent"),
+             reader.Field("Quantity", "Quantity", "double")]
+    multi = [*plain, reader.Field(reader.CURRENCY_FIELD, "Currency", "picklist")]
+    with pytest.raises(reader.Refused) as percent:
+        reader.check_sum_field("Probability", plain)
+    assert percent.value.code == reader.SUM_PERCENT
+    with pytest.raises(reader.Refused) as mixed:
+        reader.check_sum_field("Amount", multi, "StageName")
+    assert mixed.value.code == reader.MIXED_CURRENCY
+    assert reader.check_sum_field("Amount", multi, reader.CURRENCY_FIELD) == (
+        "Amount", reader.BY_CURRENCY)
+    # A number field that is no currency adds with no note, also in that org.
+    assert reader.check_sum_field("Quantity", multi) == ("Quantity", "")
+    assert mirror_tools.refusal_text(reader.SUM_PERCENT) == mirror_tools.SUM_PERCENT_TEXT
+    assert "more than one currency" in mirror_tools.refusal_text(reader.MIXED_CURRENCY)
+    assert "Group by CurrencyIsoCode" in mirror_tools.MIXED_CURRENCY_TEXT
+
+
+def test_a_count_answer_names_the_currency_note() -> None:
+    for note, text in ((reader.NO_CURRENCY_FIELD, mirror_tools.NO_CURRENCY_NOTE),
+                       (reader.BY_CURRENCY, mirror_tools.BY_CURRENCY_NOTE)):
+        counted = reader.Counted(object="Opportunity", as_of=None, total=2,
+                                 sum_field="Amount", sum="30", summed=2, sum_note=note)
+        assert _body(mirror_tools.count_answer(counted))["sum_note"] == text
+    bare = reader.Counted(object="Opportunity", as_of=None, total=2, sum_field="Quantity",
+                          sum="3", summed=2)
+    assert "sum_note" not in _body(mirror_tools.count_answer(bare))

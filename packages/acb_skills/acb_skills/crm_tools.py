@@ -93,6 +93,7 @@ from __future__ import annotations
 import contextvars
 import dataclasses
 import functools
+import inspect
 import os
 import re
 import time
@@ -408,6 +409,16 @@ async def _get_rows(path: str, params: dict[str, Any], number: int,
     that hold its rows, at most 6, and keeps the other keys of the first
     one (``total``, ``module``, ``field_defs``). A short route page ends the
     read. Each read is one GET as the member, inside the deadline of the call.
+
+    Fix round 1, the limits of this read, said plainly:
+
+    * The route pages by offset. It has no snapshot and no cursor, and each
+      GET runs its own ``count(*)``. So a write between two GETs can move the
+      edge of a route page by one row: one row can show twice, or not at all.
+      ``total`` comes from the first GET.
+    * ``READ_BUDGET`` counts tool calls, not route GETs. One call reads at
+      most 6 route pages, so a run reads at most 200 x 6 = 1,200 GETs. The
+      deadline of the call (``TOOL_CALL_SECONDS``) still ends each call.
     """
     if size <= ROUTE_PAGE_MAX:
         return await _get(path, {**params, "page": number, "page_size": size}) or {}
@@ -748,6 +759,8 @@ CUT_LINES_LINE = (
 )
 #: The room that the note takes at the end of a cut answer.
 _CUT_ROOM = 600
+#: The mark at the end of a line that :func:`bounded_answer` cut inside.
+LINE_CUT_MARK = " [cut: this line is longer than one answer holds]"
 
 
 def answer_chars() -> int:
@@ -788,8 +801,16 @@ def bounded_answer(text: str, limit: int | None = None) -> str:
             break
         kept.append(line)
         used += len(line) + 1
-    head = close_cut_blocks("\n".join(kept) + "\n", room) if kept else ""
     rows = sum(1 for line in lines if line.startswith("- "))
+    if len(kept) < len(lines) and (
+            not kept or (rows and not any(line.startswith("- ") for line in kept))):
+        # Fix round 1: the first row (or the first line) alone is over the
+        # bound. Keep a cut of it with a mark, so the answer is never empty.
+        width = max(0, room - used - len(LINE_CUT_MARK) - 1)
+        # A str cut by its format precision: the cut is one text line, and
+        # the mark says so, so no row of a list is lost unsaid.
+        kept.append(f"{lines[len(kept)]:.{width}}{LINE_CUT_MARK}")
+    head = close_cut_blocks("\n".join(kept) + "\n", room) if kept else ""
     if rows:
         shown = sum(1 for line in head.split("\n") if line.startswith("- "))
         note = CUT_ROWS_LINE.format(limit=most, shown=shown, rows=rows)
@@ -799,10 +820,21 @@ def bounded_answer(text: str, limit: int | None = None) -> str:
 
 
 def _bounded(fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
-    """*fn* with each text answer kept to :func:`answer_chars`."""
+    """*fn* with each text answer kept to :func:`answer_chars`.
+
+    Only a tool with ``page_size`` takes the bound, because the CUT note
+    tells the model to call again with a smaller ``page_size``. Each other
+    tool (``crm_get_record``, ``crm_change_history`` and the lists of
+    :data:`LIST_PAGE`) keeps its whole answer, as before CAPS-4: its page
+    holds at most :data:`LIST_PAGE` rows, and a cut there would hide rows
+    that no later call reaches."""
+    if "page_size" not in inspect.signature(fn).parameters:
+        return fn
+
     @functools.wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> str:
         return bounded_answer(await fn(*args, **kwargs))
+    wrapper.__answer_bound__ = True  # type: ignore[attr-defined]
     return wrapper
 
 

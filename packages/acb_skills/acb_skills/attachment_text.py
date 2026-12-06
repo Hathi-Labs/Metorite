@@ -318,6 +318,9 @@ class Extracted:
     total: int | None
     stopped: bool
     ocr: bool = False
+    #: CAPS-4 fix round 1: ``"text"`` when :data:`MAX_EXTRACT_CHARS` stopped
+    #: the read, so the stop line names the text limit. Empty otherwise.
+    limit: str = ""
 
 
 #: A ``[Page N]`` head line of :func:`_page_text`.
@@ -2048,6 +2051,7 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
     return Extracted(
         text=text[:MAX_EXTRACT_CHARS], kind="pdf", unit="page", read=read, total=total,
         stopped=read < total or deadline.fired or len(text) > MAX_EXTRACT_CHARS,
+        limit="text" if chars >= MAX_EXTRACT_CHARS and not deadline.fired else "",
     )
 
 

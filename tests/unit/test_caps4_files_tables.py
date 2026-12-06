@@ -135,3 +135,27 @@ def test_make_document_saves_the_pdf_and_the_excel_file_under_one_stem(monkeypat
     seen.clear()
     out = asyncio.run(documents.make_document(_spec(_table(3, 5))))
     assert seen["suffixes"] == (".pdf",) and "table_file" not in out
+
+
+def test_a_row_wider_than_the_header_is_cut_and_said() -> None:
+    """Fix round 1: a row with more cells than the header is cut to the
+    header, on the page and in the Excel file, and the subtitle says so.
+
+    Mutation: drop the cut in ``_table_page``, and the small table keeps 5
+    cells in a row of a 3-column header."""
+    small = {"kind": "table", "title": "T", "columns": ["A", "B", "C"],
+             "rows": [[1, 2, 3, 4, 5], [6, 7, 8]]}
+    page = documents._table_page(small, "s", table_file=False)
+    assert page["rows"] == [[1, 2, 3], [6, 7, 8]]
+    assert page["subtitle"] == "Cells past the header are cut."
+    big = _table(4, 30)
+    big["rows"][0] = [*big["rows"][0], "extra"]
+    page = documents._table_page(big, "s", table_file=True)
+    assert all(len(r) == 4 for r in page["rows"])
+    assert page["subtitle"].endswith("Cells past the header are cut.")
+    pytest.importorskip("gateway.xlsx_export", reason="gateway not installed")
+    from openpyxl import load_workbook
+
+    book = load_workbook(io.BytesIO(documents.table_workbook([("T", ["A", "B"], [[1, 2, 3]])])))
+    sheet = book.worksheets[0]
+    assert sheet.max_column == 2 and [c.value for c in sheet[1]] == ["A", "B"]

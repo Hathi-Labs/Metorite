@@ -77,6 +77,12 @@ COPY_ORG_UNKNOWN = salesforce_mirror.COPY_ORG_UNKNOWN
 EMPTY = "empty"
 BAD_ARGUMENT = "bad_argument"
 TOO_SLOW = "too_slow"
+#: CAPS-4 fix round 1: a sum of a percent field. A total of rates means
+#: nothing, so the reader refuses it.
+SUM_PERCENT = "sum_percent"
+#: A plain sum of a currency field on an object with a currency code field.
+#: Salesforce adds that field only to an org with more than one currency.
+MIXED_CURRENCY = "mixed_currency"
 
 # ── The caps (pinned by tests/unit/test_mirror_chat_tools.py) ───────────────
 
@@ -105,6 +111,11 @@ TIMEOUT_SQL = "SET LOCAL statement_timeout = '5s'"
 LEFT_OUT_TYPES = frozenset({"textarea", "html", "base64", "encryptedstring"})
 #: The field types whose ``gte`` and ``lte`` compare as numbers.
 NUMBER_TYPES = frozenset({"double", "currency", "percent", "int", "long"})
+#: The key of the currency code field of a multi-currency Salesforce org.
+CURRENCY_FIELD = "CurrencyIsoCode"
+#: The notes of a sum of a currency field (``Counted.sum_note``).
+NO_CURRENCY_FIELD = "no_currency_field"
+BY_CURRENCY = "by_currency"
 
 _OBJECT = re.compile(r"[A-Za-z0-9_]{1,80}")
 _KEY = re.compile(r"[A-Za-z0-9_]{1,80}")
@@ -184,6 +195,9 @@ class Counted:
     summed: int = 0
     #: The sum of each group, in the order of ``groups``.
     group_sums: tuple[str | None, ...] = ()
+    #: For a sum of a currency field: :data:`NO_CURRENCY_FIELD` or
+    #: :data:`BY_CURRENCY`. Empty for each other sum.
+    sum_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -608,15 +622,30 @@ def _exact(value: Any) -> str | None:
     return None if value is None else format(Decimal(str(value)), "f")
 
 
-def check_sum_field(sum_field: Any, defs: Sequence[Field]) -> str | None:
-    """The key of the sum, or None for no sum. It must be the key of a field
-    of a type of :data:`NUMBER_TYPES`, else :data:`BAD_ARGUMENT`."""
+def check_sum_field(sum_field: Any, defs: Sequence[Field],
+                    group_by: Any = None) -> tuple[str | None, str]:
+    """The key of the sum and its note, or ``(None, "")`` for no sum.
+
+    The key must name a field of a type of :data:`NUMBER_TYPES`, else
+    :data:`BAD_ARGUMENT`. A ``percent`` field gives :data:`SUM_PERCENT`. A
+    ``currency`` field on an object with :data:`CURRENCY_FIELD` gives
+    :data:`MIXED_CURRENCY`, unless *group_by* is that field. With no such
+    field, the note says that the amounts are added as numbers."""
     if sum_field is None or sum_field == "":
-        return None
+        return None, ""
     types = {d.key: d.type for d in defs}
-    if not isinstance(sum_field, str) or types.get(sum_field) not in NUMBER_TYPES:
+    kind = types.get(sum_field) if isinstance(sum_field, str) else None
+    if kind not in NUMBER_TYPES:
         raise Refused(BAD_ARGUMENT)
-    return sum_field
+    if kind == "percent":
+        raise Refused(SUM_PERCENT)
+    if kind != "currency":
+        return sum_field, ""
+    if CURRENCY_FIELD not in types:
+        return sum_field, NO_CURRENCY_FIELD
+    if group_by != CURRENCY_FIELD:
+        raise Refused(MIXED_CURRENCY)
+    return sum_field, BY_CURRENCY
 
 
 async def count_records(caller: Any, sobject: Any, filters: Any = None,
@@ -638,7 +667,7 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
             if group_by is not None and group_by != "" and (
                     not isinstance(group_by, str) or group_by not in {d.key for d in defs}):
                 raise Refused(BAD_ARGUMENT)
-            summing = check_sum_field(sum_field, defs)
+            summing, note = check_sum_field(sum_field, defs, group_by)
             where, params = _terms(terms, {d.key: d.type for d in defs})
             params.update(org=org, module=salesforce_mirror.module_of(name))
             whole: str | None = None
@@ -668,19 +697,25 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
     return Counted(object=name, as_of=_object_as_of(copy, name), total=total,
                    group_by=group_by or None, groups=tuple(groups),
                    rest=total - sum(n for _v, n in groups) if group_by else 0,
-                   sum_field=summing, sum=whole, summed=summed, group_sums=tuple(sums))
+                   sum_field=summing, sum=whole, summed=summed, group_sums=tuple(sums),
+                   sum_note=note)
 
 
 __all__ = [
     "BAD_ARGUMENT",
+    "BY_CURRENCY",
     "COPY_ORG_UNKNOWN",
     "CREDENTIAL_UNREADABLE",
+    "CURRENCY_FIELD",
     "EMPTY",
+    "MIXED_CURRENCY",
     "NEEDS_RECONNECT",
     "NOT_FOUND",
+    "NO_CURRENCY_FIELD",
     "ORG_ID_UNKNOWN",
     "SOURCE",
     "SOURCE_CHANGED",
+    "SUM_PERCENT",
     "TOO_SLOW",
     "Counted",
     "Field",
