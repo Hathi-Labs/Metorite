@@ -6778,10 +6778,25 @@ section again there.
      Python buffers a pipe. Then the stdout and the stderr each drop their
      edge.
 
-   Two limits stay open. `REDACTION_SHAPES` has no PEM private-key body and
-   no `password=` pair, so the scrub does not take them. Task 5381 adds
-   them. The one list also changes member text that matches a shape,
-   for example `pk_order_id`. That is by design of the one list.
+   Task 5381 closed the PEM body and the `password=` pair (2026-12-06).
+   `REDACTION_SHAPES` now has a PEM private key row and a password row.
+   - The PEM row takes the BEGIN line, the body and the END line. A block
+     that the cap cut has no END line, so the row takes it to the end of
+     the text. The row never takes text after an END line.
+   - The password row takes the value of a `password` or `passwd` pair,
+     and the key stays. After `=`, each value goes except code
+     (`os.environ[...]`, `getpass()`). After `:`, a quoted value goes, and
+     an unquoted value goes only when it holds a digit or a symbol. So
+     `password: required` and `Enter your password:` stay.
+   - A value that starts with `(`, `<`, `[`, `{`, `$`, `%`, `*` or `=`
+     stays, so `password=(secret)` and `****` stay. `password_hash` stays,
+     because the separator must follow the key.
+   - Known gap: after `:`, a value of letters alone stays, as in YAML
+     `password: letmein`. Two or more spaces before the separator also
+     stop the match.
+
+   The one list also changes member text that matches a shape, for example
+   `pk_order_id`. That is by design of the one list.
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
    version N, byte for byte. A change to one of them refuses version N+1,
@@ -7194,6 +7209,11 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-06: task 5381. `REDACTION_SHAPES` takes a PEM private key block,
+  with or without its END line, and the value of a `password` or `passwd`
+  pair. A cap cut in a PEM body leaves no body line now. The password rule
+  keeps prose, a column name, code and a scrubbed value (§12.12 decision 4).
 
 - 2026-12-05: task 5376. The compute stdout gets the model scrub in
   `run_compute_bound`, so the remote broker unit gets it too. A stream that

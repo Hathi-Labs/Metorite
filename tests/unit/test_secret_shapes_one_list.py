@@ -174,3 +174,130 @@ def test_old_tool_refusals_coverage_is_kept(old: str) -> None:
     for rx in REDACTION_SHAPES:
         out = rx.sub("#", out)
     assert out == "x # y"
+
+
+# ── task 5381: a PEM private key body and a password pair ───────────────────
+
+_PEM_BODY = (
+    "MIIEowIBAAKCAQEA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6\n"
+    "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWx==\n"
+)
+_PEM_LINES = [line for line in _PEM_BODY.splitlines() if line]
+
+
+def _scrubbed(text: str) -> str:
+    """*text* through the one list, in the order of the model scrub."""
+    for rx in (REDACTION_BEARER, *REDACTION_SHAPES):
+        text = rx.sub("(secret)", text)
+    return text
+
+
+@pytest.mark.parametrize("label", ["RSA ", "OPENSSH ", "EC ", "ENCRYPTED ", ""])
+def test_a_whole_pem_block_is_scrubbed(label: str) -> None:
+    """Task 5381. The BEGIN line, the body and the END line all go. The text
+    before and after the block stays. Mutation: drop the PEM row -> red."""
+    block = f"-----BEGIN {label}PRIVATE KEY-----\n{_PEM_BODY}-----END {label}PRIVATE KEY-----"
+    out = _scrubbed(f"before the key\n{block}\nafter the key.")
+    assert out == "before the key\n(secret)\nafter the key."
+
+
+def test_a_pem_block_with_no_end_line_is_scrubbed_to_the_end() -> None:
+    """Task 5381. The cap cut the block, so no END line follows. The match
+    runs to the end of the text, and no body line stays."""
+    out = _scrubbed(f"total 3\n-----BEGIN RSA PRIVATE KEY-----\n{_PEM_BODY}{_PEM_LINES[0][:20]}")
+    assert out == "total 3\n(secret)"
+
+
+def test_a_pem_block_keeps_the_text_after_its_end_line() -> None:
+    """Task 5381. The body stops at the END line. The encrypted headers go
+    with the body. The text after the END line, and a second block, stay apart."""
+    block = (
+        "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n"
+        f"DEK-Info: AES-128-CBC,ABCDEF0123456789\n\n{_PEM_BODY}-----END RSA PRIVATE KEY-----"
+    )
+    assert _scrubbed(f"{block}\nrow 2 ok\n{block}") == "(secret)\nrow 2 ok\n(secret)"
+    escaped = block.replace("\n", "\\n")
+    assert _scrubbed(f'{{"key": "{escaped}\\n", "n": 1}}') == '{"key": "(secret)\\n", "n": 1}'
+
+
+def test_a_key_shape_inside_the_body_does_not_split_the_block() -> None:
+    """Task 5381. A body line can start with ``AKIA`` or ``AIza``. The PEM
+    row runs before those rows, so no body line stays. Mutation: move the
+    PEM row to the end of the list -> red."""
+    body = "AKIA" + "QWERTYUIOPASDFGH" + "+abc\nAIza" + "x9" * 20 + "\n"
+    block = f"-----BEGIN PRIVATE KEY-----\n{body}-----END PRIVATE KEY-----"
+    assert _scrubbed(f"a\n{block}\nb") == "a\n(secret)\nb"
+
+
+def test_a_public_key_and_a_pem_word_stay() -> None:
+    """Task 5381. Only a private key block goes."""
+    for text in ("-----BEGIN PUBLIC KEY-----\nMIIBIjAN\n-----END PUBLIC KEY-----",
+                 "a PEM file starts with BEGIN."):
+        assert _scrubbed(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("password=hunter2", "password=(secret)"),
+        ('password: "hunter2"', "password: (secret)"),
+        ('{"password": "hunter2", "n": 1}', '{"password": (secret), "n": 1}'),
+        ("passwd=abc12345", "passwd=(secret)"),
+        ("DB_PASSWORD=letmein\nX=1", "DB_PASSWORD=(secret)\nX=1"),
+        ("--password=s3cr3t -v", "--password=(secret) -v"),
+        ("https://h/?password=abc&user=x", "https://h/?password=(secret)&user=x"),
+        ("Password: Hunter2!", "Password: (secret)"),
+        ("password = 'correct horse'", "password = (secret)"),
+        ("password:\t\thunter2", "password:(secret)"),
+    ],
+)
+def test_a_password_pair_with_a_literal_value_is_scrubbed(text: str, want: str) -> None:
+    """Task 5381. The value goes, and the key stays readable. Mutation: drop
+    the password row -> red."""
+    assert _scrubbed(text) == want
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password: required",
+        "password: required.",
+        "Enter your password:\nthen press Enter",
+        "password_hash",
+        "password_hash=abc123",
+        "password_reset_url=https://x/y",
+        "passwords=3 mypassword=x1",
+        "password=(secret)",
+        '"password": "(secret)"',
+        "password=<secret removed>",
+        "password = os.environ['DB_PASSWORD']",
+        "password=getpass()",
+        "password=${DB_PASS}",
+        "Password: ******",
+        "if password == 'x':",
+        '"password": ""',
+    ],
+)
+def test_a_password_word_with_no_literal_value_stays(text: str) -> None:
+    """Task 5381. The rule keeps prose, a column name, code and a value that
+    a scrub took already. A word of letters alone after ``:`` stays too."""
+    assert _scrubbed(text) == text
+
+
+def test_the_new_rows_are_linear() -> None:
+    """Task 5381. A long hostile run near each new row costs well under a second."""
+    hostile = [
+        "-----BEGIN RSA PRIVATE KEY-----\n" + "A" * 200000,
+        "-----BEGIN RSA PRIVATE KEY-----" + "-" * 200000,
+        ("-----BEGIN " + "RSA " * 10) * 5000,
+        "-----BEGIN PRIVATE KEY-----" + "a-" * 100000,
+        "password=" * 20000,
+        "password: " + "a" * 200000,
+        "password:" * 20000,
+        "password=" + "a." * 100000,
+        '"password": "' + "x" * 200000,
+    ]
+    start = time.perf_counter()
+    for text in hostile:
+        _scrubbed(text)
+    assert time.perf_counter() - start < 2.0

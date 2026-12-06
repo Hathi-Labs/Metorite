@@ -63,12 +63,73 @@ PRIVATE_KEY_SHAPE: re.Pattern[str] = _PEM
 JWT_SHAPE: re.Pattern[str] = _JWT
 
 _NOT_WORD = r"(?<![A-Za-z0-9_])"
+
+#: The label of a PEM private key line: "PRIVATE KEY", or up to four words
+#: before it, as in ``RSA``, ``EC``, ``OPENSSH``, ``ENCRYPTED`` or ``DSA``.
+_PEM_LABEL = r"(?:(?!PRIVATE )[A-Z0-9]{1,20}+ ){0,4}+PRIVATE KEY-----"
+#: A whole PEM private key block, for the scrub (task 5381). The match is the
+#: BEGIN line, the body, and the END line when it is there. The body is
+#: base64, white space, ``\`` (a JSON ``\n``), and the characters of the
+#: ``Proc-Type`` and ``DEK-Info`` lines. A dash is body only when no four
+#: dashes follow it, so the body stops at the END line, and the match never
+#: takes text after the END line. A block with no END line (a cap cut) runs
+#: to the first character that is not body, or to the end of the text. The
+#: body has a bound of 16384 characters. An 8192-bit RSA key is near 6400.
+_PEM_BLOCK = re.compile(
+    r"-----BEGIN " + _PEM_LABEL
+    + r"(?:[A-Za-z0-9+/=\s\\:,]|-(?!----)){0,16384}+"
+    + r"(?:-----END " + _PEM_LABEL + r")?"
+)
+#: The value of a ``password`` or ``passwd`` pair, when it is a literal value
+#: (task 5381). The match is the value alone, so the key stays readable:
+#: ``DB_PASSWORD=hunter2`` becomes ``DB_PASSWORD=(secret)``. The rule:
+#:
+#: * The key is the word ``password`` or ``passwd``, in any case, with no
+#:   letter or digit before it. ``db_password`` and ``--password`` count.
+#:   ``password_hash``, ``passwords`` and ``mypassword`` do not, because the
+#:   separator must follow the key. A quote may stand between, as in JSON
+#:   ``"password": "x"``. One space at most may stand before the separator.
+#: * After ``=``, each value counts, except code: a name or a dotted name
+#:   followed by ``(`` or ``[`` (``os.environ[...]``, ``getpass()``).
+#: * After ``:``, a quoted value counts. An unquoted value counts only when
+#:   it holds a digit or a symbol. So ``password: required`` and
+#:   ``Enter your password:`` stay. A word of letters alone stays, as in
+#:   YAML ``password: letmein``. That is a known gap of the rule.
+#: * A value that starts with ``(``, ``<``, ``[``, ``{``, ``$``, ``%``, ``*``
+#:   or ``=`` stays. That keeps a scrub marker (``password=(secret)``), a
+#:   placeholder (``${DB_PASS}``), a mask (``****``) and ``==``.
+#: * A quoted value runs to its closing quote, or to the end of the line. An
+#:   unquoted value stops at white space, a quote, ``&``, ``,`` or ``;``.
+#:
+#: Python's ``re`` takes only a fixed-width lookbehind, so each form of the
+#: key is its own lookbehind. One space after the separator stays out of the
+#: match. More spaces go with the value.
+def _password_after(sep: str) -> str:
+    heads = [key + quote + space + sep for key in ("password", "passwd")
+             for quote in ("", '"', "'") for space in ("", " ")]  # fmt: skip
+    bare = "|".join(rf"(?<=(?<![A-Za-z0-9]){re.escape(h)})" for h in heads)
+    spaced = "|".join(rf"(?<=(?<![A-Za-z0-9]){re.escape(h)} )" for h in heads)
+    return rf"(?:{spaced}|(?:{bare})(?! [^ \t]))[ \t]{{0,8}}+"
+
+
+_PASSWORD_VALUE = re.compile(
+    r"(?i)(?:(?<=[=:])|(?<=[=:] ))(?:"
+    + _password_after("=") + r"(?![\"']?[(<\[{$%*=]|[\w.]{0,200}+[(\[])"
+    + "|" + _password_after(":") + r"(?![\"']?[(<\[{$%*=])"
+    + r"(?=[\"']|[A-Za-z.,;:!?]{0,512}+[^\sA-Za-z.,;:!?]))"
+    + r"(?:\"[^\"\r\n]{1,512}+\"?|'[^'\r\n]{1,512}+'?|[^\s\"'&,;]{1,512}+)"
+)
+
 #: Shapes for scrubbing text that echoes part of a key. The minimum lengths are
 #: short on purpose, so ``sk-abc123`` goes too. Every repeat is bounded and
-#: possessive, so the scan is linear.
+#: possessive, so the scan is linear. The PEM block comes before each key shape
+#: that can match inside base64 (``AKIA``, ``AIza``). Such a match would split
+#: the body, and part of it would stay. The ``sk-`` row needs a ``-`` or a
+#: ``_``, which base64 does not hold, so it keeps its first place.
 REDACTION_SHAPES: tuple[re.Pattern[str], ...] = (
     # sk-, pk-, rk- and sk_<anything>_x: the old tool_refusals coverage.
     re.compile(_NOT_WORD + r"[spr]k[-_][A-Za-z0-9_-]{6,512}+"),
+    _PEM_BLOCK,
     # Other vendor prefixes read like plain words ("gsk_summary"), so they need a key-length tail.
     re.compile(_NOT_WORD + r"(?:gsk|xai|pplx|csk)[-_][A-Za-z0-9_-]{16,512}+"),
     re.compile(_NOT_WORD + r"gh[pousr]_[A-Za-z0-9]{20,512}+"),
@@ -85,6 +146,7 @@ REDACTION_SHAPES: tuple[re.Pattern[str], ...] = (
     ),
     # A Zoho OAuth token: "1000." and two parts of 32 hex characters (task 3896).
     re.compile(_NOT_WORD + r"1000\.[0-9a-fA-F]{32}\.[0-9a-fA-F]{32}(?![0-9A-Za-z])"),
+    _PASSWORD_VALUE,
 )
 #: A bearer value of any length, for scrubbing (the strict shape needs 16 characters).
 REDACTION_BEARER: re.Pattern[str] = re.compile(r"(?i)\bbearer[ \t\r\n]{1,8}+\S{1,512}+")
