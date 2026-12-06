@@ -3233,8 +3233,8 @@ preview).**
    the message says only "Approved.".
 4. **A confirm step before "Read it again".** With a draft, the panel
    opens `ConfirmDialog`. Its title names the system. The words say that a
-   new draft can replace the old draft, and that the `code` items that the
-   admin rejected come back. A run that ends `same` writes no draft, so the
+   new draft can replace the old draft. They also say that the rejected
+   `code` items come back. A run that ends `same` writes no draft, so the
    words do not promise one. The items from an admin do not carry over to a
    new draft (D7). With no draft, the press starts the read at once. The confirm
    step of Approve shows the icon `Check`, not the trash icon of a delete.
