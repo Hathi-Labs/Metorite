@@ -44,6 +44,9 @@ interface AutomationViewProps {
   processPastFrom?: string | null;
   /** Called once the Rules tab opened that dialog, so the page clears the date. */
   onProcessPastOpened?: () => void;
+  /** HIST-3 (task 5264): opens Process past emails for a mailbox. With it,
+   *  AI settings draws "What your AI can read". */
+  onProcessPast?: (account: EmailAccount) => void;
 }
 
 const META: Record<
@@ -173,6 +176,7 @@ export function AutomationView({
   onNudge,
   processPastFrom = null,
   onProcessPastOpened,
+  onProcessPast,
 }: AutomationViewProps) {
   return (
     <div className="flex flex-col h-full w-full bg-background">
@@ -196,6 +200,8 @@ export function AutomationView({
             selectedEmailId={selectedEmailId}
             processPastFrom={processPastFrom}
             onProcessPastOpened={onProcessPastOpened}
+            onProcessPast={onProcessPast}
+            onCleanOlder={onNavigate ? () => onNavigate("unsubscribe") : undefined}
           />
         )}
         {feature === "digest" && (

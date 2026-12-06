@@ -261,7 +261,15 @@ function AlwaysCopyCard({ accountId }: { accountId: string }) {
   );
 }
 
-export function SettingsTab({ accountId }: { accountId: string | null }) {
+export function SettingsTab({
+  accountId,
+  top = null,
+}: {
+  accountId: string | null;
+  /** A section drawn first, above Drafting. HIST-3 puts "What your AI can
+   *  read" here (task 5264). */
+  top?: React.ReactNode;
+}) {
   const [settings, setSettings] = useState<AssistantSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -351,6 +359,7 @@ export function SettingsTab({ accountId }: { accountId: string | null }) {
   return (
     <div className="h-full overflow-y-auto px-4 sm:px-5 py-4">
       <div className="max-w-3xl mx-auto space-y-6">
+        {top}
         {/* ── Drafting ── */}
         <div className="space-y-2">
           <SettingCard
