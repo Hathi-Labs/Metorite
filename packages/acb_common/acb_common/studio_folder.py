@@ -56,6 +56,7 @@ from typing import Any
 from acb_common.studio_manifest import held_targets, parse_uses, validate_manifest
 
 __all__ = [
+    "AGENTS_FILE",
     "APP_FILE",
     "FOLDER_PATH_COLLISION",
     "ORDERED",
@@ -64,6 +65,7 @@ __all__ = [
     "file_sha",
     "folder_path",
     "join_folder",
+    "other_paths",
     "place_errors",
     "split_folder",
     "stored_path",
@@ -646,6 +648,26 @@ def join_folder(folder: Mapping[str, str], *,
     manifest = joined.manifest if finish is None else finish(joined.manifest)
     errors = validate_manifest(manifest, held=held_targets(manifest) if held is None else held)
     return manifest, joined.files, _placed(folder, joined, errors, manifest)
+
+
+#: STU-ONE-5. The guide of a coding agent, a code file of the table of §6.5.
+AGENTS_FILE = "AGENTS.md"
+_TSX_SUFFIX = ".tsx"
+
+
+def other_paths(folder: Mapping[str, Any]) -> list[str]:
+    """Each path of *folder* that the table of ``ai_studio.md`` §6.5 does not
+    name, in path order (STU-ONE-5). The join reads no such path. It keeps
+    the file in the stored draft as it is, and ``studio_check`` names each
+    one in ``other_paths``, so the agent sees it. A part of the manifest,
+    ``pages/*.tsx``, ``logic/*`` and ``AGENTS.md`` are not other paths."""
+    return sorted(p for p in folder if isinstance(p, str) and _part(p) is None
+                  and not _named_code(p))
+
+
+def _named_code(path: str) -> bool:
+    return (path == AGENTS_FILE or path.startswith(f"{LOGIC_DIR}/")
+            or (path.startswith(f"{PAGES_DIR}/") and path.endswith(_TSX_SUFFIX)))
 
 
 def place_errors(folder: Mapping[str, str], errors: Iterable[Any],

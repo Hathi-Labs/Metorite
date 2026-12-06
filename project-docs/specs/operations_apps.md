@@ -75,6 +75,8 @@
 
 ### 3.1 The blocks that the modules use
 
+**D257 (2026-12-05).** The Manufacturer pack of `company_model.md` §3.6 binds each object of this package to a company type. From ONT-3e, each object declares `company_type` in its manifest.
+
 Each module is a projection over the blocks of `building_blocks.md` §2. The state is the state on `main` on 2026-11-30.
 
 | Need | The block and its seam | State |

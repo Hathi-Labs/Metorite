@@ -1893,6 +1893,17 @@ class Settings(FlagRegistry):
     # tests/unit/test_email_import_estimate.py.
     email_sync_window_choice: bool = False
 
+    # ── The mail history of a mailbox (WS-17 HIST-2, D-EM-74) ───────────────
+    #
+    # `email_history_extend` opens `POST /email/accounts/{id}/import/extend`
+    # and `.../import/stop`, and lets the scheduler run the history phase.
+    # With it false, both routes answer 404, the PATCH with `import_months`
+    # restarts the first import as before, and no sync runs a history share.
+    # The one reader is `email_ingestion.window_policy.history_on`. Spec:
+    # email_app_master_plan.md §14.4.5b. Fences:
+    # tests/unit/test_email_history_extend.py and its R8 file.
+    email_history_extend: bool = False
+
     # ── The shared mailbox (WS-65 SM-2, 2026-10-23) ─────────────────────────
     #
     # `email_shared_mailbox` opens the shared arm of the one mailbox access

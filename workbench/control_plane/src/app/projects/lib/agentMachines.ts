@@ -421,3 +421,90 @@ export function toneAccent(tone: MachineTone): StatusAccent | null {
   if (tone === "warning") return accentForHue("amber");
   return null;
 }
+
+/* ── MCAP-2 (task 4398): the hover card of the host chip ─────────────────── */
+
+/**
+ * MCAP-2. The machine record of one session: the record of the same member
+ * with the same label, by THE match (`sessionsOfMachine`, B6). `null` when no
+ * record matches, as for "Machine not named".
+ */
+export function machineOfSession(
+  machines: readonly AgentMachine[] | null | undefined,
+  session: Pick<LensSession, "person" | "host">,
+): AgentMachine | null {
+  return machines?.find((m) => sessionsOfMachine([session], m).length > 0) ?? null;
+}
+
+/** MCAP-2. The words of the limit that binds "room for N". Offline and "not reported" add none. */
+const ROOM_LIMIT_WORDS: Partial<Record<RoomLimit, string>> = {
+  ram: "limited by RAM",
+  cpu: "limited by CPU",
+  disk: "limited by disk",
+  quota: "limited by quota",
+};
+
+/** MCAP-2. "Room for 2 more agents (limited by RAM)", or "Not reported". The server decides N and the limit (MCAP-4). */
+export function roomRowWords(m: Pick<AgentMachine, "room_for" | "room_limit">): string {
+  if (m.room_for === null || m.room_for === undefined) return MACHINE_NOT_REPORTED;
+  const base = `Room for ${m.room_for} more ${m.room_for === 1 ? "agent" : "agents"}`;
+  const limit = m.room_limit ? ROOM_LIMIT_WORDS[m.room_limit] : undefined;
+  return limit ? `${base} (${limit})` : base;
+}
+
+const pct = (v: number): string => `${Math.round(v)}%`;
+const gb = (mb: number): string => `${(mb / 1024).toFixed(1)} GB`;
+
+/** MCAP-2. "34%, peak 71% in 15 min". */
+function cpuWords(m: AgentMachine): string {
+  const now = m.cpu_pct;
+  if (now === null || now === undefined) return MACHINE_NOT_REPORTED;
+  const peak = m.cpu_pct_peak_15m;
+  return peak === null || peak === undefined ? pct(now) : `${pct(now)}, peak ${pct(peak)} in 15 min`;
+}
+
+/** MCAP-2. "9.8 GB of 16.0 GB (61%)". */
+function ramWords(m: AgentMachine): string {
+  const used = ramUsedPct(m);
+  const total = m.mem_total_mb;
+  if (used === null || total === null || total === undefined || m.mem_free_mb === null) return MACHINE_NOT_REPORTED;
+  return `${gb(total - m.mem_free_mb)} of ${gb(total)} (${pct(used)})`;
+}
+
+/** MCAP-2. The quota row: the words of the panel's quota chip, else "Not reported". */
+function quotaWords(state: QuotaState | null): string {
+  return state === null || state === "unknown" ? MACHINE_NOT_REPORTED : quotaChip(state).text;
+}
+
+/** MCAP-2. "1 min ago", or "Offline since 12 min". */
+export function lastReportWords(m: Pick<AgentMachine, "reported_at" | "offline">, nowMs: number): string {
+  const age = reportAgeS(m, nowMs);
+  if (m.offline) return age === null ? "Offline" : `Offline since ${ageWords(age)}`;
+  return age === null ? MACHINE_NOT_REPORTED : `${ageWords(age)} ago`;
+}
+
+/** MCAP-2. One row of the hover card and of the dock's Health line. */
+export interface MachineRow {
+  term: string;
+  value: string;
+}
+
+/** MCAP-2. The terms of the rows, in order. */
+export const MACHINE_ROW_TERMS = ["CPU", "RAM", "Disk busy", "Quota", "Agents", "Last report", "Room"] as const;
+
+/**
+ * MCAP-2 (§3.12.19 MCAP-2 rule 2). The rows of the hover card, in order. A
+ * field that the machine does not send reads "Not reported", never zero.
+ */
+export function machineRows(m: AgentMachine, nowMs: number): MachineRow[] {
+  const disk = m.disk_busy_pct;
+  return [
+    { term: "CPU", value: cpuWords(m) },
+    { term: "RAM", value: ramWords(m) },
+    { term: "Disk busy", value: disk === null || disk === undefined ? MACHINE_NOT_REPORTED : pct(disk) },
+    { term: "Quota", value: quotaWords(m.quota_state) },
+    { term: "Agents", value: m.sessions === null || m.sessions < 0 ? MACHINE_NOT_REPORTED : String(m.sessions) },
+    { term: "Last report", value: lastReportWords(m, nowMs) },
+    { term: "Room", value: roomRowWords(m) },
+  ];
+}

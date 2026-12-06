@@ -6767,9 +6767,21 @@ section again there.
      `smoke_revoke_failed`, or the run step with `run_revoke_failed`. The
      next round refuses, and the build ends with that class.
 
-   One limit stays open: the compute run gives its stdout with no scrub
-   (`sandbox_broker.py:6142`, `run_compute`). The broker scrubs only its
-   stderr.
+   Task 5376 closed the limit of the raw compute stdout. `run_compute_bound`
+   now gives the stdout through `scrub_for_model`, on the local and the
+   remote broker. Two cuts can split a token, and both drop the token-like
+   run at the edge (`_drop_cut_edge`):
+   - The cap cut. `CollectResult` names the cut stream in `stdout_truncated`
+     and `stderr_truncated`.
+   - The kill cut. A run that ends on a signal (an rc above 128 or below
+     0), on a timeout or with no rc can stop a stream mid-token, because
+     Python buffers a pipe. Then the stdout and the stderr each drop their
+     edge.
+
+   Two limits stay open. `REDACTION_SHAPES` has no PEM private-key body and
+   no `password=` pair, so the scrub does not take them. Task 5381 adds
+   them. The one list also changes member text that matches a shape,
+   for example `pk_order_id`. That is by design of the one list.
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
    version N, byte for byte. A change to one of them refuses version N+1,
@@ -7182,6 +7194,12 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-05: task 5376. The compute stdout gets the model scrub in
+  `run_compute_bound`, so the remote broker unit gets it too. A stream that
+  the cap cut drops the token-like run at its edge. After a signal end, a
+  timeout or no rc, the stdout and the stderr drop it too. A PEM body and
+  a `password=` pair stay open for task 5381 (§12.12 decision 4).
 
 - 2026-12-05: task 5354. `CappedOutput.text` drops the token-like run on
   each side of the cut, and the marker counts it. `_smoke` puts `pkg/` back

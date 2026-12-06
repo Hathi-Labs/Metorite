@@ -55,7 +55,7 @@
 
 **AMR-20 (task 4374, no machine level by default, §3.12.18) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20-mt-1690dcb3-no-machine-level`. It stacks on AMR-12 and task 4341. It amends §3.12.13 rules 2, 4, 5 and 10 by delegated decision (metorite-78). The machine state on the chip waits for SW-77b (task 4289) and SW-110 (task 3631). The captures and the owner preview are open.**
 
-**MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. MCAP-1 (task 4489) is built and dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-11-30: migration 572, the capacity fields and the reporter. MCAP-3 (task 4490) is built, dark behind `AGENT_BOX_HEALTH_ORGS`. MCAP-4 (task 4491) is built, dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-12-05: room for N on the read, and its chat read. MCAP-2 and MCAP-5 are not built.**
+**MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. MCAP-1 (task 4489) is built and dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-11-30: migration 572, the capacity fields and the reporter. MCAP-3 (task 4490), MCAP-4 (task 4491, 2026-12-05) and MCAP-2 (task 4398, 2026-12-06) are built, dark behind `AGENT_BOX_HEALTH_ORGS`. MCAP-5 is not built.**
 
 **AMR-21 (task 4379, one of each in the project toolbar, §3.12.22) is built, 2026-11-30, client only, on branch `amr21-mt-58816337-one-of-each`, on top of AMR-20. Under All, the desktop map gets "Map | List", dark behind `AGENT_LENSES_ORGS`, and the lens button keeps HDR-Q1. It amends §3.12.13 rule 10 by delegated decision (metorite-78). The captures and the owner preview are open.**
 
@@ -1404,19 +1404,19 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 **What waits.**
 
-- **The machine state on the chip.** The map read gives no heartbeat, quota or disk field for a machine. SW-77a writes the machine record, and its read `GET /agent-machines` is SW-77b (task 4289). That read is built and dark (PR 3099), and the map does not call it yet. So the chip shows no warning tone yet. When MCAP-2 lands, the chip shows offline, near its quota or low on disk in the warning tone of `statusAccent.ts`.
-- **The heartbeat card.** The machine card of SW-110 (task 3631) is not built. AMR-20 draws a small machine card from the map read in its place. SW-110 replaces its Health row with memory, load, sessions and the time of the last report. §3.12.19 (MCAP-2) plans the hover card and the Machines panel that read this record.
+- **The machine state on the chip.** MCAP-2 (task 4398) built it, dark behind `AGENT_BOX_HEALTH_ORGS`. The chip reads the machine record of `GET /agent-machines` (SW-77b) and takes the warning tone of `statusAccent.ts`. See §3.12.19, "MCAP-2 as built".
+- **The heartbeat card.** MCAP-2 built it too. The Health row of the dock's machine card shows the rows of the machine record. The full machine card of SW-110 (task 3631) is still not built.
 
 **AMR-20c and the Machines panel (MCAP-3, §3.12.19).** The two use the same fold of a name: a trim and a lower case (`hostNameKey` and `hostLabelMatches`). Both write "Machine not named" (`NO_MACHINE_WORD`). Two counts stay different on purpose, and an open question waits for metorite-78:
 
 - "Machines (N)" of the panel counts machine records, one for each connection. The strip counts the distinct host names of the sessions on the map. So two members with one host name give 2 rows in the panel and "1 machine" on the strip.
-- A row of the panel lights the agents of its member on its label (`sessionsOfMachine`). The machine card of the dock holds each session of the name, of every member (`machineSessions`).
+- A row of the panel lights the agents of its member on its label (`sessionsOfMachine`). MCAP-2 (task 4398) closes the second count, by the owner's comment of 2026-11-30. The dock's machine card now holds the agents of one member on that label too. It uses `sessionsOfChip`, which calls `sessionsOfMachine`. `machineSessions` is gone.
 
 **Fence.** `lib/agentTree.test.ts` (`AMR-20: no machine level with Group by machine off`), `lib/agentMapLayout.test.ts` (AMR-20d, the kept choice), `components/AgentLensesLayout.test.ts`, `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` (`the host chip is the machine`) and `components/AgentLenses.test.ts`. AMR-20c: `lib/agentTree.test.ts` and `components/AgentLenses.test.ts` (the `AMR-20c` blocks).
 
 #### 3.12.19 Machines and capacity on the Agents map (MCAP-0, task 4488, epic 4487, 2026-11-30)
 
-**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-4 is BUILT AND DARK (2026-12-05), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 and MCAP-5 wait for a build.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
+**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-4 is BUILT AND DARK (2026-12-05), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 is BUILT AND DARK (2026-12-06), client only. MCAP-5 waits for a build.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
 
 **The ask.** The owner wrote in chat on 2026-11-30, at about 09:30 UTC:
 
@@ -1530,6 +1530,15 @@ The task folds in SW-110b (task 3933). It reuses the hook `useAgentMachines` of 
 3. **A missing field** reads "Not reported".
 4. **The tone.** The chip takes the warning tone of `statusAccent.ts` in four cases. The machine is offline. The quota is near or out. The disk is busy at 80 percent or more. Free RAM is under the reserve of MCAP-4. The rule lives in ONE place: `machineTone()` in `lib/agentTree.ts`. MCAP-3 builds it, and the bars reuse its thresholds. It adds no new colour.
 5. **The dock.** The Health row of the machine card in the details dock (§3.12.15) shows the same rows. It no longer reads "Not reported".
+
+**MCAP-2 as built (task 4398, 2026-12-06, dark behind `AGENT_BOX_HEALTH_ORGS`).** The build adds these points to the text above.
+
+- **One read, one context.** `AgentLenses` reads the records once with `useAgentMachines`. It hands them to the chips and the dock through the context `MachineRecords` in `AgentSessionCard.tsx`. A 404 (flag off) or a failed read gives no records. Then no chip has a card or a tone, and the Health row reads "Not reported".
+- **One match.** `machineOfSession` (`lib/agentMachines.ts`) finds the record of a chip by `sessionsOfMachine`: the same member, and the label after a trim and a case fold (B6). `sessionsOfChip` (`lib/agentTree.ts`) gives the agents of a chip for the dock card through the same match. "Machine not named" has no record.
+- **The tone, with no second threshold.** `machineChipTone` sits beside `machineTone` in `lib/agentTree.ts`. It reads only the words of the server. The chip warns when the machine is offline, or when the quota is `near_limit` or `limited`. It also warns when `room_for` is 0 and `room_limit` is `disk` or `ram` (MCAP-4). The tone is the amber chip of `statusAccent` (`MACHINE_CHIP_WARN`).
+- **The rows.** `machineRows` writes CPU with the 15-minute peak, RAM used of total, disk busy, quota and agents. Then it writes the last report ("1 min ago" or "Offline since 12 min") and the room ("Room for 2 more agents (limited by RAM)"). A missing field reads "Not reported".
+- **The open.** The card is `useOverflowTip` with `always`, on `AnchoredPanel`. It follows the RailRow pattern. The label is the anchor and takes the pointer, and the chip takes the focus. A chip with a card has no native tip. A click or a tap opens the dock's machine card, which shows the same rows. So a phone reads them in the dock, and the tap opens no second popover.
+- Fence: `components/AgentMapNodes.test.ts`, the block `MCAP-2 (task 4398)`. `lib/agentTree.test.ts` covers `sessionsOfChip`.
 
 **MCAP-3: the Machines panel (task 4490).**
 

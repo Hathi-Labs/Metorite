@@ -87,11 +87,21 @@ from acb_common import brand as _brand
 
 PROJECTS_READ = "projects:read"
 PROJECTS_WRITE = "projects:write"
+#: STU-ONE-5 (``ai_studio.md`` §6.5 rule 11, owner answer 0b9c93d6 on task
+#: 5277). The scope of the three Studio folder tools of the edge
+#: (``studio_pull``, ``studio_check`` and ``studio_push``). No other scope
+#: gives it: ``projects:write`` does not imply it, and it implies no read
+#: scope, because no ``studio:read`` exists (:func:`covered_scopes`). Branch 0
+#: refuses each pair of :data:`STUDIO_ROUTES` without it. Fence:
+#: ``tests/unit/test_mcp_edge_studio_folder.py``.
+STUDIO_WRITE = "studio:write"
 CONTEXT_READ = "context:read"
 OFFLINE_ACCESS = "offline_access"
 
-#: The three fixed scopes of the resource.
-FIXED_RESOURCE_SCOPES: tuple[str, ...] = (PROJECTS_READ, PROJECTS_WRITE, CONTEXT_READ)
+#: The four fixed scopes of the resource. STU-ONE-5 puts ``studio:write``
+#: beside ``projects:write``.
+FIXED_RESOURCE_SCOPES: tuple[str, ...] = (
+    PROJECTS_READ, PROJECTS_WRITE, STUDIO_WRITE, CONTEXT_READ)
 
 #: MCP-P1a (spec §19.6). The scopes of the app door, from the manifests:
 #: ``<app>:read`` for each app with a door op, and ``<app>:write`` for each
@@ -166,7 +176,9 @@ def read_only(scopes: Iterable[str]) -> frozenset[str]:
     """The read scopes among *scopes* (SW-34b). The ONE narrowing rule of the
     read-only door ``/mcp/readonly``. Call it on scopes that the cover rule
     already expanded, so ``projects:write`` has given ``projects:read``. It
-    only removes a scope, so it can never widen a token.
+    only removes a scope, so it can never widen a token. STU-ONE-5:
+    ``studio:write`` is a write scope, so the read-only door drops it, and
+    that door lists no Studio folder tool.
 
     Fence: ``tests/unit/test_mcp_edge_readonly.py``."""
     return frozenset(s for s in scopes if s in READ_SCOPES)
@@ -551,15 +563,31 @@ def advertised_resource_scopes() -> tuple[str, ...]:
     """The resource scopes that the metadata documents name, and that an
     authorize request with no ``scope`` asks for (MCP-P1a).
 
-    The three fixed scopes, then the scopes of each app that the door flag
-    names. So the scope of an app that ships dark never shows on the
+    The fixed scopes, then the scopes of each app that the door flag
+    names. ``studio:write`` shows only while ``STUDIO_FOLDER_ORGS`` is not
+    empty (STU-ONE-5). So the scope of an app that ships dark never shows on the
     consent page or in ``scopes_supported``. :data:`SUPPORTED_SCOPES` still
     holds every app scope, so a token of a client that asked for one by name
     keeps it.
     """
     served = door_apps()
-    return (*FIXED_RESOURCE_SCOPES,
+    fixed = tuple(s for s in FIXED_RESOURCE_SCOPES
+                  if s != STUDIO_WRITE or studio_folder_on())
+    return (*fixed,
             *(s for a in app_manifests.APPS if a.id in served for s in a.scopes))
+
+
+#: STU-ONE-5 review P2a. The scopes that a client gets only when it asks for
+#: them by name. An authorize request with no ``scope`` never asks for one,
+#: so a first-party client that sends no scope keeps its silent continue.
+#: Fence: ``tests/unit/test_mcp_edge_studio_folder.py``.
+OPT_IN_SCOPES: frozenset[str] = frozenset({STUDIO_WRITE})
+
+
+def default_resource_scopes() -> tuple[str, ...]:
+    """The scopes of an authorize request with no ``scope``:
+    :func:`advertised_resource_scopes` without :data:`OPT_IN_SCOPES`."""
+    return tuple(s for s in advertised_resource_scopes() if s not in OPT_IN_SCOPES)
 
 
 def advertised_scopes() -> tuple[str, ...]:
@@ -859,6 +887,40 @@ def dispatch_record_allowed(organization_id: object) -> bool:
         return False
     orgs = _parse_orgs(str(get_settings().agent_dispatch_record_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
+
+
+def _studio_listed(raw: object, organization_id: object) -> bool:
+    """True when the comma list *raw* holds ``*`` or *organization_id*. The
+    grammar of the Studio flags (``gateway.routes.studio.flags``): each entry
+    is trimmed and in lower case, and any text is an entry."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    listed = {p.strip().lower() for p in str(raw or "").split(",") if p.strip()}
+    return ALL_ORGS in listed or org in listed
+
+
+def studio_folder_on() -> bool:
+    """True when ``STUDIO_FOLDER_ORGS`` names any organization. The metadata
+    names ``studio:write`` only then (:func:`advertised_resource_scopes`)."""
+    return bool(str(get_settings().studio_folder_orgs or "").strip(" ,"))
+
+
+def studio_folder_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_FOLDER_ORGS`` and ``STUDIO_ORGS`` both hold
+    *organization_id* (ONE-3, STU-ONE-5, ``ai_studio.md`` §6.5 rule 6).
+
+    The ONE reader of ``STUDIO_FOLDER_ORGS``, for both units. The edge hides
+    ``studio_pull``, ``studio_check`` and ``studio_push`` for an organization
+    that it refuses, and ``gateway.routes.studio.flags.folder_allowed`` calls
+    it, so the four folder routes answer 404 before any read. The grammar is
+    the grammar of the Studio flags, and the default is empty. The caller
+    passes the organization of the session or of the token row, never
+    request input (R5). Fence: ``tests/unit/test_flag_reload.py``.
+    """
+    settings = get_settings()
+    return (_studio_listed(getattr(settings, "studio_orgs", ""), organization_id)
+            and _studio_listed(getattr(settings, "studio_folder_orgs", ""), organization_id))
 
 
 # ── The box heartbeat (SW-77a, agent_coordination.md SW-77a) ────────────────
@@ -1539,6 +1601,34 @@ REQUEST_ASK_ROUTE: tuple[str, str] = ("POST", "/agent-access/apps/{app}/requests
 #: connection, held for up to ``wait_s`` seconds (EA12-4).
 REQUEST_READ_ROUTE: tuple[str, str] = ("GET", "/agent-access/requests/{request_id}")
 
+#: STU-ONE-5 (``ai_studio.md`` §6.5, task 5277). The two reads of
+#: ``studio_pull``: the drafts of the caller, and one draft as a folder.
+STUDIO_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/studio/packages"),
+    ("GET", "/studio/packages/{package_id}/tree"),
+})
+
+#: STU-ONE-5. The four writes of ``studio_check`` and ``studio_push``. The two
+#: check routes write nothing, and they are writes only because each is a
+#: POST. ``PUT .../tree`` saves a draft, and ``POST /studio/packages/tree``
+#: makes a new private draft. ⚠️ No route of a publish, an install, a share,
+#: a keep or a restore is here, and ``PUT /studio/packages/{package_id}/files``
+#: stays out too (§6.5 rules 4 and 5).
+STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("PUT", "/studio/packages/{package_id}/tree"),
+    ("POST", "/studio/packages/tree"),
+    ("POST", "/studio/packages/{package_id}/tree/check"),
+    ("POST", "/studio/folder/check"),
+})
+
+#: STU-ONE-5 (§6.5 rule 11). Every pair of the three Studio folder tools.
+#: Branch 0 (``deps._claim_call``) refuses each pair here unless the scopes
+#: of the connection row hold :data:`STUDIO_WRITE`, a read too. A write here
+#: needs :data:`STUDIO_WRITE` IN PLACE of ``projects:write``. Fence:
+#: ``tests/unit/test_mcp_edge_studio_folder.py``.
+STUDIO_ROUTES: frozenset[tuple[str, str]] = STUDIO_READ_PAIRS | STUDIO_WRITE_PAIRS
+
+
 #: The write pairs of the MCP edge (EA-6a, EA3-29). A subset of
 #: :data:`MCP_ROUTES`, and no pair here is a GET. Branch 0 admits a method
 #: other than GET only for one of these pairs, and only with the writes flag,
@@ -1699,6 +1789,10 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `box:runner` on a box connection, in place of `projects:write`
     # (`BOX_WRITE_ROUTES`).
     ("POST", BOX_HEALTH_ROUTE),
+    # STU-ONE-5 (ai_studio.md §6.5): `studio_push` and `studio_check`. They
+    # need `studio:write` in place of `projects:write` (`STUDIO_ROUTES`). The
+    # two check routes write nothing. No route publishes, installs or shares.
+    *STUDIO_WRITE_PAIRS,
 })
 
 #: SW-77a. The pairs of :data:`MCP_WRITE_ROUTES` that a box runner sends, each
@@ -1814,6 +1908,11 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # member reads the boxes of the member's own connections, and a holder of
     # `data:org:read` reads every box of the org. A runner token gets 403.
     ("GET", BOX_MACHINES_ROUTE),
+    # STU-ONE-5 (ai_studio.md §6.5): the two reads of `studio_pull`. Each
+    # needs `studio:write` at branch 0 (`STUDIO_ROUTES`). Only the owner of a
+    # draft reads its folder, and the route answers 404 while
+    # `studio_folder_allowed` leaves the org out.
+    *STUDIO_READ_PAIRS,
     *MCP_WRITE_ROUTES,
 })
 
@@ -2361,6 +2460,7 @@ __all__ = [
     "MCP_WRITE_ROUTES",
     "NAME_KIND_APPS",
     "OFFLINE_ACCESS",
+    "OPT_IN_SCOPES",
     "PROJECTS_READ",
     "PROJECTS_WRITE",
     "PROJECT_UPDATES_OFF",
@@ -2379,6 +2479,10 @@ __all__ = [
     "SEQUENCE_NOT_YOUR_RUN",
     "SEQUENCE_RUN_NOT_YOURS",
     "SIMILAR_TASKS_OFF",
+    "STUDIO_READ_PAIRS",
+    "STUDIO_ROUTES",
+    "STUDIO_WRITE",
+    "STUDIO_WRITE_PAIRS",
     "SUPPORTED_SCOPES",
     "WRITES_DISABLED_CODE",
     "WRITE_BATCH_NAMESPACE",
@@ -2409,6 +2513,7 @@ __all__ = [
     "client_slug",
     "covered_by",
     "covered_scopes",
+    "default_resource_scopes",
     "door_apps",
     "door_available",
     "door_route",
@@ -2449,6 +2554,8 @@ __all__ = [
     "search_apps_open",
     "search_left_out",
     "sequence_marks_allowed",
+    "studio_folder_allowed",
+    "studio_folder_on",
     "task_checks_enabled",
     "token_endpoint",
     "write_cap",

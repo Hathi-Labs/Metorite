@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from email_ingestion.import_window import history_sql
 from email_ingestion.llm_cap import automation_job
 from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException, Query
@@ -1974,8 +1975,13 @@ _SCHEDULER = "scheduler"
 #: which the member starts. With no enabled rule, the bound is NULL and the
 #: run selects nothing (the hook already returns early then). The manual run
 #: and Process past keep no bound.
+#:
+#: WS-17 HIST-2 (D-EM-74): it skips history too, through the one predicate
+#: ``import_window.history_sql``. The floor is not enough, because a rule can
+#: be older than ``history_before``.
 _NEW_MAIL_ONLY = f"""
-       AND em.received_at >= {NEW_MAIL_FLOOR_SQL}"""
+       AND em.received_at >= {NEW_MAIL_FLOOR_SQL}
+       AND NOT {history_sql("em")}"""
 
 
 @automation_job  # EM-T4b: the cap and the daily budget bind its model calls
