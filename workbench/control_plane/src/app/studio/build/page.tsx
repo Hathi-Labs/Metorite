@@ -67,7 +67,7 @@ import { useDraftEditor } from "@/lib/studio/useDraftEditor";
 import { useDraftFiles } from "@/lib/studio/useDraftFiles";
 import { sortedPaths } from "@/lib/studio/draftFiles";
 import type { LiveObject } from "@/lib/studio/draftEdit";
-import { applyRestored } from "@/lib/studio/revisions";
+import { applyRestored, filesBasedOnFor } from "@/lib/studio/revisions";
 import { useDraftWatch } from "@/lib/studio/draftWatch";
 import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
@@ -350,7 +350,7 @@ function Ide({ pkg }: { pkg: string }) {
   const explorer = (
     <>
       <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />
-      {ONE_IDE ? <RevisionsPanel pkg={pkg} draft={draft} dirty={editor.dirty || files.dirty}
+      {ONE_IDE ? <RevisionsPanel pkg={pkg} draft={draft} filesBasedOn={filesBasedOnFor(files.state.loaded)} dirty={editor.dirty || files.dirty}
         onRestored={(next) => applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload })} /> : null}
     </>
   );
