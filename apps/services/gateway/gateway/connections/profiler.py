@@ -971,7 +971,7 @@ def _copy(body: Mapping[str, Any], entity: str) -> tuple[list[dict[str, Any]],
     return entities, fields
 
 
-def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
+def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool, restore: bool = False,
            ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
     """The copied ``ai`` items of each entity of *body*, and the entities
     that ask nothing (§10.10 "The reuse").
@@ -981,7 +981,12 @@ def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
     items and asks nothing. An entity with the same shape and no ``ai``
     item asks only when *ask_kept* is true. So does an entity whose copy
     gives no item (a closed word left the catalogue). A new or changed
-    entity asks. An entity copies or asks, never both."""
+    entity asks. An entity copies or asks, never both.
+
+    SEM-16a (§10.13): a *restore* copies the ``ai`` items of an entity even
+    when its field shape differs from *base*, because the admin rejected a
+    part of it. A field item copies only when its ``code`` field is in
+    *body*. A copied entity asks nothing."""
     base = base if isinstance(base, Mapping) else {}
     entities: list[dict[str, Any]] = []
     fields: list[dict[str, Any]] = []
@@ -990,10 +995,13 @@ def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
         if not isinstance(entity, str):
             continue
         shape = _field_shape(base, entity)
-        if shape is None or shape != _field_shape(body, entity):
+        if not restore and (shape is None or shape != _field_shape(body, entity)):
             continue
         more_entities, more_fields = (_copy(base, entity) if _has_ai(base, entity)
                                       else ([], []))
+        if restore:
+            known = _field_shape(body, entity) or {}
+            more_fields = [f for f in more_fields if f.get("key") in known]
         if more_entities or more_fields:
             entities.extend(more_entities)
             fields.extend(more_fields)
@@ -1084,7 +1092,8 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
         return found
     same, base, asks, restore = found
     copied_entities, copied_fields, skip = _reuse(
-        body, None if base is None else base.body, ask_kept=ask_kept)
+        body, None if base is None else base.body, ask_kept=ask_kept,
+        restore=restore)
     if same is not None and not asks:
         skip = set(_entity_keys(body))
     # SEM-18 step 1: a code body that fails with its figures and passes

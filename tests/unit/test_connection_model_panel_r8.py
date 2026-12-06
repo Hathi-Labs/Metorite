@@ -373,14 +373,29 @@ async def test_9_read_again_after_a_reject_brings_the_code_entity_back(ns, monke
     with the source still showing ``Sales`` under the same hash. The new
     draft holds ``Sales`` again. Only the network part of the profiler is a
     fake. Mutation: drop ``restore`` in ``profiler._write``, and the run ends
-    ``same`` with no new row."""
+    ``same`` with no new row. Fix round 2: the ``ai`` words of ``Sales`` come
+    back too, with no model request. Mutation: drop ``restore`` in
+    ``profiler._reuse``, and the new draft has no ``ai`` item."""
     from datetime import UTC, datetime, timedelta
     from types import SimpleNamespace
 
-    from gateway.connections import profiler
+    from gateway.crm_sync.catalogue import ai_description
+    from gateway.connections import profiler, profiler_decide
     from gateway.jobs import worker
 
-    await _draft(ns, ns.org_a, ns.cid_a)
+    entity = {"key": "Sales", "purpose": "invoice"}
+    field = {"entity": "Sales", "key": "status", "meaning": "status"}
+    seeded = {**_body(), "ai": {
+        "entities": [{**entity, "text": ai_description("entities", entity)}],
+        "fields": [{**field, "text": ai_description("fields", field)}]}}
+    await _draft(ns, ns.org_a, ns.cid_a, seeded)
+    asked: list[Any] = []
+
+    async def no_decide(*a: Any, **kw: Any) -> Any:
+        asked.append(a)
+        raise AssertionError("a restore asks the model nothing")
+
+    monkeypatch.setattr(profiler_decide, "decide", no_decide)
     a = _user(ns.org_a)
     sales = _body()["code"]["entities"][0]
     res = await _call(ns, a, "POST", _base(ns.name_a) + "/1/part",
@@ -407,6 +422,11 @@ async def test_9_read_again_after_a_reject_brings_the_code_entity_back(ns, monke
     assert [r["version"] for r in rows] == [1, 2]
     assert "Sales" in [e["key"] for e in rows[1]["body"]["code"]["entities"]]
     assert rows[1]["state"] == "draft"
+    ai = rows[1]["body"]["ai"]
+    assert [(e["key"], e["purpose"]) for e in ai["entities"]] == [("Sales", "invoice")]
+    assert [(f["entity"], f["key"], f["meaning"]) for f in ai["fields"]] == [
+        ("Sales", "status", "status")]
+    assert asked == []
 
 
 async def test_10_approve_of_a_draft_that_is_not_the_highest_is_409_stale(ns) -> None:

@@ -1501,21 +1501,37 @@ def test_b5_again_with_an_ai_or_admin_base_sends_no_request(dw, made_by) -> None
 
 @pytest.mark.parametrize("made_by", ["code", "admin"])
 def test_sem16a_again_restores_a_rejected_code_entity_and_asks_nothing(dw, made_by) -> None:
-    """SEM-16a (§10.13): the admin rejected the entity ``payments``, so the
-    row of the same hash lacks it. The admin's press writes a new draft that
-    holds it again. A row made by ``admin`` sends no request (D7). A row made
-    by ``code`` asks as an ``again`` run asks today. Mutation: drop
-    ``restore``, and the run ends ``same`` with no row."""
+    """SEM-16a (§10.13): the admin rejected the entity ``gone``, so the row of
+    the same hash lacks it, but keeps its ``ai`` items. The admin's press
+    writes a new draft that holds the entity again, with its ``ai`` entity
+    words and its ``ai`` field words, and sends no request. A field item
+    whose code field is not in the source is not copied. Mutation: drop
+    ``restore`` in ``_write``, and the run ends ``same`` with no row. Drop it
+    in ``_reuse``, and the ``ai`` items of ``gone`` are lost."""
     body = _big_code_body(2000)
     kept = copy.deepcopy(body)
     gone = kept["code"]["entities"].pop()["key"]
     kept["code"]["fields"] = [f for f in kept["code"]["fields"] if f["entity"] != gone]
+    kept = _with_ai(kept, entities=[_purpose(gone)],
+                    fields=[_unit(gone, "amount_due"), _unit(gone, "no_such_field")])
     _seed(dw, "ab" * 32, made_by=made_by, body=kept)
     out = _write(dw, body, again=True)
     assert out.outcome == profiler.SAVED, out
+    # The restored entity never asks. A row made by ``admin`` asks nothing
+    # (D7). A row made by ``code`` in the mode ``on`` asks its kept entities
+    # with no ``ai`` item, as each ``again`` run did before SEM-16a.
+    assert gone not in [c["state"]["entity"]["key"] for c in dw.decides]
     if made_by == "admin":
         assert out.requests == 0 and dw.decides == []
-    assert gone in [e["key"] for e in dw.saved[-1]["body"]["code"]["entities"]]
+    saved = dw.saved[-1]["body"]
+    assert gone in [e["key"] for e in saved["code"]["entities"]]
+    assert (gone, "invoice") in [(e["key"], e["purpose"]) for e in saved["ai"]["entities"]]
+    assert [(f["key"], f["unit"]) for f in saved["ai"].get("fields", [])
+            if f["entity"] == gone] == [("amount_due", "currency")]
+    # D5: the text is made again from the closed words, never copied.
+    assert PLANTED_TEXT not in json.dumps(saved)
+    # D7: the run never copies an ``admin`` item.
+    assert saved["admin"] == {}
 
 
 def test_sem16a_a_run_that_is_not_the_admins_restores_nothing(dw) -> None:
