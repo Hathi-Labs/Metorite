@@ -122,9 +122,14 @@ async def test_a_nul_in_a_name_still_stores_the_mail(private_db) -> None:
     assert row.to_addresses[0]["name"] == "Maya"
 
 
-async def test_a_nul_that_reaches_the_insert_fails_it(private_db) -> None:
-    """The bite: the insert refuses a NUL. So the strip in the parse is the
-    thing that keeps the mail."""
+async def test_a_nul_that_reaches_the_insert_fails_it(
+    private_db, monkeypatch,
+) -> None:
+    """The bite: the insert refuses a NUL. So a strip is the thing that keeps
+    the mail. Task 5395 added the strip of the persist seam as a second one,
+    so this control switches that strip off."""
+    from email_ingestion import persist
+    monkeypatch.setattr(persist, "strip_nul", lambda value: value)
     uid = uuid.uuid4().hex[:10]
     msg = _parse_imap_raw_message(_mail(uid), uid, [], "")
     assert msg is not None
