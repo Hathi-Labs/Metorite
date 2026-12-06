@@ -203,7 +203,7 @@ MAX_ANSWER_CAP = 1024 * 1024
 #
 # The gateway total and the summary walk read the pages themselves. A walk is
 # ONE call of the member's limiter, and each later page is one call of the
-# daily budget of the connection, inside the share of a walk (§2.15). No
+# daily budget of the connection, inside the share of a walk (§2.16). No
 # bound counts pages. These bounds stop a walk, and each one says
 # ``partial``: the rows, the raw bytes, the seconds and the budget share.
 

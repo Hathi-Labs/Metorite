@@ -72,7 +72,7 @@ def _risk(name: str) -> dict[str, bool]:
     template and send nothing off the platform. ``api_read`` reaches an
     outside API. ⚠️ A sub-agent still cannot use them: the parent's
     ``run_tools`` holds no API tool, and the worker run attaches none
-    (``api_connections.md`` §2.15, "Not delivered")."""
+    (``api_connections.md`` §2.16, "Not delivered")."""
     from acb_skills.tool_annotations import get_annotations
 
     return dict(get_annotations(name) or {})

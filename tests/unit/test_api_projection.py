@@ -1,7 +1,7 @@
 """API-10c-P: the projection, the summary walk, the filters and the file
 (task 5396, hermetic).
 
-Spec: ``project-docs/specs/api_connections.md`` §2.15. The seam is
+Spec: ``project-docs/specs/api_connections.md`` §2.16. The seam is
 ``gateway/connections/api/template.py`` (the grammar), ``call.py`` (the
 pure steps), ``connections/api_egress.py`` (the one egress seam) and
 ``routes/api_connections.py`` (the walk). No real network and no real data:
@@ -758,7 +758,7 @@ def test_the_invoice_page_takes_200_and_refuses_201() -> None:
 
 def test_the_api_tools_are_read_only_in_the_one_risk_registry() -> None:
     """The tools take their hints from the one registry. Row 7 (a sub-agent
-    holds the API reads) is NOT delivered (§2.15): the parent's ``run_tools``
+    holds the API reads) is NOT delivered (§2.16): the parent's ``run_tools``
     holds no API tool, and the worker run attaches none."""
     from acb_skills import subagent_contract as sc
     from acb_skills.tool_annotations import get_annotations, risk_summary_block

@@ -75,9 +75,9 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   Books read ops are not built in this slice. **No op has had a live read.**
 - **API-10c-P is built (task 5396, 2026-12-06).** The projection, the summary
   walk, the due-date and `filter_by` filters of `list_invoices`, and the file
-  of the walk (§2.15). The owner limits of task 5428 apply. An answer is at
+  of the walk (§2.16). The owner limits of task 5428 apply. An answer is at
   most 1 MiB, and a page is 200. A walk stops at 100,000 rows or 5 minutes.
-  A member makes 60 API calls a minute, and an org 300. A sub-agent still cannot use the API reads (§2.15). It has no flag of its own. `API_CHAT_ORGS` keeps the
+  A member makes 60 API calls a minute, and an org 300. A sub-agent still cannot use the API reads (§2.16). It has no flag of its own. `API_CHAT_ORGS` keeps the
   tools of the chat dark. No call ran with a real credential.
 
 - **The connection lifecycle is specified** (FLOW-0, task 5239,
@@ -1669,7 +1669,33 @@ chat reads from it.
 S3a comes first, then S3b. S4a needs S3b. S4b needs S4a. S5 needs S4a. S6 needs S3b and S5. The flip of
 `API_DISCOVERY_ORGS` waits for the owner's preview of S6 (D218).
 
-### 2.15 API-10c-P: the projection, the summary walk and the file (task 5396)
+### 2.15 The fetch into a dataset (DATA-2b, task 5398)
+
+**Status: PROPOSED, not built.** `datasets.md` owns the dataset, its handle,
+its query and the ladder. This section owns the API side of the fetch.
+
+- **One walk.** The walk of task 5396 (API-10c-P) writes its projected rows to
+  a dataset (`datasets.md` §5). It is not a second walk. The gateway total of
+  §2.3a stays for a small list.
+- **The chat tool.** `data_fetch(connection, op, args)` takes a class A list
+  op with paging. The grant, the 404 and the approved ops are those of
+  `_resolve`. The org and the member come from the run binding.
+- **The egress.** Each page goes through `api_egress.fetch`, the one seam. The
+  projection of 5396 and the secret fields go before a row is written.
+- **The wire cap.** The fetch asks the guard for its own wire cap a page,
+  through the `max_bytes` argument (`outbound_guard.py`). The answer cap of 64
+  KiB stays for `api_read`, because the model reads that answer.
+- **The limits.** The walk spends its own namespace, `data_fetch`, at the
+  template's own rate, and a share of the daily budget of the connection. A
+  refusal of a limit stops the walk, and the dataset says `partial` with the
+  reason.
+- **The numbers.** The wire cap, the share of the budget and the bounds of
+  rows, bytes and time have one home: the bounds table of `datasets.md` §11.2.
+- **The log line.** One `api.call` line for each page, as the route writes.
+- **Fence.** `tests/unit/test_data_fetch.py` (new, DATA-2b), with
+  `test_api_call_egress.py` and `test_api_call_limits.py`.
+
+### 2.16 API-10c-P: the projection, the summary walk and the file (task 5396)
 
 **Status: BUILT (task 5396, 2026-12-06), with the owner limits of task 5428
 and fix round 1.** No call ran with a real credential. Row 7 of the
@@ -2011,7 +2037,7 @@ The R8 files must show no skip.
 | API-8a S3b: `closed_list`, the member view and the chat list read the org rows only through the loader (§2.14) | `test_integration_access_rules.py`, `test_integration_access_r8.py` (R8), `test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py` (R8), `test_api_chat_tools.py` |
 | API-8a S4a: the draft route gives GET ops only, and only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap (§2.14, OT15, OT16, OT30 to OT46, OT52 to OT59) | `tests/unit/test_api_discovery_draft.py`, `tests/unit/test_api_discovery_r8.py`, `tests/unit/test_outbound_guard_cap.py` |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
-| API-10c-P: the projection fits 200 large rows in the cap and drops each key that it does not name. A get op keeps the full record. The walk adds `balance` by age bucket over 3 pages. It stops at its row, byte, time and budget bounds with `partial`. A row with no date or a bad date is in a visible bucket. The filter keys reach Zoho, and the builder refuses an unknown key or word. The page takes 200 and refuses 201. The file has one total line for each currency (§2.15) | `tests/unit/test_api_projection.py` (new), `test_api_call_limits.py` |
+| API-10c-P: the projection fits 200 large rows in the cap and drops each key that it does not name. A get op keeps the full record. The walk adds `balance` by age bucket over 3 pages. It stops at its row, byte, time and budget bounds with `partial`. A row with no date or a bad date is in a visible bucket. The filter keys reach Zoho, and the builder refuses an unknown key or word. The page takes 200 and refuses 201. The file has one total line for each currency (§2.16) | `tests/unit/test_api_projection.py` (new), `test_api_call_limits.py` |
 | API-10c-P: only `crm_sources/salesforce/`, `connections/api_discovery.py` and `connections/api_egress.py` pass a cap to the guard | `tests/unit/test_outbound_guard_cap.py` |
 
 ## 6. Seams that other specs own

@@ -251,7 +251,7 @@ TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     # the API, so it says `open_world`. `api_tools` reads these hints from
     # here, so the hints have one source. ⚠️ A sub-agent still cannot use
     # them: the parent's `run_tools` holds no API tool, and the worker run
-    # attaches none (`api_connections.md` §2.15, "Not delivered"). A write
+    # attaches none (`api_connections.md` §2.16, "Not delivered"). A write
     # tool of a later slice gets its own name and entry, so it never passes
     # as read-only by accident.
     "api_find_operations":   {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
