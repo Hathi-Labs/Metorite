@@ -970,9 +970,12 @@ BOX_TOKEN_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_RUN_MAX + 1}}}")
 #: they are not of category C: the Hangul fillers. Each mark (category M,
 #: such as a combining grapheme joiner or a variation selector) is dropped too.
 _INVISIBLE_LETTERS = frozenset("\u115f\u1160\u3164\uffa0")
-#: BOX-ON-3 review P0. A new box name may not hold a run of this many token
-#: characters. A token body is 43, and the stamp shows up to 40 of a run.
-BOX_NAME_MINT_RUN_MAX = 31
+#: BOX-ON-3 review P0. A new box name may not hold a run of more token
+#: characters than this: 43 is a whole token body with no ``mbt_``. A
+#: shorter run stays, because a real host name such as
+#: ``gke-prod-default-pool-1a2b3c4d-xyz9`` holds one. The stamp folds a run
+#: to lower case and cuts it to 40, so it never shows a whole body.
+BOX_NAME_MINT_RUN_MAX = 42
 _BOX_MINT_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_MINT_RUN_MAX + 1}}}")
 
 
@@ -1010,10 +1013,9 @@ def holds_box_token(text: str) -> bool:
 
 def box_name_mint_refused(text: str) -> bool:
     """True when the mint refuses *text* as a box name (BOX-ON-3): it
-    :func:`holds_box_token`, or it holds a run of 32 or more token
-    characters (a token body with no ``mbt_``). The stamp shows up to 40
-    characters of a run, so a long run is refused at the mint, while the
-    map and ``whoami`` hide a run of 24 or more."""
+    :func:`holds_box_token`, or it holds a run of 43 or more token
+    characters (a whole token body with no ``mbt_``). The map and
+    ``whoami`` hide a name with a run of 24 or more."""
     return holds_box_token(text) or bool(
         _BOX_MINT_RUN_RE.search(_token_probe(text, keep_spaces=True)))
 
@@ -2286,7 +2288,9 @@ def _box_stamp(connection_id: str | None, client_name: str | None) -> str:
     # BOX-ON-3 review P0: a name that holds a box token, or its start, gives
     # no slug, so the stamp (and the label "Box <slug>") never shows a part of
     # it. No real box name holds ``mbt_`` and 8 token characters, so no other
-    # box's stamp changes.
+    # box's stamp changes. A box whose name holds a token gets a new stamp:
+    # its open runs keep the old one, so they stop matching it and wait for
+    # the sweep. That cost falls only on a box that showed a secret.
     slug = "" if client_name and holds_box_token(client_name) else box_slug(client_name)
     if slug:
         stamp = f"{BOX_STAMP_PREFIX}{slug}-{short}"

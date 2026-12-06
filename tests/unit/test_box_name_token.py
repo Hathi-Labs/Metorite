@@ -192,16 +192,16 @@ def test_an_old_stamp_with_a_token_slug_reads_box():
 
 @pytest.mark.parametrize("name", [
     "box " + TOKEN[4:],                     # a token body with no mbt_
-    "x" * 32, "a-" * 16,
+    "x" * 43, "a-" * 22,
 ])
 def test_the_mint_refuses_a_long_token_run(name):
-    """Review P0, new rows: the stamp shows up to 40 characters of a run, so
-    a run of 32 or more is refused at the mint."""
+    """Review P0, new rows: a run of 43 or more is a whole token body."""
     assert agent_oauth.box_name_mint_refused(name)
 
 
 @pytest.mark.parametrize("name", [
-    "metorite-home-builder-lane-2", "ubuntu-s-2vcpu-4gb-blr1-01", "x" * 31,
+    "metorite-home-builder-lane-2", "ubuntu-s-2vcpu-4gb-blr1-01", "x" * 42,
+    "gke-prod-default-pool-1a2b3c4d-xyz9", "build-server-production-eu-west-1a",
     "VJ PC", "mbt_short",
 ])
 def test_the_mint_keeps_a_real_name(name):

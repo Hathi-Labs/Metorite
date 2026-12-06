@@ -1308,12 +1308,11 @@ def _box_name_ok(value: str) -> str:
 
     BOX-ON-3 (task 5302): ``agent_oauth.box_name_mint_refused`` refuses a
     name that holds a whole box token, its start (``mbt_`` and 8 or more token
-    characters), or a run of 32 or more token characters (a token body with
-    no ``mbt_``, which the box stamp would show). The check folds out each
-    invisible character, mark and space first, so a split token is whole
-    again. The message names no part of the value. A run of 24 to 31 is
-    kept: a real box name can hold one, and the map and the box script hide
-    such a name.
+    characters), or a run of 43 or more token characters (a whole token body
+    with no ``mbt_``). The check folds out each invisible character and mark
+    first, so a split token is whole again. The message names no part of the
+    value. A run of 24 to 42 is kept: a real host name can hold one, and the
+    map and the box script hide such a name.
     """
     name = value.strip()
     if not name or len(name) > agent_tokens.BOX_NAME_MAX:
