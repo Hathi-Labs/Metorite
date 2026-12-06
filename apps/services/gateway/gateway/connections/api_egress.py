@@ -16,7 +16,9 @@ The steps, in the order of §2.3:
    through ``outbound_guard.request_https`` (:func:`_https`), with
    ``connect.auth_headers``.
 8. :func:`fetch` refuses a cut answer, removes the hidden characters and the
-   secret fields, and holds the row's cap.
+   secret fields, and holds the row's cap. API-10c-P: an op with a
+   projection reads up to its raw cap, and keeps only the projected fields
+   of each row BEFORE the clean and the size check.
 9. :func:`fetch` removes each credential form from the answer and from each
    error text.
 
@@ -51,6 +53,7 @@ reads no environment and imports no ``acb_skills.integrations``
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -97,6 +100,52 @@ API_NAMESPACE = "api-call"
 
 #: The namespace of the daily budget of each connection.
 BUDGET_NAMESPACE = "api-budget"
+
+#: The namespace of the share of each member of the daily budget of a
+#: connection (API-10c-P).
+MEMBER_BUDGET_NAMESPACE = "api-budget-member"
+
+# ── The limits of an API call (owner, task 5428) ────────────────────────────
+#
+# The limiter of ``mcp_tools._spend`` takes these values for the namespace
+# :data:`API_NAMESPACE` only, so the Studio live read and the API discovery
+# keep 10 and 60. A whole walk is ONE call.
+
+#: The calls of one member to the API connections in one minute.
+API_MEMBER_CALLS_PER_MINUTE = 60
+#: The calls of one org to the API connections in one minute.
+API_ORG_CALLS_PER_MINUTE = 300
+
+# ── The shares of the daily budget (API-10c-P, review P2) ────────────────────
+#
+# The daily budget of a connection is ``call.daily_budget`` (500 Zoho calls).
+# Each value below is a divisor of it, so a small budget keeps the same shape.
+
+#: The calls of members never use the last ``budget // ORG_READ_RESERVE`` of
+#: the day, which the nightly org read (``api_org_read``) keeps. It equals the
+#: share of that read.
+ORG_READ_RESERVE = 4
+#: One member spends at most ``budget // MEMBER_BUDGET_PART`` calls in a day.
+MEMBER_BUDGET_PART = 2
+#: One walk spends at most ``budget // WALK_BUDGET_PART`` calls.
+WALK_BUDGET_PART = 4
+
+
+def member_budget(template: Template) -> int:
+    """The most calls of the connection's day that one member spends."""
+    return max(1, call.daily_budget(template) // MEMBER_BUDGET_PART)
+
+
+def members_budget(template: Template) -> int:
+    """The most calls of the connection's day that the members spend in
+    all. The rest is the reserve of the org read."""
+    budget = call.daily_budget(template)
+    return max(1, budget - budget // ORG_READ_RESERVE)
+
+
+def walk_budget(template: Template) -> int:
+    """The most calls of the daily budget that one walk spends."""
+    return max(1, call.daily_budget(template) // WALK_BUDGET_PART)
 
 #: The most argument keys of one call.
 MAX_ARGS = 32
@@ -152,9 +201,17 @@ class Ready:
 # ── The seam that a test replaces ───────────────────────────────────────────
 
 
-async def _https(method: str, url: str, headers: dict[str, str]) -> outbound_guard.Answer:
-    """One request to a template host: https on 443 only, through the guard."""
-    return await outbound_guard.request_https(method, url, headers=headers)
+async def _https(method: str, url: str, headers: dict[str, str],
+                 max_bytes: int | None = None) -> outbound_guard.Answer:
+    """One request to a template host: https on 443 only, through the guard.
+
+    *max_bytes* is the raw cap of the op (API-10c-P): its ``answer_cap``, or
+    the larger ``Projection.raw_cap``. An op whose cap is the 64 KiB of the
+    guard passes none. This file is on the allow list of the cap fence
+    (``tests/unit/test_outbound_guard_cap.py``)."""
+    if max_bytes is None:
+        return await outbound_guard.request_https(method, url, headers=headers)
+    return await outbound_guard.request_https(method, url, headers=headers, max_bytes=max_bytes)
 
 
 async def _post_form(url: str, body: bytes) -> outbound_guard.Answer:
@@ -179,6 +236,12 @@ async def spend_day(org: str, redis: Callable[[], tenant_redis.TenantRedis], now
     *cap* raises :class:`Refused` 429 *code*. *redis* gives the client
     inside the guard, so a fault of the client too raises 503
     ``budget_unavailable`` (fail closed).
+
+    API-10c-P (fix round 2): a refused call gives its count back
+    (:func:`refund_day`), so a refused call never shrinks a budget, such as
+    the reserve of the nightly org read. Two callers that race at the cap
+    can both be refused for a moment, and then both counts go back: the
+    count never ends above the calls that went.
     """
     day, ends_at, left = call.utc_day(now)
     try:
@@ -194,7 +257,22 @@ async def spend_day(org: str, redis: Callable[[], tenant_redis.TenantRedis], now
         _log.warning("api.budget_unavailable", error=type(exc).__name__)
         raise Refused(503, "budget_unavailable") from None
     if count > cap:
+        await refund_day(org, redis, now, namespace=namespace, counter=counter)
         raise Refused(429, code, retry_after=left)
+
+
+async def refund_day(org: str, redis: Callable[[], tenant_redis.TenantRedis], now: datetime,
+                     *, namespace: str, counter: str) -> None:
+    """Give one call of the daily counter *counter* back: a call that
+    :func:`spend_day` counted, and that did not go. Best effort: a fault
+    logs its class only, and the call stays counted (the safe side)."""
+    day, _ends_at, _left = call.utc_day(now)
+    try:
+        with tenant_redis.organization_scope(org):
+            client = redis()
+            await client.decrby(client.key(namespace, counter, day), 1)
+    except Exception as exc:  # the class only
+        _log.warning("api.budget_refund_failed", error=type(exc).__name__)
 
 
 # ── Step 5: the arguments ───────────────────────────────────────────────────
@@ -388,23 +466,47 @@ async def ready(org: str, template: Template, row: store.Connection, op: Operati
 # ── Steps 7 to 9: one request ───────────────────────────────────────────────
 
 
+def raw_read_cap(op: Operation) -> int:
+    """The raw bytes that the guard reads for *op*: its answer cap, or the
+    larger raw cap of its projection (API-10c-P)."""
+    return max(op.answer_cap, op.projection.raw_cap if op.projection is not None else 0)
+
+
 def too_large(op: Operation) -> Refused:
     """The refusal of an answer over its cap. It names the page argument."""
     page = op.paging.size_key if op.paging is not None else None
     return Refused(422, "answer_too_large", page_argument=page)
 
 
+def _parse(body: bytes, op: Operation, exact: bool) -> Any:
+    """The JSON of *body*, with the projection of *op* when it has one. The
+    projection runs on the parsed answer, before the clean and the size
+    check, so the dropped fields cost no clean work."""
+    data = call.parse(body, exact=exact)
+    return call.project(data, op.projection) if op.projection is not None else data
+
+
 async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
                 exact: bool = False) -> Any:
-    """Steps 7 to 9 for one request. Returns the cleaned JSON."""
+    """Steps 7 to 9 for one request. Returns the cleaned JSON.
+
+    API-10c-P: for an op with a projection, the guard reads up to its raw
+    cap, the gateway keeps only the projected fields of each row, and the
+    size check measures the columns and rows form (``call.table``) that the
+    chat gets. The return keeps each projected row as an object, so the
+    total, the summary and ``org_read`` read rows as before."""
     op, template = ready_call.op, ready_call.template
     try:
         url = connect.call_url(ready_call.host, template, op.name, args, ready_call.context)
     except BadCall as exc:
         raise Refused(422, "bad_argument", why=exc.why) from None
     headers = connect.auth_headers(template, ready_call.token)
+    raw_cap = raw_read_cap(op)
     try:
-        answer = await _https(op.method, url, headers)
+        if raw_cap > outbound_guard.MAX_ANSWER_BYTES:
+            answer = await _https(op.method, url, headers, max_bytes=raw_cap)
+        else:
+            answer = await _https(op.method, url, headers)
     except outbound_guard.OutboundRefused as exc:
         raise Refused(502, "refused", reason=call.clean_text(
             exc.reason, ready_call.forms, strip_hidden)) from None
@@ -418,12 +520,17 @@ async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
         raise Refused(502, "upstream_error", status=answer.status_code,
                       message=call.error_message(answer.body, ready_call.forms, strip_hidden))
     try:
-        data = call.clean(call.parse(answer.body, exact=exact),
-                          secret_fields=op.secret_fields, forms=ready_call.forms,
+        if len(answer.body) > outbound_guard.MAX_ANSWER_BYTES:
+            # A large raw page parses off the event loop (API-10c-P).
+            parsed = await asyncio.to_thread(_parse, answer.body, op, exact)
+        else:
+            parsed = _parse(answer.body, op, exact)
+        data = call.clean(parsed, secret_fields=op.secret_fields, forms=ready_call.forms,
                           strip=strip_hidden)
     except call.AnswerRefused as exc:
         raise Refused(502, exc.code) from None
-    if call.size_of(data) > op.answer_cap:
+    measured = call.table(data, op.projection) if op.projection is not None else data
+    if call.size_of(measured) > op.answer_cap:
         raise too_large(op)
     return data
 
@@ -485,22 +592,33 @@ test_read.__test__ = False  # type: ignore[attr-defined]
 
 
 __all__ = [
+    "API_MEMBER_CALLS_PER_MINUTE",
     "API_NAMESPACE",
+    "API_ORG_CALLS_PER_MINUTE",
     "BUDGET_NAMESPACE",
     "MAX_ARGS",
+    "MEMBER_BUDGET_NAMESPACE",
+    "MEMBER_BUDGET_PART",
     "NOT_FOUND",
+    "ORG_READ_RESERVE",
     "OWNING_APP",
     "STATIC_SIGN_INS",
+    "WALK_BUDGET_PART",
     "Ready",
     "Record",
     "Refused",
     "check_args",
     "client_token",
     "fetch",
+    "member_budget",
+    "members_budget",
+    "raw_read_cap",
     "ready",
     "refresher",
+    "refund_day",
     "revoke_client_token",
     "spend_day",
     "test_read",
     "too_large",
+    "walk_budget",
 ]

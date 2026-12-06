@@ -174,6 +174,7 @@ def ns(promoted, monkeypatch):  # noqa: F811 — a fixture
     with promoted.admin_engine.begin() as c:
         for org in (promoted.org_a, promoted.org_b):
             o = {"o": org}
+            c.execute(text("DELETE FROM crm_form_mails WHERE organization_id = CAST(:o AS uuid)"), o)
             c.execute(text("DELETE FROM crm_consents WHERE organization_id = CAST(:o AS uuid)"), o)
             c.execute(text("DELETE FROM crm_form_submissions WHERE organization_id = CAST(:o AS uuid)"), o)
             c.execute(text("DELETE FROM crm_forms WHERE organization_id = CAST(:o AS uuid)"), o)

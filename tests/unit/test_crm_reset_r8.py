@@ -102,6 +102,9 @@ KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
         # CRM-FORMS S4: a consent record is the record of what a person
         # agreed to. It goes first in the clean-up, because it names its
         # submission and its form.
+        # CRM-FORMS S13b: the thank-you mail queue names a submission and a
+        # form too, so it goes first as well.
+        "crm_form_mails",
         "crm_consents",
         # The submissions go first in the clean-up, because each names its form.
         "crm_form_submissions", "crm_forms")
@@ -390,6 +393,12 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "INSERT INTO crm_consents (organization_id, form_id, submission_id, purpose, "
             "wording_version, wording_text) VALUES (CAST(:o AS uuid), :f, :s, "
             "'enquiry_notice', 'v1', 'The notice')"), {**o, "f": form, "s": sub})
+        # CRM-FORMS S13b: a skipped row of the thank-you mail queue. The start
+        # over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_form_mails (organization_id, form_id, submission_id, status, "
+            "skip_reason) VALUES (CAST(:o AS uuid), :f, :s, 'skipped', 'no_email')"),
+            {**o, "f": form, "s": sub})
         c.execute(text(
             "INSERT INTO crm_field_rules (organization_id, ext_source, entity, "
             "field_api_name, field_type, profile_version, target_column, status, "

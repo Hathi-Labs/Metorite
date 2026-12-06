@@ -244,12 +244,18 @@ TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     # CTX-1 (#825): pages of a stored tool result. It reads an in-process
     # store of this chat and nothing leaves the platform.
     "read_tool_result":      {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
-    # API-10c-S (task 5435): the three API tools (`orchestrator.api_tools`).
-    # The values are the risk notes of their functions. find and describe
-    # read our template, and api_read reads one class A op of an outside API.
-    # So `subagent_contract.parse_jobs` lets a spawn job name them.
+    # API-4 and API-10c-P (task 5396): the shared API tools of the chat
+    # (`orchestrator/api_tools.py`). Find and describe read our own template
+    # and send nothing. `api_read` runs a class A op only: the read route
+    # refuses each class B or C op, and a hidden op is the one 404. It reaches
+    # the API, so it says `open_world`. `api_tools` reads these hints from
+    # here, so the hints have one source. API-10c-S (task 5435): a spawn job
+    # may name them, so `subagent_contract.parse_jobs` accepts the names and the
+    # worker run attaches them with the parent's member (`api_connections.md`
+    # §4.0). A write tool of a later slice gets its own name and entry, so it
+    # never passes as read-only by accident.
     "api_find_operations":   {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
-    "api_describe_operation": {"read_only": True, "destructive": False, "idempotent": True,  "open_world": False},
+    "api_describe_operation": {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
     "api_read":              {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": True},
 }
 
@@ -276,6 +282,11 @@ _H236_UNLISTED: frozenset[str] = frozenset({
     # SBX-19: dark by org (`COMPUTE_RUN_ORGS`), so the risk block of every agent
     # stays byte-identical.
     "compute_run",
+    # API-10c-P: the shared API tools attach only to a run of an org of
+    # API_CHAT_ORGS. So the risk block of every agent stays byte-identical.
+    "api_find_operations",
+    "api_describe_operation",
+    "api_read",
     # WS-67 OA-9b: only the orchestrator holds it, and only for an org on
     # SPAWN_SUBAGENTS_ORGS. No other agent's block names it, so every block
     # stays byte-identical.

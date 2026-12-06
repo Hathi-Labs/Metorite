@@ -314,6 +314,41 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // With no host (no document), the page draws in `<main>` itself.
   const page = pageHost ? createPortal(pageBody, pageHost, "page") : null;
   const inMain = page ? null : pageBody;
+  // ── The chrome hosts, at one place in the tree (task 5205) ────────────────
+  // Each one holds state that a resize must not lose: a running focus timer
+  // (`FocusSession`), a live recording (`RecordingDock`, `LiveDock`), an open
+  // dialog (`ModeQuestion`, `WelcomeDialog`) and the guide's step
+  // (`GuideHost`). They draw as fixed layers or in a portal, so they need no
+  // frame to sit in. Both layouts get this one list, and it comes BEFORE the
+  // chrome, so a drawer and the "Mobile view" pill still paint over a dock of
+  // the same layer, as they did. One order changed on purpose: the page sits in
+  // the chrome, so a page overlay of the same layer (a modal scrim at z-60, 70
+  // or 80) now paints over a dock or the focus room, where it painted under
+  // them before. The scrim then dims the dock behind it. The phone's one difference is a prop:
+  // `GuideHost` takes `phone`. The docks place themselves with responsive
+  // classes and `--phone-bar-h`. Before, each frame mounted its own copy, and
+  // a turn of a tablet stopped the timer and dropped the recording. Fences:
+  // `src/components/appShellHosts.test.ts` and
+  // `e2e/shell-hosts-keep-state.spec.ts`.
+  const hosts = (
+    <>
+      <GuideHost phone={isMobile} />
+      {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
+      <ModeQuestion />
+      <WelcomeDialog />
+      {/* Focus Mode session: full-screen room, or, minimized, a compact timer
+          strip that extends the bottom bar upward on a phone. */}
+      <FocusSession />
+      {/* D-PM-38 (S5) — the store's subtask question. Global, like the
+          store: Focus Mode and the Calendar complete tasks too. */}
+      <SubtaskPromptHost />
+      {/* Live recording dock — on a phone it sits above the bottom nav (and
+          above the Focus pill when both are up), so the menu bar never clips it. */}
+      <RecordingDock />
+      {/* Server-side "live now" presence (bot calls / other devices). */}
+      <LiveDock />
+    </>
+  );
   // Both layouts return this one wrapper, so React matches the two trees down
   // to `page`, and only the chrome changes. The fold has no rail on a phone,
   // so it is off there. The drawer is a phone's only, so a desktop gets none.
@@ -326,6 +361,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             : NO_DRAWER
         }
       >
+        {hosts}
         {chrome}
         {page}
       </MobileDrawerCtx.Provider>
@@ -351,7 +387,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     // outside the sidebar.
     return shell(
       <div data-app-shell="" className="relative flex h-dvh overflow-clip glass:bg-grouped">
-        <GuideHost />
         {frame === "full" ? (
           <>
             <Sidebar />
@@ -397,9 +432,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             {inMain}
           </main>
         ) : null}
-        {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
-        <ModeQuestion />
-        <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, in every frame. Under the shell
             bar's right end when the bar is on. Near the top, beside the
             sidebar head that holds the control, when it is off. */}
@@ -410,12 +442,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {/* WS-51 S5: unread marks, the finished toast, and the hidden tab's
             title and favicon. It draws nothing. */}
         <RunSignalsHost />
-        <FocusSession />
-        {/* D-PM-38 (S5) — the store's subtask question. Global, like the
-            store: Focus Mode and the Calendar complete tasks too. */}
-        <SubtaskPromptHost />
-        <RecordingDock />
-        <LiveDock />
 
         {/* Floating "Mobile view" pill — only when desktop is forced on a phone. */}
         {isNarrow && forceDesktop && (
@@ -454,10 +480,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             {inMain}
           </main>
         )}
-        <GuideHost phone />
-        {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
-        <ModeQuestion />
-        <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, as a bottom sheet. The Menu
             drawer holds the control, with the shell bar flag on or off. */}
         <ActivityHost placement="sheet" />
@@ -487,15 +509,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <MobileBottomNavInner pathname={pathname} toggleView={toggleView} />
         </div>
 
-        {/* Focus Mode session: full-screen room, or — minimized — a compact
-            timer strip that extends the bottom bar upward. */}
-        <FocusSession />
-        <SubtaskPromptHost />
-        {/* Live recording dock — sits above the bottom nav (and above the Focus
-            pill when both are up), so the menu bar never clips it. */}
-        <RecordingDock />
-        {/* Server-side "live now" presence (bot calls / other devices). */}
-        <LiveDock />
         {/* D99: the one assistant, as a full-height sheet that ends at the nav's top edge (MOB-9). */}
         {chatOn ? <AssistantDock phone /> : null}
 

@@ -352,6 +352,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # writers seal the full server URL in the credential blob. It changes where
     # a secret is stored, so only the operator writes it.
     "MCP_URL_SEALED_ORGS",
+    # INT-SEC-1 release 2 (integrations_console.md §3.4): the orgs whose MCP
+    # writers keep only the mask of the server URL in the plain meta. It
+    # changes where a secret is stored, so only the operator writes it.
+    "MCP_URL_MASK_ONLY_ORGS",
     # WS-63 PZ-34: the orgs whose chat opens with the briefing block. It puts
     # the member's other chats into a run, so only the operator writes it. The
     # `ASSISTANT_PROFILE_` prefix below does not cover it.
@@ -534,6 +538,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # dispatch record for an org. A tenant must not open it for another org,
     # so only the owner writes it.
     "AGENT_DISPATCH_RECORD_ORGS",
+    # WS-SF SF-10c: AGENT_PERSON_REVIEW_ORGS lets a member write a review
+    # record for an org. A tenant must not open it for another org, so only
+    # the owner writes it.
+    "AGENT_PERSON_REVIEW_ORGS",
     # WS-MCP AMR-1: AGENT_LENSES_ORGS shows the new Agents view to the members
     # of an org. The owner previews it first, so only the owner writes it.
     "AGENT_LENSES_ORGS",
