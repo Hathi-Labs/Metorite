@@ -338,8 +338,9 @@ async def search_messages(
             semantic_select = "0.0 AS sim"
             # Filters-only: nothing to rank against, so newest-first is the only
             # meaningful order (and hybrid re-ranking has no query to embed).
-            order_sql = ("rank DESC, em.received_at DESC" if text_q
-                         else "em.received_at DESC")
+            # DIG-3: NULLS LAST, so a mail with no date never leads the list.
+            order_sql = ("rank DESC, em.received_at DESC NULLS LAST, em.id DESC"
+                         if text_q else "em.received_at DESC NULLS LAST, em.id DESC")
             join_sql = ""
             if hybrid and text_q:
                 qvec = None
@@ -362,7 +363,7 @@ async def search_messages(
                         "(LEAST(ts_rank_cd(" + _FTS_MATCH +
                         ", " + rank_q + "), 1.0) * 0.5"
                         " + COALESCE(1 - (ee.embedding <=> CAST(:qvec AS vector)),"
-                        " 0) * 0.5) DESC, em.received_at DESC")
+                        " 0) * 0.5) DESC, em.received_at DESC NULLS LAST, em.id DESC")
 
             # ts_rank_cd rewards cover density (matches close together rank higher);
             # recency breaks ties so equally-relevant hits surface newest-first.

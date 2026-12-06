@@ -220,7 +220,7 @@ def lw(dw, monkeypatch):  # noqa: F811
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(mcp_tools, "_now", lambda: raw.now)
 
-    async def _enabled_meta(org: str) -> list[Any]:
+    async def _enabled_meta(org: str, **_k: Any) -> list[Any]:
         w.meta_reads.append(org)
         return [SimpleNamespace(**{**vars(s), "headers": {}}) for s in w.servers.get(org, [])]
 
@@ -251,7 +251,7 @@ def lw(dw, monkeypatch):  # noqa: F811
             raise RuntimeError("the approvals cannot be read")
         if w.approved is not None:
             return dict(w.approved)
-        return {(s.name, t["name"]): mcp_actions.tool_text_hash(t)
+        return {(s.name, t["name"]): mcp_actions.tool_text_hash_v2(t)
                 for s in w.servers.get(org, [])
                 for t in mcp_tools.clean_tools(w.tools.get(s.url, [])).tools}
 
@@ -269,12 +269,24 @@ def lw(dw, monkeypatch):  # noqa: F811
     # this fixture counts an org row as met, as an approved install would.
     # ``TestTheRealRule`` below runs with the real rule.
     w.real_live_unmet = invoke._live_unmet
-    monkeypatch.setattr(invoke, "_live_unmet",
-                        lambda manifest, met: _resolve.first_unmet_need(manifest, met, True))
+    monkeypatch.setattr(invoke, "_live_unmet", approve_every_org_row)
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     mcp_tools._LIVE_IN_FLIGHT.clear()
     yield w
     mcp_tools._LIVE_IN_FLIGHT.clear()
+
+
+def approve_every_org_row(manifest: Any, met: Any) -> Any:
+    """A STAND-IN for the live rule: :func:`resolve.first_unmet_need` as for an
+    approved install whose admin approved each org row (WS-STU I9b-2). Each
+    name of ``met.org`` becomes one org row with an id, and a pin of it."""
+    from gateway.connections.store import OrgAccount
+
+    names = sorted(met.org)
+    rows = {n: (OrgAccount(id=f"row-{n}", consent_id=f"consent-{n}", scopes=frozenset()),)
+            for n in names}
+    pins = {n: _resolve.AccountPin(f"row-{n}", f"consent-{n}") for n in names}
+    return _resolve.first_unmet_need(manifest, _resolve.Met(org=rows, member=met.member), pins)
 
 
 def _pid(w: Any, org: str = ORG, owner: str = ANA, manifest: dict[str, Any] | None = None) -> str:
@@ -435,7 +447,7 @@ def _disabled(w: Any, monkeypatch: Any) -> None:
 
 def _approved_text(w: Any) -> dict[tuple[str, str], str]:
     """The approvals of the text of ``_tools()``, as an admin made them."""
-    return {("github", t["name"]): mcp_actions.tool_text_hash(t)
+    return {("github", t["name"]): mcp_actions.tool_text_hash_v2(t)
             for t in mcp_tools.clean_tools(_tools()).tools}
 
 
@@ -864,7 +876,7 @@ async def test_the_sdk_path_sends_one_call_and_no_list(monkeypatch) -> None:
 
 def _approve_tools(monkeypatch) -> None:
     """B1b-3: the admin approved the text of ``_tools()``."""
-    approved = {("github", t["name"]): mcp_actions.tool_text_hash(t) for t in _tools()}
+    approved = {("github", t["name"]): mcp_actions.tool_text_hash_v2(t) for t in _tools()}
 
     async def _approvals(_org: str) -> dict[tuple[str, str], str]:
         return dict(approved)

@@ -16,6 +16,8 @@ export const MODULES_DIR = "modules";
 /** CE-3a. The five files of one module, as `MODULE_FILES` of the store holds them. */
 export const MODULE_FILES = ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json"] as const;
 const MODULE_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+/** ONE-3. The one file of the draft that is not code, at the top level in this exact case. */
+export const AGENTS_FILE = "AGENTS.md";
 /** CE-3a. The sentence for a path under `modules/` that is not a module file. */
 export const MODULE_PATH_TEXT =
   "Each path under modules/ is a module file, modules/<name>/<file>. The name " +
@@ -81,7 +83,9 @@ export function checkFilePaths(paths: readonly string[]): string | null {
     }
     const name = segments[segments.length - 1];
     const ext = FILE_EXTENSIONS.find((e) => name.endsWith(e));
-    if ((!ext || name.length === ext.length) && !isModulePath(path)) return "Each file is a .ts or a .tsx file with a name.";
+    if ((!ext || name.length === ext.length) && !isModulePath(path) && path !== AGENTS_FILE) {
+      return "Each file is a .ts or a .tsx file with a name.";
+    }
     const key = path.toLowerCase();
     if (foldedFiles.has(key)) return "Two paths differ only in case. Rename one of them.";
     foldedFiles.add(key);

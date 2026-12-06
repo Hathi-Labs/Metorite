@@ -234,6 +234,9 @@ class ExportParams:
         updated_to: str | None = None,
         close_from: str | None = None,
         close_to: str | None = None,
+        closed_from: str | None = None,
+        closed_to: str | None = None,
+        state: str | None = None,
         request: Request = None,  # type: ignore[assignment]
     ) -> None:
         # CRM-Q25c: the one NUL guard of the list, before any SQL.
@@ -256,6 +259,10 @@ class ExportParams:
         self.updated_to = updated_to
         self.close_from = close_from
         self.close_to = close_to
+        # AH-4: the deal state and the closed range of the CRM Home links.
+        self.closed_from = closed_from
+        self.closed_to = closed_to
+        self.state = state
         self.custom = tuple(custom_pairs(request.query_params if request else None))
         #: Read by ``records.list_query`` only. The export reads no page: its
         #: cap is a refusal (rule 2 above), and the clamp is never read here.

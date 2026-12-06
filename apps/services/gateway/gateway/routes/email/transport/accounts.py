@@ -10,13 +10,21 @@ import asyncio
 import imaplib
 import json
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any
 from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common.brand import branded, product_name
 from email_ingestion.auth_failure import needs_reconnect
-from email_ingestion.storage import storage_limit_bytes
+from email_ingestion.import_window import (
+    DEFAULT_IMPORT_MONTHS,
+    MAX_IMPORT_MONTHS,
+    first_connect_columns,
+    is_import_months,
+    since_for_months,
+)
+from email_ingestion.storage import at_limit, storage_limit_bytes
 from fastapi import Depends, HTTPException, status
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import (
@@ -54,6 +62,10 @@ from gateway.routes.email.teardown import (
     finish_teardowns,
     read_teardown_plans,
     stop_sync,
+)
+from gateway.routes.email.transport.storage import (
+    REMOVAL_BUSY_DETAIL,
+    REMOVAL_LOCK_WAIT_S,
 )
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 from sqlalchemy import text
@@ -173,6 +185,20 @@ class AccountUpdateModel(BaseModel):
     #: (EM-T8g-1, D-EM-28). Strict, so ``"yes"``, ``"false"`` or ``0`` answers
     #: 422 instead of turning into a choice the member did not make.
     in_all_inboxes: StrictBool | None = None
+    #: Task 5225: 1 to 6. Import the mail of an IMAP mailbox back that many
+    #: months. It goes alone. Strict, as ``color_slot`` is.
+    import_months: StrictInt | None = None
+
+
+#: The refusals of ``import_months`` on a connected mailbox (task 5225).
+IMPORT_RANGE_DETAIL = "import_months is a whole number of months from 1 to 6."
+IMPORT_RANGE_ALONE_DETAIL = "An import range changes nothing else. Send it alone."
+IMPORT_RANGE_PROVIDER_DETAIL = (
+    "Only an IMAP mailbox can change its import range here."
+)
+IMPORT_RANGE_FULL_DETAIL = (
+    "This mailbox is at its storage limit. Remove older mail first."
+)
 
 
 def _iso(value: Any) -> str | None:
@@ -204,6 +230,9 @@ class CreateAccountRequest(BaseModel):
     email_address: str
     label: str = ""
     credentials: dict[str, Any]  # Provider-specific credential dict
+    #: The import range, 0 to 6 months, and 1 when absent (D-EM-11, task
+    #: 5225). Strict, so ``true`` or ``"3"`` answers 422.
+    import_months: StrictInt | None = None
 
 
 class OrgConnectionCounts(BaseModel):
@@ -573,6 +602,10 @@ async def create_account(
     The organization and the member come from the session and from nowhere
     else (``user_management_contract.md`` R11). With either one missing, the
     route refuses with 403, as the OAuth authorize leg does (EM-T2a item 7).
+
+    ``import_months`` is the import range, 0 to 6 months, and 1 when absent
+    (D-EM-11, task 5225). The row takes the columns that the OAuth callback
+    writes (``import_window.first_connect_columns``).
     """
     if not user.organization_id or not user.email:
         raise HTTPException(
@@ -602,6 +635,15 @@ async def create_account(
                 status_code=400,
                 detail=f"Missing IMAP credential fields: {', '.join(missing)}",
             )
+
+    months = (DEFAULT_IMPORT_MONTHS if req.import_months is None
+              else req.import_months)
+    if not is_import_months(months):
+        raise HTTPException(
+            status_code=400,
+            detail="import_months is a whole number of months from 0 to 6.",
+        )
+    columns = first_connect_columns(months)
 
     # ``imap_timeout`` is read by the provider, and a member must not set it.
     creds = {k: v for k, v in req.credentials.items() if k != "imap_timeout"}
@@ -678,13 +720,16 @@ async def create_account(
                 f"""INSERT INTO email_accounts
                    (id, user_id, provider, email_address, label,
                     avatar_color, credentials_encrypted, is_default,
-                    organization_id, color_slot)
+                    organization_id, import_since, initial_sync_done,
+                    import_phase, color_slot)
                    VALUES (:id, :user_id, :provider, :email, :label,
                            :color, :creds,
                            NOT EXISTS (SELECT 1 FROM email_accounts
                                        WHERE {connector_predicate(uid="user_id")}
                                          AND organization_id = CAST(:org AS uuid)),
-                           CAST(:org AS uuid), {NEXT_SLOT_SQL})
+                           CAST(:org AS uuid), :import_since,
+                           :initial_sync_done, :import_phase,
+                           {NEXT_SLOT_SQL})
                    RETURNING is_default, color_slot, created_at,
                              in_all_inboxes"""
             ),
@@ -698,6 +743,7 @@ async def create_account(
                 "label": req.label or _default_label(req.provider),
                 "color": "#6366f1",
                 "creds": encrypted_creds,
+                **columns,
             },
         )
         created = is_default_row.one()
@@ -725,6 +771,9 @@ async def create_account(
         last_synced_at=None,
         unread_count=0,
         is_default=created_default,
+        initial_sync_done=columns["initial_sync_done"],
+        import_since=_iso(columns["import_since"]),
+        import_phase=columns["import_phase"],
         color_slot=created.color_slot,
         display_label=labels.get(account_id, req.email_address),
         default_label=defaults.get(account_id, req.email_address),
@@ -1011,6 +1060,108 @@ def _is_lock_timeout(err: BaseException) -> bool:
     return False
 
 
+async def _check_import_range(
+    account_id: str, owner: str,
+) -> tuple[str, AbstractAsyncContextManager[None]]:
+    """The refusals of a new import range, and the lock that its write holds.
+
+    The ownership read runs first, with the owner predicate, so a stranger
+    gets 404 and never learns that a sync runs. Then it refuses a provider
+    other than IMAP (400) and a mailbox at its storage limit (409), because
+    the import would stop at once. It returns the canonical id and the lock
+    of the sync (``scheduler.hold_mailbox``), which the caller enters with no
+    session open.
+    """
+    async with _tenant_session() as db:
+        account_id = await resolve_account_filter(
+            db, account_id, owner, required=True)
+        found = (await db.execute(
+            text(
+                """SELECT provider, stored_bytes FROM email_accounts
+                   WHERE id = :id AND """
+                + mailbox_predicate(uid="uid", level="manage")
+            ),
+            {"id": account_id, "uid": owner},
+        )).fetchone()
+    from email_ingestion.scheduler import hold_mailbox
+
+    if found is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if found.provider != "imap":
+        raise HTTPException(status_code=400, detail=IMPORT_RANGE_PROVIDER_DETAIL)
+    if at_limit(found.stored_bytes):
+        raise HTTPException(status_code=409, detail=IMPORT_RANGE_FULL_DETAIL)
+    return account_id, hold_mailbox(account_id, wait_secs=REMOVAL_LOCK_WAIT_S)
+
+
+#: The writes of a new import range (task 5225). The right side reads the old
+#: row. A mailbox from before EM-T6 has ``import_since`` NULL, so it also
+#: closes its guided setup, which it never saw. The first import then starts
+#: again from now (``initial_sync_done`` false, no point reached), and an
+#: upsert makes each mail that it reads again harmless.
+_IMPORT_RANGE_CLAUSES: tuple[str, ...] = (
+    "onboarding_done_at = CASE WHEN import_since IS NULL "
+    "THEN COALESCE(onboarding_done_at, now()) ELSE onboarding_done_at END",
+    "import_since = :import_since",
+    "initial_sync_done = false",
+    "import_phase = NULL",
+    "import_reached_at = NULL",
+    "import_count = NULL",
+    "import_estimate = NULL",
+)
+
+
+def _account_set_clauses(
+    updates: AccountUpdateModel, *, extended: bool = False,
+) -> tuple[list[str], dict[str, Any]]:
+    """The SET clauses of one account update, and their values.
+
+    ``extended`` is true when the extend act of HIST-2 wrote the new range
+    already, so the range writes no clause here."""
+    set_clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if updates.label is not None:
+        set_clauses.append("label = :label")
+        params["label"] = updates.label.strip() or None
+    if updates.color_slot is not None:
+        set_clauses.append("color_slot = :color_slot")
+        params["color_slot"] = updates.color_slot
+    if updates.sync_enabled is not None:
+        set_clauses.append("sync_enabled = :sync_enabled")
+        params["sync_enabled"] = updates.sync_enabled
+    if updates.onboarding_done is not None:
+        set_clauses.append(
+            "onboarding_done_at = now()" if updates.onboarding_done
+            else "onboarding_done_at = NULL")
+    if updates.in_all_inboxes is not None:
+        set_clauses.append("in_all_inboxes = :in_all_inboxes")
+        params["in_all_inboxes"] = updates.in_all_inboxes
+    if updates.import_months is not None and not extended:
+        set_clauses.extend(_IMPORT_RANGE_CLAUSES)
+        params["import_since"] = since_for_months(updates.import_months)
+    return set_clauses, params
+
+
+async def _extend_if_on(
+    account_id: str, owner: str, user: UserContext, months: int,
+    lock: AbstractAsyncContextManager[None],
+) -> tuple[AbstractAsyncContextManager[None], bool]:
+    """WS-17 HIST-2: while ``EMAIL_HISTORY_EXTEND`` is on, a new range is an
+    extend. It calls ``import_history.extend_window``, the one extend
+    function, and returns no lock and True. With the flag off, it returns
+    ``lock`` and False, and the PATCH writes the range of today (§14.4.5b)."""
+    from email_ingestion import window_policy
+
+    if not window_policy.history_on():
+        return lock, False
+    from gateway.routes.email.transport.import_history import extend_window
+
+    await extend_window(account_id, owner, user.organization_id,
+                        owned=mailbox_predicate(uid="uid", level="manage"),
+                        months=months)
+    return nullcontext(), True
+
+
 @router.patch("/accounts/{account_id}", response_model=EmailAccountModel)
 async def update_account(
     account_id: str,
@@ -1031,6 +1182,18 @@ async def update_account(
     puts it back in All inboxes (D-EM-28). The owner predicate binds it, so
     the mailbox of another member answers 404 and changes nothing. It does
     not restart the sync loop, because the loop does not read it.
+
+    Task 5225: ``import_months`` (1 to 6) imports the mail of an IMAP mailbox
+    back that many months. It goes alone. ``_check_import_range`` refuses
+    another provider and a mailbox at its storage limit. The write holds the
+    mailbox lock of the sync, so a running import cannot write its progress
+    over the new range (409 when a sync holds it). The first import then runs
+    again from now, with progress, and the loop starts at once.
+
+    WS-17 HIST-2: while ``EMAIL_HISTORY_EXTEND`` is on, ``import_months``
+    calls ``import_history.extend_window``, the one extend function, after
+    the refusals above. It then starts the history run, and no longer
+    restarts the first import (§14.4.5b).
     """
     if updates.color_slot is not None and not valid_slot(updates.color_slot):
         raise HTTPException(status_code=400, detail="color_slot is a whole number from 1 to 12.")
@@ -1047,52 +1210,53 @@ async def update_account(
                 "Choose another name, or leave it blank."
             ),
         )
+    months = updates.import_months
+    if months is not None:
+        if not 1 <= months <= MAX_IMPORT_MONTHS:
+            raise HTTPException(status_code=400, detail=IMPORT_RANGE_DETAIL)
+        if updates.model_dump(exclude_none=True).keys() != {"import_months"}:
+            raise HTTPException(
+                status_code=400, detail=IMPORT_RANGE_ALONE_DETAIL)
     owner = user.email or "anonymous"
-    async with _tenant_session() as db:
-        account_id = await resolve_account_filter(
-            db, account_id, user.email or "anonymous", required=True)
-        set_clauses = []
-        params: dict[str, Any] = {"id": account_id, "user_id": owner}
+    from email_ingestion.scheduler import MailboxBusy
 
-        if updates.label is not None:
-            set_clauses.append("label = :label")
-            params["label"] = updates.label.strip() or None
-        if updates.color_slot is not None:
-            set_clauses.append("color_slot = :color_slot")
-            params["color_slot"] = updates.color_slot
-        if updates.sync_enabled is not None:
-            set_clauses.append("sync_enabled = :sync_enabled")
-            params["sync_enabled"] = updates.sync_enabled
-        if updates.onboarding_done is not None:
-            set_clauses.append(
-                "onboarding_done_at = now()" if updates.onboarding_done
-                else "onboarding_done_at = NULL")
-        if updates.in_all_inboxes is not None:
-            set_clauses.append("in_all_inboxes = :in_all_inboxes")
-            params["in_all_inboxes"] = updates.in_all_inboxes
+    lock: AbstractAsyncContextManager[None] = nullcontext()
+    extended = False
+    if months is not None:
+        account_id, lock = await _check_import_range(account_id, owner)
+        # The extend holds the mailbox lock itself, and restarts the loop.
+        lock, extended = await _extend_if_on(account_id, owner, user, months, lock)
+    try:
+        # The lock first, so no session waits for it.
+        async with lock, _tenant_session() as db:
+            account_id = await resolve_account_filter(
+                db, account_id, user.email or "anonymous", required=True)
+            set_clauses, params = _account_set_clauses(updates, extended=extended)
+            if not set_clauses and not extended:
+                raise HTTPException(status_code=400, detail="No fields to update")
+            set_clauses.append("updated_at = now()")
 
-        if not set_clauses:
-            raise HTTPException(status_code=400, detail="No fields to update")
-
-        set_clauses.append("updated_at = now()")
-
-        result = await db.execute(
-            text(
-                f"""UPDATE email_accounts
-                    SET {', '.join(set_clauses)}
-                    WHERE id = :id AND {mailbox_predicate(uid="user_id", level="manage")}
-                    RETURNING id, provider, email_address, label, avatar_color,
-                              sync_enabled, sync_status, sync_error, last_synced_at,
-                              initial_sync_done, import_since,
-                              onboarding_done_at, color_slot, created_at,
-                              in_all_inboxes, {_PROGRESS_COLUMNS}"""
-            ),
-            params,
-        )
-        row = result.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Account not found")
-        labels, defaults = await _display_labels(db, owner)
+            result = await db.execute(
+                text(
+                    f"""UPDATE email_accounts
+                        SET {', '.join(set_clauses)}
+                        WHERE id = :id AND {mailbox_predicate(uid="user_id", level="manage")}
+                        RETURNING id, provider, email_address, label, avatar_color,
+                                  sync_enabled, sync_status, sync_error, last_synced_at,
+                                  initial_sync_done, import_since,
+                                  onboarding_done_at, color_slot, created_at,
+                                  in_all_inboxes, {_PROGRESS_COLUMNS}"""
+                ),
+                {**params, "id": account_id, "user_id": owner},
+            )
+            row = result.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Account not found")
+            labels, defaults = await _display_labels(db, owner)
+    except MailboxBusy:
+        _log.info("email.import_range.busy", account_id=account_id)
+        raise HTTPException(
+            status_code=409, detail=REMOVAL_BUSY_DETAIL) from None
 
     model = EmailAccountModel(
         id=str(row.id),
@@ -1117,11 +1281,15 @@ async def update_account(
         in_all_inboxes=bool(row.in_all_inboxes),
         **_progress(row),
     )
-    # Only the sync toggle changes what the sync loop reads. A restart cancels
-    # a sync in flight, so a rename, a colour, the guided setup or "Keep
-    # separate" does not restart it (EM-T8b, EM-T8g-1; before, a rename did).
-    if updates.sync_enabled is None:
+    # Only the sync toggle and a new import range change what the sync loop
+    # reads. A restart cancels a sync in flight, so a rename, a colour, the
+    # guided setup or "Keep separate" does not restart it (EM-T8b, EM-T8g-1;
+    # before, a rename did).
+    # The extend restarted the loop itself, when the sync is on (HIST-2).
+    if updates.sync_enabled is None and (months is None or extended):
         return model
+    if months is not None:
+        _log.info("email.import_range.set", account_id=account_id, months=months)
 
     # Refresh background sync: start/stop loop for this account. It runs AFTER
     # the tenant block, so the update is committed first (EM-T1b-1 item 5).

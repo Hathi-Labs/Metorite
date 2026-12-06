@@ -44,6 +44,22 @@ export interface MachineLimit {
   sign_in?: LimitSignIn[];
 }
 
+/** FLEET-9: the word of the test call of a switch. */
+export type SwitchTest = "passed" | "failed" | "not_run";
+
+/**
+ * FLEET-9b (task 5157, §3.14 rule F7): the newest account switch of a machine.
+ * The server masks `from` and `to`. The page shows them as they come.
+ */
+export interface LastSwitch {
+  at: string | null;
+  from: string | null;
+  to: string;
+  /** `null`: a word that this page does not know. */
+  test: SwitchTest | null;
+  state: "passed" | "failed" | null;
+}
+
 /**
  * One row of the read. The MCAP-1 fields and the MCAP-4 fields are optional:
  * an old server sends none of them.
@@ -79,6 +95,8 @@ export interface AgentMachine {
   room_limit?: RoomLimit | null;
   // LIMIT-1b. Absent: the flag is off. `null`: none to show. An empty list: no limit.
   limits?: MachineLimit[] | null;
+  // FLEET-9. Absent or `null`: no switch to show.
+  last_switch?: LastSwitch | null;
 }
 
 export interface AgentMachines {
@@ -121,6 +139,25 @@ function parseLimits(raw: unknown): MachineLimit[] | null {
     });
   }
   return out;
+}
+
+const SWITCH_TESTS: readonly string[] = ["passed", "failed", "not_run"];
+
+/** FLEET-9. The switch record of one row. A record with no `to` reads `null`. */
+function parseLastSwitch(raw: unknown): LastSwitch | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const to = str(r.to);
+  if (to === null) return null;
+  const at = str(r.at);
+  const test = str(r.test);
+  return {
+    at: at !== null && !Number.isNaN(Date.parse(at)) ? at : null,
+    from: str(r.from),
+    to,
+    test: test !== null && SWITCH_TESTS.includes(test) ? (test as SwitchTest) : null,
+    state: r.state === "passed" || r.state === "failed" ? r.state : null,
+  };
 }
 
 function parseMachine(raw: unknown): AgentMachine | null {
@@ -168,6 +205,7 @@ function parseMachine(raw: unknown): AgentMachine | null {
     room_limit: limit && ROOM_LIMITS.includes(limit) ? (limit as RoomLimit) : null,
     // The key stays distinct: the reread of the hook starts only when it is there.
     ...("limits" in r ? { limits: parseLimits(r.limits) } : {}),
+    last_switch: parseLastSwitch(r.last_switch),
   };
 }
 
@@ -250,6 +288,40 @@ export function sortMachines(machines: readonly AgentMachine[]): AgentMachine[] 
     const label = machineName(a).localeCompare(machineName(b), undefined, { sensitivity: "base" });
     return label !== 0 ? label : a.connection_id.localeCompare(b.connection_id);
   });
+}
+
+/* ── The last switch (FLEET-9b) ──────────────────────────────────────────── */
+
+/** "Last switch at 09:30". Another day names the day too, by `resetClock`. */
+export function switchTimeWords(s: Pick<LastSwitch, "at">, nowMs: number, timeZone?: string): string {
+  const at = resetClock(s.at, nowMs, timeZone);
+  return at === null ? "Last switch, time not reported" : `Last switch at ${at}`;
+}
+
+/** The two account names, as the server masked them. */
+export function switchAccountWords(s: Pick<LastSwitch, "from" | "to">): string {
+  return `From ${s.from ?? "an account not reported"} to ${s.to}`;
+}
+
+/** The words of the test call. */
+export function switchTestWords(test: SwitchTest | null): string {
+  if (test === "passed") return "Test call passed";
+  if (test === "failed") return "Test call failed";
+  if (test === "not_run") return "Test call not run";
+  return "Test result unknown";
+}
+
+/**
+ * The badge of the switch. A failed switch can hold a passed test call, so the
+ * state decides the words. The success tone needs both to pass.
+ */
+export function switchStateBadge(s: Pick<LastSwitch, "state" | "test">): {
+  text: string;
+  tone: "success" | "destructive" | "neutral";
+} {
+  if (s.state === "failed") return { text: "Switch failed", tone: "destructive" };
+  if (s.state === "passed") return { text: "Switch passed", tone: s.test === "passed" ? "success" : "neutral" };
+  return { text: "Switch state unknown", tone: "neutral" };
 }
 
 /* ── The Claude limit (LIMIT-1c) ─────────────────────────────────────────── */
@@ -348,4 +420,91 @@ export function toneAccent(tone: MachineTone): StatusAccent | null {
   if (tone === "critical") return accentForHue("red");
   if (tone === "warning") return accentForHue("amber");
   return null;
+}
+
+/* ── MCAP-2 (task 4398): the hover card of the host chip ─────────────────── */
+
+/**
+ * MCAP-2. The machine record of one session: the record of the same member
+ * with the same label, by THE match (`sessionsOfMachine`, B6). `null` when no
+ * record matches, as for "Machine not named".
+ */
+export function machineOfSession(
+  machines: readonly AgentMachine[] | null | undefined,
+  session: Pick<LensSession, "person" | "host">,
+): AgentMachine | null {
+  return machines?.find((m) => sessionsOfMachine([session], m).length > 0) ?? null;
+}
+
+/** MCAP-2. The words of the limit that binds "room for N". Offline and "not reported" add none. */
+const ROOM_LIMIT_WORDS: Partial<Record<RoomLimit, string>> = {
+  ram: "limited by RAM",
+  cpu: "limited by CPU",
+  disk: "limited by disk",
+  quota: "limited by quota",
+};
+
+/** MCAP-2. "Room for 2 more agents (limited by RAM)", or "Not reported". The server decides N and the limit (MCAP-4). */
+export function roomRowWords(m: Pick<AgentMachine, "room_for" | "room_limit">): string {
+  if (m.room_for === null || m.room_for === undefined) return MACHINE_NOT_REPORTED;
+  const base = `Room for ${m.room_for} more ${m.room_for === 1 ? "agent" : "agents"}`;
+  const limit = m.room_limit ? ROOM_LIMIT_WORDS[m.room_limit] : undefined;
+  return limit ? `${base} (${limit})` : base;
+}
+
+const pct = (v: number): string => `${Math.round(v)}%`;
+const gb = (mb: number): string => `${(mb / 1024).toFixed(1)} GB`;
+
+/** MCAP-2. "34%, peak 71% in 15 min". */
+function cpuWords(m: AgentMachine): string {
+  const now = m.cpu_pct;
+  if (now === null || now === undefined) return MACHINE_NOT_REPORTED;
+  const peak = m.cpu_pct_peak_15m;
+  return peak === null || peak === undefined ? pct(now) : `${pct(now)}, peak ${pct(peak)} in 15 min`;
+}
+
+/** MCAP-2. "9.8 GB of 16.0 GB (61%)". */
+function ramWords(m: AgentMachine): string {
+  const used = ramUsedPct(m);
+  const total = m.mem_total_mb;
+  if (used === null || total === null || total === undefined || m.mem_free_mb === null) return MACHINE_NOT_REPORTED;
+  return `${gb(total - m.mem_free_mb)} of ${gb(total)} (${pct(used)})`;
+}
+
+/** MCAP-2. The quota row: the words of the panel's quota chip, else "Not reported". */
+function quotaWords(state: QuotaState | null): string {
+  return state === null || state === "unknown" ? MACHINE_NOT_REPORTED : quotaChip(state).text;
+}
+
+/** MCAP-2. "1 min ago", or "Offline since 12 min". */
+export function lastReportWords(m: Pick<AgentMachine, "reported_at" | "offline">, nowMs: number): string {
+  const age = reportAgeS(m, nowMs);
+  if (m.offline) return age === null ? "Offline" : `Offline since ${ageWords(age)}`;
+  return age === null ? MACHINE_NOT_REPORTED : `${ageWords(age)} ago`;
+}
+
+/** MCAP-2. One row of the hover card and of the dock's Health line. */
+export interface MachineRow {
+  term: string;
+  value: string;
+}
+
+/** MCAP-2. The terms of the rows, in order. */
+export const MACHINE_ROW_TERMS = ["CPU", "RAM", "Disk busy", "Quota", "Agents", "Last report", "Room"] as const;
+
+/**
+ * MCAP-2 (§3.12.19 MCAP-2 rule 2). The rows of the hover card, in order. A
+ * field that the machine does not send reads "Not reported", never zero.
+ */
+export function machineRows(m: AgentMachine, nowMs: number): MachineRow[] {
+  const disk = m.disk_busy_pct;
+  return [
+    { term: "CPU", value: cpuWords(m) },
+    { term: "RAM", value: ramWords(m) },
+    { term: "Disk busy", value: disk === null || disk === undefined ? MACHINE_NOT_REPORTED : pct(disk) },
+    { term: "Quota", value: quotaWords(m.quota_state) },
+    { term: "Agents", value: m.sessions === null || m.sessions < 0 ? MACHINE_NOT_REPORTED : String(m.sessions) },
+    { term: "Last report", value: lastReportWords(m, nowMs) },
+    { term: "Room", value: roomRowWords(m) },
+  ];
 }

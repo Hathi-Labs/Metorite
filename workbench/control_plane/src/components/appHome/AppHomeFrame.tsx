@@ -22,6 +22,10 @@
  * The frame is a page under the app's `AppTopBar`, so its title is an `<h2>`
  * (`PageHeader`) and each region title is an `<h3>`.
  *
+ * AH-6 (§4.6.9b): the frame draws in the canvas of its app's own page, beside
+ * the app's side navigation (`appHomeView.tsx`). Its title is
+ * "<App> dashboard".
+ *
  * Fence: `appHome.test.tsx`.
  */
 import Link from "next/link";
@@ -36,7 +40,9 @@ import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { StatTile } from "@/components/ui/StatTile";
 
 import {
+  dashboardName,
   HOME_LIMITS,
+  HOME_LIST_ANCHOR,
   NEEDS_CLEAR,
   regionError,
   regionView,
@@ -102,13 +108,13 @@ function Region({
   more,
   children,
 }: {
-  id: string;
+  id: "places" | "needs" | "recent" | "list";
   title: string;
   /** The link to all rows, shown when the region holds more than it draws. */
   more?: { label: string; href: string } | null;
   children: ReactNode;
 }) {
-  const head = `app-home-${id}`;
+  const head = id === "list" ? HOME_LIST_ANCHOR : `app-home-${id}`;
   return (
     <section data-home-region={id} aria-labelledby={head} className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 items-baseline justify-between gap-2">
@@ -129,8 +135,11 @@ function Region({
 // ── Header ──────────────────────────────────────────────────────────────────
 
 export interface HomeHeaderProps {
-  /** The app name. */
-  title: string;
+  /**
+   * The app name. The header says "<app> dashboard" (`dashboardName`, AH-6),
+   * so no app names its Home in its own words.
+   */
+  app: string;
   /** One sentence about the state of the app for this member, from a read. */
   sentence?: string;
   /** True while the sentence's read runs and there is no sentence yet. */
@@ -143,7 +152,7 @@ export interface HomeHeaderProps {
   aside?: ReactNode;
 }
 
-export function HomeHeader({ title, sentence, loading = false, error = null, job, aside }: HomeHeaderProps) {
+export function HomeHeader({ app, sentence, loading = false, error = null, job, aside }: HomeHeaderProps) {
   let subtitle: ReactNode = sentence;
   // Words, not a skeleton bar: `PageHeader` draws the subtitle in a `<p>`,
   // and a bar is a `<div>`, which a `<p>` may not hold.
@@ -152,7 +161,7 @@ export function HomeHeader({ title, sentence, loading = false, error = null, job
   return (
     <div data-home-region="header">
       <PageHeader
-        title={title}
+        title={dashboardName(app)}
         subtitle={subtitle}
         className="mb-0"
         actions={
@@ -292,7 +301,14 @@ function Rows({ rows, name }: { rows: readonly HomeRow[]; name: string }) {
             className="cc-link flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-sm hover:bg-muted/40"
           >
             {r.icon ? <Icon name={r.icon} size={14} className="shrink-0 text-muted-foreground" aria-hidden /> : null}
-            <span className="min-w-0 flex-1 truncate text-foreground">{r.title}</span>
+            {r.sub ? (
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-foreground">{r.title}</span>
+                <span className="truncate text-xs text-muted-foreground">{r.sub}</span>
+              </span>
+            ) : (
+              <span className="min-w-0 flex-1 truncate text-foreground">{r.title}</span>
+            )}
             {r.meta ? <span className="shrink-0 text-xs text-muted-foreground">{r.meta}</span> : null}
           </Link>
         </li>
@@ -309,23 +325,42 @@ function RowRegion({
   all,
   empty,
   tone,
+  door,
 }: {
-  id: "needs" | "recent";
+  id: "needs" | "recent" | "list";
   title: string;
   read: RegionRead<HomeRow>;
   limit: number;
   all: string;
   empty: HomeEmpty;
   tone?: "muted" | "success";
+  /**
+   * A door to the page that owns the full answer, shown in each state in the
+   * place of "See all" (AH-5: "Full reports"). Its page lists more than the
+   * region, so it carries no count.
+   */
+  door?: { label: string; href: string };
 }) {
   const view = regionView(read, limit);
   let body: ReactNode;
   if (view.kind === "loading") body = <SkeletonRows count={3} label={`Loading ${title.toLowerCase()}`} />;
   else if (view.kind === "error") body = <RegionError message={view.message} retry={read.refresh} />;
   else if (view.kind === "empty") body = <RegionEmpty empty={empty} tone={tone} />;
-  else body = <Rows rows={view.shown} name={id} />;
+  else
+    body = (
+      <>
+        <Rows rows={view.shown} name={id} />
+        {read.note ? (
+          <p data-home-note="" role="status" className="flex items-start gap-1.5 text-xs text-muted-foreground">
+            <Icon name="AlertCircle" size={14} className="mt-px shrink-0 text-destructive" aria-hidden />
+            <span className="min-w-0 break-words">{read.note}</span>
+          </p>
+        ) : null}
+      </>
+    );
+  const more = door ?? (view.kind === "ready" && view.more ? { label: "See all", href: all } : null);
   return (
-    <Region id={id} title={title} more={view.kind === "ready" && view.more ? { label: "See all", href: all } : null}>
+    <Region id={id} title={title} more={more}>
       {body}
     </Region>
   );
@@ -335,8 +370,38 @@ export function HomeNeeds({ read, all, empty = NEEDS_CLEAR }: { read: RegionRead
   return <RowRegion id="needs" title="Needs me" read={read} limit={HOME_LIMITS.needs} all={all} empty={empty} tone="success" />;
 }
 
-export function HomeRecent({ read, all, empty }: { read: RegionRead<HomeRow>; all: string; empty: HomeEmpty }) {
-  return <RowRegion id="recent" title="Recent" read={read} limit={HOME_LIMITS.recent} all={all} empty={empty} />;
+export function HomeRecent({
+  read,
+  all,
+  empty,
+  door,
+}: {
+  read: RegionRead<HomeRow>;
+  all: string;
+  empty: HomeEmpty;
+  /** A fixed door in the place of "See all", such as "Full reports" (AH-5). */
+  door?: { label: string; href: string };
+}) {
+  return <RowRegion id="recent" title="Recent" read={read} limit={HOME_LIMITS.recent} all={all} empty={empty} door={door} />;
+}
+
+/**
+ * The props of the optional list under the places (AH-3). An app may draw one
+ * short list there, such as the projects that need attention (§4.6.7). Its
+ * title is the anchor of a number tile that opens it: `app-home-list`.
+ */
+export interface HomeListProps {
+  title: string;
+  read: RegionRead<HomeRow>;
+  /** The most rows it draws. The app passes a larger limit to show every row. */
+  limit: number;
+  all: string;
+  empty: HomeEmpty;
+  tone?: "muted" | "success";
+}
+
+export function HomeList({ title, read, limit, all, empty, tone }: HomeListProps) {
+  return <RowRegion id="list" title={title} read={read} limit={limit} all={all} empty={empty} tone={tone} />;
 }
 
 // ── The frame ───────────────────────────────────────────────────────────────
@@ -345,15 +410,18 @@ export interface AppHomeFrameProps {
   header: HomeHeaderProps;
   numbers: { read: RegionRead<HomeNumber>; empty: HomeEmpty };
   places: { read: RegionRead<HomePlace>; title: string; all: { label: string; href: string }; empty: HomeEmpty };
+  /** An optional short list under the places (AH-3), such as "Need attention". */
+  list?: HomeListProps;
   needs: { read: RegionRead<HomeRow>; all: string; empty?: HomeEmpty };
-  recent: { read: RegionRead<HomeRow>; all: string; empty: HomeEmpty };
+  recent: { read: RegionRead<HomeRow>; all: string; empty: HomeEmpty; door?: { label: string; href: string } };
 }
 
 /**
  * The five regions, in the spec order, in one column. A wide page puts Needs
- * you and Recent side by side, and keeps the order for a screen reader.
+ * you and Recent side by side, and keeps the order for a screen reader. An
+ * app's optional list sits under the places, before Needs me.
  */
-export function AppHomeFrame({ header, numbers, places, needs, recent }: AppHomeFrameProps) {
+export function AppHomeFrame({ header, numbers, places, list, needs, recent }: AppHomeFrameProps) {
   return (
     <div data-app-home="" className="@container flex min-w-0 flex-col gap-5">
       <RegionBoundary what="the header">
@@ -365,6 +433,11 @@ export function AppHomeFrame({ header, numbers, places, needs, recent }: AppHome
       <RegionBoundary what={places.title.toLowerCase()}>
         <HomePlaces {...places} />
       </RegionBoundary>
+      {list ? (
+        <RegionBoundary what={list.title.toLowerCase()}>
+          <HomeList {...list} />
+        </RegionBoundary>
+      ) : null}
       <div className="grid min-w-0 grid-cols-1 gap-5 @4xl:grid-cols-2">
         <RegionBoundary what="what needs you">
           <HomeNeeds {...needs} />

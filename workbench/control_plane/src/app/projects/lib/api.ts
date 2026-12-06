@@ -404,6 +404,13 @@ export interface NodeSummary {
    * subtree, for the Projects Home. Absent on a node summary.
    */
   project_rows?: PortfolioProjectRow[];
+  /**
+   * AH-3 (task 5130): the portfolio summary only. The Projects Home's
+   * figures over ONE set: the tasks of the old totals plus the tasks under a
+   * project row whose parent the member cannot see. So no row shows an
+   * overdue task that these leave out. Absent on an older gateway.
+   */
+  home_totals?: { projects_active: number; overdue: number; due_next_7d: number };
 }
 
 /**
@@ -3625,6 +3632,19 @@ export const agentRunsApi = {
     call<ResumeResult & { run: AgentRun }>(
       `agent-runs/${encodeURIComponent(runId)}/resume`,
       { method: "POST", body: JSON.stringify(resumeBody(idempotencyKey)) },
+    ),
+
+  /**
+   * Task 5284 ("Send to me"). The session member takes an open question that
+   * names nobody. The request has no body: the server reads the person from
+   * the session. 201 on the first send, 200 on a repeat. 409 when the
+   * question is not open or names a person now, 403 for a person outside the
+   * circle with no role owner, admin or manager, and 404 while the flag is off.
+   */
+  takeQuestion: (runId: string, questionId: string) =>
+    call<{ run: AgentRun; activity: AgentActivity; created: boolean }>(
+      `agent-runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/take`,
+      { method: "POST" },
     ),
 
   /**

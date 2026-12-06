@@ -36,6 +36,11 @@ turned its named test red, except where the line says so.
   Write each ``distinct``: ``test_a_distinct_count_under_five_is_not_written``.
 * Drop the set of record hashes: ``test_one_record_from_two_reads_counts_once``
   and ``test_the_figures_merge_over_the_reads_of_one_entity``.
+* Task 4573 (2026-12-05). Hash the whole record and not its ``id``: both
+  rows of ``test_one_id_in_two_forms_counts_once``. Keep the JSON type of
+  the id: ``test_one_id_in_two_json_types_counts_once``. Drop the fail-safe of
+  ``_Entity.sample``: ``test_two_reads_with_no_id_give_no_figure``. Write
+  ``records`` again: ``test_a_source_over_fifty_records_shows_no_count``.
 * Keep a fourth word, or keep a share unrounded:
   ``test_patterns_hold_three_words_at_most_rounded_to_two_places``.
 * Add the shortest value to a field item:
@@ -345,7 +350,7 @@ def test_an_entity_under_the_floor_has_no_figure() -> None:
     records = [{"id": i, "city": c} for i, c in enumerate(["Pune", "Delhi", "Goa", "Agra"])]
     body = _shape(("rows", records))
     entity, fields = _items(body)
-    assert "sample" not in entity and entity["records"] == 4
+    assert "sample" not in entity and "records" not in entity
     assert all(_figures(f) == {} for f in fields.values())
 
 
@@ -391,6 +396,82 @@ def test_one_record_from_two_reads_counts_once(fw) -> None:
     assert _run(fw).outcome == profiler.SAVED
     entities = {e["key"]: e for e in fw.saved[0]["body"]["code"]["entities"]}
     assert entities["invoices"]["sample"] == 6
+
+
+@pytest.mark.parametrize("ids", [3, 6])
+def test_one_id_in_two_forms_counts_once(ids: int) -> None:
+    """Task 4573: read A gives each record as ``{id, name}``, and read B
+    gives the same records as ``{id, name, amount}``. Each id counts once,
+    and the first form wins. 3 ids stay under the floor, so no figure."""
+    names = ["Ana", "Bo", "Cara", "Dev", "Eli", "Fay"]
+    short = [{"id": i, "name": names[i]} for i in range(ids)]
+    long = [{"id": i, "name": names[i], "amount": 10 * i + 1} for i in range(ids)]
+    entity, fields = _items(_shape(("invoices", short), ("invoices", long)))
+    if ids == 3:
+        assert "sample" not in entity
+        assert all(_figures(f) == {} for f in fields.values())
+    else:
+        assert entity["sample"] == 6 and fields["name"]["fill"] == 1.0
+        # A field that only the later form holds reads low: a lower bound.
+        assert fields["amount"]["fill"] == 0.0
+    assert "records" not in entity
+
+
+@pytest.mark.parametrize("ids", [3, 6])
+@pytest.mark.parametrize("other", [str, float], ids=["int_and_text", "int_and_float"])
+def test_one_id_in_two_json_types_counts_once(ids: int, other: Any) -> None:
+    """Task 4573: read A gives the ids as integers, and read B gives the
+    same ids as text or as an integral float. Each id counts once."""
+    names = ["Ana", "Bo", "Cara", "Dev", "Eli", "Fay"]
+    short = [{"id": i, "name": names[i]} for i in range(ids)]
+    long = [{"id": other(i), "name": names[i], "amount": 10 * i + 1} for i in range(ids)]
+    entity, fields = _items(_shape(("invoices", short), ("invoices", long)))
+    if ids == 3:
+        assert "sample" not in entity
+        assert all(_figures(f) == {} for f in fields.values())
+    else:
+        assert entity["sample"] == 6
+
+
+def test_the_id_text_is_canonical() -> None:
+    rid = profiler._record_id
+    assert rid({"id": 7}) == rid({"id": "7"}) == rid({"id": 7.0}) == rid({"id": " 7 "}) == "7"
+    assert rid({"id": 1.5}) == rid({"id": "1.5"}) == "1.5"
+    assert rid({"id": float("nan")}) is None and rid({"id": float("inf")}) is None
+    assert rid({"id": True}) is None and rid({"id": None}) is None and rid({"id": " "}) is None
+    # Only the exact key ``id`` counts.
+    assert rid({"ID": 7}) is None and rid({"Id": 7}) is None and rid({"_id": 7}) is None
+
+
+def test_two_reads_with_no_id_give_no_figure() -> None:
+    """Task 4573: two reads fill one entity, and no record holds an id. The
+    run cannot tell one record in two forms, so it writes no figure."""
+    short = [{"name": n} for n in ["Ana", "Bo", "Cara", "Dev", "Eli", "Fay"]]
+    long = [{"name": n, "city": "Pune"} for n in ["Ana", "Bo", "Cara", "Dev", "Eli", "Fay"]]
+    entity, fields = _items(_shape(("invoices", short), ("invoices", long)))
+    assert "sample" not in entity
+    assert all(_figures(f) == {} for f in fields.values())
+
+
+def test_one_read_with_no_id_keeps_the_whole_record_rule() -> None:
+    """An entity of one read keeps the rule of the whole record."""
+    rows = [{"name": n} for n in ["Ana", "Bo", "Cara", "Dev", "Eli", "Ana"]]
+    entity, _fields = _items(_shape(("invoices", rows)))
+    assert entity["sample"] == 5
+
+
+def test_a_source_over_fifty_records_shows_no_count(fw) -> None:
+    """Task 4573: a source of 120 records gives a list of 50. No item of a
+    new body holds ``records``, so nothing reads as the count of the source."""
+    fw.tools = [_tool("invoices")]
+    fw.answers["invoices"] = _result([{"id": i, "name": f"n{_letters(i)}"}
+                                      for i in range(120)])
+    assert _run(fw).outcome == profiler.SAVED
+    body = fw.saved[0]["body"]
+    [entity] = body["code"]["entities"]
+    assert "records" not in entity and entity["sample"] == 50
+    assert all("records" not in f for f in body["code"]["fields"])
+    assert shape_only(body) is None
 
 
 @pytest.mark.parametrize("case", ["tool_and_keyed", "dash_and_underscore"])
@@ -486,6 +567,7 @@ def _figure_body(target: int, figured: int | None = None,
     i = 0
     while semantic_model.body_bytes(body) <= target:
         key = f"e{_letters(i)}"
+        # An old body: ``records`` keeps the size of each item (task 4573).
         entity: dict[str, Any] = {"key": key, "label": "L" * 80, "records": 3}
         field: dict[str, Any] = {"entity": key, "key": "amount_due", "type": "number",
                                  "label": "F" * 80}

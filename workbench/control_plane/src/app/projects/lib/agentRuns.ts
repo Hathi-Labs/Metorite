@@ -39,6 +39,7 @@ import { attachmentImageUrl } from "./inlineUploads";
 import { previewKind } from "./preview";
 import type { TaskHeldBy } from "./agentHolder";
 import type { RunRole } from "./agentMap";
+import type { HostSource } from "./agentPlace";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -103,7 +104,9 @@ export type AgentActivityType =
   | "action"
   | "response"
   | "elicitation"
-  | "error";
+  | "error"
+  /** Task 5284. A person took a question that named nobody (`content.for`). */
+  | "addressed";
 
 export type AgentSignal = "continue" | "stop" | "select";
 
@@ -207,9 +210,15 @@ export interface AgentRun {
   agent_host?: string | null;
   agent_host_kind?: string | null;
   agent_model?: string | null;
+  /**
+   * Task 3887. `checked` when the run's own connection is a box token of the
+   * organization, `reported` when the agent named the machine, else null. The
+   * one rule of the map read. Display data only: it grants nothing.
+   */
+  host_source?: HostSource | null;
   /** SW-59a. The role that the session declared, or null. Display data only. */
   role?: RunRole | null;
-  /** EA-14a. The display name of the run's member, for "Held by <name>". */
+  /** EA-14a. The display name of the run's member, for the holder line ("for <name>"). */
   member_name?: string | null;
   /**
    * EA-14a. True when an OPEN run has had no activity for longer than the
@@ -226,6 +235,8 @@ export interface AgentRun {
   status: AgentRunStatus;
   /** The derived state (`AGENT_RUN_STATE_SQL`). A closed run reads its status. */
   state?: AgentRunState | null;
+  /** When the run row was made. A queued run has it before `started_at`. */
+  created_at?: string | null;
   started_at?: string | null;
   ended_at?: string | null;
   external_link?: string | null;
@@ -564,13 +575,17 @@ export function isBoxStamp(via?: string | null): boolean {
  * of its host, else the host itself, so `mcp:evil.example:claude-code` reads
  * "evil.example". An empty value reads "Agent". EA-19b: a box stamp
  * `mcp:box:<slug>-<8 hex>` reads "Box <slug>", and `mcp:box:<8 hex>` reads
+ * "Box". BOX-ON-3: a slug that holds `mbt-` and 8 more characters reads
  * "Box". The rule of `agent_oauth.client_label`.
  */
 export function clientName(via?: string | null): string {
   const raw = (via ?? "").trim().toLowerCase();
   if (raw.startsWith(BOX_STAMP_PREFIX)) {
     const tail = raw.slice(BOX_STAMP_PREFIX.length);
+    // BOX-ON-3: a stamp made from a name that held a box token reads "Box".
+    // `mbt_` folds to `mbt-` in a slug. The rule of `agent_oauth._BOX_SLUG_TOKEN`.
     const named = /^(.+)-[0-9a-f]{8}$/.exec(tail);
+    if (/mbt-[a-z0-9-]{8}/.test(named ? named[1] : tail)) return "Box";
     if (named) return `Box ${named[1]}`;
     return !tail || /^[0-9a-f]{8}$/.test(tail) ? "Box" : `Box ${tail}`;
   }
@@ -1525,27 +1540,85 @@ export function releaseBody(clientLabel: string): string {
 }
 
 /**
- * "Held by Priya via Claude Code", the one line of the card. *labels* maps an
- * address to a display name, as the pill does. The run's own `member_name`
- * comes next, then the address.
+ * The time of "since". The clock time for a hold of today, else the day and
+ * the month. *timeZone* is for a test. The page leaves it out, so the member
+ * reads their own clock. A stamp that does not parse gives null.
+ */
+export function sinceText(
+  iso: string | null | undefined,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+): string | null {
+  const at = Date.parse(iso ?? "");
+  if (Number.isNaN(at)) return null;
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
+  if (day.format(at) !== day.format(nowMs)) return day.format(at);
+  return new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone,
+  }).format(at);
+}
+
+/**
+ * SW-5. The ONE holder line of a held task: "Worked by <client> for <member>
+ * since <time>". The task card and the run panel both draw it (task 3913), so
+ * one fact has one wording. *labels* maps an address to a display name, as
+ * the pill does. The gateway's own `member_name` comes next, then the address.
+ * A hold with no start time drops "since". *agentLabel* is the SW-7b session
+ * label, beside the client: "Worked by Claude Code (backend-worker-3) for ...".
+ */
+export function holderLine(
+  held: TaskHeldBy,
+  labels?: ReadonlyMap<string, string>,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+  agentLabel?: string | null,
+): string {
+  const who =
+    labels?.get(held.member.trim().toLowerCase()) || held.member_name?.trim() || held.member;
+  const client = held.client_name?.trim() || clientName(held.client_via);
+  const since = sinceText(held.since, nowMs, timeZone);
+  return `Worked by ${withAgentLabel(client, agentLabel)} for ${who}${since ? ` since ${since}` : ""}`;
+}
+
+/**
+ * The holder line of the run panel: `holderLine` for an open run. "since" is
+ * the run's `started_at`, the same stamp as the card's `held_by.since`
+ * (`held_by_of` reads `COALESCE(started_at, created_at)` of that run).
  */
 export function heldByLine(
   run: Pick<
     AgentRun,
-    "member_email" | "member_name" | "client_via" | "client_name" | "client_host" | "agent_label"
+    | "member_email"
+    | "member_name"
+    | "client_via"
+    | "client_name"
+    | "client_host"
+    | "agent_label"
+    | "started_at"
+    | "created_at"
   >,
   labels?: ReadonlyMap<string, string>,
+  nowMs: number = Date.now(),
+  timeZone?: string,
 ): string {
-  const who =
-    labels?.get(run.member_email.trim().toLowerCase()) ||
-    run.member_name?.trim() ||
-    run.member_email;
-  // SW-7b: "via Claude Code (backend-worker-3)".
-  const client = withAgentLabel(
-    run.client_name?.trim() || clientName(run.client_via),
+  return holderLine(
+    {
+      member: run.member_email,
+      member_name: run.member_name,
+      client_via: run.client_via,
+      client_name: run.client_name,
+      // The card's `held_by.since` is COALESCE(started_at, created_at) of the
+      // same run (`held_by_of`), so a queued run with no start reads the same.
+      since: run.started_at ?? run.created_at ?? null,
+    },
+    labels,
+    nowMs,
+    timeZone,
     run.agent_label,
   );
-  return `Held by ${who} via ${client}`;
 }
 
 /** The word beside the line when the lease ended. */

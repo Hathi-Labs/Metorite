@@ -320,7 +320,8 @@ describe("first sync shows progress (done-when 5)", () => {
 
   it("the page polls while pending, ticks on visibility, and stops on unmount", () => {
     expect(PAGE).toContain("const firstSyncPending = shouldPollFirstSync(accounts);");
-    expect(PAGE).toMatch(/if \(!firstSyncPending\) return;/);
+    // HIST-3 (task 5264): a run of older mail polls the same way.
+    expect(PAGE).toMatch(/if \(!firstSyncPending && !historyPending\) return;/);
     expect(PAGE).toMatch(/firstSyncTick\(\{[\s\S]*?hidden: \(\) => cancelled \|\| document\.hidden/);
     expect(PAGE).toContain("setInterval(tick, FIRST_SYNC_POLL_MS)");
     expect(PAGE).toContain('document.addEventListener("visibilitychange", onVisible)');
@@ -677,7 +678,7 @@ describe("the range step (EM-T6d item 2)", () => {
     expect(src).toContain("onClick={() => p.available && setStep({ provider: p.id, months: storedImportMonths() })}");
     expect(src).toMatch(/if \(step\) \{\s*return \(\s*<ImportRangeStep/);
     expect(src).toMatch(
-      /onContinue=\{\(\) => \{\s*rememberImportMonths\(step\.months\);\s*onConnect\(step\.provider, step\.months\);\s*\}\}/,
+      /onContinue=\{\(\) => \{\s*rememberImportMonths\(step\.months\);\s*if \(step\.provider === "imap"\) setImapMonths\(step\.months\);\s*else onConnect\(step\.provider, step\.months\);\s*\}\}/,
     );
     expect(src).toMatch(/onBack=\{\(\) => \{\s*backFrom\.current = step\.provider;\s*setStep\(null\);\s*\}\}/);
     // The list click no longer starts the sign-in itself.
@@ -916,8 +917,8 @@ describe("the handlers of the range step (fix round 1, P3)", () => {
 
   it("Continue calls onContinue, and Back calls onBack", () => {
     const blocks = buttonBlocks();
-    const cont = blocks.filter((b) => b.includes("IMPORT_RANGE_COPY.continueTo(provider)"));
-    const back = blocks.filter((b) => b.includes("IMPORT_RANGE_COPY.back"));
+    const cont = blocks.filter((b) => b.includes("{copy.next}"));
+    const back = blocks.filter((b) => b.includes("{copy.back}"));
     expect(cont).toHaveLength(1);
     expect(back).toHaveLength(1);
     expect(cont[0]).toMatch(/\bonClick=\{onContinue\}/);

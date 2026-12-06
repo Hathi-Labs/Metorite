@@ -156,7 +156,8 @@ export function formatAmount(agg: AggData, j: number, x: number): string {
 // --- the Chart ---------------------------------------------------------------
 
 export type ChartResult =
-  | { ok: true; spec: Record<string, unknown>; note: string | null }
+  /** `drawn` (STU-LY-7c-2): the group of each mark, in the order of the spec list. `null` is the "Other" mark. */
+  | { ok: true; spec: Record<string, unknown>; note: string | null; drawn?: (AggGroup | null)[] }
   | { ok: false; reason: string };
 
 const fail = (reason: string): ChartResult => ({ ok: false, reason });
@@ -241,7 +242,8 @@ export function chartFromAggregate(kind: string, agg: AggData | null, opts: Char
   const col = (j: number) => groups.map((g) => tidy(val(agg, g, j)));
   const many = agg.measures.length;
   const head: Record<string, unknown> = { type: k, title: opts.title, subtitle: opts.subtitle };
-  const done = (spec: Record<string, unknown>): ChartResult => ({ ok: true, spec: { ...head, ...spec }, note });
+  const done = (spec: Record<string, unknown>, drawn: AggGroup[] = groups): ChartResult =>
+    ({ ok: true, spec: { ...head, ...spec }, note, drawn: drawn.map((g) => (isOther(g) ? null : g)) });
   const series = (max: number) => agg.measures.slice(0, max).map((m, j) => ({ name: m.label, values: col(j) }));
   const unit = many === 1 ? unitOf(agg, 0) : undefined;
 
@@ -288,7 +290,7 @@ export function chartFromAggregate(kind: string, agg: AggData | null, opts: Char
     case "calendar": {
       const days = groups.filter((g) => DAY.test(String(g.key)));
       if (days.length === 0) return fail("A calendar chart needs a date field grouped by day.");
-      return done({ days: days.map((g) => [String(g.key), Math.max(0, tidy(val(agg, g, 0)))]) });
+      return done({ days: days.map((g) => [String(g.key), Math.max(0, tidy(val(agg, g, 0)))]) }, days);
     }
     case "gantt": {
       const dated = groups.filter((g) => DAY.test(String(g.key)) || MONTH.test(String(g.key)));
@@ -301,7 +303,7 @@ export function chartFromAggregate(kind: string, agg: AggData | null, opts: Char
           const end = DAY.test(key) ? key : lastDay(key);
           return { label: keyLabel(key), start, end, progress: Math.round((Math.abs(val(agg, g, 0)) / top) * 100) };
         }),
-      });
+      }, dated);
     }
   }
 }

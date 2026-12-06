@@ -566,9 +566,11 @@ def test_the_four_admin_acts_are_class_x_and_closed() -> None:
         assert not (row.tool or row.also or row.planned or row.op), pair
         assert not (row.sandbox or row.sandbox_write), pair
         assert "an admin does it in CRM settings" in row.reason, pair
-    # The four acts add no debt: task 3959 brought the CRM to 0. The 9 are the
-    # form requests of CRM-M10 S9 (task 4942), and task 4943 pays them.
-    assert cp.DEBT_CEILING["crm"] == 9
+    # The four acts add no debt: task 3959 brought the CRM to 0. The 12 are the
+    # form requests of CRM-M10 S9 (task 4942) and the three Embed tab requests of
+    # CRM-M10 S6 (task 4939). Task 4943 pays them. S10a (task 4943) paid the
+    # four reads (12 to 8). The 8 are the writes of the forms, for S10b.
+    assert cp.DEBT_CEILING["crm"] == 8
 
 
 def test_the_instructions_give_the_way_to_crm_settings() -> None:

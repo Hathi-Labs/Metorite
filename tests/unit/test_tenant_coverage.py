@@ -560,6 +560,22 @@ def test_the_crm_forms_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_crm_consents_table_is_tenant_scoped() -> None:
+    """CRM-FORMS S4 (task 1439, ``crm_conversational.md`` S4 build notes,
+    migration 622). A consent row holds what an outside person agreed to,
+    and their address. It may never be exempt, and the committed policy
+    phase must carry it (R5). Mutation: remove the table from
+    ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "crm_consents" in gen.discover_tables()
+    assert "crm_consents" not in gen.EXEMPT
+    assert "crm_consents" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE crm_consents FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_api_org_templates_table_is_tenant_scoped() -> None:
     """API-8a S3b (``api_connections.md`` §2.14, OT1, migration 591).
     ``api_org_templates`` holds the API templates that one org approved. It
@@ -934,7 +950,8 @@ def test_the_package_field_value_table_is_tenant_scoped() -> None:
               "studio_record_changes", "studio_batches", "studio_batch_items",
               "studio_saved_views", "studio_object_counters", "integration_attention",
               "studio_mcp_tool_approvals", "member_action",
-              "studio_record_files", "studio_code_lists", "studio_codes"],
+              "studio_record_files", "studio_org_account_approvals",
+              "studio_code_lists", "studio_codes", "studio_code_favourites"],
 )
 def test_the_studio_object_tables_are_tenant_scoped(table: str) -> None:
     """WS-STU C1 (``ai_studio.md`` §3.1). An object, its fields, its records,
@@ -1261,3 +1278,19 @@ async def test_app_role_cannot_bypass_rls() -> None:
     assert row is not None
     assert not row[0], "the app connects as a SUPERUSER — RLS does not apply to it"
     assert not row[1], "the app role has BYPASSRLS — RLS does not apply to it"
+
+
+@pytest.mark.parametrize("table", ["mail_suppressions", "mail_optout_links"])
+def test_the_mail_suppression_tables_are_tenant_scoped(table: str) -> None:
+    """CRM-FORMS S13a (task 5348, ``crm_conversational.md`` S13 build notes,
+    migration 633). The suppression list and the opt-out links hold the
+    address hashes of one organization, and a public door writes them. Neither
+    may be exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies

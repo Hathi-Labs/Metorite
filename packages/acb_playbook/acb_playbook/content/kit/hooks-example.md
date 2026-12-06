@@ -1,6 +1,6 @@
 ---
 slug: kit/hooks-example
-version: 4
+version: 5
 title: Kit: hook examples
 summary: Small hooks that keep a session on its task.
 audience: agent
@@ -30,12 +30,38 @@ Block the end of the turn once when the session holds a task and has no result. 
 
 Show each sub-agent under its session on the Agents map. Your tool runs a hook when a sub-agent starts and when it stops. In Claude Code these are the events `SubagentStart` and `SubagentStop`.
 
-1. Read the hook input. It holds the id and the type of the sub-agent, and the path of the session transcript.
-2. Find the newest run in the transcript that the session claimed or started, and did not finish or release.
-3. Call `report_subagent` with that run id, the id of the sub-agent, its type as the label, and `start` or `stop`.
-4. Run the hook in the background, with a short time limit. Exit with success on each path, also when the call fails.
+In Claude Code, use a hook of type `mcp_tool`. It calls `report_subagent` over the connection of the session. So it works with an OAuth sign-in and with a box token, and it needs no script and no token.
 
-The hook needs the connection of the session. A box token gives it through the header helper. A session that signs in with OAuth gives the hook no credential, so the hook passes with no report.
+```json
+{
+  "hooks": {
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "metorite",
+            "tool": "report_subagent",
+            "input": {
+              "agent_id": "${agent_id}",
+              "agent_type": "${agent_type}",
+              "event": "start"
+            },
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Add the same block for `SubagentStop`, with the event `stop`. The Claude Code kit ships both in `.claude/settings.json.example`.
+
+With no run id, Metorite uses the newest open run of this session. So the session claims its task before it starts a sub-agent.
+
+A client with no sub-agent events has no hook. There the coordinator calls `report_subagent` itself, with `start` before the sub-agent and `stop` after it.
 
 ## When an external job changes state
 

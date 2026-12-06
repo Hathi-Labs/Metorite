@@ -467,6 +467,10 @@ class Registry:
     #: IN-8e: the sealed credential of the row, as ``store.lock_row`` reads
     #: it. A ``customer`` client lives here.
     stored: Any = None
+    #: INT-WALK-2: the ``provider_meta`` keys that the consent removed.
+    removed_keys: list[str] = field(default_factory=list)
+    #: INT-WALK-2: the ``provider_meta`` keys that the consent merged in.
+    merged_meta: list[dict[str, Any]] = field(default_factory=list)
 
 
 def fake_registry(monkeypatch: Any, org: str, *, name: str = "notion",
@@ -521,7 +525,16 @@ def fake_registry(monkeypatch: Any, org: str, *, name: str = "notion",
     monkeypatch.setattr(routes.mcp_registry, "list_servers", _list)
     monkeypatch.setattr(routes, "tenant_session", _session)
     monkeypatch.setattr(routes.store, "attach_oauth_credential", _attach)
+    async def _remove_keys(db: Any, o: str, connection_id: str, keys: Any) -> None:
+        reg.removed_keys.extend(keys)
+
+    async def _merge_meta(db: Any, o: str, provider: str, owning_app: str,
+                          extra: dict[str, Any], **_: Any) -> None:
+        reg.merged_meta.append(dict(extra))
+
     monkeypatch.setattr(routes.store, "lock_row", _lock_row)
+    monkeypatch.setattr(routes.store, "remove_meta_keys", _remove_keys)
+    monkeypatch.setattr(routes.store, "merge_meta_by_key", _merge_meta)
     return reg
 
 

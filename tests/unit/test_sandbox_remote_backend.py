@@ -2050,6 +2050,29 @@ async def test_the_stderr_of_a_compute_run_holds_no_address_path_or_key(
     assert got.stdout == b"result 42\n", "the stdout of the member's code stays as it is"
 
 
+async def test_a_cut_stderr_of_collect_keeps_no_part_of_the_token_at_its_edge(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 5376. The cap cuts the stderr inside a key. The kept prefix is too
+    short for its shape, so ``collect`` drops the token-like run at the cut
+    before its scrub. A fail before the fix: the prefix reached the model."""
+    head = b"ValueError: bad row\nkey ghp_AbCdEfGh"  # the shape needs 20 after "ghp_"
+    stderr = head + b"IjKlMnOpQrStUvWxYz01\n"
+
+    async def fake_exec(*args: Any, **kw: Any) -> _StreamProc:
+        return _StreamProc(b"result 42\n", stderr)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    cli = sb.DockerCLI()
+    cli._binary = lambda: "/usr/bin/docker"  # type: ignore[method-assign]
+    got = await cli.collect(["exec", "c", "python", "main.py"], timeout=5, cap=len(head))
+    err = got.stderr.decode("utf-8")
+    assert got.truncated
+    assert "ghp_" not in err and "AbCdEfGh" not in err, err
+    assert err == "ValueError: bad row\nkey "
+    assert got.stdout == b"result 42\n", "the stdout of collect stays raw"
+
+
 def test_the_scrub_takes_a_whole_host_path_on_any_backend(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:

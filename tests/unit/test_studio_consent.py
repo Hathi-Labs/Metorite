@@ -401,7 +401,7 @@ def test_every_field_of_the_manifest_schema_has_a_consent_part() -> None:
 #: in NO_REACH, and a review of that reason.
 _NONE_FIELDS = {
     "Manifest.studio", "Manifest.name", "Manifest.purpose", "Manifest.pages", "Manifest.nav",
-    "ObjectDef.label", "ObjectDef.append_only", "ObjectDef.writer",
+    "ObjectDef.label", "ObjectDef.append_only", "ObjectDef.writer", "ObjectDef.notes_of",
     "FieldDef.label", "FieldDef.required", "FieldDef.options", "FieldDef.min", "FieldDef.max",
     "FieldDef.units", "FieldDef.normal", "FieldDef.critical", "FieldDef.conversions", "FieldDef.system",
     "FieldDef.format", "FieldDef.prefix", "FieldDef.pad", "FieldDef.reset",
@@ -409,6 +409,7 @@ _NONE_FIELDS = {
     "ViewDef.id", "ViewDef.block", "ViewDef.title", "ViewDef.fields", "ViewDef.group_by",
     "ViewDef.card", "ViewDef.start", "ViewDef.end", "ViewDef.columns", "ViewDef.sort",
     "ViewDef.text", "ViewDef.icon", "ViewDef.target", "ViewDef.emphasis", "ViewDef.cover",
+    "ViewDef.screen",
     "Card.title", "Card.meta",
     "ViewDef.inputs", "ViewDef.lines", "FormInputDef.key", "FormInputDef.type",
     "FormInputDef.label", "FormInputDef.required", "FormInputDef.options", "FormInputDef.to",
@@ -416,6 +417,7 @@ _NONE_FIELDS = {
     "LinesDef.fields", "LinesDef.max",
     "ViewDef.steps", "StepDef.title", "StepDef.fields",
     "RowActionDef.label", "RowActionDef.args", "RowActionDef.confirm", "RowActionDef.fixed",
+    "RowActionDef.subject", "RowActionDef.confirm_text",
     "PageDef.id", "PageDef.title", "PageDef.cols", "PageDef.tabs", "PageDef.cells",
     "PageDef.side", "PageDef.layout", "PageDef.regions", "PageDef.header", "PageDef.sections",
     "HeaderDef.text", "HeaderDef.count", "HeaderCount.object", "HeaderCount.label",

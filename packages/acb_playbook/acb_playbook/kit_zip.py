@@ -33,6 +33,7 @@ _STAMP = (1980, 1, 1, 0, 0, 0)
 
 #: ``{client: {zip path: file name in packs/<client>/}}``. README.md never ships as is.
 PACK_PATHS: dict[str, dict[str, str]] = {
+    "claude": {".claude/settings.json.example": "settings.json.example"},
     "codex": {".codex/config.toml.example": "config.toml.example"},
     "copilot": {
         ".github/copilot-instructions.md": "copilot-instructions.md",
@@ -177,7 +178,11 @@ def build_files(client: str, mcp_url: str, org: str | None = None) -> dict[str, 
 
 def build_kit_zip(client: str, mcp_url: str, org: str | None = None) -> bytes:
     """The zip of one client. Deterministic: fixed times, sorted entries."""
-    files = build_files(client, mcp_url, org)
+    return _zip(build_files(client, mcp_url, org))
+
+
+def _zip(files: dict[str, bytes]) -> bytes:
+    """The zip of *files*. Deterministic: fixed times, sorted entries."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(files):
@@ -187,3 +192,155 @@ def build_kit_zip(client: str, mcp_url: str, org: str | None = None) -> bytes:
             info.external_attr = 0o644 << 16
             zf.writestr(info, files[path])
     return buf.getvalue()
+
+
+# ── The outside kit of a Studio app (ONE-6, ``ai_studio.md`` §6.5) ────────────
+#
+# A coding agent outside Metorite builds a Studio app in a folder. The kit gives
+# it the rules (``AGENTS.md``, from the playbook topic ``studio-app``), a
+# ``CLAUDE.md`` and a ``GEMINI.md`` that point to them, a JSON Schema for each
+# file of the folder, the types of ``window.cc`` and of the UI kit, and a mock
+# door with sample rows. It holds no token, no MCP address and no org data.
+
+#: The files that ``workbench/control_plane/scripts/build-studio-kit.mjs`` makes
+#: from the source of the app (types, mock door), and the sample rows of the mock.
+STUDIO_KIT_DIR = Path(__file__).resolve().parent / "studio_kit"
+#: The topic that is the ``AGENTS.md`` of the kit. ``read_playbook`` serves it too.
+STUDIO_APP_TOPIC = "studio-app"
+#: ``{kit path: the folder path that it checks}``. The order of ``ai_studio.md`` §6.5.
+STUDIO_SCHEMAS = {
+    "schemas/app.schema.json": "app.json",
+    "schemas/data.schema.json": "data/<object>.json",
+    "schemas/page.schema.json": "pages/<name>.page.json",
+    "schemas/workflow.schema.json": "workflows/<name>.json",
+}
+#: The keys of the manifest that live in their own files, so ``app.json`` holds none.
+#: ``skill`` lives in ``skill/SKILL.md``.
+APP_ELSEWHERE = ("objects", "pages", "workflows", "skill")
+#: The keys of the manifest that a data file holds beside its object.
+DATA_EXTRA = ("views", "actions")
+_DIALECT = "https://json-schema.org/draft/2020-12/schema"
+_REF = re.compile(r'"#/\$defs/([A-Za-z0-9_]+)"')
+
+_STUDIO_GEMINI = (
+    "# Rules for Antigravity and Gemini\n\n"
+    "Read `AGENTS.md` in this folder. It holds every rule of this Studio app folder.\n"
+    "This file holds no copy of the rules.\n"
+)
+
+_STUDIO_TSCONFIG = {
+    "compilerOptions": {
+        "strict": True, "noEmit": True, "jsx": "react-jsx", "module": "esnext",
+        "moduleResolution": "bundler", "target": "es2022", "lib": ["dom", "es2022"], "resolveJsonModule": True,
+        "paths": {"@cc/ui/blocks": ["./types/ui-kit.d.ts"]},
+    },
+    "include": ["types/*.d.ts", "pages/*.tsx", "mock/*.ts"],
+}
+
+
+#: The packages that ``tsconfig.json`` needs to check a screen: TypeScript and the types of React.
+#: The versions follow ``workbench/control_plane/package.json``. Studio does not take this file.
+_STUDIO_PACKAGE = {
+    "private": True,
+    "scripts": {"check": "tsc -p ."},
+    "devDependencies": {"@types/react": "^19", "typescript": "^5"},
+}
+
+
+def live_manifest_schema() -> dict:
+    """The live manifest schema: the body that ``studio_describe`` serves for the part ``manifest``."""
+    from acb_common.studio_manifest import Manifest
+
+    return Manifest.model_json_schema()
+
+
+def _with_defs(root: dict, defs: dict) -> dict:
+    """*root* with each ``$defs`` entry that it reaches, in name order."""
+    need: set[str] = set()
+    todo = [root]
+    while todo:
+        for name in _REF.findall(json.dumps(todo.pop())):
+            if name not in need:
+                need.add(name)
+                todo.append(defs[name])
+    return {**root, **({"$defs": {k: defs[k] for k in sorted(need)}} if need else {})}
+
+
+def studio_file_schemas(live: dict | None = None) -> dict[str, dict]:
+    """``{kit path: schema}`` for each JSON file of the folder, cut from the live schema.
+
+    No part is written by hand. ``app.json`` is the root without :data:`APP_ELSEWHERE`.
+    A data file is ``ObjectDef`` with :data:`DATA_EXTRA` of the root. A page file is
+    ``PageDef``, and a workflow file is ``WorkflowDef``.
+    """
+    src = json.loads(json.dumps(live if live is not None else live_manifest_schema()))
+    defs = src.pop("$defs", {})
+    root_props = src.get("properties", {})
+    app = {**src, "properties": {k: v for k, v in root_props.items() if k not in APP_ELSEWHERE}}
+    app["required"] = [k for k in src.get("required", []) if k not in APP_ELSEWHERE]
+    obj = defs["ObjectDef"]
+    data = {**obj, "properties": {**obj.get("properties", {}), **{k: root_props[k] for k in DATA_EXTRA}}}
+    parts = {
+        "schemas/app.schema.json": app,
+        "schemas/data.schema.json": data,
+        "schemas/page.schema.json": defs["PageDef"],
+        "schemas/workflow.schema.json": defs["WorkflowDef"],
+    }
+    out: dict[str, dict] = {}
+    for path, part in parts.items():
+        note = f"The file {STUDIO_SCHEMAS[path]} of a Studio app. Cut from the live manifest schema of studio_describe."
+        out[path] = {"$schema": _DIALECT, "$comment": note, **_with_defs(part, defs)}
+    return out
+
+
+def studio_kit_version() -> int:
+    """The version of the Studio app kit: the version of the topic ``studio-app``."""
+    return parse_topic(_text(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md")).version
+
+
+def _studio_readme(version: int) -> str:
+    lines = [
+        f"{_brand.product_name()} Studio app kit, version {version}.",
+        "Unzip the files into an empty folder. The folder is one Studio app.",
+        "Your coding agent reads AGENTS.md. CLAUDE.md and GEMINI.md point to it.",
+        "The schemas folder checks each JSON file. The types folder holds the types of window.cc and of the UI kit.",
+        "Run npm install, then npm run check. tsconfig.json checks your screens against the types.",
+        "mock/door.ts and samples/ serve a local preview and the tests. Studio does not take package.json.",
+        "The kit holds no token. Studio makes the sample rows of the real app.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def studio_readme_name() -> str:
+    """The file name of the README: ``METORITE_STUDIO_KIT.md`` for Metorite."""
+    return f"{_brand.product_name().upper()}_STUDIO_KIT.md"
+
+
+def build_studio_files(live: dict | None = None) -> dict[str, bytes]:
+    """``{path: bytes}`` of the Studio app kit, with ``SHA256SUMS`` included.
+
+    *live* replaces the live manifest schema, for a test only.
+    """
+    text: dict[str, str] = {
+        "AGENTS.md": _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md"),
+        "CLAUDE.md": "@AGENTS.md\n",
+        "GEMINI.md": _STUDIO_GEMINI,
+        "tsconfig.json": json.dumps(_STUDIO_TSCONFIG, indent=2) + "\n",
+        "package.json": json.dumps(_STUDIO_PACKAGE, indent=2) + "\n",
+    }
+    for path, schema in studio_file_schemas(live).items():
+        text[path] = json.dumps(schema, indent=2, sort_keys=True) + "\n"
+    for path in sorted(p for p in STUDIO_KIT_DIR.rglob("*") if p.is_file() and p.suffix in {".ts", ".json"}):
+        text[path.relative_to(STUDIO_KIT_DIR).as_posix()] = _text(path)
+    version = studio_kit_version()
+    text[studio_readme_name()] = _studio_readme(version)
+    # Only the prose takes the words of the brand. A schema or a type file stays as it is made.
+    files = {p: (_branded(t) if p.endswith(".md") else t).encode("utf-8") for p, t in text.items()}
+    sums = "".join(f"{hashlib.sha256(files[p]).hexdigest()}  {p}\n" for p in sorted(files))
+    files["SHA256SUMS"] = sums.encode("utf-8")
+    return files
+
+
+def build_studio_kit_zip(live: dict | None = None) -> bytes:
+    """The zip of the Studio app kit. Deterministic: fixed times, sorted entries."""
+    return _zip(build_studio_files(live))

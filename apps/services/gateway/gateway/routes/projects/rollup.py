@@ -145,7 +145,7 @@ def _wire(value: Any) -> Any:
 
 
 async def _waits(db: Any, vis: Any, root_id: str) -> dict[str, Any]:
-    from gateway.routes.projects.agent_runs import _OPEN_ELICITATIONS_SQL, ASK_FOR_KEY
+    from gateway.routes.projects.agent_runs import _OPEN_ELICITATIONS_SQL
 
     runs = (await db.execute(
         text(_waits_sql(vis)), {"root": root_id, **vis.params},
@@ -157,7 +157,9 @@ async def _waits(db: Any, vis: Any, root_id: str) -> dict[str, Any]:
         for q in (await db.execute(
             # AP-16: `asked` is the person that the open question names. The
             # newest open question is the one that `asked_you_sql` reads.
-            text(f"SELECT q.run_id, q.created_at, q.content ->> '{ASK_FOR_KEY}' AS asked"
+            # Task 5284: `addressee` is the one text (`filters.addressee_sql`),
+            # so a person who took the question counts.
+            text("SELECT q.run_id, q.created_at, q.addressee AS asked"
                  f" FROM ({_OPEN_ELICITATIONS_SQL}) q"),
             {"ids": [str(r.run_id) for r in runs]},
         )).fetchall()

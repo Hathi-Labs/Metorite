@@ -33,7 +33,6 @@ without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 from __future__ import annotations
 
 import json
-import os
 import re
 import uuid
 from types import SimpleNamespace
@@ -418,7 +417,10 @@ def test_the_tools_are_annotated_as_closed_world_writes() -> None:
 
 # ── R8 — the batch through the REAL tag route, on asyncpg ───────────────────
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("create_vocab")
+_projects_clone = module_clone("create_vocab")
 _r8 = pytest.mark.skipif(
     not _TENANT_URL, reason="TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres."
 )
@@ -441,11 +443,8 @@ def _ladder():
     pytest.importorskip("asyncpg")
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     eng.dispose()
 
 

@@ -23,6 +23,7 @@ from acb_common.studio_manifest import (
     NAV_ICONS,
     PRESET_REGIONS,
     REGION_NAMES,
+    RESERVED_BLOCKS,
     SOURCE_NOT_A_READ,
     Manifest,
     ManifestError,
@@ -142,11 +143,51 @@ def test_unknown_block():
     one(d, "$.views[0].block", contains="carousel")
 
 
-def test_code_block_is_reserved_for_l1():
+@pytest.mark.parametrize("block", ["custom", "customUi"])
+def test_custom_blocks_stay_reserved_for_l1(block):
+    """L1b D1 lifts only `code`. `custom` and `customUi` stay refused."""
     d = copy.deepcopy(EXAMPLE)
-    d["views"][0]["block"] = "code"
+    d["views"][0]["block"] = block
     e = one(d, "$.views[0].block", contains="L1")
     assert "v1 does not accept it" in e.message
+
+
+def _code_view(**extra) -> dict:
+    d = copy.deepcopy(EXAMPLE)
+    d["views"].append({"id": "kiosk", "block": "code", "screen": "kiosk-1", **extra})
+    return d
+
+
+def test_a_code_view_with_a_screen_passes():
+    """L1b D1: `code` is a block, and its `screen` names the folder of the files."""
+    assert "code" in BLOCKS and "code" not in RESERVED_BLOCKS
+    assert validate_manifest(_code_view(), catalog=CATALOG) == []
+
+
+def test_a_code_view_with_no_screen_is_refused():
+    d = _code_view()
+    del d["views"][-1]["screen"]
+    one(d, "$.views[3].screen", catalog=CATALOG, contains="screen")
+
+
+@pytest.mark.parametrize("bad", ["Kiosk", "1kiosk", "a/b", "k" * 49, ""])
+def test_a_screen_name_outside_the_grammar_is_refused(bad):
+    errs = validate_manifest(_code_view(screen=bad), catalog=CATALOG)
+    assert [e.path for e in errs] == ["$.views[3].screen"], errs
+
+
+def test_a_screen_on_a_table_view_is_refused():
+    """L1b D1: `_check_view` refuses `screen` on each other block."""
+    d = copy.deepcopy(EXAMPLE)
+    d["views"][0]["screen"] = "kiosk"
+    one(d, "$.views[0].screen", catalog=CATALOG, contains="code view")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("source", {"object": "visit"}), ("object", "visit"), ("fields", ["status"]),
+])
+def test_a_code_view_takes_no_source_object_or_fields(key, value):
+    one(_code_view(**{key: value}), f"$.views[3].{key}", catalog=CATALOG, contains="code view")
 
 
 @pytest.mark.parametrize(
@@ -2717,6 +2758,47 @@ def test_a_row_action_never_sends_a_tenant_a_member_or_the_form_key() -> None:
             contains="from the session")
         one(_ledger({**_REVERSAL, "args": {**_REVERSAL["args"], name: "row.id"}}),
             "$.views[0].row_actions[0].args", contains="from the session")
+
+
+
+# --- OPM-1e-4: the words of the question of a row action ----------------------
+
+_WORDED = {**_REVERSAL, "subject": "row.posting_id",
+           "confirm_text": "This reverses the whole posting, each of its lines, not only this row."}
+
+
+def test_a_row_action_takes_a_subject_field_and_a_question_text() -> None:
+    assert validate_manifest(_ledger(_WORDED)) == []
+    assert validate_manifest(_ledger({**_WORDED, "subject": "row.id"})) == []
+    # A known read that asks may carry a text too.
+    fetch = {"action": "fetch", "label": "Fetch", "args": {"id": "row.id"}, "confirm": True,
+             "confirm_text": "This fetches the deal again."}
+    assert validate_manifest(_ledger(fetch), catalog={"logic:ops_post_stock": "B",
+                                                      "integration:zoho.deal": "A"}) == []
+
+
+def test_the_subject_is_row_dot_a_field_of_the_object() -> None:
+    """Mutation M8: drop the field check of ``subject`` -> the unknown field passes, red."""
+    one(_ledger({**_WORDED, "subject": "row.nope"}), "$.views[0].row_actions[0].subject",
+        contains="not a field of object `entry`")
+    for bad in ("posting_id", "row.", "row.Posting", "row.a.b"):
+        one(_ledger({**_WORDED, "subject": bad}), "$.views[0].row_actions[0].subject",
+            contains="row.<field>")
+
+
+def test_the_question_text_is_one_short_line_on_a_button_that_asks() -> None:
+    """Mutation M9: drop the ``isprintable`` check -> the line break passes, red."""
+    one(_ledger({**_WORDED, "confirm_text": "x" * 161}), "$.views[0].row_actions[0].confirm_text")
+    one(_ledger({**_WORDED, "confirm_text": " "}), "$.views[0].row_actions[0].confirm_text")
+    one(_ledger({**_WORDED, "confirm_text": "Two\nlines."}),
+        "$.views[0].row_actions[0].confirm_text", contains="one line of plain text")
+    read = {"action": "fetch", "label": "Fetch", "args": {"id": "row.id"},
+            "confirm_text": "This fetches the deal again."}
+    one(_ledger(read), "$.views[0].row_actions[0].confirm_text", contains="asks first",
+        catalog={"logic:ops_post_stock": "B", "integration:zoho.deal": "A"})
+    for e in validate_manifest(_ledger({**_WORDED, "subject": "row.nope",
+                                        "confirm_text": "a\tb"})):
+        assert words(e.message) <= 25, e.message
 
 
 # --- STU-LY-5a: the steps of a form view -------------------------------------

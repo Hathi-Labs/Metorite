@@ -531,11 +531,14 @@ class ZohoSource:
         *,
         params: Mapping[str, str],
         scopes: Sequence[str],
+        read_granted_scopes: bool = False,
     ) -> SourceCredential:
         """Finish the consent from the query of Zoho's redirect.
 
         Zoho sends ``code``, ``accounts-server`` and ``location``, or ``error``
         when the admin refused. The caller has checked ``state`` already.
+        *read_granted_scopes* (FLOW-1) goes to ``auth.exchange_code``. Only
+        the API connect turns it on, so the CRM keeps its asked scopes.
         """
         if params.get("error"):
             refused = auth.safe_code(params.get("error"))
@@ -552,6 +555,7 @@ class ZohoSource:
             location=params.get("location") or None,
             transport=self._transport,
             clock=self._clock,
+            read_granted_scopes=read_granted_scopes,
         )
         self._dead = None
         return self._credential

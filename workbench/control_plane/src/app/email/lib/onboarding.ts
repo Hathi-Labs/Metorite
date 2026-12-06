@@ -109,7 +109,7 @@ export function importPanelShows(account: StageFields & Pick<EmailAccount, "impo
  *  `connect.ts` needs `initialSyncDone` false, and a Resync keeps it true, so
  *  until then a `resyncing` row does not refresh. The fence is
  *  `email-sync-banner-polls` in `onboarding.test.ts`. */
-export type SyncBannerPhase = "starting" | "counting" | "importing" | "resyncing";
+export type SyncBannerPhase = "starting" | "counting" | "importing" | "resyncing" | "history";
 
 /** The words of each phase. Each one says that the sync still runs. */
 export const SYNC_BANNER_LINES: Record<SyncBannerPhase, string> = {
@@ -117,6 +117,9 @@ export const SYNC_BANNER_LINES: Record<SyncBannerPhase, string> = {
   counting: "Counting mail to import",
   importing: "Importing mail",
   resyncing: "Resyncing mail",
+  // HIST-3 (task 5264, §14.4.5b): the run of older mail after an extend.
+  // The row holds Stop.
+  history: "Importing older mail",
 };
 
 /** The phase that EM-S6 adds: the mailbox waits for the member to choose a
@@ -161,6 +164,9 @@ function bannerPhase(account: BannerFields): SyncBannerPhase | null {
   const phase = account.importPhase;
   if (phase === AWAITING_RANGE_PHASE) return null;
   if (phase === "resyncing") return "resyncing";
+  // HIST-2 runs the history phase after the first import, so
+  // `initialSyncDone` is true. Only an extend writes the phase.
+  if (phase === "history") return "history";
   if (account.initialSyncDone !== false) return null;
   // D-EM-58: a banner always shows while a sync runs, so the seconds before
   // the scheduler writes the first phase draw a row too.
@@ -179,6 +185,8 @@ function bannerPhase(account: BannerFields): SyncBannerPhase | null {
  *   `importPhase` is null or absent. The row reads "Starting sync", with no
  *   bar and no count (D-EM-58).
  * - A Resync: `importPhase` is `resyncing` (EM-S9b).
+ * - The run of older mail: `importPhase` is `history` (HIST-3, §14.4.5b).
+ *   The banner draws Stop on it.
  * - No row for a sync error (the reconnect banner owns it), for sync off, or
  *   for `awaiting_range` (EM-S6).
  * - A mailbox out of view still draws its row.

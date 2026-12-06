@@ -40,10 +40,11 @@ import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { CARD_FRAME_CLASS } from "@/components/ui/Collapsible";
 import {
-  AGENT_TEXT_MARK,
+  ASKER_ICON,
   REQUEST_HINT,
   REQUEST_TITLE,
   askLine,
+  askerMark,
   canDecide,
   expiryText,
   payloadRows,
@@ -51,6 +52,7 @@ import {
   type AppRequest,
   type AppRequestDecision,
   type AppRequestState,
+  type RequestAsker,
 } from "@/lib/appRequest";
 
 const STATE_TONE: Record<AppRequestState, BadgeTone> = {
@@ -81,6 +83,11 @@ export interface AppRequestCardProps {
    * its guard.
    */
   act?: { label: string; icon: string; onClick: () => void } | null;
+  /**
+   * Who asks (STU-L1d D3). `app` gives the app's words, the Studio app icon and the app mark.
+   * Only the cell of a screen passes it. Each other host keeps the default, `agent`.
+   */
+  asker?: RequestAsker;
   /** The clock of the expiry, for a test. */
   now?: number;
 }
@@ -93,6 +100,7 @@ export function AppRequestCardView({
   error = null,
   note = null,
   act = null,
+  asker = "agent",
   now = Date.now(),
   armed,
 }: AppRequestCardProps & { armed: boolean }) {
@@ -115,7 +123,7 @@ export function AppRequestCardView({
             <p className="break-words text-xs font-medium leading-relaxed text-foreground">
               {request.card.title || request.op}
             </p>
-            <p className="mt-0.5 break-words text-[11px] text-muted-foreground">{askLine(request)}</p>
+            <p className="mt-0.5 break-words text-[11px] text-muted-foreground">{askLine(request, asker)}</p>
             {request.card.class_line && (
               <p
                 className={`mt-0.5 flex items-start gap-1 break-words text-[11px] ${hard ? "text-warning" : "text-muted-foreground"}`}
@@ -129,8 +137,8 @@ export function AppRequestCardView({
 
           <div data-app-request-payload="">
             <p className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground">
-              <Icon name="Bot" size={12} className="shrink-0" />
-              {AGENT_TEXT_MARK}
+              <Icon name={ASKER_ICON[asker] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
+              {askerMark(asker)}
             </p>
             <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
               {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}

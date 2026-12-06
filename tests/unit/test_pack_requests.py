@@ -337,6 +337,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # WS-STU G16c-1 (task 4902): the compile result of the screens, in the same pack.
     "studio_check_screen": ("does the custom screen of my studio app compile",
                             "check the screen code of my studio app"),
+    # -- studio-look, the dark pack of the look check (WS-STU LOOK-4c-1) --
+    "studio_check_look": ("check the look of my studio app",
+                          "does my app looks good on a phone",
+                          "read the layout report of the first page"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -419,6 +423,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "people_me": ("show my person record", "what does my people profile say?"),
     "people_work": ("what is on the plate of a colleague? show the work of a colleague",),
     "reach_preview": ("show me the reach preview", "what would reach send me now?"),
+    # ACC-3c (task 5235): the member's own access to each integration.
+    "people_my_integrations": ("which integrations may I use?",
+                               "show my access to integrations"),
     # -- people: five self writes of my own record (P-5b-2, task 3943) --
     "update_my_profile": ("set my pronouns to she/her", "change my people record",
                           "update my emergency contact"),
@@ -505,6 +512,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_mutations": ("show the mutation queue", "show the pending commit diff"),
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
+    "agent_registry_machines": ("show the agent machines and their room for more agents",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
     "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
     "agent_registry_rename": ("rename the sales agent in the agent registry",),
@@ -742,3 +750,18 @@ def test_a_turn_that_does_not_ask_for_my_settings_does_not_load_settings(words: 
     """Task 4662. Mutation: put back the bare words "my access", "my roles",
     "my rights", "my permissions", "model tier" or "llm settings" -> red."""
     assert "settings" not in _chosen(words), (words, _chosen(words))
+
+
+#: Review of task 5235: turns that name "my access" but are not about the
+#: member's integrations. A bare "my access" loaded the people pack in each.
+PEOPLE_NOT_ASKED = (
+    "my access card", "restore my access", "renew my access pass",
+    "I need my access reset on the vpn", "give Kim my access to the CRM",
+    "mail Ravi that I lost my access to the drive",
+)
+
+
+@pytest.mark.parametrize("words", PEOPLE_NOT_ASKED)
+def test_a_turn_about_other_access_does_not_load_people(words: str) -> None:
+    """Mutation: put the bare "my access" back in ``_PEOPLE_WORDS`` -> red."""
+    assert "people" not in _chosen(words), words

@@ -1041,9 +1041,14 @@ async def portfolio_project_rows(
     by_parent: dict[str, list],
     space_of: dict[str, str],
     counts: Any,
+    project_of_out: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """AH-2 (task 5129, ``navigation_shell.md`` §4.6.7): the project rows of
     ``GET /projects/summary``.
+
+    AH-3 (task 5130): *project_of_out*, when given, takes the map from each
+    node that rolls up to a row to that row's project, so the route can
+    count :func:`home_totals` over the same set with no second read.
 
     The counts come from the grouped read that the route already ran. A
     project under a hidden parent gets a row with ``space_id`` null
@@ -1056,6 +1061,8 @@ async def portfolio_project_rows(
 
     orphans = await _portfolio_orphans(db, rows)
     tops, project_of = portfolio_projects(roots, by_parent, orphans)
+    if project_of_out is not None:
+        project_of_out.update(project_of)
     with_updates = updates_allowed(vis.organization_id)
     heads = (
         await latest_update_heads(db, vis, [str(t.id) for t in tops])
@@ -1064,6 +1071,33 @@ async def portfolio_project_rows(
     return fold_project_rows(
         tops, project_of, space_of, counts, heads, with_updates=with_updates,
     )
+
+
+def home_totals(
+    counts: Any,
+    space_of: dict[str, str],
+    project_of: dict[str, str],
+    project_rows: list[dict[str, Any]],
+) -> dict[str, int]:
+    """AH-3 (task 5130, ``navigation_shell.md`` §4.6.7): the figures of the
+    Projects Home, over ONE set. Pure.
+
+    The set is every task that the old totals count (a node of the visible
+    forest, ``space_of``) plus every task under a project row whose parent
+    the member cannot see (``project_of``). So each project row is part of
+    these totals, and a row never shows an overdue task that the totals
+    leave out. ``projects_active`` counts the rows with the status
+    ``active``. A task counts once, because a node maps to one id.
+    """
+    overdue = due = 0
+    for row in counts:
+        pid = str(row.project_id)
+        if pid not in space_of and pid not in project_of:
+            continue
+        overdue += int(row.overdue or 0)
+        due += int(getattr(row, "due_next_7d", 0) or 0)
+    active = sum(1 for r in project_rows if r.get("status") == "active")
+    return {"projects_active": active, "overdue": overdue, "due_next_7d": due}
 
 
 @router.get("/summary")
@@ -1084,6 +1118,10 @@ async def get_portfolio_summary(
     AH-2 (task 5129) adds ``project_rows``: one row for each project of the
     same forest, for the Projects Home (``navigation_shell.md`` §4.6.7).
     ``projects`` stays the count. :func:`portfolio_project_rows` builds it.
+
+    AH-3 (task 5130) adds ``home_totals`` (:func:`home_totals`): the Home's
+    overdue, due-in-7-days and active counts over the old set plus the rows
+    under a hidden parent. The old ``overdue`` key does not change.
     """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
@@ -1119,8 +1157,10 @@ async def get_portfolio_summary(
              "day_start": await reader_day_start(db, vis.email)},
         )).fetchall()
         # AH-2 (task 5129): one row per project, on the SAME forest.
+        project_of: dict[str, str] = {}
         project_rows = await portfolio_project_rows(
             db, vis, rows, roots, by_parent, space_of, counts,
+            project_of_out=project_of,
         )
 
     totals: dict[str, int] = {}
@@ -1179,6 +1219,8 @@ async def get_portfolio_summary(
             for root in roots
         ],
         "project_rows": project_rows,
+        # AH-3 (task 5130): the Home's figures, over the rows' set too.
+        "home_totals": home_totals(counts, space_of, project_of, project_rows),
     }
 
 

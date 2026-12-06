@@ -9,10 +9,13 @@
  * Mutation 4: drop `|| inAction(el)` in firstElement. "a title, a tab and a control label" turns red.
  * Mutation 5: drop `&& titlesTable(el, root)`. "the first text run" (the Hello there case) turns red.
  * Mutation 3: rename a key of ViewportReport. "same keys as the Python model" turns red.
+ * Mutation 6: drop the `seen` test in emptyProbes. "the empty states of the empty pass" turns red.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildLayoutReport, buildViewportReport, type EmptyProbe, type LNode, type Measure } from "./layoutReport";
+import {
+  buildLayoutReport, buildViewportReport, emptyProbes, type EmptyProbe, type LNode, type Measure,
+} from "./layoutReport";
 
 type M = { left?: number; right?: number; scrollWidth?: number; clientWidth?: number };
 const fx = JSON.parse(
@@ -110,6 +113,22 @@ describe("layout report builder", () => {
     const r = buildViewportReport(root, m, []);
     expect(r.empty_states_probed).toBe(true);
     expect(r.first_element).toEqual({ kind: "text", text: "Hello there" });
+  });
+
+  it("the empty states of the empty pass: one row for each marked view with an empty box", () => {
+    const root = parse(`<main data-m="root">
+      <div data-probe-view="visits"><div data-empty-state=""><p>No visits yet.</p><button>Add a visit</button></div></div>
+      <div data-probe-view="visits"><div data-empty-state=""><p>Twice.</p></div></div>
+      <div data-probe-view="form"><form><button>Save</button></form></div>
+      <div data-probe-view="stats"><section><div data-empty-state=""><p>No stats yet.</p><p>Add a record.</p></div></section></div>
+    </main>`);
+    const probes = emptyProbes(root);
+    expect(probes.map((p) => p.viewId)).toEqual(["visits", "stats"]);
+    const r = buildViewportReport(root, measureOf({ root: { right: 390, scrollWidth: 390, clientWidth: 390 } }, root), probes);
+    expect(r.empty_states).toEqual([
+      { view_id: "visits", sentences: 1, actions: 1 },
+      { view_id: "stats", sentences: 2, actions: 0 },
+    ]);
   });
 
   it("a number first element", () => {

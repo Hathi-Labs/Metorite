@@ -72,6 +72,20 @@ from tests.unit.test_studio_action_door import (  # noqa: F401
     world,
 )
 
+
+def _approve_every_org_row(manifest: Any, met: Any) -> Any:
+    """A STAND-IN for the live rule: ``resolve.first_unmet_need`` as for an
+    approved install whose admin approved each org row (WS-STU I9b-2)."""
+    from gateway.connections.store import OrgAccount
+
+    resolve = invoke._resolve
+    names = sorted(met.org)
+    rows = {n: (OrgAccount(id=f"row-{n}", consent_id=f"consent-{n}", scopes=frozenset()),)
+            for n in names}
+    pins = {n: resolve.AccountPin(f"row-{n}", f"consent-{n}") for n in names}
+    return resolve.first_unmet_need(manifest, resolve.Met(org=rows, member=met.member), pins)
+
+
 TRIPWIRE = "outbound call in a preview"
 
 #: Each public function of ``outbound_guard`` that opens or resolves a network
@@ -311,7 +325,7 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(actions, "current_tenant", lambda: "org-a")
     # STU-I11a-f1: the member check. A cold cache reads the server list only.
-    async def _no_meta(_org):
+    async def _no_meta(_org, **_k):
         return []
 
     from gateway.connections import mcp as _mcp
@@ -321,11 +335,11 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     index = f"cc:org-a:{mcp_tools.NAMESPACE}:index"
     raw.data[index] = {"github": "1"}
     raw.data[f"cc:org-a:{mcp_tools.NAMESPACE}:tools:github"] = (
-        json.dumps({"v": 3, "fetched_at": mcp_tools._now(),
+        json.dumps({"v": mcp_tools.CACHE_VERSION, "fetched_at": mcp_tools._now(),
                     "identity": mcp_tools._identity(SimpleNamespace(url="")), "tools": [
             {"name": "get_issue", "description": "", "annotations": {"readOnlyHint": True}}]}))
 
-    async def _meta(_org):
+    async def _meta(_org, **_k):
         return [SimpleNamespace(name="github", enabled=True, always_confirm=False,
                                 agent_scope=("*",))]
 
@@ -335,7 +349,7 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     async def _approvals(_org):
         # B1b-3: the admin approved the text of the cached tool. The read of
         # the approvals is a database read, never a network call.
-        return {("github", "get_issue"): mcp_actions.tool_text_hash(
+        return {("github", "get_issue"): mcp_actions.tool_text_hash_v2(
             {"name": "get_issue", "description": "", "annotations": {"readOnlyHint": True}})}
 
     monkeypatch.setattr(mcp, "enabled_meta", _meta)
@@ -504,7 +518,7 @@ def lp(pw, monkeypatch):
     from gateway.studio import mcp_actions
 
     #: B1b-3: the admin approved the text of the two tools of ``warm``.
-    approved = {("github", t["name"]): mcp_actions.tool_text_hash(t) for t in _WARM_TOOLS}
+    approved = {("github", t["name"]): mcp_actions.tool_text_hash_v2(t) for t in _WARM_TOOLS}
     pw.approved = approved
 
     async def _approvals(_org: str) -> dict[tuple[str, str], str]:
@@ -521,7 +535,7 @@ def lp(pw, monkeypatch):
     # ``test_with_the_real_rule_a_draft_sends_nothing`` holds that.
     pw.real_live_unmet = invoke._live_unmet
     monkeypatch.setattr(invoke, "_live_unmet", lambda manifest, met: (
-        invoke._resolve.first_unmet_connection(manifest, met, True)))
+        _approve_every_org_row(manifest, met)))
     monkeypatch.setattr(outbound_guard, "client_for", _client_for)
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     pw.raw, pw.server, pw.stacks = raw, server, stacks

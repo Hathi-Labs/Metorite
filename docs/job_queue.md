@@ -351,6 +351,16 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   Then the next tick of the seed queues a job due now for each connected
   row whose slot passed. The worker runs at most `worker.BATCH` (20) jobs of
   the org in a tick, and the rest in the next ticks.
+- **The eighth consumer (DIG-2, built dark).** `mail_health.seed` seeds the
+  detached kind `mail_health.check` once in each UTC hour, with the dedupe key
+  `mail_health:<YYYY-MM-DDTHH>`. `queue.seen_key` stops a second job in the
+  same hour, because the seed runs in each 15-minute bucket. It runs only for
+  an org that `MAIL_HEALTH_ORGS` names. The job reads the mail invariants of
+  `email_app_master_plan.md` §24.2 and files one task for each finding in the
+  operator project. Its effect is `write`. Since DIG-6a (task 5257), the job
+  serves each synced store of `mail_health.STORES`. The seed also runs for an
+  org that `CRM_HEALTH_ORGS` names, and the job then reads the CRM invariants
+  of §24.2a. A store adds an entry there, never a second kind or seed hook.
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 

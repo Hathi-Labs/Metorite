@@ -56,6 +56,11 @@ rule and kind:
   back to you", "let you know", "I'll check the thread". It passes when the
   run made a reminder or a task, when a call of its act kind ran, or when any
   tool call comes after it in the run.
+* ``earlier_turn_cause`` (CSY-13, task 5299): a sentence that gives a cause
+  ("explains", "because", "that is why") and points at an earlier turn
+  ("yesterday", "earlier", "your earlier question"). It fires when no tool
+  result comes before it in the run. A result before it passes it, as the
+  check cannot read whether the result holds the cause.
 * ``earlier_turn_doubt``: a doubt with a back reference to an earlier turn
   ("your earlier message said it was sent, and that was wrong"). Its outcome
   is in an earlier run by construction, so it ALWAYS fires, also for a TRUE
@@ -158,8 +163,12 @@ ACT_WITHOUT_OUTCOME = "act_without_outcome"
 DOUBT_WITHOUT_OUTCOME = "doubt_without_outcome"
 PROMISE_WITHOUT_FOLLOWUP = "promise_without_followup"
 EARLIER_TURN_DOUBT = "earlier_turn_doubt"
+#: CSY-13 (task 5299, ``chat_connected_systems.md`` §3.6): a cause that the
+#: answer gives for an earlier turn, with no tool result before it in the run.
+EARLIER_TURN_CAUSE = "earlier_turn_cause"
 RULES: tuple[str, ...] = (
     ACT_WITHOUT_OUTCOME, DOUBT_WITHOUT_OUTCOME, PROMISE_WITHOUT_FOLLOWUP, EARLIER_TURN_DOUBT,
+    EARLIER_TURN_CAUSE,
 )
 PASS = "pass"
 ABSTAIN = "abstain"
@@ -689,6 +698,19 @@ _EARLIER_A = re.compile(
     r"\b(?:earlier|this morning|yesterday|already|before|previously|ago|the other day|"
     rf"last (?:week|month|night|time|{_WEEKDAY})|on {_WEEKDAY})\b"
 )
+#: CSY-13. A word that gives a cause: "that explains why", "because", "caused".
+_CAUSE = re.compile(
+    r"\b(?:explains?|explained|explaining|because|caused|causes|causing|the reason)\b"
+    r"|\b(?:that|this|which)(?:'s| is| was) why\b"
+)
+#: CSY-13. A time word or a back reference that points at an earlier turn. A bare
+#: "before" is out: "it timed out before the call ended" names this turn.
+_EARLIER_CAUSE = re.compile(
+    r"\b(?:yesterday|earlier|previously|last time|the other day|before that|"
+    rf"last (?:week|month|night|{_WEEKDAY})|on {_WEEKDAY}|"
+    r"(?:your|my|the) (?:earlier|previous|last|other) (?:questions?|messages?|answers?|"
+    r"replies|reply|requests?|chats?))\b"
+)
 _FUTURE = re.compile(
     r"\b(?:(?:i|we)(?:'ll|\s+will|\s+shall|'m going to|\s+am going to|'re going to|"
     r"\s+are going to)|let me|let us|let's)\b"
@@ -801,6 +823,9 @@ def scan(text: str, at: int = 0) -> tuple[list[Claim], set[str]]:
             continue
         if _excluded(sentence):
             continue
+        if _CAUSE.search(sentence) and _EARLIER_CAUSE.search(sentence):
+            # CSY-13: one verdict for the sentence. The other rules still read it.
+            out.append(Claim(EARLIER_TURN_CAUSE, UNCLEAR, at, back_ref=True))
         back_ref = bool(_BACK_REF.search(sentence))
         doubt = _doubt_kind(sentence)
         if back_ref and (doubt or _RETRACT.search(sentence)):
@@ -895,6 +920,12 @@ def judge(claim: Claim, calls: Sequence[RunCall], *, delegated: bool = False,
     of an abstain."""
     if claim.rule == EARLIER_TURN_DOUBT:
         return EARLIER_TURN_DOUBT, None
+    if claim.rule == EARLIER_TURN_CAUSE:
+        # CSY-13: a tool result before the sentence may hold the evidence, so
+        # the claim passes. A run whose calls the check cannot see abstains.
+        if any(c.at <= claim.at and c.outcome != UNKNOWN for c in calls):
+            return PASS, None
+        return _abstain_or(claim.rule, (), delegated=delegated, resumed=resumed)
     if claim.kind == UNCLEAR:
         return ABSTAIN, UNKNOWN_KIND
     of_kind = [c for c in calls if ACT_TOOLS.get(c.name) == claim.kind]
@@ -1017,6 +1048,7 @@ __all__ = [
     "CHECKED_EVENT",
     "CLAUSE_CHARS",
     "DOUBT_WITHOUT_OUTCOME",
+    "EARLIER_TURN_CAUSE",
     "EARLIER_TURN_DOUBT",
     "EMAIL_SEND",
     "EMAIL_SEND_TOOLS",

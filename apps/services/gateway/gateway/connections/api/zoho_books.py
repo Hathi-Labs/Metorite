@@ -73,10 +73,26 @@ _PER_PAGE = r"[1-4]{0,1}[0-9]{1}"
 _CONTACTS_PAGE_SIZE = 19
 _CONTACTS_PER_PAGE = r"[1]{0,1}[0-9]{1}"
 
+#: The inventory reads (API-10c-a, task 5219, owner 2026-12-05: "read my
+#: inventory levels"). Zoho's items page names ``ZohoBooks.settings.READ`` for
+#: the item list and the item read (https://www.zoho.com/books/api/v3/items/,
+#: read on 2026-12-05). An item of the list holds ``stock_on_hand`` and
+#: ``available_stock``, and the read of one item adds ``locations`` with the
+#: stock of each location. An item with custom fields is near the size of a
+#: contact, so the item page is the contact page.
+_ITEMS_PAGE_SIZE = _CONTACTS_PAGE_SIZE
+_ITEMS_PER_PAGE = _CONTACTS_PER_PAGE
+#: One search word: a name, a SKU part or a description word. No space, so a
+#: value stays one word of one key.
+_SEARCH_WORD = r"[A-Za-z0-9_\-]{2,64}"
+
 ZOHO_BOOKS = Template(
     id="zoho_books",
     label="Zoho Books",
-    summary="The invoices and the contacts of the company in Zoho Books: amounts, dates, status and customers.",
+    summary=(
+        "The invoices, the contacts and the inventory (stock levels of items and"
+        " locations) of the company in Zoho Books: amounts, dates, status, customers and stock."
+    ),
     hosts=tuple((region, f"https://{dc.api_host}") for region, dc in ZOHO_DATA_CENTRES.items()),
     sign_in=SignIn(kind="oauth_code", header="Authorization", scheme="Zoho-oauthtoken",
                    client="zoho"),
@@ -121,6 +137,40 @@ ZOHO_BOOKS = Template(
                 ("per_page", _CONTACTS_PER_PAGE),
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_CONTACTS_PAGE_SIZE),
+        ),
+        Operation(
+            name="list_items",
+            method="GET",
+            path="/books/v3/items",
+            cls="A",
+            title=(
+                "List the inventory items with their stock levels: stock on hand and available stock,"
+                " one page at a time. Filter by one search word of the name or"
+                " the description, and sort by name, rate or tax_name."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _ITEMS_PER_PAGE),
+                ("search_text", _SEARCH_WORD),
+                ("name_contains", _SEARCH_WORD),
+                ("sort_column", _WORD),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_ITEMS_PAGE_SIZE),
+        ),
+        Operation(
+            name="get_item",
+            method="GET",
+            path="/books/v3/items/{item_id}",
+            cls="A",
+            title="Read one inventory item, with its stock levels at each location.",
+            path_shapes=(("item_id", _NUMBER_ID),),
+        ),
+        Operation(
+            name="list_locations",
+            method="GET",
+            path="/books/v3/locations",
+            cls="A",
+            title="List the inventory locations (warehouses) of the organization.",
         ),
     ),
     # Third-party guides give 100 calls a minute for each organization

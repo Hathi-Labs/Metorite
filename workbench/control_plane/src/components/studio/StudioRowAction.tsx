@@ -46,7 +46,7 @@ function AskFirst({ door, spec, args, argsKey, subject }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const flow = useMemo(() => createAskFlow(door, spec.action, args), [door, spec.action, argsKey]);
   const st = useSyncExternalStore(flow.subscribe, flow.getState, flow.getState);
-  const copy = rowActionCopy(spec.label, subject);
+  const copy = rowActionCopy(spec.label, subject, spec.confirmText);
   return (
     <>
       <Button type="button" variant="secondary" size="sm" data-row-action={spec.action} onClick={flow.ask}>
