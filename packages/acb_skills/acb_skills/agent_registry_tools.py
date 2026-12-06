@@ -252,9 +252,14 @@ _VALUE_WORD = re.compile(r"[^\s,;]{0,200}")
 _PLAIN_VALUE = re.compile(r"^(?:-?\d{1,20}(?:\.\d{1,20})?|true|false|True|False|null|None|"
                           r"\"\"|''|\{|\[)?$")
 _REMOVED = "<secret removed>"
-#: A value that is the WHOLE marker: the marker, then the end of the value.
-#: A marker with text after it keeps a tail of the secret (task 5381).
-_REMOVED_VALUE = re.compile(r"[\"']{0,8}" + re.escape(_REMOVED) + r"(?![^\s&,;\"'])")
+#: A value that is the WHOLE marker (task 5381). A quoted marker needs the
+#: same quote after it. A bare marker needs the end of the value after it,
+#: and a quote is no end there, because the value opened no quote. A
+#: marker with text after it keeps a tail of the secret.
+_REMOVED_VALUE = re.compile(
+    r"(?P<q>[\"'])" + re.escape(_REMOVED) + r"(?P=q)"
+    r"|" + re.escape(_REMOVED) + r"(?![^\s&,;])"
+)
 
 _ON_WHATSAPP = (branded("Nothing was done. The Agent Registry belongs to the Metorite web app. Open "
                 "the assistant there to use it."))

@@ -50,12 +50,18 @@ _MARKER = r"<(?:(?:secret|link|address|path) removed|redacted|secret)>"
 #: (``sandbox_broker``), ``[redacted]`` (``_maf_mcp``, ``v1_compat``) and
 #: ``{secret}`` (``chat_cant_sweep``).
 _ANY_MARKER = r"(?:" + _MARKER + r"|\(secret\)|\[redacted\]|\{secret\})"
-#: The end of a value: the end of the text, white space, ``&``, ``,``,
-#: ``;`` or a quote. A marker is the WHOLE value only when this follows it.
-#: A key row can run first and leave a marker with the rest of the value
+#: The end of an unquoted value: the end of the text, white space, ``&``,
+#: ``,`` or ``;``. A bare marker is the WHOLE value only when this follows
+#: it. A key row can run first and leave a marker with the rest of the value
 #: after it (``password=(secret)!tail9``). So a marker that a value only
 #: starts with protects nothing, and the tail must go (task 5381 round 4).
-_VALUE_END = r"(?![^\s&,;\"'])"
+#: A quote is not an end here (round 5). A bare value opened no quote, so a
+#: quote after its marker closes nothing, as in ``(secret)"tail9``. A
+#: quoted marker is whole only before the same quote that opened it, with
+#: the same count of backslashes. Each caller checks that with a
+#: backreference. This is the smaller change: one class, and no new rule
+#: for a bare value.
+_VALUE_END = r"(?![^\s&,;])"
 
 SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     *_KEY_ROWS,
@@ -63,12 +69,15 @@ SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private key block", _PEM),
     ("bearer value", re.compile(r"(?i)\bbearer[ \t]{1,8}[A-Za-z0-9._~+/-]{16,512}+")),
     (
-        # A value that is a whole "<" marker is not a secret (task 5381). A
-        # marker with text after it is one, so the first form takes it.
+        # A value that is a whole "<" marker is not a secret (task 5381). The
+        # marker may stand in quotes, and then the same quote must close it.
+        # A marker with text after it is a secret, so the first form takes
+        # the marker and its tail as one unit, with an opening quote too.
         "named secret with a value",
         re.compile(
             r"(?i)\b(?:password|passwd|secret|token|api[_-]?key)[ \t]{0,8}[:=][ \t]{0,8}"
-            + rf"(?:{_MARKER}(?=[^\s&,;\"'])\S{{1,512}}+|(?!{_MARKER})\S{{6,512}}+)"
+            + rf"(?!(?P<wq>[\"']?){_MARKER}(?P=wq){_VALUE_END})"
+            + rf"(?:[\"']?{_MARKER}\S{{0,512}}+|(?![\"']?{_MARKER})\S{{6,512}}+)"
         ),
     ),
 )
@@ -171,13 +180,22 @@ def _password_after(*seps: str) -> str:
 
 #: A value that stays: a whole marker (bare, or in quotes), a placeholder, a
 #: mask, ``==``, a YAML block, or bare text in brackets that is no marker.
+#: A quoted marker is whole only when the same quote, with the same count
+#: of backslashes, closes it. The pattern uses this twice, so each use
+#: takes its own group name.
 _QUOTE = r"(?:\\{0,32}+[\"'])"
-_KEPT_START = (
-    r"(?!" + _QUOTE + r"?[$%*=>|]"
-    + r"|" + _QUOTE + _ANY_MARKER + _QUOTE
-    + r"|" + _ANY_MARKER + _VALUE_END
-    + r"|(?!" + _ANY_MARKER + r")[(\[{])"
-)
+
+
+def _kept_start(tag: str) -> str:
+    return (
+        r"(?!" + _QUOTE + r"?[$%*=>|]"
+        + rf"|(?P<kq{tag}>\\{{0,32}}+[\"'])" + _ANY_MARKER + rf"(?P=kq{tag})"
+        + r"|" + _ANY_MARKER + _VALUE_END
+        + r"|(?!" + _ANY_MARKER + r")[(\[{])"
+    )
+
+
+
 #: A value. In order: a triple quote, a quote after 1 to 32 backslashes (a
 #: value that was encoded more than once), a quote, a marker with a tail, and
 #: an unquoted value. The second form ends at a quote with the same count of
@@ -198,8 +216,8 @@ _PASSWORD_TEXT = (
 )
 _PASSWORD_VALUE = re.compile(
     r"(?i)(?:(?<=[=:>])|(?<=[=:>] ))(?:"
-    + _password_after("=", "=>") + _KEPT_START + r"(?![\w.]{1,200}+[(\[])"
-    + "|" + _password_after(":") + _KEPT_START
+    + _password_after("=", "=>") + _kept_start("e") + r"(?![\w.]{1,200}+[(\[])"
+    + "|" + _password_after(":") + _kept_start("c")
     + r"(?=\\{0,32}+[\"']|[A-Za-z.,;:!?]{0,512}+[^\sA-Za-z.,;:!?]))"
     + _PASSWORD_TEXT
 )

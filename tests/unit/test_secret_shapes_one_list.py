@@ -585,3 +585,50 @@ def test_detection_skips_only_a_whole_marker(text: str, flagged: bool) -> None:
     a whole marker. A marker with text after it is a secret, as on main.
     A fail before the fix: the values with a tail were False."""
     assert looks_like_secret(text) is flagged
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ('password=sk-abcdef"tail9', "password=(secret)"),
+        ('{"password":"sk-abcdef\\"tail9"}', '{"password":(secret)}'),
+    ],
+)
+def test_a_quote_after_a_marker_ends_the_value_only_when_it_closes_it(
+    text: str, want: str
+) -> None:
+    """Task 5381 round 5. A marker is whole before a quote only when that
+    quote closes a value that opened with the same quote. A fail before the
+    fix: ``"tail9`` stayed beside the marker. A second pass of the JSON
+    form takes the ``}`` after the bare marker. The spec names that limit."""
+    assert _scrubbed(text) == want
+    assert _scrubbed(_scrubbed(text)).startswith(want.rstrip("}"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['token = "sk-abcdef!tail9"', 'export API_KEY="sk-abcdef!tail9"',
+     'secret: "ghp_' + "a1B2c3D4e5F6g7H8i9J0" + '!tail9"'],
+)
+def test_the_named_row_takes_a_quoted_value_as_one_unit(text: str) -> None:
+    """Task 5381 round 5. The guard of the "named secret" row reads past an
+    opening quote. A quoted value goes as one unit, and a quoted whole
+    marker stays. A fail before the fix: ``<secret removed> removed>``."""
+    from acb_skills import agent_registry_tools as ar
+
+    assert looks_like_secret(text)
+    out = ar._scrub(text)
+    assert "tail9" not in out and "removed> removed>" not in out, out
+    assert out.endswith("<secret removed>"), out
+    line = ar._scrub_line(text)
+    assert "tail9" not in line and "removed> removed>" not in line, line
+
+
+def test_a_quoted_whole_marker_stays_in_the_named_row() -> None:
+    """Task 5381 round 5. A fail before the fix: the marker became
+    ``<secret removed> removed>"``."""
+    from acb_skills import agent_registry_tools as ar
+
+    text = 'api_key="<secret removed>" next'
+    assert not looks_like_secret(text)
+    assert ar._scrub(text) == text

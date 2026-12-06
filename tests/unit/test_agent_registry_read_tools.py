@@ -658,6 +658,15 @@ def test_the_key_rule_keeps_only_a_whole_marker() -> None:
     assert clean == "export DB_TOKEN=<secret removed> next", clean
 
 
+def test_a_quote_after_the_marker_does_not_keep_a_tail() -> None:
+    """Task 5381 round 5. A quote that opens nothing does not end the value.
+    A fail before the fix: ``"tail9`` stayed after the marker."""
+    out = ar._scrub_line('export DB_TOKEN=sk-abcdef"tail9')
+    assert "tail9" not in out and out.startswith("export DB_TOKEN="), out
+    quoted = ar._scrub_line('export DB_TOKEN="sk-abcdef12" next')
+    assert quoted == 'export DB_TOKEN="<secret removed>" next', quoted
+
+
 def test_the_text_of_a_fold_takes_the_key_rule() -> None:
     """A roster, a run or a cost row: each text takes the same rule."""
     out = ar._fold({"description": f"use TOKEN={V}", "rows": [f"export API_KEY={V}"]})

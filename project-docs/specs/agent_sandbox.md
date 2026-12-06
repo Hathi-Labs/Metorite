@@ -6809,8 +6809,11 @@ section again there.
    - A value that is a whole marker of a consumer stays, so a second pass
      changes nothing. The markers are `(secret)`, `[redacted]`, `{secret}`,
      `<secret removed>`, `<link removed>`, `<address removed>`,
-     `<path removed>`, `<redacted>` and `<secret>`. A marker is whole when
-     the value ends after it.
+     `<path removed>`, `<redacted>` and `<secret>`. A bare marker is whole
+     when white space, `&`, `,`, `;` or the end of the text follows it. A
+     quote after a bare marker is no end, because the value opened no
+     quote. A quoted marker is whole only when the same quote, with the
+     same count of backslashes, closes it.
    - A marker with text after it goes, with the text. A key row can run
      first and leave `password=(secret)!tail9`, and the row then takes
      `(secret)!tail9`. A value that starts with `<` and is no marker goes,
@@ -6819,10 +6822,13 @@ section again there.
      `${DB_PASS}` and `****` stay. Bare text in brackets that is no marker
      stays too, as in `password: (required)`.
    - The SECRET_SHAPES row "named secret with a value" skips only a whole
-     `<` marker. So `looks_like_secret` flags `password=<hunter2>` and
-     `password=<redacted>hunter2`. `agent_registry_tools._scrub` writes one
-     clean `<secret removed>` marker, and `_scrub_line` keeps a marker only
-     when it is the whole value.
+     `<` marker, bare or in quotes. So `looks_like_secret` flags
+     `password=<hunter2>` and `password=<redacted>hunter2`, and
+     `api_key="<secret removed>"` stays whole. The row takes a quoted value
+     with a marker as one unit, so `token = "sk-abcdef!tail9"` gives one
+     `<secret removed>`. `agent_registry_tools._scrub` writes one clean
+     `<secret removed>` marker, and `_scrub_line` keeps a marker only when
+     it is the whole value by the same rule.
    - Closed in the fourth round: an armor header in a block inside JSON,
      a header name with a digit or `_`, and `Comment:x` with no space.
      Before, each of them left the body.
@@ -6842,11 +6848,22 @@ section again there.
      `password: 8 characters` and `password = self.pw`. That is the safe
      direction.
    - A PEM body longer than 16384 characters keeps its tail.
-   - A block with more than 8 header lines, a header line longer than 512
-     characters, or a header that goes on to a second line (the `\` of
-     RFC 4716) may stop the row in the headers. It stops the row only when
-     the rest of the header text holds a character outside the body
-     class, such as `<`. Then the body stays.
+   - Some headers stop the row: more than 8 header lines, a header line
+     longer than 512 characters, a header that goes on to a second line
+     (the `\` of RFC 4716), a space before the colon, and a dotted header
+     name. Each stops the row only when the header text holds a character
+     outside the body class, such as `<`. Then the body stays.
+   - A block in JSON that a writer encoded twice keeps its body, when a
+     header holds a character outside the body class.
+   - `looks_like_secret` flags less than main for a whole marker, such as
+     `token=<secret>`. It flags more than main for a marker with a tail,
+     such as `token=<link removed>x`. That is by design.
+   - `agent_registry_tools._scrub` also runs the SECRET_SHAPES rows. So it
+     turns `password=[redacted]`, `password={secret}` and
+     `password: (required)` into a bare `<secret removed>`. The model scrub
+     keeps all three.
+   - A second pass reads a bare marker before `}` or `)` as a marker with
+     a tail. So `{"password":(secret)}` loses its `}`. No secret stays.
    - The PEM body stops at a character outside its class. An HTML tag, the
      `> ` of a quoted mail or a `#` prefix stops it, and the lines after
      that character stay.
@@ -7281,7 +7298,9 @@ here, and each needs its own check before anyone acts on it.
   row takes `\'`, a triple quote and a value in JSON encoded up to three
   times. In a fourth round, a marker protects only a whole value, and the
   armor headers of a block inside JSON go. §12.12 decision 4 lists the
-  limits that stay open.
+  limits that stay open. In a fifth round, a quote after a bare marker
+  no longer ends the value, and the "named secret" row reads a marker
+  in quotes.
 
 - 2026-12-05: task 5376. The compute stdout gets the model scrub in
   `run_compute_bound`, so the remote broker unit gets it too. A stream that
