@@ -7015,7 +7015,7 @@ the chat surface."
 - **D186.10 (SW-75).** A policy never answers an addressed question.
 - **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. Q24g of the spec asks the owner how D243.5 goes on. The recommendation is a second named person, `also_for`. SW-121f builds it, and it amends D239.1. The flag does not flip before that answer.
 
-**Not decided here.** Q24a to Q24h of `agent_coordination.md` §5.13.8 stay open. Each has a recommendation.
+**Q24a to Q24h: decided, 2026-12-04.** The owner chose "Approve the spec with every recommended answer" on task 4821 (answer `8e5baab5`). Each point of `agent_coordination.md` §5.13.8 holds its recommendation as the answer. One orchestrator reading narrows Q24c (2026-12-06, task 5444). A flag flip, a production act, money or identity stays with the giver, also for a stand-in. §5.13.8 "The answers to Q24a to Q24h" holds it, and the owner sees it again at the head of SW-121a.
 
 This decision flips no flag. The rule ships dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`, and the flip is an owner act (D218 step 4).
 
