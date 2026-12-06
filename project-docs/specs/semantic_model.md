@@ -725,7 +725,7 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-18b** | 3 | The profile of an API connection. A template row can mark itself a shape read (`api_connections.md` §2.1, "Operations"). Today the profiler refuses an API connection, because `_server_of` takes only an `mcp:` row. This row profiles the shape reads of an API template with no member, with the shape of §10.5 and the figures of §10.9. **Not ready: it needs a design section first**: the no-member entry for an API op, its caps and its approvals | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-18, and the API op read of `api_connections.md` §2.3 |
 | **SEM-19** (task 4185) | 3 | **BUILT, dark (2026-12-06).** **Joins that the sample confirms.** The owner chose option A on 2026-11-30 (task 4184), so no count runs in SQL. The profiler proposes a join from the names of the keys, and tests it on the records of the shape reads. It keeps the join only when the sample proves it. A join that the sample cannot prove stays a question for the admin, never a part of the model. A side with `sample` 0 gives a question, never a refute. The signals, the cap, the verdict rules, the keyed hash of a run and the fences are in §10.12 (SEM-19a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the join words, `JOIN_FIGURE_KEYS` and `model_joins`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_semantic_model_r8.py` (extended, R8), `tests/unit/test_connection_join_confirm.py` (new). `profiler_decide.py` and the writer `connections/semantic_model.py` do not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join that the sample proves is kept, a join of two unrelated columns is dropped, and no key value reaches the draft. `test_semantic_shape_only.py` (extended): one case for each new row of §10.12. `test_connection_semantic_model_r8.py` (extended): a body with joins saves and reads back. The mutation of each is in §14 | SEM-18, task 4573 (the record count), and a GO audit of SEM-19a |
 | **SEM-19a** (task 4185) | 3 | The design of SEM-19, docs only: §10.12. It holds under option A of task 4184 (2026-11-30) | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-19a that says GO | SEM-18a |
-| **SEM-20** (task 4186) | 3 | A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. **D257 (2026-12-05):** v1 maps a source to the core types of `company_types.py` (ONT-1a) and to the types of the pack that the admin chose (`company_model.md` §3.3). Certified company types join the map later (ONT-5b). With no pack chosen, v1 maps to the core types only. When the admin picks a pack, SEM-20 proposes a new map. A table that fits none stays unmapped, and its gap becomes a question for the area holder. The same shape in two sources forms one term family, so "customer" in Zoho Books and "account" in an outside database name one type. The model proposes the map once per source, at write time, through the Router (D128, D235.4). The design is §10.13 (SEM-20a) | `gateway/connections/profiler_types.py` (new), `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`types` parts, `model_types`, `type_text`), `gateway/decide_features.py` (`connection.map_types`), `gateway/crm_sync/terms.py` (`term_families`), `gateway/connections/semantic_model.py` (`read_approved_all`). §10.13.1 splits them into SEM-20b, SEM-20c and SEM-20d | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from `company_types.py` (the core list of `knowledge_graph.md` §3.1a) and the chosen pack, and a table that fits none stays unmapped. The other fences of each slice are in §14 | SEM-19. SEM-20d also waits on ONT-1a, ONT-1c and ONT-1f (§10.13.1) |
+| **SEM-20** (task 4186) | 3 | A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. **D257 (2026-12-05):** v1 maps a source to the core types of `company_types.py` (ONT-1a) and to the types of the pack that the admin chose (`company_model.md` §3.3). Certified company types join the map later (ONT-5b). With no pack chosen, v1 maps to the core types only. When the admin picks a pack, SEM-20 proposes a new map. A table that fits none stays unmapped, and its gap becomes a question. In v1 the admin gets the question (§10.13.5). Two entities that map to one type id form one term family, so "customer" in Zoho Books and "account" in an outside database name one type when both map to it (§10.13.6). The model proposes the map once per source, at write time, through the Router (D128, D235.4). The design is §10.13 (SEM-20a) | `gateway/connections/profiler_types.py` (new), `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`types` parts, `model_types`, `type_text`, `map_gaps`), `gateway/decide_features.py` (`connection.map_types`), `gateway/crm_sync/terms.py` (`term_families`), `gateway/connections/semantic_model.py` (`read_approved_all`), `gateway/connections/profile_job.py` (the reason `pack`). §10.13.1 splits them into SEM-20b, SEM-20c and SEM-20d | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from `company_types.py` (the core list of `knowledge_graph.md` §3.1a) and the chosen pack, and a table that fits none stays unmapped. The other fences of each slice are in §14 | SEM-19. SEM-20d also waits on ONT-1a, ONT-1c and ONT-1f (§10.13.1) |
 | **SEM-21** (task 4187) | 3 | Certify, then keep. An admin certifies the map in the panel of SEM-16 (D-SEM-4: `integrations:manage`). An area holder of D257.2 certifies parts of the company model only, never a part of a source model. A certified part and a part that a member corrected survive a new profile. A new profile proposes a diff only | `gateway/connections/semantic_model.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (extended): a certified part is the same after a new profile, and the diff holds only the new parts | SEM-16, SEM-20 |
 | **SEM-9b** (task 3781) | 3 | A member teaches the chat about a source. The lesson is the member's own at once. For the org it is a proposal that an admin accepts, on the one "Needs you". **HX-4 (§16.2):** the records of SEM-11 about what the model lacked arrive here as proposals. | `routes/crm/questions.py`, `gateway/connections/semantic_model.py`, `routes/shell/waiting.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `WAITING_ORGS` | `test_connection_teach_r8.py` (new): a lesson of member A does not reach member B until an admin accepts it | SEM-9, SEM-12 |
 | **SEM-22** (task 4247) | 3 | **Company intelligence rung 2 (KG-21).** An identifier term `tax_id` for a text field of CRM companies. An admin certifies it in the CRM term answers, the same store as the money terms (no second store). One read function gives the certified field key of an org, and KG-21's tax-id form reads it through that function. Found by KG-21: `crm_sync/terms.py` `candidates` and `routes/crm/questions.py` `write_term_answer` take money fields only. **BUILT dark (2026-11-29).** No migration. The answer goes in `term_answers` of `zoho:questions`, under the one id `term:@company:tax-id`. So one org holds one certified field, and a second answer replaces the first. Only a text field of the companies (`crm_field_defs` entity `company`, not retired, not a system column) can be the answer. The words `gst`, `gstin`, `tax`, `vat`, `pan` and `tin` in a label or a key make a field a choice. Each other text field is an option, because the admin chooses. An admin answers through `/answer` or `/reply`, the routes and the guard of the money terms. A member's reply is a proposal only. "None of these" removes the answer. **The one read** is `routes/crm/questions.certified_tax_id_field(db, org)`. It gives the key, or None for no answer, a removed answer, a gone, retired or no longer text field, or the flag off. A new label on the same API key keeps the answer, because the answer stores the key and no label (a follow-up may store the label). **The flag** is `CRM_TAX_ID_TERM_ORGS` (default empty), with `CRM_QUESTIONS_ORGS` too, because production holds `CRM_QUESTIONS_ORGS` at `*` (§1). **Before the flip:** the CRM settings screen shows a `term` question with the copy of a money term. A UI slice must give the tax id question its own words | `crm_sync/terms.py`, `crm_sync/questions.py`, `routes/crm/questions.py`, `routes/crm/flags.py` | HIGH (fact writes) · AGENT-SAFE dark | `CRM_TAX_ID_TERM_ORGS` and `CRM_QUESTIONS_ORGS` | `test_crm_tax_id_term_r8.py` (new): an uncertified field gives no key, and org B reads no term of org A. `test_crm_tax_id_term.py` (new, no database): the candidates and the gates | SEM-9 |
@@ -3173,7 +3173,7 @@ from the code, not from an older spec text.
 | `connections/profile_job.py` `REASONS` (l.106) | The job reasons are `connect`, `approve`, `week` and `admin` |
 | `decide_features.py` `FEATURE_TABLE` (l.265) and the prefix `connection.` (l.374) | `connection.map_model` is the one feature of the prefix. The prefix reads `connection_model_orgs`, bills `integrations` and starts the cool-down on a 402 only |
 | `decide_features.py` `_ask_all` (l.921) | One failed request of a call gives no decision for the whole call. A 402 starts the cool-down |
-| `packages/acb_llm/acb_llm/decide.py` `DECIDE_TIER` (l.57) | The caller names the tier `tier-decide`, never a model. The Router answers a 402 (`insufficient_credits`) when the org has no credit |
+| `packages/acb_llm/acb_llm/decide.py` `DECIDE_TIER` (l.57) | The caller names the tier `tier-decide`, never a model. The facade reads a 402 as `insufficient_credits`. The Console sends a 402 for no credit only with `CUSTOMER_CONSOLE_SPEND_GATE` on (CP-6, `customer_console.md`), and that gate is off by default |
 | `crm_sync/map_pipeline.py` `SURE` (l.137), `MARGIN` (l.138), `sure_choice` (l.773) and `estimate` (l.841) | The rule of a sure answer, and the estimate of the tokens of a request |
 | `crm_sync/catalogue.py` `SECTION_PARTS` (l.1251) | The `ai` section holds `entities` and `fields`. The `admin` section holds no type part |
 | `crm_sync/catalogue.py` `model_joins` (l.1699) and `shape_only` (l.1929) | The one reader of the joins of a model, and the pure check of a body |
@@ -3188,9 +3188,22 @@ from the code, not from an older spec text.
 |---|---|---|---|---|---|---|
 | SEM-20a | This design | LOW docs · spec-auditor | none | `test_doc_names_resolve.py`, ste-lint | SEM-19a | 4186 |
 | SEM-20b | The map request, the closed list through the reader seam, the checks, the part `types`, the reuse and the caps (§10.13.2 to §10.13.5) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, and the mode of `connection.map_types` | `test_connection_object_map.py` (new), `test_semantic_shape_only.py` (extended), `test_connection_semantic_model_r8.py` (extended) | SEM-13b, SEM-19, a GO audit of SEM-20a | To make in the same session as the GO, in Backlog under epic task 5304 |
-| SEM-20c | The term family: a pure function in `crm_sync/terms.py` and one read of the approved rows (§10.13.6) | STANDARD · AGENT-SAFE dark, no caller | `CONNECTION_MODEL_ORGS` | `test_connection_term_family.py` (new), `test_connection_semantic_model_r8.py` (extended) | SEM-20b | To make in the same session as the GO |
-| SEM-20d | The real reader of the core and pack types, and the new map after a pack choice (§10.13.7) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (extended), `test_connection_profile_job.py` (extended) | SEM-20b, ONT-1a (task 5312), ONT-1c (task 5314), ONT-1f (task 5317) | To make in the same session as the GO |
-| The flips | `CONNECTION_MODEL_ORGS`, the mode of `connection.map_types` | OWNER-GATE | | | | |
+| SEM-20c | The term family: a pure function in `crm_sync/terms.py` and one new tenant read of the approved rows (§10.13.6) | HIGH (tenancy: a new `SELECT` under RLS) · AGENT-SAFE dark, no caller | `CONNECTION_MODEL_ORGS` | `test_connection_term_family.py` (new), `test_connection_semantic_model_r8.py` (extended) | SEM-20b | To make in the same session as the GO |
+| SEM-20d | The real reader of the core and pack types, and the new map after a pack choice (§10.13.7) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (extended), `test_connection_profile_job.py` (extended) | SEM-20b, ONT-1a (task 5312), ONT-1c (task 5314), ONT-1f (task 5317). **Blocked by:** the store and reader of the pack choice (ONT-1f, task 5317), and the id and meaning text of a type (ONT-1a, task 5312, and ONT-1c, task 5314). NOT DISPATCHABLE | To make in the same session as the GO |
+| SEM-20e | The map arm of the profiler eval, a precondition of the flip of `connection.map_types` (§15.8) | STANDARD (model calls in an eval) · AGENT-SAFE | none | The `--check` mode of the eval in CI | SEM-20b | To make in the same session as the GO |
+| The flips | `CONNECTION_MODEL_ORGS`, the mode of `connection.map_types`. The flip of the mode waits for the measure of SEM-20e | OWNER-GATE | | | | |
+
+**SEM-20d is NOT DISPATCHABLE.** It waits until `company_model.md` defines these two facts:
+
+1. **The store and the reader of the pack choice.** No spec names where the
+   admin's choice of a pack is kept. The owner is ONT-1f (task 5317).
+2. **The id and the meaning text of a type.** `company_model.md` §3.6 gives
+   pack types as display names, with no slug id and no meaning text. The
+   owners are ONT-1a (task 5312) for a core type and ONT-1c (task 5314) for a
+   pack type.
+
+SEM-20b and SEM-20c do not wait on these facts. Their tests give a fake list
+with slug ids and meaning texts.
 
 **Why the build starts before ONT-1a (a choice of this design).** ONT-1a waits
 on CI rungs 1, 2 and 4. The hard parts of SEM-20 are the request, the checks
@@ -3323,10 +3336,10 @@ one item for each mapped entity:
 |---|---|
 | `entity` | The key of an entity of `code.entities` |
 | `type` | A type id of the list, or `unmapped` |
-| `why` | One word of `catalogue.TYPE_WHYS`: `model`, `no_fit` or `not_sure` |
+| `why` | One word of `catalogue.TYPE_WHYS` (new): `model`, `no_fit` or `not_sure` |
 | `sure` | A number from 0 to 1, with 2 places. An answer with no probability gives no `sure` |
 | `pack` | The pack id of the `TypeList` of the run. With no pack, the item has no `pack` |
-| `text` | The text that `catalogue.type_text(item)` builds from `type` and `why` only |
+| `text` | The text that `catalogue.type_text(item)` (new) builds from `type` and `why` only |
 
 An example:
 
@@ -3449,6 +3462,13 @@ one source or in two sources of the org. That is the whole rule. So
 "customer" in Zoho Books and "account" in an outside database are one family
 when both map to `company`.
 
+**A kind of a core type (v1).** A pack type that is a kind of a core type
+keeps its own id. So `customers` mapped to the pack type `customer` and
+`accounts` mapped to the core type `company` form two families. v1 does not
+join them. The later fix: `TypeSource` gives the `kind_of` of each pack type,
+and a family then holds a pack type under its core type. That fix waits on
+blocker 2 of §10.13.1.
+
 **Why no shape rule.** Two tables with the same fields can mean two things,
 such as two lists of people with the same columns. A family from a shape
 alone would join them with no person's choice. So the type id is the one key
@@ -3506,13 +3526,19 @@ SEM-20d starts when ONT-1a, ONT-1c and ONT-1f are on `main`.
 2. **The pack trigger.** A pack choice of the admin queues one job
    `connection.profile` for each connected source of the org. The new reason
    is `pack`, and the key is `profile:<connection id>:pack:<pack id>`.
-   `profile_job.REASONS` gets `pack`.
-3. **A run with the reason `pack`.** On a saved row of the same hash, the run
+   `profile_job.REASONS` gets `pack`. The writer of the pack choice (ONT-1f)
+   calls a new `profile_job.queue_remap(db)` in its own tenant session. That
+   function queues the jobs. Who calls it waits on blocker 1 of §10.13.1.
+3. **The interface of `profile`.** `profiler.profile` gets one new keyword,
+   `remap: bool = False`. The job handler calls
+   `profiler.profile(org, cid, again=reason == ADMIN, remap=reason == PACK)`.
+   Today the handler passes only `again` (`profile_job.py` l.343).
+4. **A run with `remap` true.** On a saved row of the same hash, the run
    asks the map only. It asks each entity whose `ai.types` item has a `pack`
    other than the chosen pack, or no item. It asks no SEM-13b question. It
    saves a new draft only when one new `ai.types` item comes back. Else it
    ends `same`.
-4. **ONT-5b** adds the certified company types to the list. SEM-20d does not.
+5. **ONT-5b** adds the certified company types to the list. SEM-20d does not.
 
 #### 10.13.8 Once per source, at write time
 
@@ -3528,14 +3554,26 @@ passes `_fits`, and only when one entity asks (below).
 | A new `shape_hash`, and the entity is new or changed (D2 of §10.10) | Yes |
 | A new `shape_hash`, the entity has the same shape as in the base row, and its base `ai.types` item has the `pack` of this run and a type still in the list | No. `_reuse` copies `entity`, `type`, `why`, `sure` and `pack`, and builds `text` again with `type_text` |
 | A saved row of the same hash | No, the run ends `same` (§10.10). The exceptions are the two rows below |
-| The admin's "Read it again" (`again`), the mode of `connection.map_types` is `on`, and the row is not made by `admin` | Only an entity with no `ai.types` item |
+| The admin's "Read it again" (`again`), the mode of `connection.map_types` is `on`, and the row is not made by `admin` | Only an entity that `map_gaps` gives |
 | A job with the reason `pack` (SEM-20d) | Only an entity whose item has another `pack`, or no item |
 | A read: a chat turn, the panel, `org_facts`, `model_types` or `term_families` | Never |
 
 A copied entity drops out before the cap of §10.13.9 counts, as in SEM-13e-2.
-A copied `ai.types` item never counts as a new item (D3 of §10.10). An
+A copied `ai.types` item never counts as a new item (D3 of §10.10).
 `_reuse` copies an `unmapped` item as any other item. So a weekly run does
 not ask the admin again.
+
+**An entity that a stop left out.** A stop such as `daily_cap` leaves an
+entity with no item, so it is neither mapped nor a question.
+
+A new pure function
+`catalogue.map_gaps(body)` (new) gives each entity of `code.entities` with no
+`ai.types` item and no `admin.types` item. SEM-16 shows each one as "Not
+mapped yet", beside the "Read it again" press. The press asks exactly these
+entities (the row of the admin press in the table above).
+
+This adds no job and no stored reason. It binds
+SEM-16, and it is advisory until SEM-16 writes its Vitest case.
 
 **The one caller.** `profiler_types.map_types` has one caller,
 `profiler._write`. The fence `test_the_map_has_one_caller` scans the source
@@ -3559,8 +3597,8 @@ new items of both steps, keeps the copied items, and sets both reasons to
 **The cost of one source (a bound).** At most 2 requests and 24,000 estimated
 tokens. With the 12 requests of the decide step, one run sends at most 14
 requests. One org sends at most 40 requests in one UTC day over both steps.
-The Router prices each request at the rate of `tier-decide` (D19.2). This
-spec quotes no price.
+D19.2 defines the credit unit and the rate card. The rate of `tier-decide`
+prices each request. This spec quotes no price.
 
 **Who pays.** The `connected_by` member of the connection, by
 `profiler_decide.payer_of`. `note_labels._member_left` must give None before
@@ -3569,15 +3607,20 @@ the first request. With no payer, the step spends nothing and ends
 
 **The credit and the entitlement.** The step adds no entitlement read of its
 own. The org must be on `CONNECTION_MODEL_ORGS`, and the mode of
-`connection.map_types` must be `shadow` or `on`. The Router is the check of
-the credit (D19.2) and of the member:
+`connection.map_types` must be `shadow` or `on`.
+
+**The brakes today.** The Console refuses a call for no credit only with
+`CUSTOMER_CONSOLE_SPEND_GATE` on (CP-6, `customer_console.md`). That gate is
+off by default. While it is off, no 402 comes, and the brakes are the token
+cap, the run cap and the day cap of §10.13.9. With the gate on, the 402 of
+step 3 is the hard stop. The steps:
 
 1. **The estimate first.** The step computes `map_pipeline.estimate` of all
    its requests before the first one. Over the cap, it sends nothing.
 2. **The day counter.** The step reserves its requests on the day key before
    it sends. A full key ends `daily_cap`. A key that cannot count ends
    `counter`. Both send nothing.
-3. **No credit.** The Router answers a 402. The facade raises
+3. **No credit (gate on).** The Router answers a 402. The facade raises
    `DecideUnavailable`, `_ask_all` gives no decision for the whole call, and
    the cool-down of the prefix `connection.` starts. The step ends
    `no_answer`, and writes no `ai.types` item.
@@ -3609,6 +3652,9 @@ Router (`tier-decide`). SEM-20 names no model.
   admin approves it.
 - The CRM model of §4.1 gets no map in SEM-20. The map reads connection
   models only.
+- A pack type and the core type that it is a kind of form two families
+  (§10.13.6). The fence `test_a_pack_type_and_its_core_type_are_two_families`
+  pins this until the `kind_of` fix.
 - A family of one source with two entities of one type, such as two invoice
   tables, is still one family. SEM-20c does not tell them apart.
 
@@ -3620,6 +3666,8 @@ the owner wants changed is one constant or one rule of this section:
 1. The map shares the day key and the cap of 40 with the decide step.
 2. v1 sends no SEM-18 figure and no `patterns` word to the model (§10.9).
 3. An unmapped table asks the admin, never a holder, in v1.
+4. The type id is the only key of a term family, never by a shape. A pack type
+   and its core type form two families until the `kind_of` fix.
 
 **Done when:** the commands of §14 for SEM-20b, SEM-20c and SEM-20d pass, and
 each fence of §14 names its mutation.
@@ -3826,9 +3874,11 @@ uv run pytest tests/unit/test_connection_semantic_model_r8.py -q
 # SEM-20c (hermetic first, then the R8 suite on the database)
 uv run pytest tests/unit/test_connection_term_family.py tests/unit/test_crm_query_link.py \
   tests/unit/test_tenant_coverage.py -q
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest tests/unit/test_connection_semantic_model_r8.py -q
 # SEM-20d (hermetic first, then the R8 suites on the database)
 uv run pytest tests/unit/test_connection_object_map.py tests/unit/test_connection_profile_job.py -q
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest tests/unit/test_connection_profile_job_r8.py tests/unit/test_connection_semantic_model_r8.py -q
 ```
 
@@ -4375,11 +4425,17 @@ edit `evals/`.
   - One caller: `test_the_map_has_one_caller`. A source scan finds
     `map_types(` called only in `connections/profiler.py`. **Mutation:** call
     it from a route or `org_facts`, and the case fails.
-  - No second list: `test_the_gateway_holds_no_type_list`. A source scan of
-    `gateway/connections/`, `crm_sync/catalogue.py` and `crm_sync/terms.py`
-    finds no literal sequence that holds three or more of the ten core type
-    words of `knowledge_graph.md` §3.1a. Today that scan finds none. **Mutation:** add a tuple
+  - No second list: `test_the_gateway_holds_no_type_list`. An AST scan of
+    the files of SEM-20 only, `connections/profiler_types.py` and
+    `crm_sync/terms.py`, finds no literal tuple, list or set that holds three
+    or more of the ten core type words of `knowledge_graph.md` §3.1a. The scan
+    leaves out `catalogue.py`, because `PURPOSES` (l.35) holds `person`,
+    `deal` and `invoice` as CRM purposes. **Mutation:** add a tuple
     of the core types to `profiler_types.py`, and the case fails.
+  - The gaps: `test_an_entity_with_no_item_is_a_map_gap`. A `daily_cap` stop
+    leaves two entities with no item, and `map_gaps` gives both. An entity
+    with an `unmapped` item is no gap. **Mutation:** count an `unmapped`
+    item as a gap, or leave out an entity with no item, and the case fails.
   - The reader: `test_model_types_reads_admin_then_ai`. An `admin.types`
     item wins over an `ai.types` item. An `unmapped` type and a type outside
     *ids* are left out. **Mutation:** let `ai` win, or keep `unmapped`, and
@@ -4420,6 +4476,10 @@ edit `evals/`.
     `company` and `customer` as `person` stay in two families, and one
     `Conflict` names both. **Mutation:** move one entity into the other
     family, and the case fails.
+  - Kind of: `test_a_pack_type_and_its_core_type_are_two_families`.
+    `customers` as the pack type `customer` and `accounts` as `company` give
+    two families. **Mutation:** join a pack type to a core type by its name,
+    and the case fails.
   - Pure: `test_terms_reads_no_database`. A source scan finds no import of
     `gateway.db` or `semantic_model` in `crm_sync/terms.py`. **Mutation:**
     import `tenant_session`, and the case fails.
@@ -4793,6 +4853,7 @@ A test file marked "new" does not exist yet. Its row writes it, red first.
 | **SEM-V5** | 2 | The body keeps values: `values`, the list of a field with 20 distinct values or fewer in the sample, and `examples`, at most 3 values. Each example keeps the ref of its record, the key that the shape read returned. `shape_only` takes them under `MODEL_VALUE_KEYS` only. `org_facts` serves them wrapped. SEM-14 leaves them out | `crm_sync/catalogue.py`, `connections/profiler.py`, the provider of SEM-15 | HIGH (third-party data, stored values) · AGENT-SAFE dark | `CONNECTION_VALUES_ORGS` | `test_semantic_shape_only.py` (changed in the same pull request, SAFETY), `test_connection_value_profile.py`, `test_connection_semantic_model_r8.py` | Right answers (§15.7) | SEM-V3, SEM-V4, SEM-VM |
 | **SEM-V6** | 3 | A copy of the rows of one connection, in one new table, with a value index to resolve names. Each row holds `organization_id`, the connection id and its source ref. Only an org-scope connection gets a copy. A full-reconcile sweep deletes gone rows. Each read calls the gate function of the live read (§15.2). **Not ready: it needs a design section first**, for the table, the read budget and the sweep | A migration (number at build time, R1), `connections/`, `retrieval/sources.py` | HIGH (migration, tenancy, third-party data) · AGENT-SAFE dark | `CONNECTION_COPY_ORGS` | `test_connection_copy_r8.py` (new): org B reads no row of org A. A member without the grant reads none. A gone row leaves after a full pass. An erasure clears it | KG-1 recall@5 and the names that resolve (§15.7) | SEM-V4, SEM-V5, SEM-VM |
 | **KG-V2** | 3 | The pass of KG-20 caches the name of each Books customer on its node, with its source ref. The `connections` source finds a node by that name. The card shows it with no live read | `kb_entities/graph_connections.py`, `retrieval/sources.py` | HIGH (third-party data, identity) · AGENT-SAFE dark | `GRAPH_NAME_CACHE_ORGS` | `test_kg_connection_nodes_r8.py` (changed), `test_kg_entity_visibility.py` (extended) | recall@5 on the Books questions, and the card time (§15.7) | KG-20, SEM-V4, SEM-VM |
+| **SEM-20e** (task: to make in the same session as the GO of SEM-20a) | 3 | The map arm of the profiler eval (§10.13). Fixture servers hold entities with a known type of a fake list. The arm scores the share of entities with the right type, and the share with a wrong type. It runs twice: with `connection.map_model` off, so the state has no closed words of SEM-13b, and with it on. It sends no value | `evals/semantic/profiler/` | STANDARD (model calls in an eval) · AGENT-SAFE. A run over USD 0.50 needs the owner | none | The `--check` mode of the eval in CI | A PRECONDITION of the flip of `connection.map_types`. The proposed bar: 5% or fewer of the mapped entities get a wrong type, in each arm. The owner sets the bar at the flip | SEM-20b |
 
 **Flags.** Each flag above is a `*_ORGS` flag, empty by default, and each
 one reloads with no restart (`docs/flag_reload.md`). The owner approves each
