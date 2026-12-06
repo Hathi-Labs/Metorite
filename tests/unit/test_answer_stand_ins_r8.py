@@ -170,12 +170,13 @@ def addressee_only(s, monkeypatch):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-async def _give(call: Any, giver: Any, stand_in: str, **body: Any) -> Any:
-    return await call(giver, "POST", ROUTE, {"stand_in": stand_in, **body})
+async def _give(call: Any, by: Any, stand_in: str, **body: Any) -> Any:
+    """*by* posts a record. *body* may hold a key that the route ignores."""
+    return await call(by, "POST", ROUTE, {"stand_in": stand_in, **body})
 
 
-async def _given(call: Any, giver: Any, stand_in: str, **body: Any) -> str:
-    sent = await _give(call, giver, stand_in, **body)
+async def _given(call: Any, by: Any, stand_in: str, **body: Any) -> str:
+    sent = await _give(call, by, stand_in, **body)
     assert sent.status_code == 201, sent.text
     return sent.json()["id"]
 
@@ -258,7 +259,7 @@ class TestTheFlagAndTheNames:
 
     def test_the_stand_in_roles_are_owner_and_admin(self) -> None:
         """Q24a."""
-        assert agent_runs.STAND_IN_ROLES == frozenset({"owner", "admin"})
+        assert frozenset({"owner", "admin"}) == agent_runs.STAND_IN_ROLES
 
     def test_a_question_takes_giver_only_and_no_stamp_key(self) -> None:
         fields = set(agent_runs.ActivityIn.model_fields)

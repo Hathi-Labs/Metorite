@@ -135,6 +135,7 @@ def test_agent_answer_stand_ins_orgs_reloads_and_its_reader_follows(env, monkeyp
     assert not answer_stand_ins_on("acme")
     env(**{**_START, "AGENT_ANSWER_STAND_INS_ORGS": "acme",
            "AGENT_ANSWER_ADDRESSEE_ORGS": "acme", "AGENT_QUESTIONS_ORGS": "acme"})
+    fr.reload_flags()
     assert answer_stand_ins_on("acme")
     assert not answer_stand_ins_on("globex")
 

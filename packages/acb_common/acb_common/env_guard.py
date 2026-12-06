@@ -487,6 +487,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP SW-121: AGENT_ANSWER_ADDRESSEE_ORGS lets only the addressee answer
     # an addressed agent question, so only the owner writes it.
     "AGENT_ANSWER_ADDRESSEE_ORGS",
+    # WS-MCP SW-121a: AGENT_ANSWER_STAND_INS_ORGS lets an admin answer an
+    # addressed agent question for the addressee, so only the owner writes it.
+    "AGENT_ANSWER_STAND_INS_ORGS",
     # WS-MCP SW-48: APP_LEAD_RUNS_ORGS lets the app lead Release and Resume a
     # teammate's agent run. It widens who may write to a run, so only the
     # owner writes it.

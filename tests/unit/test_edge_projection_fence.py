@@ -192,6 +192,9 @@ CONTENT_DROPPED: dict[str, str] = {
     "rule_bound": "The stamp of SW-121. steers reads it, and the edge passes steers.",
     # Task 5284.
     "question": "The question that a person took (type addressed). It is the open one.",
+    # SW-121a (task 5037).
+    "stand_in_id": "The record of a stand-in answer. on_behalf_of names the addressee.",
+    "giver_only": "The server rule reads it. The edge key waits for the ask_on_task half.",
 }
 
 
