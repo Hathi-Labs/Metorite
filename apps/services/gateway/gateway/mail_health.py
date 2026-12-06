@@ -6,13 +6,13 @@ Fences: ``tests/unit/test_mail_health_r8.py``, ``test_crm_health_r8.py`` and
 
 **The stores (DIG-6, task 5257).** :data:`STORES` holds one :class:`Store`
 for each synced store: its key, its flag, its subject read and its classes.
-Mail is the first entry. CRM is the second. Calendar is the third. The ONE
+Mail is the first entry. CRM is the second. Calendar is the third. Salesforce is the fourth. The ONE
 job, the ONE seed hook and the ONE task writer below serve each store. A store adds an entry, never a
 second job.
 
 **The writer.** :func:`seed` is a hook of ``worker.seed_hooks``. For an org in
 the flag of any store (``MAIL_HEALTH_ORGS``, ``CRM_HEALTH_ORGS``,
-``CALENDAR_HEALTH_ORGS``) it enqueues one :data:`KIND` job for each UTC hour. The queue dedupes a key only while its
+``CALENDAR_HEALTH_ORGS``, ``SALESFORCE_HEALTH_ORGS``) it enqueues one :data:`KIND` job for each UTC hour. The queue dedupes a key only while its
 job is live, so the seed asks
 ``queue.seen_key`` first, as ``connections/profile_job.seed_week`` does. It
 starts no loop and no scheduler.
@@ -74,6 +74,7 @@ POLICY = (
 MAIL = "mail"
 CRM = "crm"
 CALENDAR = "calendar"
+SALESFORCE = "salesforce"
 ACTOR = "system:mail_health"
 SOURCE = "mail_health"
 #: The most mailboxes one run reads (§24.3 step 2).
@@ -159,6 +160,17 @@ def calendar_health_orgs() -> frozenset[str]:
 def calendar_org_enabled(org: object) -> bool:
     """True when ``CALENDAR_HEALTH_ORGS`` lists *org*, or holds ``*``."""
     return _listed(calendar_health_orgs(), org)
+
+
+def salesforce_health_orgs() -> frozenset[str]:
+    """The org ids of ``SALESFORCE_HEALTH_ORGS``, as :func:`health_orgs` reads
+    its flag. The ONE reader of the Salesforce flag. Empty is off, the default."""
+    return _orgs("salesforce_health_orgs")
+
+
+def salesforce_org_enabled(org: object) -> bool:
+    """True when ``SALESFORCE_HEALTH_ORGS`` lists *org*, or holds ``*``."""
+    return _listed(salesforce_health_orgs(), org)
 
 
 @dataclass(frozen=True)
@@ -602,6 +614,77 @@ async def _calendar_context(db: Any, org: str) -> _Ctx:
                 folders=None, store=CALENDAR, org=org, subjects={c.id: c for c in rows})
 
 
+# ── The Salesforce store (DIG-6d, task 5257, §24.2c) ────────────────────────
+
+#: The rows that the mirror wrote (``crm_sync/salesforce_mirror.py``). The Zoho
+#: store reads ``ext_source = 'zoho'`` only, so no row counts in two stores.
+_SF_ROWS = "FROM crm_module_records WHERE ext_source = ANY(CAST(:ids AS text[]))"
+#: A Salesforce record id: 15 or 18 letters and digits (``salesforce/soql.RECORD_ID``).
+SF_ID_FORM = "^([A-Za-z0-9]{15}|[A-Za-z0-9]{18})$"
+
+
+def _sf_agg(where: str) -> str:
+    return ("SELECT ext_source AS account_id, count(*) AS n, "
+            f"(array_agg(id ORDER BY id))[1:{SAMPLES}] AS sample {_SF_ROWS} "
+            f"AND ({where}) GROUP BY ext_source")
+
+
+_SF_EMPTY_SQL = _sf_agg("coalesce(name, '') = '' AND fields = '{}'::jsonb")
+_SF_NO_DATE_SQL = _sf_agg("ext_modified_at IS NULL")
+_SF_BAD_ID_SQL = _sf_agg(f"ext_id !~ '{SF_ID_FORM}'")
+#: One record in two rows. The unique index holds module and id, so a match is
+#: the same record under two modules, or in its 15 and its 18 character form.
+_SF_DUP_SQL = (
+    "SELECT ext_source AS account_id, count(*) AS n, "
+    f"(array_agg(id ORDER BY id))[1:{SAMPLES}] AS sample FROM ("
+    "SELECT ext_source, id, count(*) OVER (PARTITION BY ext_source, left(ext_id, 15)) AS k "
+    f"{_SF_ROWS}) d WHERE k > 1 GROUP BY ext_source")
+#: A lock that names a run (``run_id`` not null) with a stale heartbeat. A
+#: finished run writes ``run_id`` null, so it never counts. The heartbeat is
+#: ISO text, and a text that does not read as a time counts as stale.
+_SF_RUN_SQL = (
+    "SELECT (CAST(:ids AS text[]))[1] AS account_id, count(*) AS n, "
+    "(array_agg(module ORDER BY module))[1:1] AS sample FROM crm_sync_cursors "
+    "WHERE module = :lock AND coalesce(cursor_state->>'run_id', '') <> '' "
+    "AND CASE WHEN cursor_state->>'heartbeat' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' "
+    "THEN (cursor_state->>'heartbeat')::timestamptz ELSE '-infinity'::timestamptz END "
+    "< now() - make_interval(secs => :secs) "
+    "HAVING count(*) > 0"
+)
+
+#: The rule of each Salesforce class, in the words of a task.
+SF_RULES: dict[str, str] = {
+    "empty_row": "No copied record is empty in its name and its fields.",
+    "duplicate": "One Salesforce record has one row in the copy.",
+    "bad_id_form": "The record id has 15 or 18 letters and digits.",
+    "no_date": "Each copied record has the change time of Salesforce.",
+    "run_stalled": "A run that holds the lock has a heartbeat of the last 15 minutes.",
+}
+#: Each Salesforce class stays ``log`` until a canary reads it zero (§24.2).
+SF_SEVERITY: dict[str, str] = {k: LOG for k in SF_RULES}
+
+
+def _sf_run_extra() -> dict[str, Any]:
+    from gateway.crm_sync import salesforce_mirror as sm
+
+    return {"lock": sm.LOCK_KEY, "secs": int(sm.STALE_AFTER.total_seconds())}
+
+
+SF_CHECKS: tuple[tuple[str, Read], ...] = (
+    ("empty_row", lambda db, ctx: _agg(db, ctx, "empty_row", _SF_EMPTY_SQL)),
+    ("duplicate", lambda db, ctx: _agg(db, ctx, "duplicate", _SF_DUP_SQL)),
+    ("bad_id_form", lambda db, ctx: _agg(db, ctx, "bad_id_form", _SF_BAD_ID_SQL)),
+    ("no_date", lambda db, ctx: _agg(db, ctx, "no_date", _SF_NO_DATE_SQL)),
+    ("run_stalled", lambda db, ctx: _agg(db, ctx, "run_stalled", _SF_RUN_SQL, _sf_run_extra())),
+)
+
+
+async def _salesforce_context(_db: Any, _org: str) -> _Ctx:
+    """The subject of Salesforce is the source of the mirror. It needs no read."""
+    return _Ctx(ids=[SALESFORCE], providers={SALESFORCE: SALESFORCE}, folders=None,
+                store=SALESFORCE)
+
+
 # ── The registry of stores ──────────────────────────────────────────────────
 
 
@@ -632,6 +715,10 @@ STORES: dict[str, Store] = {
     CALENDAR: Store(CALENDAR, "Calendar", "connection", lambda org: calendar_org_enabled(org),
                     _calendar_context, lambda: CAL_CHECKS, lambda: CAL_RULES,
                     lambda k, _p: CAL_SEVERITY.get(k, LOG)),
+    SALESFORCE: Store(SALESFORCE, "Salesforce", "source",
+                      lambda org: salesforce_org_enabled(org), _salesforce_context,
+                      lambda: SF_CHECKS, lambda: SF_RULES,
+                      lambda k, _p: SF_SEVERITY.get(k, LOG)),
 }
 
 
