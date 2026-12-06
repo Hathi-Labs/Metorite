@@ -1,5 +1,5 @@
 -- ============================================================================
--- 635_nulls_last_run_indexes.sql — DIG-3b (Metorite task 5268, epic 5250,
+-- 639_nulls_last_run_indexes.sql — DIG-3b (Metorite task 5268, epic 5250,
 -- split from DIG-3, task 5254): two indexes for the newest-first run reads of
 -- CRM and Projects that now say NULLS LAST.
 --

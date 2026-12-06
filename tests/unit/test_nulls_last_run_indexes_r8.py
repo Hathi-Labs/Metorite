@@ -5,7 +5,7 @@ DIG-3 (task 5254) added a fence: a ``DESC`` sort on a nullable time column
 must say ``NULLS LAST``. DIG-3b moved the CRM and Projects reads off its
 baseline. Postgres does not use NOT NULL to match a sort order, so a
 ``started_at DESC NULLS LAST`` read cannot take its top rows from an index on
-``started_at DESC`` (that is ``DESC NULLS FIRST``). Migration 635 adds an
+``started_at DESC`` (that is ``DESC NULLS FIRST``). Migration 639 adds an
 index in the new order for the two reads that read the top N:
 
 * ``crm_sync_runs_org_started_nl_idx`` serves the newest runs of one org
@@ -17,7 +17,7 @@ Each plan runs the module's own SQL as the NOSUPERUSER NOBYPASSRLS app role
 of the promoted catalog (``test_h3_rls_promotion_rehearsal``), with org B
 bound and ``enable_seqscan`` off.
 
-R7: drop either index of migration 635 and its plan test fails (the read
+R7: drop either index of migration 639 and its plan test fails (the read
 falls back to the old index plus a Sort). Take ``NULLS LAST`` out of a read
 and ``test_order_nulls_last.py`` fails.
 

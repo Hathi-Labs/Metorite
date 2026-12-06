@@ -24824,7 +24824,7 @@ The first flip of `MAIL_HEALTH_ORGS` reads both lines on production for the firs
 | DIG-1 | 5252 | The upsert seam refuses an empty row (§24.4) | HIGH | AGENT-SAFE | 5248 | 0 |
 | DIG-2 | 5253 | The hourly health check and the board task (§24.3), dark | HIGH, R8 | AGENT-SAFE to build. OWNER-GATE to flip, after DIG-Q1 | DIG-0 | 0 |
 | DIG-3 | 5254 | `NULLS LAST` in each list query, "No date", and the source fence | STANDARD | AGENT-SAFE | — | 0 |
-| DIG-3b | 5268 | `NULLS LAST` in the list queries of Projects and CRM, with an index in the new order for each top-N read (migration 635). Calendar has no read in the baseline | HIGH, migration, R8 | AGENT-SAFE | DIG-3 | 0 |
+| DIG-3b | 5268 | `NULLS LAST` in the list queries of Projects and CRM, with an index in the new order for each top-N read (migration 639). Calendar has no read in the baseline | HIGH, migration, R8 | AGENT-SAFE | DIG-3 | 0 |
 | DIG-4 | 5255 | Recorded provider responses for Outlook, Gmail and IMAP. They pin the id forms of `bad_id_form` | STANDARD | AGENT-SAFE | — | 1 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |
 | DIG-6 | 5257 | `CHECKS` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence | STANDARD | AGENT-SAFE | DIG-2 | 2 |
