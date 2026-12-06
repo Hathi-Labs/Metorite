@@ -290,7 +290,7 @@ export function SheetBody({
         />
       ) : null}
       {row.kind === "mcp" && canManage && chat && mcpName(row) ? (
-        <McpModelSection name={mcpName(row) ?? ""} canManage={canManage} />
+        <McpModelSection name={mcpName(row) ?? ""} label={row.label} canManage={canManage} />
       ) : null}
       {plan.memberNote ? (
         <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">{plan.memberNote}</p>

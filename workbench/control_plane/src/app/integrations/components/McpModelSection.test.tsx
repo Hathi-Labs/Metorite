@@ -25,11 +25,20 @@ import {
   approveConfirmCopy,
   approvedMessage,
   parseMcpModel,
+  readAgainConfirmCopy,
   type McpModel,
   type VerdictBody,
 } from "../lib/mcpModel";
 import { SheetBody } from "./ConnectionSheet";
-import { ModelView, type ModelViewProps } from "./McpModelSection";
+import { ModelView, type ModelConfirm, type ModelViewProps } from "./McpModelSection";
+
+type DialogProps = { open: boolean; icon?: string; title: string; body: string; note?: string | null; onConfirm: () => void; onCancel: () => void };
+
+/** The ConfirmDialog elements of a view, in order: Approve, then "Read it again". */
+const dialogs = (view: ReactNode) =>
+  elements(view)
+    .filter((el) => el.type === ConfirmDialog)
+    .map((el) => el.props as unknown as DialogProps);
 
 const ID = (n: number) => n.toString(16).padStart(16, "0");
 
@@ -222,27 +231,56 @@ describe("the two join lists of §10.12", () => {
 });
 
 describe("Approve and Read it again", () => {
-  it("Approve opens the confirm step and approves nothing, and Read it again calls its act", () => {
-    const opened: boolean[] = [];
+  it("with a draft, Approve and Read it again each open their confirm step and act on nothing", () => {
+    const opened: ModelConfirm[] = [];
     const p = props({ onConfirming: (o) => opened.push(o) });
     const view = ModelView(p);
     find(view, "data-model-approve").onClick();
     find(view, "data-model-again").onClick();
-    expect(opened).toEqual([true]);
+    expect(opened).toEqual(["approve", "again"]);
+    expect(p.acts).toEqual([]);
+  });
+
+  it("the approve confirm step approves the draft version, and Cancel closes it", () => {
+    const opened: ModelConfirm[] = [];
+    const p = props({ confirming: "approve", onConfirming: (o) => opened.push(o) });
+    const [approve, again] = dialogs(ModelView(p));
+    expect(approve.open).toBe(true);
+    expect(again.open).toBe(false);
+    approve.onCancel();
+    expect(p.acts).toEqual([]);
+    approve.onConfirm();
+    expect(p.acts).toEqual(["approve:2"]);
+    expect(opened).toEqual([null, null]);
+  });
+
+  it("the approve confirm step shows the Check icon, not the trash icon of a delete", () => {
+    const [approve, again] = dialogs(ModelView(props({ confirming: "approve" })));
+    expect(approve.icon).toBe("Check");
+    expect(again.icon).toBe("RefreshCw");
+  });
+
+  it("the read-again confirm step names the system and the draft, then reads again", () => {
+    const p = props({ label: "Tally", confirming: "again" });
+    const [, again] = dialogs(ModelView(p));
+    expect(again.open).toBe(true);
+    expect(again.title).toBe("Read Tally again?");
+    expect(again.body).toBe("A new draft replaces draft 2. Your accepts and rejects on draft 2 do not carry over.");
+    expect(again.note).toBe("Items from an admin do not carry over either.");
+    expect(readAgainConfirmCopy("Tally", 2).title).toBe(again.title);
+    again.onConfirm();
     expect(p.acts).toEqual(["again"]);
   });
 
-  it("the confirm step approves the draft version, and Cancel closes it", () => {
-    const opened: boolean[] = [];
-    const p = props({ confirming: true, onConfirming: (o) => opened.push(o) });
-    const dialog = elements(ModelView(p)).find((el) => el.type === ConfirmDialog);
-    const d = dialog?.props as { open: boolean; onConfirm: () => void; onCancel: () => void };
-    expect(d.open).toBe(true);
-    d.onCancel();
-    expect(p.acts).toEqual([]);
-    d.onConfirm();
-    expect(p.acts).toEqual(["approve:2"]);
-    expect(opened).toEqual([false, false]);
+  it("with no draft, Read it again goes through at once", () => {
+    const model = parseMcpModel({ ...RAW, state: "approved", draft: null, sections: [] }) as McpModel;
+    const opened: ModelConfirm[] = [];
+    const p = props({ model, onConfirming: (o) => opened.push(o) });
+    const view = ModelView(p);
+    find(view, "data-model-again").onClick();
+    expect(p.acts).toEqual(["again"]);
+    expect(opened).toEqual([]);
+    expect(dialogs(view)).toEqual([]);
   });
 
   it("the confirm words name the new and removed counts and the archive", () => {

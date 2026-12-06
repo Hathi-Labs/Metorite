@@ -227,6 +227,15 @@ export function actMessage(status: number, detail: unknown, ok: ActMessage): Act
   return "failed";
 }
 
+/** The words of the confirm step before "Read it again", when a draft waits. */
+export function readAgainConfirmCopy(label: string, version: number): { title: string; body: string; note: string } {
+  return {
+    title: `Read ${label} again?`,
+    body: `A new draft replaces draft ${version}. Your accepts and rejects on draft ${version} do not carry over.`,
+    note: "Items from an admin do not carry over either.",
+  };
+}
+
 /** The message after an approve. The chat does not read an untrusted version, so it says less. */
 export function approvedMessage(model: McpModel | null, msg: ActMessage): ActMessage {
   return msg === "approved" && model?.draft?.untrusted ? "approved_untrusted" : msg;

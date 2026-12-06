@@ -47,6 +47,7 @@ import {
   approveConfirmCopy,
   approvedMessage,
   itemLine,
+  readAgainConfirmCopy,
   joinLine,
   joinVerdict,
   mcpModelKey,
@@ -59,15 +60,20 @@ import {
 /** Which act is on its way: an item id, `approve` or `again`. */
 export type ModelBusy = string | null;
 
+/** The confirm step that is open. */
+export type ModelConfirm = "approve" | "again" | null;
+
 export interface ModelViewProps {
   model: McpModel | null;
   canManage: boolean;
   failed?: boolean;
   busy: ModelBusy;
   message: ActMessage | null;
-  /** True while the confirm step of Approve is open. */
-  confirming?: boolean;
-  onConfirming?: (open: boolean) => void;
+  /** The name of the system that people see, for the words of a confirm step. */
+  label?: string;
+  /** Which confirm step is open: Approve, "Read it again", or none. */
+  confirming?: ModelConfirm;
+  onConfirming?: (open: ModelConfirm) => void;
   onVerdict: (body: VerdictBody) => void;
   onApprove: (version: number) => void;
   onReadAgain: () => void;
@@ -126,7 +132,8 @@ export function ModelView({
   failed,
   busy,
   message,
-  confirming = false,
+  label = "",
+  confirming = null,
   onConfirming = () => {},
   onVerdict,
   onApprove,
@@ -263,7 +270,7 @@ export function ModelView({
             icon="Check"
             loading={busy === "approve"}
             disabled={busy !== null}
-            onClick={() => onConfirming(true)}
+            onClick={() => onConfirming("approve")}
             data-model-approve={draft.version}
           >
             Approve
@@ -276,7 +283,7 @@ export function ModelView({
             icon="RefreshCw"
             loading={busy === "again"}
             disabled={busy !== null}
-            onClick={onReadAgain}
+            onClick={() => (draft ? onConfirming("again") : onReadAgain())}
             data-model-again=""
           >
             Read it again
@@ -284,29 +291,53 @@ export function ModelView({
         ) : null}
       </div>
       {model && draft ? (
-        <ConfirmDialog
-          open={confirming}
-          {...approveConfirmCopy(model)}
-          confirmLabel="Approve"
-          confirmVariant="primary"
-          busy={busy === "approve"}
-          onCancel={() => onConfirming(false)}
-          onConfirm={() => {
-            onConfirming(false);
-            onApprove(draft.version);
-          }}
-        />
+        <>
+          <ConfirmDialog
+            open={confirming === "approve"}
+            {...approveConfirmCopy(model)}
+            icon="Check"
+            confirmLabel="Approve"
+            confirmVariant="primary"
+            busy={busy === "approve"}
+            onCancel={() => onConfirming(null)}
+            onConfirm={() => {
+              onConfirming(null);
+              onApprove(draft.version);
+            }}
+          />
+          <ConfirmDialog
+            open={confirming === "again"}
+            {...readAgainConfirmCopy(label || "this system", draft.version)}
+            icon="RefreshCw"
+            confirmLabel="Read it again"
+            confirmVariant="primary"
+            busy={busy === "again"}
+            onCancel={() => onConfirming(null)}
+            onConfirm={() => {
+              onConfirming(null);
+              onReadAgain();
+            }}
+          />
+        </>
       ) : null}
     </section>
   );
 }
 
 /** The section with its read and its acts. */
-export default function McpModelSection({ name, canManage }: { name: string; canManage: boolean }) {
+export default function McpModelSection({
+  name,
+  label,
+  canManage,
+}: {
+  name: string;
+  label?: string;
+  canManage: boolean;
+}) {
   const read = useCachedResource(canManage && name ? mcpModelKey(name) : null, () => getMcpModel(name));
   const [busy, setBusy] = useState<ModelBusy>(null);
   const [message, setMessage] = useState<ActMessage | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<ModelConfirm>(null);
   const acting = useRef(false);
 
   async function act(mark: string, run: () => Promise<ActMessage>) {
@@ -331,6 +362,7 @@ export default function McpModelSection({ name, canManage }: { name: string; can
       failed={read.data === undefined && Boolean(read.error)}
       busy={busy}
       message={message}
+      label={label || name}
       confirming={confirming}
       onConfirming={setConfirming}
       onVerdict={(body) => void act(`${body.item_id}:${body.verdict}`, () => {
