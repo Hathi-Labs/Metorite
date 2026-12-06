@@ -1516,6 +1516,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_mcp_last_test.py.
     mcp_test_state_orgs: str = ""
 
+    # `MCP_URL_MASK_ONLY_ORGS` (INT-SEC-1 release 2, task 5356,
+    # integrations_console.md §3.4) lists the organization ids where each
+    # writer of an MCP server URL keeps only its mask in `provider_meta.url`.
+    # The full URL then lives in the encrypted blob only. It acts only for an
+    # org that `MCP_URL_SEALED_ORGS` also lists. Comma list, `*` for all,
+    # empty (default) for none. Off, each write is the write of release 1.
+    # The one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A
+    # SIGHUP reload applies a change. A flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_mcp_url_mask_only_r8.py.
+    mcp_url_mask_only_orgs: str = ""
+
     # `MCP_URL_SEALED_ORGS` (INT-SEC-1 release 1, task 4722,
     # integrations_console.md §3.4) lists the organization ids where each
     # writer of an MCP server URL also seals the full URL in the encrypted
@@ -1527,17 +1538,6 @@ class FlagRegistry(BaseSettings):
     # applies a change. A flip is gate `enforcement-flip`. Fence:
     # tests/unit/test_mcp_url_sealed_r8.py.
     mcp_url_sealed_orgs: str = ""
-
-    # `MCP_URL_MASK_ONLY_ORGS` (INT-SEC-1 release 2, task 5356,
-    # integrations_console.md §3.4) lists the organization ids where each
-    # writer of an MCP server URL keeps only its mask in `provider_meta.url`.
-    # The full URL then lives in the encrypted blob only. It acts only for an
-    # org that `MCP_URL_SEALED_ORGS` also lists. Comma list, `*` for all,
-    # empty (default) for none. Off, each write is the write of release 1.
-    # The one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A
-    # SIGHUP reload applies a change. A flip is gate `enforcement-flip`.
-    # Fence: tests/unit/test_mcp_url_mask_only_r8.py.
-    mcp_url_mask_only_orgs: str = ""
 
     # MM-1: MEMBER_ACTIONS_ORGS lists the org ids where the act record
     # (`member_action`) takes rows. `*` opens every org. Empty opens none, and
