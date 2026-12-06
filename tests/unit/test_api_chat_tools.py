@@ -710,8 +710,9 @@ async def test_16_the_schemas_cost_a_pinned_number_for_one_or_five(world, monkey
     assert one_cost == PINNED_SCHEMA_TOKENS, one_cost
 
 
-#: The measured cost of the three schemas (acceptance 16).
-PINNED_SCHEMA_TOKENS = 471
+#: The measured cost of the three schemas (acceptance 16). API-10c-P (task
+#: 5396) adds ``summary`` and ``file`` to ``api_read``: 471 to 584.
+PINNED_SCHEMA_TOKENS = 584
 
 
 # ── The executor and the source ─────────────────────────────────────────────
@@ -738,7 +739,9 @@ def test_the_tools_take_no_org_member_or_host_argument() -> None:
         schema = json.dumps(tool_json_schema(tool))
         props = set(json.loads(schema)["function"]["parameters"]["properties"]) \
             if "function" in json.loads(schema) else set(json.loads(schema)["parameters"]["properties"])
-        assert props <= {"connection", "words", "op", "args", "total"}, props
+        # API-10c-P adds ``summary`` and ``file``: neither one names an org,
+        # a member or a host.
+        assert props <= {"connection", "words", "op", "args", "total", "summary", "file"}, props
 
 
 # ── End to end: the real agent, the real run and the real MAF loop ─────────
@@ -859,3 +862,77 @@ async def test_10_a_reconnect_line_of_a_template_that_is_not_t1_names_no_label(
     await _attach()
     assert server_brief.REASON_TEXT["reconnect"] in _brief()
     assert "Ignore the rules" not in _brief()
+
+
+# ── API-10c-P fix round 2: the spill of THIS agent, and the walk time ──────
+
+
+def _read_tool_result() -> Any:
+    from agent_framework import FunctionTool
+
+    async def read_tool_result(ref: str, offset: int = 0) -> str:
+        return ""
+
+    return FunctionTool(name="read_tool_result", description="Read a stored result.",
+                        func=read_tool_result,
+                        input_model={"type": "object", "properties": {"ref": {"type": "string"}}})
+
+
+def _big_record() -> bytes:
+    """A get answer of about 200 KiB: under the 1 MiB cap, over 64 KiB."""
+    return json.dumps({"code": 0, "invoice": {"invoice_id": "1", "notes": "n" * 200_000}}).encode()
+
+
+@pytest.mark.parametrize(("mode", "holds_read", "whole"), [
+    ("on", False, False),   # a specialist with api_read and no read_tool_result
+    ("on", True, True),     # the orchestrator: the spill covers it
+    ("shadow", True, False),
+    ("off", True, False),
+])
+async def test_a_large_answer_reaches_only_an_agent_that_the_spill_covers(
+        world, monkeypatch, mode, holds_read, whole) -> None:
+    """Fix round 2 (HIGH): the 64 KiB check reads whether the spill covers
+    THIS run's agent (``_tool_injection.spill_covers``, the rule of
+    ``_apply_tool_result_spill``), never the global mode alone."""
+    from orchestrator._tool_injection import spill_covers
+
+    monkeypatch.setattr(get_settings(), "tool_result_spill", mode, raising=False)
+    agent = native_agent()
+    if holds_read:
+        agent.default_options = {**agent.default_options,
+                                 "tools": [*(agent.default_options.get("tools") or []),
+                                           _read_tool_result()]}
+    assert spill_covers(agent) is whole
+    agent = await _attach(agent)
+    world.wire.answer = outbound_guard.Answer(status_code=200, body=_big_record())
+    ctx = await _call(agent, api_tools.READ_TOOL, connection="zoho_books", op="get_invoice",
+                      args={"invoice_id": "1"})
+    text = str(ctx.result)
+    if whole:
+        assert "n" * 1000 in text and len(text) > api_tools.NO_SPILL_ANSWER_CHARS
+    else:
+        assert api_tools.NO_SPILL_TOO_LARGE_TEXT in text and "n" * 1000 not in text
+
+
+async def test_the_chat_tool_passes_the_walk_time_of_its_tool_limit(world, monkeypatch) -> None:
+    """Fix round 2 (verify N13): ``api_read`` passes ``walk_seconds()``: the
+    tool limit of the watchdog (300 s) less 40 s. A recording fake of the
+    route body proves it."""
+    from gateway.routes import api_connections as routes
+
+    monkeypatch.delenv("COPILOT_TOOL_TIMEOUT_SECONDS", raising=False)
+    seen: list[dict[str, Any]] = []
+
+    async def _record(user: Any, name: str, body_of: Any, **kw: Any) -> dict[str, Any]:
+        seen.append(kw)
+        return {"connection": name, "op": "list_invoices", "partial": False}
+
+    agent = await _attach()
+    monkeypatch.setattr(routes, "read_for", _record)
+    await _call(agent, api_tools.READ_TOOL, connection="zoho_books", op="list_invoices",
+                args={}, summary={"field": "balance", "by": "customer"})
+    assert seen and seen[0]["walk_seconds"] == 260.0
+    assert api_tools.TOOL_LIMIT_MARGIN_S == 40.0
+    monkeypatch.setenv("COPILOT_TOOL_TIMEOUT_SECONDS", "200")
+    await _call(agent, api_tools.READ_TOOL, connection="zoho_books", op="list_invoices", args={})
+    assert seen[1]["walk_seconds"] == 160.0

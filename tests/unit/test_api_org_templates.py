@@ -453,8 +453,10 @@ async def test_c6_the_limiter_spends_before_the_test_read(monkeypatch) -> None:
     assert (await f.call_connect(_admin(), f.connect_body())).status_code == 200
     assert seen and seen[0] >= 1, "the limiter spends before the request goes"
 
-    async def _limited(org: str, member: str, *, namespace: str) -> None:
-        assert namespace == "api-call"
+    async def _limited(org: str, member: str, *, namespace: str, member_cap: int,
+                       org_cap: int) -> None:
+        # API-10c-P: the API namespace passes its own limits (task 5428).
+        assert namespace == "api-call" and (member_cap, org_cap) == (60, 300)
         raise mcp_tools.LiveLimited(30)
 
     monkeypatch.setattr(mcp_tools, "_spend", _limited)

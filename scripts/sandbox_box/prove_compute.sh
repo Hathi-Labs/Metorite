@@ -70,7 +70,7 @@ run_args() {
   printf '%s\n' run -d --rm --name "$1" --label metorite.prove=compute \
     --runtime=runsc --network none --read-only \
     --tmpfs "/tmp:rw,nosuid,nodev,size=${TMP_MB}m" \
-    --tmpfs "/workspace:rw,nosuid,size=64m,uid=${UID_GID%%:*},gid=${UID_GID##*:},mode=0700" \
+    --tmpfs "/workspace:rw,nosuid,size=192m,uid=${UID_GID%%:*},gid=${UID_GID##*:},mode=0700" \
     --user "$UID_GID" --cap-drop ALL --security-opt no-new-privileges --init \
     --cpus "$CPUS" --memory "$MEMORY" --memory-swap "$MEMORY" --pids-limit "$PIDS" \
     --workdir /workspace \

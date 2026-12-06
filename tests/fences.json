@@ -331,6 +331,7 @@
       "tests/unit/test_agent_label_fence.py",
       "tests/unit/test_agent_map_r8.py",
       "tests/unit/test_agent_policies_r8.py",
+      "tests/unit/test_agent_review_record_person_r8.py",
       "tests/unit/test_agent_run_box_r8.py",
       "tests/unit/test_agent_run_dispatch_r8.py",
       "tests/unit/test_agent_run_place_model_r8.py",

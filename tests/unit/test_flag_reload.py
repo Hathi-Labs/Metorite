@@ -224,6 +224,9 @@ _READERS = {
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
+    "AGENT_PERSON_REVIEW_ORGS": (
+        "gateway.routes.projects.agent_summary", "agent_person_review_allowed",
+    ),
     "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
     "API_DISCOVERY_ORGS": ("acb_common.api_connections_flag", "api_discovery_allowed"),
     "APP_HOME_ORGS": ("gateway.app_home_flag", "app_home_allowed"),
