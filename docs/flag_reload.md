@@ -963,6 +963,17 @@ Its one reader is
 `gateway.routes.integrations_connections.mcp_test_state_allowed`. A reload
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`MCP_URL_MASK_ONLY_ORGS` keeps only the mask of an MCP server URL in
+`provider_meta.url` (`integrations_console.md` §3.4, INT-SEC-1 release 2, task
+5356). It acts only for an org that `MCP_URL_SEALED_ORGS` also lists. For such
+an org, each writer of the URL writes the mask, `url_sealed: true` and a
+random `url_ref`. The full URL then lives in the encrypted blob only. `*`
+lists every org, and the default is empty. Empty writes what release 1 wrote.
+
+Its one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`). Turn on
+`MCP_URL_SEALED_ORGS` first, and run `scripts/mcp_seal_urls.py` for the org.
+
 `MCP_URL_SEALED_ORGS` seals the full URL of an MCP server in the encrypted
 blob of its row (`integrations_console.md` §3.4, INT-SEC-1 release 1, task
 4722). For a listed org, each writer of the URL seals it beside the headers or

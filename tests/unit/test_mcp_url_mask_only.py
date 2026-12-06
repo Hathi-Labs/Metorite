@@ -236,7 +236,8 @@ def _credential(**over: Any) -> Any:
         expires_at=datetime.now(UTC) + timedelta(seconds=30), scopes=("read",),
         provider_meta={"issuer": f.ISSUER, "token_endpoint": f"{f.ISSUER}/token",
                        "client_id": "dcr-client-1", "registration": "dcr",
-                       "token_auth": "none", "resource": KEYED_MASKED},
+                       "token_auth": "client_secret_post", "resource": KEYED_MASKED},
+        client_secret=f.SENTINEL_SECRET,
     )
     base.update(over)
     return SourceCredential(**base)

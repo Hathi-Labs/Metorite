@@ -194,18 +194,25 @@ async def test_both_flags_the_meta_holds_the_mask_and_the_blob_the_url(ns, monke
     assert hashlib.sha256(ZOHO_A.encode()).hexdigest()[:16] not in whole
 
 
-async def test_both_flags_the_run_and_the_test_send_to_the_full_url(ns, monkeypatch) -> None:  # noqa: F811
-    from gateway import outbound_guard
-
+async def test_both_flags_the_run_sends_to_the_full_url(ns, monkeypatch) -> None:  # noqa: F811
     _both_on(monkeypatch)
     set_flag(monkeypatch, "*")
     offline = install_offline(monkeypatch)
-    user = _user(ADMIN_A, ns.org_a)
-    name = _name("send")
-    assert (await _register(user, name, ZOHO_A)).status_code == 201
+    name = _name("run")
+    assert (await _register(_user(ADMIN_A, ns.org_a), name, ZOHO_A)).status_code == 201
     agent = await _inject(ns.org_a)
     assert {t.name: t.url for t in agent.mcp_tools}[name] == ZOHO_A
     assert ZOHO_A in [c.url for c in offline["clients"]]
+    assert ZOHO_A_MASKED not in [c.url for c in offline["clients"]]
+
+
+async def test_both_flags_the_test_sends_to_the_full_url(ns, monkeypatch) -> None:  # noqa: F811
+    from gateway import outbound_guard
+
+    _both_on(monkeypatch)
+    user = _user(ADMIN_A, ns.org_a)
+    name = _name("send")
+    assert (await _register(user, name, ZOHO_A)).status_code == 201
     seen: list[str] = []
     monkeypatch.setattr(outbound_guard, "_mcp_inner_transport",
                         lambda: httpx.MockTransport(_speaks_mcp(seen)))
