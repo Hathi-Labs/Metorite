@@ -62,6 +62,9 @@ NO_BUILDER = {
     # WS-STU I10a-2b: the broken connection gives no feed signal. Its entity is
     # the provider.
     "connection_broken": "studio_connections:broken:mcp:tally",
+    # CSY-12: the server that stopped answering gives no feed signal. Its
+    # entity is the server.
+    "server_down": "mcp_health:shop",
     # CRM-FORMS S8: the form bell gives no feed signal. Its entity is the record.
     "form_record": "crm_forms:lead:l-1",
 }

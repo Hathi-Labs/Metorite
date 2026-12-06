@@ -21,6 +21,7 @@ The owner said yes to D-CSY-2 on 2026-11-20 (task 3403). D-CSY-4 is open.
 | CSY-8 | 3408 | 2026-11-21 | `cdedfb514` | none |
 | CSY-10 | 3410 | 2026-11-16 | `f19ed4135` | none |
 | CSY-11 | 5298 | 2026-12-05 | this change | `MCP_CONNECT_RETRY_ORGS` |
+| CSY-12 | 5300 | 2026-12-05 | this change | `MCP_SERVER_HEALTH_ORGS` |
 | CSY-14 | 5297 | 2026-12-05 | this change | none |
 | CSY-13 | 5299 | 2026-12-05 | this change | `CONNECTED_SYSTEMS_ORGS` |
 
@@ -579,6 +580,71 @@ another, with no retry. About 1 turn in 50 lost the server. With
 With the flag off, the attach keeps the old path: one server after another,
 10 s each, and no retry. Fence: `test_maf_mcp_connect_retry.py`.
 
+**A server that stops answering gets a short breaker (CSY-12, task 5300).**
+Before CSY-12, only the member saw a failed connect. The admin was not told,
+the Integrations row still read Connected, and each turn waited on the dead
+server. With `MCP_SERVER_HEALTH_ORGS` on for the org, these rules apply:
+
+1. `acb_common.mcp_health` keeps one hash for each server in the tenant Redis,
+   beside the CSY-8 counter: `mcp-health:<server>`. It holds the last answer,
+   the last failed turn, its reason code, and the failed turns in a row. The
+   TTL is 8 days. No migration.
+2. A connect that attaches, a call that runs `ok`, and a console Test that
+   passes each count as an answer. An answer clears the row.
+3. A failed turn is a server that the step contacted and that did not attach.
+   A 401 and a 403 are not failed turns, because `reconnect` is their state.
+   These are not failed turns either:
+   - a refusal of the URL guard (`OutboundRefused`), in the error or in the
+     faults of the client
+   - a list over the tool cap (`McpListTooLong`)
+   - a server with no time left, and a Stop.
+
+   The CSY-11 retry never retries the guard refusal or the tool cap.
+4. After 3 failed turns in a row within 15 minutes, the breaker opens. For 2
+   minutes, a turn does not contact the server. The §3.6 line then says: "This
+   system has not answered since HH:MM UTC, so this message did not try it.
+   Say so, and do not guess its data. Do not give it as the cause of a message
+   before HH:MM UTC unless a tool result here shows that." This line wins
+   over the CSY-13 line, because this message made no try. The CSY-13 words
+   "could not reach this system ... in this message" would then be false. The
+   last sentence keeps the CSY-13 rule in its breaker form. The outage started
+   at HH:MM, so an earlier message gets no blame without a tool result.
+5. After the 2 minutes, ONE try of all the processes contacts the server. A
+   Redis `SET NX EX 120` lock (`mcp-health-probe:<server>`) holds that. Two
+   callers can take the lock:
+   - The first turn after the 2 minutes connects the server under the normal
+     budget of the connect.
+   - A read. When `GET /integrations/connections` or the `mcp_health` needs
+     source reads an open breaker, `gateway/connections/mcp_health_probe.py`
+     starts ONE background task in the gateway. The task takes the lock, then
+     runs the handshake of the console Test (INT-FIX-3, `mcp_tools.handshake`,
+     with the stored headers) under its hard deadline. The response never
+     waits on the task. A breaker younger than 2 minutes gives no try, and a
+     second read in the same process starts no second task. Only an enabled,
+     connected row gets a try. A disabled row never gets its stored headers.
+
+   A good try closes the breaker. A failed try opens it for 2 more minutes. A
+   try that gets a sign-in error, a guard refusal or the tool cap writes
+   nothing. The read try does not write the last Test of the row. So an org
+   with no chat turn still closes the breaker. No recurring seam runs each 2
+   minutes or faster: the job queue seeds each 15 minutes
+   (`docs/job_queue.md` §5c). So no scheduler is added.
+6. The breaker opens with ONE bell row for each outage. An atomic `HINCRBY`
+   claim makes it one in all processes. An answer deletes the row and arms the
+   claim again. The row goes to the admin in `connected_by`. It opens the
+   server's panel, where the Test button is. It does this with the catalog on
+   or off. Sometimes `connected_by` names nobody. Sometimes it names a person
+   who is not an active member with `integrations:manage` now
+   (`resolve_access_in_org`), or the access read fails. Then each holder of
+   the right gets the row. No mail and no push.
+
+A Redis fault lets each server connect, as with the flag off. With the flag
+off, nothing reads or writes the health, and the chat and the console are as
+on main. The source and its kind are registered, so two outputs of the shell
+still change. `sources.mcp_health` reads `"absent"`, and the kind
+`server_down` adds one to `MAX_KINDS` of the My Day settings. With CRM-FORMS S8
+too, `MAX_KINDS` is 38. Fence: `test_mcp_server_health.py`.
+
 **Two reads that CSY-5 adds.** The mail skip returns before the registry
 read (`_tool_injection.py:4536`). So the `mail` line needs one
 `enabled_meta` read in a run that skips the servers. That read holds no
@@ -666,6 +732,15 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
   on, the panel says: "Each call of this tool asks the member to approve it.
   If this key can only read, tick This key can only read." The tick stays the
   admin's act.
+- **The health (CSY-12).** With `MCP_SERVER_HEALTH_ORGS` on, the row and the
+  side panel of a server that a turn reached say "Not answering since HH:MM
+  (timed out)", or "Answering. Last answer at HH:MM". The time is the
+  member's local time. The chip says "Not answering" in the red of
+  `statusAccent.ts`. The status filter counts that row under "Not answering",
+  not under "Connected", so the pills agree with the chips. `GET
+  /integrations/connections` carries the health on the row (`health`), so the
+  console makes no second read. A read of an open breaker starts the probe of
+  §3.6 rule 5. A Test that passes closes the breaker and the bell row (§3.6).
 
 ### 3.8 The chat names the system
 
@@ -713,8 +788,9 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
 | `CONNECTED_SYSTEMS_ORGS` | The block of §3.2, its reasons line (§3.6) and the server's instructions in it (§3.5) | empty | `enforcement-flip`, after the owner's preview |
 | `MCP_MAIL_PRECEDENCE_ORGS` | The rule of §3.4 | empty | OWNER-GATE: it moves a security rule's precedence. The flip waits for task 3604 (§3.4) |
 | `MCP_CONNECT_RETRY_ORGS` | The connect at the same time and the one retry of §3.6 (CSY-11) | empty | `enforcement-flip` |
+| `MCP_SERVER_HEALTH_ORGS` | The health, the breaker and the bell row of §3.6, and the health line of §3.7 (CSY-12) | empty | `enforcement-flip`, after the owner sees the captures |
 
-All three are `*_ORGS` flags, so they reload with no restart
+All four are `*_ORGS` flags, so they reload with no restart
 (`docs/flag_reload.md`). Each one has its paragraph at its sorted place in
 that file. `tests/fences.json` lists test files, not flags. The fence file of
 a slice goes there, at its sorted place. The call line
@@ -728,6 +804,8 @@ model, so they ship with no flag.
 - **Each flag on a live org.** `CONNECTED_SYSTEMS_ORGS` after the owner sees
   the preview. `MCP_MAIL_PRECEDENCE_ORGS` only by the owner.
   `MCP_CONNECT_RETRY_ORGS` under the `enforcement-flip` grant.
+  `MCP_SERVER_HEALTH_ORGS` under the `enforcement-flip` grant, after the
+  owner sees the captures of the row.
 - **A live eval run** past USD 0.50 needs its own owner OK and cap. Wait for
   PR 2379 (the cap reads the real bill), and read `stopped` in the out file
   after each run.
@@ -768,6 +846,7 @@ model, so they ship with no flag.
 | **CSY-13** | 5299 | 2 | BUILT dark, 2026-12-05. The `unreachable` line of §3.6 names the time and the last chat tool call. The shadow rule `earlier_turn_cause` | The line names the time and the last chat tool call, and says that its outcome is unknown, or that none is on record. It claims no timeout and no answer. The flag off gives the CSY-5 bytes. The scripted case `csy_timeout` names the failure and gives no cause for the earlier question | `test_mcp_failure_line.py`, new. `test_answer_claims_earlier_cause.py`, new. `test_one_assistant_measure_mcp.py` and `test_answer_claims.py`, extended | STANDARD · AGENT-SAFE dark | CSY-5, CSY-8 |
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
 | **CSY-11** | 5298 | 0 | BUILT dark, 2026-12-05. The servers of a turn connect at the same time, with one retry in a 15 s step (§3.6), behind `MCP_CONNECT_RETRY_ORGS` | A server that takes 12 s on the first connect and 1 s on the second attaches. Two servers that each take 6 s cost about 6 s. A ninth server gets no call while the first 8 can attach. A 401 marks `reconnect` and makes no retry. A refused URL makes no retry. A Stop closes every client. With the flag off, the path of main | `test_maf_mcp_connect_retry.py`, new. Kept green: `test_maf_mcp_lifecycle.py` and each `test_maf_mcp_*.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip` | none |
+| **CSY-12** | 5300 | 0 | BUILT dark, 2026-12-05. The health of each server, a breaker of 2 minutes after 3 failed turns, one bell row for each outage, and the health line on the Integrations row and panel (§3.6, §3.7), behind `MCP_SERVER_HEALTH_ORGS` | 3 failed turns open the breaker, and the next turn contacts nothing. After 2 minutes, one try of a turn or of a read (a background probe that no response waits on) contacts the server, and a good try closes the breaker. Two processes write one bell row. An answer arms the next row. Each key goes through `tenant_redis`. A 401, a refusal, a guard refusal, the tool cap and a Stop count nothing. The status pills count a down row as "Not answering". With the flag off, no Redis read or write, but `sources.mcp_health` reads `"absent"` and `server_down` adds one to `MAX_KINDS` (38 with CRM-FORMS S8) | `test_mcp_server_health.py`, new. `mcpHealth.test.tsx`, new. `needs.test.ts`, extended. Kept green: `test_maf_mcp_connect_retry.py`, `test_shell_needs.py`, `test_shell_feed.py`, `test_redis_key_sites.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip`, after the owner sees the captures | CSY-11, CSY-8 |
 | **CSY-14** | 5297 | 0 | BUILT, 2026-12-05. A cancel that the task group of a server raises inside MAF is a connect fault, not a Stop (§3.6). Any other cancel from inside the run ends it with a `RUN_ERROR` | The server is left out with `mcp.unreachable`. The chat run ends with exactly one final event, the answer. A Stop of the run still ends it. A park keeps its own end | `test_maf_mcp_lifecycle.py`, extended: `test_a_cancel_from_inside_the_server_leaves_it_out` and `test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer`, each with `MCP_CONNECT_RETRY_ORGS` off and on. `test_is_stop_reads_only_a_new_cancel_request_of_the_caller`, which needs no flag. `test_maf_mcp_connect_retry.py`: `test_the_wall_during_a_handshake_is_a_timeout`. `test_stream_relay_inner_cancel.py`, new: any other cancel from inside ends the run with a `RUN_ERROR` that offers Retry, before the active flag clears. A new run, a park and a Stop get no foreign end | STANDARD · AGENT-SAFE | none |
 
 **The order.** CSY-R0 first, because it needs no code. Then CSY-2 and CSY-1
@@ -855,6 +934,10 @@ uv run pytest tests/unit/test_maf_mcp_org_scope_r8.py tests/unit/test_integratio
 
 # CSY-11
 uv run pytest tests/unit/test_maf_mcp_connect_retry.py tests/unit/test_maf_mcp_lifecycle.py -q
+
+# CSY-12
+uv run pytest tests/unit/test_mcp_server_health.py tests/unit/test_shell_needs.py \
+  tests/unit/test_redis_key_sites.py -q
 
 # CSY-4
 uv run pytest tests/unit/test_pack_choose_server_words.py tests/unit/test_loader_replaces_handoff.py \

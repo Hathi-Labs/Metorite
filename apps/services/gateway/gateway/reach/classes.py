@@ -120,6 +120,9 @@ REACH_CLASS: dict[str, str] = {
     # WS-STU I10a-2b (ai_studio_rows/I10a.md, §8.2): an org connection that an
     # app needs broke. The item stays in the app: no mail and no push.
     "connection_broken": "none",
+    # CSY-12 (chat_connected_systems.md §3.6): an MCP server that stopped
+    # answering the chat. The item stays in the bell: no mail and no push.
+    "server_down": "none",
     # CRM-FORMS S8 (crm_conversational.md "S8 build notes"): a record that
     # holds an open form task of the member. The item stays in the bell: no
     # mail and no push. A wider class waits for an owner decision.

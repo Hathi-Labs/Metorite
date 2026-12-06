@@ -30,6 +30,7 @@ export type NeedsKind =
   | "approval"
   | "connection_ask"
   | "connection_broken"
+  | "server_down"
   | "due_today"
   | "notification"
   | "form_record"
@@ -269,6 +270,11 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   // `NEEDS_SOURCE_APP`: `countsByApp` writes one count for each app, so a second source on
   // `integrations` would overwrite the count of the asks.
   "connection_broken",
+  // CSY-12 (`needs.py` `KIND_ORDER`): an MCP server that stopped answering the chat, for the admin who
+  // connected it. The bell drops an unknown kind while the badge counts it, so this line ships in the
+  // same change as the server kind. Its source `mcp_health` stays out of `NEEDS_SOURCE_APP`, for the
+  // reason of `studio_connections` above.
+  "server_down",
   "due_today",
   "notification",
   // CRM-FORMS S8 (`needs.py` `KIND_ORDER`): a lead, contact or deal that holds an open form task of

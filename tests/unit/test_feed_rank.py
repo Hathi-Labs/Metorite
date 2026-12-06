@@ -58,6 +58,8 @@ class TestTheTable:
             # WS-STU I10a-2b: a broken connection, between `connection_ask`
             # and `due_today` as in KIND_ORDER.
             "connection_broken": 56,
+            # CSY-12: a server that stopped answering, beside `connection_broken`.
+            "server_down": 56,
             "overdue": 63, "approval": 59, "due_today": 55, "notification": 51,
             # CRM-FORMS S8: a form record, between `notification` and
             # `needs_reply` as in KIND_ORDER.

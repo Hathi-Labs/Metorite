@@ -1536,6 +1536,12 @@ def _broken_line(_facts: dict[str, Any]) -> str:
     return "An app needs this connection, and it stopped working. Open the connect page."
 
 
+def _server_down_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``server_down`` (CSY-12). The source gives no feed
+    signal today, so no card uses it. A fixed sentence: it names no member."""
+    return "An MCP server stopped answering the chat. Open it and run Test."
+
+
 def _idle_work_line(facts: dict[str, Any]) -> str:
     """The why line of ``idle_work`` (IDLE-6d). A code template over two
     counts: never a word that a box wrote."""
@@ -1579,6 +1585,8 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
     # WS-STU I10a-2b: an org connection that an app needs broke.
     "connection_broken": ("connection_broken", lambda f, _tz, _today: _broken_line(f)),
+    # CSY-12: an MCP server that stopped answering the chat.
+    "server_down": ("server_down", lambda f, _tz, _today: _server_down_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
     # CRM-FORMS S8: a record that holds an open form task of the member. The

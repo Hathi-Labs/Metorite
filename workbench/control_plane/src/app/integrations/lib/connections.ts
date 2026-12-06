@@ -70,6 +70,22 @@ export interface Connection {
    * each MCP row, so the flag comes in the same read as the rows.
    */
   test_state?: boolean;
+  /**
+   * CSY-12 (task 5300): the health of an MCP server, as the chat's turns saw it.
+   * The gateway sends it only while `MCP_SERVER_HEALTH_ORGS` holds the org, and
+   * only for a server that a turn reached. Times are epoch seconds.
+   */
+  health?: McpHealth | null;
+}
+
+/** CSY-12: the health of an MCP row (`HealthOut` of the gateway). */
+export interface McpHealth {
+  state: "up" | "down";
+  since: number | null;
+  reason: string | null;
+  last_ok_at: number | null;
+  fails_in_row: number;
+  breaker_open: boolean;
 }
 
 export interface LastTest {
@@ -159,6 +175,57 @@ export function testStateLine(row: Connection): string {
   return testMessage({ ok: false, error: row.last_test?.code ?? null });
 }
 
+// ── The health of an MCP row (CSY-12, task 5300) ───────────────────────
+
+/** The words of each reason code of the gateway (`mcp_health.REASONS`). */
+export const HEALTH_REASON: Record<string, string> = {
+  timeout: "timed out",
+  connect_failed: "connection failed",
+  server_error: "server error",
+  no_answer: "no answer",
+};
+
+/** The chip word and its colour NAME of a server that stopped answering. */
+export const NOT_ANSWERING_LABEL = "Not answering";
+export const NOT_ANSWERING_COLOR = "red";
+
+/**
+ * A time as "14:05" in the member's local time, or "3 Dec, 14:05" when it is
+ * not today. `timeZone` is for a test only. The browser's zone is the member's.
+ */
+export function clockLabel(epochS: number, nowMs = Date.now(), timeZone?: string): string {
+  const at = new Date(epochS * 1000);
+  const clock = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone });
+  const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone });
+  return day(at) === day(new Date(nowMs)) ? clock : `${day(at)}, ${clock}`;
+}
+
+/** True when the chat cannot reach this connected MCP row now. */
+export function mcpDown(row: Connection): boolean {
+  return row.kind === "mcp" && row.status === "connected" && row.health?.state === "down";
+}
+
+/**
+ * The health line of an MCP row, or `null` when the gateway sent no health.
+ * Down: "Not answering since 14:05 (timed out)". Up: "Answering. Last answer
+ * at 14:05". A row that is not connected says its status, so it gets no line.
+ */
+export function healthLine(
+  row: Connection,
+  nowMs = Date.now(),
+  timeZone?: string,
+): { down: boolean; text: string } | null {
+  const health = row.health;
+  if (row.kind !== "mcp" || row.status !== "connected" || !health) return null;
+  if (health.state === "down") {
+    const since = health.since ? ` since ${clockLabel(health.since, nowMs, timeZone)}` : "";
+    const why = HEALTH_REASON[health.reason ?? ""] ?? HEALTH_REASON.no_answer;
+    return { down: true, text: `${NOT_ANSWERING_LABEL}${since} (${why})` };
+  }
+  if (!health.last_ok_at) return null;
+  return { down: false, text: `Answering. Last answer at ${clockLabel(health.last_ok_at, nowMs, timeZone)}` };
+}
+
 /** A human line for a stored error code. Unknown codes still get a sentence. */
 export function errorMessage(code: string | null | undefined): string {
   if (!code) return "";
@@ -189,7 +256,14 @@ export function lastSyncLabel(iso: string | null, nowMs = Date.now()): string {
 // ── Filters ───────────────────────────────────────────────────────────────
 
 export type AppFilter = "all" | OwningApp;
-export type StatusFilter = "all" | ConnectionStatus;
+/**
+ * CSY-12: `not_answering` is the bucket of a connected MCP row whose chip says
+ * "Not answering" (`mcpDown`). Such a row is in that bucket, not in
+ * `connected`, so the pills count what the chips say. With no health on any
+ * row, the bucket is empty and gets no pill.
+ */
+export const NOT_ANSWERING_FILTER = "not_answering";
+export type StatusFilter = "all" | ConnectionStatus | typeof NOT_ANSWERING_FILTER;
 
 export const APP_ORDER: OwningApp[] = ["crm", "email", "whatsapp", "calendar", "knowledge", "integrations"];
 export const STATUS_ORDER: ConnectionStatus[] = [
@@ -200,13 +274,18 @@ export const STATUS_ORDER: ConnectionStatus[] = [
   "disconnected",
 ];
 
+/** The status bucket of a row: its status, or `not_answering` (CSY-12). */
+export function statusBucket(row: Connection): Exclude<StatusFilter, "all"> {
+  return mcpDown(row) ? NOT_ANSWERING_FILTER : row.status;
+}
+
 export function filterConnections(
   rows: readonly Connection[],
   app: AppFilter,
   status: StatusFilter,
 ): Connection[] {
   return rows.filter(
-    (r) => (app === "all" || r.owning_app === app) && (status === "all" || r.status === status),
+    (r) => (app === "all" || r.owning_app === app) && (status === "all" || statusBucket(r) === status),
   );
 }
 
@@ -231,8 +310,11 @@ export function statusPills(rows: readonly Connection[], app: AppFilter): PillIt
   const inApp = filterConnections(rows, app, "all");
   const pills: PillItem[] = [{ id: "all", label: "Any status", count: inApp.length }];
   for (const status of STATUS_ORDER) {
-    const count = inApp.filter((r) => r.status === status).length;
+    const count = inApp.filter((r) => statusBucket(r) === status).length;
     if (count > 0) pills.push({ id: status, label: STATUS_LABEL[status], count });
+    if (status !== "connected") continue;
+    const down = inApp.filter((r) => statusBucket(r) === NOT_ANSWERING_FILTER).length;
+    if (down > 0) pills.push({ id: NOT_ANSWERING_FILTER, label: NOT_ANSWERING_LABEL, count: down });
   }
   return pills;
 }
@@ -750,6 +832,27 @@ export function mcpName(row: Connection): string | null {
   if (row.detail?.name) return row.detail.name;
   if (row.id.startsWith("mcp:") && row.id.length > 4) return row.id.slice(4);
   return null;
+}
+
+/**
+ * What the address `?server=<name>` opens: the row of that MCP server, and
+ * whether the sign-in ask starts too. `null` while the list is not here, or
+ * when it holds no such server. A catalog card and the CSY-12 bell row send
+ * this address. The panel opens with the catalog on or off. The sign-in ask
+ * (`signin=1`) is a catalog act, so it needs the catalog and the right.
+ */
+export function serverToOpen(
+  params: Pick<URLSearchParams, "get">,
+  rows: readonly Connection[] | null | undefined,
+  catalog: boolean,
+  canManage: boolean,
+): { rowId: string; name: string; signIn: boolean } | null {
+  const name = params.get("server");
+  if (!name || !rows) return null;
+  const row = rows.find((r) => r.kind === "mcp" && mcpName(r) === name);
+  if (!row) return null;
+  const signIn = catalog && params.get("signin") === "1" && mcpConnect(row, canManage) !== null;
+  return { rowId: row.id, name, signIn };
 }
 
 // ── The "always confirm" switch of an MCP server (H-300) ──────────────────

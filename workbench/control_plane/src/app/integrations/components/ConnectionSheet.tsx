@@ -40,6 +40,7 @@ import {
   approvalLine,
   errorMessage,
   lastSyncLabel,
+  mcpDown,
   mcpSwitches,
   mcpTestState,
   panelPlan,
@@ -59,7 +60,7 @@ import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type Connect
 import { linkStateLine } from "../lib/connectorLink";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
 import { UsedBySection } from "./ApiConnect";
-import { ConnectionState } from "./ConnectionList";
+import { ConnectionState, HealthLine } from "./ConnectionList";
 import SalesforceMirror from "./SalesforceMirror";
 
 /**
@@ -204,9 +205,11 @@ export function SheetBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
       <div className="flex items-center gap-2">
-        <ConnectionState status={row.status} test={mcpTestState(row)} />
+        <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />
         <span className="text-xs text-muted-foreground">{row.provider}</span>
       </div>
+      {/* CSY-12: the chat's view of the server, beside its Test button. */}
+      <HealthLine row={row} now={now} />
       {plan.actsAs ? (
         <p className="flex items-start gap-1.5 text-xs text-foreground" data-acts-as="">
           <Icon name="UserCheck" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />

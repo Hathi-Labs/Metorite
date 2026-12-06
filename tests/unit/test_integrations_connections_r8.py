@@ -287,8 +287,11 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
             # and the flag of the console, false on every other row.
             "last_test", "test_state",
             # WS-STU I9b-2: the id and the consent of an org row of the registry.
-            "connection_id", "consent_id"}
+            "connection_id", "consent_id",
+            # CSY-12: the health of an MCP row, null with MCP_SERVER_HEALTH_ORGS off.
+            "health"}
     assert all(set(r) == keys for r in rows)
+    assert all(r["health"] is None for r in rows)
     assert [(r["owning_app"], r["label"].lower()) for r in rows] == sorted(
         (r["owning_app"], r["label"].lower()) for r in rows)
     by_id = {r["id"]: r for r in rows}

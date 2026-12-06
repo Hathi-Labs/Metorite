@@ -354,10 +354,11 @@ class TestOneRegistry:
         # adds the needs source `integrations`, after `email`. IDLE-6d adds
         # the gated `idle_work`, after `agent_questions`. STU-E9c-1 adds the
         # needs source `studio_timers`, after `studio`. WS-STU I10a-2b adds the
-        # needs source `studio_connections`, after `integrations`. CRM-FORMS S8
+        # needs source `studio_connections`, after `integrations`. CSY-12 adds
+        # the needs source `mcp_health`, after `studio_connections`. CRM-FORMS S8
         # adds the needs source `crm_forms`, after `studio_timers`.
         assert list(shell.REGISTRY) == ["tasks", "projects", "email", "integrations",
-                                        "studio_connections", "studio", "studio_timers",
+                                        "studio_connections", "mcp_health", "studio", "studio_timers",
                                         "crm_forms", "providers",
                                         "reminders", "approvals", "decisions", "calendar",
                                         "tasks_followups",
@@ -371,7 +372,7 @@ class TestOneRegistry:
 
     def test_the_needs_subset_is_todays_five_in_todays_order(self):
         assert list(shell.PROVIDERS) == ["tasks", "projects", "email", "integrations",
-                                         "studio_connections", "studio", "studio_timers",
+                                         "studio_connections", "mcp_health", "studio", "studio_timers",
                                          "crm_forms", "providers", "reminders",
                                          "approvals"]
         assert [p.source for p in shell.needs_providers()] == list(shell.PROVIDERS)
@@ -408,7 +409,7 @@ class TestOneRegistry:
             "email:a-mine:th-old", "email:a-mine:th-new",
         ]
         assert set(today["sources"]) == {"tasks", "projects", "email", "integrations",
-                                         "studio_connections", "studio", "studio_timers",
+                                         "studio_connections", "mcp_health", "studio", "studio_timers",
                                          "crm_forms", "providers", "reminders",
                                          "approvals"}
 
@@ -446,7 +447,7 @@ class TestOneRegistry:
         alone = run_needs(user)
         assert {i["kind"] for i in alone["items"]} <= NEEDS_KINDS
         assert set(alone["sources"]) == {"tasks", "projects", "email", "integrations",
-                                         "studio_connections", "studio", "studio_timers",
+                                         "studio_connections", "mcp_health", "studio", "studio_timers",
                                          "crm_forms", "providers", "reminders",
                                          "approvals"}
         assert not {name for name, _, _ in fakes.calls} & CALENDAR_CALLS
@@ -606,6 +607,7 @@ class TestTheCardShape:
             "tasks", "projects", "email", "approvals", "calendar"}
         assert answer["sources"] == {"tasks": "ok", "projects": "ok", "email": "ok",
                                      "integrations": "absent", "studio_connections": "absent",
+                                     "mcp_health": "absent",
                                      "reminders": "absent", "studio": "absent", "providers": "absent",
                                      "studio_timers": "absent", "crm_forms": "absent",
                                      "approvals": "ok",
@@ -1143,9 +1145,10 @@ class TestTheBudgets:
         assert answer["sources"]["integrations"] == "absent"
         assert answer["sources"]["studio_timers"] == "absent"
         assert answer["sources"]["studio_connections"] == "absent"
+        assert answer["sources"]["mcp_health"] == "absent"
         assert answer["sources"]["crm_forms"] == "absent"
         absent = ("reminders", "studio", "providers", "integrations", "studio_timers",
-                  "studio_connections", "crm_forms")
+                  "studio_connections", "mcp_health", "crm_forms")
         assert answer["needs"]["sources"] == {
             k: "absent" if k in absent else "ok" for k in shell.PROVIDERS}
         assert answer["needs"] == run_needs(user)
@@ -1188,6 +1191,7 @@ class TestTheBudgets:
         assert answer["sources"].pop("integrations") == "absent"
         assert answer["sources"].pop("studio_timers") == "absent"
         assert answer["sources"].pop("studio_connections") == "absent"
+        assert answer["sources"].pop("mcp_health") == "absent"
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"ok"}
 
@@ -1272,9 +1276,11 @@ def with_source_apps(old_text: str) -> str:
             # RM-2b: `reminders` is a needs source now, and its app is the Calendar.
             # STU-E9c-1: `studio_timers` is a needs source of the Studio app.
             # WS-STU I10a-2b: `studio_connections` is a needs source of Integrations.
+            # CSY-12: `mcp_health` is a needs source of Integrations too.
             # CRM-FORMS S8: `crm_forms` is a needs source of the CRM app.
             apps = {"reminders": "calendar", "studio_timers": "studio",
-                    "studio_connections": "integrations", "crm_forms": "crm"}
+                    "studio_connections": "integrations", "mcp_health": "integrations",
+                    "crm_forms": "crm"}
             out["source_apps"] = {source: apps.get(source, source) for source in value}
     return json.dumps(out, default=str)
 
@@ -1676,7 +1682,7 @@ class TestTheFeedOnlyGather:
               _feed_only("early", _recorder(ran, "early")))
         answer = run_feed(member(*FULL))
         assert list(answer["sources"]) == [
-            "tasks", "projects", "email", "integrations", "studio_connections", "studio",
+            "tasks", "projects", "email", "integrations", "studio_connections", "mcp_health", "studio",
             "studio_timers", "crm_forms", "providers",
             "reminders", "approvals", "calendar", "late", "early"]
 
