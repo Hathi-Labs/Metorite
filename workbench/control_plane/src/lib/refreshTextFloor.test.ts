@@ -101,3 +101,23 @@ describe("THEME-1f: small text under the refresh", () => {
     }
   });
 });
+
+describe("THEME-1g: the footnote size keeps the 12 px floor under the refresh (task 5171)", () => {
+  const AT = CSS.indexOf("THEME-1g (task 5171)");
+  const BLOCK = CSS.slice(CSS.indexOf("*/", AT) + 2, CSS.indexOf("/* The Ask bar is plain under the refresh", AT));
+
+  it("the rules exist and each selector starts with html[data-refresh]", () => {
+    expect(AT).toBeGreaterThan(-1);
+    const heads = BLOCK.split("{")
+      .slice(0, -1)
+      .map((part) => part.split("}").pop()!.trim())
+      .filter(Boolean);
+    expect(heads.length).toBe(2);
+    for (const h of heads) expect(h.startsWith("html[data-refresh]"), h).toBe(true);
+  });
+
+  it("the floor is max(12px, 0.8125rem), which is the footnote token, so it never shrinks a footnote", () => {
+    expect(CSS).toMatch(/--text-footnote:\s*0\.8125rem;/);
+    expect(BLOCK.match(/font-size: max\(12px, 0\.8125rem\);/g)?.length).toBe(2);
+  });
+});
