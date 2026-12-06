@@ -69,6 +69,8 @@ follow_up_reminded_at
 health_since
 heartbeat_at
 hidden_at
+history_before
+history_set_at
 ical_dtstamp
 import_reached_at
 import_since
