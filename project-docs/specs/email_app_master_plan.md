@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-06, the doors of the mail history (HIST-3, task 5264, §14.4.5b).** Built on branch `hist3`, on top of `hist-2`, not merged. Dark: the UI shows only when the extend route of HIST-2 answers for the mailbox, so `EMAIL_HISTORY_EXTEND` (off) gates it. Two doors open one dialog: the left-rail mailbox menu and "What your AI can read". The sync banner draws the run, Stop and its end. Three DEBT rows of the parity table hold the chat tools of extend and Stop.
+
 > **Dated 2026-12-05, the extend of the mail history (HIST-2, task 5263, §14.4.5b).** Built on branch `hist-2`, not merged. Dark behind `EMAIL_HISTORY_EXTEND` (off). Migration 637 adds `email_accounts.history_before` and `history_set_at`. `POST /email/accounts/{id}/import/extend` and `.../import/stop` exist, and the scheduler runs the history phase in shares. `import_window.history_sql` is the one history predicate. The automatic rules and Reply Zero use it. The cleanup, auto-archive and sender categories do not yet, so the flag stays off until HIST-2b.
 
 > **Dated 2026-12-05, documented mail provider shapes and parser tests (DIG-4, task 5255, §24.9b).** Built (task 5255). Tests, fixtures and docs only. No flag and no migration. Fence: `tests/unit/test_mail_provider_fixtures.py`. One known gap stays as a strict xfail: an Outlook draft with no `receivedDateTime` gets no date.
@@ -19210,7 +19212,11 @@ text.
 
 #### 14.4.5b Mail history after connect (epic 5260, HIST-0 task 5261)
 
-**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). 🔨 HIST-2 BUILT 2026-12-05 on branch `hist-2`, not merged, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). HIST-2b and HIST-3 are not built. Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inbox and Sent by date, up to 180 days, with the dialog "Import older mail". This part gives each provider (Gmail, Outlook and IMAP) a later extension of the window (D-EM-74).
+**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). 🔨 HIST-2 BUILT 2026-12-05 on branch `hist-2`, not merged, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). HIST-2b is not built.
+
+Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inbox and Sent by date, up to 180 days, with the dialog "Import older mail". This part gives each provider (Gmail, Outlook and IMAP) a later extension of the window (D-EM-74).
+
+**Status of HIST-3.** 🔨 BUILT 2026-12-06 on branch `hist3`, on top of `hist-2`, not merged, dark behind the same flag (task 5264). "HIST-3 as built" below holds its decisions.
 
 **What exists today.**
 
@@ -19314,7 +19320,7 @@ The history run also marks no calendar invite and runs no label learner. Search 
 | Slice | Task | Tier | Builds without | Acceptance |
 |---|---|---|---|---|
 | **HIST-2** | 5263 · 🔨 BUILT 2026-12-05, branch `hist-2`, not merged | HIGH, migration, R8, dark behind `EMAIL_HISTORY_EXTEND` | HIST-3. It needs migration 632 of HIST-1, and no other part of HIST-1. It uses `CEILING_DAYS` as the bound | The extend act, the Stop route, the history run, the sweep floor and the history predicate, as above, for Gmail, Outlook and IMAP. The migration adds `history_before` and `history_set_at`, each NULL (R6, number at build time, R1). It reuses `window_chosen_at` of HIST-1. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.* |
-| **HIST-3** | 5264 | UI, captures, the same flag | HIST-1. It needs HIST-2 | Both doors open one dialog, up to 6 months. The banner shows the count and Stop. Captures in light mode, at compact density and on a phone |
+| **HIST-3** | 5264 · 🔨 BUILT 2026-12-06, branch `hist3`, not merged | UI, captures, the same flag | HIST-1. It needs HIST-2 | Both doors open one dialog, up to 6 months. The banner shows the count and Stop. Captures in light mode, at compact density and on a phone |
 | **HIST-1** | 5262 · ✅ MERGED 2026-12-05, `1c42641eed` | HIGH, migration, R8, behind `EMAIL_SYNC_WINDOW_CHOICE` | HIST-3. It owns the migration of `window_chosen_at` | A start of 12 or 24 months works when `html_tier.hot_only()` is true, else 409. The IMAP import passes `max_days` and no longer clamps at 180 days. The estimate route answers as EM-S7 says. The dialog choices of 12 and 24 months and the counts go to HIST-3, because no dialog exists yet (task 5262) |
 | **Demo** | 5265 | The rung demo | — | On production, a member extends one mailbox, sees the count, presses Stop, extends again, and the run ends at the date |
 
@@ -19336,6 +19342,17 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
   - H2-M5 writes `history_set_at = now()` on each extend. The same test fails.
   - H2-M6 ends the run at the limit with `_IMPORT_LIMIT`. `test_history_run_ends_at_the_storage_limit` fails, in both files.
   - H2-M7 removes the `history` case from `storage._ADVANCE_IMPORT_SINCE`. `test_extend_writes_one_update_and_keeps_history_marks` fails.
+
+**HIST-3 as built (agent decisions, 2026-12-06, task 5264).** The code facts below change the text above. Each one is an agent decision.
+
+- **The gate.** HIST-2 gives the UI no flag field. So the UI sends the extend with the body `{}`. That body names no start, so the route writes nothing. It answers 404 while the flag is off, or for a mailbox that the member does not manage. Else it answers 422 with `ONE_START_DETAIL`. Only that 422 opens the UI (`mailHistory.historyProbeOn`). No second flag exists.
+- **The door in mailbox settings.** Email has no settings page with a list of mailboxes. So the door stays the mailbox menu of the left rail, as this part says. The menu shows the line "Mail history: since <date> · <count> mails · <size> of <limit>" and "Import older mail", for each provider.
+- **The door in AI settings.** The tab "Advanced Settings" starts with "What your AI can read". It holds one row for each mailbox with the same line and action, and the rows Process past emails and Clean older mail.
+- **The count of the line.** `GET .../storage/older` with `before` = now gives the stored count.
+- **The estimate.** The estimate route counts from a start to now, and HIST-1 sends no `until`. So the dialog asks it with `since` = the current start. The new history of a choice is its count less that count. The size is the new count times the mean size of a stored mail. The estimate route stays dark behind `EMAIL_SYNC_WINDOW_CHOICE`. A 404 shows no estimate.
+- **The choices.** 3, 6, 12 and 24 months, and a date. A choice that is not earlier than the current start reads "Already here". A choice past the bound reads "Not available yet". The bound is `max_days` of the estimate, else 180 days.
+- **The end of a run.** The page keeps the last list of mailboxes. A mailbox that leaves the phase `history` gets an end row: stopped after the member's Stop, the limit when the meter is full, else done. "Storage settings" opens "Remove older mail from Metorite".
+- **The chat.** The chat tools of extend and Stop are not built. `chat_parity.py` holds the estimate read, the extend and Stop as DEBT of the wave P-2 (the email ceiling goes from 1 to 4).
 
 **Fences (R7).** `tests/unit/test_email_history_extend.py` holds the first group, and `tests/unit/test_email_history_extend_r8.py` holds the SQL (R8).
 
@@ -19374,8 +19391,8 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 | Process past reaches history | `test_process_past_reaches_history` (R8), HIST-2b, not built |
 | The Insights job skips history | `test_insights_skips_mail_before_history`, in the PR of EM-T14b-2 |
 | IMAP imports no Drafts | `tests/unit/test_email_imap_import.py` (task 5287 changes it) |
-| One dialog for both doors, one estimate | `workbench/control_plane/src/app/email/lib/mailHistory.test.ts` (HIST-3) |
-| The banner shows the phase `history` with Stop | `lib/onboarding.test.ts` (HIST-3) |
+| One dialog for both doors, one estimate, and the gate | `workbench/control_plane/src/app/email/lib/mailHistory.test.ts` (HIST-3, built) |
+| The banner shows the phase `history` with Stop, and its end | `lib/onboarding.test.ts` and `lib/mailHistory.test.ts` (HIST-3, built) |
 | The window past 180 days | The fences of §14.6.6 and §14.6.7 (HIST-1) |
 
 #### 14.4.6 The sync banner
