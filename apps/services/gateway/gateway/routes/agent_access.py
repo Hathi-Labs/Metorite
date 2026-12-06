@@ -1301,15 +1301,26 @@ async def _require_box_tokens() -> None:
 
 
 def _box_name_ok(value: str) -> str:
-    """The box name, trimmed: 1 to 100 characters with no control character.
+    """The box name, trimmed: 1 to 100 characters with no control character,
+    and no box token.
 
     A control character is any of Unicode category ``Cc``, so C0, DEL and C1.
+
+    BOX-ON-3 (task 5302): a name that holds a whole box token, or its start
+    (``mbt_`` and 8 or more token characters), is refused. The check reads the
+    name after ``agent_oauth.clean_agent_name``, so a token that a zero-width
+    or a bidi character splits is whole again. The message names no part of
+    the value. A long run of token characters is NOT refused here: a real box
+    name can hold one, and the map and the box script hide such a name.
     """
     name = value.strip()
     if not name or len(name) > agent_tokens.BOX_NAME_MAX:
         raise ValueError(f"a box name has 1 to {agent_tokens.BOX_NAME_MAX} characters")
     if any(unicodedata.category(c) == "Cc" for c in name):
         raise ValueError("a box name holds a control character")
+    cleaned = agent_oauth.clean_agent_name(name, len(name))
+    if cleaned is not None and agent_oauth.holds_box_token(cleaned):
+        raise ValueError("a box name must not hold a box token")
     return name
 
 

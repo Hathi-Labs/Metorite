@@ -1595,7 +1595,8 @@ def _place_of(row: Any) -> dict[str, str | None]:
     :data:`AGENT_HOST_KINDS`, or ``None``. The source is ``checked`` when a
     box token proves the machine (``box_checked``), ``reported`` when the
     agent named it, and ``None`` when the run has no machine and no kind."""
-    host = _line(row.agent_host) or None
+    # BOX-ON-3: a stored host that holds a box token, or its start, shows none.
+    host = _line(agent_oauth.host_shown(row.agent_host)) or None
     kind = row.agent_host_kind if row.agent_host_kind in AGENT_HOST_KINDS else None
     source = host_source_of(host, kind, row.box_checked)
     return {"host": host, "host_kind": kind, "host_source": source,

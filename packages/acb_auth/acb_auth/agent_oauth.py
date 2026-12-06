@@ -80,7 +80,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from acb_common import app_manifests, get_settings
+from acb_common import BOX_TOKEN_RE, app_manifests, get_settings
 from acb_common import brand as _brand
 
 # ── Scopes (spec §8) ────────────────────────────────────────────────────────
@@ -951,6 +951,69 @@ def clean_agent_name(value: str | None, cap: int) -> str | None:
         " " if ch.isspace() else ch for ch in value.replace("\x00", "")
         if ch.isspace() or not unicodedata.category(ch).startswith("C"))
     return " ".join(kept.split())[:cap].strip() or None
+
+
+# ── A box name that holds a box token (BOX-ON-2, BOX-ON-3) ──────────────────
+
+#: BOX-ON-2 fix round 1. The start of a box token: ``mbt_`` and 8 or more
+#: token characters, in any case. A whole token (``BOX_TOKEN_RE``) holds it.
+BOX_TOKEN_PART_RE = re.compile(r"mbt_[A-Za-z0-9_-]{8}", re.IGNORECASE)
+#: BOX-ON-2 fix round 2. A run of 24 or more token characters can be the
+#: body of a token with no ``mbt_`` before it. The longest run of a real
+#: token is 43, so a token must break into runs of 23 or fewer to show, and
+#: then no run is a token.
+BOX_NAME_RUN_MAX = 23
+BOX_TOKEN_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_RUN_MAX + 1}}}")
+
+
+def holds_box_token(text: str) -> bool:
+    """True when *text* holds a whole box token or the start of one
+    (``mbt_`` and 8 or more token characters). The rule of the mint
+    (``agent_access._box_name_ok``, BOX-ON-3), which refuses such a name.
+    *text* must be cleaned first (:func:`clean_agent_name`), so a token that a
+    format character splits is whole again."""
+    return bool(BOX_TOKEN_RE.search(text) or BOX_TOKEN_PART_RE.search(text))
+
+
+def box_name_shown(value: str | None, cap: int) -> str | None:
+    """The box name to show, or ``None`` when it must not show (BOX-ON-3).
+
+    The one rule of every place that shows a box name: the edge
+    (``tools.box_connection_name``) and the gateway (``agent_runs._box_place``,
+    the ``box`` of a run on the Agents map). It cleans *value* with
+    :func:`clean_agent_name` and NO cut. Then a name that
+    :func:`holds_box_token`, or that holds a run of 24 or more token
+    characters, gives ``None``. Only then does it cut to *cap*.
+
+    ⚠️ The order is the point. The clean drops a zero-width or a bidi
+    character, so a token that such a character split is whole again, and the
+    check sees it. A cut before the check would shorten a token past its full
+    shape, and the rest of it would show. Fences:
+    ``tests/unit/test_box_name_token.py`` and ``test_whoami_box_name.py``.
+    """
+    if value is None:
+        return None
+    uncut = clean_agent_name(value, max(len(value), 1))
+    if uncut is None or holds_box_token(uncut) or BOX_TOKEN_RUN_RE.search(uncut):
+        return None
+    return clean_agent_name(uncut, cap)
+
+
+def host_shown(value: str | None) -> str | None:
+    """BOX-ON-3. The stored host of a run, as a read shows it.
+
+    A host that holds a box token, or its start, reads ``None``. Before
+    BOX-ON-3 a box claim stored its cut box name with no token check, so this
+    read-time check covers those rows with no migration. The long-run rule of
+    :func:`box_name_shown` does not apply, because an agent's own host name
+    can be long and is not a box name. Fence: ``tests/unit/test_box_name_token.py``.
+    """
+    if value is None:
+        return None
+    uncut = clean_agent_name(value, max(len(value), 1))
+    if uncut is not None and holds_box_token(uncut):
+        return None
+    return value
 
 
 #: The keys that MCAP-1 adds to the body and to the read.
