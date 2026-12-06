@@ -1168,6 +1168,38 @@ def connection_gone_sql(alias: str) -> str:
     )
 
 
+def box_checked_sql(alias: str) -> str:
+    """SW-106 (``agent_coordination.md`` §3.12.3). True in SQL when the
+    connection of the run *alias* is a box token (``credential = 'box'``) of
+    the run's own organization. A box token is the one proof of a machine.
+    ONE text for the map read (``agent_summary._SEEN_RUNS_SQL``) and the run
+    reads (``agent_runs._RUN_SELECT``, task 3887). Display data only: no
+    ``WHERE``, gate, holder rule or visibility helper reads it."""
+    # The organization arm is defence in depth beside FORCE RLS: a box row of
+    # another organization never proves the machine of this run.
+    return (
+        f"EXISTS (SELECT 1 FROM agent_connection bc WHERE bc.id = {alias}.connection_id"
+        f" AND bc.organization_id = {alias}.organization_id"
+        " AND bc.credential = 'box')"
+    )
+
+
+#: SW-106. The words of ``host_source``. The edge holds a pinned copy.
+HOST_SOURCES: tuple[str, ...] = ("checked", "reported")
+
+
+def host_source_of(host: str | None, kind: str | None, box_checked: Any) -> str | None:
+    """SW-106. The source of the machine of a run: ``checked`` when a box
+    token proves it (``box_checked`` of :func:`box_checked_sql` is True),
+    ``reported`` when the agent named it, and ``None`` when the run has no
+    machine and no kind. *host* and *kind* are the clean values of the
+    caller. ONE rule for the map read and the run reads (task 3887). The
+    value grants nothing."""
+    if host is None and kind is None:
+        return None
+    return HOST_SOURCES[0] if box_checked is True else HOST_SOURCES[1]
+
+
 def holder_free(status: str, idle_s: float, connection_gone: bool) -> bool:
     """True when an open run no longer keeps its task, so the next claim
     takes it over (EA-14a, SW-13c): its lease ended, or its connection is

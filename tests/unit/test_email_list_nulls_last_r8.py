@@ -15,10 +15,10 @@ the NOSUPERUSER NOBYPASSRLS app role of the promoted catalog
 * ``search_messages`` with filters only ends on it too.
 * The contact card lists it last among the recent mails of the sender.
 * The plan: with ``enable_seqscan`` off, the list read of one mailbox scans
-  ``idx_email_messages_received_nl`` (migration 631) and needs no Sort.
+  ``idx_email_messages_received_nl`` (migration 635) and needs no Sort.
 
 R7: take ``NULLS LAST`` out of ``list_messages`` and the first test fails.
-Drop the index of migration 631 and the plan test fails.
+Drop the index of migration 635 and the plan test fails.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass::
 

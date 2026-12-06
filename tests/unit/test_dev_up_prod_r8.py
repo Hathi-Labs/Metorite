@@ -166,6 +166,10 @@ def _export(name: str, folder: Path) -> None:
     (folder / "SHA256SUMS").write_text(sums, encoding="utf-8", newline="\n")
 
 
+#: The libpq variables that scripts/aroh/sql_test.sh exports for Cloud SQL.
+_CLOUD_PG_ENV = ("PGHOST", "PGPORT", "PGUSER", "PGSSLMODE", "PGPASSFILE")
+
+
 class _Stack:
     def __init__(self, repo: Path, copies: Path, bash: str) -> None:
         self.repo, self.copies, self.bash = repo, copies, bash
@@ -174,6 +178,11 @@ class _Stack:
         env = {**os.environ, "DEV_UP_REPO": self.repo.as_posix(),
                "PROD_COPY_DIR": self.copies.as_posix()}
         for name in ("DEV_UP_FLAGS_FILE", "DEV_UP_FLAGS_HOST"):
+            env.pop(name, None)
+        # Task 5371. scripts/aroh/sql_test.sh exports the libpq target of
+        # Cloud SQL for its shards. The private stack is a local pg17, so its
+        # tools must not read that target or its TLS mode.
+        for name in _CLOUD_PG_ENV:
             env.pop(name, None)
         return subprocess.run([self.bash, _SCRIPT.as_posix(), *args], capture_output=True,
                               text=True, encoding="utf-8", timeout=1200, env=env)
@@ -185,7 +194,10 @@ class _Stack:
         return ""
 
     def url(self, user: str = "acb", password: str = "acb") -> str:
-        return f"postgresql+psycopg://{user}:{password}@127.0.0.1:{6400 + int(self.state('SLOT'))}/acb_dev"
+        # sslmode=disable: the local pg17 has no TLS. A URL key wins over the
+        # PGSSLMODE=require that scripts/aroh/sql_test.sh exports (task 5371).
+        port = 6400 + int(self.state("SLOT"))
+        return f"postgresql+psycopg://{user}:{password}@127.0.0.1:{port}/acb_dev?sslmode=disable"
 
     def log(self, name: str) -> str:
         return (self.repo / ".dev_up" / f"{name}.log").read_text(encoding="utf-8", errors="replace")

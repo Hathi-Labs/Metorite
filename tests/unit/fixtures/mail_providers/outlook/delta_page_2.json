@@ -1,0 +1,71 @@
+{
+  "_provenance": {
+    "source": "doc",
+    "ref": "https://learn.microsoft.com/en-us/graph/delta-query-messages ; https://learn.microsoft.com/en-us/graph/api/message-move?view=graph-rest-1.0"
+  },
+  "response": {
+    "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+    "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=fixture-delta-1",
+    "value": [
+      {
+        "@odata.type": "#microsoft.graph.message",
+        "id": "AAMkAGZpeHR1cmU-gone_0001AAA=",
+        "@removed": {
+          "reason": "deleted"
+        }
+      },
+      {
+        "@odata.type": "#microsoft.graph.message",
+        "@odata.etag": "W/\"fixture-etag-changed\"",
+        "subject": "Holiday dates",
+        "isRead": true,
+        "sender": {
+          "emailAddress": {
+            "name": "Dev Menon",
+            "address": "dev@example.org"
+          }
+        },
+        "id": "AAMkAGZpeHR1cmU-chg_0001AAA="
+      },
+      {
+        "@odata.type": "#microsoft.graph.message",
+        "@odata.etag": "W/\"fixture-etag-5\"",
+        "id": "AAMkAGZpeHR1cmU-msg_0005AAA=",
+        "internetMessageId": "<outlook-0005@mail.example.com>",
+        "subject": "Quote for the pump",
+        "from": {
+          "emailAddress": {
+            "name": "Meera Nair",
+            "address": "meera@example.org"
+          }
+        },
+        "toRecipients": [
+          {
+            "emailAddress": {
+              "name": "Asha Rao",
+              "address": "asha@example.com"
+            }
+          }
+        ],
+        "ccRecipients": [],
+        "bccRecipients": [],
+        "receivedDateTime": "2026-11-05T09:15:00Z",
+        "isRead": false,
+        "isDraft": false,
+        "hasAttachments": false,
+        "flag": {
+          "flagStatus": "notFlagged"
+        },
+        "bodyPreview": "Invented preview 5.",
+        "categories": [],
+        "parentFolderId": "AAMkAGZpeHR1cmU-folder_inboxAAA=",
+        "conversationId": "AAQkAGZpeHR1cmU-conv_0005=",
+        "importance": "normal",
+        "body": {
+          "contentType": "html",
+          "content": "<html><body>Invented body 5.</body></html>"
+        }
+      }
+    ]
+  }
+}

@@ -49,6 +49,7 @@ __all__ = [
     "ensure_dir",
     "is_file",
     "list_dir",
+    "make_tree_writable",
     "open_read",
     "publish_bytes",
     "publish_stream",
@@ -685,6 +686,84 @@ def walk_files(
     except (FileNotFoundError, NotADirectoryError):
         return found
     return found
+
+
+def _owner_rwx(parent_fd: int, name: str) -> None:
+    """Give the owner ``rwx`` on the dir *name* in *parent_fd*, following no link.
+
+    An ``O_PATH`` descriptor names the dir itself, so a swap to a link
+    between the check and the change cannot move the change elsewhere.
+    """
+    flags = _O_NOFOLLOW | _O_DIRECTORY | _O_CLOEXEC | getattr(os, "O_PATH", 0)
+    fd = os.open(name, flags, dir_fd=parent_fd)
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISDIR(st.st_mode):
+            raise UnsafePath("The path is not a directory.")
+        mode = _stat.S_IMODE(st.st_mode) | _stat.S_IRWXU
+        if hasattr(os, "O_PATH"):
+            os.chmod(f"/proc/self/fd/{fd}", mode)
+        else:
+            os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def make_tree_writable(root: Path, rel: str, *, max_dirs: int = 4096) -> None:
+    """Give the owner ``rwx`` on the dir ``root/rel`` and on each dir below it.
+
+    No link is followed. A tree with more than *max_dirs* dirs raises
+    :class:`UnsafePath`. Task 5354: a smoke command can ``chmod 555`` the
+    package dir, and the restore after it must still remove and replace.
+    A path that is absent or not a dir is left as it is.
+    """
+    parts = split_rel(rel)
+    if not parts:
+        raise UnsafePath("The root itself is never changed.")
+    seen = [0]
+    if not _FD_WALK:
+        try:
+            base = _windows_dir(root, parts, create=False)
+        except FileNotFoundError:
+            return
+        for dirpath, dirnames, _files in os.walk(base, followlinks=False):
+            here = Path(dirpath)
+            seen[0] += 1
+            if seen[0] > max_dirs:
+                raise UnsafePath(f"The tree holds more than {max_dirs} dirs.")
+            os.chmod(here, _stat.S_IMODE(os.lstat(here).st_mode) | _stat.S_IRWXU)
+            dirnames[:] = [d for d in dirnames
+                           if not ((here / d).is_symlink() or (here / d).is_junction())]
+        return
+
+    def fix(parent_fd: int, name: str) -> None:
+        try:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not _stat.S_ISDIR(st.st_mode):
+            return
+        seen[0] += 1
+        if seen[0] > max_dirs:
+            raise UnsafePath(f"The tree holds more than {max_dirs} dirs.")
+        _owner_rwx(parent_fd, name)
+        try:
+            fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise UnsafePath("The path has a symbolic link in it.") from exc
+            raise
+        try:
+            for child in os.listdir(fd):
+                fix(fd, child)
+        finally:
+            os.close(fd)
+
+    try:
+        with _dir_fd(root, parts[:-1]) as parent_fd:
+            fix(parent_fd, parts[-1])
+    except FileNotFoundError:
+        return
 
 
 def remove_tree(root: Path, rel: str) -> bool:

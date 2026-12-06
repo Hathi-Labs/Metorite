@@ -1,5 +1,5 @@
 -- ============================================================================
--- 631_email_messages_received_nulls_last.sql — DIG-3 (Metorite task 5254,
+-- 635_email_messages_received_nulls_last.sql — DIG-3 (Metorite task 5254,
 -- epic 5250, incident 5248): an index for the mail list that puts a mail with
 -- no date last.
 --
