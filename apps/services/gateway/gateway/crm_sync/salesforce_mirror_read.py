@@ -28,7 +28,8 @@ is ONE transaction in the tenant session of the run:
 
 **The caps (MR7, MR9).** A filter has at most :data:`MAX_TERMS` terms. Each
 key is a field key of the object, and each key and value is a bound
-parameter. A read gives at most :data:`MAX_LIMIT` records. Postgres cuts each
+parameter. A read gives at most :data:`MAX_LIMIT` records. A count can add
+the sum of one number field (:data:`SUM_SHAPE`). Postgres cuts each
 value at :data:`CUT` characters, so a large value never leaves the database
 whole, and the answer names its full length. ``crm_field_defs`` keeps no
 field length, so the default fields leave out every ``textarea`` field, not
@@ -82,7 +83,9 @@ TOO_SLOW = "too_slow"
 MAX_TERMS = 5
 MAX_VALUE = 200
 OPERATORS = ("eq", "contains", "gte", "lte")
-MAX_LIMIT = 50
+#: CAPS-4 raised it from 50 (the owner table of task 5428). The tool keeps
+#: its answer to its own byte cap, so a large page holds fewer records.
+MAX_LIMIT = 1_000
 DEFAULT_LIMIT = 20
 #: The cut of each value, in characters.
 CUT = 2000
@@ -107,6 +110,10 @@ _OBJECT = re.compile(r"[A-Za-z0-9_]{1,80}")
 _KEY = re.compile(r"[A-Za-z0-9_]{1,80}")
 _NUMBER = r"^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$"
 _NUMBER_RE = re.compile(_NUMBER)
+#: CAPS-4: the shape of a value that a sum adds. No exponent and at most 38
+#: digits before the point, so no value overflows ``numeric``. Each other
+#: value is left out, and ``summed`` gives the count that the sum added.
+SUM_SHAPE = r"^-?[0-9]{1,38}(\.[0-9]{1,20})?$"
 _WORD = re.compile(r"[a-z0-9]{2,40}")
 _QUERY_CANCELED = "57014"
 _NO_TIME = "-infinity"
@@ -168,6 +175,15 @@ class Counted:
     group_by: str | None = None
     groups: tuple[tuple[Any, int], ...] = ()
     rest: int = 0
+    #: CAPS-4: the number field of the sum, or None for no sum.
+    sum_field: str | None = None
+    #: The sum of all matching records, as exact text, or None when no value
+    #: was a number.
+    sum: str | None = None
+    #: The values that the sum added.
+    summed: int = 0
+    #: The sum of each group, in the order of ``groups``.
+    group_sums: tuple[str | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -238,11 +254,30 @@ _COUNT_SQL = (
     "WHERE r.organization_id = CAST(:org AS uuid) AND r.ext_source = 'salesforce' "
     "AND r.module = :module{where}"
 )
+#: CAPS-4: the sum of one number field, over the same WHERE as the count.
+#: The key and the shape are bound parameters.
+_SUM_PART = ("CASE WHEN r.fields ->> :sum_key ~ :sum_shape "
+             "THEN CAST(r.fields ->> :sum_key AS numeric) END")
+_SUM_SQL = (
+    f"SELECT count(*) AS n, sum({_SUM_PART}) AS s, count({_SUM_PART}) AS summed "
+    "FROM crm_module_records r "
+    "WHERE r.organization_id = CAST(:org AS uuid) AND r.ext_source = 'salesforce' "
+    "AND r.module = :module{where}"
+)
 #: The largest groups first (MR11). The cut of a value happens after the
 #: count, so two long values never fold into one group.
 _GROUPS_SQL = (
     "SELECT left(g.value, :cut) AS value, length(g.value) AS value_length, g.n FROM "
     "(SELECT r.fields ->> :group_key AS value, count(*) AS n FROM crm_module_records r "
+    "WHERE r.organization_id = CAST(:org AS uuid) AND r.ext_source = 'salesforce' "
+    "AND r.module = :module{where} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT :most) g "
+    "ORDER BY g.n DESC, g.value"
+)
+#: CAPS-4: the groups of :data:`_GROUPS_SQL`, each with its sum.
+_GROUPS_SUM_SQL = (
+    "SELECT left(g.value, :cut) AS value, length(g.value) AS value_length, g.n, g.s FROM "
+    "(SELECT r.fields ->> :group_key AS value, count(*) AS n, "
+    f"sum({_SUM_PART}) AS s FROM crm_module_records r "
     "WHERE r.organization_id = CAST(:org AS uuid) AND r.ext_source = 'salesforce' "
     "AND r.module = :module{where} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT :most) g "
     "ORDER BY g.n DESC, g.value"
@@ -566,11 +601,31 @@ async def read_records(caller: Any, sobject: Any, filters: Any = None, fields: A
                 records=tuple(records), afters=tuple(afters), more=len(rows) > most)
 
 
+def _exact(value: Any) -> str | None:
+    """A sum of Postgres as exact text with no exponent, or None for no sum."""
+    from decimal import Decimal
+
+    return None if value is None else format(Decimal(str(value)), "f")
+
+
+def check_sum_field(sum_field: Any, defs: Sequence[Field]) -> str | None:
+    """The key of the sum, or None for no sum. It must be the key of a field
+    of a type of :data:`NUMBER_TYPES`, else :data:`BAD_ARGUMENT`."""
+    if sum_field is None or sum_field == "":
+        return None
+    types = {d.key: d.type for d in defs}
+    if not isinstance(sum_field, str) or types.get(sum_field) not in NUMBER_TYPES:
+        raise Refused(BAD_ARGUMENT)
+    return sum_field
+
+
 async def count_records(caller: Any, sobject: Any, filters: Any = None,
-                        group_by: Any = None) -> Counted:
+                        group_by: Any = None, sum_field: Any = None) -> Counted:
     """The exact count of the records of *sobject* that match *filters*, and
     with *group_by* the :data:`MAX_GROUPS` largest groups and the rest
-    (MR11)."""
+    (MR11). With *sum_field* (CAPS-4), the sum of that number field too, over
+    all matching records and in each group. Postgres adds the values, so no
+    record leaves the database for the sum."""
     org = str(caller.organization_id or "")
     name = check_object(sobject)
     try:
@@ -583,24 +638,37 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
             if group_by is not None and group_by != "" and (
                     not isinstance(group_by, str) or group_by not in {d.key for d in defs}):
                 raise Refused(BAD_ARGUMENT)
+            summing = check_sum_field(sum_field, defs)
             where, params = _terms(terms, {d.key: d.type for d in defs})
             params.update(org=org, module=salesforce_mirror.module_of(name))
-            total = int((await db.execute(
-                text(_COUNT_SQL.format(where=where)), params)).scalar() or 0)
+            whole: str | None = None
+            summed = 0
+            if summing:
+                params.update(sum_key=summing, sum_shape=SUM_SHAPE)
+                row = (await db.execute(text(_SUM_SQL.format(where=where)), params)).one()
+                total, whole, summed = int(row.n or 0), _exact(row.s), int(row.summed or 0)
+            else:
+                total = int((await db.execute(
+                    text(_COUNT_SQL.format(where=where)), params)).scalar() or 0)
             groups: list[tuple[Any, int]] = []
+            sums: list[str | None] = []
             if group_by:
-                grouped = await db.execute(text(_GROUPS_SQL.format(where=where)), {
+                sql = _GROUPS_SUM_SQL if summing else _GROUPS_SQL
+                grouped = await db.execute(text(sql.format(where=where)), {
                     **params, "group_key": group_by, "cut": CUT, "most": MAX_GROUPS})
                 for r in grouped.fetchall():
                     value = mark_cut(str(r.value), r.value_length) if r.value is not None else None
                     groups.append((value, int(r.n)))
+                    if summing:
+                        sums.append(_exact(r.s))
     except DBAPIError as exc:
         if _timeout(exc):
             raise Refused(TOO_SLOW) from None
         raise
     return Counted(object=name, as_of=_object_as_of(copy, name), total=total,
                    group_by=group_by or None, groups=tuple(groups),
-                   rest=total - sum(n for _v, n in groups) if group_by else 0)
+                   rest=total - sum(n for _v, n in groups) if group_by else 0,
+                   sum_field=summing, sum=whole, summed=summed, group_sums=tuple(sums))
 
 
 __all__ = [

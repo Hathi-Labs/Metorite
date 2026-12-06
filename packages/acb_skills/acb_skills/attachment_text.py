@@ -143,7 +143,10 @@ MAX_DOCX_RELS_BYTES = 256 * 1024
 #: A ``.docx`` with more zip entries than this is not a document.
 MAX_ZIP_ENTRIES = 5_000
 MAX_DOCX_PARAGRAPHS = 5_000
-MAX_PDF_PAGES = 100
+#: CAPS-4 raised it from 100 (the owner table of task 5428). The read still
+#: stops at :data:`MAX_EXTRACT_CHARS` and at :data:`DEADLINE_SECONDS`.
+#: Measured 2026-12-06 (``tests/unit/test_caps4_files_attachments.py``).
+MAX_PDF_PAGES = 1_000
 MAX_TEXT_LINES = 5_000
 #: Text kept from one file. The tool shows it a page at a time.
 MAX_EXTRACT_CHARS = 2_000_000
@@ -181,14 +184,23 @@ PAGE_UNREADABLE = "(The text of this page could not be read.)"
 
 #: The worksheets that one read takes. More stop the read (EM-T11b).
 MAX_XLSX_SHEETS = 50
-#: The ``<row>`` elements of one sheet. More end that sheet.
-MAX_XLSX_ROWS = 5_000
+#: The ``<row>`` elements of one sheet. More end that sheet. CAPS-4 raised it
+#: from 5,000 (the owner table of task 5428).
+MAX_XLSX_ROWS = 200_000
 #: The last column that the reader reads, ``GR``. A cell past it is dropped.
 MAX_XLSX_COLUMN = 200
 #: The ``<c>`` elements of the whole workbook, empty or not. More stop the
 #: read. ``_Guard``'s element cap would refuse a part long before the row and
 #: column caps bound it, so this cap turns that refusal into a stop.
-MAX_XLSX_CELLS = 100_000
+#: CAPS-4 raised it from 100,000. The owner table asked 5,000,000, which does
+#: not fit: a part of 160,000 rows of two one-letter cells has 1.1 million
+#: elements, so :class:`_Guard` (:data:`MAX_DOCX_ELEMENTS`) refuses it whole
+#: before 300,000 cells. 250,000 cells hold at most 3 elements each and
+#: 200,000 rows, under the guard. The 2,000,000 characters of
+#: :data:`MAX_EXTRACT_CHARS` stop a read of numbers at about 200,000 to
+#: 275,000 cells first. Peak RSS was 92 MB, 40 MB over the start (measured
+#: 2026-12-06, ``tests/unit/test_caps4_files_attachments.py``).
+MAX_XLSX_CELLS = 250_000
 #: The shared strings that the reader keeps. An index past them is empty.
 MAX_XLSX_STRINGS = 100_000
 #: The shared strings part, unpacked. A bigger part is refused.

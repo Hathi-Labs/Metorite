@@ -756,7 +756,8 @@ REPORT_CHARTS: dict[str, tuple[str, str, str, str, str]] = {
 #: A bar chart holds 12 bars and a line chart 60 points (``whatsapp_render``).
 REPORT_CHART_BARS = 12
 REPORT_CHART_POINTS = 60
-#: A table visual holds 20 rows (``write_artifact.GENUI_REPORT_MAX_TABLE_ROWS``).
+#: A table visual of a project report shows 20 rows, the rows of one table
+#: image (``whatsapp_render.MAX_ROWS``). The card takes more since CAPS-4.
 REPORT_ROWS = 20
 #: A report holds 12 visuals, and the KPI tiles count as one (``documents``).
 REPORT_VISUALS = 12

@@ -42,6 +42,14 @@ VISUAL_KINDS = ("chart", "stats", "table", "board", "timeline", "gantt", "agenda
 MAX_SLIDES = 20
 MAX_SECTIONS = 30
 MAX_VISUALS = 12
+#: CAPS-4 (task 5431, the owner table of task 5428): the most columns and rows
+#: of a table visual. It was 6 x 20, the size of one table image. The page
+#: draws the first ``whatsapp_render.MAX_COLUMNS`` columns and
+#: ``whatsapp_render.MAX_ROWS`` rows, and its subtitle names what it leaves
+#: out. On the web, every row goes to an Excel file of the same name
+#: (:func:`table_workbook`). Fence: ``tests/unit/test_caps4_files_tables.py``.
+TABLE_MAX_COLUMNS = 15
+TABLE_MAX_ROWS = 500
 MAX_BULLETS = 8
 TITLE_MAX = 120
 SUBTITLE_MAX = 200
@@ -121,7 +129,89 @@ def filename_of(title: str, given: str = "") -> str:
     return f"{stem}.pdf"
 
 
-def _visual(raw: Any, where: str) -> dict[str, Any]:
+def _over_page(data: dict[str, Any]) -> bool:
+    """True for table data with more columns or rows than one table image."""
+    from acb_skills import whatsapp_render as render
+
+    columns, rows = data.get("columns"), data.get("rows")
+    return (isinstance(columns, list) and isinstance(rows, list)
+            and (len(columns) > render.MAX_COLUMNS or len(rows) > render.MAX_ROWS))
+
+
+def _table_page(data: dict[str, Any], where: str, *, table_file: bool) -> dict[str, Any]:
+    """CAPS-4: the part of a table visual that one page draws.
+
+    A table holds at most :data:`TABLE_MAX_COLUMNS` columns and
+    :data:`TABLE_MAX_ROWS` rows. The page draws the first columns and rows
+    that one table image holds, and its subtitle says so plainly. With
+    *table_file*, the subtitle names the Excel file that holds every row."""
+    from acb_skills import whatsapp_render as render
+
+    columns, rows = data.get("columns"), data.get("rows")
+    if not isinstance(columns, list) or not isinstance(rows, list):
+        return data  # the renderer refuses the shape with its own words
+    if len(columns) > TABLE_MAX_COLUMNS or len(rows) > TABLE_MAX_ROWS:
+        raise DocumentError(
+            f"{where}.visual: a table holds at most {TABLE_MAX_COLUMNS} columns and "
+            f"{TABLE_MAX_ROWS} rows. For more, make a spreadsheet with format "
+            '"spreadsheet"')
+    if not _over_page(data):
+        return data
+    wide, long = min(len(columns), render.MAX_COLUMNS), min(len(rows), render.MAX_ROWS)
+    note = f"The first {long} of {len(rows)} rows"
+    if len(columns) > wide:
+        note += f" and {wide} of {len(columns)} columns"
+    note += (". Every row is in the Excel file of the same name." if table_file
+             else " are on this page.")
+    given = str(data.get("subtitle") or "").strip()
+    subtitle = f"{given} · {note}" if given and len(given) + len(note) + 3 <= 120 else note
+    return {**data, "columns": columns[:wide], "subtitle": subtitle,
+            "rows": [r[:wide] if isinstance(r, list) else r for r in rows[:long]]}
+
+
+def full_tables(spec: Any) -> list[tuple[str, list[Any], list[Any]]]:
+    """CAPS-4: ``(title, columns, rows)`` of each table visual of *spec* that
+    one page does not hold, in the order of the document."""
+    out: list[tuple[str, list[Any], list[Any]]] = []
+    if not isinstance(spec, dict):
+        return out
+    for key in ("slides", "sections"):
+        for item in spec.get(key) or []:
+            visual = item.get("visual") if isinstance(item, dict) else None
+            if (isinstance(visual, dict)
+                    and str(visual.get("kind") or "").strip().lower() == "table"
+                    and _over_page(visual)):
+                out.append((str(visual.get("title") or ""), list(visual["columns"]),
+                            list(visual["rows"])))
+    return out
+
+
+def table_workbook(tables: list[tuple[str, list[Any], list[Any]]]) -> bytes:
+    """CAPS-4: ONE ``.xlsx`` with a sheet for each table of *tables*, every
+    row and column, through the one XLSX writer (``gateway.xlsx_export``).
+    Raises ``ValueError`` (``SpreadsheetError``) past its caps."""
+    from gateway import xlsx_export as xe
+
+    if len(tables) > xe.MAX_SHEETS:
+        raise DocumentError(
+            f"a document holds at most {xe.MAX_SHEETS} tables of more than one page")
+    names = xe.sheet_names([title or f"Table {i + 1}" for i, (title, _c, _r) in enumerate(tables)])
+    plans, data = [], []
+    for name, (_title, columns, rows) in zip(names, tables, strict=True):
+        width = max([len(columns), *(len(r) for r in rows if isinstance(r, list))])
+        keys = [f"c{j + 1}" for j in range(width)]
+        heads = [str(columns[j]) if j < len(columns) else f"Column {j + 1}" for j in range(width)]
+        plans.append(xe.SheetPlan(name=name, source={"type": "rows"},
+                                  columns=tuple(xe.Column(field=k, header=h)
+                                                for k, h in zip(keys, heads, strict=True))))
+        data.append(xe.Table(
+            fields=[xe.Field(k, h) for k, h in zip(keys, heads, strict=True)],
+            rows=[dict(zip(keys, r if isinstance(r, list) else [r], strict=False))
+                  for r in rows]))
+    return xe.build(plans, data).data
+
+
+def _visual(raw: Any, where: str, *, table_file: bool = False) -> dict[str, Any]:
     """One visual, drawn by the chat image builder in print mode."""
     from acb_skills import whatsapp_ui as wui
 
@@ -131,6 +221,8 @@ def _visual(raw: Any, where: str) -> dict[str, Any]:
     if kind not in VISUAL_KINDS:
         raise DocumentError(f'{where}: "visual.kind" must be one of: {", ".join(VISUAL_KINDS)}')
     data = {k: v for k, v in raw.items() if k != "kind"}
+    if kind == "table":
+        data = _table_page(data, where, table_file=table_file)
     try:
         with wui.printing():
             msg = wui.build(kind, data)
@@ -183,11 +275,13 @@ def _section(raw: Any, i: int) -> dict[str, Any]:
     return section
 
 
-def prepare(data: Any, *, today: date | None = None) -> dict[str, Any]:
+def prepare(data: Any, *, today: date | None = None, table_file: bool = False) -> dict[str, Any]:
     """The checked spec as a layout for ``pdf_render``, or :class:`DocumentError`.
 
     Every visual is drawn here, once, by code. The layout holds text, the
-    SVG of our own renderers and the PNG of our own chart engine.
+    SVG of our own renderers and the PNG of our own chart engine. With
+    *table_file*, a table that one page does not hold names the Excel file
+    of :func:`table_workbook` (CAPS-4).
     """
     if not isinstance(data, dict):
         raise DocumentError('"data" must be an object')
@@ -221,7 +315,7 @@ def prepare(data: Any, *, today: date | None = None) -> dict[str, Any]:
         raise DocumentError(f"a document holds at most {MAX_VISUALS} visuals")
     for i, item in enumerate(items):
         if "visual" in item:
-            item["visual"] = _visual(item["visual"], f"{key}[{i}]")
+            item["visual"] = _visual(item["visual"], f"{key}[{i}]", table_file=table_file)
     layout[key] = items
     return layout
 
@@ -291,7 +385,7 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
     - chart: {"type": bar|line|area|donut|funnel|progress|waterfall|...,
       "labels", "values" (or "series": [{"name", "values"}]), "unit"}
     - stats: {"tiles": [{"label", "value", "delta", "good": "up"|"down"}]}
-    - table: {"columns" (6), "rows": [[cell]] (20)}
+    - table: {"columns" (15), "rows": [[cell]] (500)}
     - board: {"columns": [{"name", "cards": [{"title", "meta"}]}]}
     - timeline: {"events": [{"date", "title", "state"}]}
     - gantt: {"rows": [{"label", "start", "end"}]}
@@ -316,8 +410,11 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
         return await make_file({k: v for k, v in spec.items() if k != "format"})
     if current_run() is not None:
         return {"ok": False, "error": 'on WhatsApp, call whatsapp_ui kind "document"'}
+    tables = full_tables(spec)
     try:
-        layout = await asyncio.to_thread(prepare, spec)
+        layout = await asyncio.to_thread(lambda: prepare(spec, table_file=bool(tables)))
+        # CAPS-4: every row of a table that one page does not hold.
+        sheet = await asyncio.to_thread(table_workbook, tables) if tables else b""
     except (ValueError, TypeError, OverflowError) as exc:
         return {"ok": False, "error": str(exc)}
     given = spec.get("filename") if isinstance(spec, dict) else None
@@ -331,17 +428,24 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
                                member=_member(), org=_org())
     except ValueError as exc:  # pdf_render.PdfRenderError says what to fix
         return {"ok": False, "error": f"the PDF could not be made: {exc}"}
-    saved = await save_outputs(name[: -len(".pdf")], (".pdf",), lambda _rels: {".pdf": pdf},
-                               announce=True)
+    suffixes = (".pdf", ".xlsx") if tables else (".pdf",)
+    saved = await save_outputs(name[: -len(".pdf")], suffixes,
+                               lambda _rels: {".pdf": pdf, ".xlsx": sheet}, announce=True)
     if "error" in saved:
         # A quota, no thread folder, no workspace, a link: nothing was
         # written, so no "ok" (review of H-315).
         return {"ok": False, "error": f"the PDF was made but not saved: {saved['error']}"}
     written = saved["files"][".pdf"]
-    return {"ok": True, "path": written["path"],
-            "download_url": written.get("download_url"),
-            "note": "A card in the chat shows the file. Name it in words, say in "
-                    "one line what it holds, and paste no link."}
+    out = {"ok": True, "path": written["path"],
+           "download_url": written.get("download_url"),
+           "note": "A card in the chat shows the file. Name it in words, say in "
+                   "one line what it holds, and paste no link."}
+    if tables:
+        out["table_file"] = saved["files"][".xlsx"]["path"]
+        out["note"] = ("Two cards in the chat show the PDF and an Excel file. A table of the "
+                       "PDF shows its first rows only, and the Excel file holds every row. "
+                       "Say so in words, and paste no link.")
+    return out
 
 
 def _member() -> str:

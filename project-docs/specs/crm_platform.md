@@ -8548,8 +8548,9 @@ round for one module. They also made 9 `crm_get_module_record` and 7
   keeps `RunReads`.
 - A second `crm_list_fields` of one module and one page reads nothing. It
   answers the first list and the line `FIELDS_CACHED_NOTE`.
-- The budget: 8 `crm_aggregate` calls (`AGGREGATE_BUDGET`) and 20 CRM reads
-  of all the read tools together (`READ_BUDGET`). A read past it reads
+- The budget: 50 `crm_aggregate` calls (`AGGREGATE_BUDGET`) and 200 CRM
+  reads of all the read tools together (`READ_BUDGET`). CAPS-4 (task 5431)
+  raised them from 8 and 20. A read past it reads
   nothing and answers "Answer with what you have, and state the
   assumption".
 - A run with no holder (a batch run off the answer-first list) has no
@@ -12382,7 +12383,12 @@ No agent gets SQL. `acb_skills/history_tools.py` records that rule.
    | `crm_stage_dwell` | `GET /crm/aggregate/stage-dwell` (new) | Item 2 |
 
 2. **One row cap.** A list tool takes `page` and `page_size`, and
-   `page_size` is 50 at most. A tool answer holds 50 rows at most. When
+   `page_size` is 500 at most (CAPS-4, task 5431, raised it from 50). The
+   tool reads route pages of 100, the route cap. A tool answer holds 500
+   rows and `TOOL_RESULT_SPILL_CHARS` (24,000) characters at most. A cut
+   answer ends with one CUT line, which names the rows shown and the file
+   path for every row. A list that a tool pages itself, with no
+   `page_size`, keeps pages of 50 (`LIST_PAGE`). When
    more rows exist, it ends with "More: page=N". `search_crm` and
    `get_pipeline` take the same cap of 50, in place of 25.
 3. **The aggregate routes.** New `routes/crm/aggregate.py`. Any member that

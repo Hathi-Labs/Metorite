@@ -9,8 +9,9 @@ outbound call, so they carry no MCP marker, and their risk note says
   their fields.
 * ``mirror_read_records(source, object, filters, fields, limit, after)``: one
   page of records, newest first.
-* ``mirror_count_records(source, object, filters, group_by)``: an exact
-  count, or the largest groups of one field.
+* ``mirror_count_records(source, object, filters, group_by, sum_field)``: an
+  exact count, or the largest groups of one field, and the sum of one number
+  field (CAPS-4).
 
 ``source`` takes only ``salesforce``.
 
@@ -36,7 +37,10 @@ tool takes an org, a member, a host or a credential.
 ``UntrustedFrame`` with the label ``TOOL DATA``. Object names, field labels
 and values are all inside it. The note before it names Salesforce and the
 time of the copy, and says that a deleted record can still show. One answer
-is at most :data:`MAX_ANSWER_BYTES`. A refusal is a fixed text
+is at most :data:`MAX_ANSWER_BYTES`. CAPS-4: when the spill covers the run
+(``_tool_injection.spill_covers``, read at the attach), the cap is
+:data:`SPILLED_ANSWER_BYTES`, and the spill gives the model a preview and a
+handle. A refusal is a fixed text
 (:func:`refusal_text`). The ``mirror.read`` log line holds the tool, the
 object, the count and the code only. Nothing here marks the session (D-API-9,
 MR16).
@@ -66,8 +70,15 @@ TOOL_NAMES = (FIND_TOOL, READ_TOOL, COUNT_TOOL)
 #: The sources that a tool takes.
 SOURCES = ("salesforce",)
 
-#: The most bytes of one answer, in UTF-8 (MR9).
+#: The most bytes of one answer, in UTF-8 (MR9), when the spill does not cover
+#: the run. Such an answer goes into the prompt whole.
 MAX_ANSWER_BYTES = 32 * 1024
+#: CAPS-4 (task 5431, the owner table of task 5428): the most bytes of one
+#: answer when ``TOOL_RESULT_SPILL`` covers the run. The spill keeps the
+#: answer (``tool_result_spill.MAX_STORED_CHARS`` is 2,000,000 characters)
+#: and gives the model a preview and a ``tr_`` handle, so the prompt holds
+#: the preview only. Fence: ``tests/unit/test_caps4_files_mirror.py``.
+SPILLED_ANSWER_BYTES = 1024 * 1024
 #: The cut of one text value, as the reader cuts it. A guard of this side.
 CUT = 2000
 #: The cuts that ONE record, object or group takes, in order, when it alone
@@ -149,6 +160,15 @@ class Binding:
     org: str
     member: str
     has: Callable[[str], bool] = field(repr=False)
+    #: CAPS-4: True when the spill covers the agent of this run
+    #: (``_tool_injection.spill_covers``, read at the attach). False keeps the
+    #: cap of :data:`MAX_ANSWER_BYTES`, so it fails closed.
+    spill: bool = False
+
+    @property
+    def cap(self) -> int:
+        """The most bytes of one answer of this run."""
+        return SPILLED_ANSWER_BYTES if self.spill else MAX_ANSWER_BYTES
 
 
 def flags_on(org: str) -> bool:
@@ -246,13 +266,20 @@ def _object_json(parts: list[tuple[str, str]]) -> str:
     return "{" + ", ".join(f"{_dumps(k)}: {v}" for k, v in parts) + "}"
 
 
-def _over(text: str) -> bool:
-    return len(text.encode("utf-8")) > MAX_ANSWER_BYTES
+def _cap(cap: int | None) -> int:
+    """*cap*, or :data:`MAX_ANSWER_BYTES`, read at the call."""
+    return MAX_ANSWER_BYTES if cap is None else cap
 
 
-def _fit(sizes: list[int], render: Callable[[int], str]) -> tuple[int, str | None]:
-    """The most items, at least one, whose answer fits :data:`MAX_ANSWER_BYTES`,
-    and that answer. ``(0, None)`` when one item alone does not fit.
+def _over(text: str, cap: int | None = None) -> bool:
+    return len(text.encode("utf-8")) > _cap(cap)
+
+
+def _fit(sizes: list[int], render: Callable[[int], str],
+         cap: int | None = None) -> tuple[int, str | None]:
+    """The most items, at least one, whose answer fits *cap*
+    (:data:`MAX_ANSWER_BYTES` by default), and that answer. ``(0, None)``
+    when one item alone does not fit.
 
     O(n): *sizes* holds the JSON length of each item, measured once. The
     sum of the sizes picks the count, and one render checks it. Only when
@@ -260,23 +287,24 @@ def _fit(sizes: list[int], render: Callable[[int], str]) -> tuple[int, str | Non
     more. No render cleans or writes the items again."""
     if not sizes:
         return 0, None
+    most = _cap(cap)
     used = len(render(0))
     k = 0
     for size in sizes:
-        if used + size + 2 > MAX_ANSWER_BYTES:
+        if used + size + 2 > most:
             break
         used += size + 2
         k += 1
     k = max(k, 1)
     text = render(k)
-    if not _over(text):
+    if not _over(text, most):
         return k, text
     best: tuple[int, str | None] = (0, None)
     lo, hi = 1, k - 1
     while lo <= hi:
         mid = (lo + hi) // 2
         text = render(mid)
-        if _over(text):
+        if _over(text, most):
             hi = mid - 1
         else:
             best, lo = (mid, text), mid + 1
@@ -324,7 +352,7 @@ def _field_rows(fields: Any) -> list[dict[str, str]]:
              "type": strip_hidden(str(f.type))[:KEY_CHARS]} for f in fields]
 
 
-def find_answer(found: Any) -> str:
+def find_answer(found: Any, cap: int | None = None) -> str:
     """The answer of a find (MR9). It keeps the most whole objects that fit.
     ONE object that does not fit gets its labels cut, and then loses its
     field list. An answer never holds no object when the copy has one, and
@@ -343,7 +371,7 @@ def find_answer(found: Any) -> str:
             ("more_objects", str(more)), ("more", "true" if more > 0 else "false"),
         ]), found.as_of, cut=cut)
 
-    _k, text = _fit([len(w) for w in written], _render)
+    _k, text = _fit([len(w) for w in written], _render, cap)
     if text is not None or not objects:
         return text if text is not None else _render(0)
     first = objects[0]
@@ -351,15 +379,15 @@ def find_answer(found: Any) -> str:
         cut = {**first, **({"fields": _labels_cut(first["fields"], limit)}
                            if "fields" in first else {})}
         text = _render(1, [_dumps(cut)], cut=True)
-        if not _over(text):
+        if not _over(text, cap):
             return text
     bare = {k: v for k, v in first.items() if k != "fields"}
     bare["fields_left_out"] = len(first.get("fields") or [])
     text = _render(1, [_dumps(bare)], cut=True)
-    return text if not _over(text) else FAILED_TEXT  # the last cap check
+    return text if not _over(text, cap) else FAILED_TEXT  # the last cap check
 
 
-def page_answer(page: Any) -> tuple[str, int]:
+def page_answer(page: Any, cap: int | None = None) -> tuple[str, int]:
     """The answer of one page, and the records that it holds (MR9).
 
     It keeps the most whole records that fit :data:`MAX_ANSWER_BYTES`, and
@@ -394,58 +422,82 @@ def page_answer(page: Any) -> tuple[str, int]:
     if not records:
         text = _render(0)
         for limit in SHRINK_STEPS:
-            if not _over(text):
+            if not _over(text, cap):
                 return text, 0
             text = _render(0, rows=_dumps(_labels_cut(fields, limit)), cut=True)
-        return (text if not _over(text) else _render(0, rows="[]", cut=True,
-                                                     left_out=len(fields))), 0
-    n, text = _fit([len(w) for w in written], _render)
+        return (text if not _over(text, cap) else _render(0, rows="[]", cut=True,
+                                                          left_out=len(fields))), 0
+    n, text = _fit([len(w) for w in written], _render, cap)
     if text is not None:
         return text, n
     for limit in SHRINK_STEPS:
         one = [_dumps(_record_cut(records[0], limit))]
         text = _render(1, one, _dumps(_labels_cut(fields, limit)), cut=True)
-        if not _over(text):
+        if not _over(text, cap):
             return text, 1
     text = _render(1, one, "[]", cut=True, left_out=len(fields))
-    if not _over(text):
+    if not _over(text, cap):
         return text, 1
     return TOO_LARGE_TEXT.format(after=page.afters[0]), 0
 
 
-def count_answer(counted: Any) -> str:
+def _sum_rest(whole: str | None, sums: list[str | None]) -> str | None:
+    """The sum of the groups that an answer does not show: the whole sum less
+    the sums shown. Exact, by ``Decimal``. None with no whole sum."""
+    from decimal import Decimal
+
+    if whole is None:
+        return None
+    rest = Decimal(whole) - sum((Decimal(s) for s in sums if s is not None), Decimal(0))
+    return format(rest, "f")
+
+
+def count_answer(counted: Any, cap: int | None = None) -> str:
     """The answer of a count (MR9). It keeps the most groups that fit, and
     adds the others to ``rest``. ONE group that does not fit gets its value
     cut. ``more`` says that more groups exist, and it is false with no
-    ``group_by``. It cleans and writes each group once (O(n))."""
-    groups = [_clean({"value": v, "count": n}) for v, n in counted.groups]
+    ``group_by``. It cleans and writes each group once (O(n)).
+
+    CAPS-4: with a ``sum_field``, the answer holds ``sum`` (all matching
+    records) and ``summed`` (the values that it added), each group holds its
+    ``sum``, and ``rest_sum`` is the sum of the groups not shown."""
+    summing = getattr(counted, "sum_field", None)
+    sums = list(getattr(counted, "group_sums", ()) or ())
+    groups = [_clean({"value": v, "count": n}
+                     | ({"sum": sums[i] if i < len(sums) else None} if summing else {}))
+              for i, (v, n) in enumerate(counted.groups)]
     written = [_dumps(g) for g in groups]
 
     def _render(k: int, items: list[str] | None = None, cut: bool = False) -> str:
         parts = [("source", _dumps("Salesforce")), ("as_of", _dumps(counted.as_of)),
                  ("object", _dumps(_clean(counted.object))), ("count", str(counted.total))]
+        if summing:
+            parts += [("sum_field", _dumps(_clean(summing))),
+                      ("sum", _dumps(counted.sum)), ("summed", str(counted.summed))]
         if counted.group_by:
             shown = sum(g["count"] for g in groups[:k])
             more = k < len(groups) or counted.rest > 0
             parts += [("group_by", _dumps(_clean(counted.group_by))),
                       ("groups", "[" + ", ".join(written[:k] if items is None else items) + "]"),
-                      ("rest", str(counted.total - shown)),
-                      ("more", "true" if more else "false")]
+                      ("rest", str(counted.total - shown))]
+            if summing:
+                parts.append(("rest_sum", _dumps(_sum_rest(counted.sum, sums[:k]))))
+            parts.append(("more", "true" if more else "false"))
         else:
             parts.append(("more", "false"))
         return _frame_text(_object_json(parts), counted.as_of, cut=cut)
 
     if not counted.group_by or not groups:
         return _render(len(groups))
-    _k, text = _fit([len(w) for w in written], _render)
+    _k, text = _fit([len(w) for w in written], _render, cap)
     if text is not None:
         return text
     for limit in SHRINK_STEPS:
         text = _render(1, [_dumps({**groups[0], "value": recut(groups[0]["value"], limit)})],
                        cut=True)
-        if not _over(text):
+        if not _over(text, cap):
             break
-    return text if not _over(text) else FAILED_TEXT  # the last cap check
+    return text if not _over(text, cap) else FAILED_TEXT  # the last cap check
 
 
 async def _guarded(tool: str, call: Callable[[], Any]) -> tuple[Any, str | None, str]:
@@ -489,7 +541,7 @@ _READ_DESCRIPTION = branded(
 )
 _COUNT_DESCRIPTION = branded(
     "Count the records of one object of the Metorite copy exactly. Set group_by to a "
-    "field key to count each value of it."
+    "field key to count each value of it. Set sum_field to a number field key to total it."
 )
 
 
@@ -506,7 +558,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         found, refused, code = await _guarded(FIND_TOOL, lambda: reader.find_objects(
             caller, words if isinstance(words, str) else ""))
         _logged(FIND_TOOL, None, len(found.objects) if found is not None else None, code)
-        return refused or find_answer(found)
+        return refused or find_answer(found, binding.cap)
 
     async def mirror_read_records(source: str, object: str,
                                   filters: list[dict[str, Any]] | None = None,
@@ -521,24 +573,25 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         if refused is not None:
             _logged(READ_TOOL, None, None, code)
             return refused
-        text, held = page_answer(page)
+        text, held = page_answer(page, binding.cap)
         _logged(READ_TOOL, page.object, held, code)
         return text
 
     async def mirror_count_records(source: str, object: str,
                                    filters: list[dict[str, Any]] | None = None,
-                                   group_by: str | None = None) -> str:
+                                   group_by: str | None = None,
+                                   sum_field: str | None = None) -> str:
         caller = _caller(binding)
         if caller is None or source not in SOURCES:
             _logged(COUNT_TOOL, None, None, reader.NOT_FOUND)
             return NOT_FOUND_TEXT
         counted, refused, code = await _guarded(COUNT_TOOL, lambda: reader.count_records(
-            caller, object, filters, group_by))
+            caller, object, filters, group_by, sum_field))
         if refused is not None:
             _logged(COUNT_TOOL, None, None, code)
             return refused
         _logged(COUNT_TOOL, counted.object, counted.total, code)
-        return count_answer(counted)
+        return count_answer(counted, binding.cap)
 
     for fn in (mirror_find_objects, mirror_read_records, mirror_count_records):
         fn.__tool_risk__ = dict(_LOCAL_READ_RISK)  # type: ignore[attr-defined]
@@ -556,7 +609,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
             "source": _SOURCE_SCHEMA, "object": _OBJECT_SCHEMA, "filters": _FILTERS_SCHEMA,
             "fields": {"type": "array", "items": {"type": "string"}, "maxItems": 20,
                        "description": "Field keys to show. Empty: the main fields."},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            "limit": {"type": "integer", "minimum": 1, "maximum": reader.MAX_LIMIT},
             "after": {"type": "string"},
         }, "required": ["source", "object"], "additionalProperties": False},
     )
@@ -565,6 +618,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         input_model={"type": "object", "properties": {
             "source": _SOURCE_SCHEMA, "object": _OBJECT_SCHEMA, "filters": _FILTERS_SCHEMA,
             "group_by": {"type": "string"},
+            "sum_field": {"type": "string"},
         }, "required": ["source", "object"], "additionalProperties": False},
     )
     return find, read, count
@@ -600,7 +654,9 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
     opts = getattr(agent, "default_options", None)
     if not isinstance(opts, dict):
         return []
-    tools = build_tools(Binding(org=org, member=member, has=has))
+    from orchestrator._tool_injection import spill_covers
+
+    tools = build_tools(Binding(org=org, member=member, has=has, spill=spill_covers(agent)))
     # A NEW dict and list, so an agent object that another run holds never
     # changes (a per-run view shares the dict of its agent).
     agent.default_options = {**opts, "tools": [*list(opts.get("tools") or []), *tools]}

@@ -537,12 +537,12 @@ reason, or name the slice of §17 that removes them.
 | 11 | The older-mail load reads 300 mails, no page token | `em/agents.py:1266` | Platform | DATA-7a: a page token |
 | 12 | Mail sync window 180 days | `ing/import_window.py:73`, `cm/settings.py:1894` | Platform | Stays. The member's window choice is on in production |
 | 13 | Priority list 100, reply-zero 200, no offset | `em/agents.py:2955`, `:2300` | Model | DATA-7a: an offset and totals in SQL |
-| 14 | CRM tools: 50 rows, 8 totals, 20 reads | `sk/crm_tools.py:125`, `:445` | Model | Stays. The CRM is in Postgres, and its totals and its file are server-side |
+| 14 | CRM tools: 50 rows, 8 totals, 20 reads | `sk/crm_tools.py:125`, `:445` | Model | CAPS-4 (task 5431): 500 rows, 50 totals, 200 reads. One answer stays at 24,000 characters, with a CUT line. The CRM totals and its file are server-side |
 | 15 | Spreadsheet: 500 inline rows, query sources `crm` and `tasks` only, 10,000 rows | `sk/spreadsheets.py:27`, `gw/xlsx_export.py:45` | Platform | DATA-2e (source `dataset`), DATA-7b (source `mail`) |
-| 16 | Report and document tables, 6 columns by 20 rows | `sk/write_artifact.py:1450`, `sk/documents.py:294` | Model | DATA-2g: a table that binds a dataset query, drawn by the server |
+| 16 | Report and document tables, 6 columns by 20 rows | `sk/write_artifact.py:1450`, `sk/documents.py:294` | Model | CAPS-4 (task 5431): 15 columns by 500 rows. A PDF page draws 6 by 20 and says so. Every row goes to an Excel file of the same name. DATA-2g: a table that binds a dataset query |
 | 17 | One answer, 32,000 output tokens | `orch/executor.py:12916` | Model | Stays |
 | 18 | Sub-agent result, 24,000 characters | `orch/executor.py:3907` | Model | Stays |
-| 19 | Attachments: PDF 100 pages, XLSX 5,000 rows a sheet, OCR 15 pages | `sk/attachment_text.py:146`, `sk/attachment_ocr.py:137` | Model | DATA-5b for CSV and XLSX. The PDF and OCR caps stay |
+| 19 | Attachments: PDF 100 pages, XLSX 5,000 rows a sheet, OCR 15 pages | `sk/attachment_text.py:146`, `sk/attachment_ocr.py:137` | Model | CAPS-4 (task 5431): PDF 1,000 pages, XLSX 200,000 rows a sheet and 250,000 cells. OCR stays at 15 pages: its 20 s stop ends a read first. DATA-5b for CSV and XLSX |
 | 20 | Narrowing: 200 candidates, 25 reads | `sk/narrowing.py:121`, `:143` | Model | Stays |
 | 21 | 40 tool rounds (library default) | `agent_framework` | Model | Stays |
 | 22 | Spill: 24,000 characters, pages of 16,000 through the model | `sk/tool_result_spill.py:88` to `:100` | Model | Stays. DATA-5c turns a spilled list into a dataset |
@@ -551,7 +551,7 @@ reason, or name the slice of §17 that removes them.
 | 25 | 3 packs, 110 request tools | `sk/tool_packs.py:3242` | Model | Stays. This spec adds two tools |
 | 26 | MCP: 128 tools, 8 servers, no size cap on a result | `orch/_maf_mcp.py:252` to `:261` | Model | DATA-5a (a paging walk), DATA-5c (a list result to a dataset) |
 | 27 | History, 96,000 tokens and 400 messages | `orch/executor.py:12893` | Model | Stays |
-| 28 | Salesforce mirror: 32 KiB, 50 rows, counts and groups but no sum | `orch/mirror_tools.py:70`, `:559` | Model | DATA-3c: a sum and an average through the one grammar |
+| 28 | Salesforce mirror: 32 KiB, 50 rows, counts and groups but no sum | `orch/mirror_tools.py:70`, `:559` | Model | CAPS-4 (task 5431): 1,000 rows, 1 MiB when the spill covers the run, and a sum. DATA-3c: an average through the one grammar |
 
 **Caps that the audit did not list,** read for this spec:
 

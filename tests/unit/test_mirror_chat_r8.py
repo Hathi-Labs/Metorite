@@ -18,6 +18,7 @@ test reaches a network.
 | MR9 | ``test_mr9_a_1_mib_value_never_reaches_the_model_whole``, ``test_mr9_postgres_cuts_each_value_before_python``, ``test_mr9_non_ascii_pages_are_never_empty_and_page_to_the_end`` |
 | MR10 | ``test_mr10_pages_over_equal_times_give_each_record_once`` |
 | MR11 | ``test_mr11_a_count_is_exact_with_the_largest_groups_and_the_rest``, ``test_mr11_a_timeout_gives_the_narrow_text`` |
+| CAPS-4 sum | ``test_caps4_a_sum_is_exact_and_server_side`` |
 | MR13 | ``test_mr13_org_b_sees_no_row_field_or_count_of_org_a`` |
 | MR18 | ``test_mr18_the_seed_answers_the_demo_question`` (the data half; the dev_up run is manual) |
 
@@ -543,6 +544,48 @@ async def test_mr11_a_timeout_gives_the_narrow_text(mr, app_engine, monkeypatch)
             c.execute(text("ROLLBACK"))
     assert answer == mirror_tools.TOO_SLOW_TEXT
     assert "Narrow the filter" in answer
+
+
+# ── CAPS-4: the sum of one number field ─────────────────────────────────────
+
+
+async def test_caps4_a_sum_is_exact_and_server_side(mr, app_engine, monkeypatch) -> None:
+    """CAPS-4 (task 5431): ``sum_field`` adds one number field in Postgres,
+    over all matching records and in each group. A value that is not a plain
+    number is left out, and ``summed`` says how many values the sum added.
+
+    Mutations: drop the ``SUM_SHAPE`` test of ``_SUM_PART``, and the value
+    ``1e999999`` overflows ``numeric``, so the call fails. Drop
+    ``check_sum_field``, and a text field sums with no refusal."""
+    from gateway.crm_sync import salesforce_mirror_read as reader
+    from orchestrator import mirror_tools
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    # The seed: 12 Opportunity records, Amount 150,000 + 25,000 * i.
+    whole = sum(150000 + 25000 * i for i in range(12))
+    args = {"source": "salesforce", "object": "Opportunity", "sum_field": "Amount"}
+    body = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, **args))
+    assert (body["count"], body["sum_field"], body["summed"]) == (12, "Amount", 12)
+    assert body["sum"] == str(whole)
+    monkeypatch.setattr(reader, "MAX_GROUPS", 2)
+    grouped = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL,
+                                group_by="StageName", **args))
+    shown = sum(int(g["sum"]) for g in grouped["groups"])
+    assert len(grouped["groups"]) == 2 and grouped["rest"] == 6
+    assert int(grouped["rest_sum"]) == whole - shown
+    # A value that is not a plain number is left out of the sum.
+    _q(mr, "UPDATE crm_module_records SET fields = jsonb_set(fields, '{Amount}', "
+           "to_jsonb('1e999999'::text)) WHERE organization_id = CAST(:o AS uuid) "
+           "AND ext_source = 'salesforce' AND fields ->> 'Amount' = '150000'", o=mr.org_a)
+    body = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, **args))
+    assert (body["count"], body["summed"], body["sum"]) == (12, 11, str(whole - 150000))
+    # A text field, and a key that is no field, are refused with the fixed text.
+    for bad in ("Name", "Amount') OR 1=1 --"):
+        assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
+                           object="Opportunity", sum_field=bad) == mirror_tools.BAD_ARGUMENT_TEXT
+    # Org B sees no sum of org A.
+    assert await _tool(mr, mr.org_b, mirror_tools.COUNT_TOOL, **args) != json.dumps(body)
 
 
 # ── MR13 ────────────────────────────────────────────────────────────────────
