@@ -832,11 +832,11 @@ three inventory reads of API-10c-a (`list_items`, `get_item`,
 | `get_contact_person` | `/contacts/{contact_id}/contactpersons/{contact_person_id}` | contacts | | |
 | `list_estimates` | `/estimates` | estimates | 49 | `estimates.total`, `currency_code` |
 | `get_estimate` | `/estimates/{estimate_id}` | estimates | | |
-| `list_sales_orders` | `/salesorders` | salesorders | 49 | `salesorders.total`, `currency_code` |
+| `list_sales_orders` | `/salesorders` | salesorders | 19 | `salesorders.total`, `currency_code` |
 | `get_sales_order` | `/salesorders/{salesorder_id}` | salesorders | | |
-| `list_sales_receipts` | `/salesreceipts` | invoices | 19 | `salesreceipts.total`, `currency_code` |
+| `list_sales_receipts` | `/salesreceipts` | invoices | 9 | `salesreceipts.total`, `currency_code` |
 | `get_sales_receipt` | `/salesreceipts/{sales_receipt_id}` | invoices | | |
-| `list_recurring_invoices` | `/recurringinvoices` | invoices | 39 | none: the list item has no amount |
+| `list_recurring_invoices` | `/recurringinvoices` | invoices | 19 | none: the list item has no amount |
 | `get_recurring_invoice` | `/recurringinvoices/{recurring_invoice_id}` | invoices | | |
 | `list_credit_notes` | `/creditnotes` | creditnotes | 49 | `creditnotes.total`, `currency_code` |
 | `get_credit_note` | `/creditnotes/{creditnote_id}` | creditnotes | | |
@@ -854,8 +854,14 @@ reconnect (§2.2).
 **The page sizes.** The size of one item of the OpenAPI example answer sets
 each page, with room for custom fields. The answer cap is 64 KiB, and the
 gateway refuses a cut answer. A sales receipt holds its lines, so its page
-is 19. The item of a recurring invoice has two addresses, so its page is 39. The size
+is 9. A receipt of 16 lines still fits. A sales order and a recurring
+invoice carry custom fields, so their page is 19, as for a contact. The size
 shape of each op takes no number above its page.
+
+**The credit note total.** Zoho's OpenAPI file types the `creditnotes` list
+as an object, not an array. If the live answer follows the file, the total
+refuses it as `not_a_list` and adds nothing. The live read after the release
+checks this.
 
 **The filters.** A list op takes the documented query keys that the chat
 needs, each with a closed shape. They are the status, the customer id,
@@ -889,8 +895,8 @@ delivery challan op, and the consent does not ask for the scope.
 
 | Slice | What | State |
 |---|---|---|
-| API-10c-2 (task 5219) | The sales reads above, the filters and the totals | Built. No op has had a live read |
-| Task 5391 | API-10c-3: the purchase side (expenses, recurring expenses, purchase orders, bills, recurring bills, vendor credits, vendor payments) | Not built |
+| API-10c-2 (task 5219) | The sales reads above, the filters and the totals | Built dark behind `API_CONNECTIONS_ORGS`. No op has had a live read |
+| Task 5391 | API-10c-3: the vendor side (expenses, recurring expenses, purchase orders, bills, recurring bills, vendor credits, vendor payments) | Not built |
 | Task 5392 | API-10c-4: the ledger and settings reads, and the decision on the delivery challan scope | Not built |
 
 A list of the debit notes, a `filter_by` with a dot and a name with a space

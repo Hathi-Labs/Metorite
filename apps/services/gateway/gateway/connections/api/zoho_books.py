@@ -96,10 +96,6 @@ _PER_PAGE = r"[1-4]{0,1}[0-9]{1}"
 _CONTACTS_PAGE_SIZE = 19
 _CONTACTS_PER_PAGE = r"[1]{0,1}[0-9]{1}"
 
-#: A page of 39, for a list whose item carries addresses and custom fields.
-#: The size shape takes 0 to 39, and ``build`` refuses ``0``.
-_PAGE_SIZE_39 = 39
-_PER_PAGE_39 = r"[1-3]{0,1}[0-9]{1}"
 
 #: The inventory reads (API-10c-a, task 5219, owner 2026-12-05: "read my
 #: inventory levels"). Zoho's items page names ``ZohoBooks.settings.READ`` for
@@ -122,17 +118,23 @@ _SEARCH_WORD = r"[A-Za-z0-9_\-]{2,64}"
 #: refused, so the page must fit.
 #:
 #: * Estimates: 601 bytes. 49 of them are near 29 KiB.
-#: * Sales orders: 688 bytes, with ``custom_fields``. 49 are near 33 KiB.
+#: * Sales orders: 688 bytes, with ``custom_fields``. A filled custom field
+#:   is near 300 bytes (it comes twice, as for a contact, review of API-10a),
+#:   so the page is the contact page of 19 (review of API-10c-2).
 #: * Credit notes: 466 bytes. 49 are near 23 KiB.
 #: * Customer payments: 381 bytes. 49 are near 19 KiB.
 #: * Retainer invoices: 638 bytes. 49 are near 31 KiB.
 #: * Contact persons: 411 bytes. 49 are near 20 KiB.
 #: * Recurring invoices: 832 bytes, with two addresses and ``custom_fields``.
-#:   39 are near 32 KiB, so each item can double and still fit.
-#: * Sales receipts: 1133 bytes, and each item holds its ``line_items``. A
-#:   receipt of ten lines is near 3 KiB, so a page of 19 is near 57 KiB.
-_RECEIPTS_PAGE_SIZE = _CONTACTS_PAGE_SIZE
-_RECEIPTS_PER_PAGE = _CONTACTS_PER_PAGE
+#:   A page of 39 reached the cap when the item doubled, so the page is the
+#:   contact page of 19 (review of API-10c-2).
+#: * Sales receipts: each item holds its ``line_items``. The receipt with no
+#:   lines is near 656 bytes, and one line of the example is near 397 bytes
+#:   (a description, a tax and ``tags``). A receipt of 16 lines is near
+#:   7 KiB, so a page of 9 is near 63 KiB. A page of 19 broke the cap at 8
+#:   lines (review of API-10c-2), and the total always sends the full page.
+_RECEIPTS_PAGE_SIZE = 9
+_RECEIPTS_PER_PAGE = r"[0-9]{1}"
 
 
 def _word_keys(key: str, *variants: str) -> tuple[tuple[str, str], ...]:
@@ -211,7 +213,7 @@ ZOHO_BOOKS = Template(
             path="/books/v3/contacts",
             cls="A",
             title=(
-                "List the contacts, the customers and the vendors. Filter by contact_type,"
+                "List the contacts: each customer and each vendor. Filter by contact_type,"
                 " one word of the contact name or the company name, or search_text."
             ),
             query=(
@@ -338,7 +340,7 @@ ZOHO_BOOKS = Template(
             ),
             query=(
                 ("page", _PAGE),
-                ("per_page", _PER_PAGE),
+                ("per_page", _CONTACTS_PER_PAGE),
                 ("status", _WORD),
                 ("customer_id", _NUMBER_ID),
                 *_word_keys("customer_name", *_NAME_VARIANTS),
@@ -348,7 +350,7 @@ ZOHO_BOOKS = Template(
                 ("search_text", _SEARCH_WORD),
                 ("sort_column", _COLUMN),
             ),
-            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            paging=Paging(page_key="page", size_key="per_page", size=_CONTACTS_PAGE_SIZE),
             total=Total(items="salesorders", field="total", currency="currency_code"),
         ),
         # sales-order.yml, GET /salesorders/{salesorder_id}.
@@ -404,7 +406,7 @@ ZOHO_BOOKS = Template(
             ),
             query=(
                 ("page", _PAGE),
-                ("per_page", _PER_PAGE_39),
+                ("per_page", _CONTACTS_PER_PAGE),
                 ("status", _WORD),
                 ("customer_id", _NUMBER_ID),
                 ("recurrence_name", _SEARCH_WORD),
@@ -414,7 +416,7 @@ ZOHO_BOOKS = Template(
                 ("search_text", _SEARCH_WORD),
                 ("sort_column", _COLUMN),
             ),
-            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE_39),
+            paging=Paging(page_key="page", size_key="per_page", size=_CONTACTS_PAGE_SIZE),
         ),
         # recurring-invoices.yml, GET /recurringinvoices/{recurring_invoice_id}.
         Operation(
