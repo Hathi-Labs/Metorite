@@ -410,8 +410,9 @@ class TagWindow:
 def _own(scope: GroupScope, messages: list[GroupMessage]) -> tuple[list[GroupMessage], int]:
     """The messages of the one org and chat of *scope*, and the count of the
     others. A reader never gives another, so a drop is a fault."""
+    org, chat = scope.organization_id.strip().lower(), scope.chat_id.strip().lower()
     kept = [m for m in messages
-            if m.organization_id == scope.organization_id and m.chat_id == scope.chat_id]
+            if m.organization_id.strip().lower() == org and m.chat_id.strip().lower() == chat]
     dropped = len(messages) - len(kept)
     if dropped:
         _log.warning("whatsapp_channel.readback.foreign_rows", dropped=dropped)
