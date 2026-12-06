@@ -133,7 +133,12 @@ _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("is_flagged", "EXCLUDED.is_flagged"),
     ("unsubscribe_link",
      "COALESCE(EXCLUDED.unsubscribe_link, email_messages.unsubscribe_link)"),
-    ("received_at", "EXCLUDED.received_at"),
+    # DIG-4a (task 5378): a NULL never replaces a stored date, and an
+    # estimate (``received_at_estimated``) never replaces one either. A date
+    # that the provider gave still replaces it, as before.
+    ("received_at", "CASE WHEN :received_at_estimated "
+                    "THEN COALESCE(email_messages.received_at, EXCLUDED.received_at) "
+                    "ELSE COALESCE(EXCLUDED.received_at, email_messages.received_at) END"),
 )
 
 # 🔴 **The "changed?" guard. Measured on production, 2026-10-07.** Without it
@@ -246,6 +251,8 @@ def _message_params(
     return {
         # Bound for the insert-only path too, as `categories_authoritative` is.
         "body_text_derived": text_derived,
+        # DIG-4a: bound for the insert-only path too, as the flag above is.
+        "received_at_estimated": bool(getattr(msg, "received_at_estimated", False)),
         # CE-16b: 0 marks a new row whose invite waits. The INSERT is the only
         # writer, so a history replay never marks a mail again.
         "invite_tries": 0 if mark_invite and getattr(msg, "has_invite_part", False)
