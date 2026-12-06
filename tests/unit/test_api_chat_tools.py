@@ -710,8 +710,9 @@ async def test_16_the_schemas_cost_a_pinned_number_for_one_or_five(world, monkey
     assert one_cost == PINNED_SCHEMA_TOKENS, one_cost
 
 
-#: The measured cost of the three schemas (acceptance 16).
-PINNED_SCHEMA_TOKENS = 471
+#: The measured cost of the three schemas (acceptance 16). API-10c-P (task
+#: 5396) adds ``summary`` and ``file`` to ``api_read``: 471 to 584.
+PINNED_SCHEMA_TOKENS = 584
 
 
 # ── The executor and the source ─────────────────────────────────────────────
@@ -738,7 +739,9 @@ def test_the_tools_take_no_org_member_or_host_argument() -> None:
         schema = json.dumps(tool_json_schema(tool))
         props = set(json.loads(schema)["function"]["parameters"]["properties"]) \
             if "function" in json.loads(schema) else set(json.loads(schema)["parameters"]["properties"])
-        assert props <= {"connection", "words", "op", "args", "total"}, props
+        # API-10c-P adds ``summary`` and ``file``: neither one names an org,
+        # a member or a host.
+        assert props <= {"connection", "words", "op", "args", "total", "summary", "file"}, props
 
 
 # ── End to end: the real agent, the real run and the real MAF loop ─────────

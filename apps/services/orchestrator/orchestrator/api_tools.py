@@ -13,6 +13,9 @@ cost is the same for one connection or for twenty.
   ``_maf_mcp.McpPermissionGate`` finds it by identity (``_maf_mcp.ApiTool``),
   and :func:`attach` installs that gate also when no MCP server attached.
   ``api_read`` refuses to run outside a call that the gate allowed.
+  API-10c-P: ``summary`` asks the gateway for the summary walk, and ``file``
+  saves the rows of the walk to an Excel file through the DOC-6 writer
+  (:func:`_save_file`). The rows never come back to the model.
 
 **The call path.** Each tool calls the body of its route in process:
 ``gateway.routes.api_connections.find_for``, ``describe_for`` and
@@ -41,6 +44,7 @@ Fences: ``tests/unit/test_api_chat_tools.py``,
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Callable, Mapping
@@ -90,6 +94,18 @@ UPSTREAM_TEXT = "The API answered with an error{status}. Say so, and do not gues
 NOT_EXACT_TEXT = ("The gateway cannot add up this total exactly. Say so, and do not add "
                   "the numbers yourself.")
 MIXED_TEXT = "The pages hold more than one currency, so there is no one total. Say so."
+NO_SUMMARY_TEXT = "This operation has no summary. Call it without summary."
+BAD_SUMMARY_TEXT = "The summary takes field {fields} and by {by}. Call it again with these."
+TOTAL_OR_SUMMARY_TEXT = "Ask for total or for summary, not both."
+FILE_NEEDS_SUMMARY_TEXT = ("A file comes only from a summary. Send summary with file, or "
+                           "call it without file.")
+#: The fixed reasons of a file that the tool did not make (API-10c-P).
+FILE_NO_TOOL_TEXT = ("No file was made: this assistant cannot make files. The sums below "
+                     "are complete.")
+FILE_WHATSAPP_TEXT = "No file was made: a file cannot be sent on WhatsApp yet."
+FILE_FAILED_TEXT = "No file was made: the file could not be written. The sums below are complete."
+FILE_NOTE = ("A card in the chat shows the file. Name it and say how many rows it holds. "
+             "Paste no link. The rows are in the file, not in this answer.")
 NOT_GATED_TEXT = branded("api_read did not run: Metorite could not check this call.")
 FAILED_TEXT = "The call failed. Say so, and do not guess its data."
 
@@ -127,12 +143,8 @@ def refusal_text(exc: Any) -> str:
         return BUSY_TEXT.format(seconds=wait if isinstance(wait, int) and wait >= 0 else 60)
     if code in _UNAVAILABLE:
         return UNAVAILABLE_TEXT
-    if code == "bad_argument":
-        return BAD_ARGUMENT_TEXT
-    if code == "bad_body":
-        return BAD_CALL_TEXT
-    if code == "no_total":
-        return NO_TOTAL_TEXT
+    if isinstance(code, str) and code in _FIXED_TEXTS:
+        return _FIXED_TEXTS[code]
     if code == "answer_too_large":
         page = extra.get("page_argument")
         return TOO_LARGE_TEXT.format(
@@ -140,11 +152,30 @@ def refusal_text(exc: Any) -> str:
     if code == "upstream_error":
         got = extra.get("status")
         return UPSTREAM_TEXT.format(status=f" (status {got})" if isinstance(got, int) else "")
-    if code == "not_exact":
-        return NOT_EXACT_TEXT
-    if code == "mixed_currency":
-        return MIXED_TEXT
+    if code == "bad_summary":
+        return _bad_summary_text(extra)
     return FAILED_TEXT
+
+
+#: The codes whose text holds no value of the refusal.
+_FIXED_TEXTS: Mapping[str, str] = {
+    "bad_argument": BAD_ARGUMENT_TEXT,
+    "bad_body": BAD_CALL_TEXT,
+    "no_total": NO_TOTAL_TEXT,
+    "not_exact": NOT_EXACT_TEXT,
+    "mixed_currency": MIXED_TEXT,
+    "no_summary": NO_SUMMARY_TEXT,
+    "total_or_summary": TOTAL_OR_SUMMARY_TEXT,
+}
+
+
+def _bad_summary_text(extra: Mapping[str, Any]) -> str:
+    """The text of ``bad_summary`` (API-10c-P). The names come from the
+    reviewed template, and each one must be a key, so no value of the caller
+    or of the API passes on."""
+    fields = [f for f in extra.get("fields") or [] if isinstance(f, str) and _KEY.fullmatch(f)]
+    by = [w for w in extra.get("by") or [] if isinstance(w, str) and _KEY.fullmatch(w)]
+    return BAD_SUMMARY_TEXT.format(fields=" or ".join(fields) or "?", by=" or ".join(by) or "?")
 
 
 # ── The binding of one run ──────────────────────────────────────────────────
@@ -252,8 +283,52 @@ _DESCRIBE_DESCRIPTION = (
 _READ_DESCRIPTION = (
     "Run one read operation of an API connection, and get the API's answer as "
     "data. Send only the arguments that api_describe_operation gives. Set total to "
-    "true to let the gateway add up a list operation that has a total."
+    "true to let the gateway add up a list operation that has a total. With "
+    "summary, the gateway reads every page and gives sums by group and age, not "
+    "rows. file true saves the rows to an Excel file."
 )
+
+
+async def _save_file(connection: str, op_name: str, words: str,
+                     rows: list[dict[str, Any]], out: Mapping[str, Any]) -> dict[str, Any]:
+    """The Excel file of the rows of a summary walk (API-10c-P, DOC-6).
+
+    The gateway's ONE XLSX writer builds it (``routes.workbook``), and
+    ``documents.save_outputs`` saves it in this chat's outputs, the place of
+    each DOC-6 file. The working dir, the thread and the member come from the
+    run's artifact context, never from the model (R5). The file stays in
+    Metorite: nothing here sends it. A run that does not hold
+    ``make_document`` gets no file, so the file follows the same tool grant
+    as each other file of the chat. It never raises."""
+    try:
+        from acb_skills import documents as docs
+        from acb_skills.spreadsheets import filename_of
+        from acb_skills.whatsapp_ui import current_run
+        from acb_skills.write_artifact import run_holds_tool
+        from gateway.connections import api as api_templates
+        from gateway.routes import api_connections as routes
+
+        if current_run() is not None:
+            return {"made": False, "why": FILE_WHATSAPP_TEXT}
+        if not run_holds_tool("make_document"):
+            return {"made": False, "why": FILE_NO_TOOL_TEXT}
+        template = api_templates.template(connection)
+        op = template.op(op_name) if template is not None else None
+        if template is None or op is None or op.summary is None:
+            return {"made": False, "why": FILE_FAILED_TEXT}
+        built = await asyncio.to_thread(routes.workbook, op, rows)
+        name = filename_of(f"{template.label} {op_name} {words}")
+        data = built.data
+        saved = await docs.save_outputs(name[: -len(".xlsx")], (".xlsx",),
+                                        lambda _rels: {".xlsx": data}, announce=True)
+    except Exception as exc:  # the class only: a text can hold a value
+        _log.warning("api.file_failed", error=type(exc).__name__)
+        return {"made": False, "why": FILE_FAILED_TEXT}
+    if "error" in saved:
+        return {"made": False, "why": FILE_FAILED_TEXT}
+    written = saved["files"][".xlsx"]
+    return {"made": True, "path": written["path"], "download_url": written.get("download_url"),
+            "rows": built.rows, "partial": bool(out.get("partial")), "note": FILE_NOTE}
 
 
 def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
@@ -280,7 +355,8 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         return refused or _answer(out, first_party=_first_party(connection))
 
     async def api_read(connection: str, op: str, args: dict[str, Any] | None = None,
-                       total: bool = False) -> str:
+                       total: bool = False, summary: dict[str, Any] | None = None,
+                       file: bool = False) -> str:
         if not _maf_mcp.gate_allowed_this_call():
             # Fail closed: only a call that the gate allowed may reach out.
             _log.warning("api.read_not_gated")
@@ -288,12 +364,20 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         caller = _caller(binding)
         if caller is None or not isinstance(connection, str):
             return NOT_FOUND_TEXT
+        if file is True and summary is None:
+            return FILE_NEEDS_SUMMARY_TEXT
+        # API-10c-P: the rows of a summary walk go to the file only, never to
+        # the model. The route never passes this list.
+        rows: list[dict[str, Any]] | None = [] if file is True else None
         out, refused = await _guarded(READ_TOOL, lambda: routes.read_for(
-            caller, connection, routes.chat_body(op, args, total)))
+            caller, connection, routes.chat_body(op, args, total, summary), rows_out=rows))
         if refused is not None:
             return refused
         # The gateway answered with the API's data: the gate frames it.
         _maf_mcp._note_server_answer()
+        if rows is not None and isinstance(summary, dict):
+            words = f"{summary.get('field', '')} by {summary.get('by', '')}"
+            out = {**out, "file": await _save_file(connection, str(op), words, rows, out)}
         return json.dumps(out, ensure_ascii=False, default=str)
 
     # The risk note of each tool rides on its function (``egress._risk_of``).
@@ -324,6 +408,13 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
             "op": {"type": "string", "description": "The operation name."},
             "args": {"type": "object", "description": "The arguments of the operation."},
             "total": {"type": "boolean", "description": "True: the gateway adds up the total."},
+            "summary": {
+                "type": "object",
+                "description": "The field and grouping that api_describe_operation names.",
+                "properties": {"field": {"type": "string"}, "by": {"type": "string"}},
+                "required": ["field", "by"], "additionalProperties": False,
+            },
+            "file": {"type": "boolean", "description": "With summary: save the rows to a file."},
         }, "required": ["connection", "op"], "additionalProperties": False},
         # The MCP marker: the egress rules and the gate treat it as a tool
         # that reaches outside (H-236, OA-7b). The gate finds it by identity.

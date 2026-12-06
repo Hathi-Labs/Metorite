@@ -175,8 +175,13 @@ def test_the_query_keys_of_an_op_are_a_closed_list():
     assert call.path == "/books/v3/invoices"
     assert call.query == (("page", "2"), ("per_page", "40"), ("status", "unpaid"))
     with pytest.raises(BadCall) as caught:
+        build(ZOHO_BOOKS, "list_invoices", {"search_text": "acme"})
+    assert (caught.value.name, caught.value.why) == ("search_text", "unknown")
+    # API-10c-P: ``filter_by`` is a choice key now. The chat sends a word,
+    # and a value with a dot never passes the closed shape.
+    with pytest.raises(BadCall) as caught:
         build(ZOHO_BOOKS, "list_invoices", {"filter_by": "Status.All"})
-    assert (caught.value.name, caught.value.why) == ("filter_by", "unknown")
+    assert (caught.value.name, caught.value.why) == ("filter_by", "shape")
     with pytest.raises(BadCall) as caught:
         build(ZOHO_BOOKS, "list_invoices", {"status": "unpaid&x=1"})
     assert caught.value.why == "shape"
@@ -520,7 +525,7 @@ def test_build_refuses_a_size_above_the_page_size():
         assert (caught.value.name, caught.value.why) == ("per_page", "size")
     assert build(tpl, "list_loose", {"per_page": 50}).query == (("per_page", "50"),)
     with pytest.raises(BadCall) as caught:
-        build(ZOHO_BOOKS, "list_invoices", {"per_page": 51})
+        build(ZOHO_BOOKS, "list_invoices", {"per_page": 200})
     assert caught.value.why == "size"
 
 

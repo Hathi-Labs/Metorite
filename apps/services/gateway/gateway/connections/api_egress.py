@@ -16,7 +16,9 @@ The steps, in the order of §2.3:
    through ``outbound_guard.request_https`` (:func:`_https`), with
    ``connect.auth_headers``.
 8. :func:`fetch` refuses a cut answer, removes the hidden characters and the
-   secret fields, and holds the row's cap.
+   secret fields, and holds the row's cap. API-10c-P: an op with a
+   projection reads up to its raw cap, and keeps only the projected fields
+   of each row BEFORE the clean and the size check.
 9. :func:`fetch` removes each credential form from the answer and from each
    error text.
 
@@ -51,6 +53,7 @@ reads no environment and imports no ``acb_skills.integrations``
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -152,9 +155,17 @@ class Ready:
 # ── The seam that a test replaces ───────────────────────────────────────────
 
 
-async def _https(method: str, url: str, headers: dict[str, str]) -> outbound_guard.Answer:
-    """One request to a template host: https on 443 only, through the guard."""
-    return await outbound_guard.request_https(method, url, headers=headers)
+async def _https(method: str, url: str, headers: dict[str, str],
+                 max_bytes: int | None = None) -> outbound_guard.Answer:
+    """One request to a template host: https on 443 only, through the guard.
+
+    *max_bytes* is the raw cap of a projected op only (API-10c-P,
+    ``template.Projection.raw_cap``). Every other op reads at most the 64 KiB
+    of the guard. This file is on the allow list of the cap fence
+    (``tests/unit/test_outbound_guard_cap.py``)."""
+    if max_bytes is None:
+        return await outbound_guard.request_https(method, url, headers=headers)
+    return await outbound_guard.request_https(method, url, headers=headers, max_bytes=max_bytes)
 
 
 async def _post_form(url: str, body: bytes) -> outbound_guard.Answer:
@@ -394,17 +405,35 @@ def too_large(op: Operation) -> Refused:
     return Refused(422, "answer_too_large", page_argument=page)
 
 
+def _parse(body: bytes, op: Operation, exact: bool) -> Any:
+    """The JSON of *body*, with the projection of *op* when it has one. The
+    projection runs on the parsed answer, before the clean and the size
+    check, so the dropped fields cost no clean work."""
+    data = call.parse(body, exact=exact)
+    return call.project(data, op.projection) if op.projection is not None else data
+
+
 async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
                 exact: bool = False) -> Any:
-    """Steps 7 to 9 for one request. Returns the cleaned JSON."""
+    """Steps 7 to 9 for one request. Returns the cleaned JSON.
+
+    API-10c-P: for an op with a projection, the guard reads up to its raw
+    cap, the gateway keeps only the projected fields of each row, and the
+    size check measures the columns and rows form (``call.table``) that the
+    chat gets. The return keeps each projected row as an object, so the
+    total, the summary and ``org_read`` read rows as before."""
     op, template = ready_call.op, ready_call.template
     try:
         url = connect.call_url(ready_call.host, template, op.name, args, ready_call.context)
     except BadCall as exc:
         raise Refused(422, "bad_argument", why=exc.why) from None
     headers = connect.auth_headers(template, ready_call.token)
+    raw_cap = op.projection.raw_cap if op.projection is not None else None
     try:
-        answer = await _https(op.method, url, headers)
+        if raw_cap is not None and raw_cap > outbound_guard.MAX_ANSWER_BYTES:
+            answer = await _https(op.method, url, headers, max_bytes=raw_cap)
+        else:
+            answer = await _https(op.method, url, headers)
     except outbound_guard.OutboundRefused as exc:
         raise Refused(502, "refused", reason=call.clean_text(
             exc.reason, ready_call.forms, strip_hidden)) from None
@@ -418,12 +447,17 @@ async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
         raise Refused(502, "upstream_error", status=answer.status_code,
                       message=call.error_message(answer.body, ready_call.forms, strip_hidden))
     try:
-        data = call.clean(call.parse(answer.body, exact=exact),
-                          secret_fields=op.secret_fields, forms=ready_call.forms,
+        if len(answer.body) > outbound_guard.MAX_ANSWER_BYTES:
+            # A large raw page parses off the event loop (API-10c-P).
+            parsed = await asyncio.to_thread(_parse, answer.body, op, exact)
+        else:
+            parsed = _parse(answer.body, op, exact)
+        data = call.clean(parsed, secret_fields=op.secret_fields, forms=ready_call.forms,
                           strip=strip_hidden)
     except call.AnswerRefused as exc:
         raise Refused(502, exc.code) from None
-    if call.size_of(data) > op.answer_cap:
+    measured = call.table(data, op.projection) if op.projection is not None else data
+    if call.size_of(measured) > op.answer_cap:
         raise too_large(op)
     return data
 

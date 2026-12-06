@@ -57,6 +57,15 @@ with a total mark, up to ``MAX_TOTAL_PAGES``. Each page after the first
 spends one call of the limiter and the budget. A limit stops the loop, and the
 answer says ``incomplete`` with no ``total`` (§2.3a, decision d).
 
+**The summary walk (API-10c-P).** ``read`` with ``summary: {field, by}`` walks
+the pages of a list op with a summary, through the same :func:`_walk` and the
+same meter as the total. A walk has two bounds: the most pages and the most
+seconds of the op's summary. It answers the sum of the field for each group,
+the age buckets and a short top list, with ``partial`` when a bound stopped
+it. The model never gets the rows. Only the chat tool asks for the rows of
+the walk (``rows_out``), and it writes them to an Excel file through
+:func:`workbook`, the one XLSX writer of DOC-6.
+
 **The chat tools (API-4, §2.4).** :func:`find_for`, :func:`describe_for` and
 :func:`read_for` hold the body of each route. The route calls them with the
 session user, and the chat tools of ``orchestrator/api_tools.py`` call them in
@@ -91,8 +100,11 @@ from gateway.connections import api_egress, api_org_templates, mcp_tools, store
 from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
     MAX_TOTAL_PAGES,
+    MAX_WALK_SECONDS,
     TEMPLATE_ID_PATTERN,
+    GroupBy,
     Operation,
+    Summary,
     Template,
 )
 from gateway.db import tenant_session
@@ -140,6 +152,16 @@ router = APIRouter(
 )
 
 
+class SummaryIn(BaseModel):
+    """The summary walk of a read (API-10c-P): the number field to add, and
+    the word of the grouping. Each one must be a name of the op's summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(min_length=1, max_length=32)
+    by: str = Field(min_length=1, max_length=24)
+
+
 class CallIn(BaseModel):
     """The body of ``read`` and ``write``. No org, no host, no path."""
 
@@ -149,6 +171,8 @@ class CallIn(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     #: The gateway total of a list op with a total mark (``read`` only).
     total: bool = False
+    #: The summary walk of a list op with a summary (``read`` only).
+    summary: SummaryIn | None = None
 
 
 # ── Seams that a test replaces ──────────────────────────────────────────────
@@ -375,6 +399,58 @@ async def _fetch(ready: api_egress.Ready, args: dict[str, Any], record: _Record,
         raise _http(exc) from None
 
 
+#: The stop code of a walk whose time is gone (API-10c-P).
+TIME_LIMIT = "time_limit"
+#: The stop code of a walk that read its most pages.
+PAGE_LIMIT = "page_limit"
+
+
+def _monotonic() -> float:
+    """The clock of the time bound of a walk. A test replaces it."""
+    return time.monotonic()
+
+
+async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
+                record: _Record, *, pages: int, seconds: float | None,
+                on_page: Callable[[Any], int]) -> str | None:
+    """THE page walk of the gateway total and of the summary (API-10c-P).
+
+    It reads pages 1 to *pages* of the paged op of *ready*, each one through
+    the one egress seam (``_fetch``). Page 1 has spent already. Each later
+    page spends one call of the limiter and of the daily budget first, so a
+    walk takes the same meter as each other call. *on_page* takes the page
+    and gives the count of its rows. Returns ``None`` when a short page ends
+    the list. Else it returns the code of the bound that stopped it:
+    :data:`PAGE_LIMIT`, the code of a 429 limit, or :data:`TIME_LIMIT` when
+    *seconds* passed before the next page.
+    """
+    op = ready.op
+    if op.paging is None:
+        raise _refused(422, "no_total")
+    size = op.paging.size
+    started = _monotonic()
+    for page in range(1, pages + 1):
+        if page > 1:
+            if seconds is not None and _monotonic() - started >= seconds:
+                return TIME_LIMIT
+            try:
+                await _spend(found)
+            except HTTPException as exc:
+                if exc.status_code != 429:
+                    raise
+                detail: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
+                return str(detail.get("code") or "rate_limit")
+        page_args = {**args, op.paging.page_key: str(page), op.paging.size_key: str(size)}
+        data = await _fetch(ready, page_args, record, exact=True)
+        try:
+            count = on_page(data)
+        except call.AnswerRefused as exc:
+            raise _refused(422 if exc.code == "not_exact" else 502, exc.code) from None
+        if count < size:
+            return None
+    return PAGE_LIMIT
+
+
 async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                  record: _Record) -> dict[str, Any]:
     """The gateway total (§2.3a, decision d). Page 1 has spent already."""
@@ -382,28 +458,9 @@ async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
     if op.total is None or op.paging is None:
         raise _refused(422, "no_total")
     adder = call.Adder(op.total)
-    pages = min(op.total.max_pages, MAX_TOTAL_PAGES)
-    size = op.paging.size
-    stopped: str | None = "page_limit"
-    for page in range(1, pages + 1):
-        if page > 1:
-            try:
-                await _spend(found)
-            except HTTPException as exc:
-                if exc.status_code != 429:
-                    raise
-                detail: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
-                stopped = str(detail.get("code") or "rate_limit")
-                break
-        page_args = {**args, op.paging.page_key: str(page), op.paging.size_key: str(size)}
-        data = await _fetch(ready, page_args, record, exact=True)
-        try:
-            count = adder.add_page(data)
-        except call.AnswerRefused as exc:
-            raise _refused(422 if exc.code == "not_exact" else 502, exc.code) from None
-        if count < size:
-            stopped = None
-            break
+    stopped = await _walk(found, ready, args, record,
+                          pages=min(op.total.max_pages, MAX_TOTAL_PAGES), seconds=None,
+                          on_page=adder.add_page)
     mixed = adder.mixed()
     if mixed is not None:
         raise _refused(422, "mixed_currency", currencies=mixed)
@@ -414,6 +471,98 @@ async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
     if call.size_of(out) > op.answer_cap:
         raise _too_large(op)
     return out
+
+
+def _summary_of(op: Operation, want: SummaryIn) -> tuple[Summary, GroupBy]:
+    """The summary of *op* and the grouping that *want* names, or 422.
+
+    The refusal names the fields and the words of the op's summary: names of
+    the reviewed template, never a value of the caller."""
+    summ = op.summary
+    if summ is None or op.projection is None or op.paging is None:
+        raise _refused(422, "no_summary")
+    group = next((g for g in summ.by if g.word == want.by), None)
+    if want.field not in summ.fields or group is None:
+        raise _refused(422, "bad_summary", fields=list(summ.fields),
+                       by=[g.word for g in summ.by])
+    return summ, group
+
+
+async def _summary(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
+                   record: _Record, want: SummaryIn,
+                   rows_out: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """The summary walk (API-10c-P). Page 1 has spent already.
+
+    The walk reads the pages through :func:`_walk`, bounded by the pages AND
+    the time of the op's summary. The answer holds the sums, the age buckets
+    and a short top list, never the rows. *rows_out*, when a list, gets each
+    projected row of the walk, with its days past due and its bucket. Only
+    the chat tool passes it, for the file (DOC-6). The route never does, so
+    no row leaves in an HTTP answer."""
+    op = ready.op
+    summ, group = _summary_of(op, want)
+    assert op.projection is not None  # _summary_of checked it
+    items = op.projection.items
+    as_of = _utcnow().date()
+    adder = call.Summarizer(summary=summ, items=items, amount=want.field, group=group,
+                            as_of=as_of)
+
+    def _on_page(data: Any) -> int:
+        count = adder.add_page(data)
+        if rows_out is not None:
+            for row in data[items]:
+                extra: dict[str, Any] = {}
+                if summ.age_from:
+                    bucket, days = call.age_bucket(row.get(summ.age_from), as_of)
+                    extra = {"days_past_due": days, "age_bucket": bucket}
+                rows_out.append({**row, **extra})
+        return count
+
+    stopped = await _walk(found, ready, args, record,
+                          pages=min(summ.max_pages, MAX_TOTAL_PAGES),
+                          seconds=float(min(summ.max_seconds, MAX_WALK_SECONDS)),
+                          on_page=_on_page)
+    mixed = adder.mixed()
+    if mixed is not None:
+        raise _refused(422, "mixed_currency", currencies=mixed)
+    try:
+        out = adder.answer(partial=stopped is not None, stopped_by=stopped)
+    except call.AnswerRefused as exc:
+        raise _refused(422, exc.code) from None
+    if call.size_of(out) > op.answer_cap:
+        raise _too_large(op)
+    return out
+
+
+#: The columns that the file of a summary walk adds after the projected
+#: fields, when the summary has age buckets (API-10c-P).
+FILE_AGE_COLUMNS: tuple[str, ...] = ("days_past_due", "age_bucket")
+
+
+def workbook(op: Operation, rows: list[dict[str, Any]]) -> Any:
+    """The Excel file of the rows of a summary walk, through the ONE XLSX
+    writer of DOC-6 (``gateway.xlsx_export``). Returns its ``Built``.
+
+    The columns are the projected fields of *op*, then
+    :data:`FILE_AGE_COLUMNS`. The summed fields are numbers with a totals
+    row, and the date of the buckets is a date. Each cell passes the cell
+    guard of the writer. The caller saves the file through
+    ``acb_skills.documents.save_outputs``. This function sends nothing."""
+    from gateway import xlsx_export as xe
+
+    if op.projection is None or op.summary is None:
+        raise xe.SpreadsheetError("this operation has no summary")
+    summ = op.summary
+    keys = [*op.projection.fields, *(FILE_AGE_COLUMNS if summ.age_from else ())]
+    types = {**dict.fromkeys(summ.fields, "number"),
+             **({summ.age_from: "date", "days_past_due": "integer"} if summ.age_from else {})}
+    table = xe.Table(fields=[xe.Field(k, k) for k in keys],
+                     rows=[{k: row.get(k) for k in keys} for row in rows],
+                     noun=("row", "rows"))
+    plan = xe.SheetPlan(name=xe.sheet_names([op.projection.items.capitalize()])[0], source={},
+                        columns=tuple(xe.Column(field=k, type=types.get(k, "")) for k in keys),
+                        totals=tuple(summ.fields))
+    return xe.build([plan], [table])
 
 
 # ── The log line ────────────────────────────────────────────────────────────
@@ -494,13 +643,15 @@ async def describe_for(user: Caller, name: str, op: str) -> dict[str, Any]:
     row = _visible_op(found.template, op)
     if row is None:
         raise _refused(404, "operation_not_found")
+    choices = {key: [word for word, _ in pairs] for key, pairs in row.choices}
     arguments = [
         *({"name": key, "in": "path", "shape": shape, "required": True}
           for key, shape in row.path_shapes),
-        *({"name": key, "in": "query", "shape": shape, "required": False}
+        *({"name": key, "in": "query", "shape": shape, "required": False,
+           **({"choices": choices[key]} if key in choices else {})}
           for key, shape in row.query),
     ]
-    return {
+    out: dict[str, Any] = {
         "connection": found.template.id,
         "op": row.name, "class": row.cls, "title": row.title,
         "arguments": arguments,
@@ -509,17 +660,29 @@ async def describe_for(user: Caller, name: str, op: str) -> dict[str, Any]:
         "total": ({"field": row.total.field, "currency": row.total.currency or None}
                   if row.total else None),
     }
+    # API-10c-P: the kept fields and the summary are new keys, so the answer
+    # of an op with neither stays as it was.
+    if row.projection is not None:
+        out["fields"] = list(row.projection.fields)
+    if row.summary is not None:
+        out["summary"] = {"fields": list(row.summary.fields),
+                          "by": [g.word for g in row.summary.by],
+                          "age_from": row.summary.age_from or None}
+    return out
 
 
 async def read_for(user: Caller, name: str,
-                   body_of: Callable[[], Awaitable[CallIn]]) -> dict[str, Any]:
+                   body_of: Callable[[], Awaitable[CallIn]], *,
+                   rows_out: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The body of the read route (§2.3), for a route user or a chat caller.
 
     *body_of* gives the body AFTER the grant and the row, so a dark or
     refused name is the one 404 for any body. The route reads the request
     (:func:`_body`), and a chat tool checks its own arguments
-    (:func:`chat_body`). With ``total``, the gateway total. ONE ``api.call``
-    line in each case."""
+    (:func:`chat_body`). With ``total``, the gateway total. With
+    ``summary``, the summary walk (API-10c-P), and *rows_out* gets the rows
+    of the walk for the file of the chat tool. ONE ``api.call`` line in each
+    case. An op with a projection answers its rows as columns and rows."""
     started = time.monotonic()
     record = _Record()
     found: _Found | None = None
@@ -537,17 +700,28 @@ async def read_for(user: Caller, name: str,
             raise _refused(403, "wrong_class")
         if body.total and (op.total is None or op.paging is None):
             raise _refused(422, "no_total")
+        if body.total and body.summary is not None:
+            raise _refused(422, "total_or_summary")
+        if body.summary is not None:
+            _summary_of(op, body.summary)
         await _spend(found)
         args = dict(body.args)
-        if body.total and op.paging is not None:
+        walks = body.total or body.summary is not None
+        if walks and op.paging is not None:
             args.update({op.paging.page_key: "1", op.paging.size_key: str(op.paging.size)})
         _check_args(found, op, args)
         ready = await _ready(found, op)
         if body.total:
             out = {"connection": found.template.id, "op": op.name,
                    **await _total(found, ready, dict(body.args), record)}
+        elif body.summary is not None:
+            out = {"connection": found.template.id, "op": op.name,
+                   **await _summary(found, ready, dict(body.args), record, body.summary,
+                                    rows_out)}
         else:
             data = await _fetch(ready, args, record)
+            if op.projection is not None:
+                data = call.table(data, op.projection)
             out = {"connection": found.template.id, "op": op.name,
                    "status": record.upstream, "data": data}
         record.status = 200
@@ -562,7 +736,8 @@ async def read_for(user: Caller, name: str,
         _log_call(found, _known_op(found, op_name), record, started)
 
 
-def chat_body(op: object, args: object, total: object) -> Callable[[], Awaitable[CallIn]]:
+def chat_body(op: object, args: object, total: object,
+              summary: object = None) -> Callable[[], Awaitable[CallIn]]:
     """The body of a chat read, checked by the model of the route.
 
     A value of the wrong type is the same 422 ``bad_body`` as the route
@@ -571,7 +746,7 @@ def chat_body(op: object, args: object, total: object) -> Callable[[], Awaitable
     async def _of() -> CallIn:
         try:
             return CallIn.model_validate({"op": op, "args": {} if args is None else args,
-                                          "total": total})
+                                          "total": total, "summary": summary})
         except ValidationError as exc:
             errors = [{"loc": list(e.get("loc", ())), "type": e.get("type")}
                       for e in exc.errors(include_url=False, include_input=False)]
@@ -710,13 +885,18 @@ async def write_operation(
 __all__ = [
     "API_NAMESPACE",
     "BUDGET_NAMESPACE",
+    "FILE_AGE_COLUMNS",
+    "PAGE_LIMIT",
+    "TIME_LIMIT",
     "WRITES_OFF",
     "ChatCaller",
     "ChatConnection",
+    "SummaryIn",
     "chat_body",
     "chat_connections",
     "describe_for",
     "find_for",
     "read_for",
     "router",
+    "workbook",
 ]

@@ -17,6 +17,12 @@ these helpers in the order of §2.3.
 * :func:`plain_number` is the strict number rule of the gateway total
   (§2.3a, decision d). :class:`Adder` adds the pages.
 * :func:`daily_budget` is the budget of §2.3a, decision c.
+* :func:`project` keeps the fields of a projection of each row, and
+  :func:`table` gives the projected rows as columns and rows, the form that
+  the chat gets and that the size check measures (API-10c-P).
+* :class:`Summarizer` adds one number field of the rows of a walk for each
+  group and each age bucket (API-10c-P). :func:`age_bucket` is the ONE rule
+  of a bucket.
 
 This module does no I/O. It reads no setting, no environment and no
 credential store, and it imports no ``acb_skills`` (the purity fence of
@@ -33,7 +39,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import (
     Context,
     Decimal,
@@ -46,7 +52,14 @@ from decimal import (
 from typing import Any
 from urllib.parse import quote_plus
 
-from gateway.connections.api.template import Template, Total, suffix_host
+from gateway.connections.api.template import (
+    GroupBy,
+    Projection,
+    Summary,
+    Template,
+    Total,
+    suffix_host,
+)
 from gateway.crm_sources.base import UntrustedHost
 
 #: The text that takes the place of a credential value.
@@ -422,6 +435,217 @@ class Adder:
         }
 
 
+# ── The projection (API-10c-P) ──────────────────────────────────────────────
+
+
+def project(data: Any, projection: Projection) -> dict[str, Any]:
+    """*data* with each row of ``projection.items`` cut to the kept fields.
+
+    Each row becomes an object of the kept fields, in their order. A field
+    that a row does not hold reads ``None``, and a row that is not an object
+    reads ``None`` in each field. The other keys of the answer stay. Raises
+    :class:`AnswerRefused` (``not_a_list``) when the answer holds no list
+    under the key, so a projected op never passes on an unknown shape.
+    """
+    items = data.get(projection.items) if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise AnswerRefused("not_a_list")
+    fields = projection.fields
+    rows = [{f: row.get(f) for f in fields} if isinstance(row, dict) else dict.fromkeys(fields)
+            for row in items]
+    return {**{k: v for k, v in data.items() if k != projection.items}, projection.items: rows}
+
+
+def table(data: dict[str, Any], projection: Projection) -> dict[str, Any]:
+    """The projected *data* as ``{"columns": [...], "rows": [[...], ...]}``
+    under the list key. Each field name goes once, so 199 rows fit the cap.
+    The chat gets this form, and the size check measures it."""
+    rows = data.get(projection.items) or []
+    fields = projection.fields
+    return {**{k: v for k, v in data.items() if k != projection.items},
+            projection.items: {"columns": list(fields),
+                               "rows": [[row.get(f) for f in fields] for row in rows]}}
+
+
+# ── The summary walk (API-10c-P) ────────────────────────────────────────────
+
+#: The age buckets of a summary, in the order of the answer. ``not_due`` is a
+#: row whose date is after the as-of date. ``no_date`` is a row with no date,
+#: and ``bad_date`` a row whose date does not parse. No row is dropped.
+AGE_BUCKETS: tuple[str, ...] = (
+    "not_due", "0_30", "31_60", "61_90", "over_90", "no_date", "bad_date")
+
+#: The rule of the as-of date and of the time zone, as the answer says it.
+AGE_RULE = (
+    "Days past due = as_of minus the date of the row. as_of is the UTC date of the"
+    " gateway clock when the walk starts. The API gives each date with no time zone,"
+    " so near midnight a row can be one day off. 0_30 holds 0 to 30 days."
+)
+
+#: The strict shape of a date of a row.
+ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+#: The longest name of a group that an answer holds.
+MAX_GROUP_NAME = 100
+
+#: The label of a group whose key field is empty.
+NO_GROUP = "(none)"
+
+
+def age_bucket(value: Any, as_of: date) -> tuple[str, int | None]:
+    """The bucket of a row whose date is *value*, and its days past due.
+
+    The ONE rule of a bucket: the summary and the file both use it. A
+    missing or empty date is ``no_date``. A date that is not ``YYYY-MM-DD``,
+    or not a real day, is ``bad_date``. It never raises.
+    """
+    if value is None or value == "":
+        return "no_date", None
+    if not isinstance(value, str) or not ISO_DATE.fullmatch(value):
+        return "bad_date", None
+    try:
+        days = (as_of - date.fromisoformat(value)).days
+    except ValueError:
+        return "bad_date", None
+    if days < 0:
+        return "not_due", days
+    for most, name in ((30, "0_30"), (60, "31_60"), (90, "61_90")):
+        if days <= most:
+            return name, days
+    return "over_90", days
+
+
+def _group_text(value: Any) -> str:
+    """The text of a group key or name: a string or a whole number, cut to
+    :data:`MAX_GROUP_NAME`. Anything else is empty."""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int | str):
+        return str(value).strip()[:MAX_GROUP_NAME]
+    return ""
+
+
+@dataclass
+class _Sum:
+    rows: int = 0
+    total: Decimal = Decimal(0)
+    buckets: dict[str, Decimal] = field(default_factory=dict)
+
+
+def _add(left: Decimal, right: Decimal) -> Decimal:
+    try:
+        return SUM_CONTEXT.add(left, right)
+    except ArithmeticError:
+        raise AnswerRefused("not_exact") from None
+
+
+def _figure(value: Decimal) -> str:
+    figure = format(value, "f")
+    if len(figure) > MAX_FIGURE:
+        raise AnswerRefused("not_exact")
+    return figure
+
+
+@dataclass
+class Summarizer:
+    """The sums of one summary walk (API-10c-P).
+
+    It adds the number field *amount* of each row, for each group of *group*
+    and each age bucket. A row whose field is not a plain number counts in
+    ``not_numbers`` and in its bucket and group rows, with no amount. A row
+    whose group key is empty is in the group :data:`NO_GROUP`. No row is
+    dropped.
+    """
+
+    summary: Summary
+    items: str
+    amount: str
+    group: GroupBy
+    as_of: date
+    total: _Sum = field(default_factory=_Sum)
+    numbers: int = 0
+    not_numbers: int = 0
+    pages_read: int = 0
+    buckets: dict[str, _Sum] = field(default_factory=lambda: {b: _Sum() for b in AGE_BUCKETS})
+    groups: dict[str, _Sum] = field(default_factory=dict)
+    names: dict[str, str] = field(default_factory=dict)
+    currencies: set[str] = field(default_factory=set)
+
+    def add_page(self, data: Any) -> int:
+        """Add the rows of one projected page. Returns the count of its rows.
+
+        Raises :class:`AnswerRefused` (``not_a_list``) when the page holds no
+        list, and ``not_exact`` when a sum cannot stay exact."""
+        rows = data.get(self.items) if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise AnswerRefused("not_a_list")
+        self.pages_read += 1
+        for item in rows:
+            self.add_row(item if isinstance(item, dict) else {})
+        return len(rows)
+
+    def add_row(self, row: Mapping[str, Any]) -> None:
+        number = plain_number(row.get(self.amount))
+        if number is None:
+            self.not_numbers += 1
+        else:
+            self.numbers += 1
+        bucket = age_bucket(row.get(self.summary.age_from), self.as_of)[0] \
+            if self.summary.age_from else ""
+        key = _group_text(row.get(self.group.key))
+        if key not in self.groups:
+            self.groups[key] = _Sum()
+            self.names[key] = _group_text(row.get(self.group.label)) or NO_GROUP
+        for part in (self.total, self.groups[key], *((self.buckets[bucket],) if bucket else ())):
+            part.rows += 1
+            if number is not None:
+                part.total = _add(part.total, number)
+                if bucket and part is not self.buckets[bucket]:
+                    part.buckets[bucket] = _add(part.buckets.get(bucket, Decimal(0)), number)
+        if self.summary.currency:
+            code = row.get(self.summary.currency)
+            self.currencies.add(code if isinstance(code, str)
+                                and CURRENCY_CODE.fullmatch(code) else "unknown")
+
+    def mixed(self) -> list[str] | None:
+        """The sorted currencies when the rows hold more than one, else None."""
+        return sorted(self.currencies) if len(self.currencies) > 1 else None
+
+    def answer(self, *, partial: bool, stopped_by: str | None) -> dict[str, Any]:
+        """The sums, the buckets and the top list. *partial* says that a
+        bound stopped the walk, so the sums hold only the pages read."""
+        currency = next(iter(self.currencies)) if len(self.currencies) == 1 else None
+        ranked = sorted(self.groups.items(), key=lambda kv: (-kv[1].total, kv[0]))
+        top = [{"key": key or None, "name": self.names[key], "rows": part.rows,
+                "sum": _figure(part.total),
+                **({"buckets": {b: _figure(part.buckets[b]) for b in AGE_BUCKETS
+                                if b in part.buckets}} if self.summary.age_from else {})}
+               for key, part in ranked[:self.summary.top]]
+        out: dict[str, Any] = {
+            "field": self.amount,
+            "by": self.group.word,
+            "currency": currency if currency != "unknown" else None,
+            "sum": _figure(self.total.total),
+            "rows": self.total.rows,
+            "numbers": self.numbers,
+            "not_numbers": self.not_numbers,
+            "groups": len(self.groups),
+            "top": top,
+            "pages_read": self.pages_read,
+            "partial": partial,
+            "stopped_by": stopped_by,
+        }
+        if self.summary.age_from:
+            out.update({
+                "as_of": self.as_of.isoformat(),
+                "age_from": self.summary.age_from,
+                "age_rule": AGE_RULE,
+                "buckets": [{"bucket": b, "rows": self.buckets[b].rows,
+                             "sum": _figure(self.buckets[b].total)} for b in AGE_BUCKETS],
+            })
+        return out
+
+
 # ── The daily budget ────────────────────────────────────────────────────────
 
 
@@ -448,6 +672,8 @@ def utc_day(now: datetime) -> tuple[str, int, int]:
 
 
 __all__ = [
+    "AGE_BUCKETS",
+    "AGE_RULE",
     "CONTEXT_VALUE",
     "DEFAULT_DAILY_BUDGET",
     "MAX_DEPTH",
@@ -461,6 +687,8 @@ __all__ = [
     "Adder",
     "AnswerRefused",
     "Strip",
+    "Summarizer",
+    "age_bucket",
     "check_host",
     "clean",
     "clean_text",
@@ -469,9 +697,11 @@ __all__ = [
     "error_message",
     "parse",
     "plain_number",
+    "project",
     "scrub",
     "secret_forms",
     "size_of",
+    "table",
     "token_is_plain",
     "utc_day",
 ]

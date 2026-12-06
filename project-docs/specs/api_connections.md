@@ -73,6 +73,10 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
 - **API-10c rule slice is built dark (task 5219, 2026-12-05).** It holds the
   re-approval rule of D-API-10 (§2.2) and the missing-scope rule. The new
   Books read ops are not built in this slice. **No op has had a live read.**
+- **API-10c-P is built (task 5396, 2026-12-06).** The projection, the summary
+  walk, the due-date and `filter_by` filters of `list_invoices`, and the file
+  of the walk (§2.15). It has no flag of its own. `API_CHAT_ORGS` keeps the
+  tools of the chat dark. No call ran with a real credential.
 
 - **The connection lifecycle is specified and not built** (FLOW-0, task 5239,
   epic 5236, D256). §2.2 and §2.11 name the target changes, and
@@ -1658,6 +1662,82 @@ chat reads from it.
 S3a comes first, then S3b. S4a needs S3b. S4b needs S4a. S5 needs S4a. S6 needs S3b and S5. The flip of
 `API_DISCOVERY_ORGS` waits for the owner's preview of S6 (D218).
 
+### 2.15 API-10c-P: the projection, the summary walk and the file (task 5396)
+
+**Status: BUILT (task 5396, 2026-12-06).** No call ran with a real
+credential.
+
+**The problem.** A member of Total Tools asked the chat for "unpaid invoices
+over 90 days". A page of 49 invoices passed the 64 KiB answer cap, and the
+gateway refused the cut answer. The gateway total added `total` and not
+`balance`. `list_invoices` had no due-date filter.
+
+**The rules.** Each rule is a part of the ONE seam of an API template, so a
+later template op opts in with one line. Fence: `test_api_projection.py`.
+
+1. **The projection.** A list op can name `Projection(items, fields,
+   raw_cap)`. The guard reads up to `raw_cap` bytes, at most `MAX_RAW_CAP`
+   (4 MiB). The gateway keeps only the named fields of each row, BEFORE the
+   clean and the size check. The chat gets the rows as `columns` and `rows`,
+   and the size check measures that form. An op with no projection works as
+   before. A get op has no projection, so it keeps the full record.
+2. **The projection never keeps a secret field.** The validator refuses
+   it with the rule `projection`. An org template takes no projection.
+3. **The invoice page.** Zoho's reference gives 200 as the largest
+   `per_page` of `GET /invoices`. The closed shape grammar cannot take 1 to
+   200 and refuse 201. So the page is 199, with the shape
+   `[1]{0,1}[0-9]{1,2}`. A page of 200 synthetic rows of a large org fits the
+   cap after the projection.
+4. **The filters.** `list_invoices` takes `due_date_start`, `due_date_end`,
+   `due_date_before` and `due_date_after` (Zoho's reference, `invoices.yml`).
+   `status` already takes `overdue`, `unpaid` and the other status words.
+5. **The choice keys.** A value of Zoho can hold a dot, such as
+   `Status.OverDue`, and the closed grammar refuses a dot. A query key can take
+   a closed list of words (`choices`). The chat sends a word that fits the
+   shape of the key. The one builder then puts in the value of the reviewed
+   template. The builder refuses a word that is not in the list (`choice`). `filter_by`
+   takes the `Status.*` values, `Date.PaymentExpectedDate` and
+   `Type.DebitNote` for the customer debit notes
+   (`customer-debit-notes.yml`). A choice is part of `ops_hash`.
+6. **The summary walk.** `api_read` with `summary: {field, by}` makes the
+   gateway read the pages itself. It uses the walk and the meter of the
+   gateway total. Each page after the first spends one call of the
+   limiter and of the daily budget. The walk stops at 10 pages, at 30
+   seconds, or at a limit. Then the answer says `partial: true` and names
+   the bound in `stopped_by`.
+7. **The answer of a walk.** It holds the sum of the field and the count of
+   the groups. It holds the sum and the count of each age bucket, and a top
+   list of 10 groups. It never holds the rows. The walk refuses more than one currency,
+   as the gateway total does.
+8. **The age buckets.** `not_due`, `0_30`, `31_60`, `61_90` and `over_90`
+   come from `due_date`. A row with no date is in `no_date`, and a row whose
+   date does not parse is in `bad_date`. The walk drops no row. "Today" is
+   `as_of`: the UTC date of the gateway clock when the walk starts. Zoho gives
+   a date with no time zone, so near midnight a row can be one day off. The
+   answer says this rule in `age_rule`.
+
+**What leaves, and to whom.**
+
+- Each request goes only to the Zoho host of the connection, with the
+  `organization_id` of the connection. The chat sends no host, no org and no
+  value with a dot.
+- The answer of a walk goes to the model vendor of the chat, as each API
+  answer does (D-API-7). It holds sums, counts and the names of at most 10
+  groups. The rows do not go to the model.
+- The file stays in Metorite. `api_read` with `file: true` writes the rows
+  of the walk to an Excel file through `routes.workbook`, the one XLSX writer
+  of DOC-6. `documents.save_outputs` saves it in the outputs of the chat,
+  where each DOC-6 file goes. The run's artifact context gives the working
+  dir, the thread and the member, never the model (R5). A run that does not
+  hold `make_document` gets no file, and the answer says so.
+- The HTTP read route never gives the rows of a walk. Only the chat tool asks
+  for them.
+- No new table, no SQL and no new connection site. No new flag:
+  `API_CHAT_ORGS` keeps the tools of the chat dark.
+
+**Not built here.** A sub-agent of the chat cannot call the API tools.
+That is a separate slice.
+
 ## 3. Options not taken
 
 | Option | Why not |
@@ -1829,6 +1909,8 @@ The R8 files must show no skip.
 | API-8a S3b: `closed_list`, the member view and the chat list read the org rows only through the loader (§2.14) | `test_integration_access_rules.py`, `test_integration_access_r8.py` (R8), `test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py` (R8), `test_api_chat_tools.py` |
 | API-8a S4a: the draft route gives GET ops only, and only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap (§2.14, OT15, OT16, OT30 to OT46, OT52 to OT59) | `tests/unit/test_api_discovery_draft.py`, `tests/unit/test_api_discovery_r8.py`, `tests/unit/test_outbound_guard_cap.py` |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
+| API-10c-P: the projection fits 200 large rows in the cap, a get op keeps the full record, the walk adds `balance` by age bucket over 3 pages and stops at its page and time bounds with `partial`. A row with no date or a bad date is in a visible bucket. The filter keys reach Zoho, and the builder refuses an unknown key or word (§2.15) | `tests/unit/test_api_projection.py` (new) |
+| API-10c-P: only `crm_sources/salesforce/`, `connections/api_discovery.py` and `connections/api_egress.py` pass a cap to the guard | `tests/unit/test_outbound_guard_cap.py` |
 
 ## 6. Seams that other specs own
 
