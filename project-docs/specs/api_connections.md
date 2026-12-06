@@ -1674,8 +1674,10 @@ S3a comes first, then S3b. S4a needs S3b. S4b needs S4a. S5 needs S4a. S6 needs 
 
 ### 2.15 The fetch into a dataset (DATA-2b, task 5398)
 
-**Status: PROPOSED, not built.** `datasets.md` owns the dataset, its handle,
-its query and the ladder. This section owns the API side of the fetch.
+**Status: BUILT (DATA-2b, task 5409, 2026-12-06), dark behind
+`DATASETS_ORGS`.** No call ran with a real credential. `datasets.md` owns the
+dataset, its handle, its query and the ladder. This section owns the API
+side of the fetch. The code is `routes/api_connections.fetch_for`.
 
 - **One walk.** The walk of task 5396 (API-10c-P) writes its projected rows to
   a dataset (`datasets.md` §5). It is not a second walk. The gateway total of
@@ -1694,9 +1696,16 @@ its query and the ladder. This section owns the API side of the fetch.
   reason.
 - **The numbers.** The wire cap, the share of the budget and the bounds of
   rows, bytes and time have one home: the bounds table of `datasets.md` §11.2.
-- **The log line.** One `api.call` line for each page, as the route writes.
-- **Fence.** `tests/unit/test_data_fetch.py` (new, DATA-2b), with
-  `test_api_call_egress.py` and `test_api_call_limits.py`.
+- **The mail class.** The fetch refuses an op with the mark `mail`
+  (`Operation.mail`) with 403 `mail_source`. It refuses a template of a mail
+  provider in the same way (`template.mail_source`). Such a template has a
+  provider host, or a mail word in a host label or in its id. The refusal
+  comes before the set and before any request (`datasets.md` §4.4).
+- **The log line.** One `api.call` line for each fetch, as the route writes
+  for a walk. It holds the size of every page.
+- **Fence.** `tests/unit/test_data_fetch.py` (new, DATA-2b) and
+  `tests/unit/test_data_fetch_r8.py` (R8), with `test_api_call_egress.py`
+  and `test_api_call_limits.py`.
 
 ### 2.16 API-10c-P: the projection, the summary walk and the file (task 5396)
 
