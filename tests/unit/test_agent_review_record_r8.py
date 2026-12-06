@@ -380,7 +380,9 @@ class TestTheRecord:
 
     async def test_only_the_runs_own_agent_writes_a_record(self, w, monkeypatch):
         """A person, another connection, another organization and a flag that
-        is off each write nothing. Org B reads nothing of org A."""
+        is off each write nothing. Org B reads nothing of org A. SF-10c: a
+        person gets the one 404 while ``AGENT_PERSON_REVIEW_ORGS`` is off.
+        ``test_agent_review_record_person_r8.py`` holds the person arm."""
         session = _in_session(w.alice, _key())
         other = _in_session(w.other, _key())
         async with _session(w.p) as call:
@@ -396,7 +398,7 @@ class TestTheRecord:
                                 f"/projects/agent-runs/{parent}/children", None)
             monkeypatch.setattr(get_settings(), "agent_map_orgs", "")
             off = await _report(call, session, parent, "off", "passed", **_record())
-        assert person.status_code == 422, person.text
+        assert person.status_code == 404 and person.json() == {"detail": _REFUSED}
         assert conn.status_code == 403, conn.text
         assert org_b.status_code == 404 and org_b.json() == {"detail": _REFUSED}
         assert mine.status_code == 201, mine.text
