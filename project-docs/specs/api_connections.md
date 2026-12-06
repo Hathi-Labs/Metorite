@@ -74,9 +74,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   re-approval rule of D-API-10 (§2.2) and the missing-scope rule. The new
   Books read ops are not built in this slice. **No op has had a live read.**
 
-- **The connection lifecycle is specified and not built** (FLOW-0, task 5239,
+- **The connection lifecycle is specified** (FLOW-0, task 5239,
   epic 5236, D256). §2.2 and §2.11 name the target changes, and
   `integrations_console.md` §3.11 owns the states.
+- **FLOW-1 is built (task 5240, 2026-12-05).** §2.2a holds the rules of the
+  granted scopes. The status responses and the connection list carry the
+  three keys of `integrations_console.md` §3.11.3.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -267,20 +270,22 @@ call.
   `needs_reconnect` and no request (`api_egress.ready`). The other operations
   keep working.
 
-#### 2.2a Target: the granted scopes (FLOW-1, task 5240, not built)
+#### 2.2a The granted scopes (FLOW-1, task 5240, built 2026-12-05)
 
-**Today the row holds the ASKED scopes, not the granted ones.**
-`exchange_code` takes `scopes` as an argument and writes it to the credential
-(`crm_sources/zoho/auth.py` lines 235 to 275). It reads no `scope` key of the
-token answer. The callback passes `connect.ZOHO_BOOKS_SCOPES`
-(`routes/integrations_api_connect.py` line 607), and `_finish` saves
-`credential.scopes` (line 524). So each existing row holds the asked list.
+**Before FLOW-1, the row held the ASKED scopes, not the granted ones.**
+`exchange_code` wrote its `scopes` argument to the credential and read no
+`scope` key of the token answer. So each row of before FLOW-1 holds the asked
+list.
 
-⚠️ **Unverified: whether the Zoho token answer carries `scope`.** No fixture
-for Zoho in `tests/` holds one (`test_crm_sources_zoho.py` `token_body`, line
-605), and `docs/ZOHO_OAUTH_SETUP.md` does not say. Task 5240 states it as a
-claim. FLOW-1 checks Zoho's own documentation or one real consent first, and
-records the result here.
+**Built.** `auth.granted_scopes` holds the rule below. The Books callback
+passes `read_granted_scopes=True` through `ZohoSource.finish_consent`. The
+callback logs `api.connect_scopes` with two counts only. Fence:
+`tests/unit/test_api_ops_approval.py`.
+
+⚠️ **Still unverified: whether the Zoho token answer carries `scope`.** FLOW-1
+had no real consent and no page of Zoho that says so (2026-12-05). The code
+takes both answers. Until one real consent shows a `scope`, expect each new
+row to carry the mark `scopes_unconfirmed`.
 
 **The rules of FLOW-1.**
 
