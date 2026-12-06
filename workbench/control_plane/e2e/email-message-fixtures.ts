@@ -246,6 +246,11 @@ export async function installEmailMocks(
   // The fallback first: Playwright tries the LAST route first.
   await page.route("**/api/**", (r) => json(r, {}));
   await page.route("**/api/health", (r) => json(r, { gateway: "up" }));
+  // HIST-3 gate probe: POST .../import/extend with `{}`. A 404 means the mail
+  // history is off, which is the default for every email spec.
+  await page.route(/.*\/api\/email\/accounts\/[^/]+\/import\/extend$/, (r) =>
+    json(r, { detail: "Not found" }, 404),
+  );
   await page.route("**/api/email/accounts", (r) => json(r, [ACCOUNT]));
   await page.route(/.*\/api\/email\/accounts\/[^/]+\/folders.*/, (r) =>
     json(r, [
