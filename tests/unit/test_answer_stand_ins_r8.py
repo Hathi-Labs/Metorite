@@ -67,7 +67,7 @@ And the rest:
 * M18. The migration drops the trigger. ``test_the_trigger_refuses_a_changed_row``.
 * M19. The migration drops the policy. ``test_a_record_of_another_organization_never_reads``.
 * M20. ``R`` ``_ACTIVE_STAND_IN_SQL`` drops the membership test.
-  ``test_a_stand_in_who_left_the_org_gets_403``.
+  ``test_a_stand_in_who_left_the_org_is_refused``.
 * M21. ``R`` ``_stamp_answer`` stores ``stand_in`` when its own read of the
   record finds none. ``test_a_revoke_between_the_two_reads_gets_403``.
 * M22. ``R`` ``_ACTIVE_STAND_IN_SQL`` reads past the tenant (no FORCE RLS).
@@ -623,7 +623,7 @@ async def test_a_stand_in_who_is_the_run_member_gets_answer_own_run(s) -> None:
 
 
 @_DB_GATE
-async def test_a_stand_in_who_left_the_org_gets_403(s) -> None:
+async def test_a_stand_in_who_left_the_org_is_refused(s) -> None:
     """Rule 2: the stand-in must still be an active member. The record stays
     active, and the session still says admin.
 
@@ -690,7 +690,9 @@ async def test_a_revoke_between_the_two_reads_gets_403(s, monkeypatch) -> None:
         if seen["calls"] == 2 and right == "stand_in":
             with _admin_engine(s).begin() as c:
                 c.execute(text("UPDATE pm_answer_stand_ins SET revoked_at = now(),"
-                               " revoked_by = :g WHERE revoked_at IS NULL"), {"g": LEAD})
+                               " revoked_by = :g WHERE revoked_at IS NULL"
+                               " AND giver = :g AND stand_in = :si"),
+                          {"g": LEAD, "si": NAMED_ADMIN})
         return right
 
     async with _session(s.p) as call:
