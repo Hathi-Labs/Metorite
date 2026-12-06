@@ -410,7 +410,7 @@ async def test_the_real_catalog_gives_no_mcp_row_and_reads_no_server(monkeypatch
     # STU-I11a-f1: no member check is no row, no stale and no read.
     assert await actions._mcp_rows(None) == ([], False)
 
-    async def _meta(_org):
+    async def _meta(_org, **_k):
         return [SimpleNamespace(name="github", enabled=True, always_confirm=False,
                                 agent_scope=("*",))]
 

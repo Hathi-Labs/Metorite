@@ -28,8 +28,8 @@ The fences (R7), each with its mutation:
 * the avatar write sends the body of the picker. It shows ONE card where
   ``_must_ask`` says so, and always when a custom picture goes. Only an
   approve sends, and a changed avatar after the card sends nothing.
-* the 15 rows are COVERED, the 4 queue writes and the diff read stay DEBT, and
-  the ceiling is 6 with the machine list. PAR-10b-1 (task 4018) paid the skills
+* the 16 rows are COVERED, the 4 queue writes and the diff read stay DEBT, and
+  the ceiling is 5. MCAP-4 (task 4491) paid the machine list. PAR-10b-1 (task 4018) paid the skills
   write and the rename. ``test_agent_registry_write_tools.py`` holds them.
   PAR-10b-2a (task 4834) paid the register, the pull and the remove.
   ``test_agent_registry_lifecycle_tools.py`` holds them.
@@ -74,13 +74,14 @@ OPENAI_KEY = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
 GH_TOKEN = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
 NAMES = ("agent_registry_list", "agent_registry_skills", "agent_registry_config",
          "agent_registry_mutations", "agent_registry_office", "agent_registry_runs",
-         "agent_registry_set_avatar", "agent_registry_set_skills", "agent_registry_rename",
+         "agent_registry_machines", "agent_registry_set_avatar", "agent_registry_set_skills", "agent_registry_rename",
          "agent_registry_register", "agent_registry_pull", "agent_registry_remove")
-#: The tools that only read. The other six write.
-READS = NAMES[:6]
+#: The tools that only read. The other six write. MCAP-4 (task 4491) added
+#: the machine read.
+READS = NAMES[:7]
 #: The writes inside the org. The last three act for every org, and
 #: ``test_agent_registry_lifecycle_tools.py`` holds their annotations.
-ORG_WRITES = NAMES[6:9]
+ORG_WRITES = NAMES[7:10]
 PACK = "agent-registry"
 #: The headers that httpx adds to each request by itself.
 HTTPX_OWN = {"host", "accept", "accept-encoding", "connection", "user-agent", "content-length"}
@@ -90,15 +91,15 @@ ROWS = ("GET /api/agent/config", "GET /api/agent/list", "GET /api/agent/mutation
         "GET /api/observability/cost", "GET /api/observability/roster",
         "GET /api/observability/runs", "PUT /api/observability/avatars/{}",
         "PUT /api/agent/{}/skills", "PATCH /api/agent/{}",
-        "POST /api/agent/register", "POST /api/agent/{}/pull", "DELETE /api/agent/{}")
+        "POST /api/agent/register", "POST /api/agent/{}/pull", "DELETE /api/agent/{}",
+        "GET /api/agent-machines")
 #: The rows that stay DEBT for task 4835: the 4 writes of the mutation queue and
 #: the diff read (``chat_parity.md`` section 7, items 20 to 22).
 WRITES = ("GET /api/agent/mutations/{}/diff", "DELETE /api/agent/mutations/{}/delete",
           "DELETE /api/agent/mutations/{}/dismiss",
           "POST /api/agent/mutations/{}/remutate", "POST /api/agent/mutations/{}/{}")
-#: MCAP-3 (task 4490): the machine list of the Agents map. It stays DEBT until MCAP-4
-#: (task 4491) gives the chat a read of the machines.
-MACHINE_ROWS = ("GET /api/agent-machines",)
+#: MCAP-3 (task 4490) added the machine list of the Agents map. MCAP-4 (task 4491)
+#: paid it with agent_registry_machines, so it is in ``ROWS``.
 
 
 # ── the fake gateway ─────────────────────────────────────────────────────────
@@ -925,17 +926,17 @@ def test_the_owner_builds_the_twelve_tools() -> None:
 
 
 def test_the_rows_of_the_agent_registry_have_their_decision() -> None:
-    """The 15 rows are COVERED by these tools, the 4 queue writes and the diff
-    read stay DEBT for task 4835, the machine list stays DEBT for task 4491, and the
+    """The 16 rows are COVERED by these tools, the 4 queue writes and the diff
+    read stay DEBT for task 4835, MCAP-4 (task 4491) paid the machine list, and the
     ceiling equals the debt rows. Mutation: leave a row in DEBT,
     or keep the old ceiling -> red."""
     for row in ROWS:
         assert cp.COVERED.get(row) in NAMES, row
         assert row not in cp.DEBT and row not in cp.EXEMPT, row
     assert sorted(k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "agents") == \
-        sorted(WRITES + MACHINE_ROWS)
-    assert cp.DEBT_CEILING["agents"] == len(WRITES) + len(MACHINE_ROWS) == 6
+        sorted(WRITES)
+    assert cp.DEBT_CEILING["agents"] == len(WRITES) == 5
     assert "Paid by task 3970" in (REPO / "packages/acb_skills/acb_skills/chat_parity.py"
                                    ).read_text(encoding="utf-8")
-    assert {3970, 4018, 4818, 4834} <= set(cp.WAVES["P-6"][2])
+    assert {3970, 4018, 4491, 4818, 4834} <= set(cp.WAVES["P-6"][2])
     assert "packages/acb_skills/acb_skills/agent_registry_tools.py" in cp.TOOL_SOURCES

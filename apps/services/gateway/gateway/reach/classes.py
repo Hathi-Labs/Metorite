@@ -123,6 +123,10 @@ REACH_CLASS: dict[str, str] = {
     # CSY-12 (chat_connected_systems.md §3.6): an MCP server that stopped
     # answering the chat. The item stays in the bell: no mail and no push.
     "server_down": "none",
+    # CRM-FORMS S8 (crm_conversational.md "S8 build notes"): a record that
+    # holds an open form task of the member. The item stays in the bell: no
+    # mail and no push. A wider class waits for an owner decision.
+    "form_record": "none",
 }
 
 #: The kinds that never go on WhatsApp: no brief, no template parameter, no

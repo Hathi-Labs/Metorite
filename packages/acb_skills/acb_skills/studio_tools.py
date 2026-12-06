@@ -1482,7 +1482,21 @@ def _describe_fields() -> dict[str, Any]:
             "max_text_chars": f.MAX_TEXT_CHARS,
         },
         "computed": _describe_computed(),
+        "notes": _NOTES_RULE,
     }
+
+
+#: D22b-2. The one rule line of the comments of a record (D22b-1). It names
+#: ``notes_of`` and ``fill``, which the schema shows with no words, and the
+#: ops the chat uses to read and post a comment.
+_NOTES_RULE = (
+    'Comments: an object with "notes_of": "<parent>" and "append_only": true holds the comments of '
+    'that parent, with four fields: on (a hot, required relation to the parent), body (a required '
+    'longText), author (a hot person with "fill": "author") and at (a hot datetime with '
+    '"fill": "created"). The store fills author and at. Declare object:<notes>.list for the '
+    "Activity tab, and object:<notes>.create for its post box. To post, create a record with on "
+    "and body only. To read, list with the filter on eq <record id> and the sort at asc."
+)
 
 
 def _describe_computed() -> dict[str, Any]:

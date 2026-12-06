@@ -1,9 +1,12 @@
 /**
- * WS-55 EA-14a — one AI for each task: "Held by", stale, and Release.
+ * WS-55 EA-14a — one AI for each task: the holder line, stale, and Release.
  *
  * Mutations caught, by test:
- * - the card line loses the client ("Held by Priya via Claude Code");
- * - the card line ignores a display name from `labels` or `member_name`;
+ * - the panel line loses the client, or the time ("since", task 3913), or
+ *   reads no time for a queued run where the card reads created_at;
+ * - the panel line ignores a display name from `labels` or `member_name`;
+ * - the panel line words the hold differently from the card (`holderLine`);
+ * - the panel line drops the SW-7b session label;
  * - `canReleaseRun` offers Release to a stranger, hides it from the run's
  *   member, an assignee or an admin, or offers it on a closed run;
  * - the confirm text promises that the task is finished, or loses what stays;
@@ -22,6 +25,7 @@ import {
   STALE_HOLD_TEXT,
   canReleaseRun,
   heldByLine,
+  holderLine,
   releaseBody,
   runHolderFree,
 } from "./agentRuns";
@@ -32,23 +36,63 @@ const run = {
   client_via: "mcp:claude.ai:claude-code",
   client_name: null,
   client_host: null,
+  started_at: "2026-11-22T09:14:00Z",
 };
+/** The clock of the test: later on the day of the hold, in UTC. */
+const NOW = Date.parse("2026-11-22T15:00:00Z");
+const line = (r: Parameters<typeof heldByLine>[0], labels?: ReadonlyMap<string, string>) =>
+  heldByLine(r, labels, NOW, "UTC");
 
 describe("heldByLine", () => {
-  it("names the member and the client", () => {
-    expect(heldByLine(run)).toBe("Held by Priya Rao via Claude Code");
+  it("names the client, the member and the time of the hold (task 3913)", () => {
+    expect(line(run)).toBe("Worked by Claude Code for Priya Rao since 09:14");
+  });
+
+  it("words the hold exactly as the task card does", () => {
+    const card = holderLine(
+      {
+        member: run.member_email,
+        member_name: run.member_name,
+        client_via: run.client_via,
+        since: run.started_at,
+      },
+      undefined,
+      NOW,
+      "UTC",
+    );
+    expect(line(run)).toBe(card);
   });
 
   it("prefers the name from the labels, then member_name, then the address", () => {
     const labels = new Map([["priya@example.test", "Priya R."]]);
-    expect(heldByLine(run, labels)).toBe("Held by Priya R. via Claude Code");
-    expect(heldByLine({ ...run, member_name: null })).toBe(
-      "Held by Priya@Example.test via Claude Code",
+    expect(line(run, labels)).toBe("Worked by Claude Code for Priya R. since 09:14");
+    expect(line({ ...run, member_name: null })).toBe(
+      "Worked by Claude Code for Priya@Example.test since 09:14",
     );
   });
 
   it("uses the curated client name of the gateway when it sends one", () => {
-    expect(heldByLine({ ...run, client_name: "Cursor" })).toContain("via Cursor");
+    expect(line({ ...run, client_name: "Cursor" })).toContain("Worked by Cursor for");
+  });
+
+  it("keeps the SW-7b session label beside the client", () => {
+    expect(line({ ...run, agent_label: "backend-worker-3" })).toBe(
+      "Worked by Claude Code (backend-worker-3) for Priya Rao since 09:14",
+    );
+  });
+
+  it("gives the day for a hold of another day, and drops since with no start", () => {
+    expect(line({ ...run, started_at: "2026-11-20T09:14:00Z" })).toBe(
+      "Worked by Claude Code for Priya Rao since 20 Nov",
+    );
+    expect(line({ ...run, started_at: null })).toBe("Worked by Claude Code for Priya Rao");
+  });
+
+  it("falls back to created_at as the card does, for a queued run with no start", () => {
+    // held_by_of reads COALESCE(started_at, created_at) of the same run.
+    expect(line({ ...run, started_at: null, created_at: "2026-11-22T08:05:00Z" })).toBe(
+      "Worked by Claude Code for Priya Rao since 08:05",
+    );
   });
 });
 

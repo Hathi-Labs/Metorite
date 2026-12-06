@@ -325,8 +325,8 @@ class TestTheCards:
         # 32 since AO-2 added `provider_alert`, 33 since WS-STU I8b-1b added
         # `connection_ask`, 34 since IDLE-6d added `idle_work`, and 35 since STU-E9c-1
         # added `timer_soon`. 36 since WS-STU I10a-2b added `connection_broken`.
-        # 37 since CSY-12 added `server_down`.
-        assert prefs.MAX_KINDS == 37 == len(prefs.feed_kinds())
+        # 37 since CSY-12 added `server_down`, 38 since CRM-FORMS S8 added `form_record`.
+        assert prefs.MAX_KINDS == 38 == len(prefs.feed_kinds())
 
 
 # ── The bump after the commit (A6) ──────────────────────────────────────────

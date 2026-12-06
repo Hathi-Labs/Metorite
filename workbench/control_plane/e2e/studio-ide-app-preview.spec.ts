@@ -86,7 +86,7 @@ interface Seen { method: string; path: string }
  * screen and the page is quiet, and each path that the page read before then is the `shell`'s.
  * From then on, each request must be a GET. A GET must be of the draft, its connections or its
  * files, or a poll of a path that the shell read before the pane did anything. A read of the CRM,
- * Projects, People, tasks or workflows always fails.
+ * Projects, People, tasks or workflows always fails, also before the recording starts.
  */
 interface Opened { seen: Seen[]; shell: Set<string>; record: () => Promise<void> }
 
@@ -118,7 +118,12 @@ const pane = (page: Page) => page.locator("[data-preview-frame]");
 /** No write, and no read but the draft, its connections, its files and the shell's own polls. */
 function onlyDraftReads({ seen, shell }: Pick<Opened, "seen" | "shell">) {
   const allowed = new RegExp(`^studio/packages/${PKG}(/connections|/files)?$`);
-  const live = /^(crm|projects|people|tasks|workflows|records|search)\b|^studio\/(?!packages\/[^/]+(\/connections|\/files)?$)/;
+  // Live org data. No read of it, from page load on: the reads of the first draw count too (ONE-2b).
+  const liveData = /^(crm|projects|people|tasks|workflows|records|search)\b/;
+  const live = new RegExp(`${liveData.source}|^studio\\/(?!packages\\/[^/]+(\\/connections|\\/files)?$)`);
+  for (const line of shell) {
+    expect(liveData.test(line.replace(/^\S+ /, "")), `before the pane: ${line}`).toBe(false);
+  }
   for (const s of seen) {
     const line = `${s.method} ${s.path}`;
     expect(s.method, line).toBe("GET");

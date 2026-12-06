@@ -153,7 +153,23 @@ def registry_names(admin_engine) -> set[str]:
     return {r[0].removeprefix("mcp:") for r in rows}
 
 
-async def _rows_read(agent) -> set[str]:
+class _Read(set):
+    """The names the read returned, with every event the injection logged.
+
+    Task 5374: pr-check once read ``[]`` for org A in two tests in a row, and
+    the run kept no log line. Several early returns of the injection give
+    ``[]`` and log only a warning (``mcp.registry_unavailable`` for a fault of
+    the registry read, ``mcp.headers_unreadable`` for a blob that does not
+    open). So a failed assertion prints :attr:`events`, and the next flake
+    names its cause."""
+
+    events: list[dict]
+
+    def __repr__(self) -> str:
+        return f"{sorted(self)!r} (logged: {self.events!r})"
+
+
+async def _rows_read(agent) -> _Read:
     """Run the REAL injection, and return the names the read returned.
 
     The Copilot path writes nothing (WS-8c). The rows the filtered read
@@ -163,7 +179,10 @@ async def _rows_read(agent) -> set[str]:
     with structlog.testing.capture_logs() as logs:
         await _inject_mcp_servers(agent, _AGENT)
     assert agent._default_options == {}, "a registry row reached a Copilot agent"
-    return {e["name"] for e in logs if e["event"] == "mcp.copilot_registry_skipped"}
+    read = _Read(e["name"] for e in logs if e["event"] == "mcp.copilot_registry_skipped")
+    read.events = [{k: v for k, v in e.items() if k in ("event", "log_level", "error", "name")}
+                   for e in logs]
+    return read
 
 
 class _Agent:
@@ -203,11 +222,11 @@ class TestMcpServersScopedToRunOrg:
 
             assert srv_a in injected, (
                 "the org-A-bound injection did not include org A's own MCP "
-                f"server: {sorted(injected)!r}"
+                f"server: {injected!r}"
             )
             assert srv_b not in injected, (
                 "org B's MCP server leaked into an org-A-bound injection — the "
-                f"cross-tenant read is not closed: {sorted(injected)!r}"
+                f"cross-tenant read is not closed: {injected!r}"
             )
 
             # Not vacuous: a read with no tenant and no filter (the admin,
@@ -244,11 +263,11 @@ class TestMcpServersScopedToRunOrg:
                 release_tenant(tok)
 
             assert srv_a in injected, (
-                f"org A's own server did not inject: {sorted(injected)!r}"
+                f"org A's own server did not inject: {injected!r}"
             )
             assert srv_b not in injected, (
                 "flag OFF leaked org B's MCP server into an org-A run — the "
-                f"org filter must not depend on the flag: {sorted(injected)!r}"
+                f"org filter must not depend on the flag: {injected!r}"
             )
         finally:
             clear_tenant()
@@ -281,7 +300,7 @@ class TestMcpServersScopedToRunOrg:
             injected = await _rows_read(agent)
             assert injected == set(), (
                 "flag ON + no resolvable org must inject NOTHING (fail closed), "
-                f"never another org's servers: {sorted(injected)!r}"
+                f"never another org's servers: {injected!r}"
             )
         finally:
             clear_tenant()

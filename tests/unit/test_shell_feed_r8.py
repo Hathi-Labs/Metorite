@@ -80,7 +80,8 @@ def _one_instant(monkeypatch):
 #: The sources of a member with Projects, Email and the Calendar pane.
 #: WS-66 RM-2b: `reminders` is a needs source, absent while the flag is off.
 SOURCES = {"tasks": "ok", "projects": "ok", "email": "ok", "reminders": "absent", "studio": "absent",
-           "studio_timers": "absent", "providers": "absent", "approvals": "absent", "calendar": "ok",
+           "studio_timers": "absent", "crm_forms": "absent", "providers": "absent",
+           "approvals": "absent", "calendar": "ok",
            "integrations": "absent", "studio_connections": "absent", "mcp_health": "absent"}
 
 
@@ -260,8 +261,8 @@ class TestTheFeedOnARealDatabase:
             alone = await shell.shell_needs(limit=shell.DEFAULT_LIMIT, user=_member(ME))
         assert answer["needs"] == alone
         assert set(alone["sources"]) == {"tasks", "projects", "email", "studio", "reminders",
-                                      "studio_timers", "approvals", "providers", "integrations",
-                                      "studio_connections", "mcp_health"}
+                                      "studio_timers", "crm_forms", "approvals", "providers",
+                                      "integrations", "studio_connections", "mcp_health"}
 
 
 def _in_org(email: str, org: str) -> UserContext:

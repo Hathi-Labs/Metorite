@@ -63,7 +63,8 @@ DEC2B = ("projects.parent_step", "projects.enrich", "projects.delegate_pick",
 #: SF-3 (``software_factory.md`` §3.3): the triage verdict of an intake item.
 SF3 = ("projects.triage_verdict",)
 #: SEM-13b (``semantic_model.md`` §10.7): the profiler of a connection.
-CONNECTION = ("connection.map_model",)
+#: SEM-20b (§10.13): the map of a source to the types comes last.
+CONNECTION = ("connection.map_model", "connection.map_types")
 ORG_SETTINGS = ("decide_feature_orgs", "my_day_decide_orgs", "crm_decide_orgs",
                 "projects_decide_orgs", "connection_model_orgs")
 

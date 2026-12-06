@@ -65,6 +65,8 @@ NO_BUILDER = {
     # CSY-12: the server that stopped answering gives no feed signal. Its
     # entity is the server.
     "server_down": "mcp_health:shop",
+    # CRM-FORMS S8: the form bell gives no feed signal. Its entity is the record.
+    "form_record": "crm_forms:lead:l-1",
 }
 
 

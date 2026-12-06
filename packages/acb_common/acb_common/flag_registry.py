@@ -951,6 +951,18 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_fill_rank_r8.py.
     crm_fill_rank_orgs: str = ""
 
+    # `crm_forms_mail_orgs` (CRM-FORMS S13, tasks 5348 to 5351, 2026-12-05)
+    # lists the organization ids whose web forms may queue and send the
+    # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),
+    # in the grammar of `crm_orgs`, or `*`. Default empty means NO
+    # organization: no form queues a mail. S13a adds the flag and no reader.
+    # S13b adds the one reader. The opt-out door (`mail_optout`) never reads
+    # it, so a link in a sent mail works when the flag is off (B7). A
+    # `*_ORGS` key, so a SIGHUP reload applies it. A flip sends mail to a real
+    # person, so it is owner-only (CLAUDE.md §3a rule 3, work_plan.md §6.1).
+    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py.
+    crm_forms_mail_orgs: str = ""
+
     # `crm_forms_orgs` (CRM-FORMS S2, task 4936, 2026-12-04) lists the
     # organization ids whose Native CRM has web forms (`crm_conversational.md`
     # CRM-M10), in the grammar of `crm_orgs`, or `*`. Default empty means NO
@@ -1974,8 +1986,10 @@ class FlagRegistry(BaseSettings):
     # STU-ONE-3: STUDIO_FOLDER_ORGS lists the org ids where the owner of a
     # Studio draft reads and saves it as a folder (GET and PUT
     # /studio/packages/{id}/tree). `*` opens every org. Empty opens none, and
-    # both routes answer 404. Reader: `gateway.routes.studio.flags.folder_allowed`,
-    # which also needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # both routes answer 404. Reader: `acb_auth.agent_oauth.studio_folder_allowed`,
+    # which also needs STUDIO_ORGS. `gateway.routes.studio.flags.folder_allowed`
+    # calls it, and STU-ONE-5 adds the two check routes, the create route and
+    # the three Studio tools of the MCP edge. A SIGHUP reload applies a change
     # (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio.md section 6.5.
     studio_folder_orgs: str = ""
@@ -2363,6 +2377,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs
+    crm_forms_mail_orgs
     crm_forms_orgs
     crm_module_reread_orgs
     crm_note_search_orgs

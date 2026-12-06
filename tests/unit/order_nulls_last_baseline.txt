@@ -1,0 +1,47 @@
+# DIG-3 (task 5254): each DESC sort on a nullable time column with no NULLS LAST,
+# from before tests/unit/test_order_nulls_last.py. One path<TAB>clause line per hit.
+# This file may only shrink. Repair a read, then delete its line. Never add one.
+apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/routes/admin/access_requests.py	ORDER BY last_seen_at DESC
+apps/services/gateway/gateway/routes/agent.py	ORDER BY started_at DESC
+apps/services/gateway/gateway/routes/chat.py	ORDER BY m.received_at DESC
+apps/services/gateway/gateway/routes/debug.py	ORDER BY started_at DESC
+apps/services/gateway/gateway/routes/email/automation/assistant.py	ORDER BY received_at DESC
+apps/services/gateway/gateway/routes/email/automation/cleanup.py	ORDER BY em.received_at DESC
+apps/services/gateway/gateway/routes/email/automation/drafting.py	ORDER BY updated_at DESC NULLS LAST, received_at DESC
+apps/services/gateway/gateway/routes/email/automation/followups.py	ORDER BY ts.last_message_at DESC
+apps/services/gateway/gateway/routes/email/automation/learning.py	ORDER BY received_at DESC
+apps/services/gateway/gateway/routes/email/automation/mark_done.py	ORDER BY received_at DESC
+apps/services/gateway/gateway/routes/email/automation/reply_card.py	ORDER BY em.received_at DESC
+apps/services/gateway/gateway/routes/email/automation/replyzero.py	ORDER BY CASE LOWER(COALESCE(l.folder, '')) WHEN 'inbox' THEN 0 WHEN 'sent' THEN 1 ELSE 2 END, l.received_at DESC
+apps/services/gateway/gateway/routes/email/automation/replyzero.py	ORDER BY dm.updated_at DESC NULLS LAST, dm.received_at DESC
+apps/services/gateway/gateway/routes/email/automation/replyzero.py	ORDER BY received_at DESC
+apps/services/gateway/gateway/routes/email/automation/replyzero.py	ORDER BY thread_id, received_at DESC
+apps/services/gateway/gateway/routes/email/automation/replyzero.py	ORDER BY thread_id, received_at DESC
+apps/services/gateway/gateway/routes/email/automation/runner.py	ORDER BY em.received_at DESC
+apps/services/gateway/gateway/routes/email/automation/runner.py	ORDER BY received_at DESC
+apps/services/gateway/gateway/routes/knowledge/my_day.py	ORDER BY b.started_at DESC
+apps/services/gateway/gateway/routes/knowledge/my_day.py	ORDER BY p.published_at DESC
+apps/services/gateway/gateway/routes/knowledge/my_day.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/routes/notes/copilot.py	ORDER BY started_at DESC
+apps/services/gateway/gateway/routes/notes/copilot.py	ORDER BY started_at DESC
+apps/services/gateway/gateway/routes/notes/live.py	ORDER BY started_at DESC
+apps/services/gateway/gateway/routes/notes/live_session.py	ORDER BY ls.started_at DESC
+apps/services/gateway/gateway/routes/notes/live_session.py	ORDER BY ls.started_at DESC
+apps/services/gateway/gateway/routes/notes/settings.py	ORDER BY started_at DESC
+apps/services/gateway/gateway/routes/observability.py	ORDER BY started_at DESC
+apps/services/gateway/gateway/routes/releases.py	ORDER BY released_at DESC
+apps/services/gateway/gateway/routes/whatsapp/transport/messages.py	ORDER BY m.sent_at DESC
+apps/services/gateway/gateway/routes/workflows/crud.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/routes/workflows/crud.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/routes/workflows/runs.py	ORDER BY started_at DESC
+apps/services/gateway/gateway/routes/workflows/service.py	ORDER BY r.started_at DESC
+apps/services/gateway/gateway/studio/objects_store.py	ORDER BY s.v_ts DESC
+apps/services/gateway/gateway/studio/user_tool_runs.py	ORDER BY started_at DESC
+apps/services/gateway/gateway/write_check_reader.py	ORDER BY em.received_at DESC
+apps/services/gateway/gateway/write_check_reader.py	ORDER BY m2.received_at DESC

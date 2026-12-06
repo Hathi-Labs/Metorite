@@ -7133,7 +7133,9 @@ async def _attachable_rows(agent: Any, agent_name: str, org: Any, is_authorized:
         return []
     from gateway.connections import mcp as mcp_registry
 
-    rows = await mcp_registry.enabled_meta(str(org))
+    # LNK-4b part b: "fresh". A row of this read can attach to the run and
+    # take a call through the link, so a stale link row stays out.
+    rows = await mcp_registry.enabled_meta(str(org), link_filter="fresh")
     return [srv for srv in rows
             if _row_may_attach(srv, agent_name, is_authorized, log_stdio=log_stdio)]
 

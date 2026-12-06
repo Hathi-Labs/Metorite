@@ -674,8 +674,8 @@ class TestMyWork:
                          "run_id": _uuid(6101), "held_by": None,
                          "yours": False, "external_link": None,
                          "agent_host": None, "agent_model": None,
-                         "agent_host_kind": None, "dispatched_by_run_id": None,
-                         "role": None,
+                         "agent_host_kind": None, "host_source": None,
+                         "dispatched_by_run_id": None, "role": None,
                          # SW-121d: a run_answered row names who answered.
                          "answered_by": None, "on_behalf_of": None}]
 
