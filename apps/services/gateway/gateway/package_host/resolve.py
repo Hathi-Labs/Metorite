@@ -432,8 +432,10 @@ def preview_owner_names(org: str | None, manifest: Any, may_use: Any) -> frozens
     It is empty while ``STUDIO_LIVE_PREVIEW_ORGS`` does not hold *org*
     (``studio_flags.live_preview_on``), and when *may_use* is not callable.
     *org* is the org of the session, never request input (R5). *may_use* is
-    the ``has_permission`` of the session member. The ONE caller is the
-    preview of the owner's own draft in ``routes/studio/invoke.py``. Fence:
+    the ``has_permission`` of the session member. Two modules call it, each
+    for the owner's own draft only: the preview in
+    ``routes/studio/invoke.py`` (I9c-1), and the connections read and ask in
+    ``routes/studio/connections.py`` (I9c-2). Fence:
     ``tests/unit/test_studio_preview_owner.py``."""
     if not callable(may_use) or not live_preview_on(org):
         return frozenset()

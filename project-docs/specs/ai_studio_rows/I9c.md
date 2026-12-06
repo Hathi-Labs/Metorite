@@ -28,6 +28,7 @@ An Opus spec audit (2026-12-06) returned GO-NARROWED and wrote these decisions f
 - D7. **The flag** is `STUDIO_LIVE_PREVIEW_ORGS`. No new flag. With it off, every reader keeps I9a and I9b-2. Do not reuse `STUDIO_CONNECTION_GATE_ORGS`.
 - D8. **Readers that do not change:** `resolve_for` and `resolve()` (resolve.py:491-492, 961-986), `needs_met`, `install_org_approval`, `_run_as_session` (invoke.py:3243-3262), the delegated and direct `_check` calls (3031, 3131, 4200, 4218), the workflow publish, rollback, enable and trigger pause (publish.py:213, 292-315, 462-483), the skill load (_tool_injection.py:6044), the I9b-2 approval and `_ORG_ACCOUNT_SQL`. The sidebar keeps `needs_setup` for the owner. That is a known limit.
 - D9. **I9c-2.** `connections._need_reason` (connections.py:227-239) takes `preview_owner` from `resolve.preview_owner_names(user.organization_id, manifest, user.has_permission)`. So a met line reads "connected", and an ask of a met line answers `already_met`. `connect.ts` keeps its lines (136, 146-170).
+- D10. **The owner set never opens Connect.** An unmet `org` line whose name is in the owner set reads `can_connect` False (`connections._owner_line_connect`). So `connect.ts` draws the ask line, as before. The ask reads the same rule. A Connect on a draft's `org` need belongs to I8f, which the owner parked (answer 80c86f47).
 
 **Non-goals.** A migration, a table, a route, a new flag, a change of the sidebar, an install, a publish, an enable, a trigger, a skill, a non-mcp `org` need, an `as: member` credential, and any flag flip.
 
@@ -61,7 +62,7 @@ The checks of I9c-2: R8, the owner with the grant reads `met` true and `reason` 
 
 Changed tests, rewritten and not deleted: `tests/unit/test_studio_live_preview.py` (`TestTheRealRule`, `test_the_rule_is_the_one_of_the_door`, the stand-in `approve_every_org_row` near 265-290), `tests/unit/test_studio_live_preview_r8.py:345`, and `tests/unit/test_studio_preview_sends_nothing.py:592`.
 
-Docs: `ai_studio_rows/I11a.md` (mark the owner question decided), `I9.md` and `I9b-1.md` (the one exception), `ai_studio.md` (the table row), `docs/flag_reload.md` near 1368, `.env.example` near 456, and the `_live_unmet` docstring (invoke.py:3527-3530). I9c-2 adds `routes/studio/connections.py` and `tests/unit/test_studio_connect_in_place.py`.
+Docs: `ai_studio_rows/I11a.md` (mark the owner question decided), `I9.md` and `I9b-1.md` (the one exception), `ai_studio.md` (the table row), `docs/flag_reload.md` near 1368, `.env.example` near 456, and the `_live_unmet` docstring (invoke.py:3527-3530). I9c-2 adds `routes/studio/connections.py`, `docs/flag_reload.md` and `.env.example`. Its tests are in `tests/unit/test_studio_preview_owner.py` (section e) and `tests/unit/test_studio_preview_owner_r8.py` (section d).
 
 ## Verify
 

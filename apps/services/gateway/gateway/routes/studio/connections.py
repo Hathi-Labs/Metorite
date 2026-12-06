@@ -276,6 +276,20 @@ def _can_connect(name: str, whose: str, user: UserContext) -> bool:
             and console.may_connect(user, name))
 
 
+def _owner_line_connect(name: str, whose: str, user: UserContext,
+                        owner: frozenset[str]) -> bool:
+    """:func:`_can_connect` for a line that is NOT met (WS-STU I9c, D10).
+
+    The owner set never opens Connect. An ``org`` need whose name is in
+    *owner* gives False, so the IDE draws the ask line, as the I9b-1 line
+    did. A Connect on a draft's ``org`` need is the scope of I8f, and the
+    owner parked that row (answer 80c86f47). The ``can_connect`` of an unmet
+    line and the ``can_connect`` refusal of an ask both read this rule. Pure."""
+    if whose != "member" and name in owner:
+        return False
+    return _can_connect(name, whose, user)
+
+
 def _admin_can_meet(name: str, whose: str) -> bool:
     """True when the Connect of an admin can meet the need ``(name, whose)`` of
     another member (WS-STU I8b-1a). Pure.
@@ -311,7 +325,8 @@ def connection_rows(needs: Sequence[tuple[Any, ...]], met: host_resolve.Met,
 
     WS-STU I9c-2: *owner* is :func:`_preview_owner`. Each line reads it
     through :func:`_need_reason`, so a connected org row of a name in *owner*
-    reads ``met`` True and ``reason`` ``ok``."""
+    reads ``met`` True and ``reason`` ``ok``. An unmet line of such a name
+    reads ``can_connect`` False (:func:`_owner_line_connect`, D10)."""
     rows: list[dict[str, Any]] = []
     for need in needs:
         name, whose, scopes = need[0], need[1], need[2]
@@ -327,7 +342,8 @@ def connection_rows(needs: Sequence[tuple[Any, ...]], met: host_resolve.Met,
             "reason": reason or "ok",
             "checkable": checkable(name),
             "setup_href": console.setup_href_for(name),
-            "can_connect": _can_connect(name, whose, user),
+            "can_connect": (_can_connect(name, whose, user) if reason is None
+                            else _owner_line_connect(name, whose, user, owner)),
             "asked": name in asked and reason is not None,
         })
     return rows
@@ -449,7 +465,7 @@ def _check_member(name: str, needs: tuple[Need, ...], met: host_resolve.Met,
     name in *owner* (I9c-2): the line of the owner reads that row, so the ask
     of a met line answers ``already_met``. A ``member`` need reads
     the rows of the caller only, scopes included. "May connect" is the rule of the line
-    too (:func:`_can_connect`). So the ask never says "connect it yourself"
+    too (:func:`_owner_line_connect`, D10). So the ask never says "connect it yourself"
     where the line shows no Connect. Last, an ask that no admin can answer
     (:func:`_admin_can_meet`) stores no row: it would take a slot and show
     the admins an item that no connect clears."""
@@ -457,7 +473,7 @@ def _check_member(name: str, needs: tuple[Need, ...], met: host_resolve.Met,
              if n == name and not _need_met(n, whose, scopes, met, owner)]
     if not unmet:
         raise _refused(409, ALREADY_MET, ALREADY_MET_TEXT)
-    if any(_can_connect(name, whose, user) for whose in unmet):
+    if any(_owner_line_connect(name, whose, user, owner) for whose in unmet):
         raise _refused(409, CAN_CONNECT, CAN_CONNECT_TEXT)
     if not any(_admin_can_meet(name, whose) for whose in unmet):
         raise _refused(409, ADMIN_CANNOT_CONNECT, ADMIN_CANNOT_CONNECT_TEXT)

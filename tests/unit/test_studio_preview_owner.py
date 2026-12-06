@@ -29,7 +29,9 @@ d. The structural fence: outside ``resolve.py``, only ``invoke.py`` and
 e. I9c-2. The line of the read and the ask of ``connections.py`` read the
    same set. The owner's met line reads ``met`` True and ``reason`` ``ok``,
    and an ask of it answers ``already_met``. The set comes from the session
-   org and ``has_permission`` of the owner only.
+   org and ``has_permission`` of the owner only. D10: an unmet line of a name
+   in the set reads ``can_connect`` False. Only the read and the ask routes
+   take the set (F2 fence).
 
 **The mutations (R7), each ran by hand on 2026-12-06.**
 
@@ -61,6 +63,14 @@ e. I9c-2. The line of the read and the ask of ``connections.py`` read the
 * C2. ``preview_owner_names``: drop the grant test.
   ``test_i9c2_the_route_set_needs_the_grant`` goes red, and so does the R8
   ``test_r8_i9c2_the_owner_without_the_grant_reads_org_approval``.
+* C3. ``_owner_line_connect``: drop the owner-set guard (D10).
+  ``test_i9c2_the_owner_set_never_opens_connect``,
+  ``test_i9c2_the_route_line_of_an_owner_admin_offers_no_connect`` and the R8
+  ``test_r8_i9c2_an_owner_admin_with_no_row_gets_no_connect`` go red.
+* C4. ``package_connections``: drop ``owner`` from the ``unmet`` list.
+  ``test_i9c2_the_route_reads_no_ask_of_a_met_owner_line`` goes red. The
+  row masks ``asked`` with ``reason is not None``, so the answer itself
+  does not change. The test holds the read of the asks to the unmet names.
 """
 
 from __future__ import annotations
@@ -75,6 +85,10 @@ from acb_common import get_settings
 from gateway.connections.store import OrgAccount
 from gateway.package_host import resolve
 from gateway.routes.studio import invoke
+
+from tests.unit.test_studio_connect_in_place import (  # noqa: F401
+    world as _i8a_world,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 GH = "mcp:github"
@@ -495,3 +509,134 @@ def test_i9c2_the_draft_read_builds_the_set_for_the_owner_only(live_on, monkeypa
         asyncio.run(connections._owned_draft(object(), _session_user("mel@example.test"), "p-1"))
     assert exc.value.status_code == 404
     assert asked == ["owen@example.test", "mel@example.test"]
+
+
+# ── f. D10: the owner set never opens Connect ─────────────────────────────
+
+
+_MANAGE = (GRANT, "integrations:manage")
+
+
+@pytest.mark.parametrize("met,reason", [
+    (_met(), "missing"),
+    (_met(_row(None)), "missing"),
+    (_met(_row()), "reconnect"),
+])
+def test_i9c2_the_owner_set_never_opens_connect(live_on, met: resolve.Met, reason: str) -> None:
+    """An owner who holds the grant AND ``integrations:manage`` reads an
+    unmet owner line with ``can_connect`` False, so ``connect.ts`` draws the
+    ask line (I8f is parked). The scope case needs ``admin`` that no row holds."""
+    from gateway.routes.studio import connections
+
+    manifest = {"connections": [{"name": GH, "as": "org", "scopes": ["admin"]}
+                                if reason == "reconnect" else GH]}
+    user = _session_user(grants=_MANAGE)
+    owner = connections._preview_owner(user, manifest)
+    assert owner == OWNER
+    row = connections.connection_rows(_needs_of(manifest), met, user, owner=owner)[0]
+    assert (row["met"], row["reason"], row["can_connect"]) == (False, reason, False), row
+    # With no set, the same admin keeps the I9b-1 line: org_approval, can_connect True.
+    row = connections.connection_rows(_needs_of(manifest), met, user)[0]
+    assert (row["reason"], row["can_connect"]) == ("org_approval", True), row
+
+
+def test_i9c2_a_met_owner_line_keeps_its_can_connect(live_on) -> None:
+    from gateway.routes.studio import connections
+
+    manifest = {"connections": [GH]}
+    user = _session_user(grants=_MANAGE)
+    owner = connections._preview_owner(user, manifest)
+    row = connections.connection_rows(_needs_of(manifest), _met(_row()), user, owner=owner)[0]
+    assert (row["met"], row["can_connect"]) == (True, True), row
+
+
+def test_i9c2_the_ask_of_an_unmet_owner_line_reads_the_same_rule(live_on) -> None:
+    """The owner admin's ask of an unmet owner line is not refused with
+    ``can_connect``, because the line shows no Connect (D10)."""
+    from gateway.routes.studio import connections
+
+    manifest = {"connections": [GH]}
+    user = _session_user(grants=_MANAGE)
+    owner = connections._preview_owner(user, manifest)
+    assert connections._check_member(GH, _needs_of(manifest), _met(), user, owner) is None
+
+
+def _route_get(i8a: Any, grants: list[str]) -> list[dict[str, Any]]:
+    r = i8a._client(i8a._user(grants=grants)).get(i8a.PATH)
+    assert r.status_code == 200, r.text
+    return r.json()["connections"]
+
+
+def test_i9c2_the_route_line_of_an_owner_admin_offers_no_connect(live_on, _i8a_world) -> None:  # noqa: F811
+    """Through the route: the owner holds the grant and the right to manage,
+    and org A holds no row. The line reads ``missing`` with no Connect."""
+    import tests.unit.test_studio_connect_in_place as i8a
+
+    _i8a_world.names = [GH]
+    _i8a_world.met_org = {}
+    rows = _route_get(i8a, ["feature:studio", *_MANAGE])
+    assert [(r["met"], r["reason"], r["can_connect"]) for r in rows] == [
+        (False, "missing", False)]
+    _i8a_world.met_org = {GH: (_row(),)}
+    rows = _route_get(i8a, ["feature:studio", *_MANAGE])
+    assert [(r["met"], r["reason"]) for r in rows] == [(True, "ok")]
+
+
+def test_i9c2_the_route_reads_no_ask_of_a_met_owner_line(live_on, _i8a_world) -> None:  # noqa: F811
+    """The met owner line is not in the read of the asks (C4)."""
+    import tests.unit.test_studio_connect_in_place as i8a
+
+    _i8a_world.names = [GH, "mcp:other"]
+    _i8a_world.met_org = {GH: (_row(),)}
+    _route_get(i8a, ["feature:studio", GRANT])
+    assert _i8a_world.asked_reads == [(i8a.OWEN, ["mcp:other"])]
+
+
+# ── g. F2: only the read and the ask take the set ─────────────────────────
+
+
+def _calls_in(rel: str) -> dict[str, list[ast.Call]]:
+    tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+    out: dict[str, list[ast.Call]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            out[node.name] = [c for c in ast.walk(node) if isinstance(c, ast.Call)]
+    return out
+
+
+def _callers(calls: dict[str, list[ast.Call]], target: str) -> set[str]:
+    return {fn for fn, cs in calls.items()
+            if any(ast.unparse(c.func) == target for c in cs)}
+
+
+def test_only_the_read_and_the_ask_take_the_owner_set() -> None:
+    calls = _calls_in(_CONNECTIONS)
+    assert _callers(calls, "_preview_owner") == {"_owned_draft"}
+    assert _callers(calls, "_owned_draft") == {"package_connections", "ask_admin", "_owned_needs"}
+    # ``_owned_needs`` drops the set: it returns item 0 only.
+    src = ast.unparse(next(n for n in ast.walk(ast.parse(
+        (ROOT / _CONNECTIONS).read_text(encoding="utf-8")))
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "_owned_needs"))
+    assert "return (await _owned_draft(db, user, pid))[0]" in src
+    # Only the read passes a set to ``connection_rows``, and only the ask to ``_check_member``.
+    rows = {fn for fn, cs in calls.items() for c in cs
+            if ast.unparse(c.func) == "connection_rows"
+            and (len(c.args) > 5 or any(k.arg == "owner" for k in c.keywords))}
+    assert rows == {"package_connections"}
+    checks = {fn for fn, cs in calls.items() for c in cs
+              if ast.unparse(c.func) == "_check_member"
+              and (len(c.args) > 4 or any(k.arg == "owner" for k in c.keywords))}
+    assert checks == {"ask_admin"}
+
+
+def test_no_other_module_reads_the_owner_set_of_connections() -> None:
+    found = []
+    for top in ("apps", "packages"):
+        for path in (ROOT / top).rglob("*.py"):
+            rel = path.relative_to(ROOT).as_posix()
+            if "node_modules" in rel or "/.venv/" in rel or rel == _CONNECTIONS:
+                continue
+            raw = path.read_text(encoding="utf-8")
+            if "_preview_owner(" in raw or "_owned_draft(" in raw or "_owner_line_connect(" in raw:
+                found.append(rel)
+    assert found == []

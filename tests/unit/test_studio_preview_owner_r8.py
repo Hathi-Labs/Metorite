@@ -37,7 +37,9 @@ d. The owner with the grant reads ``met`` True and ``reason`` ``ok`` on the
    ``org_approval``, a keyless row, a ``needs_reconnect`` row and a row of
    org B read ``missing``, a ``zoho`` org need reads ``org_approval``, an
    ``as: member`` mcp need reads ``missing``, and a need with more scopes
-   reads ``reconnect``.
+   reads ``reconnect``. D10: an owner who also holds
+   ``integrations:manage`` reads an unmet owner line with ``can_connect``
+   False, so the IDE draws the ask line (I8f is parked).
 
 **The mutations (R7), each ran by hand on 2026-12-06.** The build report
 names the red tests of each.
@@ -67,6 +69,8 @@ names the red tests of each.
 * C2. ``preview_owner_names``: drop the grant test.
   ``test_r8_i9c2_the_owner_without_the_grant_reads_org_approval`` and
   ``test_r8_i9c2_an_ask_of_the_met_line_answers_already_met`` go red.
+* C3. ``_owner_line_connect``: drop the owner-set guard (D10).
+  ``test_r8_i9c2_an_owner_admin_with_no_row_gets_no_connect`` goes red.
 
 Run (one R8 suite at a time on the shared scratch database)::
 
@@ -740,3 +744,29 @@ def test_r8_i9c2_a_need_with_more_scopes_than_the_row_reads_reconnect(live) -> N
 
     s, got = _run(live, go)
     _reads(got, f"mcp:{s}", False, "reconnect")
+
+
+def test_r8_i9c2_an_owner_admin_with_no_row_gets_no_connect(live) -> None:
+    """D10. The owner holds the grant and ``integrations:manage``. A keyless
+    unproven row and a row of org B each read ``missing`` in org A, with
+    ``can_connect`` False. The ask reads the same rule."""
+    async def go() -> tuple[str, str, tuple[int, Any], tuple[int, Any], tuple[int, Any]]:
+        s = await live.server(live.a, headers={})
+        b = await live.server(live.b)
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
+        pid_b = await _draft(live.a, OWEN, [f"mcp:{b}"], b)
+        manage = (_grant(s), _grant(b), "integrations:manage")
+        keyless = await _line(live.a, OWEN, pid, grants=manage)
+        other = await _line(live.a, OWEN, pid_b, grants=manage)
+        unmet_ask = await _ask_line(live.a, OWEN, pid, f"mcp:{s}", grants=manage)
+        return s, b, keyless, other, unmet_ask
+
+    s, b, keyless, other, unmet_ask = _run(live, go)
+    with live.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM integration_attention WHERE provider = :p"),
+                  {"p": f"mcp:{s}"})
+    for got, name in ((keyless, f"mcp:{s}"), (other, f"mcp:{b}")):
+        row = _one(got, name)
+        assert (row["met"], row["reason"], row["can_connect"]) == (False, "missing", False), row
+    # No ``can_connect`` refusal, because the line shows no Connect. The ask is stored.
+    assert unmet_ask == (200, {"asked": True, "new": True}), unmet_ask
