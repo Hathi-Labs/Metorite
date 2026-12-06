@@ -889,9 +889,9 @@ delivery challan op, and the consent does not ask for the scope.
 
 | Slice | What | State |
 |---|---|---|
-| API-10c-2 (task 5219) | The sales reads above, the filters and the totals | Built dark. No op has had a live read |
+| API-10c-2 (task 5219) | The sales reads above, the filters and the totals | Built. No op has had a live read |
 | Task 5391 | API-10c-3: the purchase side (expenses, recurring expenses, purchase orders, bills, recurring bills, vendor credits, vendor payments) | Not built |
-| Task 5392 | The decision on the delivery challan scope | Not decided |
+| Task 5392 | API-10c-4: the ledger and settings reads, and the decision on the delivery challan scope | Not built |
 
 A list of the debit notes, a `filter_by` with a dot and a name with a space
 each need a change of the closed grammar. No slice holds that change yet.
