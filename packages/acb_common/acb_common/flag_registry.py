@@ -2265,7 +2265,7 @@ class FlagRegistry(BaseSettings):
     #
     # TOOL_TURN_BUDGET_ORGS: a comma list of organization ids, or `*`. Empty:
     # off, the default, and each run is as before. On, the next call to a read
-    # tool in a turn does not run after 3 empty or refused answers from that
+    # tool in a turn does not run after 6 empty or refused answers from that
     # tool. Its answer is "Stop. You tried: ..." and tells the chat to ask the
     # member one question. A write tool is never counted or stopped. The one
     # reader is `orchestrator.tool_turn_budget.tool_turn_budget_on`. A SIGHUP
