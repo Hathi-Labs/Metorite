@@ -100,6 +100,7 @@ import {
 } from "../lib/agentRuns";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
+import { hostSourceWord } from "../lib/agentPlace";
 import { type VerifiedBy, keepVerifiedBy, verifiedByOf, verifiedByText } from "../lib/runRole";
 import { ASK_COPY, hasOpenRunOf } from "../lib/askAgent";
 import { AgentImageStrip } from "./AgentImageStrip";
@@ -691,7 +692,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
 
       {/* SW-106: where the session runs, and on which model. It shows only when
           the session reported a machine, a kind or a model, so a run with none
-          adds no line. */}
+          adds no line. Task 3887: the mark of the machine follows its name, as
+          on the Map, and it does not truncate. */}
       {placeLook.none ? null : (
         <p
           className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
@@ -699,7 +701,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           title={placeLook.line}
         >
           <Icon name={placeLook.icon} size={12} className="shrink-0" aria-hidden />
-          <span className="min-w-0 truncate">{placeLook.line}</span>
+          <span className="min-w-0 truncate">{`Machine: ${placeLook.machine}`}</span>
+          {placeLook.source ? (
+            <span data-agent-place-source={placeLook.source} className="shrink-0">
+              {hostSourceWord(placeLook.source)}
+            </span>
+          ) : null}
+          <span className="min-w-0 truncate">{`\u00b7 Model: ${placeLook.model}`}</span>
         </p>
       )}
 

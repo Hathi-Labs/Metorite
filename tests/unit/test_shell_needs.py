@@ -353,7 +353,7 @@ class TestTheFeatureGate:
                                       "approvals": "absent", "projects": "absent",
                                       "email": "absent", "providers": "absent",
                                       "integrations": "absent", "studio_timers": "absent",
-                                      "studio_connections": "absent"}}
+                                      "studio_connections": "absent", "crm_forms": "absent"}}
         assert fakes.calls == []
 
     def test_a_member_without_approvals_gets_no_pending_action(self, fakes):
@@ -575,7 +575,7 @@ class TestTheAnswer:
                                      "approvals": "absent", "projects": "ok",
                                      "email": "ok", "providers": "absent",
                                      "integrations": "absent", "studio_timers": "absent",
-                                     "studio_connections": "absent"}
+                                     "studio_connections": "absent", "crm_forms": "absent"}
 
 
 class TestTheClock:
@@ -849,6 +849,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("studio_timers") == "absent"
         # I10a-2b: `studio_connections` is absent for a member without `feature:studio`.
         assert answer["sources"].pop("studio_connections") == "absent"
+        # CRM-FORMS S8: `crm_forms` is absent for a member without `feature:crm`.
+        assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
 
     def test_one_deadline_for_all_apps(self, fakes, monkeypatch):
@@ -859,6 +861,7 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("integrations") == "absent"
         assert answer["sources"].pop("studio_timers") == "absent"
         assert answer["sources"].pop("studio_connections") == "absent"
+        assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
 
@@ -1931,7 +1934,8 @@ class TestTheTimerBell:
         assert provider.handled is None
         order = [p.source for p in shell.needs_providers()]
         assert order.index("studio_timers") == order.index("studio") + 1
-        assert order.index("studio_timers") == order.index("providers") - 1
+        # CRM-FORMS S8 put `crm_forms` between `studio_timers` and `providers`.
+        assert order.index("studio_timers") < order.index("providers")
 
     def test_the_package_check_maps_the_owner_the_install_and_nothing(self):
         """Review P1: the owner reads the draft, an install reads its version,
@@ -1959,6 +1963,182 @@ class TestTheTimerBell:
         assert reach(app, "slim", rule)[0] is False
         assert reach(None, "claim", rule) == (False, None)
         assert reach(True, "claim", rule) == (False, None)
+
+
+class TestTheFormBell:
+    """CRM-FORMS S8 (``crm_conversational.md`` "S8 build notes"): the needs
+    source ``crm_forms`` names each lead, contact or deal that holds an open
+    form task of the member, with the kind ``form_record`` and the app
+    ``crm``. The forms flag and the CRM access rule gate it inside. The R8
+    twin is ``tests/unit/test_crm_form_bell_r8.py``, which holds the real SQL.
+
+    Mutations, each killed here: drop the flag gate or the access gate (the
+    gate tests read no row and call no read), read ``failed`` for a 403 (the
+    access test), drop the cap (the cap test), register the source in another
+    place (the order test), drop the client line of the kind (the client test)."""
+
+    @staticmethod
+    def _member(*features: str, org: str | None = ORG) -> UserContext:
+        return UserContext(
+            email=ME, role=UserRole.EMPLOYEE, organization_id=org,
+            access=EffectiveAccess(role_granted=frozenset(
+                f"feature:{f}" for f in (features or ("crm",)))))
+
+    @staticmethod
+    def _on(monkeypatch, rows: list, *, crm: str = "*", forms: str = "*",
+            refuse: int | None = None) -> dict:
+        """The settings, the access rule and the read as fakes. The answer
+        records each call of the access rule and of the read."""
+        from acb_common import get_settings
+        from gateway.routes.crm import access, activities
+
+        calls: dict = {"access": [], "read": []}
+
+        async def require_crm_access(user):
+            calls["access"].append(user.email)
+            if refuse is not None:
+                raise HTTPException(status_code=refuse, detail="no")
+
+        async def my_form_records(user, *, limit):
+            calls["read"].append((user.organization_id, user.email, limit))
+            return list(rows)
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "crm_enabled", bool(crm), raising=False)
+        monkeypatch.setattr(settings, "crm_orgs", crm, raising=False)
+        monkeypatch.setattr(settings, "crm_forms_orgs", forms, raising=False)
+        monkeypatch.setattr(access, "require_crm_access", require_crm_access)
+        monkeypatch.setattr(activities, "my_form_records", my_form_records)
+        return calls
+
+    @staticmethod
+    def _row(kind: str, rid: str, at: datetime, subject: str = "New lead from Contact us",
+             label: str | None = "Asha Rao") -> dict:
+        return {"record_kind": kind, "record_id": rid, "label": label, "subject": subject,
+                "created_at": at}
+
+    @staticmethod
+    def _mine(answer: dict) -> list[dict]:
+        return [i for i in answer["items"] if i["kind"] == "form_record"]
+
+    @pytest.mark.parametrize(("crm", "forms"), [("*", ""), ("", "*"), ("org-x", "*"),
+                                                ("*", "org-x")])
+    def test_with_a_flag_off_the_source_is_absent_and_reads_nothing(
+        self, monkeypatch, crm: str, forms: str,
+    ):
+        calls = self._on(monkeypatch, [self._row("lead", "l-1", NOW)], crm=crm, forms=forms)
+        answer = run(self._member())
+        assert answer["sources"]["crm_forms"] == "absent"
+        assert "crm_forms" not in answer["totals"]
+        assert self._mine(answer) == [] and answer["total"] == 0
+        assert calls == {"access": [], "read": []}
+
+    def test_a_member_without_the_crm_feature_is_absent(self, monkeypatch):
+        calls = self._on(monkeypatch, [self._row("lead", "l-1", NOW)])
+        answer = run(member("projects"))
+        assert answer["sources"]["crm_forms"] == "absent"
+        assert calls == {"access": [], "read": []}
+
+    def test_a_refusal_of_the_access_rule_is_absent_and_never_failed(self, monkeypatch):
+        calls = self._on(monkeypatch, [self._row("lead", "l-1", NOW)], refuse=403)
+        answer = run(self._member())
+        assert answer["sources"]["crm_forms"] == "absent"
+        assert self._mine(answer) == []
+        assert calls == {"access": [ME], "read": []}
+
+    def test_another_error_of_the_access_rule_reads_failed(self, monkeypatch):
+        self._on(monkeypatch, [self._row("lead", "l-1", NOW)], refuse=500)
+        answer = run(self._member())
+        assert answer["sources"]["crm_forms"] == "failed"
+
+    def test_with_the_flag_on_each_record_is_one_form_row(self, monkeypatch):
+        old, new = NOW - timedelta(hours=3), NOW - timedelta(minutes=5)
+        calls = self._on(monkeypatch, [
+            self._row("deal", "d-1", old, "New deal from Quote", "Big order"),
+            self._row("lead", "l-1", new),
+            self._row("contact", "c-1", old - timedelta(hours=1), "Repeat post", None),
+        ])
+        answer = run(self._member())
+        assert calls["access"] == [ME]
+        assert calls["read"] == [(ORG, ME, shell.PER_APP + 1)]
+        assert answer["sources"]["crm_forms"] == "ok"
+        assert answer["totals"]["crm_forms"] == 3
+        assert "crm_forms" not in answer["capped"]
+        rows = self._mine(answer)
+        # The newest task first.
+        assert [r["id"] for r in rows] == ["crm_forms:lead:l-1", "crm_forms:deal:d-1",
+                                           "crm_forms:contact:c-1"]
+        first = rows[0]
+        assert (first["app"], first["title"], first["detail"]) == (
+            "crm", "New lead from Contact us", "Asha Rao")
+        assert (first["act"], first["act_ref"]) == (None, None)
+        assert first["href"] == "/crm?tab=leads&lead=l-1"
+        assert first["at"] == new.isoformat()
+        assert rows[1]["href"].startswith("/crm?tab=deals&")
+        assert rows[2]["href"].startswith("/crm?tab=contacts&")
+        assert rows[2]["detail"] is None
+
+    def test_the_href_is_the_one_crm_link(self, monkeypatch):
+        from gateway.retrieval.sources import crm_href
+
+        self._on(monkeypatch, [self._row(k, f"{k}-1", NOW) for k in ("lead", "contact", "deal")])
+        for row in self._mine(run(self._member())):
+            kind, rid = row["id"].split(":")[1:]
+            assert row["href"] == crm_href(kind, rid)
+
+    def test_more_records_than_the_cap_make_the_count_a_floor(self, monkeypatch):
+        rows = [self._row("lead", f"l-{n:02d}", NOW - timedelta(minutes=n))
+                for n in range(shell.PER_APP + 1)]
+        self._on(monkeypatch, rows)
+        answer = run(self._member())
+        assert answer["totals"]["crm_forms"] == shell.PER_APP
+        assert "crm_forms" in answer["capped"]
+        assert len(self._mine(answer)) == shell.PER_APP
+        found = asyncio.run(shell._crm_forms(self._member()))
+        assert found.signals is None, "no feed card holds the row"
+
+    def test_exactly_the_cap_is_not_a_floor(self, monkeypatch):
+        self._on(monkeypatch, [self._row("lead", f"l-{n:02d}", NOW - timedelta(minutes=n))
+                               for n in range(shell.PER_APP)])
+        answer = run(self._member())
+        assert answer["totals"]["crm_forms"] == shell.PER_APP
+        assert "crm_forms" not in answer["capped"]
+
+    def test_the_kind_comes_after_notification_and_before_needs_reply(self):
+        order = [k for k, _ in sorted(shell.KIND_ORDER.items(), key=lambda kv: kv[1])]
+        assert order.index("form_record") == order.index("notification") + 1
+        assert order.index("form_record") == order.index("needs_reply") - 1
+        assert "form_record" not in shell.YIELDING_KINDS
+        assert shell.NEWEST_FIRST["form_record"] is True
+
+    def test_the_source_registers_after_the_timers_and_before_providers(self):
+        provider = shell.REGISTRY["crm_forms"]
+        assert (provider.needs, provider.gated, provider.admin) == (True, False, False)
+        assert provider.features == ("crm",)
+        assert provider.permission is None and provider.handled is None
+        assert provider.kinds == {"form_record"} and provider.app == "crm"
+        assert shell.source_app("crm_forms") == "crm"
+        order = [p.source for p in shell.needs_providers()]
+        assert order.index("crm_forms") == order.index("studio_timers") + 1
+        assert order.index("crm_forms") == order.index("providers") - 1
+        assert order[-1] == "approvals"
+
+    def test_the_provider_writes_no_sql(self):
+        source = inspect.getsource(shell._crm_forms)
+        assert "text(" not in source and "SELECT" not in source.upper()
+        assert "my_form_records" in source
+
+    def test_the_kind_is_in_each_place_a_feed_kind_must_be(self):
+        from gateway.reach import classes
+        from gateway.routes.shell import feed, feed_rank, prefs
+
+        assert (feed_rank.BASE["notification"] > feed_rank.BASE["form_record"]
+                > feed_rank.BASE["needs_reply"])
+        assert feed_rank.group("form_record", {}, NOW, NOW.date()) == "needs_you"
+        assert "form_record" in prefs.feed_kinds()
+        assert classes.REACH_CLASS["form_record"] == "none"
+        key, line = feed.why("form_record", {}, NOW, NOW, UTC, NOW.date())
+        assert key == "form_record" and "{" not in line
 
 
 _CONTROL_PLANE = Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src"

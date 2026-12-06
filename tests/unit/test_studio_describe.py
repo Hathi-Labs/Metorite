@@ -129,6 +129,20 @@ def test_the_block_enum_equals_what_the_validator_accepts() -> None:
         assert token not in run("blocks")["blocks"]["tokens"]
 
 
+def test_fields_part_tells_the_chat_how_a_comment_is_declared_read_and_posted() -> None:
+    """D22b-2. The one rule line names notes_of, both fill kinds, the two ops
+    and the two keys of a post. Mutation: drop a fill kind from the line, or
+    name author in the post. This test is red."""
+    rule = run("fields")["fields"]["notes"]
+    assert '"notes_of"' in rule and '"append_only": true' in rule
+    for kind in sfl.FILL_KINDS.values():
+        assert f'"fill": "{kind}"' in rule
+    assert "object:<notes>.list" in rule and "object:<notes>.create" in rule
+    assert "with on and body only" in rule
+    assert "on eq <record id>" in rule and "sort at asc" in rule
+    assert ";" not in rule
+
+
 def test_fields_part_names_the_computed_fields_and_the_formula_grammar() -> None:
     """C7a: a formula target is computed and read-only, so a Form sends no key for it."""
     from acb_common import studio_expr, studio_rules

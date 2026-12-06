@@ -127,10 +127,26 @@ describe("readFeed", () => {
   });
 
   it("puts the timers that end soon, then the approvals, right after the overdue rows", () => {
-    expect(KIND_ORDER.slice(3, 11)).toEqual([
+    expect(KIND_ORDER.slice(3, 12)).toEqual([
       "overdue", "timer_soon", "approval", "connection_ask", "connection_broken", "due_today", "notification",
-      "needs_reply",
+      "form_record", "needs_reply",
     ]);
+    expect(KIND_ORDER[11]).toBe("needs_reply");
+  });
+
+  // CRM-FORMS S8. Mutation: take `form_record` out of KIND_ORDER, and `isItem` drops the row while the bell
+  // badge still counts it. The server sorts it after `notification` (`needs.py`).
+  it("keeps a form row of CRM, after the notifications, and maps its source to CRM", () => {
+    const form = item({
+      id: "crm_forms:lead:l-1", app: "crm", kind: "form_record", title: "New lead from Contact us",
+      detail: "Asha Rao", href: "/crm?tab=leads&lead=l-1", act: null, act_ref: null,
+    });
+    const feed = readFeed({ count: 1, items: [form], sources: { crm_forms: "ok" }, totals: { crm_forms: 1 } });
+    expect(feed.items).toEqual([form]);
+    expect(KIND_ORDER.indexOf("form_record")).toBe(KIND_ORDER.indexOf("notification") + 1);
+    expect(NEEDS_SOURCE_APP.crm_forms).toBe("crm");
+    expect(NEEDS_APP_HREF.crm).toBe("/crm");
+    expect(countsByApp(feed, feed.items, false)).toEqual({ crm: 1 });
   });
 
   // WS-STU I10a-2b. Mutation: take `connection_broken` out of KIND_ORDER, and `isItem` drops the row while

@@ -50,6 +50,8 @@ def _good() -> dict[str, Any]:
     return {
         "v": 1,
         "code": {
+            # ``records``: an old draft only. The profiler no longer writes
+            # it (task 4573), and shape_only still accepts it.
             "entities": [{"key": "Sales", "label": "Sales vouchers", "records": 120,
                           "first_date": "2024-04-01", "last_date": "2025-03-31",
                           "sample": 50}],
@@ -137,6 +139,17 @@ def test_row_1_a_label_and_an_option_of_80_characters_pass_and_81_fail() -> None
     assert shape_only(_with(field, ["b" * 81])) == "code.fields:options"
 
 
+def test_an_old_body_with_records_still_passes() -> None:
+    """Task 4573: the profiler no longer writes ``records``, and an old
+    draft that holds it still passes. A new body without it passes too."""
+    old = _good()
+    assert old["code"]["entities"][0]["records"] == 120 and shape_only(old) is None
+    new = _good()
+    del new["code"]["entities"][0]["records"]
+    assert shape_only(new) is None
+
+
+# ``records`` of an old draft keeps its check (task 4573).
 @pytest.mark.parametrize(("path", "value", "code"), [
     (("code", "entities", 0, "records"), -1, "code.entities:records"),
     (("code", "entities", 0, "records"), True, "code.entities:records"),

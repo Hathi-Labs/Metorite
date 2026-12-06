@@ -438,6 +438,10 @@ class Box:
             "LANG": "C.UTF-8",
             "FAKE_CLAUDE_LOG": str(self.log),
             "FAKE_CLAUDE_MODE": mode,
+            # BOX-ON-2. The default --url is the real server. The whoami call
+            # of a connected box goes to a closed local port, and fails at once.
+            "https_proxy": "http://127.0.0.1:9",
+            "HTTPS_PROXY": "http://127.0.0.1:9",
         }
         env.update(extra)
         return env

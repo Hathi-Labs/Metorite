@@ -208,3 +208,62 @@ class TestTheBellRow:
                     tenant_session(w.org) as db):
             got = await agent_runs.question_audience(db, run, offered)
         assert sorted(got) == sorted([MEMBER, ASSIGNEE, CREATOR])
+
+
+@_DB_GATE
+class TestTheNoDeciderLine:
+    """Task 5270 (owner ask). A question with no ``for`` reaches For me of the
+    member, the creator and the assignees only. The answer of the write names
+    them in ``for_me``, from the text of the bell, so the line and For me
+    agree. Mutations (R7): ``G`` ``no_decider_audience`` returns the list for
+    a question with ``for`` too (``test_a_named_question_has_no_line``), or
+    offers the watchers (``test_the_line_is_for_me``)."""
+
+    async def _asked(self, w: Any, call: Any, named: str | None) -> Any:
+        run = await _start(w, call, user=w.agent, task=w.task)
+        body = _select("Merge it?")
+        if named is not None:
+            body["for"] = named
+        asked = await _act(call, w.agent, run["id"], **body)
+        assert asked.status_code == 201, asked.text
+        return asked.json()
+
+    async def test_the_line_is_for_me(self, w):
+        async with _session(w.p) as call:
+            answer = await self._asked(w, call, None)
+            listed = await _for_me(call, w)
+        assert set(answer[agent_runs.FOR_ME_KEY]) == listed == {MEMBER, CREATOR, ASSIGNEE}
+        assert answer[agent_runs.FOR_ME_KEY][0] == MEMBER
+
+    async def test_a_named_question_has_no_line(self, w):
+        async with _session(w.p) as call:
+            answer = await self._asked(w, call, ADMIN)
+        assert answer[agent_runs.FOR_ME_KEY] is None
+
+    async def test_with_the_flag_off_there_is_no_line(self, w, monkeypatch):
+        """For me is off, so no line names it."""
+        monkeypatch.setattr(get_settings(), "agent_questions_orgs", "")
+        async with _session(w.p) as call:
+            answer = await self._asked(w, call, None)
+        assert answer[agent_runs.FOR_ME_KEY] is None
+
+    async def test_a_replay_has_no_line(self, w):
+        """A replay with the same key reads the state of now, not of the first
+        write, so it gets no line. Mutation: drop the ``written.created`` test
+        in ``post_agent_activity``."""
+        async with _session(w.p) as call:
+            run = await _start(w, call, user=w.agent, task=w.task)
+            body = {**_select("Merge it?"), "idempotency_key": "k-5270-replay"}
+            first = await _act(call, w.agent, run["id"], **body)
+            again = await _act(call, w.agent, run["id"], **body)
+        assert first.status_code == 201, first.text
+        assert first.json()[agent_runs.FOR_ME_KEY]
+        assert again.json()["created"] is False, again.text
+        assert again.json()[agent_runs.FOR_ME_KEY] is None
+
+    async def test_a_thought_has_no_line(self, w):
+        async with _session(w.p) as call:
+            run = await _start(w, call, user=w.agent, task=w.task)
+            got = await _act(call, w.agent, run["id"], type="thought", body="Working.")
+        assert got.status_code == 201, got.text
+        assert got.json()[agent_runs.FOR_ME_KEY] is None

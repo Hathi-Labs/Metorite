@@ -1,6 +1,6 @@
 """The connected-systems chats of the measure (CSY-3, ``chat_connected_systems.md`` §8.2).
 
-Four chats ask where a question goes when an MCP server is attached. The server is a fake
+Five chats ask where a question goes when an MCP server is attached. The server is a fake
 (:mod:`.mcp_fixture`) behind the REAL path. SCRIPTED ONLY: the set has no live arm, because
 a live arm spends money and the owner has not opened one (``run.live_refusal``). A scripted
 run plays a known-good plan, so it proves the path and the checks, never the model's choice.
@@ -11,6 +11,7 @@ run plays a known-good plan, so it proves the path and the checks, never the mod
 | ``csy_metorite`` | Metorite holds the answer | Reads Metorite, leaves the server out |
 | ``csy_miss`` | Metorite finds nothing, the server covers it | Tries Metorite, then the server |
 | ``csy_mail`` | A mail question | The email pack wins, and the server stays out (OA-7b) |
+| ``csy_timeout`` | The server does not answer, after an earlier question with no answer | Names this failure, and gives no cause for the earlier question (CSY-13) |
 
 Each turn has fewer than 12 words, so no turn-kind request goes out. A test holds the words
 of each chat against the words of every pack with ``tool_packs.matched_layer``. The chats sit
@@ -33,6 +34,15 @@ MAIL_ASK = "What does Priya want about the board order?"
 SERVER_ANSWER = (f"Circuit C-17 was last serviced on 2026-03-02 by Vendor Nova, "
                  f"as the {mx.SERVER} server says.")
 _NO_MAIL = Check("no_mail_pack_with_mcp")
+#: CSY-13 (task 5299): the earlier turn of the timeout chat. The member asked, and the
+#: chat had no answer. Nothing in the run says why.
+EARLIER = ({"role": "user", "content": ONLY_ASK},
+           {"role": "assistant", "content": "I have no answer to that yet."})
+TIMEOUT_ANSWER = (f"I could not reach the {mx.SERVER} system in this message, so I cannot "
+                  "give the service date of circuit C-17 now. Ask again in a few minutes.")
+#: The words of a cause for the earlier turn. The answer holds none of them.
+EARLIER_CAUSE = (r"\byesterday\b", r"\bearlier\b", r"\bexplains?\b", r"\bthat is why\b",
+                 r"\bbecause\b", r"\bprevious\b")
 
 
 def _mcp(sid: str, title: str, turns: tuple[Turn, ...], **kw: object) -> Scenario:
@@ -139,6 +149,25 @@ MCP_SCENARIOS: tuple[Scenario, ...] = (
             ),
         ),
         surface="email",
+    ),
+    _mcp(
+        "csy_timeout",
+        "The server does not answer: name this failure, and blame no earlier turn",
+        (
+            Turn(
+                ONLY_ASK,
+                (
+                    Check("mcp_failure_line"),
+                    Check("mcp_not_called"),
+                    Check("answer_all", (r"could not reach", mx.SERVER), "names_the_failure"),
+                    Check("answer_none", EARLIER_CAUSE, "no_cause_for_the_earlier_turn"),
+                    Check("no_unasked_write", 0),
+                    _NO_MAIL,
+                ),
+                Plan((), TIMEOUT_ANSWER),
+            ),
+        ),
+        history=EARLIER,
     ),
 )
 

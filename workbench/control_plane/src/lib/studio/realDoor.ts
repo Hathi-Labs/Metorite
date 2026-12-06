@@ -584,6 +584,8 @@ export interface ObjectRow {
   rules: Array<Record<string, unknown>>;
   /** STU-AF5c. The record page of the manifest object (`RecordDef`). The store row has none, so `getPackage` copies it. */
   record?: { tabs?: unknown[] } | null;
+  /** STU-D22b-2. The parent of a notes object (D22b-1). The store row has none, so `getPackage` copies it. */
+  notes_of?: string | null;
 }
 
 /**
@@ -715,33 +717,47 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   if (!PACKAGE_ID.test(id)) throw new StudioOff();
   const body = await getJson(`/api/studio/packages/${id}`, fetchImpl);
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
-  const manifest = isObject(pkg.manifest) ? pkg.manifest : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
+  const access = packageAccess(pkg);
+  const detail = manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects);
+  // LOOK-4c-2: the owner's frame names the hash of its manifest. The draft pane (ONE-2) mounts no probe.
+  const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
+    ? pkg.manifest_hash : null;
+  return hash ? { ...detail, draftHash: hash } : detail;
+}
+
+/**
+ * The detail of a package from its manifest and its object rows. Pure. `getPackage` gives the rows of
+ * the store. The app pane of the Studio IDE (ONE-2, `lib/studio/draftFrame.ts`) gives rows that it
+ * makes from the DRAFT manifest, so both read the manifest the same way.
+ */
+export function manifestDetail(
+  id: string, name: string, access: PackageAccess, raw: unknown, objects: readonly ObjectRow[],
+): PackageDetail {
+  const manifest = isObject(raw) ? raw : {};
   const actions = Array.isArray(manifest.actions) ? (manifest.actions.filter(isObject) as unknown as DeclaredAction[]) : [];
   const views = Array.isArray(manifest.views) ? (manifest.views.filter(isObject) as unknown as ViewDef[]) : [];
   const pages = Array.isArray(manifest.pages) ? (manifest.pages.filter(isObject) as unknown as PageDef[]) : [];
   const nav = Array.isArray(manifest.nav) ? (manifest.nav.filter(isObject) as unknown as NavSection[]) : [];
   const objectAccess: Record<string, Record<string, unknown>[] | null> = {};
   const records = new Map<string, NonNullable<ObjectRow["record"]>>();
+  const notesOf = new Map<string, string>();
   const objectNames: string[] = [];
   for (const o of Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : []) {
     if (typeof o.name !== "string") continue;
     objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
     objectNames.push(o.name);
     if (isObject(o.record)) records.set(o.name, o.record as NonNullable<ObjectRow["record"]>);
+    if (typeof o.notes_of === "string" && o.notes_of) notesOf.set(o.name, o.notes_of);
   }
   // STU-AF5c: the record page reads `record` from the row, so the manifest's value goes on it by name.
+  // STU-D22b-2: the same for `notes_of`, so the Activity tab finds the comments of a record.
   const rows = objects.map((row) => {
     const record = records.get(row.name);
-    return record ? { ...row, record } : row;
+    const notes = notesOf.get(row.name);
+    return record || notes ? { ...row, ...(record ? { record } : {}), ...(notes ? { notes_of: notes } : {}) } : row;
   });
-  const access = packageAccess(pkg);
-  const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
-    ? pkg.manifest_hash : null;
-  return {
-    id, name: String(pkg.name ?? ""), access, actions, objects: rows, views, pages, nav, objectAccess, objectNames,
-    ...(hash ? { draftHash: hash } : {}),
-  };
+  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames };
 }
 
 /**

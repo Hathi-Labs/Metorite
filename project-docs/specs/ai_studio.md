@@ -589,6 +589,7 @@ At publish, `sync_objects` refuses a published object or field that the manifest
 
 - `FileTreeView` (line 265) becomes the Files pane.
 - `CheckpointsPanel` (line 99) becomes the history list. It reads the revisions of G17, not the git checkpoints of the Workshop.
+  - 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE` (2026-12-05, ONE-1c, task 5294). `RevisionsPanel` sits under the Explorer. It lists the revisions, newest first, with Load more. Restore asks to confirm, reverts with `based_on`, and the page adopts the new draft. Save, Revert and Undo stay as they were. The captures wait for the owner preview.
 - The preview switch `previewDevice` (line 829) becomes the desktop and phone switch of ONE-2.
 - Both pages share `CodeEditor` and `UnsavedMark` since G3c.
 - Publish stays `app/studio/build/components/PublishDialog.tsx` (G5). The Workshop `PublishModal` (line 436) posts to the route of Workshop apps, so it does not move.
@@ -1487,7 +1488,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G14** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G14.md) |
 | **G15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G15.md) |
 | **G16** | 🔨 G16a BUILT, dark (2026-12-02, task 4787). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
-| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
+| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390). Routes BUILT, dark (2026-12-05, task 5293) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
 | **G17b** | 🔨 BUILT, dark (2026-12-02, task 4866) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17b.md) |
 | **G18** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G18.md) |
 | **G19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G19.md) |

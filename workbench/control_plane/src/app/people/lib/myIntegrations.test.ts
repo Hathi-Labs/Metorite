@@ -57,6 +57,7 @@ describe("integrationsView", () => {
     for (const reason of [
       "admin", "on-rule", "role", "allowed-for-you", "inactive", "rule",
       "rules-unreadable", "denied-for-you", "no-role", "admin-only", "updating",
+      "operations-changed",
     ]) {
       expect(REASON_WORDS[reason], reason).toMatch(/\.$/);
     }

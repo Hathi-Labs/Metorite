@@ -951,6 +951,18 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_fill_rank_r8.py.
     crm_fill_rank_orgs: str = ""
 
+    # `crm_forms_mail_orgs` (CRM-FORMS S13, tasks 5348 to 5351, 2026-12-05)
+    # lists the organization ids whose web forms may queue and send the
+    # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),
+    # in the grammar of `crm_orgs`, or `*`. Default empty means NO
+    # organization: no form queues a mail. S13a adds the flag and no reader.
+    # S13b adds the one reader. The opt-out door (`mail_optout`) never reads
+    # it, so a link in a sent mail works when the flag is off (B7). A
+    # `*_ORGS` key, so a SIGHUP reload applies it. A flip sends mail to a real
+    # person, so it is owner-only (CLAUDE.md §3a rule 3, work_plan.md §6.1).
+    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py.
+    crm_forms_mail_orgs: str = ""
+
     # `crm_forms_orgs` (CRM-FORMS S2, task 4936, 2026-12-04) lists the
     # organization ids whose Native CRM has web forms (`crm_conversational.md`
     # CRM-M10), in the grammar of `crm_orgs`, or `*`. Default empty means NO
@@ -1409,6 +1421,18 @@ class FlagRegistry(BaseSettings):
     # 🔴 A flip on a box is gate `enforcement-flip`. Name the org and the box.
     # Fence: tests/unit/test_maf_mcp_injection.py.
     maf_mcp_orgs: str = ""
+
+    # ── Mail health check (DIG-2, email_app_master_plan.md §24.3, D254) ─────
+    #
+    # `MAIL_HEALTH_ORGS` lists the organization ids whose mail the hourly
+    # health check reads, with a comma between ids, or `*`. Empty: off, the
+    # default. Off, the seed enqueues nothing and no statement reads mail. A
+    # finding files one task in the operator project of `mail_health_org_id`
+    # and `mail_health_project_id` (settings.py). The one reader is
+    # `gateway.mail_health.health_orgs`. A SIGHUP reload applies a change.
+    # 🔴 The flip waits for the owner's answer to DIG-Q1 (§24.10), and a flip on
+    # a box is gate `enforcement-flip`. Fence: tests/unit/test_mail_health_r8.py.
+    mail_health_orgs: str = ""
 
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at
@@ -2020,6 +2044,17 @@ class FlagRegistry(BaseSettings):
     # The flip is the owner's (`enforcement-flip`). Spec: ai_studio.md J10.
     studio_residency_orgs: str = ""
 
+    # G17 routes (task 5293): STUDIO_REVISIONS_ORGS lists the org ids where
+    # the owner of a Studio draft reads its save history and reverts to a
+    # revision (GET .../revisions, GET .../revisions/{seq} and POST
+    # .../revisions/{seq}/revert). `*` opens every org. Empty opens none, and
+    # each of the three routes answers 404. Reader:
+    # `gateway.routes.studio.flags.revisions_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/G17.md.
+    studio_revisions_orgs: str = ""
+
     # STU-B6c-3b: STUDIO_RUN_AS_CONSENT_ORGS lists the org ids where a member
     # reads the installs that name them in `run_as` (GET
     # /studio/run-as/consent), and gets the run-as rows of the Studio needs
@@ -2326,6 +2361,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs
+    crm_forms_mail_orgs
     crm_forms_orgs
     crm_module_reread_orgs
     crm_note_search_orgs

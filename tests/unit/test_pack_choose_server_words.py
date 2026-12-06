@@ -507,7 +507,7 @@ def run(monkeypatch) -> Any:
     state = types.SimpleNamespace(mark="marked", reads=[], marks=0, attached=[],
                                   rows=[_row()], grant=lambda _svc: True)
 
-    async def enabled_meta(org: str) -> list[Any]:
+    async def enabled_meta(org: str, **_k: Any) -> list[Any]:
         state.reads.append(org)
         return list(state.rows)
 
@@ -642,7 +642,7 @@ async def test_a_registry_fault_in_the_lookahead_evicts_nothing(run, monkeypatch
 
     _flag(monkeypatch, "*")
 
-    async def boom(_org: str) -> list[Any]:
+    async def boom(_org: str, **_k: Any) -> list[Any]:
         raise RuntimeError("db down")
 
     monkeypatch.setattr(registry, "enabled_meta", boom)
