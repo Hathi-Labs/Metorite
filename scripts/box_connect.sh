@@ -594,6 +594,14 @@ if [ "$list_rc" -eq 0 ] && [[ "$line" == *Connected* ]] && [[ "$line" != *Failed
     say "could not read the name of this box. The box is connected. An agent on this box can call whoami to see its name."
   fi
   unset -v who
+  # BOX-ON-3 item 1. A box name is never empty, so a proof with an email and
+  # no name means that the server or the proof hid the name: it holds a run
+  # of 24 or more token characters, or the start of a token. The Agents map
+  # hides it by the same rule (agent_oauth.box_name_shown). Say why, before
+  # the last line.
+  if [ -n "$who_email" ] && [ -z "$who_name" ]; then
+    say "the box name is not shown here or on the Agents map. It holds a run of 24 or more letters, digits, dashes and underscores, which can be a box token. To show a name, make the next token with a space or a dot in that run."
+  fi
   # The last line. Step 5 of the Connect a box dialog reads it.
   if [ -n "$who_email" ] && [ -n "$who_name" ]; then
     say "Connected as $who_email on $who_name. The Agents map shows this box under its name when its first agent starts work."
