@@ -293,24 +293,6 @@ async def delete_memory(
     await client.delete(memory_id)
 
 
-async def _thread_holds_forward(user: UserContext, thread_id: str | None) -> bool:
-    """True when *thread_id* names a thread that holds a forwarded turn.
-
-    No thread id is False: the other callers of ``add`` save no chat thread.
-    The chat route sends one each time. With no org on the session it is
-    True, because nothing can be checked (fail closed).
-    """
-    sid = (thread_id or "").strip()
-    if not sid:
-        return False
-    org = str(getattr(user, "organization_id", None) or "").strip()
-    if not org:
-        return True
-    from gateway.routes.whatsapp_channel.bot_run import thread_holds_forward
-
-    return await thread_holds_forward(org, sid)
-
-
 @router.post("/{scope}/add", status_code=202, summary="Save a conversation to Mem0")
 async def add_memories(
     scope: str,
@@ -330,7 +312,9 @@ async def add_memories(
     # session's (R5), and a fault of the read skips the save (fail closed).
     # No flag: the path is older than WB-45. Fence:
     # ``tests/unit/test_memory_forward_guard.py``.
-    if await _thread_holds_forward(user, req.thread_id):
+    from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+    if await forward_blocks_memory(getattr(user, "organization_id", None), req.thread_id):
         _log.info("memory.add_skipped_forwarded_thread")
         return {"status": "skipped", "reason": "forwarded_thread"}
     client = _get_mem0()

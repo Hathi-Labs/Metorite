@@ -47,6 +47,21 @@ from typing import Any
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _no_forward_in_the_thread(monkeypatch):
+    """Task 4732: each Mem0 save of a chat thread asks first whether the
+    thread holds a forwarded WhatsApp turn. These tests hold other rules, and
+    their threads hold no forward. ``test_memory_forward_guard.py`` holds the
+    forward rule itself."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    async def _none(_org, _thread):
+        return False
+
+    monkeypatch.setattr(bot_run, "forward_blocks_memory", _none)
+
+
 pytest.importorskip("agent_framework")
 stream_relay = pytest.importorskip("orchestrator.stream_relay")
 
