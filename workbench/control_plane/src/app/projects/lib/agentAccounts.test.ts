@@ -117,6 +117,14 @@ describe("accountRowView", () => {
     expect(v.session).toEqual({ label: "5-hour", pct: null, reset: null });
     expect(v.weekly?.pct).toBeNull();
   });
+  it("draws a reset line unless the bar says Not reported and no reset time is known", () => {
+    const view = (over: Record<string, unknown>) =>
+      accountRowView(machine("c", { accounts: [acct(A, over)] }), NOW, new Set());
+    expect(view({ session_pct: 40, session_resets_at: null }).session?.reset).toBe("Not reported");
+    expect(view({ session_pct: 40, session_resets_at: "not a time" }).session?.reset).toBe("Not reported");
+    expect(view({ session_pct: null }).session?.reset).toMatch(/^Resets /);
+    expect(view({ session_pct: null, session_resets_at: null }).session?.reset).toBeNull();
+  });
   it("names an empty list and a list with no live account", () => {
     expect(accountRowView(machine("a", { accounts: [] }), NOW, new Set()).state).toBe("none");
     const saved = accountRowView(machine("b", { accounts: [acct(A, { live: false })] }), NOW, new Set());
