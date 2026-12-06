@@ -244,6 +244,13 @@ TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     # CTX-1 (#825): pages of a stored tool result. It reads an in-process
     # store of this chat and nothing leaves the platform.
     "read_tool_result":      {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
+    # API-10c-S (task 5435): the three API tools (`orchestrator.api_tools`).
+    # The values are the risk notes of their functions. find and describe
+    # read our template, and api_read reads one class A op of an outside API.
+    # So `subagent_contract.parse_jobs` lets a spawn job name them.
+    "api_find_operations":   {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
+    "api_describe_operation": {"read_only": True, "destructive": False, "idempotent": True,  "open_world": False},
+    "api_read":              {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": True},
 }
 
 #: Tools that only a sandboxed run holds (WS-43d). ``_inject_agent_tools`` never
@@ -356,6 +363,12 @@ _H236_UNLISTED: frozenset[str] = frozenset({
     # CTX-1 (#825): the page reader of a stored result. It only reads, and
     # only the orchestrator holds it, behind TOOL_RESULT_SPILL `on`.
     "read_tool_result",
+    # API-10c-S (task 5435): the three API tools. Only a run of an org of
+    # API_CHAT_ORGS with a verified member holds them, so every risk block
+    # stays byte-identical.
+    "api_find_operations",
+    "api_describe_operation",
+    "api_read",
 })
 
 #: Every name that :func:`annotate` registered: an agent's OWN tool. They
