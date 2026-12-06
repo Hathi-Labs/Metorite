@@ -2247,7 +2247,12 @@ class CollectResult:
     stdout: bytes
     stderr: bytes
     timed_out: bool
+    #: True when the cap cut either stream. It is the OR of the two flags
+    #: below, so an older caller does not change.
     truncated: bool
+    #: Task 5376: which stream the cap cut.
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
 
 
 #: The bytes of a token-like run, ``[A-Za-z0-9_\-.+/=~]`` (task 5354). A cut
@@ -2458,6 +2463,8 @@ class DockerCLI:
             stderr=_scrub(kept_err.decode("utf-8", errors="replace"), model=True).encode("utf-8"),
             timed_out=timed_out,
             truncated=total[0] > cap or total[1] > cap,
+            stdout_truncated=total[0] > cap,
+            stderr_truncated=total[1] > cap,
         )
 
     async def stream(
@@ -6153,10 +6160,13 @@ class SandboxBroker:
             self._compute_drop(handle)
             await asyncio.shield(self._spawn_background(self._remove(handle)))
         # Task 5376: the stdout goes to the model, so it gets the one model
-        # scrub, as the stderr does in collect. A stdout that the cap cut
-        # first drops the token-like run at its edge.
+        # scrub, as the stderr does in collect. Two events can cut the stdout
+        # inside a token: the cap, and a run that ended early. Python buffers
+        # its stdout to a pipe, so a kill can stop the bytes mid-token. In
+        # each case the stdout first drops the token-like run at its edge.
         raw_out = ran.stdout
-        if ran.truncated and len(raw_out) >= COMPUTE_STREAM_CAP:
+        ended_early = ran.timed_out or ran.rc is None or ran.rc == 137
+        if ran.stdout_truncated or ended_early:
             raw_out = _drop_cut_edge(raw_out)
         return ComputeResult(
             exit_code=None if (timed_out or killed or ran.rc is None) else ran.rc,

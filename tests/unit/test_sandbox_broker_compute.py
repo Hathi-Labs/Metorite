@@ -405,11 +405,43 @@ async def test_a_cut_stdout_keeps_no_part_of_the_token_at_its_edge(
     pad += b" " * (sb.COMPUTE_STREAM_CAP - len(prefix) - len(pad))
     head = pad + prefix
     assert len(head) == sb.COMPUTE_STREAM_CAP
-    docker.python_result = sb.CollectResult(0, head, b"", False, True)
+    docker.python_result = sb.CollectResult(0, head, b"", False, True, stdout_truncated=True)
     with bound_run(ORG):
         result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
     assert "ghp_" not in result.stdout and "AbCdEfGh" not in result.stdout
     assert result.stdout.startswith("row ok\n")
+
+
+@pytest.mark.parametrize(("rc", "timed_out"), [(137, False), (None, True)])
+async def test_a_killed_run_keeps_no_part_of_the_token_at_its_edge(
+    broker: sb.SandboxBroker, docker: ComputeDocker, rc: int | None, timed_out: bool,
+) -> None:
+    """Task 5376 review P2. A kill (rc 137) or a timeout can stop the stdout
+    inside a token, with no cap cut. The broker drops the token-like run at
+    the edge. A fail before the fix: the short prefix reached the model."""
+    docker.python_result = sb.CollectResult(
+        rc, b"row ok\nkey ghp_AbCdEfGh", b"", timed_out, False,
+    )
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert "ghp_" not in result.stdout and "AbCdEfGh" not in result.stdout
+    assert result.stdout == "row ok\nkey "
+
+
+async def test_a_stdout_at_the_cap_keeps_its_last_token_when_only_stderr_was_cut(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5376 review P3. The cut flag is per stream. A stdout of exactly
+    the cap that the cap did not cut keeps its last word, when only the
+    stderr was cut."""
+    tail = b"forty_two"
+    body = b" " * (sb.COMPUTE_STREAM_CAP - len(tail)) + tail
+    docker.python_result = sb.CollectResult(
+        0, body, b"err", False, True, stdout_truncated=False, stderr_truncated=True,
+    )
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert result.stdout.endswith("forty_two")
 
 
 async def test_an_uncut_stdout_keeps_its_last_token(
