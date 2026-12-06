@@ -257,8 +257,7 @@ def test_the_copilot_route_drops_store_writes_in_a_forward_thread(world, monkeyp
     agent = _orchestrator_agent(monkeypatch)
     before = _tool_names(agent) & egress.STORE_WRITES
     assert "save_memory" in before, "non-vacuity: the agent holds save_memory"
-    removed = asyncio.run(ti.withhold_forward_store_writes(agent, ORG, "wa-thread-1"))
-    assert removed == before
+    assert asyncio.run(ti.withhold_forward_store_writes(agent, ORG, "wa-thread-1")) is True
     assert not (_tool_names(agent) & egress.STORE_WRITES)
     assert world.asked == [(ORG, "wa-thread-1")]
 
@@ -266,14 +265,14 @@ def test_the_copilot_route_drops_store_writes_in_a_forward_thread(world, monkeyp
 def test_the_copilot_route_keeps_store_writes_in_a_clean_thread(world, monkeypatch) -> None:
     agent = _orchestrator_agent(monkeypatch)
     before = _tool_names(agent)
-    assert asyncio.run(ti.withhold_forward_store_writes(agent, ORG, "web-1")) == frozenset()
+    assert asyncio.run(ti.withhold_forward_store_writes(agent, ORG, "web-1")) is False
     assert _tool_names(agent) == before
 
 
 def test_the_copilot_route_fails_closed(world, monkeypatch) -> None:
     world.fault = True
     agent = _orchestrator_agent(monkeypatch)
-    asyncio.run(ti.withhold_forward_store_writes(agent, ORG, "web-1"))
+    assert asyncio.run(ti.withhold_forward_store_writes(agent, ORG, "web-1")) is True
     assert not (_tool_names(agent) & egress.STORE_WRITES)
     agent = _orchestrator_agent(monkeypatch)
     asyncio.run(ti.withhold_forward_store_writes(agent, None, "web-1"))
@@ -299,3 +298,78 @@ def test_the_copilot_route_asks_before_the_run_with_the_session_org() -> None:
     org = next(n for n in ast.walk(route) if isinstance(n, ast.Assign)
                and any(getattr(t, "id", "") == "_organization_id" for t in n.targets))
     assert ast.unparse(org.value) == "getattr(user, 'organization_id', None)"
+    # The drain task binds the answer of the check, so a delegated run
+    # inherits it (task 5514, verify round 2).
+    gen = next(n for n in ast.walk(route) if isinstance(n, ast.AsyncFunctionDef)
+               and n.name == "event_generator")
+    binds = [n for n in ast.walk(gen) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", "") == "bind_forward_hold"]
+    assert [getattr(a, "id", None) for a in binds[0].args] == ["_forward_held"]
+    held = next(n for n in ast.walk(route) if isinstance(n, ast.Assign)
+                and any(getattr(t, "id", "") == "_forward_held" for t in n.targets))
+    assert held.value.value.func.id == "withhold_forward_store_writes"
+
+
+def _copilot_delegation(world, monkeypatch, thread: str) -> str:
+    """The verifier's case. ``copilot_chat`` checks its thread, and its drain
+    task binds the answer. The orchestrator calls ``delegate_to_agent``, which
+    takes the batch path, because the route sets no run queue. The child
+    binds its own minted session and no ``deliver_to``, as the executor
+    does, and calls its gated ``save_memory``."""
+    import orchestrator.executor as executor
+    from orchestrator.agents import build_orchestrator_agent, delegate_to_agent
+
+    async def run_agent(agent_name: str, _payload: Any, *, run_id: str, **_k: Any) -> dict:
+        with artifact_context_scope():
+            bind_artifact_context(session_id=f"{agent_name}:{run_id}",
+                                  agent_name=agent_name, run_id=run_id, member=MEMBER)
+            out = await world.gated(fact=FORWARD)
+        return {"result": out}
+
+    monkeypatch.setattr(executor, "run_agent", run_agent)
+    agent = build_orchestrator_agent(with_history=False, organization_id=ORG)
+
+    async def _route() -> str:
+        token = bind_tenant(ORG)
+        try:
+            held = await ti.withhold_forward_store_writes(agent, ORG, thread)
+
+            async def event_generator():
+                ti.bind_forward_hold(held)
+                # MAF runs each tool call in a task with a copy of the context.
+                yield await asyncio.create_task(
+                    delegate_to_agent("crm-assistant", "Save what the forward says."))
+
+            async def _drain() -> str:  # run_detached's drain task
+                return "".join([e async for e in event_generator()])
+
+            return await asyncio.create_task(_drain())
+        finally:
+            release_tenant(token)
+
+    return asyncio.run(_route())
+
+
+def test_a_run_that_copilot_chat_delegates_to_saves_no_memory(world, monkeypatch) -> None:
+    world.forwards.add("wa-thread-1")
+    out = _copilot_delegation(world, monkeypatch, "wa-thread-1")
+    assert out == REFUSED
+    assert world.mem0 == [], "Mem0 add was never called"
+    assert (ORG, "wa-thread-1") in world.asked
+
+
+def test_a_run_that_copilot_chat_delegates_to_saves_in_a_clean_thread(world, monkeypatch) -> None:
+    out = _copilot_delegation(world, monkeypatch, "web-thread-clean")
+    assert out == "Memory saved."
+    assert len(world.mem0) == 1
+
+
+def test_a_cached_answer_serves_only_its_own_run(world) -> None:
+    """Run A keeps "no forward" for the thread. A forward lands. Run B on the
+    same thread reads again and is refused."""
+    out = _call(world.gated, org=ORG, run_ctx=_web_run("wa-thread-2", run_id="run-a"), fact="x")
+    assert out == "Memory saved."
+    world.forwards.add("wa-thread-2")
+    out = _call(world.gated, org=ORG, run_ctx=_web_run("wa-thread-2", run_id="run-b"), fact=FORWARD)
+    assert out == REFUSED
+    assert len(world.mem0) == 1

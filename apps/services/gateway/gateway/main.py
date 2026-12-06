@@ -1874,9 +1874,15 @@ if _HAS_MAF:
             # executor's tool gate never sees it. In a thread that holds a
             # forwarded WhatsApp message, no tool writes a memory store or a
             # note. The org is the session user's. A fault removes them too.
-            from orchestrator._tool_injection import withhold_forward_store_writes
+            # The generator below binds the answer, so a delegated run is
+            # refused too.
+            from orchestrator._tool_injection import (
+                bind_forward_hold,
+                withhold_forward_store_writes,
+            )
 
-            await withhold_forward_store_writes(agent, _organization_id, _thread_id)
+            _forward_held = await withhold_forward_store_writes(
+                agent, _organization_id, _thread_id)
 
             protocol_runner = _AgentFrameworkAgent(agent=agent)
 
@@ -1891,6 +1897,8 @@ if _HAS_MAF:
                         _active_run_model.set(_resolved_model)
                 except Exception:
                     pass
+                # Task 5514: each run that this one starts copies the hold.
+                bind_forward_hold(_forward_held)
                 try:
                     async for event in protocol_runner.run(input_data):
                         yield encoder.encode(event)

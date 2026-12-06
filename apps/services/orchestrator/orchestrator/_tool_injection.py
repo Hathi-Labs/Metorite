@@ -1446,36 +1446,52 @@ def _held_tool_name(tool: Any) -> str:
                or getattr(getattr(tool, "func", tool), "__name__", "") or "")
 
 
+#: True when the run on this frame started in a ``/copilot/chat`` thread that
+#: holds a forward (task 5514). :func:`bind_forward_hold` sets it inside the
+#: route's drain task. Each task that the run starts copies it, so a delegated
+#: run inherits it, though it binds a session of its own.
+_FORWARD_HOLD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "acb_run_forward_hold", default=False,
+)
+
+
+def bind_forward_hold(held: bool) -> None:
+    """Set :data:`_FORWARD_HOLD` for the run on this frame and each run that
+    it starts. Call it in the frame that runs the agent, not in the handler."""
+    _FORWARD_HOLD.set(bool(held))
+
+
 async def withhold_forward_store_writes(
     agent: Any, organization_id: str | None, thread_id: str | None,
-) -> frozenset[str]:
+) -> bool:
     """Remove each :data:`STORE_WRITES` tool from *agent* when its chat holds
-    a forwarded WhatsApp message (task 5514, WB-45). Returns the names removed.
+    a forwarded WhatsApp message (task 5514, WB-45). Returns True when the
+    chat holds one, or when the check fails.
 
     For a run that the executor does not bind, such as the ``/copilot/chat``
     route of ``gateway/main.py``. That route builds the orchestrator agent
     itself, so :func:`_gate_injected_tool` never wraps its tools. The caller
     gives the org of the session user and the thread of the run, never a
-    request field. The check is ``bot_run.forward_blocks_memory``. A fault
-    reads as a forward, so the tools go (fail closed). Fence:
-    ``tests/unit/test_forward_store_write_guard.py``.
+    request field. The caller gives the answer to :func:`bind_forward_hold`,
+    so a run that this agent delegates to is refused too. The check is
+    ``bot_run.forward_blocks_memory``. A fault reads as a forward (fail
+    closed). Fence: ``tests/unit/test_forward_store_write_guard.py``.
     """
     try:
         from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
 
-        held = await forward_blocks_memory(organization_id, thread_id)
+        held = bool(await forward_blocks_memory(organization_id, thread_id))
     except Exception:  # fail closed
         held = True
     if not held:
-        return frozenset()
+        return False
     opts = getattr(agent, "default_options", None)
     tools = opts.get("tools") if isinstance(opts, dict) else None
-    if not isinstance(tools, list):
-        return frozenset()
-    removed = frozenset(_held_tool_name(t) for t in tools) & STORE_WRITES
-    tools[:] = [t for t in tools if _held_tool_name(t) not in STORE_WRITES]
-    _log.info("permission.forward_store_writes_withheld", tools=sorted(removed))
-    return removed
+    if isinstance(tools, list):
+        removed = frozenset(_held_tool_name(t) for t in tools) & STORE_WRITES
+        tools[:] = [t for t in tools if _held_tool_name(t) not in STORE_WRITES]
+        _log.info("permission.forward_store_writes_withheld", tools=sorted(removed))
+    return True
 
 
 #: The "no forward" answers of :func:`_run_thread_holds_forward`, by run. The
@@ -1510,12 +1526,15 @@ async def _run_thread_holds_forward() -> bool:
     The one check is ``gateway...bot_run.forward_blocks_memory``, which the
     three automatic Mem0 paths ask too (task 4732). The org is the run's
     bound tenant (:func:`_run_org`). The chats come from
-    :func:`_run_forward_threads`. A "no forward" answer is kept for the run,
+    :func:`_run_forward_threads`. A run that :data:`_FORWARD_HOLD` marks is
+    True with no read. A "no forward" answer is kept for the run,
     so each store write does not read the database again. A True answer is
     not kept, because a fault reads True too, and the next call reads again.
     A fault reads True, so the gate fails closed. Fence:
     ``tests/unit/test_forward_store_write_guard.py``.
     """
+    if _FORWARD_HOLD.get():  # a run started from a /copilot/chat forward thread
+        return True
     try:
         from acb_skills.write_artifact import artifact_context
 
