@@ -207,9 +207,10 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # the business rules, the saved views and the digests (P-3f, task 3956),
     # the five of the records (P-3g, task 3957), the five of the Zoho
     # connection and the sync (P-3h, task 3958), and the five of the cutover,
-    # the settings and the record names (P-3i, task 3959).
-    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 = 66.
-    assert len(tools) == len(_M._TOOLS) == 66 + len(_T.CRM_TOOLS)
+    # the settings and the record names (P-3i, task 3959), and the five reads
+    # of the web forms (CRM-M10 S10a, task 4943).
+    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 = 71.
+    assert len(tools) == len(_M._TOOLS) == 71 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -267,6 +268,9 @@ def test_register_agent_tools_maps_names() -> None:
         # P-3i (task 3959): the cutover, the settings and the record names.
         "crm_cutover_preview", "crm_cutover_status", "crm_settings", "crm_record_counts",
         "crm_rename_records",
+        # CRM-M10 S10a (task 4943): the five reads of the web forms.
+        "crm_list_forms", "crm_form_targets", "crm_get_form", "crm_form_submissions",
+        "crm_form_embed",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -527,6 +531,12 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_record_counts": lambda: _M.crm_record_counts(),
     "crm_rename_records": lambda: said("rename deals to Projects", lambda: _M.crm_rename_records(
         "deals", "Projects")),
+    # CRM-M10 S10a (task 4943): the five reads of the web forms.
+    "crm_list_forms": lambda: _M.crm_list_forms(),
+    "crm_form_targets": lambda: _M.crm_form_targets(),
+    "crm_get_form": lambda: _M.crm_get_form(_ID),
+    "crm_form_submissions": lambda: _M.crm_form_submissions(_ID),
+    "crm_form_embed": lambda: _M.crm_form_embed(_ID),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),

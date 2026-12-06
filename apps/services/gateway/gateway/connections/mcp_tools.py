@@ -749,7 +749,9 @@ async def refresh(org: str, server: str, *, may_use: Callable[[str], bool],
         raise ServerNotFound(server)
     if not _may_use(may_use, server):
         raise RefreshRefused(LIVE_NO_GRANT)
-    meta = next((s for s in await mcp_registry.enabled_meta(org)
+    # LNK-4b part b: "fresh". The refresh calls the server, so a stale link
+    # row is no connected server here: RefreshRefused, as for no such server.
+    meta = next((s for s in await mcp_registry.enabled_meta(org, link_filter="fresh")
                  if s.name == server and s.enabled is True), None)
     if meta is None:
         raise RefreshRefused(LIVE_NO_SERVER)
@@ -862,7 +864,11 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
        reaches the caller."""
     if not _server_key(server) or not isinstance(tool, str) or not _TOOL_NAME.fullmatch(tool):
         raise ServerNotFound(server)
-    meta = next((s for s in await mcp_registry.enabled_meta(org)
+    # LNK-4b part b: "flag" (the flag only), not "fresh" (the flag and the
+    # 60 s health). The approval makes no call through the link, so an admin
+    # can approve a tool while the machine is off. The owner confirmed the
+    # "flag" choice on 5 Dec 2026 (task 5190).
+    meta = next((s for s in await mcp_registry.enabled_meta(org, link_filter="flag")
                  if s.name == server and s.enabled is True), None)
     if meta is None:
         raise ServerNotFound(server)
@@ -913,6 +919,7 @@ async def _approvals_or_none(org: str) -> dict[tuple[str, str], str] | None:
 
 async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
                         states: list[dict[str, Any]] | None = None,
+                        link_filter: mcp_registry.LinkFilter = "fresh",
                         ) -> tuple[list[dict[str, Any]], bool]:
     """The ``mcp`` rows of the catalog of *org* for ONE member, and ``stale``.
 
@@ -938,11 +945,15 @@ async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
 
     B1b-5: a caller that gives *states* gets one :func:`_server_states` item
     for each of the same servers, from the same two reads. So a server with
-    no list is named. It stays empty on a fault."""
+    no list is named. It stays empty on a fault.
+
+    LNK-4b part b: *link_filter* goes to ``enabled_meta``. The Studio catalog
+    takes ``"fresh"`` (the default). The catalog check of a skill takes
+    ``"flag"`` (``routes/studio/skills._catalog_ids``)."""
     if not callable(may_use):
         return [], False
     try:
-        servers = [s for s in await mcp_registry.enabled_meta(org)
+        servers = [s for s in await mcp_registry.enabled_meta(org, link_filter=link_filter)
                    if visible_server(may_use, s)]
         if not servers:
             return [], False
@@ -1718,15 +1729,22 @@ async def org_read_run(org: str, server: str, *, lister: Lister | None = None,
 
     Before any network step it refuses with :class:`LiveRefused`: a bad
     server key (:data:`LIVE_BAD_INPUT`), a server that is not a connected
-    server of *org* (:data:`LIVE_NO_SERVER`), an ``agent_scope`` with no
+    server of *org* with an HTTP transport, so never a ``link`` row
+    (:data:`LIVE_NO_SERVER`, rule c), an ``agent_scope`` with no
     ``*`` (:data:`LIVE_NO_SCOPE`), and a failed read of the approvals
     (:data:`LIVE_TOOL_CHANGED`). The slot of the run is freed when the block
     ends."""
     if not _server_key(server):
         raise LiveRefused(LIVE_BAD_INPUT)
-    meta = next((s for s in await mcp_registry.enabled_meta(org)
+    # LNK-4b part b: "fresh". The run calls the server through the link.
+    meta = next((s for s in await mcp_registry.enabled_meta(org, link_filter="fresh")
                  if s.name == server and s.enabled is True), None)
-    if meta is None:
+    if meta is None or meta.transport not in mcp_registry._HTTP_TRANSPORTS:
+        # Rule c (integrations_console.md §3.8.7, task 5195): a run with no
+        # member gets no ``link`` tool. Only an HTTP server passes, so a
+        # ``link`` row (and any other transport) is refused here, before any
+        # network step. The profiler's ``_server_of`` checks it too, and this
+        # check holds for each new caller.
         raise LiveRefused(LIVE_NO_SERVER)
     if not _scope_open(meta):
         raise LiveRefused(LIVE_NO_SCOPE)

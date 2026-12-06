@@ -21,15 +21,16 @@ seeds unique rows and cleans up in ``finally``.
 """
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit._projects_clone import clone_url, module_clone
+from tests.unit._tenant_ladder import tenant_engine_scope
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "")
+_URL = clone_url("org_purge")
+_org_purge_clone = module_clone("org_purge")
 
 pytestmark = pytest.mark.skipif(
     not _URL,
@@ -43,8 +44,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def eng():
     engine = create_engine(_URL, future=True)
-    with engine.begin() as conn:
-        apply_ladder(conn)
     yield engine
     engine.dispose()
 
@@ -232,6 +231,43 @@ class TestThePurge:
                 conn.execute(text(
                     "DELETE FROM crm_form_submissions WHERE organization_id = CAST(:o AS uuid)"),
                     {"o": b_org})
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
+    async def test_an_org_holding_suppressions_purges_whole(self, eng):
+        """CRM-FORMS S13a (task 5348, migration 633). The suppression list and
+        the opt-out links of an org go with the org by the cascade, and the
+        neighbour keeps its rows. Only the org purge removes such a row."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        tables = ("mail_suppressions", "mail_optout_links")
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+
+        def counts(conn, org: str) -> dict[str, int]:
+            return {t: conn.execute(text(
+                f"SELECT count(*) FROM {t} WHERE organization_id = CAST(:o AS uuid)"),
+                {"o": org}).scalar_one() for t in tables}
+
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            for org in (v_org, b_org):
+                conn.execute(text(
+                    "INSERT INTO mail_suppressions (organization_id, address_hash, source) "
+                    "VALUES (CAST(:o AS uuid), repeat('a', 64), 'unsubscribe')"), {"o": org})
+                conn.execute(text(
+                    "INSERT INTO mail_optout_links (organization_id, u_hash, address_hash) "
+                    "VALUES (CAST(:o AS uuid), repeat('b', 64), repeat('a', 64))"), {"o": org})
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                assert counts(conn, v_org) == dict.fromkeys(tables, 0)
+                assert counts(conn, b_org) == dict.fromkeys(tables, 1)
+        finally:
+            with eng.begin() as conn:
                 _cleanup(conn, slug=victim, org=v_org)
                 _cleanup(conn, slug=bystander, org=b_org)
 

@@ -5,6 +5,10 @@
  * as a Table, and as a Board when the object has a select field to group by. The rows are
  * SAMPLE rows from a door that refuses every write, because an object has rows only after a
  * publish. The phone-width toggle sets the frame to 390 px.
+ *
+ * ONE-2 (task 5274): with `NEXT_PUBLIC_STUDIO_IDE_APP=1` at build time, the tab draws the real app
+ * frame of the draft instead (`AppPreview.tsx`). Off, the tab draws as before. The props stay the
+ * same for both, so `page.tsx` needs no change.
  */
 import { useMemo, useState } from "react";
 
@@ -19,16 +23,21 @@ import { computedKeys } from "@/lib/studio/inlineEdit";
 import { noBoardReason, objectBoardBlock, tableFields } from "@/lib/studio/packagePreview";
 import { SAMPLE_LABEL, makeDraftDoor } from "@/lib/studio/sampleRows";
 
+import AppPreview from "./AppPreview";
+
 const PANEL = "rounded-xl border border-border bg-card p-3";
 const PHONE_WIDTH = 390;
+/** ONE-2: the app frame of the draft in the middle pane, dark until the owner approves (D145, D218). */
+const IDE_APP = process.env.NEXT_PUBLIC_STUDIO_IDE_APP === "1";
 
 export interface PreviewTabProps {
   manifest: unknown;
   /** The draft hash. A new hash is a new door, so the sample rows read again. */
   hash: string;
   pkg: string;
-  object: string | null;
-  onObject: (name: string) => void;
+  /** The object of the Table and Board preview. The app frame (ONE-2) does not read it. */
+  object?: string | null;
+  onObject?: (name: string) => void;
 }
 
 function Drawn({ o }: { o: DraftObject }) {
@@ -60,7 +69,13 @@ function Drawn({ o }: { o: DraftObject }) {
   );
 }
 
-export default function PreviewTab({ manifest, hash, pkg, object, onObject }: PreviewTabProps) {
+export default function PreviewTab(props: PreviewTabProps) {
+  if (IDE_APP) return <AppPreview manifest={props.manifest} hash={props.hash} pkg={props.pkg} />;
+  return <ObjectPreview {...props} />;
+}
+
+/** The Table and Board of each object (G3a). The tab as it was before ONE-2. */
+function ObjectPreview({ manifest, hash, pkg, object = null, onObject = () => {} }: PreviewTabProps) {
   const objects = useMemo(() => draftObjects(manifest), [manifest]);
   const [phone, setPhone] = useState(false);
   const door = useMemo(

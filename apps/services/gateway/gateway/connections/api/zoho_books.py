@@ -89,7 +89,10 @@ _SEARCH_WORD = r"[A-Za-z0-9_\-]{2,64}"
 ZOHO_BOOKS = Template(
     id="zoho_books",
     label="Zoho Books",
-    summary="The invoices and the contacts of the company in Zoho Books: amounts, dates, status and customers.",
+    summary=(
+        "The invoices, the contacts and the inventory (stock levels of items and"
+        " locations) of the company in Zoho Books: amounts, dates, status, customers and stock."
+    ),
     hosts=tuple((region, f"https://{dc.api_host}") for region, dc in ZOHO_DATA_CENTRES.items()),
     sign_in=SignIn(kind="oauth_code", header="Authorization", scheme="Zoho-oauthtoken",
                    client="zoho"),
@@ -141,7 +144,7 @@ ZOHO_BOOKS = Template(
             path="/books/v3/items",
             cls="A",
             title=(
-                "List the items with their stock on hand and available stock,"
+                "List the inventory items with their stock levels: stock on hand and available stock,"
                 " one page at a time. Filter by one search word of the name or"
                 " the description, and sort by name, rate or tax_name."
             ),
@@ -159,7 +162,7 @@ ZOHO_BOOKS = Template(
             method="GET",
             path="/books/v3/items/{item_id}",
             cls="A",
-            title="Read one item, with its stock on hand and available stock at each location.",
+            title="Read one inventory item, with its stock levels at each location.",
             path_shapes=(("item_id", _NUMBER_ID),),
         ),
         Operation(
@@ -167,7 +170,7 @@ ZOHO_BOOKS = Template(
             method="GET",
             path="/books/v3/locations",
             cls="A",
-            title="List the locations (warehouses) of the organization.",
+            title="List the inventory locations (warehouses) of the organization.",
         ),
     ),
     # Third-party guides give 100 calls a minute for each organization

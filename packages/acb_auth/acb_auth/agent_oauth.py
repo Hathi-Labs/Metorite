@@ -935,6 +935,24 @@ def box_text_refused(value: str) -> bool:
     return any(unicodedata.category(c) in BOX_TEXT_REFUSED_CATEGORIES for c in value)
 
 
+def clean_agent_name(value: str | None, cap: int) -> str | None:
+    """The one clean of a name that an agent or a box sends (SW-7b, SW-104).
+
+    It drops each NUL, each control and each format character. It keeps one
+    space for each run of white space, trims both ends, and keeps at most
+    *cap* characters. ``None`` when nothing is left. The gateway
+    (``agent_runs._clean_name``) and the edge (``tools.box_connection_name``,
+    BOX-ON-2) both call it, so the two cannot differ. Display data only.
+    Fences: ``test_agent_label_fence.py`` and ``test_whoami_box_name.py``.
+    """
+    if value is None:
+        return None
+    kept = "".join(
+        " " if ch.isspace() else ch for ch in value.replace("\x00", "")
+        if ch.isspace() or not unicodedata.category(ch).startswith("C"))
+    return " ".join(kept.split())[:cap].strip() or None
+
+
 #: The keys that MCAP-1 adds to the body and to the read.
 BOX_CAPACITY_KEYS: tuple[str, ...] = (
     "mem_total_mb", "mem_free_min_15m_mb", "cpu_count", "cpu_pct", "cpu_pct_peak_15m",

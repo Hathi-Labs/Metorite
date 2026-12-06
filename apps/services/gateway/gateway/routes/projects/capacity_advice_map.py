@@ -14,15 +14,24 @@ Rules, and why:
 
 * **No new read of runs.** :func:`attach_capacity_advice` reads only
   ``answer["runs"][*].waiting_ref`` and ``answer["viewer"]``. The ONE ``seen``
-  text of the map already decided those runs. The only statement is the
-  project name, through ``core.load_visible_project``, and only for an admin.
+  text of the map already decided those runs. Each other read goes through
+  its one seam, and only for an admin: the project name
+  (``core.load_visible_project``), the machines and the ready count.
 * **D12.** ``_wait_ref_out`` shows a member address only to that member and
   to an admin. So only an admin gets the person waits. Any other viewer gets
   ``advice: null``, because a count by a hidden name would leak it.
-* **Rule 3 only.** The map has no machine record, no ready count, no
-  constraint and no first review here. Those sources are ``None``, so only
-  ``route_approvals`` can fire. Rules 1, 2, 4 and 5 wait for AMR-15, SW-77b
-  and SF-10.
+* **The machines (MCAP-4b, task 5290).** While ``AGENT_BOX_HEALTH_ORGS``
+  holds the org, the rows of ``box_health.list_agent_machines``: the one read
+  of the machine record, with its tenancy and its SW-77b rule of who sees
+  which box. Flag off, the source is ``None``, so rules 2 and 4 cannot fire
+  and the advice is as before.
+* **The ready count (MCAP-4b).** ``plan_analysis.project_ready_count``: the
+  ready slices of the visible epics of the project, less the tasks with an
+  open run (SF-12). It is read only when a machine is idle or blocked by
+  quota (``capacity_advice.ready_count_matters``), because no other rule
+  reads it.
+* **Rules 2, 3 and 4.** Rules 1 and 5 wait for AMR-15 and SF-10, so their
+  sources stay ``None``.
 * **The server decides the tone** (:data:`ADVICE_WARN_KINDS`). The client
   never works out a tone.
 * **R5.** The org comes from the session of the caller, never from the
@@ -38,8 +47,11 @@ from typing import Any
 from acb_common.capacity_advice import (
     CapacityAdvice,
     CapacityScope,
+    Machine,
     PersonWaits,
     advise_capacity,
+    machine_of,
+    ready_count_matters,
 )
 from fastapi import HTTPException
 from gateway.routes.projects.core import (
@@ -98,16 +110,35 @@ def advice_out(advice: CapacityAdvice | None) -> dict[str, Any] | None:
     }
 
 
-async def _project_name(user: Any, project_id: str) -> str | None:
-    """The name of the project, through the one visibility seam. None when the
-    caller cannot see it (the map read answered 404 before, so it is rare)."""
+async def _project_facts(
+    user: Any, project_id: str, with_ready: bool,
+) -> tuple[str, int | None] | None:
+    """The name of the project and, when *with_ready*, its ready count, in one
+    tenant session, through the one visibility seam. None when the caller
+    cannot see the project (the map read answered 404 before, so it is rare)."""
+    from gateway.routes.projects.plan_analysis import project_ready_count
+
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         try:
             row = await load_visible_project(db, vis, project_id)
         except HTTPException:
             return None
-    return str(getattr(row, "name", "") or "")
+        ready = await project_ready_count(db, vis, project_id) if with_ready else None
+    return str(getattr(row, "name", "") or ""), ready
+
+
+async def _visible_machines(user: Any) -> tuple[Machine, ...] | None:
+    """MCAP-4b. The machines that the caller may see, or None while
+    ``AGENT_BOX_HEALTH_ORGS`` does not hold the org. The one read of the
+    machine record (``box_health.list_agent_machines``) decides the rows."""
+    from acb_auth import agent_oauth
+    from gateway.routes import box_health
+
+    if not agent_oauth.box_health_allowed(getattr(user, "organization_id", None)):
+        return None
+    answer = await box_health.list_agent_machines(user=user)
+    return tuple(machine_of(m) for m in answer.get("machines") or ())
 
 
 async def attach_capacity_advice(
@@ -117,17 +148,22 @@ async def attach_capacity_advice(
 
     With no *project_id*, the answer gets no key. A viewer that is not an
     admin gets ``advice: null`` (D12). An admin gets the first rule of the
-    advisor that fires, or null. Only the person waits are a source here."""
+    advisor that fires, or null. The sources are the person waits, the
+    machines and the ready count (MCAP-4b)."""
     if project_id is None:
         return answer
     advice: dict[str, Any] | None = None
     if answer.get("viewer") == ADVICE_VIEWER:
         waits = person_waits_of(answer.get("runs"))
-        # With no wait, no source holds data, so no rule can fire: no read.
-        if waits:
-            name = await _project_name(user, project_id)
-            if name is not None:
+        machines = await _visible_machines(user)
+        with_ready = machines is not None and ready_count_matters(machines)
+        # With no wait and no use for a ready count, no rule can fire: no read.
+        if waits or with_ready:
+            facts = await _project_facts(user, project_id, with_ready)
+            if facts is not None:
+                name, ready = facts
                 advice = advice_out(advise_capacity(CapacityScope(
-                    project_id=project_id, project_name=name, person_waits=waits)))
+                    project_id=project_id, project_name=name, person_waits=waits,
+                    machines=machines, ready_count=ready)))
     answer["advice"] = advice
     return answer
