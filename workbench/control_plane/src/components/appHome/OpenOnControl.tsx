@@ -3,8 +3,8 @@
 /**
  * "Open on" for one app (AH-1, `navigation_shell.md` §4.6.5).
  *
- * The member chooses where the sidebar opens this app: on its Home, or where
- * they left off. The default is Home. The control sits in the header of the
+ * The member chooses where the sidebar opens this app: on its dashboard (the
+ * Home), or where they left off. The default is the dashboard. The control sits in the header of the
  * Home, beside the main job, because the member meets the choice there.
  *
  * It is a controlled field. The page reads the choice with `openOnOf` and
@@ -14,8 +14,12 @@
 import { SelectButton } from "@/components/ui/SelectButton";
 import type { OpenOnChoice } from "@/lib/nav";
 
+import { HOME_NAV_LABEL } from "./model";
+
 export const OPEN_ON_LABELS: Readonly<Record<OpenOnChoice, string>> = Object.freeze({
-  home: "Home",
+  // AH-6: the member reads "Dashboard", the name of the first entry of the
+  // app's side navigation. The stored value stays `home`.
+  home: HOME_NAV_LABEL,
   last: "Where I left off",
 });
 
@@ -37,7 +41,7 @@ export function OpenOnControl({
   disabled?: boolean;
 }) {
   // The house dropdown (`SelectButton`), never a native select: its list is
-  // portalled and takes the tokens. "Home" is the default, so its arrow says so.
+  // portalled and takes the tokens. "Dashboard" is the default, so its arrow says so.
   return (
     <div data-open-on="">
       <SelectButton

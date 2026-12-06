@@ -267,6 +267,39 @@ export function asksLine(
   return TO_TASK_PEOPLE;
 }
 
+/**
+ * Task 5284. The line of a question that names nobody, on the Everyone tab.
+ * The row then offers "Send to me". After the send, the row says "To you".
+ */
+export const NO_ONE_NAMED = "No one named";
+export const SEND_TO_ME = "Send to me";
+export const SENT_TO_ME = "To you";
+export const SEND_TO_ME_FAILED = "Could not send the question to you.";
+
+/**
+ * Task 5284. True when the Everyone tab offers "Send to me" on the row: an
+ * open question (not a typed archive request) that names nobody. The server
+ * decides again, with its own refusals, so this only hides the button where it
+ * cannot apply.
+ */
+export function sendToMeShown(
+  scope: QuestionScope,
+  r: Pick<QuestionRow, "why" | "addressee"> & { question: Pick<QuestionBody, "kind"> },
+): boolean {
+  return (
+    scope === "everyone" &&
+    r.question.kind === "question" &&
+    !r.addressee &&
+    r.why !== "asked_you"
+  );
+}
+
+/** Task 5284. The one-line text of a refused send: the server's words, or ours. */
+export function sendToMeFailure(message: string | null | undefined): string {
+  const why = message?.trim() ?? "";
+  return why || SEND_TO_ME_FAILED;
+}
+
 /** "Showing the oldest 200", or "the newest 200" under the other sort. */
 export function cappedLine(
   page: Pick<QuestionsPage, "capped" | "rows">,

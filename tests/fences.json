@@ -466,6 +466,7 @@
       "tests/unit/test_mcp_edge_attachment_r8.py",
       "tests/unit/test_mcp_edge_comment_edit_r8.py",
       "tests/unit/test_mcp_edge_reserve_r8.py",
+      "tests/unit/test_mcp_url_sealed_r8.py",
       "tests/unit/test_member_action_r8.py",
       "tests/unit/test_member_action_seams_1c_r8.py",
       "tests/unit/test_member_habits_r8.py",

@@ -312,6 +312,24 @@ def test_a_null_name_names_the_member_only(box: Box) -> None:
         run = box.run(tok + "\n", "--url", server.url)
     assert run.returncode == 0, run.stdout + run.stderr
     assert _last(run.stdout) == f"box-connect: Connected as {_MEMBER}. {_TAIL}"
+    # BOX-ON-3 item 1: a box name is never empty, so a null name was hidden.
+    assert run.stdout.rstrip("\n").split("\n")[-2] == _WHY
+
+
+#: BOX-ON-3 item 1. The line before the last when the name is hidden.
+_WHY = ("box-connect: the box name is not shown here or on the Agents map, because it"
+        " can hold a box token: mbt_ and 8 more characters, or a run of 24 or more"
+        " letters, digits, dashes and underscores. To show a name, make the next token"
+        " with a space or a dot in that run.")
+
+
+@pytestmark_posix
+def test_a_shown_name_gets_no_why_line(box: Box) -> None:
+    tok = _token()
+    with _Server(tok, {"untrusted_text": "VJ laptop"}) as server:
+        run = box.run(tok + "\n", "--url", server.url)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _WHY not in run.stdout
 
 
 @pytestmark_posix
@@ -549,3 +567,59 @@ def test_the_script_shows_a_plain_name(box: Box, name: str) -> None:
         run = box.run(tok + "\n", "--url", server.url)
     assert run.returncode == 0, run.stdout + run.stderr
     assert _last(run.stdout) == f"box-connect: Connected as {_MEMBER} on {name}. {_TAIL}"
+
+
+# ── BOX-ON-3 items 3 and 6: Python 3.6, and one rule on two machines ────────
+
+def _program() -> str:
+    return subprocess.run(
+        ["bash", "-c", '. "$1"; printf %s "$BOX_WHOAMI_PY"', "x", str(_HELPER)],
+        capture_output=True, text=True, encoding="utf-8", timeout=30, check=True).stdout
+
+
+def test_the_proof_takes_no_keyword_of_python_3_7() -> None:
+    """Item 3. ``capture_output`` and ``text`` of ``subprocess.run`` are new in
+    Python 3.7. On a box with 3.6, they raised a TypeError and a traceback."""
+    import ast
+    tree = ast.parse(_program(), feature_version=(3, 6))
+    words = {kw.arg for node in ast.walk(tree) if isinstance(node, ast.Call)
+             for kw in node.keywords}
+    assert not words & {"capture_output", "text"}, words
+
+
+#: Item 6. One list of names for the two copies of the rule: the server
+#: (``agent_oauth.box_name_shown``) and the proof on the box
+#: (``BOX_WHOAMI_PY``). Each kind of case is here: a plain name, a cut, a
+#: token, its start, a body, each separator, white space and marks.
+def _drift_names() -> list[str]:
+    tok = _token()
+    names = [*_PLAIN_NAMES, "x" * 70, "  two   spaces  ", "tab\tand\nnewline",
+             "caf\u00e9-box", "e\u0301-box", "\u200bzero-width\u200b box",
+             "metorite-home-builder-lane-2", "gke-prod-default-pool-1a2b3c4d-xyz9",
+             f"{tok[:7]} {tok[7:11]} box", "a" * 23, "a" * 24,
+             "x" * 20 + tok[:20] + "\u034f" + tok[20:],
+             # Only the probe joins these: each run is 23 or fewer, and no
+             # ASCII "mbt_" and 8 characters stand together.
+             "box " + tok[:7] + "\u034f" + tok[7:30] + "\u034f" + tok[30:],
+             "box " + tok[:7] + "\u3164" + tok[7:30] + "\u3164" + tok[30:],
+             "box \uff4d\uff42\uff54\uff3f" + tok[4:14]]
+    names += [make() for make in _TOKEN_NAMES.values()]
+    names += [make(tok) for make in _BODY_NAMES.values()]
+    return names
+
+
+@pytestmark_posix
+def test_the_server_and_the_proof_show_the_same_name(box: Box) -> None:
+    """Item 6. The name rule lives in ``agent_oauth`` and in ``BOX_WHOAMI_PY``,
+    on two machines. The proof gets the raw name here, so a change to one
+    copy and not to the other fails this test."""
+    tok = _token()
+    with _Server(tok, None) as server:
+        assert box.run(tok + "\n", "--url", server.url).returncode == 0
+        for name in _drift_names():
+            server.name = {"untrusted_text": name}
+            run = _proof(server, box)
+            assert run.returncode == 0, run.stderr.decode("utf-8", "replace")
+            shown = run.stdout.decode("utf-8").rstrip("\n").split("\t")[2]
+            want = agent_oauth.box_name_shown(name, tools.AGENT_PLACE_MAX) or ""
+            assert shown == want, repr(name)
