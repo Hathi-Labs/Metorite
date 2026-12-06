@@ -3228,10 +3228,9 @@ preview).**
    draft too. The panel shows a warning line before Approve. The confirm
    words say that the chat does not read that version. After the approve,
    the message says only "Approved.".
-4. **"Read it again" asks first when a draft waits.** The panel opens
-   `ConfirmDialog` with the name of the system, for example "Read Tally
-   again?". The words say that a new draft replaces draft N. The accepts
-   and rejects on draft N do not carry over. The items from an admin do not
+4. **A confirm step before "Read it again".** With a draft, the panel
+   opens `ConfirmDialog`. Its title names the system. The words say that a new draft replaces the old draft. The
+   accepts and rejects on the old draft do not carry over. The items from an admin do not
    carry over either. With no draft, the press starts the read at once. The confirm
    step of Approve shows the icon `Check`, not the trash icon of a delete.
 
