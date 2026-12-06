@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PackageDraft } from "./packageDraft";
 import {
-  RESTORE_CHANGED, RESTORE_CODE_OFF, RESTORE_DROPS_LIVE, appendPage, applyRestored, isLatest, listIsStale, listRevisions, parsePage, restoreCopy, restoreRevision,
+  EMPTY_FILES_SHA, RESTORE_CHANGED, filesBasedOnFor, RESTORE_CODE_OFF, RESTORE_DROPS_LIVE, appendPage, applyRestored, isLatest, listIsStale, listRevisions, parsePage, restoreCopy, restoreRevision,
   revisionLine, whoLine,
 } from "./revisions";
 
@@ -70,6 +70,29 @@ describe("the restore", () => {
     const r = await restoreRevision(ID, 1, "cur", prev, f.impl);
     expect(f.calls).toEqual([{ url: `/api/studio/packages/${ID}/revisions/1/revert?based_on=cur`, method: "POST" }]);
     expect(r).toMatchObject({ kind: "restored", draft: { manifest: { a: 0 }, manifestHash: "new" } });
+  });
+  it("sends files_based_on with a real files hash, encoded", async () => {
+    const f = fakeFetch([saved]);
+    await restoreRevision(ID, 1, "cur", prev, f.impl, "ab+/=");
+    expect(f.calls[0].url).toBe(`/api/studio/packages/${ID}/revisions/1/revert?based_on=cur&files_based_on=ab%2B%2F%3D`);
+  });
+  it("sends EMPTY_FILES_SHA for a draft read with no files", async () => {
+    expect(EMPTY_FILES_SHA).toBe("44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a");
+    expect(filesBasedOnFor({ sha: null })).toBe(EMPTY_FILES_SHA);
+    expect(filesBasedOnFor({ sha: "abc" })).toBe("abc");
+    const f = fakeFetch([saved]);
+    await restoreRevision(ID, 1, "cur", prev, f.impl, filesBasedOnFor({ sha: null }));
+    expect(f.calls[0].url).toBe(`/api/studio/packages/${ID}/revisions/1/revert?based_on=cur&files_based_on=${EMPTY_FILES_SHA}`);
+  });
+  it("omits files_based_on when no files read is known", async () => {
+    expect(filesBasedOnFor(null)).toBeNull();
+    const f = fakeFetch([saved]);
+    await restoreRevision(ID, 1, "cur", prev, f.impl, filesBasedOnFor(null));
+    expect(f.calls[0].url).toBe(`/api/studio/packages/${ID}/revisions/1/revert?based_on=cur`);
+  });
+  it("a files_based_on mismatch (409 draft_changed) says the draft changed", async () => {
+    const r = await restoreRevision(ID, 1, "cur", prev, fakeFetch([{ status: 409, body: { detail: { code: "draft_changed" } } }]).impl, "old");
+    expect(r).toEqual({ kind: "changed", message: RESTORE_CHANGED });
   });
   it("sends nothing with no hash", async () => {
     const f = fakeFetch([]);

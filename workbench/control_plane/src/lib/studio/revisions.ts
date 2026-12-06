@@ -89,14 +89,29 @@ export function dropProblems(body: unknown): string[] {
   return list.filter(isObject).map((p) => text(p.message)).filter((m): m is string => m !== null).slice(0, 5);
 }
 
-/** Restore revision `seq` on top of the draft with the hash `basedOn`. */
+/** The files hash of a draft with no files: sha256 of "{}". Same as `packages_store.EMPTY_FILES_SHA` in the gateway. */
+export const EMPTY_FILES_SHA = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+
+/**
+ * The `files_based_on` of a restore, from the last files read of the page. A read with a hash gives the
+ * hash. A read of a draft with no files (`sha` null) gives EMPTY_FILES_SHA. No read, or a failed first
+ * read (`loaded` null), gives null: the guard is opt-in, so the restore then omits it.
+ */
+export function filesBasedOnFor(loaded: { sha: string | null } | null): string | null {
+  if (!loaded) return null;
+  return loaded.sha ?? EMPTY_FILES_SHA;
+}
+
+/** Restore revision `seq` on top of the draft with the hash `basedOn`. `filesBasedOn` null sends no files guard. */
 export async function restoreRevision(
   pkg: string, seq: number, basedOn: string | null, prev: PackageDraft, fetchImpl: typeof fetch = fetch,
+  filesBasedOn: string | null = null,
 ): Promise<RestoreResult> {
   if (!basedOn) return { kind: "refused", message: RESTORE_NEEDS_HASH, problems: [] };
   let res: Response;
   try {
-    res = await fetchImpl(`/api/studio/packages/${pkg}/revisions/${seq}/revert?based_on=${encodeURIComponent(basedOn)}`, { method: "POST" });
+    const guard = filesBasedOn ? `&files_based_on=${encodeURIComponent(filesBasedOn)}` : "";
+    res = await fetchImpl(`/api/studio/packages/${pkg}/revisions/${seq}/revert?based_on=${encodeURIComponent(basedOn)}${guard}`, { method: "POST" });
   } catch {
     return { kind: "refused", message: RESTORE_FAILED, problems: [] };
   }
