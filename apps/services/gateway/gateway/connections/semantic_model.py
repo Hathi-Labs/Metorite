@@ -180,14 +180,14 @@ _SHAPE_SQL = (
 #: takes no lock. ``_ROW_SQL`` takes ``FOR UPDATE`` for a write, so the read
 #: does not use it.
 _MODEL_ROW_SQL = (
-    f"SELECT version, state, made_by, shape_hash, body FROM {TABLE} "
+    f"SELECT version, state, made_by, shape_hash, body, untrusted_origin FROM {TABLE} "
     f"WHERE organization_id = {_BOUND_ORG} AND connection_id = CAST(:cid AS uuid) "
     "AND version = :version"
 )
 
 #: SEM-13e-2: the highest version of a connection, in any state, with its body.
 _TOP_ROW_SQL = (
-    f"SELECT version, state, made_by, shape_hash, body FROM {TABLE} "
+    f"SELECT version, state, made_by, shape_hash, body, untrusted_origin FROM {TABLE} "
     f"WHERE organization_id = {_BOUND_ORG} AND connection_id = CAST(:cid AS uuid) "
     "ORDER BY version DESC LIMIT 1"
 )
@@ -242,6 +242,8 @@ class ModelRow:
     made_by: str
     shape_hash: str
     body: dict[str, Any]
+    #: SEM-16a: the panel warns before the approve of an untrusted draft.
+    untrusted_origin: bool = False
 
 
 def connection_model_allowed(organization_id: str | None) -> bool:
@@ -413,8 +415,9 @@ async def approve(db: Any, connection_id: Any, version: Any, role: Any) -> None:
     In one savepoint it archives the approved row of the connection, then
     approves the draft, in that order. So the partial unique index never
     trips, and no reader sees two approved rows. It refuses a version that
-    is not a draft, and a body that ``shape_only`` refuses. Raises
-    :class:`ModelRefused`."""
+    is not a draft, and a body that ``shape_only`` refuses. SEM-16a: under
+    the lock, it refuses a draft that is not the highest version of the
+    connection with ``stale``. Raises :class:`ModelRefused`."""
     await _on(db)
     number = _version(version)
     if not isinstance(role, str) or not _ROLE.fullmatch(role):
@@ -425,6 +428,11 @@ async def approve(db: Any, connection_id: Any, version: Any, role: Any) -> None:
         raise ModelRefused("version")
     if row.state != STATE_DRAFT:
         raise ModelRefused("not_draft")
+    # SEM-16a: only the highest version can be approved. A lower draft is
+    # older than the newest read of the source, so it refuses with ``stale``.
+    top = int((await db.execute(text(_NEXT_SQL), {"cid": cid})).scalar() or 1) - 1
+    if number != top:
+        raise ModelRefused("stale")
     _shape(row.body)
     args = {"cid": cid, "version": number, "role": role}
     async with db.begin_nested():
@@ -500,4 +508,5 @@ async def read_model_row(db: Any, connection_id: Any,
     if row is None:
         return None
     return ModelRow(version=int(row.version), state=str(row.state), made_by=str(row.made_by),
-                    shape_hash=str(row.shape_hash), body=dict(row.body))
+                    shape_hash=str(row.shape_hash), body=dict(row.body),
+                    untrusted_origin=bool(row.untrusted_origin))

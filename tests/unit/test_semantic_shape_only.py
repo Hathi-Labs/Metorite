@@ -940,8 +940,10 @@ def test_read_model_row_takes_no_lock_and_any_state() -> None:
         assert "body" in sql and "shape_hash" in sql
     assert "version = :version" in sm._MODEL_ROW_SQL
     assert "ORDER BY version DESC LIMIT 1" in sm._TOP_ROW_SQL
+    # SEM-16a: the panel reads the origin of a draft, to warn before approve.
     assert set(sm.ModelRow.__dataclass_fields__) == {
-        "version", "state", "made_by", "shape_hash", "body"}
+        "version", "state", "made_by", "shape_hash", "body", "untrusted_origin"}
+    assert "untrusted_origin" in sm._MODEL_ROW_SQL and "untrusted_origin" in sm._TOP_ROW_SQL
 
 
 async def test_a_body_that_is_not_shape_only_is_refused_before_any_table_sql(

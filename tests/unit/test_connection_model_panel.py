@@ -93,7 +93,60 @@ class Rows:
         if r is None:
             return None
         return sm.ModelRow(version=n, state=r["state"], made_by="code", shape_hash="ab" * 8,
-                           body=copy.deepcopy(r["body"]))
+                           body=copy.deepcopy(r["body"]),
+                           untrusted_origin=bool(r.get("untrusted", False)))
+
+    # ── The fake writer: the same refusals as ``semantic_model`` ──
+
+    async def read_model_row(self, db: Any, cid: Any, version: Any = None) -> Any:
+        assert cid == CID
+        return self.top() if version is None else self.model_row(version)
+
+    async def read_approved(self, db: Any, cid: Any) -> Any:
+        n = next((k for k, r in self.rows.items() if r["state"] == sm.STATE_APPROVED), None)
+        if n is None:
+            return None
+        return sm.ApprovedModel(connection_id=CID, version=n, body=self.rows[n]["body"],
+                                shape_hash="ab" * 8, made_by="code", approved_role="executive",
+                                approved_at=None, untrusted_origin=False)
+
+    def _draft(self, version: Any) -> dict[str, Any]:
+        r = self.rows.get(version)
+        if r is None:
+            raise sm.ModelRefused("version")
+        if r["state"] != sm.STATE_DRAFT:
+            raise sm.ModelRefused("not_draft")
+        return r
+
+    async def accept_part(self, db: Any, cid: Any, version: Any, section: Any, key: Any,
+                          change: Any, *, expected: Any = sm._ANY) -> dict[str, Any]:
+        r = self._draft(version)
+        body = copy.deepcopy(r["body"])
+        parts = dict(body.get(section) or {})
+        if expected is not sm._ANY and list(parts.get(key) or []) != list(expected or []):
+            raise sm.ModelRefused("stale")
+        if change is None:
+            parts.pop(key, None)
+        else:
+            parts[key] = change
+        body[section] = parts
+        found = shape_only(body)
+        if found is not None:
+            raise sm.ModelRefused(f"shape:{found}")
+        r["body"] = body
+        self.writes.append((section, key))
+        return body
+
+    async def approve(self, db: Any, cid: Any, version: Any, role: Any) -> None:
+        r = self._draft(version)
+        if version != max(self.rows):
+            raise sm.ModelRefused("stale")
+        for other in self.rows.values():
+            if other["state"] == sm.STATE_APPROVED:
+                other["state"] = sm.STATE_ARCHIVED
+        r["state"] = sm.STATE_APPROVED
+        self.roles.append(role)
+        self.writes.append(("approve",))
 
 
 @pytest.fixture
@@ -122,57 +175,8 @@ def world(monkeypatch) -> Rows:
 
     monkeypatch.setattr(integrations, "tenant_session", session)
 
-    async def read_model_row(db: Any, cid: Any, version: Any = None) -> Any:
-        assert cid == CID
-        return rows.top() if version is None else rows.model_row(version)
-
-    async def read_approved(db: Any, cid: Any) -> Any:
-        n = next((k for k, r in rows.rows.items() if r["state"] == sm.STATE_APPROVED), None)
-        if n is None:
-            return None
-        return sm.ApprovedModel(connection_id=CID, version=n, body=rows.rows[n]["body"],
-                                shape_hash="ab" * 8, made_by="code", approved_role="executive",
-                                approved_at=None, untrusted_origin=False)
-
-    async def accept_part(db: Any, cid: Any, version: Any, section: Any, key: Any, change: Any,
-                          *, expected: Any = sm._ANY) -> dict[str, Any]:
-        r = rows.rows.get(version)
-        if r is None:
-            raise sm.ModelRefused("version")
-        if r["state"] != sm.STATE_DRAFT:
-            raise sm.ModelRefused("not_draft")
-        body = copy.deepcopy(r["body"])
-        parts = dict(body.get(section) or {})
-        if expected is not sm._ANY and list(parts.get(key) or []) != list(expected or []):
-            raise sm.ModelRefused("stale")
-        if change is None:
-            parts.pop(key, None)
-        else:
-            parts[key] = change
-        body[section] = parts
-        found = shape_only(body)
-        if found is not None:
-            raise sm.ModelRefused(f"shape:{found}")
-        r["body"] = body
-        rows.writes.append((section, key))
-        return body
-
-    async def approve(db: Any, cid: Any, version: Any, role: Any) -> None:
-        r = rows.rows.get(version)
-        if r is None:
-            raise sm.ModelRefused("version")
-        if r["state"] != sm.STATE_DRAFT:
-            raise sm.ModelRefused("not_draft")
-        for other in rows.rows.values():
-            if other["state"] == sm.STATE_APPROVED:
-                other["state"] = sm.STATE_ARCHIVED
-        r["state"] = sm.STATE_APPROVED
-        rows.roles.append(role)
-        rows.writes.append(("approve",))
-
-    for name, fn in (("read_model_row", read_model_row), ("read_approved", read_approved),
-                     ("accept_part", accept_part), ("approve", approve)):
-        monkeypatch.setattr(sm, name, fn)
+    for name in ("read_model_row", "read_approved", "accept_part", "approve"):
+        monkeypatch.setattr(sm, name, getattr(rows, name))
     return rows
 
 
@@ -426,3 +430,21 @@ async def test_read_again_calls_the_door_with_the_org_and_the_row(
     if code == 200:
         assert res.json() == {"state": outcome}
     assert seen == [(ORG, CID)]
+
+
+# ── 7. Fix round: the origin of the draft, and a lower draft ────────────────
+
+
+async def test_the_read_names_the_origin_of_the_draft(world) -> None:
+    """The panel warns before the approve of an untrusted draft. Mutation:
+    drop ``untrusted_origin`` from the draft of the read, and this fails."""
+    assert (await _call("GET", "")).json()["draft"]["untrusted_origin"] is False
+    world.rows[2]["untrusted"] = True
+    assert (await _call("GET", "")).json()["draft"]["untrusted_origin"] is True
+
+
+async def test_approve_of_a_lower_draft_is_409_stale(world) -> None:
+    world.rows[3] = {"state": sm.STATE_DRAFT, "body": _body()}
+    res = await _call("POST", "/2/approve")
+    assert res.status_code == 409 and res.json()["detail"] == "stale"
+    assert world.roles == []

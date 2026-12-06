@@ -2724,7 +2724,9 @@ async def read_mcp_model(
     return {
         "server": name,
         "state": "draft" if draft else "approved" if approved else "none",
-        "draft": {"version": draft.version, "made_by": draft.made_by} if draft else None,
+        "draft": {"version": draft.version, "made_by": draft.made_by,
+                  "untrusted_origin": bool(getattr(draft, "untrusted_origin", False))}
+        if draft else None,
         "approved": {
             "version": approved.version, "approved_role": approved.approved_role,
             "approved_at": approved.approved_at.isoformat() if approved.approved_at else None,

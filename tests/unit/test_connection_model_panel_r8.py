@@ -161,10 +161,9 @@ async def _call(p: Any, user: Any, method: str, path: str, body: Any = None) -> 
     app.dependency_overrides[get_current_user] = _caller
     scope = clear_tenant()
     try:
-        async with tenant_engine_scope(_dsn(p)):
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                         base_url="http://sem16.test") as client:
-                return await client.request(method, path, json=body)
+        async with tenant_engine_scope(_dsn(p)), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://sem16.test") as client:
+            return await client.request(method, path, json=body)
     finally:
         release_tenant(scope)
 
@@ -363,3 +362,65 @@ async def test_8_the_read_holds_no_figure_and_no_records(ns) -> None:
                                 for i in p["items"]} == {"new"}
     for key in (*FIGURE_KEYS, "records"):
         assert f'"{key}"' not in res.text, key
+
+
+# ── 9. Read it again restores a rejected code item (SEM-16a fix round) ──────
+
+
+async def test_9_read_again_after_a_reject_brings_the_code_entity_back(ns, monkeypatch) -> None:
+    """The admin rejects the entity ``Sales``, then presses "Read it again".
+    The job runs the real write step of the profiler on the real database,
+    with the source still showing ``Sales`` under the same hash. The new
+    draft holds ``Sales`` again. Only the network part of the profiler is a
+    fake. Mutation: drop ``restore`` in ``profiler._write``, and the run ends
+    ``same`` with no new row."""
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from gateway.connections import profiler
+    from gateway.jobs import worker
+
+    await _draft(ns, ns.org_a, ns.cid_a)
+    a = _user(ns.org_a)
+    sales = _body()["code"]["entities"][0]
+    res = await _call(ns, a, "POST", _base(ns.name_a) + "/1/part",
+                      _verdict("code", "entities", sales, "reject"))
+    assert res.status_code == 200, res.text
+    assert "Sales" not in [e["key"] for e in _rows(ns, ns.cid_a)[0]["body"]["code"]["entities"]]
+    res = await _call(ns, a, "POST", _base(ns.name_a) + "/read-again")
+    assert res.json() == {"state": "queued"}
+
+    seen: list[bool] = []
+
+    async def profile(org: str, cid: Any, *, again: bool = False, **kw: Any) -> Any:
+        # The source still shows each code item, with the same shape hash.
+        seen.append(again)
+        fresh = {**_body(), "admin": {}}
+        return await profiler._write(org, cid, fresh, _HASH,
+                                     SimpleNamespace(calls=1, left_out=0), again=again)
+
+    monkeypatch.setattr(profiler, "profile", profile)
+    async with tenant_engine_scope(_dsn(ns)):
+        await worker.run_one(ns.org_a, datetime.now(UTC) + timedelta(seconds=5))
+    assert seen == [True]
+    rows = _rows(ns, ns.cid_a)
+    assert [r["version"] for r in rows] == [1, 2]
+    assert "Sales" in [e["key"] for e in rows[1]["body"]["code"]["entities"]]
+    assert rows[1]["state"] == "draft"
+
+
+async def test_10_approve_of_a_draft_that_is_not_the_highest_is_409_stale(ns) -> None:
+    """Fix round, P1: two drafts wait. Approve of the lower one gets 409
+    ``stale`` and writes nothing. The highest one approves. Mutation: drop the
+    check of the highest version in ``semantic_model.approve``, and the
+    lower draft becomes approved."""
+    await _draft(ns, ns.org_a, ns.cid_a)
+    await _draft(ns, ns.org_a, ns.cid_a)
+    before = _rows(ns, ns.cid_a)
+    a = _user(ns.org_a)
+    res = await _call(ns, a, "POST", _base(ns.name_a) + "/1/approve")
+    assert res.status_code == 409 and res.json()["detail"] == "stale"
+    assert _rows(ns, ns.cid_a) == before
+    res = await _call(ns, a, "POST", _base(ns.name_a) + "/2/approve")
+    assert res.status_code == 200, res.text
+    assert [r["state"] for r in _rows(ns, ns.cid_a)] == ["draft", "approved"]

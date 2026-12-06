@@ -261,15 +261,18 @@ async def test_2_two_concurrent_drafts_get_two_numbers(db) -> None:
 
 
 async def test_2_two_concurrent_approves_leave_one_approved_row(db) -> None:
-    """Two admins approve two drafts of one connection at once. The lock of
-    the connection orders them, so one approved row stays, and the other
-    version is archived. Mutation: drop the archive step of ``approve``, and
-    the second approve trips the partial unique index."""
+    """Two admins approve the newest draft of one connection at once. The
+    lock of the connection orders them, so one approves and archives the old
+    approved row, and the other refuses with ``not_draft``. SEM-16a: only the
+    highest version can be approved, so both press the same version.
+    Mutation: drop the archive step of ``approve``, and the approve trips the
+    partial unique index."""
     from acb_common.db import tenant_session
     from gateway.connections import semantic_model as sm
 
     cid = _connection(db, db.org_a)
     await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
     await _call(db, db.org_a, "save_draft", cid, _body("Sales register"), _HASH, False)
 
     async def one(version: int) -> None:
@@ -278,7 +281,8 @@ async def test_2_two_concurrent_approves_leave_one_approved_row(db) -> None:
             await asyncio.sleep(0.05)  # hold the lock, so the other waits
 
     async with tenant_engine_scope(_app_dsn(db)):
-        await asyncio.gather(one(1), one(2))
+        done = await asyncio.gather(one(2), one(2), return_exceptions=True)
+    assert sorted(str(d) for d in done) == ["None", "not_draft"]
     states = sorted(r[2] for r in _rows(db, cid))
     assert states == ["approved", "archived"]
 

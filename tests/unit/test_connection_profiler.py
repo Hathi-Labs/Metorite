@@ -100,6 +100,7 @@ was restored. Each turned its named test red.
 
 from __future__ import annotations
 
+import copy
 import json
 import uuid
 from contextlib import asynccontextmanager
@@ -1362,7 +1363,8 @@ def test_an_ask_again_whose_ai_items_pass_the_cap_writes_no_row(dw, monkeypatch)
     and the run saves a second code row."""
     _sized_writer(dw, monkeypatch)
     body = _big_code_body(semantic_model.BODY_BYTES_MAX - 700)
-    _seed(dw, "ab" * 32, made_by="code")
+    # The row of the same hash holds the same code items, so nothing restores.
+    _seed(dw, "ab" * 32, made_by="code", body=body)
     dw.script = {"purpose": _answer("invoice")}
     out = _write(dw, body, again=True)
     assert out.outcome == profiler.SAME and out.base == "draft"
@@ -1492,8 +1494,39 @@ def test_b5_again_with_an_ai_or_admin_base_sends_no_request(dw, made_by) -> None
     assert out.outcome == profiler.SAME and out.base == "approved"
     assert out.requests == 0 and out.decide is None and len(dw.decides) == asked
     assert len(dw.rows) == 2
-    # D7: a row made by ``admin`` ends before the body read.
-    assert dw.body_reads[reads:] == ([] if made_by == "admin" else [2])
+    # D7: a row made by ``admin`` asks nothing. SEM-16a: the admin's press
+    # still reads its body, to restore a code item that it lacks.
+    assert dw.body_reads[reads:] == [2]
+
+
+@pytest.mark.parametrize("made_by", ["code", "admin"])
+def test_sem16a_again_restores_a_rejected_code_entity_and_asks_nothing(dw, made_by) -> None:
+    """SEM-16a (§10.13): the admin rejected the entity ``payments``, so the
+    row of the same hash lacks it. The admin's press writes a new draft that
+    holds it again. A row made by ``admin`` sends no request (D7). A row made
+    by ``code`` asks as an ``again`` run asks today. Mutation: drop
+    ``restore``, and the run ends ``same`` with no row."""
+    body = _big_code_body(2000)
+    kept = copy.deepcopy(body)
+    gone = kept["code"]["entities"].pop()["key"]
+    kept["code"]["fields"] = [f for f in kept["code"]["fields"] if f["entity"] != gone]
+    _seed(dw, "ab" * 32, made_by=made_by, body=kept)
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAVED, out
+    if made_by == "admin":
+        assert out.requests == 0 and dw.decides == []
+    assert gone in [e["key"] for e in dw.saved[-1]["body"]["code"]["entities"]]
+
+
+def test_sem16a_a_run_that_is_not_the_admins_restores_nothing(dw) -> None:
+    """Only the admin's press restores. Mutation: drop ``again`` from the
+    rule, and the weekly run writes a row."""
+    body = _big_code_body(2000)
+    kept = copy.deepcopy(body)
+    kept["code"]["entities"].pop()
+    _seed(dw, "ab" * 32, made_by="admin", body=kept)
+    out = _write(dw, body)
+    assert out.outcome == profiler.SAME and dw.saved == []
 
 
 def test_again_on_a_new_shape_runs_as_before(dw) -> None:

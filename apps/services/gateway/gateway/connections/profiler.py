@@ -903,6 +903,19 @@ def _items(section: Any, part: str) -> list[Mapping[str, Any]]:
     return [i for i in items if isinstance(i, Mapping)] if isinstance(items, list) else []
 
 
+def _code_ids(body: Mapping[str, Any]) -> set[tuple[Any, ...]]:
+    """The identity of each item of the ``code`` section of *body*: an
+    entity by its key, a field by its entity and key, a join by its keys.
+    No figure is part of it (SEM-16a)."""
+    code = body.get("code")
+    found: set[tuple[Any, ...]] = set()
+    found.update(("entities", e.get("key")) for e in _items(code, "entities"))
+    found.update(("fields", f.get("entity"), f.get("key")) for f in _items(code, "fields"))
+    found.update(("joins", j.get("module"), j.get("field"), j.get("target"),
+                  j.get("target_field")) for j in _items(code, "joins"))
+    return found
+
+
 def _entity_keys(body: Mapping[str, Any]) -> list[Any]:
     """The key of each entity of the ``code`` section of *body*, in order."""
     return [e.get("key") for e in _items(body.get("code"), "entities")]
@@ -1005,6 +1018,41 @@ def _ai_of(body: Mapping[str, Any], entities: list[dict[str, Any]],
     return out
 
 
+async def _base_of(org: str, connection_id: Any, body: Mapping[str, Any], digest: str,
+                   done: dict[str, Any], *, again: bool, ask_kept: bool,
+                   ) -> Profile | tuple[Any, Any, bool, bool]:
+    """The compare of step 3 in one short session: the row of the same hash,
+    the base row, whether the run may ask, and whether it restores. A
+    :class:`Profile` ends the run :data:`SAME` with no row.
+
+    A saved row of the shape asks nothing and spends nothing. A row made by
+    ``admin`` never asks again (§10.10 "The compare", D7). SEM-16a (§10.13):
+    the admin's press also reads that body. It restores a ``code`` item that
+    the source still shows and the row lacks, such as an item that the admin
+    rejected. The restore alone asks nothing new."""
+    from gateway.db import tenant_session
+
+    asks = True
+    async with tenant_session(org) as db:
+        same = await semantic_model.read_shape(db, connection_id, digest)
+        if same is not None:
+            done["base"] = same.state
+            asks = ask_kept and same.made_by != _ADMIN
+            if not asks and not again:
+                return Profile(SAME, **done)
+        # The base row: the row of the same hash, else the highest version.
+        base = await semantic_model.read_model_row(
+            db, connection_id, None if same is None else same.version)
+        if same is not None and base is None:
+            # The row went between the two reads. Fail closed: no request.
+            return Profile(SAME, **done)
+    restore = (again and same is not None and base is not None
+               and bool(_code_ids(body) - _code_ids(base.body)))
+    if same is not None and not asks and not restore:
+        return Profile(SAME, **done)
+    return same, base, asks, restore
+
+
 async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str,
                  reads: _Reads, connected_by: Any = None, *, again: bool = False) -> Profile:
     """Steps 3 and 4: no draft when a saved row has the same hash, except
@@ -1030,23 +1078,15 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
     # kept its shape and has no ``ai`` item. The mode read binds the tenant
     # and opens no session.
     ask_kept = again and profiler_decide.mode_of(org) == "on"
-    async with tenant_session(org) as db:
-        same = await semantic_model.read_shape(db, connection_id, digest)
-        if same is not None:
-            done["base"] = same.state
-            # A saved row of the shape asks nothing and spends nothing, and
-            # the run reads no body. A row made by ``admin`` never asks again
-            # (§10.10 "The compare", D7).
-            if not ask_kept or same.made_by == _ADMIN:
-                return Profile(SAME, **done)
-        # The base row: the row of the same hash, else the highest version.
-        base = await semantic_model.read_model_row(
-            db, connection_id, None if same is None else same.version)
-        if same is not None and base is None:
-            # The row went between the two reads. Fail closed: no request.
-            return Profile(SAME, **done)
+    found = await _base_of(org, connection_id, body, digest, done, again=again,
+                           ask_kept=ask_kept)
+    if isinstance(found, Profile):
+        return found
+    same, base, asks, restore = found
     copied_entities, copied_fields, skip = _reuse(
         body, None if base is None else base.body, ask_kept=ask_kept)
+    if same is not None and not asks:
+        skip = set(_entity_keys(body))
     # SEM-18 step 1: a code body that fails with its figures and passes
     # without them goes on without them. The figures never decide whether
     # the decide step runs.
@@ -1089,9 +1129,9 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
             if "decide" in done:
                 done["decide"] = AI_DROPPED
         body = full
-    if same is not None and not fresh:
+    if same is not None and not fresh and not restore:
         # An ask again that got no new ai item writes no row. A copied item
-        # is never new (§10.10 D3).
+        # is never new (§10.10 D3). A restore writes its row (SEM-16a).
         return Profile(SAME, **done)
     try:
         async with tenant_session(org) as db:
