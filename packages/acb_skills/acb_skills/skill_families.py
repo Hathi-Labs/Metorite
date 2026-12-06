@@ -1292,6 +1292,31 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # WS-STU LOOK-4c-1 (specs/studio_layouts.md §11.7, task 5074): the tool that
+    # checks the look of the first page of a draft against the look rubric. A
+    # pack of the same owner, before studio-share. It has no surface, and it is
+    # NOT in tool_packs.FOLLOWS: it ships dark, and only the owner's pack list
+    # turns it on. It needs no code right, because a block page holds no code.
+    # Fence: test_studio_look_tool.py.
+    "studio-look": {
+        "label": "AI Studio look check",
+        "summary": (
+            "Check the look of the first page of a Studio app against the look rubric."
+        ),
+        "description": (
+            "A tool pack: the one tool that checks the look of the first page of the draft "
+            "of an app, from the layout report that the browser of the member measured. It "
+            "changes nothing. A run loads a pack only where tool packs are on, so until then "
+            "this switch has no effect."
+        ),
+        "tools": (
+            "studio_check_look",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-STU J2d (TOF-4b): the share of a skill with the org is one tool, in a
     # small pack of the same owner. It has no surface, so a plain Studio turn
     # holds no new tool. It is not in FOLLOWS: only the owner's pack list turns it
@@ -1393,15 +1418,19 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # it on (tool_packs.packs_on). Fence: test_people_tools.py.
     # P-5b-2 (task 3943, owner answer OD1 B): five writes of the member's own
     # record, each after one card. No tool sends email.
+    # ACC-3c (task 5235): people_my_integrations reads the member's own access
+    # to each integration (GET /auth/me/integrations), never a room's access.
     "people": {
         "label": "People directory",
         "summary": (
             "Read the people directory, your own row, the open work of a person and "
-            "what Reach would send you now, change your own row, and send your own "
-            "brief to your WhatsApp, each write after one card."
+            "what Reach would send you now, read which integrations you may use, "
+            "change your own row, and send your own brief to your WhatsApp, each "
+            "write after one card."
         ),
         "description": (
-            "A tool pack: four reads of the People app and of the Reach preview, for the "
+            "A tool pack: five reads of the People app, of the Reach preview and of the member's "
+            "own access to each integration, for the "
             "main assistant to load when a turn asks about the people of the "
             "organization or about the brief. Each tool calls the routes as the member, "
             "so the member sees only the fields that the People app shows to that "
@@ -1418,6 +1447,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "people_me",
             "people_work",
             "reach_preview",
+            "people_my_integrations",
             "update_my_profile",
             "set_my_skills",
             "set_my_credentials",
@@ -1623,8 +1653,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Agent Registry",
         "summary": (
             "Read the agents, their skill switches, an agent repository's config, the "
-            "self-mutation queue, the office roster, the AI cost, the activity and the run "
-            "history, and give an agent an avatar, turn its skill families off or on, set "
+            "self-mutation queue, the office roster, the AI cost, the activity, the run "
+            "history and the agent machines with their room, and give an agent an avatar, turn its skill families off or on, set "
             "its display name, or register, pull or remove an agent."
         ),
         "description": (
@@ -1643,6 +1673,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_mutations",
             "agent_registry_office",
             "agent_registry_runs",
+            "agent_registry_machines",
             "agent_registry_set_avatar",
             "agent_registry_set_skills",
             "agent_registry_rename",

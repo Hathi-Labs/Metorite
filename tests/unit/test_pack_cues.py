@@ -82,6 +82,9 @@ WHEN = {
         "Load to list, save, rename, share or delete the saved views of a Studio app."),
     # WS-STU G16a (task 4787): the two-tool pack of the code files, of the studio owner.
     "studio-code": "Load to read or change the code files of a custom screen of a Studio app.",
+    # WS-STU LOOK-4c-1 (task 5074): the one-tool pack of the look check, of the studio owner.
+    "studio-look": (
+        "Load to check the look of the first page of a Studio app against the look rubric."),
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
@@ -105,10 +108,10 @@ WHEN = {
         "integrations, MCP servers, plugins, GitHub."),
     # P-5b-1 (task 3114): the dark people pack of the same owner. P-5b-2 (task
     # 3943) added the changes of your own row and your absences. P-5b-5 (task
-    # 3946) added the send of my brief.
+    # 3946) added the send of my brief. ACC-3c (task 5235) added my integrations.
     "people": (
-        "Load for the people directory, your row or its changes, your absences, a "
-        "colleague's work, the Reach preview, or to send my brief."),
+        "Load for the people directory, your row, changes or absences, a colleague's "
+        "work, Reach preview, my brief or my integrations."),
     # P-1c (task 3923): the dark calendar-connections pack of the same owner.
     "calendar-connections": (
         "Load to sync a connected Google or Outlook calendar now, or to show or hide "
@@ -128,8 +131,8 @@ WHEN = {
         "move a file."),
     # Task 3970: the agent-registry pack of the same owner.
     "agent-registry": (
-        "Load for the agents of the Agent Registry, the mutation queue, the office roster, "
-        "the AI cost, the run history or an agent avatar."),
+        "Load for the Agent Registry, the mutation queue, the office roster, the AI cost, "
+        "the run history, the machines or an agent avatar."),
 }
 
 

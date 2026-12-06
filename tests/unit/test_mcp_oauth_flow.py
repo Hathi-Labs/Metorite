@@ -95,6 +95,10 @@ async def test_the_whole_flow_saves_the_credential_as_the_admin(world, reg) -> N
     assert res.headers["location"] == "/integrations?mcp_connected=notion"
     assert len(reg.attached) == 1
     saved = reg.attached[0]
+    # INT-WALK-2: a new consent drops the result of an old Test.
+    assert reg.removed_keys == ["last_test"]
+    assert [list(m) for m in reg.merged_meta] == [["consent_id"]]
+    assert len(reg.merged_meta[0]["consent_id"]) == 16
     assert saved["org"] == ORG_A and saved["connected_by"] == ADMIN  # D98
     cred = saved["credential"]
     assert cred.access_token == f.SENTINEL_ACCESS
@@ -136,6 +140,8 @@ async def test_a_server_that_is_gone_saves_nothing_and_revokes_the_new_token(wor
     res = await f.finish(_admin(), code, state, iss=f.ISSUER)
     assert res.headers["location"] == "/integrations?mcp_connect_error=server_gone"
     assert reg.attached == []
+    assert reg.removed_keys == []
+    assert reg.merged_meta == []
     assert world.revoked == [f.SENTINEL_REFRESH]
 
 
@@ -382,6 +388,10 @@ def runtime(monkeypatch) -> dict[str, Any]:
     async def _headers(db, org, prefix, app, **kw):
         return {"mcp:plain": {"X-Key": "header-value"}}
 
+    async def _sealed_urls(db, org, prefix, app, **kw):
+        # Task 4722 (INT-SEC-1): no row of this suite seals its URL.
+        return {}
+
     async def _get(db, org, provider, app, **kw):
         assert provider == "mcp:notion"
         state["locked"] += 1
@@ -410,6 +420,7 @@ def runtime(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(mcp, "migrate_legacy", _no_legacy)
     monkeypatch.setattr(store, "list_by_prefix", _list)
     monkeypatch.setattr(store, "load_headers_by_prefix", _headers)
+    monkeypatch.setattr(store, "load_sealed_urls_by_prefix", _sealed_urls)
     monkeypatch.setattr(store, "get", _get)
     monkeypatch.setattr(store, "load_credential_locked", _cred)
     monkeypatch.setattr(store, "load_credential", _unlocked)

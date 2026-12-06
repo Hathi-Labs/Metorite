@@ -67,6 +67,7 @@ from acb_common.db import bind_tenant, clear_tenant, release_tenant
 # ``openai``, which it imports, subclasses that class at import.
 from acb_llm import key_store as _key_store
 from email_ingestion.providers.base import (
+    BaseEmailProvider,
     EmailAddress,
     EmailFolder,
     EmailMessage,
@@ -696,20 +697,22 @@ def test_the_import_cap_is_far_above_the_deep_sweep() -> None:
 
 
 async def test_the_default_import_sorts_cuts_and_drops_mail_newer_than_until() -> None:
-    """IMAP uses the default of ``BaseEmailProvider`` (item 1). Gmail has its
-    own import since EM-G5a (``test_gmail_import.py``)."""
+    """The default of ``BaseEmailProvider`` (item 1). Gmail has its own import
+    since EM-G5a (``test_gmail_import.py``), and IMAP since task 5225
+    (``test_email_imap_import.py``)."""
     def _m(pid, at):
         return EmailMessage(provider_message_id=pid, thread_id=None,
                             folder="inbox", received_at=at)
 
     until = T0 - timedelta(hours=1)
-    assert "import_batches" not in vars(IMAPProvider)
+    assert "import_batches" in vars(IMAPProvider)
     p = IMAPProvider({"host": "imap.example.org", "username": "u", "password": "p"})
     p.sync_messages = AsyncMock(return_value=SyncResult(messages=[  # type: ignore[method-assign]
         _m("b", T0 - timedelta(hours=3)), _m("new", T0), _m("none", None),
         _m("a", until), _m("c", (T0 - timedelta(hours=2)).replace(tzinfo=None)),
     ]))
-    batches = await _collect(p.import_batches(since=FLOOR, until=until, size=2))
+    batches = await _collect(
+        BaseEmailProvider.import_batches(p, since=FLOOR, until=until, size=2))
     assert [[m.provider_message_id for m in b] for b in batches] == [
         ["a", "c"], ["b", "none"]]
     assert p.sync_messages.await_args.kwargs == {"deep": True, "since": FLOOR}

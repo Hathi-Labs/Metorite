@@ -309,3 +309,190 @@ class TestTheAdviceOnTheMap:
         assert mine["viewer"] == "admin"
         assert mine["runs"] == []
         assert mine["advice"] is None
+
+
+# ── MCAP-4b (task 5290): the machines and the ready count ─────────────────
+
+
+def _epic_with_slices(w: Any, project: str, n: int) -> list[str]:
+    """An Epic-typed top-level task in *project* with *n* open slices under it,
+    none blocked. The slice ids."""
+    with w.p.admin_engine.begin() as c:
+        status = str(c.execute(text(
+            "SELECT status_id FROM pm_tasks WHERE project_id = CAST(:p AS uuid) LIMIT 1"),
+            {"p": project}).scalar())
+        kind = str(c.execute(text(
+            "INSERT INTO pm_task_types (project_id, name, is_epic, organization_id)"
+            " VALUES (CAST(:p AS uuid), :n, true, CAST(:o AS uuid)) RETURNING id"),
+            {"p": project, "n": f"Epic {uuid.uuid4().hex[:8]}", "o": w.org}).scalar())
+        epic = str(uuid.uuid4())
+        c.execute(text(
+            "INSERT INTO pm_tasks (id, organization_id, project_id, root_project_id, "
+            "task_number, status_id, title, created_by, type_id) VALUES (:id, :o, :p, :p, :n,"
+            " :s, 'Ship the extruder', :e, CAST(:k AS uuid))"),
+            {"id": epic, "o": w.org, "p": project, "n": next(_numbers), "s": status,
+             "e": ALICE, "k": kind})
+        slices = []
+        for _ in range(n):
+            task = str(uuid.uuid4())
+            c.execute(text(
+                "INSERT INTO pm_tasks (id, organization_id, project_id, root_project_id, "
+                "task_number, status_id, title, created_by, parent_task_id) VALUES (:id, :o,"
+                " :p, :p, :n, :s, 'Fit a nozzle', :e, CAST(:epic AS uuid))"),
+                {"id": task, "o": w.org, "p": project, "n": next(_numbers), "s": status,
+                 "e": ALICE, "epic": epic})
+            slices.append(task)
+    return slices
+
+
+def _machine(w: Any, label: str, *, sessions: int = 0, quota: str = "ok",
+             mem_total: int = 16384, mem_free: int = 8192, cpus: int = 4,
+             load: float = 0.0) -> str:
+    """One fresh row of the machine record of a new box connection of ALICE.
+    Its connection id."""
+    connection = _connection(w.p, w.org, ALICE, CLIENT_ID, f"Box {label}")
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+            " reported_at, sessions, sign_in_state, quota_state, mem_total_mb, mem_free_mb,"
+            " cpu_count, load_1m, host_label) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), :m,"
+            " now(), :s, 'signed_in', :q, :mt, :mf, :cpu, :load, :label)"),
+            {"o": w.org, "c": connection, "m": ALICE, "s": sessions, "q": quota,
+             "mt": mem_total, "mf": mem_free, "cpu": cpus, "load": load, "label": label})
+    return connection
+
+
+@pytest.fixture
+def boxes(w, monkeypatch):
+    """The world of AMR-18 with an empty machine record and
+    ``AGENT_BOX_HEALTH_ORGS`` on."""
+    monkeypatch.setattr(get_settings(), "agent_box_health_orgs", "*")
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM agent_box_health"))
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM agent_box_health"))
+
+
+def test_the_ready_count_matters_only_for_an_idle_or_blocked_machine() -> None:
+    """MCAP-4b. The attach reads the ready count only when rule 2 or rule 4
+    can read it."""
+    from acb_common.capacity_advice import machine_of, ready_count_matters
+
+    def box(**over: Any) -> Any:
+        row = {"connection_id": "c", "host_label": "B", "offline": False, "sessions": 0,
+               "sign_in_state": "signed_in", "account_state": "ok", "quota_state": "ok"}
+        return machine_of({**row, **over})
+
+    assert ready_count_matters([box()]) is True
+    assert ready_count_matters([box(sessions=2), box(quota_state="limited")]) is True
+    assert ready_count_matters([box(account_state="rate_limited", sessions=1)]) is True
+    assert ready_count_matters([box(sessions=2)]) is False
+    assert ready_count_matters([box(offline=True)]) is False
+    assert ready_count_matters([box(sign_in_state="signed_out")]) is False
+    assert ready_count_matters([]) is False
+
+
+@_DB_GATE
+class TestTheMachinesOnTheMap:
+    """MCAP-4b (task 5290). Rule 4 names the idle machine with the largest
+    room for N, and rule 2 names a machine that the quota blocks.
+
+    Mutations (R7). ``M`` is ``gateway/routes/projects/capacity_advice_map.py``
+    and ``P`` is ``gateway/routes/projects/plan_analysis.py``.
+
+    * B1. ``M`` ``_visible_machines``: drop the flag check.
+      ``test_flag_off_the_chip_is_as_before``.
+    * B2. ``M`` ``attach_capacity_advice``: pass no ``machines``.
+      ``test_idle_machines_and_ready_work_name_the_largest_room``.
+    * B3. ``P`` ``project_ready_count``: keep the tasks with an open run.
+      ``test_a_slice_with_an_open_run_is_not_ready``.
+    * B4. ``P`` ``_PROJECT_EPICS_SQL``: drop ``({visible})``.
+      ``test_the_ready_count_is_of_this_project_only`` keeps its tenancy, and
+      ``test_plan_analysis_r8`` keeps the visibility of the plan.
+    """
+
+    async def test_idle_machines_and_ready_work_name_the_largest_room(self, boxes):
+        project, _ = _project(boxes, 1)
+        _epic_with_slices(boxes, project, 5)
+        _machine(boxes, "Alpha")  # room 3
+        big = _machine(boxes, "Zulu", mem_total=65536, mem_free=40960, cpus=16, load=1.0)
+        _machine(boxes, "Busy", sessions=2, mem_total=65536, mem_free=60000, cpus=32)
+        async with _session(boxes.p) as call:
+            body = await _read(call, boxes.admin, f"&detail=summary&project_id={project}")
+            tree = await _read(call, boxes.admin, f"&detail=tree&project_id={project}")
+            member = await _read(call, boxes.viewer, f"&detail=summary&project_id={project}")
+        advice = body["advice"]
+        assert advice is not None
+        assert (advice["kind"], advice["subject_kind"], advice["subject"],
+                advice["subject_label"], advice["tone"]) == (
+            "start_lane", "machine", big, "Zulu", "neutral")
+        assert advice["numbers"] == {"ready": 5, "sessions": 0, "room_for": 11}
+        assert tree["advice"] == advice
+        # D12 still holds: only an admin gets advice.
+        assert member["advice"] is None
+
+    async def test_flag_off_the_chip_is_as_before(self, boxes, monkeypatch):
+        project, _ = _project(boxes, 1)
+        _epic_with_slices(boxes, project, 5)
+        _machine(boxes, "Alpha")
+        monkeypatch.setattr(get_settings(), "agent_box_health_orgs", "")
+        async with _session(boxes.p) as call:
+            body = await _read(call, boxes.admin, f"&detail=summary&project_id={project}")
+        assert "advice" in body and body["advice"] is None
+
+    async def test_a_slice_with_an_open_run_is_not_ready(self, boxes):
+        """Five slices less two with an open run: 3 ready, under the floor of 5.
+        The lone task of the project is in no epic, so it never counts."""
+        project, (lone,) = _project(boxes, 1)
+        slices = _epic_with_slices(boxes, project, 5)
+        _machine(boxes, "Alpha")
+        async with _session(boxes.p) as call:
+            await _wait_on(call, boxes, slices[0])
+            await _wait_on(call, boxes, slices[1])
+            body = await _read(call, boxes.admin, f"&detail=summary&project_id={project}")
+        assert lone not in slices
+        assert "advice" in body and body["advice"] is None
+
+    async def test_a_quota_blocked_machine_gives_a_warn(self, boxes):
+        project, _ = _project(boxes, 1)
+        _epic_with_slices(boxes, project, 5)
+        blocked = _machine(boxes, "Quota", sessions=1, quota="limited")
+        async with _session(boxes.p) as call:
+            body = await _read(call, boxes.admin, f"&detail=summary&project_id={project}")
+        advice = body["advice"]
+        assert advice is not None
+        assert (advice["kind"], advice["subject"], advice["tone"]) == (
+            "quota_blocked", blocked, "warn")
+        assert advice["numbers"] == {"ready": 5}
+
+    async def test_a_busy_machine_reads_no_plan(self, boxes, monkeypatch):
+        """No machine is idle or blocked, so the attach reads no ready count."""
+        from gateway.routes.projects import plan_analysis
+
+        project, _ = _project(boxes, 1)
+        _epic_with_slices(boxes, project, 5)
+        _machine(boxes, "Busy", sessions=3)
+        calls: list[str] = []
+        real = plan_analysis.project_ready_count
+
+        async def spy(db: Any, vis: Any, pid: str) -> int:
+            calls.append(pid)
+            return await real(db, vis, pid)
+
+        monkeypatch.setattr(plan_analysis, "project_ready_count", spy)
+        async with _session(boxes.p) as call:
+            body = await _read(call, boxes.admin, f"&detail=summary&project_id={project}")
+        assert body["advice"] is None
+        assert calls == []
+
+    async def test_the_ready_count_is_of_this_project_only(self, boxes):
+        """Ready work in another project does not count here."""
+        project, _ = _project(boxes, 1)
+        other, _ = _project(boxes, 1)
+        _epic_with_slices(boxes, other, 5)
+        _epic_with_slices(boxes, project, 2)
+        _machine(boxes, "Alpha")
+        async with _session(boxes.p) as call:
+            body = await _read(call, boxes.admin, f"&detail=summary&project_id={project}")
+        assert body["advice"] is None

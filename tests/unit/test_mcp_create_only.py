@@ -72,7 +72,11 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> _Rows:
 
     async def save_headers(db: Any, org: str, provider: str, owning_app: str,
                            headers: Any, *, provider_meta: dict[str, Any],
-                           connected_by: str, enabled: bool) -> store.Connection:
+                           connected_by: str, enabled: bool,
+                           break_hook: bool = True, sealed_url: str = "") -> store.Connection:
+        # Task 5292: the real save_headers takes break_hook since #3816.
+        # Task 4722 (INT-SEC-1): and sealed_url, empty with the flag off.
+        assert sealed_url == "", "the flag is off in this suite"
         r.writes.append(provider)
         old = r.rows.get(provider)
         conn = store.Connection(
@@ -87,7 +91,8 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> _Rows:
         return conn
 
     async def update_oauth_public(db: Any, conn: store.Connection, extra: dict[str, Any],
-                                  *, enabled: bool) -> store.Connection:
+                                  *, enabled: bool, credential: Any = None) -> store.Connection:
+        assert credential is None, "the flag is off in this suite, so the blob stays"
         r.writes.append(conn.provider)
         new = replace(conn, provider_meta={**conn.provider_meta, **extra}, updated_at=T1)
         r.rows[conn.provider] = new
@@ -95,6 +100,10 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> _Rows:
 
     async def no_check(url: str) -> None:
         return None
+
+    async def no_sealed_url(db: Any, org: str, provider: str, owning_app: str) -> str:
+        # Task 4722 (INT-SEC-1): no row of this suite seals its URL.
+        return ""
 
     async def no_queue(*a: Any, **kw: Any) -> None:
         return None
@@ -104,6 +113,7 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> _Rows:
     monkeypatch.setattr(store, "lock_row", lock_row)
     monkeypatch.setattr(store, "save_headers", save_headers)
     monkeypatch.setattr(store, "update_oauth_public", update_oauth_public)
+    monkeypatch.setattr(store, "load_sealed_url", no_sealed_url)
     monkeypatch.setattr(outbound_guard, "check_mcp_url", no_check)
     monkeypatch.setattr(profile_trigger, "queue_profile", no_queue)
     monkeypatch.setattr(integrations, "audit_integration", lambda *a, **kw: None)

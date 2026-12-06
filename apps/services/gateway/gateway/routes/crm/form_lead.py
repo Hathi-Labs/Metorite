@@ -110,13 +110,14 @@ _FIRST_OPEN_STATUS_SQL = (
 )
 
 _ACTIVITY_SQL = (
-    "INSERT INTO crm_activities (type, subject, body, due_at, lead_id, contact_id, "
+    "INSERT INTO crm_activities (type, subject, body, due_at, lead_id, contact_id, deal_id, "
     "created_by, meta) VALUES (:type, :subject, :body, :due_at, CAST(:lead AS uuid), "
-    "CAST(:contact AS uuid), :created_by, CAST(:meta AS jsonb)) RETURNING id"
+    "CAST(:contact AS uuid), CAST(:deal AS uuid), :created_by, CAST(:meta AS jsonb)) RETURNING id"
 )
 
-#: The record table and the activity column of a match kind.
-_KINDS: dict[str, tuple[str, str]] = {"lead": ("crm_leads", "lead"), "contact": ("crm_contacts", "contact")}
+#: The record table of each record kind that a form activity goes on. The
+#: deal target (S7, ``form_deal.py``) puts its task on the deal.
+_KINDS: dict[str, str] = {"lead": "crm_leads", "contact": "crm_contacts", "deal": "crm_deals"}
 
 
 def phone_key(value: Any) -> str:
@@ -132,7 +133,10 @@ def today_utc() -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-async def _lock(db: Any, org: str, kind: str, key: str) -> None:
+async def lock_key(db: Any, org: str, kind: str, key: str) -> None:
+    """``pg_advisory_xact_lock`` on the org, a kind and a key. The lead target
+    and the deal target take the same ``email`` and ``phone`` keys, so a lead
+    post and a deal post of one person run one after the other (S7, B6)."""
     await db.execute(text(_LOCK_SQL), {"k": f"crm-form:{org}:{kind}:{key}"})
 
 
@@ -157,21 +161,21 @@ async def find_match(db: Any, email: str | None, phone: str | None) -> tuple[str
 async def add_activity(db: Any, org: str, *, kind: str, record_kind: str, record_id: str,
                        subject: str, body: str, created_by: str, due_at: datetime | None,
                        form_id: str) -> str:
-    """One note or task on a lead or a contact. ``meta`` names the form, so a
-    reader can tell a form activity (FX-62)."""
+    """One note or task on a lead, a contact or a deal. ``meta`` names the
+    form, so a reader can tell a form activity (FX-62)."""
     import json
 
     values = {
         "type": kind, "subject": subject, "body": body, "due_at": due_at,
         "lead": record_id if record_kind == "lead" else None,
         "contact": record_id if record_kind == "contact" else None,
+        "deal": record_id if record_kind == "deal" else None,
         "created_by": created_by.strip().lower(),
         "meta": json.dumps({"source": "form", "form_id": form_id}),
     }
     await assert_writable(db, org, "crm_activities", values, creating=True)
     activity_id = (await db.execute(text(_ACTIVITY_SQL), values)).scalar_one()
-    table, _ = _KINDS[record_kind]
-    await bump_last_activity(db, table, record_id)
+    await bump_last_activity(db, _KINDS[record_kind], record_id)
     return str(activity_id)
 
 
@@ -198,7 +202,7 @@ def lead_name(values: dict[str, Any]) -> str:
     return compute_lead_name(values)
 
 
-def _task_subject(form_name: str) -> str:
+def task_subject(form_name: str) -> str:
     return f"Follow up a form submission: {form_name}"[:200]
 
 
@@ -227,7 +231,7 @@ async def _first_task(ctx: SubmitContext, record_kind: str, record_id: str, owne
     if not owner:
         return
     await add_activity(ctx.db, ctx.org, kind="task", record_kind=record_kind, record_id=record_id,
-                       subject=_task_subject(ctx.form_name), body=ctx.summary,
+                       subject=task_subject(ctx.form_name), body=ctx.summary,
                        created_by=owner, due_at=today_utc(), form_id=ctx.form_id)
 
 
@@ -253,9 +257,9 @@ async def _full(ctx: SubmitContext) -> Made:
     email = columns.get("email") or None
     phone = phone_key(columns.get("phone") or columns.get("mobile"))
     if email:
-        await _lock(ctx.db, ctx.org, "email", email)
+        await lock_key(ctx.db, ctx.org, "email", email)
     if phone:
-        await _lock(ctx.db, ctx.org, "phone", phone)
+        await lock_key(ctx.db, ctx.org, "phone", phone)
     match = await find_match(ctx.db, email, phone or None)
     if match is not None:
         kind, record_id, match_owner = match
@@ -306,6 +310,8 @@ __all__ = [
     "find_match",
     "lead_name",
     "lead_status",
+    "lock_key",
     "phone_key",
+    "task_subject",
     "today_utc",
 ]

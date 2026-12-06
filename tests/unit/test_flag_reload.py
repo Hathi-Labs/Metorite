@@ -242,8 +242,10 @@ _READERS = {
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
     "GRAPH_CONNECTION_ORGS": ("gateway.kb_entities.graph_connections", "connection_allowed"),
     "GRAPH_KEYS_ORGS": ("gateway.kb_entities.graph", "keys_allowed"),
+    "GRAPH_NAME_MATCH_ORGS": ("gateway.kb_entities.graph", "name_match_allowed"),
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
+    "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
     "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
@@ -255,9 +257,11 @@ _READERS = {
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
+    "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
+    "STUDIO_REVISIONS_ORGS": ("gateway.routes.studio.flags", "revisions_allowed"),
     "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
     "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
@@ -267,6 +271,9 @@ _READERS = {
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
     "WHATSAPP_FORWARD_GUARD_ORGS": (
         "gateway.routes.whatsapp_channel.flags", "forward_guard_on",
+    ),
+    "WHATSAPP_GROUP_READBACK_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "group_readback_on",
     ),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
@@ -755,6 +762,22 @@ def test_mcp_oauth_own_client_orgs_reloads_and_its_reader_follows(env, monkeypat
     assert own_client_allowed("ACME ")
     assert not own_client_allowed("globex")
     assert not own_client_allowed(None)
+
+
+def test_mcp_test_state_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """INT-WALK-2, integrations_console.md §3.5. The reload list holds the
+    key, and the one reader of the flag sees a change with no restart."""
+    from gateway.routes.integrations_connections import mcp_test_state_allowed
+
+    assert fr.reloadable("MCP_TEST_STATE_ORGS")
+    monkeypatch.setenv("MCP_TEST_STATE_ORGS", "")
+    get_settings.cache_clear()
+    assert not mcp_test_state_allowed("acme")
+    env(**{**_START, "MCP_TEST_STATE_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("MCP_TEST_STATE_ORGS",)
+    assert mcp_test_state_allowed("ACME ")
+    assert not mcp_test_state_allowed("globex")
+    assert not mcp_test_state_allowed(None)
 
 
 def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

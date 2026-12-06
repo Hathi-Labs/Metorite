@@ -9,8 +9,14 @@
  * turns off when the page cannot show the manifest whole and exactly
  * (`approveBlock`).
  *
- * ⚠️ The manifest is untrusted text. It draws as plain text in a `<pre>` and
- * `<span>`. It never goes through HTML or markdown.
+ * SBX-6d (`agent_sandbox.md` §12.7 decision 11): a version that holds files
+ * is a code package. The detail then shows its files, the scopes of
+ * `tool.json`, the pinned packages and the last runs of the package, from the
+ * review read. Approve stays off until that read is in, and when it failed
+ * (`toolBlock`).
+ *
+ * ⚠️ The manifest and the files are untrusted text. They draw as plain text in
+ * a `<pre>` and `<span>`. They never go through HTML or markdown.
  *
  * Fence: `ApprovalDetail.test.ts`.
  */
@@ -22,12 +28,23 @@ import {
   accountWords,
   approveBlock,
   clipSummary,
+  holdsCode,
   manifestText,
   moreLine,
+  NO_RUNS,
+  packageLines,
+  runLine,
+  scopeWords,
   standing,
   summarizeManifest,
+  toolBlock,
+  toolFiles,
+  toolRetry,
+  TOOL_RETRY_LABEL,
   type ConnectionLine,
   type PendingApproval,
+  type ToolLoad,
+  type ToolReview,
 } from "@/lib/studio/approvalsModel";
 
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString() : "unknown time");
@@ -60,15 +77,61 @@ function connectionText(c: ConnectionLine): string {
   return `${c.name || "A connection"}. Uses ${accountWords(c.as)}. ${scopes}${more}`;
 }
 
-export function ApprovalDetail({ row, me, onAct }: {
+/** The code of a tool version: the scopes, the packages, the last runs and each file. */
+function ToolCode({ review }: { review: ToolReview }) {
+  const files = toolFiles(review.files);
+  const pins = packageLines(review.packages);
+  return (
+    <section aria-label="Code of this version" className="flex flex-col gap-3 border-t border-border pt-3">
+      <h3 className="text-xs font-bold text-foreground">Code</h3>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <dl className="flex flex-col gap-1 text-xs">
+          <div><dt className="text-muted-foreground">Read scopes</dt><dd className="break-words text-foreground">{scopeWords(review.scopes?.read)}</dd></div>
+          <div><dt className="text-muted-foreground">Write scopes</dt><dd className="break-words text-foreground">{scopeWords(review.scopes?.write)}</dd></div>
+        </dl>
+        <SummaryList title="Packages" items={pins} more={0} />
+      </div>
+      <div className="flex flex-col gap-1">
+        <h3 className="text-xs font-bold text-foreground">Last runs</h3>
+        {review.runs.length === 0 ? (
+          <p className="text-xs text-muted-foreground">{NO_RUNS}</p>
+        ) : (
+          <ul className="flex flex-col gap-0.5">
+            {review.runs.map((r, i) => (
+              <li key={i} className="break-words text-xs text-foreground">
+                {runLine(r)} <span className="text-muted-foreground">{when(r.started_at)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div className="flex flex-col gap-1">
+        <h3 className="text-xs font-bold text-foreground">Files</h3>
+        {files.map((f) => (
+          <CollapsibleSection key={f.path} label={f.path} icon="FileCode" defaultOpen={false} keepMounted>
+            <pre dir="ltr" className="max-h-96 overflow-auto whitespace-pre-wrap break-words [unicode-bidi:isolate] rounded-md border border-border bg-secondary/50 p-2 text-xs text-foreground">
+              {f.text}
+            </pre>
+          </CollapsibleSection>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export function ApprovalDetail({ row, me, onAct, tool, onRetryTool }: {
   row: PendingApproval;
   me: string | null;
   onAct: (move: "approve" | "reject") => void;
+  /** The review read of this version (SBX-6d). */
+  tool: ToolLoad;
+  /** Reads the code of this version again, after a failed read. */
+  onRetryTool?: () => void;
 }) {
   const sum = summarizeManifest(row.manifest);
   const raw = manifestText(row.manifest);
   const who = standing(row, me);
-  const block = approveBlock(row.manifest, raw);
+  const block = approveBlock(row.manifest, raw) ?? toolBlock(tool);
   return (
     <section aria-label="Pending version" className="flex flex-col gap-3 p-3 sm:p-4">
       <PageHeader
@@ -86,6 +149,10 @@ export function ApprovalDetail({ row, me, onAct }: {
       />
       {!who.act ? <p className="text-xs text-muted-foreground">{who.reason}</p> : null}
       {who.act && block ? <p role="note" className="text-xs text-muted-foreground">{block}</p> : null}
+      {tool.kind === "error" ? <p role="alert" className="text-xs text-destructive">{tool.detail}</p> : null}
+      {toolRetry(tool) && onRetryTool ? (
+        <div><Button variant="secondary" size="sm" icon="RotateCw" onClick={onRetryTool}>{TOOL_RETRY_LABEL}</Button></div>
+      ) : null}
       <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
         <div><dt className="text-muted-foreground">Owner</dt><dd className="break-words text-foreground">{clipSummary(row.owner_email)}</dd></div>
         <div><dt className="text-muted-foreground">Published by</dt><dd className="break-words text-foreground">{clipSummary(row.published_by) || "unknown"}</dd></div>
@@ -115,6 +182,7 @@ export function ApprovalDetail({ row, me, onAct }: {
           <SummaryList title="Pages" items={sum.pages.map((p) => (p.title ? `${p.id}: ${p.title}` : p.id))} more={sum.morePages} />
         </div>
       </div>
+      {tool.kind === "ready" && holdsCode(tool.review) ? <ToolCode review={tool.review} /> : null}
       <CollapsibleSection label="Raw manifest" icon="FileText" defaultOpen={false} keepMounted>
         {raw.note ? <p role="note" className="pb-1 text-xs text-muted-foreground">{raw.note}</p> : null}
         <pre dir="ltr" className="max-h-96 overflow-auto whitespace-pre-wrap break-words [unicode-bidi:isolate] rounded-md border border-border bg-secondary/50 p-2 text-xs text-foreground">

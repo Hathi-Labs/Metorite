@@ -39,6 +39,8 @@ import {
   KIT_MARKDOWN_SHIM,
   KIT_PICKER_MODULE,
   KIT_PICKER_SHIM,
+  KIT_WRITES_MODULE,
+  KIT_WRITES_SHIM,
   frameAliasCss,
   refusedIn,
   refusedSpecifier,
@@ -61,8 +63,8 @@ export interface KitBuildOptions {
 
 /**
  * The plugin of the kit build: the entry, the `next/link` shim, the Markdown
- * of the Detail block, the picker of the Form block, the icon shim when asked,
- * and the refusals. A refusal
+ * of the Detail block, the picker of the Form block, the write switch of the
+ * Table and the Board, the icon shim when asked, and the refusals. A refusal
  * is a build error that names the file or the specifier.
  */
 export function kitPlugin(root: string = ROOT, opts: KitBuildOptions = {}): Plugin {
@@ -73,6 +75,7 @@ export function kitPlugin(root: string = ROOT, opts: KitBuildOptions = {}): Plug
       // Always, and for the stylesheet too: `kitClosure` runs this plugin.
       b.onResolve({ filter: new RegExp(`^${KIT_MARKDOWN_MODULE}$`) }, () => ({ path: path.join(root, KIT_MARKDOWN_SHIM) }));
       b.onResolve({ filter: new RegExp(`^${KIT_PICKER_MODULE}$`) }, () => ({ path: path.join(root, KIT_PICKER_SHIM) }));
+      b.onResolve({ filter: new RegExp(`^${KIT_WRITES_MODULE}$`) }, () => ({ path: path.join(root, KIT_WRITES_SHIM) }));
       if (opts.iconShim) {
         b.onResolve({ filter: /^@\/lib\/icons$/ }, () => ({ path: path.join(root, KIT_ICON_SHIM) }));
       }

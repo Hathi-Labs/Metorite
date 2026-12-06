@@ -33,7 +33,6 @@ not an accident.
 """
 from __future__ import annotations
 
-import os
 import uuid
 from typing import Any
 
@@ -56,7 +55,10 @@ from tests.unit._projects_fakes import (
 USER = projects_user()
 MODULES = (pm_core, pm_tasks)
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+from tests.unit._projects_clone import clone_url, module_clone  # noqa: E402
+
+_TENANT_URL = clone_url("create_custom_values")
+_projects_clone = module_clone("create_custom_values")
 _needs_db = pytest.mark.skipif(
     not _TENANT_URL, reason="R8 needs TENANT_LADDER_DATABASE_URL",
 )
@@ -282,11 +284,8 @@ def _ladder():
         pytest.skip("TENANT_LADDER_DATABASE_URL unset")
     from sqlalchemy import create_engine
 
-    from tests.unit._tenant_ladder import apply_ladder
 
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     eng.dispose()
 
 

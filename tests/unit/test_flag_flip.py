@@ -716,3 +716,39 @@ def test_a_deploy_lock_that_cannot_open_is_refused(box, monkeypatch):
     before = box.root.read_bytes()
     assert flip("TOOL_PACKS_ORGS", "--add", ORG2, "--task", "1") == 2
     assert box.root.read_bytes() == before
+
+
+# ── STU-ONE-5 review P1: STUDIO_FOLDER_ORGS needs STUDIO_ORGS in the edge env ──
+
+
+def test_a_studio_folder_flip_needs_studio_orgs_in_the_edge_env(box, capsys):
+    """The edge reads only its own env. A root .env that holds STUDIO_ORGS
+    and an edge env that does not would take the flip, exit 0 and show no
+    Studio tool. So the flip is refused, it names the command to run first,
+    and it writes nothing. Mutation: drop ``check_paired`` from
+    ``_flip_locked`` and this test fails."""
+    box.root.write_text(box.root.read_text() + f"STUDIO_ORGS={ORG1}\n")
+    before = {f: f.read_bytes() for f in (box.root, box.app / EDGE)}
+    assert flip("STUDIO_FOLDER_ORGS", "--add", ORG1, "--task", "1", "--no-smoke") == 2
+    err = capsys.readouterr().err
+    assert f"flag_flip.py STUDIO_ORGS --set {ORG1}" in err
+    assert {f: f.read_bytes() for f in before} == before
+    assert "kill -s HUP" not in box.calls()
+
+
+def test_a_studio_folder_flip_goes_on_when_both_envs_hold_studio_orgs(box):
+    for f in (box.root, box.app / EDGE):
+        f.write_text(f.read_text() + f"STUDIO_ORGS={ORG1}\n")
+    box.reload_line("flags.reloaded applied=['STUDIO_FOLDER_ORGS']")
+    (box.fake / "environ.after").write_text(f"X=1\0STUDIO_ORGS={ORG1}\0STUDIO_FOLDER_ORGS={ORG1}\0")
+    assert flip("STUDIO_FOLDER_ORGS", "--add", ORG1, "--task", "1", "--no-smoke") == 0
+    assert f"STUDIO_FOLDER_ORGS={ORG1}\n" in (box.app / EDGE).read_text()
+
+
+def test_a_studio_folder_flip_that_closes_the_flag_always_runs(box):
+    """A close is fail-safe, so the missing edge STUDIO_ORGS does not stop it."""
+    box.root.write_text(box.root.read_text() + f"STUDIO_ORGS={ORG1}\nSTUDIO_FOLDER_ORGS={ORG1}\n")
+    (box.app / EDGE).write_text((box.app / EDGE).read_text() + f"STUDIO_FOLDER_ORGS={ORG1}\n")
+    box.reload_line("flags.reloaded applied=['STUDIO_FOLDER_ORGS']")
+    (box.fake / "environ.after").write_text("X=1\0STUDIO_FOLDER_ORGS=\0")
+    assert flip("STUDIO_FOLDER_ORGS", "--off", "--task", "1", "--no-smoke") == 0

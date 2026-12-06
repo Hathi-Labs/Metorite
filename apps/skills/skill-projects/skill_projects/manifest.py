@@ -106,6 +106,12 @@ _CARD_ANSWER_REASON = (
     "Only the run's member answers an agent's request, on the task card (EA3-40, "
     "D-OP-13). The chat lists the request and links the card."
 )
+#: AP-16 (task 5284): a person takes a question that names no decider.
+_TAKE_QUESTION_REASON = (
+    "AP-16: a person takes a question that names no decider, in the Everyone "
+    "tab of Questions. The route refuses an agent caller. The chat has no "
+    "tool for it."
+)
 #: SW-62 item 4: the release of a session on the Agents map. SW-62 item 5 gives
 #: the chat its own tool (class B, one confirm card). Until then the chat
 #: releases one run at a time through `release_agent_run`.
@@ -687,6 +693,9 @@ MANIFEST: tuple[Route, ...] = (
     # WS-64 OP-6e (D-OP-13): only the run's member answers, on the task card.
     # The chat lists the request (`waiting_agent_requests`) and links the card.
     Route("POST", "/projects/agent-runs/{run_id}/archive-approval", "", "X", _CARD_ANSWER_REASON),
+    # AP-16 (task 5284): the take is a person act on the Everyone tab.
+    Route("POST", "/projects/agent-runs/{run_id}/questions/{question_id}/take", "", "X",
+          _TAKE_QUESTION_REASON),
     # SW-39: the child runs of a run. Not a chat act (see the reason). SW-114:
     # the POST is a pair of MCP_WRITE_ROUTES, the route of `report_subagent`,
     # and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.

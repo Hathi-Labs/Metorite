@@ -30,6 +30,10 @@
  *    `limit`, always with a `limit`, so the body is never the `{id}` of a delete.
  *    Mutation: drop `history` from `READ_SOURCE`. "a history reads" turns red.
  *    Mutation: post `source.args` whole for a history. "a history body holds only" turns red.
+ * 9. The runs (STU-D22c-2). `door.read` sends `object:<name>.runs` with only `id`, `after` and
+ *    `limit`, always with a `limit`, as the history does.
+ *    Mutation: drop `runs` from `READ_SOURCE`. "a runs read reads one row" turns red.
+ *    Mutation: post `source.args` whole for the runs. "a runs body holds only" turns red.
  */
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,7 +41,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAll, invalidate, read as cacheRead } from "@/lib/dataCache";
 import { recordTabs } from "./recordPageModel";
 import {
-  AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
+  AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, RUNS_KEYS, RUNS_LIMIT, runsBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
@@ -418,6 +422,12 @@ describe("the package routes", () => {
     const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects: [] }).impl);
     expect(got.objectAccess).toEqual({ pay: access, note: null });
   });
+  it("getPackage puts the notes_of of the manifest on the row of the notes object (STU-D22b-2)", async () => {
+    const manifest = { actions: ACTIONS, objects: [{ name: "ticket" }, { name: "comment", notes_of: "ticket" }, { name: "odd", notes_of: 3 }] };
+    const rows = ["ticket", "comment", "odd"].map((name) => ({ id: name, name, label: null, fields: [], rules: [] }));
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Desk", manifest }, objects: rows }).impl);
+    expect(got.objects.map((o) => o.notes_of ?? null)).toEqual([null, "ticket", null]);
+  });
   it("getPackage names ALL the objects of the manifest, not the published rows (REL-R4c-3)", async () => {
     // The twin of `_declared_objects` in invoke.py: each object entry of the manifest with a text name.
     // A `task` with no list verb still counts, and a published row that the manifest dropped does not.
@@ -793,6 +803,51 @@ describe("the history (STU-C4b)", () => {
     const { impl } = fakeFetch(404, { detail: { code: "not_found" } });
     const door = createRealDoor({ packageId: PKG, actions: WITH_HISTORY, fetchImpl: impl });
     await expect(door.read({ action: "object:visit.history", args: { id: "r1" } })).rejects.toThrow(/gone/);
+  });
+});
+
+describe("the runs (STU-D22c-2)", () => {
+  const WITH_RUNS = [...ACTIONS, { id: "ran", uses: "object:visit.runs" }];
+  const ANSWER = { runs: [{ id: "run-1", workflow_name: "Notify", status: "succeeded", trigger: "updated", started_at: "2026-11-15T10:00:00Z", finished_at: "2026-11-15T10:00:01Z" }], next: null };
+
+  it("a runs read reads one row, the answer of the door, from the declared id", async () => {
+    const { impl, calls } = fakeFetch(200, ANSWER);
+    const door = createRealDoor({ packageId: PKG, actions: WITH_RUNS, fetchImpl: impl });
+    expect(isReadSource("object:visit.runs")).toBe(true);
+    const rows = await door.read({ action: "object:visit.runs", args: { id: "r1", after: "run-0" } });
+    expect(rows).toEqual([ANSWER]);
+    expect(calls[0]).toEqual({ url: `/api/studio/apps/${PKG}/actions/ran`, body: { id: "r1", after: "run-0", limit: RUNS_LIMIT } });
+  });
+  it("a runs body holds only id, after and limit, and always a limit", async () => {
+    const { impl, calls } = fakeFetch(200, ANSWER);
+    const door = createRealDoor({ packageId: PKG, actions: WITH_RUNS, fetchImpl: impl });
+    await door.read({ action: "object:visit.runs", args: { id: "r1", data: { a: 1 }, read: true, after: null } });
+    expect(calls[0].body).toEqual({ id: "r1", limit: RUNS_LIMIT });
+    expect(runsBody({ id: "r1", limit: 5 })).toEqual({ id: "r1", limit: 5 });
+    expect(Object.keys(runsBody(undefined))).toEqual(["limit"]);
+    expect([...RUNS_KEYS]).toEqual(["id", "after", "limit"]);
+    expect(RUNS_LIMIT).toBeLessThanOrEqual(50);
+  });
+  it("the keys equal RUNS_INPUT_KEYS of the gateway door", () => {
+    const src = readFileSync(new URL("../../../../../apps/services/gateway/gateway/routes/studio/invoke.py", import.meta.url), "utf8");
+    const m = /RUNS_INPUT_KEYS[^=]*=\s*frozenset\(\{([^}]*)\}\)/.exec(src);
+    expect(m).not.toBeNull();
+    expect([...m![1].matchAll(/"([a-z_]+)"/g)].map((x) => x[1]).sort()).toEqual([...RUNS_KEYS].sort());
+  });
+  it("a runs read that the package does not declare makes no call", async () => {
+    const { impl, spy } = fakeFetch();
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await expect(door.read({ action: "object:visit.runs", args: { id: "r1" } })).rejects.toThrow(/does not declare/);
+    expect(spy).not.toHaveBeenCalled();
+  });
+  it("a viewer door keeps the runs read, and the verb map holds it", () => {
+    expect(readActions(WITH_RUNS).map((a) => a.id)).toContain("ran");
+    expect(verbMap(WITH_RUNS)["object:visit.runs"]).toBe("ran");
+  });
+  it("an answer that is no runs list fails with a plain sentence", async () => {
+    const { impl } = fakeFetch(200, { history: [] });
+    const door = createRealDoor({ packageId: PKG, actions: WITH_RUNS, fetchImpl: impl });
+    await expect(door.read({ action: "object:visit.runs", args: { id: "r1" } })).rejects.toThrow("That did not work. Try again.");
   });
 });
 

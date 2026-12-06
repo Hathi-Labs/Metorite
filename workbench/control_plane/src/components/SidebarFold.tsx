@@ -36,6 +36,7 @@ import {
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import { isMacPlatform } from "@/lib/keyboard";
 import {
   HINT_DISMISS_MS,
   isPlainNavClick,
@@ -199,8 +200,7 @@ export function SidebarFoldProvider({
 }
 
 /** The fold's keys, in the member's own keyboard words. */
-const FOLD_KEYS =
-  typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform) ? "⌘\\" : "Ctrl+\\";
+const FOLD_KEYS = isMacPlatform() ? "⌘\\" : "Ctrl+\\";
 
 /**
  * The fold control, and its tip. One component for both places.

@@ -31,8 +31,9 @@ again. :func:`clear_on_connect` (the hook of ``connections/store.py``),
 :func:`withdraw`, the cascade of a package delete and the member purge delete
 it. :func:`prune` deletes a row older than :data:`ASK_DAYS` days.
 
-**Tenancy (R5).** Each function except :func:`open_asks` takes a session that
-the caller opened with ``tenant_session()``, so RLS binds each statement. Each
+**Tenancy (R5).** Each function except :func:`open_asks`, :func:`open_breaks`
+and :func:`break_audience` takes a session that the caller opened with
+``tenant_session()``, so RLS binds each statement. Each
 statement also names ``organization_id``. A function that takes *org* binds
 it, and :func:`prune` binds the tenant of the session. The org and the member
 come from the session of the caller, never from request input.
@@ -60,13 +61,17 @@ __all__ = [
     "KIND_BROKEN",
     "MAX_LIVE_ASKS",
     "OPEN_ASKS_LIMIT",
+    "OPEN_BREAKS_LIMIT",
     "OpenAsk",
+    "OpenBreak",
     "TooManyAsks",
     "ask",
     "asked_by",
+    "break_audience",
     "clear_on_connect",
     "on_break",
     "open_asks",
+    "open_breaks",
     "prune",
     "prune_hook",
     "register_prune",
@@ -85,6 +90,9 @@ KIND_BROKEN = "broken"
 ASK_DAYS = 30
 #: The most rows that one read of the open asks of an org returns.
 OPEN_ASKS_LIMIT = 200
+#: The most rows that one read of the open breaks of an org returns
+#: (I10a-2b). One row exists for each provider, so the cap is never near.
+OPEN_BREAKS_LIMIT = 200
 #: The most live asks that one member holds in one org. The 11th new ask is
 #: refused, so a member cannot fill the list of the admins.
 MAX_LIVE_ASKS = 10
@@ -160,6 +168,14 @@ _OPEN_SQL = (
     "ORDER BY asked_at DESC, provider, member_email LIMIT :limit"
 )
 
+#: WS-STU I10a-2b. The open ``broken`` rows of the org, the oldest first. A
+#: ``broken`` row has no ``created_at``, so ``asked_at`` is its time.
+_OPEN_BREAKS_SQL = (
+    "SELECT provider, asked_at FROM integration_attention "
+    f"WHERE organization_id = CAST(:org AS uuid) AND kind = '{KIND_BROKEN}' "
+    "ORDER BY asked_at, provider LIMIT :limit"
+)
+
 #: The clear of a connect: each ask of the provider and its ``broken`` row.
 _CLEAR_SQL = (
     "DELETE FROM integration_attention "
@@ -189,6 +205,15 @@ class OpenAsk:
     provider: str
     member_email: str
     package_id: str
+    asked_at: datetime
+
+
+@dataclass(frozen=True)
+class OpenBreak:
+    """One open ``broken`` row, for the Needs-you item of I10a-2b. It holds the
+    provider and the time of the break, and no member."""
+
+    provider: str
     asked_at: datetime
 
 
@@ -262,6 +287,43 @@ async def open_asks(org: str, *, limit: int = OPEN_ASKS_LIMIT) -> list[OpenAsk]:
         rows = (await db.execute(text(_OPEN_SQL), {"org": org, "limit": bound})).all()
     return [OpenAsk(provider=str(r.provider), member_email=str(r.member_email),
                     package_id=str(r.package_id), asked_at=r.asked_at) for r in rows]
+
+
+async def open_breaks(org: str, *, limit: int = OPEN_BREAKS_LIMIT) -> list[OpenBreak]:
+    """The open ``broken`` rows of *org*, the oldest first, at most *limit*
+    (WS-STU I10a-2b).
+
+    It opens its own ``tenant_session(org)``, as :func:`open_asks` does, so
+    the needs source ``studio_connections`` holds no session of its own. *org*
+    is the org of the session of the caller."""
+    org = _org(org)
+    bound = max(1, min(int(limit), OPEN_BREAKS_LIMIT))
+    async with tenant_session(org) as db:
+        rows = (await db.execute(text(_OPEN_BREAKS_SQL), {"org": org, "limit": bound})).all()
+    return [OpenBreak(provider=str(r.provider), asked_at=r.asked_at) for r in rows]
+
+
+async def break_audience(org: str, providers: Iterable[str]) -> frozenset[tuple[str, str]]:
+    """The ``(provider, member)`` pairs that get the item of a break of
+    *providers* in *org* (WS-STU I10a-2b, decision 2).
+
+    A member is in a pair when the member is the ``connected_by`` of an org
+    row of the provider that is not ``connected`` (``store.broken_by``), or
+    the owner of a Studio app that a live org install names
+    (``resolve.owners_naming``). Each member is in lower case. It opens ONE
+    ``tenant_session(org)`` for both reads. An empty *providers* opens no
+    session and sends no SQL. *org* is the org of the session of the caller."""
+    from gateway.connections import store
+    from gateway.package_host import resolve
+
+    wanted = sorted({str(p) for p in providers})
+    if not wanted:
+        return frozenset()
+    org = _org(org)
+    async with tenant_session(org) as db:
+        by = await store.broken_by(db, org, wanted)
+        owners = await resolve.owners_naming(db, wanted)
+    return frozenset(by | owners)
 
 
 async def clear_on_connect(db: Any, org: str, provider: str) -> int:

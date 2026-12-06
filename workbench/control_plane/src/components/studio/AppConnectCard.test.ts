@@ -47,6 +47,18 @@ describe("AppConnectCard", () => {
     expect(html).not.toContain(">Connect<");
   });
 
+  it("a broken own connection reads Reconnect on the card, with the way back to the app page (I10a-3)", () => {
+    const broken = row({ name: "google_drive", label: "Google Drive", setupHref: "/knowledge/sources",
+      as: "member", reason: "broken" });
+    const lines = connectLines([broken], PKG, previewHref(PKG));
+    const html = renderToStaticMarkup(createElement(ConnectLines, { lines }));
+    expect(html).toContain("Reconnect Google Drive: your connection stopped working.");
+    expect(html).toContain('aria-label="Reconnect Google Drive"');
+    expect(html).not.toContain(">Connect<");
+    expect(lines[0].kind === "connect" ? lines[0].href : null)
+      .toBe(connectHref(broken, PKG, previewHref(PKG)));
+  });
+
   it("a 404 gives no rows, so nothing draws", async () => {
     const rows = await getConnections(PKG, (async () => new Response("{}", { status: 404 })) as typeof fetch);
     expect(rows).toEqual([]);

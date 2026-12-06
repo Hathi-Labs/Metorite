@@ -995,6 +995,17 @@ class Settings(FlagRegistry):
     tool_failure_run_as: str = ""
     tool_failure_tasks: bool = False
 
+    # DIG-2 (task 5253, email_app_master_plan.md §24.3, D254). The operator org
+    # and its project that take one triage task for each mail health finding.
+    # With either one empty, or not a UUID, the job files no task and logs
+    # `mail_health.no_target`. There is no fallback to another org. The one
+    # reader of both is `gateway.mail_health.target`. A change needs a restart.
+    # `env_guard` refuses the prefix `MAIL_` on each Integrations write.
+    # 🔴 OWNER-GATE on a box (`env-write`), after DIG-Q1 (§24.10).
+    # Fence: tests/unit/test_mail_health_r8.py.
+    mail_health_org_id: str = ""
+    mail_health_project_id: str = ""
+
     # `web_reader_remote` is `jina` or empty. With `jina`, an org of
     # `web_research_orgs` asks Jina Reader last, and only when the local text
     # is under 200 characters. Any other value means no remote reader.
@@ -1866,6 +1877,33 @@ class Settings(FlagRegistry):
     email_html_from_provider: bool = False
     email_html_hot_only: bool = False
 
+    # ── The sync window of a mailbox (WS-17 HIST-1, D-EM-54, D-EM-56) ───────
+    #
+    # `email_sync_window_choice` lets a mailbox with a chosen window sync past
+    # 180 days, up to 730 days, and opens
+    # `GET /email/accounts/{id}/import/estimate`. With it false, each mailbox
+    # keeps the floor of 180 days and the route answers 404. A window past
+    # 180 days also needs `html_tier.hot_only()`. The one reader is
+    # `email_ingestion.window_policy`.
+    #
+    # 🔴 The value `true` on a box is OWNER ONLY (Flip C, work_plan.md §6 row
+    # D4), because a longer window costs AI compute. Spec:
+    # email_app_master_plan.md §14.4.5 and §14.6.6. Fences:
+    # tests/unit/test_email_import_floor.py,
+    # tests/unit/test_email_import_estimate.py.
+    email_sync_window_choice: bool = False
+
+    # ── The mail history of a mailbox (WS-17 HIST-2, D-EM-74) ───────────────
+    #
+    # `email_history_extend` opens `POST /email/accounts/{id}/import/extend`
+    # and `.../import/stop`, and lets the scheduler run the history phase.
+    # With it false, both routes answer 404, the PATCH with `import_months`
+    # restarts the first import as before, and no sync runs a history share.
+    # The one reader is `email_ingestion.window_policy.history_on`. Spec:
+    # email_app_master_plan.md §14.4.5b. Fences:
+    # tests/unit/test_email_history_extend.py and its R8 file.
+    email_history_extend: bool = False
+
     # ── The shared mailbox (WS-65 SM-2, 2026-10-23) ─────────────────────────
     #
     # `email_shared_mailbox` opens the shared arm of the one mailbox access
@@ -2091,6 +2129,16 @@ class Settings(FlagRegistry):
     agent_write_cap: int = 120
     agent_write_row_cap: int = 5000
     agent_write_window_s: int = 600
+    # MCP-G28e (task 4124): when on, branch 0 counts the rows of a bulk move
+    # from its body. `POST /projects/tasks/move` costs one row for each
+    # distinct id of `task_ids` (the carried subtasks are not counted), and one
+    # call for each further `WRITE_ROWS_PER_CALL` rows. The preview
+    # `POST /projects/tasks/move/preview` costs its call and no row. Off: each
+    # costs one call and one row, as before. `acb_auth.agent_oauth.
+    # move_rows_enabled` is the one reader. It is not a `*_ORGS` or `*_MODES`
+    # key, so restart `acb-gateway` to apply it. 🔴 It tightens a live cap: a
+    # flip on a box is gate `enforcement-flip`.
+    agent_write_move_rows: bool = False
     agent_access_token_ttl_s: int = 3600
     agent_refresh_token_ttl_s: int = 30 * 24 * 3600
     # MCP-G17f (external_agent_access.md §5.5, task 4032, owner directive

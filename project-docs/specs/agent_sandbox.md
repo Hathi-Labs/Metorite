@@ -32,8 +32,10 @@
   `62d6b53a1`): `tools_enabled` and `user_tool_disabled_orgs`. SBX-6b (task
   4800) is merged dark (PR 3411, `fe4a63e52`). It holds
   `runnable_tool_files` and `user_tool_share_orgs`. SBX-6c (task 4801) is
-  built dark on a branch. It holds the refusal `approval_required` and
-  `tool_version_for_review`. The SBX-1
+  merged dark (PR 3502, `7767fe161a`). It holds the refusal
+  `approval_required` and `tool_version_for_review`. SBX-6d (task 4802) is
+  built dark on a branch (2026-12-04): the approver screen of a tool
+  version, the fence SBX-F14 and `docs/agent_sandbox.md`. The SBX-1
   audit (2026-11-26, §12.1) splits SBX-1 into SBX-1a and SBX-1b.
   **D233** (2026-11-26, §0d) unpauses AI Studio, and adds the build in the same
   chat turn (SBX-20, SBX-21). SBX-20a (task 3981, 2026-12-01) is built,
@@ -43,6 +45,9 @@
   (`chat_run_continuity.md` §4.11). The rest of SBX-20 is not built.
   SBX-21a is merged dark (PR 3434), and SBX-21b is merged dark (PR 3673).
   SBX-21c is built dark on a branch (2026-12-04, §12.11).
+  Task 5354 is built on branch `sbx-capscrub` (2026-12-05). The output cap
+  drops a token-like run at the cut. Each smoke puts `pkg/` back after it.
+  `_revoke` retries `revoke_step` once (§6.3, §12.12 decision 4).
   §12.12 holds the spec of SBX-12, in SBX-12a (task 3427), SBX-12b (task
   4888) and SBX-12c (task 4889). SBX-12 is not built. Its entry and its
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
@@ -542,7 +547,7 @@ reading.
 | SBX-3 | SBX-3a built dark and merged (task 3802, 2026-11-27, `8b249bbb7`, PR 2926). SBX-3b built dark and merged (task 4084, PR 2935, `be49e45e9`) | `gateway/sandbox_batch.py`. `SANDBOX_WRITE_ROUTES` in `acb_common/app_manifests`. `tests/unit/test_sandbox_door_writes.py` |
 | SBX-4 | SBX-4a merged dark (PR 2862, `527025658`). SBX-4b1 parts (a) to (c) merged dark (PR 2896). The step engine of SBX-4b1 merged dark (PR 2961, `c3b6b6141`). SBX-4b2 merged dark (PR 2972, `c53cf6fde`) | `TOOLS_TARGET` and `acquire_tool` in `sandbox_broker.py`. `acb_skills/user_tool_build.py` |
 | SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2 not built (task 4567, B3 open). §12.6 holds the spec, the split and the done-when 1 to 42 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
-| SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is built dark on a branch, not merged. SBX-6d is not built. §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802) | Its inputs are partly built, see PKG-11 and J2 below |
+| SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). SBX-6d (task 4802) is built dark on a branch (2026-12-04). §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802). | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
 | SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b built dark on a branch, not merged (2026-12-04). SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
 | SBX-8 | Built, dark (PR 2625, 2026-11-19). The cost of gVisor is not measured | `RUNTIME_RUNSC` in `sandbox_broker.py` |
@@ -1428,6 +1433,28 @@ capability (§5.3). It passes when all four hold:
 2. The output matches the output schema.
 3. The step stayed inside its limits.
 4. No call hit a route outside the tool's declared scopes.
+
+(Task 5354, 2026-12-05) The smoke command holds the token, and it can write
+`pkg/`. So the engine keeps a host copy of the package files before the
+command, at most the five files, each under `PACKAGE_MAX_BYTES`. After the
+command, a `finally` puts back each changed file and removes each new name.
+It logs `user_tool_build.smoke_wrote_pkg` with counts only. So each read of
+the session file store gives bytes that the model wrote.
+
+(Task 5354) The command can `chmod 555` the package dir. So the restore first
+gives the owner `rwx` on `pkg/` and each dir below it, through
+`safe_open.make_tree_writable`, and follows no link. The engine sets the
+flag `restore_failed` before the restore, and clears it only when the
+restore ends with success. So a restore that fails, or a cancel during it,
+closes the build.
+
+(Task 5354) A closed build fails the round with `smoke_restore_failed`. The session
+file store refuses each read, list and check of a name. The next round
+refuses and ends the build.
+
+(Task 5354) A `revoke_step` that fails gets one more try. A second fault
+fails the round with `smoke_revoke_failed`, and the next round refuses and
+ends the build. A run step reads it as `run_revoke_failed`.
 
 On a failure, the session may fix the code and run the smoke test again. It
 has at most 3 rounds, inside the build budget of 600 seconds. Then the build
@@ -5328,10 +5355,22 @@ SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). It holds the one
 run read `packages_store.runnable_tool_files`. It also holds the allow list
 `user_tool_share_orgs`, which stays empty (SBX-G7).
 
-SBX-6c (task 4801) is built dark on a branch. It adds the refusal
+SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). It adds the refusal
 `approval_required` of the group install and the share with people. It
 also adds the approver's read `tool_version_for_review`, behind `GET /studio/approvals/{id}/versions/{n}`.
-It adds no migration and no flag. SBX-6d is not built.
+It adds no migration and no flag.
+
+SBX-6d (task 4802) is built dark on a branch (2026-12-04, read at
+`14090d3c24`). `/studio/approvals` reads the code of the selected version
+through the SBX-6c route. It shows the files, the scopes, the packages and
+the last runs, and Approve waits for that read. The files of a (package,
+version) row never change, so the approver approves the files on screen. The
+approve also sends their `files_sha256`. The store compares it for a version
+of screen or module files only (CE-4a). The share and the unshare
+audit rows now name the live version, so each act of done-when 20 writes the
+version. SBX-F14 binds (`test_user_tool_audit.py`). `docs/agent_sandbox.md`
+holds the runbook. It adds no migration and no flag. The chat parity debt of
+`studio` goes from 10 to 11 for the new read, paid by task 3115.
 
 The spec audit of 2026-12-01 (task 3805, Opus spec-auditor, `774fb29e2`)
 wrote this section. It ships dark. Tier HIGH: a read across members, the
@@ -6419,7 +6458,11 @@ name the flag.
 (task 3427, read only, `main` `7a0b2d1fa`) gave NO-GO for code until this
 section. This section closes its four gaps. Its anchors were read again at
 `main` `cadc3c32c`. Open PR 3399 holds §12.8 to §12.11, so this section
-takes 12.12.
+takes 12.12. Task 4890 landed `scrub_for_model` on 2026-12-05, and SBX-12a
+reuses it (decision 4).
+
+Task 5354 (built 2026-12-05, branch `sbx-capscrub`) closes the two limits
+of decision 4 and the revoke gap.
 
 Decisions 2 to 10 are **proposed, for Vijay's review in this PR**.
 Decision 1 and the narrowing of signal 3 in decision 3 **need Vijay's
@@ -6642,9 +6685,9 @@ section again there.
    into standard output (`ran.output`). The repair takes the last 4 KB of
    that one stream from the result of the failed run.
    - It passes the text through the scrub of SBX-15c.
-     `sandbox_broker.py` gets one public name, `scrub_for_model(text)`,
-     that calls `_scrub(text, model=True)` (`sandbox_broker.py:609`). No
-     second scrubber exists.
+     Task 4890 landed the one public name, `scrub_for_model(text)`, in
+     `sandbox_broker.py`. It calls `_scrub(text, model=True)`. SBX-12
+     reuses it. No second scrubber exists.
    - Then it puts the text inside the untrusted frame
      (`untrusted.frame_untrusted`), because input data can shape it.
    - The session text holds the five files of version N, the error class,
@@ -6673,8 +6716,9 @@ section again there.
    **`/tmp` of the failed run.** `_clean_round` does not touch `/tmp`. The
    container mounts `/tmp` as a tmpfs (`sandbox_broker.py:1771`), and
    only a new container empties it. The run step calls `grant_egress`
-   before the command (`user_tool_build.py:1159`). Its `finally` calls
-   `_revoke` (`:1193`), and `_revoke` calls `revoke_egress` (`:908`).
+   before the command (`user_tool_build.py:1283`). Its `finally` calls
+   `_revoke` (`:1319`, defined at `:932`), and `_revoke` calls
+   `revoke_egress` (`:954`). Task 5354 read these anchors on 2026-12-05.
 
    `revoke_egress` (`sandbox_broker.py:4640`) recreates the container
    through `_restart` (`:4123`), which removes it (`:4133`) and starts a
@@ -6692,9 +6736,143 @@ section again there.
    No file of the failed run is left when the session starts.
    Done-when 13 probes `/workspace/.run`, and checks the order of calls that empties `/tmp`.
 
-   **A related finding (task 4890).** The build session sends the smoke
-   output to its model with no scrub. Task 4890 owns that fix, and the
-   repair session inherits it. SBX-12a does not fix it.
+   **Task 4890 (landed 2026-12-05).** The build session sent the smoke
+   output to its model with no scrub. Now `_session_reply` of
+   `user_tool_build.py` builds each answer of `run_command` and
+   `smoke_test`. The state line comes first, outside the frame. Then
+   `scrub_for_model` scrubs the whole output, and the cut keeps the last
+   `SESSION_OUTPUT_MAX` characters. Then `untrusted.frame_untrusted` frames
+   it with the label `SANDBOX OUTPUT`, and the note goes before the block.
+
+   `REDACTION_SHAPES` now holds the `msbx_` shape of a sandbox capability.
+   The repair session inherits the fix. SBX-12a reuses `scrub_for_model`
+   and does not add a second scrubber.
+
+   Task 4890 left two limits open. Task 5354 (2026-12-05) closes both, and
+   the revoke gap:
+   - The file tool of the harness reads `pkg/` through `PackageFileStore.read`,
+     and that read gives the raw bytes of the file. Now `_smoke` puts
+     `pkg/` back after each smoke command (§6.3). So each byte that a file
+     read gives came from the model, and never from a command that held the
+     token. A restore that fails ends the build with `smoke_restore_failed`,
+     and the file store then refuses each read.
+   - The broker cuts the output in `CappedOutput` before the scrub. Now a
+     truncated output drops the token-like run (`[A-Za-z0-9_\-.+/=~]+`) at
+     the end of the head and at the start of the tail. The marker names
+     the count of dropped characters. An untruncated output keeps each
+     byte. The leased path (`exec_from_wire`) reads the same text, so it
+     needs no change.
+   - The engine logged a `revoke_step` fault, and the build went on. Now `_revoke`
+     tries once more. A second fault fails the round with
+     `smoke_revoke_failed`, or the run step with `run_revoke_failed`. The
+     next round refuses, and the build ends with that class.
+
+   Task 5376 closed the limit of the raw compute stdout. `run_compute_bound`
+   now gives the stdout through `scrub_for_model`, on the local and the
+   remote broker. Two cuts can split a token, and both drop the token-like
+   run at the edge (`_drop_cut_edge`):
+   - The cap cut. `CollectResult` names the cut stream in `stdout_truncated`
+     and `stderr_truncated`.
+   - The kill cut. A run that ends on a signal (an rc above 128 or below
+     0), on a timeout or with no rc can stop a stream mid-token, because
+     Python buffers a pipe. Then the stdout and the stderr each drop their
+     edge.
+
+   Task 5381 closed the PEM body and the `password=` pair (2026-12-06).
+   `REDACTION_SHAPES` now has a PEM private key row, an SSH2 private key
+   row and a password row.
+   - The PEM row takes the BEGIN line, up to 8 armor header lines, the
+     body and the END line. The PGP form (`PRIVATE KEY BLOCK`) counts too.
+     The SSH2 row takes the form `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`
+     in the same way. A header line has the form `Name: text` or
+     `Name:text`. The name holds letters, digits, `_` and `-`. The text
+     can hold any character, as in `Comment: Alice <a@x.com>`. A line can
+     end with a new line or with the JSON escape `\n`, so a block inside
+     JSON goes too. A block that the cap cut has no END line, so the row
+     takes it to the end of the text. The row never takes text after an
+     END line.
+   - The password row takes the value of a pair whose key ends with
+     `password` or `passwd`, and the key and the separator stay. Text may
+     stand before the key word, so `PGPASSWORD=x` and `mypassword=x` lose
+     the value. `password_hash` and `passwords=3` stay, because the
+     separator must follow the key. One space or one tab may stand before
+     the separator.
+   - The separator is `=`, `=>` or `:`. After `=` or `=>`, each value goes
+     except code (`os.environ[...]`, `getpass()`). After `:`, a quoted
+     value goes. An unquoted value goes only when it holds a digit or a
+     symbol. So `password: required` and `Enter your password:` stay.
+   - A quoted value runs to its closing quote and skips an escaped quote.
+     A triple quote (`"""x"""` or `'''x'''`) runs to its triple quote. A
+     value that was encoded more than once (`\"x\"` or `\'x\'`, up to 32
+     backslashes) runs to a quote with the same count of backslashes. An
+     unquoted value can hold a quote after its first character.
+   - A value that is a whole marker of a consumer stays, so a second pass
+     changes nothing. The markers are `(secret)`, `[redacted]`, `{secret}`,
+     `<secret removed>`, `<link removed>`, `<address removed>`,
+     `<path removed>`, `<redacted>` and `<secret>`. A bare marker is whole
+     when white space, `&`, `,`, `;` or the end of the text follows it. A
+     quote after a bare marker is no end, because the value opened no
+     quote. A quoted marker is whole only when the same quote, with the
+     same count of backslashes, closes it.
+   - A marker with text after it goes, with the text. A key row can run
+     first and leave `password=(secret)!tail9`, and the row then takes
+     `(secret)!tail9`. A value that starts with `<` and is no marker goes,
+     so `password=<hunter2>` gives `password=(secret)`.
+   - A value that starts with `$`, `%`, `*`, `=`, `>` or `|` stays, so
+     `${DB_PASS}` and `****` stay. Bare text in brackets that is no marker
+     stays too, as in `password: (required)`.
+   - The SECRET_SHAPES row "named secret with a value" skips only a whole
+     `<` marker, bare or in quotes. So `looks_like_secret` flags
+     `password=<hunter2>` and `password=<redacted>hunter2`, and
+     `api_key="<secret removed>"` stays whole. The row takes a quoted value
+     with a marker as one unit, so `token = "sk-abcdef!tail9"` gives one
+     `<secret removed>`. `agent_registry_tools._scrub` writes one clean
+     `<secret removed>` marker, and `_scrub_line` keeps a marker only when
+     it is the whole value by the same rule.
+   - Closed in the fourth round: an armor header in a block inside JSON,
+     a header name with a digit or `_`, and `Comment:x` with no space.
+     Before, each of them left the body.
+
+   These limits stay open:
+   - After `:`, a value of letters alone stays, as in YAML
+     `password: letmein`. A YAML block (`password: >-` or `|`) stays, and
+     its lines stay too.
+   - Two or more spaces before the separator stop the match. `pwd=` and
+     `MYSQL_PWD` are not keys of the row.
+   - The row knows a key quote with 0, 1 or 3 backslashes. A key in JSON
+     that a writer encoded four times or more is not a key of the row, so
+     its value stays.
+   - An unquoted value stops at `&`, `,` or `;`. A password that holds one
+     of them keeps its tail, as in `password=ab,cd`.
+   - The row also takes some prose and code, for example
+     `password: 8 characters` and `password = self.pw`. That is the safe
+     direction.
+   - A PEM body longer than 16384 characters keeps its tail.
+   - Some headers stop the row: more than 8 header lines, a header line
+     longer than 512 characters, a header that goes on to a second line
+     (the `\` of RFC 4716), a space before the colon, and a dotted header
+     name. Each stops the row only when the header text holds a character
+     outside the body class, such as `<`. Then the body stays.
+   - A block in JSON that a writer encoded twice keeps its body, when a
+     header holds a character outside the body class.
+   - `looks_like_secret` flags less than main for a whole marker, such as
+     `token=<secret>`. It flags more than main for a marker with a tail,
+     such as `token=<link removed>x`. That is by design.
+   - `agent_registry_tools._scrub` also runs the SECRET_SHAPES rows. So it
+     turns `password=[redacted]`, `password={secret}` and
+     `password: (required)` into a bare `<secret removed>`. The model scrub
+     keeps all three.
+   - A second pass reads a bare marker before `}` or `)` as a marker with
+     a tail. So `{"password":(secret)}` loses its `}`. No secret stays.
+   - The PEM body stops at a character outside its class. An HTML tag, the
+     `> ` of a quoted mail or a `#` prefix stops it, and the lines after
+     that character stay.
+   - `scripts/home_server/orch_watch.py` runs SECRET_SHAPES first. Its
+     header row takes the BEGIN line, so the PEM row does not match there.
+     That is not a regression, because the text is a lane log.
+
+   The one list also changes member text that matches a shape, for example
+   `pk_order_id`. That is by design of the one list.
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
    version N, byte for byte. A change to one of them refuses version N+1,
@@ -6957,7 +7135,7 @@ section again there.
 | `apps/services/gateway/gateway/studio/packages_store.py` | New: `persist_repair`, `REPAIR_NOTES` and the locked SELECT `_REPAIR_BASE_SQL`. `publish_version`, `get_version`, `_VERSION_GET_SQL` and `PackageVersion` do not change |
 | `packages/acb_auth/acb_auth/sandbox_door_faults.py` | New: `count_answer`, `door_answers` and the namespace `sandbox_door_answers` |
 | `apps/services/gateway/gateway/sandbox_door.py` | The status hook calls `count_answer` for 403, 404 and 429 |
-| `apps/services/orchestrator/orchestrator/sandbox_broker.py` | New: `scrub_for_model` |
+| `apps/services/orchestrator/orchestrator/sandbox_broker.py` | None. Task 4890 added `scrub_for_model` |
 | `packages/acb_common/acb_common/settings.py` | `user_tool_repairs_per_run: int = 1` |
 | `tests/unit/test_user_tool_repair.py` (new) | SBX-F17, done-when 1 to 4, 4b, 5, 6, 7b, 9 to 13, 16, 17, 17b, 17c and 17d |
 | `tests/unit/test_user_tool_repair_r8.py` (new) | Done-when 7, 8, 15, 15b and 15c |
@@ -7107,6 +7285,41 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-06: task 5381. `REDACTION_SHAPES` takes a PEM private key block,
+  with or without its END line, and the value of a `password` or `passwd`
+  pair. A cap cut in a PEM body leaves no body line now. The password rule
+  keeps prose, a column name, code and a scrubbed value (§12.12 decision 4).
+  The rule changed in a fix round. A key can have text before `password`.
+  A quoted value skips an escaped quote, and `=>` is a separator. The PGP
+  and SSH2 key forms count. The Agent Registry scrub writes one clean
+  marker. In a third round, the two password rules skip only the exact
+  markers. The rows of a key block take the armor headers. The password
+  row takes `\'`, a triple quote and a value in JSON encoded up to three
+  times. In a fourth round, a marker protects only a whole value, and the
+  armor headers of a block inside JSON go. §12.12 decision 4 lists the
+  limits that stay open. In a fifth round, a quote after a bare marker
+  no longer ends the value, and the "named secret" row reads a marker
+  in quotes.
+
+- 2026-12-05: task 5376. The compute stdout gets the model scrub in
+  `run_compute_bound`, so the remote broker unit gets it too. A stream that
+  the cap cut drops the token-like run at its edge. After a signal end, a
+  timeout or no rc, the stdout and the stderr drop it too. A PEM body and
+  a `password=` pair stay open for task 5381 (§12.12 decision 4).
+
+- 2026-12-05: task 5354. `CappedOutput.text` drops the token-like run on
+  each side of the cut, and the marker counts it. `_smoke` puts `pkg/` back
+  after each smoke command. `_revoke` tries `revoke_step` once more, and a
+  second fault ends the build with `smoke_revoke_failed`. The compute
+  stdout scrub stays open (§12.12 decision 4).
+
+- 2026-12-04: task 5057, the route of SBX-G10 (owner answer `bc0016e4`):
+  WireGuard from the Hostinger gateway to `aroh-sandbox-1`. The box dials out
+  through Cloud NAT. `scripts/sandbox_box/wireguard.sh` is the box end, and
+  `deploy/hostinger/sandbox_wireguard.sh` is the gateway end. Docker TLS on
+  2376 allows one source, `10.77.0.1`, in on `wg-sbx`. Fence SBX-F34 covers
+  both ends.
 
 - 2026-12-04: task 5057 (SBX-BOX). `scripts/sandbox_box/` scripts each change
   to `aroh-sandbox-1`: the egress firewall, the image build, the hardening of

@@ -44,6 +44,7 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 import { ACCESS_KEY, clearAccessRule } from "../lib/accessSave";
 import * as api from "../lib/api";
+import { useGrantRefusal } from "../lib/grantRefusal";
 import {
   appPills,
   connectDialogCopy,
@@ -74,18 +75,19 @@ import {
   RULE_GONE,
   SAVE_FAILED,
   clearCopy,
+  ruleKnown,
   rowRule,
   savedTitle,
   unmatchedRules,
   waitsForRules,
   type AccessItem,
 } from "../lib/whoCanUse";
-import type { ResultCard } from "../lib/apiConnect";
+import { SALESFORCE_PROVIDER, hasConsent, startErrorText, type ResultCard } from "../lib/apiConnect";
 import { connectResultCard, mcpCardProvider, resultCardEnabled } from "../lib/connectResult";
 import { mcpCatalog } from "@/lib/connectors";
-import { ApiConnectReturn, ConnectResultCardView } from "./ApiConnect";
+import { ApiConnectReturn, ConnectApiModal, ConnectResultCardView } from "./ApiConnect";
 import { McpOwnAppFields } from "./McpOwnApp";
-import ApiKeysView from "./ApiKeysView";
+import ApiKeysView, { BOOKS_STATUS_KEY } from "./ApiKeysView";
 import CalendarConnectionsGroup from "./CalendarConnectionsGroup";
 import ConnectionList from "./ConnectionList";
 import ConnectionSheet from "./ConnectionSheet";
@@ -93,6 +95,7 @@ import WhoCanUseDialog, { AccessNotice, UnmatchedRules, WhoCanUseRow } from "./W
 import { viewHref } from "../lib/views";
 import { hasUsersList, usersKey, usersStatus } from "../lib/usedBy";
 import { productName } from "@/lib/brand";
+import { mcpBriefKey, mcpUseKey, panelRead } from "../lib/mcpUse";
 
 export const CONNECTIONS_KEY = "integrations:connections";
 
@@ -136,6 +139,7 @@ export default function ConnectionsView({
   const [ownInput, setOwnInput] = useState<OwnAppInput>({ clientId: "", secret: "" });
   const [ownOpen, setOwnOpen] = useState(false);
   const { access } = useAccess();
+  const grantRefusal = useGrantRefusal();
   const searchParams = useSearchParams();
   const returned = useRef(false);
   const [returnCard, setReturnCard] = useState<ResultCard | null>(null);
@@ -186,6 +190,32 @@ export default function ConnectionsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, router, loadedRows, catalog, canManage]);
 
+  // INT-RECON (task 5232): "Connect again" of a T1 API starts the sign-in that
+  // "Connect an API" starts. Salesforce has a form, so its dialog opens.
+  const [apiAgain, setApiAgain] = useState<string | null>(null);
+  const [reconnecting, setReconnecting] = useState<string | null>(null);
+  const books = useCachedResource(apiAgain ? BOOKS_STATUS_KEY : null, api.getBooksStatus);
+
+  async function reconnectApi(provider: string) {
+    if (provider === SALESFORCE_PROVIDER) {
+      setOpenId(null);
+      setApiAgain(provider);
+      return;
+    }
+    setReconnecting(provider);
+    try {
+      // The URL is the gateway's, checked by the BFF: https, no user info.
+      window.location.assign(await api.startBooks());
+    } catch (err) {
+      toast.show({
+        key: "integrations-reconnect",
+        variant: "error",
+        title: err instanceof Error ? err.message : startErrorText(null),
+      });
+      setReconnecting(null);
+    }
+  }
+
   // ACC-2: the access rules. `null` for an org off the flag, and for a viewer
   // with no right: then no control draws.
   const rules = useCachedResource(ACCESS_KEY, api.getIntegrationAccess);
@@ -212,6 +242,13 @@ export default function ConnectionsView({
   const users = useCachedResource(usersId ? usersKey(usersId) : null, () =>
     api.getConnectionUsers(usersId ?? ""),
   );
+  // CSY-9: what the chat reads about the open MCP server, and its chat use.
+  // Both routes need the manage right, so a member reads neither.
+  const chatName = open && canManage && open.kind === "mcp" ? mcpName(open) : null;
+  const chatBrief = useCachedResource(chatName ? mcpBriefKey(chatName) : null, () =>
+    api.getMcpBrief(chatName ?? ""),
+  );
+  const chatUse = useCachedResource(chatName ? mcpUseKey(chatName) : null, () => api.getMcpUse(chatName ?? ""));
   const ruled = rules.data?.services.find((i) => i.service === ruling) ?? null;
   const ruledRow = all.find((r) => rowRule(rules.data, r)?.service === ruling) ?? null;
   // A stored rule with no row shows under the whole list, never under a filter.
@@ -240,12 +277,30 @@ export default function ConnectionsView({
     );
   }
 
+  /**
+   * Task 5189: a grant changed while the page was open. `grantRefusal` reads
+   * the member's access and the lists again, and gives the words that say so.
+   * Any other error keeps its own words.
+   */
+  function refusedText(err: unknown, fallback = "The request failed."): string {
+    return grantRefusal(err) ?? (err instanceof Error ? err.message : fallback);
+  }
+
   async function disconnect() {
     if (!open) return;
     setBusy(true);
     try {
       await api.disconnect(open.id);
-      toast.show({ key: "integrations-disconnect", variant: "success", title: `${rowLabel(open)} is disconnected.` });
+      // INT-RECON: the token is revoked, so Undo starts the sign-in again.
+      const provider = open.provider;
+      toast.show({
+        key: "integrations-disconnect",
+        variant: "success",
+        title: `${rowLabel(open)} is disconnected.`,
+        action: hasConsent(provider) ? { label: "Undo", onClick: () => void reconnectApi(provider) } : undefined,
+        // A longer window, so the member can reach Undo.
+        timeout: hasConsent(provider) ? 15_000 : undefined,
+      });
       setConfirming(false);
       setOpenId(null);
       invalidateConnections();
@@ -253,7 +308,8 @@ export default function ConnectionsView({
       setConfirming(false);
       // The row stays: nothing here removes it from the list.
       const refusal = err instanceof Error ? (err as api.IntegrationsError) : null;
-      const fail = disconnectFailure(refusal, open, access.email);
+      const denied = grantRefusal(err);
+      const fail = denied ? { title: denied, href: null } : disconnectFailure(refusal, open, access.email);
       const href = fail.href;
       toast.show({
         key: "integrations-disconnect",
@@ -281,12 +337,13 @@ export default function ConnectionsView({
       });
       // IN-8c: the Test of an OAuth server refreshes as a run does, and a
       // dead token turns the row to `needs_reconnect`. Read the list again.
-      if (r.error === "token_expired") invalidateConnections();
+      // INT-WALK-2: the row now holds the result of this Test, so read it again.
+      if (r.error === "token_expired" || open.test_state === true) invalidateConnections();
     } catch (err) {
       toast.show({
         key: "integrations-test",
         variant: "error",
-        title: err instanceof Error ? err.message : "The request failed.",
+        title: refusedText(err),
       });
     } finally {
       setTesting(false);
@@ -317,7 +374,7 @@ export default function ConnectionsView({
       toast.show({
         key: "integrations-always-confirm",
         variant: "error",
-        title: err instanceof Error ? err.message : "The request failed.",
+        title: refusedText(err),
       });
     } finally {
       // Both ways: read the list again, so the panel shows what is stored.
@@ -341,7 +398,7 @@ export default function ConnectionsView({
       toast.show({
         key: "integrations-description",
         variant: "error",
-        title: err instanceof Error ? err.message : "The request failed.",
+        title: refusedText(err),
       });
     } finally {
       // Both ways: read the list again, so the panel shows what is stored.
@@ -388,6 +445,12 @@ export default function ConnectionsView({
     }
   }
 
+  // Task 5189: the editor closes, because the member may no longer change the rule.
+  function ruleDenied(text: string, err: unknown) {
+    setRuling(null);
+    toast.show({ key: "integrations-access", variant: "error", title: grantRefusal(err) ?? text });
+  }
+
   // `lib/accessSave.ts` has already put the saved rule on screen.
   function ruleSaved(saved: AccessItem) {
     const label = ruledRow ? rowLabel(ruledRow) : saved.service;
@@ -413,14 +476,17 @@ export default function ConnectionsView({
         title: savedTitle(outcome.item.service, outcome.item),
       });
     } catch (err) {
-      setClearError(err instanceof api.IntegrationsError ? err.message : SAVE_FAILED);
+      setClearError(grantRefusal(err) ?? (err instanceof api.IntegrationsError ? err.message : SAVE_FAILED));
     } finally {
       setClearBusy(false);
     }
   }
 
   const clearWords = clearing ? clearCopy(clearing) : null;
-  const copy = open ? disconnectCopy(open, users.data ?? null, usersStatus(users)) : null;
+  // Task 5189: the remove of an MCP server deletes its rule, so the confirm says so.
+  const copy = open
+    ? disconnectCopy(open, users.data ?? null, usersStatus(users), { rule: ruleKnown(rules.data, open) })
+    : null;
   const connectMode = open ? mcpConnect(open, canManage) : null;
   const connectCopy =
     open && connectMode ? connectDialogCopy(open, access.email, connectMode) : null;
@@ -447,13 +513,16 @@ export default function ConnectionsView({
       {/* WS-54 GH-3: GitHub sends the browser back here after the install. */}
       <GitHubAppReturn onConnected={invalidateConnections} />
       {/* API-5: Zoho sends the browser back here after the Books consent. */}
-      <ApiConnectReturn onConnected={invalidateConnections} />
+      <ApiConnectReturn onConnected={invalidateConnections} rows={all} />
       {/* IN-9b: the card of an MCP sign-in. It is never a modal. */}
       {returnCard ? (
         <ConnectResultCardView
           card={returnCard}
           onNext={(href) => router.push(href)}
           onDismiss={() => setReturnCard(null)}
+          connection={
+            all.find((r) => r.kind === "mcp" && mcpName(r) === returnCard.provider.slice("mcp:".length)) ?? null
+          }
         />
       ) : null}
       {/* CE-10c (D96.1): the calendar connections, read-only, with a link to Calendar settings. */}
@@ -469,6 +538,9 @@ export default function ConnectionsView({
         total={all.length}
         loading={res.loading || holding}
         selectedId={openId}
+        canManage={canManage}
+        onApiReconnect={(row) => void reconnectApi(row.provider)}
+        reconnecting={reconnecting}
         onOpen={setOpenId}
         onClearFilters={() => {
           setApp("all");
@@ -505,6 +577,7 @@ export default function ConnectionsView({
           label={ruledRow ? rowLabel(ruledRow) : ruled.service}
           onClose={() => setRuling(null)}
           onSaved={ruleSaved}
+          onDenied={ruleDenied}
         />
       )}
       {clearing && clearWords && (
@@ -545,6 +618,7 @@ export default function ConnectionsView({
           }
           users={users.data ?? null}
           usersStatus={usersStatus(users)}
+          chat={chatName ? { brief: panelRead(chatBrief), use: panelRead(chatUse) } : null}
           onDisconnect={() => setConfirming(true)}
           onTest={test}
           onSwitches={setSwitches}
@@ -554,8 +628,25 @@ export default function ConnectionsView({
           savingDescription={savingDescription}
           onConnect={() => void askConnect()}
           connecting={connecting}
+          onApiReconnect={() => void reconnectApi(open.provider)}
+          reconnecting={reconnecting === open.provider}
         />
       )}
+      {/* The dialog waits for the status, so its row never reads "Connect" first. */}
+      {apiAgain && (books.data !== undefined || books.error) ? (
+        <ConnectApiModal
+          focus={apiAgain === SALESFORCE_PROVIDER ? apiAgain : null}
+          status={books.data ?? null}
+          onClose={() => {
+            setApiAgain(null);
+            invalidateConnections();
+          }}
+          onCustom={() => {
+            setApiAgain(null);
+            router.push(viewHref("keys", {}, catalog), { scroll: false });
+          }}
+        />
+      ) : null}
       {open && connectCopy && (
         <ConfirmDialog
           open={askingConnect}

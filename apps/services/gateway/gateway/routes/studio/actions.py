@@ -104,6 +104,7 @@ from acb_common.studio_manifest import (
 from acb_skills.skill_packs import action_tool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from gateway.connections import mcp_tools, profile_trigger
+from gateway.connections.mcp import LinkFilter
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes import integrations as _integrations
 from gateway.routes.agent_apps import args_schema
@@ -261,7 +262,8 @@ def member_check(user: Any) -> Callable[[str], bool] | None:
 
 
 async def _mcp_rows(may_use: Callable[[str], bool] | None,
-                    states: list[dict[str, Any]] | None = None,
+                    states: list[dict[str, Any]] | None = None, *,
+                    link_filter: LinkFilter = "fresh",
                     ) -> tuple[list[dict[str, Any]], bool]:
     """The MCP tools of the bound org from the cache (B1b-2), and ``stale``.
 
@@ -269,11 +271,13 @@ async def _mcp_rows(may_use: Callable[[str], bool] | None,
     org (``enabled_meta``). It NEVER calls a server. With no bound org it
     gives no row. The rows come from ``mcp_actions.mcp_rows``. STU-I11a-f1:
     *may_use* is the member's check, and a server that the member may not
-    use gives no row and no ``stale``."""
+    use gives no row and no ``stale``. *link_filter* goes to
+    ``catalog_tools`` (LNK-4b part b)."""
     org = current_tenant()
     if not org:
         return [], True
-    return await mcp_tools.catalog_tools(str(org), may_use=may_use, states=states)
+    return await mcp_tools.catalog_tools(str(org), may_use=may_use, states=states,
+                                         link_filter=link_filter)
 
 
 class CatalogRows(list):
@@ -289,7 +293,9 @@ class CatalogRows(list):
 
 
 async def catalog_rows(*, may_use: Callable[[str], bool] | None,
-                       own_names_of: str | None = None) -> CatalogRows:
+                       own_names_of: str | None = None,
+                       link_filter: LinkFilter = "fresh",
+                       ) -> CatalogRows:
     """Every row of the catalog for ONE member: the door ops, the integration
     tools, the published workflows of the bound org, the logic modules (B4a),
     the MCP tools (B1b-1, from the cache of B1b-2) and the chat tools of the
@@ -304,11 +310,16 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None,
     ``?names=own`` branch of :func:`list_actions` sends it, as the session
     member. Each other caller gets the rows as before.
 
+    LNK-4b part b: *link_filter* sets the filter of the ``link`` rows of the
+    MCP read (``mcp.enabled_meta``). The default ``"fresh"`` keeps a link
+    server only with a poll in the last 60 s. Only the catalog check of a
+    skill sends ``"flag"``.
+
     ⚠️ It opens its own ``_tenant_session()`` for the workflows. A caller runs
     it BEFORE it opens a session of its own, so no request holds two. The MCP
     read opens a session for the server list of the org."""
     servers: list[dict[str, Any]] = []
-    mcp, stale = await _mcp_rows(may_use, servers)
+    mcp, stale = await _mcp_rows(may_use, servers, link_filter=link_filter)
     rows = CatalogRows([*_manifest_rows(), *_integration_rows(),
                         *await _workflow_rows(own_names_of),
                         *_logic_rows(), *mcp, *_chat_tool_rows()])

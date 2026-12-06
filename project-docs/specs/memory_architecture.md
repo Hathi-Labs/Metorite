@@ -531,6 +531,8 @@ edge reads them (`agent_edge/tools.py`).
 
 ### 11.1 The boundary
 
+**D257.5 (2026-12-05).** A rule about how records relate (a constraint over types) lives in the company model (`company_model.md` §3.2). Terms and rules in prose stay in org memory.
+
 | The thing | Its one home | Who writes it | Who reads it |
 |---|---|---|---|
 | A word that names a field, a measure or a value of a source | The meaning model's synonyms (`semantic_model.md`) | An admin, or a proposal from the chat (SEM-9) | The chat, through the model |

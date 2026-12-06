@@ -36,7 +36,8 @@ import {
   spaceTiles,
 } from "../lib/projectsHome";
 
-const PAGE = readFileSync(path.join(__dirname, "page.tsx"), "utf8");
+// AH-6: the body of the Home lives in `components/ProjectsHome.tsx`, and the route draws the app page.
+const PAGE = readFileSync(path.join(__dirname, "..", "components", "ProjectsHome.tsx"), "utf8");
 
 const SUMMARY: NodeSummary = {
   id: "portfolio",
@@ -60,7 +61,7 @@ const noop = () => {};
 
 function frame(over: Partial<AppHomeFrameProps> = {}): AppHomeFrameProps {
   return {
-    header: { title: "Projects", sentence: homeSentence(SUMMARY), job: { label: "New project", onClick: noop } },
+    header: { app: "Projects", sentence: homeSentence(SUMMARY), job: { label: "New project", onClick: noop } },
     numbers: { read: ready(homeNumbers(SUMMARY)), empty: { message: "No projects yet." } },
     places: {
       read: ready(spaceTiles(SUMMARY).map((t) => ({ key: t.key, title: t.title, line: t.line, href: t.href }))),

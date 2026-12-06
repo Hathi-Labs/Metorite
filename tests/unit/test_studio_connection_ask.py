@@ -169,6 +169,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(connections.attention, "ask", ask)
     monkeypatch.setattr(connections.attention, "withdraw", withdraw)
     monkeypatch.setattr(connections.attention, "asked_by", asked_by)
+    # WS-STU I10a-3: the read asks for the own broken rows of an unmet member need.
+    # The fake keeps the real reader off the fake session, and no row is broken.
+
+    async def own_broken_providers(db: Any, org: str, member: str,
+                                   providers: Any) -> frozenset[str]:
+        w.calls.append(("own_broken", org, member, list(providers)))
+        return frozenset()
+
+    monkeypatch.setattr(connections.connections_store, "own_broken_providers",
+                        own_broken_providers)
     monkeypatch.setattr(connections, "record_app_audit_in", audit)
     monkeypatch.setattr(connections, "_bump", bump)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
@@ -694,7 +704,8 @@ def test_each_statement_of_the_store_names_the_org() -> None:
     sql = [v for k, v in vars(attention).items() if k.endswith("_SQL") and isinstance(v, str)]
     # The lock of the asks is ``_ASK_LOCK``. It names the bound org and no kind.
     # I10a-1 adds ``_BROKEN_SQL``, and ``_CLEAR_SQL`` deletes both kinds.
-    assert len(sql) == 9
+    # I10a-2b adds ``_OPEN_BREAKS_SQL``, the read of the open ``broken`` rows.
+    assert len(sql) == 10
     assert "app.tenant_id" in attention._ASK_LOCK and "pg_advisory_xact_lock" in attention._ASK_LOCK
     kinds = (f"kind = '{attention.KIND_ASK}'", f"kind = '{attention.KIND_BROKEN}'",
              f"kind IN ('{attention.KIND_ASK}', '{attention.KIND_BROKEN}')")

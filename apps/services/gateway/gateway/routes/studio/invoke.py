@@ -454,7 +454,6 @@ from acb_auth import direct_proof as _direct_proof
 from acb_common import app_manifests, get_logger, studio_query
 from acb_common.app_manifests.base import OP_PATTERN, DoorOp
 from acb_common.brand import branded
-from acb_common.connector_list import connector
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
 from acb_common.studio_access import Viewer
@@ -751,14 +750,12 @@ ORG_APPROVAL_TEXT = "An admin must approve this app before it can use the org ac
 
 
 def _provider_label(provider: str) -> str:
-    """The name that the IDE shows for *provider* (the same rule as
-    ``connections._label``): the connector list label, or the MCP server name.
-    That helper lives in a route module that imports this one, so the rule is
-    written here too, on the shared ``connector`` list."""
-    if provider.startswith("mcp:"):
-        return provider[len("mcp:"):]
-    row = connector(provider)
-    return str(row["label"]) if row else provider
+    """The name that the IDE shows for *provider*: the connector list label,
+    or the MCP server name. The one rule is ``connections/labels.provider_label``
+    (WS-STU I10c-1), which ``connections._label`` calls too."""
+    from gateway.connections.labels import provider_label
+
+    return provider_label(provider)
 
 
 def connection_text(reason: str | None, provider: str | None = None,
@@ -2509,7 +2506,9 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
 
 def _logic_refused(out: _Outcome, exc: logic_apply.LogicRefused) -> None:
     """Map a refusal of a logic run to *out* (B4a). A refusal of the store maps as
-    a direct write maps it, and a fault that the map does not know stays a fault."""
+    a direct write maps it, and a fault that the map does not know stays a fault.
+    OPM-1e-3: ``fieldErrors`` holds the inputs that a ``bad_input`` names, as
+    ``key`` or ``<lines key>.<index>.<key>``. With none, it is empty."""
     if exc.code == logic_apply.OBJECT_MISSING:
         out.object_missing = True
     elif exc.code == logic_apply.STORE_BUSY:
@@ -2519,9 +2518,11 @@ def _logic_refused(out: _Outcome, exc: logic_apply.LogicRefused) -> None:
         if exc.cause is None or not _set_write_error(out, exc.cause):
             raise exc.cause or exc
     else:
+        # OPM-1e-3: a bad_input names each input that does not fit, with one sentence.
         kind = "failed" if exc.code == logic_apply.LOGIC_FAILED else "refused"
+        errors = [{"field": f, "message": m} for f, m in exc.fields]
         out.fail = _Fail(kind, exc.code, HTTPException(status_code=422, detail={
-            "code": exc.code, "message": exc.message, "rule": None, "fieldErrors": []}))
+            "code": exc.code, "message": exc.message, "rule": None, "fieldErrors": errors}))
 
 
 #: The clock of the deadline of a module under the org lock (OPM-1c). A test

@@ -71,6 +71,7 @@ import datetime as _dt
 import functools
 import hashlib
 import hmac
+import json
 import re
 import unicodedata
 import uuid
@@ -79,18 +80,28 @@ from types import MappingProxyType
 from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from acb_common import app_manifests, get_settings
+from acb_common import BOX_TOKEN_RE, app_manifests, get_settings
 from acb_common import brand as _brand
 
 # ── Scopes (spec §8) ────────────────────────────────────────────────────────
 
 PROJECTS_READ = "projects:read"
 PROJECTS_WRITE = "projects:write"
+#: STU-ONE-5 (``ai_studio.md`` §6.5 rule 11, owner answer 0b9c93d6 on task
+#: 5277). The scope of the three Studio folder tools of the edge
+#: (``studio_pull``, ``studio_check`` and ``studio_push``). No other scope
+#: gives it: ``projects:write`` does not imply it, and it implies no read
+#: scope, because no ``studio:read`` exists (:func:`covered_scopes`). Branch 0
+#: refuses each pair of :data:`STUDIO_ROUTES` without it. Fence:
+#: ``tests/unit/test_mcp_edge_studio_folder.py``.
+STUDIO_WRITE = "studio:write"
 CONTEXT_READ = "context:read"
 OFFLINE_ACCESS = "offline_access"
 
-#: The three fixed scopes of the resource.
-FIXED_RESOURCE_SCOPES: tuple[str, ...] = (PROJECTS_READ, PROJECTS_WRITE, CONTEXT_READ)
+#: The four fixed scopes of the resource. STU-ONE-5 puts ``studio:write``
+#: beside ``projects:write``.
+FIXED_RESOURCE_SCOPES: tuple[str, ...] = (
+    PROJECTS_READ, PROJECTS_WRITE, STUDIO_WRITE, CONTEXT_READ)
 
 #: MCP-P1a (spec §19.6). The scopes of the app door, from the manifests:
 #: ``<app>:read`` for each app with a door op, and ``<app>:write`` for each
@@ -165,7 +176,9 @@ def read_only(scopes: Iterable[str]) -> frozenset[str]:
     """The read scopes among *scopes* (SW-34b). The ONE narrowing rule of the
     read-only door ``/mcp/readonly``. Call it on scopes that the cover rule
     already expanded, so ``projects:write`` has given ``projects:read``. It
-    only removes a scope, so it can never widen a token.
+    only removes a scope, so it can never widen a token. STU-ONE-5:
+    ``studio:write`` is a write scope, so the read-only door drops it, and
+    that door lists no Studio folder tool.
 
     Fence: ``tests/unit/test_mcp_edge_readonly.py``."""
     return frozenset(s for s in scopes if s in READ_SCOPES)
@@ -550,15 +563,31 @@ def advertised_resource_scopes() -> tuple[str, ...]:
     """The resource scopes that the metadata documents name, and that an
     authorize request with no ``scope`` asks for (MCP-P1a).
 
-    The three fixed scopes, then the scopes of each app that the door flag
-    names. So the scope of an app that ships dark never shows on the
+    The fixed scopes, then the scopes of each app that the door flag
+    names. ``studio:write`` shows only while ``STUDIO_FOLDER_ORGS`` is not
+    empty (STU-ONE-5). So the scope of an app that ships dark never shows on the
     consent page or in ``scopes_supported``. :data:`SUPPORTED_SCOPES` still
     holds every app scope, so a token of a client that asked for one by name
     keeps it.
     """
     served = door_apps()
-    return (*FIXED_RESOURCE_SCOPES,
+    fixed = tuple(s for s in FIXED_RESOURCE_SCOPES
+                  if s != STUDIO_WRITE or studio_folder_on())
+    return (*fixed,
             *(s for a in app_manifests.APPS if a.id in served for s in a.scopes))
+
+
+#: STU-ONE-5 review P2a. The scopes that a client gets only when it asks for
+#: them by name. An authorize request with no ``scope`` never asks for one,
+#: so a first-party client that sends no scope keeps its silent continue.
+#: Fence: ``tests/unit/test_mcp_edge_studio_folder.py``.
+OPT_IN_SCOPES: frozenset[str] = frozenset({STUDIO_WRITE})
+
+
+def default_resource_scopes() -> tuple[str, ...]:
+    """The scopes of an authorize request with no ``scope``:
+    :func:`advertised_resource_scopes` without :data:`OPT_IN_SCOPES`."""
+    return tuple(s for s in advertised_resource_scopes() if s not in OPT_IN_SCOPES)
 
 
 def advertised_scopes() -> tuple[str, ...]:
@@ -860,6 +889,40 @@ def dispatch_record_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def _studio_listed(raw: object, organization_id: object) -> bool:
+    """True when the comma list *raw* holds ``*`` or *organization_id*. The
+    grammar of the Studio flags (``gateway.routes.studio.flags``): each entry
+    is trimmed and in lower case, and any text is an entry."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    listed = {p.strip().lower() for p in str(raw or "").split(",") if p.strip()}
+    return ALL_ORGS in listed or org in listed
+
+
+def studio_folder_on() -> bool:
+    """True when ``STUDIO_FOLDER_ORGS`` names any organization. The metadata
+    names ``studio:write`` only then (:func:`advertised_resource_scopes`)."""
+    return bool(str(get_settings().studio_folder_orgs or "").strip(" ,"))
+
+
+def studio_folder_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_FOLDER_ORGS`` and ``STUDIO_ORGS`` both hold
+    *organization_id* (ONE-3, STU-ONE-5, ``ai_studio.md`` §6.5 rule 6).
+
+    The ONE reader of ``STUDIO_FOLDER_ORGS``, for both units. The edge hides
+    ``studio_pull``, ``studio_check`` and ``studio_push`` for an organization
+    that it refuses, and ``gateway.routes.studio.flags.folder_allowed`` calls
+    it, so the four folder routes answer 404 before any read. The grammar is
+    the grammar of the Studio flags, and the default is empty. The caller
+    passes the organization of the session or of the token row, never
+    request input (R5). Fence: ``tests/unit/test_flag_reload.py``.
+    """
+    settings = get_settings()
+    return (_studio_listed(getattr(settings, "studio_orgs", ""), organization_id)
+            and _studio_listed(getattr(settings, "studio_folder_orgs", ""), organization_id))
+
+
 # ── The box heartbeat (SW-77a, agent_coordination.md SW-77a) ────────────────
 #
 # ONE copy of each rule of the heartbeat body, for both units: the gateway
@@ -932,6 +995,133 @@ def box_text_refused(value: str) -> bool:
     :data:`BOX_TEXT_REFUSED_CATEGORIES`. The one rule of ``host_label`` and
     ``reporter_version``, for the route and the edge."""
     return any(unicodedata.category(c) in BOX_TEXT_REFUSED_CATEGORIES for c in value)
+
+
+def clean_agent_name(value: str | None, cap: int) -> str | None:
+    """The one clean of a name that an agent or a box sends (SW-7b, SW-104).
+
+    It drops each NUL, each control and each format character. It keeps one
+    space for each run of white space, trims both ends, and keeps at most
+    *cap* characters. ``None`` when nothing is left. The gateway
+    (``agent_runs._clean_name``) and the edge (``tools.box_connection_name``,
+    BOX-ON-2) both call it, so the two cannot differ. Display data only.
+    Fences: ``test_agent_label_fence.py`` and ``test_whoami_box_name.py``.
+    """
+    if value is None:
+        return None
+    kept = "".join(
+        " " if ch.isspace() else ch for ch in value.replace("\x00", "")
+        if ch.isspace() or not unicodedata.category(ch).startswith("C"))
+    return " ".join(kept.split())[:cap].strip() or None
+
+
+# ── A box name that holds a box token (BOX-ON-2, BOX-ON-3) ──────────────────
+
+#: BOX-ON-2 fix round 1. The start of a box token: ``mbt_`` and 8 or more
+#: token characters, in any case. A whole token (``BOX_TOKEN_RE``) holds it.
+BOX_TOKEN_PART_RE = re.compile(r"mbt_[A-Za-z0-9_-]{8}", re.IGNORECASE)
+#: BOX-ON-2 fix round 2. A run of 24 or more token characters can be the
+#: body of a token with no ``mbt_`` before it. The longest run of a real
+#: token is 43, so a token must break into runs of 23 or fewer to show, and
+#: then no run is a token.
+BOX_NAME_RUN_MAX = 23
+BOX_TOKEN_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_RUN_MAX + 1}}}")
+
+
+#: BOX-ON-3 review P1. The letters that a browser draws as nothing, though
+#: they are not of category C: the Hangul fillers. Each mark (category M,
+#: such as a combining grapheme joiner or a variation selector) is dropped too.
+_INVISIBLE_LETTERS = frozenset("\u115f\u1160\u3164\uffa0")
+#: BOX-ON-3 review P0. A new box name may not hold a run of more token
+#: characters than this: 43 is a whole token body with no ``mbt_``. A
+#: shorter run stays, because a real host name such as
+#: ``gke-prod-default-pool-1a2b3c4d-xyz9`` holds one. The stamp folds a run
+#: to lower case and cuts it to 40, so it never shows a whole body.
+BOX_NAME_MINT_RUN_MAX = 42
+_BOX_MINT_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_MINT_RUN_MAX + 1}}}")
+
+
+def _token_probe(text: str, *, keep_spaces: bool) -> str:
+    """*text* as a token check reads it (BOX-ON-3 review P1). NFKC folds a
+    full-width letter to ASCII. Each control, format and mark character and
+    each Hangul filler goes, because a browser draws them as nothing and the
+    reader sees the token whole. With *keep_spaces*, each white space
+    character becomes one space: a token that a visible space splits is two
+    words (the BOX-ON-2 rule), else each white space character goes. Only the
+    check reads the probe.
+    The text that shows is never the probe."""
+    out = []
+    for ch in unicodedata.normalize("NFKC", text):
+        if ch.isspace():
+            if keep_spaces:
+                out.append(" ")
+            continue
+        if unicodedata.category(ch)[0] in "CM" or ch in _INVISIBLE_LETTERS:
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def holds_box_token(text: str) -> bool:
+    """True when *text* holds a whole box token or the start of one
+    (``mbt_`` and 8 or more token characters), in any case. The rule of the
+    mint (``agent_access._box_name_ok``), the box stamp and the stored host
+    (BOX-ON-3). The check reads :func:`_token_probe` of *text*, so a token
+    that an invisible character, a mark or a full-width letter split is still
+    a token. A token that a visible space splits is two words (BOX-ON-2)."""
+    probe = _token_probe(text, keep_spaces=True)
+    return bool(BOX_TOKEN_RE.search(probe) or BOX_TOKEN_PART_RE.search(probe))
+
+
+def box_name_mint_refused(text: str) -> bool:
+    """True when the mint refuses *text* as a box name (BOX-ON-3): it
+    :func:`holds_box_token`, or it holds a run of 43 or more token
+    characters (a whole token body with no ``mbt_``). The map and
+    ``whoami`` hide a name with a run of 24 or more."""
+    return holds_box_token(text) or bool(
+        _BOX_MINT_RUN_RE.search(_token_probe(text, keep_spaces=True)))
+
+
+def box_name_shown(value: str | None, cap: int) -> str | None:
+    """The box name to show, or ``None`` when it must not show (BOX-ON-3).
+
+    The one rule of every place that shows a box name: the edge
+    (``tools.box_connection_name``) and the gateway (``agent_runs._box_place``,
+    the ``box`` of a run on the Agents map). It cleans *value* with
+    :func:`clean_agent_name` and NO cut. Then a name that
+    :func:`holds_box_token`, or that holds a run of 24 or more token
+    characters, gives ``None``. Only then does it cut to *cap*.
+
+    ⚠️ The order is the point. The clean drops a zero-width or a bidi
+    character, so a token that such a character split is whole again, and the
+    check sees it. A cut before the check would shorten a token past its full
+    shape, and the rest of it would show. Fences:
+    ``tests/unit/test_box_name_token.py`` and ``test_whoami_box_name.py``.
+    """
+    if value is None:
+        return None
+    uncut = clean_agent_name(value, max(len(value), 1))
+    if (uncut is None or holds_box_token(uncut)
+            or BOX_TOKEN_RUN_RE.search(_token_probe(uncut, keep_spaces=True))):
+        return None
+    return clean_agent_name(uncut, cap)
+
+
+def host_shown(value: str | None) -> str | None:
+    """BOX-ON-3. The stored host of a run, as a read shows it.
+
+    A host that holds a box token, or its start, reads ``None``. Before
+    BOX-ON-3 a box claim stored its cut box name with no token check, so this
+    read-time check covers those rows with no migration. The long-run rule of
+    :func:`box_name_shown` does not apply, because an agent's own host name
+    can be long and is not a box name. Fence: ``tests/unit/test_box_name_token.py``.
+    """
+    if value is None:
+        return None
+    uncut = clean_agent_name(value, max(len(value), 1))
+    if uncut is not None and holds_box_token(uncut):
+        return None
+    return value
 
 
 #: The keys that MCAP-1 adds to the body and to the read.
@@ -1520,6 +1710,34 @@ REQUEST_ASK_ROUTE: tuple[str, str] = ("POST", "/agent-access/apps/{app}/requests
 #: connection, held for up to ``wait_s`` seconds (EA12-4).
 REQUEST_READ_ROUTE: tuple[str, str] = ("GET", "/agent-access/requests/{request_id}")
 
+#: STU-ONE-5 (``ai_studio.md`` §6.5, task 5277). The two reads of
+#: ``studio_pull``: the drafts of the caller, and one draft as a folder.
+STUDIO_READ_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/studio/packages"),
+    ("GET", "/studio/packages/{package_id}/tree"),
+})
+
+#: STU-ONE-5. The four writes of ``studio_check`` and ``studio_push``. The two
+#: check routes write nothing, and they are writes only because each is a
+#: POST. ``PUT .../tree`` saves a draft, and ``POST /studio/packages/tree``
+#: makes a new private draft. ⚠️ No route of a publish, an install, a share,
+#: a keep or a restore is here, and ``PUT /studio/packages/{package_id}/files``
+#: stays out too (§6.5 rules 4 and 5).
+STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("PUT", "/studio/packages/{package_id}/tree"),
+    ("POST", "/studio/packages/tree"),
+    ("POST", "/studio/packages/{package_id}/tree/check"),
+    ("POST", "/studio/folder/check"),
+})
+
+#: STU-ONE-5 (§6.5 rule 11). Every pair of the three Studio folder tools.
+#: Branch 0 (``deps._claim_call``) refuses each pair here unless the scopes
+#: of the connection row hold :data:`STUDIO_WRITE`, a read too. A write here
+#: needs :data:`STUDIO_WRITE` IN PLACE of ``projects:write``. Fence:
+#: ``tests/unit/test_mcp_edge_studio_folder.py``.
+STUDIO_ROUTES: frozenset[tuple[str, str]] = STUDIO_READ_PAIRS | STUDIO_WRITE_PAIRS
+
+
 #: The write pairs of the MCP edge (EA-6a, EA3-29). A subset of
 #: :data:`MCP_ROUTES`, and no pair here is a GET. Branch 0 admits a method
 #: other than GET only for one of these pairs, and only with the writes flag,
@@ -1680,6 +1898,10 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `box:runner` on a box connection, in place of `projects:write`
     # (`BOX_WRITE_ROUTES`).
     ("POST", BOX_HEALTH_ROUTE),
+    # STU-ONE-5 (ai_studio.md §6.5): `studio_push` and `studio_check`. They
+    # need `studio:write` in place of `projects:write` (`STUDIO_ROUTES`). The
+    # two check routes write nothing. No route publishes, installs or shares.
+    *STUDIO_WRITE_PAIRS,
 })
 
 #: SW-77a. The pairs of :data:`MCP_WRITE_ROUTES` that a box runner sends, each
@@ -1795,6 +2017,11 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # member reads the boxes of the member's own connections, and a holder of
     # `data:org:read` reads every box of the org. A runner token gets 403.
     ("GET", BOX_MACHINES_ROUTE),
+    # STU-ONE-5 (ai_studio.md §6.5): the two reads of `studio_pull`. Each
+    # needs `studio:write` at branch 0 (`STUDIO_ROUTES`). Only the owner of a
+    # draft reads its folder, and the route answers 404 while
+    # `studio_folder_allowed` leaves the org out.
+    *STUDIO_READ_PAIRS,
     *MCP_WRITE_ROUTES,
 })
 
@@ -2007,6 +2234,56 @@ def write_row_cap() -> int:
     return _positive(get_settings().agent_write_row_cap, WRITE_ROW_CAP)
 
 
+#: MCP-G28e (task 4124). The bulk move and its preview. While
+#: :func:`move_rows_enabled` is on, branch 0 counts the rows of a move from its
+#: body (:func:`rows_of_write`).
+MOVE_TASKS_PAIR = ("POST", "/projects/tasks/move")
+MOVE_PREVIEW_PAIR = ("POST", "/projects/tasks/move/preview")
+
+
+def move_rows_enabled() -> bool:
+    """True when ``agent_write_move_rows`` is on (MCP-G28e, task 4124). The
+    one reader of the flag. It is off by default, because it tightens the
+    live row cap of each connection."""
+    return bool(get_settings().agent_write_move_rows)
+
+
+def rows_of_write(pair: tuple[str, str | None], body: bytes) -> int:
+    """The rows that one signed write costs on the row counter (MCP-G28e).
+
+    While :func:`move_rows_enabled` is off, every write is 1 row, as before.
+    While it is on:
+
+    * :data:`MOVE_TASKS_PAIR` is 1 row for each distinct, non-blank id of
+      ``task_ids`` in the body, the same ids that the route's ``dedupe_ids``
+      keeps. The subtasks that a move carries are not counted, because branch
+      0 cannot see them before the move. A body that is not a JSON object
+      with a list ``task_ids``, or that names no id, is 1 row. The route
+      refuses that body later.
+    * :data:`MOVE_PREVIEW_PAIR` is 0 rows. It changes nothing, so it pays only
+      its call.
+    * Every other write is 1 row.
+
+    The body is the signed body that branch 0 read, so a caller cannot send
+    one count and another body.
+    """
+    if not move_rows_enabled():
+        return 1
+    if pair == MOVE_PREVIEW_PAIR:
+        return 0
+    if pair != MOVE_TASKS_PAIR:
+        return 1
+    try:
+        parsed = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return 1
+    ids = parsed.get("task_ids") if isinstance(parsed, dict) else None
+    if not isinstance(ids, list):
+        return 1
+    distinct = {i.strip() for i in ids if isinstance(i, str) and i.strip()}
+    return max(len(distinct), 1)
+
+
 def write_window_s() -> int:
     """The seconds of one window of the cap (MCP-G20).
 
@@ -2076,6 +2353,11 @@ BOX_SLUG_MAX = 40
 BOX_STAMP_PREFIX = "mcp:box:"
 _BOX_LABEL = re.compile(r"(?P<slug>.+)-[0-9a-f]{8}")
 _BOX_HEX = re.compile(r"[0-9a-f]{8}")
+#: BOX-ON-3 review P0. The start of a box token in a slug: ``mbt_`` folds to
+#: ``mbt-``. The label of a stamp whose slug holds it reads ``Box``. The
+#: frontend ``clientName`` holds the same rule, and the case file
+#: ``tests/fixtures/agent_client_names.json`` fences both.
+_BOX_SLUG_TOKEN = re.compile(r"mbt-[a-z0-9-]{8}")
 
 
 def box_slug(name: str | None) -> str:
@@ -2102,7 +2384,13 @@ def _box_stamp(connection_id: str | None, client_name: str | None) -> str:
         short = str(uuid.UUID(str(connection_id or "")))[:8]
     except ValueError:
         return ""
-    slug = box_slug(client_name)
+    # BOX-ON-3 review P0: a name that holds a box token, or its start, gives
+    # no slug, so the stamp (and the label "Box <slug>") never shows a part of
+    # it. No real box name holds ``mbt_`` and 8 token characters, so no other
+    # box's stamp changes. A box whose name holds a token gets a new stamp:
+    # its open runs keep the old one, so they stop matching it and wait for
+    # the sweep. That cost falls only on a box that showed a secret.
+    slug = "" if client_name and holds_box_token(client_name) else box_slug(client_name)
     if slug:
         stamp = f"{BOX_STAMP_PREFIX}{slug}-{short}"
         if ACTOR_VIA_PATTERN.fullmatch(stamp):
@@ -2204,8 +2492,13 @@ def client_label(via: str | None) -> str:
     if raw.startswith(BOX_STAMP_PREFIX):
         tail = raw.removeprefix(BOX_STAMP_PREFIX)
         named = _BOX_LABEL.fullmatch(tail)
+        slug = named.group("slug") if named is not None else tail
+        if _BOX_SLUG_TOKEN.search(slug):
+            # BOX-ON-3 review P0: a stamp made before the fix from a name that
+            # held a token. Its slug shows no part of it.
+            return "Box"
         if named is not None:
-            return f"Box {named.group('slug')}"
+            return f"Box {slug}"
         return "Box" if not tail or _BOX_HEX.fullmatch(tail) else f"Box {tail}"
     body = raw.removeprefix("mcp:")
     host = body if body.count(":") > 1 else body.split(":", 1)[0]
@@ -2292,6 +2585,7 @@ __all__ = [
     "MCP_WRITE_ROUTES",
     "NAME_KIND_APPS",
     "OFFLINE_ACCESS",
+    "OPT_IN_SCOPES",
     "PROJECTS_READ",
     "PROJECTS_WRITE",
     "PROJECT_UPDATES_OFF",
@@ -2310,6 +2604,10 @@ __all__ = [
     "SEQUENCE_NOT_YOUR_RUN",
     "SEQUENCE_RUN_NOT_YOURS",
     "SIMILAR_TASKS_OFF",
+    "STUDIO_READ_PAIRS",
+    "STUDIO_ROUTES",
+    "STUDIO_WRITE",
+    "STUDIO_WRITE_PAIRS",
     "SUPPORTED_SCOPES",
     "WRITES_DISABLED_CODE",
     "WRITE_BATCH_NAMESPACE",
@@ -2340,6 +2638,7 @@ __all__ = [
     "client_slug",
     "covered_by",
     "covered_scopes",
+    "default_resource_scopes",
     "door_apps",
     "door_available",
     "door_route",
@@ -2380,6 +2679,8 @@ __all__ = [
     "search_apps_open",
     "search_left_out",
     "sequence_marks_allowed",
+    "studio_folder_allowed",
+    "studio_folder_on",
     "task_checks_enabled",
     "token_endpoint",
     "write_cap",

@@ -1495,8 +1495,40 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # ``a5a2d7f4…a0cf493``. CPython 3.12.16 and 3.13.18 gave the new pins
     # with this test's own function. This pin needs the diff-reviewer review
     # and the independent verification.
-    (3, 12): "82d896f96f09f2ea81bd91a440a378662415b58d183cf1062a2b635b3efcb295",
-    (3, 13): "20751d13ec1658257f59e243eda429327eb608f6df8b8a452e7f5d70bfb5e368",
+    # MCP-G28e (2026-12-05, task 4124): step 5d counts the rows of a write
+    # from its SIGNED body, through `agent_oauth.rows_of_write(pair, body)`,
+    # behind `agent_write_move_rows` (default off). Off, every write is 1 row,
+    # as before. On, `POST /projects/tasks/move` is 1 row for each distinct id
+    # of `task_ids`, and its preview is 0 rows. `_claim_call` passes `rows` on
+    # to `_claim_write`, keyword-only after the batch key. `_claim_write`
+    # charges the calls of the blocks of `WRITE_ROWS_PER_CALL` rows that the
+    # write crosses (1 row: the rule of MCP-G28a), and skips the row counter
+    # for 0 rows. `_count_write` takes the amount. Nothing new is read from
+    # the request: the body is the one branch 0 already read and verified.
+    # The pins before it were 3.12 ``82d896f9…3efcb295`` and 3.13
+    # ``20751d13…bfb5e368``. CPython 3.12 and 3.13 gave the new pins with this
+    # test's own function. This pin needs the diff-reviewer review and the
+    # independent verification.
+    # Task 5267 (2026-12-05): the spend of `_spend_approval` answers the new
+    # refusal `signed_out` (a connection that a revoke or an expiry killed
+    # after step 4) with the 401 of a dead connection, and its audit row and
+    # log name `signed_out`. The pins before it (main after MCP-G28e) were 3.12
+    # ``482a5458…cbb1e6dd5`` and 3.13 ``e091732f…8e0a3a278``. CPython 3.12.16 and 3.13.18 gave the new
+    # pins with this test's own function, which gives main's pins exactly on
+    # main's deps.py. The Opus diff-reviewer (GO-WITH-NITS) and an independent
+    # Opus verifier (PASS) reviewed the change first.
+    # STU-ONE-5 (2026-12-05, ai_studio.md §6.5 rule 11, task 5277): branch 0
+    # learns the scope `studio:write`. `_claim_call` refuses each pair of
+    # `agent_oauth.STUDIO_ROUTES`, a read too, with `write_scope` when the
+    # connection row lacks it, and a write of those pairs claims the cap with
+    # `studio:write` in place of `projects:write`. The pins before it were
+    # 3.12 ``a9b7216b…eb6b89db`` and 3.13 ``83b461e7…68378040``. CPython
+    # 3.12.16 gave the 3.12 pin with this test's own function. CPython
+    # 3.13.18 gave the 3.13 pin from the same texts, and it gave main's 3.13
+    # pin exactly on main's texts. This pin needs the diff-reviewer review and
+    # the independent verification.
+    (3, 12): "14adc41308dadb3ff41e35a0f58f7fe7bfb77c42aa675c7a466cfc009c5b6bf9",
+    (3, 13): "cf0dcb19629fa2d65a3aacc78fc40ea70ba561d1c9bd5bb606d1bcff6984c98a",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see

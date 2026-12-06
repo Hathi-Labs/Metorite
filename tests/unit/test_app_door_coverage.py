@@ -401,8 +401,9 @@ def test_ad9_a_schema_over_16_kib_keeps_its_names_only():
 
 def test_the_app_scopes_come_from_the_manifests_after_the_fixed_three():
     assert agent_oauth.APP_SCOPES == ("knowledge:read", "knowledge:write")
+    # STU-ONE-5 puts studio:write beside projects:write (ai_studio.md §6.5 rule 11).
     assert agent_oauth.SUPPORTED_SCOPES == (
-        "projects:read", "projects:write", "context:read", "knowledge:read",
+        "projects:read", "projects:write", "studio:write", "context:read", "knowledge:read",
         "knowledge:write", "offline_access")
     assert agent_oauth.SUPPORTED_SCOPES[:-1] == agent_oauth.RESOURCE_SCOPES
     assert agent_oauth.parse_scope("knowledge:write knowledge:read") == (
@@ -426,11 +427,17 @@ def test_the_scope_of_a_dark_app_is_not_advertised(monkeypatch):
 
     settings = get_settings()
     monkeypatch.setattr(settings, "agent_door_apps", "")
+    monkeypatch.setattr(settings, "studio_folder_orgs", "")
+    lit = tuple(s for s in agent_oauth.FIXED_RESOURCE_SCOPES if s != agent_oauth.STUDIO_WRITE)
     assert agent_oauth.door_apps() == frozenset()
-    assert agent_oauth.advertised_resource_scopes() == agent_oauth.FIXED_RESOURCE_SCOPES
+    assert agent_oauth.advertised_resource_scopes() == lit
     assert agent_oauth.advertised_scopes()[-1] == "offline_access"
     monkeypatch.setattr(settings, "agent_door_apps", " Knowledge , crm,nothing ")
     assert agent_oauth.door_apps() == frozenset({"knowledge"})
+    assert agent_oauth.advertised_resource_scopes() == (
+        *lit, "knowledge:read", "knowledge:write")
+    # STU-ONE-5: studio:write ships dark behind STUDIO_FOLDER_ORGS.
+    monkeypatch.setattr(settings, "studio_folder_orgs", "*")
     assert agent_oauth.advertised_resource_scopes() == (
         *agent_oauth.FIXED_RESOURCE_SCOPES, "knowledge:read", "knowledge:write")
 

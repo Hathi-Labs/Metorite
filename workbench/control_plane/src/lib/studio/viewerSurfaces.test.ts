@@ -88,9 +88,12 @@ function packagePaths(): Map<string, string[]> {
  * draft screen. The PUT and the GET read the draft through `_checked_draft` of
  * `routes/studio/packages.py`: the owner only, and each other caller gets the one 404 of
  * `get_draft_files`. The screen preview sends it only for a files read with `writable: true`, which a
- * viewer never gets, because a viewer reads no file (G16c-2).
+ * viewer never gets, because a viewer reads no file (G16c-2). `layout-report` (LOOK-4c-1) keeps the
+ * layout report of the draft: the owner only. The preview page sends it only with the draft hash
+ * that `getPackage` keeps for an owner answer (LOOK-4c-2).
  */
-const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
+// `revisions` (G17, ONE-1c): the history of a draft is owner-only.
+const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|layout-report$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the
@@ -134,6 +137,11 @@ describe("each workbench caller of a package path", () => {
       .map((f) => relative(SRC, f).replace(/\\/g, "/"));
     // STU-AF1: the app frame (behind NEXT_PUBLIC_STUDIO_APP_FRAME) mounts it too, behind the same owner guard.
     expect(users.sort()).toEqual(["app/studio/package-preview/AppFrame.tsx", "app/studio/package-preview/page.tsx"]);
+    // Task 5280: the library card (the member's own list) and the IDE (the owner's draft) share the hook.
+    const hooked = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("usePackageDelete("))
+      .map((f) => relative(SRC, f).replace(/\\/g, "/"));
+    expect(hooked.sort()).toEqual(["app/studio/build/page.tsx", "app/studio/components/AppsGallery.tsx",
+      "components/studio/DeletePackageButton.tsx", "components/studio/usePackageDelete.tsx"]);
     const frame = readFileSync(join(SRC, "app/studio/package-preview/AppFrame.tsx"), "utf8");
     expect(frame.slice(frame.indexOf("controls.owner ? ("), frame.indexOf("<DeletePackageButton"))).not.toContain(": ");
   });

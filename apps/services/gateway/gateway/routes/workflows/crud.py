@@ -48,11 +48,15 @@ from gateway.routes.workflows.engine.graph import (
     studio_write_prints,
     validate_graph,
 )
-from gateway.routes.workflows.triggers import TIMER_ARM_KEY
 
 # `__init__` imports publish before crud, so this import keeps the order in
 # which the routes register.
-from gateway.routes.workflows.publish import refuse_live_arming
+from gateway.routes.workflows.publish import (
+    pause_facts,
+    pause_note,
+    refuse_live_arming,
+)
+from gateway.routes.workflows.triggers import TIMER_ARM_KEY
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -223,9 +227,17 @@ async def get_workflow(
     workflow_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
+    facts = None
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
         triggers = await load_triggers(db, workflow_id)
+        # WS-STU I10b-2: the facts of the live version, read in this session.
+        # With no live version, or an org off the flag, nothing is read (R5:
+        # the org of the row).
+        if row.status == "published" and row.latest_version:
+            facts = await pause_facts(
+                db, str(row.organization_id or ""), workflow_id, int(row.latest_version)
+            )
         versions = (
             await db.execute(
                 text(
@@ -236,6 +248,12 @@ async def get_workflow(
                 {"id": workflow_id},
             )
         ).fetchall()
+    # WS-STU I10b-2: the check runs with no session open (the STU-E3 pool rule).
+    paused = (
+        await pause_note(str(row.organization_id or ""), workflow_id, facts)
+        if facts is not None
+        else None
+    )
     return {
         **_row_summary(row),
         "graph": parse_jsonb(row.graph, {"nodes": [], "edges": []}),
@@ -252,6 +270,8 @@ async def get_workflow(
         # takes it, and never the list. The chat card of a publish names it.
         "runs_unattended": unattended.org_allowed(
             str(getattr(row, "organization_id", "") or "") or None),
+        # WS-STU I10b-2: the pause sentence of the live version, or null.
+        "paused": paused,
         "triggers": triggers,
         "versions": [
             {

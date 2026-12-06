@@ -94,6 +94,8 @@ NO_REACH: dict[str, str] = {
     "ObjectDef.append_only": "only refuses an update and a delete of a record, so it takes reach away",
     "ObjectDef.writer": ("only refuses the writes of each path but one logic module, and "
                          "consent counts the module and the writes of each action"),
+    "ObjectDef.notes_of": ("names the parent of a notes object (D22b-1). The `on` relation "
+                           "carries the link, and the fields part reads it"),
     "FieldDef.label": "display text",
     "FieldDef.required": "a check on a value that a member types, inside the app",
     "FieldDef.options": "the values of a select, inside the app",
@@ -154,6 +156,9 @@ NO_REACH: dict[str, str] = {
     "RowActionDef.args": "values of a row that the member reads, sent only through the counted action",
     "RowActionDef.confirm": "the button asks before it runs, inside the app",
     "RowActionDef.fixed": "constant values of the manifest, sent only through the counted action",
+    # OPM-1e-4: the words of the question of a row button. They send nothing.
+    "RowActionDef.subject": "names the row in the question by a field that the member reads, display only",
+    "RowActionDef.confirm_text": "display text",
     "Card.title": "a field of a counted read",
     "Card.meta": "fields of a counted read",
     "PageDef.id": "layout", "PageDef.title": "layout", "PageDef.cols": "layout",
@@ -199,6 +204,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "rules": "rules", "access": "viewers", "record": "records",
         # OPM-1a: both options only refuse writes, so they give no reach.
         "append_only": "none", "writer": "none",
+        # D22b-1: the parent of a notes object. Its `on` field carries the link.
+        "notes_of": "none",
     },
     "FieldDef": {
         "key": "fields", "type": "fields", "label": "none", "required": "none",
@@ -207,6 +214,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "critical": "none", "conversions": "none", "format": "none",
         "lines": "fields", "prefix": "none", "pad": "none", "reset": "none",
         "system": "none",
+        # D22b-1: the store writes the author of a note, and each viewer reads it.
+        "fill": "fields",
     },
     "RecordDef": {"tabs": "records"},
     "ActionDef": {"id": "none", "uses": "reads writes sends", "title": "none",
@@ -225,7 +234,7 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
     "StepDef": {"title": "none", "fields": "none"},
     # STU task 4849: a row button names an action, as `ViewDef.actions` does.
     "RowActionDef": {"action": "sends", "label": "none", "args": "none", "fixed": "none",
-                     "confirm": "none"},
+                     "confirm": "none", "subject": "none", "confirm_text": "none"},
     # STU task 4848: the own inputs of a form of a logic action.
     "FormInputDef": {"key": "none", "type": "none", "label": "none", "required": "none",
                      "options": "none", "to": "none", "when": "none"},
@@ -530,6 +539,10 @@ def _shapes(m: Mapping[str, Any]) -> dict[str, Any]:
             key = fld.get("key") if isinstance(fld, Mapping) else None
             label = f"{name}.{key}" if isinstance(key, str) else f"{name}.{_canon(fld)}"
             reach = {k: fld.get(k) for k in _FIELD_REACH_KEYS} if isinstance(fld, Mapping) else fld
+            if isinstance(fld, Mapping) and fld.get("fill") is not None:
+                # D22b-1: only a filled field holds the key, so each stored consent
+                # of a field with no `fill` keeps its text.
+                reach["fill"] = fld.get("fill")
             fields[label] = _canon(reach)
         if obj.get("record") is not None:
             records[name] = _canon(obj.get("record"))

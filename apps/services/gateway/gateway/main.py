@@ -698,6 +698,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
     try:
+        # The mail health kind and its seed hook register at import (DIG-2,
+        # gateway/mail_health.py, D254). Dark: the seed needs MAIL_HEALTH_ORGS
+        # or CRM_HEALTH_ORGS (DIG-6a).
+        # Its own try, for the reason above.
+        from gateway import mail_health as _mail_health  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.mail_health_jobs_skipped", error=type(exc).__name__)
+    try:
         # The write-back kind of GitHub issues registers at import (WS-SF
         # SF-8a, gateway/github_writeback.py). Dark: no hook enqueues it yet
         # (SF-8b), and GITHUB_WRITEBACK_ORGS ships empty. Its own try, as above.
@@ -2809,8 +2817,11 @@ except Exception:  # pragma: no cover
 # Dark: 404 while `PLAYBOOK_ORGS` does not hold the caller's org. A plain
 # import, so a real import error stops the start and does not hide.
 from gateway.routes.agent_kit import router as _agent_kit_router  # noqa: E402
+from gateway.routes.agent_kit import studio_router as _studio_kit_router  # noqa: E402
 
 app.include_router(_agent_kit_router)
+# ONE-6: the outside kit of a Studio app, behind the gate of Studio.
+app.include_router(_studio_kit_router)
 
 # SBX-3a (agent_sandbox.md §12.5 decision 4): the one write route of the
 # sandbox door, `POST /sandbox/v1/batch`. Only a sandbox call reaches it, and

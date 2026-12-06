@@ -129,6 +129,20 @@ def test_the_block_enum_equals_what_the_validator_accepts() -> None:
         assert token not in run("blocks")["blocks"]["tokens"]
 
 
+def test_fields_part_tells_the_chat_how_a_comment_is_declared_read_and_posted() -> None:
+    """D22b-2. The one rule line names notes_of, both fill kinds, the two ops
+    and the two keys of a post. Mutation: drop a fill kind from the line, or
+    name author in the post. This test is red."""
+    rule = run("fields")["fields"]["notes"]
+    assert '"notes_of"' in rule and '"append_only": true' in rule
+    for kind in sfl.FILL_KINDS.values():
+        assert f'"fill": "{kind}"' in rule
+    assert "object:<notes>.list" in rule and "object:<notes>.create" in rule
+    assert "with on and body only" in rule
+    assert "on eq <record id>" in rule and "sort at asc" in rule
+    assert ";" not in rule
+
+
 def test_fields_part_names_the_computed_fields_and_the_formula_grammar() -> None:
     """C7a: a formula target is computed and read-only, so a Form sends no key for it."""
     from acb_common import studio_expr, studio_rules
@@ -237,10 +251,11 @@ def test_the_quantity_refusal_names_the_units() -> None:
 def test_blocks_part_teaches_the_tree_and_aggregate_actions_with_an_example_that_validates() -> None:
     """STU-D18-3: a tree view needs ``object:<name>.tree`` declared, and nothing adds it."""
     oa = run("blocks")["blocks"]["object_actions"]
-    assert oa["declare_yourself"] == ["aggregate", "history", "tree"]
+    assert oa["declare_yourself"] == ["aggregate", "history", "runs", "tree"]
     assert set(oa["declare_yourself"]) <= set(OBJECT_OPS)
     assert not set(oa["declare_yourself"]) & set(oa["added_for_you"])
     assert "tree" in oa["rule"] and "aggregate" in oa["rule"] and "history" in oa["rule"]
+    assert "object:<name>.runs" in oa["rule"]  # STU-D22c-2
     manifest = {
         "studio": 1, "id": "sites", "name": "Sites", "purpose": "Sites in a tree.",
         "connections": [], "views": [], "workflows": [],

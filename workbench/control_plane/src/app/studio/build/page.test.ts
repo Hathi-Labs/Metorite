@@ -15,6 +15,11 @@
  * Mutation 10: drop `useLeaveGuard` from the hook. "asks before a member leaves" turns red.
  * Mutation 11: drop `UnsavedMark` from the bar or the Workshop page. "shares the unsaved mark" turns red.
  * Mutation 12: put a `PUT` in a tab or in the page. "writes only through the one save" turns red.
+ * ONE-1a: put Data, Views, Pages or Code into the ONE_IDE branch, or drop TABS from the flag-off branch.
+ *   "flag off keeps TABS" or "flag on has no Data, Views, Pages or Code tab" turns red.
+ * ONE-1a: put a key handler in the page beside `useIdeFoldKey`. "mounts no shell part" turns red.
+ * ONE-1a fix round: draw a second ProblemsPanel, drop `followSelected`, drop the Files branch pick, or
+ *   pass `languageOf` with the flag off. The ONE-1a fences below turn red.
  * Fix round 1: add `addCommand(` to `CodeEditor`, drop `key={editorKey}`, use a bare `Input` for a label, or call `onRevert` with no question. The fences of P1-b to P2-a turn red.
  */
 import { readFileSync, readdirSync } from "node:fs";
@@ -45,6 +50,9 @@ describe("/studio/build", () => {
     const shellScan = [page, ...parts.filter((p) => !p.includes("export default function CommitInput"))].join("\n");
     expect(shellScan).not.toMatch(/NotificationBell|AgentChat|AssistantRail|SearchPalette|CommandPalette|keydown|onKeyDown|isOpenShortcut/);
     expect(all).not.toMatch(/addEventListener\(\s*["']key/);
+    // ONE-1a: the one key handler of the page is `useIdeFoldKey`, allowed by its name. A second fails.
+    expect(page.match(/\buse\w*Key\(/g)).toEqual(["useIdeFoldKey("]);
+    expect(page).not.toMatch(/addEventListener|keyup|onKeyUp/);
   });
 
   it("publishes the package facts, and opens the dock through the shell", () => {
@@ -262,7 +270,7 @@ describe("/studio/build", () => {
   it("makes the Files tab edit TS in the one editor, with a path, and asks before a loss (G8c)", () => {
     const tab = read("components/FilesTab.tsx");
     expect(tab).toContain("<CodeEditor");
-    expect(tab).toContain('language="typescript"');
+    expect(tab).toContain('language={languageOf?.(selected) ?? "typescript"}');
     expect(tab).toContain("path={selected}");
     expect(tab).toContain("readOnly={locked}");
     expect(tab).toContain("<ConfirmDialog");
@@ -314,5 +322,85 @@ describe("/studio/build", () => {
     // No token and no secret in the client state.
     for (const f of ["draftFiles.ts", "draftFilesState.ts", "useDraftFiles.ts"]) expect(lib(f)).not.toMatch(/Authorization|Bearer|\btoken\b/i);
     expect(all).not.toMatch(/console\.(?:log|info|debug)\(/);
+  });
+
+  // ── ONE-1a: the one IDE, dark behind NEXT_PUBLIC_STUDIO_ONE_IDE ──
+  it("reads the one IDE flag as the build-time public rule (ONE-1a)", () => {
+    expect(page).toContain('const ONE_IDE = process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1";');
+  });
+  it("flag off keeps TABS (ONE-1a)", () => {
+    // The flag-off branch draws the same tab list as before, with the Files tab spliced in by the branch.
+    expect(page).toMatch(/const TABS = \[\s*\{ id: "preview"[^\]]*id: "data"[^\]]*id: "views"[^\]]*\.\.\.\(APP_FRAME \? \[\{ id: "pages"[^\]]*\]\s*: \[\]\),\s*\{ id: "code"/);
+    expect(page).toContain(') : (\n        <Tabs tabs={files.branch ? [...TABS.slice(0, -1), FILES_TAB, ...TABS.slice(-1)] : TABS}');
+    // Flag off, the rail, the Explorer width and the panel are as before.
+    expect(page).toContain(': { open: explorerOpen, onToggle: () => setExplorerOpen((o) => !o), noun: "the explorer" }');
+    expect(page).toContain('${ONE_IDE ? "w-80" : "w-60"}');
+    expect(page).toContain("useState(!ONE_IDE)");
+  });
+  it("flag on has no Data, Views, Pages or Code tab (ONE-1a)", () => {
+    // The one tab source of the flag-on branch is `tabList`, which gives App and the open files only.
+    const on = page.slice(page.indexOf("{ONE_IDE ? (\n        <div"), page.indexOf(") : (\n        <Tabs tabs={files.branch"));
+    expect(on).toContain("<Tabs tabs={tabList(ideTabs)}");
+    expect(on).not.toMatch(/TABS|"data"|"views"|"pages"|"code"/);
+    const layout = readFileSync(new URL("../../../lib/studio/oneIdeLayout.ts", here), "utf8");
+    const list = layout.slice(layout.indexOf("export function tabList("), layout.indexOf("/** The Problems line shows"));
+    expect(list).not.toMatch(/"(?:Data|Views|Pages|Code)"/);
+    expect(list).toContain('label: "App"');
+    // Flag on, the tab that the body draws is the Preview or the Files editor, and nothing else.
+    expect(page).toContain('const tab = ONE_IDE ? (ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") :');
+  });
+  it("folds the Explorer by the one key hook and keeps the fold per member (ONE-1a)", () => {
+    expect(page).toContain("useIdeFoldKey(ONE_IDE && !isMobile, toggleFiles)");
+    expect(page).toContain("writeFilesOpen(next)");
+    expect(page).toContain("filesPick ?? (ONE_IDE ? readFilesOpen() : true)");
+    expect(page).toContain("fullNames={ONE_IDE}");
+  });
+  it("shows the Problems line only through the layout rule (ONE-1a)", () => {
+    expect(page).toContain("const panelShown = !ONE_IDE || (problemsLineShown(problemCount) && problemsOpen);");
+    expect(page).toContain("const oneLine = !ONE_IDE || !problemsLineShown(problemCount) || problemsOpen ? null");
+    // One ProblemsPanel on the desktop and one shared by both phone branches (ONE-1b).
+    expect(page.match(/<ProblemsPanel /g)).toHaveLength(2);
+  });
+  it("the tabs follow the file actions, and the Files branch opens the Files tab (ONE-1a)", () => {
+    expect(page).toContain("if (ONE_IDE && picked !== seenPick) {");
+    expect(page).toContain("setIdeTabs((s) => followSelected(s, seenPick, picked, filePaths));");
+    expect(page).toContain('else if (p.tab === "files") { files.select(null); setIdeTabs(openFilesView); }');
+  });
+  it("gives the editor the language of the file only with the flag on (ONE-1a)", () => {
+    expect(page).toContain("<FilesTab draft={files} languageOf={ONE_IDE ? monacoLanguage : undefined} />");
+  });
+  it("names the fold key in the words of the platform (ONE-1a)", () => {
+    expect(page).toContain("const foldKey = useFoldKeyLabel();");
+    expect(page).toContain("noun: `the explorer (${foldKey})`");
+    expect(page).not.toContain("(Ctrl+B)");
+  });
+  // ── ONE-1b: the phone switch, Chat and App ──
+  it("the phone switch opens the shell sheet and mounts no chat (ONE-1b)", () => {
+    expect(page).toContain('if (onePhone && !assistantState().open) openAssistant({ mode: "full" });');
+    expect(page).toContain("const problemsPanel = (");
+    expect(page.match(/\? problemsPanel : null/g)).toHaveLength(2);
+    expect(page).toContain('if (id === "chat") openAssistant({ mode: "full" });');
+    expect(page).toContain('else if (assistantState().open) setAssistantMode("peek");');
+    expect(page).not.toMatch(/AgentChat/);
+    expect(page).toContain("<Tabs tabs={PHONE_VIEWS}");
+  });
+  it("flag off keeps the phone page as before (ONE-1b)", () => {
+    expect(page).toContain("const onePhone = ONE_IDE && isMobile && shellChatOn();");
+    expect(page).toContain("if (onePhone) {");
+    expect(page).not.toContain("if (isMobile && ONE_IDE) {");
+    const off = page.slice(page.indexOf("  if (isMobile) {\n    // The Problems tab"), page.indexOf("  return (\n    <Frame title={draft.name} actions={actions}\n      rail="));
+    expect(off).toContain("<Tabs tabs={phoneTabs} activeTab={phoneTab} onTabChange={setPhoneTab} variant=\"segmented\"");
+    expect(off).not.toMatch(/PHONE_VIEWS|phone\.view|openAssistant/);
+    expect(page).toContain("const nextPhone = onePhone ? followSheet(phone, sheetShown) : phone;");
+  });
+  it("the Ide does not subscribe to the whole assistant (ONE-1b)", () => {
+    expect(page).not.toContain("useAssistant(");
+    expect(page).toContain("useSheetFull()");
+    expect(page).toContain("useState(() => phoneStart(assistantState()))");
+    const hook = read("../../../lib/shell/assistant.ts");
+    expect(hook).toContain("useSyncExternalStore(subscribe, getSheetFull, getServerSheetFull)");
+  });
+  it("a pick shows the App on the phone (ONE-1b)", () => {
+    expect(page).toContain('if (isMobile) { setPhoneTab("editor"); setPhone(phonePick); }');
   });
 });

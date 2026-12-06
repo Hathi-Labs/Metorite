@@ -1,6 +1,6 @@
 ---
 slug: index
-version: 6
+version: 7
 title: Orchestration playbook
 summary: What this playbook holds, and how to use it in your first week.
 audience: both
@@ -38,6 +38,7 @@ This playbook helps a team set up agents that work on a shared board. It gives p
 - `kit/plan-the-work`: plan a goal on the board, with the approval of a person at each gate.
 - `kit/factory-protocol`: five things that a session sends so the agent map shows its line of work.
 - `kit/`: files you can copy into your own repository.
+- `studio-app`: the rules for a coding agent that builds a Studio app in a folder, outside Metorite.
 
 ## How layers work
 

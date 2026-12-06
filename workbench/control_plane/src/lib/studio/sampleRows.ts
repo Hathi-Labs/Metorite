@@ -76,6 +76,61 @@ export function writtenObject(action: string): { name: string; verb: "create" | 
   return m ? { name: m[1], verb: m[2] as "create" | "update" | "delete" } : null;
 }
 
+/** The line of the app pane of the Studio IDE (ONE-2, `ai_studio.md` §6.3). */
+export const FRAME_SAMPLE_LABEL = "Sample data. Nothing is saved.";
+
+/** The object name in `object:<name>.get`, or null. */
+export function gotObject(action: string): string | null {
+  const m = /^object:([^.]+)\.get$/.exec(action);
+  return m ? m[1] : null;
+}
+
+/**
+ * The door of the app pane of the Studio IDE (ONE-2). It reads the same fixed sample rows as
+ * `makeDraftDoor`: a `list` gives the rows of the object, and a `get` gives the row with that id.
+ * Each other read gives no row. It refuses EVERY write with `SAMPLE_REFUSAL` and keeps nothing,
+ * not even in memory. It has no `fileAddress`, no `ask` and no `spend`, so no part of the frame
+ * reaches a file, a request or any live data of the package. `sample` tells a relation picker to
+ * offer sample names, so no picker reads the live CRM, Projects or People either. A file field
+ * holds a plain sample name and not a sample id.
+ */
+export function makeRefusingDoor(
+  scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>,
+): StudioDataDoor {
+  const rows = new Map<string, Row[]>();
+  const rowsOf = (name: string): Row[] => {
+    let r = rows.get(name);
+    if (!r) {
+      // A file cell shows its value as text. A plain sample name reads better than a sample id.
+      const files = objects[name].filter((f) => f.type === "file" && !f.many).map((f) => f.key);
+      r = sampleRowsFor(objects[name]).map((row, i) => {
+        const out: Row = { ...row };
+        for (const k of files) out[k] = { id: `sample-${k}-${i + 1}.pdf` };
+        return out;
+      });
+      rows.set(name, r);
+    }
+    return r;
+  };
+  return {
+    scope: `sample-frame:${scope}`,
+    sample: true,
+    async read(source) {
+      const listed = listedObject(source.action);
+      if (listed && objects[listed]) return rowsOf(listed).map((r) => ({ ...r }));
+      const got = gotObject(source.action);
+      if (got && objects[got]) {
+        const id = source.args?.id;
+        return rowsOf(got).filter((r) => r.id === id).map((r) => ({ ...r }));
+      }
+      return [];
+    },
+    async run(): Promise<ActionResult> {
+      return { ok: false, message: SAMPLE_REFUSAL };
+    },
+  };
+}
+
 const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /**

@@ -670,15 +670,27 @@ INSTALLS_SQL = (
     " AND " + INSTALL_REACH_SQL
 )
 
+#: WS-STU I10a-2b. The one filter of a live ORG install: org scope, and a
+#: published version. A draft (``version`` NULL), a private install and a group
+#: install never count. :data:`NAMED_IN_ORG_SQL` and :data:`OWNERS_NAMING_SQL`
+#: both end with it, after :data:`INSTALL_LIVE_FROM_SQL`, so one text decides
+#: which org install is live.
+ORG_LIVE_FILTER_SQL = (
+    " AND package_install.scope_kind = 'org'"
+    " AND package_install.version IS NOT NULL"
+)
+
 #: WS-STU I10a-1. The manifest of each live ORG install of the bound org: an
 #: install that shows (:data:`INSTALL_LIVE_FROM_SQL`), at org scope, of a
 #: published version. A draft (``version`` NULL) never counts, and the
 #: manifest is the one of the version that the install pins.
-NAMED_IN_ORG_SQL = (
-    "SELECT v.manifest"
-    + INSTALL_LIVE_FROM_SQL +
-    " AND package_install.scope_kind = 'org'"
-    " AND package_install.version IS NOT NULL"
+NAMED_IN_ORG_SQL = "SELECT v.manifest" + INSTALL_LIVE_FROM_SQL + ORG_LIVE_FILTER_SQL
+
+#: WS-STU I10a-2b. The manifest of each live ORG install of the bound org, with
+#: the owner of its app in lower case. It is :data:`NAMED_IN_ORG_SQL` with one
+#: more column, and never a copy of the rule.
+OWNERS_NAMING_SQL = (
+    "SELECT v.manifest, lower(a.owner_email)" + INSTALL_LIVE_FROM_SQL + ORG_LIVE_FILTER_SQL
 )
 
 #: WS-STU B6b. The one install of the id ``:install`` that the viewer sees.
@@ -857,6 +869,32 @@ async def named_in_org(db: Any, provider: str) -> bool:
     bound tenant reads no row."""
     rows = (await db.execute(text(NAMED_IN_ORG_SQL))).all()
     return any(provider in (connection_names(r[0]) or ()) for r in rows)
+
+
+async def owners_naming(db: Any, providers: Iterable[str]) -> frozenset[tuple[str, str]]:
+    """The ``(provider, owner)`` pairs of *providers*: the owner of the app of
+    each live org install of the bound org that names the provider in the
+    ``connections`` of its manifest (WS-STU I10a-2b).
+
+    "Live" is the rule of :data:`NAMED_IN_ORG_SQL`, through
+    :data:`ORG_LIVE_FILTER_SQL`. The owner is ``lower(a.owner_email)``. An
+    owner that is NULL or empty gives no pair. An empty *providers* sends no
+    statement. The Needs-you source ``studio_connections`` is the caller,
+    through ``connections/attention.break_audience``. *db* is a session that
+    the caller opened with ``tenant_session(org)``, and a session with no
+    bound tenant reads no row."""
+    wanted = frozenset(str(p) for p in providers)
+    if not wanted:
+        return frozenset()
+    out: set[tuple[str, str]] = set()
+    for row in (await db.execute(text(OWNERS_NAMING_SQL))).all():
+        owner = str(row[1] or "").strip().lower()
+        if not owner:
+            continue
+        for name in (connection_names(row[0]) or ()):
+            if name in wanted:
+                out.add((name, owner))
+    return frozenset(out)
 
 
 async def met_connections(db: Any, *, viewer: str) -> Met:

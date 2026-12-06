@@ -737,7 +737,18 @@ _WATCHED_FILES = _DRAFT_FILES | {_FILE_WRITER, _MODULE_MERGE}
 #: L1b (task 4877) widens the store gate by ONE scope: ``screen_paused``, the
 #: pause read of the viewer screen route. It reads ``read_setting`` only and
 #: never ``code_refusal``, and no draft save or publish calls it.
-_STORE_GATE = frozenset({"get_draft_files", _FILE_WRITER, "screen_paused"}) | _PUBLISH_GATE
+#: ONE-3 (task 5275, ``ai_studio.md`` §6.5 rule 5) widens it by ONE more scope:
+#: ``save_draft_tree``, the save of the draft as a folder. It asks the gate only
+#: when the file map changed and is not empty, so a member without the code
+#: right still saves ``app.json``.
+_TREE_SAVE = "save_draft_tree"
+#: STU-ONE-5 review P2b widens it by ONE more scope: ``tree_code_refusal``,
+#: the gate of ``save_draft_tree`` for the two folder checks. It writes
+#: nothing, so a check and a push agree.
+_TREE_CHECK = "tree_code_refusal"
+_STORE_GATE = (frozenset({"get_draft_files", _FILE_WRITER, "screen_paused", _TREE_SAVE,
+                          _TREE_CHECK})
+               | _PUBLISH_GATE)
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
 _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
@@ -976,7 +987,8 @@ def test_a_class_method_or_module_code_that_reads_the_gate_fails_the_scan() -> N
 
 def test_the_g8b_widening_is_exact_and_each_other_store_function_still_fails() -> None:
     """Non-vacuity of the G8b widening. The store names the gate in exactly
-    five scopes (G17b adds ``revert_to_revision``). A call of the gate in another store function (the helper of
+    the scopes of ``_STORE_GATE`` (G17b adds ``revert_to_revision``, ONE-3 adds
+    ``save_draft_tree``). A call of the gate in another store function (the helper of
     the version INSERT, ``persist_tool``, ``approve_version`` or the shared
     file check) is a reader that the scan names. A gate dropped from
     ``publish_version`` or ``rollback`` also changes the set, so the scan
@@ -1075,7 +1087,9 @@ def test_a_second_module_writer_fails_the_fence() -> None:
 _DRAFT_FILE_WRITES = frozenset({"_DRAFT_FILES_UPDATE_SQL", "_DRAFT_FILES_ROLLBACK_SQL"})
 #: CE-3c. The store scopes that may name one of :data:`_DRAFT_FILE_WRITES`.
 #: ``_check_restored_files`` checks and never writes, so it is not here.
-_DRAFT_FILE_WRITERS = frozenset({_FILE_WRITER, "revert_to_revision", "rollback"})
+#: ONE-3 (task 5275): ``save_draft_tree`` writes the files of a folder save,
+#: after the module check, the gate and ``check_draft_files`` of rule 5.
+_DRAFT_FILE_WRITERS = frozenset({_FILE_WRITER, "revert_to_revision", "rollback", _TREE_SAVE})
 #: CE-3c review. An UPDATE of ``apps`` that sets ``draft_files``, in any
 #: case, with an alias or not. The table may carry ``ONLY``, the schema
 #: ``public`` and double quotes. ``apps_x`` and ``app_versions`` do not match.

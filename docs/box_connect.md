@@ -5,7 +5,7 @@
 **BUILT 2026-12-01 (BOX-ON-0 and BOX-ON-1, task 4779).** A fresh box needs no checkout of this repo. The **Connect a box** dialog shows five steps, and each command has a copy button. Below the steps, the dialog says when the box connects.
 
 1. Sign in to the box as the user who runs the agents: `ssh you@your-box`.
-2. If Claude Code is missing, install it: `curl -fsSL https://claude.ai/install.sh | bash`. The script also offers to do this (see below). Check Python 3: `python3 --version`.
+2. If Claude Code is missing, install it: `curl -fsSL https://claude.ai/install.sh | bash`. The script also offers to do this (see below). Check Python 3: `python3 --version`. The identity proof needs Python 3.6 or later.
 3. Run the connect command:
 
    ```
@@ -14,7 +14,7 @@
 
    Add `--replace` if this box signed in before.
 4. Paste the token at the hidden prompt. Nothing shows while you paste.
-5. The script ends with `Connected`. The dialog shows **Connected, seen just now**. The box shows on the Agents map under its name when its first agent starts work.
+5. The script ends with `Connected as <your email> on <box name>`. The dialog shows **Connected, seen just now**. The box shows on the Agents map under its name when its first agent starts work.
 
 Keep these facts:
 
@@ -45,9 +45,12 @@ Keep these facts:
   - **The order.** The question comes before the token prompt. No secret exists yet. The installer gets no token variable. Its input, and the input of `curl`, is `/dev/null`.
   - **The download.** The script downloads the installer to a temp file with `curl -fsSL` and a limit of 20 MB (`--max-filesize`), then runs it with `bash`. A cut, empty or bigger download runs nothing, and the temp file goes. The dialog shows the one-line pipe `curl ... | bash`, which has the same address.
   - **After the install.** The script looks for `claude` in `~/.local/bin`. When it is still missing, the script stops with a plain message. The script installs no other tool. `python3` stays a message.
-- **Not built.** The script does not print your name or the box name ("Connected as <member> on <box name>").
+- **The last line names you and the box (BOX-ON-2, task 4895).** After `claude mcp list` says connected, the script calls `whoami` once. The last line is `Connected as <your email> on <box name>.`, and then the Agents map sentence.
+  - **The one proof.** The call is `BOX_WHOAMI_PY` of the header helper, the same program as the proof of the org switch (section 7). The helper runs in a child, so the header stays there. The argv holds only paths. The token is never in argv, in an environment or on the terminal. The call follows no redirect.
+  - **The box name.** `whoami` returns `connection_name` for a box token only: the name that you gave the token. The server and the script both drop each control and format character and keep at most 60 characters. A name with a token shape shows no name. The check reads the whole name before the cut. The start of a token, `mbt_` and 8 or more token characters, counts as a token too. A run of 24 or more letters, digits, `_` or `-` also shows no name, because it can be the body of a token. So `metorite-home-lane-1.aroh-dev-box-2` shows, and a name with 24 such characters in a row does not. Put a space or a dot in a long name. BOX-ON-3: the Agents map uses the same rule, and the check ignores invisible characters and marks, so they cannot split a token.
+  - **When it fails.** With no box name, the line is `Connected as <your email>.`. The line before it says why: the name holds a run that can be a box token (BOX-ON-3). When the call fails, the script prints one plain line with the reason, and then `Connected.`. The exit code stays 0, because `claude mcp list` already proved the connection.
 
-Fences: `tests/unit/test_box_connect_served.py` runs the command on a terminal, and it runs the install offer with a fake `curl` and a fake installer. `workbench/control_plane/src/app/integrations/lib/boxSeen.test.ts` fences the poll. `workbench/control_plane/src/lib/connectBoxScripts.test.ts` fences the route and the build. `src/proxy.test.ts` fences the open path.
+Fences: `tests/unit/test_whoami_box_name.py` fences the last line and `connection_name`. `tests/unit/test_box_connect_served.py` runs the command on a terminal, and it runs the install offer with a fake `curl` and a fake installer. `workbench/control_plane/src/app/integrations/lib/boxSeen.test.ts` fences the poll. `workbench/control_plane/src/lib/connectBoxScripts.test.ts` fences the route and the build. `src/proxy.test.ts` fences the open path.
 
 **Status: BUILT 2026-11-07, dark. Fix round 1 on 2026-11-07. The header helper (EA-19g, task 1819) BUILT 2026-11-26.** The routes ship behind the flag `agent_box_tokens_enabled`, which is off. Until an owner turns it on, a box token gets 401. The design is `project-docs/specs/external_agent_access.md` §10.9 (D-EA-5, EA-19).
 
@@ -103,6 +106,7 @@ The script does these steps:
 - In the project folder, it runs `claude mcp get metorite`. The `Scope:` line must say `User config`. A `Project config` or `Local config` scope stops it with exit code 7, and it does not show `Connected`.
 - `claude mcp get` does not show a `headersHelper`. So the script reads the entry from `.claude.json`. The entry must name the helper and hold no `headers`. Then the script runs the helper once, and discards what it prints.
 - Then it runs `claude mcp list` in the same folder, and shows the result. Each command has 60 seconds. `claude` gets no `METORITE_BOX_TOKEN` in its environment.
+- Then it calls `whoami` once, and ends with `Connected as <email> on <box name>`. A failed call prints a plain line and keeps exit code 0 (BOX-ON-2).
 
 The script never shows the token. Each message of the script goes through one mask, `redact`, which uses builtins only. So a token that you give by mistake as the value of `--url`, `--project`, `--home` or `--config-dir` shows as `mbt_[redacted]`. A path made from that value shows the same way (task 4832).
 

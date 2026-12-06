@@ -296,7 +296,14 @@ export function createFormsStub(options: StubOptions = {}) {
       }
       if (action === "publish") {
         if (form.status === "live") return answer(200, form);
-        if (form.target === "deal") return refuse(422, "target_not_ready");
+        if (form.target === "deal") {
+          // CRM-FORMS S7 (B2): a deal form needs its pipeline and an open stage.
+          const pipeline = PIPELINES.find((p) => p.id === form.deal_pipeline_id);
+          if (!pipeline) return refuse(422, "pipeline_not_found");
+          const stage = pipeline.stages.find((s) => s.id === form.deal_stage_id);
+          if (!stage) return refuse(422, "stage_not_in_pipeline");
+          if (stage.type === "won" || stage.type === "lost") return refuse(422, "stage_closed");
+        }
         return form.privacy_contact?.trim() ? move("live") : refuse(422, "privacy_contact_required");
       }
       if (form.status === "draft") return refuse(409, "form_not_live");

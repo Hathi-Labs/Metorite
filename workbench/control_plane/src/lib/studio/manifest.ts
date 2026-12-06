@@ -179,6 +179,8 @@ export interface FieldDef {
   reset?: string | null;
   // C23a. The code system of a `coded` field.
   system?: string | null;
+  // D22b-1. The store fills the field on a create: a person with the author, a datetime with the clock.
+  fill?: "author" | "created" | null;
 }
 
 export interface RecordDef {
@@ -200,6 +202,8 @@ export interface ObjectDef {
   append_only?: boolean;
   // OPM-1a. The one logic module that writes records of the object. No `writer` means any path.
   writer?: string | null;
+  // D22b-1. The object holds the comments of the object that it names. `draftProblems.ts` checks its shape.
+  notes_of?: string | null;
 }
 
 export interface ActionDef {
@@ -283,6 +287,9 @@ export const ROW_RESERVED_NAMES = [
   "member", "member_email", "user", "user_id", "actor", "email",
 ] as const;
 
+// OPM-1e-4: the longest question text of a row action. studio_manifest.py holds the same number.
+export const MAX_CONFIRM_TEXT_CHARS = 160;
+
 // STU task 4849: a button on each row of a table view. It runs the declared action `action`.
 export interface RowActionDef {
   action: string;
@@ -293,6 +300,10 @@ export interface RowActionDef {
   fixed?: Record<string, string | number | boolean>;
   // The button asks before it runs. An action that writes must set it.
   confirm?: boolean;
+  // OPM-1e-4. The field that names the row in the question, as `row.<field>`. A relation shows its title.
+  subject?: string | null;
+  // OPM-1e-4. The question text in place of the default sentence: what the act changes. Plain text.
+  confirm_text?: string | null;
 }
 
 // STU-LY-5a: the caps of the steps of a form view. studio_manifest.py holds the same numbers.
