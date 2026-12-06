@@ -77,6 +77,16 @@ publishes the version. An ``org`` need fails closed until I9b-2. With the
 org off, nothing reads the registry.
 Fences: ``tests/unit/test_workflows_connections.py`` and
 ``tests/unit/test_workflows_connections_r8.py``.
+
+**The pause of a live trigger (WS-STU I10b-1, ``ai_studio_rows/I10b.md``).**
+The six doors that start a run (schedule, event, hook, manual, agent and
+timer) ask :func:`trigger_pause`. It applies the enable rule above, through
+the one core :func:`_first_unmet_trigger`, to ``published_by`` of the live
+version. So a trigger pauses exactly when an enable of that version refuses.
+Each door call computes the pause, and nothing stores it. With the org off
+``STUDIO_CONNECTION_GATE_ORGS``, no door sends new SQL.
+Fences: ``tests/unit/test_workflows_trigger_pause.py`` and
+``tests/unit/test_workflows_trigger_pause_r8.py``.
 """
 
 from __future__ import annotations
@@ -268,6 +278,43 @@ def _graph_invalid(issues: list[GraphIssue]) -> HTTPException:
     )
 
 
+#: WS-STU I10b. The reason of the shared core when the publisher of the
+#: version is no longer an active member of the org.
+REASON_INACTIVE = "inactive"
+
+
+def _named_triggers(graph: Any) -> list[tuple[str, dict[str, Any]]]:
+    """The trigger nodes of *graph* whose config names a connection. Pure."""
+    return [(nid, cfg) for nid, cfg in trigger_configs(graph)
+            if isinstance(cfg, dict) and package_resolve.connection_names(cfg) != ()]
+
+
+async def _first_unmet_trigger(db: Any, triggers: list[tuple[str, dict[str, Any]]],
+                               viewer: str, *, active: bool,
+                               ) -> tuple[str, str, str] | None:
+    """THE one rule of the connections of a live trigger (WS-STU I1b, I10b).
+
+    It answers ``(node id, reason, provider)`` for the first unmet need, or
+    None when each need is met. The refusal of :func:`refuse_unmet_connection`
+    and the pause of :func:`trigger_pause` both call it, so a trigger pauses
+    exactly when an enable of that version refuses.
+
+    *active* is the answer of the member read of *viewer*. False gives
+    :data:`REASON_INACTIVE`, with no registry read. Otherwise the met set is
+    ``resolve.met_connections`` of *viewer* in the org that *db* binds, and
+    the rule is ``resolve.first_unmet_need`` with
+    :data:`WORKFLOW_ORG_APPROVED`.
+    """
+    if not active:
+        return triggers[0][0], REASON_INACTIVE, ""
+    met = await package_resolve.met_connections(db, viewer=viewer)
+    for nid, cfg in triggers:
+        unmet = package_resolve.first_unmet_need(cfg, met, org_approved=WORKFLOW_ORG_APPROVED)
+        if unmet is not None:
+            return nid, unmet[2], unmet[0] or ""
+    return None
+
+
 async def refuse_unmet_connection(db: Any, graph: Any, viewer: str,
                                   route: str = "publish") -> None:
     """422 ``graph_invalid`` when a trigger of *graph* names a connection that
@@ -283,9 +330,9 @@ async def refuse_unmet_connection(db: Any, graph: Any, viewer: str,
     3. **The grammar first.** A list that the grammar of I1a refuses gets its
        grammar issues, with no read. An old version can hold such a list,
        because a rollback and an enable do not compile the graph.
-    4. **The one read and the one rule.** The met set is
-       ``resolve.met_connections`` of *viewer* in the bound org, and the rule
-       is ``resolve.first_unmet_need``. No second reader exists.
+    4. **The one read and the one rule.** :func:`_first_unmet_trigger`, the
+       shared core of the refusal and the pause (I10b). No second reader
+       exists.
     5. **The viewer** is the member who publishes the version: the caller of
        a publish or a rollback, and ``published_by`` of the version that an
        enable makes live. A ``member`` need is met only by a connected row
@@ -304,22 +351,143 @@ async def refuse_unmet_connection(db: Any, graph: Any, viewer: str,
     """
     if not connection_gate_on(current_tenant()):
         return
-    triggers = [(nid, cfg) for nid, cfg in trigger_configs(graph)
-                if isinstance(cfg, dict) and package_resolve.connection_names(cfg) != ()]
+    triggers = _named_triggers(graph)
     if not triggers:
         return
     issues = [i for nid, cfg in triggers for i in trigger_connection_issues(nid, cfg)]
     if issues:
         raise _graph_invalid(issues)
-    if route == "enable" and not await _member_active(viewer):
-        raise _graph_invalid([GraphIssue(_needs_connection_code(), ENABLE_INACTIVE, nid)
-                              for nid, _cfg in triggers[:1]])
-    met = await package_resolve.met_connections(db, viewer=viewer)
-    for nid, cfg in triggers:
-        unmet = package_resolve.first_unmet_need(cfg, met, org_approved=WORKFLOW_ORG_APPROVED)
-        if unmet is not None:
-            text_ = connection_refusal_text(route, unmet[2], unmet[0] or "")
-            raise _graph_invalid([GraphIssue(_needs_connection_code(), text_, nid)])
+    active = route != "enable" or await _member_active(viewer)
+    found = await _first_unmet_trigger(db, triggers, viewer, active=active)
+    if found is None:
+        return
+    nid, reason, name = found
+    if reason == REASON_INACTIVE:
+        raise _graph_invalid([GraphIssue(_needs_connection_code(), ENABLE_INACTIVE, nid)])
+    text_ = connection_refusal_text(route, reason, name)
+    raise _graph_invalid([GraphIssue(_needs_connection_code(), text_, nid)])
+
+
+# ── The pause of a live trigger (WS-STU I10b) ───────────────────────────────
+
+#: WS-STU I10b. The pause of a trigger whose need is ``missing``,
+#: ``reconnect`` or ``org_approval``. ``{label}`` is
+#: ``connections/labels.provider_label`` of the provider that the trigger
+#: config names. It names no member and no account.
+PAUSED_TEXT = "Paused: {label} is not connected."
+#: WS-STU I10b. The pause of a trigger whose publisher is no longer an active
+#: member of the org. It has the meaning of :data:`ENABLE_INACTIVE`.
+PAUSED_PUBLISHER_TEXT = (
+    "Paused: the member who published this version is no longer an active member. "
+    "Publish this workflow again from your account."
+)
+#: WS-STU I10b. The pause of a trigger whose ``connections`` list the grammar
+#: of I1a refuses. An enable refuses such a version too.
+PAUSED_INVALID_TEXT = "Paused: the connections of this trigger are not valid."
+#: WS-STU I10b. The 409 of the hook door. The caller is outside the org, so
+#: the sentence names no provider.
+HOOK_PAUSED_TEXT = "This workflow is paused, so it started nothing."
+#: WS-STU I10b. The words that the manual door and the agent door add.
+NOTHING_RAN = " Nothing ran."
+#: WS-STU I10b. The answer of a member door when the check could not run.
+PAUSE_CHECK_UNAVAILABLE = (
+    "We could not check the connections of this workflow. Try again in a moment. "
+    "Nothing ran."
+)
+#: WS-STU I10b. The reason of the ``cancelled`` row of a schedule tick when
+#: the check could not run.
+PAUSE_CHECK_SKIPPED = (
+    "tick skipped — the connections of this workflow could not be checked"
+)
+
+
+class PauseUnchecked(Exception):
+    """The check of :func:`trigger_pause` could not run: the member read had
+    no connection in time, or a read failed. Each door fails closed."""
+
+
+class PauseFacts:
+    """The facts of one live version that :func:`trigger_pause` needs: the
+    trigger nodes that name a connection, and ``published_by``."""
+
+    __slots__ = ("published_by", "triggers")
+
+    def __init__(self, triggers: list[tuple[str, dict[str, Any]]], published_by: str) -> None:
+        self.triggers = triggers
+        self.published_by = published_by
+
+
+_PAUSE_FACTS_SQL = (
+    "SELECT graph, published_by FROM workflow_versions "
+    "WHERE workflow_id = :wid AND version = :v"
+)
+
+
+def pause_gate_on(org: str | None) -> bool:
+    """True when the org is on ``STUDIO_CONNECTION_GATE_ORGS``. A door that
+    must open a session for :func:`pause_facts` asks first, so an org off the
+    flag opens no session and sends no SQL."""
+    return connection_gate_on(org)
+
+
+async def pause_facts(db: Any, org: str, workflow_id: str, version: int) -> PauseFacts | None:
+    """The facts of version *version* of *workflow_id*, read in the session
+    *db* that the door already holds (WS-STU I10b, decision 2a).
+
+    *org* is the org of the workflow row, or the bound tenant of the event
+    door, never request input (R5). With *org* off the flag, it answers None
+    and sends no SQL. A version whose triggers name no connection answers
+    None too, so the check makes no member read and no registry read.
+    """
+    if not connection_gate_on(org):
+        return None
+    row = (await db.execute(text(_PAUSE_FACTS_SQL),
+                            {"wid": str(workflow_id), "v": int(version)})).fetchone()
+    if row is None:
+        return None
+    triggers = _named_triggers(parse_jsonb(row.graph, {}))
+    if not triggers:
+        return None
+    return PauseFacts(triggers, str(row.published_by or ""))
+
+
+async def trigger_pause(org: str, facts: PauseFacts | None) -> str | None:
+    """The pause sentence of a live trigger, or None when it may run (WS-STU
+    I10b, decision 2b). The door calls it with no session open.
+
+    The rule is the rule of an enable (:func:`_first_unmet_trigger`): first
+    ``is_active_member`` of ``published_by``, then ``met_connections`` of
+    that member in its own ``_tenant_session(org)``. The pause is computed on
+    each call and never stored.
+
+    It returns at once, with no SQL, when *org* is off the flag or *facts* is
+    None. A fault of a read raises :class:`PauseUnchecked`, and the door
+    fails closed.
+    """
+    if facts is None or not connection_gate_on(org):
+        return None
+    triggers = facts.triggers
+    if not triggers:
+        return None
+    if any(trigger_connection_issues(nid, cfg) for nid, cfg in triggers):
+        return PAUSED_INVALID_TEXT
+    try:
+        # strict: a read error is a fault (PauseUnchecked), never "the
+        # publisher left".
+        active = await is_active_member(facts.published_by, org, strict=True)
+        async with _tenant_session(org) as db:
+            found = await _first_unmet_trigger(db, triggers, facts.published_by,
+                                               active=active)
+    except Exception as exc:
+        raise PauseUnchecked(type(exc).__name__) from exc
+    if found is None:
+        return None
+    _nid, reason, name = found
+    if reason == REASON_INACTIVE:
+        return PAUSED_PUBLISHER_TEXT
+    from gateway.connections.labels import provider_label
+
+    return PAUSED_TEXT.format(label=provider_label(name) if name else "a connection")
 
 
 @router.post("/{workflow_id}/publish", dependencies=[require_permission(PUBLISH_PERMISSION)])
