@@ -272,6 +272,8 @@ def test_a_password_pair_with_a_literal_value_is_scrubbed(text: str, want: str) 
         "password=(secret)",
         '"password": "(secret)"',
         "password=<secret removed>",
+        "password=<redacted>",
+        "password=<link removed> and password: <path removed>",
         "password = os.environ['DB_PASSWORD']",
         "password=getpass()",
         "password=${DB_PASS}",
@@ -355,6 +357,98 @@ def test_a_pgp_and_an_ssh2_private_key_block_are_scrubbed() -> None:
     assert _scrubbed(f"a\n{ssh2[:120]}") == "a\n(secret)"
 
 
+@pytest.mark.parametrize(
+    ("text", "flagged"),
+    [
+        ("password=<hunter2>", True),
+        ("token=<abc123def>", True),
+        ("api_key=<sk-live-abc>", True),
+        ("password=<Xy9!kq2abc", True),
+        ("password=<secret removed>", False),
+        ("password= <secret removed>", False),
+        ("password=<redacted>", False),
+    ],
+)
+def test_a_value_that_starts_with_a_bracket_is_still_a_secret(text: str, flagged: bool) -> None:
+    """Task 5381 round 3. Only an exact scrub marker is not a secret. A real
+    value that starts with ``<`` is one, and four detection gates read
+    ``looks_like_secret``. A fail before the fix: the four values were False."""
+    assert looks_like_secret(text) is flagged
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("password=<hunter2>", "password=(secret)"),
+        ("password=<Xy9!kq2abc ok", "password=(secret) ok"),
+    ],
+)
+def test_a_password_value_that_starts_with_a_bracket_is_scrubbed(text: str, want: str) -> None:
+    """Task 5381 round 3. Only an exact marker stays. A second pass changes
+    nothing."""
+    assert _scrubbed(text) == want
+    assert _scrubbed(want) == want
+
+
+_PGP_BODY = (
+    "lQOYBF0abcdEFGHijklMNOPqrstUVWX0123456789+/abcdEFGHijkl\n"
+    "ZYXWvutsRQPonmlkJIHGfedcBA9876543210==\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("begin", "header", "end"),
+    [
+        (
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+            "Comment: Alice <a@x.com>",
+            "-----END PGP PRIVATE KEY BLOCK-----",
+        ),
+        (
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+            "Comment: Alice's key (work)",
+            "-----END PGP PRIVATE KEY BLOCK-----",
+        ),
+        (
+            "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----",
+            'Comment: "2048-bit rsa, root@host, Mon Jan 01 2024 [x]"',
+            "---- END SSH2 ENCRYPTED PRIVATE KEY ----",
+        ),
+    ],
+)
+def test_a_header_line_does_not_stop_the_block(begin: str, header: str, end: str) -> None:
+    """Task 5381 round 3. An armor header can hold ``'``, ``(``, ``<``, ``@``
+    or ``[``. The row takes up to 8 header lines before the body. No body
+    line stays, with the END line and after a cap cut. A fail before the
+    fix: the body stayed beside the marker."""
+    block = f"{begin}\n{header}\nVersion: GnuPG v2\n\n{_PGP_BODY}{end}"
+    assert _scrubbed(f"a\n{block}\nafter the key") == "a\n(secret)\nafter the key"
+    out = _scrubbed(f"a\n{begin}\n{header}\n\n{_PGP_BODY}{_PGP_BODY[:30]}")
+    assert out == "a\n(secret)", out
+    for line in _PGP_BODY.splitlines():
+        assert line[:12] not in out
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("cmd = 'psql password=\\'hunter2\\' host=x'", "cmd = 'psql password=(secret) host=x'"),
+        ('password = """triple1secret""" ok', "password = (secret) ok"),
+        ("password = '''x1''' ok", "password = (secret) ok"),
+        ('{\\\\\\"password\\\\\\": \\\\\\"hunter2\\\\\\"}', '{\\\\\\"password\\\\\\": (secret)}'),
+        ('password=\\\\\\"hunter2\\\\\\" ok', "password=(secret) ok"),
+        ('password=\\\\\\"a\\\\\\\\\\\\\\"b\\\\\\" ok', "password=(secret) ok"),
+        ("password=" + "\\" * 15 + '"hunter2' + "\\" * 15 + '" ok', "password=(secret) ok"),
+        ('password=ab"cd\'ef ok', "password=(secret) ok"),
+    ],
+)
+def test_every_quote_form_takes_the_whole_value(text: str, want: str) -> None:
+    """Task 5381 round 3. ``\\'`` works as ``\\"`` does. A triple quote and a
+    value in JSON that was encoded three times go whole. A fail before the
+    fix: part of the value stayed beside the marker."""
+    assert _scrubbed(text) == want
+
+
 def test_the_new_rows_are_linear() -> None:
     """Task 5381. The work near each new row grows linearly with the input.
     ``_linear_time.assert_linear`` compares two blocks of equal work, so the
@@ -374,6 +468,11 @@ def test_the_new_rows_are_linear() -> None:
         lambda n: '"password": "' + "\\x" * (n // 2),
         lambda n: 'password=\\"' + "\\\\\\x" * (n // 4),
         lambda n: "xpassword =>" * (n // 12),
+        lambda n: 'password=\\\\\\"' + "\\\\\\\\\\\\" * (n // 6),
+        lambda n: 'password="""' + '""x' * (n // 3),
+        lambda n: ("password=a" + "\"'" * 300 + " ") * (n // 611),
+        lambda n: ("password=" + "\\" * 40 + '"x') * (n // 51),
+        lambda n: ("-----BEGIN PRIVATE KEY-----\n" + "Ab-c: " + "x" * 600 + "\n") * (n // 640),
     ]
     for make in hostile:
         assert_linear(lambda size, make=make: (lambda text=make(size): _scrubbed(text)), 160_000)

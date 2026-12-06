@@ -640,6 +640,14 @@ def test_a_password_value_gets_one_clean_marker() -> None:
     )
 
 
+def test_a_password_that_starts_with_a_bracket_is_removed() -> None:
+    """Task 5381 round 3. A real value that starts with ``<`` is no marker,
+    so ``_scrub`` removes it. A fail before the fix: it stayed."""
+    assert ar._scrub("connect password=<Xy9!kq2abc user=ana") == (
+        "connect password=<secret removed> user=ana"
+    )
+
+
 def test_the_text_of_a_fold_takes_the_key_rule() -> None:
     """A roster, a run or a cost row: each text takes the same rule."""
     out = ar._fold({"description": f"use TOKEN={V}", "rows": [f"export API_KEY={V}"]})

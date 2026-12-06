@@ -6781,11 +6781,13 @@ section again there.
    Task 5381 closed the PEM body and the `password=` pair (2026-12-06).
    `REDACTION_SHAPES` now has a PEM private key row, an SSH2 private key
    row and a password row.
-   - The PEM row takes the BEGIN line, the body and the END line. The PGP
-     form (`PRIVATE KEY BLOCK`) counts too. The SSH2 row takes the form
-     `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`. A block that the cap cut
-     has no END line, so the row takes it to the end of the text. The row
-     never takes text after an END line.
+   - The PEM row takes the BEGIN line, up to 8 armor header lines, the
+     body and the END line. The PGP form (`PRIVATE KEY BLOCK`) counts too.
+     The SSH2 row takes the form `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`
+     in the same way. A header line has the form `Name: text`, and the
+     text can hold any character, as in `Comment: Alice <a@x.com>`. A
+     block that the cap cut has no END line, so the row takes it to the
+     end of the text. The row never takes text after an END line.
    - The password row takes the value of a pair whose key ends with
      `password` or `passwd`, and the key and the separator stay. Text may
      stand before the key word, so `PGPASSWORD=x` and `mypassword=x` lose
@@ -6797,12 +6799,20 @@ section again there.
      value goes. An unquoted value goes only when it holds a digit or a
      symbol. So `password: required` and `Enter your password:` stay.
    - A quoted value runs to its closing quote and skips an escaped quote.
-     A value in JSON that was encoded twice (`\"hunter2\"`) goes whole.
-   - A value that starts with `(`, `<`, `[`, `{`, `$`, `%`, `*`, `=`, `>`
-     or `|` stays, so `password=(secret)` and `****` stay.
-   - The SECRET_SHAPES row "named secret with a value" does not take a
-     value that starts with `<`. So `agent_registry_tools._scrub` writes
-     one clean `<secret removed>` marker.
+     A triple quote (`"""x"""` or `'''x'''`) runs to its triple quote. A
+     value that was encoded more than once (`\"x\"` or `\'x\'`, up to 32
+     backslashes) runs to a quote with the same count of backslashes. An
+     unquoted value can hold a quote after its first character.
+   - A value that starts with `(`, `[`, `{`, `$`, `%`, `*`, `=`, `>` or `|`
+     stays, so `password=(secret)` and `****` stay. A value that is an
+     exact marker of a consumer stays too: `<secret removed>`,
+     `<link removed>`, `<address removed>`, `<path removed>`, `<redacted>`
+     and `<secret>`. Any other value that starts with `<` goes, so
+     `password=<hunter2>` gives `password=(secret)`.
+   - The SECRET_SHAPES row "named secret with a value" skips the same
+     exact markers, and nothing more. So `looks_like_secret` still flags
+     `password=<hunter2>`, and `agent_registry_tools._scrub` writes one
+     clean `<secret removed>` marker.
 
    These limits stay open:
    - After `:`, a value of letters alone stays, as in YAML
@@ -6810,10 +6820,18 @@ section again there.
      its lines stay too.
    - Two or more spaces before the separator stop the match. `pwd=` and
      `MYSQL_PWD` are not keys of the row.
+   - The row knows a key quote with 0, 1 or 3 backslashes. A key in JSON
+     that a writer encoded four times or more is not a key of the row, so
+     its value stays.
+   - An unquoted value stops at `&`, `,` or `;`. A password that holds one
+     of them keeps its tail, as in `password=ab,cd`.
    - The row also takes some prose and code, for example
      `password: 8 characters` and `password = self.pw`. That is the safe
      direction.
-   - A PEM body longer than 16384 characters keeps its tail.
+   - A PEM body longer than 16384 characters keeps its tail. A block with
+     more than 8 header lines, a header line longer than 512 characters,
+     or a header that goes on to a second line (the `\` of RFC 4716)
+     stops the row in the headers.
    - The PEM body stops at a character outside its class. An HTML tag, the
      `> ` of a quoted mail or a `#` prefix stops it, and the lines after
      that character stay.
@@ -7243,7 +7261,10 @@ here, and each needs its own check before anyone acts on it.
   The rule changed in a fix round. A key can have text before `password`.
   A quoted value skips an escaped quote, and `=>` is a separator. The PGP
   and SSH2 key forms count. The Agent Registry scrub writes one clean
-  marker. §12.12 decision 4 lists the limits that stay open.
+  marker. In a third round, the two password rules skip only the exact
+  markers. The rows of a key block take the armor headers. The password row takes
+  `\'`, a triple quote and a value encoded up to five times. §12.12
+  decision 4 lists the limits that stay open.
 
 - 2026-12-05: task 5376. The compute stdout gets the model scrub in
   `run_compute_bound`, so the remote broker unit gets it too. A stream that
