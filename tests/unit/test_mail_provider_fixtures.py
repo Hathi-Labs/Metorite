@@ -381,19 +381,56 @@ async def _draft_with_no_received_date() -> list[EmailMessage]:
 
 
 async def test_outlook_draft_with_no_received_date_is_kept() -> None:
-    """It is no stub and no empty shell. It breaks no class but ``no_date``,
-    which the next test holds."""
+    """It is no stub and no empty shell, and it breaks no class of §24.2."""
     (row,) = await _draft_with_no_received_date()
     assert row.update_only is False and refusal_class(row) is None
-    assert _broken("microsoft", row) - {"no_date"} == set()
+    assert _broken("microsoft", row) == set()
+    # The fixture carries no date at all, so the date is an estimate.
+    assert row.received_at is not None and row.received_at_estimated is True
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="DIG-4 finding: _parse_graph_message reads receivedDateTime only, "
-    "so a draft without it breaks no_date (§24.2, §24.9b)")
 async def test_outlook_draft_with_no_received_date_keeps_every_invariant() -> None:
+    """DIG-4a (task 5378) repaired the DIG-4 finding: the parse gives the
+    draft a date, so it breaks no class of §24.2."""
     _assert_rows("microsoft", await _draft_with_no_received_date())
+
+
+@pytest.mark.parametrize("extra, estimated", [
+    # A draft takes its last change, and that date is no estimate.
+    ({"lastModifiedDateTime": "2026-12-01T08:00:00Z"}, False),
+    # The received time wins over the last change.
+    ({"receivedDateTime": "2026-11-30T08:00:00Z",
+      "lastModifiedDateTime": "2026-12-01T08:00:00Z"}, False),
+])
+def test_outlook_draft_date_order(extra: dict[str, Any], estimated: bool) -> None:
+    raw = {**_load("outlook/draft_no_received_date.json")["response"], **extra}
+    msg = _outlook()._parse_graph_message(raw)
+    want = extra.get("receivedDateTime") or extra["lastModifiedDateTime"]
+    assert msg.received_at == datetime.fromisoformat(want.replace("Z", "+00:00"))
+    assert msg.received_at_estimated is estimated
+
+
+def test_outlook_mail_that_is_no_draft_gets_no_date() -> None:
+    """Only a draft takes its last change. A mail with no receivedDateTime
+    keeps no date, so ``refusal_class`` can still refuse an empty shell."""
+    raw = {**_load("outlook/draft_no_received_date.json")["response"],
+           "isDraft": False, "lastModifiedDateTime": "2026-12-01T08:00:00Z"}
+    msg = _outlook()._parse_graph_message(raw)
+    assert msg.received_at is None and msg.received_at_estimated is False
+
+
+def test_outlook_draft_with_only_a_creation_time_gets_an_estimate() -> None:
+    raw = {**_load("outlook/draft_no_received_date.json")["response"],
+           "createdDateTime": "2026-12-01T08:00:00Z"}
+    msg = _outlook()._parse_graph_message(raw)
+    assert msg.received_at == datetime(2026, 12, 1, 8, tzinfo=UTC)
+    assert msg.received_at_estimated is True
+
+
+def test_outlook_stub_gets_no_date() -> None:
+    raw = _load("outlook/stub_id_not_rest.json")["response"]
+    msg = _outlook()._parse_graph_message(raw)
+    assert msg.received_at is None and msg.received_at_estimated is False
 
 
 async def test_outlook_stub_of_task_5248_inserts_no_row() -> None:

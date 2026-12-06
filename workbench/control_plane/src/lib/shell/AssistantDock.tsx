@@ -113,6 +113,9 @@ import { claimHello, opensHello, requestHello, takeBeforeHello } from "./buddyHe
 import GuideOffer from "./GuideOffer";
 import { offerGuide, startGuide, useGuideAllowed } from "./guide";
 import { chatFirstOn } from "./chatFlag";
+import { sheetBackLabel } from "./sheetBack";
+import SheetBackRow from "./SheetBackRow";
+import { sheetBackOn } from "./sheetBackFlag";
 import {
   REMINDER_HOLD_MS,
   claimReminderOpen,
@@ -916,6 +919,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const form: AssistantMode = effectiveMode(st.mode, vw, phone);
   // Read once, as the other shell flags are. Off, a phone has no strip.
   const [chatFirst] = useState(() => chatFirstOn());
+  // ONE-1d: the back row of the phone sheet. Read once, as the other shell flags are.
+  const [sheetBack] = useState(() => sheetBackOn());
   // CO-11: the shell read says whether the member may pin a chat.
   const pinsOn = useChatPinOn();
   // CO-2b: the shell read says whether the chats sort into topics.
@@ -949,6 +954,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   );
   const here = paneAt(pathname, sections);
   const facts = useCurrentFacts();
+  // ONE-1d: "← <app name>" over the phone sheet. Null draws nothing new.
+  const backLabel = sheetBackLabel({ on: sheetBack, open: st.open, phone, chatFirst, form, here, facts });
   const { data: authSession } = useSession();
   const userId = authSession?.user?.email ?? null;
   const { memories: memoryObjs } = useChatMemories(userId);
@@ -1303,6 +1310,12 @@ function AssistantSurface({ phone }: { phone: boolean }) {
         className={strip ? "assistant-peek-body invisible absolute inset-x-0 flex flex-col" : "flex min-h-0 flex-1 flex-col"}
       >
       {phone && chatFirst ? <SheetHandle onPeek={toPeek} /> : null}
+      {backLabel ? (
+        // ONE-1d (owner, 2026-12-05): the way back to the app under the
+        // sheet. It drops the sheet to the strip through toPeek, the same
+        // drop as the handle, and never closes the chat.
+        <SheetBackRow label={backLabel} onBack={toPeek} className={phoneTapTall} />
+      ) : null}
       {/* The header says what each control does (owner, 2026-11-01): the
           title switches chats, "New" starts one, Files shows this chat's
           files, and the window controls sit apart, after a rule. */}

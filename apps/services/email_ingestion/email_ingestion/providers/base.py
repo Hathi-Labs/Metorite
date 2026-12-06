@@ -646,6 +646,11 @@ class EmailMessage:
     # name (``is_read``, ``is_flagged``). A field that the item left out is
     # not here, so the update never writes a default over a stored value.
     known_state: dict[str, bool] = field(default_factory=dict)
+    # True when ``received_at`` is an estimate and not a date that the
+    # provider gave (DIG-4a, task 5378). The Outlook parse sets it for an
+    # item with no ``receivedDateTime`` that is not a draft with a
+    # ``lastModifiedDateTime``. The upsert then keeps a stored date.
+    received_at_estimated: bool = False
 
 
 @dataclass

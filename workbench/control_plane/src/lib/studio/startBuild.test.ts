@@ -143,6 +143,8 @@ describe("ideFacts", () => {
     const m = { studio: 1, id: "a", name: "A «x»", purpose: "p" };
     const f = ideFacts({ id: ID, name: "A «x»" }, m, "abc123");
     expect(f.label).toBe("A x");
+    // ONE-1d: the phone sheet's back row names the app being built.
+    expect(f.app).toBe("A x");
     expect(f.facts[0]).toBe(`${PACKAGE_FACT} ${ID}, and its name is «A x».`);
     expect(f.facts[1]).toContain("make no new package");
     expect(f.facts[2]).toBe("The based_on of this draft is abc123. Save with it.");

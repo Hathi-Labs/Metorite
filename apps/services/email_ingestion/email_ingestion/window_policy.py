@@ -27,9 +27,19 @@ from typing import Any
 from email_ingestion import html_tier
 from email_ingestion.import_window import CEILING_DAYS, MAX_WINDOW_DAYS, _aware
 
-__all__ = ["choice_on", "window_max_days"]
+__all__ = ["choice_on", "history_on", "window_max_days"]
 
 _SECONDS_PER_DAY = 86400
+
+
+def history_on() -> bool:
+    """True when ``EMAIL_HISTORY_EXTEND`` is on (WS-17 HIST-2, §14.4.5b).
+
+    The one reader of it. The extend and stop routes answer 404 while it is
+    off, and the scheduler runs no history share."""
+    from acb_common.settings import get_settings
+
+    return bool(getattr(get_settings(), "email_history_extend", False))
 
 
 def choice_on() -> bool:

@@ -156,6 +156,14 @@ describe("the scopes", () => {
     expect([...initialChoice(VIEW)]).toEqual(["projects:read", "projects:write"]);
   });
 
+  it("a new screen starts studio:write off, and the member can turn it on (STU-ONE-5)", () => {
+    const view = { ...VIEW, scopes: ["projects:read", "projects:write", "studio:write", OFFLINE_ACCESS] };
+    expect([...initialChoice(view)]).toEqual(["projects:read", "projects:write"]);
+    expect(grantedScopes(view, initialChoice(view))).not.toContain("studio:write");
+    const on = toggleScope(view, initialChoice(view), "studio:write");
+    expect(grantedScopes(view, on)).toContain("studio:write");
+  });
+
   it("narrowing drops a scope, and offline_access stays", () => {
     expect(grantedScopes(VIEW, new Set(["projects:read"]))).toEqual(["projects:read", OFFLINE_ACCESS]);
   });
