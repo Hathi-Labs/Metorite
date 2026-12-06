@@ -647,7 +647,7 @@ The owner asked on 2026-11-08 for a scaffold and a harness. They keep an app tha
 | `skill/skill.json` | The fields of the skill that `SKILL.md` does not hold (ONE-3, rule 3) |
 | `AGENTS.md` | The rules for a coding agent: the guardrails of §19.10, prebuilt first and the rules of this folder |
 
-The join reads only these paths. `studio_check` names each other path as a warning, and `studio_push` leaves it out. The folder of D202.10 had `metorite.json`, `manifest/`, `screens/`, `modules/`, `samples/`, `tests/` and `package.json` (superseded by D255, ONE-0). The server makes the sample rows (`sampleRows`), so the folder holds none.
+The join reads only these paths. Each other path stays in the stored draft as it is, and no save drops it (ONE-3, rule 4). `studio_check` names each such path in `other_paths`, so the agent sees it. The folder of D202.10 had `metorite.json`, `manifest/`, `screens/`, `modules/`, `samples/`, `tests/` and `package.json` (superseded by D255, ONE-0). The server makes the sample rows (`sampleRows`), so the folder holds none.
 
 **The scaffold (G21).** `npx @metorite/create-studio-app`, or `metorite studio init`, makes this folder. ONE-6 ships its first copy as a download.
 
@@ -682,11 +682,37 @@ The routes are `GET` and `PUT /studio/packages/{id}/tree`. They need `STUDIO_FOL
 
 | Tool | What it does |
 |---|---|
-| `studio_pull` | It gives the folder of a draft, split by the server, and its `based_on` hash |
+| `studio_pull` | It gives the folder of a draft, split by the server, and its `tree_sha` |
 | `studio_check` | It joins a folder and runs `validate_manifest`. Each error names its file and its line. It writes nothing |
-| `studio_push` | It joins a folder and saves it as a new draft revision (G17), with `based_on`. A stale hash gets 409, and the tool writes nothing |
+| `studio_push` | It joins a folder and saves it as a new draft revision (G17), with `base`, the `tree_sha` that it read. A stale hash gets 409, and the tool writes nothing |
 
 **A push never publishes.** No MCP tool and no CLI command publishes. The member opens the draft in Studio and looks at the app in the middle pane. The member publishes there, with the review of `studio:publish`. The tools act as the member of the WS-55 connection (D136), so no second token type exists. Each read of data goes through the door, as that member (D146).
+
+**The tool contract (ONE-5, task 5277).** The spec-auditor closed these gaps on 2026-12-05. The edge joins nothing and validates nothing. Each tool calls one gateway route, and the gateway runs the one join of ONE-3.
+
+| Tool | Input | Gateway route | Returns |
+|---|---|---|---|
+| `studio_pull` | `package_id?` | With `package_id`: `GET /studio/packages/{id}/tree`. With none: `GET /studio/packages`, the drafts of the caller | One draft: `package_id`, `tree_sha`, `files` (path to text, each text U) and `studio_url`. The list: `packages` (each row: `id`, `name` (U), `updated_at` and `studio_url`) |
+| `studio_check` | `package_id?`, `files` | With `package_id`: `POST /studio/packages/{id}/tree/check`. With none: `POST /studio/folder/check` | `ok`, `problems` (each: `file`, `line`, `path`, `message`) and `other_paths`. It writes nothing |
+| `studio_push` | `package_id` with `base` and `files`, or `new_name` with `files`. Always `idempotency_key` | With `package_id`: `PUT /studio/packages/{id}/tree`. With `new_name`: `POST /studio/packages/tree` | `package_id`, `tree_sha` and `studio_url`. A stale `base` gets 409 and writes nothing |
+
+The rules of the contract:
+
+1. **Two new gateway routes check, and one creates.** `POST /studio/packages/{id}/tree/check` takes the body of `PUT /tree`. `POST /studio/folder/check` and `POST /studio/packages/tree` take the whole folder. All four routes call ONE helper of `routes/studio/packages.py` for the join and the checks. Only `PUT /tree` and `POST /studio/packages/tree` save. The fence `test_the_check_routes_share_the_join_of_put_tree` holds the one helper.
+2. **For an existing draft, `files` holds the changed files only.** Each path maps to its text, or to `null` to delete it, as in the body of `PUT /tree`. A path that `files` does not name keeps its text. **For a new draft, `files` is the whole folder.** It must hold `app.json`, and a `null` gets 422.
+3. **A new draft is private to the caller.** `POST /studio/packages/tree` joins the folder and sets the name of `app.json` to `new_name`. It runs the checks of `_create_checked` (the repeat id and the member limit). Then it calls `store.create_package` and `store.save_draft_tree` in ONE session. The code-right gate runs when the folder holds files. The builder changes `_create_checked` to take an open session, so one copy of the checks stays. The id comes from `app.json`. A repeat id gets 409 `package_exists` with the id of the existing draft, and the tool writes nothing. The route shares nothing, installs nothing and publishes nothing.
+4. **No tool publishes, shares or installs.** No route of `/versions`, `/install`, `/share`, `/keep` or `/restore` is in `MCP_ROUTES`. `NEVER_ON_THE_EDGE` of the coverage fence names each one.
+5. **Custom screens.** A `pages/*.tsx` file goes through `PUT /tree`, which runs `check_draft_files` and `code_right.code_refusal`. The tool never calls `PUT /files`. The code approval runs at publish, as today.
+6. **The flag.** The four routes answer 404 while `STUDIO_FOLDER_ORGS` or `STUDIO_ORGS` does not hold the org. The edge also leaves the three tools out of `tools/list` for that org. `agent_oauth.studio_folder_allowed` is the one reader of `STUDIO_FOLDER_ORGS`, and it also reads `STUDIO_ORGS`. `flags.folder_allowed` of the gateway calls it. No new flag exists.
+7. **The link.** `studio_url` is `<app_public_url>/studio/build?pkg=<id>`, the base of the task URL of the edge. The member previews and publishes there.
+8. **The author.** A revision that a tool saves names the member as its author, as a save in the IDE does. The audit row of the edge names the connection.
+9. **The caps.** The caps of ONE-3 hold: 256 KiB for the joined manifest, and the file caps of L6. The write cap of branch 0 counts each push and each check.
+10. **The text is data.** Each file text that `studio_pull` gives and each `message` of `studio_check` is `untrusted_text`.
+11. **The scope is `studio:write`** (owner decision on task 5277, answer 0b9c93d6, 2026-12-05). It is a new resource scope of `acb_auth/agent_oauth.py`, beside `projects:write`, and it gates all three tools. No other scope gives it: `projects:write` does not imply it, and it does not imply `projects:read`. A connection gets it only when the member grants it on the consent page, so a connection granted before ONE-5 sees none of the three tools. Branch 0 refuses each route of the three tools without it. The scope list, the consent page, the metadata and the pinned branch-0 digest change together. `tests/unit/test_mcp_edge_studio_folder.py` holds `test_a_connection_without_studio_write_sees_no_studio_tool`.
+
+The fence commands of ONE-5:
+
+    timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_studio_folder.py tests/unit/test_studio_folder_r8.py -q
 
 **The outside kit (ONE-6).** `read_playbook` serves it as the topic `studio-app`, and Studio has a "Build outside Studio" download of it. It holds `AGENTS.md`, `CLAUDE.md`, the rules for Antigravity, the JSON Schema of each file, the types of the UI kit and a mock door with sample rows. The schemas come from the live schema of `studio_describe` (G1b), so the kit copies no rule. A script makes the types and the mock door from the source of the app (`scripts/build-studio-kit.mjs`). G21 and G22 later pack the same files for npm.
 
@@ -863,7 +889,7 @@ The owner chose One Studio on 2026-12-05 (D255). §6.3 holds the IDE, and §6.5 
 | ONE-2 | 5274 | The middle pane is the real app frame on sample rows, with a desktop and phone switch | STANDARD, UI | ONE-0 | `src/app/studio/build/previewFrame.test.ts` (new): `StudioAppFrame` draws the draft, and the door refuses each write. `StudioAppFrame.test.ts` |
 | ONE-3 | 5275 | 🔨 BUILT, dark behind `STUDIO_FOLDER_ORGS` (2026-12-05). The draft as a folder: the one join and split on the server (§6.5) | HIGH, it writes a draft | ONE-0 | `tests/unit/test_studio_folder.py` (new): the round trip keeps `manifest_hash`, and a test fails when a second join exists. `tests/unit/test_studio_folder_r8.py` (new, R8): a folder save writes one revision in the org of the member. `tests/unit/test_studio_file_path_cases.py` |
 | ONE-4 | 5276 | Edit visually. A data, page or workflow file opens as a form, with a switch to its code. It reuses `DataTab`, `ViewsTab` and `PagesTab` | STANDARD, UI | ONE-1, ONE-3 | `src/app/studio/build/fileForms.test.ts` (new): each form and its code switch give the same file text |
-| ONE-5 | 5277 | The MCP tools `studio_pull`, `studio_check` and `studio_push`. They never publish | HIGH, an outside write | ONE-3 | `tests/unit/test_mcp_edge_studio_folder.py` (new): no tool publishes, and a stale hash writes nothing. `tests/unit/test_mcp_edge_studio_folder_r8.py` (new, R8): a push makes one revision and no version, and org A cannot push to org B. `tests/unit/test_mcp_edge_coverage.py` |
+| ONE-5 | 5277 | 🔨 BUILT (2026-12-05, dark behind `STUDIO_FOLDER_ORGS` and the scope `studio:write`). The MCP tools `studio_pull`, `studio_check` and `studio_push`. They never publish | HIGH, an outside write | ONE-3 | `tests/unit/test_mcp_edge_studio_folder.py` (new): no tool publishes, and a stale hash writes nothing. `tests/unit/test_mcp_edge_studio_folder_r8.py` (new, R8): a push makes one revision and no version, and org A cannot push to org B. `tests/unit/test_mcp_edge_coverage.py` |
 | ONE-6 | 5278 | 🔨 BUILT (2026-12-05). The outside kit: `AGENTS.md`, `CLAUDE.md` and the Antigravity rules, the file schemas, the types of the UI kit and a mock door. `read_playbook` serves it as the topic `studio-app`, and a "Build outside Studio" download gives it (`GET /agent-kit/studio/app.zip`, behind the gate of Studio). The acceptance run of Claude Code waits for `studio_check` (ONE-5, Demo B) | STANDARD | ONE-0 | `tests/unit/test_studio_outside_kit.py`: the kit schemas equal the live schema of `studio_describe`, and `AGENTS.md` names the guardrails of §19.10. `src/lib/studio/outsideKit/kitFiles.test.ts`: the made types equal a fresh build |
 | ONE-7 | 5279 | The local commands `check` and `preview` (§6.5) | STANDARD | ONE-5, ONE-6 | `tests/unit/test_studio_cli_no_copy.py` (new): the CLI holds no copy of the validator or the join, and it calls the server |
 | ONE-8 | 5280 | Delete everywhere. A visible "…" menu with Delete on each library card, in the IDE and in the workflow editor, with the shared `ConfirmDialog` | STANDARD, UI | None. It can start now | `src/components/studio/deleteMenu.test.ts` (new). `src/components/ui/ConfirmDialog.test.ts` |
@@ -1540,7 +1566,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
 | **I9b-2** | 🔨 BUILT, dark (2026-12-04), task 3357 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
-| **I10a** | 🔨 I10a-1, I10a-2a, I10a-2b BUILT, dark (2026-12-05). I10a-3 open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
+| **I10a** | 🔨 I10a-1 to I10a-3 BUILT, dark (2026-12-04 to 12-05). Tasks 3300, 5180, 5288, 5181 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
 | **I10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
 | **I10c** | 🔨 I10c-1 BUILT, dark (2026-12-05), task 3302. I10c-2 blocked until skills can meet org needs | STD | AGENT-SAFE | [row](ai_studio_rows/I10c.md) |
 | **I11-0** | 🔨 BUILT, test only (2026-11-14, task 3235) | STD | AGENT-SAFE | [row](ai_studio_rows/I11-0.md) |

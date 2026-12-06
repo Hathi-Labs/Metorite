@@ -125,8 +125,10 @@ production is the gate ``enforcement-flip``.
 the same default. It opens ``GET`` and ``PUT /studio/packages/{id}/tree``: the
 draft as a folder, split and joined by ``acb_common.studio_folder``. With the
 org off the list, both routes answer 404 and open no session.
-:func:`folder_allowed` is its one reader, and it also needs ``STUDIO_ORGS``. A
-flip in production is the gate ``enforcement-flip``.
+:func:`folder_allowed` calls its one reader, ``agent_oauth.studio_folder_allowed``
+(STU-ONE-5), and it also needs ``STUDIO_ORGS``. The reader also hides the three
+Studio folder tools of the MCP edge. A flip in production is the gate
+``enforcement-flip``.
 
 ``STUDIO_REVISIONS_ORGS`` (G17 routes, task 5293, ``ai_studio_rows/G17.md``)
 has the same grammar and the same default. It opens the three routes of the
@@ -146,6 +148,7 @@ from __future__ import annotations
 import functools
 from decimal import Decimal, InvalidOperation
 
+from acb_auth import agent_oauth
 from acb_common import get_settings
 
 
@@ -301,12 +304,11 @@ def press_allowed(organization_id: str | None) -> bool:
 
 def folder_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_FOLDER_ORGS`` holds the org, or holds ``*``, and
-    ``STUDIO_ORGS`` holds it too (ONE-3). Default OFF. The one reader of the
-    setting. The org comes from the session, never from request input (R5)."""
-    if not organization_id or not studio_allowed(organization_id):
-        return False
-    listed = _parse_orgs(str(getattr(get_settings(), "studio_folder_orgs", "") or ""))
-    return "*" in listed or str(organization_id).strip().lower() in listed
+    ``STUDIO_ORGS`` holds it too (ONE-3). Default OFF. STU-ONE-5 (§6.5 rule
+    6): it calls ``agent_oauth.studio_folder_allowed``, the one reader of the
+    setting, so the MCP edge and the four folder routes read one rule. The
+    org comes from the session, never from request input (R5)."""
+    return agent_oauth.studio_folder_allowed(organization_id)
 
 
 def revisions_allowed(organization_id: str | None) -> bool:
