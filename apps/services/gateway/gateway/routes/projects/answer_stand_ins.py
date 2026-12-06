@@ -100,8 +100,11 @@ _CANDIDATES_SQL = (
     " ORDER BY u.display_name, email"
 )
 
+#: The lock of one giver in the bound org, so two creates cannot both pass
+#: the cap. The key names the org, so two orgs never wait on each other.
 _GIVER_LOCK_SQL = (
-    "SELECT pg_advisory_xact_lock(hashtextextended('pm_answer_stand_ins:' || :me, 0))"
+    "SELECT pg_advisory_xact_lock(hashtextextended('pm_answer_stand_ins:'"
+    " || coalesce(current_setting('app.tenant_id', true), '') || ':' || :me, 0))"
 )
 _PAIR_SQL = (
     f"SELECT {_ROW_COLS},"
