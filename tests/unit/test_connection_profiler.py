@@ -307,7 +307,7 @@ def test_a_profile_saves_one_code_draft_with_no_ai_part(pw) -> None:
     assert saved["cid"] == CID and saved["untrusted"] is False
     body = saved["body"]
     assert body["ai"] == {} and body["admin"] == {} and shape_only(body) is None
-    assert body["code"]["entities"] == [{"key": "invoices", "records": 2,
+    assert body["code"]["entities"] == [{"key": "invoices",
                                          "first_date": "2024-01-15",
                                          "last_date": "2024-02-15"}]
     assert {(f["key"], f["type"]) for f in body["code"]["fields"]} == {
@@ -336,8 +336,8 @@ def test_a_key_from_an_earlier_read_fills_one_string_argument(pw) -> None:
     assert out.outcome == profiler.SAVED
     assert pw.calls == [("modules", {}), ("records", {"module": "Deals"}),
                         ("records", {"module": "Leads"})]
-    keys = {e["key"]: e["records"] for e in pw.saved[0]["body"]["code"]["entities"]}
-    assert keys == {"Leads": 3, "Deals": 3}
+    keys = [e["key"] for e in pw.saved[0]["body"]["code"]["entities"]]
+    assert sorted(keys) == ["Deals", "Leads"]
 
 
 @pytest.mark.parametrize("schema", [
@@ -627,7 +627,7 @@ def test_custom_field_10_and_int64_normalise_and_shape_only_passes(pw) -> None:
     fields = {f["key"]: f["type"] for f in body["code"]["fields"]}
     assert fields == {"Custom_Field_1_0": "integer", "TDS_1_9_4C": "number",
                       "Voucher_Date": "date", "Odd": "unknown"}
-    assert body["code"]["entities"] == [{"key": "vouchers", "records": 2,
+    assert body["code"]["entities"] == [{"key": "vouchers",
                                          "first_date": "2023-04-01",
                                          "last_date": "2024-03-31"}]
 
@@ -782,8 +782,8 @@ def test_a_wrapper_takes_the_tool_name_and_fills_no_argument(pw) -> None:
     out = _run(pw)
     assert out.outcome == profiler.SAVED
     assert _called(pw) == ["invoices", "parties"]
-    entities = {e["key"]: e["records"] for e in pw.saved[0]["body"]["code"]["entities"]}
-    assert entities == {"invoices": 1, "parties": 1}
+    entities = pw.saved[0]["body"]["code"]["entities"]
+    assert entities == [{"key": "invoices"}, {"key": "parties"}]
 
 
 def test_a_tool_name_with_a_dash_gives_an_entity(pw) -> None:
@@ -1310,6 +1310,7 @@ def _big_code_body(target: int) -> dict[str, Any]:
     i = 0
     while semantic_model.body_bytes(body) <= target:
         key = f"e{_letters(i)}"
+        # An old body: ``records`` keeps each item near 270 bytes (task 4573).
         entities.append({"key": key, "label": "L" * 80, "records": 3})
         fields.append({"entity": key, "key": "amount_due", "type": "number",
                        "label": "F" * 80})
@@ -1380,7 +1381,7 @@ def test_a_code_body_over_the_cap_asks_nothing(dw, monkeypatch) -> None:
 
 
 def test_a_code_body_that_fails_shape_only_asks_nothing(dw) -> None:
-    body = {"v": 1, "code": {"entities": [{"key": "bad key", "records": 1}]},
+    body = {"v": 1, "code": {"entities": [{"key": "bad key"}]},
             "ai": {}, "admin": {}}
     assert shape_only(body) is not None
     out = _write(dw, body)
