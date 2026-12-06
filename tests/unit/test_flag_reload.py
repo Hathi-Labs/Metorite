@@ -271,6 +271,9 @@ _READERS = {
     "WHATSAPP_FORWARD_GUARD_ORGS": (
         "gateway.routes.whatsapp_channel.flags", "forward_guard_on",
     ),
+    "WHATSAPP_GROUP_READBACK_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "group_readback_on",
+    ),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
 }
