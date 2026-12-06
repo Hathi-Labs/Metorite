@@ -115,6 +115,30 @@ def test_agent_answer_addressee_orgs_reloads_and_its_reader_follows(env, monkeyp
     assert not answer_addressee_only("globex")
 
 
+def test_agent_answer_stand_ins_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-121a, agent_coordination.md §5.13.8. The reload list holds the
+    key, and the one reader sees a change with no restart. It acts only where
+    ``AGENT_ANSWER_ADDRESSEE_ORGS`` (and so ``AGENT_QUESTIONS_ORGS``) also
+    names the org."""
+    from gateway.routes.projects.filters import answer_stand_ins_on
+
+    assert fr.reloadable("AGENT_ANSWER_STAND_INS_ORGS")
+    # `setenv` records each key, so the teardown takes out what the reload writes.
+    for key in ("AGENT_ANSWER_STAND_INS_ORGS", "AGENT_ANSWER_ADDRESSEE_ORGS",
+                "AGENT_QUESTIONS_ORGS"):
+        monkeypatch.setenv(key, "")
+    get_settings.cache_clear()
+    assert not answer_stand_ins_on("acme")
+    env(**{**_START, "AGENT_ANSWER_STAND_INS_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_ANSWER_STAND_INS_ORGS",)
+    # The addressee flag is still off, so the stand-ins stay off.
+    assert not answer_stand_ins_on("acme")
+    env(**{**_START, "AGENT_ANSWER_STAND_INS_ORGS": "acme",
+           "AGENT_ANSWER_ADDRESSEE_ORGS": "acme", "AGENT_QUESTIONS_ORGS": "acme"})
+    assert answer_stand_ins_on("acme")
+    assert not answer_stand_ins_on("globex")
+
+
 def test_tool_search_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-67 TS-2a, one_assistant_context.md §4.2.9. The reload list holds the
     key, and the one reader sees a change with no restart."""

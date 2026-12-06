@@ -1,0 +1,713 @@
+"""SW-121a (task 5037): the stand-in record and its routes.
+
+Spec: ``project-docs/specs/agent_coordination.md`` §5.13.8, "The rule" (rows 2
+and 3, rules 2, 3 and 7), "The stand-in record", the routes of "The two
+surfaces", "The flag" and the SW-121a row. The owner answered Q24a to Q24h with
+each recommendation (answer ``8e5baab5``): the stand-in roles are ``owner`` and
+``admin``, a new tenant table holds the record, a giver holds at most 5 active
+records, and a stand-in who is the run's member gets 403 ``answer_own_run``.
+
+The orchestrator added two points to the brief: the slice is dark behind its
+own flag, ``AGENT_ANSWER_STAND_INS_ORGS``, which acts only where
+``AGENT_ANSWER_ADDRESSEE_ORGS`` also names the org. And a question that the
+asker marks ``giver_only`` (a flag flip, a production act, money or identity)
+stays with the giver: a stand-in gets 403 ``answer_giver_only``.
+
+The R8 tests run the real ``/projects`` router on the promoted catalog as the
+NON-privileged app role, so FORCE RLS holds. The world is the one of
+``test_agent_ask_for_r8.py``, plus the people of :func:`s`.
+
+Run::
+
+    ~/lanes/r8run uv run pytest tests/unit/test_answer_stand_ins_r8.py -v -rxs
+
+**The mutations (R7).** Each one turns the named test red. ``R`` is
+``routes/projects/agent_runs.py``, ``S`` is ``routes/projects/answer_stand_ins.py``
+and ``F`` is ``routes/projects/filters.py``.
+
+The four tests of rule 2:
+
+* M1. The record is active: ``R`` drops ``revoked_at IS NULL`` from the read
+  of the record. ``test_a_revoked_record_gets_403``.
+* M2. The record is active: ``R`` drops the ``expires_at`` test.
+  ``test_an_expired_record_gets_403``.
+* M3. The session holds a stand-in role: ``R`` reads the role from the
+  record, not from ``UserContext.roles``. ``test_a_lost_role_gets_403``.
+* M4. The stand-in can open the task: ``R`` runs the stand-in arm before
+  ``_load_visible_run``. ``test_a_stand_in_who_cannot_open_the_task_gets_404``.
+* M5. The stand-in is not the run's member: ``R`` drops the member test.
+  ``test_a_stand_in_who_is_the_run_member_gets_answer_own_run``.
+
+And the rest:
+
+* M6. Rule 3: ``R`` reads a record of any giver. ``test_no_chain``.
+* M7. ``S`` takes ``giver`` from the body.
+  ``test_an_admin_who_names_another_giver_writes_only_for_self``.
+* M8. ``S`` drops the cap. ``test_the_sixth_active_record_gets_409``.
+* M9. ``S`` lets a third person end a record.
+  ``test_a_third_person_gets_404_on_the_delete``.
+* M10. ``S`` drops the agent test. ``test_an_agent_connection_gets_403_on_each_write``.
+* M11. ``S`` inserts a second row for an active pair.
+  ``test_a_second_post_for_an_active_pair_gives_200``.
+* M12. ``R`` ``_comment`` sends no bell to the addressee of a stand-in answer.
+  ``test_each_stand_in_answer_writes_one_notification_for_the_addressee``.
+* M13. ``S`` names the failed test in the 422.
+  ``test_the_422_has_one_message_for_its_three_cases``.
+* M14. ``F`` the stand-in reader ignores ``AGENT_ANSWER_STAND_INS_ORGS``.
+  ``test_with_only_the_addressee_flag_the_routes_404_and_a_stand_in_is_refused``.
+* M15. ``R`` the stand-in arm ignores ``content.giver_only``.
+  ``test_a_giver_only_question_refuses_a_stand_in``.
+* M16. Rule 7: ``R`` ``_refuse_a_taker`` drops the giver.
+  ``test_the_addressee_withdraws_the_answer_of_a_stand_in``.
+* M17. Rule 7: ``R`` a replace skips ``answer_right``.
+  ``test_a_replace_after_the_revoke_gets_403``.
+* M18. The migration drops the trigger. ``test_the_trigger_refuses_a_changed_row``.
+* M19. The migration drops the policy. ``test_a_record_of_another_organization_never_reads``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+from acb_common import get_settings
+from gateway.routes.projects import agent_runs, filters
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
+    B_ADMIN,
+    BLIND_ADMIN,
+    LEAD,
+    MEMBER,
+    NAMED_ADMIN,
+    OUTSIDER,
+    _person,
+    _role,
+    world,
+)
+from tests.unit.test_agent_ask_for_r8 import w as ask_for_w  # noqa: F401 — a fixture
+from tests.unit.test_agent_runs_r8 import (
+    _act,
+    _key,
+    _principal,
+    _seed_connection,
+    _select,
+    _session,
+    _start,
+    _status,
+)
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+ROUTE = "/projects/answer-stand-ins"
+
+#: A second admin of the org, for the chain and the body tests.
+SECOND_ADMIN = "sw121a-admin2@askfor.test"
+#: An admin who runs an agent of their own on the task (Q24h).
+OWN_RUN_ADMIN = "sw121a-own@askfor.test"
+#: Six admins, for the cap of 5 (Q24c).
+CAP_ADMINS = tuple(f"sw121a-cap{n}@askfor.test" for n in range(1, 7))
+
+ADDRESSEE_ONLY = "answer_addressee_only"
+OWN_RUN = "answer_own_run"
+GIVER_ONLY = "answer_giver_only"
+REFUSED = "stand_in_refused"
+CAP = "stand_in_cap"
+
+#: The kinds of question that stay with the giver, as the asker marks them.
+GIVER_ONLY_KINDS = ("flag_flip", "production", "money", "identity")
+
+
+def _admin_engine(w: Any) -> Any:
+    return w.p.admin_engine
+
+
+@pytest.fixture
+def s(ask_for_w, monkeypatch):  # noqa: F811 — a fixture
+    """The world of AP-16, the answer field on, both flags of SW-121 and
+    SW-121a on, and no stand-in record of the last test. The people of this
+    file are made once for the module."""
+    w = ask_for_w
+    if getattr(w, "sw121a", None) is None:
+        from tests.unit import _agent_board_r8 as b
+
+        for who in (SECOND_ADMIN, OWN_RUN_ADMIN, *CAP_ADMINS):
+            b.member(w.p, w.org, who)
+            _role(w.p, w.org, who, "admin")
+        w.second_admin = _person(SECOND_ADMIN, w.org, roles=("admin",))
+        w.own_admin = _person(OWN_RUN_ADMIN, w.org, roles=("admin",))
+        w.own_agent = _principal(OWN_RUN_ADMIN, w.org,
+                                 agent_connection=_seed_connection(w.p, w.org, OWN_RUN_ADMIN))
+        w.blind_admin = _person(BLIND_ADMIN, w.org, roles=("admin",))
+        w.b_admin = _person(B_ADMIN, w.org_b, roles=("admin",))
+        w.sw121a = True
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_answer_change_enabled", True)
+    monkeypatch.setattr(settings, "agent_answer_addressee_orgs", "*")
+    monkeypatch.setattr(settings, "agent_answer_stand_ins_orgs", "*")
+    with _admin_engine(w).begin() as c:
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+    return w
+
+
+@pytest.fixture
+def addressee_only(s, monkeypatch):
+    """Only ``AGENT_ANSWER_ADDRESSEE_ORGS`` is on. The stand-in flag is off."""
+    monkeypatch.setattr(get_settings(), "agent_answer_stand_ins_orgs", "")
+    return s
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Helpers
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+async def _give(call: Any, giver: Any, stand_in: str, **body: Any) -> Any:
+    return await call(giver, "POST", ROUTE, {"stand_in": stand_in, **body})
+
+
+async def _given(call: Any, giver: Any, stand_in: str, **body: Any) -> str:
+    sent = await _give(call, giver, stand_in, **body)
+    assert sent.status_code == 201, sent.text
+    return sent.json()["id"]
+
+
+async def _end(call: Any, who: Any, record: str) -> Any:
+    return await call(who, "DELETE", f"{ROUTE}/{record}")
+
+
+async def _ask(w: Any, call: Any, named: str, *, task: str | None = None,
+               agent: Any = None, **extra: Any) -> tuple[str, str]:
+    """A new run asks one question for *named*. Returns the run and the question."""
+    agent = agent or w.agent
+    run = await _start(w, call, user=agent, task=task or w.task)
+    body = _select("Merge it?")
+    body["for"] = named
+    body.update(extra)
+    asked = await _act(call, agent, run["id"], **body)
+    assert asked.status_code == 201, asked.text
+    return run["id"], asked.json()["activity"]["id"]
+
+
+async def _send(call: Any, user: Any, run: str) -> Any:
+    return await _act(call, user, run, type="prompt", selected=["pg"])
+
+
+def _refused(sent: Any, code: str) -> dict[str, Any]:
+    assert sent.status_code == 403, sent.text
+    detail = sent.json()["detail"]
+    assert detail["error"] == code, detail
+    return detail
+
+
+def _rows(w: Any, sql: str, **params: Any) -> list[Any]:
+    with _admin_engine(w).connect() as c:
+        return list(c.execute(text(sql), params))
+
+
+def _records(w: Any) -> list[Any]:
+    return _rows(w, "SELECT * FROM pm_answer_stand_ins ORDER BY created_at")
+
+
+def _insert(w: Any, giver: str, stand_in: str, *, org: str | None = None,
+            ended: bool = False) -> str:
+    """A record written as the owner of the table. *ended* writes one whose end
+    date passed."""
+    when = ("now() - interval '2 days'", "now() - interval '1 day'") if ended else ("now()", "NULL")
+    with _admin_engine(w).begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO pm_answer_stand_ins (organization_id, giver, stand_in,"
+            " created_at, created_via, expires_at)"
+            f" VALUES (CAST(:o AS uuid), :g, :s, {when[0]}, 'settings', {when[1]})"
+            " RETURNING id"), {"o": org or w.org, "g": giver, "s": stand_in}).scalar())
+
+
+def _content(w: Any, activity: str) -> dict[str, Any]:
+    (row,) = _rows(w, "SELECT content FROM pm_agent_run_activities WHERE id = CAST(:a AS uuid)",
+                   a=activity)
+    return dict(row[0])
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Hermetic: the flag, the roles and the body
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class TestTheFlagAndTheNames:
+
+    def test_the_stand_in_flag_needs_the_addressee_flag(self, monkeypatch) -> None:
+        settings = get_settings()
+        monkeypatch.setattr(settings, "agent_questions_orgs", "*")
+        monkeypatch.setattr(settings, "agent_answer_stand_ins_orgs", "*")
+        monkeypatch.setattr(settings, "agent_answer_addressee_orgs", "")
+        assert not filters.answer_stand_ins_on("org-1")
+        monkeypatch.setattr(settings, "agent_answer_addressee_orgs", "org-1")
+        assert filters.answer_stand_ins_on("org-1")
+        assert not filters.answer_stand_ins_on("org-2")
+        assert not filters.answer_stand_ins_on(None)
+        monkeypatch.setattr(settings, "agent_answer_stand_ins_orgs", "")
+        assert not filters.answer_stand_ins_on("org-1")
+
+    def test_the_stand_in_roles_are_owner_and_admin(self) -> None:
+        """Q24a."""
+        assert agent_runs.STAND_IN_ROLES == frozenset({"owner", "admin"})
+
+    def test_a_question_takes_giver_only_and_no_stamp_key(self) -> None:
+        fields = set(agent_runs.ActivityIn.model_fields)
+        assert "giver_only" in fields
+        for key in ("on_behalf_of", "stand_in_id", "answered_as"):
+            assert key not in fields, key
+        assert set(agent_runs.GIVER_ONLY_KINDS) == set(GIVER_ONLY_KINDS)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# R8: the routes
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@_DB_GATE
+async def test_a_giver_creates_lists_and_revokes(s) -> None:
+    async with _session(s.p) as call:
+        sent = await _give(call, s.lead, NAMED_ADMIN.upper(), via="card")
+        assert sent.status_code == 201, sent.text
+        record = sent.json()["id"]
+        mine = await call(s.lead, "GET", ROUTE)
+        theirs = await call(s.named_admin, "GET", ROUTE)
+        ended = await _end(call, s.lead, record)
+        after = await call(s.lead, "GET", ROUTE)
+    assert sent.json()["stand_in"] == NAMED_ADMIN and sent.json()["giver"] == LEAD
+    assert mine.status_code == 200, mine.text
+    (row,) = mine.json()["mine"]
+    assert row["id"] == record and row["stand_in"] == NAMED_ADMIN
+    assert row["holds_role"] is True and row["expires_at"] is None
+    assert row["created_via"] == "card" and row["display_name"]
+    assert mine.json()["for_others"] == []
+    assert [r["id"] for r in theirs.json()["for_others"]] == [record]
+    assert ended.status_code == 200, ended.text
+    assert after.json()["mine"] == []
+    (stored,) = _records(s)
+    assert stored.revoked_at is not None and stored.revoked_by == LEAD
+
+
+@_DB_GATE
+async def test_the_candidates_are_the_admins_without_the_caller(s) -> None:
+    async with _session(s.p) as call:
+        got = await call(s.named_admin, "GET", f"{ROUTE}/candidates")
+    assert got.status_code == 200, got.text
+    emails = {r["email"] for r in got.json()["rows"]}
+    assert SECOND_ADMIN in emails and BLIND_ADMIN in emails
+    assert NAMED_ADMIN not in emails and OUTSIDER not in emails
+    assert LEAD not in emails and B_ADMIN not in emails
+
+
+@_DB_GATE
+async def test_the_422_has_one_message_for_its_three_cases(s) -> None:
+    """A member with no role, the giver themself and a person of another
+    organization each get the same 422."""
+    async with _session(s.p) as call:
+        no_role = await _give(call, s.lead, OUTSIDER)
+        self_ = await _give(call, s.lead, LEAD)
+        outside = await _give(call, s.lead, B_ADMIN)
+    bodies = [r.json()["detail"] for r in (no_role, self_, outside)]
+    for sent in (no_role, self_, outside):
+        assert sent.status_code == 422, sent.text
+    assert bodies[0]["error"] == REFUSED
+    assert bodies[0] == bodies[1] == bodies[2]
+    assert _records(s) == []
+
+
+@_DB_GATE
+async def test_an_admin_who_names_another_giver_writes_only_for_self(s) -> None:
+    async with _session(s.p) as call:
+        sent = await _give(call, s.named_admin, SECOND_ADMIN, giver=LEAD)
+    assert sent.status_code == 201, sent.text
+    (stored,) = _records(s)
+    assert (stored.giver, stored.stand_in) == (NAMED_ADMIN, SECOND_ADMIN)
+
+
+@_DB_GATE
+async def test_the_sixth_active_record_gets_409(s) -> None:
+    async with _session(s.p) as call:
+        for who in CAP_ADMINS[:5]:
+            await _given(call, s.lead, who)
+        sixth = await _give(call, s.lead, CAP_ADMINS[5])
+    assert sixth.status_code == 409, sixth.text
+    assert sixth.json()["detail"]["error"] == CAP
+    assert len(_records(s)) == 5
+
+
+@_DB_GATE
+async def test_a_stand_in_ends_their_own_record_with_200(s) -> None:
+    async with _session(s.p) as call:
+        record = await _given(call, s.lead, NAMED_ADMIN)
+        ended = await _end(call, s.named_admin, record)
+        again = await _end(call, s.named_admin, record)
+    assert ended.status_code == 200, ended.text
+    assert again.status_code == 200, again.text
+    (stored,) = _records(s)
+    assert stored.revoked_by == NAMED_ADMIN
+
+
+@_DB_GATE
+async def test_a_third_person_gets_404_on_the_delete(s) -> None:
+    async with _session(s.p) as call:
+        record = await _given(call, s.lead, NAMED_ADMIN)
+        third = await _end(call, s.second_admin, record)
+    assert third.status_code == 404, third.text
+    (stored,) = _records(s)
+    assert stored.revoked_at is None
+
+
+@_DB_GATE
+async def test_an_agent_connection_gets_403_on_each_write(s) -> None:
+    async with _session(s.p) as call:
+        record = await _given(call, s.member, NAMED_ADMIN)
+        create = await _give(call, s.agent, SECOND_ADMIN)
+        delete = await _end(call, s.agent, record)
+    assert create.status_code == 403, create.text
+    assert delete.status_code == 403, delete.text
+    (stored,) = _records(s)
+    assert stored.revoked_at is None
+
+
+@_DB_GATE
+async def test_a_second_post_for_an_active_pair_gives_200(s) -> None:
+    async with _session(s.p) as call:
+        first = await _give(call, s.lead, NAMED_ADMIN)
+        second = await _give(call, s.lead, NAMED_ADMIN)
+    assert first.status_code == 201, first.text
+    assert second.status_code == 200, second.text
+    assert second.json()["id"] == first.json()["id"]
+    assert len(_records(s)) == 1
+
+
+@_DB_GATE
+async def test_a_post_after_the_end_date_writes_a_new_record(s) -> None:
+    """The unique index holds one row with no ``revoked_at`` for a pair. A
+    record whose end date passed is not active, so a new POST ends it and
+    writes a new one."""
+    old = _insert(s, LEAD, NAMED_ADMIN, ended=True)
+    async with _session(s.p) as call:
+        sent = await _give(call, s.lead, NAMED_ADMIN)
+    assert sent.status_code == 201, sent.text
+    assert sent.json()["id"] != old
+    stored = {str(r.id): r for r in _records(s)}
+    assert stored[old].revoked_at is not None
+    assert stored[sent.json()["id"]].revoked_at is None
+
+
+@_DB_GATE
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "SW-121a task 5037: pm_notifications needs a task (task_id NOT NULL, the kind"
+    " CHECK, the org trigger of 161). A record has no task. A decision is open."))
+async def test_a_create_and_a_revoke_each_write_one_notification(s) -> None:
+    async with _session(s.p) as call:
+        record = await _given(call, s.lead, NAMED_ADMIN)
+        created = _rows(s, "SELECT count(*) FROM pm_notifications WHERE recipient = :r",
+                        r=NAMED_ADMIN)[0][0]
+        await _end(call, s.named_admin, record)
+        revoked = _rows(s, "SELECT count(*) FROM pm_notifications WHERE recipient = :r",
+                        r=LEAD)[0][0]
+    assert (created, revoked) == (1, 1)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# R8: the table
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@_DB_GATE
+def test_the_table_has_force_rls_and_the_app_role_cannot_bypass_it(s, app_engine) -> None:  # noqa: F811
+    with _admin_engine(s).connect() as c:
+        rel = c.execute(text(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class"
+            " WHERE oid = to_regclass('pm_answer_stand_ins')")).one()
+    assert tuple(rel) == (True, True)
+    with app_engine.connect() as c:
+        role = c.execute(text(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")).one()
+    assert tuple(role) == (False, False)
+
+
+@_DB_GATE
+async def test_a_record_of_another_organization_never_reads(s, app_engine) -> None:  # noqa: F811
+    other = _insert(s, B_ADMIN, "sw121a-b2@askfor.test", org=s.org_b)
+    mine = _insert(s, LEAD, NAMED_ADMIN)
+    async with _session(s.p) as call:
+        listed = await call(s.named_admin, "GET", ROUTE)
+        ended = await _end(call, s.named_admin, other)
+    with app_engine.begin() as c:
+        unbound = c.execute(text("SELECT count(*) FROM pm_answer_stand_ins")).scalar()
+    with app_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": s.org})
+        seen = [str(r[0]) for r in c.execute(text("SELECT id FROM pm_answer_stand_ins"))]
+    assert listed.status_code == 200, listed.text
+    assert [r["id"] for r in listed.json()["for_others"]] == [mine]
+    assert ended.status_code == 404, ended.text
+    assert unbound == 0
+    assert seen == [mine]
+
+
+@_DB_GATE
+def test_the_trigger_refuses_a_changed_row(s, app_engine) -> None:  # noqa: F811
+    record = _insert(s, LEAD, NAMED_ADMIN)
+
+    def write(sql: str) -> None:
+        with app_engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": s.org})
+            c.execute(text(sql), {"id": record})
+
+    for sql in (
+        "UPDATE pm_answer_stand_ins SET stand_in = 'x@askfor.test' WHERE id = CAST(:id AS uuid)",
+        "UPDATE pm_answer_stand_ins SET expires_at = now() + interval '1 day'"
+        " WHERE id = CAST(:id AS uuid)",
+        "UPDATE pm_answer_stand_ins SET giver = 'x@askfor.test' WHERE id = CAST(:id AS uuid)",
+    ):
+        with pytest.raises(DBAPIError):
+            write(sql)
+    write("UPDATE pm_answer_stand_ins SET revoked_at = now(), revoked_by = 'ap16-lead@askfor.test'"
+          " WHERE id = CAST(:id AS uuid)")
+    with pytest.raises(DBAPIError):
+        write("UPDATE pm_answer_stand_ins SET revoked_at = now(), revoked_by = 'x@askfor.test'"
+              " WHERE id = CAST(:id AS uuid)")
+    write("DELETE FROM pm_answer_stand_ins WHERE id = CAST(:id AS uuid)")
+    assert _records(s) == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# R8: the stand-in answers (rule 2, rule 3, rule 7)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@_DB_GATE
+async def test_a_stand_in_answers_and_the_row_holds_both_identities(s) -> None:
+    async with _session(s.p) as call:
+        record = await _given(call, s.lead, NAMED_ADMIN)
+        run, q = await _ask(s, call, LEAD)
+        before = await call(s.named_admin, "GET", f"/projects/agent-runs/{run}")
+        sent = await _send(call, s.named_admin, run)
+        got = await call(s.agent, "GET", f"/projects/agent-runs/{run}")
+    assert before.json()["run"]["can_answer"] is True
+    assert sent.status_code == 201, sent.text
+    activity = sent.json()["activity"]
+    assert activity["in_reply_to"] == q and activity["steers"] is True
+    stored = _content(s, activity["id"])
+    assert stored["answered_as"] == "stand_in" and stored["rule_bound"] is True
+    assert stored["on_behalf_of"] == LEAD and stored["stand_in_id"] == record
+    (actor,) = _rows(s, "SELECT actor FROM pm_agent_run_activities WHERE id = CAST(:a AS uuid)",
+                     a=activity["id"])
+    assert actor[0] == NAMED_ADMIN
+    answer = got.json()["run"]["answer"]
+    assert answer is not None and answer["id"] == activity["id"], answer
+    assert (answer["by"], answer["answered_as"], answer["on_behalf_of"], answer["steers"]) == (
+        NAMED_ADMIN, "stand_in", LEAD, True)
+    # The timeline comment has the stand-in as its author, and names the addressee.
+    (comment,) = _rows(s, "SELECT p.created_by, p.body FROM pm_activities p JOIN"
+                       " pm_agent_run_activities a ON a.pm_activity_id = p.id"
+                       " WHERE a.id = CAST(:a AS uuid)", a=activity["id"])
+    assert comment[0] == NAMED_ADMIN and LEAD in comment[1]
+
+
+@_DB_GATE
+async def test_a_body_with_a_stand_in_key_changes_no_stamp(s) -> None:
+    async with _session(s.p) as call:
+        await _given(call, s.lead, NAMED_ADMIN)
+        run, _q = await _ask(s, call, LEAD)
+        sent = await _act(call, s.lead, run, type="prompt", selected=["pg"],
+                          on_behalf_of=NAMED_ADMIN, stand_in_id=_key())
+    assert sent.status_code == 422, sent.text
+
+
+@_DB_GATE
+async def test_each_stand_in_answer_writes_one_notification_for_the_addressee(s) -> None:
+    async with _session(s.p) as call:
+        await _given(call, s.lead, NAMED_ADMIN)
+        run, _q = await _ask(s, call, LEAD)
+        sent = await _send(call, s.named_admin, run)
+    assert sent.status_code == 201, sent.text
+    rows = _rows(s, "SELECT n.kind FROM pm_notifications n JOIN pm_agent_run_activities a"
+                 " ON a.pm_activity_id = n.activity_id"
+                 " WHERE a.id = CAST(:a AS uuid) AND n.recipient = :r",
+                 a=sent.json()["activity"]["id"], r=LEAD)
+    assert len(rows) == 1, rows
+
+
+@_DB_GATE
+async def test_a_revoked_record_gets_403(s) -> None:
+    """Rule 2, test 1: the record is active."""
+    async with _session(s.p) as call:
+        record = await _given(call, s.lead, NAMED_ADMIN)
+        assert (await _end(call, s.lead, record)).status_code == 200
+        run, _q = await _ask(s, call, LEAD)
+        sent = await _send(call, s.named_admin, run)
+        status, _state = await _status(call, s.agent, run)
+    detail = _refused(sent, ADDRESSEE_ONLY)
+    assert NAMED_ADMIN not in detail["message"]
+    assert status == "awaiting"
+
+
+@_DB_GATE
+async def test_an_expired_record_gets_403(s) -> None:
+    """Rule 2, test 1: the end date passed."""
+    _insert(s, LEAD, NAMED_ADMIN, ended=True)
+    async with _session(s.p) as call:
+        run, _q = await _ask(s, call, LEAD)
+        sent = await _send(call, s.named_admin, run)
+    _refused(sent, ADDRESSEE_ONLY)
+
+
+@_DB_GATE
+async def test_a_lost_role_gets_403(s) -> None:
+    """Rule 2, test 2: the session holds a stand-in role. The record stays."""
+    async with _session(s.p) as call:
+        await _given(call, s.lead, NAMED_ADMIN)
+        run, _q = await _ask(s, call, LEAD)
+        no_role = _person(NAMED_ADMIN, s.org)
+        sent = await _send(call, no_role, run)
+        manager = _person(NAMED_ADMIN, s.org, roles=("manager",))
+        as_manager = await _send(call, manager, run)
+    _refused(sent, ADDRESSEE_ONLY)
+    _refused(as_manager, ADDRESSEE_ONLY)
+
+
+@_DB_GATE
+async def test_a_stand_in_who_cannot_open_the_task_gets_404(s) -> None:
+    """Rule 2, test 3. The question is on a task that only the run's member
+    sees, and it names the member. The member's stand-in cannot open it."""
+    async with _session(s.p) as call:
+        await _given(call, s.member, BLIND_ADMIN)
+        run, _q = await _ask(s, call, MEMBER, task=s.task_hidden)
+        sent = await _send(call, s.blind_admin, run)
+        status, _state = await _status(call, s.agent, run)
+    assert sent.status_code == 404, sent.text
+    assert status == "awaiting"
+
+
+@_DB_GATE
+async def test_a_stand_in_who_is_the_run_member_gets_answer_own_run(s) -> None:
+    """Rule 2, test 4 (Q24h)."""
+    async with _session(s.p) as call:
+        await _given(call, s.lead, OWN_RUN_ADMIN)
+        run, _q = await _ask(s, call, LEAD, agent=s.own_agent)
+        sent = await _send(call, s.own_admin, run)
+        status, _state = await _status(call, s.own_agent, run)
+    _refused(sent, OWN_RUN)
+    assert status == "awaiting"
+
+
+@_DB_GATE
+async def test_no_chain(s) -> None:
+    """Rule 3. The addressee gave SECOND_ADMIN a record, and SECOND_ADMIN gave
+    NAMED_ADMIN one. NAMED_ADMIN has no right on the addressee's question."""
+    async with _session(s.p) as call:
+        await _given(call, s.lead, SECOND_ADMIN)
+        await _given(call, s.second_admin, NAMED_ADMIN)
+        run, _q = await _ask(s, call, LEAD)
+        sent = await _send(call, s.named_admin, run)
+    _refused(sent, ADDRESSEE_ONLY)
+
+
+@_DB_GATE
+@pytest.mark.parametrize("kind", GIVER_ONLY_KINDS)
+async def test_a_giver_only_question_refuses_a_stand_in(s, kind: str) -> None:
+    """The orchestrator reading of Q24c: a flag flip, a production act, money
+    and identity stay with the giver, also for a stand-in. The addressee still
+    answers with 201."""
+    async with _session(s.p) as call:
+        await _given(call, s.lead, NAMED_ADMIN)
+        run, q = await _ask(s, call, LEAD, giver_only=kind)
+        read = await call(s.named_admin, "GET", f"/projects/agent-runs/{run}")
+        sent = await _send(call, s.named_admin, run)
+        theirs = await _send(call, s.lead, run)
+    assert read.json()["run"]["can_answer"] is False
+    _refused(sent, GIVER_ONLY)
+    assert theirs.status_code == 201, theirs.text
+    assert theirs.json()["activity"]["in_reply_to"] == q
+    assert _content(s, theirs.json()["activity"]["id"])["answered_as"] == "addressee"
+
+
+@_DB_GATE
+async def test_giver_only_needs_for_and_a_known_kind(s) -> None:
+    async with _session(s.p) as call:
+        run = await _start(s, call, user=s.agent, task=s.task)
+        plain = await _act(call, s.agent, run["id"], **_select("Merge?"), giver_only="money")
+        odd = await _act(call, s.agent, run["id"], **_select("Merge?"), giver_only="weather",
+                         **{"for": LEAD})
+    assert plain.status_code == 422, plain.text
+    assert odd.status_code == 422, odd.text
+
+
+@_DB_GATE
+async def test_the_addressee_withdraws_the_answer_of_a_stand_in(s) -> None:
+    """Rule 7."""
+    async with _session(s.p) as call:
+        await _given(call, s.lead, NAMED_ADMIN)
+        run, _q = await _ask(s, call, LEAD)
+        sent = await _send(call, s.named_admin, run)
+        answer = sent.json()["activity"]["id"]
+        by_member = await call(s.member, "POST", f"/projects/agent-runs/{run}/answer/withdraw",
+                               {"answer_id": answer, "idempotency_key": _key()})
+        by_giver = await call(s.lead, "POST", f"/projects/agent-runs/{run}/answer/withdraw",
+                              {"answer_id": answer, "idempotency_key": _key()})
+    _refused(by_member, ADDRESSEE_ONLY)
+    assert by_giver.status_code == 200, by_giver.text
+    assert by_giver.json()["withdrawn"] is True
+
+
+@_DB_GATE
+async def test_a_stand_in_withdraws_their_own_answer(s) -> None:
+    async with _session(s.p) as call:
+        await _given(call, s.lead, NAMED_ADMIN)
+        run, _q = await _ask(s, call, LEAD)
+        sent = await _send(call, s.named_admin, run)
+        took = await call(s.named_admin, "POST", f"/projects/agent-runs/{run}/answer/withdraw",
+                          {"answer_id": sent.json()["activity"]["id"], "idempotency_key": _key()})
+    assert took.status_code == 200, took.text
+
+
+@_DB_GATE
+async def test_a_replace_after_the_revoke_gets_403(s) -> None:
+    """Rule 7. A replace runs ``answer_right`` again. The old answer stays."""
+    async with _session(s.p) as call:
+        record = await _given(call, s.lead, NAMED_ADMIN)
+        run, _q = await _ask(s, call, LEAD)
+        sent = await _send(call, s.named_admin, run)
+        answer = sent.json()["activity"]["id"]
+        assert (await _end(call, s.lead, record)).status_code == 200
+        again = await call(s.named_admin, "POST", f"/projects/agent-runs/{run}/answer/replace",
+                           {"answer_id": answer, "selected": ["my"], "idempotency_key": _key()})
+        got = await call(s.agent, "GET", f"/projects/agent-runs/{run}")
+    _refused(again, ADDRESSEE_ONLY)
+    assert got.json()["run"]["answer"]["id"] == answer
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# R8: only the addressee flag
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@_DB_GATE
+async def test_with_only_the_addressee_flag_the_routes_404_and_a_stand_in_is_refused(
+        addressee_only) -> None:
+    s = addressee_only
+    record = _insert(s, LEAD, NAMED_ADMIN)
+    async with _session(s.p) as call:
+        listed = await call(s.lead, "GET", ROUTE)
+        picks = await call(s.lead, "GET", f"{ROUTE}/candidates")
+        create = await _give(call, s.lead, SECOND_ADMIN)
+        delete = await _end(call, s.lead, record)
+        run, _q = await _ask(s, call, LEAD, giver_only="money")
+        sent = await _send(call, s.named_admin, run)
+    for got in (listed, picks, create, delete):
+        assert got.status_code == 404, got.text
+    _refused(sent, ADDRESSEE_ONLY)
+    (stored,) = _records(s)
+    assert stored.revoked_at is None
