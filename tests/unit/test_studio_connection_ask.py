@@ -169,6 +169,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(connections.attention, "ask", ask)
     monkeypatch.setattr(connections.attention, "withdraw", withdraw)
     monkeypatch.setattr(connections.attention, "asked_by", asked_by)
+    # WS-STU I10a-3: the read asks for the own broken rows of an unmet member need.
+    # The fake keeps the real reader off the fake session, and no row is broken.
+
+    async def own_broken_providers(db: Any, org: str, member: str,
+                                   providers: Any) -> frozenset[str]:
+        w.calls.append(("own_broken", org, member, list(providers)))
+        return frozenset()
+
+    monkeypatch.setattr(connections.connections_store, "own_broken_providers",
+                        own_broken_providers)
     monkeypatch.setattr(connections, "record_app_audit_in", audit)
     monkeypatch.setattr(connections, "_bump", bump)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")

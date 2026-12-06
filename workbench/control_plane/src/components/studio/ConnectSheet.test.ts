@@ -89,6 +89,19 @@ describe("the lines", () => {
     expect(out).toContain(">Connect<");
   });
 
+  it("a broken own connection reads Reconnect on the button and its label (I10a-3)", () => {
+    const cal = { name: "google_calendar", label: "Google Calendar", setupHref: "/calendar?settings=1" };
+    const out = html([row({ ...cal, as: "member", reason: "broken" })]);
+    expect(out).toContain("Reconnect Google Calendar: your connection stopped working.");
+    expect(out).toContain('aria-label="Reconnect Google Calendar"');
+    expect(out).toContain(">Reconnect<");
+    expect(out).not.toContain(">Connect<");
+    // The member `reconnect` row keeps Connect in this slice.
+    const scopes = html([row({ ...cal, as: "member", reason: "reconnect" })]);
+    expect(scopes).toContain(">Connect<");
+    expect(scopes).not.toContain(">Reconnect<");
+  });
+
   it("a member who may not connect sees the one sentence and Ask an admin, never Connect (I8b-2)", () => {
     const out = html([row({ canConnect: false })]);
     expect(out).toContain("An admin must connect Zoho CRM. Ask one, then come back.");

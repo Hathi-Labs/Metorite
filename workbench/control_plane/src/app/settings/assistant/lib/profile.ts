@@ -149,6 +149,11 @@ export function daysInMonth(month: number): number {
   return MONTH_DAYS[month - 1] ?? 31;
 }
 
+/** True when the organization has the concerns on (`concerns_enabled`, PZ-55). */
+export function concernsGate(raw: unknown): boolean {
+  return !!raw && typeof raw === "object" && (raw as { concerns_enabled?: unknown }).concerns_enabled === true;
+}
+
 export function celebrationsGate(raw: unknown): CelebrationsGate {
   const r = (raw && typeof raw === "object" ? raw : {}) as {
     celebrations_enabled?: unknown;
@@ -202,6 +207,21 @@ export interface Fact {
   /** The interview area that this fact answers (PZ-26, §14.3). */
   area?: InterviewAreaId;
 }
+/**
+ * A topic the member asked the assistant to watch (PZ-54, PZ-55,
+ * `personalization.md` §20.1). The gateway stores it as a fact with the kind
+ * `concern`. Only the offer card of the chat adds one. In Settings the member
+ * edits its text or deletes it, under "What I watch". It never shows in the
+ * list of facts.
+ */
+export const CONCERN = "concern";
+export interface Concern {
+  id: string;
+  text: string;
+  kind: typeof CONCERN;
+  source?: string;
+  at?: string;
+}
 export interface Alias {
   id: string;
   alias: string;
@@ -217,7 +237,10 @@ export interface Profile {
   address: Address;
   style: Style;
   aliases: Alias[];
+  /** The plain facts. A concern is never one of them. */
   facts: Fact[];
+  /** The topics the member watches (PZ-55). They count in the cap of the facts. */
+  concerns: Concern[];
 }
 
 export const EMPTY_PROFILE: Profile = {
@@ -227,6 +250,7 @@ export const EMPTY_PROFILE: Profile = {
   style: {},
   aliases: [],
   facts: [],
+  concerns: [],
 };
 
 export const KIND_LABELS: Record<FactKind, string> = {
@@ -301,8 +325,27 @@ export function normalize(raw: Partial<Profile> | null | undefined): Profile {
     address: raw?.address ?? {},
     style: raw?.style ?? {},
     aliases: raw?.aliases ?? [],
-    facts: (raw?.facts ?? []).map(normalizeFact),
+    ...splitFacts(raw?.facts ?? []),
   };
+}
+
+/**
+ * The stored list, split: the plain facts, and the concerns (PZ-55). The
+ * gateway keeps both in one list. A concern goes only to "What I watch".
+ */
+function splitFacts(all: readonly (Fact | Concern)[]): { facts: Fact[]; concerns: Concern[] } {
+  const facts: Fact[] = [];
+  const concerns: Concern[] = [];
+  for (const f of all) {
+    if (f.kind === CONCERN) concerns.push(f as Concern);
+    else facts.push(normalizeFact(f as Fact));
+  }
+  return { facts, concerns };
+}
+
+/** The facts and the concerns together, as the cap of 40 counts them. */
+export function factCount(p: Pick<Profile, "facts" | "concerns">): number {
+  return p.facts.length + p.concerns.length;
 }
 
 /** A fact keeps its `area` only when this build knows the area. */
@@ -342,6 +385,11 @@ export const addFact = (text: string, kind: FactKind, area?: InterviewAreaId) =>
 export const patchFact = (id: string, patch: { text: string } | { kind: FactKind }) =>
   call<Fact>(`/facts/${encodeURIComponent(id)}`, "PATCH", patch);
 export const deleteFact = (id: string) => call(`/facts/${encodeURIComponent(id)}`, "DELETE");
+/** Change the text of a concern (PZ-55). The gateway takes the text only. */
+export const patchConcern = (id: string, text: string) =>
+  call<Concern>(`/facts/${encodeURIComponent(id)}`, "PATCH", { text });
+/** Forget a concern: the one delete of a fact (PZ-55). */
+export const deleteConcern = deleteFact;
 export const addAlias = (alias: string, email: string) =>
   call<Alias>("/aliases", "POST", { alias, email });
 export const patchAlias = (id: string, patch: { alias: string } | { email: string }) =>
@@ -632,6 +680,7 @@ export async function fetchProfileAndGate(): Promise<{
   profile: Profile;
   gate: SummaryGate;
   celebrations: CelebrationsGate;
+  concerns: boolean;
   voiceLanguage: VoiceLanguage;
 }> {
   const raw = await call<Partial<Profile>>("", "GET");
@@ -639,6 +688,7 @@ export async function fetchProfileAndGate(): Promise<{
     profile: normalize(raw),
     gate: summaryGate(raw),
     celebrations: celebrationsGate(raw),
+    concerns: concernsGate(raw),
     voiceLanguage: voiceLanguage(raw),
   };
 }
