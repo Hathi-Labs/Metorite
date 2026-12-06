@@ -31,6 +31,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5349 (CRM-FORMS slice S13b) is merged (2026-12-06, PR 3882, migration 644, renumbered from 636 at merge, dark behind `CRM_FORMS_MAIL_ORGS`, sends no mail).** A form has the block `confirmation_mail` with B1, B2, B8 and B9, and `POST /crm/forms/{id}/confirmation-mail/approve`. The queue table is `crm_form_mails`. `routes/crm/form_mail.py` queues one mail or one skipped row inside the savepoint of a submission, under the caps of B3 and the suppression gate. See "S13 build notes".
 
+**Task 5350 (CRM-FORMS slice S13c) is built (2026-12-06, in review, no migration, dark behind `CRM_FORMS_MAIL_ORGS`).** The job `routes/crm/form_mail_job.py` sends each queued thank-you mail from the private mailbox of the approver, through `routes/email/transport/send.py::send_plain_as_owner`. It sends nothing while the owner's flag is empty. See "S13c build notes".
+
 **Task 5009 (CRM-FORMS slice S3b) is built (2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS`).** A stored post that makes or links a record emits `crm.form.submitted` after the commit, on the one workflow bus. The Trigger panel offers "CRM forms" when the org takes forms. See "S3b build notes".
 
 The door gives one static HTML 404 page to a page read. The CRM agent fences the text of a form record, a note and a task (FX-62). Do not flip `CRM_FORMS_ORGS` for a real site before S4 and S5 merge.
@@ -1600,7 +1602,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | Item | Owner | State |
 |---|---|---|
 | 1, 2 and 6 | S4 (task 1439) | See the S4 build notes |
-| 3 and 4, suppression and unsubscribe | S13 (task 1440) | S13a built (task 5348): the list, the gate and the link. S13b built (task 5349): the enqueue asks the gate. The check at send time comes with S13c |
+| 3 and 4, suppression and unsubscribe | S13 (task 1440) | S13a built (task 5348): the list, the gate and the link. S13b built (task 5349): the enqueue asks the gate. S13c built (task 5350, in review): the job asks the gate again at send time, and puts the link in each mail |
 | 5, the Zoho `Email_Opt_Out` map | No slice yet. It needs a task under epic 4933 | Open |
 
 **Fence.** `tests/unit/test_crm_consent.py` and `tests/unit/test_crm_consent_r8.py` (S4, items 1, 2 and 6). `tests/unit/test_crm_suppression.py` (S13a, items 3 and 4).
@@ -1632,7 +1634,7 @@ Before each send, the queue checks the org switch, the suppression list and a na
 3. The mail names the org, and the campaign when the form has one. It carries an unsubscribe link.
 4. No mail goes out while the org's switch is off.
 
-**Fence.** `tests/unit/test_crm_thank_you_queue.py` (S13b, R8). S13c adds the send.
+**Fence.** `tests/unit/test_crm_thank_you_queue.py` (S13b, R8). `tests/unit/test_crm_thank_you_send.py` and `tests/unit/test_crm_thank_you_send_r8.py` (S13c, R8).
 
 #### S13 build notes (tasks 5348 to 5351, 2026-12-05, after the Opus audit)
 
@@ -1685,7 +1687,7 @@ A row older than 7 days drops (FX-47). A deleted mailbox fails the row. A result
   - The enqueue writes nothing while the flag or the block is off. Otherwise it writes one row: `queued`, or `skipped` with a reason (`not_approved`, `no_mailbox`, `no_email`, `suppressed`, `cap_address_form`, `cap_address_org` or `cap_mailbox`). A skipped row keeps no address. The caps count the rows that are not skipped, in the last 24 hours, under `pg_advisory_xact_lock` on the org.
   - The enqueue mints no opt-out link, because a mint needs the forms host and a submission must never fail on it. The job of S13c mints the link and sets `optout_link_id`.
   - The CRM start over keeps `crm_form_mails` (`core.RESET_KEEPS`). It names no member, so the member purge keeps it too.
-- **S13c (5350).** The job: claim, the checks, the send through a helper in `routes/email/transport`, the retry and expiry rules. Tests use a fake provider only. Demo: a captured mail with its link. The decisions N1 to N8 below bind the slice (audit of 2026-12-06).
+- **S13c (5350).** The job: claim, the checks, the send through a helper in `routes/email/transport`, the retry and expiry rules. Tests use a fake provider only. Demo: a captured mail with its link. The decisions N1 to N8 below bind the slice (audit of 2026-12-06). **Built 2026-12-06, in review (no migration, dark: it sends nothing without the owner's flag).**
 
 **S13c build notes (task 5350).** Eight decisions, each pinned, so the builder does not choose.
 
