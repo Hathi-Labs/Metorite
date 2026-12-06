@@ -36,6 +36,11 @@ i. The strip (``strip_meta_urls``) acts only for an org on both flags. It
    run, the Test and the refresh still send the full URL.
 j. F2: the run read takes ``url_ref`` from the blob statement. A read logs
    one line for the rows with no sealed URL.
+k. Task 5434 (P3-a): the strip locks the old rows that it clears in the
+   order of the move (``created_at, name``) before its first UPDATE. So a
+   strip and a move that runs at the same time do not deadlock.
+l. Task 5434 (P3-c): a header row that a save writes with no header is
+   mask-only AND keyless, and its blob seals the full URL.
 
 Each key is made up. Run::
 
@@ -44,6 +49,7 @@ Each key is made up. Run::
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import importlib.util
@@ -827,3 +833,141 @@ async def test_unsealed_rows_log_one_line_a_read(ns, monkeypatch) -> None:  # no
     assert len(lines) == 1, lines
     assert lines[0]["count"] >= 2 and set(names) <= set(lines[0]["names"])
     assert KEY_A not in json.dumps(lines, default=str)
+
+
+# ── k. the strip and the move lock the old rows in one order (task 5434) ────
+
+
+def _legacy_created(p: Any, org: str, name: str, at: str) -> None:
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE mcp_servers SET created_at = CAST(:at AS timestamptz) "
+            "WHERE organization_id = CAST(:o AS uuid) AND name = :n"),
+            {"at": at, "o": org, "n": name})
+
+
+def _registry_created(p: Any, org: str, name: str, at: str) -> None:
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE integration_connections SET created_at = CAST(:at AS timestamptz) "
+            "WHERE organization_id = CAST(:o AS uuid) AND provider = :p"),
+            {"at": at, "o": org, "p": f"mcp:{name}"})
+
+
+#: The first locks of the move (``mcp._LEGACY_SQL``) up to *name*: every old
+#: row of the org that comes before *name* in the order ``created_at, name``.
+_MOVE_PREFIX_SQL = (
+    "SELECT name FROM mcp_servers WHERE organization_id = CAST(:o AS uuid) "
+    "AND (created_at, name) < (SELECT created_at, name FROM mcp_servers "
+    "WHERE organization_id = CAST(:o AS uuid) AND name = :n) "
+    "ORDER BY created_at, name FOR UPDATE"
+)
+#: The next lock of the move: the old row *name*.
+_MOVE_NEXT_SQL = (
+    "SELECT name FROM mcp_servers WHERE organization_id = CAST(:o AS uuid) "
+    "AND name = :n FOR UPDATE"
+)
+
+
+async def _wait_blocked_by(p: Any, pid: int, *, seconds: float = 15.0) -> None:
+    """Wait until a backend waits on a lock that the backend *pid* holds."""
+
+    def _count() -> int:
+        with p.admin_engine.connect() as c:
+            return int(c.execute(text(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE CAST(:pid AS int) = ANY(pg_blocking_pids(pid))"),
+                {"pid": pid}).scalar_one())
+
+    loop = asyncio.get_running_loop()
+    end = loop.time() + seconds
+    while loop.time() < end:
+        if await asyncio.to_thread(_count):
+            return
+        await asyncio.sleep(0.05)
+    pytest.fail("the strip never waited on the lock of the move")
+
+
+async def test_the_strip_locks_the_old_rows_in_the_order_of_the_move(ns, monkeypatch) -> None:  # noqa: F811
+    """The move locks the old rows by ``created_at, name``. Here the created
+    order of the two old rows is the reverse of the order of their names,
+    and the registry lists them by name. A second connection plays the move:
+    it holds the first old row, the strip starts, and then the move asks for
+    the second old row. A strip that clears the rows in the list order holds
+    the second row and waits on the first, so one of the two gets a deadlock.
+    Each wait is bounded: ``lock_timeout`` on the move, and a cap on the strip.
+    """
+    import structlog
+    from gateway.connections import mcp
+
+    first, second = _name("locka"), _name("lockz")  # first < second by name
+    _seed_legacy(ns, ns.org_a, second, url=ZOHO_A)
+    _seed_legacy(ns, ns.org_a, first, url=ZOHO_B)
+    # The move takes *second* first: it is the older old row.
+    _legacy_created(ns, ns.org_a, second, "2000-01-01T00:00:00Z")
+    _legacy_created(ns, ns.org_a, first, "2000-01-02T00:00:00Z")
+    _seal_on(monkeypatch)
+    await _as_org(ns.org_a, mcp.list_servers, ns.org_a)  # the move seals each URL
+    # The registry lists *first* first, so the strip clears it first.
+    _registry_created(ns, ns.org_a, first, "2000-01-01T00:00:00Z")
+    _registry_created(ns, ns.org_a, second, "2000-01-02T00:00:00Z")
+    assert _legacy_url(ns, ns.org_a, first) == ZOHO_B
+    assert _legacy_url(ns, ns.org_a, second) == ZOHO_A
+    _mask_on(monkeypatch)
+    move = ns.admin_engine.connect()
+    tx = move.begin()
+    move_error: BaseException | None = None
+    try:
+        move.execute(text("SET LOCAL lock_timeout = '10s'"))
+        pid = int(move.execute(text("SELECT pg_backend_pid()")).scalar_one())
+        held = move.execute(text(_MOVE_PREFIX_SQL), {"o": ns.org_a, "n": first}).scalars().all()
+        assert second in held and first not in held
+        with structlog.testing.capture_logs() as logs:
+            strip = asyncio.create_task(mcp.strip_meta_urls(ns.org_a, apply=True))
+            try:
+                await _wait_blocked_by(ns, pid)
+                try:
+                    await asyncio.to_thread(
+                        move.execute, text(_MOVE_NEXT_SQL), {"o": ns.org_a, "n": first})
+                except Exception as exc:  # a deadlock, or the lock timeout
+                    move_error = exc
+                await asyncio.to_thread(tx.rollback)
+                done = await asyncio.wait_for(strip, timeout=30)
+            finally:
+                if not strip.done():
+                    strip.cancel()
+    finally:
+        if tx.is_active:
+            tx.rollback()
+        move.close()
+    assert move_error is None, f"the move failed: {type(move_error).__name__}"
+    failed = [e for e in logs if e["event"] == "mcp.legacy_clear_failed"]
+    assert not failed, f"the strip failed to clear an old row: {failed}"
+    assert done["legacy_cleared"] >= 2
+    assert _legacy_url(ns, ns.org_a, first) == ""
+    assert _legacy_url(ns, ns.org_a, second) == ""
+
+
+# ── l. a keyless header row is mask-only too (task 5434) ────────────────────
+
+
+async def test_both_flags_a_header_row_with_no_header_is_mask_only_and_keyless(
+    ns, monkeypatch,  # noqa: F811
+) -> None:
+    """``save`` writes the mask-only meta, then the keyless mark, on one dict.
+    A change that lets one block overwrite the other fails here."""
+    from gateway.connections import mcp
+
+    _both_on(monkeypatch)
+    name = _name("keyless")
+    res = await _register(_user(ADMIN_A, ns.org_a), name, ZOHO_A, headers={})
+    assert res.status_code == 201, res.text
+    meta = _meta(ns, ns.org_a, name)
+    assert meta["url"] == ZOHO_A_MASKED, "the meta holds more than the mask"
+    assert meta[mcp.URL_SEALED_KEY] is True, "the meta does not say mask-only"
+    ref = meta.get(mcp.URL_REF_KEY)
+    assert isinstance(ref, str) and len(ref) >= 16, "the meta has no url_ref"
+    assert meta.get(mcp.KEYLESS_KEY) is True, "the keyless mark is gone"
+    assert _sealed_url(ns, ns.org_a, name) == ZOHO_A, "the blob does not seal the URL"
+    assert not _opened(_row(ns, ns.org_a, name)["credentials_encrypted"]).get("headers")
+    assert KEY_A not in _row(ns, ns.org_a, name)["whole"], "a plain column holds the key"
