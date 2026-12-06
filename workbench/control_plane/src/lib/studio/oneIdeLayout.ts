@@ -112,6 +112,55 @@ export const problemsLineShown = (count: number): boolean => count > 0;
 /** The Problems line words. */
 export const problemsLineText = (count: number): string => (count === 1 ? "1 problem" : `${count} problems`);
 
+// ── The phone: a two-view switch, Chat and App (ONE-1b) ──
+
+/** The two views of the phone IDE. Chat is the shell's full sheet, and the IDE mounts no panel for it. */
+export type PhoneView = "chat" | "app";
+
+/** The switch. `sheetSeen` is true once the sheet was on screen, so a sheet that is not open yet is not a close. */
+export interface PhoneIde {
+  view: PhoneView;
+  sheetSeen: boolean;
+}
+
+/** The first view is Chat, as in the Workshop. */
+export const initialPhone = (): PhoneIde => ({ view: "chat", sheetSeen: false });
+
+/**
+ * The first view from the sheet of that moment. A sheet on the strip gives the App. A closed sheet
+ * opens in full, so it gives Chat, and so does a sheet that is full already.
+ */
+export const phoneStart = (sheet: { open: boolean; mode: string }): PhoneIde =>
+  sheet.open && sheet.mode !== "full" ? { view: "app", sheetSeen: false } : initialPhone();
+
+export const PHONE_VIEWS = [
+  { id: "chat", label: "Chat", icon: "MessageSquare" },
+  { id: "app", label: "App", icon: "PanelsTopLeft" },
+];
+
+/** The switch to one view. An unknown id keeps the state. */
+export function setPhoneView(s: PhoneIde, id: string): PhoneIde {
+  return id === "chat" || id === "app" ? { ...s, view: id } : s;
+}
+
+/** A file pick or an Explorer pick shows the App. */
+export const phonePick = (s: PhoneIde): PhoneIde => (s.view === "app" ? s : { ...s, view: "app" });
+
+/**
+ * Follow the shell sheet. `shown` is true while the sheet is open in its full form. A sheet that
+ * the member closed or dropped to the strip, with Chat in front, gives the App back.
+ */
+export function followSheet(s: PhoneIde, shown: boolean): PhoneIde {
+  if (shown) return s.sheetSeen ? s : { ...s, sheetSeen: true };
+  if (!s.sheetSeen) return s;
+  return { view: s.view === "chat" ? "app" : s.view, sheetSeen: false };
+}
+
+/** The sub-tabs of the App view: the Explorer and the editor always, Problems only with a problem. */
+export function phoneAppTabs<T extends { id: string }>(tabs: readonly T[], problemCount: number): T[] {
+  return tabs.filter((t) => t.id !== "problems" || problemsLineShown(problemCount));
+}
+
 // ── The Files fold, kept per member ──
 
 const FOLD_KIND = "studioIde" as const;

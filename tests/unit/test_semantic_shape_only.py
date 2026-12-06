@@ -18,6 +18,10 @@ the floor check before the value checks, and the ``fill`` of 1.5 of
 ``floor``, so it fails. So do a ``distinct`` of 3, an empty ``patterns``
 and a ``len_min`` alone on an entity with no ``sample``.
 
+SEM-19 (§10.12.4): one ``test_row_14_*`` case for each row of the
+``shape_only`` table of a join. Drop the check of one row, and its case
+fails. ``_good()`` holds a ``confirmed`` code join with its figures.
+
 Mutations, each red here: drop the ``_PARAM_NAME`` full match of
 ``_params_problem`` (``Acme Ltd`` gives ``params``, not ``param_value``).
 Drop both that match and the ``number_like`` call (``2024`` gives
@@ -54,12 +58,19 @@ def _good() -> dict[str, Any]:
             # it (task 4573), and shape_only still accepts it.
             "entities": [{"key": "Sales", "label": "Sales vouchers", "records": 120,
                           "first_date": "2024-04-01", "last_date": "2025-03-31",
-                          "sample": 50}],
+                          "sample": 50},
+                         {"key": "Ledgers"}],
             "fields": [{"entity": "Sales", "key": "Amount", "label": "Amount",
                         "type": "currency", "fill": 0.9, "grain": "month",
                         "options": ["Open", "Closed"], "lookup": "search",
-                        "tax": "includes_gst"}],
-            "joins": [{"module": "Sales", "field": "Party", "target": "Ledgers"}],
+                        "tax": "includes_gst"},
+                       {"entity": "Sales", "key": "Party", "type": "string"},
+                       {"entity": "Ledgers", "key": "Name", "type": "string"}],
+            # SEM-19 (§10.12.4): a code join names two entities and two
+            # fields of ``code``, with its verdict and its sample figures.
+            "joins": [{"kind": "join", "module": "Sales", "field": "Party",
+                       "target": "Ledgers", "target_field": "Name",
+                       "verdict": "confirmed", "matched": 0.96, "checked": 25}],
         },
         "ai": {
             "entities": [{"key": "Sales", "purpose": "invoice",
@@ -441,8 +452,11 @@ def test_row_10_the_value_of_a_key_is_an_identifier(path: tuple[Any, ...], code:
 def test_row_10_a_legitimate_key_passes(key: str) -> None:
     body = _good()
     if key != "Sales":
+        # SEM-19: a code join names an entity and a field of ``code``.
         body["code"]["entities"].append({"key": key, "label": "Some records"})
-    body["code"]["joins"][0]["target"] = key
+        body["code"]["fields"].append({"entity": key, "key": "Name"})
+        body["code"]["joins"][0]["target"] = key
+    body["admin"]["joins"][0]["target"] = key
     assert shape_only(body) is None
     assert cat.connection_key_problem(key) is None
 
@@ -724,6 +738,136 @@ def test_row_13_an_entity_key_that_is_not_a_text_gives_the_key_error() -> None:
     # a field with options. That repair is not part of SEM-18.
     body = _figured(entity=["Sales"], options=None)
     assert shape_only(body) == "code.fields:key"
+
+
+# ── Row 14: the joins of SEM-19 (§10.12.4) ──────────────────────────────────
+#
+# ``_good()`` holds one ``confirmed`` code join: Sales.Party to Ledgers.Name.
+# Each case names the mutation that turns it red.
+
+
+def _join(**keys: Any) -> dict[str, Any]:
+    """The good body with *keys* on its code join. A value of None drops
+    the key."""
+    body = _good()
+    item = body["code"]["joins"][0]
+    for key, value in keys.items():
+        if value is None:
+            item.pop(key, None)
+        else:
+            item[key] = value
+    return body
+
+
+def test_row_14_a_code_join_has_eight_keys() -> None:
+    """Mutation: let a code join take the keys of ``_JOIN_KEYS`` (so a
+    ``label`` passes), or any key, and this fails."""
+    assert shape_only(_join()) is None
+    assert shape_only(_join(label="Party ledger")) == "code.joins:keys"
+    assert shape_only(_join(note="x")) == "code.joins:keys"
+    assert shape_only(_join(kind="measure")) == "code.joins:kind"
+
+
+@pytest.mark.parametrize("missing", ["target_field", "verdict"])
+def test_row_14_a_code_join_needs_target_field_and_verdict(missing: str) -> None:
+    """Mutation: drop the check that a code join holds ``target_field`` and
+    ``verdict``, and this fails."""
+    assert shape_only(_join(**{missing: None})) == "code.joins:keys"
+
+
+@pytest.mark.parametrize("value", ["Name 1", "2024-03-01", "a.b", "", 5, "Rs5"])
+def test_row_14_target_field_passes_the_key_rule(value: Any) -> None:
+    """Mutation: leave ``target_field`` out of ``_key_values``, and the bad
+    value gives ``ref`` (or passes), so this fails."""
+    assert shape_only(_join(target_field=value)) == "code.joins:key_value"
+
+
+@pytest.mark.parametrize("verdict", ["refuted", "maybe", "", None, 1])
+def test_row_14_refuted_is_refused(verdict: Any) -> None:
+    """Mutation: add ``refuted`` to ``JOIN_VERDICTS``, or drop the verdict
+    check, and this fails. A verdict of None drops the key: ``keys``."""
+    code = "code.joins:keys" if verdict is None else "code.joins:verdict"
+    assert shape_only(_join(verdict=verdict)) == code
+    assert shape_only(_join(verdict="question")) is None
+
+
+@pytest.mark.parametrize(("keys", "ok"), [
+    ({"matched": None}, False), ({"checked": None}, False),
+    ({"matched": 1.2}, False), ({"matched": -0.1}, False), ({"matched": True}, False),
+    ({"matched": "0.9"}, False), ({"checked": 4}, False), ({"checked": 5.0}, False),
+    ({"checked": True}, False), ({"checked": "25"}, False),
+    ({"matched": 1, "checked": 5}, True), ({"matched": 0.9, "checked": 50}, True),
+])
+def test_row_14_matched_and_checked_come_as_a_pair(keys: dict[str, Any], ok: bool) -> None:
+    """The figures of a ``question`` join. Mutation: drop the pair check, or
+    the floor of ``checked``, or the range of ``matched``, and a row
+    fails."""
+    body = _join(verdict="question", **keys)
+    assert shape_only(body) == (None if ok else "code.joins:matched")
+    assert shape_only(_join(verdict="question", matched=None, checked=None)) is None
+
+
+@pytest.mark.parametrize("keys", [
+    {"matched": None, "checked": None}, {"matched": 0.89}, {"matched": 0.0},
+])
+def test_row_14_confirmed_needs_its_evidence(keys: dict[str, Any]) -> None:
+    """Mutation: drop the evidence check of a ``confirmed`` join, or set
+    ``JOIN_SHARE`` to 0.5, and a row fails. A ``checked`` under 5 is
+    refused by the row of the figures first (``matched``)."""
+    assert shape_only(_join(**keys)) == "code.joins:verdict"
+    assert shape_only(_join(verdict="question", **keys)) is None
+    assert shape_only(_join(checked=4)) == "code.joins:matched"
+
+
+@pytest.mark.parametrize("change", [
+    {"target": "Sales"},
+    {"module": "Godowns"},
+    {"target": "Godowns"},
+    {"field": "Amount_Due"},
+    {"target_field": "Party"},
+], ids=["self_join", "module_unknown", "target_unknown", "field_unknown",
+        "target_field_of_another_entity"])
+def test_row_14_a_join_names_entities_and_fields_of_code(change: dict[str, Any]) -> None:
+    """Mutation: drop the ``ref`` check, or pass no context to the join
+    check, and each row passes, so this fails."""
+    assert shape_only(_join(**change)) == "code.joins:ref"
+
+
+def test_row_14_two_code_joins_are_not_the_same() -> None:
+    """Mutation: drop the identity of a code join, and the copy passes.
+    Another ``target_field`` is another join."""
+    body = _good()
+    body["code"]["joins"].append(copy.deepcopy(body["code"]["joins"][0]))
+    assert shape_only(body) == "code.joins:duplicate"
+    body["code"]["fields"].append({"entity": "Ledgers", "key": "Code"})
+    body["code"]["joins"][1]["target_field"] = "Code"
+    assert shape_only(body) is None
+
+
+def test_row_14_an_admin_join_may_hold_target_field() -> None:
+    """Mutation: refuse ``target_field`` in an ``admin`` join, or drop its
+    key rule there, and this fails. The other ``admin`` keys stay those of
+    ``_JOIN_KEYS``: a verdict or a figure is refused."""
+    body = _good()
+    body["admin"]["joins"][0]["target_field"] = "Name"
+    assert shape_only(body) is None
+    body["admin"]["joins"][0]["target_field"] = "Name 1"
+    assert shape_only(body) == "admin.joins:key_value"
+    for extra in ({"verdict": "confirmed"}, {"matched": 1.0}, {"checked": 9}):
+        body = _good()
+        body["admin"]["joins"][0].update(extra)
+        assert shape_only(body) == "admin.joins:keys"
+    # An admin join names no entity of ``code``: no ``ref`` check there.
+    assert body["admin"]["joins"][0]["target"] == "Godowns"
+
+
+def test_row_14_the_crm_path_keeps_the_keys_of_sem_7() -> None:
+    """``semantic_problem`` (the CRM path) keeps ``_JOIN_KEYS`` as it is:
+    a ``target_field`` there is refused. Mutation: add ``target_field`` to
+    ``_JOIN_KEYS``, and this fails."""
+    item = {"kind": "join", "module": "Deals", "field": "Account_Name", "target": "Accounts"}
+    assert cat._join_problem(item) is None
+    assert cat._join_problem({**item, "target_field": "id"}) == "keys"
 
 
 # ── The source checks ───────────────────────────────────────────────────────

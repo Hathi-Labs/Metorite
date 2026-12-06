@@ -742,7 +742,12 @@ _WATCHED_FILES = _DRAFT_FILES | {_FILE_WRITER, _MODULE_MERGE}
 #: when the file map changed and is not empty, so a member without the code
 #: right still saves ``app.json``.
 _TREE_SAVE = "save_draft_tree"
-_STORE_GATE = (frozenset({"get_draft_files", _FILE_WRITER, "screen_paused", _TREE_SAVE})
+#: STU-ONE-5 review P2b widens it by ONE more scope: ``tree_code_refusal``,
+#: the gate of ``save_draft_tree`` for the two folder checks. It writes
+#: nothing, so a check and a push agree.
+_TREE_CHECK = "tree_code_refusal"
+_STORE_GATE = (frozenset({"get_draft_files", _FILE_WRITER, "screen_paused", _TREE_SAVE,
+                          _TREE_CHECK})
                | _PUBLISH_GATE)
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
