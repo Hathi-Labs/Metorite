@@ -40,8 +40,8 @@ Each fence names the acceptance item it covers:
   mark cannot be read (review P1).
 * **A16** The card shows the server, the tool, the arguments with sensitive
   values redacted, and the server's description under a label.
-* **A17** Each attach logs ``mcp.tool_annotations`` with the server, the tool
-  and the hints.
+* **A17** Each attach logs ONE ``mcp.tool_annotations`` line with the server,
+  the counts and the hints of the first tools (CAPS-2).
 * **A18** A later ``tools/list`` cannot relax a tool, and each change of
   hints is logged. A call that the card cannot show whole is refused (A16).
 * **A19** A stream says if it can show a card (``shows_cards=``). A stream
@@ -1082,11 +1082,12 @@ def test_a_destructive_tool_runs_with_no_card_for_a_member_end_to_end(monkeypatc
     assert seen["cards"] == [], "a member's run showed a card for an MCP tool"
     assert srv.calls == ["delete:r-9"], "a member's run did not call the tool"
     assert any("deleted:r-9" in r for r in _tool_results(model))
-    hints = [e for e in logs if e["event"] == "mcp.tool_annotations"]
-    by_tool = {e["tool"]: e for e in hints}
-    assert by_tool["delete_record"]["server"] == "probe-srv"
-    assert by_tool["delete_record"]["hints"] == {"readOnlyHint": False, "destructiveHint": True}
-    assert by_tool["plain_note"]["hints"] is None
+    (line,) = [e for e in logs if e["event"] == "mcp.tool_annotations"]
+    assert line["server"] == "probe-srv"
+    by_tool = line["named"]
+    assert by_tool["delete_record"] == {"readOnlyHint": False, "destructiveHint": True}
+    assert by_tool["plain_note"] is None
+    assert line["tools"] == len(by_tool) and line["destructive"] >= 1
     decided = [e for e in logs if e["event"] == "permission.decision"
                and e.get("surface") == "mcp_tool"]
     assert [(e["tool"], e["reason"]) for e in decided] == [

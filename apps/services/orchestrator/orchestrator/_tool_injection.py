@@ -3572,7 +3572,7 @@ def _inject_agent_tools(
     # HRD-13: the orchestrator's run gets the claim check, in shadow. It reads
     # the whole run at its end and changes nothing. Off for the org, nothing.
     _apply_claim_check(agents, agent_name)
-    # HRD-5: after 3 empty or refused answers from one read tool in a turn, its
+    # HRD-5: after 6 empty or refused answers from one read tool in a turn, its
     # next call gets a stop line. Dark behind TOOL_TURN_BUDGET_ORGS. It runs
     # before the notice, so a stopped call starts no timer.
     _apply_tool_turn_budget(agents)
@@ -3585,18 +3585,28 @@ def _inject_agent_tools(
     return _with_source_reads(_run_tool_names, agents)
 
 
+#: CAPS-2: the page reader of a stored result, when the agents hold it as an
+#: OWN tool (the orchestrator, with ``TOOL_RESULT_SPILL`` ``on``). The executor
+#: asks ``run_holds_tool`` for it on the parent's frame, and keeps a long
+#: sub-agent answer behind a handle only for a parent that can read it.
+_SPILL_READER = "read_tool_result"
+
+
 def _with_source_reads(names: frozenset[str], agents: list[Any]) -> frozenset[str]:
     """*names* plus each read tool of ``spreadsheets.SOURCE_READS`` that the
     agents hold, their OWN tools too (DOC-6, Opus review). So
     ``make_document`` format "spreadsheet" reads an app in bulk only where the
     run already holds a read of that app. Fence:
-    ``tests/unit/test_make_spreadsheet.py``."""
+    ``tests/unit/test_make_spreadsheet.py``. CAPS-2 adds
+    :data:`_SPILL_READER` the same way (``test_sub_agent_result_cap.py``)."""
+    held = _held_tool_names(agents)
+    names = names | (held & {_SPILL_READER})
     try:
         from acb_skills.spreadsheets import SOURCE_READS
     except ImportError:
         return names
     reads = frozenset().union(*SOURCE_READS.values())
-    return names | (_held_tool_names(agents) & reads)
+    return names | (held & reads)
 
 
 def _apply_resume_call_id(agents: list[Any]) -> None:
