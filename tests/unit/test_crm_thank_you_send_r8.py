@@ -281,6 +281,25 @@ class TestTheChecks:
         assert (done.status, done.error_code) == ("failed", "suppressed")
         assert _audits(job) == [("crm.form_mail.failed", str(row.id), "suppressed")]
 
+    async def test_a_queued_odd_spelling_of_an_opted_out_address_sends_nothing(self, job) -> None:
+        """S13c review: a row that S13b queued before ``normalize_address`` was
+        strict can hold ``<asha@shop.test>``. The address is opted out. The job
+        ends the row ``bad_address`` and makes no provider call. Mutation: send
+        to the raw ``to_address`` -> a call, red."""
+        from gateway import mail_suppression as ms
+        from gateway.db import tenant_session
+
+        a = job.org_a
+        _form, row = await _queued(job, a)
+        async with tenant_engine_scope(_app_dsn(job)), tenant_session(a) as db:
+            await ms.suppress(db, a, "asha@shop.test", "unsubscribe")
+            await db.commit()
+        _exec(job, "UPDATE crm_form_mails SET to_address = '<asha@shop.test>' "
+                   "WHERE id = CAST(:i AS uuid)", i=str(row.id))
+        done = await self._no_send(job, row.id)
+        assert (done.status, done.error_code) == ("failed", "bad_address")
+        assert _audits(job) == [("crm.form_mail.failed", str(row.id), "bad_address")]
+
     async def test_a_changed_hash_holds_the_row(self, job) -> None:
         a = job.org_a
         form, row = await _queued(job, a)

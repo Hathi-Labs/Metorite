@@ -474,3 +474,30 @@ def test_the_job_is_one_module_with_a_stop_flag() -> None:
     assert inspect.iscoroutinefunction(job.stop_form_mail_loop)
     assert "gateway.routes.crm.form_mail_job" in __import__(
         "tests.unit._stop_flags", fromlist=["MODULES"]).MODULES
+
+
+# ── One address, one spelling (S13c review, task 5350) ───────────────────────
+
+_ODD_SPELLINGS = ["<v@x.test>", '"v"@x.test', "a,v@x.test", "a;v@x.test", "v@x.test>",
+                  "(c)v@x.test", "[v]@x.test", "v:w@x.test", "v\\w@x.test"]
+
+
+@pytest.mark.parametrize("odd", _ODD_SPELLINGS)
+def test_an_odd_spelling_of_an_address_is_not_an_address(odd: str) -> None:
+    """The opt-out list hashes the normalized text. A spelling that a mail
+    header reads as the same person must not get its own hash. Mutation: drop
+    the forbidden set in ``normalize_address`` -> red."""
+    from gateway import mail_suppression as ms
+    from gateway.routes.crm import form_mail_job
+
+    with pytest.raises(ms.AddressInvalid):
+        ms.normalize_address(odd)
+    assert form_mail_job.bare_address(odd) is None
+
+
+def test_a_plain_address_goes_through_in_one_spelling() -> None:
+    from gateway.routes.crm import form_mail_job
+
+    assert form_mail_job.bare_address("  Asha@Shop.TEST ") == "asha@shop.test"
+    assert form_mail_job.bare_address("o'brien+a@shop.test") == "o'brien+a@shop.test"
+    assert form_mail_job.bare_address("not an address") is None

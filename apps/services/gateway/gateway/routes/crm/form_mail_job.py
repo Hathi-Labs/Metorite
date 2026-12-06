@@ -52,6 +52,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
+from email.utils import getaddresses
 from typing import Any
 
 from acb_common import get_logger
@@ -81,6 +82,7 @@ PAUSE_READ_FAILED = "read_failed"
 #: The codes of an end (N2). The row is ``failed``.
 END_FORM_DELETED = "form_deleted"
 END_SUPPRESSED = "suppressed"
+END_BAD_ADDRESS = "bad_address"
 END_MAILBOX_CHANGED = "mailbox_changed"
 END_MAILBOX_DELETED = "mailbox_deleted"
 END_NOT_OWNER = "not_mailbox_owner"
@@ -154,6 +156,22 @@ async def _mirror(org: str) -> bool:
         return await is_mirror_mode(db, org)
 
 
+def bare_address(stored: str) -> str | None:
+    """The one bare ``local@domain`` that the mail goes to, or None.
+
+    The stored text must be a plain address that the suppression list reads as
+    one address and that a mail header reads as the same one address. A row
+    that S13b queued before ``normalize_address`` was strict can hold another
+    spelling. Such a row ends ``bad_address`` and sends nothing."""
+    try:
+        norm = mail_suppression.normalize_address(stored)
+    except mail_suppression.AddressInvalid:
+        return None
+    if getaddresses([norm]) != [("", norm)]:
+        return None
+    return norm
+
+
 async def _checks(db: Any, org: str, row: Any) -> tuple[str, str] | _Ready:
     """The checks of N2 for one claimed row, in the claim transaction.
     Returns ``(status, code)`` for a pause or an end, or the mail."""
@@ -175,7 +193,10 @@ async def _checks(db: Any, org: str, row: Any) -> tuple[str, str] | _Ready:
     account = str(row.mailbox_account_id)
     if str(block.get("mailbox_account_id") or "") != account:
         return "failed", END_MAILBOX_CHANGED
-    if await mail_suppression.is_suppressed(db, org, str(row.to_address)):
+    to = bare_address(str(row.to_address))
+    if to is None:
+        return "failed", END_BAD_ADDRESS
+    if await mail_suppression.is_suppressed(db, org, to):
         return "failed", END_SUPPRESSED
     owner = await form_mail.mailbox_owner(db, org, account)
     if owner is None:
@@ -185,14 +206,14 @@ async def _checks(db: Any, org: str, row: Any) -> tuple[str, str] | _Ready:
             db, account, owner):
         return "failed", END_NOT_OWNER
     try:
-        link_id, url = await _mint(db, org, str(row.to_address))
+        link_id, url = await _mint(db, org, to)
     except RuntimeError:
         return "queued", PAUSE_NO_HOST
     await form_mail.set_link(db, org, row_id, link_id)
     org_name = await form_consent.org_name(db, org)
     subject, body = form_mail.render_mail(block, org_name, str(form.name or ""), url)
     return _Ready(row_id=row_id, attempts=int(row.attempts), owner=owner, account_id=account,
-                  to=str(row.to_address), subject=subject, body=body)
+                  to=to, subject=subject, body=body)
 
 
 async def _mint(db: Any, org: str, address: str) -> tuple[str, str]:
