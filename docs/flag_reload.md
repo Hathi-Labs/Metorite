@@ -967,12 +967,29 @@ applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 `provider_meta.url` (`integrations_console.md` §3.4, INT-SEC-1 release 2, task
 5356). It acts only for an org that `MCP_URL_SEALED_ORGS` also lists. For such
 an org, each writer of the URL writes the mask, `url_sealed: true` and a
-random `url_ref`. The full URL then lives in the encrypted blob only. `*`
-lists every org, and the default is empty. Empty writes what release 1 wrote.
+random `url_ref`. The move of an old `mcp_servers` row also clears the URL of
+that row. `*` lists every org, and the default is empty. Empty writes what
+release 1 wrote.
+
+The flag alone changes only the rows that a writer saves. A row that nobody
+saves keeps its full URL in the meta until the strip runs. Do these steps in
+this order for each org:
+
+1. Turn on `MCP_URL_SEALED_ORGS` for the org.
+2. Run `scripts/mcp_seal_urls.py --org <id> --apply`. It seals the URL of each row in its blob.
+3. Turn on `MCP_URL_MASK_ONLY_ORGS` for the org.
+4. Run `scripts/mcp_seal_urls.py --org <id> --strip --apply`. It writes the mask-only meta.
+
+Each run without `--apply` is a dry run that only counts. The strip changes
+only a row whose blob seals the URL. It counts the others as `not_sealed`.
+It seals the full OAuth `resource` of a row in the blob, and keeps only its
+mask in the meta. It clears the URL of the old `mcp_servers` row too. After
+step 4, a row with `not_sealed` or `unreadable` still holds its URL in clear
+until an admin saves it again.
 
 Its one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A reload
-applies a change. The flip stays OWNER-GATE (`enforcement-flip`). Turn on
-`MCP_URL_SEALED_ORGS` first, and run `scripts/mcp_seal_urls.py` for the org.
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`), and so does
+each run of the script on production.
 
 `MCP_URL_SEALED_ORGS` seals the full URL of an MCP server in the encrypted
 blob of its row (`integrations_console.md` §3.4, INT-SEC-1 release 1, task

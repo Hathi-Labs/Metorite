@@ -19,18 +19,20 @@ the column.
   ``save_headers(sealed_url=...)``, and the token shape through
   ``SourceCredential.server_url``. A blob with no such key is the shape of
   before. :func:`load_sealed_url` reads the key only, and never returns a
-  header or a token. :func:`load_blobs_by_prefix` reads each blob of a family
-  ONCE, in one statement, for its headers and its URL together (INT-SEC-1
-  release 2, F2), so a save between two reads can never pair old headers with
-  a new URL.
+  header or a token. :func:`load_blobs_by_prefix` reads each row of a family
+  in ONE statement: its blob, opened ONCE for the headers and the URL, and
+  its ``provider_meta`` (INT-SEC-1 release 2, F2). So the headers, the URL
+  and the ``url_ref`` of a row come from one row version.
 * **The mask-only meta (INT-SEC-1 release 2, task 5356).** For an org on both
   URL flags, ``provider_meta.url`` holds only the mask and
   :data:`URL_SEALED_KEY` is true. The blob is then the one place of the full
   URL, so a writer that replaces the blob of such a row must keep it:
   :func:`attach_oauth_credential` carries it over. :func:`reseal_url` adds the
-  URL to the blob of a row and changes nothing else (the backfill). The token
-  shape also seals the full OAuth ``resource`` under
-  :data:`SEALED_RESOURCE_KEY` (``SourceCredential.resource_url``).
+  URL to the blob of a row and changes nothing else (the backfill).
+  :func:`strip_url_meta` then writes the mask-only meta on a row whose blob
+  seals the URL (the strip). The token shape also seals the full OAuth
+  ``resource`` under :data:`SEALED_RESOURCE_KEY`
+  (``SourceCredential.resource_url``).
 * **The key.** The blob uses the Fernet key of ``acb_llm.key_store``
   (``ACB_MASTER_KEY``). This module makes no second key.
 * **The session.** Each function takes the ``db`` that ``tenant_session`` gave
@@ -79,6 +81,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.studio_flags import connection_gate_on
+from acb_common.url_mask import holds_mask, mask_server_url
 from acb_llm.key_store import InvalidToken, get_key_store
 from sqlalchemy import text
 
@@ -371,7 +374,7 @@ _BLOBS_PREFIX_SQL = (
 #: with its kind, in ONE statement (:func:`load_blobs_by_prefix`). Release 2
 #: (F2): one read gives the headers and the URL of a row from one blob.
 _ALL_BLOBS_PREFIX_SQL = (
-    "SELECT provider, credentials_encrypted, "
+    "SELECT provider, credentials_encrypted, provider_meta, "
     "COALESCE(provider_meta->>'auth', '') = 'oauth' AS oauth "
     "FROM integration_connections "
     "WHERE organization_id = CAST(:org AS uuid) AND owning_app = :owning_app "
@@ -384,6 +387,14 @@ _ALL_BLOBS_PREFIX_SQL = (
 #: an answer cache stay as they were.
 _RESEAL_SQL = (
     "UPDATE integration_connections SET credentials_encrypted = :blob "
+    "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid)"
+)
+
+#: INT-SEC-1 release 2, the strip: the mask-only meta, and the blob when the
+#: strip seals the OAuth resource. ``updated_at`` stays, as for the reseal.
+_STRIP_SQL = (
+    "UPDATE integration_connections SET provider_meta = CAST(:meta AS jsonb), "
+    "credentials_encrypted = COALESCE(CAST(:blob AS text), credentials_encrypted) "
     "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid)"
 )
 
@@ -779,7 +790,7 @@ def _seal_headers(headers: dict[str, Any] | None, url: str = "") -> str:
     return _keys().encrypt(plain)
 
 
-def _sealed_url(blob: str | None) -> str:
+def _sealed_url(blob: str | None, *, warn: bool = False) -> str:
     """The sealed server URL of *blob*, in either shape, or empty.
 
     No blob, a blob with no URL, and a blob that does not open all give an
@@ -787,15 +798,20 @@ def _sealed_url(blob: str | None) -> str:
     store is fetched outside the ``try``, for the reason that :func:`_unseal`
     gives. Nothing else of the blob leaves this function.
 
-    INT-SEC-1 release 2 (P3): a blob that does not open logs at debug only.
-    The reader that needs the blob for its own work logs that fault once."""
+    INT-SEC-1 release 2 (P3): on a read of many rows, a blob that does not
+    open logs at debug only, and the reader logs one count. A read of ONE
+    row passes *warn*, so the fault logs one warning, with the class only."""
     if not blob:
         return ""
     keys = _keys()
     try:
         return _url_of(json.loads(keys.decrypt(blob)))
     except (InvalidToken, ValueError, TypeError) as exc:
-        _log.debug("connection blob does not open for its url (%s)", type(exc).__name__)
+        if warn:
+            _log.warning("connection blob does not open for its url (%s)",
+                         type(exc).__name__)
+        else:
+            _log.debug("connection blob does not open for its url (%s)", type(exc).__name__)
         return ""
 
 
@@ -1395,10 +1411,15 @@ class SealedParts:
     ``headers`` is the header map of a header row: ``{}`` for no blob, and
     ``None`` for a blob that does not open. An OAuth row holds tokens, so its
     ``headers`` is ``{}`` and no token leaves. ``url`` is the sealed server
-    URL, or empty for none and for a blob that does not open."""
+    URL, or empty for none and for a blob that does not open.
+
+    ``meta`` is the ``provider_meta`` of the row as the SAME statement read
+    it (F2), so a reader pairs ``url`` with the ``url_ref`` of one row
+    version. ``None`` when no statement read it (a test double)."""
 
     headers: dict[str, str] | None = field(default_factory=dict, repr=False)
     url: str = field(default="", repr=False)
+    meta: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
 
 def _open_parts(blob: str | None, *, oauth: bool) -> SealedParts:
@@ -1432,12 +1453,12 @@ async def load_blobs_by_prefix(
 ) -> dict[str, SealedParts]:
     """The headers and the sealed URL of each row of the family, by provider.
 
-    INT-SEC-1 release 2 (F2). ONE statement reads each blob, in either shape
-    and under any status, and each blob opens ONCE. So the headers and the URL
-    of a row always come from one blob, and a save between two reads cannot
-    pair the old headers with a new URL. A header row whose blob does not
-    open maps to ``headers=None`` and no URL, so the caller leaves it out of a
-    run. An OAuth row gives its URL only, never a token.
+    INT-SEC-1 release 2 (F2). ONE statement reads each row, in either shape
+    and under any status: its blob and its ``provider_meta``. Each blob opens
+    ONCE. So the headers, the URL and the meta (``SealedParts.meta``) of a row
+    come from one row version. A header row whose blob does not open maps to
+    ``headers=None`` and no URL, so the caller leaves it out of a run. An
+    OAuth row gives its URL only, never a token.
 
     P3: one warning line counts the blobs that do not open, and names none.
     """
@@ -1450,11 +1471,16 @@ async def load_blobs_by_prefix(
     failed = 0
     for row in rows:
         oauth = bool(row.oauth)
+        meta = row.provider_meta
+        if isinstance(meta, str):
+            meta = json.loads(meta)
+        meta = dict(meta or {})
         try:
-            out[row.provider] = _open_parts(row.credentials_encrypted, oauth=oauth)
+            parts = _open_parts(row.credentials_encrypted, oauth=oauth)
         except Undecryptable:
             failed += 1
-            out[row.provider] = SealedParts(headers={} if oauth else None)
+            parts = SealedParts(headers={} if oauth else None)
+        out[row.provider] = replace(parts, meta=meta)
     if failed:
         _log.warning("connection blobs do not open (%d)", failed)
     return out
@@ -1469,7 +1495,7 @@ async def load_sealed_url(
     blob that it reads is the blob that the lock holds."""
     params = _key(org, provider, owning_app, SCOPE_ORG, None)
     row = (await db.execute(text(_SEALED_URL_SQL), params)).first()
-    return _sealed_url(row.credentials_encrypted) if row is not None else ""
+    return _sealed_url(row.credentials_encrypted, warn=True) if row is not None else ""
 
 
 async def save_headers(
@@ -1724,6 +1750,106 @@ async def reseal_url(
         "id": conn.id, "org": conn.organization_id, "blob": new_blob,
     })
     return RESEAL_SEALED
+
+
+#: The answers of :func:`strip_url_meta`. A row that *org* does not hold
+#: gives :data:`RESEAL_ABSENT`, and a blob that does not open gives
+#: :data:`RESEAL_UNREADABLE`.
+STRIP_STRIPPED = "stripped"
+STRIP_WOULD = "would_strip"
+STRIP_ALREADY = "already"
+STRIP_NOT_SEALED = "not_sealed"
+STRIP_MISMATCH = "mismatch"
+
+
+def _full_resource(credential: SourceCredential, plain: str) -> str:
+    """The full OAuth ``resource`` of a row: the sealed one, else the first
+    of the blob meta and the plain meta that holds no mask, else ``""``."""
+    if credential.resource_url:
+        return credential.resource_url
+    for value in (credential.provider_meta.get("resource"), plain):
+        text_value = str(value or "")
+        if text_value and not holds_mask(text_value):
+            return text_value
+    return ""
+
+
+def _resealed_resource(credential: SourceCredential, full: str) -> SourceCredential | None:
+    """*credential* with *full* sealed as ``resource_url``, and its own meta
+    copy of the resource masked, or ``None`` when nothing changes. The meta
+    copy matters: a refresh merges it into the plain column."""
+    meta = dict(credential.provider_meta)
+    shown = str(meta.get("resource") or "")
+    if shown and not holds_mask(shown):
+        meta["resource"] = mask_server_url(shown)
+    if full == credential.resource_url and meta == dict(credential.provider_meta):
+        return None
+    return replace(credential, resource_url=full, provider_meta=meta)
+
+
+async def strip_url_meta(
+    db: Any, org: str, provider: str, owning_app: str, *,
+    meta_of: Callable[[Connection, str], dict[str, Any] | None], apply: bool,
+) -> str:
+    """Write the mask-only meta on one org row whose blob seals its URL.
+
+    INT-SEC-1 release 2, the strip of ``scripts/mcp_seal_urls.py --strip``.
+    The row is read with ``FOR UPDATE``, and the blob opens once, in the
+    shape that the row holds. *meta_of* gets the locked row and the sealed
+    URL, and gives the new meta, or ``None`` when the meta URL is another
+    URL (the row stays). An OAuth row first seals its full ``resource`` in
+    the blob (``resource_url``), and masks the copy in the blob meta. Then
+    the plain ``resource`` keeps only its mask. One statement writes the meta
+    and the blob (:data:`_STRIP_SQL`). The tokens, the status, the consent
+    and ``updated_at`` stay.
+
+    * :data:`STRIP_NOT_SEALED`: the blob seals no URL. The row stays.
+    * :data:`STRIP_ALREADY`: nothing would change, so a second run writes
+      nothing.
+    * :data:`STRIP_WOULD`: with *apply* false, a row that a run would write.
+    * :data:`STRIP_MISMATCH`: *meta_of* gave ``None``.
+    * :data:`RESEAL_UNREADABLE` and :data:`RESEAL_ABSENT`, as for
+      :func:`reseal_url`.
+    """
+    params = _key(org, provider, owning_app, SCOPE_ORG, None)
+    row = (await db.execute(text(_LOCK_ROW_SQL), params)).first()
+    if row is None:
+        return RESEAL_ABSENT
+    conn = _connection(row)
+    blob = row.credentials_encrypted
+    credential: SourceCredential | None = None
+    try:
+        if conn.provider_meta.get("auth") == AUTH_OAUTH:
+            if not blob:
+                return RESEAL_UNREADABLE
+            credential = _unseal(blob)
+            sealed = credential.server_url
+        else:
+            sealed = _open_parts(blob, oauth=False).url
+    except Undecryptable:
+        return RESEAL_UNREADABLE
+    if not sealed:
+        return STRIP_NOT_SEALED
+    meta = meta_of(conn, sealed)
+    if meta is None:
+        return STRIP_MISMATCH
+    resealed: SourceCredential | None = None
+    if credential is not None:
+        plain = str(conn.provider_meta.get("resource") or "")
+        full = _full_resource(credential, plain)
+        if full:
+            resealed = _resealed_resource(credential, full)
+            if plain and not holds_mask(plain):
+                meta = {**meta, "resource": mask_server_url(plain)}
+    if meta == conn.provider_meta and resealed is None:
+        return STRIP_ALREADY
+    if not apply:
+        return STRIP_WOULD
+    await db.execute(text(_STRIP_SQL), {
+        "id": conn.id, "org": conn.organization_id, "meta": json.dumps(meta),
+        "blob": _seal(resealed) if resealed is not None else None,
+    })
+    return STRIP_STRIPPED
 
 
 # ── A short-lived sealed value (WS-54 IN-8a) ────────────────────────────────

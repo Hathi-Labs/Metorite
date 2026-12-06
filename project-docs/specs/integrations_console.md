@@ -44,10 +44,13 @@
 > Fence: `test_mcp_url_sealed_r8.py`.
 > 🔨 **INT-SEC-1 release 2 is BUILT** (2026-12-06, task 5356), dark behind
 > `MCP_URL_MASK_ONLY_ORGS` (default empty). It acts only with
-> `MCP_URL_SEALED_ORGS`. For an org on both flags, `provider_meta.url` holds
-> only the mask, and the full URL is in the blob only. The sealed flag also
-> seals the OAuth `resource` and the pending flow in Redis. A backfill script
-> seals the URL of each row of one org. No migration. Release 3 is not built.
+> `MCP_URL_SEALED_ORGS`. For an org on both flags, each writer keeps only the
+> mask in `provider_meta.url`. `scripts/mcp_seal_urls.py` first seals the URL
+> of each row of one org in its blob. Then `--strip` writes the mask-only meta
+> on each row whose blob seals the URL, and clears the old `mcp_servers.url`.
+> After the strip, the full URL is in the blob only, except on a row that the
+> strip skipped. The sealed flag also seals the OAuth `resource` and the
+> pending flow in Redis. No migration. Release 3 is not built.
 > Fences: `test_mcp_url_mask_only.py` and `test_mcp_url_mask_only_r8.py`.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
 > `STUDIO_CONNECTION_GATE_ORGS`. The sheet of a connection lists the apps,
@@ -481,27 +484,38 @@ integration resolvers. IN-5 removes the old writes.
   - **The mask-only meta** (INT-SEC-1 release 2, task 5356, BUILT and dark).
     For an org on BOTH `MCP_URL_SEALED_ORGS` and `MCP_URL_MASK_ONLY_ORGS`,
     each writer of the URL keeps only the mask in `provider_meta.url`. It also
-    writes `url_sealed: true` and a random `url_ref`. The full URL is in the
-    blob only. With either flag off, a write is the write of release 1.
+    writes `url_sealed: true` and a random `url_ref`. The full URL of that row
+    is in the blob only. The move of an old row also clears
+    `mcp_servers.url`. With either flag off, a write is the write of release 1.
   - A reader that sends gets the full URL from the blob. A mask-only row
     with no sealed URL fails closed. The run leaves it out, the Test says
     `no_url`, and the OAuth start says `no_server`. A save of the mask then
     gets 409. A save of the mask of a sealed URL keeps the URL.
   - The Studio checks compare a hash of `url_ref`, the `connected_by` and the
     `created_at` (`mcp_tools._identity`). Both reads take `url_ref` from the
-    meta. A row of before hashes its meta URL, as before. The run read opens
-    each blob once, in one statement, for its headers and its URL together.
+    meta. A row of before hashes its meta URL, as before. The run read takes
+    each row in one statement: the blob, opened once for its headers and its
+    URL, and the meta that holds `url_ref`. A read logs one line for the
+    mask-only rows with no sealed URL, with their names and no URL.
   - For an org on `MCP_URL_SEALED_ORGS`, the OAuth consent seals the full
     `resource` in the token blob, and the plain `resource` keeps the mask.
     The pending flow in Redis seals the server URL and the resource too. The
     token exchange and the refresh still send the full resource.
   - `scripts/mcp_seal_urls.py --org <id>` seals the meta URL of each row of
-    one org in its blob. It changes nothing else, and it does not strip the
-    meta. It runs dry unless `--apply` is given, and it prints counts only.
+    one org in its blob, and changes nothing else. Then `--strip`, for an org
+    on both flags, makes each row whose blob seals the URL mask-only. It
+    writes the mask, `url_sealed` and a `url_ref` under the row lock. On an
+    OAuth row it first seals the full plain `resource` in the blob, then keeps
+    only its mask. It clears the URL of the old `mcp_servers` row of each
+    such server. A row whose blob seals no URL stays, and counts as
+    `not_sealed`. Each mode runs dry unless `--apply` is given, is idempotent,
+    and prints counts only. `docs/flag_reload.md` holds the order of the steps.
     The staging export clears each MCP server URL.
-  - Release 3 (a guard migration, and the drop of `mcp_servers`) is not
-    built. An OAuth row that got its consent before the flag keeps its plain
-    `resource` until a new consent.
+  - Still open. Release 3 (a guard migration, and the drop of `mcp_servers`)
+    is not built. A row that the strip skips (`not_sealed`, `unreadable` or
+    `mismatch`) keeps its full URL in the meta, and an OAuth row of that kind
+    keeps its plain `resource`, until an admin saves it or a new consent
+    comes.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.

@@ -29,6 +29,13 @@ g. The backfill seals the URL of each row of one org, once, and changes
 h. ``MCP_URL_SEALED_ORGS`` on: the pending OAuth flow in Redis and the plain
    ``resource`` hold no URL in clear. The token exchange and the refresh still
    send the full resource. Flag off: the shape of main.
+i. The strip (``strip_meta_urls``) acts only for an org on both flags. It
+   masks the meta of each row whose blob seals the URL, and skips the others.
+   It seals and masks the plain OAuth ``resource``, and it clears the URL of
+   the old ``mcp_servers`` row. A second run changes nothing. After it, the
+   run, the Test and the refresh still send the full URL.
+j. F2: the run read takes ``url_ref`` from the blob statement. A read logs
+   one line for the rows with no sealed URL.
 
 Each key is made up. Run::
 
@@ -595,3 +602,228 @@ async def test_flag_off_the_pending_flow_and_the_resource_have_the_shape_of_main
     assert _meta(ns, ns.org_a, name)["resource"] == KEYED
     opened = _opened(_row(ns, ns.org_a, name)["credentials_encrypted"])
     assert "url" not in opened and "resource" not in opened
+
+
+# ── i. the strip (repair round of task 5356) ────────────────────────────────
+
+
+def _legacy_url(p: Any, org: str, name: str) -> str | None:
+    with p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT url FROM mcp_servers WHERE organization_id = CAST(:o AS uuid) "
+            "AND name = :n"), {"o": org, "n": name}).scalar_one()
+
+
+def _flags_off(monkeypatch: Any) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "mcp_url_sealed_orgs", "")
+    monkeypatch.setattr(get_settings(), "mcp_url_mask_only_orgs", "")
+
+
+async def test_the_strip_refuses_an_org_off_either_flag(ns, monkeypatch) -> None:  # noqa: F811
+    from acb_common import get_settings
+    from gateway.connections import mcp
+
+    name = _name("stripoff")
+    assert (await _register(_user(ADMIN_A, ns.org_a), name, ZOHO_A)).status_code == 201
+    before = _row(ns, ns.org_a, name)
+    for sealed, mask in (("*", ""), ("", "*"), ("", "")):
+        monkeypatch.setattr(get_settings(), "mcp_url_sealed_orgs", sealed)
+        monkeypatch.setattr(get_settings(), "mcp_url_mask_only_orgs", mask)
+        with pytest.raises(mcp.MaskOnlyOff):
+            await mcp.strip_meta_urls(ns.org_a, apply=True)
+    assert _row(ns, ns.org_a, name) == before
+
+
+async def test_the_strip_masks_only_a_row_whose_blob_seals_the_url(ns, monkeypatch) -> None:  # noqa: F811
+    from gateway.connections import mcp
+
+    user_a = _user(ADMIN_A, ns.org_a)
+    sealed, bare = _name("strips"), _name("stripb")
+    assert (await _register(user_a, sealed, ZOHO_A)).status_code == 201
+    assert (await _register(user_a, bare, ZOHO_B)).status_code == 201
+    assert (await _register(_user(ADMIN_B, ns.org_b), sealed, ZOHO_B)).status_code == 201
+    _seal_on(monkeypatch)
+    await mcp.backfill_sealed_urls(ns.org_a, apply=True)
+    await mcp.backfill_sealed_urls(ns.org_b, apply=True)
+    _set_blob(ns, ns.org_a, bare, {"headers": HEADER})  # this blob seals no URL
+    _mask_on(monkeypatch)
+    keep_a, keep_bare, keep_b = (_row(ns, ns.org_a, sealed), _row(ns, ns.org_a, bare),
+                                 _row(ns, ns.org_b, sealed))
+    dry = await mcp.strip_meta_urls(ns.org_a, apply=False)
+    assert dry["stripped"] == 0 and dry["would_strip"] >= 1 and dry["not_sealed"] >= 1
+    assert _row(ns, ns.org_a, sealed) == keep_a, "a dry run wrote"
+    done = await mcp.strip_meta_urls(ns.org_a, apply=True)
+    assert done["stripped"] >= 1 and done["not_sealed"] >= 1
+    assert set(done) == set(mcp.STRIP_COUNTS)
+    ref = _assert_mask_only(ns, ns.org_a, sealed, ZOHO_A, ZOHO_A_MASKED)
+    assert KEY_A not in _row(ns, ns.org_a, sealed)["whole"]
+    # The blob stays as the backfill sealed it, and the other columns stay.
+    assert _row(ns, ns.org_a, sealed)["credentials_encrypted"] == keep_a["credentials_encrypted"]
+    assert _row(ns, ns.org_a, bare) == keep_bare, "a row with no sealed URL changed"
+    assert _row(ns, ns.org_b, sealed) == keep_b, "a row of org B changed"
+    # A second run changes nothing.
+    again = await mcp.strip_meta_urls(ns.org_a, apply=True)
+    assert again["stripped"] == 0 and again["would_strip"] == 0 and again["already"] >= 1
+    assert _meta(ns, ns.org_a, sealed)["url_ref"] == ref
+
+
+async def test_after_the_strip_the_run_sends_the_full_url(ns, monkeypatch) -> None:  # noqa: F811
+    from gateway.connections import mcp
+
+    user = _user(ADMIN_A, ns.org_a)
+    name = _name("stripsend")
+    assert (await _register(user, name, ZOHO_A)).status_code == 201
+    _both_on(monkeypatch)
+    await mcp.backfill_sealed_urls(ns.org_a, apply=True)
+    await mcp.strip_meta_urls(ns.org_a, apply=True)
+    _assert_mask_only(ns, ns.org_a, name, ZOHO_A, ZOHO_A_MASKED)
+    by_meta, by_run, meta, stored = await _identities(ns.org_a, name)
+    assert meta.url == ZOHO_A_MASKED and stored.url == ZOHO_A and by_meta == by_run
+    set_flag(monkeypatch, "*")
+    offline = install_offline(monkeypatch)
+    agent = await _inject(ns.org_a)
+    assert {t.name: t.url for t in agent.mcp_tools}[name] == ZOHO_A
+    assert ZOHO_A_MASKED not in [c.url for c in offline["clients"]]
+
+
+async def test_after_the_strip_the_console_test_sends_the_full_url(ns, monkeypatch) -> None:  # noqa: F811
+    from gateway import outbound_guard
+    from gateway.connections import mcp
+
+    user = _user(ADMIN_A, ns.org_a)
+    name = _name("striptest")
+    assert (await _register(user, name, ZOHO_A)).status_code == 201
+    _both_on(monkeypatch)
+    await mcp.backfill_sealed_urls(ns.org_a, apply=True)
+    await mcp.strip_meta_urls(ns.org_a, apply=True)
+    seen: list[str] = []
+    monkeypatch.setattr(outbound_guard, "_mcp_inner_transport",
+                        lambda: httpx.MockTransport(_speaks_mcp(seen)))
+    res = await _call(user, "POST", f"/integrations/mcp/{name}/test")
+    assert res.status_code == 200 and res.json()["ok"] is True, res.text
+    assert seen and set(seen) == {ZOHO_A}
+
+
+async def test_the_strip_seals_and_masks_the_oauth_resource(ns, oauth, monkeypatch) -> None:  # noqa: F811
+    from gateway.connections import mcp
+
+    world, _raw = oauth
+    name = _name("stripoauth")
+    # A consent with both flags off: the plain resource holds the key.
+    await mcp.save(ns.org_a, name=name, url=KEYED, headers={}, connected_by="r8-seed")
+    await _consent(world, ns.org_a, ADMIN_A, name)
+    assert _meta(ns, ns.org_a, name)["resource"] == KEYED
+    _seal_on(monkeypatch)
+    await mcp.backfill_sealed_urls(ns.org_a, apply=True)
+    _mask_on(monkeypatch)
+    tokens = {k: v for k, v in _opened(_row(ns, ns.org_a, name)["credentials_encrypted"]).items()
+              if k not in ("provider_meta", "resource")}
+    await mcp.strip_meta_urls(ns.org_a, apply=True)
+    _assert_mask_only(ns, ns.org_a, name, KEYED, KEYED_MASKED)
+    meta = _meta(ns, ns.org_a, name)
+    assert meta["resource"] == KEYED_MASKED and meta["auth"] == "oauth"
+    opened = _opened(_row(ns, ns.org_a, name)["credentials_encrypted"])
+    assert opened["resource"] == KEYED
+    assert opened["provider_meta"]["resource"] == KEYED_MASKED
+    assert {k: v for k, v in opened.items() if k not in ("provider_meta", "resource")} == tokens
+    assert QKEY not in _row(ns, ns.org_a, name)["whole"], "a plain column holds the key"
+    blob = _row(ns, ns.org_a, name)["credentials_encrypted"]
+    again = await mcp.strip_meta_urls(ns.org_a, apply=True)
+    assert again["stripped"] == 0
+    assert _row(ns, ns.org_a, name)["credentials_encrypted"] == blob
+    # The refresh still sends the full resource, and merges no key back.
+    await _make_due(ns.org_a, name)
+    servers = {s.name: s for s in await mcp.servers_for_org(ns.org_a)}
+    assert servers[name].url == KEYED and servers[name].refreshed is True
+    assert world.refreshes and world.refreshes[-1]["resource"] == KEYED
+    assert QKEY not in _row(ns, ns.org_a, name)["whole"]
+
+
+async def test_the_strip_clears_the_url_of_the_old_row(ns, monkeypatch) -> None:  # noqa: F811
+    from gateway.connections import mcp
+
+    name = _name("striplegacy")
+    _seed_legacy(ns, ns.org_a, name, url=ZOHO_A)
+    _seed_legacy(ns, ns.org_b, name, url=ZOHO_B)
+    _seal_on(monkeypatch)
+    await _as_org(ns.org_a, mcp.list_servers, ns.org_a)  # the move seals the URL
+    assert _legacy_url(ns, ns.org_a, name) == ZOHO_A
+    _mask_on(monkeypatch)
+    dry = await mcp.strip_meta_urls(ns.org_a, apply=False)
+    assert dry["legacy_url"] >= 1 and dry["legacy_cleared"] == 0
+    assert _legacy_url(ns, ns.org_a, name) == ZOHO_A
+    done = await mcp.strip_meta_urls(ns.org_a, apply=True)
+    assert done["legacy_cleared"] >= 1
+    assert _legacy_url(ns, ns.org_a, name) == ""
+    assert _legacy_url(ns, ns.org_b, name) == ZOHO_B, "an old row of org B changed"
+    # The cleared old row never comes back as a server, and the run still
+    # sends the full URL.
+    servers = {s.name: s for s in await _as_org(ns.org_a, mcp.servers_for_org, ns.org_a)}
+    assert servers[name].url == ZOHO_A
+    assert (await mcp.strip_meta_urls(ns.org_a, apply=True))["legacy_cleared"] == 0
+
+
+async def test_a_mask_only_move_clears_the_url_of_the_old_row(ns, monkeypatch) -> None:  # noqa: F811
+    from gateway.connections import mcp
+
+    _both_on(monkeypatch)
+    name = _name("movelegacy")
+    _seed_legacy(ns, ns.org_a, name, url=ZOHO_A)
+    await _as_org(ns.org_a, mcp.list_servers, ns.org_a)
+    _assert_mask_only(ns, ns.org_a, name, ZOHO_A, ZOHO_A_MASKED)
+    assert _legacy_url(ns, ns.org_a, name) == ""
+
+
+async def test_the_move_with_the_mask_flag_off_keeps_the_old_url(ns, monkeypatch) -> None:  # noqa: F811
+    from gateway.connections import mcp
+
+    _seal_on(monkeypatch)
+    name = _name("movekeep")
+    _seed_legacy(ns, ns.org_a, name, url=ZOHO_A)
+    await _as_org(ns.org_a, mcp.list_servers, ns.org_a)
+    assert _legacy_url(ns, ns.org_a, name) == ZOHO_A
+
+
+# ── j. F2 pairs the ref with the URL, and one log line a read ───────────────
+
+
+async def test_f2_the_run_read_takes_the_ref_from_the_blob_statement(ns, monkeypatch) -> None:  # noqa: F811
+    from dataclasses import replace
+
+    from gateway.connections import mcp, store
+
+    _both_on(monkeypatch)
+    name = _name("f2ref")
+    assert (await _register(_user(ADMIN_A, ns.org_a), name, ZOHO_A)).status_code == 201
+    ref = _meta(ns, ns.org_a, name)["url_ref"]
+    real_list = store.list_by_prefix
+
+    async def _stale(*a: Any, **kw: Any) -> list[Any]:
+        # A save between the two statements: the list read an older meta.
+        return [replace(c, provider_meta={**c.provider_meta, "url_ref": "stale-ref"})
+                for c in await real_list(*a, **kw)]
+
+    monkeypatch.setattr(store, "list_by_prefix", _stale)
+    stored = {s.name: s for s in await _as_org(ns.org_a, mcp.servers_for_org, ns.org_a)}
+    assert stored[name].url == ZOHO_A
+    assert stored[name].url_ref == ref, "the ref and the URL come from two statements"
+
+
+async def test_unsealed_rows_log_one_line_a_read(ns, monkeypatch) -> None:  # noqa: F811
+    import structlog
+    from gateway.connections import mcp
+
+    _both_on(monkeypatch)
+    user = _user(ADMIN_A, ns.org_a)
+    names = [_name("warn1"), _name("warn2")]
+    for name in names:
+        assert (await _register(user, name, ZOHO_A)).status_code == 201
+        _set_blob(ns, ns.org_a, name, {"headers": HEADER})  # the URL is gone
+    with structlog.testing.capture_logs() as logs:
+        await _as_org(ns.org_a, mcp.servers_for_org, ns.org_a)
+    lines = [e for e in logs if e["event"] == "mcp.url_unsealed"]
+    assert len(lines) == 1, lines
+    assert lines[0]["count"] >= 2 and set(names) <= set(lines[0]["names"])
+    assert KEY_A not in json.dumps(lines, default=str)

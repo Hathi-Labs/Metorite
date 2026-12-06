@@ -99,15 +99,18 @@ and §7.3. The shape follows :mod:`gateway.connections.github`.
   (:func:`mcp_url_mask_only`), each writer of the URL keeps only
   ``mask_server_url(url)`` in ``provider_meta.url``, with
   :data:`URL_SEALED_KEY` true and a random :data:`URL_REF_KEY`. The full URL
-  is in the blob only. With either flag off, a write is the write of release
-  1. :func:`_stored_url` never gives the mask to a sender: a mask-only row
+  of that row is in the blob only. With either flag off, a write is the write
+  of release 1. :func:`_stored_url` never gives the mask to a sender: a mask-only row
   with no sealed URL gives ``""``, so the run leaves it out and the Test says
   ``no_url``. A metadata read (:func:`enabled_meta`) keeps the mask, because
   it never sends. ``StoredServer.url_ref`` is the non-secret stand-in for the
   URL in the Studio identity (``mcp_tools._identity``). :func:`_read` reads
-  each blob once (``store.load_blobs_by_prefix``). :func:`backfill_sealed_urls`
-  seals the URL of each row of one org. Fences: ``test_mcp_url_mask_only.py``
-  and ``test_mcp_url_mask_only_r8.py``.
+  each row and its blob once, in one statement (``store.load_blobs_by_prefix``).
+  :func:`backfill_sealed_urls` seals the URL of each row of one org. Then
+  :func:`strip_meta_urls` makes each row whose blob seals the URL mask-only,
+  and clears the URL of its old ``mcp_servers`` row. A mask-only move
+  (:func:`migrate_legacy`) clears that URL too. Fences:
+  ``test_mcp_url_mask_only.py`` and ``test_mcp_url_mask_only_r8.py``.
 """
 
 from __future__ import annotations
@@ -202,6 +205,23 @@ _LEGACY_CLEAR_SQL = (
     "UPDATE mcp_servers SET headers = '{}'::jsonb, env_vars = '{}'::jsonb, "
     "updated_at = now() WHERE organization_id = CAST(:org AS uuid) "
     "AND name = :name AND (headers <> '{}'::jsonb OR env_vars <> '{}'::jsonb)"
+)
+
+#: INT-SEC-1 release 2: for an org on both URL flags, the old row of a server
+#: that the registry holds keeps no URL either. ``''`` and not NULL: the check
+#: of ``mcp_servers`` needs a URL on an ``http-sse`` row. The one reader of
+#: the column is :data:`_LEGACY_SQL`, and :func:`migrate_legacy` never moves a
+#: row with no URL, or a row that the registry holds.
+_LEGACY_CLEAR_URL_SQL = (
+    "UPDATE mcp_servers SET url = '', updated_at = now() "
+    "WHERE organization_id = CAST(:org AS uuid) AND name = :name "
+    "AND url IS NOT NULL AND url <> ''"
+)
+
+#: The strip counts the old rows that still hold a URL, before it clears them.
+_LEGACY_URL_COUNT_SQL = (
+    "SELECT count(*) FROM mcp_servers WHERE organization_id = CAST(:org AS uuid) "
+    "AND name = ANY(CAST(:names AS text[])) AND url IS NOT NULL AND url <> ''"
 )
 
 _LEGACY_DELETE_SQL = (
@@ -435,17 +455,22 @@ def _meta_masked(meta: Mapping[str, Any]) -> bool:
 def _stored_url(conn: store.Connection | None, sealed: str) -> str:
     """The URL of a row that a run sends to (INT-SEC-1). The URL sealed in the
     blob wins. A row with none, such as a row of before, gives
-    ``provider_meta.url``. ``None`` gives an empty string.
+    ``provider_meta.url``. ``None`` gives *sealed*, which can be ``""``.
 
     Release 2: a meta that holds only the mask (:func:`_meta_masked`) is never
     a URL to send to. With no sealed URL, such a row gives ``""``. So the run
     leaves it out, the Test says ``no_url``, the OAuth start says
     ``no_server``, and a save of the mask is refused (fail closed)."""
+    if conn is None:
+        return sealed
+    return _url_from(conn.provider_meta or {}, sealed)
+
+
+def _url_from(meta: Mapping[str, Any], sealed: str) -> str:
+    """:func:`_stored_url` on a meta: *sealed*, else the meta URL unless it
+    holds only the mask (:func:`_meta_masked`), else ``""``."""
     if sealed:
         return sealed
-    if conn is None:
-        return ""
-    meta = conn.provider_meta or {}
     if _meta_masked(meta):
         return ""
     return str(meta.get("url") or "")
@@ -502,7 +527,7 @@ def _check_switches(*, always_confirm: bool, read_only_key: bool, oauth: bool) -
 
 def _server(
     conn: store.Connection, headers: dict[str, str], *, with_headers: bool,
-    sealed_url: str | None = None,
+    sealed_url: str | None = None, url_meta: Mapping[str, Any] | None = None,
 ) -> StoredServer:
     """One row as a :class:`StoredServer`. INT-SEC-1: *sealed_url* is the URL
     that the blob of the row seals, and it wins over ``provider_meta.url``
@@ -515,11 +540,16 @@ def _server(
     the row, and the run read gives the full URL later.
 
     ``url_ref`` (F1) comes from the meta on both kinds of read, so the
-    metadata read and the run read of one row give one Studio identity."""
+    metadata read and the run read of one row give one Studio identity.
+
+    *url_meta* (F2) is the meta that the statement of *sealed_url* read. The
+    run read passes it, so the URL, its fallback and ``url_ref`` come from
+    one row version. ``None`` takes ``conn.provider_meta``."""
     meta = conn.provider_meta or {}
     name = conn.provider[len(PREFIX):]
     oauth = _is_oauth(conn)
-    meta_url = str(meta.get("url") or "")
+    for_url = meta if url_meta is None else url_meta
+    meta_url = str(for_url.get("url") or "")
     return StoredServer(
         name=name,
         label=str(meta.get("label") or name),
@@ -527,7 +557,7 @@ def _server(
         # LNK-3b: the one reading of a ``link`` row, whatever its case and
         # spaces, so every filter and ``client_for`` agree on it.
         transport=LINK_TRANSPORT if _is_link(conn) else str(meta.get("transport") or "http-sse"),
-        url=meta_url if sealed_url is None else _stored_url(conn, sealed_url),
+        url=meta_url if sealed_url is None else _url_from(for_url, sealed_url),
         agent_scope=_scope(meta.get("agent_scope")),
         enabled=conn.status == store.STATUS_CONNECTED,
         header_names=tuple(sorted(headers)),
@@ -546,7 +576,7 @@ def _server(
         last_test=_last_test(meta),
         consent=str(meta.get(CONSENT_KEY) or ""),
         consent_id=str(getattr(conn, "consent_id", None) or ""),
-        url_ref=str(meta.get(URL_REF_KEY) or "") or meta_url,
+        url_ref=str(for_url.get(URL_REF_KEY) or "") or meta_url,
     )
 
 
@@ -639,7 +669,7 @@ async def migrate_legacy(db: Any, org: str) -> int:
     for row in legacy:
         name = str(row.name)
         if provider_for(name) in present:
-            await _clear_legacy(db, org, name)
+            await _clear_legacy(db, org, name, url=mask_only)
             continue
         if row.transport not in _HTTP_TRANSPORTS or not row.url or not NAME_RE.match(name):
             _log.info("mcp.legacy_not_moved", name=name, transport=row.transport)
@@ -664,17 +694,25 @@ async def migrate_legacy(db: Any, org: str) -> int:
         if saved is not None:
             moved += 1
             _log.info("mcp.legacy_moved", name=name)
-        await _clear_legacy(db, org, name)
+        await _clear_legacy(db, org, name, url=mask_only)
     return moved
 
 
-async def _clear_legacy(db: Any, org: str, name: str) -> None:
-    """Empty the plain headers and env vars of an old row the registry holds."""
+async def _clear_legacy(db: Any, org: str, name: str, *, url: bool = False) -> int:
+    """Empty the plain headers and env vars of an old row the registry holds.
+
+    INT-SEC-1 release 2: with *url* (the org is on both URL flags), its URL
+    goes too. Returns the number of old rows whose URL it cleared."""
     try:
         async with db.begin_nested():
             await db.execute(text(_LEGACY_CLEAR_SQL), {"org": org, "name": name})
+            if url:
+                done = await db.execute(text(_LEGACY_CLEAR_URL_SQL),
+                                        {"org": org, "name": name})
+                return int(done.rowcount or 0)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("mcp.legacy_clear_failed", error=type(exc).__name__)
+    return 0
 
 
 # ── Reads ───────────────────────────────────────────────────────────────────
@@ -1148,8 +1186,9 @@ async def _read(
         conns = await store.list_by_prefix(db, org, PREFIX, OWNING_APP)
         # INT-SEC-1: the sealed URL of each row, flag or not. It wins over
         # ``provider_meta.url`` for the run, the Test and the OAuth start.
-        # Release 2 (F2): ONE statement, and each blob opens once, so the
-        # headers and the URL of a row come from one blob.
+        # Release 2 (F2): ONE statement, and each blob opens once. It reads
+        # the meta too, so the headers, the URL and ``url_ref`` of a row come
+        # from one row version.
         blobs = await store.load_blobs_by_prefix(db, org, PREFIX, OWNING_APP)
         if enabled_only:
             tokens, due = await _oauth_plan(db, org, conns, oauth_wanted)
@@ -1160,16 +1199,18 @@ async def _read(
         # LNK-3b (D9): the row write of a ``link`` row, and the 60 s filter.
         conns = await _link_pass(org, conns)
     out: list[StoredServer] = []
+    unsealed: list[str] = []
     for conn in conns:
         if enabled_only and conn.status != store.STATUS_CONNECTED:
             continue
         parts = blobs.get(conn.provider) or store.SealedParts()
         url = parts.url
-        if not url and not _is_link(conn) and _meta_masked(conn.provider_meta or {}):
+        url_meta = parts.meta if parts.meta is not None else (conn.provider_meta or {})
+        if not url and not _is_link(conn) and _meta_masked(url_meta):
             # Release 2: the meta holds only the mask, and the blob holds no
             # URL. Nothing may send to the mask, so a run leaves the row out.
-            # The console lists it with no URL (``_stored_url`` gives "").
-            _log.warning("mcp.url_unsealed", name=conn.provider[len(PREFIX):])
+            # The console lists it with no URL (``_url_from`` gives "").
+            unsealed.append(conn.provider[len(PREFIX):])
             if enabled_only:
                 continue
         if _is_oauth(conn):
@@ -1180,10 +1221,11 @@ async def _read(
                     continue
                 header, refreshed = tokens[conn.provider]
                 out.append(replace(_server(conn, header, with_headers=with_headers,
-                                           sealed_url=url),
+                                           sealed_url=url, url_meta=url_meta),
                                    refreshed=refreshed))
             else:
-                out.append(_server(conn, {}, with_headers=False, sealed_url=url))
+                out.append(_server(conn, {}, with_headers=False, sealed_url=url,
+                                   url_meta=url_meta))
             continue
         sealed = parts.headers
         if sealed is None:
@@ -1193,7 +1235,11 @@ async def _read(
             if enabled_only:
                 continue
             sealed = {}
-        out.append(_server(conn, sealed, with_headers=with_headers, sealed_url=url))
+        out.append(_server(conn, sealed, with_headers=with_headers, sealed_url=url,
+                           url_meta=url_meta))
+    if unsealed:
+        # One line a read, with the names and no URL (repair round, P3).
+        _log.warning("mcp.url_unsealed", count=len(unsealed), names=sorted(unsealed))
     return out
 
 
@@ -1924,6 +1970,88 @@ async def backfill_sealed_urls(org: str, *, apply: bool) -> dict[str, int]:
             else:  # no URL, or the row went after the list
                 counts["no_url"] += 1
     _log.info("mcp.url_backfill", apply=apply, **counts)
+    return counts
+
+
+class MaskOnlyOff(ValueError):
+    """:func:`strip_meta_urls` ran for an org that is not on both
+    ``MCP_URL_SEALED_ORGS`` and ``MCP_URL_MASK_ONLY_ORGS``."""
+
+
+#: The counts of :func:`strip_meta_urls`, in the order the script prints.
+STRIP_COUNTS = ("rows", "would_strip", "stripped", "already", "not_sealed",
+                "unreadable", "mismatch", "legacy_url", "legacy_cleared")
+
+
+def _strip_meta(conn: store.Connection, sealed: str) -> dict[str, Any] | None:
+    """The mask-only meta of *conn*, whose blob seals *sealed*, or ``None``
+    when its meta URL is another URL. A meta URL that is *sealed* or its
+    mask keeps its ``url_ref``. A meta that holds another mask gets a new
+    ref, because the blob is the URL that a run sends to."""
+    meta = conn.provider_meta or {}
+    plain = str(meta.get("url") or "")
+    if not _meta_masked(meta) and plain != sealed:
+        return None
+    same = plain in (sealed, mask_server_url(sealed))
+    return _mask_only_meta(meta, sealed, old=meta if same else None, stored_url=sealed)
+
+
+async def strip_meta_urls(org: str, *, apply: bool) -> dict[str, int]:
+    """Make each MCP row of *org* whose blob seals its URL mask-only (INT-SEC-1
+    release 2, the repair round of task 5356).
+
+    ``scripts/mcp_seal_urls.py --strip`` calls it, after the seal backfill
+    (:func:`backfill_sealed_urls`). It raises :class:`MaskOnlyOff` unless
+    *org* is on both URL flags, so a save never writes the full URL back.
+
+    One ``tenant_session(org)``. Each row goes through
+    ``store.strip_url_meta`` under its row lock. That writes the meta of a
+    mask-only writer (:func:`_mask_only_meta`): the mask, ``url_sealed`` and
+    a ``url_ref``. An OAuth row first seals its full plain ``resource`` in the
+    blob, then keeps only its mask. A row whose blob seals no URL stays, and
+    counts as ``not_sealed``. Then, in a second transaction, the old
+    ``mcp_servers`` row of each mask-only server loses its URL. The second
+    transaction locks old rows only, so it never waits on a registry lock
+    in the other order (:func:`migrate_legacy` locks the old rows first).
+
+    Idempotent: a second run writes nothing. With *apply* false it writes
+    nothing and counts what a run would do. It returns counts only
+    (:data:`STRIP_COUNTS`), never a name or a URL.
+    """
+    org = _org(org)
+    if not mcp_url_mask_only(org):
+        raise MaskOnlyOff(org)
+    counts = dict.fromkeys(STRIP_COUNTS, 0)
+    masked: list[str] = []
+    async with tenant_session(org) as db:
+        conns = await store.list_by_prefix(db, org, PREFIX, OWNING_APP)
+        for conn in conns:
+            counts["rows"] += 1
+            outcome = await store.strip_url_meta(
+                db, org, conn.provider, OWNING_APP, meta_of=_strip_meta, apply=apply)
+            if outcome == store.STRIP_STRIPPED:
+                counts["would_strip"] += 1
+                counts["stripped"] += 1
+            elif outcome == store.STRIP_WOULD:
+                counts["would_strip"] += 1
+            elif outcome == store.STRIP_ALREADY:
+                counts["already"] += 1
+            elif outcome == store.RESEAL_UNREADABLE:
+                counts["unreadable"] += 1
+            elif outcome == store.STRIP_MISMATCH:
+                counts["mismatch"] += 1
+            else:  # no sealed URL, or the row went after the list
+                counts["not_sealed"] += 1
+            if outcome in (store.STRIP_STRIPPED, store.STRIP_WOULD, store.STRIP_ALREADY):
+                masked.append(conn.provider[len(PREFIX):])
+    if masked:
+        async with tenant_session(org) as db:
+            counts["legacy_url"] = int((await db.execute(
+                text(_LEGACY_URL_COUNT_SQL), {"org": org, "names": masked})).scalar_one())
+            if apply and counts["legacy_url"]:
+                for name in masked:
+                    counts["legacy_cleared"] += await _clear_legacy(db, org, name, url=True)
+    _log.info("mcp.url_strip", apply=apply, **counts)
     return counts
 
 

@@ -345,3 +345,53 @@ def test_the_backfill_logic_lives_in_the_gateway_not_the_script() -> None:
                  "tenant_session", "psycopg", "asyncpg"):
         assert word not in src, word
     assert asyncio.iscoroutinefunction(_script().run)
+
+
+# ── The strip (repair round of task 5356) ───────────────────────────────────
+
+
+def test_the_script_strips_only_with_both_flags_and_runs_dry_by_default(
+        monkeypatch, capsys) -> None:
+    from gateway.connections import mcp
+
+    seen: list[tuple[str, bool]] = []
+
+    async def _strip(org: str, *, apply: bool) -> dict[str, int]:
+        seen.append((org, apply))
+        return dict.fromkeys(mcp.STRIP_COUNTS, 0) | {"would_strip": 3}
+
+    async def _fill(org: str, *, apply: bool) -> dict[str, int]:
+        raise AssertionError("--strip ran the seal")
+
+    monkeypatch.setattr(mcp, "strip_meta_urls", _strip)
+    monkeypatch.setattr(mcp, "backfill_sealed_urls", _fill)
+    script = _script()
+    for sealed, mask in (("*", ""), ("", "*")):
+        _flags(monkeypatch, sealed=sealed, mask=mask)
+        assert script.main(["--org", ORG_A, "--strip", "--apply"]) == 2
+        assert "MCP_URL_MASK_ONLY_ORGS" in capsys.readouterr().err
+    assert seen == []
+    _flags(monkeypatch, sealed=ORG_A, mask=ORG_A)
+    assert script.main(["--org", ORG_A, "--strip"]) == 0
+    assert seen == [(ORG_A, False)]
+    out = capsys.readouterr().out
+    assert "would_strip=3" in out and "dry run" in out and "strip" in out
+    assert script.main(["--org", ORG_A, "--strip", "--apply"]) == 0
+    assert seen[-1] == (ORG_A, True)
+
+
+async def test_a_header_blob_that_does_not_open_warns_on_the_one_row_read() -> None:
+    import structlog
+    from gateway.connections import store
+
+    class _Db:
+        async def execute(self, *a: Any, **kw: Any) -> Any:
+            row = SimpleNamespace(credentials_encrypted="not-a-fernet-token")
+            return SimpleNamespace(first=lambda: row)
+
+    with structlog.testing.capture_logs() as logs:
+        got = await store.load_sealed_url(_Db(), ORG_A, "mcp:zz", "integrations")
+    assert got == ""
+    warned = [e for e in logs if e["log_level"] == "warning"]
+    assert len(warned) == 1, logs
+    assert "not-a-fernet-token" not in json.dumps(logs, default=str)
