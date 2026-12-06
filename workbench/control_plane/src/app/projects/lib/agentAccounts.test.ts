@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+
+import { parseAgentMachines, type AgentMachine } from "./agentMachines";
+import {
+  ACCOUNT_DOUBLE_USE_TEXT,
+  accountRowView,
+  bestRoomAdvice,
+  doubleUseIds,
+} from "./agentAccounts";
+
+const NOW = Date.parse("2026-12-06T12:00:00Z");
+const A = "0123456789ab";
+const B = "ba9876543210";
+const acct = (id: string, over: Record<string, unknown> = {}) => ({
+  id,
+  provider: "claude",
+  plan: "Max 5x",
+  live: true,
+  session_pct: 40,
+  session_resets_at: "2026-12-06T15:00:00Z",
+  weekly_pct: 10,
+  weekly_resets_at: "2026-12-10T15:00:00Z",
+  usage_error: null,
+  ...over,
+});
+const machine = (id: string, over: Record<string, unknown> = {}): AgentMachine =>
+  parseAgentMachines({
+    machines: [
+      {
+        connection_id: id,
+        member_email: "ana@x.test",
+        reported_at: "2026-12-06T11:59:30Z",
+        host_label: `Box ${id}`,
+        offline: false,
+        ...over,
+      },
+    ],
+  })!.machines[0];
+
+describe("the account fields of the read (FLEET-11)", () => {
+  it("parses accounts and accounts_at, and keeps a missing list as null", () => {
+    const m = machine("a", { accounts: [acct(A)], accounts_at: "2026-12-06T11:59:00Z" });
+    expect(m.accounts).toHaveLength(1);
+    expect(m.accounts_at).toBe("2026-12-06T11:59:00Z");
+    expect(machine("b", {}).accounts).toBeNull();
+    expect(machine("c", { accounts: null }).accounts).toBeNull();
+    expect(machine("d", { accounts: [] }).accounts).toEqual([]);
+  });
+  it("drops an item with a bad id or provider, and a figure that is not a number reads null", () => {
+    const m = machine("a", {
+      accounts: [acct("not-a-hash"), acct(A, { provider: "other" }), acct(B, { session_pct: "9" })],
+    });
+    expect(m.accounts!.map((x) => x.id)).toEqual([B]);
+    expect(m.accounts![0].session_pct).toBeNull();
+  });
+});
+
+describe("doubleUseIds: one account live on two boxes", () => {
+  it("flags the account on both boxes and not a third", () => {
+    const ms = [
+      machine("a", { accounts: [acct(A)] }),
+      machine("b", { accounts: [acct(A)] }),
+      machine("c", { accounts: [acct(B)] }),
+    ];
+    expect([...doubleUseIds(ms)]).toEqual([A]);
+    expect(accountRowView(ms[0], NOW, doubleUseIds(ms)).doubleUse).toBe(true);
+    expect(accountRowView(ms[1], NOW, doubleUseIds(ms)).doubleUse).toBe(true);
+    expect(accountRowView(ms[2], NOW, doubleUseIds(ms)).doubleUse).toBe(false);
+  });
+  it("does not flag one box alone", () => {
+    expect(doubleUseIds([machine("a", { accounts: [acct(A)] })]).size).toBe(0);
+  });
+  it("does not count the same account twice on one box", () => {
+    const m = machine("a", { accounts: [acct(A), acct(A)] });
+    expect(m.accounts).toHaveLength(1);
+    expect(doubleUseIds([m]).size).toBe(0);
+  });
+  it("counts only live marks: a saved account on a second box is no double use", () => {
+    const ms = [
+      machine("a", { accounts: [acct(A)] }),
+      machine("b", { accounts: [acct(A, { live: false }), acct(B)] }),
+    ];
+    expect(doubleUseIds(ms).size).toBe(0);
+    expect(accountRowView(ms[1], NOW, doubleUseIds(ms)).doubleUse).toBe(false);
+  });
+  it("does not count a stale (null) list or an empty list", () => {
+    const ms = [
+      machine("a", { accounts: [acct(A)] }),
+      machine("b", { accounts: null }),
+      machine("c", { accounts: [] }),
+    ];
+    expect(doubleUseIds(ms).size).toBe(0);
+  });
+  it("has plain words", () => {
+    expect(ACCOUNT_DOUBLE_USE_TEXT).toMatch(/two or more machines/);
+  });
+});
+
+describe("accountRowView", () => {
+  it("shows the live account, the use and the reset time", () => {
+    const v = accountRowView(machine("a", { accounts: [acct(A)] }), NOW, new Set());
+    expect(v.state).toBe("live");
+    expect(v.title).toBe(`Claude, Max 5x, ${A}`);
+    expect(v.session).toEqual({ label: "5-hour", pct: 40, reset: "Resets 15:00" });
+    expect(v.weekly?.pct).toBe(10);
+    expect(v.weekly?.reset).toMatch(/^Resets 10 Dec/);
+  });
+  it("says Not reported for a null list and for a null figure, never zero", () => {
+    const none = accountRowView(machine("a", {}), NOW, new Set());
+    expect(none.state).toBe("not_reported");
+    expect(none.title).toBe("Not reported");
+    const v = accountRowView(
+      machine("b", { accounts: [acct(A, { session_pct: null, weekly_pct: null, session_resets_at: null })] }),
+      NOW,
+      new Set(),
+    );
+    expect(v.session).toEqual({ label: "5-hour", pct: null, reset: "Not reported" });
+    expect(v.weekly?.pct).toBeNull();
+  });
+  it("names an empty list and a list with no live account", () => {
+    expect(accountRowView(machine("a", { accounts: [] }), NOW, new Set()).state).toBe("none");
+    const saved = accountRowView(machine("b", { accounts: [acct(A, { live: false })] }), NOW, new Set());
+    expect(saved.state).toBe("no_live");
+    expect(saved.title).toBe("No live account");
+  });
+  it("shows a usage error as words", () => {
+    const v = accountRowView(machine("a", { accounts: [acct(A, { usage_error: "token_expired", session_pct: null })] }), NOW, new Set());
+    expect(v.error).toBe("Use not read: the sign-in ran out");
+  });
+  it("renders a token-like string as plain text, because the parser keeps only a 12 hex id", () => {
+    const m = machine("a", { accounts: [acct("sk-ant-api03-SECRETSECRET"), acct(A, { plan: "Max" })] });
+    expect(JSON.stringify(m.accounts)).not.toContain("sk-ant");
+  });
+});
+
+describe("bestRoomAdvice", () => {
+  const r = (id: string, room: number | null, over: Record<string, unknown> = {}) =>
+    machine(id, { room_for: room, room_limit: room === null ? "not_reported" : "ram", ...over });
+  it("names the box with the most room", () => {
+    const a = bestRoomAdvice([r("a", 1), r("b", 4), r("c", 2)]);
+    expect(a?.connection_id).toBe("b");
+    expect(a?.text).toBe("Most room: Box b, room for 4 more agents");
+  });
+  it("breaks a tie by label, then connection id", () => {
+    expect(bestRoomAdvice([r("b", 3), r("a", 3)])?.connection_id).toBe("a");
+  });
+  it("never picks null room, an offline box or a box with room 0", () => {
+    expect(bestRoomAdvice([r("a", null), r("b", 2, { offline: true }), r("c", 0)])).toBeNull();
+    expect(bestRoomAdvice([r("a", null), r("b", 1)])?.connection_id).toBe("b");
+  });
+  it("gives no advice when every room is null", () => {
+    expect(bestRoomAdvice([r("a", null), r("b", null)])).toBeNull();
+    expect(bestRoomAdvice([])).toBeNull();
+  });
+  it("uses the singular for room for 1", () => {
+    expect(bestRoomAdvice([r("a", 1)])?.text).toBe("Most room: Box a, room for 1 more agent");
+  });
+});
