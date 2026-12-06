@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-06, the database refuses an empty mail row (DIG-7a, task 5258, §24.4).** Built on branch `devx-5258`, not merged, with no flag. Migration 640 adds the CHECK `email_messages_not_empty_shell` `NOT VALID`, with exemption E for an id of the EWS form. It runs no VALIDATE and changes no row, and DIG-7b (task 5393) validates later. The merge waits for a production read that finds no row outside E (§24.9c). Fence: `tests/unit/test_email_messages_shell_check_r8.py` (R8).
+
 > **Dated 2026-12-06, the doors of the mail history (HIST-3, task 5264, §14.4.5b).** Built on branch `hist3`, after HIST-2 merged as `9862e4d1c9`, not merged. Dark: the UI shows only when the extend route of HIST-2 answers for the mailbox, so `EMAIL_HISTORY_EXTEND` (off) gates it. Two doors open one dialog: the left-rail mailbox menu and "What your AI can read". The sync banner draws the run, Stop and its end. Three DEBT rows of the parity table hold the chat tools of extend and Stop.
 
 > **Dated 2026-12-05, the extend of the mail history (HIST-2, task 5263, §14.4.5b).** Merged 2026-12-06 as `9862e4d1c9`. Dark behind `EMAIL_HISTORY_EXTEND` (off). Migration 637 adds `email_accounts.history_before` and `history_set_at`. `POST /email/accounts/{id}/import/extend` and `.../import/stop` exist, and the scheduler runs the history phase in shares. `import_window.history_sql` is the one history predicate. The automatic rules and Reply Zero use it. The cleanup, auto-archive and sender categories do not yet, so the flag stays off until HIST-2b.
@@ -24739,6 +24741,8 @@ decision.
 ## 24. Mail data integrity guards (DIG, epic 5250, D254, 2026-12-05)
 
 **Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5.
+
+DIG-3 (task 5254) merged as PR 3825: each mail list orders `NULLS LAST`, with migration 635. DIG-3b (task 5268) merged as PR 3881, with migration 639. DIG-4a (task 5378) merged as PR 3893: an Outlook draft with no `receivedDateTime` gets a date. DIG-7a (task 5258) built migration 640 on 2026-12-06: the CHECK `email_messages_not_empty_shell`, `NOT VALID`, fenced by `tests/unit/test_email_messages_shell_check_r8.py` (R8). Its merge waits for the production read of §24.9c.
 
 ### 24.0 The answer, in six rules
 
