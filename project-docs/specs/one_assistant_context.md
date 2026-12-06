@@ -3116,14 +3116,15 @@ must stay green with `test_crm_answer_check.py`,
 **Status: PROPOSED, not built.** `datasets.md` owns the design. This section
 owns what the model sees.
 
-- **Two tools.** `data_fetch` gives a `ds_<32 hex>` handle, the row count, the
-  state, the columns and five preview rows, in about 2 KB. `data_query` gives
-  at most 50 groups, the totals of every matched row and at most 20 rows. The
-  file goes through `make_document` with a dataset source. So no new tool
-  makes a file.
-- **The spill stays.** A `tr_` handle holds one result as text, in-process,
-  for 30 minutes (§7.1). A `ds_` handle holds typed rows in Postgres for 24
-  hours. A spilled JSON list can become a dataset (DATA-5c).
+- **Two tools.** `data_fetch` gives a `dset_<32 hex>` handle, the row count,
+  the state, the columns and a few preview rows. `data_query` gives the groups,
+  the totals of every matched row and a few rows. The file goes through
+  `make_document` with a dataset source. So no new tool makes a file.
+- **The sizes.** The size of each answer, and the life of a set, have one
+  home: the bounds table of `datasets.md` §11.2.
+- **The spill stays.** A `tr_` handle holds one result as text, in-process
+  (§7.1). A `dset_` handle holds typed rows in Postgres. A spilled JSON list
+  can become a dataset (DATA-5c).
 - **The words.** The footer of a spilled list and the "too large" refusal of
   `api_read` name `data_fetch` (DATA-2f).
 - **The caps that stay.** Every cap that protects the context stays: the

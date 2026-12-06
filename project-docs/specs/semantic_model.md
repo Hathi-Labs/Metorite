@@ -499,9 +499,12 @@ free SQL fails with a plausible wrong answer (dbt, 2026-04-07).
 **The dataset store (task 5398).** `datasets.md` §6 adds a store of the one
 grammar: a dataset of rows fetched from a connection. It keeps its own
 compiler and its own value rules, as Option A says. It adds the group bucket
-`age`, with edges in days, beside `day` and `month`. The bucket groups a date
-by its age on the day of the query, in the zone of the org (DATA-2d). Fence:
-`test_studio_query.py` (extended).
+`age`, with edges in days, for the dataset store only (DATA-2d). The shared
+`studio_query.BUCKETS` stays `day` and `month`, and each store passes its own
+bucket list, so the Studio store and the CRM refuse `age`.
+
+`datasets.md` §6.2 holds the edges and the zone rule. Fences: `test_studio_query.py` and
+`test_crm_query_grammar.py` (extended).
 
 ### 5.2 What the chat says
 

@@ -505,13 +505,13 @@ flag `COMPUTE_RUN_ORGS` stops the next call.
 **Status: PROPOSED, not built.** `datasets.md` §8 owns the design. This
 section owns the input rule of `compute_run`.
 
-- `inputs` takes a `ds_<32 hex>` handle beside the `tr_` refs. The host reads
+- `inputs` takes a `dset_<32 hex>` handle beside the `tr_` refs. The host reads
   the dataset as the member, through the read check of `datasets.md` §5.3. It
-  writes the rows as `inputs/ds_<32 hex>.csv`. The input name pattern of the
+  writes the rows as `inputs/dset_<32 hex>.csv`. The input name pattern of the
   broker (`_COMPUTE_INPUT_NAME`) gains that shape.
 - A dataset input gets its own cap. DATA-4a measures it inside the container
   limits (1 CPU, 1 GB and a 64 MB tmpfs) before it sets the number. The
-  proposal is 16 MiB for one dataset input.
+  number has one home: the bounds table of `datasets.md` §11.2.
 - The rules of 6a′ stay. The code has no network, no secret and no door. The
   daily count stays. The box keeps no data at rest.
 - Fence: `tests/unit/test_compute_run.py` (extended).
