@@ -379,8 +379,8 @@ async def test_9_read_again_after_a_reject_brings_the_code_entity_back(ns, monke
     from datetime import UTC, datetime, timedelta
     from types import SimpleNamespace
 
-    from gateway.crm_sync.catalogue import ai_description
     from gateway.connections import profiler, profiler_decide
+    from gateway.crm_sync.catalogue import ai_description
     from gateway.jobs import worker
 
     entity = {"key": "Sales", "purpose": "invoice"}
