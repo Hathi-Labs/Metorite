@@ -11,7 +11,8 @@
 #   push.sh <step> [--print|--check|--apply|--remove|--rotate]
 #   push.sh check
 #
-# Steps: egress_firewall, docker_daemon, build_image, prune, docker_tls, wireguard.
+# Steps: egress_firewall, docker_daemon, build_image, prune, docker_tls, wireguard,
+# prove_compute.
 # SANDBOX_BOX_SSH (default aroh-sandbox-1-iap) names the SSH host. The value
 # "gcloud" runs `gcloud compute ssh dev@aroh-sandbox-1 --tunnel-through-iap`
 # (project metorite-513907, zone asia-south1-a; SANDBOX_BOX_GCLOUD overrides
@@ -28,7 +29,7 @@ step="${1:?usage: push.sh <step> [mode] | push.sh check}"
 mode="${2:---print}"
 
 case "$step" in
-  egress_firewall|docker_daemon|build_image|prune|docker_tls|wireguard|check) ;;
+  egress_firewall|docker_daemon|build_image|prune|prove_compute|docker_tls|wireguard|check) ;;
   *) echo "unknown step '$step'" >&2; exit 64 ;;
 esac
 case "$mode" in

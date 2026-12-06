@@ -18,7 +18,11 @@ What breaks this fence:
 * the WireGuard link (SBX-G10) carries more than its two addresses, puts a
   private key in a config, prints one, takes a private endpoint, or opens the
   gateway port to more than the box's one NAT address, or Docker TLS on the
-  tunnel is not bound to the tunnel interface.
+  tunnel is not bound to the tunnel interface,
+* the compute proof (task 5399) runs the image by a tag, starts a container
+  that is not the broker's compute start, passes a box that fails one of its
+  five items, leaves its container behind, or its client probe changes the
+  production daemon.
 
 Every test runs the scripts in their read-only modes or up to the refusal,
 so no test needs root, Docker or the box.
@@ -76,6 +80,7 @@ GATED = [
     ("egress_firewall.sh", "--remove", "WS43-G1"),
     ("docker_daemon.sh", "--apply", "WS43-G5"),
     ("build_image.sh", "--apply", "WS43-G2"),
+    ("prove_compute.sh", "--apply", "WS43-G2"),
     ("docker_tls.sh", "--apply", "WS43-G1"),
     ("docker_tls.sh", "--rotate", "WS43-G1"),
     ("wireguard.sh", "--keygen", "SBX-G10"),
@@ -953,3 +958,156 @@ def test_gateway_check_takes_allowed_ips_in_any_order(tmp_path: Path) -> None:
 
 def test_push_sends_an_empty_interface() -> None:
     assert "${SANDBOX_DOCKER_CLIENT_IFACE+set}" in _read(BOX / "push.sh")
+
+
+# ── The compute proof (task 5399, rung 6a') ───────────────────────────────────
+
+_ID = "sha256:" + "ab" * 32
+_HOST_KERNEL = "6.8.0-1015-gcp"
+_GOOD_PROBE = {
+    "kernel": "Linux version 4.4.0 #1 SMP Sun Jan 10 15:06:54 PST 2016",
+    "sum_duckdb": "1285576",
+    "sum_pandas": "1285576",
+    "net_metadata": "refused-101",
+    "net_dns": "refused-101",
+    "root_write": "refused-30",
+    "tmp_write": "ok",
+    "root_opts": "ro,relatime",
+    "tmp_fs": "tmpfs",
+    "uid": "4242",
+    "passwd": "none",
+    "cap_eff": "0000000000000000",
+}
+_GOOD_INSPECT = (
+    'runsc none true 1000000000 1073741824 1073741824 64 ["ALL"] ["no-new-privileges"] 4242:4242'
+)
+
+# A stub of docker and uname for prove_compute.sh --check. Each call goes to
+# STUB_LOG, so a test can see that the container was removed.
+_DOCKER_STUB = """#!/bin/bash
+echo "$*" >>"$STUB_LOG"
+case "$1" in
+  run) echo 0123abcd ;;
+  exec) printf '%s\\n' "$STUB_PROBE" ;;
+  diff) [[ -n "${STUB_DIFF:-}" ]] && printf '%s\\n' "$STUB_DIFF"; true ;;
+  inspect) printf '%s\\n' "$STUB_INSPECT" ;;
+  rm) ;;
+  *) exit 9 ;;
+esac
+"""
+
+
+def _prove_env(tmp_path: Path, image_id: str = _ID, inspect: str = _GOOD_INSPECT, diff: str = "",
+               **probe: str) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "docker").write_text(_DOCKER_STUB, encoding="utf-8")
+    (bin_dir / "uname").write_text(f"#!/bin/bash\necho {_HOST_KERNEL}\n", encoding="utf-8")
+    for f in ("docker", "uname"):
+        (bin_dir / f).chmod(0o755)
+    image_env = tmp_path / "image.env"
+    image_env.write_text(f"SANDBOX_IMAGE_TAG=metorite-sandbox:0123456789ab\nSANDBOX_IMAGE={image_id}\n", encoding="utf-8")
+    lines = {**_GOOD_PROBE, **probe}
+    return {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "SANDBOX_BOX_IMAGE_ENV": str(image_env),
+        "STUB_LOG": str(tmp_path / "docker.log"),
+        "STUB_PROBE": "\n".join(f"{k}={v}" for k, v in lines.items()),
+        "STUB_INSPECT": inspect,
+        "STUB_DIFF": diff,
+    }
+
+
+def test_prove_compute_passes_a_whole_box(tmp_path: Path) -> None:
+    res = _sh("prove_compute.sh", "--check", env=_prove_env(tmp_path))
+    assert res.returncode == 0, res.stdout + res.stderr
+    for item in ("(a)", "(b)", "(c)", "(d)", "(e)"):
+        assert f"PASS {item}" in res.stdout, item
+    assert f"PASS compute proof on {_ID}" in res.stdout
+    log = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert f" {_ID} sleep infinity" in log, "the run must name the image by its id"
+    assert "rm -f metorite-prove-compute-" in log
+
+
+@pytest.mark.parametrize(
+    ("item", "over"),
+    [
+        ("(a)", {"kernel": f"Linux version {_HOST_KERNEL} (buildd@lcy02) #20-Ubuntu SMP"}),
+        ("(b)", {"sum_duckdb": "1285575"}),
+        ("(b)", {"sum_duckdb": "ModuleNotFoundError"}),
+        ("(c)", {"net_metadata": "open"}),
+        ("(c)", {"net_dns": "open"}),
+        ("(d)", {"root_write": "refused-13", "root_opts": "rw,relatime"}),
+        ("(d)", {"root_write": "open"}),
+        ("(d)", {"tmp_fs": "overlay"}),
+        ("(d)", {"diff": "A /compute-proof"}),
+        ("(e)", {"inspect": _GOOD_INSPECT.replace(" 64 ", " 256 ")}),
+        ("(e)", {"inspect": _GOOD_INSPECT.replace("runsc", "runc")}),
+        ("(e)", {"passwd": "listed"}),
+        ("(e)", {"cap_eff": "00000000a80425fb"}),
+    ],
+    ids=["runc-kernel", "wrong-sum", "no-duckdb", "metadata-open", "dns-open", "root-rw-eacces",
+         "root-write-open", "tmp-not-tmpfs", "diff-path", "pids-256", "runtime-runc", "passwd-listed", "caps-left"],
+)
+def test_prove_compute_fails_a_wrong_box(tmp_path: Path, item: str, over: dict[str, str]) -> None:
+    res = _sh("prove_compute.sh", "--check", env=_prove_env(tmp_path, **over))
+    assert res.returncode != 0
+    assert f"FAIL {item}" in res.stderr
+    assert "PASS compute proof" not in res.stdout
+    assert "rm -f metorite-prove-compute-" in (tmp_path / "docker.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("image_id", ["metorite-sandbox:0123456789ab", "sha256:abc", "", "sha256:" + "AB" * 32])
+def test_prove_compute_refuses_an_image_that_is_not_an_id(tmp_path: Path, image_id: str) -> None:
+    res = _sh("prove_compute.sh", "--check", env=_prove_env(tmp_path, image_id=image_id))
+    assert res.returncode == 4
+    assert not (tmp_path / "docker.log").exists(), "no container may start"
+
+
+def test_prove_compute_print_matches_the_broker(tmp_path: Path) -> None:
+    broker = _read(REPO / "apps" / "services" / "orchestrator" / "orchestrator" / "sandbox_broker.py")
+    assert 'COMPUTE_CPUS = "1"' in broker and 'COMPUTE_MEMORY = "1g"' in broker
+    assert "COMPUTE_PIDS = 64" in broker
+    assert 'COMPUTE_WORKSPACE_TMPFS = "/workspace:rw,nosuid,size=64m"' in broker
+    res = _sh("prove_compute.sh", "--print", env=_prove_env(tmp_path))
+    assert res.returncode == 0, res.stderr
+    run = res.stdout.splitlines()[0]
+    for flag in ("--runtime=runsc", "--network none", "--read-only", "--cap-drop ALL",
+                 "--security-opt no-new-privileges", "--init", "--cpus 1", "--memory 1g",
+                 "--memory-swap 1g", "--pids-limit 64", "--tmpfs /workspace:rw,nosuid,size=64m,",
+                 "--user 4242:4242", "--rm"):
+        assert flag in run, flag
+    assert f" {_ID} sleep infinity" in run
+    assert "metorite-sandbox:" not in run, "never by the tag"
+    assert "metorite.sandbox" not in run, "a broker label would let the broker sweep take it"
+
+
+def test_prove_compute_client_prints_only_read_only_probes() -> None:
+    res = _sh("prove_compute.sh", "--client")
+    assert res.returncode == 0, res.stderr
+    cmds = [line for line in res.stdout.splitlines() if line.startswith("docker ")]
+    assert len(cmds) == 2
+    assert all("--tlsverify" in c and "-H tcp://10.40.32.2:2376" in c for c in cmds)
+    assert cmds[0].endswith(" version") and " info " in cmds[1] and "runsc" in res.stdout
+    for word in (" run ", " exec ", " rm ", " pull ", "BEGIN"):
+        assert word not in res.stdout
+
+
+def test_push_knows_the_prove_compute_step() -> None:
+    assert "|prove_compute|" in _read(BOX / "push.sh")
+
+
+@pytest.mark.parametrize("has_image", [True, False], ids=["image", "no-image"])
+def test_check_runs_the_compute_proof_only_with_an_image(tmp_path: Path, has_image: bool) -> None:
+    text = _read(BOX / "check.sh")
+    start = text.index('if [[ -f "$SANDBOX_BOX_ETC/image.env" ]]')
+    block = text[start : text.index("fi\n", start) + 3]
+    if has_image:
+        (tmp_path / "image.env").write_text("SANDBOX_IMAGE=x\n", encoding="utf-8")
+    script = f'here=/box; SANDBOX_BOX_ETC="{tmp_path}"; run() {{ echo "RUN $*"; }}\n{block}'
+    res = _run(["bash", "-c", script])
+    assert res.returncode == 0, res.stderr
+    if has_image:
+        assert res.stdout.strip() == "RUN bash /box/prove_compute.sh --check"
+    else:
+        assert res.stdout.startswith("SKIP compute proof")

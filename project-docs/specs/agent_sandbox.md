@@ -3,7 +3,9 @@
 <!-- ste-tier: strict -->
 
 - **Status:** ACTIVE, 2026-10-27. The box side of `aroh-sandbox-1` is scripted
-  in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). **D130** answers every owner call of §14,
+  in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). Task 5399
+  (2026-12-06, branch `sbx-prod6a`) adds `prove_compute.sh`, the box proof of
+  a `compute` run (§4.6). It is not run on the box yet. **D130** answers every owner call of §14,
   and takes each recommendation. **D187** amends the spec on 2026-11-07
   (§0a): a user tool is an AI Studio package. **D224** sets the order of
   work on 2026-11-15 (§0b): chains of existing actions first, code last.
@@ -1056,6 +1058,26 @@ in place of the Hostinger KVM 2 of task 3786. `aroh-sandbox-1` is built in
 decision 5 and D130.7 for the sandbox box only.
 
 `docs/gcp_aroh.md` §4a holds its settings. SBX-G9 is done. SBX-G10, SBX-G11 and WS43-G1 are still open.
+
+**The route from production is the narrowest path (SBX-G10, owner answer
+`bc0016e4`, 2026-12-04).** The broker on the Hostinger gateway reaches
+dockerd on the box through WireGuard, then through TLS on
+`10.40.32.2:2376`. The box allows 2376 from one tunnel address only.
+
+- WireGuard: two static keys and one UDP port open to one address, with no
+  third party in the path.
+- Not Tailscale: it puts a control plane of a third party in the production
+  path, and the box has no `dev` tag on purpose.
+- Not IAP: production then needs a Google credential and a long-running
+  tunnel process, and IAP is the path for operator SSH.
+
+**The proof of a compute run (task 5399).** `scripts/sandbox_box/prove_compute.sh`
+runs one `compute` container on the box, by the image id, with the flags of
+the broker. It proves gVisor, the pandas and duckdb sum, no network, the
+read-only root and the compute limits, with one PASS line each.
+`docs/gcp_aroh.md` §4a holds the five lines and the order of rung 6a′. The
+scripts of SBX-G10 and the proof are built (tasks 5057 and 5399). This spec
+records no run on the box or on production (read 2026-12-06).
 
 ---
 
