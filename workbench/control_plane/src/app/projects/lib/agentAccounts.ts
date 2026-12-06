@@ -63,7 +63,8 @@ export interface AccountFigure {
   label: string;
   /** `null`: the box did not report it. The page draws "Not reported", never zero. */
   pct: number | null;
-  reset: string;
+  /** `null` when the bar already says "Not reported" and no reset time is known: the line is not drawn. */
+  reset: string | null;
 }
 
 export interface AccountRowView {
@@ -78,7 +79,8 @@ export interface AccountRowView {
 
 function figure(label: string, pct: number | null, iso: string | null, nowMs: number, timeZone?: string): AccountFigure {
   const at = resetClock(iso, nowMs, timeZone);
-  return { label, pct, reset: at === null ? MACHINE_NOT_REPORTED : `Resets ${at}` };
+  const reset = at !== null ? `Resets ${at}` : pct === null ? null : MACHINE_NOT_REPORTED;
+  return { label, pct, reset };
 }
 
 /** The account part of one row. *shared* is `doubleUseIds` of the whole list. */

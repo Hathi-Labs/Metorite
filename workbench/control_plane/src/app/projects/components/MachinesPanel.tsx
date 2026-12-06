@@ -184,7 +184,7 @@ function AccountBlock({
           {[view.session, view.weekly].map((f) => (
             <span key={f.label} className="flex min-w-0 flex-col gap-0.5">
               <MachineBar label={f.label} pct={f.pct} muted={muted} />
-              <span className="pl-[4.5rem]">{f.reset}</span>
+              {f.reset === null ? null : <span className="pl-[4.5rem]">{f.reset}</span>}
             </span>
           ))}
         </>

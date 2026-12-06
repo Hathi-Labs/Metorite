@@ -114,7 +114,7 @@ describe("accountRowView", () => {
       NOW,
       new Set(),
     );
-    expect(v.session).toEqual({ label: "5-hour", pct: null, reset: "Not reported" });
+    expect(v.session).toEqual({ label: "5-hour", pct: null, reset: null });
     expect(v.weekly?.pct).toBeNull();
   });
   it("names an empty list and a list with no live account", () => {
