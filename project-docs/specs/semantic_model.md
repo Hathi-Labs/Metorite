@@ -878,7 +878,7 @@ with a clear message when `shape_only` finds a problem.
 |---|---|---|
 | `save_draft(db, connection_id, body, shape_hash, untrusted_origin)` | SEM-13 (the profiler) and SEM-16 (an admin's edit) | Checks the flag and the connection, locks the connection row, sets `version` to the highest version plus 1, and inserts a row in state `draft` |
 | `accept_part(db, connection_id, version, section, key, change, *, expected)` | SEM-16 (the panel) | Changes one part of a draft, runs `shape_only` on the new body, and writes the row again. It refuses a row that is not a draft. With `expected`, it refuses with `stale` when the locked part holds other items (SEM-16a) |
-| `approve(db, connection_id, version, role)` | SEM-16 (the panel, behind `integrations:manage`, D-SEM-4) | In one transaction, archives the approved row and approves the draft |
+| `approve(db, connection_id, version, role)` | SEM-16 (the panel, behind `integrations:manage`, D-SEM-4) | In one transaction, archives the approved row and approves the draft. SEM-16a: under the lock, a draft that is not the highest version refuses with `stale` |
 | `read_approved(db, connection_id)` | SEM-15 (the `org_facts` provider) | Returns the approved version, or `None`. It never returns a draft or an archived row (D-SEM-11) |
 | `read_shape(db, connection_id, shape_hash)` | SEM-13e-1 (the profiler only) | Returns the version, the state and `made_by` of the highest version with that hash, in any state, or `None`. Never a body. Fence: `test_semantic_shape_only.py` |
 | `read_model_row(db, connection_id, version=None)` | SEM-13e-2 (the profiler), and the panel routes of SEM-16a behind `integrations:manage` | Returns the version, the state, `made_by`, `shape_hash` and body of that version, or of the highest version when `version` is `None`, or `None`. It takes no lock. Fence: `test_semantic_shape_only.py` |
@@ -2104,7 +2104,8 @@ run.
 
 A run from "Read it again" can meet the same shape. It saves a draft only
 under the rule of `again` (§10.10). The run must ask and get a new `ai` item.
-A copied item is not new (§10.10 D3).
+A copied item is not new (§10.10 D3). SEM-16a adds one more case: the run
+restores a `code` item that the row of the same hash lacks (§10.13).
 That draft takes its figures from this run, under the floor and the size
 steps above.
 
@@ -3052,7 +3053,8 @@ item, and the panel of SEM-16 shows it:
    owns. SEM-19 adds no waiting kind.
 2. The panel shows two lists: "Links the sample shows" (`confirmed`) and
    "Questions" (`question`). Each row names the two entities and the two
-   fields. Its text comes from `checked` and `matched`, never from a value.
+   fields, and never a value. SEM-16a hides `checked` and `matched`
+   (§10.13 default 2). Row SEM-16c shows them.
 3. "Yes, they link" calls `accept_part` on the `admin` section. It adds an
    `admin` join with `kind`, `module`, `field`, `target` and `target_field`.
    The `admin` item wins over the `code` item (§10.4).
@@ -3060,7 +3062,7 @@ item, and the panel of SEM-16 shows it:
 5. A `question` that the admin leaves is part of the approved body, but
    `model_joins` never gives it. So it is not a part of the model.
 
-This binds SEM-16. It is advisory until SEM-16 writes its Vitest case.
+This binds SEM-16. Fence: `McpModelSection.test.tsx` (SEM-16a).
 
 **How SEM-21 certifies or keeps a join.** Today a new draft holds `admin: {}`,
 and the run never copies an `admin` item (§10.10 D7). So SEM-21 owns these
@@ -3149,7 +3151,7 @@ never from the body. A name that the org does not hold gets 404.
 |---|---|
 | `GET /integrations/mcp/{name}/model` | The highest draft and the approved version, read with `read_model_row` and `read_approved`. With the flag off, it answers `state: off` and reads no row |
 | `POST /integrations/mcp/{name}/model/{version}/part` | The body is `section`, `key`, `item_id` and `verdict` (`accept` or `reject`), and no other key. The server builds the change from the stored draft and calls `accept_part` |
-| `POST /integrations/mcp/{name}/model/{version}/approve` | Calls `approve` with the role of the session |
+| `POST /integrations/mcp/{name}/model/{version}/approve` | Calls `approve` with the role of the session. Only the highest draft approves. A lower version gets 409 `stale` and writes nothing |
 | `POST /integrations/mcp/{name}/model/read-again` | Queues one job through `profile_trigger.request_profile`, with the key `profile:<id>:admin` |
 
 **The id of an item.** The route gives each item an id: the first 16 hex
@@ -3184,9 +3186,12 @@ the key), `off` (the worker or the flag is off) or `failed`.
 **The panel.** `McpModelSection.tsx` sits under the chat part of the sheet.
 It draws nothing with the flag off, and nothing for a member without
 `integrations:manage`. It shows each part of the draft with its change,
-Accept and Reject on each new item, Approve, and "Read it again". It shows
-the two lists of §10.12: "Links the sample shows" and "Questions". The one
-"Needs you" item of §4.2 and the certify of SEM-21 are not in this slice.
+Approve, and "Read it again". It shows the two lists of §10.12: "Links the
+sample shows" and "Questions". The one "Needs you" item of §4.2 and the
+certify of SEM-21 are not in this slice.
+
+Accept shows on a new item, and Reject shows on each item. Both sit at the
+end of the row, and wrap under the words only on a narrow width.
 
 **The defaults (taken 2026-12-06, the owner may change each at the
 preview).**
@@ -3198,6 +3203,23 @@ preview).**
    version, each item shows as new.
 4. An approved model of untrusted origin shows a warning line in the panel.
    No flag changes.
+
+**The fixes of the review (2026-12-06).**
+
+1. **"Read it again" undoes a reject.** A reject keeps the shape hash, so a
+   run ended `same` and wrote no row. Now the admin's press (`again`) reads
+   the body of the row of the same hash. The source can show a `code` item
+   that the row lacks. Then the run saves a new draft that holds it
+   (`profiler._base_of`). A row made by `admin` still asks no new
+   question (§10.10 D7). A weekly run or an approve run restores nothing.
+2. **Approve asks first, and takes only the highest draft.** The panel opens
+   `ConfirmDialog`. Its words name the count of new items and of removed
+   items. They say that the approved version moves to the archive. Under its
+   lock, `semantic_model.approve` refuses a lower draft with `stale`.
+3. **The origin of the draft.** The read gives `untrusted_origin` for the
+   draft too. The panel shows a warning line before Approve. The confirm
+   words say that the chat does not read that version. After the approve,
+   the message says only "Approved.".
 
 **Done when:** the commands of §14 for SEM-16a pass.
 
