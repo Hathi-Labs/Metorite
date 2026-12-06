@@ -29,10 +29,13 @@ is not a pass.
    nothing is written.
 5. A check writes nothing.
 6. With the flag off for the org, each of the four routes answers 404.
+7. Fix round 1: a check and a push agree on the code right, and a stored
+   file that a newer rule refuses does not block a save of ``app.json``.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
@@ -45,6 +48,7 @@ from acb_common.studio_folder import split_folder
 from fastapi import HTTPException
 from gateway.routes.studio import packages
 from gateway.routes.studio.actions import NOT_FOUND
+from gateway.studio import packages_store as store
 from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -300,3 +304,80 @@ def test_r8_a_flag_off_org_gets_404(world, monkeypatch, folder_orgs, studio_orgs
         assert _is_http(found, 404) and found.detail == NOT_FOUND
     assert _stored(world, pid) == (None, None)
     assert _apps_of(world, ana.email) == apps
+
+
+# ── 7. The review fixes (STU-ONE-5 fix round 1) ────────────────────────────
+
+
+def test_r8_a_check_and_a_push_agree_on_the_code_right(world) -> None:  # noqa: F811
+    """Review P2b. A member without the code right checks a folder with
+    ``AGENTS.md`` (the ONE-6 kit holds one). The check answers ``ok: false``
+    with a ``code_off`` problem, and the push answers 403 ``code_off``. Both
+    write nothing. Mutation: drop ``_code_problems`` from a check route and
+    this test fails."""
+    out = _user("out", world.a)
+    mid = _new_id()
+
+    async def go() -> Any:
+        pid = await _create(out)
+        base = (await _get_tree(out, pid))["tree_sha"]
+        before = _revisions(world, pid)
+        files = {"AGENTS.md": "# Rules\n"}
+        checked = await _check(out, pid, files)
+        pushed = await _put_tree(out, pid, base, files)
+        apps = _apps_of(world, out.email)
+        whole = await _check_folder(out, {**_app(mid), "AGENTS.md": "# Rules\n"})
+        made = await _make(out, "Kit", {**_app(mid), "AGENTS.md": "# Rules\n"})
+        bare = await _check_folder(out, _app(_new_id()))
+        return pid, before, checked, pushed, apps, whole, made, bare
+
+    pid, before, checked, pushed, apps, whole, made, bare = _run(world, go)
+    for found in (checked, whole, bare):
+        assert not isinstance(found, HTTPException), found.detail
+    for found in (checked, whole):
+        assert found["ok"] is False
+        assert found["problems"][0]["code"] == "code_off"
+        assert found["problems"][0]["file"] == "AGENTS.md"
+    assert _is_http(pushed, 403) and pushed.detail["code"] == "code_off"
+    assert _is_http(made, 403) and made.detail["code"] == "code_off"
+    # A folder with no file needs no code right, as the create.
+    assert bare["ok"] is True
+    assert _revisions(world, pid) == before
+    assert _stored(world, pid) == (None, None)
+    assert _apps_of(world, out.email) == apps
+
+
+def test_r8_a_stored_file_that_a_newer_rule_refuses_does_not_block_a_manifest_save(
+        world) -> None:  # noqa: F811
+    """Review note 5. ``check_draft_files`` runs only when a save changes the
+    file map, as in ``store.save_draft_tree``. A draft whose stored files a
+    newer rule refuses still saves ``app.json``, and a check of the same
+    change is ``ok``. A save that changes a file still runs the rule.
+    Mutation: drop *stored* from the ``_join_checked`` call of ``PUT /tree``
+    and this test fails."""
+    ana = _user("ana", world.a)
+    old = {"AGENTS.md": "# Rules\n", "notes/a.md": "kept\n"}
+    encoded, sha = store.check_files(old)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        with world.p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE apps SET draft_files = CAST(:f AS jsonb), draft_files_sha256 = :s "
+                "WHERE id = CAST(:p AS uuid)"), {"f": encoded, "s": sha, "p": pid})
+        read = await _get_tree(ana, pid)
+        app = json.loads(_folder(read)["app.json"])
+        app["name"] = "Visits renamed"
+        change = {"app.json": json.dumps(app)}
+        checked = await _check(ana, pid, change)
+        named = await _put_tree(ana, pid, read["tree_sha"], change)
+        filed = await _put_tree(ana, pid, named["tree_sha"], {"AGENTS.md": "two\n"}) \
+            if not isinstance(named, HTTPException) else None
+        return pid, checked, named, filed
+
+    pid, checked, named, filed = _run(world, go)
+    assert not isinstance(named, HTTPException), named.detail
+    assert checked["ok"] is True, checked
+    assert _manifest_of(world, pid)["name"] == "Visits renamed"
+    assert _is_http(filed, 422)
+    assert _stored(world, pid)[0] == old

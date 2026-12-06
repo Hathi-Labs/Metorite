@@ -173,9 +173,15 @@ export function scopeRows(scopes: readonly string[]): ScopeRow[] {
   });
 }
 
-/** The scopes a new screen starts with: every requested scope. */
+/**
+ * The scopes that start OFF on a new screen, even when the agent asked for
+ * them. STU-ONE-5: the member turns on "Build your Studio apps" by hand.
+ */
+export const OPT_IN_SCOPES: readonly string[] = ["studio:write"];
+
+/** The scopes a new screen starts with: every requested scope but the opt-in ones. */
 export function initialChoice(view: CheckView): Set<string> {
-  return new Set(view.scopes.filter((s) => s !== OFFLINE_ACCESS));
+  return new Set(view.scopes.filter((s) => s !== OFFLINE_ACCESS && !OPT_IN_SCOPES.includes(s)));
 }
 
 /**

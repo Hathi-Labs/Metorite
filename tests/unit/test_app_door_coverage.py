@@ -427,11 +427,17 @@ def test_the_scope_of_a_dark_app_is_not_advertised(monkeypatch):
 
     settings = get_settings()
     monkeypatch.setattr(settings, "agent_door_apps", "")
+    monkeypatch.setattr(settings, "studio_folder_orgs", "")
+    lit = tuple(s for s in agent_oauth.FIXED_RESOURCE_SCOPES if s != agent_oauth.STUDIO_WRITE)
     assert agent_oauth.door_apps() == frozenset()
-    assert agent_oauth.advertised_resource_scopes() == agent_oauth.FIXED_RESOURCE_SCOPES
+    assert agent_oauth.advertised_resource_scopes() == lit
     assert agent_oauth.advertised_scopes()[-1] == "offline_access"
     monkeypatch.setattr(settings, "agent_door_apps", " Knowledge , crm,nothing ")
     assert agent_oauth.door_apps() == frozenset({"knowledge"})
+    assert agent_oauth.advertised_resource_scopes() == (
+        *lit, "knowledge:read", "knowledge:write")
+    # STU-ONE-5: studio:write ships dark behind STUDIO_FOLDER_ORGS.
+    monkeypatch.setattr(settings, "studio_folder_orgs", "*")
     assert agent_oauth.advertised_resource_scopes() == (
         *agent_oauth.FIXED_RESOURCE_SCOPES, "knowledge:read", "knowledge:write")
 

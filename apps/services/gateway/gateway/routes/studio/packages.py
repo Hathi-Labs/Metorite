@@ -495,6 +495,7 @@ from acb_common.studio_consent import consent, consent_hash, widens
 from acb_common.studio_folder import (
     FolderRefused,
     file_sha,
+    folder_path,
     join_folder,
     other_paths,
     place_errors,
@@ -1432,7 +1433,7 @@ MAX_FOLDER_NAME_CHARS = 120
 
 
 def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
-                  name: str | None = None
+                  name: str | None = None, stored: Mapping[str, str] | None = None
                   ) -> tuple[dict[str, Any] | None, dict[str, str], list[dict[str, Any]]]:
     """The ONE join and the checks of the four folder routes (ONE-3, STU-ONE-5,
     ``ai_studio.md`` §6.5 rule 1). ``PUT /tree``, ``POST /tree/check``,
@@ -1442,8 +1443,11 @@ def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
     actions of ``PUT /draft`` (STU-BETA-2) into *record*, and then the
     checks of the store that need no database: ``check_manifest`` with the
     held targets of the manifest, and ``check_draft_files`` for a file map
-    that is not empty. *name* (the create from a folder) replaces the name
-    of ``app.json`` before the validator.
+    that is not empty. *stored* is the stored file map of a draft: when the
+    folder leaves it as it is, ``check_draft_files`` does not run, as in
+    ``store.save_draft_tree``. So a stored file that a newer rule refuses
+    does not block a save of the manifest. *name* (the create from a
+    folder) replaces the name of ``app.json`` before the validator.
 
     Answers ``(manifest, files, problems)``. Each problem is ``{file, line,
     path, message}``, and the manifest is None when a problem exists. A path
@@ -1464,7 +1468,7 @@ def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
         return None, files, problems
     try:
         store.check_manifest(manifest, held=held_targets(manifest))
-        if files:
+        if files and (stored is None or dict(files) != dict(stored)):
             store.check_draft_files(files)
     except store.PackageStoreError as exc:
         return None, files, place_errors(folder, exc.errors, manifest)
@@ -1526,6 +1530,19 @@ def _whole_folder(payload: dict[str, Any], *, named: bool) -> tuple[str | None, 
     return name.strip(), files
 
 
+def _code_problems(refused: str | None, files: Mapping[str, str],
+                   stored: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The code-right gate of a save, as a problem of a check route (STU-ONE-5
+    review P2b). A push answers 403 for it. A check asks the same gate
+    (``store.tree_code_refusal``), so a check and a push agree. The problem
+    names the first file that the save changes, and carries the code."""
+    if refused is None:
+        return []
+    changed = sorted(p for p in {*files, *stored} if files.get(p) != stored.get(p))
+    return [{"file": folder_path(changed[0]), "line": None, "path": "$",
+             "message": ERROR_CODES[refused], "code": refused}]
+
+
 def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
                record: Mapping[str, Any]) -> dict[str, Any]:
     """The answer of a check route: ``ok``, ``problems``, ``other_paths`` and
@@ -1570,7 +1587,7 @@ async def save_draft_tree(
             if base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
             folder = _changed_folder(current, changes)
-            manifest, files, problems = _join_checked(folder, record)
+            manifest, files, problems = _join_checked(folder, record, stored=current.files)
             if problems or manifest is None:
                 raise _folder_refused(problems)
             with _placed_save(folder, manifest):
@@ -1612,6 +1629,7 @@ async def check_draft_tree(
     pid = _package_id(package_id)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
     record = _record()
+    held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
             current = await store.get_draft_tree(db, user.email, pid)
@@ -1621,7 +1639,11 @@ async def check_draft_tree(
             if base is not None and base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
             folder = _changed_folder(current, changes)
-            _manifest, _files, problems = _join_checked(folder, record)
+            _manifest, files, problems = _join_checked(folder, record, stored=current.files)
+            if not problems:
+                refused = await store.tree_code_refusal(
+                    db, user.email, files, current.files, studio_held=held)
+                problems = _code_problems(refused, files, current.files)
     return _check_out(folder, problems, record)
 
 
@@ -1633,8 +1655,9 @@ async def check_folder(
     """Check a whole folder that is no draft yet, and write nothing
     (STU-ONE-5, §6.5 rule 1). The body is ``{"files": {path: text}}``, with
     ``app.json``. The join and the checks are those of ``PUT /tree``
-    (:func:`_join_checked`). Answers as ``POST /tree/check``. It opens no
-    session."""
+    (:func:`_join_checked`), and the code-right gate of the create runs as a
+    problem (:func:`_code_problems`). Answers as ``POST /tree/check``. It
+    opens a session only for a folder with files."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
@@ -1642,7 +1665,15 @@ async def check_folder(
     record = _record()
     _, folder = _whole_folder(_parse_json(raw), named=False)
     with _store_errors():
-        _manifest, _files, problems = _join_checked(folder, record)
+        _manifest, files, problems = _join_checked(folder, record)
+    if not problems and files:
+        # The code-right gate of the create from a folder. It opens a session
+        # only for a folder with files.
+        held = await _studio_held(user)
+        async with _tenant_session() as db:
+            refused = await store.tree_code_refusal(
+                db, user.email, files, {}, studio_held=held)
+        problems = _code_problems(refused, files, {})
     return _check_out(folder, problems, record)
 
 

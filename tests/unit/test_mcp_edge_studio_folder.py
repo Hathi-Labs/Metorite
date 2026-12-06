@@ -181,11 +181,11 @@ async def test_a_connection_without_studio_write_sees_no_studio_tool(edge, monke
 def test_the_scope_stands_alone():
     """Rule 11. ``studio:write`` is a resource scope beside ``projects:write``.
     ``projects:write`` does not give it, and it gives no read scope. The
-    read-only door drops it. The consent page and the metadata name it."""
+    read-only door drops it. The consent page names it, and the metadata
+    names it only while ``STUDIO_FOLDER_ORGS`` is not empty."""
     assert agent_oauth.STUDIO_WRITE == "studio:write"
     fixed = agent_oauth.FIXED_RESOURCE_SCOPES
     assert fixed.index("studio:write") == fixed.index("projects:write") + 1
-    assert "studio:write" in agent_oauth.advertised_resource_scopes()
     assert agent_oauth.parse_scope("studio:write") == ("studio:write",)
     assert not agent_oauth.scope_holds(("projects:write",), "studio:write")
     assert agent_oauth.covered_scopes(["studio:write"]) == {"studio:write"}
@@ -324,16 +324,65 @@ async def test_a_check_writes_nothing(edge):
 
 
 def test_the_check_routes_write_nothing():
-    """Rule 1, the gateway half. The two check routes call no store write,
-    and ``check_folder`` opens no session."""
+    """Rule 1, the gateway half. The two check routes and their code-right
+    read call no store write. ``check_folder`` opens a session only to read
+    the code right (review P2b)."""
     from gateway.routes.studio import packages
+    from gateway.studio import packages_store
 
     writes = ("save_draft_tree", "create_package", "update_manifest", "save_draft_files",
               "publish_version", "_create_checked")
-    for fn in (packages.check_draft_tree, packages.check_folder):
+    for fn in (packages.check_draft_tree, packages.check_folder, packages._code_problems,
+               packages_store.tree_code_refusal):
         src = inspect.getsource(fn)
-        assert not any(name in src for name in writes), fn.__name__
-    assert "_tenant_session" not in inspect.getsource(packages.check_folder)
+        assert not any(f"{name}(" in src for name in writes), fn.__name__
+    folder_src = inspect.getsource(packages.check_folder)
+    assert folder_src.count("_tenant_session()") == 1
+    assert "if not problems and files:" in folder_src
+
+
+# ── The review fixes (STU-ONE-5 fix round 1) ───────────────────────────────
+
+
+def test_studio_write_is_advertised_only_while_the_folder_flag_names_an_org(monkeypatch):
+    """Review P2a. A scope that ships dark is never advertised and never in
+    the default grant (MCP-P1a). Mutation: drop the flag test in
+    ``advertised_resource_scopes`` and this test fails."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "studio_folder_orgs", "")
+    assert "studio:write" not in agent_oauth.advertised_resource_scopes()
+    assert "studio:write" not in agent_oauth.default_resource_scopes()
+    monkeypatch.setattr(settings, "studio_folder_orgs", "*")
+    assert "studio:write" in agent_oauth.advertised_resource_scopes()
+    assert "studio:write" not in agent_oauth.default_resource_scopes()
+    assert frozenset({"studio:write"}) == agent_oauth.OPT_IN_SCOPES
+
+
+def test_the_consent_page_starts_studio_write_off():
+    """Review P2a. The member turns the Studio scope on by hand."""
+    from pathlib import Path
+
+    consent = (Path(__file__).resolve().parents[2]
+               / "workbench/control_plane/src/app/connect/authorize/consent.ts"
+               ).read_text(encoding="utf-8")
+    assert 'export const OPT_IN_SCOPES: readonly string[] = ["studio:write"];' in consent
+    assert "!OPT_IN_SCOPES.includes(s)" in consent
+
+
+@pytest.mark.parametrize("scopes,listed", [
+    (("studio:write",), False),
+    (("projects:write",), False),
+    (("projects:read", "studio:write", "projects:write"), False),
+    (("knowledge:write",), True),
+])
+def test_only_an_app_write_scope_lists_app_write(scopes, listed, monkeypatch):
+    """Review P3. ``covered_by("studio:write")`` is ``studio:read``, so the old
+    test of any write scope listed ``app_write`` for studio:write alone.
+    Mutation: test ``covered_by`` of any scope again and this test fails."""
+    monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", True)
+    monkeypatch.setattr(get_settings(), "agent_door_apps", "knowledge")
+    org = "11111111-2222-4333-8444-555555555555"
+    assert tools._covered(tools.APP_WRITE, frozenset(scopes), org) is listed
 
 
 async def test_a_stale_base_writes_nothing(edge):

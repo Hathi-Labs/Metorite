@@ -16043,8 +16043,14 @@ def _covered(tool: Tool, scopes: frozenset[str], organization_id: object = None)
     ``/mcp/readonly``, lists no write tool. Fence:
     ``tests/unit/test_mcp_edge_readonly.py``.
 
-    SW-77a: *scopes* that hold ``box:runner`` cover the box tools only."""
-    if tool.app_scope == "write" and not any(agent_oauth.covered_by(s) for s in scopes):
+    SW-77a: *scopes* that hold ``box:runner`` cover the box tools only.
+
+    STU-ONE-5 review P3: the write scope must be an app write scope
+    (``<app>:write`` of :data:`agent_oauth.APP_SCOPES`). So ``studio:write``
+    or ``projects:write`` alone lists no ``app_write``, whose call needs an
+    app scope at check 8. Fence: ``tests/unit/test_mcp_edge_studio_folder.py``."""
+    if tool.app_scope == "write" and not any(
+            s in agent_oauth.APP_SCOPES and agent_oauth.covered_by(s) for s in scopes):
         return False
     if agent_oauth.box_scopes_in(scopes) and not tool.box:
         # SW-77a: a runner token covers the box tools and nothing else, not

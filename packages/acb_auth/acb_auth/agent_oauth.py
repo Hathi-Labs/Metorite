@@ -563,15 +563,31 @@ def advertised_resource_scopes() -> tuple[str, ...]:
     """The resource scopes that the metadata documents name, and that an
     authorize request with no ``scope`` asks for (MCP-P1a).
 
-    The three fixed scopes, then the scopes of each app that the door flag
-    names. So the scope of an app that ships dark never shows on the
+    The fixed scopes, then the scopes of each app that the door flag
+    names. ``studio:write`` shows only while ``STUDIO_FOLDER_ORGS`` is not
+    empty (STU-ONE-5). So the scope of an app that ships dark never shows on the
     consent page or in ``scopes_supported``. :data:`SUPPORTED_SCOPES` still
     holds every app scope, so a token of a client that asked for one by name
     keeps it.
     """
     served = door_apps()
-    return (*FIXED_RESOURCE_SCOPES,
+    fixed = tuple(s for s in FIXED_RESOURCE_SCOPES
+                  if s != STUDIO_WRITE or studio_folder_on())
+    return (*fixed,
             *(s for a in app_manifests.APPS if a.id in served for s in a.scopes))
+
+
+#: STU-ONE-5 review P2a. The scopes that a client gets only when it asks for
+#: them by name. An authorize request with no ``scope`` never asks for one,
+#: so a first-party client that sends no scope keeps its silent continue.
+#: Fence: ``tests/unit/test_mcp_edge_studio_folder.py``.
+OPT_IN_SCOPES: frozenset[str] = frozenset({STUDIO_WRITE})
+
+
+def default_resource_scopes() -> tuple[str, ...]:
+    """The scopes of an authorize request with no ``scope``:
+    :func:`advertised_resource_scopes` without :data:`OPT_IN_SCOPES`."""
+    return tuple(s for s in advertised_resource_scopes() if s not in OPT_IN_SCOPES)
 
 
 def advertised_scopes() -> tuple[str, ...]:
@@ -882,6 +898,12 @@ def _studio_listed(raw: object, organization_id: object) -> bool:
         return False
     listed = {p.strip().lower() for p in str(raw or "").split(",") if p.strip()}
     return ALL_ORGS in listed or org in listed
+
+
+def studio_folder_on() -> bool:
+    """True when ``STUDIO_FOLDER_ORGS`` names any organization. The metadata
+    names ``studio:write`` only then (:func:`advertised_resource_scopes`)."""
+    return bool(str(get_settings().studio_folder_orgs or "").strip(" ,"))
 
 
 def studio_folder_allowed(organization_id: object) -> bool:
@@ -2420,6 +2442,7 @@ __all__ = [
     "MCP_WRITE_ROUTES",
     "NAME_KIND_APPS",
     "OFFLINE_ACCESS",
+    "OPT_IN_SCOPES",
     "PROJECTS_READ",
     "PROJECTS_WRITE",
     "PROJECT_UPDATES_OFF",
@@ -2472,6 +2495,7 @@ __all__ = [
     "client_slug",
     "covered_by",
     "covered_scopes",
+    "default_resource_scopes",
     "door_apps",
     "door_available",
     "door_route",
@@ -2513,6 +2537,7 @@ __all__ = [
     "search_left_out",
     "sequence_marks_allowed",
     "studio_folder_allowed",
+    "studio_folder_on",
     "task_checks_enabled",
     "token_endpoint",
     "write_cap",

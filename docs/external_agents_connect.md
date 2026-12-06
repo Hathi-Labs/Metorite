@@ -198,12 +198,12 @@ The agent cannot save a template or make a project from one. Do that in Metorite
 
 ### Studio apps
 
-When your organization has Studio folders turned on, three tools let a coding agent build a Studio app as a folder of files. They need the scope **Build your Studio apps** (`studio:write`). You give it on the consent page. No other scope gives it, so a connection that you made before this scope existed shows none of the three tools. Connect the agent again to give it.
+When your organization has Studio folders turned on, three tools let a coding agent build a Studio app as a folder of files. They need the scope **Build your Studio apps** (`studio:write`). The agent must ask for it by name, and its switch on the consent page starts off, so you turn it on. No other scope gives it, so a connection that you made before this scope existed shows none of the three tools. Connect the agent again to give it.
 
 | Tool | What it does |
 |---|---|
 | `studio_pull` | It lists your Studio drafts. With `package_id`, it gives the draft as a folder, with `files` (path to text), `tree_sha` and `studio_url`. It changes nothing |
-| `studio_check` | It checks a folder and saves nothing. With `package_id`, send only the changed files, and `null` deletes a file. Without it, send the whole folder with `app.json`. Each problem names its file, its line, the JSON path and a message. `other_paths` lists the files that Studio keeps and does not read |
+| `studio_check` | It checks a folder and saves nothing. With `package_id`, send only the changed files, and `null` deletes a file. Without it, send the whole folder with `app.json`. Each problem names its file, its line, the JSON path and a message. `other_paths` lists the files that Studio keeps and does not read. A folder with files that you may not save gets the problem `code_off` or `code_paused`, as the push would |
 | `studio_push` | It saves a folder as a new draft revision, with you as the author. Send `package_id`, `base` (the `tree_sha` that `studio_pull` gave) and the changed files. When the draft changed after the agent read it, nothing is saved. To make a new private draft, send `new_name` and the whole folder. With the same `idempotency_key`, a second call gives back the first push |
 
 **No tool publishes.** The agent gives you `studio_url`. Open it, look at the app in Studio, and publish it there. No tool installs or shares an app either. Each check and each push counts toward the write limit of a connection.
