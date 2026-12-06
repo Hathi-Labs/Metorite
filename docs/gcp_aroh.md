@@ -337,23 +337,46 @@ The broker refuses a tag (`pinned_image`), because a tag can move to another
 image. `prove_compute.sh` refuses an `image.env` with no valid id.
 
 **The order of rung 6a′ on production.** Each step needs the owner's yes
-for its gate on the task.
+for its gate on the task. The rung needs every gate of `agent_sandbox.md`
+§0c: SBX-G9 to SBX-G11, SBX-G13, WS43-G2 and WS43-G5. It also needs the
+price answer SBX-G6. The advice is free use, with the daily cap. The owner
+waived WS43-G1 for this rung (§4.6).
 
-1. Box: `build_image --apply` (WS43-G2). Then `prove_compute --check` must
-   print five PASS lines.
+1. Box: `docker_daemon --apply` (WS43-G5), then `build_image --apply`
+   (WS43-G2). Then `prove_compute --check` must print five PASS lines.
 2. Box: `wireguard --keygen` (SBX-G10). Read the public key of the box.
 3. Gateway: `sandbox_wireguard.sh --keygen`, then `--apply` with the box key
    and the NAT address (SBX-G10).
 4. Box: `wireguard --apply`, then `docker_tls --apply` with
    `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx` (WS43-G1, SBX-G10).
 5. Copy `ca.pem`, `cert.pem` and `key.pem` from
-   `/root/metorite-sandbox-client` to the gateway, as `docs/secrets_drop.md`
-   says.
+   `/root/metorite-sandbox-client` to the gateway by hand. The manifest of
+   `scripts/secrets.sh` has no entry for them yet. So follow the rules of
+   `docs/secrets_drop.md` without the tool. The owner says yes first,
+   because a private key moves to production.
 6. Gateway: run the two probes of `prove_compute.sh --client`. `info` must
    list `runsc`.
 7. Gateway `.env`: the backend, the host, the cert dir, `runsc`, the image id
-   and the `compute:` scope. Then restart `acb-gateway` (SBX-G11, WS43-G3).
-8. Last, `COMPUTE_RUN_ORGS` by SIGHUP (`docs/flag_reload.md`, SBX-G13).
+   and the `compute:` scope. Then restart `acb-gateway`. The backend is
+   SBX-G11. The `compute:<org>` entries in `MAF_CODING_SCOPE` are the SBX-G13
+   flip (`agent_sandbox.md` §0c). Get the owner's yes for SBX-G13 before
+   this step.
+8. Last, `COMPUTE_RUN_ORGS` by SIGHUP (`docs/flag_reload.md`). It is the
+   kill switch of the same SBX-G13 flip.
+
+**The org list (owner decision M78SBX-ORGS-1206).** Both lists name each
+organization by its id: `<ORG_LIST>`, every current org. `MAF_CODING_SCOPE`
+keeps its old entries and gets one `compute:<id>` for each id. Neither list
+takes `*`. While `SELF_SERVE_SIGNUP_ENABLED` is true, `*` and `compute:*`
+refuse compute for every org (`compute_enabled`). So a new org gets compute
+only when an operator adds its id to both lists by hand:
+
+- `scripts/flag_flip.sh COMPUTE_RUN_ORGS --add <id> --task <n>`, with no
+  restart,
+- a `compute:<id>` entry in `MAF_CODING_SCOPE` in `.env`, then a restart of
+  `acb-gateway`.
+
+The owner can change this rule. No length limit applies to either value.
 
 **What these scripts do not do.** They do not set `sandbox_backend` on
 production (SBX-G11) or flip a flag (SBX-G13). They also do not copy the

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Read-only check of the whole sandbox box (task 5057). It changes nothing,
-# needs no gate, and prints one PASS or FAIL line per item. Run it as root on
-# the box, or through push.sh check. Exit 0 only when every item passes.
+# Check of the whole sandbox box (task 5057). It needs no gate, and prints
+# one PASS or FAIL line per item. It changes no setting of the box. When an
+# image is recorded, the compute proof starts one container and removes it
+# (task 5399). Run it as root on the box, or through push.sh check. Exit 0
+# only when every item passes.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh

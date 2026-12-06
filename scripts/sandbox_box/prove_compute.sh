@@ -11,7 +11,8 @@
 #   (a) gVisor: the kernel line inside is not the kernel of the box. A runc
 #       container shows the box kernel, the same as `uname -r` on the box.
 #   (b) pandas and duckdb give the exact sum over a small generated frame.
-#   (c) no network: a connect to 169.254.169.254:80 and 1.1.1.1:53 fails.
+#   (c) no network: the only interface is lo, and a connect to
+#       169.254.169.254:80 and 1.1.1.1:53 is refused. A timeout fails (c).
 #   (d) the root is read-only, and a write to /tmp stays in the tmpfs.
 #   (e) the limits, the runtime, the caps and the uid are the compute ones.
 # The container has no broker label and a name of its own, so the sweep of
@@ -47,6 +48,12 @@ readonly UID_GID=4242:4242
 # sum(i * (i % 7) for i in range(1000) if i % 7 > 2)
 readonly WANT_SUM=1285576
 readonly REMOTE_HOST=tcp://10.40.32.2:2376
+# SYSTEM_PATH of sandbox_broker.py, the PATH of a compute container.
+readonly SYSTEM_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# The broker keeps its container with `sleep infinity` (KEEPALIVE) and
+# removes it itself. This proof sleeps 300 s only: when a SIGKILL stops the
+# script before its trap, the sleep ends and --rm removes the container.
+readonly PROOF_SLEEP=300
 
 image_id() {
   local id=""
@@ -67,8 +74,9 @@ run_args() {
     --user "$UID_GID" --cap-drop ALL --security-opt no-new-privileges --init \
     --cpus "$CPUS" --memory "$MEMORY" --memory-swap "$MEMORY" --pids-limit "$PIDS" \
     --workdir /workspace \
-    --env HOME=/tmp --env PYTHONNOUSERSITE=1 --env PYTHONSAFEPATH=1 --env MPLBACKEND=Agg \
-    "$2" sleep infinity
+    --env HOME=/tmp --env "PATH=$SYSTEM_PATH" --env MPLBACKEND=Agg \
+    --env PYTHONNOUSERSITE=1 --env PYTHONSAFEPATH=1 \
+    "$2" sleep "$PROOF_SLEEP"
 }
 
 # The probe runs inside the container and prints key=value lines only.
@@ -92,12 +100,23 @@ def connect(host, port):
     try:
         s.connect((host, port))
         return "open"
+    except socket.timeout:
+        return "timeout"
     except OSError as e:
         return f"refused-{e.errno}"
     finally:
         s.close()
 out("net_metadata", connect("169.254.169.254", 80))
 out("net_dns", connect("1.1.1.1", 53))
+# gVisor may not serve /sys/class/net, so /proc/net/dev is the second source.
+try:
+    ifaces = os.listdir("/sys/class/net")
+except OSError:
+    try:
+        ifaces = [line.split(":")[0].strip() for line in open("/proc/net/dev").readlines()[2:]]
+    except OSError as e:
+        ifaces = [f"unreadable-{e.errno}"]
+out("net_ifaces", ",".join(sorted(i for i in ifaces if i)) or "none")
 try:
     open("/compute-proof", "w").close()
     out("root_write", "open")
@@ -176,10 +195,13 @@ prove() {
     echo "FAIL (b) duckdb '$s_duck', pandas '$s_pandas', want $WANT_SUM" >&2; fail=1
   fi
 
-  if [[ "$(val net_metadata "$out")" == refused-* && "$(val net_dns "$out")" == refused-* ]]; then
-    echo "PASS (c) no network: 169.254.169.254:80 $(val net_metadata "$out"), 1.1.1.1:53 $(val net_dns "$out")"
+  # A timeout alone proves nothing: a firewall can drop a packet on a
+  # network that exists. So the only interface must be lo too.
+  if [[ "$(val net_ifaces "$out")" == lo && "$(val net_metadata "$out")" == refused-* \
+        && "$(val net_dns "$out")" == refused-* ]]; then
+    echo "PASS (c) no network: only lo, 169.254.169.254:80 $(val net_metadata "$out"), 1.1.1.1:53 $(val net_dns "$out")"
   else
-    echo "FAIL (c) a connect went through: metadata '$(val net_metadata "$out")', dns '$(val net_dns "$out")'" >&2; fail=1
+    echo "FAIL (c) interfaces '$(val net_ifaces "$out")', metadata '$(val net_metadata "$out")', dns '$(val net_dns "$out")'; want only lo and two refused connects" >&2; fail=1
   fi
 
   diff_out="$(docker diff "$name")"

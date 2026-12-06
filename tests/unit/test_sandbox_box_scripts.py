@@ -970,6 +970,7 @@ _GOOD_PROBE = {
     "sum_pandas": "1285576",
     "net_metadata": "refused-101",
     "net_dns": "refused-101",
+    "net_ifaces": "lo",
     "root_write": "refused-30",
     "tmp_write": "ok",
     "root_opts": "ro,relatime",
@@ -1025,7 +1026,8 @@ def test_prove_compute_passes_a_whole_box(tmp_path: Path) -> None:
         assert f"PASS {item}" in res.stdout, item
     assert f"PASS compute proof on {_ID}" in res.stdout
     log = (tmp_path / "docker.log").read_text(encoding="utf-8")
-    assert f" {_ID} sleep infinity" in log, "the run must name the image by its id"
+    assert f" {_ID} sleep 300" in log, "the run must name the image by its id"
+    assert "PASS (c) no network: only lo" in res.stdout
     assert "rm -f metorite-prove-compute-" in log
 
 
@@ -1037,6 +1039,9 @@ def test_prove_compute_passes_a_whole_box(tmp_path: Path) -> None:
         ("(b)", {"sum_duckdb": "ModuleNotFoundError"}),
         ("(c)", {"net_metadata": "open"}),
         ("(c)", {"net_dns": "open"}),
+        ("(c)", {"net_metadata": "timeout", "net_dns": "timeout", "net_ifaces": "eth0,lo"}),
+        ("(c)", {"net_metadata": "timeout", "net_dns": "timeout"}),
+        ("(c)", {"net_ifaces": "eth0,lo"}),
         ("(d)", {"root_write": "refused-13", "root_opts": "rw,relatime"}),
         ("(d)", {"root_write": "open"}),
         ("(d)", {"tmp_fs": "overlay"}),
@@ -1046,7 +1051,8 @@ def test_prove_compute_passes_a_whole_box(tmp_path: Path) -> None:
         ("(e)", {"passwd": "listed"}),
         ("(e)", {"cap_eff": "00000000a80425fb"}),
     ],
-    ids=["runc-kernel", "wrong-sum", "no-duckdb", "metadata-open", "dns-open", "root-rw-eacces",
+    ids=["runc-kernel", "wrong-sum", "no-duckdb", "metadata-open", "dns-open", "timeout-and-eth0",
+         "timeout-only-lo", "refused-but-eth0", "root-rw-eacces",
          "root-write-open", "tmp-not-tmpfs", "diff-path", "pids-256", "runtime-runc", "passwd-listed", "caps-left"],
 )
 def test_prove_compute_fails_a_wrong_box(tmp_path: Path, item: str, over: dict[str, str]) -> None:
@@ -1075,9 +1081,13 @@ def test_prove_compute_print_matches_the_broker(tmp_path: Path) -> None:
     for flag in ("--runtime=runsc", "--network none", "--read-only", "--cap-drop ALL",
                  "--security-opt no-new-privileges", "--init", "--cpus 1", "--memory 1g",
                  "--memory-swap 1g", "--pids-limit 64", "--tmpfs /workspace:rw,nosuid,size=64m,",
-                 "--user 4242:4242", "--rm"):
+                 "--user 4242:4242", "--rm",
+                 "--env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"):
         assert flag in run, flag
-    assert f" {_ID} sleep infinity" in run
+    assert f" {_ID} sleep 300" in run, "a finite sleep, so --rm takes a container that a SIGKILL left"
+    assert "infinity" not in run
+    system_path = broker.split('SYSTEM_PATH = "', 1)[1].split('"', 1)[0]
+    assert f"--env PATH={system_path} " in run, "the PATH of the broker's compute env"
     assert "metorite-sandbox:" not in run, "never by the tag"
     assert "metorite.sandbox" not in run, "a broker label would let the broker sweep take it"
 
