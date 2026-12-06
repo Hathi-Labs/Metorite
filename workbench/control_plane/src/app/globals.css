@@ -4089,6 +4089,15 @@ html[data-refresh] [data-design-refresh="chat"] [data-chat-empty] > .mt-3:last-c
   display: none;
 }
 
+/* THEME-1p (task 5454): the active row of the phone nav drawer. It is
+   `bg-primary/10 text-primary`, which read 4.46 : 1 in Aroh dark (12.25 px).
+   The row takes the heading ink and keeps its tint, so the row still reads as
+   the current one. The mark is set only under the flag (AppShell.tsx). Fence:
+   `src/lib/refreshDrawer.test.ts`. Without the flag it matches nothing. */
+html[data-refresh] [data-drawer-row="active"] {
+  color: var(--rf-ink);
+}
+
 /* ── DESIGN REFRESH, stage 8c: the Projects page (AROH-8, task 4947) ──────
    `projects/page.tsx` sets `data-design-refresh="projects"` on its page root,
    on the desktop and on the phone. `TaskBoard.tsx` sets `data-rf-lane` on each
