@@ -24809,7 +24809,7 @@ The CRM store is what the Zoho sync engine fills (`crm_sync/engine.py`, `EXT_SOU
 
 The Calendar store is what the calendar sync fills (`calendar_sync/writer.py`). Its rows are the rows of `calendar_entries` with `kind = 'external'`. A member-made event (`kind = 'event'`) and a mailed invite never count, even when Metorite wrote the event out to a connection. The attendee table has no class, because the sync writes only the answer of the owner there.
 
-**The subject.** The subject of a Calendar finding is one connection (`integration_connections`, `owning_app = 'calendar'`, `scope_kind = 'member'`). Its label is `google` or `outlook`. One run reads at most `MAX_MAILBOXES` connections. The label may enter a task, and the connection id never does. The `ref` is `sha256("<org>:calendar:<connection>:<class>")`.
+**The subject.** The subject of a Calendar finding is one connection (`integration_connections`, `owning_app = 'calendar'`, `scope_kind = 'member'`). Its label is `google` or `outlook`. One run reads at most `MAX_MAILBOXES` connections, through `connections/store.list_all`, because only the store names that table. The label may enter a task, and the connection id never does. The `ref` is `sha256("<org>:calendar:<connection>:<class>")`.
 
 | Class key | The rule | The predicate (a match is a broken row) | Severity |
 |---|---|---|---|
@@ -24817,7 +24817,7 @@ The Calendar store is what the calendar sync fills (`calendar_sync/writer.py`). 
 | `duplicate` | One provider event has one row for each connection | Two rows of one connection share `ical_uid`, `recurrence_id` and the original start. The unique index `calendar_entries_external_uq` stops a second row for one event id, so a match is a second event id for one event | log |
 | `bad_id_form` | The event id has the form of its provider | `source = 'google' AND external_id !~ '^[A-Za-z0-9_-]+$'`, or `source = 'outlook' AND external_id !~ '^[A-Za-z0-9_=+/-]+$'` (`CAL_ID_FORMS`) | log |
 | `no_date` | Each synced event starts after 1970 | `starts_at < '1971-01-01' OR start_date < '1971-01-01'` (`CAL_MIN_DATE`). A start of year 1 is the sentinel that Graph sends for a missing time, and it sorts first | log |
-| `run_stalled` | A connected calendar has a good sync of the last hour | `status = 'connected' AND coalesce(last_sync_at, created_at) < now() - 1 hour` (`CAL_STALL_SECONDS`). The loop syncs each minute, and `store.mark_synced` sets `last_sync_at` after a good write. An org with `CALENDAR_SYNC_READ` off is never due, so the class reads nothing for it | log |
+| `run_stalled` | A connected calendar has a good sync of the last hour | `status = 'connected' AND coalesce(last_sync_at, created_at) < now() - 1 hour` (`CAL_STALL_SECONDS`). The loop syncs each minute, and `store.mark_synced` sets `last_sync_at` after a good write. An org with `CALENDAR_SYNC_READ` off is never due, so the class reads nothing for it. A member outside `CALENDAR_SYNC_MEMBERS` is never due either, so that connection never counts | log |
 
 **Severity.** Each Calendar class is `log` until a canary reads it zero, by the rule of §24.2. With `CALENDAR_HEALTH_ORGS` on, the job files no Calendar task yet. It writes the log line `mail_health.finding store=calendar`.
 

@@ -265,6 +265,21 @@ def test_a_connection_of_an_org_with_the_sync_flag_off_is_not_stalled(world, mon
 
 
 @_DB_GATE
+def test_a_member_outside_the_sync_members_is_not_stalled(world, monkeypatch) -> None:
+    """F1 of the DIG-6b review: ``scheduler.is_due`` never takes a member
+    outside ``CALENDAR_SYNC_MEMBERS``, so that connection never counts."""
+    w = world
+    _seed(w, w.b)
+    _check(w)
+    assert _findings(w)["run_stalled"]["count"] == 1
+    w.log.lines.clear()
+    monkeypatch.setattr(get_settings(), "calendar_sync_members", "only@elsewhere.test",
+                        raising=False)
+    _check(w)
+    assert "run_stalled" not in _findings(w)
+
+
+@_DB_GATE
 def test_a_never_synced_connection_reads_stalled_after_an_hour(world) -> None:
     w = world
     with w.p.admin_engine.begin() as c:

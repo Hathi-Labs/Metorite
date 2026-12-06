@@ -235,6 +235,8 @@ class _Ctx:
     store: str = MAIL
     #: The org of the scan. Only the Calendar store reads it.
     org: str = ""
+    #: The connection of each subject id. Only the Calendar store fills it.
+    subjects: dict[str, Any] = field(default_factory=dict)
 
     def draft_pairs(self) -> tuple[list[str], list[str]]:
         """The (account, folder) pairs whose folder maps to ``drafts``."""
@@ -531,14 +533,11 @@ _CAL_DUP_SQL = (
     "coalesce(recurrence_id, ''), coalesce(original_start::text, original_start_date::text, '')) "
     f"AS k FROM calendar_entries WHERE {_CAL_SYNCED} AND ical_uid IS NOT NULL) d "
     "WHERE k > 1 GROUP BY connection_id")
-#: A connection with no good sync for an hour. ``last_sync_at`` is set by
-#: ``store.mark_synced`` after each good write.
-_CAL_RUN_SQL = (
-    "SELECT id::text AS account_id, 1 AS n, ARRAY[id::text] AS sample "
-    "FROM integration_connections WHERE id = ANY(CAST(:ids AS uuid[])) "
-    "AND status = 'connected' "
-    "AND coalesce(last_sync_at, created_at) < now() - make_interval(secs => :secs)"
-)
+#: A connection with no good sync for :data:`CAL_STALL_SECONDS`.
+#: ``last_sync_at`` is set by ``store.mark_synced`` after each good write. The
+#: rows come from ``connections/store.list_all``, because only the store may
+#: name the connections table (``test_crm_connection_scan.py``).
+
 
 #: The rule of each Calendar class, in the words of a task.
 CAL_RULES: dict[str, str] = {
@@ -558,14 +557,27 @@ def _cal_extra() -> dict[str, Any]:
     return {"untitled": UNTITLED}
 
 
-async def _cal_stalled(db: Any, ctx: _Ctx) -> list[Finding]:
-    """A connection of an org whose sync flag is off is never due, so it reads
-    stale on purpose and counts for nothing."""
+async def _cal_stalled(_db: Any, ctx: _Ctx) -> list[Finding]:
+    """A connection that the sync never takes reads stale on purpose and
+    counts for nothing: an org whose sync flag is off, or a member outside
+    ``CALENDAR_SYNC_MEMBERS`` (``scheduler.is_due`` skips both)."""
     from gateway.calendar_sync import flags
 
     if not flags.read_allowed(ctx.org):
         return []
-    return await _agg(db, ctx, "run_stalled", _CAL_RUN_SQL, {"secs": CAL_STALL_SECONDS})
+    cutoff = datetime.now(UTC).timestamp() - CAL_STALL_SECONDS
+    found: list[Finding] = []
+    for cid in ctx.ids:
+        conn = ctx.subjects.get(cid)
+        if conn is None or conn.status != "connected":
+            continue
+        if not flags.read_allowed(ctx.org, conn.member_email):
+            continue
+        seen = conn.last_sync_at or conn.created_at
+        if seen is not None and seen.timestamp() < cutoff:
+            found.append(Finding(cid, ctx.providers.get(cid, ""), "run_stalled", 1,
+                                 [cid], CALENDAR))
+    return found
 
 
 CAL_CHECKS: tuple[tuple[str, Read], ...] = (
@@ -576,23 +588,18 @@ CAL_CHECKS: tuple[tuple[str, Read], ...] = (
     ("run_stalled", _cal_stalled),
 )
 
-_CAL_SUBJECTS_SQL = (
-    "SELECT id, provider FROM integration_connections WHERE owning_app = 'calendar' "
-    "AND scope_kind = 'member' AND provider = ANY(CAST(:providers AS text[])) "
-    "ORDER BY id LIMIT :cap"
-)
-
-
 async def _calendar_context(db: Any, org: str) -> _Ctx:
-    """The subject of Calendar is one connection. Its label is ``google`` or
-    ``outlook``."""
+    """The subject of Calendar is one member connection of the calendar app.
+    Its label is ``google`` or ``outlook``. The rows come from the one store
+    of the connections table, in id order, at most :data:`MAX_MAILBOXES`."""
     from gateway.calendar_sync.connections import SOURCES
+    from gateway.connections import store
 
-    rows = (await db.execute(text(_CAL_SUBJECTS_SQL),
-                             {"providers": list(SOURCES), "cap": MAX_MAILBOXES})).fetchall()
-    return _Ctx(ids=[str(r.id) for r in rows],
-                providers={str(r.id): SOURCES[str(r.provider)] for r in rows},
-                folders=None, store=CALENDAR, org=org)
+    rows = sorted((c for c in await store.list_all(db, org)
+                   if c.owning_app == "calendar" and c.scope_kind == "member"
+                   and c.provider in SOURCES), key=lambda c: c.id)[:MAX_MAILBOXES]
+    return _Ctx(ids=[c.id for c in rows], providers={c.id: SOURCES[c.provider] for c in rows},
+                folders=None, store=CALENDAR, org=org, subjects={c.id: c for c in rows})
 
 
 # ── The registry of stores ──────────────────────────────────────────────────
