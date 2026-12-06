@@ -100,6 +100,7 @@ was restored. Each turned its named test red.
 
 from __future__ import annotations
 
+import copy
 import json
 import uuid
 from contextlib import asynccontextmanager
@@ -1362,7 +1363,8 @@ def test_an_ask_again_whose_ai_items_pass_the_cap_writes_no_row(dw, monkeypatch)
     and the run saves a second code row."""
     _sized_writer(dw, monkeypatch)
     body = _big_code_body(semantic_model.BODY_BYTES_MAX - 700)
-    _seed(dw, "ab" * 32, made_by="code")
+    # The row of the same hash holds the same code items, so nothing restores.
+    _seed(dw, "ab" * 32, made_by="code", body=body)
     dw.script = {"purpose": _answer("invoice")}
     out = _write(dw, body, again=True)
     assert out.outcome == profiler.SAME and out.base == "draft"
@@ -1492,8 +1494,55 @@ def test_b5_again_with_an_ai_or_admin_base_sends_no_request(dw, made_by) -> None
     assert out.outcome == profiler.SAME and out.base == "approved"
     assert out.requests == 0 and out.decide is None and len(dw.decides) == asked
     assert len(dw.rows) == 2
-    # D7: a row made by ``admin`` ends before the body read.
-    assert dw.body_reads[reads:] == ([] if made_by == "admin" else [2])
+    # D7: a row made by ``admin`` asks nothing. SEM-16a: the admin's press
+    # still reads its body, to restore a code item that it lacks.
+    assert dw.body_reads[reads:] == [2]
+
+
+@pytest.mark.parametrize("made_by", ["code", "admin"])
+def test_sem16a_again_restores_a_rejected_code_entity_and_asks_nothing(dw, made_by) -> None:
+    """SEM-16a (§10.14): the admin rejected the entity ``gone``, so the row of
+    the same hash lacks it, but keeps its ``ai`` items. The admin's press
+    writes a new draft that holds the entity again, with its ``ai`` entity
+    words and its ``ai`` field words, and sends no request. A field item
+    whose code field is not in the source is not copied. Mutation: drop
+    ``restore`` in ``_write``, and the run ends ``same`` with no row. Drop it
+    in ``_reuse``, and the ``ai`` items of ``gone`` are lost."""
+    body = _big_code_body(2000)
+    kept = copy.deepcopy(body)
+    gone = kept["code"]["entities"].pop()["key"]
+    kept["code"]["fields"] = [f for f in kept["code"]["fields"] if f["entity"] != gone]
+    kept = _with_ai(kept, entities=[_purpose(gone)],
+                    fields=[_unit(gone, "amount_due"), _unit(gone, "no_such_field")])
+    _seed(dw, "ab" * 32, made_by=made_by, body=kept)
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAVED, out
+    # The restored entity never asks. A row made by ``admin`` asks nothing
+    # (D7). A row made by ``code`` in the mode ``on`` asks its kept entities
+    # with no ``ai`` item, as each ``again`` run did before SEM-16a.
+    assert gone not in [c["state"]["entity"]["key"] for c in dw.decides]
+    if made_by == "admin":
+        assert out.requests == 0 and dw.decides == []
+    saved = dw.saved[-1]["body"]
+    assert gone in [e["key"] for e in saved["code"]["entities"]]
+    assert (gone, "invoice") in [(e["key"], e["purpose"]) for e in saved["ai"]["entities"]]
+    assert [(f["key"], f["unit"]) for f in saved["ai"].get("fields", [])
+            if f["entity"] == gone] == [("amount_due", "currency")]
+    # D5: the text is made again from the closed words, never copied.
+    assert PLANTED_TEXT not in json.dumps(saved)
+    # D7: the run never copies an ``admin`` item.
+    assert saved["admin"] == {}
+
+
+def test_sem16a_a_run_that_is_not_the_admins_restores_nothing(dw) -> None:
+    """Only the admin's press restores. Mutation: drop ``again`` from the
+    rule, and the weekly run writes a row."""
+    body = _big_code_body(2000)
+    kept = copy.deepcopy(body)
+    kept["code"]["entities"].pop()
+    _seed(dw, "ab" * 32, made_by="admin", body=kept)
+    out = _write(dw, body)
+    assert out.outcome == profiler.SAME and dw.saved == []
 
 
 def test_again_on_a_new_shape_runs_as_before(dw) -> None:
@@ -1829,3 +1878,102 @@ def test_a_same_hash_whose_row_went_between_the_reads_asks_nothing(dw, monkeypat
     assert out.outcome == profiler.SAME and out.base == "draft"
     assert out.requests == 0 and out.decide is None and dw.decides == []
     assert len(dw.saved) == 1 and len(dw.rows) == 1
+
+
+# ── SEM-16a and SEM-19: a restore never brings back a join ──────────────────
+
+
+@pytest.mark.parametrize("made_by", ["code", "admin"])
+def test_sem16a_restore_brings_back_the_entity_and_never_a_join(dw, made_by) -> None:
+    """The admin rejected the entity ``payments``, so its ``question`` join
+    left too, and said "No" to the ``confirmed`` join. The admin's press
+    restores ``payments`` with its ``ai`` words, and no code join comes
+    back. Mutation: drop ``_restore_joins``, and both joins come back."""
+    from tests.unit.test_connection_join_confirm import _fixture, _shape
+
+    body = _shape(**_fixture()).body()
+    assert len(body["code"]["joins"]) == 2
+    kept = copy.deepcopy(body)
+    kept["code"]["entities"] = [e for e in kept["code"]["entities"] if e["key"] != "payments"]
+    kept["code"].pop("joins")
+    kept = _with_ai(kept, entities=[_purpose("payments")])
+    _seed(dw, "ab" * 32, made_by=made_by, body=kept)
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAVED, out
+    saved = dw.saved[-1]["body"]
+    assert shape_only(saved) is None
+    assert "payments" in [e["key"] for e in saved["code"]["entities"]]
+    assert "joins" not in saved["code"]
+    assert ("payments", "invoice") in [(e["key"], e["purpose"]) for e in saved["ai"]["entities"]]
+    assert "payments" not in [c["state"]["entity"]["key"] for c in dw.decides]
+
+
+def test_sem16a_restore_keeps_a_join_that_the_base_holds(dw) -> None:
+    """A join that the row of the same hash still holds stays, with the
+    verdict and the figures of this run. A join alone never starts a
+    restore."""
+    from tests.unit.test_connection_join_confirm import _fixture, _shape
+
+    body = _shape(**_fixture()).body()
+    kept = copy.deepcopy(body)
+    kept["code"]["entities"] = [e for e in kept["code"]["entities"] if e["key"] != "regions"]
+    kept["code"]["fields"] = [f for f in kept["code"]["fields"] if f["entity"] != "regions"]
+    kept["code"]["joins"] = [j for j in kept["code"]["joins"] if j["module"] == "invoices"]
+    _seed(dw, "ab" * 32, made_by="admin", body=kept)
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAVED, out
+    saved = dw.saved[-1]["body"]
+    assert shape_only(saved) is None
+    assert saved["code"]["joins"] == kept["code"]["joins"]
+    # Only a join differs: no restore, and the run ends ``same``.
+    dw.saved.clear()
+    only_join = copy.deepcopy(body)
+    only_join["code"]["joins"] = only_join["code"]["joins"][:1]
+    dw.rows.clear()
+    _seed(dw, "ab" * 32, made_by="admin", body=only_join)
+    assert _write(dw, body, again=True).outcome == profiler.SAME and dw.saved == []
+
+
+# ── SEM-16a and SEM-20b: a restore keeps the ``ai.types`` item ──────────────
+
+
+@pytest.mark.parametrize(("made_by", "map_mode"),
+                         [("admin", "on"), ("code", "on"), ("code", "off")])
+def test_sem16a_restore_keeps_the_types_item_and_never_maps_it(
+        dw, monkeypatch: pytest.MonkeyPatch, made_by: str, map_mode: str) -> None:
+    """SEM-16a (§10.14) with SEM-20b (§10.13.8): the admin rejected the entity
+    ``gone``, and the row keeps its ``ai.types`` item. The admin's press
+    restores the entity with that item, and the map step never asks about
+    it. Mutation: drop ``restore`` from the call of ``_reuse_types``, and the
+    item is lost (and in the mode ``on`` on a ``code`` row, a paid request
+    asks about ``gone``)."""
+    from gateway.connections import profiler_types
+    from gateway.crm_sync import catalogue as cat
+
+    from tests.unit.test_connection_object_map import FakeSource
+
+    monkeypatch.setattr(profiler_types, "SOURCE", FakeSource())
+    monkeypatch.setattr(profiler_types, "mode_of", lambda org: map_mode)
+    asked: list[set[str]] = []
+
+    async def _map(org: Any, connected_by: Any, body: Any, types: Any, *, skip: set[str]) -> Any:
+        asked.append({k for k in profiler._entity_keys(body) if k not in skip})
+        return profiler_types.Mapped("ok")
+
+    monkeypatch.setattr(profiler_types, "map_types", _map)
+    body = _big_code_body(2000)
+    kept = copy.deepcopy(body)
+    gone = kept["code"]["entities"].pop()["key"]
+    kept["code"]["fields"] = [f for f in kept["code"]["fields"] if f["entity"] != gone]
+    kept = _with_ai(kept, entities=[_purpose(gone)])
+    kept["ai"]["types"] = [{"entity": gone, "type": "person", "why": cat.TYPE_MODEL,
+                            "sure": 0.95}]
+    _seed(dw, "ab" * 32, made_by=made_by, body=kept)
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAVED, out
+    assert all(gone not in keys for keys in asked)
+    if made_by == "admin":
+        assert asked == []
+    saved = dw.saved[-1]["body"]
+    assert [(t["entity"], t["type"]) for t in saved["ai"].get("types", [])
+            if t["entity"] == gone] == [(gone, "person")]

@@ -4,7 +4,8 @@
 D226). The rest stays PROPOSED. SEM-7 (task 3737) and the library half of SEM-8 (task 3738) are built, dark.
 SEM-12 (task 3742) and its repair SEM-12b (task 3834) are BUILT, dark: migration 464, `connections/semantic_model.py`, and
 `shape_only` in `crm_sync/catalogue.py`, behind `CONNECTION_MODEL_ORGS`. SEM-1b is built in part, dark (task 3736).
-SEM-15a (task 3745) is BUILT, dark: the connections provider of the org facts (§10.11). The chat reads none of its rows.**
+SEM-15a (task 3745) is BUILT, dark: the connections provider of the org facts (§10.11). The chat reads none of its rows.
+SEM-16a (task 3746) is BUILT, dark: the model panel of an MCP server, four routes and `McpModelSection.tsx` (§10.14).**
 
 **SEM-1b status (2026-11-19, task 3736).** The route side is BUILT dark behind
 `SEMANTIC_MODEL_ORGS`. `GET /crm/aggregate` on a module takes `query`, and the
@@ -724,7 +725,9 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-14** (task 3744) | 3 | **BUILT dark (2026-12-03).** The model's summary is one input of `server_brief`, with its own header and cap, stable for a version. The 300 characters are 180 for the admin's accepted parts and 120 for the notes. It reads the measure names, the admin's rules and the entity labels only. The caller is SEM-14b (task 4983, built). It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `acb_skills/server_brief.py` | HIGH (untrusted text) · AGENT-SAFE dark | `CONNECTED_SYSTEMS_ORGS` | `test_server_brief.py` (extended). **Review Q1:** this PR moves the pin test of CSY §3.1 and the figure in CSY §5 to 1,300 characters (the WS-CSY planner agrees to that edit) | CSY-1 (task 3400), D-CSY-1 |
 | **SEM-14b** (task 4983) | 3 | **BUILT dark (2026-12-03).** The attach step passes the approved model of each attached server to `server_brief` (`_mcp_models`). Only a server that attached is read, so the grant check of the attach has passed. The read is `read_approved` in `tenant_session` of the run org. A slow read ends at a limit of 2 seconds. A database that stops answering can hold the call longer. A failed read loses the model of its server only. A model of an untrusted origin gives nothing, as in SEM-15a (SEM-17 owns that case) | `orchestrator/_tool_injection.py` | HIGH (tenancy, untrusted text) · dark | `CONNECTED_SYSTEMS_ORGS`, `CONNECTION_MODEL_ORGS` | `test_connected_systems_block.py` (extended), `test_connection_semantic_model_r8.py` case 16 (the savepoint) | SEM-14 |
 | **SEM-15** | 3 | Split in two by §10.11: SEM-15a BUILT dark (task 3745), SEM-15b open (task 4984). An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use). It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
-| **SEM-16** | 3 | The panel: the draft as a diff, accept per part, "Read it again". **D257 (2026-12-05):** built inside ONT-1 of `company_model.md` (task 3746). ONT-1g reuses this review pattern for the company model, and SEM-21 certifies through it | `ConnectionSheet.tsx` | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Vitest of `ConnectionSheet.tsx` (extended) | SEM-13, CSY-9 (task 3409), the repair of `records` (task 4573, §10.9, built 2026-12-05) |
+| **SEM-16** (task 3746) | 3 | **SEM-16a is BUILT dark (2026-12-06).** The panel: the draft as a diff, accept per part, "Read it again". **Narrowed by the audit of 2026-12-06 to SEM-16a.** Four gateway routes in `routes/integrations.py`: the model read, accept or reject of one item, approve, and "Read it again". Four proxies, and `McpModelSection.tsx` beside the chat part of the sheet. The admin sends ids only, and the server builds each change from the stored draft. §10.14 holds the routes, the rules and the defaults. **D257 (2026-12-05):** built inside ONT-1 of `company_model.md` (task 3746). ONT-1g reuses this review pattern for the company model, and SEM-21 certifies through it | `routes/integrations.py`, `connections/profile_trigger.py` (`request_profile`), four proxies under `src/app/api/integrations/mcp/[name]/model/`, `McpModelSection.tsx`, `ConnectionSheet.tsx` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_model_panel.py` (new, hermetic), `test_connection_model_panel_r8.py` (new, R8), `McpModelSection.test.tsx` (new, Vitest). Extended: `test_connection_semantic_model_r8.py`, `test_connection_profile_job.py`, `test_integrations_mcp_tenant_r8.py`, `test_semantic_shape_only.py` and `gatewayPath.test.ts` | SEM-13, CSY-9 (task 3409), the repair of `records` (task 4573, §10.9, built 2026-12-05) |
+| **SEM-16c** | 3 | The panel shows the sample figures of §10.9 (`fill`, `sample` and the others). SEM-16a hides each one. It needs the §10.9 count of the rows from before task 4573 first. No task yet | `routes/integrations.py`, `McpModelSection.tsx` | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-16a |
+| **SEM-16d** | 3 | "Edit a part": the admin changes the words of one item in the panel. SEM-16a gives accept and reject only. No task yet | to design | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-16a |
 | **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550), the repair of `records` (task 4573, §10.9, built 2026-12-05) |
 | **SEM-18** (task 4184) | 3 | **BUILT, dark (2026-12-01).** **Company intelligence rung 3 (task 4166, D235.4).** The sample figures of each field of a connection that the profiler reaches through a cloud HTTP MCP server (§4.2). They come from the records of the shape reads, at most 50 for each list, inside the caps of §4.2. For each field: the share of filled records, the count of distinct values, the length range of a text and the shares of closed pattern words. Never a record, never a value, and no minimum, maximum or top value. The draft marks each figure as a sample, with its size. The figures stay out of `shape_hash` and never go to a model. The keys, the null rule, the pattern words, the record floor, the merge and the fences are in §10.9. The audit of 2026-11-30 asked for that design (SEM-18a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the closed lists, `FIGURE_KEYS` and `has_money_mark`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_value_profile.py` (new). The writer `connections/semantic_model.py` does not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right figures, and no value of the fixture appears in the draft. The caps of §4.2 hold. `test_semantic_shape_only.py` (extended): one case for each new row of §10.9. The mutation of each is in §14 | SEM-13b, and a GO audit of SEM-18a |
 | **SEM-18a** (task 4571) | 3 | The design of SEM-18, docs only: §10.9. From the audit of SEM-18 (task 4184, 2026-11-30). The owner chose option A of task 4184 on 2026-11-30, and the design holds under it | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-18a that says GO | SEM-13b |
@@ -865,8 +868,13 @@ filter with `filter_option`. A field with no `options` list refuses it too.
 The check trusts the `code` section of the same body. A declared option is a
 label of at most 80 characters, and it can be a name. The writer does not know
 its caller. So `save_draft` and `accept_part` accept a `code` section from any
-caller. This spec does not decide which caller may write the `code` section.
-SEM-16 must decide it before an admin can edit a draft.
+caller.
+
+SEM-16 decides which caller may write the `code` section (audit,
+2026-12-06). Only the profiler writes the text of a `code` item. An admin
+never sends `code` text. The panel route only keeps or removes an item that
+the stored draft holds, so each `code` word still comes from the source. §10.14
+holds the route rules.
 
 **Text by design.** `shape_only` allows some free text up to its cap. A
 label and an option hold at most 80 characters. A field `type` is a word of at
@@ -883,11 +891,11 @@ with a clear message when `shape_only` finds a problem.
 | Function | Caller | What it does |
 |---|---|---|
 | `save_draft(db, connection_id, body, shape_hash, untrusted_origin)` | SEM-13 (the profiler) and SEM-16 (an admin's edit) | Checks the flag and the connection, locks the connection row, sets `version` to the highest version plus 1, and inserts a row in state `draft` |
-| `accept_part(db, connection_id, version, section, key, change)` | SEM-16 (the panel) | Changes one part of a draft, runs `shape_only` on the new body, and writes the row again. It refuses a row that is not a draft |
-| `approve(db, connection_id, version, role)` | SEM-16 (the panel, behind `integrations:manage`, D-SEM-4) | In one transaction, archives the approved row and approves the draft |
+| `accept_part(db, connection_id, version, section, key, change, *, expected)` | SEM-16 (the panel) | Changes one part of a draft, runs `shape_only` on the new body, and writes the row again. It refuses a row that is not a draft. With `expected`, it refuses with `stale` when the locked part holds other items (SEM-16a) |
+| `approve(db, connection_id, version, role)` | SEM-16 (the panel, behind `integrations:manage`, D-SEM-4) | In one transaction, archives the approved row and approves the draft. SEM-16a: under the lock, a draft that is not the highest version refuses with `stale` |
 | `read_approved(db, connection_id)` | SEM-15 (the `org_facts` provider) | Returns the approved version, or `None`. It never returns a draft or an archived row (D-SEM-11) |
 | `read_shape(db, connection_id, shape_hash)` | SEM-13e-1 (the profiler only) | Returns the version, the state and `made_by` of the highest version with that hash, in any state, or `None`. Never a body. Fence: `test_semantic_shape_only.py` |
-| `read_model_row(db, connection_id, version=None)` | SEM-13e-2 (the profiler only) | Returns the version, the state, `made_by`, `shape_hash` and body of that version, or of the highest version when `version` is `None`, or `None`. It takes no lock. Fence: `test_semantic_shape_only.py` |
+| `read_model_row(db, connection_id, version=None)` | SEM-13e-2 (the profiler), and the panel routes of SEM-16a behind `integrations:manage` | Returns the version, the state, `made_by`, `shape_hash` and body of that version, or of the highest version when `version` is `None`, or `None`. It takes no lock. Fence: `test_semantic_shape_only.py` |
 
 - **The version.** The writer sets `version`, and the caller never passes it.
   The writer locks the connection row with `SELECT ... FOR NO KEY UPDATE`.
@@ -2110,7 +2118,8 @@ run.
 
 A run from "Read it again" can meet the same shape. It saves a draft only
 under the rule of `again` (§10.10). The run must ask and get a new `ai` item.
-A copied item is not new (§10.10 D3).
+A copied item is not new (§10.10 D3). SEM-16a adds one more case: the run
+restores a `code` item that the row of the same hash lacks (§10.14).
 That draft takes its figures from this run, under the floor and the size
 steps above.
 
@@ -2413,7 +2422,10 @@ decision). Each one has a test in `test_connection_profiler.py`.
 - **D6.** The run makes both reads in the first session, before the decide
   step. No session stays open across the decide step.
 - **D7.** A row made by `admin`. On a same hash, the row rule of SEM-13e-1
-  stays: the run ends `same` with no request, also on an admin press. On a
+  stays: the run ends `same` with no request, also on an admin press. One
+  exception: the SEM-16a restore (§10.14). An admin press on a same hash
+  writes a new draft when the source shows a `code` item that the row lacks.
+  On a
   new hash, the run copies only the `ai` items of the row, by entity, and
   the new draft holds `admin: {}`. The run never copies an `admin` item,
   because `shape_only` does not check that a measure or a join names a field
@@ -3062,7 +3074,8 @@ item, and the panel of SEM-16 shows it:
    owns. SEM-19 adds no waiting kind.
 2. The panel shows two lists: "Links the sample shows" (`confirmed`) and
    "Questions" (`question`). Each row names the two entities and the two
-   fields. Its text comes from `checked` and `matched`, never from a value.
+   fields, and never a value. SEM-16a hides `checked` and `matched`
+   (§10.14 default 2). Row SEM-16c shows them.
 3. "Yes, they link" calls `accept_part` on the `admin` section. It adds an
    `admin` join with `kind`, `module`, `field`, `target` and `target_field`.
    The `admin` item wins over the `code` item (§10.4).
@@ -3070,7 +3083,7 @@ item, and the panel of SEM-16 shows it:
 5. A `question` that the admin leaves is part of the approved body, but
    `model_joins` never gives it. So it is not a part of the model.
 
-This binds SEM-16. It is advisory until SEM-16 writes its Vitest case.
+This binds SEM-16. Fence: `McpModelSection.test.tsx` (SEM-16a).
 
 **How SEM-21 certifies or keeps a join.** Today a new draft holds `admin: {}`,
 and the run never copies an `admin` item (§10.10 D7). So SEM-21 owns these
@@ -3143,8 +3156,6 @@ choice that the owner wants changed is one constant in `catalogue.py`.
 
 **Done when:** the commands of §14 for SEM-19 pass, and each fence of §14
 names its mutation.
-
----
 
 ### 10.13 SEM-20 in detail: the map of a source to the core and pack types (SEM-20a)
 
@@ -3680,6 +3691,128 @@ each fence of §14 names its mutation.
 
 ---
 
+### 10.14 SEM-16a in detail: the panel of the draft
+
+The audit of 2026-12-06 (task 3746) narrowed SEM-16 to this slice. It is
+HIGH, because each write changes a fact of the org under FORCE RLS (R5).
+
+**The routes.** Each route is in `routes/integrations.py` and needs
+`integrations:manage` (`_REQUIRE_MANAGE`, D-SEM-4). The org comes from the
+session (`current_tenant()`). The route finds the server by its name in
+`mcp_registry.list_servers(org)`, and takes `connection_id` from that row,
+never from the body. A name that the org does not hold gets 404.
+
+| Route | What it does |
+|---|---|
+| `GET /integrations/mcp/{name}/model` | The highest draft and the approved version, read with `read_model_row` and `read_approved`. With the flag off, it answers `state: off` and reads no row |
+| `POST /integrations/mcp/{name}/model/{version}/part` | The body is `section`, `key`, `item_id` and `verdict` (`accept` or `reject`), and no other key. The server builds the change from the stored draft and calls `accept_part` |
+| `POST /integrations/mcp/{name}/model/{version}/approve` | Calls `approve` with the role of the session. Only the highest draft approves. A lower version gets 409 `stale` and writes nothing |
+| `POST /integrations/mcp/{name}/model/read-again` | Queues one job through `profile_trigger.request_profile`, with the key `profile:<id>:admin` |
+
+**The id of an item.** The route gives each item an id: the first 16 hex
+characters of the SHA-256 of its sorted JSON, without the hidden keys. Two
+items with the same words have the same id, and a reject removes the first
+one only.
+
+**The hidden keys.** The read leaves out each key of `catalogue.FIGURE_KEYS`,
+`records`, and the join figures `matched` and `checked`. The id leaves them
+out too, so no figure can come back through a hash.
+
+**Accept and reject.** A reject removes exactly one item. An accept keeps
+the item, and writes the part again. The accept of a `code` join also adds
+the `admin` join of §10.12 ("Yes, they link"). A body with any other key, or
+an id that the stored draft does not hold, gets 422. The reject of a `code`
+entity also drops each key of `FIGURE_KEYS` from the `code` fields of that
+entity, in the same transaction (§10.9).
+
+**A join of SEM-19.** The profiler writes `code` joins (§10.12.4). A `code`
+join must name two `code` entities and their fields. So the reject of a
+`code` entity or a `code` field first drops each `code` join that names it.
+Both writes are in one transaction, and the body passes `shape_only`.
+
+"Yes, they
+link" adds an `admin` join with `target_field`, which `shape_only` accepts.
+"No" removes that `code` join only.
+
+**A stale part.** The route reads the draft with no lock. So each write
+passes the items it read as `expected` to `accept_part`. Under its lock, the
+writer refuses with `stale` when the part holds other items. A write of
+another admin in between is never lost.
+
+**The refusals.** `off`, `connection` and `version` get 404. `not_draft`
+and `stale` get 409. Each `shape:<code>` and each other code gets 422 with the code.
+
+**"Read it again".** `request_profile(org, connection_id)` is a new door in
+`profile_trigger.py`. It calls `profile_job.request` with `ADMIN` inside the
+same guard as `queue_profile`. It answers `queued`, `live` (a live job holds
+the key), `off` (the worker or the flag is off) or `failed`.
+
+**The panel.** `McpModelSection.tsx` sits under the chat part of the sheet.
+It draws nothing with the flag off, and nothing for a member without
+`integrations:manage`. It shows each part of the draft with its change,
+Approve, and "Read it again". It shows the two lists of §10.12: "Links the
+sample shows" and "Questions". The one "Needs you" item of §4.2 and the
+certify of SEM-21 are not in this slice.
+
+Accept shows on a new item, and Reject shows on each item. Both sit at the
+end of the row, and wrap under the words only on a narrow width.
+
+**The defaults (taken 2026-12-06, the owner may change each at the
+preview).**
+
+1. The panel offers accept and reject only. "Edit a part" is row SEM-16d.
+2. The panel hides each figure (`fill`, the sample values). Row SEM-16c
+   shows them after the §10.9 count of the rows from before task 4573.
+3. The diff compares the draft with the approved version. With no approved
+   version, each item shows as new.
+4. An approved model of untrusted origin shows a warning line in the panel.
+   No flag changes.
+
+**The fixes of the review (2026-12-06).**
+
+1. **"Read it again" undoes a reject.** A reject keeps the shape hash, so a
+   run ended `same` and wrote no row. Now the admin's press (`again`) reads
+   the body of the row of the same hash. The source can show a `code` item
+   that the row lacks. Then the run saves a new draft that holds it
+   (`profiler._base_of`). A row made by `admin` still asks no new
+   question (§10.10 D7). A weekly run or an approve run restores nothing.
+
+   **What a restore keeps.** The run copies the `ai` items of each entity
+   from the base row, also when the field shape of that entity changed. It
+   copies an `ai` field item only when its `code` field is in the new body.
+   The words come again from the closed words (D5), and the run sends no
+   request for the restored entity. The `ai.types` item of SEM-20b (§10.13.8)
+   follows the same rule (`profiler._reuse_types`), and the map step sends no
+   request for it. Nothing else carries over.
+
+   The new draft holds `admin: {}`, because the run never copies an `admin`
+   item (D7). SEM-21 owns that carry-over.
+
+   **A restore never brings back a join.** A join alone starts no restore.
+   The new draft keeps only the `code` joins that the base row holds, by
+   the four keys (`profiler._restore_joins`). Each one takes the verdict and
+   the figures of this run. So a "No" stays. A join that left with the
+   reject of an entity stays out until a run with a new hash.
+2. **Approve asks first, and takes only the highest draft.** The panel opens
+   `ConfirmDialog`. Its words name the count of new items and of removed
+   items. They say that the approved version moves to the archive. Under its
+   lock, `semantic_model.approve` refuses a lower draft with `stale`.
+3. **The origin of the draft.** The read gives `untrusted_origin` for the
+   draft too. The panel shows a warning line before Approve. The confirm
+   words say that the chat does not read that version. After the approve,
+   the message says only "Approved.".
+4. **A confirm step before "Read it again".** With a draft, the panel
+   opens `ConfirmDialog`. Its title names the system. The words say that a
+   new draft can replace the old draft. They also say that the rejected
+   `code` items come back. A run that ends `same` writes no draft, so the
+   words do not promise one. The items from an admin do not carry over to a
+   new draft (D7). With no draft, the press starts the read at once. The confirm
+   step of Approve shows the icon `Check`, not the trash icon of a delete.
+
+**Done when:** the commands of §14 for SEM-16a pass.
+
+---
+
 ## 11. The WS-CSY planner's ten rules, mapped
 
 | Rule | What it says | Where this design meets it |
@@ -3900,6 +4033,13 @@ uv run pytest tests/unit/test_connection_profiler.py tests/unit/test_semantic_sh
 uv run python -m evals.semantic.profiler --check
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest tests/unit/test_connection_semantic_model_r8.py -q
+# SEM-16a (hermetic, then R8 on the same database, then the Vitest of the panel)
+uv run pytest tests/unit/test_connection_model_panel.py tests/unit/test_semantic_shape_only.py \
+  tests/unit/test_connection_profile_job.py -q
+uv run pytest tests/unit/test_connection_model_panel_r8.py \
+  tests/unit/test_connection_semantic_model_r8.py tests/unit/test_integrations_mcp_tenant_r8.py -q
+(cd workbench/control_plane && npx tsc --noEmit && \
+  npx vitest run src/app/integrations src/lib/gatewayPath.test.ts)
 # SEM-13e-3 (hermetic, then R8 on the same database)
 node .claude/hooks/ste-lint.mjs project-docs/specs/semantic_model.md docs/job_queue.md
 uv run pytest tests/unit/test_index_completeness.py tests/unit/test_doc_names_resolve.py -q

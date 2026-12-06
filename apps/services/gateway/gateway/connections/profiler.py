@@ -114,6 +114,7 @@ from gateway.crm_sync.catalogue import (
     PATTERNS_MAX,
     SAMPLE_FLOOR,
     UNMAPPED,
+    _join_four,
     ai_description,
     connection_key_problem,
     has_money_mark,
@@ -1193,6 +1194,34 @@ def _items(section: Any, part: str) -> list[Mapping[str, Any]]:
     return [i for i in items if isinstance(i, Mapping)] if isinstance(items, list) else []
 
 
+def _code_ids(body: Mapping[str, Any]) -> set[tuple[Any, ...]]:
+    """The identity of each entity and field of the ``code`` section of
+    *body*: an entity by its key, a field by its entity and key. No figure
+    is part of it (SEM-16a). A join is not, because a restore never brings
+    back a join (:func:`_restore_joins`)."""
+    code = body.get("code")
+    found: set[tuple[Any, ...]] = set()
+    found.update(("entities", e.get("key")) for e in _items(code, "entities"))
+    found.update(("fields", f.get("entity"), f.get("key")) for f in _items(code, "fields"))
+    return found
+
+
+def _restore_joins(body: dict[str, Any], base: Mapping[str, Any]) -> dict[str, Any]:
+    """*body* with only the ``code`` joins that *base* holds, by the four
+    keys (SEM-16a, §10.14). The admin's "No" removed a join, and the reject
+    of an entity or a field removed the joins that name it. A restore brings
+    back neither. A join of *base* keeps the verdict and the figures of
+    this run."""
+    code = body.get("code")
+    joins = _items(code, "joins")
+    if not joins:
+        return body
+    known = {_join_four(j) for j in _items(base.get("code"), "joins")}
+    kept = [j for j in joins if _join_four(j) in known]
+    plain = {k: v for k, v in code.items() if k != "joins"}
+    return {**body, "code": {**plain, "joins": kept} if kept else plain}
+
+
 def _entity_keys(body: Mapping[str, Any]) -> list[Any]:
     """The key of each entity of the ``code`` section of *body*, in order."""
     return [e.get("key") for e in _items(body.get("code"), "entities")]
@@ -1248,7 +1277,7 @@ def _copy(body: Mapping[str, Any], entity: str) -> tuple[list[dict[str, Any]],
     return entities, fields
 
 
-def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
+def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool, restore: bool = False,
            ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
     """The copied ``ai`` items of each entity of *body*, and the entities
     that ask nothing (§10.10 "The reuse").
@@ -1258,7 +1287,12 @@ def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
     items and asks nothing. An entity with the same shape and no ``ai``
     item asks only when *ask_kept* is true. So does an entity whose copy
     gives no item (a closed word left the catalogue). A new or changed
-    entity asks. An entity copies or asks, never both."""
+    entity asks. An entity copies or asks, never both.
+
+    SEM-16a (§10.14): a *restore* copies the ``ai`` items of an entity even
+    when its field shape differs from *base*, because the admin rejected a
+    part of it. A field item copies only when its ``code`` field is in
+    *body*. A copied entity asks nothing."""
     base = base if isinstance(base, Mapping) else {}
     entities: list[dict[str, Any]] = []
     fields: list[dict[str, Any]] = []
@@ -1267,10 +1301,13 @@ def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
         if not isinstance(entity, str):
             continue
         shape = _field_shape(base, entity)
-        if shape is None or shape != _field_shape(body, entity):
+        if not restore and (shape is None or shape != _field_shape(body, entity)):
             continue
         more_entities, more_fields = (_copy(base, entity) if _has_ai(base, entity)
                                       else ([], []))
+        if restore:
+            known = _field_shape(body, entity) or {}
+            more_fields = [f for f in more_fields if f.get("key") in known]
         if more_entities or more_fields:
             entities.extend(more_entities)
             fields.extend(more_fields)
@@ -1283,7 +1320,8 @@ def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
 
 
 def _reuse_types(body: Mapping[str, Any], base: Any, types: profiler_types.TypeList | None,
-                 *, ask_kept: bool) -> tuple[list[dict[str, Any]], set[str]]:
+                 *, ask_kept: bool, restore: bool = False,
+                 ) -> tuple[list[dict[str, Any]], set[str]]:
     """The copied ``ai.types`` items of *body*, and the entities that ask
     the map nothing (SEM-20b, §10.13.8 "Once").
 
@@ -1292,7 +1330,11 @@ def _reuse_types(body: Mapping[str, Any], base: Any, types: profiler_types.TypeL
     (``profiler_types.copy_types``). An entity with the same shape and no
     item to copy asks only when *ask_kept* is true (the admin's press in
     ``on``) and ``catalogue.map_gaps`` of *base* gives it. A new or changed
-    entity asks. An entity copies or asks, never both."""
+    entity asks. An entity copies or asks, never both.
+
+    SEM-16a (§10.14): a *restore* copies the item of an entity even when its
+    field shape differs from *base*, as ``_reuse`` does, because the admin
+    rejected a part of it."""
     base = base if isinstance(base, Mapping) else {}
     gaps = set(map_gaps(base)) if ask_kept else set()
     copied: list[dict[str, Any]] = []
@@ -1301,7 +1343,7 @@ def _reuse_types(body: Mapping[str, Any], base: Any, types: profiler_types.TypeL
         if not isinstance(entity, str):
             continue
         shape = _field_shape(base, entity)
-        if shape is None or shape != _field_shape(body, entity):
+        if not restore and (shape is None or shape != _field_shape(body, entity)):
             continue
         item = profiler_types.copy_types(base, entity, types)
         if item is not None:
@@ -1366,6 +1408,41 @@ def _ai_of(body: Mapping[str, Any], entities: list[dict[str, Any]],
     return out
 
 
+async def _base_of(org: str, connection_id: Any, body: Mapping[str, Any], digest: str,
+                   done: dict[str, Any], *, again: bool, ask_kept: bool,
+                   ) -> Profile | tuple[Any, Any, bool, bool]:
+    """The compare of step 3 in one short session: the row of the same hash,
+    the base row, whether the run may ask, and whether it restores. A
+    :class:`Profile` ends the run :data:`SAME` with no row.
+
+    A saved row of the shape asks nothing and spends nothing. A row made by
+    ``admin`` never asks again (§10.10 "The compare", D7). SEM-16a (§10.14):
+    the admin's press also reads that body. It restores a ``code`` item that
+    the source still shows and the row lacks, such as an item that the admin
+    rejected. The restore alone asks nothing new."""
+    from gateway.db import tenant_session
+
+    asks = True
+    async with tenant_session(org) as db:
+        same = await semantic_model.read_shape(db, connection_id, digest)
+        if same is not None:
+            done["base"] = same.state
+            asks = ask_kept and same.made_by != _ADMIN
+            if not asks and not again:
+                return Profile(SAME, **done)
+        # The base row: the row of the same hash, else the highest version.
+        base = await semantic_model.read_model_row(
+            db, connection_id, None if same is None else same.version)
+        if same is not None and base is None:
+            # The row went between the two reads. Fail closed: no request.
+            return Profile(SAME, **done)
+    restore = (again and same is not None and base is not None
+               and bool(_code_ids(body) - _code_ids(base.body)))
+    if same is not None and not asks and not restore:
+        return Profile(SAME, **done)
+    return same, base, asks, restore
+
+
 async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str,
                  reads: _Reads, connected_by: Any = None, *, again: bool = False) -> Profile:
     """Steps 3 and 4: no draft when a saved row has the same hash, except
@@ -1400,27 +1477,25 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
     # SEM-20b (§10.13.8): the same rule for the map, on the mode of its own
     # feature ``connection.map_types``.
     map_kept = again and profiler_types.mode_of(org) == "on"
-    async with tenant_session(org) as db:
-        same = await semantic_model.read_shape(db, connection_id, digest)
-        if same is not None:
-            done["base"] = same.state
-            # A saved row of the shape asks nothing and spends nothing, and
-            # the run reads no body. A row made by ``admin`` never asks again
-            # (§10.10 "The compare", D7).
-            if not (ask_kept or map_kept) or same.made_by == _ADMIN:
-                return Profile(SAME, **done)
-        # The base row: the row of the same hash, else the highest version.
-        base = await semantic_model.read_model_row(
-            db, connection_id, None if same is None else same.version)
-        if same is not None and base is None:
-            # The row went between the two reads. Fail closed: no request.
-            return Profile(SAME, **done)
+    found = await _base_of(org, connection_id, body, digest, done, again=again,
+                           ask_kept=ask_kept or map_kept)
+    if isinstance(found, Profile):
+        return found
+    same, base, asks, restore = found
+    if restore:
+        body = _restore_joins(body, base.body)
     base_body = None if base is None else base.body
-    copied_entities, copied_fields, skip = _reuse(body, base_body, ask_kept=ask_kept)
+    copied_entities, copied_fields, skip = _reuse(
+        body, base_body, ask_kept=ask_kept, restore=restore)
     # SEM-20b: the closed list of this run, read with no session open. The
     # production source of SEM-20b gives none, so the map asks nothing.
     types = profiler_types.list_of(org)
-    copied_types, type_skip = _reuse_types(body, base_body, types, ask_kept=map_kept)
+    copied_types, type_skip = _reuse_types(body, base_body, types, ask_kept=map_kept,
+                                           restore=restore)
+    if same is not None and not asks:
+        # SEM-16a: a restore alone asks neither step (D7 for an admin row).
+        skip = set(_entity_keys(body))
+        type_skip = set(_entity_keys(body))
     # SEM-18 step 1: a code body that fails with its figures and passes
     # without them goes on without them. The figures never decide whether
     # the decide step runs.
@@ -1469,9 +1544,9 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
                 full = {**body, "ai": {}}
             _mark_dropped(done, mapped)
         body = full
-    if same is not None and not fresh and not fresh_types:
+    if same is not None and not fresh and not fresh_types and not restore:
         # An ask again that got no new ai item writes no row. A copied item
-        # is never new (§10.10 D3).
+        # is never new (§10.10 D3). A restore writes its row (SEM-16a).
         return Profile(SAME, **done)
     try:
         async with tenant_session(org) as db:
