@@ -142,6 +142,12 @@ PENDING_TOOL: dict[str, str] = {
     "POST /projects/my/focus-sessions": "CC-10",
     "PATCH /projects/my/focus-sessions/{session_id}": "CC-10",
     "GET /projects/my/focus-sessions": "CC-10",
+    # SW-121a (task 5037) ships the stand-in record, and SW-121c (task 5039)
+    # adds its chat tools. SW-121c deletes these lines.
+    "GET /projects/answer-stand-ins": "SW-121c",
+    "GET /projects/answer-stand-ins/candidates": "SW-121c",
+    "POST /projects/answer-stand-ins": "SW-121c",
+    "DELETE /projects/answer-stand-ins/{record_id}": "SW-121c",
     # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
     # route is class A and its line left this dict.
 }
@@ -150,7 +156,7 @@ PENDING_TOOL: dict[str, str] = {
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "SW-121c"})
 
 
 def _class_x() -> dict[str, str]:
@@ -206,11 +212,13 @@ def test_the_counts_the_spec_states() -> None:
     waited for the tool of SF-5b: 38 stay, and 44 in all. SF-5b (task 4385)
     built that tool, triage_verdict, and the route left class X: 38 stay, and
     43 in all. AP-16 (task 5284) added the take of a question, a person act
-    in the Everyone tab: 39 stay, and 44 in all."""
+    in the Everyone tab: 39 stay, and 44 in all. SW-121a (task 5037) added
+    the four routes of the stand-in record, which wait for the tools of
+    SW-121c: 39 stay, and 48 in all."""
     assert len(STAYS_X) == 39
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 5
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 44
+    assert len(PENDING_TOOL) == 9
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 48
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:
