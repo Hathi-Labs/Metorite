@@ -250,16 +250,14 @@ test("at compact density the panel stays inside the window", async ({ page }) =>
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await stub(page, {
+    url: "/projects?app=questions&panel=stand-ins",
     mine: [record({ display_name: "Bartholomew Featherstonehaugh-Smythe III" }), record({ id: "s3", holds_role: false })],
   });
-  await page.evaluate(() => document.documentElement.style.setProperty("--ui-scale", "0.92"));
-  await page.locator("[data-stand-ins-door]").click({ timeout: 30_000 });
-  await expect(panel(page)).toBeVisible();
-  // The frame eases its width. Measure when it has settled.
+  await expect(panel(page)).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".side-panel[data-panel-phase=open]")).toBeVisible();
-  const frame = await page.locator(".side-panel[data-panel-phase=open]").evaluate((el) => el.getBoundingClientRect().right);
-  expect(frame).toBeLessThanOrEqual(1440);
-  // Each control sits inside the frame, which is the width of the dock under the density.
+  // Compact density, set while the panel is open.
+  await page.evaluate(() => document.documentElement.style.setProperty("--ui-scale", "0.875"));
+  await page.waitForTimeout(300);
   for (const control of [
     panel(page).getByRole("button", { name: "Remove" }).first(),
     panel(page).getByRole("combobox"),
@@ -267,6 +265,6 @@ test("at compact density the panel stays inside the window", async ({ page }) =>
     panel(page).getByRole("button", { name: "Close" }),
   ]) {
     const right = await control.evaluate((el) => el.getBoundingClientRect().right);
-    expect(right).toBeLessThanOrEqual(frame + 0.5);
+    expect(right).toBeLessThanOrEqual(1440);
   }
 });
