@@ -3884,6 +3884,25 @@ def _apply_keep_for_compute(agents: list[Any], agent_name: str | None) -> None:
         _log.info("executor.keep_for_compute_on", agent=agent_name)
 
 
+def spill_covers(agent: Any) -> bool:
+    """True when ``TOOL_RESULT_SPILL`` spills the large results of *agent*:
+    the mode is ``on`` and the agent holds ``read_tool_result``. It is THE
+    rule of :func:`_apply_tool_result_spill`. ``api_tools.attach`` reads it
+    too (API-10c-P), so an agent that the spill does not cover never gets an
+    ``api_read`` answer over 64 KiB. A fault reads as False (fail closed)."""
+    try:
+        from acb_common.settings import tool_result_spill_mode
+        from acb_skills.tool_result_spill import READ_TOOL
+
+        if tool_result_spill_mode() != "on":
+            return False
+        held = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
+        return READ_TOOL in held
+    except Exception as exc:  # the class only
+        _log.warning("executor.spill_check_failed", error=type(exc).__name__)
+        return False
+
+
 def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     """The preview-and-handle view of a large tool result on ONE run (CTX-1).
 
@@ -3905,7 +3924,7 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     if mode == "off":
         return
     try:
-        from acb_skills.tool_result_spill import READ_TOOL, ToolResultSpillProvider
+        from acb_skills.tool_result_spill import ToolResultSpillProvider
         from agent_framework import Agent
     except ImportError as exc:
         _log.warning("executor.tool_result_spill_unavailable", error=str(exc)[:200])
@@ -3915,10 +3934,8 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     for i, agent in enumerate(agents):
         if not isinstance(agent, Agent):
             continue
-        if mode == "on":
-            held = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
-            if READ_TOOL not in held:
-                continue
+        if mode == "on" and not spill_covers(agent):
+            continue
         agents[i] = agent_with_providers(agent, [ToolResultSpillProvider(
             mode, tool_result_spill_chars(), tool_result_preview_chars())])
         _log.info("executor.tool_result_spill_on", agent=agent_name, mode=mode)

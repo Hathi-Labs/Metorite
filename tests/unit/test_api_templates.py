@@ -41,8 +41,8 @@ from gateway.connections.api.template import (
     MAX_PAGE_SIZE,
     MAX_PER_DAY,
     MAX_PER_MINUTE,
-    MAX_TOTAL_PAGES,
     PATH_PROBES,
+    WALK_MAX_ROWS,
     Limits,
     Operation,
     Paging,
@@ -120,7 +120,12 @@ def test_no_op_has_a_free_path():
 
 
 def test_the_answer_cap_is_the_cap_of_the_guard():
-    assert MAX_ANSWER_CAP == outbound_guard.MAX_ANSWER_BYTES
+    """API-10c-P (owner task 5428): the answer cap of an op is 1 MiB raw. The
+    guard keeps its 64 KiB default for each other caller, and the one egress
+    seam passes the op's cap as ``max_bytes``, under the guard's ceiling."""
+    assert MAX_ANSWER_CAP == 1024 * 1024
+    assert outbound_guard.MAX_ANSWER_BYTES == 64 * 1024
+    assert MAX_ANSWER_CAP <= outbound_guard.MAX_ANSWER_CEILING
 
 
 # ── Zoho Books ──────────────────────────────────────────────────────────────
@@ -158,7 +163,7 @@ def test_zoho_books_marks_the_invoice_amount_for_the_total():
     assert op is not None and op.total == Total(items="invoices", field="total",
                                            currency="currency_code")
     assert op.paging is not None and op.paging.size <= MAX_PAGE_SIZE
-    assert op.total.max_pages == MAX_TOTAL_PAGES
+    assert op.total.max_rows == WALK_MAX_ROWS
 
 
 def test_an_argument_that_names_a_context_key_is_refused():
@@ -175,8 +180,13 @@ def test_the_query_keys_of_an_op_are_a_closed_list():
     assert call.path == "/books/v3/invoices"
     assert call.query == (("page", "2"), ("per_page", "40"), ("status", "unpaid"))
     with pytest.raises(BadCall) as caught:
+        build(ZOHO_BOOKS, "list_invoices", {"search_text": "acme"})
+    assert (caught.value.name, caught.value.why) == ("search_text", "unknown")
+    # API-10c-P: ``filter_by`` is a choice key now. The chat sends a word,
+    # and a value with a dot never passes the closed shape.
+    with pytest.raises(BadCall) as caught:
         build(ZOHO_BOOKS, "list_invoices", {"filter_by": "Status.All"})
-    assert (caught.value.name, caught.value.why) == ("filter_by", "unknown")
+    assert (caught.value.name, caught.value.why) == ("filter_by", "shape")
     with pytest.raises(BadCall) as caught:
         build(ZOHO_BOOKS, "list_invoices", {"status": "unpaid&x=1"})
     assert caught.value.why == "shape"
@@ -434,7 +444,7 @@ def test_a_read_that_is_not_a_get_fails_by_name():
      "paging": Paging("page", "per_page", MAX_PAGE_SIZE + 1)},
     {"query": (("page", r"[0-9]{1,4}"), ("per_page", r"[1-4]{0,1}[0-9]{1}")),
      "paging": Paging("page", "per_page", 50),
-     "total": Total("items", "amount", max_pages=MAX_TOTAL_PAGES + 1)},
+     "total": Total("items", "amount", max_rows=WALK_MAX_ROWS + 1)},
 ])
 def test_an_op_over_a_cap_fails_by_name(changes):
     assert _rule(_with_op(_op(**changes))) == "over_cap"
@@ -520,7 +530,7 @@ def test_build_refuses_a_size_above_the_page_size():
         assert (caught.value.name, caught.value.why) == ("per_page", "size")
     assert build(tpl, "list_loose", {"per_page": 50}).query == (("per_page", "50"),)
     with pytest.raises(BadCall) as caught:
-        build(ZOHO_BOOKS, "list_invoices", {"per_page": 51})
+        build(ZOHO_BOOKS, "list_invoices", {"per_page": 201})
     assert caught.value.why == "size"
 
 
