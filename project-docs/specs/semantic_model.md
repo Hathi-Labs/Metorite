@@ -496,6 +496,13 @@ does not build a second grammar.
 **Never model-written SQL on our Postgres.** A typed query fails loudly, and
 free SQL fails with a plausible wrong answer (dbt, 2026-04-07).
 
+**The dataset store (task 5398).** `datasets.md` §6 adds a store of the one
+grammar: a dataset of rows fetched from a connection. It keeps its own
+compiler and its own value rules, as Option A says. It adds the group bucket
+`age`, with edges in days, beside `day` and `month`. The bucket groups a date
+by its age on the day of the query, in the zone of the org (DATA-2d). Fence:
+`test_studio_query.py` (extended).
+
 ### 5.2 What the chat says
 
 - The line "How I read this" ends each answer with a figure. An example:
