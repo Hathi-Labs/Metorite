@@ -137,8 +137,14 @@ WRITES_OFF = "writes_off"
 #: The one answer of a name that the caller may not see.
 NOT_FOUND = "Not Found"
 
-#: The most ops that one find answers.
-MAX_FIND = 20
+#: The most ops that one find answers. A find with no words lists each op, so
+#: the chat can see each op of a template. So this is above the op count of
+#: each T1 template, and above ``template.MAX_ORG_OPS`` (50) of an org
+#: template. The Zoho Books template has 23 ops after API-10c-2, and the
+#: vendor side (task 5391) adds near 14. A find of 60 ops is near 12 KiB.
+#: Fence: ``test_api_zoho_books_projection.py``
+#: (``test_a_find_with_no_words_lists_each_op_of_each_template``).
+MAX_FIND = 60
 #: The most argument keys of one call.
 MAX_ARGS = api_egress.MAX_ARGS
 
@@ -435,6 +441,34 @@ BYTE_LIMIT = "byte_limit"
 WALK_BUDGET = "walk_budget"
 #: Zoho answered 429 to a later page of a walk.
 PROVIDER_LIMIT = "provider_rate_limit"
+#: A page held no row, and its ``page_context`` said that more pages come
+#: (API-10c-2). The walk stops, so it never loops on an empty page.
+EMPTY_PAGE = "empty_page"
+
+
+def _has_more(data: Any) -> bool | None:
+    """``page_context.has_more_page`` of a page when it is a bool, else
+    ``None`` (API-10c-2). Zoho names it on each list answer, and a
+    projection keeps ``page_context``."""
+    context = data.get("page_context") if isinstance(data, dict) else None
+    more = context.get("has_more_page") if isinstance(context, dict) else None
+    return more if isinstance(more, bool) else None
+
+
+#: The answer of :func:`_after_page` when the list ends.
+_LIST_ENDS = ""
+
+
+def _after_page(data: Any, count: int, size: int) -> str | None:
+    """What a walk does after a page of *count* rows: ``None`` reads the next
+    page, :data:`_LIST_ENDS` ends the list, and :data:`EMPTY_PAGE` stops the
+    walk (API-10c-2, the rule of :func:`_walk`)."""
+    more = _has_more(data)
+    if more is False or (more is None and count < size):
+        return _LIST_ENDS
+    if more is True and count == 0:
+        return EMPTY_PAGE
+    return None
 
 #: The most seconds of one page of a walk: the deadline of the guard
 #: (``outbound_guard.TOTAL_TIMEOUT_S``). A walk starts no page that could end
@@ -465,8 +499,16 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
 
     It reads the pages of the paged op of *ready* from page 1, each one
     through the one egress seam (``_fetch``). *on_page* takes the page and
-    gives the count of its rows. Returns ``None`` when a short page ends the
-    list. Else it returns the code of the bound that stopped it.
+    gives the count of its rows. Returns ``None`` when the list ends. Else it
+    returns the code of the bound that stopped it.
+
+    **The end of the list (API-10c-2).** A page whose ``page_context`` holds
+    ``has_more_page`` as a bool decides the end. ``False`` ends the list.
+    ``True`` reads page n + 1, also after a short page, because an API may
+    give fewer rows than the asked size. The API pages by page number, so
+    page n + 1 follows the rows of page n at the size of the API. ``True``
+    on a page with no row stops the walk with :data:`EMPTY_PAGE`. A page
+    with no such field ends the list when it holds fewer rows than the size.
 
     **The meter.** The walk is ONE call of the member's limiter: page 1
     spent it, with one call of the daily budget, before the walk. Each later
@@ -528,8 +570,9 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
         except call.AnswerRefused as exc:
             raise _refused(422 if exc.code == "not_exact" else 502, exc.code) from None
         rows += count
-        if count < size:
-            return None
+        after = _after_page(data, count, size)
+        if after is not None:
+            return after or None
 
 
 async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
