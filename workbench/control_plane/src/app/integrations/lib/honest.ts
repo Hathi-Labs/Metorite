@@ -133,7 +133,7 @@ export function addServerBlocked(opts: {
 }
 
 /** The permission checks of the gateway name roles and permissions. Not for a screen. */
-const ROLE_REFUSAL = /\brole '[^']*' is not allowed|Required: \[|missing permission/i;
+export const ROLE_REFUSAL = /\brole '[^']*' is not allowed|Required: \[|missing permission/i;
 
 const CHECK_THE_FIELDS = "Some fields are missing or wrong. Check them and try again.";
 

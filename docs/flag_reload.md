@@ -898,6 +898,34 @@ restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
 Only the owner flips it (`--owner-approved`), because a pairing gives a
 program on a customer's machine read access to the books.
 
+`MAIL_HEALTH_ORGS` turns on the hourly mail health check
+(`email_app_master_plan.md` §24, DIG-2, task 5253). For each listed org, the
+job reads each mailbox for six classes of broken row. It files one task for
+each finding on the operator's board in My Email. `*` lists every org, and the
+default is empty. Empty seeds no job, and a job that is already queued reads
+nothing.
+
+Its readers are `gateway.mail_health.health_orgs` and
+`gateway.mail_health.org_enabled`. The seed and each job ask them, so a reload
+applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
+`MAIL_HEALTH_PROJECT_ID`. They are not `*_ORGS` keys, so a change to them needs
+a restart. With either one empty, the job files nothing. The owner answers
+DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
+(`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
+of a turn connect at the same time, 8 at a time in name order. The whole step
+ends within 15 s. A timeout or a transport fault gets one more try in the
+time left. A 401, a 403, a guard refusal and a Stop get no retry.
+
+`*` lists every org, and the default is empty. Empty keeps the old path: one
+server after another, 10 s each, and no retry. One `mcp.connect_retry` line
+names the outcome of each retry.
+
+Its one reader is `orchestrator._maf_mcp.connect_retry_org_allowed`, which
+`attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
 upload of a signed agent answers 404 and `attachment_ids` answers 422, and the
@@ -924,6 +952,16 @@ Its one reader is `acb_skills.egress.mcp_mail_precedence_on`, which
 `tool_packs.choose` and `_tool_injection._with_server_words` ask on each turn,
 on the run's org. A reload applies a change. Any value other than empty is
 owner-only (`work_plan.md` §6 D4), and the §3a window does not open it.
+
+`MCP_TEST_STATE_ORGS` lets the Integrations console show the last Test of an
+MCP row (`integrations_console.md` §7.2, INT-WALK-2). For a listed org, a
+connected MCP row says "Not tested yet" until a Test passes, and "Test failed"
+after a Test that failed. Off, the row says "Connected" from its status. The
+Test stores its result with the flag on or off.
+
+Its one reader is
+`gateway.routes.integrations_connections.mcp_test_state_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MEMBER_ACTIONS_ORGS` turns on the act record of each listed org
 (`personalization.md` §19.4, MM-1). The email send, reply, forward, mark done,
@@ -1226,6 +1264,15 @@ org, and the default is empty. Its one reader is
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_FOLDER_ORGS` opens the draft of a Studio app as a folder
+(`ai_studio.md` §6.5, ONE-3). For each listed org, the owner of a draft reads it
+with `GET /studio/packages/{id}/tree` and saves it with `PUT` on the same path.
+The server splits and joins the folder in `acb_common.studio_folder`. `*` lists
+every org, and the default is empty. Empty means both routes answer 404. Its one
+reader is `gateway.routes.studio.flags.folder_allowed`, and each request asks
+it. The routes also need `STUDIO_ORGS`. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
 `preview=1` call of an `mcp:<server>.<tool>` action calls that tool of the
@@ -1276,6 +1323,17 @@ The one reader of `STUDIO_PRESS_ORGS` is
 `gateway.routes.studio.flags.press_allowed`, and each request asks it. The door
 also needs `STUDIO_ORGS`, and a workflow run also needs
 `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_REVISIONS_ORGS` opens the save history of a Studio draft
+(`ai_studio_rows/G17.md`, task 5293). For each listed org, the owner of a draft
+reads its revisions, reads one revision, and reverts to a revision. `*` lists
+every org, and the default is empty. Empty means each of the three routes
+answers 404.
+
+The one reader of `STUDIO_REVISIONS_ORGS` is
+`gateway.routes.studio.flags.revisions_allowed`, and each request asks it. It
+also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_RUN_AS_CONSENT_ORGS` opens the consent of a named member

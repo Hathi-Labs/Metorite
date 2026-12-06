@@ -4,9 +4,21 @@
 > **Status:** ✅ **IN-0, IN-1, IN-2 and IN-7 are MERGED** (2026-10-11: #859,
 > #878, #880 and #891). Part (e) of IN-0 is held behind H-244.
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
+> 📝 **The connection lifecycle is SPECIFIED, not built** (FLOW-0, task 5239,
+> epic 5236, D256). §3.11 holds the design and §7.6 the slices.
 > 🔨 **INT-WALK-1 is BUILT** (2026-12-04, task 5186). An add of an MCP server
 > is create-only. A name that the org has answers 409 `name_taken`, and the
 > console then shows the replace ask of task 4624.
+> 🔨 **INT-WALK-2 is BUILT** (2026-12-05, task 5187, dark behind
+> `MCP_TEST_STATE_ORGS`). The MCP Test stores its result on the row. With the
+> flag on, a connected MCP row says "Not tested yet" or "Test failed" until a
+> Test passes.
+> 🔨 **INT-WALK-4 is BUILT** (2026-12-05, task 5189). A 403 of a permission
+> check reads as plain words, and the console then reads the member's access
+> again. The remove of an MCP server deletes its access rule in the same
+> transaction, and the admin audit log records it. The remove confirm says so,
+> or says that a rule may go when the member cannot read the rules (§3.9
+> fact 2). No flag.
 > 🔨 **INT-FIX-1 is BUILT** (2026-11-30, task 4623). The custom API store runs
 > in the tenant session of the caller, with a per-org key (IN-D13).
 > 🔨 **LNK-3a is BUILT** (2026-12-01, task 3660, repair round 1 on
@@ -16,6 +28,14 @@
 > 🔨 **LNK-5 is BUILT** (2026-12-04, task 3662) and dark behind `LINK_DOWNLOAD_ON`.
 > The agent edge serves the download and the signed update file of the program.
 > The owner still decides LNK-Q3 (the certificate) and LNK-Q4 (the serving place).
+> 🔨 **INT-SEC-1a is BUILT** (2026-12-04, task 5154, repair round 5), with no
+> flag and no migration. The MCP list and the test error show only the mask of
+> an MCP server URL. So does each stdlib log record at a root handler. The mask
+> hides a query value of 8 or more characters, or a value under a secret name.
+> The name check reads the whole name, brackets included. Only a short list of
+> plain names keeps a long value in clear. It keeps it only when the value is
+> made of `A-Z a-z 0-9 . _ : -` only, holds one of `. _ : -`, and is not
+> key-like. §3.4 names the gaps.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
 > `STUDIO_CONNECTION_GATE_ORGS`. The sheet of a connection lists the apps,
 > workflows and skills that use it, and the disconnect dialog names them (§3.7 rule 2).
@@ -53,7 +73,7 @@
 > LNK-3b (task 4852) is built, so the row shows the health fields: the
 > last call time, `link_source_down` and `link_no_poll`. The open rows of
 > §3.8.12 (i) and (j) are the slices LNK-4a (task 4954) and LNK-4b (task 5190).
-> LNK-4b part (c) is built and dark (PR 3741). Parts (a), (b) and (d) are open.
+> LNK-4b part (c) is built and dark (PR 3741). Part (b) is built and dark (PR 3749). Parts (a) and (d) are open.
 
 > **IN-13 (added 2026-12-01):** 🔨 BUILT, dark (2026-12-01, task 4698). The
 > catalog console of §3.10, behind `INTEGRATIONS_CATALOG_ORGS`. No migration.
@@ -410,6 +430,29 @@ integration resolvers. IN-5 removes the old writes.
   to MAF. IN-4 moves the rows and repoints the WS-8c reader.
 - **MCP calls are egress.** They pass the egress guard and the per-run
   `integrations:use:<svc>` grant, as every tool does (H-236).
+- **The URL of a server can hold a key** (INT-SEC-1a, task 5154). A Zoho
+  generated URL holds it in the path (`/mcp/<key>/message`). The registry keeps
+  the full URL, because the run sends to it. `GET /integrations/mcp` and the
+  error of `POST /integrations/mcp/test` show the mask of
+  `acb_common.url_mask.mask_server_url`.
+  - A filter on the `httpx` logger and a filter on each root handler mask each
+    stdlib log record. They mask the exception text too, from any logger, such
+    as the `mcp` library.
+  - The mask hides each path segment after the first `mcp` segment on a Zoho
+    host, except an endpoint word such as `message`. It hides a query value
+    under a name that holds a secret word, and a value of 8 or more
+    characters. The name check reads the whole name, brackets included.
+  - A plain name such as `version` keeps a long value only when three things
+    are true. The value is made of `A-Z a-z 0-9 . _ : -` only. It holds one
+    of `. _ : -`. And it is not key-like. So `version=2025-03-26` stays.
+    `page=12345678` and `mode=read;sig=abcd` are masked. A name with brackets
+    is never plain. `acb_common/url_mask.py` names the list.
+  - A save that sends the mask back keeps the stored URL. A save of any other
+    URL that holds the mask gets 409, and the row stays.
+  - Gaps that stay open: a structlog event of our own code does not pass the
+    root handlers. A logger that does not send to the root gets no filter. A
+    handler added after the install and the last-resort handler get no filter.
+    In free text, a quote inside a URL ends the URL for the mask.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.
@@ -434,6 +477,27 @@ with the stored headers. It answers the tool count, or a short code. The
 deadline is hard, and the MCP SDK logs nothing during a Test. A 400 that
 names `invalid_token` reads `unauthorized`, because GitHub answers a bad token
 so (task 4721). Fence: `tests/unit/test_integrations_mcp_handshake.py`.
+
+**The last Test on the row** (INT-WALK-2, task 5187). The Test writes
+`provider_meta.last_test` of the row: `ok`, a short code and the UTC time. The
+write runs in the tenant session of the org, under the row lock. It holds no
+header, no token and no message. A save of a header row replaces
+`provider_meta`, so a new URL or new headers clear the result. A new OAuth
+consent clears it too, and writes a new `consent_id` on the row.
+
+A row that changed during the Test takes no result. For an OAuth row, that
+includes a new `consent_id`. So the answer of an old token never lands after a
+new consent.
+
+`GET /integrations/connections` returns the result as `last_test`. Each MCP row
+also carries `test_state`, which is true when `MCP_TEST_STATE_ORGS` holds the
+org. So the flag comes in the same read as the rows.
+
+With the flag on, the console says "Not tested yet" for a connected MCP row
+with no result, and the panel adds "Run Test to check this server." It says
+"Test failed" and the reason after a failed Test. It says "Connected" only
+after a Test that passed. A local connector row keeps its own state. Fences: `tests/unit/test_mcp_last_test.py`,
+`tests/unit/test_mcp_last_test_r8.py` (R8) and `mcpTestState.test.tsx`.
 
 ### 3.6 MCP OAuth for an org connection (IN-8)
 
@@ -1233,6 +1297,23 @@ The reading:
 3. Before the slot limit, 20 calls at once on the gateway side failed 6 times in 560. The cause was the same pool error. With 8 slots, none failed, and the gateway held 8 connections.
 4. Not measured: the open connections at Caddy, because no Caddy runs on this machine. The time to come back after a restart depends on the backoff of the real program (TLY-2). The fake program retries after 1 s.
 
+**Measured (LNK-4a, 2026-12-05).** The box was aroh-dev-1, with 32 cores and a load from 15 to 27 during the runs. A private Redis 7.4.12 in Docker served them. `scripts/link_load.py` ran the real edge app, the fake programs and the real `LinkTransport` in three processes, through the tenant wrapper. Each run sent 10 rounds of 20 calls at once (200 calls), and then 20 connects at once. "Main" is the code before LNK-4a, and "LNK-4a" adds the 8 door slots.
+
+| Measure | Main, 50 | LNK-4a, 50 | Main, 500 | LNK-4a, 500 (two runs) |
+|---|---|---|---|---|
+| "Too many connections" in the edge | 0 | 0 | 57,737 | 0 |
+| Failed calls of 200 | 0 | 0 | 10 timed out at 30 s | 0 |
+| One call, p50 and p95 | 0.205 s and 0.352 s | 0.199 s and 0.355 s | 0.266 s and 0.494 s, for the calls that passed | 0.198 to 0.205 s and 0.363 to 0.364 s |
+| A connect, p95, and connects over 10 s | 0.911 s, 0 of 20 | 0.866 s, 0 of 20 | 31.9 s, 6 of 20 | 0.838 to 0.972 s, 0 of 20 |
+| Polls and replies that got 503 | 0 | 0 | 336 polls and 16 replies | 0 |
+| Redis clients, and commands each second | not read | not read | 25, and about 1,750 | 17, and about 2,000 |
+
+The reading:
+
+1. **With the door slots, 500 connectors fit one edge process.** The door holds 8 connections of the main pool at most. So the edge MCP path keeps 8.
+2. **The owner confirmed the bar on 2026-12-05 (answer 93160019, task 4954).** The bar at 500 has three parts. No "Too many connections" occurs. The call p95 is 2 s or less. No connect of 20 takes over 10 s. LNK-4a meets it in both runs.
+3. One shared HTTP client for 500 fake programs slowed their loop by up to 2.9 seconds. Then a connect took 14 seconds, and the door was fast. Now each fake program has its own client, as a real program has.
+
 #### 3.8.6 Health and revoke
 
 The door writes the last poll time and the Tally state to a tenant Redis key on each poll. It writes the registry row (`last_sync_at`, `last_error`) only when the state changes. The read model reads the key, and a missing key reads as "no poll". This section adds no status string. The status check allows four values: the three of migration 245 (`245_integration_connections.sql:61-63`) and `needs_reset`, which migration 252 added.
@@ -1342,7 +1423,7 @@ The local build brief of task 3655 (version 2) holds a draft contract in its §6
 | (f) The claim race on a real Redis (LNK-3a review) | A CI slice | `TestTheClaimOnARealRedis` of `test_connector_link_r8.py` runs only when `LINK_R8_REDIS_URL` is set. No CI file sets it, as for the other `*_R8_REDIS_URL` suites. The hermetic fake now interleaves two pollers between `xrange` and `xdel`, so it catches a claim that ignores the result of `xdel`. Give the R8 job a Redis 7 and set the variable |
 | (g) The body cap of the program (LNK-3a review) | Note for the owner of the program. Metorite changes nothing | `tally_bridge/transport/link/dispatch.py` (about lines 73 to 79) counts the raw bytes of the MCP answer against 1,000,000. The reply then carries `answer.text`, decoded and sent as UTF-8, which can be longer for another charset or for bytes that are not UTF-8. A reply over 1 MiB then gets 413, and the program drops it. Count the bytes of the text that the reply sends |
 | (h) A closed socket after a claim (LNK-3a review, P3-5) | A known gap, not in LNK-3a | When the program closes its socket after the door took the items, the answer never arrives. Those requests fail at their 30 s deadline |
-| (i) The door at 500 connectors (LNK-3b measurement) | A slice before more than about 50 connectors share one edge process | The door runs about 4 Redis reads each second for each held poll on the main pool of 16. At 500 connectors that pool refused connections, and calls timed out. Give the door a limit of slots, as the gateway side has (`LINK_REDIS_SLOTS`), or a pool of its own for the link (choice 3 of the capacity list). Then measure again. **Chosen by the LNK-4a audit (2026-12-05): the slots.** A pool of its own changes `tenant_redis.py`, the one wrapper (R5), and that is a second seam. Slice LNK-4a (task 4954) in §7.4 |
+| (i) The door at 500 connectors (LNK-3b measurement) | A slice before more than about 50 connectors share one edge process | The door runs about 4 Redis reads each second for each held poll on the main pool of 16. At 500 connectors that pool refused connections, and calls timed out. Give the door a limit of slots, as the gateway side has (`LINK_REDIS_SLOTS`), or a pool of its own for the link (choice 3 of the capacity list). Then measure again. **Chosen by the LNK-4a audit (2026-12-05): the slots.** A pool of its own changes `tenant_redis.py`, the one wrapper (R5), and that is a second seam. Slice LNK-4a (task 4954) in §7.4. **Built (LNK-4a, 2026-12-05).** Each Redis act of the door takes one of 8 slots (`DOOR_REDIS_SLOTS`), and waits for a slot for `DOOR_SLOT_WAIT_S` (25 s) at most. At 500 connectors the door got no "Too many connections", and the call p95 was 0.364 s. No connect of 20 took over 10 s. The owner confirmed the bar on 2026-12-05, in answer 93160019 of task 4954 (§3.8.5, "Measured (LNK-4a)") |
 | (j) A program revoke and the run filter (LNK-3b build) | A known gap, not in LNK-3b. LNK-4 owns it | After a program revoke, a run can still list the row for up to 60 s, until its health ages. A call in that time fails at its 30 s deadline. A `connected` row can already hold `link_no_poll`. When its credential then ends (a revoke, or 90 idle days), the door answers the next poll with 401 before it writes the health. So the health does not change, and the row stays `connected` with `link_no_poll`. LNK-4 reads the credential for a `link_no_poll` row. The Studio catalog (`enabled_meta`) lists a `link` row with no 60 s filter. ⚠️ **Corrected by the LNK-4a audit (2026-12-05):** LNK-4 does not read the credential. `_link_write_wanted` skips the read for a stale `link_no_poll` row. Also, the console Test answers `no_url` for a `link` row. Slice LNK-4b (task 5190) in §7.4 |
 | (k) The text of the program at the attach (LNK-3c build) | The board | Rule d marks the session after a tool call and after the index of the list loader. At the attach, the run also reads the program's `instructions` and its tool descriptions. The brief and the schemas carry them to the model with no mark. Decide if the attach of a `link` row marks the session too. A server with few tools shows its tools directly (`_maf_mcp._choose_disclosure`), so this text reaches the model before the first link call. Then MCP-NC1 could run a write of another server with no card. The owner or the board decides this row before `LINK_CONNECTOR_ORGS` serves rung 2. Task to open |
 | (l) The Studio live read of a `link` row (LNK-3c build) | The board | `mcp_tools.call_read_tool` serves a preview of a page, not a chat, so rule d does not bind it. If a model ever reads that answer, it needs the frame and a mark. The owner or the board checks this row before `LINK_CONNECTOR_ORGS` serves rung 2. Task to open |
@@ -1443,6 +1524,8 @@ This section holds the one rule of "who may use a connection". §3.8.8 and rule 
 
 1. **The write casts the service.** `jsonb_build_object` takes any type. So on asyncpg the SQL of §3.9.2 fails with "could not determine data type of parameter $1". So the write binds `CAST(:svc AS text)`. The bare removal passes on asyncpg, and it keeps the same cast.
 2. **A stale rule.** A rule can outlive its MCP server. `GET` lists it with `listed: false`, and `PUT` with `everyone` clears it. Any other mode on it gets 422.
+
+   *Amended by INT-WALK-4 (task 5189).* `mcp.remove` deletes the rule of the server in the same transaction (`integration_access.forget_rule`). The key of a rule is the server name. So a rule that stayed would bind a new server of the same name. A rule from before this change still shows with `listed: false`. Fence: `tests/unit/test_integration_access_r8.py::test_5189_a_removed_server_takes_its_rule_and_org_b_keeps_its_own`.
 3. **The API route.** Each API connection holds `grant = admin` today, so only a holder of `integrations:manage` reaches it. Such a member passes each rule. So a rule changes the API route only when a member grant exists. The R8 suite opens one to prove the route reads the narrowed access.
 4. **The admin floor.** Both routes also take the `/admin` floor `require_admin_user` (`admin:members:read`). The `admin` role holds all three rights.
 5. **The preview lists.** `granted` and `denied` stay the member's own grants and overrides. A rule shows on its row of `integrations`, with the source `integration-rule`.
@@ -1617,7 +1700,7 @@ A No row follows the order of `members._explain_ruled`. When the code cannot rea
   - **Tab built (ACC-3b, task 4093).** The section "Integrations" sits at the end of `app/people/access/page.tsx`, and the page stays ungated. It reads the relay `app/api/me/integrations/route.ts`. Each row shows the name, Yes or No in the hues of `statusAccent.ts`, and the reason in member words.
   - A fixed line under the list says that a shared chat can still refuse an integration that shows Yes.
   - A 404 or a 403 draws no section and no error. Another failure draws one line with "Try again". An empty list, which a guest gets, draws one short line and no names.
-  - The chat parity row `GET /api/me/integrations` is debt of the wave P-5, because no chat tool reads the route yet.
+  - **Chat built (ACC-3c, task 5235).** The people pack tool `people_my_integrations` sends `GET /auth/me/integrations` as the member of the run. It takes no argument. It gives each row with its name, Yes or No, and the reason in the member words of the tab, and the fixed line about a shared chat. A 404 gives one line, and a guest gets no names. The chat parity row is COVERED. Fence: `tests/unit/test_people_tools.py`.
   - Fences: `app/people/lib/myIntegrations.test.ts` and `app/api/me/integrations/route.test.ts`.
   - The tab lists an API connection only when the organization connected it, and only with `API_CONNECTIONS_ORGS` on. A plain member reads "No" on it with the reason `admin-only`, because each API connection holds `grant = admin` today.
   - The answer is the member's solo access, and never the access of a room or a session. A shared room can still refuse a "Yes". A room of more than 200 members, or a failed read of a room, does not narrow. A delegated run acts as its parent, and a run with no member gets no filter. No field of the answer says these.
@@ -1805,6 +1888,180 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 
 ---
 
+### 3.11 The connection lifecycle
+
+> **Epic:** task 5236 (owner, 2026-12-05). **Slice:** FLOW-0 (task 5239), this
+> text. **Decision:** D256 (`work_plan.md` §3). The slices are in §7.6.
+> **This section is the target.** §3.11.1 says what the code does today.
+> Verified at `origin/main` `f68a9cec0f` (2026-12-05).
+
+**Scope.** The API connections of `api_connections.md` (`api:` rows).
+**Out of scope:** a mailbox reconnect, a new provider and writes (API-9). A row
+of another kind gets no `attention` value, and it draws as today.
+
+#### 3.11.1 What exists today
+
+- The registry status is `connected`, `needs_reconnect`, `disconnected` or
+  `error`. No field named `attention` exists on a row.
+- A changed approval reads `needs_reconnect` with `last_error`
+  `operations_changed` (`routes/integrations_connections.py`, near line 267).
+- A missing scope also reads `needs_reconnect` (the same file,
+  `_api_scope_missing`, line 298, and `routes/integrations_api_connect.py` line 297).
+- A pending organization pick has no row on a first connect. It waits in Redis
+  for 600 seconds (`api_connections.md` §2.11 step 5).
+- **PR 3803 is merged** (tasks 5232 and 4278). A Zoho Books or Salesforce row
+  that is `disconnected` or `needs_reconnect` has "Connect again", on the row
+  and in the sheet. A member without `integrations:manage` reads "Ask an admin
+  to connect it again." The toast of a disconnect has Undo, which starts the
+  sign-in again (`lib/apiConnect.ts` line 140, `ConnectionsView.tsx` line 280).
+- **PR 3799 is open and not merged** (2026-12-05). It puts "Connect by API" and
+  "Connect again" on the card of the API connections view.
+- The chat gives a `reconnect` line to a row that is not usable
+  (`orchestrator/api_tools.py` line 356). The line has no link. A row with a
+  missing scope stays usable there, and only its op refuses.
+- The one needs provider of Integrations gives the connection asks only
+  (`routes/shell/needs.py`, `_connection_asks`). No row there says that a
+  connection needs a reconnect.
+
+#### 3.11.2 The states
+
+| State (`attention`) | Reason codes | The act | Surface |
+|---|---|---|---|
+| `none`, with no row (not connected) | none | Connect | Card, "Connect an API" dialog |
+| `none`, row connected | none | No act is asked. Disconnect stays | Card, Connected row, side panel, dialog |
+| `finishing` | `pick_organization` | Finish setup (pick the organization) | Card, dialog, the pick sheet |
+| `reconnect` | `token_refused`, `operations_changed` | Connect again | Card, Connected row, side panel, dialog, chat, bell |
+| `more_access` | `missing_scope`, `new_operations` | Give more access (a consent) | Card, Connected row, side panel, dialog, chat, bell |
+| `disconnected` | `disconnected` | Connect again | Card, Connected row, side panel, dialog |
+
+**A row with status `error`.** It reads `attention` `reconnect`, so it never
+reads as usable.
+
+| The row | Reason code | The act |
+|---|---|---|
+| Its template does not load (`last_error` `template_unavailable`) | `template_unavailable` | Connect again, by the path of its kind |
+| A Salesforce or org template row in `error` for another cause | `connection_error` | Connect again, by the path of its kind |
+
+The path of Zoho Books is its consent, and the path of Salesforce is its form.
+The path of an org template is the add-API path (`api_connections.md` §2.14). An
+org template gets no deep link (§3.11.4).
+
+**One state, one act.** Each surface shows one state and one act for a
+connection. Two surfaces never show two different acts for one row.
+
+#### 3.11.3 The gateway field
+
+The gateway computes the state in one function. No client computes it again.
+The connection list `Row` and the two status responses (`StatusOut` of Zoho
+Books and `SalesforceStatusOut`) hold three keys.
+
+| Key | On the list `Row` | On a status response |
+|---|---|---|
+| `attention` | `none`, `reconnect`, `more_access` or `disconnected`. `null` on a row that is not `api:` | Never `null`. `none` with no row. It can be `finishing` |
+| `reasons` | A list of codes of the closed list below. Empty for `none` and for `null` | The same |
+| `missing` | `{"scopes": [{"id", "title"}], "operations": [{"id", "title"}]}`, always present. Both lists are empty unless `attention` is `more_access` | The same |
+
+- `missing.scopes` holds one item for each scope that the row lacks
+  (`connect.missing_scopes`). `id` is the scope name. `title` is the name of the
+  module for a person, such as "Contacts".
+- The scope titles come from one gateway table in `connections/api/connect.py`,
+  beside `ZOHO_BOOKS_SCOPE_OF_MODULE`. It has one title for each scope of
+  `ZOHO_BOOKS_SCOPES`. The UI keeps no second map.
+- `missing.operations` holds one item for each template operation that needs one
+  of those scopes (`connect.scope_missing`), sorted by `id`. `id` is the
+  operation name. `title` is the title of the template operation
+  (`Operation.title`).
+**`reasons` is a closed list.** The gateway sends no other code. A new code
+needs a change of this table first.
+
+| Code | Meaning |
+|---|---|
+| `pick_organization` | The consent is done, and the admin has not picked the organization |
+| `token_refused` | The sign-in expired or the provider revoked it |
+| `operations_changed` | The actions of the connection changed or the template added some. An admin approves them again |
+| `new_operations` | The template added or changed actions that need an approval. Only those actions refuse (FLOW-2) |
+| `missing_scope` | The connection needs new access |
+| `template_unavailable` | The template of the connection does not load |
+| `connection_error` | The row is in `error` for another cause |
+| `disconnected` | An admin disconnected the connection |
+
+**Who reads the three keys.**
+
+- Each member who can read the connections list gets `attention`, `reasons` and
+  `missing` on those rows. The list needs the feature `integrations` and the
+  permission `admin:members:read` (`routes/integrations_connections.py` lines
+  74 to 80 and 616). FLOW-1 changes neither.
+- So a reader without `integrations:manage` sees the state and "Ask an admin to
+  connect it again." A member who cannot read the list gets none of the keys.
+- The two status routes keep their gate, `integrations:manage`
+  (`routes/integrations_api_connect.py` lines 736 and 968).
+- No key holds a token, a secret or a credential value.
+
+- FLOW-1 never sends `new_operations`. FLOW-2 owns that code. Until FLOW-2
+  merges, a changed write reads `reconnect` with `operations_changed`.
+
+- When two states apply, the first of this order wins: `finishing`,
+  `disconnected`, `reconnect`, `more_access`, `none`. `reasons` keeps each code.
+- `finishing` comes only from the status route, in a request with no `?pick`.
+  The list never sends it. The route reads the pending pick of the caller
+  (`PICK_MEMBER_NAMESPACE`) and compares the member of that entry with the
+  caller. So only the admin who started the consent reads it. Each other member
+  reads the state of the row.
+- A Redis failure or timeout in that read gives the state of the row. The status
+  route then answers as usual, with no 503.
+- FLOW-3 reads `attention` on each surface. It does not derive the state from
+  `status`.
+- `status` and `last_error` stay as they are (R6). A later slice may retire a
+  use of them.
+- No value holds a token, a secret or a text of the provider.
+- The name is not the table `integration_attention` or the module
+  `connections/attention.py`. Those hold the member asks and the broken rows of
+  Studio. FLOW-1 adds no row to that table.
+
+#### 3.11.4 The deep link
+
+```
+/integrations?view=apis&connect=<template id>
+/integrations?view=apis&connect=zoho_books
+```
+
+- `connect` takes the id of a first-party template that the console can start:
+  `zoho_books` or `salesforce` (`lib/apiConnect.ts` `hasConsent`). Each other
+  value does nothing.
+- The link opens the "Connect an API" dialog on that provider. It never starts
+  a consent and never changes a row. The admin clicks.
+- The page removes `connect` from the address after it opens the dialog.
+- A member without `integrations:manage` sees the line "Ask an admin to connect
+  it again." and no button.
+- The link must work with `INTEGRATIONS_CATALOG_ORGS` off too. Today `view=apis`
+  exists only with the catalog on (`lib/views.ts` `parseView`).
+- An org that `API_CONNECTIONS_ORGS` does not hold sees no dialog.
+
+#### 3.11.5 The chat line and the admin bell
+
+- **The chat.** For `reconnect` and `more_access`, the chat names the
+  connection and says what it needs. For a member who holds
+  `integrations:manage`, it gives the deep link. Each other member reads "ask an
+  admin". The gateway builds the link, never the model and never provider text.
+- A connection with `more_access` keeps its tools. Only the refused operation
+  gets the line.
+- **The bell.** One item for each connection that reads `reconnect` or
+  `more_access`, for members who hold `integrations:manage`. The item has the
+  deep link.
+- **One bell until the state changes.** The same state never makes a second
+  item or a second alert, also after a failed call. A new state replaces the
+  item. `none` and `disconnected` remove it.
+- The item comes from the needs provider of Integrations (R9). No app builds a
+  bell. The item must not depend on the two Studio flags of the ask rows.
+
+#### 3.11.6 A member who is not an admin
+
+Each surface shows the state. It shows no button that the member cannot use.
+In place of the act it says "ask an admin". It sends no deep link to that
+member, and the bell item does not go to that member.
+
+---
+
 ## 4. Security and tenancy
 
 1. Every table that holds a connection has FORCE RLS. If it does not, only a
@@ -1933,7 +2190,7 @@ The board numbers the slices: LNK-1 is task 3658, the `link` row and its writer.
 | **LNK-3** | 3660 | 🔨 **LNK-3a BUILT (2026-12-01, repair round 1 on 2026-12-02), dark:** the door, with `test_connector_link_door.py` and `test_connector_link_r8.py`. 🔨 **LNK-3b BUILT (2026-12-02, task 4852), dark:** the client branch, the 60 s filter, the row write of D9, rule c, the delete of the keys at Disconnect and the measures of §3.8.5, with `test_connector_link_transport.py`, `test_connector_link_injection.py` (rule c) and `test_connector_link_transport_r8.py`. 🔨 **LNK-3c BUILT (2026-12-02, task 4853), dark:** rule d, with `test_connector_link_injection.py`, and the R8 of rule g, `test_connector_link_access_r8.py`. The door (§3.8.5, §3.8.6) and the client branch (§3.8.3). The door: poll, reply and revoke, with `lookup_link_credential`, the queue keys, the health key, the row write on a change of state, and the audit of the door, the queue primitive and the capacity (§3.8.5). The client branch: the one client function, the link transport, the transport lists, the row filters and the Studio client. Rules b, c, d and g, with the check of rule g that the audit picks (§3.8.8) | A credential of org A cannot take or answer a request of org B. A revoked credential gets 401 at its next poll. The door drops a reply after its deadline. The audit records the measures and the seven facts of §3.8.5. A member asks the chat, and a tool call goes through the link to a test program and back inside 30 seconds. A run with no member gets no `link` tool. A later joiner gets no tool of an "Only these people" row. A link answer reaches the model framed, and it marks the session | `test_connector_link_r8.py`, `test_connector_link_door.py`, `test_connector_link_transport.py`, `test_connector_link_injection.py`, `test_connector_link_access_r8.py` | HIGH: a credential, the tenant boundary, a concurrency path, three services and the untrusted frame | LNK-2 |
 | **LNK-4** | 3661 | ✅ **MERGED (#3475), and the owner preview is open.** The console (§3.8.6, §3.8.8): "Pair a local connector" in the Add menu, the code form, and the approval screen with the machine, the domain warning, who may use it and the data notice. The row states and Disconnect | Visual review passes in four contexts. The owner sees the preview and approves it | A vitest under `src/app/integrations` | STANDARD: UI, with an owner preview | LNK-2 and LNK-3. The owner's answer to LNK-Q2 |
 | **LNK-4a** | 4954 | The door at 500 connectors (§3.8.12 row (i)). A limit of slots for the door, in `acb_auth/connector_link.py` (the one home of the caps and timers, D2). It has parity with the gateway's `LINK_REDIS_SLOTS` (8, `gateway/connections/link_transport.py`). Each Redis act of the door takes a slot: the look, the claim, the answer, the health write and the hour count. A slot is never held across the sleep of a held poll. A full slot waits, and does not refuse. The load script `scripts/link_load.py` (new) runs N fake programs against the edge and a private Redis 7 on one box, with no production. No new flag: each door route answers 404 while `LINK_CONNECTOR_ORGS` is off. Out of scope: row (j), the pool sizes of `tenant_redis.py`, the gateway slot count, and the flag flip | A test proves that a burst of door acts never runs more than the cap at once, and that a full slot waits. A structural test proves that each Redis act of the door runs under the slot. **The bar at 500 connectors (proposed, the owner confirms on task 4954):** the door logs no "Too many connections", the p95 of one call is 2 s or less, and 0 of 20 connects take more than 10 s. The 50 and 500 numbers go into "Measured" in §3.8.5 | `test_connector_link_door.py` (the cap and the structural test), R8 `test_connector_link_r8.py` | HIGH. 🟢 AGENT-SAFE build. 🔒 OWNER-GATE merge (D232.3) | LNK-3 |
-| **LNK-4b** | 5190 | 🔨 Part (c) is built and dark (PR 3741). Parts (a), (b) and (d) are open. The revoke and the run filter of a `link` row (§3.8.12 row (j)). (a) The door's revoke deletes the health key of its connection, so a run stops listing the row at once. (b) `enabled_meta` keeps a `link` row only when `link_connector_allowed(org)` is true and `read_health` is fresh (60 s), as `_link_pass` does. It takes `redis_slots()` and writes no row. A Redis fault drops each `link` row and keeps every other row. An org with no `link` row reads no Redis. The callers that take the filter are `_attachable_rows` (and its 5 callers), `mcp_tools.refresh`, `catalog_tools`, `call_read_tool` and `org_read_run`. `approve_tool` and `facts.connection_facts` take the flag only, because they make no call through the link: an admin can approve a tool while the machine is off, and the chat keeps the approved facts. (c) A stale `link_no_poll` row reads its credential, and an ended credential moves the row to `needs_reconnect` with `link_revoked`. The read runs at most once in each 60 s for each connection. A `SET NX EX 60` marker under `lnk` holds the bound. The read takes the row lock only when it writes. (d) The Test of a `link` row makes no call through the link. It reads the row and `read_health`. It answers `ok: true` with no tool count for a fresh poll with the source up. It answers `error` with `link_source_down` or `link_no_poll`, with `link_revoked` for a row in `needs_reconnect`, and with `link_off` for an org that is off `LINK_CONNECTOR_ORGS`. `TEST_TEXT` in `lib/connections.ts` gets one line for each code. Out of scope: a poll that read its credential before the revoke can write the health once after the delete (`poll` in the edge). Then the row lists for up to 60 s, as today. Also out of scope: the door slots (LNK-4a), a re-pair and an admin Disconnect (`forget` covers them), and the flag flip | Each of (a) to (d) has a test that fails before the fix. (d) has the owner preview (D145) | `test_connector_link_door.py`, `test_connector_link_transport.py`, R8 `test_connector_link_transport_r8.py`. (d): `test_integrations_connections.py` and `src/app/integrations/lib/connections.test.ts` | HIGH for (a) to (c). STANDARD UI for (d). 🟢 AGENT-SAFE build. 🔒 OWNER-GATE merge of each PR (D232.3). (d) also needs the owner preview (D145). (a) needs LNK-4a merged. Rung 2 (§3.8.9) | LNK-4 |
+| **LNK-4b** | 5190 | 🔨 Part (c) is built and dark (PR 3741). Part (b) is built and dark (PR 3749). Parts (a) and (d) are open. The owner chose "flag" (the flag only) for `facts.connection_facts`, `approve_tool` and the catalog check of a skill (`skills._catalog_ids`) on 5 Dec 2026 (task 5190). An unknown filter raises `ValueError`. The revoke and the run filter of a `link` row (§3.8.12 row (j)). (a) The door's revoke deletes the health key of its connection, so a run stops listing the row at once. (b) `enabled_meta` keeps a `link` row only when `link_connector_allowed(org)` is true and `read_health` is fresh (60 s), as `_link_pass` does. It takes `redis_slots()` and writes no row. A Redis fault drops each `link` row and keeps every other row. An org with no `link` row reads no Redis. The callers that take the filter are `_attachable_rows` (and its 5 callers), `mcp_tools.refresh`, `catalog_tools`, `call_read_tool` and `org_read_run`. `approve_tool`, `facts.connection_facts` and the catalog check of a skill take the flag only, because they make no call through the link: an admin can approve a tool while the machine is off, the chat keeps the approved facts, and a skill stays valid. The Studio refresh of a stale `link` row answers 403 `mcp_not_allowed`, as for no such server. (c) A stale `link_no_poll` row reads its credential, and an ended credential moves the row to `needs_reconnect` with `link_revoked`. The read runs at most once in each 60 s for each connection. A `SET NX EX 60` marker under `lnk` holds the bound. The read takes the row lock only when it writes. (d) The Test of a `link` row makes no call through the link. It reads the row and `read_health`. It answers `ok: true` with no tool count for a fresh poll with the source up. It answers `error` with `link_source_down` or `link_no_poll`, with `link_revoked` for a row in `needs_reconnect`, and with `link_off` for an org that is off `LINK_CONNECTOR_ORGS`. `TEST_TEXT` in `lib/connections.ts` gets one line for each code. Out of scope: a poll that read its credential before the revoke can write the health once after the delete (`poll` in the edge). Then the row lists for up to 60 s, as today. Also out of scope: the door slots (LNK-4a), a re-pair and an admin Disconnect (`forget` covers them), and the flag flip | Each of (a) to (d) has a test that fails before the fix. (d) has the owner preview (D145) | `test_connector_link_door.py`, `test_connector_link_transport.py`, R8 `test_connector_link_transport_r8.py`. (d): `test_integrations_connections.py` and `src/app/integrations/lib/connections.test.ts` | HIGH for (a) to (c). STANDARD UI for (d). 🟢 AGENT-SAFE build. 🔒 OWNER-GATE merge of each PR (D232.3). (d) also needs the owner preview (D145). (a) needs LNK-4a merged. Rung 2 (§3.8.9) | LNK-4 |
 | **LNK-5** | 3662 | 🔨 **BUILT (2026-12-04), dark.** Three public GET routes on the agent edge serve the update file, its detached Ed25519 signature and the installer (`connector_download.py`, `/connectors/download/manifest`, `/manifest.sig` and `/installer`). They read three fixed file names in the folder of `CONNECTOR_DIST_DIR`, take no path from the request, and answer 404 while `LINK_DOWNLOAD_ON` is off. The program (`tally_bridge/update/`) checks the update file once a day. It installs an update only when the signature holds under its pinned key, the version moves forward (no downgrade, no replay), and the sha256 and the size of the installer match. The pinned key ships EMPTY, and an empty key turns updates off with one log line. The real install step is a stub behind a seam, and it is off. The Connectors page shows a Download button in the pairing dialog while the signal `link_download` is true. Fences: `test_connector_download.py`, `test_tally_bridge_update.py`, `connectorPairing.test.ts` and `ConnectorPairModal.test.tsx`. **Waits on the owner:** LNK-Q3 (buy the code-signing certificate, so the build can sign the installer and the manifest, and so the pinned key and the build can ship) and LNK-Q4 (choose the place that serves the folder, then set `CONNECTOR_DIST_DIR` and `LINK_DOWNLOAD_ON` on the box). **Before the flip:** the gateway and the edge each read `LINK_DOWNLOAD_ON` from their own env, so set both. The runbook step before the flip is a `curl -I` on the installer path of the edge. It must answer 200. **Waits on the Windows job:** the real install step, the wire of the check into the service, and the clean Windows 11 test with no SmartScreen block. Advice for that job: hash the installer again from the handle that it executes. Or write it to a folder that only SYSTEM can write. Distribution: the signed installer, the update file and its signature check, and the address where Metorite serves them | A clean Windows 11 machine installs the program with no SmartScreen block. The program refuses an update with a bad signature | The tests of the program | STANDARD. Owner gate: the code-signing certificate (LNK-Q3). It gates the general release, not the rung 2 demo | LNK-0, LNK-Q3, LNK-Q4 |
 | **TLY-1** | 3656 | Rung 1: the Tally program in address mode, through our tunnel, with read tools only. No Metorite code | The owner sees the demo of task 3655. The rung 1 tests of the build brief pass | The tests of the program | STANDARD | None |
 | **TLY-2** | 3663 | Rung 2: the Tally program in link mode, as a Windows service with the setup page and the Tally checks of §3.8.13 | A second test org pairs, approves and reads its own Tally. After a restart of Windows with no user signed in, the service serves again. The program serves no call before the customer confirms the company name (rule j). A cut link comes back with no manual step. Disconnect stops the tools. The program ships a one-page setup guide (task 3663). A person outside the team follows it on a clean Windows machine and reaches a correct chat answer with no help. The guide asks for no router change and no open port | The tests of the program, with the test of rule j. Also `test_connector_link_contract.py`, if LNK-Q6 puts the program in this repo | STANDARD | LNK-3, LNK-4 |
@@ -1972,9 +2229,44 @@ ACC-1 comes first. ACC-2 and ACC-3 need it.
 - The preview shows the rule as the source.
 - The group-write gate of §3.9.2 holds.
 
+### 7.6 Connection lifecycle slices (§3.11, epic task 5236)
+
+**Nothing in this table is built unless its row says so.** FLOW-0 (task 5239)
+is the spec. Each fence is the rule of R7. Until the test lands, the rule is
+advisory.
+
+| Id | What | Tier | State | Fence of each rule |
+|---|---|---|---|---|
+| **FLOW-1** (task 5240) | The granted scopes of the token answer (`api_connections.md` §2.2), and the three keys of §3.11.3 | HIGH, 🟢 AGENT-SAFE | Not built | The scopes of an answer with and without `scope`: `test_api_ops_approval.py` (extended). The order of the states, `missing`, no secret: `test_integrations_connections.py` (extended). Two orgs: `test_api_connections_r8.py` (R8) |
+| **FLOW-2** (task 5241) | The rest of the soft re-approval (`api_connections.md` §2.2): a new write refuses only itself, and the org templates follow | HIGH | **Part built** by PR 3798 (task 5219). The rest is not built | `test_api_ops_approval.py` and `test_api_org_templates.py` (extended) |
+| **FLOW-3** (task 5242) | One state and one act on the card, the Connected row, the side panel and the "Connect an API" dialog. No client computes a state | STANDARD (UI) | **In build** (lane-chatdraft). PR 3803 is merged. PR 3799 is open | `ApiConnect.test.tsx`, `connections.test.ts`, `console.test.ts`, `catalogViews.test.tsx`: one case for each state of §3.11.2 on each surface, and the non-admin case |
+| **FLOW-4** (task 5243) | Safe disconnect, Undo, and one-click reconnect (`api_connections.md` §2.11) | HIGH | Not built. PR 3803 has an Undo that starts the sign-in | The same row, the kept settings and grant, the auto-pick: `test_api_connect_zoho_books.py` and `test_api_connect_r8.py` (R8). Undo: `connections.test.ts` |
+| **FLOW-5** (task 5244) | The deep link and the chat reconnect line (§3.11.4, §3.11.5) | STANDARD | Not built | The link grammar and the non-admin line: `apiConnect.test.ts`. The chat line by permission: `test_api_chat_tools.py` (extended) |
+| **FLOW-6** (task 5245) | The admin bell (§3.11.5) | STANDARD | Not built | One item until the state changes, admins only: `test_shell_needs.py` (extended) |
+| **NAV-1** (task 5237) | The sidebar is dead after a reload | LOW | Not built | A vitest case that reloads and then uses the sidebar. The builder names the file after it finds the cause |
+
+**The rung (D211).** The epic has one rung. Its demo task is 5246. The demo, on
+production: an admin sees one state and one act for Zoho Books, disconnects it,
+and connects it again with one click. The chat and the bell give the link when
+it needs an admin.
+
 ---
 
 ## 8. Verification commands
+
+**FLOW-1 (task 5240, §3.11).** Run from the repo root. The R8 files must show
+no skip.
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest -p no:xdist -rs tests/unit/test_api_ops_approval.py \
+  tests/unit/test_integrations_connections.py tests/unit/test_api_connect_zoho_books.py \
+  tests/unit/test_crm_sources_zoho.py tests/unit/test_api_connect_salesforce.py \
+  tests/unit/test_api_connections_r8.py tests/unit/test_api_connect_r8.py \
+  tests/unit/test_integrations_connections_r8.py
+```
+
+**The earlier slices.**
 
 ```bash
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
@@ -2113,7 +2405,7 @@ LINK_R8_REDIS_URL=redis://127.0.0.1:16408/0 timeout 1200 uv run pytest \
   tests/unit/test_connector_pairing.py tests/unit/test_connector_pairing_r8.py \
   tests/unit/test_connector_link_injection.py tests/unit/test_crm_connection_scan.py -v -rs
 uv run ruff check packages/acb_auth apps/services/agent_edge apps/services/gateway/gateway/connections
-# (b) also: test_studio_mcp_catalog(_r8), test_studio_mcp_tools(_r8), test_studio_live_preview(_r8),
+# (b) also: test_enabled_meta_link_filter, test_studio_mcp_catalog(_r8), test_studio_mcp_tools(_r8), test_studio_live_preview(_r8),
 #   test_connection_facts, test_connected_systems_block, test_skill_mcp_reach,
 #   test_unknown_tool_withheld, test_pack_choose_server_words, test_loader_replaces_handoff
 # (d) also: test_integrations_connections(_r8), and in workbench/control_plane:
@@ -2164,6 +2456,7 @@ uv run python scripts/gen_tenant_migration.py --dry-run
 | The pending record serves one approval and one poll | R8, `test_connector_pairing_r8.py` | LNK-2 |
 | A link credential opens no other door: not `/mcp`, not an agent token, not the sandbox door. A box token is not a link credential | R8, `test_connector_pairing_r8.py` (the hole fence) | LNK-2 |
 | Only the approval calls `mcp.save_link`, also through an alias, a bare reference or `getattr` | `test_connector_link_shape.py` | LNK-2 |
+| The MCP list, the test error and a log record at a root handler show only the mask of an MCP server URL, and the run gets the full URL. A save of a stale or changed mask gets 409. No route returns a raw server URL in the shapes that the docstring of the reader fence names. The fence is advisory beyond them (R7) | `test_mcp_url_mask.py`, `test_mcp_url_reader_fence.py` and R8, `test_mcp_url_masked_r8.py` (new) | INT-SEC-1a |
 | The self view names no other member | R8, `test_auth_me_integrations_r8.py` (new), and the sentinel of `test_auth_me_integrations.py` | ACC-3 |
 
 ---

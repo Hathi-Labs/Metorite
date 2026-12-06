@@ -45,6 +45,9 @@
   (`chat_run_continuity.md` §4.11). The rest of SBX-20 is not built.
   SBX-21a is merged dark (PR 3434), and SBX-21b is merged dark (PR 3673).
   SBX-21c is built dark on a branch (2026-12-04, §12.11).
+  Task 5354 is built on branch `sbx-capscrub` (2026-12-05). The output cap
+  drops a token-like run at the cut. Each smoke puts `pkg/` back after it.
+  `_revoke` retries `revoke_step` once (§6.3, §12.12 decision 4).
   §12.12 holds the spec of SBX-12, in SBX-12a (task 3427), SBX-12b (task
   4888) and SBX-12c (task 4889). SBX-12 is not built. Its entry and its
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
@@ -1430,6 +1433,28 @@ capability (§5.3). It passes when all four hold:
 2. The output matches the output schema.
 3. The step stayed inside its limits.
 4. No call hit a route outside the tool's declared scopes.
+
+(Task 5354, 2026-12-05) The smoke command holds the token, and it can write
+`pkg/`. So the engine keeps a host copy of the package files before the
+command, at most the five files, each under `PACKAGE_MAX_BYTES`. After the
+command, a `finally` puts back each changed file and removes each new name.
+It logs `user_tool_build.smoke_wrote_pkg` with counts only. So each read of
+the session file store gives bytes that the model wrote.
+
+(Task 5354) The command can `chmod 555` the package dir. So the restore first
+gives the owner `rwx` on `pkg/` and each dir below it, through
+`safe_open.make_tree_writable`, and follows no link. The engine sets the
+flag `restore_failed` before the restore, and clears it only when the
+restore ends with success. So a restore that fails, or a cancel during it,
+closes the build.
+
+(Task 5354) A closed build fails the round with `smoke_restore_failed`. The session
+file store refuses each read, list and check of a name. The next round
+refuses and ends the build.
+
+(Task 5354) A `revoke_step` that fails gets one more try. A second fault
+fails the round with `smoke_revoke_failed`, and the next round refuses and
+ends the build. A run step reads it as `run_revoke_failed`.
 
 On a failure, the session may fix the code and run the smoke test again. It
 has at most 3 rounds, inside the build budget of 600 seconds. Then the build
@@ -6433,7 +6458,11 @@ name the flag.
 (task 3427, read only, `main` `7a0b2d1fa`) gave NO-GO for code until this
 section. This section closes its four gaps. Its anchors were read again at
 `main` `cadc3c32c`. Open PR 3399 holds §12.8 to §12.11, so this section
-takes 12.12.
+takes 12.12. Task 4890 landed `scrub_for_model` on 2026-12-05, and SBX-12a
+reuses it (decision 4).
+
+Task 5354 (built 2026-12-05, branch `sbx-capscrub`) closes the two limits
+of decision 4 and the revoke gap.
 
 Decisions 2 to 10 are **proposed, for Vijay's review in this PR**.
 Decision 1 and the narrowing of signal 3 in decision 3 **need Vijay's
@@ -6656,9 +6685,9 @@ section again there.
    into standard output (`ran.output`). The repair takes the last 4 KB of
    that one stream from the result of the failed run.
    - It passes the text through the scrub of SBX-15c.
-     `sandbox_broker.py` gets one public name, `scrub_for_model(text)`,
-     that calls `_scrub(text, model=True)` (`sandbox_broker.py:609`). No
-     second scrubber exists.
+     Task 4890 landed the one public name, `scrub_for_model(text)`, in
+     `sandbox_broker.py`. It calls `_scrub(text, model=True)`. SBX-12
+     reuses it. No second scrubber exists.
    - Then it puts the text inside the untrusted frame
      (`untrusted.frame_untrusted`), because input data can shape it.
    - The session text holds the five files of version N, the error class,
@@ -6687,8 +6716,9 @@ section again there.
    **`/tmp` of the failed run.** `_clean_round` does not touch `/tmp`. The
    container mounts `/tmp` as a tmpfs (`sandbox_broker.py:1771`), and
    only a new container empties it. The run step calls `grant_egress`
-   before the command (`user_tool_build.py:1159`). Its `finally` calls
-   `_revoke` (`:1193`), and `_revoke` calls `revoke_egress` (`:908`).
+   before the command (`user_tool_build.py:1283`). Its `finally` calls
+   `_revoke` (`:1319`, defined at `:932`), and `_revoke` calls
+   `revoke_egress` (`:954`). Task 5354 read these anchors on 2026-12-05.
 
    `revoke_egress` (`sandbox_broker.py:4640`) recreates the container
    through `_restart` (`:4123`), which removes it (`:4133`) and starts a
@@ -6706,9 +6736,40 @@ section again there.
    No file of the failed run is left when the session starts.
    Done-when 13 probes `/workspace/.run`, and checks the order of calls that empties `/tmp`.
 
-   **A related finding (task 4890).** The build session sends the smoke
-   output to its model with no scrub. Task 4890 owns that fix, and the
-   repair session inherits it. SBX-12a does not fix it.
+   **Task 4890 (landed 2026-12-05).** The build session sent the smoke
+   output to its model with no scrub. Now `_session_reply` of
+   `user_tool_build.py` builds each answer of `run_command` and
+   `smoke_test`. The state line comes first, outside the frame. Then
+   `scrub_for_model` scrubs the whole output, and the cut keeps the last
+   `SESSION_OUTPUT_MAX` characters. Then `untrusted.frame_untrusted` frames
+   it with the label `SANDBOX OUTPUT`, and the note goes before the block.
+
+   `REDACTION_SHAPES` now holds the `msbx_` shape of a sandbox capability.
+   The repair session inherits the fix. SBX-12a reuses `scrub_for_model`
+   and does not add a second scrubber.
+
+   Task 4890 left two limits open. Task 5354 (2026-12-05) closes both, and
+   the revoke gap:
+   - The file tool of the harness reads `pkg/` through `PackageFileStore.read`,
+     and that read gives the raw bytes of the file. Now `_smoke` puts
+     `pkg/` back after each smoke command (§6.3). So each byte that a file
+     read gives came from the model, and never from a command that held the
+     token. A restore that fails ends the build with `smoke_restore_failed`,
+     and the file store then refuses each read.
+   - The broker cuts the output in `CappedOutput` before the scrub. Now a
+     truncated output drops the token-like run (`[A-Za-z0-9_\-.+/=~]+`) at
+     the end of the head and at the start of the tail. The marker names
+     the count of dropped characters. An untruncated output keeps each
+     byte. The leased path (`exec_from_wire`) reads the same text, so it
+     needs no change.
+   - The engine logged a `revoke_step` fault, and the build went on. Now `_revoke`
+     tries once more. A second fault fails the round with
+     `smoke_revoke_failed`, or the run step with `run_revoke_failed`. The
+     next round refuses, and the build ends with that class.
+
+   One limit stays open: the compute run gives its stdout with no scrub
+   (`sandbox_broker.py:6142`, `run_compute`). The broker scrubs only its
+   stderr.
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
    version N, byte for byte. A change to one of them refuses version N+1,
@@ -6971,7 +7032,7 @@ section again there.
 | `apps/services/gateway/gateway/studio/packages_store.py` | New: `persist_repair`, `REPAIR_NOTES` and the locked SELECT `_REPAIR_BASE_SQL`. `publish_version`, `get_version`, `_VERSION_GET_SQL` and `PackageVersion` do not change |
 | `packages/acb_auth/acb_auth/sandbox_door_faults.py` | New: `count_answer`, `door_answers` and the namespace `sandbox_door_answers` |
 | `apps/services/gateway/gateway/sandbox_door.py` | The status hook calls `count_answer` for 403, 404 and 429 |
-| `apps/services/orchestrator/orchestrator/sandbox_broker.py` | New: `scrub_for_model` |
+| `apps/services/orchestrator/orchestrator/sandbox_broker.py` | None. Task 4890 added `scrub_for_model` |
 | `packages/acb_common/acb_common/settings.py` | `user_tool_repairs_per_run: int = 1` |
 | `tests/unit/test_user_tool_repair.py` (new) | SBX-F17, done-when 1 to 4, 4b, 5, 6, 7b, 9 to 13, 16, 17, 17b, 17c and 17d |
 | `tests/unit/test_user_tool_repair_r8.py` (new) | Done-when 7, 8, 15, 15b and 15c |
@@ -7121,6 +7182,19 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-05: task 5354. `CappedOutput.text` drops the token-like run on
+  each side of the cut, and the marker counts it. `_smoke` puts `pkg/` back
+  after each smoke command. `_revoke` tries `revoke_step` once more, and a
+  second fault ends the build with `smoke_revoke_failed`. The compute
+  stdout scrub stays open (§12.12 decision 4).
+
+- 2026-12-04: task 5057, the route of SBX-G10 (owner answer `bc0016e4`):
+  WireGuard from the Hostinger gateway to `aroh-sandbox-1`. The box dials out
+  through Cloud NAT. `scripts/sandbox_box/wireguard.sh` is the box end, and
+  `deploy/hostinger/sandbox_wireguard.sh` is the gateway end. Docker TLS on
+  2376 allows one source, `10.77.0.1`, in on `wg-sbx`. Fence SBX-F34 covers
+  both ends.
 
 - 2026-12-04: task 5057 (SBX-BOX). `scripts/sandbox_box/` scripts each change
   to `aroh-sandbox-1`: the egress firewall, the image build, the hardening of

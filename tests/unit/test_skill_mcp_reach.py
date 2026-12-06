@@ -139,7 +139,7 @@ def mcp_env(monkeypatch: pytest.MonkeyPatch, *, tools: list[dict[str, Any]] | No
 
     monkeypatch.setattr(mcp_approvals, "approved_hashes", _hashes)
 
-    async def _meta(org: str) -> list[Any]:
+    async def _meta(org: str, **_k: Any) -> list[Any]:
         calls.append("lookahead")
         assert org == ORG
         if meta_fault:

@@ -1529,6 +1529,13 @@ def _ask_line(_facts: dict[str, Any]) -> str:
     return "A member asked an admin to connect this. Open the connect page."
 
 
+def _broken_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_broken`` (WS-STU I10a-2b). The source gives
+    no feed signal today, so no card uses it. A fixed sentence: it names no
+    member and no app."""
+    return "An app needs this connection, and it stopped working. Open the connect page."
+
+
 def _idle_work_line(facts: dict[str, Any]) -> str:
     """The why line of ``idle_work`` (IDLE-6d). A code template over two
     counts: never a word that a box wrote."""
@@ -1570,8 +1577,15 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "provider_alert": ("provider_alert", lambda f, _tz, _today: _provider_line(f)),
     # WS-STU I8b-1b: a member asks an admin to connect a provider.
     "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
+    # WS-STU I10a-2b: an org connection that an app needs broke.
+    "connection_broken": ("connection_broken", lambda f, _tz, _today: _broken_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
+    # CRM-FORMS S8: a record that holds an open form task of the member. The
+    # source gives no feed signal today, so no card uses it. A fixed
+    # sentence: never a word that a visitor wrote.
+    "form_record": ("form_record",
+                    lambda _f, _tz, _today: "A person sent a web form. A task waits for you."),
 }
 
 

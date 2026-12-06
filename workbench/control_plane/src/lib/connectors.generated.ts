@@ -50,11 +50,11 @@ export const CONNECTOR_ROWS: readonly Connector[] = [
     "label": "Zoho Books",
     "signin": "admin_consent",
     "owning_app": "integrations",
-    "unlocks": `Connects the invoices and totals of your Zoho Books organization to ${productName()}.`,
+    "unlocks": "Lets the chat read the invoices, the contacts and the stock levels of your Zoho Books organization.",
     "built_in_app_shows_data": false,
     "key_hint": "",
     "scope": "org",
-    "chat_reads": false
+    "chat_reads": true
   },
   {
     "id": "api:salesforce",

@@ -683,15 +683,28 @@ def _scrub(text: str, *, model: bool = False) -> str:
     for rx in (REDACTION_BEARER, *REDACTION_SHAPES):
         out = rx.sub("(secret)", out)
     if model:
-        # The model also gets no host of the sandbox box and no port.
+        # The model also gets no host of the sandbox box and no port. The
+        # dialled address goes first (task 4890): after the host swap, the
+        # \S+ of _DIAL ate only "(sandbox" and left "box):<port>".
+        out = _PORT_WORDS.sub(r"\1(port)", out)
+        out = _DIAL.sub(r"\1(sandbox box)", out)
         raw = str(getattr(settings, "sandbox_docker_host", "") or "").strip()
         with contextlib.suppress(ValueError):
             host = urlsplit(raw).hostname if raw else None
             if host:
                 out = re.sub(rf"(?<![\w.-]){re.escape(host)}(?![\w-]|\.[\w-])", "(sandbox box)", out)
-        out = _PORT_WORDS.sub(r"\1(port)", out)
-        out = _DIAL.sub(r"\1(sandbox box)", out)
     return out
+
+
+def scrub_for_model(text: str) -> str:
+    """*text* as the model may read it: :func:`_scrub` with ``model=True``.
+
+    Task 4890: the public door to the one scrub of the broker, for a caller
+    outside this module (the tool build session, and SBX-12 next). It adds
+    no rule of its own, so no second scrubber exists. Scrub the WHOLE text
+    first, and cut it after, so a cut never splits a secret out of its shape.
+    """
+    return _scrub(text, model=True)
 
 
 def _scrub_address(text: str, raw: str) -> str:
@@ -2237,6 +2250,14 @@ class CollectResult:
     truncated: bool
 
 
+#: The bytes of a token-like run, ``[A-Za-z0-9_\-.+/=~]`` (task 5354). A cut
+#: inside such a run leaves two fragments that no scrub shape matches, so
+#: :meth:`CappedOutput.text` drops the run on each side of the cut.
+_TOKEN_RUN_BYTES = frozenset(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.+/=~"
+)
+
+
 class CappedOutput:
     """Keeps the first *head* bytes and the last *tail* bytes of a stream.
 
@@ -2265,13 +2286,30 @@ class CappedOutput:
         return self.total > len(self._head) + len(self._tail)
 
     def text(self) -> str:
-        head = self._head.decode("utf-8", errors="replace")
-        tail = self._tail.decode("utf-8", errors="replace")
+        """The kept output. An untruncated output keeps every byte.
+
+        Task 5354: a cut can split a secret in two, and then no scrub shape
+        matches either half. So a truncated output drops the token-like run
+        at the end of the head and at the start of the tail. The marker
+        names how many characters it dropped.
+        """
         if not self.truncated:
-            return head + tail
+            return (self._head.decode("utf-8", errors="replace")
+                    + self._tail.decode("utf-8", errors="replace"))
+        head_cut = 0
+        while head_cut < len(self._head) and self._head[-1 - head_cut] in _TOKEN_RUN_BYTES:
+            head_cut += 1
+        tail_cut = 0
+        while tail_cut < len(self._tail) and self._tail[tail_cut] in _TOKEN_RUN_BYTES:
+            tail_cut += 1
+        head = self._head[: len(self._head) - head_cut].decode("utf-8", errors="replace")
+        tail = self._tail[tail_cut:].decode("utf-8", errors="replace")
+        dropped = head_cut + tail_cut
+        note = (f" It drops {dropped} characters of a token-like run at the cut."
+                if dropped else "")
         marker = (
             f"\n... [output cut: {self.total} bytes in total. This shows the first "
-            f"{len(self._head)} and the last {len(self._tail)} bytes] ...\n"
+            f"{len(self._head)} and the last {len(self._tail)} bytes.{note}] ...\n"
         )
         return head + marker + tail
 

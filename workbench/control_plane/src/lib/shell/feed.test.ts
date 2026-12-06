@@ -274,6 +274,11 @@ describe("1. the answer of §14.1a", () => {
     expect(feedFailedLines({ providers: "failed" } as Parameters<typeof feedFailedLines>[0])).toEqual([
       "AI providers did not answer, so its AI vendor alerts may be missing.",
     ]);
+    // CRM-FORMS S8 made `crm` a needs app too. The feed-only `crm` source keeps its own line.
+    expect(feedFailedLines({ crm: "failed" } as Parameters<typeof feedFailedLines>[0], { crm: "crm" })).toEqual([
+      "CRM did not answer, so its follow-ups and deals may be missing.",
+    ]);
+    expect(feedAppIcon("crm")).not.toBe("Circle");
   });
 
   it("puts the key in the Projects family, so a Done drops it with the needs key", () => {

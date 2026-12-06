@@ -1509,8 +1509,16 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # ``20751d13…bfb5e368``. CPython 3.12 and 3.13 gave the new pins with this
     # test's own function. This pin needs the diff-reviewer review and the
     # independent verification.
-    (3, 12): "482a54588b6f1baa37837f305daf5e6d800e6193175e9b423ae2602cbb1e6dd5",
-    (3, 13): "e091732f79ff8f0bc603985cbdb2e8eeca77689bc982edeb31f1c6c8e0a3a278",
+    # Task 5267 (2026-12-05): the spend of `_spend_approval` answers the new
+    # refusal `signed_out` (a connection that a revoke or an expiry killed
+    # after step 4) with the 401 of a dead connection, and its audit row and
+    # log name `signed_out`. The pins before it (main after MCP-G28e) were 3.12
+    # ``482a5458…cbb1e6dd5`` and 3.13 ``e091732f…8e0a3a278``. CPython 3.12.16 and 3.13.18 gave the new
+    # pins with this test's own function, which gives main's pins exactly on
+    # main's deps.py. The Opus diff-reviewer (GO-WITH-NITS) and an independent
+    # Opus verifier (PASS) reviewed the change first.
+    (3, 12): "a9b7216be68670f57d6d9c5df5419b54b539bd700e990b9b6908fe97eb6b89db",
+    (3, 13): "83b461e7f4093c1c5507801c920c7e43851e6826934f3db0052ecb6068378040",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see

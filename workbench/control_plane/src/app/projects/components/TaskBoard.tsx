@@ -54,6 +54,7 @@ import { StatusChip } from "@/components/StatusChip";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import Button from "@/components/ui/Button";
 import { dropIndexFor, gapKey } from "@/lib/boardDrop";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { Fragment, useMemo, useRef, useState } from "react";
 
 import { accentForGroup, accentForStatus } from "../lib/accent";
@@ -1320,6 +1321,7 @@ export function TaskBoard({
                   key={column.key}
                   {...targetProps(column.key, column.tasks, null)}
                   as="ul"
+                  {...(DESIGN_REFRESH ? { "data-rf-lane": "" } : {})}
                   header={null}
                   aria-label={column.label}
                   dropTarget={false}
@@ -1350,6 +1352,7 @@ export function TaskBoard({
               key={column.key}
               {...targetProps(column.key, column.tasks, null)}
               as="ul"
+              {...(DESIGN_REFRESH ? { "data-rf-lane": "" } : {})}
               // CRM-C2: the shared lane. The colour is the inset chip, so no
               // stripe meets the round corner. The count says how many of
               // the cards drawn are subtasks.
@@ -1390,7 +1393,7 @@ export function TaskBoard({
             {/* Column heads once, up top — every lane below shares them. Each
                 head is the same chip a flat column draws (CRM-C2), with no
                 left bar. */}
-            <div className="mb-2 flex gap-3">
+            <div className="mb-2 flex gap-3" {...(DESIGN_REFRESH ? { "data-rf-heads": "" } : {})}>
               {columns.map((column, columnIndex) => (
                 <BoardHeaderCell
                   key={column.key}
@@ -1431,6 +1434,7 @@ export function TaskBoard({
                             key={column.key}
                             {...targetProps(column.key, cell, lane.key)}
                             as="ul"
+                            {...(DESIGN_REFRESH ? { "data-rf-lane": "" } : {})}
                             header={null}
                             aria-label={`${column.label} · ${lane.label}`}
                             dropTarget={isDropTarget(lane.key, column.key)}

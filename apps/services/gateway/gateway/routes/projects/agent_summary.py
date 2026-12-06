@@ -212,7 +212,9 @@ from gateway.routes.projects.filters import (
     WORKING_STATES,
     agent_focus_clause,
     agent_runs_enabled,
+    box_checked_sql,
     connection_gone_sql,
+    host_source_of,
     run_life_at_sql,
     waiting_of,
 )
@@ -366,7 +368,8 @@ _BUSY = ", ".join(f"'{s}'" for s in ("queued", *WORKING_STATES))
 #: machine, its kind and the model (``agent_host``, ``agent_host_kind`` and
 #: ``agent_model``) are display data. ``box_checked`` is True when the
 #: connection of the run is a box token (``credential = 'box'``), the one
-#: proof of a machine (``agent_coordination.md`` §3.12.3). SW-59a: ``role``
+#: proof of a machine (``agent_coordination.md`` §3.12.3). The run reads
+#: share the text (``filters.box_checked_sql``, task 3887). SW-59a: ``role``
 #: is the role of the session, display data too. SW-115: ``topology`` is
 #: the topology record of a team, display data too. No ``WHERE`` arm reads
 #: any of them. Fence: ``test_agent_label_fence.py``. SW-117: the holder
@@ -378,9 +381,7 @@ _SEEN_RUNS_SQL = """
            r.member_email, r.connection_id, r.agent_label, r.session_key,
            r.agent_host, r.agent_host_kind, r.agent_model, r.role, r.topology,
            r.waiting_on, r.waiting_until, r.waiting_ref_kind, r.waiting_ref_target,
-           EXISTS (SELECT 1 FROM agent_connection bc WHERE bc.id = r.connection_id
-                      AND bc.organization_id = r.organization_id
-                      AND bc.credential = 'box') AS box_checked,
+           """ + box_checked_sql("r") + """ AS box_checked,
            r.dispatched_by_run_id,
            """ + run_life_at_sql("r") + """ AS life_at,
            {state} AS state,
@@ -1596,9 +1597,7 @@ def _place_of(row: Any) -> dict[str, str | None]:
     agent named it, and ``None`` when the run has no machine and no kind."""
     host = _line(row.agent_host) or None
     kind = row.agent_host_kind if row.agent_host_kind in AGENT_HOST_KINDS else None
-    source = None
-    if host is not None or kind is not None:
-        source = "checked" if row.box_checked is True else "reported"
+    source = host_source_of(host, kind, row.box_checked)
     return {"host": host, "host_kind": kind, "host_source": source,
             "model": _line(row.agent_model) or None}
 
