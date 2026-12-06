@@ -97,7 +97,7 @@ async def verify_webhook(request: Request):
     # read the table on a session with no tenant bound, saw no row under FORCE
     # ROW LEVEL SECURITY, and never matched. It is gone. The handshake reads no
     # database, and an unset token fails closed.
-    ok_token = bool(configured) and hmac.compare_digest(token or "", configured)
+    ok_token = bool(configured) and hmac.compare_digest((token or "").encode(), configured.encode())
 
     if mode == "subscribe" and ok_token:
         return Response(content=challenge, media_type="text/plain")

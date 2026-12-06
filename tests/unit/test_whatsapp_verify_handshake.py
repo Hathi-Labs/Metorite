@@ -55,3 +55,10 @@ async def test_a_wrong_mode_is_refused(monkeypatch) -> None:
     r = await webhook.verify_webhook(_request(
         hub_mode="unsubscribe", hub_verify_token="platform-token", hub_challenge="1234"))
     assert r.status_code == 403
+
+
+async def test_a_non_ascii_token_is_refused_not_a_500(monkeypatch) -> None:
+    monkeypatch.setenv("WHATSAPP_VERIFY_TOKEN", "platform-token")
+    r = await webhook.verify_webhook(_request(
+        hub_mode="subscribe", hub_verify_token="%C3%A9", hub_challenge="1234"))
+    assert r.status_code == 403
