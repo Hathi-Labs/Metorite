@@ -834,10 +834,11 @@ AGENT-SAFE under the `enforcement-flip` grant.
 (`knowledge_graph.md` §8). For each listed org, the sweep scores each
 AMBIGUOUS set of an email by name, domain and company, with fixed weights.
 The pick row stays AMBIGUOUS, and only its confidence takes the score, so
-search shows no pick. `*` lists every org, and the default is empty. Its one
-reader is `gateway.kb_entities.graph.name_match_allowed`. The sweep also needs
-`GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The owner
-approves the flip (D218.5).
+search shows no pick. `*` lists every org, and the default is empty.
+
+Its one reader is `gateway.kb_entities.graph.name_match_allowed`. The sweep
+also needs `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep.
+The owner approves the flip (D218.5).
 
 `GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
 (`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`

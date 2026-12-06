@@ -88,6 +88,20 @@ def test_a_name_that_fits_one_candidate_gives_one_pick_and_two_give_none() -> No
     assert probable.score_set("N1 X", "", five) == (None, {})
 
 
+def test_one_word_on_either_side_is_first_at_most_and_never_picks() -> None:
+    """A one-word name never tells two people apart (verifier round of
+    2026-12-05): "Asha" against the record "Asha" gave 0.9505 at ``near``."""
+    assert probable.name_level(("asha",), ("asha",)) is probable.NAME_FIRST
+    assert probable.name_level(("asha",), ("asha", "menon")) is probable.NAME_FIRST
+    assert probable.name_level(("asha", "menon"), ("asha",)) is probable.NAME_FIRST
+    assert probable.name_level(("asha",), ("rahul",)) is probable.NAME_NONE
+    assert probable.name_level(("asha", "menon"), ("asha", "menon")) is probable.NAME_FULL
+    for shown, names in (("Asha", ["Asha", "Rahul Iyer"]), ("Asha Menon", ["Asha", "Rahul Iyer"]),
+                         ("Asha", ["Asha Menon", "Rahul Iyer"])):
+        cands = [probable.Candidate(str(i), "contact", n) for i, n in enumerate(names)]
+        assert probable.score_set(shown, "", cands)[0] is None, (shown, names)
+
+
 def test_a_company_or_a_domain_breaks_a_tie_of_names() -> None:
     twins = [probable.Candidate("a", "contact", "Amit Kumar", "Lumen", "lumen.example.com"),
              probable.Candidate("b", "contact", "Amit Kumar", "Orbit", "orbit.example.com")]

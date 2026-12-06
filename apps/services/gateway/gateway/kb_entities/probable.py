@@ -25,8 +25,10 @@ and an initial are equal. Two words are near at ``name_match.NEAR_SCORE``.
 
 * ``full``: two words or more on each side, every word on each side equal
   to a word of the other side, and one equal pair of two letters or more.
-* ``near``: every word on each side near a word of the other side.
-* ``first``: one equal pair of two letters or more, and no more.
+* ``near``: two words or more on each side, and every word on each side
+  near a word of the other side.
+* ``first``: one equal pair of two letters or more, and no more. A side
+  of one word is ``first`` at most, so one word never makes a pick.
 * ``none``: else.
 * null, weight 0: an empty name, a name that holds an address or no letter,
   or a :data:`ROLE_WORDS` word. A role name is a shared box, not a person.
@@ -156,6 +158,11 @@ def name_level(shown: Words, name: Words) -> Level:
     if (strong and len(shown) >= 2 and len(name) >= 2
             and covered(shown, name, _equal) and covered(name, shown, _equal)):
         return NAME_FULL
+
+    # One word on either side never tells two people apart, so it is
+    # ``first`` at most (verifier round of 2026-12-05).
+    if len(shown) < 2 or len(name) < 2:
+        return NAME_FIRST if strong else NAME_NONE
 
     def near(a: str, b: str) -> bool:
         return _score(a, b) >= name_match.NEAR_SCORE

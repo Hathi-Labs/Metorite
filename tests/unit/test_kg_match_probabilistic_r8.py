@@ -16,7 +16,9 @@ hand made. Orgs A and B hold the same addresses and the same names:
 2. a second run gives the same rows;
 3. search shows no pick: ``neighbour_edges`` and ``visible_links`` drop it;
 4. with the flag off, the next run sets the pick back to 1/n;
-5. after a remove of the pick, the next run picks no other row;
+5. after a remove of the pick, the next run picks no other row, though the
+   runner-up alone would fit. Two display names of one address give no
+   pick. Over the row cap, a run writes nothing and logs ``capped``;
 6. after a confirm, the next run leaves the kept row and the sibling;
 7. a set with a kept row and a new candidate gives no pick;
 8. a tie gives no pick, and the review route answers ``suggestion`` for the
@@ -64,7 +66,8 @@ HOST = f"kg22-{TAG}.test"
 EMAIL = "feature:email"
 HALF, THIRD = 0.5, round(1 / 3, 4)
 #: The words that no log line may hold.
-NAMES = ("Asha", "Menon", "Rahul", "Iyer", "Amit", "Kumar", "Neha", "Vik", "Om Sen", HOST)
+NAMES = ("Asha", "Menon", "Rahul", "Iyer", "Amit", "Kumar", "Neha", "Vik", "Om Sen",
+         "Priya", "Ortiz", "Lumen", HOST)
 
 
 def _person(c: Any, org: str, name: str, address: str) -> str:
@@ -289,22 +292,107 @@ async def test_with_the_flag_off_the_next_run_clears_the_pick(world, monkeypatch
     assert {(r["provenance"], r["confidence"]) for r in rows.values()} == {("AMBIGUOUS", HALF)}
 
 
-# ── 5. A removed pick: no other row becomes the pick ────────────────────────
+# ── 5. A removed pick: the runner-up never becomes the pick ────────────────
 
-async def test_after_a_remove_of_the_pick_no_other_row_is_picked(world) -> None:
-    from gateway.kb_entities import graph
+def _company(c: Any, org: str, name: str, website: str) -> str:
+    return str(c.execute(text(
+        "INSERT INTO crm_companies (name, website, organization_id) VALUES "
+        "(:n, :w, CAST(:o AS uuid)) RETURNING id"),
+        {"n": name, "w": website, "o": org}).scalar_one())
+
+
+async def test_after_a_remove_of_the_pick_the_runner_up_is_no_pick(world) -> None:
+    """Three candidates of ``priya@``. Two contacts Priya Shah, each of a
+    company named Lumen, and the display name names Lumen. Only the first
+    Lumen has the mail domain as its host, so its contact is the pick. The
+    third candidate is the contact Ben Ortiz. Once a manager removes the
+    pick, the runner-up alone WOULD fit, so a scorer that reads the live
+    rows would pick it. The scorer reads the tables, so it picks nothing."""
+    from gateway.kb_entities import graph, probable
 
     org, s, admin = world.org_a, world.w["a"], world.w["manager_a"]
-    await _run(world, org)
-    pick = _rows(world, org)[(s["e1"], s["asha"])]
-    assert await _in_tenant(world, org, lambda db: graph.remove_edge(db, admin, pick["id"]))
+    address = f"priya@{HOST}"
+    with world.admin_engine.begin() as c:
+        lumen = _company(c, org, "Lumen", f"https://www.{HOST}/about")
+        winner = _contact(c, org, "Priya", "Shah", address)
+        c.execute(text("UPDATE crm_contacts SET company_id = CAST(:co AS uuid) "
+                       "WHERE id = CAST(:i AS uuid)"), {"co": lumen, "i": winner})
+        other_lumen = _company(c, org, "Lumen", "https://lumen-other.test")
+        runner = _contact(c, org, "Priya", "Shah", address)
+        c.execute(text("UPDATE crm_contacts SET company_id = CAST(:co AS uuid) "
+                       "WHERE id = CAST(:i AS uuid)"), {"co": other_lumen, "i": runner})
+        other = _contact(c, org, "Ben", "Ortiz", address)
+        mail = _mail(c, org, s["account"], address, "Priya Shah - Lumen")
     await _run(world, org)
     rows = _rows(world, org)
-    assert rows[(s["e1"], s["asha"])]["removed"]
-    assert rows[(s["e1"], s["rahul"])] | {"id": None} == {
-        "id": None, "provenance": "AMBIGUOUS", "confidence": HALF,
-        "created_by": "system:identifier", "removed": False, "removed_by": None}
-    assert not [r for r in rows.values() if not r["removed"] and r["confidence"] >= 0.95]
+    assert rows[(mail, winner)]["confidence"] >= 0.95
+    assert rows[(mail, runner)]["confidence"] == THIRD == rows[(mail, other)]["confidence"]
+    # The premise: without the winner, the runner-up is a pick.
+    alone = probable.score_set("Priya Shah - Lumen", HOST, [
+        probable.Candidate("r", "contact", "Priya Shah", "Lumen", "lumen-other.test"),
+        probable.Candidate("o", "contact", "Ben Ortiz")])
+    assert alone[0] == "r"
+
+    pick = rows[(mail, winner)]["id"]
+    assert await _in_tenant(world, org, lambda db: graph.remove_edge(db, admin, pick))
+    await _run(world, org)
+    rows = _rows(world, org)
+    assert rows[(mail, winner)]["removed"]
+    for t in (runner, other):
+        assert rows[(mail, t)] | {"id": None} == {
+            "id": None, "provenance": "AMBIGUOUS", "confidence": THIRD,
+            "created_by": "system:identifier", "removed": False, "removed_by": None}
+    assert not [r for k, r in rows.items()
+                if k[0] == mail and not r["removed"] and r["confidence"] >= 0.95]
+
+
+# ── 5b. Two display names of one address: no pick ──────────────────────────
+
+async def test_two_display_names_of_one_address_give_no_pick(world) -> None:
+    """The mail names ``two@`` as "Asha Menon" in From and "Rahul Iyer" in
+    To. Each name alone fits one candidate, so the set has no single name."""
+    org, s = world.org_a, world.w["a"]
+    address = f"two@{HOST}"
+    with world.admin_engine.begin() as c:
+        asha = _person(c, org, "Asha Menon", address)
+        rahul = _contact(c, org, "Rahul", "Iyer", address)
+        mail = str(c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, folder, "
+            "from_address, to_addresses, subject, body_text, received_at, "
+            "organization_id) VALUES (CAST(:a AS uuid), :pm, 'inbox', CAST(:f AS jsonb), "
+            "CAST(:t AS jsonb), 'Hi', 'body', now(), CAST(:o AS uuid)) RETURNING id"),
+            {"a": s["account"], "pm": uuid.uuid4().hex, "o": org,
+             "f": json.dumps({"email": address, "name": "Asha Menon"}),
+             "t": json.dumps([{"email": address, "name": "Rahul Iyer"}])}).scalar_one())
+        # The control: the same set with one name gives a pick.
+        one = _mail(c, org, s["account"], address, "Asha Menon")
+    await _run(world, org)
+    rows = _rows(world, org)
+    assert rows[(one, asha)]["confidence"] >= 0.95
+    assert {rows[(mail, t)]["confidence"] for t in (asha, rahul)} == {HALF}
+
+
+# ── 5c. Over the row cap: the run writes nothing ───────────────────────────
+
+async def test_over_the_row_cap_the_run_writes_nothing_and_logs_capped(
+        world, monkeypatch) -> None:
+    import structlog
+    from gateway.kb_entities import graph
+
+    org, s = world.org_a, world.w["a"]
+    # Org A reads 6 rows. A cap of 2 reads 3, and 3 is over the cap.
+    monkeypatch.setattr(graph, "NAME_MATCH_MAX_ROWS", 2)
+    with structlog.testing.capture_logs() as logs:
+        await _run(world, org)
+    rows = _rows(world, org)
+    assert {(r["provenance"], r["confidence"]) for r in rows.values()} == {("AMBIGUOUS", HALF)}
+    assert [e for e in logs if e.get("event") == "graph.name_match.capped"]
+    done = [e for e in logs if e.get("event") == "graph.name_match.done"]
+    assert len(done) == 1 and done[0]["capped"] is True and done[0]["written"] == 0
+    # Non-vacuity: the default cap writes the pick of e1.
+    monkeypatch.setattr(graph, "NAME_MATCH_MAX_ROWS", 100_000)
+    await _run(world, org)
+    assert _rows(world, org)[(s["e1"], s["asha"])]["confidence"] >= 0.95
 
 
 # ── 6. A confirmed pick: the next run leaves the set ────────────────────────
