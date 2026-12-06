@@ -381,6 +381,16 @@ _CLEANUP_SCOPE = f"""
 """
 
 
+#: The automatic sweep of a sync cycle adds this to :data:`_CLEANUP_SCOPE`.
+#: WS-17 HIST-2b (D-EM-74, §14.4.5b): no automatic path acts on history, so
+#: the sweep skips each message that ``import_window.history_sql`` marks. A
+#: sweep that the member starts, and "Clean older mail", keep the full scope.
+#: The badge counts the full scope too, because the member sweep reaches it.
+#: Fence: ``tests/unit/test_email_history_consumers_r8.py``
+#: (``test_cleanup_skips_history_unless_member_starts``).
+_NOT_HISTORY = f"AND NOT {import_window.history_sql('em')}"
+
+
 def _cleanup_scope_params(
     account_id: str, internal_domains: frozenset[str],
 ) -> dict[str, Any]:
@@ -393,9 +403,12 @@ def _cleanup_scope_params(
 
 async def _uncategorized_inbox(
     db: Any, account_id: str, limit: int, offset: int = 0,
-    internal_domains: frozenset[str] = frozenset(),
+    internal_domains: frozenset[str] = frozenset(), *,
+    skip_history: bool = False,
 ) -> list[Any]:
     """One page of mail in :data:`_CLEANUP_SCOPE`, newest first.
+
+    ``skip_history`` adds :data:`_NOT_HISTORY`. The automatic sweep sets it.
 
     ``offset`` exists because the sweep pages through the whole mailbox and
     messages it categorizes drop OUT of this result set. Rows left behind — the
@@ -406,7 +419,7 @@ async def _uncategorized_inbox(
         f"""SELECT em.id, em.provider_message_id, em.subject,
                   em.from_address, em.received_at, em.unsubscribe_link
              FROM email_messages em
-            WHERE {_CLEANUP_SCOPE}
+            WHERE {_CLEANUP_SCOPE} {_NOT_HISTORY if skip_history else ""}
             ORDER BY em.received_at DESC
             LIMIT :limit OFFSET :offset"""
     ), {**_cleanup_scope_params(account_id, internal_domains),
@@ -540,6 +553,10 @@ async def sweep_uncategorized(
     member starts passes False, because the click is the member's choice.
     Fence: ``tests/unit/test_email_background_writes.py``.
 
+    WS-17 HIST-2b (D-EM-74): the same flag marks the automatic sweep, so with
+    ``obey_auto_run`` the sweep also skips history (:data:`_NOT_HISTORY`). A
+    member sweep and "Clean older mail" pass False and reach history.
+
     Pages through the mailbox until it runs out of uncategorized mail or hits
     ``limit`` messages scanned. It does NOT stop after one page: a cleaner that
     quietly handles the first N and reports success is worse than one that
@@ -643,7 +660,8 @@ async def sweep_uncategorized(
             page_size = min(_SWEEP_PAGE, limit - summary["scanned"])
             async with _tenant_session() as db:
                 rows = await _uncategorized_inbox(
-                    db, account_id, page_size, offset, internal_domains)
+                    db, account_id, page_size, offset, internal_domains,
+                    skip_history=obey_auto_run)
             if not rows:
                 summary["exhausted"] = True
                 break
