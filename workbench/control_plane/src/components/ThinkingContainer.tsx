@@ -48,6 +48,11 @@ import rehypeStreamCaret from "@/lib/streamCaret";
 import { TRAIL_AXIS, TRAIL_ICON_CELL, trailBodySize } from "@/lib/trailLayout";
 import { memberLineOf } from "@/lib/cardOutcomes";
 import { withoutFrame } from "@/lib/readout";
+import { ArtifactFileAnchor, ArtifactOpenContext } from "@/components/ArtifactLink";
+import {
+  parseRunResult, runningLine, tokenizePython, withoutRefMarker,
+  type PyToken, type RunView,
+} from "@/lib/computeRun";
 import { argFields, needsClamp } from "@/lib/toolArgs";
 import {
   COMMAND_CAP,
@@ -56,7 +61,9 @@ import {
   describeToolStep,
   isProfileGroup,
   profileGroupLabel,
+  scriptOf,
   splitAgentLabel,
+  startsOpen as stepStartsOpen,
   type StepKind,
   type StepStatus,
   type ToolStep,
@@ -326,45 +333,160 @@ function CutNote({ cut }: { cut: number }) {
   );
 }
 
+/** The seconds a running step has run, redrawn each second (SBX-UX1). */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+const PY_CLASS: Record<PyToken["cls"], string> = {
+  comment: "text-term-muted",
+  string: "text-term-string",
+  keyword: "text-term-keyword",
+  number: "text-term-number",
+  plain: "text-term-fg",
+};
+
+/** A Python script with its marks. It keeps each line break. */
+function highlightPython(code: string): React.ReactNode[] {
+  return code.split("\n").map((line, i, all) => (
+    <span key={i}>
+      {tokenizePython(line).map((t, j) => (
+        <span key={j} className={PY_CLASS[t.cls]}>{t.text}</span>
+      ))}
+      {i < all.length - 1 ? "\n" : null}
+    </span>
+  ));
+}
+
+/** The output of a run: stdout, stderr, the fixed notes, the exit code, the files. */
+function RunOutputView({ view }: { view: RunView }) {
+  const openers = useContext(ArtifactOpenContext);
+  if (view.kind === "refused") {
+    return (
+      <div data-run-refusal={view.refusal} className="text-destructive whitespace-pre-wrap break-words leading-snug">
+        {view.text}
+      </div>
+    );
+  }
+  if (view.kind === "text") {
+    const out = capOutput(view.text);
+    return (
+      <div data-step-output="" className="text-term-output whitespace-pre-wrap break-all max-h-64 overflow-y-auto leading-snug">
+        {out.text}
+        <CutNote cut={out.cut} />
+      </div>
+    );
+  }
+  const { out } = view;
+  const stdout = capOutput(out.stdout);
+  const stderr = capOutput(out.stderr);
+  return (
+    <div className="space-y-1">
+      {stdout.text && (
+        <div data-step-output="" className="text-term-output whitespace-pre-wrap break-all max-h-64 overflow-y-auto leading-snug">
+          {stdout.text}
+          <CutNote cut={stdout.cut} />
+        </div>
+      )}
+      {stderr.text && (
+        <div data-step-stderr="" className="text-destructive whitespace-pre-wrap break-all max-h-40 overflow-y-auto leading-snug">
+          {stderr.text}
+          <CutNote cut={stderr.cut} />
+        </div>
+      )}
+      {out.truncated && <div className="text-[10px] text-term-muted">Output cut in the middle</div>}
+      {out.notes.map((n) => (
+        <div key={n} data-run-note="" className="text-destructive whitespace-pre-wrap leading-snug">{n}</div>
+      ))}
+      {out.exitCode !== null && (
+        <div data-run-exit="" className="text-[10px] text-term-muted">exit code {out.exitCode}</div>
+      )}
+      {out.files.length > 0 && (
+        <div data-run-files="" className="flex flex-wrap gap-1.5 pt-0.5">
+          {out.files.map((f) => {
+            const chip = (
+              <span className="inline-flex items-center gap-1 rounded border border-term-fg/20 px-1.5 py-px text-[10px] text-term-fg">
+                <AppIcon name="FileText" size={10} />
+                {f.name}
+              </span>
+            );
+            if (!f.path || !openers) return <span key={f.name}>{chip}</span>;
+            return (
+              <ArtifactFileAnchor
+                key={f.name}
+                file={{ sessionId: openers.sessionId, path: f.path, name: f.name }}
+                openers={openers}
+                isMobile={false}
+                navigate={(href) => { window.location.assign(href); }}
+              >
+                {chip}
+              </ArtifactFileAnchor>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The terminal a script step expands into: the command, then its output. */
-function RunDetail({ event, running, dur }: { event: ToolEvent; running: boolean; dur?: number }) {
-  const out = event.result ? capOutput(withoutFrame(String(event.result))) : null;
+function RunDetail({ event, step, running, dur }: { event: ToolEvent; step: ToolStep; running: boolean; dur?: number }) {
+  const python = step.terminal === "python";
+  const view = parseRunResult(event.result);
+  const out = !python && event.result && !view ? capOutput(withoutFrame(String(event.result))) : null;
+  const now = useNow(running);
+  // A script that the call holds, never a guess from the tool name.
+  const script = python || step.terminal ? scriptOf(event.args) : commandOf(event.args, event.name);
   // A running row opens by itself, so a long script body must not draw whole.
-  const cmd = capOutput(commandOf(event.args, event.name), COMMAND_CAP);
+  const cmd = script ? capOutput(script, COMMAND_CAP) : null;
   return (
     <div className="rounded-md bg-term-bg border border-term-fg/10 overflow-hidden">
       <div className="px-2.5 pt-1.5 pb-2.5 font-mono text-[11px] leading-relaxed">
-        <div className="flex items-baseline gap-2 mb-1.5">
-          <span className="text-term-prompt shrink-0 select-none font-medium">$</span>
-          <div
-            data-step-command=""
-            className="flex-1 min-w-0 text-term-fg break-all font-mono text-[11px] leading-relaxed max-h-40 overflow-y-auto"
-          >
-            {highlightCommand(cmd.text)}
-            <CutNote cut={cmd.cut} />
+        {cmd && (
+          <div className="flex items-baseline gap-2 mb-1.5">
+            <span className="text-term-prompt shrink-0 select-none font-medium">{python ? ">>>" : "$"}</span>
+            <div
+              data-step-command=""
+              className={`flex-1 min-w-0 text-term-fg font-mono text-[11px] leading-relaxed max-h-40 overflow-y-auto ${
+                python ? "whitespace-pre-wrap break-words" : "break-all"
+              }`}
+            >
+              {python ? highlightPython(cmd.text) : highlightCommand(cmd.text)}
+              <CutNote cut={cmd.cut} />
+            </div>
+            {dur !== undefined && !running && (
+              <span className="text-[10px] text-term-muted font-mono shrink-0">{dur}ms</span>
+            )}
           </div>
-          {running && (
-            <span className="text-[10px] text-term-running animate-pulse font-mono shrink-0">running</span>
-          )}
-          {dur !== undefined && !running && (
-            <span className="text-[10px] text-term-muted font-mono shrink-0">{dur}ms</span>
-          )}
-        </div>
-        {out ? (
+        )}
+        {running && (
+          <div data-run-live="" className="text-term-running animate-pulse">
+            {runningLine(event.startedAt, now, python ? "a Python script" : "a script")}
+          </div>
+        )}
+        {!running && view && <RunOutputView view={view} />}
+        {!running && out && (
           <div
             data-step-output=""
             className="text-term-output whitespace-pre-wrap break-all max-h-64 overflow-y-auto leading-snug"
           >
             {out.text}
-            {running && (
-              <span className="inline-block w-[6px] h-[14px] bg-term-output animate-pulse ml-0.5 align-middle" />
-            )}
             <CutNote cut={out.cut} />
           </div>
-        ) : running ? (
-          <div className="flex gap-2">
-            <span className="text-term-prompt shrink-0 select-none">$</span>
-            <span className="inline-block w-[6px] h-[14px] bg-term-output animate-pulse align-middle" />
+        )}
+        {running && !python && event.result ? (
+          <div
+            data-step-output=""
+            className="text-term-output whitespace-pre-wrap break-all max-h-64 overflow-y-auto leading-snug"
+          >
+            {capOutput(withoutRefMarker(withoutFrame(String(event.result)))).text}
           </div>
         ) : null}
       </div>
@@ -645,8 +767,8 @@ export function ToolStepRow({
         )}
         {open && !hasEvidence && (
           <div className="mt-1 min-w-0">
-            {step.kind === "run" ? (
-              <RunDetail event={event} running={running} dur={dur} />
+            {step.kind === "run" || step.terminal ? (
+              <RunDetail event={event} step={step} running={running} dur={dur} />
             ) : (
               <ArgsDetail event={event} step={step} dur={dur} />
             )}
@@ -946,7 +1068,7 @@ export default function ThinkingContainer({
                 }
 
                 const event = item.event;
-                const open = toolOverrides[event.id] ?? event.status === "running";
+                const open = toolOverrides[event.id] ?? stepStartsOpen(event);
                 return (
                   <ToolStepRow
                     key={event.id}
