@@ -12,7 +12,7 @@
  *    surface it sits on, in light and dark. The values come from the brand
  *    layer, not from this file.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -119,5 +119,29 @@ describe("THEME-1g: the footnote size keeps the 12 px floor under the refresh (t
   it("the floor is max(12px, 0.8125rem), which is the footnote token, so it never shrinks a footnote", () => {
     expect(CSS).toMatch(/--text-footnote:\s*0\.8125rem;/);
     expect(BLOCK.match(/font-size: max\(12px, 0\.8125rem\);/g)?.length).toBe(2);
+  });
+
+  it("the glass variant rule asks for the glass look", () => {
+    expect(BLOCK).toContain('html[data-refresh][data-look="glass"] :is(main, aside, [data-app-bar="desktop"]) [class*="glass:text-footnote"]');
+  });
+
+  it("no class string pairs a footnote size with a larger size variant, which the unlayered rule would shrink", () => {
+    const root = join(fileURLToPath(new URL("..", import.meta.url)));
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.tsx$/.test(name) && !/\.test\./.test(name)) files.push(full);
+      }
+    };
+    walk(root);
+    const bad: string[] = [];
+    for (const file of files) {
+      for (const m of readFileSync(file, "utf8").matchAll(/"([^"\n]*(?:glass:text-footnote|text-\[0\.8125rem\])[^"\n]*)"/g)) {
+        if (/(?:^|\s)(?:sm|md|lg|xl|2xl):text-(?:xs|sm|base|lg|xl|\[)/.test(m[1])) bad.push(`${file}: ${m[1]}`);
+      }
+    }
+    expect(bad).toEqual([]);
   });
 });
