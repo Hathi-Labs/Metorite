@@ -1,5 +1,5 @@
 -- ============================================================================
--- 636_crm_form_mails.sql — the thank-you mail block of a form and its queue
+-- 644_crm_form_mails.sql — the thank-you mail block of a form and its queue
 -- (CRM-FORMS slice S13b, task 5349, CRM-M12).
 --
 -- What:

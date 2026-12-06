@@ -1,7 +1,7 @@
 """CRM · the thank-you mail of a web form: the block and the queue (CRM-FORMS S13b).
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M12 and "S13 build
-notes" B1 to B9. Task 5349, epic 4933. Migration 636. **No code here sends a
+notes" B1 to B9. Task 5349, epic 4933. Migration 644. **No code here sends a
 mail.** The send job is S13c (task 5350).
 
 **The block.** ``crm_forms.confirmation_mail`` holds one JSON object:

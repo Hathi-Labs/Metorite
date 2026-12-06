@@ -1298,7 +1298,7 @@ def test_the_mail_suppression_tables_are_tenant_scoped(table: str) -> None:
 
 def test_the_crm_form_mails_table_is_tenant_scoped() -> None:
     """CRM-FORMS S13b (task 5349, ``crm_conversational.md`` S13 build notes,
-    migration 636). A queue row holds the address of an outside person and
+    migration 644). A queue row holds the address of an outside person and
     the mailbox that mails them. It may never be exempt, and the committed
     policy phase must carry it (R5). Mutation: remove the table from
     ``generated/04``, and this fails."""

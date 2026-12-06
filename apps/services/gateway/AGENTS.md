@@ -444,7 +444,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
      - A marketing row needs the JSON `true`, a box that showed and a valid email. `confirmed_at` stays NULL, and no send path may read NULL as a permission to send.
      - Publish, resume and a live edit need `privacy_contact` (422 `privacy_contact_required`). A live form with none shows the paused page. Never use a member's address in its place.
      - Fences: `test_crm_consent.py`, `test_crm_consent_r8.py` (R8).
-   - **CRM-FORMS S13b, the thank-you mail block and its queue** (`form_mail.py`, task 5349, `crm_conversational.md` "S13 build notes", migration 636). It sends no mail. S13c builds the send.
+   - **CRM-FORMS S13b, the thank-you mail block and its queue** (`form_mail.py`, task 5349, `crm_conversational.md` "S13 build notes", migration 644). It sends no mail. S13c builds the send.
      - `form_mail.py` is the ONE module that runs SQL on `crm_form_mails`. It never reads `crm_consents` or `confirmed_at` (B4).
      - 🔴 The switch is `flags.forms_mail_allowed` (`CRM_FORMS_MAIL_ORGS`, owner-only, never flipped by an agent) plus `confirmation_mail.enabled`. With the flag off, the enqueue writes nothing, and a change of the block is 409 `mail_off` unless it stops the mail.
      - B1: `forms.check_mail` lets only a CRM admin who owns the private mailbox pick it (`form_mail.owns_mailbox`, the `private_predicate` of the mailbox seam), else 403 `not_mailbox_owner`. On with no mailbox is 422 `mailbox_required`.

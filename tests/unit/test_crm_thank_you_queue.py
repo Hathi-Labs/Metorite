@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M12 and "S13 build
 notes" B1 to B9, and the Forms UX rows FX-46 to FX-49 and FX-66. Code:
 ``gateway/routes/crm/form_mail.py``, ``forms.py``, ``public_form.py`` and
-migration 636.
+migration 644.
 
 The static half runs everywhere:
 
@@ -17,7 +17,7 @@ The static half runs everywhere:
    the commit of the savepoint. A fault in the enqueue never raises.
 4. ``CRM_FORMS_MAIL_ORGS`` has one reader, needs ``CRM_FORMS_ORGS``, and is
    empty and owner-only.
-5. Migration 636 is found by content, sets ``lock_timeout``, scopes the
+5. Migration 644 is found by content, sets ``lock_timeout``, scopes the
    table with FORCE RLS, and drops nothing.
 
 The R8 half runs against a REAL Postgres, as the NON-privileged role, through
@@ -37,7 +37,7 @@ the real ``/crm`` router and the real door routes:
    visitor is the same bytes each time.
 9. Two posts at the same time of one address queue one mail. A fault in the
    enqueue keeps the submission. Company B reads no row of company A.
-10. Migration 636 replays with no change.
+10. Migration 644 replays with no change.
 
 Without the database the R8 tests SKIP, and the run reads green. A skip is
 not a pass.

@@ -189,7 +189,7 @@ def _seed_form(conn, org: str) -> None:
             "INSERT INTO crm_consents (organization_id, form_id, submission_id, purpose, "
             "wording_version, wording_text, email) VALUES (CAST(:o AS uuid), :f, :s, :p, "
             "'v1', 'The text', 'asha@shop.test')"), {**p, "f": form, "s": sub, "p": purpose})
-    # CRM-FORMS S13b (migration 636): a queued thank-you mail. It names the
+    # CRM-FORMS S13b (migration 644): a queued thank-you mail. It names the
     # submission and the form with ON DELETE NO ACTION too.
     conn.execute(text(
         "INSERT INTO crm_form_mails (organization_id, form_id, submission_id, status, "
@@ -487,7 +487,7 @@ class TestTheExclusionCannotGoStale:
             "crm_form_submissions", "crm_forms",
             # CRM-FORMS S4 (task 1439, migration 622): the consent records.
             "crm_consents",
-            # CRM-FORMS S13b (task 5349, migration 636): the thank-you mail queue.
+            # CRM-FORMS S13b (task 5349, migration 644): the thank-you mail queue.
             "crm_form_mails",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
