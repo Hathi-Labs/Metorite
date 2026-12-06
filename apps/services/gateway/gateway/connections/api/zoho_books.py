@@ -20,21 +20,27 @@ books connectors. This file only names what the mechanism carries.
   through ``connect.ZOHO_BOOKS_SCOPE_OF_MODULE``. A new class A op of a
   granted scope needs no reconnect (API-10c, D-API-10).
 * **The totals.** A money list op marks its amount field and its currency
-  field for the gateway total (§2.3). The total refuses a list of more than
-  one currency. An op whose list answer has no currency field gets no total:
-  the recurring invoices (no amount either) and the customer payments.
+  field for the gateway total (§2.3). The total gives one sum for each
+  currency (API-10c-P). An op whose list answer has no currency field gets
+  no total: the recurring invoices (no amount either) and the customer
+  payments.
+* **The projection, the summary and the filters (API-10c-P, task 5396).**
+  ``list_invoices`` keeps the 13 fields of ``_INVOICE_FIELDS`` of each row,
+  reads up to 200 rows a page, and has a summary walk of ``balance`` or
+  ``total`` by customer, branch, location or salesperson, with age buckets
+  from ``due_date``. ``get_invoice`` keeps the full record.
 * **The filters.** A list op takes the query keys of its OpenAPI entry that
   the chat needs, each with a closed shape. The closed grammar has no dot
-  and no space, and ``QUERY_PROBES`` refuse both. So no op takes a
-  ``filter_by`` value such as ``Status.Active``, and a name or a number
-  filter takes one word. The one exception is the period ``filter_by`` of
-  the sales receipts, such as ``ThisMonth``, which has no dot.
+  and no space, and ``QUERY_PROBES`` refuse both. So a name or a number
+  filter takes one word. A ``filter_by`` value with a dot, such as
+  ``Status.OverDue``, comes only from a closed list of ``choices``: the chat
+  sends a word, and the builder puts in the value. The period ``filter_by``
+  of the sales receipts, such as ``ThisMonth``, has no dot and needs no
+  choice.
 * **The debit notes.** Zoho keeps a customer debit note on the invoice paths
-  (``customer-debit-notes.yml``). The list is ``GET /invoices`` with
-  ``filter_by=Type.DebitNote``, and the read of one is ``GET /invoices/{id}``,
-  with the scope of the invoices. A shape cannot pin ``Type.DebitNote``,
-  because the grammar has no dot. So this file adds no debit note list.
-  ``get_invoice`` reads one debit note by its id.
+  (``customer-debit-notes.yml``). The list is ``list_invoices`` with the
+  choice ``filter_by=debit_notes`` (``Type.DebitNote``), and the read of one
+  is ``get_invoice`` by its id, with the scope of the invoices.
 * **No delivery challans.** ``delivery-challans.yml`` names the scope
   ``ZohoBooks.deliverychallans.READ``. Zoho's OAuth page does not list it,
   and Zoho refuses a whole consent for one unknown scope. Task 5392 holds
@@ -49,10 +55,14 @@ more class A read.
 from __future__ import annotations
 
 from gateway.connections.api.template import (
+    MAX_RAW_CAP,
+    GroupBy,
     Limits,
     Operation,
     Paging,
+    Projection,
     SignIn,
+    Summary,
     Template,
     Total,
 )
@@ -75,16 +85,52 @@ _COLUMN = r"[a-z_]{1,32}"
 #: with a dot (``Status.All``) stay out.
 _PERIOD = r"[A-Za-z]{4,16}"
 
-#: 49 invoices fit well inside the answer cap of 64 KiB. The page size is
-#: the largest value that the size shape takes, so the gateway total (API-3)
-#: can send it on each page.
-_PAGE_SIZE = 49
+#: The invoice page (API-10c-P, task 5396, owner task 5428): the largest
+#: ``per_page`` of ``GET /invoices`` in Zoho's reference (openapi-all.zip,
+#: invoices.yml, read on 2026-12-06). The closed shape grammar has no
+#: alternation, so the shape takes 1 to 999 with no leading zero, and the
+#: one builder refuses each value above 200 at each call
+#: (``template._size_digits_held``). The projection keeps 13 fields of each
+#: invoice, so a page of 200 fits the answer cap (``test_api_projection.py``).
+_PAGE_SIZE = 200
+_PER_PAGE = r"[1-9]{1}[0-9]{0,2}"
 
-#: The size shape takes 0 to 49. The closed grammar cannot say "1 to 49", and
-#: the validator refuses a size shape that allows a number above the page
-#: size. ``build`` refuses a size outside 1 to the page size at each call, so
-#: it refuses ``0``.
-_PER_PAGE = r"[1-4]{0,1}[0-9]{1}"
+#: The fields of each invoice that the gateway keeps (API-10c-P). A list row
+#: of Zoho also holds the custom fields, the documents, the tags and more,
+#: and a page of 49 such rows passed the cap. Zoho's reference names
+#: ``location_name`` for the list row, and older orgs send ``branch_name``, so
+#: the projection keeps both. A field that a row does not hold reads null.
+#: ``get_invoice`` keeps the full record.
+_INVOICE_FIELDS: tuple[str, ...] = (
+    "invoice_id", "invoice_number", "customer_id", "customer_name", "date", "due_date",
+    "status", "total", "balance", "currency_code", "branch_name", "location_name",
+    "salesperson_name",
+)
+
+#: The raw page that the gateway reads before the projection. A list row with
+#: many custom fields and addresses can be near 5 KiB, so 200 rows can be near
+#: 1 MiB. The answer after the projection is a tenth of that, and it has the
+#: answer cap of the op (1 MiB).
+_INVOICE_RAW_CAP = MAX_RAW_CAP
+
+#: The filter ``filter_by`` takes one word of this closed list. Zoho's
+#: reference names ``Status.*`` and ``Date.PaymentExpectedDate`` for
+#: ``GET /invoices`` (invoices.yml), and ``Type.DebitNote`` for the customer
+#: debit notes (customer-debit-notes.yml, ``GET /invoices``). The gateway
+#: sends the value, so a dot never comes from the chat.
+_FILTER_BY: tuple[tuple[str, str], ...] = (
+    ("status_all", "Status.All"),
+    ("status_draft", "Status.Draft"),
+    ("status_sent", "Status.Sent"),
+    ("status_viewed", "Status.Viewed"),
+    ("status_overdue", "Status.OverDue"),
+    ("status_unpaid", "Status.Unpaid"),
+    ("status_partially_paid", "Status.PartiallyPaid"),
+    ("status_paid", "Status.Paid"),
+    ("status_void", "Status.Void"),
+    ("payment_expected_date", "Date.PaymentExpectedDate"),
+    ("debit_notes", "Type.DebitNote"),
+)
 
 #: The page of ``list_contacts``. A plain contact of the list read is near
 #: 1.3 KiB. Each filled custom field comes twice (``custom_fields`` and
@@ -93,6 +139,11 @@ _PER_PAGE = r"[1-4]{0,1}[0-9]{1}"
 #: answer is refused, so the page must fit (review of API-10a). The size shape
 #: takes 0 to 19 (the closed grammar has no number bound), and ``build``
 #: refuses ``0``.
+#: API-10c-P (owner task 5428) gives each page the largest page of the
+#: provider. The contacts and the items have no projection yet, and a page of
+#: 200 contacts with many custom fields can pass the 1 MiB cap. So they keep
+#: 19 until the slice of task 5219 gives them a projection. The KG-20 graph
+#: read pages the contacts by this size.
 _CONTACTS_PAGE_SIZE = 19
 _CONTACTS_PER_PAGE = r"[1]{0,1}[0-9]{1}"
 
@@ -172,22 +223,28 @@ ZOHO_BOOKS = Template(
             path="/books/v3/invoices",
             cls="A",
             title=(
-                "List the invoices. Filter by status, customer_id, one word of the customer name"
-                " or the invoice number, the invoice date or the due date, or search_text."
+                "List the invoices: main fields only. Filter by status, customer_id, a word of"
+                " the customer name or number, the dates or search_text. For unpaid amounts by"
+                " customer or age, ask a summary of balance."
             ),
             query=(
                 ("page", _PAGE),
                 ("per_page", _PER_PAGE),
                 ("status", _WORD),
+                ("filter_by", _WORD),
                 ("date_start", _DATE),
                 ("date_end", _DATE),
+                ("due_date_start", _DATE),
+                ("due_date_end", _DATE),
+                ("due_date_before", _DATE),
+                ("due_date_after", _DATE),
                 ("customer_id", _NUMBER_ID),
                 ("sort_column", _WORD),
                 ("sort_order", _SORT_ORDER),
                 ("date", _DATE),
                 ("date_before", _DATE),
                 ("date_after", _DATE),
-                *_date_keys("due_date", *_DATE_VARIANTS),
+                ("due_date", _DATE),
                 *_word_keys("invoice_number", *_NAME_VARIANTS),
                 ("customer_name", _SEARCH_WORD),
                 ("search_text", _SEARCH_WORD),
@@ -195,6 +252,21 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="invoices", field="total", currency="currency_code"),
             shape_read=True,
+            projection=Projection(items="invoices", fields=_INVOICE_FIELDS,
+                                  raw_cap=_INVOICE_RAW_CAP, keep=("page_context",)),
+            summary=Summary(
+                fields=("balance", "total"),
+                by=(
+                    GroupBy(word="customer", key="customer_id", label="customer_name"),
+                    GroupBy(word="branch", key="branch_name", label="branch_name"),
+                    GroupBy(word="location", key="location_name", label="location_name"),
+                    GroupBy(word="salesperson", key="salesperson_name",
+                            label="salesperson_name"),
+                ),
+                age_from="due_date",
+                currency="currency_code",
+            ),
+            choices=(("filter_by", _FILTER_BY),),
         ),
         # invoices.yml, GET /invoices/{invoice_id}. customer-debit-notes.yml
         # reads a debit note on the same path, with the same scope.

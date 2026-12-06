@@ -166,7 +166,7 @@ def _cleanup(conn, *, slug: str, org: str):
     )
 
 
-_FORM_TABLES = ("crm_forms", "crm_form_submissions", "crm_consents")
+_FORM_TABLES = ("crm_forms", "crm_form_submissions", "crm_consents", "crm_form_mails")
 
 
 def _seed_form(conn, org: str) -> None:
@@ -189,6 +189,13 @@ def _seed_form(conn, org: str) -> None:
             "INSERT INTO crm_consents (organization_id, form_id, submission_id, purpose, "
             "wording_version, wording_text, email) VALUES (CAST(:o AS uuid), :f, :s, :p, "
             "'v1', 'The text', 'asha@shop.test')"), {**p, "f": form, "s": sub, "p": purpose})
+    # CRM-FORMS S13b (migration 644): a queued thank-you mail. It names the
+    # submission and the form with ON DELETE NO ACTION too.
+    conn.execute(text(
+        "INSERT INTO crm_form_mails (organization_id, form_id, submission_id, status, "
+        "mailbox_account_id, to_address, address_hash) VALUES (CAST(:o AS uuid), :f, :s, "
+        "'queued', gen_random_uuid(), 'asha@shop.test', repeat('c', 64))"),
+        {**p, "f": form, "s": sub})
 
 
 def _form_counts(conn, org: str) -> dict[str, int]:
@@ -223,9 +230,13 @@ class TestThePurge:
                 gone = _form_counts(conn, v_org)
                 kept = _form_counts(conn, b_org)
             assert gone == dict.fromkeys(_FORM_TABLES, 0), gone
-            assert kept == {"crm_forms": 1, "crm_form_submissions": 1, "crm_consents": 2}, kept
+            assert kept == {"crm_forms": 1, "crm_form_submissions": 1, "crm_consents": 2,
+                            "crm_form_mails": 1}, kept
         finally:
             with eng.begin() as conn:
+                conn.execute(text(
+                    "DELETE FROM crm_form_mails WHERE organization_id = CAST(:o AS uuid)"),
+                    {"o": b_org})
                 conn.execute(text("DELETE FROM crm_consents WHERE organization_id = CAST(:o AS uuid)"),
                              {"o": b_org})
                 conn.execute(text(
@@ -476,6 +487,8 @@ class TestTheExclusionCannotGoStale:
             "crm_form_submissions", "crm_forms",
             # CRM-FORMS S4 (task 1439, migration 622): the consent records.
             "crm_consents",
+            # CRM-FORMS S13b (task 5349, migration 644): the thank-you mail queue.
+            "crm_form_mails",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
             "crm_leads",

@@ -104,7 +104,9 @@ export type AgentActivityType =
   | "action"
   | "response"
   | "elicitation"
-  | "error";
+  | "error"
+  /** Task 5284. A person took a question that named nobody (`content.for`). */
+  | "addressed";
 
 export type AgentSignal = "continue" | "stop" | "select";
 
@@ -573,13 +575,17 @@ export function isBoxStamp(via?: string | null): boolean {
  * of its host, else the host itself, so `mcp:evil.example:claude-code` reads
  * "evil.example". An empty value reads "Agent". EA-19b: a box stamp
  * `mcp:box:<slug>-<8 hex>` reads "Box <slug>", and `mcp:box:<8 hex>` reads
+ * "Box". BOX-ON-3: a slug that holds `mbt-` and 8 more characters reads
  * "Box". The rule of `agent_oauth.client_label`.
  */
 export function clientName(via?: string | null): string {
   const raw = (via ?? "").trim().toLowerCase();
   if (raw.startsWith(BOX_STAMP_PREFIX)) {
     const tail = raw.slice(BOX_STAMP_PREFIX.length);
+    // BOX-ON-3: a stamp made from a name that held a box token reads "Box".
+    // `mbt_` folds to `mbt-` in a slug. The rule of `agent_oauth._BOX_SLUG_TOKEN`.
     const named = /^(.+)-[0-9a-f]{8}$/.exec(tail);
+    if (/mbt-[a-z0-9-]{8}/.test(named ? named[1] : tail)) return "Box";
     if (named) return `Box ${named[1]}`;
     return !tail || /^[0-9a-f]{8}$/.test(tail) ? "Box" : `Box ${tail}`;
   }

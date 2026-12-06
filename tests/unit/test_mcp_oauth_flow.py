@@ -385,8 +385,11 @@ def runtime(monkeypatch) -> dict[str, Any]:
     async def _list(db, org, prefix, app, **kw):
         return list(state["conns"])
 
-    async def _headers(db, org, prefix, app, **kw):
-        return {"mcp:plain": {"X-Key": "header-value"}}
+    async def _blobs(db, org, prefix, app, **kw):
+        # Task 5356 (INT-SEC-1 release 2): one read gives the headers and
+        # the sealed URL of each row. No row of this suite seals its URL.
+        return {"mcp:plain": store.SealedParts(headers={"X-Key": "header-value"}),
+                "mcp:notion": store.SealedParts()}
 
     async def _get(db, org, provider, app, **kw):
         assert provider == "mcp:notion"
@@ -415,7 +418,7 @@ def runtime(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(shared_token, "tenant_session", _session)
     monkeypatch.setattr(mcp, "migrate_legacy", _no_legacy)
     monkeypatch.setattr(store, "list_by_prefix", _list)
-    monkeypatch.setattr(store, "load_headers_by_prefix", _headers)
+    monkeypatch.setattr(store, "load_blobs_by_prefix", _blobs)
     monkeypatch.setattr(store, "get", _get)
     monkeypatch.setattr(store, "load_credential_locked", _cred)
     monkeypatch.setattr(store, "load_credential", _unlocked)

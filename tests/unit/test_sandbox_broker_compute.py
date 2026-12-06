@@ -476,6 +476,45 @@ async def test_an_uncut_stdout_keeps_its_last_token(
     assert result.stderr == "boom forty_two"
 
 
+# ── task 5381: a PEM body and a password pair ───────────────────────────────
+
+_PEM_BODY = (
+    "MIIEowIBAAKCAQEA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6\n"
+    "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWx==\n"
+)
+
+
+def test_the_model_scrub_takes_a_pem_block_and_a_password_pair(env: dict[str, Any]) -> None:
+    """Task 5381. ``scrub_for_model`` reads the one list, so a whole PEM
+    private key and a ``password=`` pair go. The rest of the text stays.
+    A fail before the fix: the body lines and ``hunter2`` stayed."""
+    text = (
+        "step 1 ok\n-----BEGIN OPENSSH PRIVATE KEY-----\n" + _PEM_BODY
+        + "-----END OPENSSH PRIVATE KEY-----\nconnect password=hunter2 user=ana\n"
+        "password: required\n"
+    )
+    out = sb.scrub_for_model(text)
+    assert out == (
+        "step 1 ok\n(secret)\nconnect password=(secret) user=ana\npassword: required\n"
+    )
+
+
+async def test_a_cut_pem_body_keeps_no_line(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5381. The cap cuts the stdout inside a PEM body, so no END line
+    follows. The edge drop of task 5376 takes only the last run. The PEM row
+    takes the body lines above it. A fail before the fix: they stayed."""
+    body = _PEM_BODY.encode()
+    head = b"row ok\n-----BEGIN RSA PRIVATE KEY-----\n" + body * 3 + body[:30]
+    docker.python_result = sb.CollectResult(0, head, b"", False, True, stdout_truncated=True)
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    for line in _PEM_BODY.splitlines():
+        assert line[:16] not in result.stdout, result.stdout
+    assert result.stdout.startswith("row ok\n(secret)")
+
+
 # ── the run: exit, timeout, cleanup ──────────────────────────────────────────
 
 

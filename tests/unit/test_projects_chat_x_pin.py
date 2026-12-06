@@ -112,6 +112,8 @@ STAYS_X: dict[str, str] = {
     "POST /projects/reservations/{reservation_id}/mark": "mcp-door",
     # WS-64 OP-6e, D-OP-13 and EA3-40: only the run's member answers, on the card
     "POST /projects/agent-runs/{run_id}/archive-approval": "card-answer",
+    # AP-16 (task 5284): a person takes a question in the Everyone tab.
+    "POST /projects/agent-runs/{run_id}/questions/{question_id}/take": "card-answer",
     # SW-62 item 4 (task 4137): the release of the open runs of one session of
     # the Agents map. A member acts in the map dock. SW-62 item 5 builds the
     # chat tool and then moves the route out of class X.
@@ -203,11 +205,12 @@ def test_the_counts_the_spec_states() -> None:
     record of an agent: 38 stay, and 43 in all. SF-4d (task 4649) added the verdict read of the Triage rail, which
     waited for the tool of SF-5b: 38 stay, and 44 in all. SF-5b (task 4385)
     built that tool, triage_verdict, and the route left class X: 38 stay, and
-    43 in all."""
-    assert len(STAYS_X) == 38
+    43 in all. AP-16 (task 5284) added the take of a question, a person act
+    in the Everyone tab: 39 stay, and 44 in all."""
+    assert len(STAYS_X) == 39
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 5
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 43
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 44
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

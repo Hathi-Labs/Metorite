@@ -58,7 +58,13 @@ and rolls the transaction back.
    A new person, a match, a duplicate, a failed write, a tick, no tick and a
    honeypot hit get the same bytes. The answer never says who is a contact
    (FX-61).
-9. The event (S3b, task 5009): for the outcomes ``created``, ``linked`` and
+9. The thank-you mail (S13b, task 5349): inside the savepoint of step 7,
+   after the consent rows, ``form_mail.enqueue`` queues one mail or one
+   skipped row for the outcomes ``created``, ``linked`` and ``needs_fix``.
+   It runs in its own savepoint and never raises, so the answer is the
+   same. It writes nothing while the org is off ``CRM_FORMS_MAIL_ORGS`` or
+   the mail block of the form is off.
+10. The event (S3b, task 5009): for the outcomes ``created``, ``linked`` and
    ``needs_fix``, the thank-you carries a ``BackgroundTask`` of
    ``core_events.emit_form_submitted`` (:func:`with_event`). It runs after the
    door commits and releases the tenant, with the org of the door row. The
@@ -121,7 +127,7 @@ from acb_common import get_logger, get_settings
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from gateway import core_events, form_targets, public_door
-from gateway.routes.crm import flags, form_consent, form_page
+from gateway.routes.crm import flags, form_consent, form_mail, form_page
 from gateway.routes.crm.core import is_mirror_mode
 from gateway.routes.crm.form_lead import phone_key
 from gateway.routes.crm.forms import DOOR_KIND, TAG_RE, redirect_ok
@@ -524,7 +530,7 @@ def _tag(raw: Any, form: Any) -> str | None:
 _FORM_COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, owner_rule, "
     "rr_cursor, allowed_origins, thank_you, show_marketing_box, source_tags, daily_cap, "
-    "privacy_contact, closes_at, status, door_id, created_by, deleted_at"
+    "privacy_contact, closes_at, status, door_id, created_by, deleted_at, confirmation_mail"
 )
 _FORM_SQL = (
     f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:id AS uuid) "
@@ -813,6 +819,9 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
         })).scalar_one()
         await _consent_rows(db, form, str(submission_id), made, fields, answers,
                             body.get("consent"), wording)
+        # S13b: the thank-you mail, in its own savepoint. It never raises.
+        await form_mail.enqueue(db, org, locked, str(submission_id), made.outcome,
+                                fields, answers)
         await db.execute(text(_TOTAL_SQL), {"f": fid})
         await outer.commit()
     except Exception as exc:  # FX-72: never the thank-you without a stored row

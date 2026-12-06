@@ -592,6 +592,17 @@ cmd_ladder() {
 
 # ── The R8 suites ───────────────────────────────────────────────────────────
 
+# The vCPU count of a tier: N for db-custom-N-M, 0 for a shared-core tier,
+# and empty for any other name. The R8 shards get it as R8_DB_VCPU, and
+# tests/conftest.py skips the r8_scale cases under 2 vCPU (task 5372).
+tier_vcpu() {
+    case "$1" in
+        db-custom-*-*) local rest="${1#db-custom-}"; printf '%s' "${rest%%-*}" ;;
+        db-f1-micro|db-g1-small) printf '0' ;;
+        *) printf '' ;;
+    esac
+}
+
 cmd_r8() {
     guard_config
     mkdir -p "$(dirname "$LOCK_FILE")"
@@ -627,6 +638,10 @@ cmd_r8() {
             # it for each test from the tenant DSN. asyncpg reads PGSSLMODE
             # and PGPASSFILE, so TLS and the password reach it too.
             unset DATABASE_URL
+            # The tier of the instance. tests/conftest.py skips the r8_scale
+            # cases (scale and timing) when it has under 2 vCPU (task 5372).
+            # CI sets neither, so CI runs every case in full.
+            export R8_DB_TIER="$TIER" R8_DB_VCPU="$(tier_vcpu "$TIER")"
             # shellcheck disable=SC2046
             # exec: the shard PID IS timeout, and timeout passes a TERM on to
             # pytest. So the trap below stops a shard by its own PID.
@@ -676,6 +691,9 @@ counts = collections.Counter()
 failing = collections.defaultdict(list)
 causes = collections.Counter()
 skips = collections.Counter()
+# A skip by the tier rule of tests/conftest.py (task 5372). It is counted
+# apart, and it does not count toward "the run did not reach the database".
+SCALE = "r8_scale:"
 for path in files:
     for case in ET.parse(path).getroot().iter("testcase"):
         counts["total"] += 1
@@ -695,7 +713,11 @@ for path in files:
             failing[name].append((case.get("name"), cause))
         elif case.find("skipped") is not None:
             counts["skipped"] += 1
-            skips[(case.find("skipped").get("message") or "?")[:120]] += 1
+            reason = case.find("skipped").get("message") or "?"
+            if SCALE in reason:
+                counts["scale"] += 1
+            else:
+                skips[reason[:120]] += 1
         else:
             counts["passed"] += 1
 
@@ -704,6 +726,8 @@ print(f"total {t}: passed {counts['passed']}, failed {counts['failed']}, "
       f"error {counts['error']}, skipped {counts['skipped']}")
 for cause, n in causes.most_common():
     print(f"  cause {cause}: {n}")
+if counts["scale"]:
+    print(f"  skip {counts['scale']}: r8_scale cases, by the tier rule (task 5372)")
 for reason, n in skips.most_common(5):
     print(f"  skip {n}: {reason}")
 with open(os.path.join(out, "failing.txt"), "w", encoding="utf-8") as fh:
@@ -713,7 +737,10 @@ with open(os.path.join(out, "failing.txt"), "w", encoding="utf-8") as fh:
 print(f"failing tests: {os.path.join(out, 'failing.txt')} ({len(failing)} files)")
 # Every file here is an R8 file, so a skip is rare when the run reaches the
 # database. Half the run skipped means a database of the pair was not reached.
-if t == 0 or counts["skipped"] >= 0.5 * t:
+ran = t - counts["scale"]
+if t and ran == 0:
+    sys.exit("every case skipped by the tier rule (r8_scale), so nothing ran. This is not a pass.")
+if t == 0 or counts["skipped"] - counts["scale"] >= 0.5 * ran:
     sys.exit("the skips are half the run or more, so it did not reach the database. This is not a pass.")
 sys.exit(1 if counts["failed"] or counts["error"] else 0)
 PY

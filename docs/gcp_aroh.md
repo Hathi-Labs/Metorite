@@ -6,6 +6,8 @@
 (2026-11-22, task 3899). `project-docs/HANDOFF.md` entries H-445 (step 4
 only) to H-448 hold the open work. The Cloud SQL test instance (§4b, task
 4238) has a script, and the instance does not exist yet (2026-11-28).
+§4a: `prove_compute.sh` is built (task 5399, 2026-12-06). Nobody has run it on
+the box yet.
 **Verified:** 2026-11-22, by `gcloud` reads and checks on the box from the Mac of Ishaan Pilar (task 3899).
 **Decisions:** D229 (the aroh name) and D230 (the dev box), in
 `project-docs/work_plan.md` §3.
@@ -249,6 +251,7 @@ SANDBOX_BOX_SSH=gcloud bash scripts/sandbox_box/push.sh check   # through IAP, n
 | Prune | `prune.sh` | An hourly timer removes stopped containers and unused networks after one hour. It also removes unused anonymous volumes and dangling images | none |
 | Docker TLS | `docker_tls.sh` | dockerd listens on the unix socket and on `10.40.32.2:2376` only, with `tlsverify`. The script makes the CA and the certs on the box, with mode 0600, and never prints them. `ufw` allows one private source. With `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx`, the rule also needs that interface | WS43-G1, SBX-G10 |
 | WireGuard | `wireguard.sh` | The box end of the link from production (below). It makes the key on the box, writes `wg-sbx` and starts `wg-quick@wg-sbx` | SBX-G10 |
+| Compute proof | `prove_compute.sh` | It starts one `compute` container with the flags of the broker, by the image id. It prints five PASS or FAIL lines, then removes the container (below). `--apply` also writes the result to `/etc/metorite-sandbox/compute_proof.env`. `--client` prints the read-only probes for production | WS43-G2 (`--apply` only) |
 
 **The gate guard.** A gated step refuses with exit 3 unless
 `SANDBOX_BOX_GATE_OK` names its gate. Set the value only after the owner says
@@ -308,6 +311,78 @@ SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=SBX-G10 SANDBOX_WG_PEER_PUBKEY=<gatew
 SANDBOX_BOX_SSH=gcloud SANDBOX_BOX_GATE_OK=WS43-G1,SBX-G10 SANDBOX_DOCKER_CLIENT_CIDR=10.77.0.1 \
   SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx bash scripts/sandbox_box/push.sh docker_tls --apply
 ```
+
+**The compute proof (task 5399, rung 6a′).** `prove_compute.sh --check` runs
+on the box, and `push.sh prove_compute --check` sends it there. It starts the
+image of `image.env` with the flags that `build_run_argv` gives the `compute`
+target. The container has no broker label, so the broker sweep does not
+take it. The script prints one line for each item:
+
+| Line | What it proves | What a failure shows |
+|---|---|---|
+| `PASS (a) gVisor` | The kernel line of `/proc/version` in the container is not the box kernel | A `runc` container shows the box kernel, the same as `uname -r` on the box |
+| `PASS (b)` | pandas and duckdb give the sum 1285576 over a generated frame of 1000 rows | The image has no such package, or the sum is wrong |
+| `PASS (c)` | A TCP connect to `169.254.169.254:80` and to `1.1.1.1:53` fails | A connect went through |
+| `PASS (d)` | A write to `/` fails on a read-only root. A write to `/tmp` works, `/tmp` is a tmpfs, and `docker diff` lists no path | The root is writable, or a write left the tmpfs |
+| `PASS (e)` | `docker inspect` shows `runsc`, network `none`, 1 CPU, 1 GiB, no swap, 64 pids, all caps dropped and no-new-privileges. The uid has no passwd entry, and `CapEff` is 0 | A limit is not the compute limit |
+
+The last line is `PASS compute proof on sha256:<id>`. `check.sh` runs the
+proof only when `image.env` exists. With no image, `build_image.sh --check`
+already fails, so the proof line reads `SKIP` and adds no second failure.
+
+**Production takes the image by its id.** `SANDBOX_IMAGE` on production is
+the `SANDBOX_IMAGE=` value of `/etc/metorite-sandbox/image.env` on the box:
+`sha256:` and 64 hex digits. Never use the tag `metorite-sandbox:<commit12>`.
+The broker refuses a tag (`pinned_image`), because a tag can move to another
+image. `prove_compute.sh` refuses an `image.env` with no valid id.
+
+**The order of rung 6a′ on production.** Each step needs the owner's yes
+for its gate on the task. The rung needs every gate of `agent_sandbox.md`
+§0c: SBX-G9 to SBX-G11, SBX-G13, WS43-G2 and WS43-G5. It also needs the
+price answer SBX-G6. The advice is free use, with the daily cap.
+
+On task 3786 the owner waived WS43-G1 (BH-3) for rung 6a′ only (§4.6). The
+waiver lets the key to the box sit in the gateway unit. So the rung asks no
+separate yes for WS43-G1.
+
+1. Box: `docker_daemon --apply` (WS43-G5), then `build_image --apply`
+   (WS43-G2). Then `prove_compute --check` must print five PASS lines.
+2. Box: `wireguard --keygen` (SBX-G10). Read the public key of the box.
+3. Gateway: `sandbox_wireguard.sh --keygen`, then `--apply` with the box key
+   and the NAT address (SBX-G10).
+4. Box: `wireguard --apply`, then `docker_tls --apply` with
+   `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx` (SBX-G10). The guard of
+   `docker_tls.sh` also wants the id `WS43-G1` in `SANDBOX_BOX_GATE_OK`. For
+   rung 6a′ the waiver of task 3786 supplies it. Outside this rung,
+   WS43-G1 still needs the owner's yes.
+5. Copy `ca.pem`, `cert.pem` and `key.pem` from
+   `/root/metorite-sandbox-client` to the gateway by hand. The manifest of
+   `scripts/secrets.sh` has no entry for them yet. So follow the rules of
+   `docs/secrets_drop.md` without the tool. The owner says yes first,
+   because a private key moves to production.
+6. Gateway: run the two probes of `prove_compute.sh --client`. `info` must
+   list `runsc`.
+7. Gateway `.env`: the backend, the host, the cert dir, `runsc`, the image id
+   and the `compute:` scope. Then restart `acb-gateway`. The backend is
+   SBX-G11. The `compute:<org>` entries in `MAF_CODING_SCOPE` are the SBX-G13
+   flip (`agent_sandbox.md` §0c). Get the owner's yes for SBX-G13 before
+   this step.
+8. Last, `COMPUTE_RUN_ORGS` by SIGHUP (`docs/flag_reload.md`). It is the
+   kill switch of the same SBX-G13 flip.
+
+**The org list (owner decision M78SBX-ORGS-1206).** Both lists name each
+organization by its id: `<ORG_LIST>`, every current org. `MAF_CODING_SCOPE`
+keeps its old entries and gets one `compute:<id>` for each id. Neither list
+takes `*`. While `SELF_SERVE_SIGNUP_ENABLED` is true, `*` and `compute:*`
+refuse compute for every org (`compute_enabled`). So a new org gets compute
+only when an operator adds its id to both lists by hand:
+
+- `scripts/flag_flip.sh COMPUTE_RUN_ORGS --add <id> --task <n>`, with no
+  restart,
+- a `compute:<id>` entry in `MAF_CODING_SCOPE` in `.env`, then a restart of
+  `acb-gateway`.
+
+The owner can change this rule. No length limit applies to either value.
 
 **What these scripts do not do.** They do not set `sandbox_backend` on
 production (SBX-G11) or flip a flag (SBX-G13). They also do not copy the

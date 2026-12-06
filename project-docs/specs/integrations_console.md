@@ -4,8 +4,12 @@
 > **Status:** ✅ **IN-0, IN-1, IN-2 and IN-7 are MERGED** (2026-10-11: #859,
 > #878, #880 and #891). Part (e) of IN-0 is held behind H-244.
 > ✅ **IN-4 is MERGED** (2026-10-12, #905), for the org scope only.
-> 📝 **The connection lifecycle is SPECIFIED, not built** (FLOW-0, task 5239,
+> 📝 **The connection lifecycle is SPECIFIED** (FLOW-0, task 5239,
 > epic 5236, D256). §3.11 holds the design and §7.6 the slices.
+> 🔨 **FLOW-1 is BUILT** (2026-12-05, task 5240), gateway only. The list
+> `Row` and the status of Zoho Books and of Salesforce carry `attention`,
+> `reasons` and `missing` (§3.11.3). The Books connect stores the granted scopes of the
+> token answer (`api_connections.md` §2.2a). No screen reads the keys yet.
 > 🔨 **INT-WALK-1 is BUILT** (2026-12-04, task 5186). An add of an MCP server
 > is create-only. A name that the org has answers 409 `name_taken`, and the
 > console then shows the replace ask of task 4624.
@@ -36,6 +40,22 @@
 > plain names keeps a long value in clear. It keeps it only when the value is
 > made of `A-Z a-z 0-9 . _ : -` only, holds one of `. _ : -`, and is not
 > key-like. §3.4 names the gaps.
+> 🔨 **INT-SEC-1 release 1 is BUILT** (2026-12-05, task 4722), dark behind
+> `MCP_URL_SEALED_ORGS` (default empty). For a listed org, each writer of an
+> MCP server URL also seals the full URL in the encrypted blob of the row.
+> `provider_meta.url` still holds the full URL. Each reader that sends to the
+> server prefers the sealed URL, with the flag on or off. No migration.
+> Fence: `test_mcp_url_sealed_r8.py`.
+> 🔨 **INT-SEC-1 release 2 is BUILT** (2026-12-06, task 5356), dark behind
+> `MCP_URL_MASK_ONLY_ORGS` (default empty). It acts only with
+> `MCP_URL_SEALED_ORGS`. For an org on both flags, each writer keeps only the
+> mask in `provider_meta.url`. `scripts/mcp_seal_urls.py` first seals the URL
+> of each row of one org in its blob. Then `--strip` writes the mask-only meta
+> on each row whose blob seals the URL, and clears the old `mcp_servers.url`.
+> After the strip, the full URL is in the blob only, except on a row that the
+> strip skipped. The sealed flag also seals the OAuth `resource` and the
+> pending flow in Redis. No migration. Release 3 is not built.
+> Fences: `test_mcp_url_mask_only.py` and `test_mcp_url_mask_only_r8.py`.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
 > `STUDIO_CONNECTION_GATE_ORGS`. The sheet of a connection lists the apps,
 > workflows and skills that use it, and the disconnect dialog names them (§3.7 rule 2).
@@ -453,6 +473,53 @@ integration resolvers. IN-5 removes the old writes.
     root handlers. A logger that does not send to the root gets no filter. A
     handler added after the install and the last-resort handler get no filter.
     In free text, a quote inside a URL ends the URL for the mask.
+  - **The sealed URL** (INT-SEC-1 release 1, task 4722, the owner's design
+    A-prime). For an org on `MCP_URL_SEALED_ORGS`, each writer of the URL also
+    seals the full URL in `credentials_encrypted`, beside the headers or the
+    OAuth tokens. The writers are the register, the move of an old row, the
+    OAuth consent, a register again of an OAuth row, and the token refresh,
+    which carries the URL over. Release 1 still writes `provider_meta.url`, so
+    the two stay equal. With the flag off, a save writes the blob of before,
+    so a sealed URL never goes stale.
+  - Each reader that sends to the server prefers the sealed URL, and falls
+    back to `provider_meta.url`. They are the run, the console Test, the
+    OAuth start and its consent check, a save of the mask, the Test result
+    and the sign-in mark. A person still sees only the mask.
+  - **The mask-only meta** (INT-SEC-1 release 2, task 5356, BUILT and dark).
+    For an org on BOTH `MCP_URL_SEALED_ORGS` and `MCP_URL_MASK_ONLY_ORGS`,
+    each writer of the URL keeps only the mask in `provider_meta.url`. It also
+    writes `url_sealed: true` and a random `url_ref`. The full URL of that row
+    is in the blob only. The move of an old row also clears
+    `mcp_servers.url`. With either flag off, a write is the write of release 1.
+  - A reader that sends gets the full URL from the blob. A mask-only row
+    with no sealed URL fails closed. The run leaves it out, the Test says
+    `no_url`, and the OAuth start says `no_server`. A save of the mask then
+    gets 409. A save of the mask of a sealed URL keeps the URL.
+  - The Studio checks compare a hash of `url_ref`, the `connected_by` and the
+    `created_at` (`mcp_tools._identity`). Both reads take `url_ref` from the
+    meta. A row of before hashes its meta URL, as before. The run read takes
+    each row in one statement: the blob, opened once for its headers and its
+    URL, and the meta that holds `url_ref`. A read logs one line for the
+    mask-only rows with no sealed URL, with their names and no URL.
+  - For an org on `MCP_URL_SEALED_ORGS`, the OAuth consent seals the full
+    `resource` in the token blob, and the plain `resource` keeps the mask.
+    The pending flow in Redis seals the server URL and the resource too. The
+    token exchange and the refresh still send the full resource.
+  - `scripts/mcp_seal_urls.py --org <id>` seals the meta URL of each row of
+    one org in its blob, and changes nothing else. Then `--strip`, for an org
+    on both flags, makes each row whose blob seals the URL mask-only. It
+    writes the mask, `url_sealed` and a `url_ref` under the row lock. On an
+    OAuth row it first seals the full plain `resource` in the blob, then keeps
+    only its mask. It clears the URL of the old `mcp_servers` row of each
+    such server. A row whose blob seals no URL stays, and counts as
+    `not_sealed`. Each mode runs dry unless `--apply` is given, is idempotent,
+    and prints counts only. `docs/flag_reload.md` holds the order of the steps.
+    The staging export clears each MCP server URL.
+  - Still open. Release 3 (a guard migration, and the drop of `mcp_servers`)
+    is not built. A row that the strip skips (`not_sealed`, `unreadable` or
+    `mismatch`) keeps its full URL in the meta, and an OAuth row of that kind
+    keeps its plain `resource`, until an admin saves it or a new consent
+    comes.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.
@@ -506,6 +573,11 @@ after a Test that passed. A local connector row keeps its own state. Fences: `te
 > `origin/main` `713dc84ac`, and against the six providers of §3.6.2 on
 > 2026-10-12 at 09:43 UTC. **Needs:** IN-4 merged, because the flow writes the
 > registry row of the server.
+
+> **The Studio return (I8f, task 3219).** A consent that starts from a Studio
+> add returns to the Studio build. The console keeps the return in
+> `sessionStorage` and checks it with `safeStudioReturn`. This section's
+> gateway return and BFF route do not change. `ai_studio_rows/I8f.md` owns it.
 
 #### 3.6.1 What it is
 
@@ -1902,7 +1974,8 @@ of another kind gets no `attention` value, and it draws as today.
 #### 3.11.1 What exists today
 
 - The registry status is `connected`, `needs_reconnect`, `disconnected` or
-  `error`. No field named `attention` exists on a row.
+  `error`. FLOW-1 (task 5240) adds `attention`, `reasons` and `missing` to
+  the answers (§3.11.3). No screen reads them yet.
 - A changed approval reads `needs_reconnect` with `last_error`
   `operations_changed` (`routes/integrations_connections.py`, near line 267).
 - A missing scope also reads `needs_reconnect` (the same file,
@@ -1940,7 +2013,7 @@ reads as usable.
 | The row | Reason code | The act |
 |---|---|---|
 | Its template does not load (`last_error` `template_unavailable`) | `template_unavailable` | Connect again, by the path of its kind |
-| A Salesforce or org template row in `error` for another cause | `connection_error` | Connect again, by the path of its kind |
+| A Zoho Books, Salesforce or org template row in `error` for another cause | `connection_error` | Connect again, by the path of its kind |
 
 The path of Zoho Books is its consent, and the path of Salesforce is its form.
 The path of an org template is the add-API path (`api_connections.md` §2.14). An
@@ -1948,6 +2021,13 @@ org template gets no deep link (§3.11.4).
 
 **One state, one act.** Each surface shows one state and one act for a
 connection. Two surfaces never show two different acts for one row.
+
+**The one exception is `finishing`.** Only the status response sends it, and
+only to the admin who started the consent (§3.11.3). In the same moment, the
+list row of that connection reads the state of the row, such as
+`disconnected` or `reconnect`. The Connected row and the side panel draw a
+row of the list, so they use the list row. The card, the "Connect an API"
+dialog and the pick sheet use the status response.
 
 #### 3.11.3 The gateway field
 
@@ -1971,6 +2051,7 @@ Books and `SalesforceStatusOut`) hold three keys.
   of those scopes (`connect.scope_missing`), sorted by `id`. `id` is the
   operation name. `title` is the title of the template operation
   (`Operation.title`).
+
 **`reasons` is a closed list.** The gateway sends no other code. A new code
 needs a change of this table first.
 
@@ -2003,10 +2084,13 @@ needs a change of this table first.
 - When two states apply, the first of this order wins: `finishing`,
   `disconnected`, `reconnect`, `more_access`, `none`. `reasons` keeps each code.
 - `finishing` comes only from the status route, in a request with no `?pick`.
-  The list never sends it. The route reads the pending pick of the caller
-  (`PICK_MEMBER_NAMESPACE`) and compares the member of that entry with the
+  The list never sends it. The route reads the caller's index
+  (`PICK_MEMBER_NAMESPACE`, under a hash of the member). The index holds only
+  the nonce of the newest pending pick. The route then reads the entry of that
+  nonce (`PICK_NAMESPACE`) and compares the member of the entry with the
   caller. So only the admin who started the consent reads it. Each other member
-  reads the state of the row.
+  reads the state of the row. An index entry whose pending pick is gone gives
+  the state of the row.
 - A Redis failure or timeout in that read gives the state of the row. The status
   route then answers as usual, with no 503.
 - FLOW-3 reads `attention` on each surface. It does not derive the state from
@@ -2237,7 +2321,7 @@ advisory.
 
 | Id | What | Tier | State | Fence of each rule |
 |---|---|---|---|---|
-| **FLOW-1** (task 5240) | The granted scopes of the token answer (`api_connections.md` §2.2), and the three keys of §3.11.3 | HIGH, 🟢 AGENT-SAFE | Not built | The scopes of an answer with and without `scope`: `test_api_ops_approval.py` (extended). The order of the states, `missing`, no secret: `test_integrations_connections.py` (extended). Two orgs: `test_api_connections_r8.py` (R8) |
+| **FLOW-1** (task 5240) | The granted scopes of the token answer (`api_connections.md` §2.2), and the three keys of §3.11.3 | HIGH, 🟢 AGENT-SAFE | **Built** (2026-12-05), gateway only. `connect.attention` is the one function | The scopes of an answer with and without `scope`: `test_api_ops_approval.py` (extended). The order of the states, `missing`, no secret: `test_integrations_connections.py` (extended). Two orgs: `test_api_connections_r8.py` (R8) |
 | **FLOW-2** (task 5241) | The rest of the soft re-approval (`api_connections.md` §2.2): a new write refuses only itself, and the org templates follow | HIGH | **Part built** by PR 3798 (task 5219). The rest is not built | `test_api_ops_approval.py` and `test_api_org_templates.py` (extended) |
 | **FLOW-3** (task 5242) | One state and one act on the card, the Connected row, the side panel and the "Connect an API" dialog. No client computes a state | STANDARD (UI) | **In build** (lane-chatdraft). PR 3803 is merged. PR 3799 is open | `ApiConnect.test.tsx`, `connections.test.ts`, `console.test.ts`, `catalogViews.test.tsx`: one case for each state of §3.11.2 on each surface, and the non-admin case |
 | **FLOW-4** (task 5243) | Safe disconnect, Undo, and one-click reconnect (`api_connections.md` §2.11) | HIGH | Not built. PR 3803 has an Undo that starts the sign-in | The same row, the kept settings and grant, the auto-pick: `test_api_connect_zoho_books.py` and `test_api_connect_r8.py` (R8). Undo: `connections.test.ts` |

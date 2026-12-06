@@ -16,8 +16,9 @@ The rules:
   field of its row. A list op whose row has no currency field has no total.
 * A filter takes a good value, refuses a bad value, and refuses
   ``organization_id``.
-* The total adds one currency and refuses two, on answers in the shape of
-  the OAS example answers.
+* The total adds one currency, and gives one sum for each currency of a
+  mixed list (API-10c-P), on answers in the shape of the OAS example
+  answers.
 
 Mutation table. Each row was made by hand on 2026-12-06, and the named test
 failed.
@@ -116,14 +117,19 @@ def test_a_list_op_with_no_currency_field_has_no_total() -> None:
         assert OPS[name].total is None, name
 
 
-def test_the_debit_notes_share_the_invoice_paths_and_have_no_list_op() -> None:
+def test_the_debit_notes_share_the_invoice_paths_and_list_by_a_choice() -> None:
     """customer-debit-notes.yml: the list needs filter_by=Type.DebitNote, and
-    no closed shape can pin a dot. ``get_invoice`` reads one debit note."""
+    no closed shape can pin a dot. API-10c-P made ``filter_by`` of
+    ``list_invoices`` a choice key: the chat sends ``debit_notes``, and the
+    builder puts in ``Type.DebitNote`` (a change on purpose: before the merge
+    no op listed the debit notes). ``get_invoice`` reads one debit note."""
     lst, one = OAS["debit_notes_list"], OAS["debit_notes_get"]
     assert lst["path"] == OAS["list_invoices"]["path"] and lst["scope"] == OAS["list_invoices"]["scope"]
     assert one["path"].replace("{debit_note_id}", "{invoice_id}") == OAS["get_invoice"]["path"]
     assert one["scope"] == OAS["get_invoice"]["scope"]
     assert "currency_code" not in lst["item_fields"]
+    call = build(ZOHO_BOOKS, "list_invoices", {"filter_by": "debit_notes"})
+    assert dict(call.query)["filter_by"] == "Type.DebitNote"
     for op in ZOHO_BOOKS.operations:
         for key, _ in op.query:
             with pytest.raises(BadCall):
@@ -189,12 +195,18 @@ def test_a_date_and_a_period_keep_their_shapes() -> None:
 
 
 def test_filter_by_is_unknown_where_each_value_holds_a_dot() -> None:
-    for op in ("list_invoices", "list_contacts", "list_estimates", "list_sales_orders",
+    """``list_invoices`` takes ``filter_by`` as a choice key (API-10c-P), so
+    it is out of this list on purpose. It still refuses a word that is not a
+    choice."""
+    for op in ("list_contacts", "list_estimates", "list_sales_orders",
                "list_recurring_invoices", "list_credit_notes", "list_customer_payments",
                "list_retainer_invoices"):
         with pytest.raises(BadCall) as caught:
             build(ZOHO_BOOKS, op, {"filter_by": "Active"})
         assert (caught.value.name, caught.value.why) == ("filter_by", "unknown"), op
+    with pytest.raises(BadCall) as caught:
+        build(ZOHO_BOOKS, "list_invoices", {"filter_by": "Active"})
+    assert caught.value.name == "filter_by"
 
 
 def test_organization_id_is_refused_on_each_op() -> None:
@@ -258,7 +270,12 @@ async def test_the_total_of_a_sales_list_adds_one_currency(monkeypatch, name: st
 
 
 @pytest.mark.parametrize("name", ["list_estimates", "list_sales_receipts", "list_credit_notes"])
-async def test_the_total_of_a_sales_list_refuses_two_currencies(monkeypatch, name: str) -> None:
+async def test_the_total_of_a_sales_list_gives_one_sum_for_each_currency(
+    monkeypatch, name: str,
+) -> None:
+    """API-10c-P: a list of two currencies is no longer refused. It has no
+    one ``total``, and each currency has its own sum (a change on purpose:
+    lane API-10c-2 tested the old refusal)."""
     from tests.unit import _api_call_fakes as f
 
     size = OPS[name].paging.size
@@ -266,8 +283,12 @@ async def test_the_total_of_a_sales_list_refuses_two_currencies(monkeypatch, nam
     f.hermetic(monkeypatch, wire=f.Wire(answer=pages))
     r = await f.call(f.user(), "POST", "/connections/api/zoho_books/read",
                      body=f.read(name, total=True))
-    assert r.status_code == 422, r.text
-    assert r.json()["detail"] == {"code": "mixed_currency", "currencies": ["INR", "USD"]}
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["total"] is None and out["mixed_currency"] is True
+    assert out["currencies"] == [
+        {"currency": "INR", "sum": format(size * Decimal("125.50"), "f"), "records": size},
+        {"currency": "USD", "sum": "125.50", "records": 1}]
 
 
 async def test_a_total_on_the_payments_is_refused(monkeypatch) -> None:

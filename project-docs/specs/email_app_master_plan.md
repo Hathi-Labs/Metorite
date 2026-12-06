@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-06, the health check covers the CRM store (DIG-6a, task 5257, §24.2a).** Built on branch `dig6-crm`, not merged. Dark behind `CRM_HEALTH_ORGS` (off). `gateway/mail_health.STORES` holds one entry for each synced store, and the one DIG-2 job reads each store whose flag lists the org. CRM has five classes, each `log`. No migration. Fences: `tests/unit/test_crm_health_r8.py` (R8) and `tests/unit/test_data_health_coverage.py`. Calendar, Zoho Books and Salesforce wait for DIG-6b to DIG-6d.
+
 > **Dated 2026-12-06, the doors of the mail history (HIST-3, task 5264, §14.4.5b).** Built on branch `hist3`, after HIST-2 merged as `9862e4d1c9`, not merged. Dark: the UI shows only when the extend route of HIST-2 answers for the mailbox, so `EMAIL_HISTORY_EXTEND` (off) gates it. Two doors open one dialog: the left-rail mailbox menu and "What your AI can read". The sync banner draws the run, Stop and its end. Three DEBT rows of the parity table hold the chat tools of extend and Stop.
 
 > **Dated 2026-12-05, the extend of the mail history (HIST-2, task 5263, §14.4.5b).** Merged 2026-12-06 as `9862e4d1c9`. Dark behind `EMAIL_HISTORY_EXTEND` (off). Migration 637 adds `email_accounts.history_before` and `history_set_at`. `POST /email/accounts/{id}/import/extend` and `.../import/stop` exist, and the scheduler runs the history phase in shares. `import_window.history_sql` is the one history predicate. The automatic rules and Reply Zero use it. The cleanup, auto-archive and sender categories do not yet, so the flag stays off until HIST-2b.
@@ -19212,7 +19214,7 @@ text.
 
 #### 14.4.5b Mail history after connect (epic 5260, HIST-0 task 5261)
 
-**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). ✅ HIST-2 MERGED 2026-12-06 as `9862e4d1c9`, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). HIST-2b is not built.
+**Status.** ✅ HIST-1 MERGED 2026-12-05 as `1c42641eed`, dark behind `EMAIL_SYNC_WINDOW_CHOICE` (task 5262). ✅ HIST-2 MERGED 2026-12-06 as `9862e4d1c9`, dark behind `EMAIL_HISTORY_EXTEND` (task 5263). 🔨 HIST-2b BUILT 2026-12-06 on branch `hist2b`, not merged (task 5363). With it, each automatic consumer in the table below reads `history_sql`. The flag stays off until HIST-2b merges.
 
 Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inbox and Sent by date, up to 180 days, with the dialog "Import older mail". This part gives each provider (Gmail, Outlook and IMAP) a later extension of the window (D-EM-74).
 
@@ -19275,17 +19277,19 @@ A mailbox with `history_before` NULL has no history. One function in `import_win
 
 **No rules and no Insights on the history (D-EM-74).** No automatic path acts on history. An act that the member starts can reach it.
 
-| Path | Rule |
-|---|---|
-| The recurring sweep | It inserts no row older than `history_before` |
-| Resync, and purge Resync | It reads down to `import_since`. The predicate still marks the rows that it inserts again |
-| The automatic rules run (`runner._NEW_MAIL_ONLY`) | It skips history. `NEW_MAIL_FLOOR_SQL` (`rules.py:129`) is not enough, because a rule can be older than `history_before` |
-| The Reply Zero backfill (`replyzero.py`) | It reads `NEW_MAIL_FLOOR_SQL` too. It skips an Inbox or Sent thread whose latest message is history |
-| The automatic cleanup (`scheduler_hooks.py` to `sweep_uncategorized`, `cleanup._CLEANUP_SCOPE`) | It skips history. A sweep that the member starts, and "Clean older mail", reach it |
-| `senders._maybe_auto_archive` | It skips history |
-| `senders._categorize_senders_job`, when automatic | Its count of senders and labels leaves history out |
-| "Process past emails" | It reaches history, because the member starts it |
-| The Insights job of EM-T14b-2 (not built) | It skips history unless the member starts that run. HIST-2 adds no start button |
+| Path | Rule | Fence (R7) |
+|---|---|---|
+| The recurring sweep | It inserts no row older than `history_before` | `test_sweep_floor_stops_at_history_before` (R8) |
+| Resync, and purge Resync | It reads down to `import_since`. The predicate still marks the rows that it inserts again | `test_history_sql_marks_only_later_arrivals_below_the_mark` (R8) |
+| The automatic rules run (`runner._NEW_MAIL_ONLY`) | It skips history. `NEW_MAIL_FLOOR_SQL` (`rules.py:129`) is not enough, because a rule can be older than `history_before` | `test_history_sql_marks_only_later_arrivals_below_the_mark` (R8) |
+| The Reply Zero backfill (`replyzero.py`) | It reads `NEW_MAIL_FLOOR_SQL` too. It skips an Inbox or Sent thread whose latest message is history | `test_reply_zero_skips_history` (R8) |
+| The automatic cleanup (`scheduler_hooks.py` to `sweep_uncategorized`, `cleanup._CLEANUP_SCOPE`) | It skips history (`cleanup._NOT_HISTORY`). A sweep that the member starts, and "Clean older mail", reach it | `test_cleanup_skips_history_unless_member_starts` (R8) and `test_the_sync_hook_marks_its_runs_automatic` |
+| `senders._maybe_auto_archive` | It skips history | `test_auto_archive_skips_history` (R8) |
+| `senders._categorize_senders_job`, when automatic | Its count of senders and labels leaves history out. The run that the member starts counts history | `test_sender_categories_skip_history` (R8) and `test_the_sync_hook_marks_its_runs_automatic` |
+| The CRM auto-lead (`routes/crm/auto_lead.py`, `_CANDIDATE_WHERE`) | It skips history. A member act can set `rules_processed_at` on a history row, and `activated_at` can be older than the history | `test_auto_lead_skips_history` (R8) and `test_a_history_mail_makes_no_lead` |
+| "Process past emails" | It reaches history, because the member starts it | `test_process_past_reaches_history` (R8) |
+| The chat tools | Each chat tool for mail calls a route as the member, so it reaches history as the member act does. No automatic chat or agent path acts on mail by age. The chat tools of extend and Stop are HIST-3b (task 5383) | None needed: no automatic path |
+| The Insights job of EM-T14b-2 (not built) | It skips history unless the member starts that run. HIST-2 adds no start button. HIST-2b wires nothing, because the job does not exist | `test_insights_skips_mail_before_history`, in the PR of EM-T14b-2 |
 
 The history run also marks no calendar invite and runs no label learner. Search embeddings follow their setting of today. They are not rules and not Insights.
 
@@ -19320,6 +19324,7 @@ The history run also marks no calendar invite and runs no label learner. Search 
 | Slice | Task | Tier | Builds without | Acceptance |
 |---|---|---|---|---|
 | **HIST-2** | 5263 · ✅ MERGED 2026-12-06, `9862e4d1c9` | HIGH, migration, R8, dark behind `EMAIL_HISTORY_EXTEND` | HIST-3. It needs migration 632 of HIST-1, and no other part of HIST-1. It uses `CEILING_DAYS` as the bound | The extend act, the Stop route, the history run, the sweep floor and the history predicate, as above, for Gmail, Outlook and IMAP. The migration adds `history_before` and `history_set_at`, each NULL (R6, number at build time, R1). It reuses `window_chosen_at` of HIST-1. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.* |
+| **HIST-2b** | 5363 · 🔨 BUILT 2026-12-06, branch `hist2b`, not merged | HIGH, R8, no migration, under the same flag | HIST-3 | Each automatic consumer of the table above skips history through `history_sql`, and each member path reaches it. The extend owner proof is built once. "HIST-2b as built" holds the decisions |
 | **HIST-3** | 5264 · 🔨 BUILT 2026-12-06, branch `hist3`, not merged | UI, captures, the same flag | HIST-1. It needs HIST-2 | Both doors open one dialog, up to 6 months. The banner shows the count and Stop. Captures in light mode, at compact density and on a phone |
 | **HIST-1** | 5262 · ✅ MERGED 2026-12-05, `1c42641eed` | HIGH, migration, R8, behind `EMAIL_SYNC_WINDOW_CHOICE` | HIST-3. It owns the migration of `window_chosen_at` | A start of 12 or 24 months works when `html_tier.hot_only()` is true, else 409. The IMAP import passes `max_days` and no longer clamps at 180 days. The estimate route answers as EM-S7 says. The dialog choices of 12 and 24 months and the counts go to HIST-3, because no dialog exists yet (task 5262) |
 | **Demo** | 5265 | The rung demo | — | On production, a member extends one mailbox, sees the count, presses Stop, extends again, and the run ends at the date |
@@ -19333,7 +19338,7 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 - **The limit and the phase `limit`.** A `limit` phase also refuses the extend with 409. It is a first import that the storage limit stopped, and the extend would end its EM-T6f resume.
 - **Stop and the batch in flight.** A batch whose progress UPDATE finds no row in the phase `history` rolls its own writes back. So no mail below the new `import_since` lands after Stop.
 - **Where the code lives.** `transport/import_history.py` holds `extend_window`, the extend route and the Stop route. `window_policy.history_on` is the one reader of the flag. `import_window.sweep_floor` gives the floor of the recurring sweep.
-- **Narrowed to HIST-2b (a new slice, not built).** The consumers that HIST-2 wires are the automatic rules (`runner._NEW_MAIL_ONLY`) and the Reply Zero backfill. The automatic cleanup, `senders._maybe_auto_archive` and the automatic sender categories do not read `history_sql` yet. The chat tools of extend and Stop go with HIST-3, because the chat parity fence reads the UI actions. The Insights job is not built (EM-T14b-2). ⚠️ `EMAIL_HISTORY_EXTEND` stays off until HIST-2b lands.
+- **Narrowed to HIST-2b (task 5363, built 2026-12-06, see "HIST-2b as built").** HIST-2 wired the automatic rules (`runner._NEW_MAIL_ONLY`) and the Reply Zero backfill. HIST-2b wires the automatic cleanup, `senders._maybe_auto_archive`, the automatic sender categories and the CRM auto-lead. Each of them reads `history_sql` now. The chat tools of extend and Stop go with HIST-3b (task 5383). The Insights job is not built (EM-T14b-2). ⚠️ `EMAIL_HISTORY_EXTEND` stays off until HIST-2b merges.
 - **The mutations of HIST-2.** Each one turns a named test red.
   - H2-M1 drops `AND import_phase = 'history'` from `scheduler._HISTORY_BATCH`. `test_stop_is_not_overwritten_by_a_batch` fails.
   - H2-M2 drops `history_sql` from `runner._NEW_MAIL_ONLY`. `test_history_sql_marks_only_later_arrivals_below_the_mark` fails.
@@ -19354,7 +19359,26 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 - **The end of a run.** The page keeps the last list of mailboxes. A mailbox that leaves the phase `history` gets an end row: stopped after the member's Stop, the limit when the meter is full, else done. "Storage settings" opens "Remove older mail from Metorite".
 - **The chat.** The chat tools of extend and Stop are not built. `chat_parity.py` holds the estimate read, the extend and Stop as DEBT of the wave P-2 (the email ceiling goes from 1 to 4).
 
-**Fences (R7).** `tests/unit/test_email_history_extend.py` holds the first group, and `tests/unit/test_email_history_extend_r8.py` holds the SQL (R8).
+**HIST-2b as built (agent decisions, 2026-12-06, task 5363).** The code facts below change the text above. Each one is an agent decision.
+
+- **How a path knows that it is automatic.** The cleanup sweep reuses `obey_auto_run` of EM-G11c2. Only the sync hook (`scheduler_hooks.process_new_mail`) sets it, so with it the sweep also skips history. The sender categories take a new keyword, `automatic`, and only the sync hook sets it. `_maybe_auto_archive` and the CRM auto-lead have only the sync hook as caller, so they always skip history.
+- **The badge of the cleaner.** `GET /email/cleanup/uncategorized` counts the full scope, history too, because the member sweep reaches it.
+- **A sender set to auto-archive by the member.** The member act (`_apply_newsletter_status`) still archives each Inbox mail of that sender, history too. Only the automatic pass after it skips history.
+- **The CRM auto-lead.** It is a fifth automatic consumer, and the table above now holds it. Its statement reads `email_messages` with no alias, so it passes the table name to `history_sql`.
+- **The chat paths.** Each chat tool for mail calls a route as the member, such as `run_rules` and the cleaner sweep. So it reaches history as the member act does. The mail check of the chat frame (`routes/chat.py`, `_MAIL_BODIES_SQL`) reads recent mail to check a text. It changes no mail. A Gmail push event binds no tenant, so it starts no workflow. HIST-2b found no automatic chat or agent path that acts on mail by age, and it changed none.
+- **The owner proof of the extend.** `extend_window` built the text of `mailbox_predicate` again, to compare it with the text of the caller. That text follows the flag of the shared mailbox. A flag reload between the two builds made them differ, and the request answered 500. Now each handler builds the text once in its own body, so the owner scope fence sees `mailbox_predicate` there. `import_history.owner_proof(pred)` accepts only a text of `mailbox_predicate` with the flag off or on, and gives an `OwnerProof` with a private key. `extend_window` checks the key and uses the one text for the read and the UPDATE. A copy by `dataclasses.replace` has no key, so `extend_window` refuses it. `mailbox_predicate` takes a keyword `shared` for this check.
+- **A known edge of the sender categories.** A sender whose only labelled mail is history can get a category from a member run. If that sender also has new mail with no label, the next automatic run deletes the category. The member run sets it again. This slice accepts the edge, because the labels on history come only from member acts or from the provider.
+- **The mutations of HIST-2b.** Each one turns a named test red.
+  - H2b-M1 makes `cleanup._NOT_HISTORY` empty. `test_cleanup_skips_history_unless_member_starts` fails.
+  - H2b-M2 passes `skip_history=False` in `sweep_uncategorized`. The same test fails.
+  - H2b-M3 drops `_NOT_HISTORY` from `_maybe_auto_archive`. `test_auto_archive_skips_history` fails.
+  - H2b-M4 drops `not_history` from the sender count. `test_sender_categories_skip_history` fails.
+  - H2b-M5 drops `not_history` from the label count. The same test fails.
+  - H2b-M6 drops `history_sql` from `auto_lead._CANDIDATE_WHERE`. `test_auto_lead_skips_history` and `test_a_history_mail_makes_no_lead` fail.
+  - H2b-M7 drops `automatic=True` from the sync hook. `test_the_sync_hook_marks_its_runs_automatic` fails.
+  - H2b-M8 gives `extend_window` the old check that builds the text again. `test_a_flag_reload_between_two_builds_answers_no_500` fails.
+
+**Fences (R7).** `tests/unit/test_email_history_extend.py` holds the first group, and `tests/unit/test_email_history_extend_r8.py` holds the SQL (R8). `tests/unit/test_email_history_consumers_r8.py` holds the consumers of HIST-2b (R8).
 
 | Rule | Test |
 |---|---|
@@ -19385,10 +19409,14 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 | A purge Resync keeps the mark | `test_history_sql_marks_only_later_arrivals_below_the_mark` (R8) |
 | The automatic rules run skips history, with an older rule | `test_history_sql_marks_only_later_arrivals_below_the_mark` (R8) |
 | Reply Zero asks no model for history | `test_reply_zero_skips_history` (R8) |
-| The automatic cleanup skips history, and the member sweep reaches it | `test_cleanup_skips_history_unless_member_starts` (R8), HIST-2b, not built |
-| Auto-archive skips history | `test_auto_archive_skips_history` (R8), HIST-2b, not built |
-| The automatic sender categories leave history out | `test_sender_categories_skip_history` (R8), HIST-2b, not built |
-| Process past reaches history | `test_process_past_reaches_history` (R8), HIST-2b, not built |
+| The automatic cleanup skips history, and the member sweep reaches it | `test_cleanup_skips_history_unless_member_starts` (R8) |
+| Auto-archive skips history | `test_auto_archive_skips_history` (R8) |
+| The automatic sender categories leave history out | `test_sender_categories_skip_history` (R8) |
+| The sync hook marks the sweep and the sender categories as automatic, and no member path does | `test_the_sync_hook_marks_its_runs_automatic` |
+| The CRM auto-lead makes no lead from history | `test_auto_lead_skips_history` (R8) and `test_a_history_mail_makes_no_lead` (`test_crm_auto_lead.py`) |
+| Process past reaches history | `test_process_past_reaches_history` (R8) |
+| Each consumer calls `history_sql` | `test_history_predicate_has_one_owner` (`_HISTORY_CONSUMERS`) |
+| A flag reload between two builds of the owner text answers no 500, and a forged proof raises | `test_a_flag_reload_between_two_builds_answers_no_500` and `test_extend_takes_only_the_owner_predicate` |
 | The Insights job skips history | `test_insights_skips_mail_before_history`, in the PR of EM-T14b-2 |
 | IMAP imports no Drafts | `tests/unit/test_email_imap_import.py` (task 5287 changes it) |
 | The gate request of the UI, the extend with the body `{}`, answers 422 "Send months or since, and not both.", writes nothing, and answers 404 to a non-owner | `tests/unit/test_email_history_gate.py` (HIST-3) |
@@ -24738,7 +24766,7 @@ decision.
 
 ## 24. Mail data integrity guards (DIG, epic 5250, D254, 2026-12-05)
 
-**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5.
+**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5. DIG-6a (task 5257) built the CRM store of the health check dark on 2026-12-06 (§24.2a), behind `CRM_HEALTH_ORGS`.
 
 ### 24.0 The answer, in six rules
 
@@ -24783,6 +24811,24 @@ Each invariant reads `email_messages m JOIN email_accounts a ON a.id = m.account
 
 **What the invariants do not judge.** The truth of a field, for example a wrong subject, is out of scope. The check reads shape, presence and uniqueness.
 
+### 24.2a The invariants of the CRM store (DIG-6a)
+
+The CRM store is what the Zoho sync engine fills (`crm_sync/engine.py`, `EXT_SOURCE = 'zoho'`). Its rows are in `crm_companies`, `crm_contacts`, `crm_leads`, `crm_deals`, `crm_activities` and `crm_module_records`, each with `ext_source = 'zoho'`. Its runs are in `crm_sync_runs`. The Salesforce copy is a store of its own (DIG-6d), so the CRM classes read only the Zoho rows.
+
+**The subject.** The subject of a CRM finding is the source (`zoho`), one for each org. It is never a person or a record. The source name comes from the code, so it may enter a task. The `ref` is `sha256("<org>:crm:<source>:<class>")`, so a CRM ref never equals a mail ref.
+
+| Class key | The rule | The predicate (a match is a broken row) | Severity |
+|---|---|---|---|
+| `empty_row` | No synced row is empty in each field that names the record | The name is empty or the fallback of `crm_sources/zoho/mapping.py` (`Account <id>`, `Contact`, `Deal <id>`), and each contact field of the table is empty. A module record has no name and `fields = '{}'`. An activity has no subject and no body | log |
+| `duplicate` | One source record has one row in the CRM | Two synced rows share `(ext_source, ext_id)`. The unique index of each table stops a second row in one table, so a match sits in two tables, or in two modules of `crm_module_records`. This assumes that a Zoho record id is unique across the modules of one Zoho org | log |
+| `bad_id_form` | The source id has the form of its source | `ext_source = 'zoho' AND ext_id !~ '^[0-9]+$'` (`CRM_ID_FORMS`) | log |
+| `no_date` | Each synced row has the change time of its source | `ext_modified_at IS NULL`. The lists sort `ext_modified_at DESC NULLS LAST` (DIG-3b), so such a row sorts last, not first | log |
+| `run_stalled` | A sync run that reads `running` has a recent heartbeat | `crm_sync_runs.status = 'running' AND heartbeat_at < now() - 15 minutes` (`crm_sync/runs.STALE_AFTER_SECONDS`) | log |
+
+**Severity.** Each CRM class is `log` until a canary reads it zero, by the rule of §24.2. So with `CRM_HEALTH_ORGS` on, the job files no CRM task yet. It writes the log line `mail_health.finding store=crm subject=zoho`.
+
+**Dropped.** "A cursor behind a finished run" has no single predicate. `crm_sync_cursors.cursor_state` is JSON whose meaning changes with the entity. An incremental run also leaves the cursors of some entities alone on purpose. DIG-6a does not check it.
+
 ### 24.3 The health check (DIG-2)
 
 **The seams.** It extends four seams, and it adds no new one (`building_blocks.md` §6.1, D205):
@@ -24794,7 +24840,7 @@ Each invariant reads `email_messages m JOIN email_accounts a ON a.id = m.account
 | The board task | The one capture core `routes/projects/intake.capture_task_in`, as `github_issues._create` uses it |
 | The settings | Explicit fields in `acb_common/settings.py`, as `tool_failure_org_id` and `tool_failure_project_id` are |
 
-The module is `gateway/mail_health.py`. Its tuple `CHECKS` holds one entry for each class of §24.2. It is a list in one module, with no table. `gateway/main.py` imports the module, as it imports the other job modules. `docs/job_queue.md` §5c gets one consumer line.
+The module is `gateway/mail_health.py`. Its tuple `CHECKS` holds one entry for each class of §24.2. It is a list in one module, with no table. **Since DIG-6a, the classes are per store.** `STORES` holds one entry for each synced store: its key, its flag reader, its subject read, its classes, its rules and its severity. `CHECKS` is the list of the `mail` entry, and `CRM_CHECKS` is the list of the `crm` entry. The seed enqueues one job when the flag of any store lists the org. The job reads only the stores whose flag lists it. The job, the seed hook, the task writer, the caps, the lock and the timeout stay one for every store. `gateway/main.py` imports the module, as it imports the other job modules. `docs/job_queue.md` §5c gets one consumer line.
 
 **The job.** `worker.register("mail_health.check", check, mode="detached", idempotent=True, effect="write", policy=<the D254 text>)`. It must be `detached`, because it opens two sessions: one in the org of the mail, and one in the operator org. A session handler must use only its own session (`worker.register`, fence `test_job_effects_fence.py`).
 
@@ -24880,13 +24926,14 @@ One field with a value keeps the message, so each real draft passes. The predica
 `engineering_practice.md` §7 item 7 holds the rule: **a sync or connector feature is done only when its health check reads zero on a live canary 24 hours after the release.**
 
 - **Who checks.** The lane that ships the feature reads the canary org's log 24 hours after the release slot. It posts the `mail_health.clean` line, or the zero count, on the task. Then it moves the task to done.
-- **R7.** The rule is **advisory** today, because the canary (DIG-5) and the checks of the other stores (DIG-6) do not exist yet. DIG-6 adds the fence `tests/unit/test_data_health_coverage.py`. It fails when a synced store has no entry in `CHECKS`. From that merge on, the fence holds the rule for coverage. The 24-hour read stays a release step.
+- **R7.** The rule is **advisory** today, because the canary (DIG-5) and the checks of the other stores (DIG-6) do not exist yet. DIG-6a adds the fence `tests/unit/test_data_health_coverage.py`. It fails when a synced store is in neither `mail_health.STORES` nor its `PENDING` list, and when `PENDING` holds a registered store. It also fails on a module of `apps/services` whose name holds `sync` or `mirror` and that maps to no store and no reason. From that merge on, the fence holds the rule for coverage. The 24-hour read stays a release step.
 
 ### 24.6 Flags and settings
 
 | Name | Where | What it does | Default | Who sets it |
 |---|---|---|---|---|
 | `MAIL_HEALTH_ORGS` | `acb_common/flag_registry.py` | The orgs that the hourly check reads. A `*_ORGS` flag reloads with no restart (`docs/flag_reload.md`) | empty (off) | the owner (D218 step 4) |
+| `CRM_HEALTH_ORGS` | `acb_common/flag_registry.py` | The orgs whose CRM store the same job reads (DIG-6a). The one reader is `mail_health.crm_health_orgs`. A `*_ORGS` flag reloads with no restart | empty (off) | the owner (D218 step 4) |
 | `mail_health_org_id` | `acb_common/settings.py` | The operator org that takes the tasks | empty (no task) | the owner, on a box (`env-write`) |
 | `mail_health_project_id` | `acb_common/settings.py` | The operator project that takes the tasks | empty (no task) | the owner, on a box (`env-write`) |
 
@@ -24903,8 +24950,9 @@ One field with a value keeps the message, so each real draft passes. The predica
 | DIG-3b | 5268 | `NULLS LAST` in the list queries of Projects and CRM, with an index in the new order for each top-N read (migration 639). Calendar has no read in the baseline | HIGH, migration, R8 | AGENT-SAFE | DIG-3 | 0 |
 | DIG-4 | 5255 | Documented provider shapes for Outlook, Gmail and IMAP. Recorded shapes wait for DIG-5. | STANDARD | AGENT-SAFE | — | 1 |
 | DIG-4a | 5378 | An Outlook item with no `receivedDateTime` gets a date, and the upsert never writes a NULL or an estimate over a stored date | STANDARD | AGENT-SAFE | DIG-4 | 1 |
+| DIG-NUL | 5395 | A NUL byte in a mail never fails a download: one strip at the persist seam, a savepoint for each row, a skipped count, and a provider 404 on apply is "gone" | HIGH | AGENT-SAFE | DIG-1 | 0 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |
-| DIG-6 | 5257 | `CHECKS` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence | STANDARD | AGENT-SAFE | DIG-2 | 2 |
+| DIG-6 | 5257 | `STORES` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence. DIG-6a built the registry, the CRM store (§24.2a) and the fence on 2026-12-06, dark behind `CRM_HEALTH_ORGS`. DIG-6b (Calendar), DIG-6c (Zoho Books) and DIG-6d (Salesforce) wait in the `PENDING` list of the fence | STANDARD | AGENT-SAFE | DIG-2 | 2 |
 | DIG-7 | 5258 | The CHECK constraint, `NOT VALID`, then validated | HIGH, migration | AGENT-SAFE to build. The VALIDATE waits for the clean-up | DIG-1, the clean-up | 2 |
 | Demo | 5259 | The owner sees a broken row refused, sorted last and filed on the board within an hour | — | owner | DIG-1, DIG-2, DIG-3 | 1 |
 
@@ -24920,8 +24968,9 @@ The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with n
 | The job is detached and declares its effect | `tests/unit/test_job_effects_fence.py` | DIG-2 |
 | A member cannot capture the source `mail_health` | `tests/unit/test_mail_health_r8.py` posts it to `POST /projects/intake` and gets a refusal | DIG-2 |
 | No list query sorts a row with no date first | `tests/unit/test_email_list_nulls_last.py` (source fence) and an R8 test of the order | DIG-3 |
-| Each synced store has a health check | `tests/unit/test_data_health_coverage.py` | DIG-6 |
-| The done rule of §24.5 | advisory until DIG-6 | — |
+| Each synced store has a health check | `tests/unit/test_data_health_coverage.py` | DIG-6a |
+| Each CRM class finds its seeded rows once, reads one tenant, and files one task when it is `file` | `tests/unit/test_crm_health_r8.py` (R8) | DIG-6a |
+| The done rule of §24.5 | the coverage part since DIG-6a. The 24-hour read stays advisory | — |
 
 ### 24.9 Acceptance of DIG-2
 
@@ -24975,6 +25024,8 @@ The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with n
 12. The README of the fixture folder holds the allowed sources and the scrub steps. Only a recorded fixture from a canary, approved by the owner on the task, can move a class to `file`, through an edit of §24.2.
 
 **Gap closed (found by DIG-4, repaired by DIG-4a, task 5378).** `_graph_date` in `providers/outlook.py` gives each item a date. The order is `receivedDateTime`, then `lastModifiedDateTime` for a draft. For a draft with neither, the creation time or the time of the read is an estimate, and `received_at_estimated` marks it. An item that is no draft gets no date there, so the empty-shell refusal (DIG-1) still holds.
+
+**NUL byte (DIG-NUL, task 5395, rung 0).** Postgres refuses `\x00` in `text` and in `jsonb`. One old mail with it failed a whole download at Total Tools, so no rule ran on past mail. `persist.strip_nul` now cleans each bound field of a mail at the persist seam, for every provider. `_write_messages` writes each mail in its own savepoint (`_upsert_isolated`). A mail that the database refuses (SQLSTATE 22021, 22P05 or 22001 only, so a code defect still fails loud) is skipped with the class `write_refused`, and the batch goes on. The cycle result holds `mails_skipped`, and the Process past row holds it in the API (no screen shows it yet), and the sync log writes `messages_skipped`. The run ends `done`. A provider 404 on a cleanup apply moves the row to TRASH and counts in `gone`, not in `failed`. Fence: `tests/unit/test_email_nul_byte_r8.py`.
 
 The sweep and the delta select `isDraft`, `lastModifiedDateTime` and `createdDateTime`. The upsert never writes a NULL or an estimate over a stored `received_at`. A date that the provider gave still replaces it. `test_outlook_draft_with_no_received_date_keeps_every_invariant` passes with no mark. The R8 class `TestTheStoredDateStays` in `test_email_upsert_guard.py` fences the upsert.
 

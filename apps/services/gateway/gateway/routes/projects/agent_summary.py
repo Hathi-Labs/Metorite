@@ -335,6 +335,25 @@ def agent_bulk_release_allowed(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
+def agent_person_review_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_PERSON_REVIEW_ORGS`` holds the org, or holds ``*``.
+    Default OFF.
+
+    The one reader of the flag of a review record from a person (SF-10c,
+    task 4387, ``software_factory.md`` §5.3). Off, a person's call of
+    ``POST /projects/agent-runs/{run_id}/jobs`` answers the one 404 before
+    any read. The agent arm of the route does not read it. The org comes
+    from the session, never from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_person_review_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 #: The label of an agent that Metorite ships to each organization (§4).
 SHARED_LABEL = branded("shared by Metorite")
 
@@ -1595,7 +1614,8 @@ def _place_of(row: Any) -> dict[str, str | None]:
     :data:`AGENT_HOST_KINDS`, or ``None``. The source is ``checked`` when a
     box token proves the machine (``box_checked``), ``reported`` when the
     agent named it, and ``None`` when the run has no machine and no kind."""
-    host = _line(row.agent_host) or None
+    # BOX-ON-3: a stored host that holds a box token, or its start, shows none.
+    host = _line(agent_oauth.host_shown(row.agent_host)) or None
     kind = row.agent_host_kind if row.agent_host_kind in AGENT_HOST_KINDS else None
     source = host_source_of(host, kind, row.box_checked)
     return {"host": host, "host_kind": kind, "host_source": source,
