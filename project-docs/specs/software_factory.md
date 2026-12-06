@@ -1911,12 +1911,13 @@ round order. A verifier verdict is not a review record, because the map reads a
 4. A person sends only kind `review` with `verdict`, `round` and `pr`. Any other body is 422 `JOB_PERSON_REFUSED`. The body takes no member, connection or org field (422).
 5. The member comes from the session. The run must be a task run of that member. A run of another member, of another org, or no run is the one 404.
 6. A first report needs the run open, holding its task, on a task that the member sees. A run that ended is the one 404.
-7. The row is the SF-10 row. It carries the member, the connection and the stamp of the parent run. `started_by` holds the member, so the row tells a person record from an agent's.
+7. The row is the SF-10 row. It carries the member, the connection and the stamp of the parent run. `started_by` holds the member. Only SQL tells a person record from an agent's by that column. No API read shows it.
 8. A person record ends at its first report. A person never moves a row. The key of an open job (always the agent's) is 409 `JOB_PERSON_OPEN_JOB`. The key of an ended job answers the row, 200, and changes nothing.
+   A person who no longer sees the task gets the one 404 for every key. No job row is read first.
 9. A later report of the agent on the key of a person record meets an ended row. It changes nothing.
 10. The record grants nothing. The read of SF-10b counts a person record as it counts an agent's.
 
-**No screen in SF-10c.** The route is the deliverable. A member reaches it only through the web session until a later slice adds a screen.
+**No screen in SF-10c.** The route is the deliverable. A member reaches it only through the web session until a later slice adds a screen. That screen must send job ids in a key space of its own, with a fixed prefix. Then the hook of an agent never sends the key of a person record. An agent report on such a key answers `moved: false` and drops the verdict with no other signal.
 
 **Fences.** `test_agent_review_record_person_r8.py` (R8, the person arm),
 `test_agent_review_record_r8.py` (R8), `test_agent_run_jobs_r8.py` (R8),
