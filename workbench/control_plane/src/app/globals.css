@@ -3619,6 +3619,18 @@ html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-muted-fo
   color: var(--rf-ink-3);
 }
 
+/* THEME-1h (task 5440): the buttons of the Tasks capture row keep the 12 px
+   floor. The THEME-1f rule skips any element with a `:text-` class, to spare a
+   size variant, and `hover:text-foreground` is one. So the list chip ("My task
+   inbox") and the Mind sweep button stayed at 0.75rem x 0.875 = 10.5 px at
+   compact density, and the label inside them inherits it. Those two buttons
+   carry the mark `data-capture-btn`, so this reaches them and no others.
+   Same floor as THEME-1f. Fence: `refreshTextFloor.test.ts`. Without the flag
+   it matches nothing. */
+html[data-refresh] button[data-capture-btn].text-xs {
+  font-size: max(12px, var(--text-caption));
+}
+
 /* The Ask bar is plain under the refresh: no spectrum, no bloom, no turning
    ring. The field keeps a quiet hairline, and focus lifts it to the accent.
    The working state still shows in the run itself, not in a glow. */
