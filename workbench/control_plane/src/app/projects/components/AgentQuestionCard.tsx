@@ -114,7 +114,7 @@ export function AgentQuestionCard({ onStandIn, ...props }: AgentQuestionCardProp
   return (
     <div className="space-y-1.5" data-agent-question-stand-in="">
       {body}
-      <Button variant="text" size="none" icon="UserPlus" data-stand-in-card-action="" onClick={onStandIn}>
+      <Button variant="text" size="none" icon="UserPlus" className="gap-1.5 text-xs font-normal" data-stand-in-card-action="" onClick={onStandIn}>
         {STAND_INS_COPY.cardAction}
       </Button>
     </div>

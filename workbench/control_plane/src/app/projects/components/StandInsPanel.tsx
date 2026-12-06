@@ -64,15 +64,15 @@ function StandInRecord({
     <li className="space-y-0.5 py-1" data-stand-in-row={record.id}>
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <RailRow
-            label={record.display_name}
-            meta={`${sinceLine(record.created_at)} · ${endLine(record.expires_at)}`}
-          />
+          <RailRow label={record.display_name} />
         </div>
         <Button size="sm" variant="secondary" disabled={busy} data-stand-in-act="" onClick={onAct}>
           {action}
         </Button>
       </div>
+      <p className="px-2 text-xs text-muted-foreground" data-stand-in-meta="">
+        {sinceLine(record.created_at)} · {endLine(record.expires_at)}
+      </p>
       {role ? (
         <p className="px-2 text-xs text-muted-foreground" data-stand-in-role="">
           {role}
@@ -153,7 +153,7 @@ export function StandInsPanel({ page, error, via, onReload, onClose }: StandInsP
     <aside
       aria-label={C.title}
       data-stand-ins-panel=""
-      className="fixed inset-0 z-40 flex min-h-0 flex-col border-l border-border bg-card sm:static sm:z-auto sm:h-full sm:w-[380px]"
+      className="fixed inset-0 z-40 flex min-h-0 flex-col border-l border-border bg-card pb-[var(--phone-bar-h)] sm:static sm:z-auto sm:pb-0 sm:h-full sm:w-[380px]"
     >
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{C.title}</h3>
