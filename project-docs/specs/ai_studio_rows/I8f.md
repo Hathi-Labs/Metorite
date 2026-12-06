@@ -18,7 +18,7 @@ The row waits until Studio has a way in. That needs its own HIGH row: a draft's 
 
 **The fixes of the second audit, for the day the row starts.** They replace D1, D3 and D4 below.
 
-- **D1' (the store).** ONE `sessionStorage` key, `metorite.mcpConsentReturn`, holds `{name, return}`. `onAdded` (`page.tsx:293-308`) writes it before it opens Connect, only when `safeStudioReturn` passes. `startConnect` (`ConnectionsView.tsx:402`) deletes a key of another name. A Cancel deletes the key.
+- **D1' (the store).** ONE `sessionStorage` key, `metorite.mcpConsentReturn`, holds `{name, return}`. `onAdded` (`page.tsx:293-308`) writes it before it opens Connect, only when `safeStudioReturn` passes. `startConnect` (`ConnectionsView.tsx:410`) deletes a key of another name. A Cancel deletes the key.
 - **D1' (the read).** The return effect (`ConnectionsView.tsx:152-170`) reads and deletes the key. On `mcp_connected=<name>` with a matching name, it goes to the return. On `mcp_connect_error=<code>` with a key, it goes to the return with the D10 signal. The failure path of the gateway and the BFF carries no server name (`integrations_mcp_oauth.py:155-159`), so the name match covers success only.
 - **D3' (the signal).** The add answers only `added` or `taken`, and only an agent run writes `needs_signin`. With no new probe, the console opens Connect when `mcpOAuthOn(rows)`, `mcpConnect(row, canManage) !== null` and `waitsForSignin(row, new Set(), mcpCatalog())` (`catalog.ts:270-283`) all hold. So it covers catalog OAuth cards only. A custom server needs a Test right after the add, which is a new probe.
 - **D10 (the IDE error).** A second key, `metorite.studioConnectError = <pkg id>`, that the build page reads once. Never a query parameter.
