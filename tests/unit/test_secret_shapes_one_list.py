@@ -266,7 +266,9 @@ def test_a_password_pair_with_a_literal_value_is_scrubbed(text: str, want: str) 
         "password_hash",
         "password_hash=abc123",
         "password_reset_url=https://x/y",
-        "passwords=3 mypassword=x1",
+        "passwords=3",
+        "password: >-\n  the block lines stay",
+        "password: |\n  the block lines stay",
         "password=(secret)",
         '"password": "(secret)"',
         "password=<secret removed>",
@@ -284,20 +286,94 @@ def test_a_password_word_with_no_literal_value_stays(text: str) -> None:
     assert _scrubbed(text) == text
 
 
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("PGPASSWORD=hunter2 psql", "PGPASSWORD=(secret) psql"),
+        ("DBPASSWORD=x9", "DBPASSWORD=(secret)"),
+        ("adminPassword=x", "adminPassword=(secret)"),
+        ('{"newPassword": "hunter2"}', '{"newPassword": (secret)}'),
+        ('dbPassword: "s3cret"', "dbPassword: (secret)"),
+        ("mypassword=x1", "mypassword=(secret)"),
+        ("root_passwd=x1", "root_passwd=(secret)"),
+    ],
+)
+def test_a_key_with_letters_before_password_is_scrubbed(text: str, want: str) -> None:
+    """Task 5381 fix round. Letters, digits and ``_`` may stand before the
+    key word. So ``mypassword=x1`` goes now. A suffix still stops the match,
+    so ``password_hash`` and ``passwords=3`` stay (the test above)."""
+    assert _scrubbed(text) == want
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ('password: "hun\\"ter2" ok', "password: (secret) ok"),
+        ('{"password": "a\\"b c d", "n": 1}', '{"password": (secret), "n": 1}'),
+        ("password='o\\'brien1' ok", "password=(secret) ok"),
+        ('{\\"password\\": \\"hunter2\\", \\"n\\": 1}',
+         '{\\"password\\": (secret), \\"n\\": 1}'),
+        ('password=\\"hunter2\\" ok', "password=(secret) ok"),
+        ('password=\\"a\\\\\\"b\\" ok', "password=(secret) ok"),
+    ],
+)
+def test_a_quoted_value_runs_to_its_closing_quote(text: str, want: str) -> None:
+    """Task 5381 fix round. A quoted value skips an escaped quote, and a
+    value in JSON that was encoded twice goes whole. No part of the secret
+    stays after the marker."""
+    assert _scrubbed(text) == want
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("password => 'hunter2'", "password => (secret)"),
+        ("'password' => 'hunter2',", "'password' => (secret),"),
+        ("password\t= hunter2", "password\t= (secret)"),
+        ("password\t: s3cret", "password\t: (secret)"),
+    ],
+)
+def test_the_separator_stays_and_the_value_goes(text: str, want: str) -> None:
+    """Task 5381 fix round. ``=>`` is one separator, so the value goes and
+    the operator stays. A tab before the separator counts as a space."""
+    assert _scrubbed(text) == want
+
+
+def test_a_pgp_and_an_ssh2_private_key_block_are_scrubbed() -> None:
+    """Task 5381 fix round. The PGP form ends its label with ``BLOCK``. The
+    SSH2 form has four dashes and a space on each side of its label."""
+    pgp = (
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v1.4.11\n\n"
+        f"{_PEM_BODY}=AbCd\n-----END PGP PRIVATE KEY BLOCK-----"
+    )
+    assert _scrubbed(f"a\n{pgp}\nb.") == "a\n(secret)\nb."
+    ssh2 = (
+        '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nComment: "rsa-key-20200101"\n'
+        f"{_PEM_BODY}---- END SSH2 ENCRYPTED PRIVATE KEY ----"
+    )
+    assert _scrubbed(f"a\n{ssh2}\nafter the key") == "a\n(secret)\nafter the key"
+    assert _scrubbed(f"a\n{ssh2[:120]}") == "a\n(secret)"
+
+
 def test_the_new_rows_are_linear() -> None:
-    """Task 5381. A long hostile run near each new row costs well under a second."""
+    """Task 5381. The work near each new row grows linearly with the input.
+    ``_linear_time.assert_linear`` compares two blocks of equal work, so the
+    load of the runner does not decide the result."""
+    from tests.unit._linear_time import assert_linear
+
     hostile = [
-        "-----BEGIN RSA PRIVATE KEY-----\n" + "A" * 200000,
-        "-----BEGIN RSA PRIVATE KEY-----" + "-" * 200000,
-        ("-----BEGIN " + "RSA " * 10) * 5000,
-        "-----BEGIN PRIVATE KEY-----" + "a-" * 100000,
-        "password=" * 20000,
-        "password: " + "a" * 200000,
-        "password:" * 20000,
-        "password=" + "a." * 100000,
-        '"password": "' + "x" * 200000,
+        lambda n: ("-----BEGIN RSA PRIVATE KEY-----\n" + "A" * 900) * (n // 932),
+        lambda n: "-----BEGIN RSA PRIVATE KEY-----" + "-" * n,
+        lambda n: ("-----BEGIN " + "RSA " * 10) * (n // 50),
+        lambda n: ("-----BEGIN PRIVATE KEY-----" + "a-" * 450) * (n // 927),
+        lambda n: ("---- BEGIN SSH2 PRIVATE KEY ----" + '"a-' * 30) * (n // 120),
+        lambda n: "password=" * (n // 9),
+        lambda n: "password: " + "a" * n,
+        lambda n: "password:" * (n // 9),
+        lambda n: "Password=" + "a." * (n // 2),
+        lambda n: '"password": "' + "\\x" * (n // 2),
+        lambda n: 'password=\\"' + "\\\\\\x" * (n // 4),
+        lambda n: "xpassword =>" * (n // 12),
     ]
-    start = time.perf_counter()
-    for text in hostile:
-        _scrubbed(text)
-    assert time.perf_counter() - start < 2.0
+    for make in hostile:
+        assert_linear(lambda size, make=make: (lambda text=make(size): _scrubbed(text)), 160_000)

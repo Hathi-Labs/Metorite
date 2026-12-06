@@ -6779,21 +6779,47 @@ section again there.
      edge.
 
    Task 5381 closed the PEM body and the `password=` pair (2026-12-06).
-   `REDACTION_SHAPES` now has a PEM private key row and a password row.
-   - The PEM row takes the BEGIN line, the body and the END line. A block
-     that the cap cut has no END line, so the row takes it to the end of
-     the text. The row never takes text after an END line.
-   - The password row takes the value of a `password` or `passwd` pair,
-     and the key stays. After `=`, each value goes except code
-     (`os.environ[...]`, `getpass()`). After `:`, a quoted value goes, and
-     an unquoted value goes only when it holds a digit or a symbol. So
-     `password: required` and `Enter your password:` stay.
-   - A value that starts with `(`, `<`, `[`, `{`, `$`, `%`, `*` or `=`
-     stays, so `password=(secret)` and `****` stay. `password_hash` stays,
-     because the separator must follow the key.
-   - Known gap: after `:`, a value of letters alone stays, as in YAML
-     `password: letmein`. Two or more spaces before the separator also
-     stop the match.
+   `REDACTION_SHAPES` now has a PEM private key row, an SSH2 private key
+   row and a password row.
+   - The PEM row takes the BEGIN line, the body and the END line. The PGP
+     form (`PRIVATE KEY BLOCK`) counts too. The SSH2 row takes the form
+     `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`. A block that the cap cut
+     has no END line, so the row takes it to the end of the text. The row
+     never takes text after an END line.
+   - The password row takes the value of a pair whose key ends with
+     `password` or `passwd`, and the key and the separator stay. Text may
+     stand before the key word, so `PGPASSWORD=x` and `mypassword=x` lose
+     the value. `password_hash` and `passwords=3` stay, because the
+     separator must follow the key. One space or one tab may stand before
+     the separator.
+   - The separator is `=`, `=>` or `:`. After `=` or `=>`, each value goes
+     except code (`os.environ[...]`, `getpass()`). After `:`, a quoted
+     value goes. An unquoted value goes only when it holds a digit or a
+     symbol. So `password: required` and `Enter your password:` stay.
+   - A quoted value runs to its closing quote and skips an escaped quote.
+     A value in JSON that was encoded twice (`\"hunter2\"`) goes whole.
+   - A value that starts with `(`, `<`, `[`, `{`, `$`, `%`, `*`, `=`, `>`
+     or `|` stays, so `password=(secret)` and `****` stay.
+   - The SECRET_SHAPES row "named secret with a value" does not take a
+     value that starts with `<`. So `agent_registry_tools._scrub` writes
+     one clean `<secret removed>` marker.
+
+   These limits stay open:
+   - After `:`, a value of letters alone stays, as in YAML
+     `password: letmein`. A YAML block (`password: >-` or `|`) stays, and
+     its lines stay too.
+   - Two or more spaces before the separator stop the match. `pwd=` and
+     `MYSQL_PWD` are not keys of the row.
+   - The row also takes some prose and code, for example
+     `password: 8 characters` and `password = self.pw`. That is the safe
+     direction.
+   - A PEM body longer than 16384 characters keeps its tail.
+   - The PEM body stops at a character outside its class. An HTML tag, the
+     `> ` of a quoted mail or a `#` prefix stops it, and the lines after
+     that character stay.
+   - `scripts/home_server/orch_watch.py` runs SECRET_SHAPES first. Its
+     header row takes the BEGIN line, so the PEM row does not match there.
+     That is not a regression, because the text is a lane log.
 
    The one list also changes member text that matches a shape, for example
    `pk_order_id`. That is by design of the one list.
@@ -7214,6 +7240,10 @@ here, and each needs its own check before anyone acts on it.
   with or without its END line, and the value of a `password` or `passwd`
   pair. A cap cut in a PEM body leaves no body line now. The password rule
   keeps prose, a column name, code and a scrubbed value (§12.12 decision 4).
+  The rule changed in a fix round. A key can have text before `password`.
+  A quoted value skips an escaped quote, and `=>` is a separator. The PGP
+  and SSH2 key forms count. The Agent Registry scrub writes one clean
+  marker. §12.12 decision 4 lists the limits that stay open.
 
 - 2026-12-05: task 5376. The compute stdout gets the model scrub in
   `run_compute_bound`, so the remote broker unit gets it too. A stream that

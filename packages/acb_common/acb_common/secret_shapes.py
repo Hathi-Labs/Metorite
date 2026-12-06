@@ -48,9 +48,11 @@ SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private key block", _PEM),
     ("bearer value", re.compile(r"(?i)\bbearer[ \t]{1,8}[A-Za-z0-9._~+/-]{16,512}+")),
     (
+        # A value that starts with "<" is a marker or a placeholder
+        # ("<secret removed>", "<your key>"), so it is not a secret (task 5381).
         "named secret with a value",
         re.compile(
-            r"(?i)\b(?:password|passwd|secret|token|api[_-]?key)[ \t]{0,8}[:=][ \t]{0,8}\S{6,512}+"
+            r"(?i)\b(?:password|passwd|secret|token|api[_-]?key)[ \t]{0,8}[:=][ \t]{0,8}(?!<)\S{6,512}+"
         ),
     ),
 )
@@ -65,59 +67,83 @@ JWT_SHAPE: re.Pattern[str] = _JWT
 _NOT_WORD = r"(?<![A-Za-z0-9_])"
 
 #: The label of a PEM private key line: "PRIVATE KEY", or up to four words
-#: before it, as in ``RSA``, ``EC``, ``OPENSSH``, ``ENCRYPTED`` or ``DSA``.
-_PEM_LABEL = r"(?:(?!PRIVATE )[A-Z0-9]{1,20}+ ){0,4}+PRIVATE KEY-----"
+#: before it, as in ``RSA``, ``EC``, ``OPENSSH``, ``ENCRYPTED``, ``DSA`` or
+#: ``PGP``. The PGP form ends with ``BLOCK``.
+_PEM_LABEL = r"(?:(?!PRIVATE )[A-Z0-9]{1,20}+ ){0,4}+PRIVATE KEY(?: BLOCK)?-----"
 #: A whole PEM private key block, for the scrub (task 5381). The match is the
 #: BEGIN line, the body, and the END line when it is there. The body is
 #: base64, white space, ``\`` (a JSON ``\n``), and the characters of the
-#: ``Proc-Type`` and ``DEK-Info`` lines. A dash is body only when no four
-#: dashes follow it, so the body stops at the END line, and the match never
-#: takes text after the END line. A block with no END line (a cap cut) runs
-#: to the first character that is not body, or to the end of the text. The
-#: body has a bound of 16384 characters. An 8192-bit RSA key is near 6400.
+#: ``Proc-Type``, ``DEK-Info`` and PGP ``Version`` lines. A dash is body only
+#: when no four dashes follow it, so the body stops at the END line, and the
+#: match never takes text after the END line. A block with no END line (a cap
+#: cut) runs to the first character that is not body, or to the end of the
+#: text. The body has a bound of 16384 characters. An 8192-bit RSA key is
+#: near 6400.
 _PEM_BLOCK = re.compile(
     r"-----BEGIN " + _PEM_LABEL
-    + r"(?:[A-Za-z0-9+/=\s\\:,]|-(?!----)){0,16384}+"
+    + r"(?:[A-Za-z0-9+/=\s\\:,.]|-(?!----)){0,16384}+"
     + r"(?:-----END " + _PEM_LABEL + r")?"
+)
+#: The SSH2 private key block of ssh.com (``---- BEGIN SSH2 ENCRYPTED PRIVATE
+#: KEY ----``). Its lines have four dashes and a space on each side. Its
+#: ``Comment:`` header can hold a quote, so a quote is body too. A dash is
+#: body only when no three dashes follow it. The rest is as for the PEM block.
+_SSH2_LABEL = r"SSH2 (?:ENCRYPTED )?PRIVATE KEY ----"
+_SSH2_BLOCK = re.compile(
+    r"---- BEGIN " + _SSH2_LABEL
+    + r"(?:[A-Za-z0-9+/=\s\\:,.\"]|-(?!---)){0,16384}+"
+    + r"(?:---- END " + _SSH2_LABEL + r")?"
 )
 #: The value of a ``password`` or ``passwd`` pair, when it is a literal value
 #: (task 5381). The match is the value alone, so the key stays readable:
 #: ``DB_PASSWORD=hunter2`` becomes ``DB_PASSWORD=(secret)``. The rule:
 #:
-#: * The key is the word ``password`` or ``passwd``, in any case, with no
-#:   letter or digit before it. ``db_password`` and ``--password`` count.
-#:   ``password_hash``, ``passwords`` and ``mypassword`` do not, because the
-#:   separator must follow the key. A quote may stand between, as in JSON
-#:   ``"password": "x"``. One space at most may stand before the separator.
-#: * After ``=``, each value counts, except code: a name or a dotted name
-#:   followed by ``(`` or ``[`` (``os.environ[...]``, ``getpass()``).
+#: * The key ends with the word ``password`` or ``passwd``, in any case. Any
+#:   text may stand before it, so ``PGPASSWORD``, ``adminPassword`` and
+#:   ``mypassword`` count. The separator must follow the key, so
+#:   ``password_hash`` and ``passwords`` do not count. A quote or an escaped
+#:   quote may stand between, as in JSON ``"password": "x"``. One space or
+#:   one tab at most may stand before the separator.
+#: * The separator is ``=``, ``=>`` or ``:``. It stays out of the match.
+#: * After ``=`` or ``=>``, each value counts, except code: a name or a
+#:   dotted name followed by ``(`` or ``[`` (``os.environ[...]``, ``getpass()``).
 #: * After ``:``, a quoted value counts. An unquoted value counts only when
 #:   it holds a digit or a symbol. So ``password: required`` and
 #:   ``Enter your password:`` stay. A word of letters alone stays, as in
 #:   YAML ``password: letmein``. That is a known gap of the rule.
-#: * A value that starts with ``(``, ``<``, ``[``, ``{``, ``$``, ``%``, ``*``
-#:   or ``=`` stays. That keeps a scrub marker (``password=(secret)``), a
-#:   placeholder (``${DB_PASS}``), a mask (``****``) and ``==``.
-#: * A quoted value runs to its closing quote, or to the end of the line. An
-#:   unquoted value stops at white space, a quote, ``&``, ``,`` or ``;``.
+#: * A value that starts with ``(``, ``<``, ``[``, ``{``, ``$``, ``%``, ``*``,
+#:   ``=``, ``>`` or ``|`` stays. That keeps a scrub marker
+#:   (``password=(secret)``), a placeholder (``${DB_PASS}``), a mask
+#:   (``****``) and ``==``. A YAML block (``password: >-`` or ``|``) stays,
+#:   and its lines stay too. That is a known gap of the rule.
+#: * A quoted value runs to its closing quote, or to the end of the line. It
+#:   skips an escaped quote. A value in JSON that was encoded twice
+#:   (``\"hunter2\"``) runs to its ``\"``. An unquoted value stops at white
+#:   space, a quote, ``&``, ``,`` or ``;``.
 #:
 #: Python's ``re`` takes only a fixed-width lookbehind, so each form of the
 #: key is its own lookbehind. One space after the separator stays out of the
 #: match. More spaces go with the value.
-def _password_after(sep: str) -> str:
+def _password_after(*seps: str) -> str:
     heads = [key + quote + space + sep for key in ("password", "passwd")
-             for quote in ("", '"', "'") for space in ("", " ")]  # fmt: skip
-    bare = "|".join(rf"(?<=(?<![A-Za-z0-9]){re.escape(h)})" for h in heads)
-    spaced = "|".join(rf"(?<=(?<![A-Za-z0-9]){re.escape(h)} )" for h in heads)
+             for quote in ("", '"', "'", '\\"') for space in ("", " ", "\t")
+             for sep in seps]  # fmt: skip
+    bare = "|".join(rf"(?<={re.escape(h)})" for h in heads)
+    spaced = "|".join(rf"(?<={re.escape(h)} )" for h in heads)
     return rf"(?:{spaced}|(?:{bare})(?! [^ \t]))[ \t]{{0,8}}+"
 
 
+#: A value that stays: a marker, a placeholder, a mask, ``==`` or a YAML block.
+_KEPT_START = r"(?!(?:\\?[\"'])?[(<\[{$%*=>|])"
 _PASSWORD_VALUE = re.compile(
-    r"(?i)(?:(?<=[=:])|(?<=[=:] ))(?:"
-    + _password_after("=") + r"(?![\"']?[(<\[{$%*=]|[\w.]{0,200}+[(\[])"
-    + "|" + _password_after(":") + r"(?![\"']?[(<\[{$%*=])"
-    + r"(?=[\"']|[A-Za-z.,;:!?]{0,512}+[^\sA-Za-z.,;:!?]))"
-    + r"(?:\"[^\"\r\n]{1,512}+\"?|'[^'\r\n]{1,512}+'?|[^\s\"'&,;]{1,512}+)"
+    r"(?i)(?:(?<=[=:>])|(?<=[=:>] ))(?:"
+    + _password_after("=", "=>") + _KEPT_START + r"(?![\w.]{0,200}+[(\[])"
+    + "|" + _password_after(":") + _KEPT_START
+    + r"(?=\\?[\"']|[A-Za-z.,;:!?]{0,512}+[^\sA-Za-z.,;:!?]))"
+    + r"(?:\"(?:[^\"\\\r\n]|\\.){1,512}+\"?"
+    + r"|'(?:[^'\\\r\n]|\\.){1,512}+'?"
+    + r"|\\\"(?:\\\\\\\"|(?!\\\")[^\"\r\n]){1,512}+(?:\\\")?"
+    + r"|[^\s\"'&,;]{1,512}+)"
 )
 
 #: Shapes for scrubbing text that echoes part of a key. The minimum lengths are
@@ -130,6 +156,7 @@ REDACTION_SHAPES: tuple[re.Pattern[str], ...] = (
     # sk-, pk-, rk- and sk_<anything>_x: the old tool_refusals coverage.
     re.compile(_NOT_WORD + r"[spr]k[-_][A-Za-z0-9_-]{6,512}+"),
     _PEM_BLOCK,
+    _SSH2_BLOCK,
     # Other vendor prefixes read like plain words ("gsk_summary"), so they need a key-length tail.
     re.compile(_NOT_WORD + r"(?:gsk|xai|pplx|csk)[-_][A-Za-z0-9_-]{16,512}+"),
     re.compile(_NOT_WORD + r"gh[pousr]_[A-Za-z0-9]{20,512}+"),
