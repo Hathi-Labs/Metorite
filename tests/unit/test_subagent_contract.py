@@ -260,6 +260,18 @@ def test_a_child_cannot_ask_the_member_or_show_a_card(tool: str) -> None:
     assert "a sub-agent cannot ask the member or show a card" in plan.refused[0]
 
 
+def test_a_job_that_names_the_page_reader_is_refused_in_plain_words() -> None:
+    """CAPS-2: the parent's ``run_tools`` name ``read_tool_result`` when the
+    orchestrator holds it. The worker never gets it, so a job that names it
+    is refused, and no child burns its calls with no tool for the job."""
+    plan = sc.parse_jobs(json.dumps([{"job": "Read tr_3f9c0a1b.", "tools": ["read_tool_result"]}]),
+                         parent_tools={"read_tool_result", "web_search"},
+                         read_only=lambda _n: True)
+    assert plan.jobs == ()
+    assert ("a sub-agent cannot read a stored result of this chat, so it cannot hold "
+            "'read_tool_result'. Read it yourself.") in plan.refused[0]
+
+
 def test_remember_stays_a_read_for_a_child() -> None:
     assert sc.annotated_read_only("remember")
     plan = sc.parse_jobs(json.dumps([{"job": "Recall.", "tools": ["remember"]}]),

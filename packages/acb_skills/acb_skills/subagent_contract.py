@@ -185,6 +185,11 @@ DISPLAY_TOOLS = frozenset({
 #: child (§6.6). ``decide`` runs a second model call inside the tool.
 EXTRA_CALL_TOOLS = frozenset({"decide"})
 
+#: CAPS-2: tools that the parent's ``run_tools`` can name and that no child
+#: gets. ``read_tool_result`` is an OWN tool of the orchestrator, so the worker
+#: never holds it, and a job that names it is refused (``parse_jobs``).
+PARENT_ONLY_TOOLS = frozenset({"read_tool_result"})
+
 #: The source that a child item gets when its own source is not one that the
 #: parser can check (§6.4). The kind is ``inferred`` too. A page can tell a
 #: child to write any source, such as ``member``, so the check is an allow list.
@@ -394,6 +399,9 @@ def _refusal(
         if name in handoff:
             return (f"a sub-agent cannot start another agent, so it cannot hold "
                     f"'{_clip(name)}'."), None
+        if name in PARENT_ONLY_TOOLS:
+            return (f"a sub-agent cannot read a stored result of this chat, so it "
+                    f"cannot hold '{_clip(name)}'. Read it yourself."), None
         if name in EXTRA_CALL_TOOLS:
             return (f"'{_clip(name)}' makes model calls of its own, and a "
                     "sub-agent has a fixed number of model calls. Do that step "
