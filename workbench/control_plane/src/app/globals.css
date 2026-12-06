@@ -4185,3 +4185,62 @@ html[data-refresh] [data-design-refresh="projects"] [data-rf-row="selected"],
 html[data-refresh] [data-design-refresh="projects"] [data-rf-row="selected"]:hover {
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
+
+/* ── DESIGN REFRESH, stage 8c: the People directory (AROH-8, task 5442) ───
+   `people/page.tsx` sets `data-design-refresh="people"` on its root,
+   `data-rf-group` on each department section and `data-rf-row` on each
+   person row (the value `selected` on the open person). All of them only when
+   NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts with `html[data-refresh]`
+   and the People page mark, so no other page changes. Fence:
+   people/designRefresh.test.ts.
+
+   The directory list only. The tabs, the person panel, the editor, the org
+   chart and the search keep their look. The status chip keeps its tone. */
+html[data-refresh] [data-design-refresh="people"] {
+  background: var(--rf-canvas);
+}
+
+/* Each department is one warm card with a sage line, the 8b radius and shadow. */
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 {
+  padding-block: 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 > span {
+  font-weight: 500;
+  color: var(--rf-ink-3);
+}
+
+/* A row: a 15 px bold name, a 13 px quiet line under it, 12 px chips. The row
+   tints on hover, and the open person tints with the accent. */
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] {
+  border-color: var(--rf-card-line);
+  border-radius: var(--radius);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] .text-sm.text-foreground {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] .block.text-xs {
+  font-size: 0.8125rem;
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row] .text-\[10px\] {
+  font-size: 0.75rem;
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row]:hover {
+  background: color-mix(in srgb, var(--rf-ink) 5%, transparent);
+}
+html[data-refresh] [data-design-refresh="people"] [data-rf-row="selected"],
+html[data-refresh] [data-design-refresh="people"] [data-rf-row="selected"]:hover {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
