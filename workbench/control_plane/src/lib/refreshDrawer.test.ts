@@ -13,7 +13,7 @@ const SHELL = readFileSync(join(ROOT, "components", "AppShell.tsx"), "utf8");
 
 const AT = CSS.indexOf("THEME-1p (task 5454)");
 const AFTER = CSS.slice(CSS.indexOf("*/", AT) + 2);
-const BLOCK = AFTER.slice(0, AFTER.indexOf("/* ── DESIGN REFRESH")).replace(/\/\*[\s\S]*?\*\//g, "");
+const BLOCK = AFTER.slice(0, AFTER.indexOf("}") + 1).replace(/\/\*[\s\S]*?\*\//g, "");
 
 describe("THEME-1p: the active row of the phone drawer", () => {
   it("has one rule, starting with html[data-refresh], that sets the heading ink", () => {
