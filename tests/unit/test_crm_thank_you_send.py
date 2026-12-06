@@ -501,3 +501,14 @@ def test_a_plain_address_goes_through_in_one_spelling() -> None:
     assert form_mail_job.bare_address("  Asha@Shop.TEST ") == "asha@shop.test"
     assert form_mail_job.bare_address("o'brien+a@shop.test") == "o'brien+a@shop.test"
     assert form_mail_job.bare_address("not an address") is None
+
+
+def test_the_claim_takes_one_row_with_skip_locked() -> None:
+    """Two workers must not take one row. Mutation: drop ``FOR UPDATE SKIP
+    LOCKED`` or ``LIMIT 1`` from the claim -> red."""
+    from gateway.routes.crm import form_mail
+
+    sql = " ".join(form_mail._CLAIM_SQL.split())
+    assert "FOR UPDATE SKIP LOCKED" in sql
+    assert "LIMIT 1" in sql
+    assert "status = 'queued'" in sql

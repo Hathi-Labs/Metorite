@@ -285,7 +285,7 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   callables. `run_org` runs each one once for each org and each 15-minute
   bucket of the UTC clock (`worker.SEED_BUCKET`, `worker.seed_bucket`). It
   is the ONE recurring seam of the queue. A consumer that needs a job on a
-  clock adds a hook here, and starts no second loop.
+  clock adds a hook here, and starts no second loop. One recorded exception: the thank-you mail job of CRM-FORMS S13c is its own loop on the `send_later` pattern (`crm_conversational.md`, note N1).
 - **What a hook does.** It reads its own switch, and it returns when the
   switch or the org is off. Then it opens `tenant_session(org)` and calls
   `enqueue` with a dedupe key of the bucket, for example
