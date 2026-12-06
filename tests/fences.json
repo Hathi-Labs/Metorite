@@ -639,6 +639,7 @@
       "tests/unit/test_studio_package_viewer_r8.py",
       "tests/unit/test_studio_packages_r8.py",
       "tests/unit/test_studio_packages_versions_r8.py",
+      "tests/unit/test_studio_preview_owner_r8.py",
       "tests/unit/test_studio_publish_files_r8.py",
       "tests/unit/test_studio_publish_install_r8.py",
       "tests/unit/test_studio_publish_seed_r8.py",
