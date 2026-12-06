@@ -2,10 +2,10 @@
 
 **Status: ACTIVE (2026-12-06, task 5398, DATA-0).** The owner agreed the
 principle in chat on 2026-12-06: rows never pass through the model. The owner
-questions of §15 stay open, and each one has a default. DATA-2a is built
-(task 5408, migration 646): the store, dark behind `DATASETS_ORGS`, with no
-caller. No other slice is built. The spec holds the state of each slice in
-§17.
+questions of §15 stay open, and each one has a default. DATA-2a (task 5408,
+migration 646, the store) and DATA-2c (task 5410, the query and the chat tool
+`data_query`) are built, dark behind `DATASETS_ORGS`. No other slice is built. The spec holds the state of
+each slice in §17.
 
 **Tier: INFORMED.** It records a design and its reasons. The slice rows of §17
 tell agents what to build.
@@ -231,9 +231,20 @@ Postgres also lets a later join run in one statement with the CRM mirror,
 which is in Postgres too (§10.2).
 
 **The jsonb casts.** DATA-2c lifts the value casts of `_q_data` (text,
-number, money, date, datetime and select) into one pure module. The Studio
-compiler and the dataset compiler both import it, and the Studio results do
-not change. Fence: `test_studio_query_r8.py` stays green.
+number, money, date, datetime and select) into one pure module,
+`acb_common/jsonb_casts.py`. The Studio compiler and the dataset compiler
+both import it, and the Studio results do not change. Fences:
+`test_studio_query_r8.py` stays green, and `test_data_query_compile.py`
+holds the Studio text byte for byte.
+
+The module has two forms of each cast. The code showed that the Studio forms
+cannot read a dataset row. A Studio value passed a write check, so the cast of
+a date such as `2026-02-30` fails the statement. A dataset row had no write
+check.
+
+So the dataset compiler uses the `source` form. A value that does not have
+the shape of its type reads as NULL, and never fails the query. The patterns
+follow the CRM guards of `routes/crm/field_sql.py`.
 
 **The measurement before `DATASETS_ORGS` flips (D247.3).** A dataset is a
 copy, so it stays only when it measures better. The measure is the aging
@@ -348,10 +359,24 @@ The grammar needs typed fields. A dataset gets them in this order:
 - The dataset store keeps its own compiler and its own value rules, as Option
   A says each store does. It compiles to SQL over `row` with a cast for each
   type. The values go as bound parameters. The model writes no SQL
-  (D247.5(c)).
+  (D247.5(c)). Built in `gateway/datasets/query.py`.
+- **The value rules of a dataset (DATA-2c).** Each column type maps to one
+  type of the grammar. A `money` cell holds the plain number of the source, in
+  major units, as the 5396 summary reads it. It is not the Studio shape
+  `{"minor": n}`. A `select` and an `email` column read as text. A column
+  whose name is not a grammar key (`studio_fields.NAME_PATTERN`) is not a
+  field. A number cell is a JSON number, or a text of the plain shape
+  `1250.50`. Each other value that is present counts in `not_numbers`, and
+  the sum and the average leave it out.
+- The grammar defines the measures `count`, `sum` and `average`. A query
+  with `group_by` or `measures` takes no `sort`, because its groups come in
+  the order of the first measure, the largest first.
 - The statement runs in a read-only transaction with a 5-second statement
   timeout. A dataset is small and short-lived, so the compiler does not ask
-  for an index, unlike the hot-field rule of Studio.
+  for an index, unlike the hot-field rule of Studio. The read check of §5.3
+  runs first, in the same transaction, and the compile runs after it. So a
+  set that the caller cannot read gives "not found", and never a grammar
+  error. `store.query_set` is the one function that runs the statement.
 - DATA-2d adds the bucket `age` for the dataset store only. The shared
   `studio_query.BUCKETS` (`studio_query.py:520`) stays `day` and `month`.
   `parse_aggregate` and the input schema take a bucket list for each store,
@@ -382,14 +407,19 @@ dataset store adds a compiler for the shape, and no new grammar.
 
 - At most 50 groups (`studio_query.MAX_GROUPS`), the rest folded into
   `other`. The totals cover every matched row, not only the groups shown.
+  One statement gives the groups and the totals (`GROUPING SETS`).
 - The matched row count, the query as it ran, the dataset handle and the
   state of the set (`complete`, or `partial` with its bound).
 - A list query gives at most 20 rows. For more rows, the chat makes a file.
 - The answer is the evidence of the answer check (`acb_skills/answer_check.py`)
   and of the number check (`acb_common/number_check.py`).
-- The text of a template that is not T1 is framed as untrusted, as
-  `api_tools._answer` frames it. The source decides the frame, and the
-  dataset keeps the source's rule.
+- The values of a set come from an outside system. So the answer of
+  `data_query` goes into ONE untrusted `TOOL DATA` frame for each template,
+  T1 too. The code disproved the older text, which said that the source
+  decides the frame. The gate of `api_read` frames each answer of a live read
+  of any template (`_maf_mcp._note_server_answer`), so the dataset keeps that
+  rule. `strip_hidden` cleans each value, a text value is cut at 200
+  characters, and the answer is at most 32 KiB.
 
 ---
 
@@ -740,6 +770,22 @@ slice needs an owner act or an owner answer before it can finish.
 `bounds.py` and `sweep.py`, dark behind `DATASETS_ORGS`. The bounds are the
 ones of §11.2, and a set holds 200,000 rows. An `mcp` set gives "not found"
 until DATA-5a adds its grant check.
+
+**Built.** DATA-2c (task 5410), dark behind `DATASETS_ORGS`:
+
+- `acb_common/jsonb_casts.py` holds the casts, and `_q_data` of the Studio
+  store imports them (§5.1).
+- `gateway/datasets/query.py` is the compiler, and `store.query_set` runs
+  its one statement (§6.2).
+- `orchestrator/data_tools.py` is the chat tool `data_query`. It attaches in
+  `_inject_api_connections` after the API gate, so its org, member and
+  folded check come from the run. A room run reads with the intersection of
+  its members (§5.3).
+
+Two parts of §11.2 and §12 are not built yet. The limit of 60 queries a
+minute for a member (the `data_query` namespace of `tenant_redis`) waits for a
+later slice. The three numbers of a query (5 seconds, 50 groups, 20 rows)
+live in `query.py`, and move to `bounds.py` after DATA-2a merges.
 
 **Rung 1 needs no DATA code.** Task 5396 builds it. DATA-1a proves it on
 production. The DATA store starts at rung 2, and DATA-2b moves the walk of
