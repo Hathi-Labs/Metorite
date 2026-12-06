@@ -12,6 +12,19 @@ Gate: AGENT-SAFE. After I8a, IN-8 and I1d. Dark behind `MCP_OAUTH_ENABLED`, read
 
 **The owner decision (2026-12-06, answer c5db133e on task 3219).** Option (a). After the add, a server that needs a sign-in opens its Connect step at once. After the consent, the member returns to the Studio build. A refused or failed sign-in also returns to the Studio build, with one error sentence.
 
+**⏸ PARKED (owner, 2026-12-06, answer 80c86f47 on task 3219).** A second Opus audit of this row returned NO-GO. Studio has no way in to this flow today. Since I9b-1, every `org` need of a draft reads `org_approval` with `met` False (`routes/studio/connections.py:227-239`). Every `mcp:` need is an `org` need (`studio_manifest.py:2243-2252`). So `connect.ts:147-148` draws an ask line with no Connect, and Done-when check 2 cannot pass. I1d does not change the line of a draft.
+
+The row waits until Studio has a way in. That needs its own HIGH row: a draft's `org` need offers Connect to a member who may connect, which changes the I9b-1 rule. The owner did not choose that row now.
+
+**The fixes of the second audit, for the day the row starts.** They replace D1, D3 and D4 below.
+
+- **D1' (the store).** ONE `sessionStorage` key, `metorite.mcpConsentReturn`, holds `{name, return}`. `onAdded` (`page.tsx:293-308`) writes it before it opens Connect, only when `safeStudioReturn` passes. `startConnect` (`ConnectionsView.tsx:402`) deletes a key of another name. A Cancel deletes the key.
+- **D1' (the read).** The return effect (`ConnectionsView.tsx:152-170`) reads and deletes the key. On `mcp_connected=<name>` with a matching name, it goes to the return. On `mcp_connect_error=<code>` with a key, it goes to the return with the D10 signal. The failure path of the gateway and the BFF carries no server name (`integrations_mcp_oauth.py:155-159`), so the name match covers success only.
+- **D3' (the signal).** The add answers only `added` or `taken`, and only an agent run writes `needs_signin`. With no new probe, the console opens Connect when `mcpOAuthOn(rows)`, `mcpConnect(row, canManage) !== null` and `waitsForSignin(row, new Set(), mcpCatalog())` (`catalog.ts:270-283`) all hold. So it covers catalog OAuth cards only. A custom server needs a Test right after the add, which is a new probe.
+- **D10 (the IDE error).** A second key, `metorite.studioConnectError = <pkg id>`, that the build page reads once. Never a query parameter.
+- **No open redirect.** The guard runs on write and on read, and only same-origin script can write the key.
+- **Status drift.** `I8a.md` says "An unmet name has Connect". That is not true for an `org` need of a draft since I9b-1.
+
 ## The decisions
 
 D1. **The return lives in the browser.** When the console starts a consent for a server, and the add came from Studio with a `return`, the console writes that return to `sessionStorage`, keyed by the server name. After the consent ends for that name, the console reads the key and deletes it. Then it sends the browser to the return.
