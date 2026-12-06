@@ -14,15 +14,16 @@ check and lock the connection. The two statements live in
 before it writes. A problem refuses the write with ``shape:<code>``. This
 module keeps no second copy of the checks.
 
-**The callers.** No caller exists in SEM-12. SEM-13 (the profiler) and
+**The callers.** SEM-13 (the profiler) and
 SEM-16 (an admin's edit) call :func:`save_draft`. SEM-16 calls
 :func:`accept_part` and :func:`approve`, behind ``integrations:manage``.
 SEM-14b and SEM-15 call :func:`read_approved`. SEM-20c adds
 :func:`read_approved_all`, the approved rows of all connections of the bound
 org in one ``SELECT``, with no caller yet. ONT-1d is its first caller. Only the profiler calls
 :func:`read_shape` (SEM-13e-1, §10.10) and :func:`read_model_row`
-(SEM-13e-2), so no read of a draft reaches the chat (D-SEM-11). Fence:
-``test_semantic_shape_only.py``.
+(SEM-13e-2). The panel routes of SEM-16a in ``routes/integrations.py`` also
+call :func:`read_model_row`, behind ``integrations:manage``. So no read of
+a draft reaches the chat (D-SEM-11). Fence: ``test_semantic_shape_only.py``.
 
 **Tenancy (R5).** Each function takes a session that the caller opened with
 ``tenant_session()``, so RLS binds each statement, and each statement also
@@ -193,24 +194,28 @@ _SHAPE_SQL = (
 #: takes no lock. ``_ROW_SQL`` takes ``FOR UPDATE`` for a write, so the read
 #: does not use it.
 _MODEL_ROW_SQL = (
-    f"SELECT version, state, made_by, shape_hash, body FROM {TABLE} "
+    f"SELECT version, state, made_by, shape_hash, body, untrusted_origin FROM {TABLE} "
     f"WHERE organization_id = {_BOUND_ORG} AND connection_id = CAST(:cid AS uuid) "
     "AND version = :version"
 )
 
 #: SEM-13e-2: the highest version of a connection, in any state, with its body.
 _TOP_ROW_SQL = (
-    f"SELECT version, state, made_by, shape_hash, body FROM {TABLE} "
+    f"SELECT version, state, made_by, shape_hash, body, untrusted_origin FROM {TABLE} "
     f"WHERE organization_id = {_BOUND_ORG} AND connection_id = CAST(:cid AS uuid) "
     "ORDER BY version DESC LIMIT 1"
 )
 
 
+#: The default of ``expected`` of :func:`accept_part`: no check.
+_ANY: Any = object()
+
+
 class ModelRefused(Exception):
     """A write that the writer refused. ``code`` is the short reason:
     ``off``, ``connection``, ``shape:<code>``, ``shape_hash``, ``origin``,
-    ``too_big``, ``version``, ``not_draft``, ``section``, ``part`` or
-    ``role``. The text of the exception is the code."""
+    ``too_big``, ``version``, ``not_draft``, ``section``, ``part``,
+    ``role`` or ``stale``. The text of the exception is the code."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -251,6 +256,8 @@ class ModelRow:
     made_by: str
     shape_hash: str
     body: dict[str, Any]
+    #: SEM-16a: the panel warns before the approve of an untrusted draft.
+    untrusted_origin: bool = False
 
 
 def connection_model_allowed(organization_id: str | None) -> bool:
@@ -376,12 +383,17 @@ async def save_draft(db: Any, connection_id: Any, body: Any, shape_hash: Any,
 
 
 async def accept_part(db: Any, connection_id: Any, version: Any, section: Any, key: Any,
-                      change: Any) -> dict[str, Any]:
+                      change: Any, *, expected: Any = _ANY) -> dict[str, Any]:
     """Set the part *key* of *section* of the draft *version* to *change*, a
     list of items, or remove the part when *change* is None. It runs
     ``shape_only`` on the new body, writes the row again, and returns the
     new body. It refuses a row that is not a draft. Raises
-    :class:`ModelRefused`."""
+    :class:`ModelRefused`.
+
+    SEM-16a: with *expected*, a list of items, it refuses with ``stale``
+    unless the part of the locked row holds exactly those items (a missing
+    part holds none). The panel route builds *change* from a read with no
+    lock, so a write of another admin between the two never gets lost."""
     await _on(db)
     number = _version(version)
     if section not in MODEL_SECTIONS:
@@ -396,6 +408,8 @@ async def accept_part(db: Any, connection_id: Any, version: Any, section: Any, k
         raise ModelRefused("not_draft")
     body = copy.deepcopy(dict(row.body))
     parts = dict(body.get(section) or {})
+    if expected is not _ANY and list(parts.get(key) or []) != list(expected or []):
+        raise ModelRefused("stale")
     if change is None:
         parts.pop(key, None)
     else:
@@ -415,8 +429,9 @@ async def approve(db: Any, connection_id: Any, version: Any, role: Any) -> None:
     In one savepoint it archives the approved row of the connection, then
     approves the draft, in that order. So the partial unique index never
     trips, and no reader sees two approved rows. It refuses a version that
-    is not a draft, and a body that ``shape_only`` refuses. Raises
-    :class:`ModelRefused`."""
+    is not a draft, and a body that ``shape_only`` refuses. SEM-16a: under
+    the lock, it refuses a draft that is not the highest version of the
+    connection with ``stale``. Raises :class:`ModelRefused`."""
     await _on(db)
     number = _version(version)
     if not isinstance(role, str) or not _ROLE.fullmatch(role):
@@ -427,6 +442,11 @@ async def approve(db: Any, connection_id: Any, version: Any, role: Any) -> None:
         raise ModelRefused("version")
     if row.state != STATE_DRAFT:
         raise ModelRefused("not_draft")
+    # SEM-16a: only the highest version can be approved. A lower draft is
+    # older than the newest read of the source, so it refuses with ``stale``.
+    top = int((await db.execute(text(_NEXT_SQL), {"cid": cid})).scalar() or 1) - 1
+    if number != top:
+        raise ModelRefused("stale")
     _shape(row.body)
     args = {"cid": cid, "version": number, "role": role}
     async with db.begin_nested():
@@ -522,4 +542,5 @@ async def read_model_row(db: Any, connection_id: Any,
     if row is None:
         return None
     return ModelRow(version=int(row.version), state=str(row.state), made_by=str(row.made_by),
-                    shape_hash=str(row.shape_hash), body=dict(row.body))
+                    shape_hash=str(row.shape_hash), body=dict(row.body),
+                    untrusted_origin=bool(row.untrusted_origin))

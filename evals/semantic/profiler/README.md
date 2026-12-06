@@ -129,3 +129,23 @@ uv run python -m evals.semantic.profiler --scripted --out evals/semantic/profile
 ```
 
 Do not make a new baseline to hide a failed check.
+
+## The map arm (SEM-20e)
+
+`map_arm.py` drives the real `profiler_types.map_types` with a fake
+`TypeSource` and a scripted caller. The fixtures are in `map_servers.py`. Each
+entity has a known type of a fake list, or the known type `unmapped`.
+
+- It scores the share with the right type and the share with a wrong type. An
+  `unmapped` entity is neither. The bar is 5% or fewer wrong of the mapped
+  entities, in each arm. The owner sets the bar at the flip.
+- It runs twice: `connection.map_model` off (no closed words in the state) and
+  on.
+- A request holds keys, types and closed words only. A test checks it.
+- `--map-scripted [--out M.json]` runs it with a perfect scripted caller. The
+  file is labelled `scripted`. It is no baseline.
+- `--check` imports no gateway code and runs no model. It checks the fixtures,
+  the case `map_arm_scores_a_wrong_type_as_wrong` of `checks.py`, and
+  `baseline.map.json` when that file exists.
+- **Not done:** the live run (cap USD 0.50) that writes `baseline.map.json`.
+  The owner approves it. Until then the flip of `connection.map_types` waits.
