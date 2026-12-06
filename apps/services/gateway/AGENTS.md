@@ -1053,6 +1053,14 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - ⚠️ `failure_due_v2` gives the watched rows first. A row that waits or is muted writes its total as seen. The rows with no task run before any git read, and the git reads of one run stop at `GIT_BUDGET_S`. A rewrite replaces only the Counts and Seen blocks of a task. Only a count that names a release moves `last_release_at`, so a NULL release never reopens a task.
    - `prune_hook` is a hook of `jobs/worker.prune_hooks`. The tenant deletes and `failure_prune_daily` each run in their own savepoint, and the hook never raises. `build_info.build_committed_at` runs `git show` for this job only, never for a request.
    - Fences: `test_tool_failure_tasks_r8.py`, `test_failure_no_tenant_text.py` (P1), `test_failure_store_r8.py` (P9), `test_github_merge_r8.py` (D13), `test_failure_capture_sites.py` (P6).
+22i. datasets/ -- **The dataset store** (WS-DATA DATA-2a, `datasets.md` §5, migration 646). Dark behind `DATASETS_ORGS` (default empty), with no caller yet.
+   - `store.py` is the ONLY module that runs SQL on `data_sets` and `data_set_rows`. Each statement runs in a short `tenant_session(org)`. The org and the member come from the caller, never from a tool argument.
+   - `datasets_allowed` is the one reader of the flag. With the org off, each write refuses with `off` and opens no session, and each read gives None.
+   - ⚠️ `create_data_set` asks `egress.run_holds_mail` before its first session. A run that holds mail, an unknown mark or no chat session gets `MAIL_REFUSED`. A caller must ask the predicate too (`test_each_memory_writer_asks_the_predicate`).
+   - ⚠️ Each read checks the org, the maker, the grant of the connection (`routes/api_connections.granted`) and the expiry. It finds the connection by id, and its `consent_id` must equal the pinned one. Any failure gives None, and the caller shows `NOT_FOUND`.
+   - `bounds.py` is the one home of the numbers of §11.2. Do not copy a number into another module. An append writes the rows that fit, and a cut set reads `partial` with `stopped_by`.
+   - The member purge calls `store.purge_member`, and `connections/store._drop_data_sets` calls `store.delete_for_connection` on a disconnect. `connections/store.delete` does not call it before DATA-5a, because no gateway path deletes an API row. `sweep.py` deletes the expired sets, one org at a time. None of the three reads the flag.
+   - Fences: `test_datasets_r8.py` (R8), `test_datasets_store.py`, `test_mail_copies_in_chat_stores.py`, `test_admin_member_purge.py`, `test_db_engine_seam.py`, `test_tenant_coverage.py`.
 
 ## Work Guidance
 
