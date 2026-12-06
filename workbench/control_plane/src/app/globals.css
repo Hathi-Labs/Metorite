@@ -3625,7 +3625,7 @@ html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-muted-fo
    inbox") and the Mind sweep button stayed at 0.75rem x 0.875 = 10.5 px at
    compact density, and the label inside them inherits it. Those two buttons
    carry the mark `data-capture-btn`, so this reaches them and no others.
-   Same floor as THEME-1f. Fence: `refreshTextFloor.test.ts`. Without the flag
+   Same floor as THEME-1f. Fence: `src/app/tasks/components/refreshCaptureRow.test.ts`. Without the flag
    it matches nothing. */
 html[data-refresh] button[data-capture-btn].text-xs {
   font-size: max(12px, var(--text-caption));
