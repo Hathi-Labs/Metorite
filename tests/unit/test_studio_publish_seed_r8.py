@@ -78,7 +78,7 @@ from typing import Any
 
 import pytest
 
-from tests.unit.r8_roles import alter_role
+from tests.unit.r8_roles import alter_role, member_of
 
 pytest.importorskip("sqlalchemy")
 
@@ -373,6 +373,25 @@ def test_the_seed_on_the_replayed_ladder(replayed) -> None:
 # ── f. A table owner that is not a superuser ──────────────────────────────
 
 
+def _drop_owner_role(admin_engine) -> None:
+    """Drop ``_OWNER_ROLE`` and every grant it holds (task 5481). The login
+    made the role, so it may drop it. DROP OWNED needs the privileges of the
+    role, so it runs inside ``member_of``."""
+    with admin_engine.connect() as c:
+        if c.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"),
+                     {"r": _OWNER_ROLE}).first() is None:
+            return
+        # DROP OWNED would drop a table the role still owns. If the move back
+        # failed, keep the table and fail here, by name.
+        kept = c.execute(text("SELECT tablename FROM pg_tables WHERE tableowner = :r"),
+                         {"r": _OWNER_ROLE}).scalars().all()
+    assert not kept, f"{_OWNER_ROLE} still owns {kept}: the move back failed"
+    with member_of(admin_engine, _OWNER_ROLE), admin_engine.begin() as c:
+        c.execute(text(f"DROP OWNED BY {_OWNER_ROLE}"))
+    with admin_engine.begin() as c:
+        c.execute(text(f"DROP ROLE IF EXISTS {_OWNER_ROLE}"))
+
+
 def test_a_table_owner_under_force_rls_runs_the_file(world) -> None:
     """The tenancy arm binds each org in turn. Without the bind, the WITH
     CHECK of ``org_role_permission`` refuses the first row for this owner."""
@@ -394,25 +413,49 @@ def test_a_table_owner_under_force_rls_runs_the_file(world) -> None:
         c.execute(text(f'GRANT CONNECT ON DATABASE "{database}" TO {_OWNER_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_OWNER_ROLE}"))
         c.execute(text(f"GRANT SELECT ON organization, org_role TO {_OWNER_ROLE}"))
-        c.execute(text(f"ALTER TABLE org_role_permission OWNER TO {_OWNER_ROLE}"))
-    _take_the_seed_away(p.admin_engine, [world.a, world.b])
-    owner = create_engine(p.app_url.set(username=_OWNER_ROLE, password=_OWNER_PW),
-                          future=True)
+    # Task 5481. Cloud SQL's `postgres` is not a superuser. PG16 lets it give
+    # the table to the owner role only when it may SET ROLE to that role, and
+    # take it back only when it holds the privileges of that role, so
+    # `member_of` joins it for the block (nothing on CI, a superuser). The new
+    # owner also needs CREATE on the schema, for the move only.
     try:
-        with owner.connect() as c:
-            role = c.execute(text(
-                "SELECT rolsuper, rolbypassrls FROM pg_roles "
-                "WHERE rolname = current_user")).first()
-        assert role is not None and not role[0] and not role[1]
-        _run_file(owner)
-        with p.admin_engine.connect() as c:
-            held = {org: _held(c, org) for org in (world.a, world.b)}
+        with member_of(p.admin_engine, _OWNER_ROLE):
+            moved = False
+            owner = create_engine(p.app_url.set(username=_OWNER_ROLE, password=_OWNER_PW),
+                                  future=True)
+            try:
+                with p.admin_engine.begin() as c:
+                    lend = not c.execute(text(
+                        "SELECT has_schema_privilege(:r, 'public', 'CREATE')"),
+                        {"r": _OWNER_ROLE}).scalar()
+                    if lend:
+                        c.execute(text(f"GRANT CREATE ON SCHEMA public TO {_OWNER_ROLE}"))
+                    c.execute(text(f"ALTER TABLE org_role_permission OWNER TO {_OWNER_ROLE}"))
+                    if lend:
+                        c.execute(text(f"REVOKE CREATE ON SCHEMA public FROM {_OWNER_ROLE}"))
+                moved = True
+                _take_the_seed_away(p.admin_engine, [world.a, world.b])
+                with owner.connect() as c:
+                    role = c.execute(text(
+                        "SELECT rolsuper, rolbypassrls FROM pg_roles "
+                        "WHERE rolname = current_user")).first()
+                assert role is not None and not role[0] and not role[1]
+                _run_file(owner)
+                with p.admin_engine.connect() as c:
+                    held = {org: _held(c, org) for org in (world.a, world.b)}
+            finally:
+                owner.dispose()
+                if moved:
+                    with p.admin_engine.connect().execution_options(
+                            isolation_level="AUTOCOMMIT") as c:
+                        c.execute(text(f'ALTER TABLE org_role_permission OWNER TO "{was}"'))
+                # The later checks read the seed, so put it back whatever happened.
+                _run_file(p.admin_engine)
     finally:
-        owner.dispose()
-        with p.admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-            c.execute(text(f'ALTER TABLE org_role_permission OWNER TO "{was}"'))
-        # The later checks read the seed, so put it back whatever happened.
-        _run_file(p.admin_engine)
+        # The role is a row of the cluster, so the drop of the scratch
+        # database does not take it. DROP OWNED revokes its grants here and
+        # its CONNECT on the database, then the role goes (task 5481).
+        _drop_owner_role(p.admin_engine)
     for org in (world.a, world.b):
         _assert_admin_only(held[org])
 
