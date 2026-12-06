@@ -1,14 +1,15 @@
 # Box hardening — an app compromise must not become root
 
-**Status: ACTIVE, specified 2026-10-08, built in part. Re-dated 2026-12-04:
-BH-3a is built dark (task 5066). BH-3b is built dark for the `tools` target
-(task 5067), and BH-3b2 for `code_task` and `projects` (task 5138). BH-3c and
-BH-3d are open. The builder of BH-3b2 verified the BH-3 part of this
-spec against the code on 2026-12-04. BH-2 full MERGED as
-#758 (`762ab5870`) on 2026-10-10.** BH-6a, the value guard, MERGED as #764
-(`373453b83`) on 2026-10-09. **BH-6 MERGED as #825
-(`6912a3431`) and live** on 2026-10-10. Next: the backup checks of BH-6, then
-BH-3 and BH-4.
+**Status: ACTIVE, specified 2026-10-08, built in part. Re-dated 2026-12-05.
+BH-3a, BH-3b and BH-3b2 are built dark (tasks 5066, 5067, 5138). BH-3c is
+built and parked (task 5068): its merge is the owner gate WS43-G1. BH-3d is
+open.**
+
+The builder of BH-3b2 verified the BH-3 part of this spec against the code
+on 2026-12-04. **BH-2 full MERGED as #758 (`762ab5870`) on 2026-10-10.**
+BH-6a, the value guard, MERGED as #764 (`373453b83`) on 2026-10-09. **BH-6
+MERGED as #825 (`6912a3431`) and live** on 2026-10-10. Next: the backup
+checks of BH-6, then BH-3 and BH-4.
 
 Board row **WS-49**. The owner ruled on 2026-10-08 to close this gap first,
 before the data of the beta customers arrives. This spec owns H-270 and H-271
@@ -1329,6 +1330,10 @@ PrivateTmp=no
    - `scripts/bh2_rollback.sh on` installs it as `90-bh2-off.conf`. It
      writes the date "now + 72 h" into `/etc/acb/bh2-rollback-ack`, then
      reloads and restarts the gateway.
+   - When the BH-3c broker runs, stop the broker too, before `on`:
+     `sudo systemctl disable --now acb-sandbox-broker`. A gateway with no
+     BH-2 can write the venv, and the broker runs that code with the
+     docker-remote key.
    - `vps_apply.sh` honours the file only until that date. On every run
      while it is there, the script prints `WARN BH-2 rolled back`.
    - **The watchdog WARN (B3).** `health-watchdog.sh` runs
@@ -2088,10 +2093,13 @@ They do no harm. The containers recreate one more time.
 WS43-S2, and it is the gate WS43-G1. The anchors below are symbol names. They
 were read in the code on 2026-12-04.
 
-- A new system user `acb-sandbox`, in the `docker` group. It is not in
-  `sudo`.
+- A new system user `acb-sandbox`, in no supplementary group. It is not in
+  `docker` and not in `sudo`. Owner decision 2026-12-05 (task 5068):
+  acb-sandbox is in no docker group. The broker runs on docker-remote only.
+  The `docker` group gives root on the box to any code that runs as
+  `acb-sandbox`.
 - A new unit `acb-sandbox-broker.service`, `User=acb-sandbox`, with the BH-2
-  set except the socket line. It listens on a Unix socket under
+  set, the Docker socket line included. It listens on a Unix socket under
   `RuntimeDirectory=acb-sandbox` (`/run/acb-sandbox/broker.sock`, mode
   `0660`, group `acb`).
 - The API is the broker's own verbs, not Docker's. No caller sends a raw
@@ -2130,7 +2138,7 @@ were read in the code on 2026-12-04.
 | BH-3a | 5066 | The broker socket, compute only, dark. `orchestrator/sandbox_broker_server.py` and `orchestrator/sandbox_broker_client.py`. The setting `sandbox_broker_socket` (default `""`) and `sandbox_broker_peer_uids`. The verbs `status` and `compute_run` | **Built dark, 2026-12-04.** `tests/unit/test_sandbox_broker_socket.py` passes, and `test_sandbox_broker_seam.py` holds that the server and the client start no process | 6e (the sandbox rung) |
 | BH-3b | 5067 | The verbs of the `tools` target and of `code_task`: acquire, exec, release, through the socket | **Built dark for the `tools` target, 2026-12-04.** The verbs are `tool_acquire`, `tool_exec`, `tool_release`, `grant_egress`, `revoke_egress` and `end_run`. BH-3b2 builds the `code_task` half. The socket fence covers each new verb. The server refuses a frame with a mount outside the sandbox root before any Docker call | 6e (the sandbox rung) |
 | BH-3b2 | 5138 | The `code_task` and `projects` targets through the socket: the verbs `acquire`, `release` and `covers`. The four P3s of task 5138 | **Built dark, 2026-12-04.** In socket mode `acquire` gives a leased handle, and the callers do not change. `covers()` reads the answer of the broker unit, cached for 60 s. The equality tests and the P3 tests are in `tests/unit/test_sandbox_broker_socket.py` | 6e (the sandbox rung) |
-| BH-3c | 5068 | The `acb-sandbox-broker` unit and the `acb-sandbox` user. The docker-remote key is only in the env of the broker unit. The BH-F3 lines for the new unit | BH-F3 asserts the unit. Acceptance 1 to 3 below pass on the box. Its merge is the WS43-G1 act | The WS43-G1 install |
+| BH-3c | 5068 | The `acb-sandbox-broker` unit and the `acb-sandbox` user. The docker-remote key is only in the env of the broker unit. The BH-F3 lines for the new unit | **Built, parked, 2026-12-05. The merge is WS43-G1.** BH-F3 asserts the unit (`tests/unit/test_unit_hardening.py`, the BH-3c section). Acceptance 1 to 3 below pass on the box only after the owner runbook below. Not verified on the box | The WS43-G1 install |
 | BH-3d | 5069 | WS43-F1: the gateway imports only the client. The in-process path refuses `docker-remote` in production | `test_sandbox_broker_seam.py` fails when a gateway module imports `sandbox_broker` to start a container. Outside dev, the in-process path refuses `docker-remote` | After BH-3c |
 
 **BH-3a, the built shape.**
@@ -2263,6 +2271,226 @@ were read in the code on 2026-12-04.
 - For BH-3c and BH-3d: `covers()` stays False in socket mode, so the
   `projects` file tools stay off. A slice that runs `projects` on the remote
   box makes it True.
+
+**BH-3c, the built shape (task 5068, parked).**
+
+- `deploy/hostinger/acb-sandbox-broker.service` runs
+  `python -m orchestrator.sandbox_broker_server --socket
+  /run/acb-sandbox/broker.sock` from the venv, with `Restart=always`.
+- `User=acb-sandbox` and `Group=acb`. `RuntimeDirectory=acb-sandbox` is
+  `acb-sandbox:acb` 0750, and the server makes the socket 0660. So only
+  `acb-sandbox` and group `acb` can connect. Then the server takes only a uid
+  of `SANDBOX_BROKER_PEER_UIDS`, by `SO_PEERCRED`.
+- `UMask=0007`. A run-data dir of the broker is group `acb` and group
+  writable. After a rollback to the in-process broker, the gateway can delete
+  it.
+- `StateDirectory=acb-sandbox`, mode 0700, is the home of the user. It holds
+  the ssh key and `known_hosts` of an `ssh://` daemon in `.ssh`, the cert dir
+  of a `tcp://` daemon, and `SANDBOX_STATE_DIR`. `acb` cannot read it.
+- `deploy/hostinger/sysusers.d/acb-sandbox.conf` makes the user: no shell,
+  the home above, in no supplementary group (owner decision 2026-12-05,
+  task 5068). The repo used no sysusers.d before. The other service user, `acb`, comes from a manual
+  `adduser`. A sysusers file is the declarative form, and the fence reads it.
+- The env. systemd reads ONE env file, `/etc/acb/sandbox-broker.env`
+  (root:root 0600), as root. The broker never loads `/opt/acb/app/.env`.
+  The gateway writes that file at run time, and a line of an env file wins
+  over `Environment=`. So a gateway that the broker trusts through `.env`
+  could set `LD_PRELOAD`, `PYTHONPATH` or `SANDBOX_DOCKER_HOST` for the
+  holder of the docker-remote key. That is P3 again (review P0 of PR 3821).
+  BH-2 hides `/etc/acb` from the gateway, so the gateway cannot change the
+  broker file.
+- The owner writes each name of the broker into that file (runbook step 5).
+  A sandbox setting that both processes read is in both files. A broker
+  value that is narrower than the gateway value refuses the run, so that
+  drift fails closed. A broker value that is wider than the gateway value
+  does not fail. Only the checks of the gateway hold it: the
+  `tools_enabled` call in `user_tool_build.py` and `compute_enabled_for` in
+  `compute_run.py`. The broker reads no database value: with no `DATABASE_URL`
+  the `acb_llm` import logs `model_config.load_failed` once, and the broker
+  goes on with the default tiers. It runs no model.
+- `PATH` comes on the command line, through `/usr/bin/env`, so no env file
+  can change where the broker finds `docker` and `ssh`.
+  `UnsetEnvironment=` removes the loader names (`LD_PRELOAD`, `PYTHONPATH`
+  and others) after the env file.
+- The `app-builder` target needs a database read and the Custom Apps root.
+  The unit gives neither, so the broker refuses that working dir. No
+  `app-builder` run goes through the socket today.
+- The access to the state root. `ProtectHome=tmpfs` gives an empty
+  read-only `/home`. `BindReadOnlyPaths=/home/acb/.acb/agents/state` puts back
+  a read of the state root. `BindPaths=` of `.run-data` puts back a write
+  of that one dir. No group of `acb`, no ACL and no capability gives this
+  access. Plain file modes still apply, and `Group=acb` covers a 0750 dir.
+- The sandbox is the BH-2 set of the gateway, the Docker socket line
+  included. The broker runs on docker-remote only, so it needs no local
+  socket. The hidden socket is defense in depth. The unit also hides the
+  root `.env` from its own process, as the agent edge does, and the
+  workbench, the gateway data and `/etc/acb`.
+- `ConditionPathExists=/etc/acb/sandbox-broker.env`. With no such file, a
+  start skips the unit. It stays inactive, not failed, and it does not
+  restart.
+- No ordering line on the gateway. `Wants=` would let a gateway restart
+  start the broker, and the deploy restarts the gateway. `After=` alone gives
+  nothing: the gateway `hello` only logs a failure, and a broker that starts
+  holds no lease.
+- `sandbox_broker_socket` stays `""` by default. No committed unit or env
+  file sets it. The owner sets it in `.env`, in the runbook below.
+
+**What a merge of BH-3c does on the box.** The next release runs
+`scripts/vps_apply.sh`:
+
+1. The BH-7 step installs each `*.service.d/*.conf`. BH-3c adds none.
+2. The gateway restarts, as at each release. Its unit does not change.
+3. The BO-23 loop copies `acb-sandbox-broker.service` to
+   `/etc/systemd/system` and runs `daemon-reload`. It enables timers only.
+4. `restart_stale_dropin_units` reads only units with a drop-in dir. The
+   broker has none.
+5. Nothing starts the broker. No user `acb-sandbox` exists yet. The sysusers
+   file stays in the checkout. The gateway keeps the in-process broker.
+
+**BH-3c, the owner runbook (after the merge, on the box).** Run each step as
+a sudo user. Steps 2 to 4 read no secret into the chat.
+
+1. Check the merge state.
+   `systemctl show acb-sandbox-broker -p LoadState -p ActiveState -p UnitFileState`
+   must show `loaded`, `inactive` and `disabled`.
+2. Make the user.
+   `sudo install -m 0644 /opt/acb/app/deploy/hostinger/sysusers.d/acb-sandbox.conf /etc/sysusers.d/`,
+   then `sudo systemd-sysusers /etc/sysusers.d/acb-sandbox.conf`.
+   `id acb-sandbox` must show only the group `acb-sandbox`: no `docker`
+   and no `sudo`. `systemd-sysusers` never removes a group that the user
+   already has. If `docker` shows, run `sudo gpasswd -d acb-sandbox docker`
+   and check again. If `sudo` shows, stop and ask.
+3. Check the state root. `grep -c '^AGENTS_CLONE_DIR=' /opt/acb/app/.env` must
+   print 0, because the binds name `/home/acb/.acb/agents`. Do not make the
+   run-data dir yet. Step 7 makes it.
+4. Give the broker its key. Make the home:
+   `sudo install -d -o acb-sandbox -g acb -m 0700 /var/lib/acb-sandbox /var/lib/acb-sandbox/.ssh`.
+   - For `ssh://`, make a new key:
+     `sudo -u acb-sandbox ssh-keygen -t ed25519 -N '' -f /var/lib/acb-sandbox/.ssh/id_ed25519`.
+     Add its `.pub` line to `authorized_keys` of the daemon user on the
+     sandbox box. Copy the pinned host line of that box into
+     `/var/lib/acb-sandbox/.ssh/known_hosts` (owner `acb-sandbox`, mode 0644).
+   - For `tcp://`, copy the cert dir to `/var/lib/acb-sandbox/docker-certs`.
+     Make it owner `acb-sandbox`, group `acb`, mode 0700, and `key.pem` 0600.
+5. Write the broker env file. `sudoedit` does not make `/etc/acb`, and it
+   makes a new file with mode 0644. So do these three commands:
+   `sudo install -d -m 0700 -o root -g root /etc/acb`, then
+   `sudoedit /etc/acb/sandbox-broker.env`, then
+   `sudo chmod 0600 /etc/acb/sandbox-broker.env`.
+   `sudo stat -c '%a %U' /etc/acb/sandbox-broker.env` must print `600 root`.
+   Do not copy the whole `.env` into the file. Write only the names below.
+   - Always: `ACB_ENV=prod`, `SANDBOX_BACKEND=docker-remote`,
+     `SANDBOX_DOCKER_HOST=<the value from .env>`,
+     `SANDBOX_STATE_DIR=/var/lib/acb-sandbox/state`,
+     `SANDBOX_BROKER_PEER_UIDS=<the output of id -u acb>`.
+   - For `tcp://` only:
+     `SANDBOX_DOCKER_CERT_PATH=/var/lib/acb-sandbox/docker-certs`.
+   - Copy each of these names that `.env` sets, with the same value:
+     `MAF_CODING_SCOPE`, `COMPUTE_RUN_ORGS`, `USER_TOOL_DISABLED_ORGS`,
+     `SELF_SERVE_SIGNUP_ENABLED`, `SANDBOX_RUNTIME`, `SANDBOX_IMAGE`,
+     `LOG_LEVEL`, `CUSTOM_APPS_ROOT`. Only `app_builder` reads
+     `CUSTOM_APPS_ROOT`. Today `app_builder` fails closed in socket mode.
+   - Copy each name of these groups that `.env` sets. A name that `.env`
+     does not set keeps its default.
+     The caps: `SANDBOX_MAX_TOTAL`, `SANDBOX_MAX_PER_ORG`, `COMPUTE_MAX_TOTAL`,
+     `COMPUTE_MAX_PER_ORG`, `USER_TOOL_MAX_TOTAL`, `USER_TOOL_MAX_PER_ORG`.
+     The resources: `SANDBOX_CPUS`, `SANDBOX_MEMORY`, `SANDBOX_PIDS_LIMIT`,
+     `SANDBOX_TMPFS_MB`, `SANDBOX_WORKSPACE_QUOTA_MB`,
+     `SANDBOX_WORKSPACE_MAX_FILES`, `SANDBOX_REMOTE_WORKSPACE_MB`,
+     `SANDBOX_MIN_FREE_DISK_MB`, `SANDBOX_OUTPUT_CAP_BYTES`.
+     The times: `SANDBOX_IDLE_TTL_SECONDS`, `SANDBOX_MAX_LIFETIME_SECONDS`,
+     `SANDBOX_EXEC_MAX_TIMEOUT_SECONDS`, `SANDBOX_APPROVAL_TIMEOUT_SECONDS`,
+     `SANDBOX_REAPER_INTERVAL_SECONDS`, `SANDBOX_EGRESS_GRANT_TTL_SECONDS`.
+     The egress: `SANDBOX_EGRESS_ENABLED`, `SANDBOX_EGRESS_ALLOW_HOSTS`,
+     `SANDBOX_EGRESS_DOOR_UPSTREAM`.
+   - Never write `DATABASE_URL`, a key of a model, `PATH`, an `LD_*` name or
+     a `PYTHON*` name. The broker needs none of them.
+6. Change the gateway env first. The start of the broker sweeps the remote
+   box, so no in-process run may be live then. Edit `/opt/acb/app/.env` with
+   `scripts/secrets.sh push app-env`, which keeps the inode (BH-2 item 4).
+   Add `SANDBOX_BROKER_SOCKET=/run/acb-sandbox/broker.sock`. Remove
+   `SANDBOX_DOCKER_HOST`, `SANDBOX_DOCKER_CERT_PATH` and
+   `SANDBOX_BROKER_PEER_UIDS`. Keep the scope and the other sandbox names,
+   because the gateway checks them too.
+   Then `sudo systemctl restart acb-gateway`. Until step 7, a covered run
+   gets `SandboxUnavailable`.
+7. Give group `acb` the run-data dir, then start the broker at once.
+   Do these two commands after the gateway restart of step 6. A restart of
+   the gateway with the in-process broker deletes the run-data dir. With no
+   dir, the broker fails on `BindPaths=`.
+   `sudo install -d -o acb -g acb -m 2770 /home/acb/.acb/agents/state/.run-data`
+   and `sudo chmod -R g+rwX /home/acb/.acb/agents/state/.run-data`.
+   Then `sudo systemctl enable --now acb-sandbox-broker`. Then
+   `systemctl show acb-sandbox-broker -p User -p ActiveState` must show
+   `acb-sandbox` and `active`. `ls -l /run/acb-sandbox/broker.sock` must show
+   `srw-rw----` with `acb-sandbox acb`.
+   `journalctl -u acb-sandbox-broker -n 20` must show
+   `sandbox_broker_server.listening`.
+   Each start also logs `sandbox_broker.run_data_sweep_failed`. The startup
+   sweep cannot remove `.run-data`, because it is the bind mount. This line
+   is harmless, and the broker goes on.
+8. Take the key away from the gateway. ⚠️ `acb` also holds the GitHub
+   deploy key of the box, and `vps_pull.sh` needs it for each release.
+   So delete only the ONE key that the sandbox box takes.
+   - Find that key:
+     `sudo -u acb ssh -v -o BatchMode=yes <user>@<sandbox box> true 2>&1 | grep -E 'Offering public key|Server accepts key'`.
+     The file on the `Server accepts key` line is the sandbox key.
+   - Check it. `ssh-keygen -lf <that file>.pub` must print the same
+     fingerprint as its line in `authorized_keys` on the sandbox box.
+   - Find the GitHub key through the real remote, because the remote can
+     use an ssh alias:
+     `sudo -u acb env GIT_SSH_COMMAND='ssh -v' git -C /opt/acb/app fetch --dry-run origin 2>&1 | grep 'Server accepts key'`.
+     No line means that the remote uses no ssh key, so no key is shared.
+     If it names the same file as the sandbox key, do NOT move it.
+     Stop and ask, because the box then has one key for both jobs.
+   - Move the sandbox key aside. Do not delete it yet:
+     `sudo -u acb mv <that file> <that file>.bh3c-old`, and the same for
+     its `.pub`.
+   - The release pull must still work.
+     `sudo -u acb git -C /opt/acb/app fetch --dry-run origin` must pass.
+     If it fails, move the two files back, and stop.
+   - `sudo -u acb ssh -o BatchMode=yes <user>@<sandbox box> true` must fail.
+     If it passes, another key of `acb` reaches the sandbox box. Find it
+     with `ssh -v`. Remove its line from `authorized_keys`, and run the
+     check again. Leave that key file in place.
+   - Remove the line of the sandbox key from `authorized_keys` on the
+     sandbox box. Then delete the two `.bh3c-old` files.
+   - For `tcp://`, delete the old cert dir of the gateway. It is the old
+     value of `SANDBOX_DOCKER_CERT_PATH` in `.env`.
+9. Run the acceptance checks below:
+   - Acceptance 1:
+     `ps -o user,supgid -p $(systemctl show -p MainPID --value acb-gateway)`
+     shows `acb` and no 988.
+     `sudo bash /opt/acb/app/scripts/box_hardening_probe.sh acb-gateway`
+     passes `p2-docker-ps-fails`.
+   - Acceptance 2 (needs the sandbox image): in the chat, a covered agent
+     runs `run_script`. `journalctl -u acb-sandbox-broker --since -10min`
+     shows the run, and the gateway journal shows no `docker` error.
+   - Acceptance 3: as `acb`, from `/tmp`, send a frame with a working dir
+     outside the sandbox root:
+     `sudo -u acb /opt/acb/app/.venv/bin/python -c 'import asyncio; from orchestrator import sandbox_broker_client as c; asyncio.run(c.call("/run/acb-sandbox/broker.sock", {"verb": "tool_acquire", "boot": "probe", "org": "<org id>", "agent": "probe", "thread": "probe", "instance": "o:<org id>", "workspace": "/etc", "member": "probe@example.invalid"}, wait_s=10))'`.
+     It must raise `SandboxRefused`. `journalctl -u acb-sandbox-broker -n 5`
+     must show `sandbox_broker_server.request_refused`.
+10. The broker never reads `.env`. To change a sandbox setting of step 5,
+    change it in `.env` and in `/etc/acb/sandbox-broker.env`. Then run
+    `sudo systemctl restart acb-sandbox-broker`. The flag reload and the
+    `restart` list of `secrets.sh` reach only the gateway.
+
+**BH-3c rollback.**
+
+- Soft. First run `sudo systemctl disable --now acb-sandbox-broker`. Then
+  remove `SANDBOX_BROKER_SOCKET` from `.env`, and restart the gateway. This
+  order matters. A gateway with the in-process broker deletes `.run-data`
+  at start, and a live broker lease can still use it. The sandbox is
+  then down, as today, because the gateway has no key. To use the compute
+  waiver of `agent_sandbox.md` §4.6 again, the owner gives the key back to
+  the gateway. The next gateway restart deletes `.run-data`. So before a
+  new `enable --now` of the broker, do the two dir commands of step 7 again.
+- Full. Do the soft step, then revert the PR. The BO-23 loop never deletes a
+  unit, so remove it by hand:
+  `sudo rm /etc/systemd/system/acb-sandbox-broker.service`, then
+  `sudo systemctl daemon-reload`. Optional: `sudo userdel acb-sandbox` and
+  `sudo rm /etc/sysusers.d/acb-sandbox.conf /etc/acb/sandbox-broker.env`.
 
 **Why this shape (BH-D5).**
 
@@ -2525,7 +2753,7 @@ P1 to P5, and it cannot reach the off-box key.
 |---|---|---|
 | BH-F1 | `tests/unit/test_child_env_seam.py` | a spawn with no `env=` from the helper (through an alias too), `os.environ` in `extra=`, an `.update(os.environ)`, a new `os.system`, `os.exec*`, `os.spawn*` or `pty.spawn`, a `CopilotClient(` with no `env=` |
 | BH-F2 | `tests/unit/test_copilot_child_env.py` | a secret in the env of a stub CLI |
-| BH-F3 | `tests/unit/test_unit_hardening.py` | an `acb` unit with no NoNewPrivileges, a line of `50-hardening.conf` removed, a new write path, `.venv` on the write list, no strict check in `vps_apply.sh`, `acb.service` missing or with `--profile memory` |
+| BH-F3 | `tests/unit/test_unit_hardening.py` | an `acb` unit with no NoNewPrivileges, a line of `50-hardening.conf` removed, a new write path, `.venv` on the write list, no strict check in `vps_apply.sh`, `acb.service` missing or with `--profile memory`. BH-3c: a broker unit with another user, runtime dir, socket path or condition, a BH-2 line removed, the Docker socket not hidden, a new write path. A later line or a drop-in that changes the user or a sandbox line. A unit of `acb-sandbox` that loads `/opt/acb/app/.env`, or an env file other than `/etc/acb/sandbox-broker.env`. A `PATH` that an env file can change. A `vps_apply.sh` loop that enables each `*.service`. A docker-remote key, a credential or the broker socket in a gateway unit. A unit that pulls the broker in, or a deploy script that names it. A committed env value of the broker. A sandbox user with a shell or with any supplementary group (an `m` line) |
 | BH-F3 (strict check) | `tests/unit/test_bh2_strict_check.py` | a strict check that passes a gateway that is inactive or not sandboxed, honours an expired rollback, or runs after the marker. A watchdog that does not log `WARN BH-2 rolled back` |
 | BH-F3 (`.env` inode) | `tests/unit/test_env_inode.py` | a `sed -i` or a `mv` onto `.env` in `scripts/` or `deploy/`, an edit that replaces the inode |
 | BH-F3 (lock, drain) | `tests/unit/test_bh2_rollback.py` · `tests/unit/test_gateway_drain.py` | an `on` or `off` that does not take the deploy lock. An effective `ExecStart` with no `--timeout-graceful-shutdown` |
