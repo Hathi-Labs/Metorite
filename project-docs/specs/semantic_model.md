@@ -47,7 +47,9 @@ SEM-18 (task 4184) is BUILT, dark behind `CONNECTION_MODEL_ORGS`: the sample
 figures of each field in `connections/profiler.py`, and their checks in
 `crm_sync/catalogue.py`. The one caller of the profiler is the job of
 SEM-13e-3, and it is dark too. The owner chose option A of task
-4184 on 2026-11-30. SEM-19 needs a design section before a build.**
+4184 on 2026-11-30.**
+
+**SEM-19a wrote the design in §10.12. SEM-19 builds after task 4573.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
 owner chose Option A for D-SEM-3. D-SEM-8 goes to a new connector spec.
@@ -388,7 +390,7 @@ This design adds two code steps, at 0 tokens:
 |---|---|---|
 | 0. Start | A connect, an approval of a tool (B1b-3, task 3280), a weekly refresh, or the admin's "Read it again". A changed tool list waits for an approval or for the week. No list change notice starts a run (§10.10) | none |
 | 1. Discover | Read the tool names, input and output schemas, and annotations. Read the server's instructions only if the owner says yes to D-CSY-3. The step reads them through the ONE helper of CSY-6, which is keyed on the negotiated version and tested for both shapes with a fake. It does not add a second reader (review Q2) | none |
-| 2. Shape reads | Call only the tools that the catalog classes as A (`ai_studio.md` §3.2 source 3, B1b-1). Call a tool with no required argument, or fill an argument only with a key that an earlier shape read returned, never with a value. A known connector (Tally, SEM-17) uses a fixed list of reads instead. At most 20 calls, 30 seconds and 64 KB per result. Keep only keys, types, counts, and the first and last date. SEM-18 adds the sample figures of §10.9. Each result is untrusted data | none |
+| 2. Shape reads | Call only the tools that the catalog classes as A (`ai_studio.md` §3.2 source 3, B1b-1). Call a tool with no required argument, or fill an argument only with a key that an earlier shape read returned, never with a value. A known connector (Tally, SEM-17) uses a fixed list of reads instead. At most 20 calls, 30 seconds and 64 KB per result. Keep only keys, types, counts, and the first and last date. SEM-18 adds the sample figures of §10.9. SEM-19 tests joins on the same records (§10.12). Each result is untrusted data | none |
 | 3. Decide | One `decide_features.ask` for each entity with an open part: its purpose, its amount, date, status and customer fields, the unit and the tax mark. Choices come from closed lists. The state names fields as objects, never values | decide tier only |
 | 4. Write the draft | Code writes each description from the chosen answers, never from model free text. An example: "Holds invoices. The amount is <label>." `shape_only` checks the draft | none |
 | 5. Approve | The admin sees the draft on the connection's panel as a diff, and accepts or rejects each part. A "Needs you" item points there | none |
@@ -713,7 +715,8 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-18** (task 4184) | 3 | **BUILT, dark (2026-12-01).** **Company intelligence rung 3 (task 4166, D235.4).** The sample figures of each field of a connection that the profiler reaches through a cloud HTTP MCP server (§4.2). They come from the records of the shape reads, at most 50 for each list, inside the caps of §4.2. For each field: the share of filled records, the count of distinct values, the length range of a text and the shares of closed pattern words. Never a record, never a value, and no minimum, maximum or top value. The draft marks each figure as a sample, with its size. The figures stay out of `shape_hash` and never go to a model. The keys, the null rule, the pattern words, the record floor, the merge and the fences are in §10.9. The audit of 2026-11-30 asked for that design (SEM-18a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the closed lists, `FIGURE_KEYS` and `has_money_mark`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_value_profile.py` (new). The writer `connections/semantic_model.py` does not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right figures, and no value of the fixture appears in the draft. The caps of §4.2 hold. `test_semantic_shape_only.py` (extended): one case for each new row of §10.9. The mutation of each is in §14 | SEM-13b, and a GO audit of SEM-18a |
 | **SEM-18a** (task 4571) | 3 | The design of SEM-18, docs only: §10.9. From the audit of SEM-18 (task 4184, 2026-11-30). The owner chose option A of task 4184 on 2026-11-30, and the design holds under it | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-18a that says GO | SEM-13b |
 | **SEM-18b** | 3 | The profile of an API connection. A template row can mark itself a shape read (`api_connections.md` §2.1, "Operations"). Today the profiler refuses an API connection, because `_server_of` takes only an `mcp:` row. This row profiles the shape reads of an API template with no member, with the shape of §10.5 and the figures of §10.9. **Not ready: it needs a design section first**: the no-member entry for an API op, its caps and its approvals | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-18, and the API op read of `api_connections.md` §2.3 |
-| **SEM-19** (task 4185) | 3 | **Joins that the sample confirms.** The owner chose option A on 2026-11-30 (task 4184), so no count runs in SQL. The profiler proposes a join from the keys and the names. It keeps the join only when the records of the shape reads prove it. A join that the sample cannot prove stays a question for the admin, never a part of the model. **Not ready: it needs a design section first**. That section says what the sample proves, and how a run compares key values and stores none | `gateway/connections/profiler.py`, `profiler_decide.py` | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join that the sample proves is kept, a join of two unrelated columns is dropped, and no key value reaches the draft | SEM-18, and its design section |
+| **SEM-19** (task 4185) | 3 | **Joins that the sample confirms.** The owner chose option A on 2026-11-30 (task 4184), so no count runs in SQL. The profiler proposes a join from the names of the keys, and tests it on the records of the shape reads. It keeps the join only when the sample proves it. A join that the sample cannot prove stays a question for the admin, never a part of the model. The signals, the cap, the verdict rules, the keyed hash of a run and the fences are in §10.12 (SEM-19a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the join words, `JOIN_FIGURE_KEYS` and `model_joins`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_semantic_model_r8.py` (extended, R8), `tests/unit/test_connection_join_confirm.py` (new). `profiler_decide.py` and the writer `connections/semantic_model.py` do not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join that the sample proves is kept, a join of two unrelated columns is dropped, and no key value reaches the draft. `test_semantic_shape_only.py` (extended): one case for each new row of §10.12. `test_connection_semantic_model_r8.py` (extended): a body with joins saves and reads back. The mutation of each is in §14 | SEM-18, task 4573 (the record count), and a GO audit of SEM-19a |
+| **SEM-19a** (task 4185) | 3 | The design of SEM-19, docs only: §10.12. It holds under option A of task 4184 (2026-11-30) | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-19a that says GO | SEM-18a |
 | **SEM-20** (task 4186) | 3 | A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. The same shape in two sources forms one term family, so "customer" in Zoho Books and "account" in an outside database name one type. The model proposes the map once per source, at write time, through the Router (D128, D235.4) | `gateway/connections/profiler_decide.py`, `crm_sync/terms.py` | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from the one list of `knowledge_graph.md` §3.1a, and a table that fits none stays unmapped | SEM-19 |
 | **SEM-21** (task 4187) | 3 | Certify, then keep. An admin certifies the map in the panel of SEM-16. A certified part and a part that a member corrected survive a new profile. A new profile proposes a diff only | `gateway/connections/semantic_model.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (extended): a certified part is the same after a new profile, and the diff holds only the new parts | SEM-16, SEM-20 |
 | **SEM-9b** (task 3781) | 3 | A member teaches the chat about a source. The lesson is the member's own at once. For the org it is a proposal that an admin accepts, on the one "Needs you". **HX-4 (§16.2):** the records of SEM-11 about what the model lacked arrive here as proposals. | `routes/crm/questions.py`, `gateway/connections/semantic_model.py`, `routes/shell/waiting.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `WAITING_ORGS` | `test_connection_teach_r8.py` (new): a lesson of member A does not reach member B until an admin accepts it | SEM-9, SEM-12 |
@@ -773,7 +776,7 @@ in the wrong section, and refuses a key that is not in the table.
 |---|---|---|---|---|
 | `code` | Entity | `entities` | `key`, `label`, `records` (an old draft only, task 4573), `first_date`, `last_date`, and `sample` of SEM-18 (§10.9) | "Metorite's notes" |
 | `code` | Field, dimension, options, value lookup, tax mark (evidence) | `fields` | `entity`, `key`, `label`, `type`, `fill`, `grain`, `options`, `lookup`, `tax`, and `distinct`, `len_min`, `len_max` and `patterns` of SEM-18 (§10.9) | "Metorite's notes" |
-| `code` | Join | `joins` | the keys of `_JOIN_KEYS` in `crm_sync/catalogue.py` | "Metorite's notes" |
+| `code` | Join | `joins` | the keys of `_JOIN_KEYS` in `crm_sync/catalogue.py`, and `target_field`, `verdict`, `matched` and `checked` of SEM-19 (§10.12) | "Metorite's notes" |
 | `ai` | Purpose of an entity, meaning and unit of a field, tax mark | `entities`, `fields` | `entity`, `key`, one closed word for each choice, and `text` that code built from those words | "Metorite's notes" |
 | `admin` | Measure | `measures` | the keys of `_MEASURE_KEYS` | the admin's header |
 | `admin` | Join, tax mark (a change) | `joins`, `tax_marks` | the keys of `_JOIN_KEYS`. For a tax mark: `entity`, `field`, `tax` | the admin's header |
@@ -2693,6 +2696,436 @@ flag, the figures, a fault, and the drop of the tool. `test_org_facts_r8.py`:
 one real approved model, the grant and the other org. The mutations are in the
 head of the first file.
 
+### 10.12 SEM-19 in detail: joins that the sample confirms (SEM-19a)
+
+The SEM-19 row of §10.2 was not ready, because it had no design. This section
+is that design, row SEM-19a. It adds no D-number and no migration. The SEM-19
+row of §10.2 and §14 point here. It follows the frame of §10.9.
+
+**The owner's rule (task 4184, answer `689af711`).** The owner chose option A
+on 2026-11-30. So these rules hold for a join:
+
+- The profiler reads the outside source only through a cloud HTTP MCP server,
+  with the shape reads of §4.2.
+- No count runs in SQL, and Metorite holds no database password.
+- The draft keeps a join as part of the model only when the sample proves it.
+- A join that the sample cannot prove stays a question for the admin. It is
+  never a part of the model.
+
+**The scope (hand this paragraph to the builder as it is).** SEM-19, HIGH,
+dark under `CONNECTION_MODEL_ORGS`. It adds no flag, no caller and no read.
+The profiler of §10.5 proposes joins from the names of the keys. It tests each
+proposal on the records that its shape reads already returned. Code writes the
+verdict into the `code` section of the draft.
+
+The slice changes `connections/profiler.py` and `crm_sync/catalogue.py`. It
+adds `tests/unit/test_connection_join_confirm.py`. It extends
+`tests/unit/test_semantic_shape_only.py` and
+`tests/unit/test_connection_semantic_model_r8.py`. It does not change
+`connections/semantic_model.py`, `connections/mcp_tools.py`,
+`connections/profiler_decide.py` or a migration.
+
+**What exists today (main `1c42641eed`).** The anchors below come from the
+code, not from an older spec text.
+
+- `catalogue.SECTION_PARTS` (l.1251) already lets the `code` section hold a
+  part `joins`. No code writes it yet.
+- A join item has the keys of `catalogue._JOIN_KEYS` (l.917): `kind`,
+  `module`, `field`, `target` and `label`. `_join_problem` (l.1032) checks
+  it, and `_PART_CHECKS` (l.1596) runs that check for `joins` in both
+  sections. The item names no field of the target.
+- `profiler._Entity.record` (l.463) reads each distinct record of an entity
+  once. `_Figures` (l.391) keeps the unkeyed SHA-256 of each value
+  (`_digest`, l.373), in memory for one run.
+- `profiler_decide.PART_TYPES` (l.106) asks the decide tier for a `parent`
+  field, "the lookup to the customer of a record". That answer names a field,
+  never the entity that it points to. It also comes after the code body is
+  built. So SEM-19 does not read it.
+- `mcp_tools.MAX_ROWS` (l.1049) cuts each list of a result to 50 records.
+
+#### 10.12.1 Where a proposed join comes from
+
+A proposal is a pair: a child field C of an entity E1, and a parent field P of
+another entity E2. The profiler proposes a pair from two name signals. Both
+signals read keys of the `code` section only, never a value.
+
+**The name form.** The name form of a key is its lower case, with each `_`
+removed. So `customer_id`, `customerId` and `CustomerID` have the one form
+`customerid`.
+
+**The key suffixes.** `JOIN_SUFFIXES` holds `id`, `key`, `code`, `ref` and
+`no`, in this order. It lives in `catalogue.py`.
+
+**The stems of an entity.** The profiler takes the entity key and drops one
+leading `list_`, `get_`, `all_` or `search_`. A stem is the name form of what
+is left, or that form with a final `s` or `es` removed. A final `ies` also
+gives a stem that ends in `y`. A stem of fewer than 3 letters is no stem.
+
+| Signal | The rule | An example |
+|---|---|---|
+| A. The name of the parent | The form of C is a stem of E2 and then a suffix. The form of P is that suffix, or the form of C | `invoices.customer_id` to `customers.id` |
+| B. The same key | C and P have the same form. The form ends in a suffix and is longer than the suffix | `shipments.order_no` to `orders.order_no` |
+
+**Which fields can be a side.** Each side must pass all of these:
+
+- The two entities are not the same. SEM-19 proposes no self-join.
+- The field has the type `string`, `integer`, `number` or `unknown`.
+- The key of the field holds no word of `_SECRET_WORDS` (l.1293), as
+  `profiler._names_secret` reads it. A secret field is never compared.
+- The name form ends in a word of `JOIN_SUFFIXES`. Each side of signals A
+  and B ends so.
+
+**One pair, one signal.** A pair that both signals give counts once, as a
+signal A pair. An example is `shipments.order_no` to `orders.order_no`,
+which both signals give. It is one signal A pair.
+
+**The sibling rule.** Two child fields can pair by signal A with the same
+parent entity, such as `invoices.customer_id` and `payments.customer_id`
+with `customers`. They have the same form, but the run proposes no signal B
+pair between them. They are siblings that point to one parent, not a child
+and its parent.
+
+**One direction for signal B.** Signal B proposes one direction of each
+pair, never both. In a 1:1 sample, both directions could read `confirmed`.
+The run keeps the direction whose child field names the parent entity.
+That pair is a pair of signal A, by the rule above. When neither or both
+fields name the other entity, the run keeps the direction whose parent is
+the first entity key by sort order. That pair gets `question`, never
+`confirmed`.
+
+A join on an email, a phone or a name is not proposed. That is a known
+limit.
+
+**The cap.** `JOIN_PAIRS_MAX` is 20 pairs for one run. The pairs of signal A
+come first, then the pairs of signal B. Each pair counts once against the
+cap. The run sorts each group by
+`module`, `field`, `target` and `target_field`. The run tests the first 20 pairs only.
+It writes nothing about the rest.
+
+#### 10.12.2 What the sample can prove, and what it cannot
+
+**The sample.** One read gives at most 50 records of one list. One entity can
+take records from several reads (§10.9 "One entity over several reads"). So
+each side holds a small sample, and usually at most 50 records. The sample is
+not random. It is the first page that a tool returns, often the newest
+records.
+
+**The counts of one pair.** The run computes four counts in memory:
+
+| Count | What it is |
+|---|---|
+| `k` | The count of the distinct key values of C, over the distinct records of E1 |
+| `m` | The count of those values of C that are also key values of P in the sample |
+| `p` | The count of the distinct key values of P, over the distinct records of E2 |
+| `n` | The count of the key values of P, one for each distinct record of E2 that holds one |
+
+A key value is a value after the normalisation of §10.12.3. A null, a
+boolean, a list, an object and a number with a fraction are no key value.
+
+**What a match says.** A value of C that is in the sample of P is a fact. The
+two columns hold that value. So `m` is direct evidence that the two fields
+share values.
+
+**What a miss says.** A value of C that is not in the sample of P says almost
+nothing. E2 can hold 2000 records, and the sample holds 50. So a miss can mean
+that the parent record is outside the sample. A sample cannot prove absence.
+So SEM-19 never refutes a pair because values miss.
+
+**Why a match on 50 rows is evidence and not proof.**
+
+1. The sample is small, and it is not random. A later page can hold a value
+   of C that no record of E2 holds.
+2. Small integers match by chance. Two tables with ids from 1 to 50 share
+   each id, and they need not link.
+3. The source can change after the run. A join that held on Monday can fail
+   on Friday.
+
+So `confirmed` means "the names agree, and the sample supports the join". It
+does not mean "each record links". The admin still approves the draft
+(D-SEM-4), and SEM-21 certifies it.
+
+**What the sample can refute.** A refute needs something that the run saw.
+It never rests on something that the run did not see. Two cases refute a
+pair.
+
+- **A repeat in the parent.** When `n` is more than `p`, the field P holds
+  one key value in two distinct records of E2. So P is not a key of E2 in the
+  sample, and it cannot be the parent side of a join. This is a fact of the
+  sample, not a guess.
+- **Two kinds of value.** Both fields have `patterns` (§10.9), and the two
+  sets of words share no word. Also `m` is 0. Then the two fields hold
+  different kinds of value, such as `code` and `number`.
+
+**The rules, in order.** The first rule that applies gives the verdict.
+`SAMPLE_FLOOR` (5) is the floor of §10.9, and `JOIN_SHARE` is 0.9.
+
+| Order | The case | Verdict | What the draft holds |
+|---|---|---|---|
+| 1 | `n` is more than `p` (a repeat in the parent) | `refuted` | Nothing |
+| 2 | Both fields hold 5 or more values, their top 3 pattern words share no word, and `m` is 0 | `refuted` | Nothing |
+| 3 | `k` is under 5, or `p` is under 5 | `question` | The item, with no `matched` and no `checked` |
+| 4 | `m` is 5 or more, and `m / k` is 0.9 or more. The pair came from signal A, so it is no kept direction of signal B (§10.12.1) | `confirmed` | The item, with `matched` and `checked` |
+| 5 | Each other case, `m` of 0 included | `question` | The item, with `matched` and `checked` |
+
+Rule 4 asks for signal A because of point 2 above. Two id columns of
+small integers match by chance, so only the parent's name can point to the
+parent. So each pair of signal B stays a `question`, with number keys or
+with other keys.
+
+A known limit of rule 4: signal A can still confirm small integers that
+match by chance. For example, child ids 1 to 10 and parent ids 1 to 50
+give `m / k` of 1.0. The name is then the only evidence, and the admin's
+approval is the last guard.
+
+Rule 5 holds the case of no match. The run cannot tell a false pair from a
+parent sample that missed the records. So the admin decides. This is the
+cost of honesty: some true joins stay questions.
+
+**Known limits.**
+
+- A record that two reads return in two forms counts twice (§10.9 "Known
+  limits of the build"). Then its key value repeats, and rule 1 refutes a
+  true join. Task 4573 repairs the record count, so SEM-19 builds after it.
+- Rule 2 reads at most 3 pattern words of each field. A rare word can be
+  missing.
+- Two child fields of one entity can point to the same parent. Each is its
+  own pair.
+
+#### 10.12.3 How a run compares key values and stores none
+
+**Where the compare runs.** `_Shape` runs the compare in memory, inside one
+profiler run. It reads only the records that `_Reads.one` passes to
+`_Shape.add`. The compare makes no call, no read, no SQL and no model
+request.
+
+**The normalisation.** One pure function, `profiler.key_value(value)`, gives
+the text of a key value, or None:
+
+| The value | The key value |
+|---|---|
+| A JSON integer (not a boolean) | Its decimal text, such as `42` |
+| A JSON number with no fraction, under 2^53 | The decimal text of the integer, so `42.0` gives `42` |
+| A text | The NFKC form, after `str.strip()`, and then `str.casefold()`. Zeros at the head stay, so `007` and `7` differ |
+| A text that is empty after the strip | None |
+| A boolean, a list, an object, a number with a fraction and a null | None |
+
+So the integer `42` and the text `"42"` match, and `INV-7` matches
+`inv-7 `. That is a choice of this design.
+
+**The keyed hash.** The run keeps a keyed hash of each key value, never the
+value:
+
+1. `_Shape.__init__` makes a run key with `secrets.token_bytes(32)`. Each run
+   makes a new key. The key is never written, logged or returned.
+2. `_Shape._entity` gives the run key to each new `_Entity` as an argument:
+   `_Entity(key, run_key)`.
+3. The type of a field is final only after all reads, because `_merge_type`
+   merges it. So `_Entity.record` hashes each field whose name form ends in
+   a word of `JOIN_SUFFIXES`. It skips a field that names a secret. It adds
+   `hmac.new(run_key, text, "sha256").digest()` to the set of that field.
+   The text is the UTF-8 of the key value.
+4. The field also counts its key values over the distinct records. That
+   count is `n` of the parent.
+5. `_Shape.body` filters the fields by their final type (§10.12.1), makes
+   the pairs and computes the joins from the sets. Then it empties each
+   set, and it sets the run key to None, before `_run` returns.
+
+So no key hash lives across the decide step or the write. The sets do not
+reuse `_Figures.values`, because those hashes have no key and use another
+normalisation.
+
+**Why a keyed hash with a run key.** An unkeyed SHA-256 of a short id is easy
+to reverse. A reader can hash each id from `CUST-0001` to `CUST-9999` and
+compare. The run key makes each hash useless outside the run. Two runs, or
+two orgs, give no hashes that match. §10.12 adds no unkeyed set.
+
+A known limit of SEM-18: `_Figures.values` and `_Entity.seen` already keep
+unkeyed SHA-256 hashes of values and records for the run. So a heap dump
+during a run can still hold hashes that a reader can reverse. SEM-19 does
+not change them.
+
+**What goes nowhere.** No key value, key hash, run key or count `m`, `n` or
+`p` goes to any of these:
+
+- the draft body, other than the share and the count below,
+- a log line (the slice adds no log event),
+- a field of `Profile`, other than the count `joins` below,
+- the decide state of §10.7 (`profiler_decide.state_of` does not change),
+- a prompt or any model request,
+- Redis, or any store other than the draft.
+
+**What the draft may hold.** A join item may hold its verdict, and the two
+sample figures below. It never holds a value, a hash or a list of matched
+records.
+
+| Key | Type | What it holds |
+|---|---|---|
+| `matched` | number from 0 to 1, rounded to 2 places | `m / k`: the share of the distinct key values of C that the sample of P holds. It is `round(x, 2)`, as in §10.9 |
+| `checked` | integer, 5 or more | `k`: the size of the sample of the share |
+
+`matched` and `checked` come together, or neither comes. They exist only
+when `k` and `p` are each 5 or more. With fewer values, the share describes
+one or two values, which the floor of §10.9 forbids.
+
+#### 10.12.4 The draft shape of a join
+
+**A `code` join item.** The run writes the part `code.joins` only when it has
+one item or more. So a body with no join stays as today.
+
+| Key | Holds |
+|---|---|
+| `kind` | `join` |
+| `module` | The key of E1, the entity of the child |
+| `field` | The key of C |
+| `target` | The key of E2, the entity of the parent |
+| `target_field` | The key of P. This key is new |
+| `verdict` | One word of `JOIN_VERDICTS`: `confirmed` or `question` |
+| `matched`, `checked` | The sample figures of §10.12.3, under their floor |
+
+An example:
+
+```json
+{"kind": "join", "module": "invoices", "field": "customer_id",
+ "target": "customers", "target_field": "id",
+ "verdict": "confirmed", "matched": 0.96, "checked": 25}
+```
+
+**Three verdicts, two in the draft.** The run computes `confirmed`,
+`refuted` or `question`. The draft holds `confirmed` and `question` only. The
+run drops a `refuted` pair, and `shape_only` refuses the word `refuted`. So
+the admin never sees noise that the sample already disproved. This is a
+choice of this design.
+
+**`shape_only`, the new rows.** A new check `_connection_join` takes the
+`joins` part of both sections of a connection body. It runs
+`_join_problem` on the item without the new keys. The CRM path
+(`semantic_problem`) keeps `_JOIN_KEYS` as it is.
+
+| Case | `shape_only` |
+|---|---|
+| A `code` join with a key outside the eight keys of the table above | Refuses with `code.joins:keys` |
+| A `code` join with no `target_field`, or no `verdict` | Refuses with `code.joins:keys` |
+| A `target_field` that fails the key rule | Refuses with `code.joins:key_value` |
+| A `verdict` outside `JOIN_VERDICTS`, `refuted` included | Refuses with `code.joins:verdict` |
+| `matched` without `checked`, or the reverse. A `matched` outside 0 to 1. A `checked` that is not an integer of 5 or more | Refuses with `code.joins:matched` |
+| A `confirmed` join with no `matched`, a `matched` under 0.9, or a `checked` under 5 | Refuses with `code.joins:verdict` |
+| `module` and `target` are the same. `module` or `target` is no key of `code.entities`. `field` is no field of `module`, or `target_field` is no field of `target`, in `code.fields` | Refuses with `code.joins:ref` |
+| Two `code` joins with the same `module`, `field`, `target` and `target_field` | Refuses with `code.joins:duplicate` |
+| An `admin` join with `target_field` | Passes, under the key rule. The other `admin` keys stay those of `_JOIN_KEYS` |
+
+The `ref` row needs the entity keys and the field keys of `code`. Today
+`_part_problem` (l.1752) passes no such context to the check of a part. So
+the slice computes that context once in `shape_only`, as `_samples` does, and
+passes it to the join check.
+
+`_key_values` (l.1635) adds `target_field` to the names of a `joins` item. So
+the key rule of `connection_key_problem` checks it too.
+
+**`JOIN_FIGURE_KEYS`.** `catalogue.py` exports `JOIN_FIGURE_KEYS`, the
+frozenset of `matched` and `checked`. `FIGURE_KEYS` stays the six keys of
+§10.9. Its readers (SEM-14, SEM-15a) read entities and fields only, and
+their tests pin the six keys. A reader that leaves out figures from a join
+reads `JOIN_FIGURE_KEYS`. This is a choice of this design.
+
+**The model reads only `confirmed`.** One pure function,
+`catalogue.model_joins(body)`, gives the joins of a model. It gives each
+`admin` join, then each `code` join whose verdict is `confirmed` and that no
+`admin` join with the same four keys replaces. It never gives a `question`.
+
+Each reader of the joins of a connection model reads this one function.
+Today no reader exists: SEM-15a gives no row for a join (§10.11), and SEM-14
+reads no join. The rule binds SEM-15b, SEM-20 and SEM-HX1. It is advisory
+for each of them until each writes its test.
+
+**How a `question` reaches the admin.** The question sits in the draft as an
+item, and the panel of SEM-16 shows it:
+
+1. A new draft gets the one "Needs you" item of §4.2 step 5, which SEM-16
+   owns. SEM-19 adds no waiting kind.
+2. The panel shows two lists: "Links the sample shows" (`confirmed`) and
+   "Questions" (`question`). Each row names the two entities and the two
+   fields. Its text comes from `checked` and `matched`, never from a value.
+3. "Yes, they link" calls `accept_part` on the `admin` section. It adds an
+   `admin` join with `kind`, `module`, `field`, `target` and `target_field`.
+   The `admin` item wins over the `code` item (§10.4).
+4. "No" calls `accept_part` on the `code` section with the item removed.
+5. A `question` that the admin leaves is part of the approved body, but
+   `model_joins` never gives it. So it is not a part of the model.
+
+This binds SEM-16. It is advisory until SEM-16 writes its Vitest case.
+
+**How SEM-21 certifies or keeps a join.** Today a new draft holds `admin: {}`,
+and the run never copies an `admin` item (§10.10 D7). So SEM-21 owns these
+rules, and SEM-19 only states the input:
+
+- A certified join, and an `admin` join from a "Yes", survive a new profile.
+  A later sample that refutes one shows as a diff. It is never dropped in
+  silence.
+- A "No" stays across profiles, so the run does not ask the same question
+  again.
+- Until SEM-21, a new draft asks each `question` again.
+
+**How SEM-20 reads it.** SEM-20 maps entities to the core and pack types of
+`knowledge_graph.md` §3.1a. A `confirmed` join is one input of that map,
+read through `model_joins`. SEM-19 proposes no type and no term family. A
+`question` never reaches the model request of SEM-20. SEM-HX1 can mark a
+`confirmed` join with the basis "observed".
+
+#### 10.12.5 The caps and the cost
+
+- **No new read.** The test reads the records of the shape reads of §4.2
+  only. The plan stays cut to 20 calls, 30 seconds and 64 KB a result. A
+  keyed read still takes only an entity key as its argument, never a value.
+- **No model call.** The decide step of §10.7 does not change, and its state
+  holds no join.
+- **The work.** At most 20 pairs, and one set intersection for each. Each set
+  holds at most the distinct records that the reads of one entity gave.
+- **`shape_hash`.** The joins stay out of `_Shape.reduced` (l.624). So new
+  joins alone never start a new draft. The limit of §10.9 holds: a run of
+  the same shape gives no new joins. SEM-21 must decide that refresh.
+- **The size.** At most 20 items of about 200 bytes. `_without_figures`
+  (l.836) also drops the `joins` part of `code`. So the drop order of §10.9
+  drops the joins with the figures. A confirmed join with no evidence would
+  fail `shape_only`, so the run drops the whole part.
+- **`Profile.joins`.** A new field: the count of the `code` join items of the
+  saved body. It is 0 for each outcome that saves no row, and after a drop.
+
+**The tier and the flag.** HIGH (third-party data) · AGENT-SAFE dark. The flag
+is `CONNECTION_MODEL_ORGS`, and the slice adds none. The one caller of the
+profiler is the job of SEM-13e-3, which `CONNECTION_MODEL_ORGS` and
+`JOB_QUEUE` keep dark.
+
+#### 10.12.6 The pinned fixture
+
+`test_a_join_that_the_sample_proves_is_confirmed` reads four entities. The
+12 records of `customers` hold the `id` values `CUST-01` to `CUST-12`.
+`invoices` holds 10 records, `payments` 8 and `regions` 6. The fields are
+`customers.id`, `invoices.customer_id`, `invoices.region_code`,
+`payments.customer_id`, `regions.code` and `regions.name`. The table holds
+each pair that the run makes.
+
+The 6 records of `regions` are distinct, because each has its own `name`:
+`North`, `Delta`, `Hills`, `South`, `East` and `West`. Their `code` values
+are `n1`, `n1`, `n2`, `s1`, `e1` and `w1`. The 10 records of `invoices` hold
+the `region_code` values `n1`, `n2`, `s1`, `e1` and `w1`, each twice.
+
+| Pair | Values | Expected |
+|---|---|---|
+| `invoices.customer_id` to `customers.id` | `CUST-01` to `CUST-10`, one in each invoice | `confirmed`, `matched` 1.0, `checked` 10 |
+| `payments.customer_id` to `customers.id` | 8 distinct values. 6 are among `CUST-01` to `CUST-12`, and 2 are `CUST-40` and `CUST-41` | `question`, `matched` 0.75, `checked` 8 |
+| `invoices.region_code` to `regions.code` | `regions.code` holds `n1` in two distinct records | Refuted by rule 1 (`n` 6, `p` 5), no item |
+| `invoices.customer_id` and `payments.customer_id` | The same form, but both pair by signal A with `customers` | No pair: the sibling rule |
+
+#### 10.12.7 Owner questions
+
+None. Each choice above has a stated default. The defaults are the floor 5,
+the share 0.9, the cap of 20 pairs, no self-join and the signal A rule. The
+run also drops a `refuted` pair. A
+choice that the owner wants changed is one constant in `catalogue.py`.
+
+**Done when:** the commands of §14 for SEM-19 pass, and each fence of §14
+names its mutation.
+
 ---
 
 ## 11. The WS-CSY planner's ten rules, mapped
@@ -2873,6 +3306,14 @@ uv run pytest tests/unit/test_profiler_eval_scripted.py tests/unit/test_connecti
 # SEM-18 (hermetic first, then the R8 suite on the database). No network and no model
 uv run pytest tests/unit/test_connection_value_profile.py tests/unit/test_connection_profiler.py \
   tests/unit/test_semantic_shape_only.py tests/unit/test_decide_seam.py \
+  tests/unit/test_profiler_eval_scripted.py -q
+uv run python -m evals.semantic.profiler --check
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_connection_semantic_model_r8.py -q
+# SEM-19 (hermetic first, then the R8 suite on the database). No network and no model
+uv run pytest tests/unit/test_connection_join_confirm.py tests/unit/test_connection_value_profile.py \
+  tests/unit/test_connection_profiler.py tests/unit/test_semantic_shape_only.py \
+  tests/unit/test_server_brief.py tests/unit/test_decide_seam.py \
   tests/unit/test_profiler_eval_scripted.py -q
 uv run python -m evals.semantic.profiler --check
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
@@ -3231,6 +3672,118 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
   `test_profiler_eval_scripted.py` and `test_connection_semantic_model_r8.py`
   stay green. They hold the shape, the decide step, the eval and the writer
   that SEM-18 reuses.
+
+**The SEM-19 fences (R7).** Each rule of §10.12 names its test, and each test
+names the mutation that must turn it red. Each test fakes the lister, the
+caller and `acb_llm.decide`, so no test makes a network call or a model call.
+The SEM-13c eval stays green, and the slice does not edit `evals/`.
+
+- `test_connection_join_confirm.py` (new, hermetic, the fake seams of
+  `test_connection_profiler.py`):
+  - The proof: `test_a_join_that_the_sample_proves_is_confirmed`. It reads
+    the fixture of §10.12.6 and pins each row. **Mutation:** set
+    `JOIN_SHARE` above 1, or drop the write of `code.joins`, and the case
+    fails.
+  - Two kinds: `test_two_unrelated_columns_are_refuted_and_dropped`. A child
+    of `code` values and a parent of `number` values give no item.
+    **Mutation:** drop rule 2, and the pair stays as a `question`, so the
+    case fails.
+  - A repeat: `test_a_parent_key_that_repeats_refutes_the_join`. **Mutation:**
+    drop rule 1, and the pair reads `confirmed`, so the case fails.
+  - No absence: `test_no_match_is_a_question_never_refuted`. Ten child values
+    of the same word, and none in the parent sample, give a `question` with
+    `matched` 0.0 and `checked` 10. **Mutation:** refute a pair with `m` of
+    0, and the case fails.
+  - The siblings: `test_sibling_child_fields_make_no_signal_b_pair`. The
+    fixture of §10.12.6 gives no pair between `invoices.customer_id` and
+    `payments.customer_id`. **Mutation:** drop the sibling rule, and one
+    more item appears, so the case fails.
+  - One direction: `test_signal_b_keeps_one_direction_as_a_question`. A 1:1
+    sample of two fields of the same form, neither named after the other
+    entity, gives one item, `question`, whose parent is the first entity
+    key. **Mutation:** keep both directions, or let the kept direction read
+    `confirmed`, and the case fails.
+  - Two signals: `test_a_pair_of_both_signals_counts_once_as_signal_a`.
+    `shipments.order_no` to `orders.order_no` uses one place of the cap.
+    **Mutation:** count it as two pairs, and the cap case keeps 19 other
+    pairs in place of 20, so the case fails.
+  - The share: `test_a_low_share_is_a_question`. 6 of 10 values match.
+    **Mutation:** set `JOIN_SHARE` to 0.5, and the case fails.
+  - The floor: `test_under_the_floor_is_a_question_with_no_figure`. 4 child
+    values give a `question` with no `matched` and no `checked`. A second
+    row has 10 child values and a parent with `p` of 4, and it gives the
+    same. **Mutation:** set the floor to 4, or write the figures under it,
+    and the case fails. Drop the `p` check of rule 3, and the second row
+    fails.
+  - The signal A rule: `test_number_keys_need_the_name_of_the_parent`. Ids 1
+    to 10 on both sides give `question` by signal B and `confirmed` by
+    signal A. **Mutation:** drop the signal B exclusion of rule 4, and the
+    row of signal B fails.
+  - The signals: `test_each_name_signal_gives_its_pairs`. One row for each
+    stem rule, each suffix and signal B in its one kept direction. A self-join and
+    a `boolean` field give no pair. **Mutation:** drop the `ies` stem, or
+    allow E1 to equal E2, and its row fails.
+  - The normalisation: `test_values_compare_after_normalisation`. `42`
+    matches `"42"` and `42.0`, `INV-7` matches `inv-7 `, a full-width text
+    matches its NFKC form, and `007` does not match `7`. **Mutation:** drop
+    the casefold, the strip, the NFKC step or the integer rule, and its row
+    fails.
+  - A secret: `test_a_secret_field_is_never_compared`. A field
+    `api_token_id` gets no pair and no set. **Mutation:** drop the check of
+    `_SECRET_WORDS` on a side, and the case fails.
+  - The cap: `test_the_pair_cap_holds_in_a_fixed_order`. 25 pairs give 20
+    tested pairs, signal A first. **Mutation:** drop the cap, or sort in
+    another order, and the case fails.
+  - No value: `test_no_key_value_reaches_the_body_the_profile_or_a_log`. The
+    test plants a distinct key value in each record. It searches the JSON of
+    the body, the `Profile`, each captured log line, each decide state and
+    each key of the fake Redis for each planted value and its SHA-256.
+    **Mutation:** add a matched value to the item, or log one, and the case
+    fails.
+  - The run key: `test_the_run_key_is_new_each_run_and_forgotten`. Two runs
+    give different hashes for one value. After `_Shape.body`, each key set
+    is empty and the run key is None. No set holds the unkeyed SHA-256 of a
+    planted value. **Mutation:** use a module constant as the key, reuse
+    `_Figures.values`, or keep the sets after the body, and the case fails.
+  - No new read: `test_a_join_makes_no_new_read`. The fake caller counts the
+    same calls with and without the joins. Each argument of each call is an
+    entity key. **Mutation:** add a keyed read by a child value, and the
+    case fails.
+  - The hash: `test_joins_stay_out_of_the_hash_and_the_decide_state`. Two
+    runs with the same shape and other values give the same `shape_hash`.
+    No decide state holds a join key. **Mutation:** put the joins into
+    `_Shape.reduced`, or into `state_of`, and the case fails.
+  - The model: `test_model_joins_gives_no_question`. A body with a
+    `confirmed`, a `question` and an `admin` join of the same four keys as
+    the `confirmed` one gives the `admin` join only. **Mutation:** return
+    each `code` join, or let `code` win over `admin`, and the case fails.
+  - The size: `test_a_drop_of_the_figures_drops_the_joins`. `_without_figures`
+    removes `code.joins`, and `Profile.joins` is 0. **Mutation:** keep the
+    joins in `_without_figures`, and `code.joins` stays, so the case fails.
+  - One copy: `test_the_gateway_defines_the_join_words_once`. A source scan
+    finds `JOIN_SUFFIXES`, `JOIN_VERDICTS`, `JOIN_FIGURE_KEYS`,
+    `JOIN_PAIRS_MAX`, `JOIN_SHARE` and `model_joins` defined in
+    `crm_sync/catalogue.py` only. **Mutation:** copy one into `profiler.py`,
+    and the case fails.
+- `test_semantic_shape_only.py` (extended). One case for each row of the
+  `shape_only` table of §10.12.4: `test_row_14_a_code_join_has_eight_keys`,
+  `test_row_14_a_code_join_needs_target_field_and_verdict`,
+  `test_row_14_target_field_passes_the_key_rule`,
+  `test_row_14_refuted_is_refused`,
+  `test_row_14_matched_and_checked_come_as_a_pair`,
+  `test_row_14_confirmed_needs_its_evidence`,
+  `test_row_14_a_join_names_entities_and_fields_of_code`,
+  `test_row_14_two_code_joins_are_not_the_same` and
+  `test_row_14_an_admin_join_may_hold_target_field`. **Mutation:** drop the
+  check of one row, and its case fails.
+- `test_connection_semantic_model_r8.py` (extended, R8). One case: a body
+  with a `confirmed` and a `question` join goes to `save_draft`. After
+  `approve`, `read_approved` gives it back the same. **Mutation:** drop `joins` from
+  the `code` parts of `SECTION_PARTS`, and the writer refuses the body, so
+  the case fails.
+- `test_connection_value_profile.py`, `test_connection_profiler.py`,
+  `test_server_brief.py` and `test_decide_seam.py` stay green. They hold the
+  figures, the shape, the six keys of `FIGURE_KEYS` and the decide step.
 
 **The SEM-9 fences (R7).** Each rule of §10.6 names its test, and each test
 names the mutation that must turn it red.
