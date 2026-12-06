@@ -36,6 +36,12 @@
 > plain names keeps a long value in clear. It keeps it only when the value is
 > made of `A-Z a-z 0-9 . _ : -` only, holds one of `. _ : -`, and is not
 > key-like. §3.4 names the gaps.
+> 🔨 **INT-SEC-1 release 1 is BUILT** (2026-12-05, task 4722), dark behind
+> `MCP_URL_SEALED_ORGS` (default empty). For a listed org, each writer of an
+> MCP server URL also seals the full URL in the encrypted blob of the row.
+> `provider_meta.url` still holds the full URL. Each reader that sends to the
+> server prefers the sealed URL, with the flag on or off. No migration.
+> Releases 2 and 3 are not built. Fence: `test_mcp_url_sealed_r8.py`.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
 > `STUDIO_CONNECTION_GATE_ORGS`. The sheet of a connection lists the apps,
 > workflows and skills that use it, and the disconnect dialog names them (§3.7 rule 2).
@@ -453,6 +459,22 @@ integration resolvers. IN-5 removes the old writes.
     root handlers. A logger that does not send to the root gets no filter. A
     handler added after the install and the last-resort handler get no filter.
     In free text, a quote inside a URL ends the URL for the mask.
+  - **The sealed URL** (INT-SEC-1 release 1, task 4722, the owner's design
+    A-prime). For an org on `MCP_URL_SEALED_ORGS`, each writer of the URL also
+    seals the full URL in `credentials_encrypted`, beside the headers or the
+    OAuth tokens. The writers are the register, the move of an old row, the
+    OAuth consent, a register again of an OAuth row, and the token refresh,
+    which carries the URL over. Release 1 still writes `provider_meta.url`, so
+    the two stay equal. With the flag off, a save writes the blob of before,
+    so a sealed URL never goes stale.
+  - Each reader that sends to the server prefers the sealed URL, and falls
+    back to `provider_meta.url`. They are the run, the console Test, the
+    OAuth start and its consent check, a save of the mask, the Test result
+    and the sign-in mark. A person still sees only the mask.
+  - Release 2 (the meta keeps only the mask, and a backfill) and release 3
+    (a guard migration, and the drop of `mcp_servers`) are not built. The
+    OAuth `resource` and the pending flow in Redis still hold the URL in
+    clear.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.
@@ -506,6 +528,11 @@ after a Test that passed. A local connector row keeps its own state. Fences: `te
 > `origin/main` `713dc84ac`, and against the six providers of §3.6.2 on
 > 2026-10-12 at 09:43 UTC. **Needs:** IN-4 merged, because the flow writes the
 > registry row of the server.
+
+> **The Studio return (I8f, task 3219).** A consent that starts from a Studio
+> add returns to the Studio build. The console keeps the return in
+> `sessionStorage` and checks it with `safeStudioReturn`. This section's
+> gateway return and BFF route do not change. `ai_studio_rows/I8f.md` owns it.
 
 #### 3.6.1 What it is
 

@@ -13,6 +13,7 @@ from gateway.routes.email.transport import (
     folders,
     forward,
     import_estimate,
+    import_history,
     inline_images,
     messages,
     metorite_files,
@@ -27,6 +28,8 @@ from gateway.routes.email.transport import (
 _ = metorite_files
 # WS-17 HIST-1: the same, for the estimate route.
 _ = import_estimate
+# WS-17 HIST-2: the same, for the extend and stop routes.
+_ = import_history
 
 for _mod in (accounts, attachments, contacts, folders, forward, inline_images,
              messages, oauth, search, send, storage, sync):

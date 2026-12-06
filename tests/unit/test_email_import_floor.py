@@ -1298,6 +1298,8 @@ def test_only_the_scheduler_and_the_estimate_ask_window_policy() -> None:
     assert callers == [
         "apps/services/email_ingestion/email_ingestion/scheduler.py",
         "apps/services/gateway/gateway/routes/email/transport/import_estimate.py",
+        # WS-17 HIST-2: the bound of an extend (§14.4.5b).
+        "apps/services/gateway/gateway/routes/email/transport/import_history.py",
     ]
 
 

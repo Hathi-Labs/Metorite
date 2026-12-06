@@ -248,6 +248,21 @@ async def test_the_server_runs_in_process_with_the_socket_setting_set(
     assert result.exit_code == 0
 
 
+async def test_the_compute_reply_of_the_socket_holds_no_secret(
+    served: BrokerServer, docker: ComputeDocker, env: dict[str, Any],
+) -> None:
+    """Task 5376. The broker unit serves the compute verb through
+    ``run_compute_bound``, so its reply stdout gets the model scrub too."""
+    env["settings"].sandbox_broker_socket = served.path
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+    docker.python_result = sb.CollectResult(0, f"total 42 {token}\n".encode(), b"", False, False)
+    result = await client.run_compute(
+        served.path, org=ORG, member="", thread="t-x", files={"main.py": MAIN}, timeout_s=5,
+    )
+    assert token not in result.stdout
+    assert result.stdout == "total 42 (secret)\n"
+
+
 # ── 4. a peer uid off the list is refused ────────────────────────────────────
 
 

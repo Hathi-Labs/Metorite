@@ -2717,6 +2717,14 @@ A clear also needs a change to the CHECK of `cleared_reason` and a second writer
 
 Fence: `tests/unit/test_question_bell_audience_r8.py`.
 
+**"Send to me" on the "Everyone" tab (task 5284, owner answers `9be4c03b` and `d645ffb5`). BUILT 2026-12-05, not merged, dark.** On the "Everyone" tab, an open question with no person in `for` says "No one named" and shows a "Send to me" button. The reader presses it. The server writes one activity of the type `addressed`, with `for` set to the session member, and the question row does not change. After that, the row says "To you", and the question is in the For me of the reader with `why` `asked_you`.
+
+`POST /projects/agent-runs/{run}/questions/{question}/take` takes no body. It reuses `ask_for_of`, so only a person of the circle, or an owner, admin or manager, can take a question. It refuses a question that is not open, a typed request, and a question that names a person or that a person took already. It does not move the run, and it sends no bell.
+
+`filters.addressee_sql` is the one text of "the person a question is for": the newest `addressed` row wins over `for`. Migration 640 adds `addressed` to the CHECK of `pm_agent_run_activities.type`. The route is dark behind `AGENT_QUESTIONS_ORGS`.
+
+Fence: `tests/unit/test_question_send_to_me_r8.py` and `tests/unit/test_question_send_to_me.py`.
+
 **Amendment of point 2 by D249 (owner, 2026-12-01, task 4821, answer `3ee46df4`). SW-121 (task 4825) BUILT it, dark, 2026-12-04.** `agent_coordination.md` §5.13.8 holds the whole rule. This part records what SW-121 built.
 
 - **The rule.** With `AGENT_ANSWER_ADDRESSEE_ORGS` on, only the addressee answers a question whose `content.for` names a person. A stand-in of the addressee joins in SW-121a. Each other person gets 403 `answer_addressee_only`: the run's member, the creator, an assignee and an owner, admin or manager. The run stays `awaiting`. The message names the addressee only. A person who cannot open the task still gets 404. The rule sits on the shared write of an activity, so the start of a member on an open run and Resume take it too.

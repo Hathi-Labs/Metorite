@@ -164,6 +164,49 @@ def _checked_link(link: tuple[Any, ...] | None) -> tuple[str, str, int | None] |
         return None
 
 
+async def _event_match(db: Any, row: Any, org: str) -> tuple[Any, dict[str, Any], Any] | None:
+    """``(row, version, facts of the pause)`` of one candidate whose author may
+    hear the event, read in the session *db* of the door, or None.
+
+    A workflow with no version starts nothing. A task node writes
+    ``pm_tasks`` with no member check, and an event names no member to check,
+    so the door refuses it. WS-STU I10b: the facts of the pause come from the
+    same session (``publish.pause_facts``)."""
+    from gateway.routes.workflows import publish  # late: publish imports service
+
+    serialized = await load_version_serialized(
+        db, str(row.workflow_id), int(row.latest_version)
+    )
+    if serialized is None:
+        return None
+    if _member_blind_write_nodes(serialized):
+        _log.warning(
+            "workflows.event_run_refused_task_node",
+            workflow_id=str(row.workflow_id),
+        )
+        return None
+    facts = await publish.pause_facts(db, org, str(row.workflow_id), int(row.latest_version))
+    return row, serialized, facts
+
+
+async def _event_paused(org: str, workflow_id: str, facts: Any) -> bool:
+    """True when the workflow is paused, or its check could not run (WS-STU
+    I10b, decision 7). A paused workflow starts nothing and writes no row. A
+    fault skips it and logs the class only. It never raises."""
+    from gateway.routes.workflows import publish  # late: publish imports service
+
+    try:
+        paused = await publish.trigger_pause(org, facts)
+    except publish.PauseUnchecked as exc:
+        _log.warning("workflows.event_pause_check_failed", workflow_id=workflow_id,
+                     error=str(exc))
+        return True
+    if paused is None:
+        return False
+    _log.info("workflows.trigger_paused", workflow_id=workflow_id)
+    return True
+
+
 async def dispatch_event(
     source: str, event_type: str, payload: dict[str, Any]
 ) -> list[dict[str, str]]:
@@ -200,7 +243,7 @@ async def dispatch_event(
         )
         return started
     try:
-        matches: list[tuple[Any, dict[str, Any]]] = []
+        matches: list[tuple[Any, dict[str, Any], Any]] = []
         # One short session reads the candidate rows and closes. It never
         # holds a second connection (STU-E3 pool fix).
         async with _tenant_session(org) as db:
@@ -241,23 +284,13 @@ async def dispatch_event(
                 for row in candidates:
                     if not await _author_may_hear(db, row, source, payload, org, studio_held):
                         continue
-                    serialized = await load_version_serialized(
-                        db, str(row.workflow_id), int(row.latest_version)
-                    )
-                    if serialized is None:
-                        continue
-                    if _member_blind_write_nodes(serialized):
-                        # A task node writes `pm_tasks` with no member check.
-                        # An event names no member to check, so the door
-                        # refuses.
-                        _log.warning(
-                            "workflows.event_run_refused_task_node",
-                            workflow_id=str(row.workflow_id),
-                        )
-                        continue
-                    matches.append((row, serialized))
+                    match = await _event_match(db, row, org)
+                    if match is not None:
+                        matches.append(match)
         # The session is closed before `start_run`: the run opens its own.
-        for row, serialized in matches:
+        for row, serialized, facts in matches:
+            if await _event_paused(org, str(row.workflow_id), facts):
+                continue
             try:
                 run_id = await start_run(
                     workflow_id=str(row.workflow_id),

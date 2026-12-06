@@ -55,6 +55,10 @@ _RATE: dict[str, deque[float]] = {}
 #: because a cut key could make two deliveries equal.
 MAX_DELIVERY_KEY_CHARS = 200
 
+#: WS-STU I10b. The 503 of the hook door when the check of the pause could not
+#: run. It names no provider, because the caller is outside the org.
+HOOK_PAUSE_UNCHECKED = "This workflow could not be checked, so it started nothing. Try again later."
+
 
 def _rate_limited(token: str) -> bool:
     now = time.monotonic()
@@ -93,11 +97,14 @@ def delivery_key(request: Request) -> str | None:
     return None
 
 
-async def _read_hook(org: str, hook_token: str) -> tuple[Any, Any, Any] | None:
-    """The workflow, its webhook trigger and its version, in ONE org.
+async def _read_hook(org: str, hook_token: str) -> tuple[Any, Any, Any, Any] | None:
+    """The workflow, its webhook trigger, its version and the facts of the
+    pause (WS-STU I10b, ``publish.pause_facts``), in ONE org.
 
     Returns ``None`` when the token names no workflow of *org*.
     """
+    from gateway.routes.workflows import publish  # late: publish imports service
+
     async with _tenant_session(org) as db:
         row = (
             await db.execute(
@@ -121,13 +128,37 @@ async def _read_hook(org: str, hook_token: str) -> tuple[Any, Any, Any] | None:
             )
         ).fetchone()
         serialized = None
+        facts = None
         if trigger is not None and row.status == "published" and row.latest_version:
             serialized = await load_version_serialized(
                 db,
                 str(row.id),
                 int(row.latest_version),
             )
-    return row, trigger, serialized
+            if serialized is not None:
+                facts = await publish.pause_facts(
+                    db, str(row.organization_id), str(row.id), int(row.latest_version)
+                )
+    return row, trigger, serialized, facts
+
+
+async def _refuse_paused(org: str, workflow_id: str, facts: Any) -> None:
+    """409 when the trigger of the workflow is paused (WS-STU I10b), and 503
+    when the check could not run. A paused workflow writes no run row and does
+    not use up the delivery key. The caller is outside the org, so neither
+    answer names a provider."""
+    from gateway.routes.workflows import publish  # late: publish imports service
+
+    try:
+        paused = await publish.trigger_pause(org, facts)
+    except publish.PauseUnchecked as exc:
+        _log.warning("workflows.hook_pause_check_failed", workflow_id=workflow_id,
+                     error=str(exc))
+        raise HTTPException(status_code=503, detail=HOOK_PAUSE_UNCHECKED,
+                            headers={"Retry-After": "30"}) from exc
+    if paused is not None:
+        _log.info("workflows.trigger_paused", workflow_id=workflow_id)
+        raise HTTPException(status_code=409, detail=publish.HOOK_PAUSED_TEXT)
 
 
 @router.post("/hooks/{hook_token}", status_code=202)
@@ -148,7 +179,7 @@ async def workflow_hook(hook_token: str, request: Request) -> dict[str, Any]:
             break
     if found is None:
         raise HTTPException(status_code=404, detail="Unknown hook")
-    row, trigger, serialized = found
+    row, trigger, serialized, facts = found
     # The org of the ROW, never the ambient tenant and never input.
     row_org = str(row.organization_id)
     if trigger is None or row.status != "published" or not row.latest_version:
@@ -177,6 +208,9 @@ async def workflow_hook(hook_token: str, request: Request) -> dict[str, Any]:
             detail=f"This workflow can change Projects tasks, so a webhook cannot "
             f"start it yet. {_MEMBER_BLIND_REASON}",
         )
+    # WS-STU I10b: after the signature and the member-blind check, so a
+    # caller without the secret learns nothing.
+    await _refuse_paused(row_org, str(row.id), facts)
     variables = parse_jsonb(row.variables, {})
 
     try:

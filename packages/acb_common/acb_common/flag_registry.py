@@ -975,6 +975,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     crm_forms_orgs: str = ""
 
+    # `CRM_HEALTH_ORGS` (DIG-6, task 5257, email_app_master_plan.md §24.2a)
+    # lists the organization ids whose CRM store the hourly health check
+    # reads, with a comma between ids, or `*`. Empty: off, the default. Off,
+    # the job reads no CRM row. The job is the one DIG-2 job of
+    # `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.crm_health_orgs`. A SIGHUP reload applies a change.
+    # Each CRM class is `log` until a canary reads it zero, so it files no
+    # task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_health_r8.py, tests/unit/test_data_health_coverage.py.
+    crm_health_orgs: str = ""
+
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
     # long read of up to 180 s (`crm_platform.md` §18.11, CRM-Q25e), in the
@@ -1492,6 +1503,18 @@ class FlagRegistry(BaseSettings):
     # reload applies a change. A flip is gate `enforcement-flip`. Fence:
     # tests/unit/test_mcp_last_test.py.
     mcp_test_state_orgs: str = ""
+
+    # `MCP_URL_SEALED_ORGS` (INT-SEC-1 release 1, task 4722,
+    # integrations_console.md §3.4) lists the organization ids where each
+    # writer of an MCP server URL also seals the full URL in the encrypted
+    # blob of the row. Comma list, `*` for all, empty (default) for none.
+    # Release 1 still writes the URL to `provider_meta.url` too. Off, each
+    # write is the write of before. Each reader prefers a sealed URL with the
+    # flag on or off. The one reader is
+    # `gateway.connections.mcp.mcp_url_sealed_allowed`. A SIGHUP reload
+    # applies a change. A flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_mcp_url_sealed_r8.py.
+    mcp_url_sealed_orgs: str = ""
 
     # MM-1: MEMBER_ACTIONS_ORGS lists the org ids where the act record
     # (`member_action`) takes rows. `*` opens every org. Empty opens none, and

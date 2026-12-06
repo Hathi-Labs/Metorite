@@ -3761,6 +3761,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
                              author: Author, expected_hash: str | None = None,
                              message: str = "",
                              studio_held: bool | None = None,
+                             files_expected_hash: str | None = None,
                              ) -> tuple[Package, DraftRevision] | None:
     """Set the draft to the manifest and the files of revision *seq*, as a NEW
     revision.
@@ -3796,7 +3797,11 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     Answers None for a missing package or a missing revision. Raises
     :class:`PackageStoreError` (:data:`REVERT_SAME`) when the draft holds that
     manifest and those files now, and :class:`DraftChanged` for a stale
-    *expected_hash*. Each refusal writes nothing. The route
+    *expected_hash*. With *files_expected_hash*, ``draft_files_sha256`` must
+    equal it under the same row lock, or :class:`DraftChanged` raises, as for
+    :func:`publish_version` (task 5361). So a save of the files only is seen.
+    A draft with no files has the hash :data:`EMPTY_FILES_SHA` here
+    (:func:`_draft_snap`), never None. Each refusal writes nothing. The route
     ``POST /studio/packages/{id}/revisions/{seq}/revert`` calls this function.
     """
     m = _member(member)
@@ -3819,6 +3824,8 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     if current.manifest.get("id") != old.manifest.get("id"):  # pragma: no cover - the id is fixed
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     now_files = await _draft_files_now(db, m, pid)
+    if files_expected_hash is not None and files_expected_hash != now_files.sha:
+        raise DraftChanged(DRAFT_CHANGED_TEXT)
     back = (now_files if old.files_sha256 is None
             else _draft_snap(old.files, old.files_sha256))
     if (manifest_hash(old.manifest) == manifest_hash(current.manifest)

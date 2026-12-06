@@ -1250,9 +1250,11 @@ MODEL_SECTIONS: tuple[str, ...] = (SECTION_CODE, SECTION_AI, SECTION_ADMIN)
 #: The body keys (parts) that each section may hold (§10.4).
 SECTION_PARTS: Mapping[str, frozenset[str]] = {
     SECTION_CODE: frozenset({"entities", "fields", "joins"}),
-    SECTION_AI: frozenset({"entities", "fields"}),
+    # SEM-20b (§10.13.4): the part ``types`` holds the map of each entity
+    # to a type of the closed list, in the ``ai`` and the ``admin`` section.
+    SECTION_AI: frozenset({"entities", "fields", "types"}),
     SECTION_ADMIN: frozenset({"measures", "joins", "tax_marks", "synonyms", "samples",
-                              "queries", "instructions"}),
+                              "queries", "instructions", "types"}),
 }
 #: The most items in one part, and the most options of one field.
 PART_ITEMS_MAX = 1000
@@ -1277,6 +1279,36 @@ LENGTH_WORDS = frozenset({"email", "web_link", "word", "text"})
 SAMPLE_FLOOR = 5
 #: The most words of ``patterns`` on one field.
 PATTERNS_MAX = 3
+
+# ── The joins that the sample confirms (SEM-19, §10.12) ─────────────────────
+#
+# The profiler proposes a ``code`` join from the names of the keys, and tests
+# it on the records of its shape reads. Each word below lives here only, and
+# ``profiler.py`` reads it (fence: ``test_connection_join_confirm.py``).
+
+#: The suffixes of a key that can be one side of a join, in this order
+#: (§10.12.1). The name form of the key ends in one of them.
+JOIN_SUFFIXES: tuple[str, ...] = ("id", "key", "code", "ref", "no")
+#: The verdicts that a ``code`` join may hold. The run also computes
+#: ``refuted``, and it drops that pair, so the draft never holds the word.
+JOIN_VERDICTS: tuple[str, ...] = ("confirmed", "question")
+#: The most pairs that one run tests. The rest get no item.
+JOIN_PAIRS_MAX = 20
+#: The share of the key values of the child that the sample of the parent
+#: holds, at or over which a pair of signal A reads ``confirmed``.
+JOIN_SHARE = 0.9
+#: The two sample figures of a ``code`` join. ``FIGURE_KEYS`` stays the six
+#: keys of §10.9, and a reader that leaves out the figures of a join reads
+#: this list.
+JOIN_FIGURE_KEYS = frozenset({"matched", "checked"})
+#: The keys of a ``code`` join: no ``label``, and ``target_field`` and
+#: ``verdict`` are required.
+_CODE_JOIN_KEYS = frozenset({"kind", "module", "field", "target", "target_field",
+                             "verdict"}) | JOIN_FIGURE_KEYS
+#: The keys of a join that ``_join_problem`` (SEM-7) does not know.
+_JOIN_NEW_KEYS = _CODE_JOIN_KEYS - _JOIN_KEYS
+#: An ``admin`` join keeps the keys of SEM-7, and may name ``target_field``.
+_ADMIN_JOIN_KEYS = _JOIN_KEYS | {"target_field"}
 
 #: ``records`` stays accepted for an old draft only. The profiler no longer
 #: writes it (task 4573, §10.9). A later slice removes it after SEM-16.
@@ -1593,10 +1625,226 @@ def _synonym(targets: frozenset[str]) -> Any:
     return run
 
 
-#: The check of a part that only one section may hold, or that has one rule
-#: in each section. The section check comes first in :func:`shape_only`.
+def _connection_join(section: str) -> Any:
+    """The check of a join of a connection body, in *section* (SEM-19,
+    §10.12.4). It runs ``_join_problem`` on the item without the new keys,
+    so the CRM path (``semantic_problem``) keeps :data:`_JOIN_KEYS`.
+
+    A ``code`` join holds the eight keys of :data:`_CODE_JOIN_KEYS`, with
+    ``target_field`` and ``verdict``. ``matched`` and ``checked`` come
+    together, and a ``confirmed`` join holds them over its floor. An
+    ``admin`` join keeps the keys of SEM-7, and may name ``target_field``.
+    The key rule of ``target_field`` and the ``ref`` check run later, in
+    :func:`_part_problem`."""
+    code = section == SECTION_CODE
+
+    def run(item: Mapping[str, Any]) -> str | None:
+        if "kind" in item and item["kind"] != KIND_JOIN:
+            return "kind"
+        if not set(item) <= (_CODE_JOIN_KEYS if code else _ADMIN_JOIN_KEYS):
+            return "keys"
+        if code and not {"target_field", "verdict"} <= set(item):
+            return "keys"
+        found = _join_problem({k: v for k, v in item.items() if k not in _JOIN_NEW_KEYS})
+        if found is not None or not code:
+            return found
+        if item["verdict"] not in JOIN_VERDICTS:
+            return "verdict"
+        figures = JOIN_FIGURE_KEYS & set(item)
+        if figures and figures != JOIN_FIGURE_KEYS:
+            return "matched"
+        if figures and not (_share_value(item["matched"]) and _count(item["checked"])
+                            and item["checked"] >= SAMPLE_FLOOR):
+            return "matched"
+        if item["verdict"] == "confirmed" and (
+                not figures or item["matched"] < JOIN_SHARE or item["checked"] < SAMPLE_FLOOR):
+            return "verdict"
+        return None
+    return run
+
+
+def _code_refs(body: Mapping[str, Any]) -> tuple[frozenset[str], frozenset[tuple[str, str]]]:
+    """The entity keys and the (entity, field) keys of the ``code`` section
+    of *body*. A key that is not a text is no key here."""
+    parts = body.get(SECTION_CODE)
+    if not isinstance(parts, Mapping):
+        return frozenset(), frozenset()
+    entities = parts.get("entities")
+    fields = parts.get("fields")
+    keys = frozenset(e["key"] for e in entities if isinstance(e, Mapping)
+                     and isinstance(e.get("key"), str)) if isinstance(entities, list) else frozenset()
+    pairs = frozenset((f["entity"], f["key"]) for f in fields if isinstance(f, Mapping)
+                      and isinstance(f.get("entity"), str) and isinstance(f.get("key"), str)
+                      ) if isinstance(fields, list) else frozenset()
+    return keys, pairs
+
+
+def _join_ref_problem(item: Mapping[str, Any],
+                      refs: tuple[frozenset[str], frozenset[tuple[str, str]]]) -> str | None:
+    """``ref`` when a ``code`` join names no two entities of ``code``, or a
+    field that ``code.fields`` does not hold (§10.12.4). No self-join."""
+    entities, fields = refs
+    module, target = item.get("module"), item.get("target")
+    if module == target or module not in entities or target not in entities:
+        return "ref"
+    if (module, item.get("field")) not in fields or (target, item.get("target_field")) not in fields:
+        return "ref"
+    return None
+
+
+def _join_four(item: Mapping[str, Any]) -> tuple[Any, Any, Any, Any]:
+    """The identity of a join: ``module``, ``field``, ``target`` and
+    ``target_field``."""
+    return (item.get("module"), item.get("field"), item.get("target"), item.get("target_field"))
+
+
+def model_joins(body: Any) -> list[dict[str, Any]]:
+    """The joins of the model of a connection body (SEM-19, §10.12.4).
+
+    Each ``admin`` join, then each ``code`` join whose verdict is
+    ``confirmed`` and that no ``admin`` join with the same four keys
+    replaces. It never gives a ``question``. Each reader of the joins of a
+    connection model reads this one function. It is pure."""
+    def joins(section: str) -> list[Mapping[str, Any]]:
+        parts = body.get(section) if isinstance(body, Mapping) else None
+        items = parts.get("joins") if isinstance(parts, Mapping) else None
+        return [i for i in items if isinstance(i, Mapping)] if isinstance(items, list) else []
+
+    admin = [dict(i) for i in joins(SECTION_ADMIN)]
+    kept = {repr(_join_four(i)) for i in admin}
+    code = [dict(i) for i in joins(SECTION_CODE)
+            if i.get("verdict") == "confirmed" and repr(_join_four(i)) not in kept]
+    return [*admin, *code]
+
+
+# ── The map to the types (WS-SEM SEM-20b, ``semantic_model.md`` §10.13.4) ──
+#
+# The part ``types`` maps an entity of ``code.entities`` to a type id of a
+# closed list, or to :data:`UNMAPPED`. The list is NOT here: ``shape_only``
+# is pure and holds no list. ``profiler_types.check_map`` checks the list
+# before the write, and :func:`model_types` checks it again at each read.
+
+#: The word of an entity that fits no type. It is never a type id.
+UNMAPPED = "unmapped"
+#: The words of ``why`` of an ``ai.types`` item: the model chose a type, the
+#: model said no type fits, or the answer was not sure.
+TYPE_MODEL = "model"
+TYPE_NO_FIT = "no_fit"
+TYPE_NOT_SURE = "not_sure"
+TYPE_WHYS: tuple[str, ...] = (TYPE_MODEL, TYPE_NO_FIT, TYPE_NOT_SURE)
+_AI_TYPE_KEYS = frozenset({"entity", "type", "why", "sure", "pack", "text"})
+_AI_TYPE_NEEDS = frozenset({"entity", "type", "why", "text"})
+_ADMIN_TYPE_KEYS = frozenset({"entity", "type"})
+_TYPE_TEXTS: Mapping[str, str] = {
+    TYPE_NO_FIT: "No type of the list fits it.",
+    TYPE_NOT_SURE: "The model is not sure of a type.",
+}
+
+
+def _type_word(value: Any) -> bool:
+    """True when *value* is :data:`UNMAPPED` or a slug (``_SLUG``)."""
+    return isinstance(value, str) and (value == UNMAPPED or _SLUG.fullmatch(value) is not None)
+
+
+def type_text(item: Mapping[str, Any]) -> str | None:
+    """The text of an ``ai.types`` item, built by code from its ``type`` and
+    its ``why`` only (§10.13.4), or ``None`` when the two do not agree. No
+    text of the model reaches the body."""
+    kind, why = item.get("type"), item.get("why")
+    if not isinstance(why, str) or why not in TYPE_WHYS or not _type_word(kind):
+        return None
+    if why == TYPE_MODEL:
+        return None if kind == UNMAPPED else f"The model maps it to the type {kind}."
+    return _TYPE_TEXTS[why] if kind == UNMAPPED else None
+
+
+def _ai_type(item: Mapping[str, Any], entities: frozenset[str]) -> str | None:
+    """The check of an ``ai.types`` item (the rows of §10.13.4)."""
+    from gateway.crm_sync.map_pipeline import SURE
+
+    if not set(item) <= _AI_TYPE_KEYS or not set(item) >= _AI_TYPE_NEEDS:
+        return "keys"
+    kind, why = item["type"], item["why"]
+    if not _type_word(kind):
+        return "type"
+    if not isinstance(why, str) or why not in TYPE_WHYS or (why == TYPE_MODEL) == (kind == UNMAPPED):
+        return "why"
+    if "sure" in item and not _share_value(item["sure"]):
+        return "sure"
+    if why == TYPE_MODEL and ("sure" not in item or item["sure"] < SURE):
+        return "sure"
+    if "pack" in item and not (isinstance(item["pack"], str) and _SLUG.fullmatch(item["pack"])):
+        return "pack"
+    if item["text"] != type_text(item):
+        return "ai_text"
+    entity = item["entity"]
+    return None if isinstance(entity, str) and entity in entities else "ref"
+
+
+def _admin_type(item: Mapping[str, Any], entities: frozenset[str]) -> str | None:
+    """The check of an ``admin.types`` item: the two keys ``entity`` and
+    ``type``. SEM-16 writes it when the admin answers a question."""
+    if set(item) != _ADMIN_TYPE_KEYS:
+        return "keys"
+    if not _type_word(item["type"]):
+        return "type"
+    entity = item["entity"]
+    return None if isinstance(entity, str) and entity in entities else "ref"
+
+
+def _type_items(body: Any, section: str) -> dict[str, Any]:
+    """The ``type`` of each entity in the part ``types`` of *section*. The
+    first item of an entity wins. An item with no text entity is left out."""
+    parts = body.get(section) if isinstance(body, Mapping) else None
+    items = parts.get("types") if isinstance(parts, Mapping) else None
+    found: dict[str, Any] = {}
+    for item in items if isinstance(items, list) else ():
+        if isinstance(item, Mapping) and isinstance(item.get("entity"), str):
+            found.setdefault(item["entity"], item.get("type"))
+    return found
+
+
+def _code_entity_keys(body: Any) -> list[str]:
+    """The key of each entity of ``code.entities``, in body order."""
+    parts = body.get(SECTION_CODE) if isinstance(body, Mapping) else None
+    items = parts.get("entities") if isinstance(parts, Mapping) else None
+    return [e["key"] for e in items if isinstance(e, Mapping) and isinstance(e.get("key"), str)
+            ] if isinstance(items, list) else []
+
+
+def model_types(body: Any, ids: Iterable[Any]) -> dict[str, str]:
+    """The map of the model of a connection body (SEM-20b, §10.13.4): each
+    entity of ``code.entities`` and its type id, in body order.
+
+    The ``admin.types`` item of an entity wins, else its ``ai.types`` item.
+    An entity whose type is :data:`UNMAPPED`, or not one of *ids*, is left
+    out, so a type that left the list never reaches a reader. Each reader of
+    the map of a connection model reads this one function. It is pure."""
+    allowed = frozenset(i for i in ids if isinstance(i, str))
+    admin = _type_items(body, SECTION_ADMIN)
+    ai = _type_items(body, SECTION_AI)
+    out: dict[str, str] = {}
+    for entity in _code_entity_keys(body):
+        kind = admin[entity] if entity in admin else ai.get(entity)
+        if isinstance(kind, str) and kind != UNMAPPED and kind in allowed:
+            out[entity] = kind
+    return out
+
+
+def map_gaps(body: Any) -> list[str]:
+    """Each entity of ``code.entities`` with no ``ai.types`` item and no
+    ``admin.types`` item, in body order (SEM-20b, §10.13.8). A stop such as
+    ``daily_cap`` leaves such an entity. An ``unmapped`` item is no gap. It
+    is pure, and it stores nothing."""
+    admin = _type_items(body, SECTION_ADMIN)
+    ai = _type_items(body, SECTION_AI)
+    return [e for e in _code_entity_keys(body) if e not in admin and e not in ai]
+
+
+#: The check of a part that only one section may hold. The section check
+#: comes first in :func:`shape_only`. A join has one rule in each section,
+#: so :func:`_part_problem` takes :func:`_connection_join` for it (SEM-19).
 _PART_CHECKS: Mapping[str, Any] = {
-    "joins": _kind_then(KIND_JOIN, _join_problem),
     "measures": _kind_then(KIND_MEASURE, _measure_problem),
     "queries": _kind_then(KIND_QUERY, _query_problem),
     "tax_marks": _tax_mark,
@@ -1610,6 +1858,9 @@ _IDENTITY: Mapping[str, Any] = {
     "fields": lambda i: (i.get("entity"), i.get("key")),
     "measures": lambda i: i.get("key"),
     "queries": lambda i: i.get("key"),
+    # SEM-20b: one type for each entity. The ``ref`` check runs first, so
+    # the entity is a text here.
+    "types": lambda i: i.get("entity"),
 }
 
 
@@ -1638,7 +1889,8 @@ def _key_values(part: str, item: Mapping[str, Any]) -> Iterable[Any]:
     """Each value of *item* that names a key of the model: an entity, a
     field, a module, a target or a measure."""
     names = {"entities": ("key",), "fields": ("entity", "key"),
-             "joins": ("module", "field", "target"), "tax_marks": ("entity", "field"),
+             "joins": ("module", "field", "target", "target_field"),
+             "tax_marks": ("entity", "field"),
              "measures": ("key", "module"), "queries": ("key",),
              "synonyms": ("target",)}.get(part, ())
     for name in names:
@@ -1751,26 +2003,46 @@ def _connection_item_problem(part: str, item: Mapping[str, Any],
     return _filter_option_problem(item, options) if part == "measures" else None
 
 
-def _part_problem(section: str, part: str, items: Any, targets: frozenset[str],
-                  options: Mapping[tuple[Any, Any], frozenset[Any]],
-                  samples: Mapping[Any, int]) -> str | None:
-    if not isinstance(items, list) or len(items) > PART_ITEMS_MAX:
-        return "items"
+def _check_of(section: str, part: str, targets: frozenset[str],
+              entities: frozenset[str] = frozenset()) -> Any:
+    """The item check of *part* in *section*, or None for no part.
+    *entities* are the keys of ``code.entities``, for the part ``types``."""
+    if part == "types" and section in (SECTION_AI, SECTION_ADMIN):
+        check_type = _ai_type if section == SECTION_AI else _admin_type
+
+        def typed(item: Mapping[str, Any]) -> str | None:
+            return check_type(item, entities)
+        return typed
+    if part == "joins":
+        return _connection_join(section)
     if section == SECTION_CODE and part == "entities":
-        check: Any = _code_entity
-    elif section == SECTION_CODE and part == "fields":
-        check = _code_field
-    elif section == SECTION_AI and part in ("entities", "fields"):
+        return _code_entity
+    if section == SECTION_CODE and part == "fields":
+        return _code_field
+    if section == SECTION_AI and part in ("entities", "fields"):
         def check(item: Mapping[str, Any]) -> str | None:
             return _ai_item(part, item)
-    elif part == "synonyms":
-        check = _synonym(targets)
-    else:
-        check = _PART_CHECKS.get(part)
+        return check
+    if part == "synonyms":
+        return _synonym(targets)
+    return _PART_CHECKS.get(part)
+
+
+def _part_problem(section: str, part: str, items: Any, targets: frozenset[str],
+                  options: Mapping[tuple[Any, Any], frozenset[Any]],
+                  samples: Mapping[Any, int],
+                  refs: tuple[frozenset[str], frozenset[tuple[str, str]]]) -> str | None:
+    """The first problem of the items of *part* in *section*. *refs* is the
+    context of :func:`_code_refs`, which :func:`shape_only` computes once.
+    A ``code`` join checks its ``ref`` after the key rule (SEM-19)."""
+    if not isinstance(items, list) or len(items) > PART_ITEMS_MAX:
+        return "items"
+    code_join = section == SECTION_CODE and part == "joins"
+    check = _check_of(section, part, targets, refs[0])
     if check is None:
         return "part"
     seen: set[Any] = set()
-    identity = _IDENTITY.get(part)
+    identity = _join_four if code_join else _IDENTITY.get(part)
     for item in items:
         if not isinstance(item, Mapping):
             return "item"
@@ -1779,6 +2051,8 @@ def _part_problem(section: str, part: str, items: Any, targets: frozenset[str],
             return found
         found = _connection_item_problem(part, item, options,
                                          samples if check is _code_field else None)
+        if found is None and code_join:
+            found = _join_ref_problem(item, refs)
         if found is not None:
             return found
         if identity is not None:
@@ -1810,6 +2084,13 @@ def shape_only(body: Any) -> str | None:
     * The sample figures of SEM-18 (§10.9): ``code.entities:sample``, and
       ``code.fields:`` ``distinct``, ``length``, ``patterns``, ``secret`` or
       ``floor`` (:func:`_figure_problem`).
+    * The joins of SEM-19 (§10.12.4): ``code.joins:`` ``keys``,
+      ``verdict``, ``matched``, ``ref`` or ``duplicate``
+      (:func:`_connection_join`, :func:`_join_ref_problem`).
+    * The map of SEM-20b (§10.13.4): ``ai.types:`` ``keys``, ``type``,
+      ``why``, ``sure``, ``pack``, ``ai_text``, ``ref`` or ``duplicate``,
+      and ``admin.types:`` ``keys``, ``type``, ``ref`` or ``duplicate``. It
+      does not check that a type id is in the list.
     """
     if not isinstance(body, Mapping) or set(body) != {"v", *MODEL_SECTIONS}:
         return "body"
@@ -1821,6 +2102,7 @@ def shape_only(body: Any) -> str | None:
     targets = _targets(body)
     options = _declared_options(body)
     samples = _samples(body)
+    refs = _code_refs(body)
     for section in MODEL_SECTIONS:
         parts = body[section]
         if not isinstance(parts, Mapping):
@@ -1830,7 +2112,7 @@ def shape_only(body: Any) -> str | None:
             if part not in SECTION_PARTS[section]:
                 known = any(part in s for s in SECTION_PARTS.values())
                 return f"{where}:{'section' if known else 'part'}"
-            found = _part_problem(section, str(part), items, targets, options, samples)
+            found = _part_problem(section, str(part), items, targets, options, samples, refs)
             if found is not None:
                 return f"{where}:{found}"
     return None
@@ -1850,6 +2132,11 @@ __all__ = [
     "FILTERS_MAX",
     "GRAINS",
     "GROUP_MAX",
+    "JOIN_FIGURE_KEYS",
+    "JOIN_PAIRS_MAX",
+    "JOIN_SHARE",
+    "JOIN_SUFFIXES",
+    "JOIN_VERDICTS",
     "KEY_PARTS",
     "KIND_CATALOGUE",
     "KIND_JOIN",
@@ -1897,7 +2184,12 @@ __all__ = [
     "SUM_PART",
     "SUM_TYPES",
     "SYSTEM_TIMES",
+    "TYPE_MODEL",
+    "TYPE_NOT_SURE",
+    "TYPE_NO_FIT",
+    "TYPE_WHYS",
     "UNITS",
+    "UNMAPPED",
     "WHERE_MAX",
     "Entry",
     "Field",
@@ -1919,7 +2211,10 @@ __all__ = [
     "is_catalogue",
     "is_semantic",
     "item_problem",
+    "map_gaps",
     "merge_item",
+    "model_joins",
+    "model_types",
     "number_like",
     "parts_of",
     "problem",
@@ -1933,6 +2228,7 @@ __all__ = [
     "singulars",
     "stored_items",
     "sum_shape_problem",
+    "type_text",
     "without_catalogue",
     "word_purpose",
 ]

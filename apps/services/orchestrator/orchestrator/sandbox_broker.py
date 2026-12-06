@@ -2247,7 +2247,12 @@ class CollectResult:
     stdout: bytes
     stderr: bytes
     timed_out: bool
+    #: True when the cap cut either stream. It is the OR of the two flags
+    #: below, so an older caller does not change.
     truncated: bool
+    #: Task 5376: which stream the cap cut.
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
 
 
 #: The bytes of a token-like run, ``[A-Za-z0-9_\-.+/=~]`` (task 5354). A cut
@@ -2256,6 +2261,19 @@ class CollectResult:
 _TOKEN_RUN_BYTES = frozenset(
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.+/=~"
 )
+
+
+def _drop_cut_edge(head: bytes | bytearray) -> bytes:
+    """*head* with no token-like run at its end (tasks 5354 and 5376).
+
+    A caller passes the kept head of a stream that a cap cut. The cut can
+    leave the prefix of a secret, too short for its scrub shape. This drops
+    that prefix, so the scrub after it has no fragment to miss.
+    """
+    end = len(head)
+    while end and head[end - 1] in _TOKEN_RUN_BYTES:
+        end -= 1
+    return bytes(head[:end])
 
 
 class CappedOutput:
@@ -2296,13 +2314,12 @@ class CappedOutput:
         if not self.truncated:
             return (self._head.decode("utf-8", errors="replace")
                     + self._tail.decode("utf-8", errors="replace"))
-        head_cut = 0
-        while head_cut < len(self._head) and self._head[-1 - head_cut] in _TOKEN_RUN_BYTES:
-            head_cut += 1
+        kept = _drop_cut_edge(self._head)
+        head_cut = len(self._head) - len(kept)
         tail_cut = 0
         while tail_cut < len(self._tail) and self._tail[tail_cut] in _TOKEN_RUN_BYTES:
             tail_cut += 1
-        head = self._head[: len(self._head) - head_cut].decode("utf-8", errors="replace")
+        head = kept.decode("utf-8", errors="replace")
         tail = self._tail[tail_cut:].decode("utf-8", errors="replace")
         dropped = head_cut + tail_cut
         note = (f" It drops {dropped} characters of a token-like run at the cut."
@@ -2438,11 +2455,16 @@ class DockerCLI:
             raise
         # SBX-15c: the compute run gives this stderr to the model. A dropped
         # ssh link puts the daemon address in it, so it is scrubbed here.
+        # Task 5376: a cut stderr first drops the token-like run at its edge.
+        # The stdout stays raw, because it can carry the tar of out/.
+        kept_err = _drop_cut_edge(err) if total[1] > cap else bytes(err)
         return CollectResult(
             rc=rc, stdout=bytes(out),
-            stderr=_scrub(err.decode("utf-8", errors="replace"), model=True).encode("utf-8"),
+            stderr=_scrub(kept_err.decode("utf-8", errors="replace"), model=True).encode("utf-8"),
             timed_out=timed_out,
             truncated=total[0] > cap or total[1] > cap,
+            stdout_truncated=total[0] > cap,
+            stderr_truncated=total[1] > cap,
         )
 
     async def stream(
@@ -6137,10 +6159,25 @@ class SandboxBroker:
         finally:
             self._compute_drop(handle)
             await asyncio.shield(self._spawn_background(self._remove(handle)))
+        # Task 5376: the stdout goes to the model, so it gets the one model
+        # scrub, as the stderr does in collect. Two events can cut a stream
+        # inside a token: the cap, and a run that ended early. A run ends
+        # early on a timeout, with no rc, or on a signal. `timeout -s KILL`
+        # passes on the signal of its child, so docker reports 128 + the
+        # signal (134, 137, 139, 143), or a negative rc. Python buffers a
+        # pipe, so such an end can stop the bytes mid-token. Then the stdout
+        # and the stderr each drop the token-like run at their edge. collect
+        # already did this for a stderr that the cap cut.
+        raw_out, raw_err = ran.stdout, ran.stderr
+        ended_early = ran.timed_out or ran.rc is None or ran.rc < 0 or ran.rc > 128
+        if ran.stdout_truncated or ended_early:
+            raw_out = _drop_cut_edge(raw_out)
+        if ended_early:
+            raw_err = _drop_cut_edge(raw_err)
         return ComputeResult(
             exit_code=None if (timed_out or killed or ran.rc is None) else ran.rc,
-            stdout=ran.stdout.decode("utf-8", errors="replace"),
-            stderr=ran.stderr.decode("utf-8", errors="replace"),
+            stdout=scrub_for_model(raw_out.decode("utf-8", errors="replace")),
+            stderr=raw_err.decode("utf-8", errors="replace"),
             timed_out=timed_out,
             files=out_files,
             duration_ms=int((self._clock() - began) * 1000),
