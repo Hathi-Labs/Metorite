@@ -3187,7 +3187,7 @@ from the code, not from an older spec text.
 | Slice | Outcome | Tier · gate | Flag | Fence (R7) | Depends on | Task |
 |---|---|---|---|---|---|---|
 | SEM-20a | This design | LOW docs · spec-auditor | none | `test_doc_names_resolve.py`, ste-lint | SEM-19a | 4186 |
-| SEM-20b | The map request, the closed list through the reader seam, the checks, the part `types`, the reuse and the caps (§10.13.2 to §10.13.5) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, and the mode of `connection.map_types` | `test_connection_object_map.py` (new), `test_semantic_shape_only.py` (extended), `test_connection_semantic_model_r8.py` (extended) | SEM-13b, SEM-19, a GO audit of SEM-20a | To make in the same session as the GO, in Backlog under epic task 5304 |
+| SEM-20b | The map request, the closed list through the reader seam, the checks, the part `types`, the reuse and the caps (§10.13.2 to §10.13.5, §10.13.8 and §10.13.9, with `map_gaps`) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, and the mode of `connection.map_types` | `test_connection_object_map.py` (new), `test_semantic_shape_only.py` (extended), `test_connection_semantic_model_r8.py` (extended) | SEM-13b, SEM-19, a GO audit of SEM-20a | To make in the same session as the GO, in Backlog under epic task 5304 |
 | SEM-20c | The term family: a pure function in `crm_sync/terms.py` and one new tenant read of the approved rows (§10.13.6) | HIGH (tenancy: a new `SELECT` under RLS) · AGENT-SAFE dark, no caller | `CONNECTION_MODEL_ORGS` | `test_connection_term_family.py` (new), `test_connection_semantic_model_r8.py` (extended) | SEM-20b | To make in the same session as the GO |
 | SEM-20d | The real reader of the core and pack types, and the new map after a pack choice (§10.13.7) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (extended), `test_connection_profile_job.py` (extended) | SEM-20b, ONT-1a (task 5312), ONT-1c (task 5314), ONT-1f (task 5317). **Blocked by:** the store and reader of the pack choice (ONT-1f, task 5317), and the id and meaning text of a type (ONT-1a, task 5312, and ONT-1c, task 5314). NOT DISPATCHABLE | To make in the same session as the GO |
 | SEM-20e | The map arm of the profiler eval, a precondition of the flip of `connection.map_types` (§15.8) | STANDARD (model calls in an eval) · AGENT-SAFE | none | The `--check` mode of the eval in CI | SEM-20b | To make in the same session as the GO |
@@ -3196,7 +3196,7 @@ from the code, not from an older spec text.
 **SEM-20d is NOT DISPATCHABLE.** It waits until `company_model.md` defines these two facts:
 
 1. **The store and the reader of the pack choice.** No spec names where the
-   admin's choice of a pack is kept. The owner is ONT-1f (task 5317).
+   admin's choice of a pack is kept. The owners are ONT-1b (task 5313, the store `company_models`) and ONT-1f (task 5317, the screen that writes and reads the choice).
 2. **The id and the meaning text of a type.** `company_model.md` §3.6 gives
    pack types as display names, with no slug id and no meaning text. The
    owners are ONT-1a (task 5312) for a core type and ONT-1c (task 5314) for a
@@ -3880,6 +3880,11 @@ uv run pytest tests/unit/test_connection_semantic_model_r8.py -q
 uv run pytest tests/unit/test_connection_object_map.py tests/unit/test_connection_profile_job.py -q
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest tests/unit/test_connection_profile_job_r8.py tests/unit/test_connection_semantic_model_r8.py -q
+# SEM-20e (the map arm of the profiler eval). `--check` imports no gateway
+# code and runs no model: it checks the stored baseline and the cases of
+# `evals/semantic/profiler/checks.py`. The live run is a manual command with
+# a cap of USD 0.50. It writes the baseline.
+uv run python -m evals.semantic.profiler --check
 ```
 
 ```bash
@@ -4489,6 +4494,10 @@ edit `evals/`.
   queues nothing, so the case fails. `test_connection_object_map.py`
   (extended in SEM-20d): `test_a_pack_run_asks_only_the_map`. **Mutation:**
   ask the SEM-13b questions too, and the case fails.
+- `evals/semantic/profiler/checks.py` (extended in SEM-20e). The case
+  `map_arm_scores_a_wrong_type_as_wrong` reads the stored baseline of the map
+  arm and fails the check when the share of wrong types is over the bar.
+  **Mutation:** score a wrong type as right, and the `--check` run fails.
 - `test_connection_profiler.py`, `test_connection_join_confirm.py` and
   `test_decide_seam.py` stay green. They hold the decide step, the joins and
   the decide seam.
