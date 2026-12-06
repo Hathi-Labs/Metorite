@@ -1980,7 +1980,7 @@ The panel names the machine with the most room, from `room_for` of MCAP-4. That 
 
 The key of an account is the 12-hex hub id. A row shows the double-use warning when its live hub id is live on a second machine too. The warning proves only that two machines report the same hub id as live in their last list. It cannot prove that both lanes run now. It cannot see a machine with no list or a list older than 30 minutes. A saved account (not live) never counts.
 
-The hub id is the only cross-machine key, so a hub that gives the same id to two logins would warn in error. Fence: `workbench/control_plane/src/app/projects/lib/agentAccounts.test.ts` and `MachinesPanel.test.ts`. The slice adds no route, no migration and no flag.
+The hub id is the only cross-machine key, so a hub that gives the same id to two logins would warn in error. A box that connects again gets a new connection record, and the old record keeps its list for up to 30 minutes. Both records then show the warning, and so does an offline box inside that window. A member cannot see a machine of another member, so a double use across two members is invisible to a member who is not an admin. The 390 px layout of the panel was not captured. Fence: `workbench/control_plane/src/app/projects/lib/agentAccounts.test.ts` and `MachinesPanel.test.ts`. The slice adds no route, no migration and no flag.
 
 **The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
 
