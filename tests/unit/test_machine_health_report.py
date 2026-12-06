@@ -301,6 +301,13 @@ class TestTheBounds:
         assert mhr.LIMIT_TIME_PATTERN == agent_oauth.BOX_LIMIT_TIME_PATTERN
         assert mhr.ACCOUNT_MASKED_PATTERN == agent_oauth.BOX_ACCOUNT_MASKED_PATTERN
         assert mhr.LIMIT_STATE_MAX_AGE_S == agent_oauth.BOX_LIMIT_FRESH_S
+        # FLEET-8: the copies of the account rules.
+        assert mhr.ACCOUNTS_MAX == agent_oauth.BOX_ACCOUNTS_MAX
+        assert mhr.ACCOUNT_ID_PATTERN == agent_oauth.BOX_ACCOUNT_ID_PATTERN
+        assert mhr.ACCOUNT_PLAN_PATTERN == agent_oauth.BOX_ACCOUNT_PLAN_PATTERN
+        assert mhr.ACCOUNT_PROVIDERS == agent_oauth.BOX_ACCOUNT_PROVIDERS
+        assert mhr.ACCOUNT_USAGE_ERRORS == agent_oauth.BOX_ACCOUNT_USAGE_ERRORS
+        assert set(mhr.HUB_USAGE_ERROR_WORDS.values()) <= set(mhr.ACCOUNT_USAGE_ERRORS)
         assert 1 <= len(mhr.REPORTER_VERSION) <= mhr.REPORTER_VERSION_MAX
         assert tools.REPORT_BOX_HEALTH.name == mhr.TOOL
 
@@ -2050,3 +2057,90 @@ def test_fleet_3_only_a_payload_refusal_is_retried() -> None:
         with pytest.raises(mhr.SendFailed) as failed:
             mhr.send("https://example.test/mcp", "t" * 32, {}, opener=answer(text))
         assert type(failed.value) is kind, text
+
+
+# ── FLEET-8 (task 5089): the accounts of hub status --json ──────────────────
+
+
+def _hub(ident: str, **over: Any) -> dict[str, Any]:
+    return {"id": ident, "provider": "claude", "plan": "Pro", "live": False, "saved": True,
+            "email": "alice@example.com", "session": {"pct": 10, "resetsAt": None},
+            "weekly": None, "usageError": None, **over}
+
+
+class TestTheAccounts:
+    """FLEET-8. The map lives in :func:`mhr.clean_accounts`.
+    ``test_box_health_send.py`` holds it equal to the copy of box_health.sh,
+    with each case of the map."""
+
+    def test_a_hub_answer_becomes_the_wire_items(self) -> None:
+        out = mhr.clean_accounts({"accounts": [
+            _hub("0123456789ab", live=True), _hub("ba9876543210", live=True,
+                                                  usageError="Token expired")]})
+        assert out == [
+            {"id": "0123456789ab", "provider": "claude", "plan": "Pro", "live": True,
+             "session_pct": 10, "session_resets_at": None, "weekly_pct": None,
+             "weekly_resets_at": None, "usage_error": None},
+            {"id": "ba9876543210", "provider": "claude", "plan": "Pro", "live": False,
+             "session_pct": 10, "session_resets_at": None, "weekly_pct": None,
+             "weekly_resets_at": None, "usage_error": "token_expired"}]
+        assert "alice" not in json.dumps(out)
+        assert mhr.clean_accounts({"accounts": "x"}) is None and mhr.clean_accounts([]) is None
+
+    def test_the_hub_is_read_with_a_timeout_and_never_logged(self) -> None:
+        calls: list[tuple[Any, ...]] = []
+
+        def run(argv: list[str], **kw: Any) -> Any:
+            calls.append((argv, kw["timeout"]))
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                {"accounts": [_hub("0123456789ab")]}).encode())
+
+        out = mhr.read_hub_accounts(which=lambda name: "/opt/hub", run=run)
+        assert [a["id"] for a in out or []] == ["0123456789ab"]
+        assert calls == [(["/opt/hub", "status", "--json"], mhr.HUB_TIMEOUT_S)]
+        assert mhr.read_hub_accounts(which=lambda name: None, run=run) is None
+
+        def fails(argv: list[str], **kw: Any) -> Any:
+            return SimpleNamespace(returncode=1, stdout=b"{}")
+
+        def hangs(argv: list[str], **kw: Any) -> Any:
+            import subprocess
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+        for runner in (fails, hangs, lambda argv, **kw: SimpleNamespace(
+                returncode=0, stdout=b"not json")):
+            assert mhr.read_hub_accounts(which=lambda name: "/opt/hub", run=runner) is None
+
+    def test_the_report_carries_the_accounts(self, tmp_path: Path) -> None:
+        sent: list[dict[str, Any]] = []
+        env = _env_file(tmp_path / "cfg")
+        mhr.run(word="linux", env=env, state_file=tmp_path / "state" / "s.json",
+                clock=time.time, reader=lambda word: _reading(),
+                env_reader=lambda path, word: mhr.read_env(path, word, mode=0o600),
+                sender=lambda url, token, payload: sent.append(payload) or "now",
+                host_reader=lambda: None,
+                hub_reader=lambda: mhr.clean_accounts({"accounts": [_hub("0123456789ab")]}))
+        assert [a["id"] for a in sent[0]["accounts"]] == ["0123456789ab"]
+
+    def test_an_old_server_refuses_accounts_and_the_reporter_tries_once_more(
+        self, tmp_path: Path
+    ) -> None:
+        """A server from before FLEET-8 refuses ``accounts``. ONE more report
+        goes, with no ``accounts``, and it lands."""
+        sent: list[dict[str, Any]] = []
+
+        def old_server(url: str, token: str, payload: dict[str, Any]) -> str:
+            sent.append(payload)
+            if "accounts" in payload:
+                raise mhr.ReportRefused("Metorite refused the report: a value")
+            return "now"
+
+        env = _env_file(tmp_path / "cfg")
+        code = mhr.main([], word="linux", env=env, state_file=tmp_path / "state" / "s.json",
+                        clock=lambda: NOW, reader=lambda word: _reading(),
+                        env_reader=lambda path, word: mhr.read_env(path, word, mode=0o600),
+                        sender=old_server, host_reader=lambda: None,
+                        hub_reader=lambda: [])
+        assert code == mhr.EXIT_OK
+        assert ["accounts" in p for p in sent] == [True, False]
+        assert mhr.without_new_keys({"sessions": 1}) is None

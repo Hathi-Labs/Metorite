@@ -405,6 +405,9 @@ def test_one_channel_writes_the_machine_record() -> None:
         # FLEET-3 (task 5083): the CHECK of the limits takes 3 items. It
         # changes the CHECK only, and it reads and writes no row.
         _limits_three_migration_path().relative_to(_REPO).as_posix(),
+        # FLEET-8 (task 5089): the two account columns and their CHECK. It
+        # reads and writes no row.
+        _accounts_migration_path().relative_to(_REPO).as_posix(),
         # AROH-1e (task 4420): the NULLIF move of every tenant policy names the
         # table once in its ALTER POLICY list. It reads and writes no row.
         # Found by name, so a renumber at merge does not break this line.
@@ -1682,3 +1685,278 @@ def test_the_lookup_of_a_box_carries_its_credential() -> None:
     assert bearer.effective_scopes(found.scope, found.scopes,
                                    credential=found.credential) == frozenset({RUNNER})
     assert bearer.effective_scopes(found.scope, found.scopes) == frozenset()
+
+
+# ── FLEET-8: the accounts of a box (§3.14 rules F2 to F4, task 5089) ────────
+#
+# Mutations (R7), each turns the named test red. ``B`` is
+# ``gateway/routes/box_health.py``, ``O`` is ``agent_oauth.py``.
+#
+# * M8. ``O`` ``box_accounts_ok``: drop the "at most one live" rule.
+#   ``test_the_route_refuses_each_bad_account`` and the R8 422 case.
+# * M9. ``B`` ``report_box_health``: run ``_SET_ACCOUNTS_SQL`` when the report
+#   holds no ``accounts`` too. ``test_a_report_without_accounts_keeps_the_list``.
+# * M10. ``B`` ``_ERROR_KEYS``: add ``"input"``, so the 422 echoes the body.
+#   ``test_the_route_answers_422_for_each_bad_account_and_echoes_nothing``.
+
+ACC_A = "0123456789ab"
+ACC_B = "ba9876543210"
+
+
+def _account(ident: Any, *, live: bool | Any = False, **extra: Any) -> dict[str, Any]:
+    """One account item of the wire, as the reporter sends it."""
+    return {"id": ident, "provider": "claude", "plan": "Max 20x", "live": live,
+            "session_pct": 42.5, "session_resets_at": "2026-12-06T10:00:00+05:30",
+            "weekly_pct": 7, "weekly_resets_at": "2026-12-10T00:00:00Z",
+            "usage_error": None, **extra}
+
+
+def _without(key: str) -> dict[str, Any]:
+    return {k: v for k, v in _account(ACC_A).items() if k != key}
+
+
+#: A canary that each refused value holds where it can, so a test sees an echo.
+CANARY = "canary-fleet8-7f3e"
+
+#: Each ``accounts`` that the route refuses with 422. The edge refuses each one
+#: first, with its schema or with ``agent_oauth.box_accounts_ok``.
+BAD_ACCOUNTS: list[Any] = [
+    CANARY, [CANARY], [None],
+    [_account(f"{i:012x}") for i in range(9)],
+    [_account(ACC_A), _account(ACC_A)],
+    [_account(ACC_A, live=True), _account(ACC_B, live=True)],
+    [_account(f"{CANARY}@example.com")], [_account("0123456789AB")],
+    [_account("0123456789a")], [_account("0123456789abc")], [_account("0123456789ab\n")],
+    [_account(123456789012)], [_without("id")], [_without("provider")], [_without("live")],
+    [{**_account(ACC_A), "token": CANARY}], [{**_account(ACC_A), "email": CANARY}],
+    [{**_account(ACC_A), "access_token": CANARY}],
+    [_account(ACC_A, session_pct=100.5)], [_account(ACC_A, session_pct=True)],
+    [_account(ACC_A, weekly_pct="50")], [_account(ACC_A, weekly_pct=-1)],
+    [_account(ACC_A, provider="openai")], [_account(ACC_A, provider="Claude")],
+    [_account(ACC_A, plan="")], [_account(ACC_A, plan="x" * 41)],
+    [_account(ACC_A, plan=f"{CANARY}@example.com")], [_account(ACC_A, plan="Max\n")],
+    [_account(ACC_A, live="true")], [_account(ACC_A, live=1)],
+    [_account(ACC_A, session_resets_at=CANARY)],
+    [_account(ACC_A, weekly_resets_at="2026-13-01T00:00:00Z")],
+    [_account(ACC_A, session_resets_at="2026-12-06T10:00:00")],
+    [_account(ACC_A, usage_error="Not signed in")], [_account(ACC_A, usage_error=CANARY)],
+]
+
+#: Each ``accounts`` that the route and the edge take.
+GOOD_ACCOUNTS: list[list[dict[str, Any]]] = [
+    [],
+    [_account(ACC_A, live=True), _account(ACC_B)],
+    [_account(f"{i:012x}") for i in range(8)],
+    [{"id": ACC_A, "provider": "codex", "live": False}],
+    [_account(ACC_A, plan=None, session_pct=None, session_resets_at=None, weekly_pct=0,
+              weekly_resets_at=None, usage_error="token_expired")],
+    [_account(ACC_A, provider="gemini", session_pct=100, weekly_pct=0.5)],
+]
+
+
+@pytest.mark.parametrize("bad", BAD_ACCOUNTS)
+def test_the_route_refuses_each_bad_account(bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        box_health.BoxHealthIn.model_validate({"accounts": bad})
+    assert not agent_oauth.box_accounts_ok(bad)
+
+
+@pytest.mark.parametrize("bad", BAD_ACCOUNTS)
+def test_the_edge_refuses_each_bad_account_first(bad: Any) -> None:
+    with pytest.raises(tools.ToolError):
+        args = tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, {"accounts": bad})
+        if not agent_oauth.box_accounts_ok(args.get("accounts")):
+            raise tools.ToolError(tools.TEXT_BOX_ACCOUNTS_REFUSED)
+
+
+@pytest.mark.parametrize("good", GOOD_ACCOUNTS)
+def test_a_good_account_list_passes_the_edge_and_the_route(good: list[dict[str, Any]]) -> None:
+    args = tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, {"accounts": good})
+    assert agent_oauth.box_accounts_ok(args.get("accounts"))
+    body = box_health.BoxHealthIn.model_validate({"accounts": good})
+    assert body.accounts is not None and len(body.accounts) == len(good)
+
+
+def test_absent_or_null_accounts_mean_unknown() -> None:
+    assert box_health.BoxHealthIn.model_validate({}).accounts is None
+    assert box_health.BoxHealthIn.model_validate({"accounts": None}).accounts is None
+    assert box_health._accounts_of(box_health.BoxHealthIn.model_validate({})) is None
+
+
+def test_the_route_stores_the_list_sorted_with_the_pinned_keys() -> None:
+    body = box_health.BoxHealthIn.model_validate(
+        {"accounts": [_account(ACC_B), {"id": ACC_A, "provider": "codex", "live": True}]})
+    stored = box_health._accounts_of(body)
+    assert [a["id"] for a in stored] == [ACC_A, ACC_B]
+    assert all(tuple(a) == agent_oauth.BOX_ACCOUNT_KEYS for a in stored)
+    assert stored[0]["plan"] is None and stored[0]["live"] is True
+    # A reset time is stored in UTC, as a limit time is.
+    assert stored[1]["session_resets_at"] == "2026-12-06T04:30:00+00:00"
+
+
+def _accounts_migration_path() -> Path:
+    """The FLEET-8 migration, found by CONTENT (R1)."""
+    found = [
+        p for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+        if "ADD COLUMN IF NOT EXISTS accounts_at" in p.read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
+
+def test_the_accounts_migration_is_expand_only() -> None:
+    """R6: two nullable columns, no default, no backfill, one CHECK NOT VALID
+    in a guard, then VALIDATE. The bound is ``BOX_ACCOUNTS_MAX``."""
+    sql = _sql_only(_accounts_migration_path().read_text(encoding="utf-8"))
+    upper = sql.upper()
+    for word in ("RENAME", "TRUNCATE", "DELETE FROM", "UPDATE ", "ALTER COLUMN",
+                 "DROP ", "CREATE TABLE", "INSERT ", "POLICY", "GRANT",
+                 "ROW LEVEL SECURITY", "DEFAULT"):
+        assert word not in upper, word
+    assert re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)\s+(\w+)", sql) == [
+        ("accounts", "JSONB"), ("accounts_at", "TIMESTAMPTZ")]
+    assert re.findall(r"ALTER TABLE\s+(\w+)", sql) == ["agent_box_health"] * 3
+    assert "AND conname = 'agent_box_health_accounts'" in sql
+    assert sql.count(") NOT VALID;") == 1
+    assert "VALIDATE CONSTRAINT agent_box_health_accounts;" in sql
+    assert "SET LOCAL lock_timeout = '5s'" in sql
+    assert f"jsonb_array_length(accounts) <= {agent_oauth.BOX_ACCOUNTS_MAX}" in sql
+
+
+async def _accounts_row(world, name: str = "box_a") -> Any:
+    with world.admin.connect() as c:
+        return c.execute(text(
+            "SELECT accounts, accounts_at FROM agent_box_health"
+            " WHERE connection_id = CAST(:c AS uuid)"), {"c": world.c[name]}).one()
+
+
+@_DB_GATE
+class TestTheAccounts:
+    """FLEET-8 (task 5089). The accounts of a box ride on the heartbeat and
+    land on the one machine record. Keyed by the 12-hex hub id."""
+
+    async def test_two_accounts_show_on_the_read_with_the_live_one(self, live):
+        _ok(await _call(live, "box_a", accounts=[_account(ACC_B), _account(ACC_A, live=True)]))
+        row = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert [a["id"] for a in row["accounts"]] == [ACC_A, ACC_B]
+        assert [a["live"] for a in row["accounts"]] == [True, False]
+        assert all(tuple(a) == agent_oauth.BOX_ACCOUNT_KEYS for a in row["accounts"])
+        assert row["accounts"][0]["session_pct"] == 42.5
+        assert row["accounts"][0]["weekly_resets_at"] == "2026-12-10T00:00:00+00:00"
+        assert row["accounts_at"]
+        out = _ok(await _call(live, "oauth_a", "list_agent_machines"))
+        (box,) = out["machines"]
+        assert [(a["id"], a["live"]) for a in box["accounts"]] == [(ACC_A, True), (ACC_B, False)]
+        assert box["accounts"][0]["plan"] == {"untrusted_text": "Max 20x"}
+        assert box["accounts_at"]
+
+    async def test_a_second_org_reads_no_row(self, live):
+        _ok(await _call(live, "box_a", accounts=[_account(ACC_A, live=True)]))
+        _ok(await _call(live, "box_b", accounts=[_account(ACC_B)]))
+        b_rows = _boxes(await _person_get(live, MEMBER_B))
+        assert set(b_rows) == {live.c["box_b"]}
+        assert [a["id"] for a in b_rows[live.c["box_b"]]["accounts"]] == [ACC_B]
+        a_rows = _boxes(await _person_get(live, ADMIN_A))
+        assert set(a_rows) == {live.c["box_a"]}
+        assert ACC_B not in json.dumps(a_rows)
+        out = _ok(await _call(live, "read_b", "list_agent_machines"))
+        assert ACC_A not in json.dumps(out)
+
+    async def test_a_report_without_accounts_keeps_the_list(self, live):
+        _ok(await _call(live, "box_a", accounts=[_account(ACC_A, live=True)]))
+        first = await _accounts_row(live)
+        _ok(await _call(live, "box_a", sessions=4))
+        kept = await _accounts_row(live)
+        assert kept.accounts == first.accounts and kept.accounts_at == first.accounts_at
+        r = await _post(live, "box_a", {"sessions": 4, "accounts": None})
+        assert r.status_code == 200, r.text
+        assert (await _accounts_row(live)).accounts == first.accounts
+        _ok(await _call(live, "box_a", accounts=[]))
+        cleared = await _accounts_row(live)
+        assert cleared.accounts == [] and cleared.accounts_at >= first.accounts_at
+        row = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert row["accounts"] == []
+
+    async def test_a_stale_list_reads_null(self, live, monkeypatch):
+        """The list counts while ``accounts_at`` is at most
+        ``BOX_LIMIT_FRESH_S`` old, as the limits do. ``accounts_at`` shows."""
+        _ok(await _call(live, "box_a", accounts=[_account(ACC_A)]))
+        at = (await _accounts_row(live)).accounts_at
+        monkeypatch.setattr(box_health, "_fixed_now",
+                            at + timedelta(seconds=agent_oauth.BOX_LIMIT_FRESH_S))
+        row = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert [a["id"] for a in row["accounts"]] == [ACC_A]
+        monkeypatch.setattr(box_health, "_fixed_now",
+                            at + timedelta(seconds=agent_oauth.BOX_LIMIT_FRESH_S + 1))
+        row = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert row["accounts"] is None and row["accounts_at"]
+
+    @pytest.mark.parametrize("bad", BAD_ACCOUNTS)
+    async def test_the_route_answers_422_for_each_bad_account_and_echoes_nothing(
+            self, live, bad):
+        r = await _post(live, "box_a", {"sessions": 1, "accounts": bad})
+        assert r.status_code == 422, (bad, r.text)
+        assert CANARY not in r.text and "input" not in r.text
+        assert _rows(live) == []
+        assert _error(await _call(live, "box_a", accounts=bad))
+        assert _rows(live) == []
+
+    async def test_the_check_refuses_a_ninth_item(self, live):
+        """The CHECK holds the bound too, for a writer that skipped the model."""
+        from sqlalchemy.exc import IntegrityError
+
+        nine = json.dumps([_account(f"{i:012x}") for i in range(9)])
+        for value in (nine, '{"id": "x"}'):
+            with pytest.raises(IntegrityError), live.admin.begin() as c:
+                c.execute(text("SELECT set_config('app.tenant_id', :t, true)"),
+                          {"t": live.org_a})
+                c.execute(text(
+                    "INSERT INTO agent_box_health (connection_id, member_email, accounts)"
+                    " VALUES (CAST(:c AS uuid), :m, CAST(:a AS jsonb))"),
+                    {"c": live.c["box_a"], "m": OWNER_A, "a": value})
+        assert _rows(live) == []
+
+    async def test_the_accounts_migration_runs_twice(self, live):
+        from tests.unit._tenant_ladder import _exec_file
+
+        def shape() -> list[tuple[Any, ...]]:
+            with live.admin.connect() as c:
+                return [tuple(r) for r in c.execute(text(
+                    "SELECT conname, convalidated FROM pg_constraint"
+                    " WHERE conrelid = to_regclass('agent_box_health')"
+                    " UNION ALL SELECT column_name, true FROM information_schema.columns"
+                    " WHERE table_name = 'agent_box_health' ORDER BY 1")).all()]
+
+        before = shape()
+        for name in ("agent_box_health_accounts", "accounts", "accounts_at"):
+            assert (name, True) in before, name
+        with live.admin.begin() as c:
+            _exec_file(c, str(_accounts_migration_path()))
+        assert shape() == before
+
+
+def test_the_edge_keeps_each_account_in_its_shape() -> None:
+    """The edge read pins each key. A value out of its shape reads null, an
+    item with no good id drops out, and the plan leaves as untrusted text."""
+    (box,) = tools.agent_machines({"machines": [{
+        "accounts": [
+            {**_account(ACC_A, live=True), "token": CANARY, "email": CANARY},
+            {**_account(ACC_B), "session_pct": True, "weekly_pct": 101, "plan": 7,
+             "provider": "openai", "usage_error": CANARY, "session_resets_at": "soon",
+             "live": "yes"},
+            {"id": f"{CANARY}@example.com", "provider": "claude", "live": False},
+            "x",
+        ],
+        "accounts_at": "2026-12-06T08:00:00+00:00"}]})["machines"]
+    assert CANARY not in json.dumps(box)
+    assert [a["id"] for a in box["accounts"]] == [ACC_A, ACC_B]
+    assert all(tuple(a) == agent_oauth.BOX_ACCOUNT_KEYS for a in box["accounts"])
+    good, bad = box["accounts"]
+    assert good["live"] is True and good["plan"] == {"untrusted_text": "Max 20x"}
+    assert good["session_pct"] == 42.5 and good["weekly_pct"] == 7
+    assert bad == {"id": ACC_B, "provider": None, "plan": None, "live": False,
+                   "session_pct": None, "session_resets_at": None, "weekly_pct": None,
+                   "weekly_resets_at": "2026-12-10T00:00:00Z", "usage_error": None}
+    assert box["accounts_at"] == "2026-12-06T08:00:00+00:00"
+    (empty,) = tools.agent_machines({"machines": [{}]})["machines"]
+    assert empty["accounts"] is None and empty["accounts_at"] is None

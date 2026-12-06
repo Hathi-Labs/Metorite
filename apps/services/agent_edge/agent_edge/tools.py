@@ -14338,7 +14338,7 @@ DISPATCH_TASK = Tool(
 BOX_HEALTH_BODY_KEYS: tuple[str, ...] = (
     "mem_free_mb", "disk_free_mb", "load_1m", "sessions", "sign_in_state",
     "account_state", "quota_state", "account_note", "ci_lane_busy", "leases",
-    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS, "limits")
+    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS, "limits", "accounts")
 #: The fixed texts of the tool.
 TEXT_BOX_ONLY = (
     "Only an agent box with a runner token (the scope box:runner) can report"
@@ -14400,6 +14400,44 @@ _BOX_LIMIT_INPUT: dict[str, Any] = {
                                    " claude or metorite."},
     },
     "required": ["kind", "since", "lanes"],
+    "additionalProperties": False,
+}
+
+#: FLEET-8 (§3.14 F2 to F4). The fixed text of an account list that the
+#: schema cannot refuse: an id twice, two live items, an id or a plan with a
+#: trailing new line, or a time that the calendar refuses.
+TEXT_BOX_ACCOUNTS_REFUSED = "The input 'accounts' holds a value that is not valid."
+_BOX_ACCOUNT_PCT: dict[str, Any] = {"type": "number", "minimum": 0,
+                                    "maximum": agent_oauth.BOX_PCT_MAX}
+#: FLEET-8. One account of the box, keyed by its 12-hex hub id. The keys are
+#: ``agent_oauth.BOX_ACCOUNT_KEYS``, and none holds a token or an address.
+_BOX_ACCOUNT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string", "pattern": f"^{agent_oauth.BOX_ACCOUNT_ID_PATTERN}$",
+               "description": "The hub id of the account: 12 lower-case hex characters."
+                              " Never an address."},
+        "provider": {"type": "string", "enum": list(agent_oauth.BOX_ACCOUNT_PROVIDERS),
+                     "description": "The provider of the login."},
+        "plan": {"type": "string", "pattern": f"^{agent_oauth.BOX_ACCOUNT_PLAN_PATTERN}$",
+                 "description": "The plan of the account, or null. No @."},
+        "live": {"type": "boolean",
+                 "description": "True for the account that the machine uses now."
+                                " At most one item is live."},
+        "session_pct": {**_BOX_ACCOUNT_PCT,
+                        "description": "The use of the session window, in percent."},
+        "session_resets_at": {**_BOX_LIMIT_TIME,
+                              "description": "When the session window resets, or null."},
+        "weekly_pct": {**_BOX_ACCOUNT_PCT,
+                       "description": "The use of the weekly window, in percent."},
+        "weekly_resets_at": {**_BOX_LIMIT_TIME,
+                             "description": "When the weekly window resets, or null."},
+        "usage_error": {"type": "string",
+                        "enum": list(agent_oauth.BOX_ACCOUNT_USAGE_ERRORS),
+                        "description": "Why the use is not known, as a closed word,"
+                                       " or null."},
+    },
+    "required": list(agent_oauth.BOX_ACCOUNT_REQUIRED),
     "additionalProperties": False,
 }
 
@@ -14480,6 +14518,12 @@ _BOX_HEALTH_INPUT: dict[str, Any] = {
                    "items": _BOX_LIMIT_INPUT,
                    "description": "The open limits of the box, at most one of each kind."
                                   " No raw address, no token and no error text."},
+        # FLEET-8 (§3.14): the provider logins of the box. Absent means
+        # unknown. An empty list means no account.
+        "accounts": {"type": "array", "maxItems": agent_oauth.BOX_ACCOUNTS_MAX,
+                     "items": _BOX_ACCOUNT_INPUT,
+                     "description": "The accounts of the box, each id once and at most"
+                                    " one live. No token and no address."},
     },
     "additionalProperties": False,
 }
@@ -14541,6 +14585,9 @@ async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, An
             raise ToolError(TEXT_BOX_TEXT_REFUSED.format(name=name))
     if not box_limits_ok(args.get("limits")):
         raise ToolError(TEXT_BOX_LIMITS_REFUSED)
+    # FLEET-8: the ONE rule of the route too.
+    if not agent_oauth.box_accounts_ok(args.get("accounts")):
+        raise ToolError(TEXT_BOX_ACCOUNTS_REFUSED)
     body = {k: args[k] for k in BOX_HEALTH_BODY_KEYS if k in args}
     _, answer = await _write(
         ctx, "POST", agent_oauth.BOX_HEALTH_ROUTE, TEXT_BOX_HEALTH_OFF, json_body=body,
@@ -14560,7 +14607,9 @@ REPORT_BOX_HEALTH = Tool(
         " sign-in, account and quota states, whether the CI lane is busy, the"
         " lease counts and the idle work counts. It can also send the totals,"
         " the CPU count and use, the busiest disk, the OS, a display label and"
-        " the reporter version. Metorite keeps one record for each box. Only a"
+        " the reporter version. It can send the accounts of the box too, each"
+        " by its hub id, with no token and no address. Metorite keeps one"
+        " record for each box. Only a"
         " runner token (the scope box:runner) can call it. A coding session"
         " never calls it.")
     ),
@@ -14654,10 +14703,27 @@ _MACHINE_SCHEMA = _object({
         "test": _NULLABLE_STRING,
         "state": _NULLABLE_STRING,
     })]},
+    # FLEET-8 (§3.14 F2 to F4). The fresh accounts of the box, or null, and
+    # when the server stored the list. The plan is text of the box, so it
+    # leaves as untrusted text. No key holds a token or an address.
+    "accounts": {"anyOf": [{"type": "null"}, {"type": "array", "items": _object({
+        "id": {"type": "string"},
+        "provider": _NULLABLE_STRING,
+        "plan": _UNTRUSTED_OR_NULL,
+        "live": {"type": "boolean"},
+        "session_pct": _NULLABLE_NUMBER,
+        "session_resets_at": _NULLABLE_STRING,
+        "weekly_pct": _NULLABLE_NUMBER,
+        "weekly_resets_at": _NULLABLE_STRING,
+        "usage_error": _NULLABLE_STRING,
+    })}]},
+    "accounts_at": _NULLABLE_STRING,
 })
 # LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
-# does not hold the org, so the key is not required.
-_MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"] if k != "limits"]
+# does not hold the org, so the key is not required. FLEET-8: a gateway from
+# before FLEET-8 sends no ``accounts``, so neither key is required.
+_MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"]
+                               if k not in ("limits", "accounts", "accounts_at")]
 _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
@@ -14736,6 +14802,40 @@ def _box_limits(value: Any) -> list[dict[str, Any]] | None:
     return out[:agent_oauth.BOX_LIMITS_MAX]
 
 
+_BOX_ACCOUNT_ID_RE = re.compile(agent_oauth.BOX_ACCOUNT_ID_PATTERN)
+_BOX_ACCOUNT_PLAN_RE = re.compile(agent_oauth.BOX_ACCOUNT_PLAN_PATTERN)
+_BOX_ACCOUNT_PROVIDERS = frozenset(agent_oauth.BOX_ACCOUNT_PROVIDERS)
+_BOX_ACCOUNT_USAGE_ERRORS = frozenset(agent_oauth.BOX_ACCOUNT_USAGE_ERRORS)
+
+
+def _box_accounts(value: Any) -> list[dict[str, Any]] | None:
+    """FLEET-8. The accounts of a box with the keys of
+    ``agent_oauth.BOX_ACCOUNT_KEYS`` only, at most ``BOX_ACCOUNTS_MAX``. An
+    item with no good hub id drops out. A value out of its shape reads
+    ``None``, and ``live`` reads false. The plan leaves as untrusted text."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        ident = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(ident, str) or not _BOX_ACCOUNT_ID_RE.fullmatch(ident):
+            continue
+        plan = item.get("plan")
+        out.append({
+            "id": ident,
+            "provider": _map_word(item.get("provider"), _BOX_ACCOUNT_PROVIDERS),
+            "plan": _box_text(plan) if isinstance(plan, str)
+            and _BOX_ACCOUNT_PLAN_RE.fullmatch(plan) else None,
+            "live": item.get("live") is True,
+            "session_pct": _box_pct(item.get("session_pct")),
+            "session_resets_at": _map_time(item.get("session_resets_at")),
+            "weekly_pct": _box_pct(item.get("weekly_pct")),
+            "weekly_resets_at": _map_time(item.get("weekly_resets_at")),
+            "usage_error": _map_word(item.get("usage_error"), _BOX_ACCOUNT_USAGE_ERRORS),
+        })
+    return out[:agent_oauth.BOX_ACCOUNTS_MAX]
+
+
 #: FLEET-9. The closed words of ``test`` and ``state`` of ``last_switch``.
 _SWITCH_TEST_WORDS = frozenset(SWITCH_TESTS)
 _SWITCH_STATE_WORDS = frozenset({"passed", "failed"})
@@ -14801,6 +14901,10 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         "room_limit": _map_word(row.get("room_limit"), _ROOM_LIMIT_WORDS),
         # FLEET-9: the newest switch of the box, or None.
         "last_switch": _box_switch(row.get("last_switch")),
+        # FLEET-8: the fresh accounts of the box, or None, and when the
+        # server stored the list.
+        "accounts": _box_accounts(row.get("accounts")),
+        "accounts_at": _map_time(row.get("accounts_at")),
         # LIMIT-1b: the key only when the gateway sends it, that is while
         # AGENT_LIMIT_ALERTS_ORGS holds the org. Then a list or null.
         **({"limits": _box_limits(row.get("limits"))} if "limits" in row else {}),

@@ -35,7 +35,15 @@
 # (MCAP-5b, task 5123): machine_health_report.py sends the one report.
 # A failed send writes one log line, and the TSV line still stands.
 #
-# It never names an account. The token goes to builtins and to the stdin of
+# FLEET-8 (task 5089, agent_coordination.md §3.14 F2 to F4): when `hub`
+# (claude-hub) is on the PATH, record_body runs `hub status --json` with a
+# timeout of 20 seconds and sends `accounts`. Each item holds the 12-hex hub
+# id, the provider, the plan, the live mark, two use percents, two reset
+# times and one closed word for a usage error. No address, no token and no
+# hub text leaves the box. With no hub, or a hub that fails, the record holds
+# no `accounts`, and the server keeps what it has.
+#
+# It never names an account by its address. The token goes to builtins and to the stdin of
 # curl (-H @-), never to argv, a log, the TSV or a file. Fence:
 # tests/unit/test_heavy_sh.py (the box_health tests) and
 # tests/unit/test_box_health_send.py (the record).
@@ -116,7 +124,7 @@ log() { printf 'box_health: %s\n' "$1"; }
 # the values of this line. No argument holds a token.
 record_body() { # <memavail_mb> <load1> <lanes_live> <quota>
   python3 - "$IDLE_REPORT" "$BOX_IDLE_KEYS" "$@" <<'PY'
-import datetime as dt, json, sys, time
+import datetime as dt, json, math, re, shutil, subprocess, sys, time
 
 # idle_work.py runs every 2 hours (engineering_practice.md 7b.11). An older
 # run is stale: send no idle_counts, so a hand run of last month never reads live.
@@ -162,6 +170,82 @@ except ValueError:
 if live.isdigit() and int(live) <= 1000:
     args["sessions"] = int(live)
 args["quota_state"] = "limited" if quota.startswith("limited") else "ok"
+
+# FLEET-8: the accounts of the box. The same rule as clean_accounts of
+# scripts/machine_health_report.py (test_box_health_send.py holds them equal).
+ACCOUNT_ID = re.compile(r"[0-9a-f]{12}")
+ACCOUNT_PLAN = re.compile(r"[A-Za-z0-9 ._-]{1,40}")
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+                  r"(?:Z|[+-][0-9]{2}:[0-9]{2})")
+WORDS = {"Not signed in": "signed_out", "Sign in again": "signed_out",
+         "Token expired": "token_expired", "Token renews on the next request": "renewing",
+         "Usage service unreachable": "unreachable", "Usage unavailable": "unavailable"}
+
+
+def pct_of(window):
+    pct = window.get("pct") if isinstance(window, dict) else None
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+        return None
+    return pct if math.isfinite(pct) and 0 <= pct <= 100 else None
+
+
+def reset_of(window):
+    when = window.get("resetsAt") if isinstance(window, dict) else None
+    if not isinstance(when, str) or not TIME.fullmatch(when):
+        return None
+    try:
+        dt.datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone(dt.timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+    return when
+
+
+def word_of(text):
+    if text is None:
+        return None
+    return WORDS.get(text, "unavailable") if isinstance(text, str) else "unavailable"
+
+
+def accounts_of(status):
+    items = status.get("accounts") if isinstance(status, dict) else None
+    if not isinstance(items, list):
+        return None
+    out, seen = [], set()
+    for item in items:
+        if len(out) >= 8:
+            break
+        if not isinstance(item, dict):
+            continue
+        ident, provider, plan = item.get("id"), item.get("provider"), item.get("plan")
+        if not isinstance(ident, str) or not ACCOUNT_ID.fullmatch(ident) or ident in seen:
+            continue
+        if not isinstance(provider, str) or provider not in ("claude", "codex", "gemini"):
+            continue
+        seen.add(ident)
+        session, weekly = item.get("session"), item.get("weekly")
+        out.append({
+            "id": ident, "provider": provider,
+            "plan": plan if isinstance(plan, str) and ACCOUNT_PLAN.fullmatch(plan) else None,
+            "live": item.get("live") is True and not any(o["live"] for o in out),
+            "session_pct": pct_of(session), "session_resets_at": reset_of(session),
+            "weekly_pct": pct_of(weekly), "weekly_resets_at": reset_of(weekly),
+            "usage_error": word_of(item.get("usageError")),
+        })
+    return out
+
+
+hub = shutil.which("hub")
+if hub:
+    try:
+        # The answer and the errors of the hub stay here: never a log line.
+        done = subprocess.run([hub, "status", "--json"], capture_output=True, check=False,
+                              stdin=subprocess.DEVNULL, timeout=20)
+        if done.returncode == 0:
+            accounts = accounts_of(json.loads(done.stdout[:1 << 20].decode("utf-8")))
+            if accounts is not None:
+                args["accounts"] = accounts
+    except Exception:
+        pass
 print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                   "params": {"name": "report_box_health", "arguments": args}}))
 PY
