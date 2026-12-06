@@ -185,6 +185,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # a guard of 128 tools. It moves what the chat can do and spends model
     # tokens, so only the owner writes it (work_plan.md §6 D4).
     "SEAMLESS_TOOLS_ORGS",
+    # WS-DATA DATA-2a (task 5408): the orgs whose chat may fetch rows to a
+    # dataset, and the life of a dataset. Both move what the platform stores
+    # for a tenant, so only the owner writes them.
+    "DATASETS_ORGS", "DATASET_TTL_HOURS",
     # Task 3559: the folder where the touch-target e2e spec writes its report
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
