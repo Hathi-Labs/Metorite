@@ -486,6 +486,36 @@ async def test_7_a_body_with_joins_saves_and_reads_back(db) -> None:
     assert model_joins(got.body) == [confirmed]
 
 
+async def test_7_a_body_with_a_type_map_saves_and_reads_back(db) -> None:
+    """SEM-20b (§10.13.4). A body with ``ai.types`` and ``admin.types``
+    items goes to ``save_draft``. After ``approve``, ``read_approved`` gives
+    it back the same, and ``model_types`` reads the admin item first.
+    Mutation: drop ``types`` from the ``ai`` parts of ``SECTION_PARTS``, and
+    the writer refuses the body, so this fails."""
+    from gateway.crm_sync.catalogue import model_types, shape_only, type_text
+
+    mapped = {"entity": "invoices", "type": "invoice", "why": "model", "sure": 0.91,
+              "pack": "maker"}
+    gap = {"entity": "customers", "type": "unmapped", "why": "not_sure", "sure": 0.5}
+    body: dict[str, Any] = {
+        "v": 1,
+        "code": {"entities": [{"key": k} for k in ("customers", "invoices", "payments")],
+                 "fields": [{"entity": "customers", "key": "id", "type": "string"},
+                            {"entity": "invoices", "key": "customer_id", "type": "string"},
+                            {"entity": "payments", "key": "customer_id", "type": "string"}]},
+        "ai": {"types": [{**mapped, "text": type_text(mapped)},
+                         {**gap, "text": type_text(gap)}]},
+        "admin": {"types": [{"entity": "customers", "type": "company"}]}}
+    assert shape_only(body) is None
+    cid = _connection(db, db.org_a)
+    assert await _call(db, db.org_a, "save_draft", cid, body, _HASH, False) == 1
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
+    got = await _call(db, db.org_a, "read_approved", cid)
+    assert got.version == 1 and got.body == body
+    assert model_types(got.body, ["invoice", "company"]) == {"customers": "company",
+                                                             "invoices": "invoice"}
+
+
 async def test_7_the_two_steps_of_approve_are_one_transaction(db, monkeypatch) -> None:
     """When the second step fails, the archive of the first step is undone,
     so the old version stays approved."""
@@ -526,7 +556,7 @@ async def test_8_accept_part_changes_one_part_of_a_draft(db) -> None:
 
 
 async def test_8_accept_part_with_expected_refuses_a_stale_part(db) -> None:
-    """SEM-16a (task 3746, §10.13): the panel route reads with no lock, and
+    """SEM-16a (task 3746, §10.14): the panel route reads with no lock, and
     passes the items it read as ``expected``. A part that another write
     changed in between refuses with ``stale`` and writes nothing. Mutation:
     drop the check, and the second write wins over the first."""

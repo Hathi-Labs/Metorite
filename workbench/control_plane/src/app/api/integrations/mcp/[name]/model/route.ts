@@ -1,7 +1,7 @@
 /**
  * GET /api/integrations/mcp/[name]/model
  *
- * SEM-16a (task 3746, `semantic_model.md` §10.13): proxies to
+ * SEM-16a (task 3746, `semantic_model.md` §10.14): proxies to
  * GET /integrations/mcp/{name}/model on the FastAPI gateway, for the model
  * part of the side panel of an MCP server. The gateway takes the org and the
  * member from the session and needs `integrations:manage`. Only the name goes

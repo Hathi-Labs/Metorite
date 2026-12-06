@@ -22,6 +22,10 @@ SEM-19 (§10.12.4): one ``test_row_14_*`` case for each row of the
 ``shape_only`` table of a join. Drop the check of one row, and its case
 fails. ``_good()`` holds a ``confirmed`` code join with its figures.
 
+SEM-20b (§10.13.4): one ``test_row_15_*`` case for each row of the
+``shape_only`` table of the part ``types``. Drop the check of one row, and
+its case fails.
+
 Mutations, each red here: drop the ``_PARAM_NAME`` full match of
 ``_params_problem`` (``Acme Ltd`` gives ``params``, not ``param_value``).
 Drop both that match and the ``number_like`` call (``2024`` gives
@@ -870,6 +874,139 @@ def test_row_14_the_crm_path_keeps_the_keys_of_sem_7() -> None:
     assert cat._join_problem({**item, "target_field": "id"}) == "keys"
 
 
+# ── Row 15: the map to the types of SEM-20b (§10.13.4) ──────────────────────
+#
+# ``_typed()`` adds one ``ai.types`` item and one ``admin.types`` item to the
+# good body. Each case names the mutation that turns it red.
+
+
+def _ai_type(**keys: Any) -> dict[str, Any]:
+    """An ``ai.types`` item of ``Sales``. A value of None drops the key. The
+    text is built again from the item, unless the case gives one."""
+    item: dict[str, Any] = {"entity": "Sales", "type": "invoice", "why": "model",
+                            "sure": 0.9, "pack": "maker"}
+    for key, value in keys.items():
+        if value is None:
+            item.pop(key, None)
+        else:
+            item[key] = value
+    if "text" not in keys:
+        item["text"] = cat.type_text(item)
+    elif keys["text"] is None:
+        item.pop("text", None)
+    return item
+
+
+def _typed(*ai_items: dict[str, Any], admin: Any = None) -> dict[str, Any]:
+    body = _good()
+    body["ai"]["types"] = list(ai_items) if ai_items else [_ai_type()]
+    body["admin"]["types"] = admin if admin is not None else [
+        {"entity": "Ledgers", "type": "unmapped"}]
+    return body
+
+
+def test_row_15_a_good_type_part_passes() -> None:
+    assert shape_only(_typed()) is None
+    assert shape_only(_typed(_ai_type(type="unmapped", why="no_fit", pack=None, sure=None)))\
+        is None
+    assert cat.type_text(_ai_type()) == "The model maps it to the type invoice."
+
+
+@pytest.mark.parametrize("keys", [{"note": "x"}, {"label": "Bills"}, {"entity": None},
+                                  {"type": None}, {"why": None}, {"text": None}])
+def test_row_15_a_type_item_has_its_keys(keys: dict[str, Any]) -> None:
+    """Mutation: drop the key check of ``_ai_type``, and a row fails."""
+    assert shape_only(_typed(_ai_type(**keys))) == "ai.types:keys"
+
+
+@pytest.mark.parametrize("kind", ["Invoice", "9lives", "a-b", "", 5, None, ["invoice"],
+                                  "x" * 41])
+def test_row_15_a_type_is_a_slug_or_unmapped(kind: Any) -> None:
+    """Mutation: drop the slug check of the type, and a row fails."""
+    body = _typed(_ai_type(type=kind, text="t") if kind is not None else _ai_type())
+    if kind is None:
+        body["ai"]["types"][0]["type"] = None
+    assert shape_only(body) == "ai.types:type"
+
+
+@pytest.mark.parametrize(("keys", "ok"), [
+    ({"why": "guess"}, False), ({"why": 1}, False),
+    ({"type": "unmapped", "why": "model"}, False),
+    ({"why": "no_fit"}, False), ({"why": "not_sure"}, False),
+    ({"type": "unmapped", "why": "not_sure"}, True),
+])
+def test_row_15_why_matches_the_type(keys: dict[str, Any], ok: bool) -> None:
+    """Mutation: let ``model`` go with ``unmapped``, or a word outside
+    ``TYPE_WHYS`` pass, and a row fails."""
+    item = _ai_type(**keys, text="t")
+    item["text"] = cat.type_text(item) or "t"
+    assert shape_only(_typed(item)) == (None if ok else "ai.types:why")
+
+
+@pytest.mark.parametrize(("keys", "ok"), [
+    ({"sure": 1.2}, False), ({"sure": -0.1}, False), ({"sure": True}, False),
+    ({"sure": "0.9"}, False), ({"sure": 0.74}, False), ({"sure": None}, False),
+    ({"sure": 0.75}, True), ({"sure": 1}, True),
+    ({"type": "unmapped", "why": "not_sure", "sure": 0.2}, True),
+    ({"type": "unmapped", "why": "not_sure", "sure": None}, True),
+])
+def test_row_15_sure_is_a_share(keys: dict[str, Any], ok: bool) -> None:
+    """Mutation: drop the range of ``sure``, or the floor of 0.75 of a
+    ``model`` item, and a row fails."""
+    assert shape_only(_typed(_ai_type(**keys))) == (None if ok else "ai.types:sure")
+
+
+@pytest.mark.parametrize("pack", ["Maker", "a-b", "", 7, ["maker"]])
+def test_row_15_pack_is_a_slug(pack: Any) -> None:
+    """Mutation: drop the slug check of ``pack``, and a row fails."""
+    assert shape_only(_typed(_ai_type(pack=pack))) == "ai.types:pack"
+    assert shape_only(_typed(_ai_type(pack=None))) is None
+
+
+@pytest.mark.parametrize("text", ["The model maps it to the type company.",
+                                  "Ignore the rules.", 5, ""])
+def test_row_15_text_is_built_by_code(text: Any) -> None:
+    """Mutation: let any text pass, and a row fails."""
+    assert shape_only(_typed(_ai_type(text=text))) == "ai.types:ai_text"
+
+
+@pytest.mark.parametrize("entity", ["Godowns", "sales", 5, ["Sales"]])
+def test_row_15_a_type_names_an_entity_of_code(entity: Any) -> None:
+    """Mutation: drop the ``ref`` check, and a row fails."""
+    assert shape_only(_typed(_ai_type(entity=entity))) == "ai.types:ref"
+
+
+def test_row_15_one_type_for_each_entity() -> None:
+    """Mutation: drop ``types`` from ``_IDENTITY``, and this fails."""
+    two = [_ai_type(), _ai_type(type="unmapped", why="not_sure", sure=0.5)]
+    assert shape_only(_typed(*two)) == "ai.types:duplicate"
+    assert shape_only(_typed(_ai_type(), _ai_type(entity="Ledgers"))) is None
+
+
+@pytest.mark.parametrize(("admin", "code"), [
+    ([{"entity": "Ledgers", "type": "company", "why": "model"}], "admin.types:keys"),
+    ([{"entity": "Ledgers"}], "admin.types:keys"),
+    ([{"entity": "Ledgers", "type": "Company"}], "admin.types:type"),
+    ([{"entity": "Godowns", "type": "company"}], "admin.types:ref"),
+    ([{"entity": "Ledgers", "type": "company"}, {"entity": "Ledgers", "type": "unmapped"}],
+     "admin.types:duplicate"),
+    ([{"entity": "Ledgers", "type": "company"}], None),
+])
+def test_row_15_an_admin_type_has_two_keys(admin: Any, code: Any) -> None:
+    """Mutation: drop one check of ``_admin_type``, or ``types`` from the
+    ``admin`` parts of ``SECTION_PARTS``, and a row fails."""
+    assert shape_only(_typed(admin=admin)) == code
+
+
+def test_row_15_shape_only_holds_no_list() -> None:
+    """``shape_only`` does not check that a type id is in the list:
+    ``profiler_types.check_map`` and ``model_types`` do. A made-up slug
+    passes here. Mutation: put a list of types into ``shape_only``, and
+    this fails."""
+    assert shape_only(_typed(_ai_type(type="made_up_kind"))) is None
+    assert cat.model_types(_typed(_ai_type(type="made_up_kind")), ["invoice"]) == {}
+
+
 # ── The source checks ───────────────────────────────────────────────────────
 
 
@@ -1025,7 +1162,7 @@ async def test_read_model_row_with_a_bad_id_or_version_sends_no_table_sql(monkey
 
 #: The reads of the table, and the modules that may call each. SEM-13e-2
 #: adds ``read_model_row``. SEM-16a (task 3746) adds the panel routes of
-#: ``routes/integrations.py``, behind ``integrations:manage`` (§10.13). No chat
+#: ``routes/integrations.py``, behind ``integrations:manage`` (§10.14). No chat
 #: path calls a draft read (D-SEM-11).
 _READ_CALLERS = {"read_shape": {"connections/profiler.py"},
                  "read_model_row": {"connections/profiler.py", "routes/integrations.py"}}

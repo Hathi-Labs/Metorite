@@ -264,19 +264,19 @@ _COLUMNS = "id, kind, status, started_at, finished_at, heartbeat_at, counts, est
 _NEWEST_OK_SQL = (
     f"SELECT {_COLUMNS} FROM crm_sync_runs "
     "WHERE organization_id = CAST(:org AS uuid) AND status = 'ok' "
-    "ORDER BY started_at DESC LIMIT 1"
+    "ORDER BY started_at DESC NULLS LAST LIMIT 1"
 )
 #: The newest good run that holds an estimate for one key.
 _NEWEST_ESTIMATE_SQL = (
     f"SELECT {_COLUMNS} FROM crm_sync_runs "
     "WHERE organization_id = CAST(:org AS uuid) AND status = 'ok' "
     "AND estimate ->> CAST(:key AS text) IS NOT NULL "
-    "ORDER BY started_at DESC LIMIT 1"
+    "ORDER BY started_at DESC NULLS LAST LIMIT 1"
 )
 _PROFILE_SQL = (
     "SELECT profile -> 'modules' AS modules FROM crm_source_profiles "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "ORDER BY fetched_at DESC, version DESC LIMIT 1"
+    "ORDER BY fetched_at DESC NULLS LAST, version DESC LIMIT 1"
 )
 
 # ── THE FOLD (CRM-Z10b, D137) ───────────────────────────────────────────────
@@ -1192,7 +1192,7 @@ _FINAL_RUN_SQL = (
     f"SELECT {_COLUMNS}, (status = 'ok' AND finished_at IS NOT NULL AND "
     "finished_at >= now() - make_interval(mins => :m)) AS fresh "
     "FROM crm_sync_runs WHERE organization_id = CAST(:o AS uuid) "
-    "ORDER BY started_at DESC LIMIT 1"
+    "ORDER BY started_at DESC NULLS LAST LIMIT 1"
 )
 _DEAL_CONTACTS_COUNT_SQL = (
     "SELECT count(*) FROM crm_deal_contacts WHERE organization_id = CAST(:o AS uuid)"

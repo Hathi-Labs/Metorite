@@ -2,7 +2,7 @@
  * SEM-16a (task 3746): the model panel of an MCP server. The draft of the
  * model as a diff, Accept and Reject per item, Approve and "Read it again".
  *
- * Spec: `project-docs/specs/semantic_model.md` §10.13. Four gateway routes
+ * Spec: `project-docs/specs/semantic_model.md` §10.14. Four gateway routes
  * feed it, and each needs `integrations:manage`:
  *
  * - `GET /integrations/mcp/{name}/model`: the draft as a diff against the

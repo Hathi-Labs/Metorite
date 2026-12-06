@@ -1567,7 +1567,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I9b-2** | 🔨 BUILT, dark (2026-12-04), task 3357 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
 | **I10a** | 🔨 I10a-1 to I10a-3 BUILT, dark (2026-12-04 to 12-05). Tasks 3300, 5180, 5288, 5181 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
-| **I10b** | 🔨 I10b-1 BUILT, dark (2026-12-05), task 3301. I10b-2 open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
+| **I10b** | 🔨 I10b-1 BUILT, dark (2026-12-05), task 3301. I10b-2 🔨 BUILT, dark (2026-12-06), task 5360 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
 | **I10c** | 🔨 I10c-1 BUILT, dark (2026-12-05), task 3302. I10c-2 blocked until skills can meet org needs | STD | AGENT-SAFE | [row](ai_studio_rows/I10c.md) |
 | **I11-0** | 🔨 BUILT, test only (2026-11-14, task 3235) | STD | AGENT-SAFE | [row](ai_studio_rows/I11-0.md) |
 | **I11a** | 🔨 BUILT (2026-11-15, task 3236) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a.md) |

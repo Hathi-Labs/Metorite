@@ -1,6 +1,6 @@
 """R8: the model panel of an MCP server on a real database (WS-SEM SEM-16a, task 3746).
 
-Spec: ``project-docs/specs/semantic_model.md`` §10.13. Code: the four panel
+Spec: ``project-docs/specs/semantic_model.md`` §10.14. Code: the four panel
 routes in ``routes/integrations.py``. The checks with no database are in
 ``test_connection_model_panel.py``.
 

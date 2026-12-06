@@ -1,7 +1,7 @@
 /**
  * POST /api/integrations/mcp/[name]/model/[version]/part
  *
- * SEM-16a (task 3746, `semantic_model.md` §10.13): proxies to
+ * SEM-16a (task 3746, `semantic_model.md` §10.14): proxies to
  * POST /integrations/mcp/{name}/model/{version}/part on the FastAPI gateway,
  * the admin's Accept or Reject of one item of a draft. The body holds ids
  * only: `section`, `key`, `item_id` and `verdict`. The gateway refuses any

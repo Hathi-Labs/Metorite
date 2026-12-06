@@ -10,6 +10,10 @@ every page scrolls its last line clear of the floating Ask bar (§7.1, "The last
 line of a page scrolls clear of the Ask bar"). It has no flag, and it ships
 live.
 
+**BUILT 2026-12-05 (AH-6, task 5367):** each App Home shows inside its app's
+own layout, with the app's side navigation. The member reads "Projects
+dashboard" and "CRM dashboard" (§4.6.9b). It rides `APP_HOME_ORGS`.
+
 **BUILT 2026-12-05 (task 4807):** a page keeps its state when the window
 crosses the phone width. `AppShell` renders the page through one portal at
 one place in the React tree. Only the chrome around the page changes. Before
@@ -1138,6 +1142,27 @@ AH-4 adds the deal list filters that these links need. A test proves that each l
 - `homeGate` moved to `components/appHome/model.ts`, and `projectsHome.ts` re-exports it.
 - Limit: the read sends no stored stage colour. So the stage bar of a tile takes its hue from the type and the name, as a Mirror stage does. A Native stage with a stored colour can differ from its board lane.
 - Fences: `app/crm/lib/crmHome.test.ts` and `app/crm/home/page.test.tsx`. `tests/unit/test_crm_home_r8.py` proves that the Won list with `crm_today` equals its tile.
+
+#### 4.6.9b The Home inside its app, and its name (AH-6, owner 2026-12-05)
+
+**The owner, 2026-12-05, in chat:** "Even when we have the dashboard for each app showing, it'll be nice to at least show the side navigation for that particular app. Otherwise, it becomes a little confusing, doesn't it?" And: "name that particular sheet as a projects dashboard or CRM dashboard or something like that."
+
+Two rules bind each App Home. The App Home frame holds both once (`src/components/appHome/appHomeView.tsx`), so each app gets them and no app builds its own.
+
+1. **A Home shows inside its app's own layout.** The route `home.href` draws the page of its app pane. That page holds the app bar, the side navigation and, on a phone, the drawer. The page shows the frame in its canvas while the address is `home.href` (`useAppHome`, `AppHomeCanvas`). The Home route builds no layout of its own. At 390 px the app keeps its drawer, as on its other pages.
+2. **The member reads "<App> dashboard".** The frame's title says "Projects dashboard" or "CRM dashboard" (`dashboardName`). The app bar names the app, then "Dashboard". The first entry of the side navigation is "Dashboard". On the Home, the navigation marks that entry (`HomeNavRow`). "Open on" offers "Dashboard". Routes, the stored value and the code names stay `home`.
+
+**Built (AH-6, task 5367).**
+
+- `/projects/home` and `/crm/home` re-export the page of their pane. The bodies moved to `app/projects/components/ProjectsHome.tsx` and `app/crm/components/CrmHome.tsx`.
+- The Dashboard entry shows only while `APP_HOME_ORGS` holds the organization, by the gate of §4.6.6.
+- On the Projects dashboard, a press in the side navigation opens its place through the deep links `?app=` and `?project=`. The CRM changes the address through `pushView`, as each CRM view does, so its page stays mounted.
+- On the CRM dashboard, the page skips the landing of a bare `/crm`, and it loads no list until the member leaves the dashboard.
+- The gate decides whether the address is the dashboard (`homeViewOf`). With the gate off, the address becomes the pane, and the bare `/crm` landing runs. Only a dashboard with the gate on decides the CRM landing.
+- The Projects dashboard selects no space. So no board read, no analytics, no command for a space and no Views sheet acts on a space that is not on screen. Bare `/projects` still selects its first live space (`lib/homeSelection.ts`).
+- A new space made on the Projects dashboard opens on `/projects`, and the dashboard reads its summary again.
+- In Projects, the Dashboard entry has the size of the app rows (`HomeNavRow size="app"`). In the CRM rail, it has the size of the other `RailRow`s.
+- Fence: `src/components/appHome/appHomeView.test.tsx`. It fails when a Home route draws its own layout. It fails when the page of a pane with a Home draws no `AppHomeCanvas` or no Dashboard entry. It fails when the frame's title is not "<App> dashboard". It fails when the CRM rail or the Projects nav draws no Dashboard entry first. `app/projects/lib/homeSelection.test.ts` fails when the dashboard selects a space.
 
 #### 4.6.10 Open questions, each with the default that an agent builds to
 

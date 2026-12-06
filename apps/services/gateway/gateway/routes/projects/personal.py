@@ -2089,7 +2089,7 @@ _COMPLETED_SINCE_SQL = (
     + MY_TASKS_FROM
     + " AND t.completed_at IS NOT NULL"
     " AND t.completed_at >= CAST(:since AS timestamptz)"
-    " ORDER BY t.completed_at DESC, t.id LIMIT :limit"
+    " ORDER BY t.completed_at DESC NULLS LAST, t.id LIMIT :limit"
 )
 
 
@@ -2287,7 +2287,7 @@ _UNBLOCKED_BY = (
     f" 'closed_by', CASE WHEN ({_BLOCKER_VISIBLE}) THEN {_closed_by_sql('b')} END,"
     " 'closed_at', b.completed_at)"
     + _BLOCKERS_FROM + _CLOSED_SINCE
-    + " ORDER BY b.completed_at DESC, b.id LIMIT 1) AS unblocked_by"
+    + " ORDER BY b.completed_at DESC NULLS LAST, b.id LIMIT 1) AS unblocked_by"
 )
 
 #: An open task of my lens that a blocker closed since ``:since``, and that

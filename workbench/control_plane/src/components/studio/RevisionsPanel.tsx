@@ -24,13 +24,15 @@ export interface RevisionsPanelProps {
   draft: PackageDraft;
   /** The member has an edit that is not saved. A restore drops it. */
   dirty: boolean;
+  /** The `files_based_on` of a restore, from the last files read. Null when no read is known: the guard is then left out. */
+  filesBasedOn?: string | null;
   /** A restore landed. The page adopts the draft and reloads. */
   onRestored: (next: PackageDraft) => void;
 }
 
 type View = { kind: "loading" } | { kind: "off" } | { kind: "failed" } | { kind: "rows"; rows: Revision[]; next: number | null };
 
-export default function RevisionsPanel({ pkg, draft, dirty, onRestored }: RevisionsPanelProps) {
+export default function RevisionsPanel({ pkg, draft, dirty, filesBasedOn = null, onRestored }: RevisionsPanelProps) {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [more, setMore] = useState(false);
   const [asked, setAsked] = useState<Revision | null>(null);
@@ -80,7 +82,7 @@ export default function RevisionsPanel({ pkg, draft, dirty, onRestored }: Revisi
     setBusy(true);
     setProblem(null);
     setLines([]);
-    const end = await restoreRevision(pkg, asked.seq, draft.manifestHash, draft);
+    const end = await restoreRevision(pkg, asked.seq, draft.manifestHash, draft, fetch, filesBasedOn);
     if (!alive.current) return;
     setBusy(false);
     if (end.kind === "restored") { setAsked(null); onRestored(end.draft); return; }

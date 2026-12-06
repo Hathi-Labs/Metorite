@@ -1501,7 +1501,7 @@ def test_b5_again_with_an_ai_or_admin_base_sends_no_request(dw, made_by) -> None
 
 @pytest.mark.parametrize("made_by", ["code", "admin"])
 def test_sem16a_again_restores_a_rejected_code_entity_and_asks_nothing(dw, made_by) -> None:
-    """SEM-16a (§10.13): the admin rejected the entity ``gone``, so the row of
+    """SEM-16a (§10.14): the admin rejected the entity ``gone``, so the row of
     the same hash lacks it, but keeps its ``ai`` items. The admin's press
     writes a new draft that holds the entity again, with its ``ai`` entity
     words and its ``ai`` field words, and sends no request. A field item

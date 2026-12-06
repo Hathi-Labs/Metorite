@@ -1,7 +1,7 @@
 /**
  * POST /api/integrations/mcp/[name]/model/read-again
  *
- * SEM-16a (task 3746, `semantic_model.md` §10.13): proxies to
+ * SEM-16a (task 3746, `semantic_model.md` §10.14): proxies to
  * POST /integrations/mcp/{name}/model/read-again on the FastAPI gateway, the
  * admin's "Read it again". The browser sends no body. The gateway takes the
  * org from the session and the connection from the server name.

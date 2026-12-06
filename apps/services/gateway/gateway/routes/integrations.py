@@ -2568,7 +2568,7 @@ async def _approved_model(org: str, server: Any) -> dict[str, Any] | None:
     return dict(approved.body)
 
 
-# ── SEM-16a: the model panel of an MCP server (semantic_model.md §10.13) ─────
+# ── SEM-16a: the model panel of an MCP server (semantic_model.md §10.14) ─────
 #
 # 🔒 Each route needs ``integrations:manage`` (D-SEM-4). The org comes from the
 # session, and the connection id from the registry row of the server NAME in
@@ -2699,7 +2699,7 @@ async def read_mcp_model(
     name: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """SEM-16a (task 3746, ``semantic_model.md`` §10.13): the model panel's read.
+    """SEM-16a (task 3746, ``semantic_model.md`` §10.14): the model panel's read.
 
     The highest version, when it is a draft, as a diff against the approved
     version, by section and part, and the two join lists of §10.12. With the

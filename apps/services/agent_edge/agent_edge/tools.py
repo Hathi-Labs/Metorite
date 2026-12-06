@@ -95,7 +95,6 @@ from typing import Any
 from acb_auth import agent_oauth, agent_signing
 from acb_auth import app_requests as approval_store
 from acb_common import app_manifests, get_logger, get_settings
-from acb_common._log import BOX_TOKEN_RE as _BOX_TOKEN_RE
 
 # AD-10 and §9.4. The wrap rule of an answer lives in acb_common.door_values,
 # once. This module imports it, with a few private names kept, and stays the ONE mapping
@@ -2714,15 +2713,9 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-#: BOX-ON-2 fix round 1. The start of a box token: ``mbt_`` and 8 or more
-#: token characters, in any case. A name that holds it shows no name.
-_BOX_TOKEN_PART_RE = re.compile(r"mbt_[A-Za-z0-9_-]{8}", re.IGNORECASE)
-#: BOX-ON-2 fix round 2. A run of 24 or more token characters can be the
-#: body of a token with no ``mbt_`` before it. A name that holds one shows
-#: no name. The longest run of a real token is 43, so a token must break
-#: into runs of 23 or fewer to show, and then no run is a token.
-BOX_NAME_RUN_MAX = 23
-_BOX_TOKEN_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_RUN_MAX + 1}}}")
+#: BOX-ON-2. The longest run of token characters that a shown box name may
+#: hold. The rule lives in ``agent_oauth.box_name_shown`` (BOX-ON-3).
+BOX_NAME_RUN_MAX = agent_oauth.BOX_NAME_RUN_MAX
 
 
 def box_connection_name(caller: Any) -> dict[str, str] | None:
@@ -2732,28 +2725,23 @@ def box_connection_name(caller: Any) -> dict[str, str] | None:
     Only a box token has one: the test is the credential of the connection
     row, as :func:`is_box_runner` reads it. The name is the ``client_name``
     of that row, which the token lookup read bound to the token's tenant. No
-    request value names it. ``agent_oauth.clean_agent_name`` cleans it, the
-    one clean of ``agent_runs._box_place``.
+    request value names it. ``agent_oauth.box_name_shown`` decides what shows.
+    It is the one rule of ``agent_runs._box_place`` too (BOX-ON-3).
 
     ⚠️ The token check runs on the cleaned text BEFORE the cut to
     :data:`AGENT_PLACE_MAX`. A cut first would shorten a token past the full
     shape, and the rest of it would go out (BOX-ON-2 fix round 1). A whole
     token, ``mbt_`` and 8 or more token characters, or a run of 24 or more
     characters of ``[A-Za-z0-9_-]`` (fix round 2, a token body with no
-    prefix) gives ``None``. The
-    clean drops a zero-width character first, so a token split by one is
-    caught. A token split by a space is two words and no token. Fence:
-    ``tests/unit/test_whoami_box_name.py``.
+    prefix) gives ``None``. The clean drops a zero-width character first, so
+    a token split by one is caught. A token split by a space is two words
+    and no token. Fence: ``tests/unit/test_whoami_box_name.py``.
     """
     lookup = caller.lookup
     if lookup.credential != agent_oauth.BOX_CREDENTIAL:
         return None
-    raw = lookup.client_name or ""
-    uncut = agent_oauth.clean_agent_name(raw, max(len(raw), 1))
-    if (uncut is None or _BOX_TOKEN_RE.search(uncut) or _BOX_TOKEN_PART_RE.search(uncut)
-            or _BOX_TOKEN_RUN_RE.search(uncut)):
-        return None
-    return untrusted(agent_oauth.clean_agent_name(uncut, AGENT_PLACE_MAX))
+    shown = agent_oauth.box_name_shown(lookup.client_name, AGENT_PLACE_MAX)
+    return None if shown is None else untrusted(shown)
 
 
 WHOAMI = Tool(

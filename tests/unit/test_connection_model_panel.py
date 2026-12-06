@@ -1,6 +1,6 @@
 """The model panel of an MCP server, with no database (WS-SEM SEM-16a, task 3746).
 
-Spec: ``project-docs/specs/semantic_model.md`` §10.13. Code: the four panel
+Spec: ``project-docs/specs/semantic_model.md`` §10.14. Code: the four panel
 routes in ``routes/integrations.py`` and ``profile_trigger.request_profile``.
 The R8 half (FORCE RLS, two orgs, the real writer and the real queue) is
 ``test_connection_model_panel_r8.py``.
@@ -372,7 +372,7 @@ async def test_the_reject_of_a_code_entity_drops_the_figures_of_its_fields(world
     assert not FIGURE_KEYS & set(sales) and sales["label"] == "Status"
     assert items["fill"] == 0.9 and items["distinct"] == 10
     assert shape_only(world.rows[2]["body"]) is None
-    # SEM-19: the code join that names Sales leaves first (§10.13).
+    # SEM-19: the code join that names Sales leaves first (§10.14).
     assert "joins" not in code
     assert world.writes == [("code", "joins"), ("code", "fields"), ("code", "entities")]
 

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * SEM-16a (task 3746, spec `semantic_model.md` §10.13): the data model part of
+ * SEM-16a (task 3746, spec `semantic_model.md` §10.14): the data model part of
  * the side panel of an MCP server, under its chat part. An admin sees:
  *
  * - the draft of the model, by section and part, as a diff against the

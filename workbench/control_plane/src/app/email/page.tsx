@@ -31,7 +31,16 @@ import { DisconnectDialog } from "./components/DisconnectDialog";
 import { ImportOlderMailDialog } from "./components/ImportOlderMailDialog";
 import { MailboxAvatar, MailboxChip } from "./components/MailboxChip";
 import { MailboxEditDialog, type MailboxEdit } from "./components/MailboxEditDialog";
-import { updateEmailAccount } from "./lib/api";
+import { extendMailHistory, stopMailHistory, updateEmailAccount } from "./lib/api";
+import {
+  currentStart,
+  historyEnds,
+  historyLine,
+  historyRunning,
+  isoDay,
+  type HistoryEndKind,
+} from "./lib/mailHistory";
+import { useMailHistory } from "./components/useMailHistory";
 import { OnboardingPanel } from "./components/OnboardingPanel";
 import { OnboardingRulesStep } from "./components/OnboardingRulesStep";
 import { RemoveOlderMailDialog } from "./components/RemoveOlderMailDialog";
@@ -378,14 +387,62 @@ export default function EmailPage() {
   // request, and the poll ticks once when the tab comes back. The interval
   // stops when the page unmounts.
   const firstSyncPending = shouldPollFirstSync(accounts);
+  // HIST-3 (task 5264): a run of older mail polls too, so its row counts up
+  // and its end shows.
+  const historyPending = accounts.some(historyRunning);
   // The mailbox in view draws the import panel, with the detail of its first
   // import. Each other import draws one row of the sync banner, in view or
   // not (EM-S9, §14.4.6). The banner leaves out the mailbox of the panel.
   const importPanelAccount =
     !viewAll && selectedAccount && importPanelShows(selectedAccount) ? selectedAccount : null;
   const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);
+  // ── The mail history (HIST-3, task 5264, §14.4.5b) ──
+  // The gate and the stored count of each mailbox. The extend act is on for
+  // a mailbox only when HIST-2's route says so (`useMailHistory`).
+  const mailHistory = useMailHistory(accounts);
+  const [historyStopping, setHistoryStopping] = useState<ReadonlySet<string>>(() => new Set());
+  // The mailboxes whose run the member stopped, so its end reads "stopped".
+  const [historyStopped, setHistoryStopped] = useState<ReadonlySet<string>>(() => new Set());
+  const [historyEndRows, setHistoryEndRows] = useState<{ id: string; kind: HistoryEndKind }[]>([]);
+  // A run that ended between two reads of the list draws its end row. This
+  // is the adjustment of state during render that React documents.
+  const [historyBefore, setHistoryBefore] = useState(accounts);
+  if (historyBefore !== accounts) {
+    const ended = historyEnds(historyBefore, accounts, historyStopped);
+    setHistoryBefore(accounts);
+    if (ended.length > 0) {
+      const ids = new Set(ended.map((e) => e.account.id));
+      setHistoryEndRows((rows) => [
+        ...rows.filter((r) => !ids.has(r.id)),
+        ...ended.map((e) => ({ id: e.account.id, kind: e.kind })),
+      ]);
+    }
+  }
+  const historyEndsShown = historyEndRows.flatMap((r) => {
+    const account = accounts.find((a) => a.id === r.id);
+    // A new run of the same mailbox hides its old end.
+    return account && !historyRunning(account) ? [{ account, kind: r.kind }] : [];
+  });
+  const stopHistory = useCallback(
+    async (account: EmailAccount) => {
+      setHistoryStopping((s) => new Set(s).add(account.id));
+      try {
+        await stopMailHistory(account.id);
+        setHistoryStopped((s) => new Set(s).add(account.id));
+      } catch {
+        // 409: the run ended already. The re-read shows how.
+      }
+      await refreshAccounts();
+      setHistoryStopping((s) => {
+        const next = new Set(s);
+        next.delete(account.id);
+        return next;
+      });
+    },
+    [refreshAccounts]
+  );
   useEffect(() => {
-    if (!firstSyncPending) return;
+    if (!firstSyncPending && !historyPending) return;
     let cancelled = false;
     const tick = () =>
       void firstSyncTick({
@@ -409,7 +466,7 @@ export default function EmailPage() {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [firstSyncPending, refreshAccounts, fetchFolders, fetchEmails]);
+  }, [firstSyncPending, historyPending, refreshAccounts, fetchFolders, fetchEmails]);
 
   // ── Mobile drawer content builders ──
 
@@ -534,6 +591,27 @@ export default function EmailPage() {
     [refreshAccounts]
   );
 
+  // HIST-3: the extend of the history form. The re-read shows the phase
+  // `history`, so the banner draws the run and the page polls.
+  const extendHistory = useCallback(
+    async (id: string, body: { months: number } | { since: string }): Promise<string | null> => {
+      try {
+        await extendMailHistory(id, body);
+      } catch (e) {
+        return e instanceof Error && e.message ? e.message : "The import could not start. Try again.";
+      }
+      setHistoryEndRows((rows) => rows.filter((r) => r.id !== id));
+      setHistoryStopped((s) => {
+        const next = new Set(s);
+        next.delete(id);
+        return next;
+      });
+      await refreshAccounts();
+      return null;
+    },
+    [refreshAccounts]
+  );
+
   // "Keep separate" and "Show in All inboxes" (EM-T8g-2 item 1). The store
   // sends the PATCH, and in All inboxes it reads the list again.
   const toggleSeparate = useCallback(
@@ -574,6 +652,18 @@ export default function EmailPage() {
     [isMobile, closeDrawer]
   );
 
+  // HIST-3: "Process past emails" from the history dialog or from "What your
+  // AI can read". It opens on the mailbox of the dialog, from the start of
+  // its mail history, because imported older mail runs no rules until then.
+  const processPastFor = useCallback(
+    (account: EmailAccount) => {
+      setImportingOlder(null);
+      if (account.id !== selectedAccountId) selectAccount(account.id);
+      openFromSetup("ai-settings", isoDay(currentStart(account, new Date())));
+    },
+    [selectedAccountId, selectAccount, openFromSetup]
+  );
+
   accountsDrawerRef.current = (
     <AccountSidebar
       accounts={accounts}
@@ -587,6 +677,7 @@ export default function EmailPage() {
       onDisconnect={handleDisconnectRequest}
       onEditMailbox={handleEditMailbox}
       onImportOlder={handleImportOlder}
+      historyLine={(a) => (mailHistory.on(a.id) ? historyLine(a, mailHistory.stats(a.id), new Date()) : null)}
       onToggleSeparate={toggleSeparate}
       viewAll={viewAll}
       folderSums={allFolderCounts}
@@ -981,6 +1072,7 @@ export default function EmailPage() {
               onDisconnect={handleDisconnectRequest}
               onEditMailbox={handleEditMailbox}
               onImportOlder={handleImportOlder}
+              historyLine={(a) => (mailHistory.on(a.id) ? historyLine(a, mailHistory.stats(a.id), new Date()) : null)}
               onToggleSeparate={toggleSeparate}
               viewAll={viewAll}
               folderSums={allFolderCounts}
@@ -1029,6 +1121,9 @@ export default function EmailPage() {
             }}
             processPastFrom={processPastFrom}
             onProcessPastOpened={() => setProcessPastFrom(null)}
+            onProcessPast={processPastFor}
+            mailHistory={mailHistory}
+            onExtendHistory={extendHistory}
             onOpenEmail={(id) => {
               // A dashboard row navigates to its conversation: fetch/select the
               // message (it may live outside the loaded folder) and drop back
@@ -1233,7 +1328,14 @@ export default function EmailPage() {
         {/* ── The sync banner (EM-S9, §14.4.6, D-EM-58) ──
             One row for each mailbox whose import runs, with its chip and a
             percent or a count. A row goes away when its phase ends. */}
-        <SyncBanner rows={syncRows} />
+        <SyncBanner
+          rows={syncRows}
+          onStop={(a) => void stopHistory(a)}
+          stopping={historyStopping}
+          ends={historyEndsShown}
+          onStorage={(a) => setRemovingId(a.id)}
+          onDismissEnd={(a) => setHistoryEndRows((rows) => rows.filter((r) => r.id !== a.id))}
+        />
 
         {/* ── Storage notice (EM-T6e, D2 and D3) ──
             Below the reconnect banner, which wins for its own mailbox. The
@@ -1520,6 +1622,15 @@ export default function EmailPage() {
         account={importingOlder}
         onImport={importOlderMail}
         onClose={() => setImportingOlder(null)}
+        history={
+          importingOlder && mailHistory.on(importingOlder.id)
+            ? {
+                stats: mailHistory.stats(importingOlder.id),
+                onExtend: extendHistory,
+                onProcessPast: processPastFor,
+              }
+            : null
+        }
       />
 
       {/* "Remove older mail from Metorite" (EM-T6e). Both routes take the id

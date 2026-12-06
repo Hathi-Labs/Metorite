@@ -133,7 +133,7 @@ async def test_no_tenant_lists_nothing_and_deletes_nothing(two_rows) -> None:
 
 
 async def test_org_b_cannot_read_or_change_the_model_of_org_a(two_rows, monkeypatch) -> None:
-    """SEM-16a (task 3746, ``semantic_model.md`` §10.13). Bound to org B, the
+    """SEM-16a (task 3746, ``semantic_model.md`` §10.14). Bound to org B, the
     four model routes answer 404 for org A's server name, and org A's draft
     stays a draft with its body. Not vacuous: org A reads its own draft
     through the same route."""

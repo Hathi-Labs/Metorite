@@ -14,7 +14,7 @@ of the error only.
 cannot fail to import when ``profile_job`` does. Do not add an import of a
 gateway module here. A route imports this module, never ``profile_job``.
 
-SEM-16a (task 3746, §10.13): :func:`request_profile` is the door of the
+SEM-16a (task 3746, §10.14): :func:`request_profile` is the door of the
 admin's "Read it again". It calls ``profile_job.request`` with ``ADMIN`` in
 the same guard, so the panel route never imports ``profile_job`` either.
 

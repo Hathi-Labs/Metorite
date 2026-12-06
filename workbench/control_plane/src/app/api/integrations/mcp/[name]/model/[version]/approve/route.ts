@@ -1,7 +1,7 @@
 /**
  * POST /api/integrations/mcp/[name]/model/[version]/approve
  *
- * SEM-16a (task 3746, `semantic_model.md` §10.13): proxies to
+ * SEM-16a (task 3746, `semantic_model.md` §10.14): proxies to
  * POST /integrations/mcp/{name}/model/{version}/approve on the FastAPI
  * gateway. The browser sends no body: the gateway takes the role from the
  * session. Each segment goes upstream through `refuseBadSegment`.

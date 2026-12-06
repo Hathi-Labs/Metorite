@@ -1,4 +1,4 @@
-// SEM-16a (task 3746, semantic_model.md §10.13): the data model part of the
+// SEM-16a (task 3746, semantic_model.md §10.14): the data model part of the
 // side panel of an MCP server.
 //
 // An admin opens an MCP row. Under the chat part, the panel shows the draft as

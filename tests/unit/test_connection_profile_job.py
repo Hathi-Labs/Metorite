@@ -807,7 +807,7 @@ async def test_request_refuses_a_week_reason(w) -> None:
     assert w.q.jobs == []
 
 
-# ── SEM-16a: the door of "Read it again" (task 3746, §10.13) ────────────────
+# ── SEM-16a: the door of "Read it again" (task 3746, §10.14) ────────────────
 
 
 async def test_the_door_queues_one_admin_job_and_a_second_press_adds_none(w) -> None:

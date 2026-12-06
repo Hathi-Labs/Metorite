@@ -118,7 +118,8 @@ apps that came after email:
 WS-SEM SEM-13b (``project-docs/specs/semantic_model.md`` §10.7) adds the
 ``connection.`` prefix and its one feature, ``connection.map_model``. It reads
 ``connection_model_orgs``, bills ``integrations`` and starts the cool-down on
-a 402 only. It adds no flag.
+a 402 only. It adds no flag. SEM-20b (§10.13) adds ``connection.map_types``,
+the map of a source to the closed list of types, under the same prefix.
 
 Fences: ``tests/unit/test_decide_seam.py``,
 ``tests/unit/test_email_decide_shadow.py``,
@@ -302,6 +303,10 @@ FEATURE_TABLE: tuple[Feature, ...] = (
     # connection. It has no old path, so `on` is legal. It starts `off`, and a
     # mode other than `off` is an owner flip.
     Feature("connection.map_model", "connection", "choice", on=True),
+    # WS-SEM SEM-20b (`semantic_model.md` §10.13): the map of a source to the
+    # closed list of types. It has no old path, so `on` is legal. It starts
+    # `off`, and a mode other than `off` is an owner flip after SEM-20e.
+    Feature("connection.map_types", "connection", "choice", on=True),
 )
 
 
