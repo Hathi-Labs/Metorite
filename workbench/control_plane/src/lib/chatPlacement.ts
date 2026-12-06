@@ -476,6 +476,14 @@ const WRITE: readonly string[] = [
   "crm_set_module_sync",
   // P-3i (task 3959): the rename of a record type.
   "crm_rename_records",
+  // CRM-M10 S10b (task 5352): the seven writes of a web form, each on a card.
+  "crm_create_form",
+  "crm_update_form",
+  "crm_pause_form",
+  "crm_publish_form",
+  "crm_close_form",
+  "crm_new_form_link",
+  "crm_delete_form",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",

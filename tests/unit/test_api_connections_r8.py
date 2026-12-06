@@ -38,6 +38,8 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | R9 | ``org_read`` drops the class check | ``test_org_read_cannot_write`` |
 | R10 | ``org_read`` skips its share of the daily budget | ``test_org_read_cannot_spend_past_its_share`` |
 | R11 | ``chat_connections`` or ``_resolve`` reads the row in a session of another org (API-4) | ``test_a_chat_tool_of_org_a_never_reaches_a_connection_of_org_b`` |
+| R12 | FLOW-1: ``_with_attention`` skips the ``api:`` rows | ``test_flow1_each_org_reads_the_state_of_its_own_row`` |
+| R13 | FLOW-1: the Books status route never reads ``_finishing`` | ``test_flow1_a_pending_pick_is_finishing_for_its_admin_in_its_org_only`` |
 """
 
 from __future__ import annotations
@@ -539,3 +541,120 @@ async def test_a_chat_tool_of_org_a_never_reaches_a_connection_of_org_b(ns, monk
     (sent,) = ns.wire.sent
     assert sent.headers["Authorization"].endswith(f.S_ACCESS_B)
     assert _sent_org(sent) == [f.BOOKS_ORG_B]
+
+
+# ── FLOW-1 (task 5240): the state of a connection, two orgs ────────────────
+#
+# ``integrations_console.md`` §3.11.3. The list and the status route read
+# the rows of the real store under FORCE RLS, as the non-privileged role.
+
+_FLOW1_PERMS = ["feature:integrations", "admin:members:read", "integrations:manage",
+                "integrations:use:*"]
+
+#: Two of the 15 Books scopes, and neither is a scope of an op.
+_TWO_OF_FIFTEEN = ("ZohoBooks.estimates.READ", "ZohoBooks.bills.READ")
+
+
+async def _flow1_call(ns: Any, who: Any, path: str) -> httpx.Response:
+    """One GET through the real list and status routers, as *who*."""
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from fastapi import FastAPI
+    from gateway.routes import integrations_api_connect, integrations_connections
+
+    async def _caller() -> Any:
+        bind_tenant(who.organization_id)
+        return who
+
+    app = FastAPI()
+    app.include_router(integrations_api_connect.router)
+    app.include_router(integrations_connections.router)
+    app.dependency_overrides[get_current_user] = _caller
+    scope = clear_tenant()
+    try:
+        async with tenant_engine_scope(_app_dsn(ns)), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
+        ) as client:
+            return await client.get(path)
+    finally:
+        release_tenant(scope)
+
+
+def _api_rows(res: httpx.Response) -> list[dict[str, Any]]:
+    assert res.status_code == 200, res.text
+    return [r for r in res.json()["connections"] if r["provider"].startswith("api:")]
+
+
+async def test_flow1_each_org_reads_the_state_of_its_own_row(ns, app_engine) -> None:  # noqa: F811
+    """Org A holds 2 of the 15 scopes: ``more_access``, with each missing
+    scope of an op of the template. Org B is disconnected. Neither org sees
+    the row or the state of the other."""
+    import dataclasses
+
+    from acb_common.db import tenant_session
+    from gateway.connections import store
+    from gateway.connections.api import connect
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    _assert_non_priv(app_engine)
+    await _seed(ns, ns.org_a, dataclasses.replace(f.credential(), scopes=_TWO_OF_FIFTEEN))
+    await _seed(ns, ns.org_b, f.credential(f.S_ACCESS_B, f.S_REFRESH_B, books_org=f.BOOKS_ORG_B))
+    async with tenant_engine_scope(_app_dsn(ns)), tenant_session(ns.org_b) as db:
+        row_b = await store.get(db, ns.org_b, "api:zoho_books", "integrations")
+        assert row_b is not None
+        await store.disconnect(db, ns.org_b, row_b.id)
+
+    admin_a = f.user(org=ns.org_a, perms=_FLOW1_PERMS)
+    admin_b = f.user("admin-b@api3.test", org=ns.org_b, perms=_FLOW1_PERMS)
+    (a,) = _api_rows(await _flow1_call(ns, admin_a, "/integrations/connections"))
+    (b,) = _api_rows(await _flow1_call(ns, admin_b, "/integrations/connections"))
+    assert a["id"] != b["id"]
+    assert (a["attention"], a["reasons"]) == ("more_access", ["missing_scope"])
+    assert a["status"] == "needs_reconnect", "status stays as it was (R6)"
+    need = connect.missing_scopes(ZOHO_BOOKS, _TWO_OF_FIFTEEN)
+    assert [s["id"] for s in a["missing"]["scopes"]] == list(need) and len(need) == 3
+    assert [o["id"] for o in a["missing"]["operations"]] == sorted(
+        op.name for op in ZOHO_BOOKS.operations)
+    assert (b["attention"], b["reasons"]) == ("disconnected", ["disconnected"])
+    assert b["missing"] == {"scopes": [], "operations": []}
+    # The status route of each org reads its own row too.
+    sa = (await _flow1_call(ns, admin_a, "/integrations/api/zoho_books")).json()
+    sb = (await _flow1_call(ns, admin_b, "/integrations/api/zoho_books")).json()
+    assert (sa["attention"], sa["missing"]) == (a["attention"], a["missing"])
+    assert sb["attention"] == "disconnected"
+    _no_sentinel(json.dumps([a, b, sa, sb]))
+
+
+async def test_flow1_a_pending_pick_is_finishing_for_its_admin_in_its_org_only(
+    ns, monkeypatch,
+) -> None:
+    """The pending pick of ADMIN in org A reads ``finishing`` for ADMIN in
+    org A only. The same address in org B and another admin of org A read
+    the state of their row. The list never reads ``finishing``."""
+    from acb_common.tenant_redis import TenantRedis
+    from gateway.connections.api import connect
+    from gateway.routes import integrations_api_connect as routes
+
+    from tests.unit._mcp_oauth_fakes import FakeRawRedis
+
+    raw = FakeRawRedis()
+    monkeypatch.setattr(routes, "_redis", lambda: TenantRedis(raw))
+    await _seed(ns, ns.org_a, f.credential())
+    nonce = "flow1PendingNonce0001"
+    record = connect.pending_record(f.ADMIN, "sealed-not-opened", [("60001", "A"), ("60002", "B")])
+    await routes._keep_pending(ns.org_a, f.ADMIN, nonce, record)
+
+    mine = (await _flow1_call(ns, f.user(org=ns.org_a, perms=_FLOW1_PERMS),
+                              "/integrations/api/zoho_books")).json()
+    assert (mine["attention"], mine["reasons"]) == ("finishing", ["pick_organization"])
+    assert mine["connected"] is True and mine["choices"] == []
+    other = (await _flow1_call(ns, f.user(f.MEMBER, org=ns.org_a, perms=_FLOW1_PERMS),
+                               "/integrations/api/zoho_books")).json()
+    assert other["attention"] == "none"
+    same_address_b = (await _flow1_call(ns, f.user(org=ns.org_b, perms=_FLOW1_PERMS),
+                                        "/integrations/api/zoho_books")).json()
+    assert (same_address_b["attention"], same_address_b["connected"]) == ("none", False)
+    listed = _api_rows(await _flow1_call(ns, f.user(org=ns.org_a, perms=_FLOW1_PERMS),
+                                         "/integrations/connections"))
+    assert [r["attention"] for r in listed] == ["none"]
+    assert "finishing" not in json.dumps(listed) and "60002" not in json.dumps(listed)

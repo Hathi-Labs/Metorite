@@ -665,3 +665,24 @@ def test_p3_the_shared_stop_codes_are_the_ones_of_main() -> None:
     from gateway.connections import shared_token
 
     assert frozenset({"invalid_code", "invalid_grant", "invalid_client"}) == shared_token._STOP_CODES
+
+
+# ── FLOW-1 (task 5240): the three keys of the status ────────────────────────
+
+
+async def test_flow1_the_status_has_the_three_keys_and_never_finishing(world: World) -> None:
+    """Never ``None``: ``none`` with no row. A strict hash change reads
+    ``reconnect``, and a disconnect reads ``disconnected``. Salesforce has no
+    pick, so it never reads ``finishing``."""
+    empty = (await _call(_user(), "GET", "/integrations/api/salesforce")).json()
+    assert (empty["attention"], empty["reasons"]) == ("none", [])
+    assert empty["missing"] == {"scopes": [], "operations": []}
+    made = await _connect()
+    assert made.status_code == 200 and made.json()["attention"] == "none"
+    world.registry.rows[ORG_A]["plain"][connect.META_OPS_HASH] = "sha256:old"
+    changed = (await _call(_user(), "GET", "/integrations/api/salesforce")).json()
+    assert (changed["attention"], changed["reasons"]) == ("reconnect", ["operations_changed"])
+    assert changed["status"] == "connected", "status stays as it was (R6)"
+    await routes.disconnect_salesforce(ORG_A)
+    gone = (await _call(_user(), "GET", "/integrations/api/salesforce")).json()
+    assert (gone["attention"], gone["reasons"]) == ("disconnected", ["disconnected"])
