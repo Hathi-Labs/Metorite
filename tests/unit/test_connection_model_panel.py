@@ -67,7 +67,9 @@ def _body() -> dict[str, Any]:
                 {"entity": "Items", "key": "name", "label": "Name", "type": "text",
                  "fill": 0.9, "distinct": 10},
             ],
-            "joins": [{"kind": "join", "module": "Sales", "field": "status", "target": "Items"}],
+            # A ``question`` join in the shape of SEM-19 (§10.12.4).
+            "joins": [{"kind": "join", "module": "Sales", "field": "status", "target": "Items",
+                       "target_field": "name", "verdict": "question"}],
         },
         "ai": {},
         "admin": {"instructions": [{"text": TWIN}, {"text": TWIN}]},
@@ -300,12 +302,11 @@ async def test_a_join_with_a_verdict_goes_to_the_two_lists(world) -> None:
     joins = world.rows[2]["body"]["code"]["joins"]
     joins.append({**joins[0], "target_field": "id", "verdict": "confirmed", "matched": 0.96,
                   "checked": 25})
-    joins.append({**joins[0], "field": "name", "target_field": "id", "verdict": "question"})
     out = (await _call("GET", "")).json()
-    assert [r["field"] for r in out["links"]] == ["status"]
-    assert [r["field"] for r in out["questions"]] == ["name"]
+    assert [r["target_field"] for r in out["links"]] == ["id"]
+    assert [r["target_field"] for r in out["questions"]] == ["name"]
     assert "matched" not in json.dumps(out) and "checked" not in json.dumps(out)
-    assert len(_ids(out, "code", "joins")) == 1
+    assert _ids(out, "code", "joins") == []
 
 
 # ── 4. Accept and reject: ids only, exactly one item ────────────────────────
@@ -371,14 +372,18 @@ async def test_the_reject_of_a_code_entity_drops_the_figures_of_its_fields(world
     assert not FIGURE_KEYS & set(sales) and sales["label"] == "Status"
     assert items["fill"] == 0.9 and items["distinct"] == 10
     assert shape_only(world.rows[2]["body"]) is None
-    assert world.writes == [("code", "fields"), ("code", "entities")]
+    # SEM-19: the code join that names Sales leaves first (§10.13).
+    assert "joins" not in code
+    assert world.writes == [("code", "joins"), ("code", "fields"), ("code", "entities")]
 
 
 async def test_the_accept_of_a_code_join_adds_the_admin_join(world) -> None:
     res = await _call("POST", "/2/part", _verdict(world, "code", "joins", "accept"))
     assert res.status_code == 200, res.text
     assert world.rows[2]["body"]["admin"]["joins"] == [
-        {"kind": "join", "module": "Sales", "field": "status", "target": "Items"}]
+        {"kind": "join", "module": "Sales", "field": "status", "target": "Items",
+         "target_field": "name"}]
+    assert shape_only(world.rows[2]["body"]) is None
     # A second accept adds no second admin join.
     assert (await _call("POST", "/2/part", _verdict(world, "code", "joins", "accept"))).status_code == 200
     assert len(world.rows[2]["body"]["admin"]["joins"]) == 1
