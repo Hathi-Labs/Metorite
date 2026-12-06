@@ -18,7 +18,7 @@ const SWITCHER = readFileSync(join(ROOT, "components", "AccountSwitcher.tsx"), "
 
 const AT = CSS.indexOf("THEME-1o (task 5453)");
 const AFTER = CSS.slice(CSS.indexOf("*/", AT) + 2);
-const BLOCK = AFTER.slice(0, AFTER.indexOf("/* The Ask bar is plain under the refresh"));
+const BLOCK = AFTER.slice(0, AFTER.indexOf("/* ── DESIGN REFRESH"));
 const bare = BLOCK.replace(/\/\*[\s\S]*?\*\//g, "");
 const selectors = [...bare.matchAll(/([^{}]+)\{/g)].map((m) => m[1].trim()).filter(Boolean);
 

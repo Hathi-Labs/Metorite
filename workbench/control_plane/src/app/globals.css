@@ -3619,30 +3619,6 @@ html[data-refresh] :is(main, aside, [data-app-bar="desktop"]) :is(.text-muted-fo
   color: var(--rf-ink-3);
 }
 
-/* THEME-1o (task 5453): the shell chrome keeps the 12 px floor and a readable
-   avatar initial, under the refresh. THEME-1f scopes its floor to `main`,
-   `aside` and the desktop title bar, and it skips a size variant, so four
-   pieces of the chrome stayed at 10.5 px at compact density (the rail heading
-   rule above now has its own `max(12px, ...)`):
-   • The count pill of a rail row and of the account menu. It carries
-     `glass:text-caption`, a size variant.
-   • The app chip of the Ask bar (`data-ask-field-context`, in the shell bar).
-     The bar sits outside `main` and `aside`.
-   • The account avatar initial is `text-cat-N` on a 10 percent tint of the same
-     hue, which measured 3.71 to 4.43 : 1. The tint and the border keep the
-     hue that tells accounts apart. The letter takes the heading ink.
-   Each rule raises text and sets no colour of its own. Fence:
-   `src/lib/refreshChrome.test.ts`. Without the flag they match nothing. */
-html[data-refresh] :is(aside, [role="menu"]) .tabular-nums.rounded-full.bg-primary\/15 {
-  font-size: max(12px, var(--text-caption));
-}
-html[data-refresh] [data-ask-field-context] {
-  font-size: max(12px, var(--text-caption));
-}
-html[data-refresh] [data-account-avatar] {
-  color: var(--rf-ink);
-}
-
 /* The Ask bar is plain under the refresh: no spectrum, no bloom, no turning
    ring. The field keeps a quiet hairline, and focus lifts it to the accent.
    The working state still shows in the run itself, not in a glow. */
@@ -3999,6 +3975,30 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
   background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
   color: var(--primary-foreground);
+}
+
+/* THEME-1o (task 5453): the shell chrome keeps the 12 px floor and a readable
+   avatar initial, under the refresh. THEME-1f scopes its floor to `main`,
+   `aside` and the desktop title bar, and it skips a size variant, so four
+   pieces of the chrome stayed at 10.5 px at compact density (the rail heading
+   rule above now has its own `max(12px, ...)`):
+   • The count pill of a rail row and of the account menu. It carries
+     `glass:text-caption`, a size variant.
+   • The app chip of the Ask bar (`data-ask-field-context`, in the shell bar).
+     The bar sits outside `main` and `aside`.
+   • The account avatar initial is `text-cat-N` on a 10 percent tint of the same
+     hue, which measured 3.71 to 4.43 : 1. The tint and the border keep the
+     hue that tells accounts apart. The letter takes the heading ink.
+   Each rule raises text and sets no colour of its own. Fence:
+   `src/lib/refreshChrome.test.ts`. Without the flag they match nothing. */
+html[data-refresh] :is(aside, [role="menu"]) .tabular-nums.rounded-full.bg-primary\/15 {
+  font-size: max(12px, var(--text-caption));
+}
+html[data-refresh] [data-ask-field-context] {
+  font-size: max(12px, var(--text-caption));
+}
+html[data-refresh] [data-account-avatar] {
+  color: var(--rf-ink);
 }
 
 /* ── DESIGN REFRESH, stage 8c: the Chat page (AROH-8, task 4947) ──────────
