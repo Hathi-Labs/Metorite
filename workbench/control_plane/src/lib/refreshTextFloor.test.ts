@@ -101,3 +101,46 @@ describe("THEME-1f: small text under the refresh", () => {
     }
   });
 });
+
+/**
+ * THEME-1k (task 5449): the active rail row. The row paints the accent fill
+ * with `--primary-foreground`, and every rail link sets the sidebar ink. The
+ * label and icon sit in the link, so without this rule they kept the sidebar
+ * ink on the fill (2.73 : 1 in Aroh light).
+ */
+describe("THEME-1k: the active rail row takes the row's ink", () => {
+  const RULE = "html[data-refresh] aside[data-design-refresh] .glass\\:bg-sidebar-accent a {";
+
+  /** The body of the block that starts with `head`. */
+  function body(head: string): string {
+    const at = CSS.indexOf(head);
+    expect(at, head).toBeGreaterThan(-1);
+    return CSS.slice(at + head.length, CSS.indexOf("}", at));
+  }
+
+  it("the rule exists, starts with html[data-refresh], and makes the link inherit the row's colour", () => {
+    expect(body(RULE).trim()).toBe("color: inherit;");
+  });
+
+  it("the rule comes after the rail link rule, which it must beat", () => {
+    const link = CSS.indexOf("aside[data-design-refresh] nav a {");
+    expect(link).toBeGreaterThan(-1);
+    expect(CSS.indexOf(RULE)).toBeGreaterThan(link);
+  });
+
+  it("the row paints --primary with --primary-foreground, which the link now inherits", () => {
+    const row = body("aside[data-design-refresh] .glass\\:bg-sidebar-accent {");
+    expect(row).toContain("background-color: var(--primary)");
+    expect(row).toContain("color: var(--primary-foreground)");
+  });
+
+  it("the Aroh accent ink passes 4.5 : 1 on the Aroh accent, in light and in dark", () => {
+    const light = tokens(`html[data-look="glass"]${AROH}.light`);
+    const dark = tokens(`html[data-look="glass"]${AROH}`);
+    for (const [mode, t] of [["light", light], ["dark", dark]] as const) {
+      const ratio = contrast(t["--primary-foreground"], t["--primary"]);
+      expect(ratio, mode).not.toBeNull();
+      expect(ratio!, mode).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+});
