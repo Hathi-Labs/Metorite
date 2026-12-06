@@ -704,8 +704,10 @@ def _clean_headers(headers: dict[str, Any] | None) -> dict[str, str]:
 def _seal_headers(headers: dict[str, Any] | None) -> str:
     """The second sealed shape: a static header map, ``{"headers": {...}}``.
 
-    An empty map is sealed too, so every row of the family holds a blob and
-    the plain columns never say how many headers a server has.
+    An empty map is sealed too, so every row of the family holds a blob.
+    The plain columns do not say how many headers a server has, with one
+    exception: ``mcp.save`` writes ``provider_meta.keyless`` for an empty map
+    (WS-STU I1d). No API answer copies that key.
     """
     plain = json.dumps({"headers": _clean_headers(headers)}, separators=(",", ":"))
     return _keys().encrypt(plain)

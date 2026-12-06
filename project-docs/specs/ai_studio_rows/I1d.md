@@ -63,6 +63,8 @@ D11. **Non-goals:** a refresh failure that keeps the row `connected`, and a blob
 
 **Known limit.** `_clear_asks` still clears the org asks of a provider when an admin adds a keyless row. The ask returns at the next need.
 
+**Known limit (verify and review, 2026-12-06).** An admin Replace of a keyless row that a Test proved writes `keyless` again and drops `last_test`. So the row is unmet until the next Test. This adds no new pause or block: the same statement already rotates `consent_id`, and that breaks every approval pin of the row. It adds one step: the admin's next approval needs a passing Test first (D6). A label, description or switch edit goes through `set_switches`, a merge, so it keeps the proof. An OAuth row keeps `auth` on a re-save.
+
 ## Done when
 
 **The acceptance of I1d.** An R8 test shows that a header-less `mcp:` row reads unmet after the add and after a failed Test. It reads met after the real callback writer or a passing Test. A row with no `keyless` key reads as before (cases a to j of D8).
