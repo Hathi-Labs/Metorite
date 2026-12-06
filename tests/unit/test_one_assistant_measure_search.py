@@ -1575,9 +1575,8 @@ def test_the_cap_turn_4_find_keeps_a_margin_under_the_budget(
 ) -> None:
     """Task 5510. Turn 4 of ``stu_cap`` still finds ``studio_skill_list`` when the
     budget is :data:`CAP_TURN4_MARGIN` tokens smaller. CI runs Python 3.12, so
-    this is the run that counts. Mutation: no ``clean_descriptions`` at the
-    native MAF branch of ``_inject_agent_tools`` -> 3.12 needs about 29,710
-    tokens -> past 29,600 -> red."""
+    this is the run that counts. Mutation: ``clean_descriptions`` returns its
+    input untouched -> 3.12 needs about 29,710 tokens -> past 29,600 -> red."""
     small = tool_packs.FIND_SCHEMA_TOKENS - CAP_TURN4_MARGIN
     monkeypatch.setattr(tool_packs, "FIND_SCHEMA_TOKENS", small)
     rows, problems = _cap_run((SEARCH,))
