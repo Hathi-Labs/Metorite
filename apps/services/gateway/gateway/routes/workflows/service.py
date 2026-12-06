@@ -2204,6 +2204,15 @@ async def run_published_workflow(
             }
         row = rows[0]
         serialized = await load_version_serialized(db, str(row.id), int(row.latest_version))
+        # WS-STU I10b: the facts of the pause, in this same session. The late
+        # import: publish imports this module.
+        from gateway.routes.workflows import publish
+
+        facts = (
+            await publish.pause_facts(db, org, str(row.id), int(row.latest_version))
+            if serialized is not None
+            else None
+        )
     if serialized is None:
         return {"error": f"published version missing for workflow '{row.name}'"}
     if _member_blind_write_nodes(serialized):
@@ -2224,6 +2233,13 @@ async def run_published_workflow(
             f"run ({', '.join(long_waits)}). An agent cannot start it yet, "
             "because nothing can resume that pause for this organization."
         }
+    # WS-STU I10b: the check runs with no session open.
+    try:
+        paused = await publish.trigger_pause(org, facts)
+    except publish.PauseUnchecked:
+        return {"error": publish.PAUSE_CHECK_UNAVAILABLE}
+    if paused is not None:
+        return {"error": paused + publish.NOTHING_RAN}
     try:
         run_id = await start_run(
             workflow_id=str(row.id),
