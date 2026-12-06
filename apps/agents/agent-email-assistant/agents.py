@@ -1845,8 +1845,8 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
     synced = _count(res.get("synced")) or 0
     lines = [f"{product_name()} read {synced} mail(s) of that folder of {label} at the "
              "provider again, and kept a copy of each one that it did not hold. "
-             f"The count holds mail that {product_name()} already kept. The provider is "
-             "not changed."]
+             f"The count holds mail that {product_name()} already kept. It read only "
+             f"the newest {most} mails of the folder. The provider is not changed."]
     if res.get("exhausted") is True:
         lines.append(
             f"The folder has no more mail inside {_IMPORT_CEILING_DAYS} days, or "
