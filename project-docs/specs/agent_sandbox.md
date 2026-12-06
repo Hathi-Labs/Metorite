@@ -3,7 +3,10 @@
 <!-- ste-tier: strict -->
 
 - **Status:** ACTIVE, 2026-10-27. The box side of `aroh-sandbox-1` is scripted
-  in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). **D130** answers every owner call of §14,
+  in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). Task 5399
+  (2026-12-06) adds `prove_compute.sh`, the box proof of a `compute` run
+  (§4.6). PR 3929 merged as `d4a096fefe`. Nobody has run it on the box yet,
+  because no session can reach `aroh-sandbox-1` (read 2026-12-06). **D130** answers every owner call of §14,
   and takes each recommendation. **D187** amends the spec on 2026-11-07
   (§0a): a user tool is an AI Studio package. **D224** sets the order of
   work on 2026-11-15 (§0b): chains of existing actions first, code last.
@@ -56,6 +59,12 @@
   `sandbox_meter`, and nobody set a price. SBX-7b is built dark on a branch,
   not merged (2026-12-04, branch `sbx7b`). It puts `metered_step` at the
   three call sites. The setting `sandbox_meter_mode` keeps it off.
+  Task 5399 is built dark and merged (2026-12-06, PR 3932, `231d284d48`). It
+  sets the compute caps of the owner table of task 5428 (§12 row SBX-19,
+  §4.6). `COMPUTE_RUN_ORGS` keeps it off. **The flip gate:** do not add an
+  org to `COMPUTE_RUN_ORGS` until task 5429 merges. The owner can also
+  accept the smaller bound of the spill store: 32 results and 8,000,000
+  characters for each chat.
 - **Verified against code on 2026-10-19** at `main` `daad004f9`. The anchors
   of D187 were read on 2026-11-07 at `main` `f2671c706`. The anchors of
   §12.6 were read on 2026-11-29 at `main` `a34cbfba83`. Re-verify every
@@ -499,6 +508,22 @@ gives a ref, and the run reads it. A socket probe fails.
 `os.environ` shows no secret. A foreign ref answers "not found". A `while
 True` loop stops at 30 s. A second org does not see the tool. Emptying the
 flag `COMPUTE_RUN_ORGS` stops the next call.
+
+### Rung 6a′ inputs: a dataset handle (DATA-4a, task 5398)
+
+**Status: PROPOSED, not built.** `datasets.md` §8 owns the design. This
+section owns the input rule of `compute_run`.
+
+- `inputs` takes a `dset_<32 hex>` handle beside the `tr_` refs. The host reads
+  the dataset as the member, through the read check of `datasets.md` §5.3. It
+  writes the rows as `inputs/dset_<32 hex>.csv`. The input name pattern of the
+  broker (`_COMPUTE_INPUT_NAME`) gains that shape.
+- A dataset input gets its own cap. DATA-4a measures it inside the container
+  limits (1 CPU, 1 GB, a 192 MB `/workspace` tmpfs and 128 MiB of broker input) before it sets the number. The
+  number has one home: the bounds table of `datasets.md` §11.2.
+- The rules of 6a′ stay. The code has no network, no secret and no door. The
+  daily count stays. The box keeps no data at rest.
+- Fence: `tests/unit/test_compute_run.py` (extended).
 
 ### The ladder: sub-rungs of rung 6 (D211)
 
@@ -1056,6 +1081,48 @@ in place of the Hostinger KVM 2 of task 3786. `aroh-sandbox-1` is built in
 decision 5 and D130.7 for the sandbox box only.
 
 `docs/gcp_aroh.md` §4a holds its settings. SBX-G9 is done. SBX-G10, SBX-G11 and WS43-G1 are still open.
+
+**The route from production is the narrowest path (SBX-G10, owner answer
+`bc0016e4`, 2026-12-04).** The broker on the Hostinger gateway reaches
+dockerd on the box through WireGuard, then through TLS on
+`10.40.32.2:2376`. The box allows 2376 from one tunnel address only.
+
+- WireGuard: two static keys and one UDP port open to one address, with no
+  third party in the path.
+- Not Tailscale: it puts a control plane of a third party in the production
+  path, and the box has no `dev` tag on purpose.
+- Not IAP: production then needs a Google credential and a long-running
+  tunnel process, and IAP is the path for operator SSH.
+
+**The proof of a compute run (task 5399).** `scripts/sandbox_box/prove_compute.sh`
+runs one `compute` container on the box, by the image id, with the flags of
+the broker. It proves gVisor, the pandas and duckdb sum, no network, the
+read-only root and the compute limits, with one PASS line each.
+`docs/gcp_aroh.md` §4a holds the five lines and the order of rung 6a′. The
+scripts of SBX-G10 and the proof are built (tasks 5057 and 5399). This spec
+records no run on the box or on production (read 2026-12-06).
+
+**The memory of the box for compute (task 5399, 2026-12-06).** A compute
+container has fixed limits: 1 CPU, 1 GB and 64 pids. The 64 MB of input and
+the `/workspace` tmpfs count inside the 1 GB. `docker exec` streams the tar,
+so the box holds no second copy (not measured). The worst sum is
+`compute_max_total` (1) x 1 GB, plus `sandbox_max_total` (4) x 1 GB, plus 128
+MB for the egress proxy. That is 5.1 GB of container caps, below the 6 GB
+`MemoryMax` of `metorite-sandbox.slice`.
+
+The one-org lock lowers the real peak. One box serves one org, so it runs
+at most `compute_max_per_org` (1) compute container and `sandbox_max_per_org`
+(2) other containers: 3.1 GB. The machine `n2d-standard-2` (2 vCPU, 8 GB)
+fits the concurrency that the code allows today. The slice caps (1.8 CPU, 6
+GB, 4096 tasks) do not change.
+
+A raise of `compute_max_total` to 4, with 4 other containers, needs 8.1 GB.
+That needs `n2d-standard-4` (4 vCPU, 16 GB), with the slice at 3.6 CPU,
+`MemoryHigh=11G` and `MemoryMax=12G`. At 8 compute runs it needs
+`n2d-standard-8` (8 vCPU, 32 GB). A resize stops and starts
+`aroh-sandbox-1` with `gcloud compute instances set-machine-type`. The owner
+of the project does it, and the commands go in the runbook
+(`docs/gcp_aroh.md` §4a) in that change.
 
 ---
 
@@ -2044,7 +2111,7 @@ tenancy and outward writes also get mutation testing
 | SBX-F22 | `tests/unit/test_sandbox_door_client.py` | (D187) The door client reads an env value other than `METORITE_API_TOKEN`, calls a host other than the door name, or the image lacks it |
 | SBX-F23 | `tests/unit/test_user_tool_registry.py`, R8 half | (D187) The library search reads across organizations, or reads `apps` with no owner filter. A private package of another member reaches `candidates`, the decide context or the gap row. A paused or archived install still comes back. A draft with no live version comes back. It proves done-when 5 and 7 of §12.1 |
 | SBX-F24 | `tests/unit/test_sandbox_scope_all_orgs.py` | (D227) `tools:*` parses to an error, an org in `user_tool_disabled_orgs` still runs, a module puts `TOOLS_TARGET` in its own scope call, or `tools` is absent from `MAF_CODING_TARGETS`. SBX-6a builds the deny list and the caller scan. The SBX-9 half stays advisory |
-| SBX-F25 | `tests/unit/test_compute_run.py` | (D227) `compute_run` takes an input that is not a `tr_` ref of its own org, member and thread, or a foreign ref does not answer "not found". A short tool result gets no ref while compute is on. One org evicts the refs of another. The output text is not framed as untrusted. A run passes the daily cap of 50 for an org or 20 for a member. A log line holds code or output text. An org outside the scope runs |
+| SBX-F25 | `tests/unit/test_compute_run.py` | (D227) `compute_run` takes an input that is not a `tr_` ref of its own org, member and thread, or a foreign ref does not answer "not found". A short tool result gets no ref while compute is on. One org evicts the refs of another. The output text is not framed as untrusted. A run passes the daily cap of 1,000 for an org or 300 for a member, or a 65th ref or more than 64 MB of input runs (task 5399). A log line holds code or output text. An org outside the scope runs |
 | SBX-F26 | `tests/unit/test_sandbox_broker_compute.py` | (D227) The `compute` argv holds a mount, a network, or limits other than 1 CPU, 1g and pids 64. The tar reader accepts a link, a nested name, a type outside csv, png, json and txt, more than 5 files, a file over 1 MB or more than 3 MB in total. `compute` is absent from `MAF_CODING_TARGETS`, or `compute:*` does not parse, or an unknown target no longer raises `ValueError`. Production runs without `docker-remote` and `runsc`. A start skips the org lock |
 | SBX-F27 | `tests/unit/test_user_tool_inline_build.py` | (D233) With the flag off, a build starts in a turn without the build card. A silent build runs in a marked session, installs a package that the image lacks, gets a `web:` profile, or starts on an answer that is not `no_match`. A failed smoke test or a failed first run persists a tool, or leaves no gap row or no failure row. Advisory until SBX-20 builds it |
 | SBX-F33 | `tests/unit/test_sandbox_remote_backend.py`, the SBX-15b2 tests | (§12.10 D3, D4) The admit skips a container that is not the one proxy. A remote `code_task` gets a grant. A grant opens when its push to the remote proxy fails. A revoke whose push fails leaves the proxy up. A remote egress network that leaked is never removed |
@@ -2109,7 +2176,7 @@ the A2 model.
 | **SBX-16** (task 3431) | (D187) **The platform counts view** (§6.8, §9.2) in the Operator Console. A later slice. **Done when:** a platform admin sees counts by category and by built-in tool, and no tenant text. A tenant session gets 404 | SBX-1, SBX-5, SBX-14 | AGENT-SAFE |
 | **SBX-17** (task 3432) | (D187) **The adoption consent** (§6.8): the consent card for an owner of the source organization, and the consent record that a PR names. **Done when:** no path reads the files of a tool of a tenant for adoption without a consent row. A consent row names one tool, one version and one person of the source organization | SBX-16, SBX-6, SBX-Q9 | AGENT-SAFE to build. Each adoption is **OWNER-GATE** (SBX-G12) |
 | **SBX-18** (task 3815) | (D227) 🔨 **BUILT dark** (2026-11-19, PR 2616). **The `compute` broker target** (§0c, rung 6a′): no mount, a `--tmpfs /workspace` workdir and `--network none`. Files go in and out as tar over `docker exec`, parsed in memory. It takes regular files only, with flat names, no links, the types csv, png, json and txt, at most 5 files, 1 MB each and 3 MB in total. Limits: 1 CPU, 1g and pids 64. Its own caps are `compute_max_per_org=1` and `compute_max_total`, default 1. It starts containers through the org lock of SBX-15a. `compute` is in `MAF_CODING_TARGETS`. The flip is `compute:<org>` in `MAF_CODING_SCOPE` (SBX-G13). `COMPUTE_RUN_ORGS` reloads on SIGHUP and is the hot kill switch only, for one org or all orgs. A reaper stops the containers of a de-listed org. A production guard refuses unless the backend is `docker-remote` with `runsc`. **Done when:** SBX-F26 passes | SBX-8 and SBX-15a (tasks 3807, 3430), for the production guard and the lock | AGENT-SAFE. Dark. The flip is **OWNER-GATE** (SBX-G9 to SBX-G11, SBX-G13, WS43-G2, WS43-G5, SBX-G6). WS43-G1 (BH-3) binds it too (D127.2, §4.6). The owner decides on task 3786 to build BH-3 or waive it for rung 6a′ only. The waiver amends §4.6, and a gateway compromise then gets root on the sandbox box |
-| **SBX-19** (task 3816) | (D227) 🔨 **BUILT dark** (2026-11-19, PR 2623). **The `compute_run(code, inputs, timeout_s)` chat tool** for the main chat agent `orchestrator`. The inputs are `tr_` refs of tool results that the turn holds, from the one spill store `tool_result_spill`, keyed by org, member and thread. A `KeepForCompute` step keeps a ref for every plain-text tool result of the turn, from 1 character to 2 MB, while compute is on for the org. It does not depend on `TOOL_RESULT_SPILL` or on the 24,000-character threshold. Eviction works for each owner. The output is framed as untrusted. Files reach the chat as artifacts through the `write_artifact` seam. A daily cap of 50 runs for each org and 20 for each member goes through `tenant_redis`. Log lines hold no code and no output text. A run writes a `usage_event` at price 0 through the one meter if that is one call, and if not, SBX-7 does it. **Done when:** SBX-F25 passes | SBX-18 | AGENT-SAFE. Dark |
+| **SBX-19** (task 3816) | (D227) 🔨 **BUILT dark** (2026-11-19, PR 2623). **The `compute_run(code, inputs, timeout_s)` chat tool** for the main chat agent `orchestrator`. The inputs are `tr_` refs of tool results that the turn holds, from the one spill store `tool_result_spill`, keyed by org, member and thread. A `KeepForCompute` step keeps a ref for every plain-text tool result of the turn, from 1 character to 2 MB, while compute is on for the org. It does not depend on `TOOL_RESULT_SPILL` or on the 24,000-character threshold. Eviction works for each owner. The output is framed as untrusted. Files reach the chat as artifacts through the `write_artifact` seam. A daily cap goes through `tenant_redis`. Log lines hold no code and no output text. A run writes a `usage_event` at price 0 through the one meter if that is one call, and if not, SBX-7 does it. **Done when:** SBX-F25 passes.<br>• **The caps (task 5399, built dark 2026-12-06, the owner table of task 5428).** A day holds 1,000 runs for an org and 300 for a member. A run takes 64 refs and 64 MB of input text at most. Until task 5429 merges, the spill store keeps only 32 results and 8,000,000 characters for each chat. So a call takes at most `min(MAX_REFS, MAX_OWNER_ENTRIES)` refs (32 today), and the tool text names both spill bounds. A call with more refs gets its own refusal, which never says "call the tool again". **The flip gate:** `COMPUTE_RUN_ORGS` names no org until task 5429 merges, or until the owner accepts the smaller bound. Each of stdout and stderr keeps 32 KB, as head and tail. The broker bound `COMPUTE_MAX_INPUT_BYTES` is 128 MB, twice the tool bound. The `/workspace` tmpfs is 192 MB, so it holds the inputs. Its pages count against the 1 GB of the container.<br>• **The wire.** The broker socket reads a `compute_run` frame up to `COMPUTE_REQUEST_MAX_BYTES`: base64 of 128 MB, plus 1 MB. Each other verb keeps 12 MB. The fence is `tests/unit/test_sandbox_broker_socket.py`. The copy of the inputs into the container has 30 s (`_SMALL_TIMEOUT_SECONDS`). At 100 Mbit/s, 64 MB needs about 5 s on the link to the box. Nobody measured the link.<br>• **The input memory.** The gateway builds the whole input in memory more than once. In process, it holds the input bytes, the tar and the pipe buffer of `communicate`: about 192 MB at 64 MB of input. On the socket path, the peak is about 405 MB for each call, while it makes the base64 text and the frame. The client drops the base64 text and the frame after the send, so a running call then holds only its 64 MB of input bytes. **The gate (task 5399 fix round 1):** one `asyncio.Semaphore` of `compute_max_total` places (default 1) in `compute_run` bounds this. Both paths go through `compute_run`, so one gate covers both. A call takes a place before it copies its input, and it waits at most 30 s (`GATE_WAIT_S`). A call that waits longer gives its daily slot back and gets the fixed text `GATE_BUSY`. **The worst resident set in the gateway is `compute_max_total` x about 405 MB**, 405 MB today.<br>• **Open limits of the input memory.** The broker server holds about 3 copies of the frame while it parses it, about 256 MB at 64 MB of input, and it takes 12 connections. The gate of the gateway sends at most `compute_max_total` compute frames at once. `build_compute_tar` still runs before `_compute_claim`. A move puts the startup sweep and a claim release on each refusal path, so it is not a small change. A streamed tar fixes the copies, and it is not a small change either. The server reads a frame up to the compute cap before it knows the verb. Only the gateway uid reaches the socket, so the fix waits for a later task.<br>• **pandas in 1 GB (measured 2026-12-06, outside gVisor).** A 64 MB CSV of 1.49 million rows, with 2 number columns and 3 text columns, peaks at 358 MB of RSS. Its frame is 269 MB. The 2 number columns alone peak at 105 MB. With the 64 MB tmpfs copy and Python, one such frame fits with room for one more copy. A CSV with many text columns can pass 600 MB, and a merge or a copy then reaches 1 GB. The kernel then stops the run with rc 137. The model reads `exit_code` null, `ok` false and `timed_out` false. Since task 5399 the stderr frame then holds the fixed note `STOPPED`: the run was stopped, probably at the 1 GB memory limit. The daily slot stays spent.<br>• **The outputs (open limits).** An output file over 1 MB is skipped with no note. When the `out/` tar is over 4 MB, the broker drops ALL files, and the model reads `files: []`. Inputs of 64 MB make a large output more likely. A note needs a new field on the wire of `ComputeResult`, so it is not in this slice.<br>• **The prompt.** Each call can put 64,000 characters of stdout and stderr into the prompt (2 x 32 KB). With `TOOL_RESULT_SPILL` on, the spill threshold applies to the result as to any tool result.<br>• **The reaper.** A working run holds its container for at most 135 s: 30 s put, 60 s script, 15 s grace and 30 s collect. The reaper takes a compute container at `COMPUTE_STALE_AFTER_S` (150 s), from those constants. It was 120 s before.<br>• **The walk handle contract.** `compute_run` resolves each input through `tool_result_spill.peek_entry` only, and only for a `tr_<8 hex>` ref. A handle that is not such a ref answers the ONE `NOT_FOUND` text and reads no store. The API-walk handle of task 5396 needs no change here when the walk keeps its result through `tool_result_spill` and gives back a `tr_` ref. The entry then has the same owner binding (org, member, thread), the same not-found text, and the same `total` (partial) and `untrusted` flags. A walk handle with another prefix needs 3 small changes: `_REF` of `compute_run`, the resolver in `tool_result_spill`, and `_COMPUTE_INPUT_NAME` of the broker. No second store and no second resolver. The raised spill bounds of task 5429 need no change here. `compute_run` reads `MAX_OWNER_ENTRIES`, `MAX_OWNER_CHARS` and `TTL_S` from `tool_result_spill` for its ref bound, its tool text and its `NOT_FOUND` text. | SBX-18 | AGENT-SAFE. Dark |
 | **SBX-20** (task 3981) | (D233) **The background build and same-turn hand-back** (§0d, rung 6c). **§12.8 holds the full slice**, in two PRs: SBX-20a (the liveness beat, merged dark, PR 3381) and SBX-20b (the inline build). On `no_match`, the build, the smoke test and the first run go to a sandbox sub-run inside the same chat turn. The chat shows one progress line. On a smoke pass it calls the new tool in the same turn and answers. On a failure it answers what it can and says what it could not do. The gap goes to the gap log and the tool failure log. HIGH. **Done when:** on the dev stack, one turn builds, calls and answers. A failed build gives a plain answer and both log rows. With the flag off, nothing changes. Fence SBX-F27 | SBX-3, SBX-5 | AGENT-SAFE. Dark |
 | **SBX-21** (task 3982) | (D233) **§12.11 holds the full slice**, in SBX-21a to SBX-21d. **The progress-line contract** (§0d, rung 6c): one line in the run status, with fixed client words, no tool name and no "sandbox". A write still shows the card of §5.3. The kept skill is reused silently. The build and run calls of the SBX-20 path send no §4.11 line. The SBX-20 flag stays off until this slice merges. The approval of §8 does not change. HIGH. **Done when:** a test fails on a second progress line, on a tool name or on "sandbox" in member copy. Fence SBX-F28 | SBX-20 | AGENT-SAFE. Dark |
 
@@ -6778,10 +6845,101 @@ section again there.
      Python buffers a pipe. Then the stdout and the stderr each drop their
      edge.
 
-   Two limits stay open. `REDACTION_SHAPES` has no PEM private-key body and
-   no `password=` pair, so the scrub does not take them. Task 5381 adds
-   them. The one list also changes member text that matches a shape,
-   for example `pk_order_id`. That is by design of the one list.
+   Task 5381 closed the PEM body and the `password=` pair (2026-12-06).
+   `REDACTION_SHAPES` now has a PEM private key row, an SSH2 private key
+   row and a password row.
+   - The PEM row takes the BEGIN line, up to 8 armor header lines, the
+     body and the END line. The PGP form (`PRIVATE KEY BLOCK`) counts too.
+     The SSH2 row takes the form `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`
+     in the same way. A header line has the form `Name: text` or
+     `Name:text`. The name holds letters, digits, `_` and `-`. The text
+     can hold any character, as in `Comment: Alice <a@x.com>`. A line can
+     end with a new line or with the JSON escape `\n`, so a block inside
+     JSON goes too. A block that the cap cut has no END line, so the row
+     takes it to the end of the text. The row never takes text after an
+     END line.
+   - The password row takes the value of a pair whose key ends with
+     `password` or `passwd`, and the key and the separator stay. Text may
+     stand before the key word, so `PGPASSWORD=x` and `mypassword=x` lose
+     the value. `password_hash` and `passwords=3` stay, because the
+     separator must follow the key. One space or one tab may stand before
+     the separator.
+   - The separator is `=`, `=>` or `:`. After `=` or `=>`, each value goes
+     except code (`os.environ[...]`, `getpass()`). After `:`, a quoted
+     value goes. An unquoted value goes only when it holds a digit or a
+     symbol. So `password: required` and `Enter your password:` stay.
+   - A quoted value runs to its closing quote and skips an escaped quote.
+     A triple quote (`"""x"""` or `'''x'''`) runs to its triple quote. A
+     value that was encoded more than once (`\"x\"` or `\'x\'`, up to 32
+     backslashes) runs to a quote with the same count of backslashes. An
+     unquoted value can hold a quote after its first character.
+   - A value that is a whole marker of a consumer stays, so a second pass
+     changes nothing. The markers are `(secret)`, `[redacted]`, `{secret}`,
+     `<secret removed>`, `<link removed>`, `<address removed>`,
+     `<path removed>`, `<redacted>` and `<secret>`. A bare marker is whole
+     when white space, `&`, `,`, `;` or the end of the text follows it. A
+     quote after a bare marker is no end, because the value opened no
+     quote. A quoted marker is whole only when the same quote, with the
+     same count of backslashes, closes it.
+   - A marker with text after it goes, with the text. A key row can run
+     first and leave `password=(secret)!tail9`, and the row then takes
+     `(secret)!tail9`. A value that starts with `<` and is no marker goes,
+     so `password=<hunter2>` gives `password=(secret)`.
+   - A value that starts with `$`, `%`, `*`, `=`, `>` or `|` stays, so
+     `${DB_PASS}` and `****` stay. Bare text in brackets that is no marker
+     stays too, as in `password: (required)`.
+   - The SECRET_SHAPES row "named secret with a value" skips only a whole
+     `<` marker, bare or in quotes. So `looks_like_secret` flags
+     `password=<hunter2>` and `password=<redacted>hunter2`, and
+     `api_key="<secret removed>"` stays whole. The row takes a quoted value
+     with a marker as one unit, so `token = "sk-abcdef!tail9"` gives one
+     `<secret removed>`. `agent_registry_tools._scrub` writes one clean
+     `<secret removed>` marker, and `_scrub_line` keeps a marker only when
+     it is the whole value by the same rule.
+   - Closed in the fourth round: an armor header in a block inside JSON,
+     a header name with a digit or `_`, and `Comment:x` with no space.
+     Before, each of them left the body.
+
+   These limits stay open:
+   - After `:`, a value of letters alone stays, as in YAML
+     `password: letmein`. A YAML block (`password: >-` or `|`) stays, and
+     its lines stay too.
+   - Two or more spaces before the separator stop the match. `pwd=` and
+     `MYSQL_PWD` are not keys of the row.
+   - The row knows a key quote with 0, 1 or 3 backslashes. A key in JSON
+     that a writer encoded four times or more is not a key of the row, so
+     its value stays.
+   - An unquoted value stops at `&`, `,` or `;`. A password that holds one
+     of them keeps its tail, as in `password=ab,cd`.
+   - The row also takes some prose and code, for example
+     `password: 8 characters` and `password = self.pw`. That is the safe
+     direction.
+   - A PEM body longer than 16384 characters keeps its tail.
+   - Some headers stop the row: more than 8 header lines, a header line
+     longer than 512 characters, a header that goes on to a second line
+     (the `\` of RFC 4716), a space before the colon, and a dotted header
+     name. Each stops the row only when the header text holds a character
+     outside the body class, such as `<`. Then the body stays.
+   - A block in JSON that a writer encoded twice keeps its body, when a
+     header holds a character outside the body class.
+   - `looks_like_secret` flags less than main for a whole marker, such as
+     `token=<secret>`. It flags more than main for a marker with a tail,
+     such as `token=<link removed>x`. That is by design.
+   - `agent_registry_tools._scrub` also runs the SECRET_SHAPES rows. So it
+     turns `password=[redacted]`, `password={secret}` and
+     `password: (required)` into a bare `<secret removed>`. The model scrub
+     keeps all three.
+   - A second pass reads a bare marker before `}` or `)` as a marker with
+     a tail. So `{"password":(secret)}` loses its `}`. No secret stays.
+   - The PEM body stops at a character outside its class. An HTML tag, the
+     `> ` of a quoted mail or a `#` prefix stops it, and the lines after
+     that character stay.
+   - `scripts/home_server/orch_watch.py` runs SECRET_SHAPES first. Its
+     header row takes the BEGIN line, so the PEM row does not match there.
+     That is not a regression, because the text is a lane log.
+
+   The one list also changes member text that matches a shape, for example
+   `pk_order_id`. That is by design of the one list.
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
    version N, byte for byte. A change to one of them refuses version N+1,
@@ -7194,6 +7352,22 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-06: task 5381. `REDACTION_SHAPES` takes a PEM private key block,
+  with or without its END line, and the value of a `password` or `passwd`
+  pair. A cap cut in a PEM body leaves no body line now. The password rule
+  keeps prose, a column name, code and a scrubbed value (§12.12 decision 4).
+  The rule changed in a fix round. A key can have text before `password`.
+  A quoted value skips an escaped quote, and `=>` is a separator. The PGP
+  and SSH2 key forms count. The Agent Registry scrub writes one clean
+  marker. In a third round, the two password rules skip only the exact
+  markers. The rows of a key block take the armor headers. The password
+  row takes `\'`, a triple quote and a value in JSON encoded up to three
+  times. In a fourth round, a marker protects only a whole value, and the
+  armor headers of a block inside JSON go. §12.12 decision 4 lists the
+  limits that stay open. In a fifth round, a quote after a bare marker
+  no longer ends the value, and the "named secret" row reads a marker
+  in quotes.
 
 - 2026-12-05: task 5376. The compute stdout gets the model scrub in
   `run_compute_bound`, so the remote broker unit gets it too. A stream that

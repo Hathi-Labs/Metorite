@@ -17,6 +17,7 @@ FX-51 and FX-56. Task 4936, epic 4933. migration 612.
     DELETE /crm/forms/{form_id}                 204
     GET    /crm/forms/{form_id}/submissions     {items:[...], next_cursor}
     GET    /crm/forms/{form_id}/preview         text/html (S3)
+    POST   /crm/forms/{form_id}/confirmation-mail/approve   Form (S13b)
 
 S3 (task 4937) adds ``/preview``: the page of ``form_page.render_form`` with
 submit off, no script, and a CSP with ``sandbox``. S6 (task 4939) adds
@@ -74,6 +75,18 @@ stage (``stage_not_in_pipeline``) on publish, and a won or lost stage is
 lawyer" shows there and never on the page. The preview shows the notice and,
 when it shows, the marketing box. This module writes no consent row.
 
+**The thank-you mail** (S13b, task 5349, CRM-M12, "S13 build notes" B1, B2,
+B8 and B9). ``confirmation_mail`` is a key of ``FormIn``
+(``form_mail.ConfirmationMailIn``). :func:`check_mail` runs for the create
+and the PATCH. The same member keys keep the stored approval, and any change
+clears it. A change while the org is off ``CRM_FORMS_MAIL_ORGS`` is 409
+``mail_off``, unless the change only stops the mail. A new mailbox needs a
+CRM admin who owns that private mailbox, else 403 ``not_mailbox_owner``. A
+block that is on with no mailbox is 422 ``mailbox_required``. The approve
+route stores the approver, the time and ``form_mail.mail_hash``. Only a CRM
+admin who owns the mailbox approves. The ``Form`` answer carries
+``confirmation_mail`` (the member keys) and ``confirmation_mail_approval``.
+
 **A PATCH** (FX-13, FX-15). The body holds ``version``. A stale version is
 409 ``version_conflict``. A change of the target, a pipeline or the stage is
 409 ``form_live`` when the form is not a draft or has a submission. A PATCH
@@ -114,7 +127,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_consent, form_page
+from gateway.routes.crm import flags, form_consent, form_mail, form_page
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -238,6 +251,8 @@ class FormIn(BaseModel):
     privacy_contact: str | None = Field(default=None, max_length=254)
     campaign_id: str | None = None
     closes_at: datetime | None = None
+    #: The thank-you mail (S13b). The approval keys are the server's.
+    confirmation_mail: form_mail.ConfirmationMailIn | None = None
 
     @field_validator("name")
     @classmethod
@@ -377,6 +392,7 @@ def _field_out(stored: dict[str, Any]) -> dict[str, Any]:
 def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
     """One form as the routes answer it. The token shows on a live form only.
     With *org_name*, the answer carries ``consent_wording`` (S4)."""
+    mail = form_mail.stored_block(getattr(row, "confirmation_mail", None))
     out = {
         "id": str(row.id),
         "name": row.name,
@@ -394,6 +410,8 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
         "privacy_contact": row.privacy_contact,
         "campaign_id": _sid(row.campaign_id),
         "closes_at": _iso(row.closes_at),
+        "confirmation_mail": form_mail.input_of(mail),
+        "confirmation_mail_approval": form_mail.approval_out(mail),
         "status": row.status,
         "version": int(row.version),
         "token": row.token if row.status == "live" else None,
@@ -682,6 +700,37 @@ async def check_publish(db: Any, body: FormIn, member: str) -> dict[str, Any]:
     return values
 
 
+def _stops_mail(block: dict[str, Any] | None) -> bool:
+    return block is None or not block.get("enabled")
+
+
+async def check_mail(db: Any, user: UserContext, given: form_mail.ConfirmationMailIn | None,
+                     stored: dict[str, Any] | None) -> str | None:
+    """The checks of the mail block of a save (S13b, B1, B2, B8, B9). Returns
+    the block to store as JSON text, or None. The same member keys keep the
+    stored block and its approval. Any change clears the approval."""
+    block = form_mail.new_block(given, stored)
+    if block is stored:
+        return json.dumps(stored) if stored is not None else None
+    if not flags.forms_mail_allowed(current_tenant()) and not _stops_mail(block):
+        raise _refused("mail_off", "Thank-you mail is off for your company.", status=409)
+    if given is not None:
+        mailbox = given.mailbox_account_id
+        if mailbox and mailbox != (stored or {}).get("mailbox_account_id"):
+            _require_admin(user)
+            if not await form_mail.owns_mailbox(db, mailbox, str(user.email or "")):
+                raise _not_mailbox_owner()
+        if given.enabled and not mailbox:
+            raise _refused("mailbox_required",
+                           "Pick the mailbox that sends the thank-you mail.")
+    return json.dumps(block) if block is not None else None
+
+
+def _not_mailbox_owner() -> HTTPException:
+    return _refused("not_mailbox_owner",
+                    "Only the owner of this mailbox can pick it or approve its mail.", status=403)
+
+
 def names_the_person(target: form_targets.FormTarget, fields: list[FormFieldIn]) -> bool:
     """A required form field maps to a ``name_keys`` field of the target, so
     each post names the person (S3 publish rule)."""
@@ -695,18 +744,18 @@ _COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, "
     "owner_rule, allowed_origins, thank_you, show_marketing_box, source_tags, "
     "daily_cap, privacy_contact, campaign_id, closes_at, status, version, door_id, "
-    "token, submissions_total, created_by, created_at, updated_at"
+    "token, submissions_total, created_by, created_at, updated_at, confirmation_mail"
 )
 
 _INSERT_SQL = (
     "INSERT INTO crm_forms (name, target, lead_pipeline_id, deal_pipeline_id, "
     "deal_stage_id, fields, owner_rule, allowed_origins, thank_you, show_marketing_box, "
-    "source_tags, daily_cap, privacy_contact, campaign_id, closes_at, created_by) "
-    "VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
+    "source_tags, daily_cap, privacy_contact, campaign_id, closes_at, created_by, "
+    "confirmation_mail) VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
     "CAST(:deal_stage_id AS uuid), CAST(:fields AS jsonb), CAST(:owner_rule AS jsonb), "
     "CAST(:allowed_origins AS text[]), CAST(:thank_you AS jsonb), :show_marketing_box, "
     "CAST(:source_tags AS text[]), :daily_cap, :privacy_contact, CAST(:campaign_id AS uuid), "
-    f":closes_at, :created_by) RETURNING {_COLUMNS}"
+    f":closes_at, :created_by, CAST(:confirmation_mail AS jsonb)) RETURNING {_COLUMNS}"
 )
 
 _UPDATE_SQL = (
@@ -718,7 +767,8 @@ _UPDATE_SQL = (
     "thank_you = CAST(:thank_you AS jsonb), show_marketing_box = :show_marketing_box, "
     "source_tags = CAST(:source_tags AS text[]), daily_cap = :daily_cap, "
     "privacy_contact = :privacy_contact, campaign_id = CAST(:campaign_id AS uuid), "
-    "closes_at = :closes_at, version = version + 1, updated_at = now() "
+    "closes_at = :closes_at, confirmation_mail = CAST(:confirmation_mail AS jsonb), "
+    "version = version + 1, updated_at = now() "
     f"WHERE id = CAST(:id AS uuid) RETURNING {_COLUMNS}"
 )
 
@@ -740,6 +790,11 @@ _PUBLISH_SQL = (
 _TOKEN_SQL = (
     "UPDATE crm_forms SET token = :token, version = version + 1, updated_at = now() "
     "WHERE id = CAST(:id AS uuid)"
+)
+
+_MAIL_SQL = (
+    "UPDATE crm_forms SET confirmation_mail = CAST(:mail AS jsonb), version = version + 1, "
+    f"updated_at = now() WHERE id = CAST(:id AS uuid) RETURNING {_COLUMNS}"
 )
 
 _DELETE_SQL = (
@@ -853,6 +908,7 @@ async def create_form(request: Request, user: UserContext = Depends(get_current_
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         values = await check_form(db, body, member)
+        values["confirmation_mail"] = await check_mail(db, user, body.confirmation_mail, None)
         row = (await db.execute(text(_INSERT_SQL), {**values, "created_by": member})).first()
         out = await _out(db, row)
     _log.info("crm.forms.created", form_id=str(row.id), target=row.target)
@@ -914,6 +970,8 @@ async def patch_form(form_id: str, request: Request,
             values = await check_publish(db, body, member)
         else:
             values = await check_form(db, body, member)
+        values["confirmation_mail"] = await check_mail(
+            db, user, body.confirmation_mail, form_mail.stored_block(row.confirmation_mail))
         updated = (await db.execute(text(_UPDATE_SQL), {**values, "id": fid})).first()
         if row.door_id is not None and list(values["allowed_origins"]) != list(row.allowed_origins or []):
             try:
@@ -1010,6 +1068,43 @@ async def rotate_form_token(form_id: str,
         await db.execute(text(_TOKEN_SQL), {"token": token, "id": fid})
     _log.info("crm.forms.token_rotated", form_id=fid)
     return {"token": token}
+
+
+@router.post("/forms/{form_id}/confirmation-mail/approve", dependencies=_GATE)
+async def approve_confirmation_mail(form_id: str, request: Request,
+                                    user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """Approve the text of the thank-you mail of a form (S13b, B2). The body
+    holds ``version``. Only a CRM admin who owns the mailbox of the block
+    approves. A later change of the block clears the approval."""
+    _require_admin(user)
+    member = _member(user)
+    fid = _form_id(form_id)
+    raw = await _read_json(request)
+    version = raw.get("version") if isinstance(raw, dict) else None
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise RequestValidationError([{"type": "missing", "loc": ("body", "version"),
+                                       "msg": "An approval needs the version of the form."}])
+    async with _tenant_session() as db:
+        await _refuse_mirror(db)
+        if not flags.forms_mail_allowed(current_tenant()):
+            raise _refused("mail_off", "Thank-you mail is off for your company.", status=409)
+        row = await _load(db, fid, lock=True)
+        if int(row.version) != version:
+            raise _refused("version_conflict",
+                           "Someone changed this form. Load it again, then save.",
+                           status=409, version=int(row.version))
+        block = form_mail.stored_block(row.confirmation_mail)
+        mailbox = (block or {}).get("mailbox_account_id")
+        if block is None or not mailbox:
+            raise _refused("mailbox_required",
+                           "Pick the mailbox that sends the thank-you mail.")
+        if not await form_mail.owns_mailbox(db, str(mailbox), str(user.email or "")):
+            raise _not_mailbox_owner()
+        approved = form_mail.approve_block(block, member)
+        row = (await db.execute(text(_MAIL_SQL), {"mail": json.dumps(approved), "id": fid})).first()
+        out = await _out(db, row)
+    _log.info("crm.forms.mail_approved", form_id=fid)
+    return out
 
 
 @router.delete("/forms/{form_id}", status_code=204, dependencies=_GATE)

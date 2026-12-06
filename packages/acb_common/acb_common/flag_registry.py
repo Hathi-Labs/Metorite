@@ -175,6 +175,20 @@ class FlagRegistry(BaseSettings):
     # 404. Fence: tests/unit/test_agent_review_read_r8.py.
     agent_map_orgs: str = ""
 
+    # ── Agents: a review record from a person (WS-SF SF-10c, task 4387,
+    #    software_factory.md §5.3) ───────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a signed-in member records one review verdict through
+    # `POST /projects/agent-runs/{run_id}/jobs` under an open run of that
+    # member. Off, a person's call answers the one 404 of an unknown run,
+    # before any read. The agent arm does not read it. The route also needs
+    # AGENT_MAP_ORGS. The one reader is
+    # `gateway.routes.projects.agent_summary.agent_person_review_allowed`. A
+    # SIGHUP reload applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_review_record_person_r8.py.
+    agent_person_review_orgs: str = ""
+
     # ── The policy store of agent work (WS-MCP SW-94, agent_coordination.md
     #    §3.11.5 and SW-94) ───────────────────────────────────────────────────
     #
@@ -445,6 +459,18 @@ class FlagRegistry(BaseSettings):
     auto_park_orgs: str = ""
 
     brief_orgs: str = ""
+
+    # `CALENDAR_HEALTH_ORGS` (DIG-6b, task 5257, email_app_master_plan.md
+    # §24.2b) lists the organization ids whose Calendar store the hourly
+    # health check reads, with a comma between ids, or `*`. Empty: off, the
+    # default. Off, the job reads no calendar row. The job is the one DIG-2
+    # job of `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.calendar_health_orgs`. A SIGHUP reload applies a
+    # change. Each Calendar class is `log` until a canary reads it zero, so it
+    # files no task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_calendar_health_r8.py,
+    # tests/unit/test_data_health_coverage.py.
+    calendar_health_orgs: str = ""
 
     # ── Calendar: invites from a connected inbox (WS-CAL CE-16, CE-17) ──────
     #
@@ -955,12 +981,14 @@ class FlagRegistry(BaseSettings):
     # lists the organization ids whose web forms may queue and send the
     # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),
     # in the grammar of `crm_orgs`, or `*`. Default empty means NO
-    # organization: no form queues a mail. S13a adds the flag and no reader.
-    # S13b adds the one reader. The opt-out door (`mail_optout`) never reads
-    # it, so a link in a sent mail works when the flag is off (B7). A
+    # organization: no form queues a mail. The one reader is
+    # `gateway.routes.crm.flags.forms_mail_allowed` (S13b). The opt-out door
+    # (`mail_optout`) never reads it, so a link in a sent mail works when the
+    # flag is off (B7). A
     # `*_ORGS` key, so a SIGHUP reload applies it. A flip sends mail to a real
     # person, so it is owner-only (CLAUDE.md §3a rule 3, work_plan.md §6.1).
-    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py.
+    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py,
+    # tests/unit/test_crm_thank_you_queue.py.
     crm_forms_mail_orgs: str = ""
 
     # `crm_forms_orgs` (CRM-FORMS S2, task 4936, 2026-12-04) lists the
@@ -974,6 +1002,17 @@ class FlagRegistry(BaseSettings):
     # (CRM-M10 "Gate"). Fences: tests/unit/test_crm_forms.py,
     # tests/unit/test_flag_reload.py.
     crm_forms_orgs: str = ""
+
+    # `CRM_HEALTH_ORGS` (DIG-6, task 5257, email_app_master_plan.md §24.2a)
+    # lists the organization ids whose CRM store the hourly health check
+    # reads, with a comma between ids, or `*`. Empty: off, the default. Off,
+    # the job reads no CRM row. The job is the one DIG-2 job of
+    # `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.crm_health_orgs`. A SIGHUP reload applies a change.
+    # Each CRM class is `log` until a canary reads it zero, so it files no
+    # task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_health_r8.py, tests/unit/test_data_health_coverage.py.
+    crm_health_orgs: str = ""
 
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
@@ -1251,6 +1290,18 @@ class FlagRegistry(BaseSettings):
     # a flip is gate `enforcement-flip`. Fences:
     # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
     graph_keys_orgs: str = ""
+    # WS-KG KG-22a (knowledge_graph.md §8 and §9, KG-V1 of semantic_model.md
+    # §15.8). The organization ids whose nightly graph sweep also scores the
+    # AMBIGUOUS sets of an email by name, domain and company, with fixed
+    # weights. The pick row stays AMBIGUOUS, and only its confidence takes the
+    # score, so search shows no pick. `*` is each org. Empty, the default,
+    # means no organization, and the next sweep sets each pick back to 1/n. It
+    # needs `graph_sweep_orgs` too. The one reader is
+    # `gateway.kb_entities.graph.name_match_allowed`. It calls no model and
+    # spends nothing. AGENT-SAFE dark: the owner approves the flip (D218.5).
+    # Fences: tests/unit/test_kg_match_probabilistic.py,
+    # test_kg_match_probabilistic_r8.py.
+    graph_name_match_orgs: str = ""
     # WS-KG KG-23a (knowledge_graph.md §8 and §9). The organization ids whose
     # holders of `knowledge:manage` reach the graph review routes: the
     # candidate sets of AMBIGUOUS rows, confirm and unconfirm, remove and
@@ -1492,6 +1543,17 @@ class FlagRegistry(BaseSettings):
     # reload applies a change. A flip is gate `enforcement-flip`. Fence:
     # tests/unit/test_mcp_last_test.py.
     mcp_test_state_orgs: str = ""
+
+    # `MCP_URL_MASK_ONLY_ORGS` (INT-SEC-1 release 2, task 5356,
+    # integrations_console.md §3.4) lists the organization ids where each
+    # writer of an MCP server URL keeps only its mask in `provider_meta.url`.
+    # The full URL then lives in the encrypted blob only. It acts only for an
+    # org that `MCP_URL_SEALED_ORGS` also lists. Comma list, `*` for all,
+    # empty (default) for none. Off, each write is the write of release 1.
+    # The one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A
+    # SIGHUP reload applies a change. A flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_mcp_url_mask_only_r8.py.
+    mcp_url_mask_only_orgs: str = ""
 
     # `MCP_URL_SEALED_ORGS` (INT-SEC-1 release 1, task 4722,
     # integrations_console.md §3.4) lists the organization ids where each
@@ -2317,6 +2379,22 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_wa_forward_path.py.
     whatsapp_forward_guard_orgs: str = ""
 
+    # ── WhatsApp: the read-back of a team group (FO-74, task 5107,
+    # front_office_apps.md §2.7, D250) ──
+    #
+    # WHATSAPP_GROUP_READBACK_ORGS: a comma list of organization ids, or `*`.
+    # Empty is off, the default. Off, `whatsapp_channel/readback.py` reads no
+    # group message, starts no voice transcription and gives the tag run no
+    # window. On, a tag run gets the messages of its own group since the last
+    # answer of the bot, and `read_earlier_group_messages` pages back. The one
+    # reader is `gateway.routes.whatsapp_channel.flags.group_readback_on`. A
+    # SIGHUP reload applies a change (`gateway/flag_reload.py`). The flip is
+    # owner-only, and only the owner flips it: it sends group text to a model
+    # and spends `tier-stt` credits (`work_plan.md` §6 D4). Fences:
+    # tests/unit/test_team_channel_readback.py and
+    # tests/unit/test_team_channel_readback_r8.py.
+    whatsapp_group_readback_orgs: str = ""
+
     # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
     # workflow run that is running. The engine starts no new node, and a
     # resume of a paused run of a disabled workflow starts nothing. Empty, the
@@ -2420,5 +2498,6 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_assistant_writes_orgs
     whatsapp_bots_orgs
     whatsapp_forward_guard_orgs
+    whatsapp_group_readback_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)

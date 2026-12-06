@@ -631,6 +631,42 @@ async def test_a_run_error_loses_the_value_of_a_secret_key(gw: Gateway) -> None:
     assert "failed: DB_PASSWORD=" in _block_text(out["runs"])
 
 
+def test_a_password_value_gets_one_clean_marker() -> None:
+    """Task 5381 fix round. ``_scrub`` applies the scrub list and then the
+    detection list. The "named secret" row must not read the ``<secret``
+    of the first marker. A fail before the fix: ``<secret removed> removed>``."""
+    assert ar._scrub("connect password=hunter2 user=ana") == (
+        "connect password=<secret removed> user=ana"
+    )
+
+
+def test_a_password_that_starts_with_a_bracket_is_removed() -> None:
+    """Task 5381 round 3. A real value that starts with ``<`` is no marker,
+    so ``_scrub`` removes it. A fail before the fix: it stayed."""
+    assert ar._scrub("connect password=<Xy9!kq2abc user=ana") == (
+        "connect password=<secret removed> user=ana"
+    )
+
+
+def test_the_key_rule_keeps_only_a_whole_marker() -> None:
+    """Task 5381 round 4. ``_scrub_line`` keeps a value that the shape scrub
+    removed only when the marker is the whole value. A fail before the fix:
+    ``DB_TOKEN=<secret removed>!tail9`` kept its tail."""
+    out = ar._scrub_line("export DB_TOKEN=sk-abcdef!tail9")
+    assert "tail9" not in out and out.startswith("export DB_TOKEN="), out
+    clean = ar._scrub_line("export DB_TOKEN=sk-abcdef12 next")
+    assert clean == "export DB_TOKEN=<secret removed> next", clean
+
+
+def test_a_quote_after_the_marker_does_not_keep_a_tail() -> None:
+    """Task 5381 round 5. A quote that opens nothing does not end the value.
+    A fail before the fix: ``"tail9`` stayed after the marker."""
+    out = ar._scrub_line('export DB_TOKEN=sk-abcdef"tail9')
+    assert "tail9" not in out and out.startswith("export DB_TOKEN="), out
+    quoted = ar._scrub_line('export DB_TOKEN="sk-abcdef12" next')
+    assert quoted == 'export DB_TOKEN="<secret removed>" next', quoted
+
+
 def test_the_text_of_a_fold_takes_the_key_rule() -> None:
     """A roster, a run or a cost row: each text takes the same rule."""
     out = ar._fold({"description": f"use TOKEN={V}", "rows": [f"export API_KEY={V}"]})

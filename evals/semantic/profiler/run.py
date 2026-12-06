@@ -3,6 +3,7 @@
     uv run python -m evals.semantic.profiler --check
     uv run python -m evals.semantic.profiler --scripted --out X.json
     uv run python -m evals.semantic.profiler --compare B.json,A.json
+    uv run python -m evals.semantic.profiler --map-scripted [--out M.json]
 
 ``--scripted`` runs each server two times and writes ``X.json`` and
 ``X.holdout.json`` through ``splits.save``. ``--compare`` reads two such pairs
@@ -73,14 +74,35 @@ def problems() -> list[str]:
             for server, message in checks.check_set(SERVERS, HOLDOUT)]
 
 
+#: The stored baseline of the map arm (SEM-20e). The live run writes it.
+MAP_BASELINE = Path(__file__).with_name("baseline.map.json")
+
+
+def map_problems() -> list[str]:
+    """Each fault of the map fixtures, the case of ``checks`` and the stored
+    map baseline. No gateway code runs here."""
+    import json
+
+    from evals.semantic.profiler.map_servers import FAKE_TYPES, MAP_SERVERS
+
+    found = checks.map_fixture_problems(MAP_SERVERS, FAKE_TYPES)
+    found += [f"map_arm_scores_a_wrong_type_as_wrong: {m}"
+              for m in checks.map_arm_scores_a_wrong_type_as_wrong()]
+    stored = (json.loads(MAP_BASELINE.read_text(encoding="utf-8"))
+              if MAP_BASELINE.exists() else None)
+    return found + checks.map_baseline_problems(stored)
+
+
 def check() -> int:
-    found = problems()
+    found = problems() + map_problems()
     if found:
         for line in found:
             print(f"FAIL {line}")
         return EXIT_FAIL
     print(f"server sets whole: {len(SERVERS)} tune, {len(HOLDOUT)} held-out, "
           f"{len(checks.RULES)} rules covered")
+    print("map baseline: " + ("stored" if MAP_BASELINE.exists()
+                              else "none yet, the live run writes it"))
     for server in (*SERVERS, *HOLDOUT):
         detail = f"{len(server.tools)} tools" if held_position(server) is None else "whole"
         print(f"  {label(server)}: {detail}")
@@ -194,6 +216,24 @@ def scripted(out: Path) -> int:
     return EXIT_PASS if passed else EXIT_FAIL
 
 
+def map_scripted(out: Path | None) -> int:
+    """The map arm with the scripted caller. It runs no model. It prints the
+    scores of each arm, and it writes a file labelled ``scripted`` for --out."""
+    import json
+
+    from evals.semantic.profiler import map_arm
+
+    results = map_arm.run_both()
+    data = map_arm.report(results, "scripted")
+    for arm, scores in data["arms"].items():
+        print(f"{arm}: {scores['right']} right, {scores['wrong']} wrong, "
+              f"{scores['unmapped']} unmapped of {scores['entities']}")
+    if out is not None:
+        out.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+        print(f"wrote {out.name}")
+    return EXIT_FAIL if checks.map_baseline_problems(data) else EXIT_PASS
+
+
 def compare_files(pair: str) -> int:
     """``compare.compare`` of ``B.json,A.json``, with the tag and the arm of
     this eval. The exit code is the code of ``compare``."""
@@ -218,7 +258,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("--scripted", action="store_true", help="run the profiler, no model")
     mode.add_argument("--compare", metavar="B.json,A.json", help="apply the win margin")
     parser.add_argument("--out", type=Path, help="the results file of --scripted")
+    mode.add_argument("--map-scripted", action="store_true",
+                      help="the map arm with a scripted caller, no model")
     args = parser.parse_args(argv)
+    if args.map_scripted:
+        return map_scripted(args.out)
     if args.check:
         return check()
     if args.compare is not None:

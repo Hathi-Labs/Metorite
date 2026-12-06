@@ -241,6 +241,25 @@ def _bodies(msg: Any) -> tuple[str | None, str | None, bool]:
     return body_text, body_html, derived
 
 
+def strip_nul(value: Any) -> Any:
+    """*value* with every NUL character (``\\x00``) removed. Task 5395.
+
+    Postgres refuses NUL in ``text`` and in ``jsonb``, and one old mail that
+    holds it failed a whole download. This is the ONE helper for every
+    provider. It walks strings, lists, tuples and dicts (keys too), and
+    returns every other value as it is. The persist seam applies it to each
+    bound field of a mail, so no provider cleans its own text."""
+    if isinstance(value, str):
+        return value.replace("\x00", "") if "\x00" in value else value
+    if isinstance(value, dict):
+        return {strip_nul(k): strip_nul(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [strip_nul(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(strip_nul(v) for v in value)
+    return value
+
+
 def _message_params(
     account_id: str, msg: Any, *, mark_invite: bool = False,
 ) -> dict[str, Any]:
@@ -248,7 +267,7 @@ def _message_params(
     provider :class:`EmailMessage` dataclass and the gateway's message model work;
     ``getattr`` guards the fields older/inbound messages may omit."""
     body_text, body_html, text_derived = _bodies(msg)
-    return {
+    params = {
         # Bound for the insert-only path too, as `categories_authoritative` is.
         "body_text_derived": text_derived,
         # DIG-4a: bound for the insert-only path too, as the flag above is.
@@ -259,7 +278,7 @@ def _message_params(
         else None,
         "id": str(uuid4()),
         "account_id": account_id,
-        "provider_id": msg.provider_message_id,
+        "provider_id": strip_nul(msg.provider_message_id),
         "internet_message_id": getattr(msg, "internet_message_id", None),
         "thread_id": msg.thread_id,
         "folder": msg.folder or "INBOX",
@@ -271,19 +290,19 @@ def _message_params(
             getattr(msg, "categories_authoritative", False)
         ),
         "importance": getattr(msg, "importance", "normal") or "normal",
-        "from_addr": json.dumps({
+        # The four address fields hold objects here. They are cleaned of NUL
+        # and turned into JSON text below (task 5395), because the JSON text
+        # of a NUL is the escape ``\u0000``, which jsonb refuses.
+        "from_addr": {
             "name": msg.from_address.name if msg.from_address else "",
             "email": msg.from_address.email if msg.from_address else "",
-        }),
-        "to_addrs": json.dumps(
-            [{"name": a.name, "email": a.email} for a in msg.to_addresses]
-        ),
-        "cc_addrs": json.dumps(
-            [{"name": a.name, "email": a.email} for a in msg.cc_addresses]
-        ),
-        "bcc_addrs": json.dumps(
-            [{"name": a.name, "email": a.email} for a in msg.bcc_addresses]
-        ),
+        },
+        "to_addrs": [{"name": a.name, "email": a.email}
+                     for a in msg.to_addresses],
+        "cc_addrs": [{"name": a.name, "email": a.email}
+                     for a in msg.cc_addresses],
+        "bcc_addrs": [{"name": a.name, "email": a.email}
+                      for a in msg.bcc_addresses],
         "subject": msg.subject,
         "body_text": body_text,
         "body_html": body_html,
@@ -300,6 +319,10 @@ def _message_params(
         "unsubscribe_link": getattr(msg, "unsubscribe_link", None),
         "received_at": msg.received_at,
     }
+    params = strip_nul(params)
+    for key in ("from_addr", "to_addrs", "cc_addrs", "bcc_addrs"):
+        params[key] = json.dumps(params[key])
+    return params
 
 
 #: The subject that each parser gives a mail with no subject (Gmail, Outlook,
@@ -417,8 +440,8 @@ async def upsert_message(
             "  AND (SELECT COUNT(*) FROM email_messages c "
             "        WHERE c.account_id = :aid "
             "          AND c.internet_message_id = :imid) = 1"),
-            {"new_pmid": msg.provider_message_id, "aid": account_id,
-             "imid": imid})
+            {"new_pmid": strip_nul(msg.provider_message_id), "aid": account_id,
+             "imid": strip_nul(imid)})
 
     conflict = _ON_CONFLICT_UPDATE if on_conflict == "update" else _ON_CONFLICT_NOTHING
     res = await db.execute(text(_INSERT + conflict + _RETURNING),
@@ -429,11 +452,11 @@ async def upsert_message(
             text(_ATTACHMENT_INSERT),
             {
                 "account_id": account_id,
-                "provider_id": msg.provider_message_id,
-                "filename": att.filename,
-                "mime_type": att.mime_type,
+                "provider_id": strip_nul(msg.provider_message_id),
+                "filename": strip_nul(att.filename),
+                "mime_type": strip_nul(att.mime_type),
                 "size_bytes": att.size_bytes,
-                "provider_attachment_id": att.provider_attachment_id,
+                "provider_attachment_id": strip_nul(att.provider_attachment_id),
             },
         )
     return written
@@ -469,7 +492,7 @@ async def _update_known_state(db: Any, account_id: str, msg: Any) -> bool:
         return False
     res = await db.execute(text(_UPDATE_KNOWN_STATE), {
         "account_id": account_id,
-        "provider_id": msg.provider_message_id,
+        "provider_id": strip_nul(msg.provider_message_id),
         "is_read": state.get("is_read"),
         "is_flagged": state.get("is_flagged"),
     })

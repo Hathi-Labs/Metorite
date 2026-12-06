@@ -4213,6 +4213,11 @@ NO_SWITCH: dict[str, Any] = {
 #: :func:`_check_open_parent` still writes no child. The caller then reads
 #: the connection again and answers the 401. A SELECT gives no column type
 #: to its binds, so each value has its own CAST.
+#:
+#: SF-10c (task 4387): ``started_by`` is ``:by``. An agent binds the stamp of
+#: the parent, as before. A person's review record binds the member, as a
+#: run that a member starts does, so the row tells a person record from an
+#: agent's. ``:cid`` and ``:via`` are those of the parent for both.
 _INSERT_CHILD_SQL = (
     "INSERT INTO pm_agent_runs "
     "(task_id, app, kind, parent_run_id, member_email, connection_id, client_via,"
@@ -4223,7 +4228,7 @@ _INSERT_CHILD_SQL = (
     " switch_box, switch_from, switch_to, switch_test) "
     "SELECT CAST(NULL AS uuid), CAST(NULL AS text), 'child', CAST(:parent AS uuid),"
     "       CAST(:me AS text), CAST(:cid AS uuid), CAST(:via AS text),"
-    "       CAST(:status AS text), CAST(:via AS text), CAST(:started AS timestamptz),"
+    "       CAST(:status AS text), CAST(:by AS text), CAST(:started AS timestamptz),"
     "       CAST(:ended AS timestamptz), CAST(:ts AS timestamptz),"
     "       CAST(:ts AS timestamptz), CAST(:key AS text), CAST(NULL AS text),"
     "       CAST(:label AS text),"
@@ -4393,13 +4398,28 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
     SW-114c: *session* is set when the caller named no run id
     (:func:`_child_parent`). Then the locked run must carry that session key
     and be of the caller's connection, else the one 404. So a pick that a
-    concurrent write made stale writes nothing, and never answers the 403."""
+    concurrent write made stale writes nothing, and never answers the 403.
+
+    SF-10c (task 4387): a PERSON caller reaches this only from
+    :func:`report_job`, for a review record, after its own flag. The member
+    test is the same, so a run of another member is the one 404. A person
+    has no connection and no session key, so the connection tests do not
+    apply, and a *session* is the one 404. A first report needs an open run
+    that holds its task, on a task that the person still sees."""
     refused = HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
     await db.execute(text(_LOCK_TASK_RUN_SQL), {"rid": parent_id})
     parent = (await db.execute(text(_LOAD_TASK_RUN_SQL), {"rid": parent_id})).fetchone()
     if (parent is None or getattr(parent, "kind", "run") != "run"
             or parent.member_email != _member(user) or parent.connection_id is None):
         raise refused
+    if getattr(user, "agent", None) is None:
+        if session is not None:
+            raise refused
+        if start:
+            await _check_open_parent(db, user, parent)
+        else:
+            await _person_sees_task(db, user, parent)
+        return parent
     if session is not None and (
             getattr(parent, "session_key", None) != session
             or str(parent.connection_id) != (_agent_connection(user) or "")):
@@ -4409,6 +4429,18 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
     if start:
         await _check_open_parent(db, user, parent)
     return parent
+
+
+async def _person_sees_task(db: Any, user: UserContext, parent: Any) -> None:
+    """SF-10c (verifier P2-1). A person report on a key that holds a job
+    needs the person to still see the task of *parent*, as
+    :func:`_check_open_parent` asks of a first report. Else the one 404
+    :data:`CHILD_PARENT_REFUSED`, before any read of a job row. So a hidden
+    task shows no row, no stored kind and no 409, whatever the key."""
+    try:
+        await load_visible_task(db, await resolve_visibility(db, user), str(parent.task_id))
+    except HTTPException as exc:
+        raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED) from exc
 
 
 async def _check_open_parent(db: Any, user: UserContext, parent: Any) -> None:
@@ -4448,6 +4480,18 @@ def _child_writes_on(user: UserContext) -> bool:
     from gateway.routes.projects.agent_summary import agent_map_allowed
 
     return agent_map_allowed(getattr(user, "organization_id", None))
+
+
+def _person_review_on(user: UserContext) -> bool:
+    """SF-10c (task 4387). The review record of a person is dark behind
+    ``AGENT_PERSON_REVIEW_ORGS``, a flag of its own, because
+    ``AGENT_MAP_ORGS`` is ``*`` on production.
+    ``agent_summary.agent_person_review_allowed`` is the one reader. The
+    organization is the one of the signed context, never a value of the
+    request (R5). The import is local, as in :func:`_child_writes_on`."""
+    from gateway.routes.projects.agent_summary import agent_person_review_allowed
+
+    return agent_person_review_allowed(getattr(user, "organization_id", None))
 
 
 @router.post("/agent-runs/{run_id}/children", status_code=201, dependencies=_ENABLED)
@@ -4540,7 +4584,8 @@ async def start_child_run(
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
             "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
             "own": _agent_connection(user),
-            "via": parent.client_via, "ts": ts, "key": key, "label": label,
+            "via": parent.client_via, "by": parent.client_via, "ts": ts, "key": key,
+            "label": label,
             **_place_binds(place), **_child_binds(status="in_progress", ts=ts),
         })).fetchone()
         if made is None:
@@ -4654,7 +4699,15 @@ MAX_OPEN_JOBS = 20
 JOB_CAP_REFUSED = (
     "This run already has 20 open jobs. Report the end of one before you report another.")
 #: SW-116. A person never reports a job: a hook of the agent reports it.
-JOB_PERSON_REFUSED = "Only an agent reports a job, under one of its runs."
+#: SF-10c (task 4387): the one exception is a review record from a member,
+#: under an open run of that member (:func:`_person_record_only`).
+JOB_PERSON_REFUSED = (
+    "Only an agent reports a job, under one of its runs. A person sends only kind"
+    " review, with verdict, round and pr.")
+#: SF-10c. The 409 of a person report on the key of an OPEN job. A person
+#: record ends at its first report, so an open job is always the agent's, and
+#: a person never moves it.
+JOB_PERSON_OPEN_JOB = "That job_id is an open job of your agent."
 #: SW-116. The 409 of a first report whose key another run of the member holds.
 JOB_KEY_USED = "That job_id is the key of another run of yours."
 #: SW-116. The 422 of a link that is not https, or that names a user or a
@@ -4796,6 +4849,18 @@ def review_record(payload: JobIn) -> dict[str, Any] | None:
     return {"review_verdict": verdict, "review_round": number, "review_pr": key}
 
 
+def _person_record_only(payload: JobIn) -> None:
+    """SF-10c (task 4387). A person sends only a review record: kind
+    ``review`` and all three of ``verdict``, ``round`` and ``pr``. Any other
+    kind, a plain job, a review with no record or a part of one, and an
+    account switch are 422 :data:`JOB_PERSON_REFUSED`. :func:`review_record`
+    then holds the rest of the rules: a final state that goes with the
+    verdict, and the shape of ``pr``."""
+    if (payload.kind != "review" or payload.verdict is None or payload.round is None
+            or payload.pr is None):
+        raise HTTPException(status_code=422, detail=JOB_PERSON_REFUSED)
+
+
 def switch_record(payload: JobIn) -> dict[str, Any] | None:
     """FLEET-9 (``agent_coordination.md`` §3.14 rules F4 and F7). The binds of
     the switch record of one report, or ``None`` when it sends none of the
@@ -4920,6 +4985,50 @@ def _lower_statuses(status: str) -> list[str]:
             if rank < JOB_RANK[status] and s in OPEN_STATUSES]
 
 
+def _job_caller(user: UserContext, payload: JobIn) -> bool:
+    """SW-116 and SF-10c. The checks of a job report that read no row, in
+    their order. Gives True for a person, False for an agent.
+
+    The map flag comes first (:func:`_child_writes_on`): off, the one 404.
+    An agent then needs the write scope and a client stamp. A person needs
+    ``AGENT_PERSON_REVIEW_ORGS`` (:func:`_person_review_on`), else the one
+    404 before any read, and a body that is a review record
+    (:func:`_person_record_only`), else 422."""
+    if not _child_writes_on(user):
+        raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
+    if getattr(user, "agent", None) is not None:
+        _require_write_scope(user)
+        _agent_via(user)  # 403 for a connection with no client stamp
+        return False
+    if not _person_review_on(user):
+        raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
+    _person_record_only(payload)
+    return True
+
+
+def _person_replay(old: Any) -> dict[str, Any]:
+    """SF-10c. A person report on a key that holds a job never moves it. A
+    person record ends at its first report, so an open job is the agent's:
+    409 :data:`JOB_PERSON_OPEN_JOB`. An ended job answers as it is."""
+    if old.status in OPEN_STATUSES:
+        raise HTTPException(status_code=409, detail=JOB_PERSON_OPEN_JOB)
+    return {"run": child_run_out(old), "created": False, "moved": False}
+
+
+def _job_writer_binds(user: UserContext, parent: Any, *, person: bool) -> dict[str, Any]:
+    """SW-116 and SF-10c. The binds of :data:`_INSERT_CHILD_SQL` that name
+    the writer of a job. An agent binds its own connection and the stamp of
+    the parent as ``started_by``, as before. A person's row carries the
+    connection and the stamp of the parent, and the member as
+    ``started_by``. ``:own`` is NULL for a person, so the live arm passes, as
+    for any person write. Nothing here comes from the body (R5)."""
+    if person:
+        return {"cid": str(parent.connection_id), "own": None,
+                "via": parent.client_via, "by": _member(user)}
+    return {"cid": _agent_connection(user), "own": _agent_connection(user),
+            "via": parent.client_via, "by": parent.client_via}
+
+
 @router.post("/agent-runs/{run_id}/jobs", status_code=201, dependencies=_ENABLED)
 async def report_job(
     run_id: str, payload: JobIn, response: Response,
@@ -4938,7 +5047,8 @@ async def report_job(
     lower or equal state, or any report after the end, changes nothing and
     answers the row as it is (``moved`` false). An own run of another
     connection is 403. Every other miss is the one 404 of
-    :data:`CHILD_PARENT_REFUSED`. A person gets 422.
+    :data:`CHILD_PARENT_REFUSED`. A person gets 422, except for the record
+    of SF-10c below.
 
     Task 5008: a caller whose own connection is revoked or expired gets the
     401 of branch 0 for a move and for a replay, and no row changes. So a
@@ -4959,13 +5069,24 @@ async def report_job(
     job holds no ``@`` (422 :data:`SWITCH_NAME_REFUSED`), so no address
     reaches the row through the name. A switch job takes no link (422
     :data:`SWITCH_LINK_REFUSED`). A switch writes one child row and
-    nothing else: no gate, holder rule or slot reads it."""
-    if not _child_writes_on(user):
-        raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
-    if getattr(user, "agent", None) is None:
-        raise HTTPException(status_code=422, detail=JOB_PERSON_REFUSED)
-    _require_write_scope(user)
-    _agent_via(user)  # 403 for a connection with no client stamp
+    nothing else: no gate, holder rule or slot reads it.
+
+    SF-10c (task 4387, ``software_factory.md`` §5.3): a signed-in member, a
+    person with no agent, records one review verdict under an open run of
+    that member. It is dark: while ``AGENT_PERSON_REVIEW_ORGS``
+    (:func:`_person_review_on`) leaves out the org, a person gets the one 404
+    before any read, lock or write. The member comes from the session, never
+    from the body. The run must be a task run of that member
+    (:func:`_parent_for_child`), and a first report needs it open, holding
+    its task and visible (:func:`_check_open_parent`). A person sends only a
+    review record (:func:`_person_record_only`), so the row is final at its
+    first report. The row carries the connection and the stamp of the parent,
+    and the member as ``started_by``. A person never moves a row: a report
+    on the key of an open job, which is always the agent's, is 409
+    :data:`JOB_PERSON_OPEN_JOB`. A report on the key of an ended job changes
+    nothing, 200. A later report of the agent on the key of a person record
+    meets an ended row, so it moves nothing either."""
+    person = _job_caller(user, payload)
     try:
         parent_id = str(uuid.UUID(str(run_id)))
     except (TypeError, ValueError) as exc:
@@ -4998,6 +5119,8 @@ async def report_job(
             if link is not None and old.job_kind == SWITCH_KIND:
                 raise HTTPException(status_code=422, detail=SWITCH_LINK_REFUSED)
             response.status_code = 200
+            if person:
+                return _person_replay(old)
             lower = _lower_statuses(status)
             moved = None
             if lower:
@@ -5026,9 +5149,9 @@ async def report_job(
                 raise HTTPException(status_code=429, detail=JOB_CAP_REFUSED)
         ts = await _clock(db)
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
-            "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
-            "own": _agent_connection(user),
-            "via": parent.client_via, "ts": ts, "key": key, "label": label,
+            "parent": parent_id, "me": parent.member_email,
+            **_job_writer_binds(user, parent, person=person),
+            "ts": ts, "key": key, "label": label,
             **_place_binds(None),
             **_child_binds(status=status, ts=ts, job_kind=payload.kind, link=link,
                            review=review, switch=switch),

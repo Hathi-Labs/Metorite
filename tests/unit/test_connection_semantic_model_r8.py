@@ -175,21 +175,21 @@ def _rows(ns, cid: str) -> list[tuple]:
             "WHERE connection_id = CAST(:c AS uuid) ORDER BY version"), {"c": cid})]
 
 
-async def _call(ns, org: str, fn: str, *args: Any) -> Any:
+async def _call(ns, org: str, fn: str, *args: Any, **kw: Any) -> Any:
     """Call one function of the writer in a session bound to *org*, as the app
     role."""
     from acb_common.db import tenant_session
     from gateway.connections import semantic_model as sm
 
     async with tenant_engine_scope(_app_dsn(ns)), tenant_session(org) as s:
-        return await getattr(sm, fn)(s, *args)
+        return await getattr(sm, fn)(s, *args, **kw)
 
 
-async def _refused(ns, org: str, fn: str, *args: Any) -> str:
+async def _refused(ns, org: str, fn: str, *args: Any, **kw: Any) -> str:
     from gateway.connections.semantic_model import ModelRefused
 
     with pytest.raises(ModelRefused) as err:
-        await _call(ns, org, fn, *args)
+        await _call(ns, org, fn, *args, **kw)
     return str(err.value)
 
 
@@ -268,15 +268,18 @@ async def test_2_two_concurrent_drafts_get_two_numbers(db) -> None:
 
 
 async def test_2_two_concurrent_approves_leave_one_approved_row(db) -> None:
-    """Two admins approve two drafts of one connection at once. The lock of
-    the connection orders them, so one approved row stays, and the other
-    version is archived. Mutation: drop the archive step of ``approve``, and
-    the second approve trips the partial unique index."""
+    """Two admins approve the newest draft of one connection at once. The
+    lock of the connection orders them, so one approves and archives the old
+    approved row, and the other refuses with ``not_draft``. SEM-16a: only the
+    highest version can be approved, so both press the same version.
+    Mutation: drop the archive step of ``approve``, and the approve trips the
+    partial unique index."""
     from acb_common.db import tenant_session
     from gateway.connections import semantic_model as sm
 
     cid = _connection(db, db.org_a)
     await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
     await _call(db, db.org_a, "save_draft", cid, _body("Sales register"), _HASH, False)
 
     async def one(version: int) -> None:
@@ -285,7 +288,8 @@ async def test_2_two_concurrent_approves_leave_one_approved_row(db) -> None:
             await asyncio.sleep(0.05)  # hold the lock, so the other waits
 
     async with tenant_engine_scope(_app_dsn(db)):
-        await asyncio.gather(one(1), one(2))
+        done = await asyncio.gather(one(2), one(2), return_exceptions=True)
+    assert sorted(str(d) for d in done) == ["None", "not_draft"]
     states = sorted(r[2] for r in _rows(db, cid))
     assert states == ["approved", "archived"]
 
@@ -554,6 +558,27 @@ async def test_8_accept_part_changes_one_part_of_a_draft(db) -> None:
     await _call(db, db.org_a, "approve", cid, 1, "admin")
     assert await _refused(db, db.org_a, "accept_part", cid, 1, "admin", "instructions",
                           [{"text": "Too late."}]) == "not_draft"
+
+
+async def test_8_accept_part_with_expected_refuses_a_stale_part(db) -> None:
+    """SEM-16a (task 3746, §10.14): the panel route reads with no lock, and
+    passes the items it read as ``expected``. A part that another write
+    changed in between refuses with ``stale`` and writes nothing. Mutation:
+    drop the check, and the second write wins over the first."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(admin=True), _HASH, False)
+    seen = [{"text": "Revenue is billed, not draft."}]
+    await _call(db, db.org_a, "accept_part", cid, 1, "admin", "instructions",
+                [*seen, {"text": "Count only paid vouchers."}], expected=seen)
+    assert await _refused(db, db.org_a, "accept_part", cid, 1, "admin", "instructions",
+                          None, expected=seen) == "stale"
+    with db.admin_engine.connect() as c:
+        body = c.execute(text("SELECT body FROM connection_semantic_models "
+                             "WHERE connection_id = CAST(:c AS uuid)"), {"c": cid}).scalar_one()
+    assert len(body["admin"]["instructions"]) == 2
+    # A missing part holds no items.
+    assert await _call(db, db.org_a, "accept_part", cid, 1, "admin", "synonyms", None,
+                       expected=[])
 
 
 async def test_8_a_body_that_is_not_shape_only_writes_no_row(db) -> None:

@@ -130,3 +130,41 @@ async def test_no_tenant_lists_nothing_and_deletes_nothing(two_rows) -> None:
         await _as(None, lambda: integrations.remove_mcp_server(name_a, user=USER))
     assert caught.value.status_code == 404
     assert name_a in _names_of(p.admin_engine, p.org_a)
+
+
+async def test_org_b_cannot_read_or_change_the_model_of_org_a(two_rows, monkeypatch) -> None:
+    """SEM-16a (task 3746, ``semantic_model.md`` §10.14). Bound to org B, the
+    four model routes answer 404 for org A's server name, and org A's draft
+    stays a draft with its body. Not vacuous: org A reads its own draft
+    through the same route."""
+    from acb_common import get_settings
+    from acb_common.db import tenant_session
+    from gateway.connections import mcp as mcp_registry
+    from gateway.connections import semantic_model as sm
+
+    p, name_a, _name_b = two_rows
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    monkeypatch.setattr(integrations, "audit_integration", lambda *a, **kw: None)
+    (server,) = [s for s in await mcp_registry.list_servers(p.org_a) if s.name == name_a]
+    body = {"v": 1, "code": {"entities": [{"key": "Sales", "label": "Sales vouchers"}]},
+            "ai": {}, "admin": {"instructions": [{"text": "Revenue is billed."}]}}
+    async with tenant_session(p.org_a) as db:
+        await sm.save_draft(db, server.connection_id, body, "ab" * 16, False)
+    verdict = integrations.McpModelVerdict(
+        section="admin", key="instructions", verdict="reject",
+        item_id=integrations.model_item_id({"text": "Revenue is billed."}))
+    for call in (lambda: integrations.read_mcp_model(name_a, user=USER),
+                 lambda: integrations.set_mcp_model_part(name_a, 1, verdict, user=USER),
+                 lambda: integrations.approve_mcp_model(name_a, 1, user=USER),
+                 lambda: integrations.read_mcp_model_again(name_a, user=USER)):
+        with pytest.raises(HTTPException) as caught:
+            await _as(p.org_b, call)
+        assert caught.value.status_code == 404
+    with p.admin_engine.connect() as c:
+        state, stored = c.execute(text(
+            "SELECT state, body FROM connection_semantic_models "
+            "WHERE connection_id = CAST(:c AS uuid)"), {"c": str(server.connection_id)}).one()
+    assert state == "draft" and stored == body
+
+    out = await _as(p.org_a, lambda: integrations.read_mcp_model(name_a, user=USER))
+    assert out["state"] == "draft" and out["draft"]["version"] == 1

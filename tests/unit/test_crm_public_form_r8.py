@@ -129,7 +129,8 @@ def ns(promoted, monkeypatch):  # noqa: F811 — a fixture
     with promoted.admin_engine.begin() as c:
         for org in (promoted.org_a, promoted.org_b):
             o = {"o": org}
-            for table in ("crm_consents", "crm_form_submissions", "crm_forms", "public_doors",
+            for table in ("crm_form_mails", "crm_consents", "crm_form_submissions", "crm_forms",
+                          "public_doors",
                           "crm_activities",
                           "crm_leads", "crm_contacts", "crm_lead_pipeline_stages",
                           "crm_pipeline_stages", "crm_pipelines", "crm_lead_statuses",

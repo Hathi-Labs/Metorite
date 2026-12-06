@@ -126,6 +126,29 @@ def test_the_migration_is_expand_only():
     assert "SET lock_timeout" in body
 
 
+def _terms(sql: str) -> list[str]:
+    import re
+
+    sql = re.sub(r"\bm\.", "", sql)
+    return [re.sub(r"\s+", " ", t).strip() for t in re.split(r"\bOR\b", sql)]
+
+
+def test_the_repair_reads_the_check_body_term_for_term():
+    """F5 of the verify of 2026-12-06: the repair (e) holds a second copy of
+    the CHECK body. A drift would delete a row that the CHECK keeps."""
+    import re
+
+    sql = _migration().read_text(encoding="utf-8")
+    check = re.search(r"CHECK \((.*?)\) NOT VALID", sql, re.S).group(1)
+    check_terms = _terms(check)
+    e_term = check_terms.pop()            # E is the last term of the CHECK
+    assert "provider_message_id" in e_term
+    repair = re.search(r"WHERE \((.*?)\) IS NOT TRUE\s+AND \((.*?)\) IS FALSE",
+                       sql, re.S)
+    assert _terms(repair.group(1)) == check_terms
+    assert _terms("(" + repair.group(2) + ")") == [e_term]
+
+
 # ── R8: a real database ─────────────────────────────────────────────────────
 
 _SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
@@ -522,6 +545,38 @@ class TestTheCheckOnARealDatabase:
                     {"a": t.account})
             if not _constraint_exists(db):
                 _run_file(db)
+        assert _constraint(db)[1] is False
+
+    def test_j_the_repair_runs_per_organization_with_no_bypass(self, private_db):
+        """The repair under FORCE RLS as a role with no BYPASSRLS: with no
+        tenant bound it sees no row, so the loop over organizations deletes
+        the shell. The CHECK is there, so the second block does nothing."""
+        from sqlalchemy import text
+
+        db = private_db
+        t = _tenant(db, "microsoft")
+        graph = "AAMkAD" + uuid.uuid4().hex * 4
+        with db.engine.begin() as c:
+            c.execute(text(f"ALTER TABLE email_messages DROP CONSTRAINT {_NAME}"))
+        try:
+            assert _insert_shell(db, t, graph) is True
+        finally:
+            # Put the CHECK back NOT VALID with the shell still in place.
+            sql = _migration().read_text(encoding="utf-8")
+            add = sql[sql.index("ALTER TABLE email_messages ADD CONSTRAINT"):
+                      sql.index("NOT VALID;") + len("NOT VALID;")]
+            with db.engine.begin() as c:
+                c.execute(text(add))
+        raw = db.engine.raw_connection()
+        try:
+            cur = raw.cursor()
+            cur.execute(f'SET ROLE "{db.role}"')
+            cur.execute(_migration().read_text(encoding="utf-8"))
+            cur.execute("RESET ROLE")
+            raw.commit()
+        finally:
+            raw.close()
+        assert not _present(db, t, graph)
         assert _constraint(db)[1] is False
 
     @pytest.mark.parametrize("bound", [False, True])
