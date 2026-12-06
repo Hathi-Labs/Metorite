@@ -56,6 +56,10 @@
 > strip skipped. The sealed flag also seals the OAuth `resource` and the
 > pending flow in Redis. No migration. Release 3 is not built.
 > Fences: `test_mcp_url_mask_only.py` and `test_mcp_url_mask_only_r8.py`.
+> 🔨 **The repair of task 5434 is BUILT** (2026-12-06). The strip locks the
+> old `mcp_servers` rows in the order of the move before it clears them, so a
+> strip and a read at one time do not deadlock. §3.4 names the repair of each
+> skipped row, and the old rows that keep their URL.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
 > `STUDIO_CONNECTION_GATE_ORGS`. The sheet of a connection lists the apps,
 > workflows and skills that use it, and the disconnect dialog names them (§3.7 rule 2).
@@ -511,15 +515,34 @@ integration resolvers. IN-5 removes the old writes.
     writes the mask, `url_sealed` and a `url_ref` under the row lock. On an
     OAuth row it first seals the full plain `resource` in the blob, then keeps
     only its mask. It clears the URL of the old `mcp_servers` row of each
-    such server. A row whose blob seals no URL stays, and counts as
-    `not_sealed`. Each mode runs dry unless `--apply` is given, is idempotent,
-    and prints counts only. `docs/flag_reload.md` holds the order of the steps.
-    The staging export clears each MCP server URL.
+    such server. Before the first clear, it locks those old rows in the
+    order of the move, `created_at, name` (task 5434). Each mode runs dry
+    unless `--apply` is given, is idempotent, and prints counts only.
+    `docs/flag_reload.md` holds the order of the steps. The staging export
+    clears each MCP server URL.
+  - The strip skips a row in three cases, and counts each one: `not_sealed`
+    (the blob seals no URL), `unreadable` (the blob does not open) and
+    `mismatch` (the meta URL is not the sealed URL or its mask). A skipped
+    row keeps its full URL in the meta. A skipped OAuth row keeps its plain
+    `resource` too. The repair depends on the kind of row:
+    - A header row: an admin saves it. With both flags, the save writes the
+      mask-only meta and seals the URL in the blob.
+    - An OAuth row: a new consent, then the strip again. A save alone does
+      not repair it. A save never changes the plain `resource`. A save of a
+      row whose blob does not open keeps the full `meta.url`. A new consent
+      seals the URL and the `resource` in the blob, and masks the plain
+      `resource`. It keeps the full `meta.url` until the strip runs again.
+  - Two kinds of old `mcp_servers` row keep their URL after the steps of
+    `docs/flag_reload.md`:
+    - A row that the move never moves: a name that fails `NAME_RE`, or a
+      transport that is not HTTP. If the registry holds no server of that
+      name, no step clears its URL.
+    - The old row of a server that the strip skipped. The strip clears the
+      URL of a mask-only server only. The next read of the MCP servers of
+      the org clears it, because with both flags the move clears the URL of
+      each old row whose name the registry holds.
   - Still open. Release 3 (a guard migration, and the drop of `mcp_servers`)
-    is not built. A row that the strip skips (`not_sealed`, `unreadable` or
-    `mismatch`) keeps its full URL in the meta, and an OAuth row of that kind
-    keeps its plain `resource`, until an admin saves it or a new consent
-    comes.
+    is not built. The drop of the table removes each old URL.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.
