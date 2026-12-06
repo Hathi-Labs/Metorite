@@ -1663,6 +1663,32 @@ chat reads from it.
 S3a comes first, then S3b. S4a needs S3b. S4b needs S4a. S5 needs S4a. S6 needs S3b and S5. The flip of
 `API_DISCOVERY_ORGS` waits for the owner's preview of S6 (D218).
 
+### 2.15 The fetch into a dataset (DATA-2b, task 5398)
+
+**Status: PROPOSED, not built.** `datasets.md` owns the dataset, its handle,
+its query and the ladder. This section owns the API side of the fetch.
+
+- **One walk.** The walk of task 5396 (API-10c-P) writes its projected rows to
+  a dataset (`datasets.md` §5). It is not a second walk. The gateway total of
+  §2.3a stays for a small list.
+- **The chat tool.** `data_fetch(connection, op, args)` takes a class A list
+  op with paging. The grant, the 404 and the approved ops are those of
+  `_resolve`. The org and the member come from the run binding.
+- **The egress.** Each page goes through `api_egress.fetch`, the one seam. The
+  projection of 5396 and the secret fields go before a row is written.
+- **The wire cap.** The fetch asks the guard for its own wire cap a page,
+  through the `max_bytes` argument (`outbound_guard.py`). The answer cap of 64
+  KiB stays for `api_read`, because the model reads that answer.
+- **The limits.** The walk spends its own namespace, `data_fetch`, at the
+  template's own rate, and a share of the daily budget of the connection. A
+  refusal of a limit stops the walk, and the dataset says `partial` with the
+  reason.
+- **The numbers.** The wire cap, the share of the budget and the bounds of
+  rows, bytes and time have one home: the bounds table of `datasets.md` §11.2.
+- **The log line.** One `api.call` line for each page, as the route writes.
+- **Fence.** `tests/unit/test_data_fetch.py` (new, DATA-2b), with
+  `test_api_call_egress.py` and `test_api_call_limits.py`.
+
 ## 3. Options not taken
 
 | Option | Why not |

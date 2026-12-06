@@ -1780,6 +1780,7 @@ CARD_WRITE_KEY = "card_write"
 #: spends the Zoho API credits of the org, and no owner decision keeps
 #: ``crm_set_module_sync``. So a held chat drops both. Task 3959 (P-3i): no
 #: owner decision keeps ``crm_rename_records``, so a held chat drops it.
+#: Task 5352 (CRM-M10 S10b): no owner decision keeps the seven form writes, so a held chat drops all seven.
 #: ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.

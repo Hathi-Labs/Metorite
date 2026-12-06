@@ -218,7 +218,8 @@ async def process_new_mail(account_id: str) -> None:
         _log.warning("sync.cleanup_sweep_failed", account_id=account_id,
                      error=str(exc)[:200])
     try:
-        await _categorize_senders_job(account_id, 25)
+        # WS-17 HIST-2b: the automatic run leaves history out of its counts.
+        await _categorize_senders_job(account_id, 25, automatic=True)
     except Exception as exc:  # noqa: BLE001
         _log.warning("sync.categorize_failed", account_id=account_id, error=str(exc)[:200])
     try:

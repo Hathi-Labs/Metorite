@@ -60,6 +60,30 @@ export function radioKeyTarget(key: string, index: number, total: number): numbe
   return null;
 }
 
+/**
+ * A small picture of the app in one mode (THEME-1c, task 5164). The frame
+ * takes its own surface tokens from `data-mode-preview` (`globals.css`, in the
+ * brand layer), so the dark tile shows dark while the page is light, and the
+ * other way round. It is a picture: no text, hidden from a screen reader, and
+ * the label under it names the mode.
+ */
+function ModePreview({ mode }: { mode: ThemeMode }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-mode-preview={mode}
+      className="flex h-14 w-full overflow-hidden rounded-md border border-border bg-background"
+    >
+      <span className="w-1/4 shrink-0 border-r border-border bg-card" />
+      <span className="flex min-w-0 flex-1 flex-col gap-1 p-1.5">
+        <span className="h-1.5 w-2/3 rounded-full bg-foreground/70" />
+        <span className="h-1.5 w-1/2 rounded-full bg-muted-foreground/50" />
+        <span className="mt-0.5 flex-1 rounded border border-border bg-card" />
+      </span>
+    </span>
+  );
+}
+
 /** The two tiles, as one radio group. Light comes first. */
 export function ModeTiles({ value, onChange }: { value: ThemeMode; onChange: (mode: ThemeMode) => void }) {
   const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -92,6 +116,7 @@ export function ModeTiles({ value, onChange }: { value: ThemeMode; onChange: (mo
           className="min-w-0 gap-2 px-3 py-3 text-left"
           data-mode={t.mode}
         >
+          <ModePreview mode={t.mode} />
           <Icon name={t.icon} size={20} className="shrink-0 text-foreground" />
           <span className="block text-sm font-semibold text-foreground">{t.label}</span>
           <span className="block text-xs text-muted-foreground">{t.hint}</span>

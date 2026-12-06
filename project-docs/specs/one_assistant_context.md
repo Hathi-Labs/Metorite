@@ -3111,6 +3111,31 @@ must stay green with `test_crm_answer_check.py`,
 `test_tool_packs_off.py`, `test_core_tool_floor.py` and
 `test_tool_schema_diet.py`.
 
+### 7.2 CTX-2: a dataset handle beside the spill handle (task 5398)
+
+**Status: PROPOSED, not built.** `datasets.md` owns the design. This section
+owns what the model sees.
+
+- **Two tools.** `data_fetch` gives a `dset_<32 hex>` handle, the row count,
+  the state, the columns and a few preview rows. `data_query` gives the groups,
+  the totals of every matched row and a few rows. The file goes through
+  `make_document` with a dataset source. So no new tool makes a file.
+- **The sizes.** The size of each answer, and the life of a set, have one
+  home: the bounds table of `datasets.md` §11.2.
+- **The spill stays.** A `tr_` handle holds one result as text, in-process
+  (§7.1). A `dset_` handle holds typed rows in Postgres. A spilled JSON list
+  can become a dataset (DATA-5c).
+- **The words.** The footer of a spilled list and the "too large" refusal of
+  `api_read` name `data_fetch` (DATA-2f).
+- **The caps that stay.** Every cap that protects the context stays: the
+  spill threshold, the preview, the page, the sub-agent result and the answer
+  of one call. `datasets.md` §11 holds the inventory.
+- **Sub-agents.** A child of `spawn_subagents` (§6) gets `data_fetch` and
+  `data_query` under the grant of its parent (DATA-3b). The parent fetches
+  once, and the children query the same dataset.
+- **Fence.** `test_tool_schema_diet.py` counts the two new tools.
+  `test_subagent_contract.py` holds the child rule.
+
 ## 8. Out of scope
 
 - An image-reading model for drawings. The owner chose OCR first.
