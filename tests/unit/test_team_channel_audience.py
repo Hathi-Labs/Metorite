@@ -80,7 +80,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._tenant_ladder import HARNESS_POLICY, tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -322,7 +322,8 @@ def _catalog(admin_engine: Any, table: str) -> dict[str, Any]:
                 "WHERE conrelid = to_regclass(:t) ORDER BY conname"), {"t": table}).all(),
             "policies": c.execute(text(
                 "SELECT policyname, qual, with_check FROM pg_policies "
-                "WHERE tablename = :t ORDER BY policyname"), {"t": table}).all(),
+                "WHERE tablename = :t AND policyname <> :h ORDER BY policyname"),
+                {"t": table, "h": HARNESS_POLICY}).all(),
         }
 
 

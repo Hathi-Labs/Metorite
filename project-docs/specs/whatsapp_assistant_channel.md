@@ -2281,6 +2281,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 - `channel_audience` maps each participant to an active member at read time. One outsider pauses the channel, and the allowed set is then empty.
 - CH-TEAM-1a adds no route, no flag and no provider call. So nothing reaches it yet, and it needs no flag.
 - The fence is `tests/unit/test_team_channel_audience.py` (R8 and hermetic).
+- Two gaps stay open. A `wa_user_id` participant maps to no member, because `whatsapp_member_links` has no user id column. So that participant is an outsider, and the channel pauses. The kind CHECK also allows `teams`, for FO-71 and `front_office_apps.md` §2.7 rule 1.
 
 **Gate.** AGENT-SAFE. **HIGH tier**: privacy, identity and a migration. R5 and R6 bind. The migration takes the next free number at build time (R1).
 
