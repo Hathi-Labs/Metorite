@@ -1878,3 +1878,57 @@ def test_a_same_hash_whose_row_went_between_the_reads_asks_nothing(dw, monkeypat
     assert out.outcome == profiler.SAME and out.base == "draft"
     assert out.requests == 0 and out.decide is None and dw.decides == []
     assert len(dw.saved) == 1 and len(dw.rows) == 1
+
+
+# ── SEM-16a and SEM-19: a restore never brings back a join ──────────────────
+
+
+@pytest.mark.parametrize("made_by", ["code", "admin"])
+def test_sem16a_restore_brings_back_the_entity_and_never_a_join(dw, made_by) -> None:
+    """The admin rejected the entity ``payments``, so its ``question`` join
+    left too, and said "No" to the ``confirmed`` join. The admin's press
+    restores ``payments`` with its ``ai`` words, and no code join comes
+    back. Mutation: drop ``_restore_joins``, and both joins come back."""
+    from tests.unit.test_connection_join_confirm import _fixture, _shape
+
+    body = _shape(**_fixture()).body()
+    assert len(body["code"]["joins"]) == 2
+    kept = copy.deepcopy(body)
+    kept["code"]["entities"] = [e for e in kept["code"]["entities"] if e["key"] != "payments"]
+    kept["code"].pop("joins")
+    kept = _with_ai(kept, entities=[_purpose("payments")])
+    _seed(dw, "ab" * 32, made_by=made_by, body=kept)
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAVED, out
+    saved = dw.saved[-1]["body"]
+    assert shape_only(saved) is None
+    assert "payments" in [e["key"] for e in saved["code"]["entities"]]
+    assert "joins" not in saved["code"]
+    assert ("payments", "invoice") in [(e["key"], e["purpose"]) for e in saved["ai"]["entities"]]
+    assert "payments" not in [c["state"]["entity"]["key"] for c in dw.decides]
+
+
+def test_sem16a_restore_keeps_a_join_that_the_base_holds(dw) -> None:
+    """A join that the row of the same hash still holds stays, with the
+    verdict and the figures of this run. A join alone never starts a
+    restore."""
+    from tests.unit.test_connection_join_confirm import _fixture, _shape
+
+    body = _shape(**_fixture()).body()
+    kept = copy.deepcopy(body)
+    kept["code"]["entities"] = [e for e in kept["code"]["entities"] if e["key"] != "regions"]
+    kept["code"]["fields"] = [f for f in kept["code"]["fields"] if f["entity"] != "regions"]
+    kept["code"]["joins"] = [j for j in kept["code"]["joins"] if j["module"] == "invoices"]
+    _seed(dw, "ab" * 32, made_by="admin", body=kept)
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAVED, out
+    saved = dw.saved[-1]["body"]
+    assert shape_only(saved) is None
+    assert saved["code"]["joins"] == kept["code"]["joins"]
+    # Only a join differs: no restore, and the run ends ``same``.
+    dw.saved.clear()
+    only_join = copy.deepcopy(body)
+    only_join["code"]["joins"] = only_join["code"]["joins"][:1]
+    dw.rows.clear()
+    _seed(dw, "ab" * 32, made_by="admin", body=only_join)
+    assert _write(dw, body, again=True).outcome == profiler.SAME and dw.saved == []

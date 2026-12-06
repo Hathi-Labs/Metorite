@@ -444,3 +444,58 @@ async def test_10_approve_of_a_draft_that_is_not_the_highest_is_409_stale(ns) ->
     res = await _call(ns, a, "POST", _base(ns.name_a) + "/2/approve")
     assert res.status_code == 200, res.text
     assert [r["state"] for r in _rows(ns, ns.cid_a)] == ["draft", "approved"]
+
+
+async def test_11_a_real_sem19_join_through_accept_reject_and_restore(ns, monkeypatch) -> None:
+    """Merge round with SEM-19: the draft holds the two code joins that
+    ``profiler._Shape`` writes for the pinned fixture of §10.12.6. On the
+    real database: "Yes, they link" adds an admin join with ``target_field``.
+    The reject of ``payments`` drops the join that names it. Then "Read it
+    again" restores ``payments`` and brings back no join that left.
+    Mutation: drop the join step of the reject, and the reject gets 422."""
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from gateway.connections import profiler
+    from gateway.crm_sync.catalogue import shape_only
+    from gateway.jobs import worker
+
+    from tests.unit.test_connection_join_confirm import _fixture, _shape
+
+    source = _shape(**_fixture()).body()
+    await _draft(ns, ns.org_a, ns.cid_a, source)
+    a = _user(ns.org_a)
+    read = (await _call(ns, a, "GET", _base(ns.name_a))).json()
+    assert "matched" not in json.dumps(read) and "checked" not in json.dumps(read)
+    [q] = read["questions"]
+    res = await _call(ns, a, "POST", _base(ns.name_a) + "/1/part",
+                      {"section": "code", "key": "joins", "item_id": q["id"], "verdict": "accept"})
+    assert res.status_code == 200, res.text
+    [code] = [s for s in read["sections"] if s["section"] == "code"]
+    [ents] = [p["items"] for p in code["parts"] if p["key"] == "entities"]
+    [pay] = [i for i in ents if i["item"]["key"] == "payments"]
+    res = await _call(ns, a, "POST", _base(ns.name_a) + "/1/part",
+                      {"section": "code", "key": "entities", "item_id": pay["id"],
+                       "verdict": "reject"})
+    assert res.status_code == 200, res.text
+    [row] = _rows(ns, ns.cid_a)
+    assert shape_only(row["body"]) is None
+    assert [j["module"] for j in row["body"]["code"]["joins"]] == ["invoices"]
+    assert row["body"]["admin"]["joins"][0]["target_field"] == "id"
+
+    async def profile(org: str, cid: Any, *, again: bool = False, **kw: Any) -> Any:
+        return await profiler._write(org, cid, copy.deepcopy(source), _HASH,
+                                     SimpleNamespace(calls=1, left_out=0), again=again)
+
+    monkeypatch.setattr(profiler, "profile", profile)
+    res = await _call(ns, a, "POST", _base(ns.name_a) + "/read-again")
+    assert res.json() == {"state": "queued"}
+    async with tenant_engine_scope(_dsn(ns)):
+        await worker.run_one(ns.org_a, datetime.now(UTC) + timedelta(seconds=5))
+    rows = _rows(ns, ns.cid_a)
+    assert [r["version"] for r in rows] == [1, 2]
+    new = rows[1]["body"]
+    assert shape_only(new) is None
+    assert "payments" in [e["key"] for e in new["code"]["entities"]]
+    assert [j["module"] for j in new["code"]["joins"]] == ["invoices"]
+    assert new["admin"] == {}

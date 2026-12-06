@@ -2750,6 +2750,15 @@ class McpModelVerdict(BaseModel):
     verdict: Literal["accept", "reject"]
 
 
+def _join_names(join: Mapping[str, Any], part: str, item: Mapping[str, Any]) -> bool:
+    """True when the ``code`` join *join* names the code entity or the code
+    field *item* of *part*, on either side."""
+    if part == "entities":
+        return item.get("key") in (join.get("module"), join.get("target"))
+    sides = {(join.get("module"), join.get("field")), (join.get("target"), join.get("target_field"))}
+    return (item.get("entity"), item.get("key")) in sides
+
+
 async def _apply_verdict(db: Any, cid: str, version: int, req: McpModelVerdict) -> None:
     """Build the change from the stored draft *version*, and write it with
     ``accept_part``. Each write passes the items it read as ``expected``, so
@@ -2770,6 +2779,15 @@ async def _apply_verdict(db: Any, cid: str, version: int, req: McpModelVerdict) 
         raise sm.ModelRefused("item")
     item = items[at]
     if req.verdict == "reject":
+        if req.section == "code" and req.key in ("entities", "fields"):
+            # SEM-19 (§10.12.4): a code join must name two code entities and
+            # their fields. The joins that name the item leave first, so the
+            # body still passes ``shape_only`` when the item leaves.
+            joins = _part_items(row.body, "code", "joins")
+            kept = [j for j in joins if not _join_names(j, req.key, item)]
+            if kept != joins:
+                await sm.accept_part(db, cid, version, "code", "joins", kept or None,
+                                     expected=joins)
         if req.section == "code" and req.key == "entities":
             # §10.9: the entity leaves with its sample, so its fields drop each figure.
             fields = _part_items(row.body, "code", "fields")

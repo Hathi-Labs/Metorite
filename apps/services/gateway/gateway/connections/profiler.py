@@ -108,6 +108,7 @@ from gateway.crm_sync.catalogue import (
     PATTERN_WORDS,
     PATTERNS_MAX,
     SAMPLE_FLOOR,
+    _join_four,
     ai_description,
     connection_key_problem,
     has_money_mark,
@@ -1175,16 +1176,31 @@ def _items(section: Any, part: str) -> list[Mapping[str, Any]]:
 
 
 def _code_ids(body: Mapping[str, Any]) -> set[tuple[Any, ...]]:
-    """The identity of each item of the ``code`` section of *body*: an
-    entity by its key, a field by its entity and key, a join by its keys.
-    No figure is part of it (SEM-16a)."""
+    """The identity of each entity and field of the ``code`` section of
+    *body*: an entity by its key, a field by its entity and key. No figure
+    is part of it (SEM-16a). A join is not, because a restore never brings
+    back a join (:func:`_restore_joins`)."""
     code = body.get("code")
     found: set[tuple[Any, ...]] = set()
     found.update(("entities", e.get("key")) for e in _items(code, "entities"))
     found.update(("fields", f.get("entity"), f.get("key")) for f in _items(code, "fields"))
-    found.update(("joins", j.get("module"), j.get("field"), j.get("target"),
-                  j.get("target_field")) for j in _items(code, "joins"))
     return found
+
+
+def _restore_joins(body: dict[str, Any], base: Mapping[str, Any]) -> dict[str, Any]:
+    """*body* with only the ``code`` joins that *base* holds, by the four
+    keys (SEM-16a, §10.13). The admin's "No" removed a join, and the reject
+    of an entity or a field removed the joins that name it. A restore brings
+    back neither. A join of *base* keeps the verdict and the figures of
+    this run."""
+    code = body.get("code")
+    joins = _items(code, "joins")
+    if not joins:
+        return body
+    known = {_join_four(j) for j in _items(base.get("code"), "joins")}
+    kept = [j for j in joins if _join_four(j) in known]
+    plain = {k: v for k, v in code.items() if k != "joins"}
+    return {**body, "code": {**plain, "joins": kept} if kept else plain}
 
 
 def _entity_keys(body: Mapping[str, Any]) -> list[Any]:
@@ -1362,6 +1378,8 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
     if isinstance(found, Profile):
         return found
     same, base, asks, restore = found
+    if restore:
+        body = _restore_joins(body, base.body)
     copied_entities, copied_fields, skip = _reuse(
         body, None if base is None else base.body, ask_kept=ask_kept,
         restore=restore)

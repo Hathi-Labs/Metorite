@@ -448,3 +448,79 @@ async def test_approve_of_a_lower_draft_is_409_stale(world) -> None:
     res = await _call("POST", "/2/approve")
     assert res.status_code == 409 and res.json()["detail"] == "stale"
     assert world.roles == []
+
+
+# ── 8. A real SEM-19 join in the draft (merge round) ────────────────────────
+
+
+def _sem19_body() -> dict[str, Any]:
+    """The body that ``profiler._Shape`` writes for the pinned fixture of
+    §10.12.6: one ``confirmed`` join and one ``question`` join."""
+    from tests.unit.test_connection_join_confirm import _fixture, _shape
+
+    body = _shape(**_fixture()).body()
+    assert shape_only(body) is None
+    return body
+
+
+def _four(j: dict[str, Any]) -> tuple[Any, ...]:
+    return (j["module"], j["field"], j["target"], j["target_field"])
+
+
+async def test_sem19_read_hides_the_join_figures_and_fills_both_lists(world) -> None:
+    world.rows[2]["body"] = _sem19_body()
+    out = (await _call("GET", "")).json()
+    assert [(j["module"], j["target"]) for j in out["links"]] == [("invoices", "customers")]
+    assert [(j["module"], j["target"]) for j in out["questions"]] == [("payments", "customers")]
+    text = json.dumps(out)
+    assert "matched" not in text and "checked" not in text and '"verdict"' not in text
+    # The id leaves the figures out: the same join with other figures has the same id.
+    [q] = [j for j in _sem19_body()["code"]["joins"] if j["verdict"] == "question"]
+    assert out["questions"][0]["id"] == integrations.model_item_id({**q, "matched": 0.5})
+
+
+async def test_sem19_yes_adds_an_admin_join_with_target_field(world) -> None:
+    world.rows[2]["body"] = _sem19_body()
+    q = (await _call("GET", "")).json()["questions"][0]
+    res = await _call("POST", "/2/part", {"section": "code", "key": "joins", "item_id": q["id"], "verdict": "accept"})
+    assert res.status_code == 200, res.text
+    body = world.rows[2]["body"]
+    assert body["admin"]["joins"] == [{"kind": "join", "module": "payments",
+                                       "field": "customer_id", "target": "customers",
+                                       "target_field": "id"}]
+    assert shape_only(body) is None and len(body["code"]["joins"]) == 2
+
+
+async def test_sem19_no_removes_only_that_code_join(world) -> None:
+    world.rows[2]["body"] = _sem19_body()
+    q = (await _call("GET", "")).json()["questions"][0]
+    res = await _call("POST", "/2/part", {"section": "code", "key": "joins", "item_id": q["id"], "verdict": "reject"})
+    assert res.status_code == 200, res.text
+    body = world.rows[2]["body"]
+    assert [_four(j) for j in body["code"]["joins"]] == [
+        ("invoices", "customer_id", "customers", "id")]
+    assert shape_only(body) is None
+
+
+@pytest.mark.parametrize(("part", "match"), [
+    ("entities", lambda i: i["key"] == "customers"),
+    ("fields", lambda i: (i["entity"], i["key"]) == ("payments", "customer_id")),
+])
+async def test_sem19_reject_of_an_item_that_a_join_names_drops_that_join(world, part, match) -> None:
+    """A code join must name two code entities and their fields (§10.12.4).
+    Mutation: drop the join step of the reject, and the write refuses with
+    ``shape:code.joins:ref`` (422)."""
+    world.rows[2]["body"] = _sem19_body()
+    out = (await _call("GET", "")).json()
+    [code] = [s for s in out["sections"] if s["section"] == "code"]
+    [items] = [p["items"] for p in code["parts"] if p["key"] == part]
+    [one] = [i for i in items if match(i["item"])]
+    res = await _call("POST", "/2/part", {"section": "code", "key": part, "item_id": one["id"], "verdict": "reject"})
+    assert res.status_code == 200, res.text
+    body = world.rows[2]["body"]
+    assert shape_only(body) is None
+    left = [_four(j) for j in body["code"].get("joins", [])]
+    if part == "entities":
+        assert left == []
+    else:
+        assert left == [("invoices", "customer_id", "customers", "id")]
