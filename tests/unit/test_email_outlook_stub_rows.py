@@ -351,6 +351,19 @@ def _run_migration(db, role: str | None = None) -> None:
         raw.close()
 
 
+def _drop_role(db, role: str) -> None:
+    """Drop the role that a test made (task 5457). A role is a row of the
+    cluster, not of the private database, so the drop of the database does
+    not take it, and the instance keeps it. The grants go first: Postgres
+    refuses to drop a role that holds a privilege."""
+    from sqlalchemy import text
+
+    with db.engine.begin() as conn:
+        conn.execute(text(f'REVOKE ALL ON ALL TABLES IN SCHEMA public FROM "{role}"'))
+        conn.execute(text(f'REVOKE SELECT ON pg_catalog.pg_constraint FROM "{role}"'))
+        conn.execute(text(f'DROP ROLE IF EXISTS "{role}"'))
+
+
 def _pid() -> str:
     h = uuid.uuid4().hex[:10]
     return f"AAMk{h}-a_b="
@@ -421,7 +434,17 @@ class TestRepairMigration:
             conn.execute(text(f'CREATE ROLE "{role}" NOSUPERUSER NOBYPASSRLS'))
             conn.execute(text(f'GRANT SELECT, DELETE ON ALL TABLES IN SCHEMA public TO "{role}"'))
             conn.execute(text(f'GRANT SELECT ON pg_catalog.pg_constraint TO "{role}"'))
-        _run_migration(db, role=role)
+        try:
+            # Task 5457. A login that is not a superuser (Cloud SQL's
+            # `postgres`) may SET ROLE only to a role it is a member of.
+            # The role is committed, so `member_of`, not `member_in_tx`.
+            # On CI (a superuser) it grants nothing.
+            from tests.unit.r8_roles import member_of
+
+            with member_of(db.engine, role):
+                _run_migration(db, role=role)
+        finally:
+            _drop_role(db, role)
         assert f"{_ews(twin)}@inbox" not in _ids(db, t)
         assert f"{twin}@inbox" in _ids(db, t)
 
@@ -447,18 +470,58 @@ _FILL = {"uuid": "gen_random_uuid()", "text": "'x'", "character varying": "'x'",
          "timestamp without time zone": "now()", "ARRAY": "'{}'"}
 
 
-def _insert_min(conn, table: str, given: dict[str, Any]) -> None:
+#: The columns that a parent row takes from its child, when it has them.
+_SCOPE = ("organization_id", "account_id")
+
+#: Fixed values for a parent row with a CHECK (`_insert_min`). A root
+#: project must own its statuses (`pm_projects_root_owns_statuses`, 197),
+#: and a status has a category from a fixed set (164).
+_PARENT_FIXED: dict[str, dict[str, Any]] = {
+    "pm_projects": {"owns_statuses": True},
+    "pm_task_statuses": {"category": "todo"},
+}
+
+
+def _insert_min(conn, table: str, given: dict[str, Any], *,
+                returning: str | None = None, depth: int = 0) -> Any:
     """Insert one row in *table* with *given*, and a plain value for each
     other NOT NULL column with no default. ``triggers_off`` skips the
-    triggers of *table*, and on a superuser the foreign key checks too: the
-    test needs only the link."""
+    triggers of *table*: the test needs only the link.
+
+    A NOT NULL foreign key gets a real parent row, made the same way (task
+    5457). ``triggers_off`` skips the foreign key checks only on a superuser.
+    Cloud SQL's ``postgres`` is not one, and a random uuid there fails the
+    check (``email_rule_patterns.rule_id``, ``pm_tasks.project_id``). The
+    parent takes the child's ``organization_id`` and ``account_id``.
+
+    Returns the value of *returning* in the new row, when it is given."""
     from sqlalchemy import text
 
+    if depth > 3:
+        raise RuntimeError(f"_insert_min: the foreign keys of {table} go too deep")
     cols = conn.execute(text(
         "SELECT column_name, data_type FROM information_schema.columns "
         "WHERE table_schema = 'public' AND table_name = :t "
         "AND is_nullable = 'NO' AND column_default IS NULL "
         "AND is_generated = 'NEVER'"), {"t": table}).fetchall()
+    fks = {r[0]: (r[1], r[2]) for r in conn.execute(text(
+        "SELECT a.attname, c.confrelid::regclass::text, pa.attname "
+        "FROM pg_constraint c "
+        "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] "
+        "JOIN pg_attribute pa ON pa.attrelid = c.confrelid AND pa.attnum = c.confkey[1] "
+        "WHERE c.contype = 'f' AND c.conrelid = CAST(:t AS regclass) "
+        "AND cardinality(c.conkey) = 1"), {"t": table})}
+    given = dict(given)
+    for col, _typ in cols:
+        if col in given or col not in fks:
+            continue
+        parent, pcol = fks[col]
+        pnames = {r[0] for r in conn.execute(text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = :t"), {"t": parent})}
+        seed = dict(_PARENT_FIXED.get(parent, {}))
+        seed.update({k: given[k] for k in _SCOPE if k in given and k in pnames})
+        given[col] = _insert_min(conn, parent, seed, returning=pcol, depth=depth + 1)
     names, values, params = [], [], {}
     for i, (col, val) in enumerate(given.items()):
         names.append(col)
@@ -470,10 +533,12 @@ def _insert_min(conn, table: str, given: dict[str, Any]) -> None:
             values.append(_FILL.get(typ, "'x'"))
     from tests.unit._tenant_ladder import triggers_off
 
+    tail = f" RETURNING {returning}" if returning else ""
     with triggers_off(conn, table):
-        conn.execute(text(
-            f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join(values)})"),
+        row = conn.execute(text(
+            f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join(values)}){tail}"),
             params)
+        return row.scalar_one() if returning else None
 
 
 @_DB_GATE
@@ -514,8 +579,8 @@ def test_a_soft_link_keeps_its_stub(private_db, link):
             _insert_min(conn, table, given)
             from tests.unit._tenant_ladder import triggers_off
 
-            # The row is new in this transaction, so an UPDATE checks its
-            # foreign keys again. The seed has no project row.
+            # The UPDATE skips the triggers of pm_tasks. Its project row is
+            # real (``_insert_min``), so the foreign key check passes.
             with triggers_off(conn, table):
                 conn.execute(text(
                     "UPDATE pm_tasks SET origin = CAST(:o AS jsonb) "

@@ -12,9 +12,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import importlib.util
 import io
+import re
 import sys
+import threading
+import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -174,6 +179,127 @@ def test_the_cap_refuses_the_whole_file() -> None:
     table = xe.Table(fields=_fields("n"), rows=[{"n": i} for i in range(xe.MAX_EXPORT_ROWS + 1)])
     with pytest.raises(xe.SpreadsheetError, match="10001 rows match"):
         _make(_sheet(), table)
+
+
+def test_the_bounds_of_one_file_are_pinned() -> None:
+    """CAPS-4 (task 5431), R7. A build holds every row in memory, so each
+    bound is what fits a budget of 512 MB (measured in the comment of the
+    constant). A stored source gets 200,000 rows. A CRM or a Projects
+    source keeps 10,000 until a measured streaming read raises it. Mutation:
+    raise a value with no new measurement, and this test turns red."""
+    assert xe.MAX_EXPORT_ROWS == 10_000
+    assert xe.MAX_STORED_ROWS == 200_000
+    assert xe.MAX_EXPORT_CELLS == 2_000_000
+    assert xe.MAX_BUSY_EXPORTS == 2
+    assert xe.LARGE_EXPORT_ROWS == 20_000
+    assert xe.LARGE_EXPORT_CELLS == 200_000
+
+
+def test_a_stored_build_takes_its_own_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xe, "MAX_EXPORT_ROWS", 3)
+    table = xe.Table(fields=_fields("n"), rows=[{"n": i} for i in range(5)])
+    with pytest.raises(xe.SpreadsheetError, match="cap is 3 rows"):
+        xe.build([xe.parse_spec(_sheet())[0]], [table])
+    assert xe.build([xe.parse_spec(_sheet())[0]], [table], max_rows=5).rows == 5
+
+
+@contextlib.contextmanager
+def held_slots(n: int):
+    """Hold *n* slots of a large build, as running builds do."""
+    taken = [xe._BUSY.acquire(blocking=False) for _ in range(n)]
+    assert all(taken)
+    try:
+        yield
+    finally:
+        for _ in taken:
+            xe._BUSY.release()
+
+
+def _free_slots() -> int:
+    got = 0
+    while xe._BUSY.acquire(blocking=False):
+        got += 1
+    for _ in range(got):
+        xe._BUSY.release()
+    return got
+
+
+async def test_a_third_large_build_is_refused_at_once_and_slots_free_after_an_error() -> None:
+    """Mutation: drop the release of a failed build, and the last check of
+    the free slots turns red."""
+    with held_slots(2), pytest.raises(xe.SpreadsheetError,
+                                      match=f"^{re.escape(xe.BUSY_TEXT)}$"):
+        await xe.run_in_slot(True, lambda: None)
+
+    def fail() -> None:
+        raise RuntimeError("the build failed")
+
+    with pytest.raises(RuntimeError):
+        await xe.run_in_slot(True, fail)
+    assert _free_slots() == xe.MAX_BUSY_EXPORTS
+
+
+async def test_a_small_build_takes_no_slot() -> None:
+    """Mutation: take a slot for every build, and this turns red."""
+    with held_slots(2):
+        assert await xe.run_in_slot(False, lambda: 7) == 7
+
+
+async def test_a_cancelled_await_keeps_the_slot_until_the_thread_ends() -> None:
+    """A turn deadline or a stop cancels the await, but the thread still
+    builds. Mutation: free the slot in a finally of the await (as the old
+    ``export_slot`` did), and the busy checks turn red."""
+    gate = threading.Event()
+    tasks = [asyncio.create_task(xe.run_in_slot(True, gate.wait, 5)) for _ in range(2)]
+    await asyncio.sleep(0.05)
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    for _ in range(2):
+        with pytest.raises(xe.SpreadsheetError, match=re.escape(xe.BUSY_TEXT)):
+            await xe.run_in_slot(True, lambda: None)
+    gate.set()
+    deadline = time.monotonic() + 2
+    while _free_slots() < xe.MAX_BUSY_EXPORTS and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert _free_slots() == xe.MAX_BUSY_EXPORTS
+
+
+def test_is_large_reads_rows_and_cells() -> None:
+    def table(rows: int, cols: int) -> xe.Table:
+        return xe.Table(fields=_fields(*[f"c{i}" for i in range(cols)]),
+                        rows=[{}] * rows)
+
+    assert not xe.is_large([table(50, 5)])
+    assert xe.is_large([table(xe.LARGE_EXPORT_ROWS + 1, 1)])
+    assert xe.is_large([table(10_001, 20)])  # 200,020 cells
+
+
+def test_the_crm_route_and_the_writer_share_one_cap() -> None:
+    """Two constants hold the CRM cap: the CRM read and the workbook route.
+    Mutation: change one only, and this turns red."""
+    from gateway.routes.crm import export as crm_export
+
+    assert crm_export.MAX_EXPORT_ROWS == xe.MAX_EXPORT_ROWS
+
+
+def test_the_cell_bound_refuses_a_wide_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Mutation: drop the cell check of build, and a wide file passes.
+    monkeypatch.setattr(xe, "MAX_EXPORT_CELLS", 30)
+    table = xe.Table(fields=_fields("a", "b", "c", "d"), rows=[{"a": i} for i in range(8)])
+    with pytest.raises(xe.SpreadsheetError, match="32 cells, and the export cap is 30 cells"):
+        _make(_sheet(), table)
+
+
+def test_check_size_names_the_bound_that_binds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xe, "MAX_EXPORT_CELLS", 100)
+    xe.check_size(10, 10)
+    with pytest.raises(xe.SpreadsheetError, match="110 cells"):
+        xe.check_size(11, 10)
+    with pytest.raises(xe.SpreadsheetError, match="10001 rows match"):
+        xe.check_size(xe.MAX_EXPORT_ROWS + 1, 0)
 
 
 def test_two_thousand_rows_work() -> None:

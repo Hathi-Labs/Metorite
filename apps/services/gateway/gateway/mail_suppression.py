@@ -93,6 +93,11 @@ class AddressInvalid(ValueError):
     """The text is not a mail address."""
 
 
+#: The characters that a bare ``local@domain`` never holds in this product: the
+#: ones that a mail header reads as a name, a group, a comment or a list.
+_ADDRESS_FORBIDDEN = frozenset('<>",;()[]\\:')
+
+
 def normalize_address(address: str) -> str:
     """The address, trimmed and in lower case. Raises :class:`AddressInvalid`
     for a text that is not ``local@domain`` or that is too long."""
@@ -101,6 +106,12 @@ def normalize_address(address: str) -> str:
     if not at or not local or not domain or "@" in domain or len(norm) > _MAX_ADDRESS:
         raise AddressInvalid("not a mail address")
     if any(c.isspace() for c in norm):
+        raise AddressInvalid("not a mail address")
+    # A bare addr-spec only. A form field may hold ``<a@b.c>``, ``"a"@b.c`` or
+    # ``x,a@b.c``. Each spelling would get its own hash, so an opt-out of
+    # ``a@b.c`` would not stop it, and a mail header would read it as another
+    # recipient (S13c review, task 5350).
+    if any(c in _ADDRESS_FORBIDDEN for c in norm):
         raise AddressInvalid("not a mail address")
     return norm
 

@@ -1822,6 +1822,18 @@ class FlagRegistry(BaseSettings):
 
     reach_orgs: str = ""
 
+    # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
+    # §24.2c) lists the organization ids whose Salesforce store the hourly
+    # health check reads, with a comma between ids, or `*`. Empty: off, the
+    # default. Off, the job reads no Salesforce row. The job is the one DIG-2
+    # job of `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.salesforce_health_orgs`. A SIGHUP reload applies a
+    # change. Each Salesforce class is `log` until a canary reads it zero, so
+    # it files no task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_salesforce_health_r8.py,
+    # tests/unit/test_data_health_coverage.py.
+    salesforce_health_orgs: str = ""
+
     # `salesforce_mirror_orgs` (WS-MIR MIR-1b, task 4706, 2026-12-01) lists
     # the organization ids whose admins may start, read and delete the
     # Salesforce mirror (`crm_connectors.md` §4.8), in the grammar of
