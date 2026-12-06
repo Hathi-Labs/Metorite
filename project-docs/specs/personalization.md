@@ -3876,6 +3876,8 @@ so every CORE rule still binds the answer itself. Plain keeps every rule.
 
 ## 18. Setup health: a nudge in the chat, then a score (ACCEPTED 2026-11-08)
 
+**D257.4 (2026-12-05).** A company-model session that the member starts holds up to 8 questions. Outside a session, a model question counts inside the daily budget of this section. Model questions also have a cap of 2 a week (`company_model.md` §4.5). A setup-coach question keeps D-PZ-13 as it is. A coverage gap of the company model becomes a setup item (ONT-5e).
+
 **Status: ACCEPTED 2026-11-08 (D196).** The owner answered Q1 to Q7 on
 task 945 at 15:02 UTC: "Approve all 7 recommended defaults". The owner
 answered Q8 at 15:07 UTC: the nudge state lives in `my_day_prefs`.
