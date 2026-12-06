@@ -51,7 +51,9 @@ D9. **Hermetic fence (R7).** In `tests/unit/test_package_host_resolve.py`, or be
 
 D10. **Existing suites stay green.** The `_off` tests in each suite must hold: with the gate off, no registry read.
 
-D11. **Non-goals:** a refresh failure that keeps the row `connected`, and a blob that does not open. A challenge probe in the console Test, or a `mark_needs_signin` call from it. `_clear_asks` still clears org asks when a keyless row is added (a known limit). Header rows with no Test. Any UI text. Any flag flip.
+D11. **Non-goals:** a refresh failure that keeps the row `connected`, and a blob that does not open. A challenge probe in the console Test, or a `mark_needs_signin` call from it. `_clear_asks` still clears org asks when a keyless row is added (a known limit).
+
+Also out of scope: header rows with no Test. Any UI text. Any flag flip.
 
 **The choices of the build (2026-12-06).** The code made these choices.
 
@@ -63,7 +65,9 @@ D11. **Non-goals:** a refresh failure that keeps the row `connected`, and a blob
 
 **Known limit.** `_clear_asks` still clears the org asks of a provider when an admin adds a keyless row. The ask returns at the next need.
 
-**Known limit (verify and review, 2026-12-06).** An admin Replace of a keyless row that a Test proved writes `keyless` again and drops `last_test`. So the row is unmet until the next Test. This adds no new pause or block: the same statement already rotates `consent_id`, and that breaks every approval pin of the row. It adds one step: the admin's next approval needs a passing Test first (D6). A label, description or switch edit goes through `set_switches`, a merge, so it keeps the proof. An OAuth row keeps `auth` on a re-save.
+**Known limit (verify and review, 2026-12-06).** An admin Replace of a keyless row that a Test proved writes `keyless` again and drops `last_test`. So the row is unmet until the next Test. This adds no new pause or block: the same statement already rotates `consent_id`, and that breaks every approval pin of the row.
+
+The Replace adds one step: the admin's next approval needs a passing Test first (D6). A label, description or switch edit goes through `set_switches`, a merge, so it keeps the proof. An OAuth row keeps `auth` on a re-save.
 
 ## Done when
 
