@@ -205,10 +205,13 @@ def _limiter(raw: f.FakeRedis, member: str) -> int:
 
 def _budget(raw: f.FakeRedis) -> int:
     """The calls in the daily budget of the connections (``api_egress.spend_day``)."""
+    from gateway.connections import api_egress
     from gateway.routes import api_connections as routes
 
     return sum(int(v) for k, v in raw.data.items()
-               if routes.BUDGET_NAMESPACE in k and str(v).isdigit())
+               if routes.BUDGET_NAMESPACE in k
+               and api_egress.MEMBER_BUDGET_NAMESPACE not in k
+               and str(v).isdigit())
 
 
 # ── The registry ────────────────────────────────────────────────────────────

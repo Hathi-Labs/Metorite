@@ -70,9 +70,9 @@ def _risk(name: str) -> dict[str, bool]:
     """The risk note of the tool *name*, from the ONE risk registry
     (``acb_skills.tool_annotations``, API-10c-P). Find and describe read our
     template and send nothing off the platform. ``api_read`` reaches an
-    outside API. ⚠️ A sub-agent still cannot use them: the parent's
-    ``run_tools`` holds no API tool, and the worker run attaches none
-    (``api_connections.md`` §2.16, "Not delivered")."""
+    outside API. A sub-agent may use them since API-10c-S (task 5435): a spawn
+    job may name them, and the worker run attaches them with the parent's
+    member (``api_connections.md`` §4.0)."""
     from acb_skills.tool_annotations import get_annotations
 
     return dict(get_annotations(name) or {})

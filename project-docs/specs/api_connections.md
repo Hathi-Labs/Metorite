@@ -1702,8 +1702,8 @@ its query and the ladder. This section owns the API side of the fetch.
 
 **Status: BUILT (task 5396, 2026-12-06), with the owner limits of task 5428
 and fix round 1.** No call ran with a real credential. Row 7 of the
-addendum (a sub-agent holds the API reads) is NOT delivered. The last part
-of this section says why.
+addendum (a sub-agent holds the API reads) is delivered by API-10c-S
+(task 5435). The last part of this section says how.
 
 **The problem.** A member of Total Tools asked the chat for "unpaid invoices
 over 90 days". A page of 49 invoices passed the 64 KiB answer cap, and the
@@ -1854,8 +1854,11 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
 `api_read` as read-only, and `api_tools` reads its hints from there. The
 executor adds the names that attached to `run_tools`, so the spawn accepts a
 job that names one. The worker run attaches the tools through the same gate,
-with the parent's verified member. §4.0 holds the row. The answer cap of this
-section binds a spawned read too.
+with the parent's verified member. §4.0 holds the row. A spawned read counts against the same member limiter and the same budget
+keys as a chat read. A walk of a worker is limited as a walk of the chat. The
+answer cap of a worker is the 64 KiB of its own agent, unless it holds
+`read_tool_result`. A file of a walk needs `make_document` in the worker's
+`run_tools`.
 
 `api_read` runs class A only. A later slice can add a write op. The row
 then asks the admin again, and the read route gives that op its one 404.
