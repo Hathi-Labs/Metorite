@@ -74,7 +74,7 @@ describe("THEME-1f: small text under the refresh", () => {
 
   it("the floor skips a size variant, a fixed-height pill and a leading-none line, and the dim skips a hover colour", () => {
     const [floor, dim] = RULES.split("}");
-    for (const c of ['[class*=":text-"]', '[class*="h-3"]', '[class*="h-4"]', '[class*="h-5"]', ".leading-none"]) expect(floor).toContain(c);
+    for (const c of ['[class*="h-3"]', '[class*="h-4"]', '[class*="h-5"]', ".leading-none"]) expect(floor).toContain(c);
     expect(dim).toContain('[class*="hover:text-"]');
   });
 
@@ -99,5 +99,17 @@ describe("THEME-1f: small text under the refresh", () => {
       expect(ratio, `${bg} dark`).not.toBeNull();
       expect(ratio!, `${bg} dark`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     }
+  });
+
+  it("THEME-1l: the floor skips a SIZE variant by name and does not skip a colour variant (task 5450)", () => {
+    const [floor] = RULES.split("}");
+    // A bare `:text-` match would skip `hover:text-foreground` and leave it at 10.5 px.
+    expect(floor).not.toContain('[class*=":text-"]');
+    for (const n of ["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "caption", "footnote", "label", "subhead", "callout", "body", "headline", "title", "largetitle"]) {
+      expect(floor, n).toContain(`[class*=":text-${n}"]`);
+    }
+    for (const d of "0123456789") expect(floor, d).toContain(`[class*=":text-[${d}"]`);
+    // No colour name sits in the skip list.
+    for (const colour of ["foreground", "primary", "muted", "accent", "destructive"]) expect(floor).not.toContain(`:text-${colour}`);
   });
 });
