@@ -82,7 +82,11 @@ export function SyncBanner<A extends Mailbox>({
           data-sync-row={account.id}
           className="flex flex-wrap items-center gap-x-3 gap-y-1"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {/* A row with Stop takes a whole line on a phone, so its words do
+              not truncate beside the count and the button (HIST-3). */}
+          <div
+            className={`flex min-w-0 flex-1 items-center gap-1.5 ${phase === "history" && onStop ? "basis-full sm:basis-auto" : ""}`}
+          >
             <Icon name="RefreshCw" size={12} className="flex-shrink-0 animate-spin text-primary" aria-hidden />
             <MailboxChip account={account} />
             {/* The address is in the live text, hidden from the eye, so a
@@ -121,7 +125,7 @@ export function SyncBanner<A extends Mailbox>({
           data-history-end={kind}
           className="flex flex-wrap items-center gap-x-3 gap-y-1"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 basis-full items-center gap-1.5 sm:basis-auto">
             <Icon
               name={END_ICONS[kind]}
               size={12}
