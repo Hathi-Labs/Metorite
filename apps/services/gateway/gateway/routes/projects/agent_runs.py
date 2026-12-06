@@ -1789,9 +1789,12 @@ def _validate_action(payload: ActivityIn) -> None:
         raise HTTPException(status_code=422, detail="The action parameters are too large.")
 
 
-def _comment_body(kind: str, content: dict[str, Any], signal_meta: dict | None) -> str:
+def _comment_body(kind: str, content: dict[str, Any], signal_meta: dict | None, *,
+                  giver_name: str | None = None) -> str:
     """The Markdown of the timeline comment. An elicitation lists its options,
-    so a reader with no card still sees the choices."""
+    so a reader with no card still sees the choices. SW-121a: *giver_name* is
+    the display name of the addressee of a stand-in answer
+    (:func:`_giver_name`)."""
     body = str(content.get("body") or "")
     if kind == "elicitation":
         lines = [body]
@@ -1818,7 +1821,7 @@ def _comment_body(kind: str, content: dict[str, Any], signal_meta: dict | None) 
         labels = content.get("labels") or []
         # SW-121a: the answer of a stand-in names the addressee.
         giver = _stand_in_giver(content)
-        head = f"Answered for {giver}" if giver else "Answered"
+        head = f"Answered for {giver_name or giver}" if giver else "Answered"
         answer = f"{head}: {', '.join(labels)}" if labels else (head if giver else "")
         return "\n\n".join(part for part in (answer, body) if part)
     return body
@@ -2310,8 +2313,13 @@ async def _stamp_answer(
     content.pop("on_behalf_of", None)
     content.pop("stand_in_id", None)
     if right == "stand_in":
-        # SW-121a: both identities. `actor` is the stand-in.
-        record, _block = await _stand_in_test(db, run, question, user)
+        # SW-121a: both identities. `actor` is the stand-in. A revoke that
+        # committed after `answer_right` leaves no live record here, and then
+        # the answer gets the 403 of a revoked record: never a stand-in stamp
+        # with no record.
+        record, block = await _stand_in_test(db, run, question, user)
+        if record is None or block is not None:
+            raise await _answer_refusal(db, run, question, user)
         content["on_behalf_of"] = addressee_of(question)
         content["stand_in_id"] = record
 
@@ -2578,7 +2586,8 @@ async def _write_activity(
     if commented:
         made = await _comment(
             db, run, made, author=me, via=via,
-            text_=_comment_body(kind, content, signal_meta) or kind,
+            text_=_comment_body(kind, content, signal_meta,
+                                giver_name=await _giver_name(db, content)) or kind,
             question=(kind == "elicitation" and new_status == "awaiting"),
             member_only=request is not None,
             quiet=quiet,
@@ -2598,6 +2607,16 @@ async def _write_activity(
         wait_ref=wait_ref,
     )
     return _Written(made, True, commented, cleared)
+
+
+async def _giver_name(db: Any, content: dict[str, Any]) -> str | None:
+    """SW-121a. The display name of the addressee of a stand-in answer, as
+    the pill row and the refusals read it (:data:`_DISPLAY_NAME_SQL`), or
+    ``None`` for each other activity."""
+    giver = _stand_in_giver(content)
+    if giver is None:
+        return None
+    return (await db.execute(text(_DISPLAY_NAME_SQL), {"e": giver})).scalar() or giver
 
 
 def _stand_in_giver(content: dict[str, Any]) -> str | None:
@@ -6148,11 +6167,16 @@ ANSWER_GIVER_ONLY_TEXT = (
 
 #: SW-121a, rule 2 test 1. The active record that names the addressee as its
 #: giver and the reader as its stand-in, in the bound org (FORCE RLS). No
-#: chain: only ``giver = :giver`` counts (rule 3).
+#: chain: only ``giver = :giver`` counts (rule 3). The stand-in must still be
+#: an active member of the bound org, read as :data:`RANKED_SQL` reads it, so
+#: a member who left does not answer on a session that still says admin.
 _ACTIVE_STAND_IN_SQL = (
     "SELECT s.id FROM pm_answer_stand_ins s"
     " WHERE s.giver = :giver AND s.stand_in = :me AND s.revoked_at IS NULL"
     "   AND (s.expires_at IS NULL OR s.expires_at > now())"
+    "   AND EXISTS (SELECT 1 FROM app_user su"
+    "     WHERE lower(su.email) = s.stand_in AND su.status = 'active'"
+    f"      AND su.organization_id = {BOUND_ORG_SQL})"
     " ORDER BY s.created_at DESC LIMIT 1"
 )
 
@@ -6212,7 +6236,8 @@ async def _stand_in_test(
     ``None``. *block* is :data:`ANSWER_OWN_RUN` or :data:`ANSWER_GIVER_ONLY`
     when a record and the role exist but the answer is refused, else ``None``.
 
-    The four tests: the record is active (:data:`_ACTIVE_STAND_IN_SQL`), the
+    The four tests: the record is active and its stand-in is an active member
+    of the org (:data:`_ACTIVE_STAND_IN_SQL`), the
     session holds a stand-in role (:func:`holds_stand_in_role`), the stand-in
     can open the task (the caller passed ``_load_visible_run``), and the
     stand-in is not the run's member (Q24h). It acts only with

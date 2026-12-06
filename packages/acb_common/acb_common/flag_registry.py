@@ -68,6 +68,9 @@ class FlagRegistry(BaseSettings):
     # answers an addressed question (`answered_as: stand_in`), a stand-in who
     # is the run's member gets 403 `answer_own_run`, and a question that the
     # asker marks `giver_only` refuses a stand-in (403 `answer_giver_only`).
+    # Agents cannot set `giver_only` yet: `ask_on_task` and the edge do not
+    # pass it. Until the edge half lands, the mark binds only a question that
+    # was posted through the gateway route.
     # Off, the routes answer 404 and no stand-in has a right. The one reader
     # is `gateway.routes.projects.filters.answer_stand_ins_on`. A SIGHUP reload
     # applies a change. A flip is OWNER-GATE (`enforcement-flip`).

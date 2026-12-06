@@ -59,10 +59,19 @@ And the rest:
   ``test_a_giver_only_question_refuses_a_stand_in``.
 * M16. Rule 7: ``R`` ``_refuse_a_taker`` drops the giver.
   ``test_the_addressee_withdraws_the_answer_of_a_stand_in``.
-* M17. Rule 7: ``R`` a replace skips ``answer_right``.
-  ``test_a_replace_after_the_revoke_gets_403``.
+* M17. Rule 7: a replace by a stand-in who lost the right. Two places hold
+  the refusal: ``R`` ``_refuse_a_taker`` (``replace=True`` runs
+  ``answer_right``) and ``R`` ``_stamp_answer`` on the new answer. Only a
+  mutation that removes BOTH turns ``test_a_replace_after_the_revoke_gets_403``
+  red. ``TestTheTakerAlone`` pins ``_refuse_a_taker`` on its own.
 * M18. The migration drops the trigger. ``test_the_trigger_refuses_a_changed_row``.
 * M19. The migration drops the policy. ``test_a_record_of_another_organization_never_reads``.
+* M20. ``R`` ``_ACTIVE_STAND_IN_SQL`` drops the membership test.
+  ``test_a_stand_in_who_left_the_org_gets_403``.
+* M21. ``R`` ``_stamp_answer`` stores ``stand_in`` when its own read of the
+  record finds none. ``test_a_revoke_between_the_two_reads_gets_403``.
+* M22. ``R`` ``_ACTIVE_STAND_IN_SQL`` reads past the tenant (no FORCE RLS).
+  ``test_a_record_of_another_org_with_the_same_emails_gives_no_right``.
 """
 
 from __future__ import annotations
@@ -380,6 +389,15 @@ async def test_an_agent_connection_gets_403_on_each_write(s) -> None:
 
 
 @_DB_GATE
+async def test_an_agent_connection_gets_403_on_each_read(s) -> None:
+    async with _session(s.p) as call:
+        listed = await call(s.agent, "GET", ROUTE)
+        picks = await call(s.agent, "GET", f"{ROUTE}/candidates")
+    assert listed.status_code == 403, listed.text
+    assert picks.status_code == 403, picks.text
+
+
+@_DB_GATE
 async def test_a_second_post_for_an_active_pair_gives_200(s) -> None:
     async with _session(s.p) as call:
         first = await _give(call, s.lead, NAMED_ADMIN)
@@ -605,6 +623,89 @@ async def test_a_stand_in_who_is_the_run_member_gets_answer_own_run(s) -> None:
 
 
 @_DB_GATE
+async def test_a_stand_in_who_left_the_org_gets_403(s) -> None:
+    """Rule 2: the stand-in must still be an active member. The record stays
+    active, and the session still says admin.
+
+    On the route the answer never reaches the rule: the visibility of the
+    task needs an active member (``core._MY_ORGANIZATION_SQL``), so the route
+    gives 404 and the run stays ``awaiting``. The rule itself is pinned by a
+    call of ``answer_right`` under the same tenant, past the visibility: it
+    gives no right, and the refusal is 403 ``answer_addressee_only``. M20
+    turns the second half red."""
+    from gateway.db import tenant_session
+
+    def status(value: str) -> None:
+        with _admin_engine(s).begin() as c:
+            c.execute(text("UPDATE app_user SET status = :v WHERE email = :e"),
+                      {"v": value, "e": SECOND_ADMIN})
+
+    status("active")
+    try:
+        async with _session(s.p) as call:
+            await _given(call, s.lead, SECOND_ADMIN)
+            run, _q = await _ask(s, call, LEAD)
+            status("removed")
+            sent = await _send(call, s.second_admin, run)
+            state, _state = await _status(call, s.agent, run)
+            async with tenant_session(s.org) as db:
+                row = await agent_runs._load_run(db, run)
+                question = await agent_runs._newest_open_question(db, run)
+                right = await agent_runs.answer_right(db, row, question, s.second_admin)
+                refusal = await agent_runs._answer_refusal(db, row, question, s.second_admin)
+    finally:
+        status("active")
+    assert sent.status_code in (403, 404), sent.text
+    assert state == "awaiting"
+    assert right is None
+    assert refusal.status_code == 403 and refusal.detail["error"] == ADDRESSEE_ONLY
+    (stored,) = _records(s)
+    assert stored.revoked_at is None
+
+
+@_DB_GATE
+async def test_a_record_of_another_org_with_the_same_emails_gives_no_right(s) -> None:
+    """Org B holds a record for the same giver and stand-in. Org A holds
+    none, so the stand-in has no right in org A."""
+    _insert(s, LEAD, NAMED_ADMIN, org=s.org_b)
+    async with _session(s.p) as call:
+        run, _q = await _ask(s, call, LEAD)
+        sent = await _send(call, s.named_admin, run)
+    _refused(sent, ADDRESSEE_ONLY)
+
+
+@_DB_GATE
+async def test_a_revoke_between_the_two_reads_gets_403(s, monkeypatch) -> None:
+    """The route reads the record in ``answer_right`` and again in the stamp.
+    A revoke that commits between the two reads gives the 403 of a revoked
+    record, and no answer is stored as ``stand_in`` without a record. The
+    revoke runs after the second ``answer_right`` (the first is the write
+    rule, the second is the stamp)."""
+    real = agent_runs.answer_right
+    seen = {"calls": 0}
+
+    async def racing(db: Any, run: Any, question: Any, user: Any) -> Any:
+        right = await real(db, run, question, user)
+        seen["calls"] += 1
+        if seen["calls"] == 2 and right == "stand_in":
+            with _admin_engine(s).begin() as c:
+                c.execute(text("UPDATE pm_answer_stand_ins SET revoked_at = now(),"
+                               " revoked_by = :g WHERE revoked_at IS NULL"), {"g": LEAD})
+        return right
+
+    async with _session(s.p) as call:
+        await _given(call, s.lead, NAMED_ADMIN)
+        run, _q = await _ask(s, call, LEAD)
+        monkeypatch.setattr(agent_runs, "answer_right", racing)
+        sent = await _send(call, s.named_admin, run)
+    assert seen["calls"] >= 2
+    _refused(sent, ADDRESSEE_ONLY)
+    stamped = _rows(s, "SELECT count(*) FROM pm_agent_run_activities"
+                    " WHERE content ->> 'answered_as' = 'stand_in'")
+    assert stamped[0][0] == 0
+
+
+@_DB_GATE
 async def test_no_chain(s) -> None:
     """Rule 3. The addressee gave SECOND_ADMIN a record, and SECOND_ADMIN gave
     NAMED_ADMIN one. NAMED_ADMIN has no right on the addressee's question."""
@@ -688,6 +789,51 @@ async def test_a_replace_after_the_revoke_gets_403(s) -> None:
         got = await call(s.agent, "GET", f"/projects/agent-runs/{run}")
     _refused(again, ADDRESSEE_ONLY)
     assert got.json()["run"]["answer"]["id"] == answer
+
+
+class TestTheTakerAlone:
+    """Hermetic. ``_refuse_a_taker`` refuses a replace by a stand-in who lost
+    the right, on its own, before the stamp of the new answer runs (M17)."""
+
+    async def test_a_replace_by_a_stand_in_who_lost_the_right(self, monkeypatch) -> None:
+        from types import SimpleNamespace
+
+        from fastapi import HTTPException
+
+        row = SimpleNamespace(question_id="q1", addressed=True, bound=True,
+                              taker=NAMED_ADMIN, giver=LEAD)
+        question = SimpleNamespace(id="q1", content={"for": LEAD}, addressee=LEAD)
+
+        class _Result:
+            def __init__(self, value: Any) -> None:
+                self.value = value
+
+            def fetchone(self) -> Any:
+                return self.value
+
+        class _Db:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def execute(self, *_: Any, **__: Any) -> _Result:
+                self.calls += 1
+                return _Result(row if self.calls == 1 else question)
+
+        async def no_right(*_: Any) -> None:
+            return None
+
+        async def refusal(*_: Any) -> HTTPException:
+            return HTTPException(status_code=403, detail={"error": ADDRESSEE_ONLY})
+
+        monkeypatch.setattr(agent_runs, "answer_right", no_right)
+        monkeypatch.setattr(agent_runs, "_answer_refusal", refusal)
+        run = SimpleNamespace(id="r1", member_email=MEMBER)
+        user = _person(NAMED_ADMIN, "org-1", roles=("admin",))
+        with pytest.raises(HTTPException) as caught:
+            await agent_runs._refuse_a_taker(_Db(), run, user, "a1", replace=True)
+        assert caught.value.status_code == 403
+        # A withdraw by the same stand-in passes the taker test.
+        await agent_runs._refuse_a_taker(_Db(), run, user, "a1", replace=False)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
