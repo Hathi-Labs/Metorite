@@ -966,13 +966,56 @@ BOX_NAME_RUN_MAX = 23
 BOX_TOKEN_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_RUN_MAX + 1}}}")
 
 
+#: BOX-ON-3 review P1. The letters that a browser draws as nothing, though
+#: they are not of category C: the Hangul fillers. Each mark (category M,
+#: such as a combining grapheme joiner or a variation selector) is dropped too.
+_INVISIBLE_LETTERS = frozenset("\u115f\u1160\u3164\uffa0")
+#: BOX-ON-3 review P0. A new box name may not hold a run of this many token
+#: characters. A token body is 43, and the stamp shows up to 40 of a run.
+BOX_NAME_MINT_RUN_MAX = 31
+_BOX_MINT_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_MINT_RUN_MAX + 1}}}")
+
+
+def _token_probe(text: str, *, keep_spaces: bool) -> str:
+    """*text* as a token check reads it (BOX-ON-3 review P1). NFKC folds a
+    full-width letter to ASCII. Each control, format and mark character and
+    each Hangul filler goes, because a browser draws them as nothing and the
+    reader sees the token whole. With *keep_spaces*, each white space
+    character becomes one space: a token that a visible space splits is two
+    words (the BOX-ON-2 rule), else each white space character goes. Only the
+    check reads the probe.
+    The text that shows is never the probe."""
+    out = []
+    for ch in unicodedata.normalize("NFKC", text):
+        if ch.isspace():
+            if keep_spaces:
+                out.append(" ")
+            continue
+        if unicodedata.category(ch)[0] in "CM" or ch in _INVISIBLE_LETTERS:
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
 def holds_box_token(text: str) -> bool:
     """True when *text* holds a whole box token or the start of one
-    (``mbt_`` and 8 or more token characters). The rule of the mint
-    (``agent_access._box_name_ok``, BOX-ON-3), which refuses such a name.
-    *text* must be cleaned first (:func:`clean_agent_name`), so a token that a
-    format character splits is whole again."""
-    return bool(BOX_TOKEN_RE.search(text) or BOX_TOKEN_PART_RE.search(text))
+    (``mbt_`` and 8 or more token characters), in any case. The rule of the
+    mint (``agent_access._box_name_ok``), the box stamp and the stored host
+    (BOX-ON-3). The check reads :func:`_token_probe` of *text*, so a token
+    that an invisible character, a mark or a full-width letter split is still
+    a token. A token that a visible space splits is two words (BOX-ON-2)."""
+    probe = _token_probe(text, keep_spaces=True)
+    return bool(BOX_TOKEN_RE.search(probe) or BOX_TOKEN_PART_RE.search(probe))
+
+
+def box_name_mint_refused(text: str) -> bool:
+    """True when the mint refuses *text* as a box name (BOX-ON-3): it
+    :func:`holds_box_token`, or it holds a run of 32 or more token
+    characters (a token body with no ``mbt_``). The stamp shows up to 40
+    characters of a run, so a long run is refused at the mint, while the
+    map and ``whoami`` hide a run of 24 or more."""
+    return holds_box_token(text) or bool(
+        _BOX_MINT_RUN_RE.search(_token_probe(text, keep_spaces=True)))
 
 
 def box_name_shown(value: str | None, cap: int) -> str | None:
@@ -994,7 +1037,8 @@ def box_name_shown(value: str | None, cap: int) -> str | None:
     if value is None:
         return None
     uncut = clean_agent_name(value, max(len(value), 1))
-    if uncut is None or holds_box_token(uncut) or BOX_TOKEN_RUN_RE.search(uncut):
+    if (uncut is None or holds_box_token(uncut)
+            or BOX_TOKEN_RUN_RE.search(_token_probe(uncut, keep_spaces=True))):
         return None
     return clean_agent_name(uncut, cap)
 
@@ -2208,6 +2252,11 @@ BOX_SLUG_MAX = 40
 BOX_STAMP_PREFIX = "mcp:box:"
 _BOX_LABEL = re.compile(r"(?P<slug>.+)-[0-9a-f]{8}")
 _BOX_HEX = re.compile(r"[0-9a-f]{8}")
+#: BOX-ON-3 review P0. The start of a box token in a slug: ``mbt_`` folds to
+#: ``mbt-``. The label of a stamp whose slug holds it reads ``Box``. The
+#: frontend ``clientName`` holds the same rule, and the case file
+#: ``tests/fixtures/agent_client_names.json`` fences both.
+_BOX_SLUG_TOKEN = re.compile(r"mbt-[a-z0-9-]{8}")
 
 
 def box_slug(name: str | None) -> str:
@@ -2234,7 +2283,11 @@ def _box_stamp(connection_id: str | None, client_name: str | None) -> str:
         short = str(uuid.UUID(str(connection_id or "")))[:8]
     except ValueError:
         return ""
-    slug = box_slug(client_name)
+    # BOX-ON-3 review P0: a name that holds a box token, or its start, gives
+    # no slug, so the stamp (and the label "Box <slug>") never shows a part of
+    # it. No real box name holds ``mbt_`` and 8 token characters, so no other
+    # box's stamp changes.
+    slug = "" if client_name and holds_box_token(client_name) else box_slug(client_name)
     if slug:
         stamp = f"{BOX_STAMP_PREFIX}{slug}-{short}"
         if ACTOR_VIA_PATTERN.fullmatch(stamp):
@@ -2336,8 +2389,13 @@ def client_label(via: str | None) -> str:
     if raw.startswith(BOX_STAMP_PREFIX):
         tail = raw.removeprefix(BOX_STAMP_PREFIX)
         named = _BOX_LABEL.fullmatch(tail)
+        slug = named.group("slug") if named is not None else tail
+        if _BOX_SLUG_TOKEN.search(slug):
+            # BOX-ON-3 review P0: a stamp made before the fix from a name that
+            # held a token. Its slug shows no part of it.
+            return "Box"
         if named is not None:
-            return f"Box {named.group('slug')}"
+            return f"Box {slug}"
         return "Box" if not tail or _BOX_HEX.fullmatch(tail) else f"Box {tail}"
     body = raw.removeprefix("mcp:")
     host = body if body.count(":") > 1 else body.split(":", 1)[0]

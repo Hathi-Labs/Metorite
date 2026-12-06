@@ -38,8 +38,8 @@ SECRET = TOKEN[4:12]
 #: the clean. Each has the token after character 20.
 LEAKY_NAMES = [
     f"the build box of the second floor {TOKEN}",            # cut mid-token
-    f"metorite home builder {TOKEN[:20]}​{TOKEN[20:]}",  # zero-width split
-    f"metorite home builder {TOKEN[:9]}‮{TOKEN[9:]}",    # bidi split
+    f"metorite home builder {TOKEN[:20]}\u200b{TOKEN[20:]}",  # zero-width split
+    f"metorite home builder {TOKEN[:9]}\u202e{TOKEN[9:]}",    # bidi split
     f"metorite home builder {TOKEN[:30]}",                    # the start only
     f"metorite home builder {TOKEN.upper()}",                 # any case
 ]
@@ -105,7 +105,7 @@ async def test_box_place_keeps_the_agents_host_when_the_name_holds_a_token(name)
 
 async def test_box_place_shows_a_clean_box_name():
     place = await agent_runs._box_place(
-        _Db("metorite​-home"), _box_user(), AgentPlace(host="reported-host"))
+        _Db("metorite\u200b-home"), _box_user(), AgentPlace(host="reported-host"))
     assert place.host == "metorite-home"
 
 
@@ -134,3 +134,75 @@ def test_the_map_node_shows_no_stored_token(host):
 def test_an_agents_own_long_host_still_shows(host):
     """The long-run rule hides only a BOX name. An agent's own host stays."""
     assert agent_oauth.host_shown(host) == host
+
+
+# ── Review round 1 (Opus diff-reviewer): the stamp, and invisible splits ─────
+
+#: Names that a browser draws as the whole token, though a plain regex sees
+#: it split (review P1). A token that a visible space splits is two words,
+#: the BOX-ON-2 rule (``test_whoami_box_name.py``).
+INVISIBLE_SPLITS = [
+    f"box {TOKEN[:11]}\u034f{TOKEN[11:34]}\u034f{TOKEN[34:]}",  # combining grapheme joiner
+    f"box {TOKEN[:11]}\ufe0f{TOKEN[11:]}",                      # a variation selector
+    f"box {TOKEN[:11]}\u3164{TOKEN[11:]}",                      # a Hangul filler
+    "box \uff4d\uff42\uff54\uff3f" + TOKEN[4:],                # full-width "mbt_"
+]
+
+
+@pytest.mark.parametrize("name", INVISIBLE_SPLITS)
+def test_an_invisible_split_is_still_a_token(name):
+    assert agent_oauth.holds_box_token(name)
+    assert agent_oauth.box_name_mint_refused(name)
+    assert agent_oauth.box_name_shown(name, agent_runs.AGENT_PLACE_MAX) is None
+
+
+def _stamp(name: str) -> str:
+    return agent_oauth.actor_via_for(
+        None, client_id=None, credential=agent_oauth.BOX_CREDENTIAL,
+        connection_id=str(uuid.UUID(int=7)), client_name=name)
+
+
+@pytest.mark.parametrize("name", [TOKEN, f"prod box {TOKEN}", *INVISIBLE_SPLITS,
+                                  f"box {TOKEN[:20]}\u200b{TOKEN[20:]}"])
+def test_a_name_with_a_token_gives_a_stamp_with_no_slug(name):
+    """Review P0: the stamp ``mcp:box:<slug>-<8 hex>`` came from the name, and
+    the map shows it as ``Box <slug>``."""
+    stamp = _stamp(name)
+    assert stamp == agent_oauth.BOX_STAMP_PREFIX + "00000000"
+    assert agent_oauth.client_label(stamp) == "Box"
+
+
+@pytest.mark.parametrize("name,slug", [
+    ("metorite-home", "metorite-home"), ("CI runner 2", "ci-runner-2"),
+    ("metorite-home-builder-lane-2", "metorite-home-builder-lane-2"),
+    ("build box mbt", "build-box-mbt"),
+])
+def test_a_real_box_name_keeps_its_stamp(name, slug):
+    """No live box of a real name changes its stamp, so no open run is lost."""
+    assert _stamp(name) == f"{agent_oauth.BOX_STAMP_PREFIX}{slug}-00000000"
+
+
+def test_an_old_stamp_with_a_token_slug_reads_box():
+    """A stamp made before the fix: its stored runs keep it, and the label
+    shows no part of the token."""
+    old = agent_oauth.box_slug(TOKEN)
+    assert old.startswith("mbt-")
+    assert agent_oauth.client_label(f"{agent_oauth.BOX_STAMP_PREFIX}{old}-0a1b2c3d") == "Box"
+
+
+@pytest.mark.parametrize("name", [
+    "box " + TOKEN[4:],                     # a token body with no mbt_
+    "x" * 32, "a-" * 16,
+])
+def test_the_mint_refuses_a_long_token_run(name):
+    """Review P0, new rows: the stamp shows up to 40 characters of a run, so
+    a run of 32 or more is refused at the mint."""
+    assert agent_oauth.box_name_mint_refused(name)
+
+
+@pytest.mark.parametrize("name", [
+    "metorite-home-builder-lane-2", "ubuntu-s-2vcpu-4gb-blr1-01", "x" * 31,
+    "VJ PC", "mbt_short",
+])
+def test_the_mint_keeps_a_real_name(name):
+    assert not agent_oauth.box_name_mint_refused(name)
