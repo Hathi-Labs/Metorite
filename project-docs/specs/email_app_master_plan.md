@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-05, documented mail provider shapes and parser tests (DIG-4, task 5255, §24.9b).** Built (task 5255). Tests, fixtures and docs only. No flag and no migration. Fence: `tests/unit/test_mail_provider_fixtures.py`. One known gap stays as a strict xfail: an Outlook draft with no `receivedDateTime` gets no date.
+
 > **Dated 2026-12-05, the Outlook sync stores no empty stub row (task 5248, Rung 0).** Built, PR 3823. No flag. Fence: `tests/unit/test_email_outlook_stub_rows.py` (R8).
 
 > The Outlook parse marks a Graph item with no `receivedDateTime` and no `internetMessageId`, or with an id that holds `/` or `+` (`outlook.partial_item_reason`). `persist.upsert_message` inserts no marked item. It only updates the read or flag state on a row that the table already holds.
@@ -7,6 +9,8 @@
 > Migration 634 deletes a stub row only when a real twin is in the same folder and no row links to it. It keeps a stub with no twin. The runner applies 634 once, before the restart. So after the restart, an operator runs 634 once more by hand to clear the stubs of the gap.
 
 > The list order (task 5254) and the refusal for each provider (DIG-1, task 5252) are separate tasks.
+
+> **Dated 2026-12-05, the upsert seam refuses an empty mail row for every provider (DIG-1, task 5252, Rung 0, §24.4).** Built, PR 3878. No flag and no migration. `persist.refusal_class` names an empty shell, and `persist.upsert_message` writes no row for it. Fence: `tests/unit/test_email_persist_refuse.py` (R8).
 
 > **Dated 2026-12-05, the sync window and the estimate (HIST-1, task 5262, §14.4.5b).** Built on branch `hist-1`, not merged. Dark behind `EMAIL_SYNC_WINDOW_CHOICE` (off, Flip C is owner only). Migration 632 adds `email_accounts.window_chosen_at`. `window_policy.window_max_days` is the one owner of `max_days`, and `GET /email/accounts/{id}/import/estimate` counts each window. With the flag off, or each row at `window_chosen_at` NULL, every floor stays at 180 days.
 >
@@ -24690,7 +24694,7 @@ decision.
 
 ## 24. Mail data integrity guards (DIG, epic 5250, D254, 2026-12-05)
 
-**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section.
+**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5.
 
 ### 24.0 The answer, in six rules
 
@@ -24721,7 +24725,7 @@ Each invariant reads `email_messages m JOIN email_accounts a ON a.id = m.account
 | `no_date` | Each row has a date: the received time, or the last change of a draft | `m.received_at IS NULL` | file |
 | `no_sender` | Each row that is not a draft has a sender address | `coalesce(m.from_address->>'email', '') = ''`, on rows whose folder kind is not `drafts` | file |
 | `empty_shell` | No row is empty in every field. This is the signature of the incident | `m.received_at IS NULL AND m.internet_message_id IS NULL AND coalesce(m.subject, '') IN ('', '(no subject)') AND coalesce(m.body_text, '') = '' AND coalesce(m.body_html, '') = '' AND coalesce(m.snippet, '') = ''` | file |
-| `bad_id_form` | `provider_message_id` has the form of its provider | `microsoft`: `m.provider_message_id ~ '[/+]'`. `gmail`: `m.provider_message_id !~ '^[0-9a-f]+$'`. `imap`: `m.provider_message_id !~ '^(.+:)?[0-9]+$'` (`providers/imap.py` `imap_message_id`) | file for `microsoft`. log for `gmail` and `imap` until DIG-4 records their real shapes |
+| `bad_id_form` | `provider_message_id` has the form of its provider | `microsoft`: `m.provider_message_id ~ '[/+]'`. `gmail`: `m.provider_message_id !~ '^[0-9a-f]+$'`. `imap`: `m.provider_message_id !~ '^(.+:)?[0-9]+$'` (`providers/imap.py` `imap_message_id`) | file for `microsoft`. log for `gmail` and `imap` until recorded shapes from a DIG-5 canary pin them (DIG-4 holds documented shapes only) |
 | `duplicate` | One message has one row in one folder | (a) Rows of one `account_id` and one folder kind that share a non-NULL `internet_message_id`, with `count(*) > 1`. (b) For `microsoft`: a row whose `translate(provider_message_id, '/+', '-_')` differs from its id and names another row of the same account | (a) file for `microsoft`, log for `gmail` and `imap`, because a list copy and a direct copy can share one Message-ID (`persist.py`). (b) file |
 | `folder_key` | The stored folder is a canonical key | `m.folder` differs from `canonical_folder(m.folder)` | log |
 
@@ -24799,11 +24803,29 @@ The first flip of `MAIL_HEALTH_ORGS` reads both lines on production for the firs
 
 ### 24.4 The guards at write and in the list
 
-**DIG-1 (the write).** `persist.upsert_message` refuses a message that has no date, no sender, no subject and no `internet_message_id`, for every provider. It also refuses a `microsoft` id that holds `/` or `+`, unless task 5248 normalises that id first. A refusal writes `email.upsert_refused provider=<p> class=<key>` and returns no row. It raises nothing, so one bad message never stops a batch.
+**DIG-1 (the write).** `persist.upsert_message` refuses an empty shell for every provider. `persist.refusal_class(msg)` is the one predicate. It gives `empty_shell` when ALL of these are true:
+
+1. `received_at` is None.
+2. `internet_message_id` is empty.
+3. The sender address is empty.
+4. The subject is empty or `(no subject)`. Each parser puts `(no subject)` into a missing subject.
+5. `body_text`, `body_html` and `snippet` are each empty.
+6. No recipient in To, Cc or Bcc has an address. An empty list, or an entry with an empty address, counts as no recipient.
+7. The message has no attachment: `attachments` is empty and `has_attachments` is false.
+
+One field with a value keeps the message, so each real draft passes. The predicate reads no provider and no id form, because an IMAP id (`<mailbox>:<uid>`) can hold `/` or `+`.
+
+- **The order.** The check runs after the `update_only` branch, so an Outlook stub keeps its read and flag write (task 5248). It runs before the reclaim, so a refused shell never re-keys a row and never writes an attachment.
+- **The result.** A refusal returns False, never None, because the scheduler counts `is not False`. It raises nothing, writes nothing and marks no invite. So one bad message never stops a batch.
+- **The log.** Each refusal writes `email.upsert_refused account=<id> class=empty_shell`. Each write of the scheduler with a refusal writes one `email.sync_refused account=<id> count=<n>`. A line holds no subject, address, id value or body. `upsert_message` takes no provider parameter.
+- **The label learner.** `scheduler._write_messages` gives the learner no refused message, because the shell wrote no row.
+- **The counts.** `scheduler._storable` leaves out a refused message, so the cycle count, the import count and the import mark leave it out. `scheduler._write_messages` keeps it in the list that it returns, because the reconcile reads the listed set. The folder backfill (`transport/folders.py`) does not count it in `synced`.
+- **The Outlook id.** An id that holds `/` or `+` is done by task 5248 at parse (`update_only`). DIG-1 adds no id check.
+- **What stays.** DIG-2 reads no refusal count, so DIG-1 adds no table, column or migration. The inbound receiver stamps `received_at` with the arrival time, so it cannot make a shell.
 
 **DIG-3 (the list).** Each query of a mail list orders `received_at DESC NULLS LAST`. A source fence fails a new list query that orders `received_at DESC` without `NULLS LAST`. A row with no date shows "No date", never "now". The indexes `(account_id, folder, received_at DESC)` and `(account_id, received_at DESC)` put NULLs first. So DIG-3 runs `EXPLAIN` on the largest seeded mailbox, and it changes an index when a sort replaces the index scan.
 
-**DIG-7 (the database).** A CHECK constraint refuses an empty shell row. DIG-7 adds it `NOT VALID` first. `VALIDATE CONSTRAINT` runs in a later release, after the clean-up of the 23 rows (R6).
+**DIG-7 (the database).** A CHECK constraint refuses an empty shell row. The CHECK must not be stricter than the DIG-1 predicate above, or the database refuses a row that the seam keeps, such as a real draft. DIG-7 adds it `NOT VALID` first. `VALIDATE CONSTRAINT` runs in a later release, after the clean-up of the 23 rows (R6).
 
 ### 24.5 The done rule for every synced store
 
@@ -24830,7 +24852,7 @@ The first flip of `MAIL_HEALTH_ORGS` reads both lines on production for the firs
 | DIG-1 | 5252 | The upsert seam refuses an empty row (§24.4) | HIGH | AGENT-SAFE | 5248 | 0 |
 | DIG-2 | 5253 | The hourly health check and the board task (§24.3), dark | HIGH, R8 | AGENT-SAFE to build. OWNER-GATE to flip, after DIG-Q1 | DIG-0 | 0 |
 | DIG-3 | 5254 | `NULLS LAST` in each list query, "No date", and the source fence | STANDARD | AGENT-SAFE | — | 0 |
-| DIG-4 | 5255 | Recorded provider responses for Outlook, Gmail and IMAP. They pin the id forms of `bad_id_form` | STANDARD | AGENT-SAFE | — | 1 |
+| DIG-4 | 5255 | Documented provider shapes for Outlook, Gmail and IMAP. Recorded shapes wait for DIG-5. | STANDARD | AGENT-SAFE | — | 1 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |
 | DIG-6 | 5257 | `CHECKS` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence | STANDARD | AGENT-SAFE | DIG-2 | 2 |
 | DIG-7 | 5258 | The CHECK constraint, `NOT VALID`, then validated | HIGH, migration | AGENT-SAFE to build. The VALIDATE waits for the clean-up | DIG-1, the clean-up | 2 |
@@ -24867,6 +24889,45 @@ The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with n
 12. A declined task files again on the next run. A snoozed intake item files nothing while it sleeps.
 13. A member's `POST /projects/intake` with the source `mail_health` gets a refusal.
 
+### 24.9a Acceptance of DIG-1
+
+1. For Gmail, IMAP and Outlook, the real parser gets an empty item, and `upsert_message` returns False with no SQL. The item is a Gmail message with no headers and no `internalDate`, a bare IMAP MIME with an `INTERNALDATE` that does not parse, or an Outlook item that task 5248 does not mark.
+2. Each refusal writes one `email.upsert_refused account=<id> class=empty_shell` line, and no value of the mail.
+3. A mail with only an attachment inserts its row and its attachment row.
+4. These pass: a Gmail draft with `internalDate` and no From, Message-ID or subject. An IMAP draft with no subject and a recipient. An Outlook draft with a Message-ID and no date. An inbound mail with no Message-ID. A mail with only a body, only a recipient or only an attachment. The Gmail `[DELETED]` marker.
+5. An Outlook stub with `isRead` still updates its stored row (task 5248).
+6. `_write_messages` still returns three values, keeps a refused message in its list, and writes one count line. It gives the label learner no refused message.
+7. Only `persist.py` and `routes/email/automation/drafting.py` hold `INSERT INTO email_messages` in `apps/services`.
+8. On the R8 database, a shell of each provider writes no row. A normal message, a draft and a mail with only an attachment still insert.
+
+### 24.9b Acceptance of DIG-4
+
+1. The fixtures are in `tests/unit/fixtures/mail_providers/{outlook,gmail,imap}/`. The folder `tests/unit/fixtures/gmail/` does not change.
+2. Each fixture comes from a public documentation page of a provider, or from a shape that the repo already holds. It has `_provenance` with `source` (`doc` or `repo`) and `ref` (a URL, or `path:line`). Only DIG-5 may add the value `recorded`.
+3. **Outlook** (Graph v1.0 documented shapes) has these:
+   - A message list page with `@odata.nextLink`.
+   - Two delta pages with `@removed` and `@odata.deltaLink`.
+   - A move answer, a change notification and a draft with no `receivedDateTime`.
+   - One stub of the task 5248 kind: an id with `/` or `+`, no date and no Message-ID.
+4. **Gmail** has a `users.history.list` page with `messagesAdded`, `labelsAdded` and `messagesDeleted`, a `format=full` message and a draft.
+5. **IMAP** has FETCH answers as the tuple lists of `imaplib`, with an attribute before the literal and one after it. It has the atom `Sent` of Dovecot, one mailbox name with `/` and one with `:`.
+6. **Zoho** has no fixture. The repo holds no Zoho IMAP shape, and the public IMAP help page of Zoho Mail names no folder.
+7. Each address uses `example.com`, `example.org` or a `.test` domain. The builder invents each subject and body. No file holds a token, a cookie or a bearer value. The test checks each file.
+8. Each parse goes through a production entry point on a fake transport. The change notification goes through `microsoft_webhook` with no database.
+9. Each parsed row that is not a stub obeys the invariants of §24.2:
+   - It has a date. A row that is not a draft has a sender.
+   - `persist.refusal_class` gives None. Each empty item gives `empty_shell`.
+   - Its id passes the `bad_id_form` pattern of its provider. The test reads the three patterns out of `mail_health._BAD_ID_SQL`.
+   - In the Outlook set, no two rows of one folder kind share a Message-ID, and no id is the `translate` twin of another. A Gmail list copy and a direct copy may share one.
+   - `canonical_folder(folder)` equals `folder`, except the IMAP `INBOX` case of §24.2.
+10. The task 5248 stub gives `update_only` True, and `partial_item_reason` gives `id_not_rest` or `no_date_no_message_id`.
+11. `bad_id_form` and `duplicate` stay `log` for `gmail` and `imap`. The test fails if one becomes `file` while no fixture of that provider has the source `recorded`.
+12. The README of the fixture folder holds the allowed sources and the scrub steps. Only a recorded fixture from a canary, approved by the owner on the task, can move a class to `file`, through an edit of §24.2.
+
+**Known gap (found by DIG-4).** `_parse_graph_message` reads `receivedDateTime` only. So a draft without it breaks `no_date`. The documented Graph drafts have the field. The shape comes from `tests/unit/test_email_persist_refuse.py`. The test holds the gap as a strict xfail, so a repair of the parser turns it red until the mark goes.
+
+**What the shapes do not prove.** The documented shapes do not state the form of a Gmail id. The hex form comes from the repo fixtures.
+
 ### 24.10 Owner question and risks
 
 **DIG-Q1 (before the flip of `MAIL_HEALTH_ORGS`).** What may cross from a customer org into an operator task? The default follows D225 (`tool_failure_log.md` §10.1), which the owner confirmed in TOF-Q2: the task holds the class, the provider, the count and the date, and no org id, mailbox id or row id. The ids stay in the log line, beside the `ref`. The other choice puts the org id and the mailbox id in the task text, so a repair needs no log read. DIG-2 builds the default. The flip waits for the answer.
@@ -24887,3 +24948,28 @@ uv run mypy apps/services/gateway/gateway/mail_health.py
 ```
 
 A skip in the R8 file is not a pass. The run must show no skip.
+
+### 24.12 Verify commands of DIG-1
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_email_persist_refuse.py -q -rs
+uv run pytest tests/unit/test_email_outlook_stub_rows.py tests/unit/test_email_persist_upsert.py tests/unit/test_email_upsert_guard.py -q -rs
+uv run pytest tests/unit/test_email_import_floor.py tests/unit/test_email_import_batches.py tests/unit/test_fence_lists.py -q
+uv run ruff check apps/services/email_ingestion/email_ingestion/persist.py apps/services/email_ingestion/email_ingestion/scheduler.py
+```
+
+A skip in the R8 class of `test_email_persist_refuse.py` is not a pass.
+
+### 24.13 Verify commands of DIG-4
+
+Run one pytest process at a time, under `timeout`, and never with `-n`.
+
+```bash
+timeout 600 uv run pytest tests/unit/test_mail_provider_fixtures.py -q -rs
+timeout 600 uv run pytest tests/unit/test_gmail_parse.py tests/unit/test_gmail_history_cursor.py tests/unit/test_outlook_provider.py tests/unit/test_outlook_delta_shadow.py tests/unit/test_outlook_all_mail_webhook.py tests/unit/test_email_imap_import.py tests/unit/test_email_imap_folder_ids.py tests/unit/test_email_persist_refuse.py tests/unit/test_fence_lists.py -q
+timeout 120 uv run ruff check tests/unit/test_mail_provider_fixtures.py
+timeout 300 uv run python scripts/affected_tests.py --gate --base origin/main
+```
+
+A skip in `test_mail_provider_fixtures.py` is a fail. The last command must list that file in `files`. Read it only for that, and do not run the set.

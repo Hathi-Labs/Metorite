@@ -50,7 +50,7 @@ comes after each machine with an N. The rule of "idle" does not change.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -282,6 +282,13 @@ def _idle(m: Machine) -> bool:
         and m.account_state != "rate_limited"
         and m.sessions == 0
     )
+
+
+def ready_count_matters(machines: Iterable[Machine]) -> bool:
+    """MCAP-4b. True when the ready count can fire a rule for *machines*: one
+    machine is blocked by quota (rule 2) or idle (rule 4). Otherwise a caller
+    need not compute the ready count, because no rule reads it."""
+    return any(_quota_blocked(m) or _idle(m) for m in machines)
 
 
 def _rule1(scope: CapacityScope) -> CapacityAdvice | None:

@@ -1579,6 +1579,14 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 - The chat read is `agent_registry_machines` in the pack `agent-registry`. It sends `GET /agent-machines` as the member, so the flag and the rows of SW-77b decide. A flag-off org gets 404, and the tool reads nothing. It pays the chat parity row `GET /api/agent-machines`, and the `agents` ceiling goes from 6 to 5.
 - Fences: `tests/unit/test_capacity_advice.py`, `test_agent_box_health_r8.py` (the read and the edge), and `test_agent_registry_machines_tool.py` (the chat read).
 
+**MCAP-4b as built (task 5290, 2026-12-06, dark behind `AGENT_BOX_HEALTH_ORGS`).** The map read of AMR-18 now passes the machines and a ready count. This replaces the "still passes no machine" point above.
+
+- The machines are the rows of `box_health.list_agent_machines`, the one read of the machine record. Its tenancy and its SW-77b rule of who sees which box hold. While the flag does not hold the org, the source is null. Then rules 2 and 4 cannot fire, and the chip is as before.
+- The ready count is `plan_analysis.project_ready_count`. It counts the `ready` slices of `compute_plan` over the visible open top-level epics of the project. It leaves out the tasks with an open run (SF-12). At most 10 epics count. A task outside every epic is in no plan, so it does not count (the rule of SW-68a).
+- The attach reads the ready count only when one machine is idle or blocked by quota (`capacity_advice.ready_count_matters`). No other rule reads it.
+- So rule 4 names the idle machine with the largest N, and rule 2 names a machine that the quota blocks. Only an admin gets advice (D12).
+- Fence: `tests/unit/test_capacity_advice_map_r8.py`, the class `TestTheMachinesOnTheMap`.
+
 **MCAP-5: the rollout (task 4492, OWNER-GATE).**
 
 1. The owner mints a `box:runner` token for metorite-home and for VJ PC. SW-77a makes this an owner act.
