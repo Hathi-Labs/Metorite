@@ -788,6 +788,8 @@ bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"   # R8: with
 uv run pytest tests/unit/test_wac_*.py -q   # not test_whatsapp_assistant_*, which is WS-20's
 uv run pytest tests/unit/test_tenant_coverage.py tests/unit/test_index_completeness.py tests/unit/test_handoff_queue.py -q
 uv run pytest tests/unit/test_whatsapp_webhook*.py -q                 # the WS-20 path stays green
+uv run pytest tests/unit/test_team_channel_*.py -q                    # CH-TEAM and FO-43 (§19.3)
+uv run ruff check apps/services/gateway/gateway/team_channels tests/unit/test_team_channel_*.py
 node .claude/hooks/ste-lint.mjs project-docs/specs/whatsapp_assistant_channel.md
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run   # the My Profile section
 ```
@@ -2212,12 +2214,46 @@ with no text does not park.
 ### 19.1 The answer
 
 - A team channel is one record: a WhatsApp group, a list of member addresses or, later, a Slack channel. It belongs to one org (CH-TEAM-1).
-- Every message that Mira puts in a team channel passes one audience check. She shares a record only when every person in the channel can open it (CH-TEAM-1).
+- Before Mira posts to a team channel, one check reads the message. The admin's channel policy decides what she posts, inside the read of the bound `group:<slug>` (D241.6, FO-43). A write runs with the asker's own rights, and a restricted field (C9) never posts.
 - A workflow step, `channel.post`, posts to a team channel through the Action Broker (CH-TEAM-2).
 - The daily standup is a workflow template on that step (CH-TEAM-3).
 - In a WhatsApp group, a linked member tags Mira, and she answers inside the audience check (CH-TEAM-4).
 - Metorite's own number is the bot number of this spec (D-WAC-1). Its email address is a shared mailbox that the org names (CH-TEAM-5).
 - Slack follows as a connector with the same rules (CH-TEAM-6).
+
+### 19.1a Scope and non-goals (FO-43a, 2026-12-06)
+
+FO-43a (task 4448) wrote the channel policy of D241.6 into this section. It is a spec change, and it builds nothing. Verified against code on 2026-12-06 at `main` `6bbaf543e5`. The parts of CH-TEAM-1a are on the branch `ch-team-1` (task 2442), not merged on that date.
+
+**In scope.** The read rule of a channel run, the send check and the policy store. Also the run-time guards of `front_office_apps.md` §2.7 rules 1 to 4a and 7. The slices are CH-TEAM-1b, FO-43b and FO-43c (§19.3).
+
+**Non-goals (D-CHT-6).**
+
+- CH-TEAM-1b adds no route and no UI.
+- FO-43b adds no UI. Its admin API is the one surface. No slice owns the policy UI yet. It goes with FO-77, or into a new UI row that the board adds.
+- No slice of this section sends a live message to a real person. CH-TEAM-2 owns the first live send, and it is an OWNER-GATE.
+- No slice flips a flag. `TEAM_CHANNELS_ORGS` stays off until the owner approves the flip (CLAUDE.md §4, D218).
+- No slice starts a 1:1 turn by itself (D-CHT-5).
+- No slice adds a third visibility axis. The policy is a ceiling inside the grant model of D12 (`front_office_apps.md` §2.7).
+- No tool that gives an aggregate, a snippet or a search joins `CHANNEL_RUN_TOOLS` (limit (c) of §2.7).
+
+### 19.1b The decisions of FO-43a (D-CHT-1 to D-CHT-6)
+
+The Opus audit of task 4448 (2026-12-04, GO-NARROWED) proposed these decisions. The owner answered Q1 and Q2 of that task on 2026-12-04. These are decisions of this spec, as D-WAC-1 to D-WAC-5 are (§10).
+
+- **D-CHT-1. No interim read rule.** CH-TEAM-1b does not dispatch before FO-43b merges. The order is CH-TEAM-1a, then FO-43b, then CH-TEAM-1b. One function, `channel_read_scope`, holds the read rule. No other code decides what a channel run may read.
+- **D-CHT-2. A channel read runs as the asker** (owner, answer `7e05d5fd`). A tag run reads with the asker's own read, cut down to the policy and to the read of the bound group. A workflow post has no asker. It reads as the `run_as` member of the workflow, with the same two cuts. A channel read never calls `resolve_session_access` (`packages/acb_auth/acb_auth/access.py`). That function falls back to the actor's own access when a lookup fails. This amends `front_office_apps.md` §2.7 rule 3 for a tag run, where the rule names the `run_as` member of the bot.
+- **D-CHT-3. The send check reads each typed reference again.** A typed reference is a record id that a channel tool returned in this run, with its kind. A Metorite record URL in the text is a typed reference too. A «name» pill holds no id today, so the check counts only these two kinds. At send time, `channel_read_scope` reads each reference again. A reference that fails comes out of the message.
+- **D-CHT-4. A count in a list tool is an aggregate.** In a channel run, a listed tool removes its total, or counts again over the rows that pass the filter. Today `crm_list_records` prints "{total} match" (`packages/acb_skills/acb_skills/crm_tools.py`). The Projects `list_tasks` prints "{total} total" (`apps/skills/skill-projects/skill_projects/reads.py`).
+- **D-CHT-5. The 1:1 hand-off sends a reference with no content.** A part outside the policy goes to the asker in the 1:1 chat as a link to the record, with no title and no field. The asker's own 1:1 turn then reads it with the asker's rights (`front_office_apps.md` §2.7 rule 3b). The system starts no 1:1 turn, because only the owner writes `HEADLESS_TURN_ORGS` (`packages/acb_common/acb_common/env_guard.py`).
+- **D-CHT-6. The non-goals** of §19.1a.
+
+**The rule of the bound group (owner, answer `d3653868`).** Only the members of the bound `group:<slug>` read the messages of a bound channel (FO-46, FO-75). `data:org:read` does not widen that read (D241.11).
+
+**The read of the bound group.** Rule 2 of `front_office_apps.md` §2.7 names "what the bound `group:<slug>` can read". This spec defines it in two parts:
+
+- **Projects.** The rows that this `Visibility` admits: `unrestricted=False`, `email=""`, `groups=("group:<slug>",)` and the channel's org. `Visibility` is in `apps/services/gateway/gateway/routes/projects/core.py`. `unrestricted` is always false, so `data:org:read` of one member never widens the group.
+- **CRM.** The group reads the CRM only when the CRM access setting of the org admits the group. That is `everyone`, or `groups` with the slug in `access_groups`. The rule is the one that `require_crm_access` applies (`apps/services/gateway/gateway/routes/crm/access.py`). The default, `admins`, admits no group.
 
 ### 19.2 What Meta allows in a group (read on 2026-11-09)
 
@@ -2267,6 +2303,9 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-4** | 2445 | Mira in a WhatsApp group | HIGH | Unblocked by the answers to Q-CHT-2 (both halves) and Q-CHT-1 (half B), 2026-11-08. AGENT-SAFE to build. **OWNER-GATE** for the OBA, the live number (WAC-0) and a live group | CH-TEAM-1, WAC-8. Half B: CH-TEAM-2 | `tests/unit/test_wac_group_tag.py` (planned) |
 | **CH-TEAM-5** | 2446 | Metorite's own number and Mira's email address | HIGH | Unblocked by the answer to Q-CHT-4 (2026-11-08). AGENT-SAFE build. **Do not dispatch before PR 1999 merges.** **OWNER-GATE** for the OBA and a live address | CH-TEAM-1, task 733 (SM-3 to SM-9), `ai_studio.md` O17 (task 2421), Q-CHT-4 | `tests/unit/test_mira_inbound_address.py` (planned) |
 | **CH-TEAM-6** | 2447 | Slack, later | HIGH | Unblocked by the answer to Q-CHT-6 (2026-11-08). AGENT-SAFE build. **OWNER-GATE** for the Slack app and its secrets | CH-TEAM-1, CH-TEAM-2, Q-CHT-6 | `tests/unit/test_slack_connector.py` (planned) |
+| **CH-TEAM-1b** | 5124 | The read rule `channel_read_scope`, the named tool list and the send check. | HIGH. | AGENT-SAFE. Do not dispatch before FO-43b merges (D-CHT-1). | CH-TEAM-1a (branch `ch-team-1`, task 2442), FO-43b. | `tests/unit/test_team_channel_audience.py` and `tests/unit/test_team_channel_read_scope_r8.py` (planned). |
+| **FO-43b** | 5512 | The policy store `team_channel_policies` and its admin API. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (branch `ch-team-1`, task 2442). | `tests/unit/test_team_channel_policy_r8.py` (planned). |
+| **FO-43c** | 5513 | The run-time guards: rules 3a, 3b, 4 and 7 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. Rule 4: C9 (FO-8, task 1417). | Four files (planned), named in the FO-43c block. |
 
 #### CH-TEAM-1. The team channel and the audience check (task 2442)
 
@@ -2299,41 +2338,134 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 - An email channel changes only when its maker edits it.
 - The send check reads the list at send time, not at the start of the run. When the list changed during the run, the run checks the whole reply again against the new list before it sends.
 
-**The audience check.** It has two halves, and nothing can skip either one.
+**The channel check (rewritten by FO-43a, 2026-12-06, D241.6).** The admin's channel policy decides what Mira posts (`front_office_apps.md` §2.7). The participant test of the first draft is gone. The check has two halves, and nothing can skip either one. One function, `channel_read_scope`, holds the read rule for both halves (D-CHT-1).
 
-1. **On read: a named list of tools.** A run for a team channel may call only the tools in one named list in code, for example `CHANNEL_RUN_TOOLS`. Each listed tool returns rows, and each row is one record with its id. Each row passes the owning app's own read for every participant, and a row that fails comes out. An outsider passes no read. Every other tool returns an error that names the channel rule, and no data.
-   - **The first list:** `crm_get_record`, `crm_list_records`, `crm_deal_contacts` and the Projects `list_tasks`. The audit of this slice may add a tool only when its output is one record for each row.
+**The read rule.** `channel_read_scope` takes the channel and the reader, and it gives the records that a channel run may read. A record passes only when all four are true:
+
+- The reader can open the record with the reader's own read. The reader is the asker of a tag run, or the `run_as` member of a workflow post (D-CHT-2).
+- The bound `group:<slug>` can read the record (§19.1b, "The read of the bound group").
+- The policy of the channel names the project, the app, the record kind and each field (FO-43b).
+- The channel is not paused. `channel_audience` pauses it for an archived channel or for one outsider (CH-TEAM-1a).
+
+A channel with no policy row reads nothing. No interim rule exists (D-CHT-1).
+
+1. **On read: a named list of tools.** A run for a team channel may call only the tools in one named list in code, `CHANNEL_RUN_TOOLS`. Each listed tool returns rows, and each row is one record with its id. Each row passes `channel_read_scope`, and a row that fails comes out. Every other tool returns an error that names the channel rule, and no data. The run withholds and refuses the other tools through the one seam of `packages/acb_skills/acb_skills/tool_guard.py` (`WithholdTools` and `RefuseTools`).
+   - **The first list:** `crm_get_record`, `crm_list_records`, `crm_deal_contacts`, the Projects `list_tasks`, and `read_earlier_group_messages` (D250, FO-74). The audit of a slice may add a tool only when its output is one record for each row.
+   - **Counts (D-CHT-4).** A listed tool that prints a total removes it, or counts again over the rows that pass. This binds `crm_list_records` ("{total} match") and `list_tasks` ("{total} total").
    - **Never on the list:** a tool that gives an aggregate or a count, such as `crm_aggregate`, `crm_report` or `crm_stage_dwell`. A tool that gives a snippet or a retrieval passage, such as `crm_search_notes` or `search_company`. A tool that reads the text of a file. A context block, such as `crm_facts_block_for_run`. Mira could repeat their content in her own words, and no filter for each record can stop that.
-   - So the model never sees content that one participant cannot open.
-2. **On send.** Before a send, the check reads each record that the message names. That is an entity pill, a citation, a link or a file. A record that fails comes out of the message. The asker gets the rest in a private reply.
+   - So the model never sees a record outside the policy and the read of the bound group.
+2. **On send (D-CHT-3).** Before a send, the check reads each typed reference of the message again through `channel_read_scope`. A typed reference is a record id that a channel tool returned in this run. A Metorite record URL in the text is one too. A reference that fails comes out of the message. The check also compares `participants_version` with its value at the start of the run. When the list changed, the check reads the audience again, and a new outsider pauses the post.
+3. **The private part (FO-43c, rule 3b, D-CHT-5).** When the send check removes a part, the asker gets it in the 1:1 chat as a bare link. It goes only when the asker can open the record alone. Else the bot says that it cannot share it. The channel run never reads that part.
 
-**The run.** A run for a team channel acts as the asker. It never gets these things of the asker:
+**The run.** A run for a team channel acts as the asker (D-CHT-2). It never gets these things of the asker:
 
 - Personal memory and profile facts.
 - Private mail.
 - The history of the asker's 1:1 thread with the bot.
 
+**The adapters.** One registry in `gateway/team_channels/` holds each channel adapter. Each send goes through the send check, and an adapter has no other path out. CH-TEAM-1b builds the registry with no real adapter. CH-TEAM-2 adds the email adapter, CH-TEAM-4 the WhatsApp adapter, and CH-TEAM-6 the Slack adapter.
+
+**Done when.** FO-43a rewrote this list against the policy of D241.6. The column "Slice" names the slice that proves each item.
+
+| # | Done when | Slice |
+|---|---|---|
+| 1 | A channel binds `group:sales`, and its policy leaves out the deal Atlas. Asha's run names Atlas, and the message goes out without it. The channel run never read Atlas. | CH-TEAM-1b. |
+| 1h | Asha can open Atlas alone, so she gets a link to Atlas in her 1:1 chat, with no title and no field. When she cannot open it, the bot says that it cannot share it. No 1:1 turn starts. | FO-43c (rule 3b). |
+| 2 | A channel with an outsider shares no record at all. `channel_audience` pauses it, and `channel_read_scope` then gives no record. | CH-TEAM-1a proved the pause (`test_a2_one_unlinked_phone_pauses_the_channel`). CH-TEAM-1b proves the empty read. |
+| 3 | A thread from a private mailbox never reaches a channel. | CH-TEAM-1b. |
+| 4 | A tool result in a channel run holds no record that `channel_read_scope` refuses. That covers a record outside the policy, a record that the bound group cannot read, and a record that the reader cannot open. | CH-TEAM-1b, R8. |
+| 5 | A channel of another org never resolves (R5, R8). | CH-TEAM-1a proved it (`test_a1_a_channel_of_another_org_never_resolves`). |
+| 6 | A structural test plants a fake adapter in the registry. The test fails when the fake sends without the send check. | CH-TEAM-1b. |
+| 7 | In a channel run, `crm_aggregate` returns no data, and `crm_search_notes` returns no snippet. Each one returns the channel error. | CH-TEAM-1b. |
+| 8 | A test fails when a tool joins `CHANNEL_RUN_TOOLS` without a test of its filter for each row. | CH-TEAM-1b. |
+| 9 | A participant joins while a run works. The send check sees the new `participants_version`. A new participant who maps to no member pauses the post. | CH-TEAM-1a proved the version raise (`test_a4_each_add_and_remove_raises_the_version`). CH-TEAM-1b proves the send check. |
+| 10 | A channel run holds no line of the asker's 1:1 thread with the bot. | CH-TEAM-1b. |
+| 11 | In a channel run, `crm_list_records` and `list_tasks` print no total of rows that the filter removed (D-CHT-4). | CH-TEAM-1b. |
+| 12 | A channel with no policy row reads no record (D-CHT-1). | CH-TEAM-1b. |
+| 13 | A channel read never calls `resolve_session_access`. A structural test fails when `gateway/team_channels/` names it (D-CHT-2). | CH-TEAM-1b. |
+| 14 | A member of the bound group who holds `data:org:read` does not widen the read of the group. | FO-43b (the save), CH-TEAM-1b (the read). |
+
+The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The write guard, the restricted field and the tag rule (rules 3a, 4 and 7) move to FO-43c.
+
+**Fence.** `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a, on branch `ch-team-1`) and `tests/unit/test_team_channel_read_scope_r8.py` (planned, CH-TEAM-1b). The R8 file holds two members, an outsider, a second group and a second org. The structural tests of items 6, 8 and 13 are in the CH-TEAM-1b file.
+
+#### CH-TEAM-1b. The read rule, the tool list and the send check (task 5124)
+
+**Gate.** AGENT-SAFE. **HIGH tier**: privacy and identity. **Do not dispatch before FO-43b merges** (D-CHT-1). No migration.
+
+**Build.** In `apps/services/gateway/gateway/team_channels/`, beside the CH-TEAM-1a modules:
+
+- `channel_read_scope`, the one read rule of this section. It reads the policy row of FO-43b and the read of the bound group (§19.1b). It never calls `resolve_session_access` (D-CHT-2).
+- `CHANNEL_RUN_TOOLS` and the filter for each row of each listed tool, with the count rule of D-CHT-4.
+- The send check of typed references (D-CHT-3), with the `participants_version` compare.
+- The adapter registry, with no real adapter.
+
+**Non-goals.** No route, no UI, no live send, no real adapter and no flag flip (D-CHT-6). The 1:1 link of item 1h is FO-43c.
+
+**Done when.** Items 1, 2 (the empty read), 3, 4, 6 to 8, 9 (the send check) and 10 to 14 of the CH-TEAM-1 list.
+
+**Fence.** `tests/unit/test_team_channel_read_scope_r8.py` (planned), R8. `tests/unit/test_team_channel_audience.py` stays green.
+
+**Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py -q` and the `ruff` line.
+
+#### FO-43b. The policy store and its admin API (task 5512)
+
+**Gate.** AGENT-SAFE. **HIGH tier**: a migration, privacy and an admin write. R1, R5 and R6 bind. The migration takes the next free number at build time (R1).
+
+**The table.** `team_channel_policies`, one row for each channel, keyed `(organization_id, channel_id)`. `channel_id` names a row of `team_channels` (migration 645 on branch `ch-team-1`). It is tenant-scoped, with FORCE ROW LEVEL SECURITY at the `get_db()` seam, and it passes `tests/unit/test_tenant_coverage.py` (R5).
+
+- `group_subject`: the bound group. `normalize_grant_subject` (`packages/acb_auth/acb_auth/permissions.py`) checks it, and only the `group:<slug>` form passes. The API refuses `org` and an email.
+- `scope`: jsonb. It holds the projects, the apps, the record kinds and a list of allowed fields.
+- `actions`: the actions that the members of the channel may ask for.
+
+**The admin API.** An admin reads and saves the policy of one channel of the admin's own org. The org comes from the session, never from the request (R5). The save permission is `admin:access:manage`, a working default that the audit may change.
+
+- **Limit (a).** The API refuses a save that names a project, an app or a record kind outside the read of the bound group (§19.1b).
+- **The delete guard.** `assert_group_rule_gate` (`apps/services/gateway/gateway/routes/admin/_common.py`) refuses the delete of a group that an `active` channel binds, with a 409. Today it checks only the rules of who can use an integration, so FO-43b adds the channel case to it. FO-43b adds no second gate.
+
+**Non-goals.** No UI, no run-time read, no live send and no flag flip (D-CHT-6).
+
 **Done when.**
 
-1. A channel holds Asha and Ben, and Ben cannot open the deal Atlas. Asha's run names Atlas, and the message goes out without it. Asha gets Atlas in a private reply.
-2. A channel with an outsider shares no record at all.
-3. A thread from a private mailbox never reaches a channel.
-4. A tool result in a channel run holds no record that one participant cannot open.
-5. A channel of another org never resolves (R5, R8).
-6. A structural test fails when a team channel adapter sends without the check.
-7. In a channel run, `crm_aggregate` returns no data, and `crm_search_notes` returns no snippet. Each one returns the channel error.
-8. A test fails when a tool joins the named list without a test of its filter for each row.
-9. A participant joins while a run works. The send check uses the new list, and a record that the new participant cannot open comes out.
-10. A channel run holds no line of the asker's 1:1 thread with the bot.
+1. An admin saves a policy for a channel of the admin's own org. One row holds it, keyed `(organization_id, channel_id)`.
+2. The API refuses a `group_subject` of `org`, of an email or of `group:` with no slug, with a 422.
+3. The API refuses a save that names a project that the bound group cannot read. A save that names a project that the group can read passes.
+4. The API refuses a save that names a CRM record kind while the CRM access setting is `admins`. It passes when the setting is `groups` and lists the slug.
+5. A member of the bound group who holds `data:org:read` does not change the answer of done-when 3.
+6. A caller with no `admin:access:manage` gets a 403.
+7. An admin of a second org reads no policy of the first org and saves none (R8).
+8. The delete of a group that an `active` channel binds gets a 409. After an admin archives the channel, the delete passes.
+9. `tests/unit/test_tenant_coverage.py` passes with the new table.
 
-**Amended by D241.6 (2026-11-30).** Among mapped members, the admin's channel policy replaces the participant test for a post (`front_office_apps.md` §2.7).
+**Fence.** `tests/unit/test_team_channel_policy_r8.py` (planned), R8, with a second org. It is the file that rules 1 to 3 of `front_office_apps.md` §2.7 name.
 
-- Done-when 1: Atlas goes out when the policy allows it. Else Asha's own 1:1 run reads Atlas with her rights, and she gets it in a private reply. The channel run never reads it.
-- Done-when 4: a tool result in a channel run holds no record outside the policy of the channel.
-- Done-when 9: the send check uses the new list. A new participant who maps to no member pauses the post.
-- Done-when 2 stays unchanged.
+**Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_tenant_coverage.py -q` and the `ruff` line.
 
-**Fence.** `tests/unit/test_team_channel_audience.py` (planned), R8, with two members and an outsider. The structural test is in the same file.
+#### FO-43c. The run-time guards (task 5513)
+
+**Gate.** AGENT-SAFE. **HIGH tier**: identity and the write path. No live send.
+
+**Build.** Rules 3a, 3b, 4 and 7 of `front_office_apps.md` §2.7, on the read rule of CH-TEAM-1b and the store of FO-43b.
+
+- **Rule 3a.** A write that a tag asks for runs with the asker's own rights, inside the `actions` of the policy. It parks for the asker through the Action Broker. FO-76 adds the card in the app.
+- **Rule 3b.** The 1:1 link of D-CHT-5.
+- **Rule 4.** A field that C9 marks restricted never posts, whatever the policy says. This rule waits on C9 (FO-8, task 1417).
+- **Rule 7.** Only a participant who maps to an active member may ask. A tag from anyone else gets no answer. While a guest is in the channel, a post holds no record. The bot tells the admin in the app, never in the group.
+
+**Non-goals.** No UI, no live send, no headless 1:1 turn and no flag flip (D-CHT-6).
+
+**Done when.**
+
+1. A tag asks for a write that the policy allows, from a member who has no right to it. The bot refuses the write. With the right, the write parks for the asker and runs as the asker after the confirm.
+2. The bot refuses a write that `actions` does not name, also for an admin.
+3. Item 1h of the CH-TEAM-1 list.
+4. A field that C9 marks restricted never posts, also when the policy names it.
+5. A tag from a participant who maps to no member gets no answer.
+6. With an approved guest in the channel, a post holds no record. The admin gets a notice in the app, and the group gets none.
+
+**Fence.** Four files (planned), as `front_office_apps.md` §2.7 names them: `tests/unit/test_team_channel_write_as_asker_r8.py` (rule 3a), `tests/unit/test_team_channel_private_part_r8.py` (rule 3b), `tests/unit/test_team_channel_restricted_field.py` (rule 4) and `tests/unit/test_team_channel_outsider_pause.py` (rule 7).
+
+**Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py -q` and the `ruff` line.
 
 #### CH-TEAM-2. Post to a team channel (task 2443)
 
@@ -2540,7 +2672,9 @@ Fences: the FO-74 to FO-77 rows of `front_office_apps.md` §2.7 name each test f
 
 ### 19.4 Order
 
-CH-TEAM-1 comes first. Then CH-TEAM-2 with the email adapter, then CH-TEAM-3. Half A of CH-TEAM-4 follows the answer to Q-CHT-2. CH-TEAM-5 follows task 733 and O17. Half B of CH-TEAM-4 follows Q-CHT-1 and the OBA. CH-TEAM-6 comes last.
+CH-TEAM-1 comes first, in three steps (D-CHT-1): CH-TEAM-1a (built on branch `ch-team-1`, task 2442), then FO-43b, then CH-TEAM-1b. FO-43c follows CH-TEAM-1b, and its rule 4 waits on C9 (FO-8).
+
+Then CH-TEAM-2 with the email adapter, then CH-TEAM-3. Half A of CH-TEAM-4 follows the answer to Q-CHT-2. CH-TEAM-5 follows task 733 and O17. Half B of CH-TEAM-4 follows Q-CHT-1 and the OBA. CH-TEAM-6 comes last.
 
 ### 19.5 Questions for the owner
 
