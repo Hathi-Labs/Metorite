@@ -618,7 +618,9 @@ async def _calendar_context(db: Any, org: str) -> _Ctx:
 
 #: The rows that the mirror wrote (``crm_sync/salesforce_mirror.py``). The Zoho
 #: store reads ``ext_source = 'zoho'`` only, so no row counts in two stores.
-_SF_ROWS = "FROM crm_module_records WHERE ext_source = ANY(CAST(:ids AS text[]))"
+#: The source is a literal, so the mirror fence (``test_salesforce_mirror_fence``)
+#: sees a named read of the copy, and its ``SALESFORCE_READS`` entry gives the reason.
+_SF_ROWS = "FROM crm_module_records WHERE ext_source = 'salesforce'"
 #: A Salesforce record id: 15 or 18 letters and digits (``salesforce/soql.RECORD_ID``).
 SF_ID_FORM = "^([A-Za-z0-9]{15}|[A-Za-z0-9]{18})$"
 
