@@ -1178,8 +1178,8 @@ _ESTIMATE_OFF = (
     "Nothing read. The estimate of older mail is not available for this mailbox. "
     "Either the feature is off, or you do not manage this mailbox.")
 _HISTORY_NO_CHECK = (
-    "Nothing changed. Metorite could not check this mailbox, so it changed "
-    "nothing. Try again.")
+    "Nothing changed. The check of this mailbox failed, so nothing changed. "
+    "Try again.")
 
 
 async def _history_gate(box: str) -> bool | None:
@@ -1262,7 +1262,7 @@ async def _history_act(account_id: str, months: Any, since: Any, stop: bool) -> 
         "No older mail was read.",
         "\n".join([
             f"Mailbox: {label}",
-            f"New start of the mail that Metorite keeps: {goes}",
+            f"New start of the mail that {product_name()} keeps: {goes}",
             "The mail counts toward the storage limit of the mailbox. At the "
             "limit, the import stops.",
             "The run starts at once. Stop ends it, and the mail read so far stays.",
@@ -1314,7 +1314,7 @@ async def _history_estimate(account_id: str, since: Any) -> str:
         day = str(since).strip()
         if not _past_day(day):
             return "Give estimate_since as a date in the past, for example 2025-01-01."
-        day = day[:10]
+        day = day.partition("T")[0].partition(" ")[0]
     box, question = await _read_mailbox(account_id, "get_account_overview")
     if question:
         return question
