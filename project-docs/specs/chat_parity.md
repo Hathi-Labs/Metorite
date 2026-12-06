@@ -1061,7 +1061,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | projects | 7 | 7 | F3 | `projects_agent_parity.md` §6.4 owns it |
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
-| email | 13 | 1 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload` |
+| email | 13 | 1 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload`. HIST-3 added three rows of the mail history (1 to 4), and HIST-3b paid them with modes of `update_account` and `get_rules_and_settings` (4 to 1) |
 | crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113. PAR-13b exempted the link code as `member-only` |
