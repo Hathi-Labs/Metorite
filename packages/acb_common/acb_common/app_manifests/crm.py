@@ -115,6 +115,14 @@ _ADMIN_ACT = (
     "has no tool for it, and no door reaches it."
 )
 
+#: CRM-FORMS S13b (task 5349, S13 build notes B1 and B2): the approval of
+#: the thank-you mail is the act of the mailbox owner in the form editor.
+_MAIL_APPROVAL = (
+    "S13 build notes B1 and B2: only the CRM admin who owns the mailbox "
+    "approves the text of the thank-you mail, in the form editor. The chat has "
+    "no tool for it, and no door reaches it."
+)
+
 #: CRM-M10 S10b (task 5352, owner answer a235d46f on task 4943, point 3): the
 #: preview page and the QR image of a form stay in the app. The chat gives
 #: their links, and no chat tool sends them.
@@ -443,6 +451,9 @@ CRM = App(
         # gives its address.
         Route("GET", "/crm/forms/{form_id}/embed", "crm_form_embed", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/{form_id}/qr.svg", "", "X", reason=_FORM_PAGE),
+        # CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
+        Route("POST", "/crm/forms/{form_id}/confirmation-mail/approve", "", "X",
+              reason=_MAIL_APPROVAL),
         # ── source-profile ──
         Route("GET", "/crm/source-profile", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
         # ── questions ──

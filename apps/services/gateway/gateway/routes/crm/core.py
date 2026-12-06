@@ -3911,6 +3911,9 @@ RESET_KEEPS: tuple[str, ...] = (
     "crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
     "crm_business_rules", "crm_change_log", "crm_forms", "crm_form_submissions",
     "crm_consents",
+    # CRM-FORMS S13b (task 5349): the thank-you mail queue names the forms and
+    # the submissions above, so it stays with them.
+    "crm_form_mails",
 )
 
 
