@@ -111,6 +111,17 @@ ZOHO_BOOKS_SCOPE_OF_MODULE: dict[str, str] = {
     # Zoho's items and locations pages name the settings scope (2026-12-05).
     "items": "ZohoBooks.settings.READ",
     "locations": "ZohoBooks.settings.READ",
+    # API-10c-2: the scope that each GET of Zoho's OpenAPI file names
+    # (openapi-all.zip, read on 2026-12-06). The sales receipts, the recurring
+    # invoices and the retainer invoices take the invoices scope. The contact
+    # persons are under /contacts, so they take the contacts scope.
+    "estimates": "ZohoBooks.estimates.READ",  # estimates.yml
+    "salesorders": "ZohoBooks.salesorders.READ",  # sales-order.yml
+    "salesreceipts": "ZohoBooks.invoices.READ",  # sales-receipt.yml
+    "recurringinvoices": "ZohoBooks.invoices.READ",  # recurring-invoices.yml
+    "creditnotes": "ZohoBooks.creditnotes.READ",  # credit-notes.yml
+    "customerpayments": "ZohoBooks.customerpayments.READ",  # customer-payments.yml
+    "retainerinvoices": "ZohoBooks.invoices.READ",  # retainer-invoices.yml
 }
 
 #: The id of the template whose ops each map to a consented scope (API-10c).

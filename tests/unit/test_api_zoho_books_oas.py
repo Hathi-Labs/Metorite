@@ -1,0 +1,280 @@
+"""API-10c-2 (task 5219): the Zoho Books sales ops match Zoho's OpenAPI files.
+
+Spec: ``project-docs/specs/api_connections.md`` §2.10. The fixture
+``tests/unit/fixtures/zoho_books_oas_sales.json`` is a trimmed copy of Zoho's
+own OpenAPI files (``openapi-all.zip`` of the Books v3 API, read on
+2026-12-06). It holds, for each op, the OAS file, the path, the scope of the
+GET, the documented query keys (each parameter and each variant that its
+description names), the list key of the answer and the fields of one list
+item. A script made it. This test reads no file outside the repository.
+
+The rules:
+
+* Each sales op of the template has a fixture row, with the same path, a
+  scope that the row names, and query keys that the row documents.
+* Each money list op marks the list key, the amount field and the currency
+  field of its row. A list op whose row has no currency field has no total.
+* A filter takes a good value, refuses a bad value, and refuses
+  ``organization_id``.
+* The total adds one currency and refuses two, on answers in the shape of
+  the OAS example answers.
+
+Mutation table. Each row was made by hand on 2026-12-06, and the named test
+failed.
+
+| # | Mutation | Test that fails |
+|---|---|---|
+| Z1 | ``list_estimates`` reads ``/books/v3/estimate`` | ``test_each_sales_op_has_the_path_and_the_scope_of_its_oas_row`` |
+| Z2 | ``list_credit_notes`` takes ``tax_ids``, a key no OAS row names | ``test_each_query_key_is_documented_in_the_oas_row`` |
+| Z3 | ``ZOHO_BOOKS_SCOPE_OF_MODULE`` maps ``salesreceipts`` to the settings scope | ``test_each_sales_op_has_the_path_and_the_scope_of_its_oas_row`` |
+| Z4 | ``list_customer_payments`` marks ``amount`` with ``currency_code`` | ``test_a_list_op_with_no_currency_field_has_no_total`` |
+| Z5 | ``list_sales_orders`` drops its total | ``test_each_money_list_op_marks_the_fields_of_its_oas_row`` |
+| Z6 | ``_SEARCH_WORD`` takes one letter (``{1,64}``) | ``test_a_filter_refuses_a_value_that_leaves_one_word`` |
+
+A ``_SEARCH_WORD`` that takes a space or a dot fails earlier: the validator
+refuses the template at import (``query_open_shape``).
+"""
+
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+import pytest
+
+pytest.importorskip("gateway.connections.api.zoho_books", reason="gateway not installed")
+
+from acb_common.app_manifests.base import BadCall
+from gateway import outbound_guard
+from gateway.connections.api import connect
+from gateway.connections.api.template import build, query_shape_is_closed
+from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+FIXTURE = Path(__file__).parent / "fixtures" / "zoho_books_oas_sales.json"
+OAS = json.loads(FIXTURE.read_text(encoding="utf-8"))["ops"]
+ROOT = "/books/v3"
+OPS = {op.name: op for op in ZOHO_BOOKS.operations}
+
+#: The ops that the OAS fixture covers: each op of the template but the
+#: inventory reads of API-10c-a, whose source is Zoho's items page.
+SALES_OPS = sorted(set(OPS) - {"list_items", "get_item", "list_locations"})
+
+#: The keys that the template takes and no OAS row names, with the reason.
+#: API-1 shipped ``sort_order`` on the invoice list, and the ``page_context``
+#: of each Zoho answer names it.
+UNDOCUMENTED = {("list_invoices", "sort_order")}
+
+
+def _ok(body: bytes) -> outbound_guard.Answer:
+    return outbound_guard.Answer(status_code=200, body=body)
+
+
+def test_the_fixture_covers_each_sales_op_and_nothing_else() -> None:
+    rows = {name for name in OAS if not name.startswith("debit_notes_")}
+    assert sorted(rows) == SALES_OPS
+
+
+def test_each_sales_op_has_the_path_and_the_scope_of_its_oas_row() -> None:
+    for name in SALES_OPS:
+        op, row = OPS[name], OAS[name]
+        assert op.path == ROOT + row["path"], name
+        assert op.method == "GET" and op.cls == "A", name
+        assert connect.op_scope(ZOHO_BOOKS, op) in row["scope"], name
+        assert connect.op_scope(ZOHO_BOOKS, op) in connect.ZOHO_BOOKS_SCOPES, name
+
+
+def test_each_query_key_is_documented_in_the_oas_row() -> None:
+    for name in SALES_OPS:
+        documented = set(OAS[name]["query_keys"])
+        for key, shape in OPS[name].query:
+            assert key in documented or (name, key) in UNDOCUMENTED, (name, key)
+            assert query_shape_is_closed(shape), (name, key)
+    for name, key in UNDOCUMENTED:
+        assert key in dict(OPS[name].query), (name, key)
+
+
+def test_each_money_list_op_marks_the_fields_of_its_oas_row() -> None:
+    marked = {name for name in SALES_OPS if OPS[name].total is not None}
+    assert marked == {"list_invoices", "list_estimates", "list_sales_orders",
+                      "list_sales_receipts", "list_credit_notes", "list_retainer_invoices"}
+    for name in marked:
+        total, row = OPS[name].total, OAS[name]
+        assert total.items == row["list_key"], name
+        assert total.field == "total" and total.field in row["item_fields"], name
+        assert total.currency == "currency_code" and total.currency in row["item_fields"], name
+
+
+def test_a_list_op_with_no_currency_field_has_no_total() -> None:
+    """The recurring invoices have no amount, and the payments no currency."""
+    recurring = set(OAS["list_recurring_invoices"]["item_fields"])
+    assert not recurring & {"total", "amount", "sub_total", "balance"}
+    payments = set(OAS["list_customer_payments"]["item_fields"])
+    assert "amount" in payments and not {f for f in payments if "currency" in f}
+    for name in ("list_recurring_invoices", "list_customer_payments"):
+        assert OPS[name].total is None, name
+
+
+def test_the_debit_notes_share_the_invoice_paths_and_have_no_list_op() -> None:
+    """customer-debit-notes.yml: the list needs filter_by=Type.DebitNote, and
+    no closed shape can pin a dot. ``get_invoice`` reads one debit note."""
+    lst, one = OAS["debit_notes_list"], OAS["debit_notes_get"]
+    assert lst["path"] == OAS["list_invoices"]["path"] and lst["scope"] == OAS["list_invoices"]["scope"]
+    assert one["path"].replace("{debit_note_id}", "{invoice_id}") == OAS["get_invoice"]["path"]
+    assert one["scope"] == OAS["get_invoice"]["scope"]
+    assert "currency_code" not in lst["item_fields"]
+    for op in ZOHO_BOOKS.operations:
+        for key, _ in op.query:
+            with pytest.raises(BadCall):
+                build(ZOHO_BOOKS, op.name, {key: "Type.DebitNote", **_path_args(op)})
+
+
+def test_no_op_reads_the_delivery_challans() -> None:
+    """Zoho's OAuth page does not list the delivery challan scope (task 5392)."""
+    assert not any("deliverychallans" in op.path for op in ZOHO_BOOKS.operations)
+    assert not any("deliverychallans" in s for s in connect.ZOHO_BOOKS_SCOPES)
+
+
+def test_the_ops_have_distinct_paths() -> None:
+    paths = [op.path for op in ZOHO_BOOKS.operations]
+    assert len(paths) == len(set(paths))
+
+
+# ── The filters ─────────────────────────────────────────────────────────────
+
+
+def _path_args(op) -> dict[str, str]:
+    return {key: "460000000012345" for key, _ in op.path_shapes}
+
+
+@pytest.mark.parametrize(("op", "args"), [
+    ("list_invoices", {"customer_name": "Acme", "due_date_before": "2026-12-31",
+                       "invoice_number_startswith": "INV-00", "search_text": "Acme"}),
+    ("list_contacts", {"contact_type": "customer", "company_name_contains": "Acme",
+                       "sort_column": "outstanding_receivable_amount"}),
+    ("list_estimates", {"status": "accepted", "expiry_date_after": "2026-01-01",
+                        "estimate_number_contains": "EST-0001"}),
+    ("list_sales_orders", {"customer_name_contains": "O-Brien", "shipment_date_end": "2026-02-28"}),
+    ("list_sales_receipts", {"filter_by": "ThisMonth", "receipt_number_contains": "SR-1"}),
+    ("list_recurring_invoices", {"status": "active", "start_date": "2026-01-01"}),
+    ("list_credit_notes", {"status": "open", "creditnote_number": "CN-00001"}),
+    ("list_customer_payments", {"customer_name_startswith": "Acme", "date": "2026-03-01"}),
+    ("list_retainer_invoices", {"sort_column": "date", "sort_order": "D"}),
+])
+def test_a_documented_filter_passes(op: str, args: dict[str, str]) -> None:
+    call = build(ZOHO_BOOKS, op, {**args, "page": 1})
+    assert call.path == OPS[op].path
+    assert dict(call.query) == {**args, "page": "1"}
+
+
+@pytest.mark.parametrize("value", [
+    "Acme Corp", "A&B", "a=b", "x.y", "Status.Active", "O'Brien", "", "x", "a#b", "%26", "a\nb",
+])
+def test_a_filter_refuses_a_value_that_leaves_one_word(value: str) -> None:
+    for op, key in (("list_invoices", "customer_name"), ("list_contacts", "contact_name_contains"),
+                    ("list_estimates", "search_text"), ("list_sales_orders", "salesorder_number")):
+        with pytest.raises(BadCall) as caught:
+            build(ZOHO_BOOKS, op, {key: value})
+        assert caught.value.why == "shape", (op, key, value)
+
+
+def test_a_date_and_a_period_keep_their_shapes() -> None:
+    for value in ("2026-1-1", "2026/01/01", "26-01-01", "2026-01-01T00"):
+        with pytest.raises(BadCall):
+            build(ZOHO_BOOKS, "list_estimates", {"date_start": value})
+    for value in ("Status.All", "This Month", "Thi"):
+        with pytest.raises(BadCall):
+            build(ZOHO_BOOKS, "list_sales_receipts", {"filter_by": value})
+
+
+def test_filter_by_is_unknown_where_each_value_holds_a_dot() -> None:
+    for op in ("list_invoices", "list_contacts", "list_estimates", "list_sales_orders",
+               "list_recurring_invoices", "list_credit_notes", "list_customer_payments",
+               "list_retainer_invoices"):
+        with pytest.raises(BadCall) as caught:
+            build(ZOHO_BOOKS, op, {"filter_by": "Active"})
+        assert (caught.value.name, caught.value.why) == ("filter_by", "unknown"), op
+
+
+def test_organization_id_is_refused_on_each_op() -> None:
+    for op in ZOHO_BOOKS.operations:
+        with pytest.raises(BadCall) as caught:
+            build(ZOHO_BOOKS, op.name, {**_path_args(op), "organization_id": "60001"})
+        assert caught.value.why == "context", op.name
+
+
+def test_each_page_size_refuses_zero_and_one_above() -> None:
+    for op in ZOHO_BOOKS.operations:
+        if op.paging is None:
+            continue
+        build(ZOHO_BOOKS, op.name, {**_path_args(op), "per_page": op.paging.size})
+        for value in (0, op.paging.size + 1):
+            with pytest.raises(BadCall) as caught:
+                build(ZOHO_BOOKS, op.name, {**_path_args(op), "per_page": value})
+            assert caught.value.why in ("shape", "size"), (op.name, value)
+
+
+def test_a_path_op_needs_its_ids() -> None:
+    call = build(ZOHO_BOOKS, "get_contact_person",
+                 {"contact_id": "460000000012345", "contact_person_id": "460000000067890"})
+    assert call.path == "/books/v3/contacts/460000000012345/contactpersons/460000000067890"
+    for bad in ("1/2", "..", "12a", ""):
+        with pytest.raises(BadCall):
+            build(ZOHO_BOOKS, "list_contact_persons", {"contact_id": bad})
+
+
+# ── The totals, on answers in the shape of the OAS example answers ─────────
+
+
+def _page(name: str, count: int, currency: str = "INR", amount: str = "125.50") -> bytes:
+    """One answer page of *name* in the shape of the OAS example answer."""
+    row = OAS[name]
+    items = [{"total": amount, "currency_code": currency, "customer_name": "Acme",
+              "date": "2026-11-01", "status": "open"} for _ in range(count)]
+    for item in items:
+        assert set(item) <= set(row["item_fields"]), name
+    return json.dumps({"code": 0, "message": "success", row["list_key"]: items}).encode()
+
+
+@pytest.mark.parametrize("name", ["list_estimates", "list_sales_orders", "list_sales_receipts",
+                                  "list_credit_notes", "list_retainer_invoices"])
+async def test_the_total_of_a_sales_list_adds_one_currency(monkeypatch, name: str) -> None:
+    from tests.unit import _api_call_fakes as f
+
+    size = OPS[name].paging.size
+    pages = [_ok(_page(name, size)), _ok(_page(name, 2))]
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=pages))
+    r = await f.call(f.user(), "POST", "/connections/api/zoho_books/read",
+                     body=f.read(name, total=True, sort_column="date"))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["total"] == format((size + 2) * Decimal("125.50"), "f")
+    assert out["currency"] == "INR" and out["records"] == size + 2 and out["incomplete"] is False
+    queries = [dict(parse_qsl(urlsplit(s.url).query)) for s in wire.sent]
+    assert [q["page"] for q in queries] == ["1", "2"]
+    assert all(q["per_page"] == str(size) and q["sort_column"] == "date" for q in queries)
+    assert all(urlsplit(s.url).path == OPS[name].path for s in wire.sent)
+
+
+@pytest.mark.parametrize("name", ["list_estimates", "list_sales_receipts", "list_credit_notes"])
+async def test_the_total_of_a_sales_list_refuses_two_currencies(monkeypatch, name: str) -> None:
+    from tests.unit import _api_call_fakes as f
+
+    size = OPS[name].paging.size
+    pages = [_ok(_page(name, size, currency="INR")), _ok(_page(name, 1, currency="USD"))]
+    f.hermetic(monkeypatch, wire=f.Wire(answer=pages))
+    r = await f.call(f.user(), "POST", "/connections/api/zoho_books/read",
+                     body=f.read(name, total=True))
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"code": "mixed_currency", "currencies": ["INR", "USD"]}
+
+
+async def test_a_total_on_the_payments_is_refused(monkeypatch) -> None:
+    from tests.unit import _api_call_fakes as f
+
+    _, wire, _ = f.hermetic(monkeypatch)
+    r = await f.call(f.user(), "POST", "/connections/api/zoho_books/read",
+                     body=f.read("list_customer_payments", total=True))
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "no_total"
+    assert wire.sent == []
