@@ -114,6 +114,7 @@ The rules, each one stated in the spec:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -166,6 +167,7 @@ from gateway.routes.projects.core import (
     wire,
 )
 from gateway.routes.projects.filters import (
+    ADDRESSED_TYPE,
     AGENT_RUN_ANSWER_WAITS_SQL,
     AGENT_RUN_OPEN_STATUSES,
     AGENT_RUN_STATE_SQL,
@@ -175,6 +177,7 @@ from gateway.routes.projects.filters import (
     BOUND_ORG_SQL,
     OPEN_STRANDS_SQL,
     addressed_answer_sql,
+    addressee_sql,
     agent_questions_allowed,
     agent_run_lease_s,
     agent_run_waiting_cap_min,
@@ -237,8 +240,10 @@ TERMINAL_STATUSES: frozenset[str] = frozenset(
 #: The stable code of the 409 for a task that another run holds (EA-14a).
 TASK_HELD = "task_held"
 
+#: The mirror of the CHECK of ``pm_agent_run_activities.type`` (267, and 640
+#: for ``addressed``). Fence: ``tests/unit/test_question_send_to_me.py``.
 ACTIVITY_TYPES: tuple[str, ...] = (
-    "prompt", "thought", "action", "response", "elicitation", "error",
+    "prompt", "thought", "action", "response", "elicitation", "error", ADDRESSED_TYPE,
 )
 AGENT_TYPES: frozenset[str] = frozenset(
     {"thought", "action", "response", "elicitation", "error"},
@@ -975,6 +980,18 @@ def _clean_name(value: str | None, cap: int) -> str | None:
     return agent_oauth.clean_agent_name(value, cap)
 
 
+def box_place_name(value: str | None) -> str | None:
+    """BOX-ON-3 (task 5302). The name of a box, as the Agents map shows it:
+    ``agent_oauth.box_name_shown`` with the cap :data:`AGENT_PLACE_MAX`.
+    ``None`` when the name holds a box token, its start or a long token run.
+
+    :func:`clean_agent_place` must never show a box name. It cuts with no
+    token check, and its clean puts a token back together when a zero-width
+    or bidi character split it. Fence: ``tests/unit/test_box_name_token.py``.
+    """
+    return agent_oauth.box_name_shown(value, AGENT_PLACE_MAX)
+
+
 def clean_agent_place(value: str | None) -> str | None:
     """SW-104 (``agent_coordination.md`` §3.12.3). The clean of ``host`` and
     ``model``: the rules of :func:`clean_agent_label`, with the cap
@@ -1074,7 +1091,10 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
                             {"cid": str(agent.connection_id)})).fetchone()
     if row is None or row.credential != agent_oauth.BOX_CREDENTIAL:
         return place
-    return AgentPlace(host=clean_agent_place(row.client_name) or place.host,
+    # BOX-ON-3: the token check runs on the uncut name, and a name that
+    # holds a token, its start or a long token run shows no name. The host
+    # that the agent sent stays then.
+    return AgentPlace(host=box_place_name(row.client_name) or place.host,
                       model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
@@ -1378,8 +1398,16 @@ _OPEN_ELICITATION_TEST = (
     + _not_before_reopen_sql("a")
 )
 
+def question_cols(alias: str) -> str:
+    """Task 5284. The columns of a question row over the alias *alias*: the
+    row, and ``addressee``, the person it is for by the one text of
+    :func:`filters.addressee_sql`. :func:`addressee_of` reads that column.
+    Each read of a question that feeds :func:`addressee_of` selects these."""
+    return f"{alias}.*, {addressee_sql(alias)} AS addressee"
+
+
 _OPEN_ELICITATIONS_SQL = (
-    "SELECT DISTINCT ON (a.run_id) a.*"
+    "SELECT DISTINCT ON (a.run_id) " + question_cols("a") +
     "  FROM pm_agent_run_activities a"
     " WHERE a.run_id = ANY(CAST(:ids AS uuid[]))"
     + _OPEN_ELICITATION_TEST
@@ -1532,7 +1560,7 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             "agent_label": getattr(row, "agent_label", None),
             # SW-104: the machine, its kind and the model of the session, as
             # the agent or its box token reported them. Display data only.
-            "agent_host": getattr(row, "agent_host", None),
+            "agent_host": agent_oauth.host_shown(getattr(row, "agent_host", None)),
             "agent_model": getattr(row, "agent_model", None),
             "agent_host_kind": getattr(row, "agent_host_kind", None),
             # Task 3887 (SW-106): ``checked`` when the run's own connection
@@ -1543,7 +1571,7 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             # SW-50: the box that the run runs on, from the server's own record
             # of the connection (`_RUN_BOX_SQL`), or None. A revoked or
             # expired box token reads None. Display data only.
-            "box": clean_agent_place(getattr(row, "box", None)),
+            "box": box_place_name(getattr(row, "box", None)),
             # SW-59a: the role of the session, one of AGENT_RUN_ROLES or
             # None. Display data only: it grants nothing.
             "role": getattr(row, "role", None),
@@ -1798,7 +1826,7 @@ async def _newest_open_question(db: Any, run_id: str) -> Any | None:
     """
     return (await db.execute(
         text(
-            "SELECT a.* FROM pm_agent_run_activities a "
+            f"SELECT {question_cols('a')} FROM pm_agent_run_activities a "
             " WHERE a.run_id = CAST(:rid AS uuid) AND a.type = 'elicitation' "
             "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p "
             "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id) "
@@ -2236,8 +2264,8 @@ async def _stamp_answer(
     if kind != "prompt" or in_reply_to is None or _agent_via(user) is not None:
         return
     question = (await db.execute(
-        text("SELECT * FROM pm_agent_run_activities"
-             " WHERE id = CAST(:qid AS uuid) AND run_id = CAST(:rid AS uuid)"),
+        text(f"SELECT {question_cols('a')} FROM pm_agent_run_activities a"
+             " WHERE a.id = CAST(:qid AS uuid) AND a.run_id = CAST(:rid AS uuid)"),
         {"qid": in_reply_to, "rid": str(run.id)},
     )).fetchone()
     right = await answer_right(db, run, question, user)
@@ -4326,7 +4354,7 @@ def child_run_out(row: Any) -> dict[str, Any]:
         "kind": row.kind,
         "status": row.status,
         "agent_label": row.agent_label,
-        "agent_host": row.agent_host,
+        "agent_host": agent_oauth.host_shown(row.agent_host),
         "agent_model": row.agent_model,
         "agent_host_kind": row.agent_host_kind,
         "created_at": wire(row.created_at),
@@ -5497,13 +5525,14 @@ async def _refuse_an_outside_answer(
     if await answer_right(db, run, question, user) is not None:
         return
     name = getattr(run, "member_name", None) or run.member_email
-    named = (from_jsonb(question.content) or {}).get(ASK_FOR_KEY)
-    if addressee_of(question) is not None and answer_addressee_only(
+    # Task 5284: the one reader, so a person who took the question counts.
+    named = addressee_of(question)
+    if named is not None and answer_addressee_only(
             getattr(user, "organization_id", None)):
         # SW-121 rule 5: the rule table refuses with a code, and the text
         # names the addressee only.
         raise await _addressee_only_refusal(db, question)
-    if isinstance(named, str) and named:
+    if named:
         # AP-16: the refusal names the person that the question is for.
         shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar()
         raise HTTPException(status_code=403, detail=ANSWER_REFUSED_FOR.format(
@@ -5721,7 +5750,8 @@ def asked_you_sql(run_id: str, *, me: str = "me") -> str:
     reads. It binds ``:me``, or the name in *me*. ``ask_for_of`` writes the
     address in lower case, and the test folds it again."""
     return (
-        "EXISTS (SELECT 1 FROM (SELECT fq.content FROM pm_agent_run_activities fq"
+        "EXISTS (SELECT 1 FROM (SELECT fq.id, fq.run_id, fq.content"
+        "   FROM pm_agent_run_activities fq"
         f"  WHERE fq.run_id = {run_id} AND fq.type = 'elicitation'"
         "    AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities fp"
         "                     WHERE fp.run_id = fq.run_id AND fp.in_reply_to = fq.id)"
@@ -5884,6 +5914,9 @@ ADDRESSEE_RIGHTS: frozenset[str] = frozenset(ANSWERER_STAMPS)
 #: SW-121 rule 5. The code and the text of the 403 of the rule table. The
 #: text names the addressee only, and never lists the stand-ins.
 ANSWER_ADDRESSEE_ONLY = "answer_addressee_only"
+#: Task 5284. :func:`addressee_of` tells a row with no ``addressee`` column
+#: from a row whose column is NULL.
+_NO_COLUMN = object()
 ANSWER_ADDRESSEE_ONLY_TEXT = (
     "Only {named} can answer this question, or an admin that {named} chose. "
     "Add a comment on the task."
@@ -5892,10 +5925,17 @@ ANSWER_ADDRESSEE_ONLY_TEXT = (
 
 def addressee_of(question: Any) -> str | None:
     """SW-121. The address that the elicitation row *question* names in
-    ``for`` (AP-16), in lower case, or ``None``. ``ask_for_of`` wrote it."""
+    ``for`` (AP-16), in lower case, or ``None``. ``ask_for_of`` wrote it.
+
+    Task 5284. A row read with :func:`question_cols` carries ``addressee``,
+    the one text of :func:`filters.addressee_sql`: the newest ``addressed``
+    row of a person who took the question wins over ``for``. Each read of a
+    question that reaches this function selects that column."""
     if question is None:
         return None
-    named = (from_jsonb(getattr(question, "content", None)) or {}).get(ASK_FOR_KEY)
+    taken = getattr(question, "addressee", _NO_COLUMN)
+    named = (taken if taken is not _NO_COLUMN
+             else (from_jsonb(getattr(question, "content", None)) or {}).get(ASK_FOR_KEY))
     if not isinstance(named, str) or not named.strip():
         return None
     return named.strip().lower()
@@ -6036,6 +6076,142 @@ async def no_decider_audience(db: Any, run: Any, payload: ActivityIn) -> list[st
     task_id = str(run.task_id)
     return await question_audience(db, run, [
         *await _task_assignees(db, task_id), await _task_creator(db, task_id)])
+
+
+# ── Task 5284: a person takes a question that names nobody ("Send to me") ───
+
+#: Task 5284. The codes of the refusals of a take. Each refusal writes nothing.
+TAKE_NOT_OPEN = "question_not_open"
+TAKE_HAS_DECIDER = "question_has_decider"
+TAKE_REFUSED = "take_refused"
+
+#: Task 5284. The one-line text of each refusal, for a person.
+TAKE_NOT_OPEN_TEXT = "This question is not open now. Read the list again."
+TAKE_TYPED_TEXT = "Only the member of the run decides this request."
+TAKE_HAS_DECIDER_TEXT = "This question is already for {named}."
+TAKE_REFUSED_TEXT = (
+    "You cannot take this question. Only a person of the circle of the task,"
+    " or an owner, admin or manager, can take it."
+)
+TAKE_AGENT_TEXT = "Only a person takes a question."
+
+#: Task 5284. The line of the timeline. The display name of the person who
+#: took the question goes in ``{name}``.
+TAKEN_BODY = "{name} took this question"
+
+
+def take_key(question_id: str, me: str) -> str:
+    """Task 5284. The idempotency key of the take of *question_id* by the
+    session member *me*. The server makes it, so a repeat by the same person
+    finds the first row and writes no second one. A hash of the address keeps
+    the key under the 128 characters of the CHECK of 267."""
+    digest = hashlib.sha256(me.encode("utf-8")).hexdigest()[:24]
+    return f"{ADDRESSED_TYPE}:{question_id}:{digest}"
+
+
+async def _write_take(
+    db: Any, run: Any, user: UserContext, question_id: str, key: str,
+) -> _Written:
+    """Task 5284. The checks and the row of a take, on a LOCKED run, inside
+    the caller's transaction. Each refusal comes before the insert, so it
+    writes no row, no comment and no bell.
+
+    * The run waits (``awaiting``), and *question_id* is its newest open
+      question (:func:`_newest_open_question`). Else 409 :data:`TAKE_NOT_OPEN`.
+    * A typed request is the member's alone: 409 :data:`TAKE_NOT_OPEN`.
+    * The question names nobody, by the one reader :func:`addressee_of`: no
+      ``for`` and no earlier take. Else 409 :data:`TAKE_HAS_DECIDER`.
+    * The session member passes :func:`ask_for_of`, the one circle check of
+      AP-16 (D239). Else 403 :data:`TAKE_REFUSED`.
+
+    The row is of the type ``addressed``. Its ``for`` is the session member,
+    never a request field (R5). It does not move the run: no
+    :func:`transition`, no :func:`_move_run`, and no change to
+    ``last_activity_at``. Its timeline comment sends no bell
+    (``quiet``): the person took the question, so the person needs no bell.
+    """
+    run_id = str(run.id)
+    me = _member(user)
+    question = (await _newest_open_question(db, run_id)
+                if run.status == "awaiting" else None)
+    if question is None or str(question.id) != question_id:
+        raise _refusal(409, TAKE_NOT_OPEN, TAKE_NOT_OPEN_TEXT)
+    if typed_question(question):
+        raise _refusal(409, TAKE_NOT_OPEN, TAKE_TYPED_TEXT)
+    named = addressee_of(question)
+    if named is not None:
+        shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar()
+        raise _refusal(409, TAKE_HAS_DECIDER, TAKE_HAS_DECIDER_TEXT.format(
+            named="you" if named == me else (shown or "a member")))
+    try:
+        address = await ask_for_of(db, run, me)
+    except HTTPException as exc:
+        if exc.status_code == 422:
+            raise _refusal(403, TAKE_REFUSED, TAKE_REFUSED_TEXT) from exc
+        raise
+    if address is None:
+        raise _refusal(403, TAKE_REFUSED, TAKE_REFUSED_TEXT)
+    body = TAKEN_BODY.format(name=await _member_name(db, address))
+    content: dict[str, Any] = {"body": body, ASK_FOR_KEY: address, "question": question_id}
+    made = (await db.execute(
+        text(
+            "INSERT INTO pm_agent_run_activities "
+            "(run_id, task_id, type, content, ephemeral, actor, actor_via, idempotency_key) "
+            "VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), :type, CAST(:content AS jsonb), "
+            "        false, :actor, NULL, :key) "
+            "ON CONFLICT DO NOTHING RETURNING *"
+        ),
+        {"rid": run_id, "tid": str(run.task_id), "type": ADDRESSED_TYPE,
+         "content": _jsonb(content), "actor": me, "key": key},
+    )).fetchone()
+    if made is None:  # the same key, written between the check and the insert
+        again = await _existing_activity(db, run_id, key)
+        if again is None:
+            raise HTTPException(status_code=409, detail="Send it again.")
+        return _Written(again, False, False)
+    made = await _comment(db, run, made, author=me, via=None, text_=body,
+                          question=False, quiet=True)
+    return _Written(made, True, True)
+
+
+@router.post("/agent-runs/{run_id}/questions/{question_id}/take", status_code=201,
+             dependencies=_ENABLED)
+async def take_agent_question(
+    run_id: str, question_id: str, response: Response,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Task 5284 ("Send to me", AP-16, ``waiting_on_me.md``). The session
+    member takes an open question that names nobody. 201 with the new
+    ``addressed`` row, or 200 with the first row on a repeat by the same
+    person (R5). The question then shows in that person's For me, with the
+    reason ``asked_you``, because each reader of "the person a question is
+    for" reads :func:`filters.addressee_sql`.
+
+    Dark with the Questions list: 404 while ``AGENT_QUESTIONS_ORGS`` does not
+    hold the session's org, and while ``agent_runs_enabled`` is off. The
+    request has no body: the person is the session member, never input.
+    An agent caller gets 403. :func:`_write_take` holds the other refusals.
+    """
+    run_id = _parse_uuid(run_id, "Agent run")
+    question_id = _parse_uuid(question_id, "Question")
+    if not agent_questions_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if _agent_via(user) is not None:
+        raise _refusal(403, TAKE_REFUSED, TAKE_AGENT_TEXT)
+    key = take_key(question_id, _member(user))
+    async with _tenant_session() as db:
+        await _load_visible_run(db, user, run_id)
+        run = await _lock_run(db, run_id)
+        found = await _existing_activity(db, run_id, key)
+        written = (_Written(found, False, False) if found is not None
+                   else await _write_take(db, run, user, question_id, key))
+        out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
+        out_activity = _activity_out(written.activity)
+    # No `pm.task.comment_added`, as Resume: the line says that a person took
+    # the question, and a workflow that fires on a comment must not run on it.
+    if not written.created:
+        response.status_code = 200
+    return {"activity": out_activity, "run": out_run, "created": written.created}
 
 
 # ── The lane of a released task (task 3648) ─────────────────────────────────
@@ -6670,7 +6846,8 @@ async def _refuse_a_taker(
             raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
         return
     question = (await db.execute(
-        text("SELECT * FROM pm_agent_run_activities WHERE id = CAST(:qid AS uuid)"),
+        text(f"SELECT {question_cols('a')} FROM pm_agent_run_activities a"
+             " WHERE a.id = CAST(:qid AS uuid)"),
         {"qid": str(row.question_id)},
     )).fetchone()
     if row.taker != _member(user):
