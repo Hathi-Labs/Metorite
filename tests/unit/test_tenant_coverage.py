@@ -513,6 +513,22 @@ def test_the_dispatch_record_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_agent_dispatches FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_answer_stand_in_record_is_tenant_scoped() -> None:
+    """WS-MCP SW-121a (task 5037, ``agent_coordination.md`` §5.13.8, "The
+    stand-in record"). ``pm_answer_stand_ins`` says which admin may answer an
+    agent question for a member of one organization. It must never be exempt,
+    and the committed policy phase must carry it (R5). Mutation: remove the
+    table from ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "pm_answer_stand_ins" in gen.discover_tables()
+    assert "pm_answer_stand_ins" not in gen.EXEMPT
+    assert "pm_answer_stand_ins" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_answer_stand_ins FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
     """H-444 gap 1 (``project_management_app.md`` §6.4, migration 575).
     ``pm_agent_dispatch_runs`` holds the agent runs of the members of one

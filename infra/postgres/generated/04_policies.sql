@@ -1982,6 +1982,13 @@ CREATE POLICY pm_agent_dispatch_runs_tenant_isolation ON pm_agent_dispatch_runs
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE pm_answer_stand_ins ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_answer_stand_ins FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_answer_stand_ins_tenant_isolation ON pm_answer_stand_ins;
+CREATE POLICY pm_answer_stand_ins_tenant_isolation ON pm_answer_stand_ins
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE studio_draft_revisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_draft_revisions FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_draft_revisions_tenant_isolation ON studio_draft_revisions;

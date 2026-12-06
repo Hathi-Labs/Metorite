@@ -27,6 +27,17 @@ lists every org, and the default is empty. It acts only where
 `gateway.routes.projects.filters.answer_addressee_only`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ANSWER_STAND_INS_ORGS` lets a stand-in, an admin that the addressee
+chose, answer an addressed agent question for the addressee
+(`agent_coordination.md` §5.13.8, SW-121a). `*` lists every org, and the
+default is empty. It acts only where `AGENT_ANSWER_ADDRESSEE_ORGS` also names
+the org. Empty means the routes `/projects/answer-stand-ins` answer 404 and
+no stand-in answers. Its one reader is
+`gateway.routes.projects.filters.answer_stand_ins_on`.
+
+A reload applies a change to `AGENT_ANSWER_STAND_INS_ORGS`. Its flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
 the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
 lists every org, and the default is empty. Empty means the edge does not list

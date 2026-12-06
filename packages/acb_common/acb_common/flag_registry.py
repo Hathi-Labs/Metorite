@@ -59,6 +59,24 @@ class FlagRegistry(BaseSettings):
     # Spec: agent_coordination.md §5.13.8. Fence: tests/unit/test_answer_addressee_r8.py.
     agent_answer_addressee_orgs: str = ""
 
+    # ── Who may answer for the addressee (WS-MCP SW-121a, D249, Q24) ─────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. It acts only where `agent_answer_addressee_orgs` (and so
+    # `agent_questions_orgs`) also names the org. On, the stand-in routes
+    # `/projects/answer-stand-ins` answer, an active stand-in of the addressee
+    # answers an addressed question (`answered_as: stand_in`), a stand-in who
+    # is the run's member gets 403 `answer_own_run`, and a question that the
+    # asker marks `giver_only` refuses a stand-in (403 `answer_giver_only`).
+    # Agents cannot set `giver_only` yet: `ask_on_task` and the edge do not
+    # pass it. Until the edge half lands, the mark binds only a question that
+    # was posted through the gateway route.
+    # Off, the routes answer 404 and no stand-in has a right. The one reader
+    # is `gateway.routes.projects.filters.answer_stand_ins_on`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Spec: agent_coordination.md §5.13.8. Fence: tests/unit/test_answer_stand_ins_r8.py.
+    agent_answer_stand_ins_orgs: str = ""
+
     # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

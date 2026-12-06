@@ -2727,7 +2727,7 @@ Fence: `tests/unit/test_question_send_to_me_r8.py` and `tests/unit/test_question
 
 **Amendment of point 2 by D249 (owner, 2026-12-01, task 4821, answer `3ee46df4`). SW-121 (task 4825) BUILT it, dark, 2026-12-04.** `agent_coordination.md` §5.13.8 holds the whole rule. This part records what SW-121 built.
 
-- **The rule.** With `AGENT_ANSWER_ADDRESSEE_ORGS` on, only the addressee answers a question whose `content.for` names a person. A stand-in of the addressee joins in SW-121a. Each other person gets 403 `answer_addressee_only`: the run's member, the creator, an assignee and an owner, admin or manager. The run stays `awaiting`. The message names the addressee only. A person who cannot open the task still gets 404. The rule sits on the shared write of an activity, so the start of a member on an open run and Resume take it too.
+- **The rule.** With `AGENT_ANSWER_ADDRESSEE_ORGS` on, only the addressee answers a question whose `content.for` names a person. A stand-in of the addressee joins in SW-121a (below). Each other person gets 403 `answer_addressee_only`: the run's member, the creator, an assignee and an owner, admin or manager. The run stays `awaiting`. The message names the addressee only. A person who cannot open the task still gets 404. The rule sits on the shared write of an activity, so the start of a member on an open run and Resume take it too.
 - **The addressee who is the run's member.** When `for` names the run's member, that member answers as the addressee.
 - **A question with no `for`.** Points 1 to 5 stay as they were, in both states of the flag.
 - **The outside decision.** With the flag on, `record_outside_decision` refuses a question for another person than the run's member, with 409 `addressed_question`.
@@ -2738,6 +2738,18 @@ Fence: `tests/unit/test_question_send_to_me_r8.py` and `tests/unit/test_question
 - **The flag.** `AGENT_ANSWER_ADDRESSEE_ORGS`, an `*_ORGS` setting, empty by default. It acts only where `AGENT_QUESTIONS_ORGS` also names the organization. Its one reader is `filters.answer_addressee_only`. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`), and `work_plan.md` §6 holds the row.
 
 Fences: `tests/unit/test_answer_addressee_r8.py` (R8), `tests/unit/test_answerer_one_text.py` and `tests/unit/test_flag_reload.py`.
+
+**The stand-in. SW-121a (task 5037) BUILT it except the create and revoke bell (task 5456), dark, 2026-12-06, not merged.** The owner answered Q24a to Q24h with each recommendation (answer `8e5baab5`).
+
+- **The record.** A member names an admin who may answer for them. The table `pm_answer_stand_ins` (migration 645, FORCE RLS) holds the record. The routes `/projects/answer-stand-ins` are its one writer. The session names the giver, never the body. An agent connection gets 403.
+- **The answer.** A stand-in answers an addressed question when four tests pass. The record is active, and the session holds the role `owner` or `admin`. The stand-in can open the task, and is not the run's member. The stamp is `answered_as: stand_in`, with `on_behalf_of` and `stand_in_id`. The addressee gets one bell for each such answer. No chain: only a record of the addressee counts.
+- **The refusals.** A stand-in who is the run's member gets 403 `answer_own_run`. A question that the asker marks `giver_only` gets 403 `answer_giver_only` for a stand-in. Each other stand-in test that fails gives 403 `answer_addressee_only`. A stand-in who is no longer an active member of the org gets that 403 too.
+- **`giver_only` from an agent.** Agents cannot set `giver_only` yet. `ask_on_task` and the edge do not pass it. Until the edge half lands, the mark binds only a question that was posted through the gateway route.
+- **Not built.** The bell of a create and of a revoke waits for an owner choice (task 5456).
+- **Withdraw.** The addressee may also take back the answer of a stand-in.
+- **The flag.** `AGENT_ANSWER_STAND_INS_ORGS`, empty by default. It acts only where `AGENT_ANSWER_ADDRESSEE_ORGS` also names the organization. Its one reader is `filters.answer_stand_ins_on`. Off, the routes answer 404 and no record gives a right. The flip is OWNER-GATE (`enforcement-flip`).
+
+Fences: `tests/unit/test_answer_stand_ins_r8.py` (R8), `tests/unit/test_tenant_coverage.py` and `tests/unit/test_tenancy_boundary.py`.
 
 `waiting_on_me.md` §8 holds the AP-16 block. With no `for`, points 1 to 5 stay as they were.
 
