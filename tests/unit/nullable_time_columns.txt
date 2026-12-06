@@ -185,5 +185,6 @@ v_ts
 waba_verified_at
 waiting_until
 webhook_expires_at
+window_chosen_at
 zoho_next_attempt_at
 zoho_synced_at
