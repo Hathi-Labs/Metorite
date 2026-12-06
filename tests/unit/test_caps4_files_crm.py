@@ -191,3 +191,31 @@ def test_a_first_row_over_the_bound_is_cut_and_marked() -> None:
     assert "first 1 of the 2 rows" in lines[-1]
     alone = tools.bounded_answer("z" * 20_000, 5000)
     assert len(alone) <= 5000 and alone.startswith("zzz") and tools.LINE_CUT_MARK in alone
+
+
+def test_a_long_head_line_leaves_room_for_rows() -> None:
+    """Fix round 2: a head line over half the room is cut with a whole mark,
+    so rows still fit, and the CUT note starts a line of its own.
+
+    Mutation: drop the half-room cut of the head lines, and the answer shows
+    0 rows."""
+    text = "Deals: 3 match. " + "h" * 30_000 + "\n" + "\n".join(f"- row {i}" for i in range(3))
+    out = tools.bounded_answer(text, 5000)
+    lines = out.splitlines()
+    assert len(out) <= 5000 and lines[0].endswith(tools.LINE_CUT_MARK)
+    assert lines[1:4] == ["- row 0", "- row 1", "- row 2"]
+    assert lines[-1].startswith("CUT:") and "first 3 of the 3 rows" in lines[-1]
+
+
+def test_head_lines_that_fill_the_bound_never_cut_the_mark() -> None:
+    """Fix round 2: short head lines that leave no room for a row give no
+    cut row, so no part of the mark runs into the CUT note. This is the known
+    limit: the note says 0 rows plainly."""
+    head = "\n".join("f" * 99 for _ in range(44))  # 4,400 characters
+    text = head + "\n- " + "r" * 9_000 + "\n- short"
+    out = tools.bounded_answer(text, 5000)
+    lines = out.splitlines()
+    assert len(out) <= 5000 and lines[-1].startswith("CUT: one answer holds")
+    assert "first 0 of the 2 rows" in lines[-1]
+    assert all(not line.startswith("- ") for line in lines[:-1])
+    assert "[cut:" not in out or out.count(tools.LINE_CUT_MARK) == out.count("[cut:")

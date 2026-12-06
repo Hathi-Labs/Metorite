@@ -189,7 +189,8 @@ class Counted:
     #: CAPS-4: the number field of the sum, or None for no sum.
     sum_field: str | None = None
     #: The sum of all matching records, as exact text, or None when no value
-    #: was a number.
+    #: was a number. None for :data:`BY_CURRENCY` too: that sum would add
+    #: more than one currency.
     sum: str | None = None
     #: The values that the sum added.
     summed: int = 0
@@ -697,7 +698,8 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
     return Counted(object=name, as_of=_object_as_of(copy, name), total=total,
                    group_by=group_by or None, groups=tuple(groups),
                    rest=total - sum(n for _v, n in groups) if group_by else 0,
-                   sum_field=summing, sum=whole, summed=summed, group_sums=tuple(sums),
+                   sum_field=summing, sum=None if note == BY_CURRENCY else whole,
+                   summed=summed, group_sums=tuple(sums),
                    sum_note=note)
 
 

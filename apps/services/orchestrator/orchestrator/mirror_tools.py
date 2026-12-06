@@ -115,8 +115,9 @@ MIXED_CURRENCY_TEXT = ("This org holds more than one currency, so a plain sum of
                        "unlike money. Group by CurrencyIsoCode, then give the sum of each "
                        "currency.")
 NO_CURRENCY_NOTE = "No currency field: the amounts are added as numbers."
-BY_CURRENCY_NOTE = ("Each group is one currency. The whole sum adds more than one currency, so "
-                    "give the sum of each group and not the whole sum.")
+BY_CURRENCY_NOTE = ("Each group is one currency, and its value is the currency code. No whole "
+                    "sum is given, because it would add more than one currency. Give the sum "
+                    "of each group with its currency code.")
 EMPTY_TEXT = branded("The Metorite copy of Salesforce holds no records yet. An admin syncs it on "
                      "the Salesforce mirror. Say so, and do not guess its data.")
 FAILED_TEXT = "The read failed. Say so, and do not guess its data."
@@ -487,6 +488,10 @@ def count_answer(counted: Any, cap: int | None = None) -> str:
     from gateway.crm_sync import salesforce_mirror_read as reader
 
     summing = getattr(counted, "sum_field", None)
+    # Fix round 2: a sum grouped by currency gives no whole sum and no
+    # rest_sum, because each would add more than one currency. The answer
+    # check then finds no mixed total to take as sourced.
+    by_currency = getattr(counted, "sum_note", "") == reader.BY_CURRENCY
     sums = list(getattr(counted, "group_sums", ()) or ())
     groups = [_clean({"value": v, "count": n}
                      | ({"sum": sums[i] if i < len(sums) else None} if summing else {}))
@@ -497,8 +502,10 @@ def count_answer(counted: Any, cap: int | None = None) -> str:
         parts = [("source", _dumps("Salesforce")), ("as_of", _dumps(counted.as_of)),
                  ("object", _dumps(_clean(counted.object))), ("count", str(counted.total))]
         if summing:
-            parts += [("sum_field", _dumps(_clean(summing))),
-                      ("sum", _dumps(counted.sum)), ("summed", str(counted.summed))]
+            parts.append(("sum_field", _dumps(_clean(summing))))
+            if not by_currency:
+                parts.append(("sum", _dumps(counted.sum)))
+            parts.append(("summed", str(counted.summed)))
             note = {reader.NO_CURRENCY_FIELD: NO_CURRENCY_NOTE,
                     reader.BY_CURRENCY: BY_CURRENCY_NOTE}.get(
                         getattr(counted, "sum_note", ""))
@@ -510,7 +517,7 @@ def count_answer(counted: Any, cap: int | None = None) -> str:
             parts += [("group_by", _dumps(_clean(counted.group_by))),
                       ("groups", "[" + ", ".join(written[:k] if items is None else items) + "]"),
                       ("rest", str(counted.total - shown))]
-            if summing:
+            if summing and not by_currency:
                 parts.append(("rest_sum", _dumps(_sum_rest(counted.sum, sums[:k]))))
             parts.append(("more", "true" if more else "false"))
         else:

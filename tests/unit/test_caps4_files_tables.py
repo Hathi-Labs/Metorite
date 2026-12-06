@@ -135,6 +135,24 @@ def test_make_document_saves_the_pdf_and_the_excel_file_under_one_stem(monkeypat
     seen.clear()
     out = asyncio.run(documents.make_document(_spec(_table(3, 5))))
     assert seen["suffixes"] == (".pdf",) and "table_file" not in out
+    assert "past the header" not in out["note"]
+    # Fix round 2: rows cut to the header are said in the answer and the file.
+    wide = _table()
+    for i in (0, 7):
+        wide["rows"][i] = [*wide["rows"][i], "extra"]
+    seen.clear()
+    out = asyncio.run(documents.make_document(_spec(wide)))
+    assert out["note"].endswith("2 rows had cells past the header. The PDF and the Excel "
+                                "file hold the header columns only. Say so.")
+    from openpyxl import load_workbook
+
+    sheet = load_workbook(io.BytesIO(seen["data"][".xlsx"])).worksheets[0]
+    last = [c.value for c in sheet[sheet.max_row]]
+    assert last[0] == documents.SHEET_CUT_NOTE.format(n=2) and sheet.max_column == 15
+    small = _table(3, 5)
+    small["rows"][0] = [*small["rows"][0], "extra"]
+    out = asyncio.run(documents.make_document(_spec(small)))
+    assert "1 rows had cells past the header. The PDF holds the header" in out["note"]
 
 
 def test_a_row_wider_than_the_header_is_cut_and_said() -> None:
@@ -147,12 +165,16 @@ def test_a_row_wider_than_the_header_is_cut_and_said() -> None:
              "rows": [[1, 2, 3, 4, 5], [6, 7, 8]]}
     page = documents._table_page(small, "s", table_file=False)
     assert page["rows"] == [[1, 2, 3], [6, 7, 8]]
-    assert page["subtitle"] == "Cells past the header are cut."
+    assert page["subtitle"] == "Extra cells are cut."
     big = _table(4, 30)
     big["rows"][0] = [*big["rows"][0], "extra"]
     page = documents._table_page(big, "s", table_file=True)
     assert all(len(r) == 4 for r in page["rows"])
-    assert page["subtitle"].endswith("Cells past the header are cut.")
+    assert page["subtitle"].endswith("Extra cells are cut.")
+    # The longest note, with the file and both cuts, keeps to 120 characters.
+    widest = _table()
+    widest["rows"][0] = [*widest["rows"][0], "extra"]
+    assert len(documents._table_page(widest, "s", table_file=True)["subtitle"]) <= 120
     pytest.importorskip("gateway.xlsx_export", reason="gateway not installed")
     from openpyxl import load_workbook
 

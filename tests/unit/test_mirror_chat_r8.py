@@ -604,7 +604,8 @@ async def test_caps4_a_sum_of_two_currencies_groups_by_currency(mr, app_engine) 
     sum for each currency. A percent field is never added.
 
     Mutation: let ``check_sum_field`` skip the currency check, and the plain
-    sum adds INR and USD into one number."""
+    sum adds INR and USD into one number. Let ``count_answer`` keep ``sum``
+    for ``BY_CURRENCY`` (and the reader keep it), and the mixed total shows."""
     from orchestrator import mirror_tools
 
     _assert_non_priv(app_engine)
@@ -631,6 +632,10 @@ async def test_caps4_a_sum_of_two_currencies_groups_by_currency(mr, app_engine) 
     inr = sum(150000 + 25000 * i for i in range(4, 12))
     assert sums == {"USD": (4, str(usd)), "INR": (8, str(inr))}
     assert body["sum_note"] == mirror_tools.BY_CURRENCY_NOTE
+    # Fix round 2: no whole sum and no rest_sum, each of which adds INR and USD.
+    assert "sum" not in body and "rest_sum" not in body
+    assert str(usd + inr) not in await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL,
+                                             group_by="CurrencyIsoCode", **args)
     assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
                        object="Opportunity",
                        sum_field="Probability") == mirror_tools.SUM_PERCENT_TEXT

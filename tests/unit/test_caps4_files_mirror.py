@@ -190,6 +190,15 @@ def test_a_count_answer_names_the_currency_note() -> None:
         counted = reader.Counted(object="Opportunity", as_of=None, total=2,
                                  sum_field="Amount", sum="30", summed=2, sum_note=note)
         assert _body(mirror_tools.count_answer(counted))["sum_note"] == text
+    # Fix round 2: grouped by currency, no whole sum and no rest_sum.
+    by = reader.Counted(object="Opportunity", as_of=None, total=12,
+                        group_by=reader.CURRENCY_FIELD, groups=(("INR", 8), ("USD", 3)),
+                        rest=1, sum_field="Amount", sum="999", summed=12,
+                        group_sums=("800", "150"), sum_note=reader.BY_CURRENCY)
+    out = mirror_tools.count_answer(by)
+    body = _body(out)
+    assert "sum" not in body and "rest_sum" not in body and "999" not in out
+    assert [(g["value"], g["sum"]) for g in body["groups"]] == [("INR", "800"), ("USD", "150")]
     bare = reader.Counted(object="Opportunity", as_of=None, total=2, sum_field="Quantity",
                           sum="3", summed=2)
     assert "sum_note" not in _body(mirror_tools.count_answer(bare))

@@ -161,7 +161,7 @@ def _table_page(data: dict[str, Any], where: str, *, table_file: bool) -> dict[s
     over_wide = any(isinstance(r, list) and len(r) > heads for r in rows)
     if over_wide:
         rows = [r[:heads] if isinstance(r, list) else r for r in rows]
-    width_note = "Cells past the header are cut." if over_wide else ""
+    width_note = "Extra cells are cut." if over_wide else ""
     if not _over_page(data):
         if not over_wide:
             return data
@@ -183,6 +183,33 @@ def _with_note(data: dict[str, Any], note: str) -> str:
     alone when both pass 120 characters."""
     given = str(data.get("subtitle") or "").strip()
     return f"{given} · {note}" if given and len(given) + len(note) + 3 <= 120 else note
+
+
+def _over_header(columns: list[Any], rows: list[Any]) -> int:
+    """The count of *rows* with more cells than the header *columns*."""
+    return sum(1 for r in rows if isinstance(r, list) and len(r) > len(columns))
+
+
+def wide_rows(spec: Any) -> int:
+    """Fix round 2: the count of rows, over every table visual of *spec*,
+    that hold cells past the header. The page and the file cut them."""
+    n = 0
+    if not isinstance(spec, dict):
+        return n
+    for key in ("slides", "sections"):
+        for item in spec.get(key) or []:
+            visual = item.get("visual") if isinstance(item, dict) else None
+            if (isinstance(visual, dict)
+                    and str(visual.get("kind") or "").strip().lower() == "table"
+                    and isinstance(visual.get("columns"), list)
+                    and isinstance(visual.get("rows"), list)):
+                n += _over_header(visual["columns"], visual["rows"])
+    return n
+
+
+#: Fix round 2: the last row of a sheet whose rows were cut to the header.
+SHEET_CUT_NOTE = ("Note: {n} rows had cells past the header. This sheet holds the header "
+                  "columns only.")
 
 
 def full_tables(spec: Any) -> list[tuple[str, list[Any], list[Any]]]:
@@ -220,10 +247,14 @@ def table_workbook(tables: list[tuple[str, list[Any], list[Any]]]) -> bytes:
         plans.append(xe.SheetPlan(name=name, source={"type": "rows"},
                                   columns=tuple(xe.Column(field=k, header=h)
                                                 for k, h in zip(keys, heads, strict=True))))
+        sheet_rows = [dict(zip(keys, r if isinstance(r, list) else [r], strict=False))
+                      for r in rows]
+        cut = _over_header(columns, rows)
+        if cut and keys:
+            sheet_rows.append({keys[0]: SHEET_CUT_NOTE.format(n=cut)})
         data.append(xe.Table(
             fields=[xe.Field(k, h) for k, h in zip(keys, heads, strict=True)],
-            rows=[dict(zip(keys, r if isinstance(r, list) else [r], strict=False))
-                  for r in rows]))
+            rows=sheet_rows))
     return xe.build(plans, data).data
 
 
@@ -461,6 +492,11 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
         out["note"] = ("Two cards in the chat show the PDF and an Excel file. A table of the "
                        "PDF shows its first rows only, and the Excel file holds every row. "
                        "Say so in words, and paste no link.")
+    cut = wide_rows(spec)
+    if cut:
+        held = "The PDF and the Excel file hold" if tables else "The PDF holds"
+        out["note"] += (f" {cut} rows had cells past the header. {held} the header columns "
+                        "only. Say so.")
     return out
 
 

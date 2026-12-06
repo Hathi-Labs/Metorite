@@ -761,6 +761,10 @@ CUT_LINES_LINE = (
 _CUT_ROOM = 600
 #: The mark at the end of a line that :func:`bounded_answer` cut inside.
 LINE_CUT_MARK = " [cut: this line is longer than one answer holds]"
+#: The room that the cut of one line leaves for the END lines of open frames.
+_END_ROOM = 200
+#: The least text of a cut line. With less room, no cut line goes in.
+_MIN_CUT = 40
 
 
 def answer_chars() -> int:
@@ -786,7 +790,11 @@ def bounded_answer(text: str, limit: int | None = None) -> str:
     A row is a line that starts with ``- ``. The note names the rows shown
     and the rows of the page. A frame that the head opens gets its END line
     (``untrusted.close_cut_blocks``). The cut drops the page line at the end,
-    because its ``page=N`` would skip the rows that the cut left out."""
+    because its ``page=N`` would skip the rows that the cut left out.
+
+    A known limit: many short lines before the first row that together fill
+    the bound still give "the first 0 of N rows". The cut never drops a
+    line before a row, because a frame can open there."""
     from acb_skills.untrusted import close_cut_blocks
 
     most = answer_chars() if limit is None else int(limit)
@@ -794,6 +802,13 @@ def bounded_answer(text: str, limit: int | None = None) -> str:
         return text
     lines = text.split("\n")
     room = max(0, most - _CUT_ROOM)
+    # Fix round 2: a line before the first row holds at most half the room,
+    # so the rows after it get the other half. Its cut ends in the mark.
+    first_row = next((i for i, line in enumerate(lines) if line.startswith("- ")), len(lines))
+    half = room // 2
+    for i in range(first_row):
+        if len(lines[i]) > half:
+            lines[i] = f"{lines[i]:.{max(0, half - len(LINE_CUT_MARK))}}{LINE_CUT_MARK}"
     kept: list[str] = []
     used = 0
     for line in lines:
@@ -806,11 +821,16 @@ def bounded_answer(text: str, limit: int | None = None) -> str:
             not kept or (rows and not any(line.startswith("- ") for line in kept))):
         # Fix round 1: the first row (or the first line) alone is over the
         # bound. Keep a cut of it with a mark, so the answer is never empty.
-        width = max(0, room - used - len(LINE_CUT_MARK) - 1)
-        # A str cut by its format precision: the cut is one text line, and
-        # the mark says so, so no row of a list is lost unsaid.
-        kept.append(f"{lines[len(kept)]:.{width}}{LINE_CUT_MARK}")
+        # Fix round 2: the cut keeps room for the END lines of open frames,
+        # and it goes in only when some text fits before a whole mark.
+        width = room - used - len(LINE_CUT_MARK) - 1 - _END_ROOM
+        if width >= _MIN_CUT:
+            # A str cut by its format precision: the cut is one text line,
+            # and the mark says so, so no row of a list is lost unsaid.
+            kept.append(f"{lines[len(kept)]:.{width}}{LINE_CUT_MARK}")
     head = close_cut_blocks("\n".join(kept) + "\n", room) if kept else ""
+    if head and not head.endswith("\n"):
+        head += "\n"  # the CUT note always starts a line of its own
     if rows:
         shown = sum(1 for line in head.split("\n") if line.startswith("- "))
         note = CUT_ROWS_LINE.format(limit=most, shown=shown, rows=rows)
