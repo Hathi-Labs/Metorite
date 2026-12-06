@@ -339,8 +339,11 @@ image. `prove_compute.sh` refuses an `image.env` with no valid id.
 **The order of rung 6a′ on production.** Each step needs the owner's yes
 for its gate on the task. The rung needs every gate of `agent_sandbox.md`
 §0c: SBX-G9 to SBX-G11, SBX-G13, WS43-G2 and WS43-G5. It also needs the
-price answer SBX-G6. The advice is free use, with the daily cap. The owner
-waived WS43-G1 for this rung (§4.6).
+price answer SBX-G6. The advice is free use, with the daily cap.
+
+On task 3786 the owner waived WS43-G1 (BH-3) for rung 6a′ only (§4.6). The
+waiver lets the key to the box sit in the gateway unit. So the rung asks no
+separate yes for WS43-G1.
 
 1. Box: `docker_daemon --apply` (WS43-G5), then `build_image --apply`
    (WS43-G2). Then `prove_compute --check` must print five PASS lines.
@@ -348,7 +351,10 @@ waived WS43-G1 for this rung (§4.6).
 3. Gateway: `sandbox_wireguard.sh --keygen`, then `--apply` with the box key
    and the NAT address (SBX-G10).
 4. Box: `wireguard --apply`, then `docker_tls --apply` with
-   `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx` (WS43-G1, SBX-G10).
+   `SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx` (SBX-G10). The guard of
+   `docker_tls.sh` also wants the id `WS43-G1` in `SANDBOX_BOX_GATE_OK`. For
+   rung 6a′ the waiver of task 3786 supplies it. Outside this rung,
+   WS43-G1 still needs the owner's yes.
 5. Copy `ca.pem`, `cert.pem` and `key.pem` from
    `/root/metorite-sandbox-client` to the gateway by hand. The manifest of
    `scripts/secrets.sh` has no entry for them yet. So follow the rules of
