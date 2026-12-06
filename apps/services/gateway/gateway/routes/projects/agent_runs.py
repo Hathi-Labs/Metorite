@@ -4417,6 +4417,8 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
             raise refused
         if start:
             await _check_open_parent(db, user, parent)
+        else:
+            await _person_sees_task(db, user, parent)
         return parent
     if session is not None and (
             getattr(parent, "session_key", None) != session
@@ -4427,6 +4429,18 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
     if start:
         await _check_open_parent(db, user, parent)
     return parent
+
+
+async def _person_sees_task(db: Any, user: UserContext, parent: Any) -> None:
+    """SF-10c (verifier P2-1). A person report on a key that holds a job
+    needs the person to still see the task of *parent*, as
+    :func:`_check_open_parent` asks of a first report. Else the one 404
+    :data:`CHILD_PARENT_REFUSED`, before any read of a job row. So a hidden
+    task shows no row, no stored kind and no 409, whatever the key."""
+    try:
+        await load_visible_task(db, await resolve_visibility(db, user), str(parent.task_id))
+    except HTTPException as exc:
+        raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED) from exc
 
 
 async def _check_open_parent(db: Any, user: UserContext, parent: Any) -> None:

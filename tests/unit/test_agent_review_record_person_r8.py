@@ -25,6 +25,9 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
   report. ``test_a_run_that_ended_takes_no_record``.
 * P7. ``G`` ``_parent_for_child``: drop the member test.
   ``test_a_run_of_another_member_is_the_one_404``.
+* P8. ``G`` ``_parent_for_child``: drop the task check of a person with
+  ``start`` false.
+  ``test_a_person_who_lost_the_task_gets_the_one_404_for_each_key``.
 * P3. ``G`` ``report_job``: drop the kind check of a person.
   ``test_a_person_reports_only_a_review_record``.
 * P4. ``G`` ``report_job``: let a person move an open job.
@@ -91,6 +94,8 @@ def world(promoted):  # noqa: F811
     ns.bob = _agent(BOB, org, ns.conn_bob, R8_VIA)
     ns.bob_person = _person(BOB, org)
     ns.other_person = _person(OTHER, org_b)
+    # A person who sees only the tasks that the person is on (no org read).
+    ns.alice_narrow = _person(ALICE, org, sees_all=False)
     return ns
 
 
@@ -331,6 +336,42 @@ class TestTheRefusals:
                                    **_record(), **field)
         assert answer.status_code == 422, answer.text
         assert _jobs(w) == []
+
+    async def test_a_person_who_lost_the_task_gets_the_one_404_for_each_key(self, w):
+        """P8 (verifier P2-1). The run is the member's own, but the member no
+        longer sees its task. An old key of any kind, the key of an open job
+        and a new key all give the one 404 of an unknown run. The answer
+        holds no row, no stored kind and no 409, and nothing is written."""
+        task = _seed_task(w.p, w.org, BOB, n=next(_numbers), assignee=ALICE)
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            claim = await call(session, "POST", f"/projects/tasks/{task}/claim", None)
+            assert claim.status_code == 200, claim.text
+            parent = str(claim.json()["agent_run_id"])
+            for job, state, kind, extra in (
+                    ("e", "passed", "review", _record()),
+                    ("c", "passed", "ci_local", {}),
+                    ("o", "running", "review", {})):
+                made = await _report(call, session, parent, job, state, kind=kind, **extra)
+                assert made.status_code == 201, made.text
+            seen = await call(w.alice_narrow, "GET", f"/projects/tasks/{task}", None)
+            assert seen.status_code == 200, seen.text
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_task_assignees"
+                               " WHERE task_id = CAST(:t AS uuid)"), {"t": task})
+            hidden = await call(w.alice_narrow, "GET", f"/projects/tasks/{task}", None)
+            before = _jobs(w, parent)
+            unknown = await _report(call, w.alice_narrow, str(uuid.uuid4()), "x", "passed",
+                                    **_record())
+            answers = [await _report(call, w.alice_narrow, parent, job, "failed",
+                                     **_record("changes", 2))
+                       for job in ("e", "c", "o", "new")]
+        assert hidden.status_code == 404, hidden.text
+        assert unknown.status_code == 404 and unknown.json() == {"detail": _REFUSED}
+        for answer in answers:
+            assert answer.status_code == 404, answer.text
+            assert answer.content == unknown.content
+        assert _jobs(w, parent) == before
 
 
 @_DB_GATE
