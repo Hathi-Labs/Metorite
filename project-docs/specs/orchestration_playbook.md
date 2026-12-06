@@ -153,6 +153,8 @@ Its version is the version of the playbook topic `studio-app`, which is also its
 
 Fence: `tests/unit/test_kit_core.py` (new, KIT-1) counts the lines and checks each tool name against the allowlist.
 
+**A question that only its addressee answers (SW-121g).** When a question is about a flag flip, a production act, money or identity, send `giver_only` with the kind on `ask_on_task`, and name the person in `for`. Then a stand-in cannot answer it.
+
 **The conformance matrix.** KIT-6 scores a recorded run of a client against the protocol. The script is `scripts/kit_conformance.py`. Its test is `tests/unit/test_kit_conformance.py`. Each row holds the client, its version, the kit version, the date and the score. A step that passed before and now fails blocks the release, but a live run is advisory (R7).
 
 | Client | Client version | Kit version | Date | Score |

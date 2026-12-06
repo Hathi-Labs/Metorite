@@ -136,7 +136,8 @@ LANE_ASK_RULE = (
     + LANE_ASK_CLASSES + ". Name the class and the number of tasks, give two"
     " to four options, and mark one as recommended. Then apply the answer to"
     " every task of that class in this session, and state the class and the"
-    " answer in your report."
+    " answer in your report. A question about a flag flip, a production act,"
+    " money or identity also takes giver_only."
 )
 
 #: IMG-3 (``projects_ai_chat.md`` §30.4 item 9). The one sentence that sends
