@@ -7443,7 +7443,7 @@ and one thing that cannot be written until a second person exists.
 > `AGENT_ANSWER_ADDRESSEE_ORGS` also names the org. It changes who may answer,
 > so the flip is an owner act. The flip waits for the flip of
 > `AGENT_ANSWER_ADDRESSEE_ORGS`, for SW-121b, for the create and revoke bell
-> (task 5456) and for the edge half of `giver_only`. The owner approves the flip
+> (task 5456) and for the merge of SW-121g (task 5459), which builds the edge half of `giver_only`. The owner approves the flip
 > after a preview (D218 step 4). `specs/agent_coordination.md` §5.13.8 is the
 > authority. No plan-guard rule names this flag, so this text is the only fence.
 >
