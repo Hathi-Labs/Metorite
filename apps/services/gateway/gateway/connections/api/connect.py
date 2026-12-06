@@ -469,7 +469,12 @@ def _ops_digest(operations: Iterable[Operation]) -> str:
     ops = [
         {"name": op.name, "method": op.method, "path": op.path, "cls": op.cls,
          "path_shapes": [list(p) for p in op.path_shapes],
-         "query": [list(q) for q in op.query]}
+         "query": [list(q) for q in op.query],
+         # API-10c-P: a choice puts a value of the template in the request,
+         # so it is part of what the admin approved. An op with no choice
+         # adds no key, so each older hash stays the same.
+         **({"choices": [[k, [list(p) for p in pairs]] for k, pairs in op.choices]}
+            if op.choices else {})}
         for op in sorted(operations, key=lambda o: o.name)
     ]
     digest = hashlib.sha256(

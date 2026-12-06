@@ -2136,8 +2136,9 @@ were read in the code on 2026-12-04.
 **BH-3a, the built shape.**
 
 - The frame is a 4-byte big-endian length, then one UTF-8 JSON object. One
-  connection carries one request and one reply. The request cap is 12 MiB,
-  and the reply cap is 16 MiB.
+  connection carries one request and one reply. The request cap is 12 MiB
+  for each verb but `compute_run`. The cap of `compute_run` is about 171.7
+  MiB, the base64 of 128 MiB plus 1 MiB (task 5399). The reply cap is 16 MiB.
 - The server checks the peer uid with `SO_PEERCRED`. The default is the
   server's own uid. It refuses each other peer, and logs
   `sandbox_broker_server.peer_refused` with the uid.

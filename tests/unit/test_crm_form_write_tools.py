@@ -315,7 +315,20 @@ def test_the_form_keys_of_the_tool_are_the_keys_of_the_route() -> None:
     one. Mutation: add a key to FormIn only -> red."""
     from gateway.routes.crm import forms
 
-    assert set(_M._FORM_KEY_WORDS) == set(forms.FORM_KEYS)
+    assert set(_M._FORM_KEY_WORDS) | set(_M._FORM_KEYS_OUTSIDE_CHAT) == set(forms.FORM_KEYS)
+    assert not set(_M._FORM_KEY_WORDS) & set(_M._FORM_KEYS_OUTSIDE_CHAT)
+
+
+async def test_the_chat_never_writes_the_thank_you_mail(monkeypatch) -> None:
+    """CRM-FORMS S13b, B1 and B2: the mail text is set and approved in the
+    form editor. A change with ``confirmation_mail`` is refused whole: no card,
+    no write. Mutation: add the key to _FORM_KEY_WORDS -> red."""
+    approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    out = await _M.crm_update_form(
+        FORM_ID, {"name": "Demo requests", "confirmation_mail": {"enabled": True}})
+    assert out == _M._FORM_MAIL_OUTSIDE_CHAT
+    assert writes(calls) == []
 
 
 @pytest.mark.parametrize("value", ["false", "true", 0, 1, None])

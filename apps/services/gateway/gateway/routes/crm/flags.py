@@ -168,6 +168,15 @@ gateway reads them.
   ``GET /crm/mode`` leaves out ``forms``. :func:`forms_allowed` is the one
   check, and :func:`require_crm_forms` is the dependency. The flip is the
   owner's act (CRM-M10 "Gate"). Fence: ``tests/unit/test_crm_forms.py``.
+* ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue
+  the thank-you mail (CRM-FORMS S13b, task 5349, ``crm_conversational.md``
+  CRM-M12 and "S13 build notes" B9). The grammar is the one of ``CRM_ORGS``.
+  An empty list allows no organization: no submission queues a mail, and a
+  change of the mail block of a form is 409 ``mail_off``.
+  :func:`forms_mail_allowed` is the one check, and it needs
+  :func:`forms_allowed` too. 🔴 A flip sends mail to a real person, so it is
+  owner-only. The grant ``enforcement-flip`` does not cover it. Fence:
+  ``tests/unit/test_crm_thank_you_queue.py``.
 
 :func:`require_crm_enabled` is the router dependency in ``core.py``. It runs
 BEFORE ``require_feature_router("crm")``, so an organization outside the list
@@ -312,6 +321,27 @@ def forms_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_forms_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_forms_mail_orgs() -> frozenset[str]:
+    """The organization ids whose forms may queue the thank-you mail (S13b).
+    Empty means none."""
+    return _parse_orgs(str(get_settings().crm_forms_mail_orgs or ""))
+
+
+def forms_mail_allowed(organization_id: str | None) -> bool:
+    """True when the forms of this org may queue the thank-you mail (task 5349).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORMS_MAIL_ORGS``, or
+    ``*`` there. The mail block of the form must be on too (B9). It reads the
+    settings on each call, so a reload applies a flip. The opt-out door never
+    calls it (B7).
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_forms_mail_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

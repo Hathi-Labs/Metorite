@@ -122,7 +122,9 @@ async def _spend(org: str, row: store.Connection, budget: int) -> None:
     the connection budget that the members use.
     """
     try:
-        await mcp_tools._spend_org(org, namespace=API_NAMESPACE)
+        # The org window of the API namespace has its own cap (task 5428).
+        await mcp_tools._spend_org(org, namespace=API_NAMESPACE,
+                                   org_cap=api_egress.API_ORG_CALLS_PER_MINUTE)
     except mcp_tools.LiveLimited as exc:
         raise api_egress.Refused(429, "rate_limit", retry_after=exc.retry_after) from None
     except mcp_tools.ListFailed:

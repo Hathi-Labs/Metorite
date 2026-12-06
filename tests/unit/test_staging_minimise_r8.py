@@ -250,6 +250,38 @@ def test_the_legacy_mcp_auth_is_blanked(clone) -> None:
     assert row == ("{}", "{}")
 
 
+def test_the_mcp_server_urls_are_blanked(clone) -> None:
+    """INT-SEC-1 release 2 (task 5356). An MCP server URL can hold a key, such
+    as a Zoho key in the path. So no URL of an MCP row leaves: not
+    ``provider_meta.url``, not the OAuth ``resource`` and not the old
+    ``mcp_servers.url``. A row of another provider keeps its ``url`` key.
+    Mutation: drop either UPDATE in ``minimise.sql``, and the asserts go red."""
+    key = "SENTINELmz5356pathkeyABCDEF0123456"
+    url = f"https://zz.zohomcp.test/mcp/{key}/message"
+    with clone.begin() as c:
+        c.execute(text(
+            "INSERT INTO mcp_servers (name, label, organization_id, url) "
+            "VALUES ('zz5356', 'zz', :o, :u)"), {"o": clone.org_a, "u": url})
+        for provider in ("mcp:zz5356", "other:zz5356"):
+            c.execute(text(
+                "INSERT INTO integration_connections (organization_id, provider, "
+                "owning_app, scope_kind, status, provider_meta) VALUES (:o, :p, "
+                "'integrations', 'org', 'connected', CAST(:m AS jsonb))"),
+                {"o": clone.org_a, "p": provider,
+                 "m": json.dumps({"url": url, "resource": url, "label": "zz"})})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        assert c.execute(text(
+            "SELECT url FROM mcp_servers WHERE name = 'zz5356'")).scalar_one() == ""
+        metas = dict(c.execute(text(
+            "SELECT provider, provider_meta::text FROM integration_connections "
+            "WHERE provider IN ('mcp:zz5356', 'other:zz5356')")).all())
+    assert key not in metas["mcp:zz5356"]
+    assert json.loads(metas["mcp:zz5356"]) == {"label": "zz"}
+    assert key in metas["other:zz5356"], "a row of another provider lost its meta"
+
+
 def test_the_push_subscriptions_are_emptied(clone) -> None:
     """LD-8c. A subscription holds the endpoint of a real device and its two
     keys. No row may leave, in a kept organization too. Mutation: drop the
