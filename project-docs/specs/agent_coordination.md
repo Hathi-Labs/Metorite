@@ -4263,7 +4263,7 @@ Two functions hold the rule. No other code compares `member_email` or `actor` to
 4. **Who may end it.** The giver revokes. The stand-in may also end their own record. Nobody else writes it.
 5. **A cap.** A giver holds at most 5 active records. The sixth gets 409 `stand_in_cap`.
 
-**Scope and expiry (Q24c).** A record covers each question addressed to the giver in the organization. It has no project and no kind in this version. So a stand-in may also answer an owner-gate question: a flag flip, a production act, money or identity. A question holds no field today that marks such a kind. Q24c asks whether some kinds stay with the giver.
+**Scope and expiry (Q24c).** A record covers each question addressed to the giver in the organization. It has no project in this version. By the orchestrator reading of Q24c ("The answers to Q24a to Q24h"), a flag flip, a production act, money or identity stays with the giver. A question holds no field today that marks such a kind, so SW-121a adds the mechanism.
 
 **The end date.** The end date is optional, and no default end date applies. A later slice may add a nullable `project_id` (R6).
 
@@ -4340,7 +4340,7 @@ Two functions hold the rule. No other code compares `member_email` or `actor` to
 - `scripts/home_server/answer_watcher.py` `make_vet` passes a run when `steers` of its newest answer is true. With `steers` null, it passes a prompt of the run's member or of the person in `for`. That is the text of SW-120, and it repairs FM 4. Its wake note names `member` and `on_behalf_of`.
 - The lane rule "accept only member == vjvarada" gets one line more. When `steers` is false, the lane does not act on the answer. When `steers` is true, the member rule of the start note still holds. The answer passes it when its `member` or its `on_behalf_of` is the person that the rule names. When `steers` is null, the member rule holds as before. `steers` never replaces the member rule, because an agent can name any person in `for`.
 - `scripts/home_server/lanes/lane-rules.md` and `.claude/commands/next-ticket.md` take that text in SW-121d.
-- **D243.5 (Q24g).** D243.5 lets Ishaan give the Approve of a HIGH or seam pull request of the owner's fleet, as an assignee. A lane that asks with `for` set to the owner gets 403 for him when the flag is on. A stand-in record cannot replace D243.5: it needs an admin role, and it covers each addressed question. The recommended answer to Q24g is a second named person, `content.also_for` (SW-121f). The lane then names the owner and Ishaan on that Approve, and the server keeps the rule. The flag does not flip before the owner answers Q24g.
+- **D243.5 (Q24g).** D243.5 lets Ishaan give the Approve of a HIGH or seam pull request of the owner's fleet, as an assignee. A lane that asks with `for` set to the owner gets 403 for him when the flag is on. A stand-in record cannot replace D243.5: it needs an admin role, and it covers each addressed question. The owner answered Q24g with a second named person, `content.also_for` (SW-121f, answer `8e5baab5`). The lane then names the owner and Ishaan on that Approve, and the server keeps the rule. The flag does not flip before SW-121f lands.
 
 ##### The flag
 
@@ -4349,7 +4349,7 @@ One flag: `AGENT_ANSWER_ADDRESSEE_ORGS`, an `*_ORGS` setting, empty by default. 
 - **Off.** Each rule stays as today. The run's member may answer an addressed question. The stand-in routes answer 404. The panel, the card action and the three tools are absent.
 - **On.** The rule table binds. The stand-in arm, the 403 codes, the 409 of the outside decision and `steers` apply. After SW-121e, the narrowed For me and bell apply too.
 - **Not behind the flag.** The stamp, the keys of the edge and the agent text of SW-121d. With the flag off, `steers` is null, `answerer_sql` is the text of SW-120 and each right is as on `main`. The one change with the flag off is the watcher vet, which then wakes on the answer of the addressee (FM 4).
-- **The flip is an owner act** (`enforcement-flip`). SW-121 adds the flag to `work_plan.md` §6. The owner approves the flip after a preview of the two surfaces (D218 step 4). The flip waits for SW-121e and for the answer to Q24g. It also waits for SW-121f when that answer is (d).
+- **The flip is an owner act** (`enforcement-flip`). SW-121 adds the flag to `work_plan.md` §6. The owner approves the flip after a preview of the two surfaces (D218 step 4). The flip waits for SW-121e and SW-121f. The owner answered Q24g with (d), so SW-121f is needed.
 
 ##### The slices
 
@@ -4423,7 +4423,7 @@ No R8 test may skip. A skip means that the database is not exported.
 
 ##### The answers to Q24a to Q24h
 
-The owner answered all eight on 2026-12-04, on task 4821 (answer `8e5baab5`). The question listed each recommendation, and the owner chose "Approve the spec with every recommended answer". So each point below holds its recommendation as the answer.
+The owner answered all eight on 2026-12-04, on task 4821 (answer `8e5baab5`). The question listed each recommendation. The owner chose "Approve the spec with every recommended answer". So each point below holds its recommendation as the answer.
 
 **The orchestrator reading of `8e5baab5` and the Q24g text (2026-12-06, task 5444).** Two texts that the owner approved can disagree for a stand-in:
 
@@ -4436,7 +4436,7 @@ The reading takes the narrow text. A flag flip, a production act, money or ident
 
 - **Q24a. Who may be a stand-in?** The owner said "other admins". The recommendation is the roles `owner` and `admin`, and not `manager`.
 - **Q24b. A new table?** The recommendation is yes: `pm_answer_stand_ins`. The table above gives the reason for each existing seam. Q23 set the same precedent for `pm_agent_dispatches`.
-- **Q24c. The scope, the end date and the kinds.** The recommendation is all addressed questions, an optional end date, no default end date, and at most 5 stand-ins. Do some kinds stay with the giver: a flag flip, a production act, money or identity? The recommendation is no in this version. The giver chooses whom to trust, and a question has no field that marks such a kind. The other choice is that a stand-in never picks an option with `confirm: true`.
+- **Q24c. The scope, the end date and the kinds.** The recommendation is all addressed questions, an optional end date, no default end date, and at most 5 stand-ins. Do some kinds stay with the giver: a flag flip, a production act, money or identity? The recommendation was no in this version. The orchestrator reading replaces it: those kinds stay with the giver ("The answers to Q24a to Q24h"). The other choice was that a stand-in never picks an option with `confirm: true`.
 - **Q24d. Who gets the question in For me, and the bell?** The recommendation is the addressee and each stand-in. The run's member gets neither for an addressed question. This changes the ruling of 2026-12-02 for a stand-in only: the addressee chose that person.
 - **Q24e. An addressee who left or cannot open the task.** The recommendation is no fallback, with the signal `addressee_gone` of "The gone addressee". The other choice is that the rule of a question with no `for` then applies.
 - **Q24f. A write tool on the MCP edge?** The recommendation is no, for now. D124 gives outside agents parity, and each write asks the member on a card. So a later slice can open it with no new rule.

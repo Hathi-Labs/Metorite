@@ -7013,7 +7013,7 @@ the chat surface."
 - **D239.2.** The named person is the whole answer set, plus the stand-ins. D239.2 added that person to the set.
 - **D183.6.** The app lead who is not named does not answer.
 - **D186.10 (SW-75).** A policy never answers an addressed question.
-- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. Q24g of the spec asks the owner how D243.5 goes on. The recommendation is a second named person, `also_for`. SW-121f builds it, and it amends D239.1. The flag does not flip before that answer.
+- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. The owner answered Q24g of the spec with a second named person, `also_for` (answer `8e5baab5`). SW-121f builds it, and it amends D239.1. The flag does not flip before SW-121f lands.
 
 **Q24a to Q24h: decided, 2026-12-04.** The owner chose "Approve the spec with every recommended answer" on task 4821 (answer `8e5baab5`). Each point of `agent_coordination.md` §5.13.8 holds its recommendation as the answer. One orchestrator reading narrows Q24c (2026-12-06, task 5444). A flag flip, a production act, money or identity stays with the giver, also for a stand-in. §5.13.8 "The answers to Q24a to Q24h" holds it, and the owner sees it again at the head of SW-121a.
 
@@ -7430,8 +7430,7 @@ and one thing that cannot be written until a second person exists.
 > get 403 `answer_addressee_only`. It acts only where `AGENT_QUESTIONS_ORGS` also
 > names the org. It changes who may answer, so the flip is an owner act. To build
 > SW-121 to SW-121f is AGENT-SAFE, and each slice ships dark. The flip waits for
-> SW-121e and the owner answer to Q24g. It also waits for SW-121f when that answer
-> is (d). The owner approves the flip after a preview (D218 step 4).
+> SW-121e and SW-121f, because the owner answered Q24g with (d). The owner approves the flip after a preview (D218 step 4).
 > `specs/agent_coordination.md` §5.13.8 is the authority. No plan-guard rule
 > names this flag, so this text is the only fence.
 >
