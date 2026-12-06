@@ -7752,7 +7752,7 @@ async def _inject_api_connections(
     is_authorized: Any = None,
     batch_thread: bool = False,
     no_egress: bool = False,
-) -> None:
+) -> frozenset[str]:
     """Give *agent* the shared API tools of the run's org (API-4,
     ``api_connections.md`` §2.4). It runs right after :func:`_inject_mcp_servers`
     at both call sites, with the same org and grant check.
@@ -7777,6 +7777,10 @@ async def _inject_api_connections(
     grant of the routes, adds the tools, installs the gate and writes the
     brief lines. A fault never blocks the run.
 
+    API-10c-S (task 5435): it gives the names of the API tools that attached,
+    and the executor adds them to ``run_tools``. So a ``spawn_subagents`` job
+    may name ``api_read``. :func:`_api_run_gate` holds the checks above.
+
     MIR-4 (``crm_connectors.md`` §7.4): ``orchestrator.mirror_tools.attach``
     runs after it, as a step of its own. So a fault or a refusal of the API
     step, such as a changed Salesforce template, never blocks the mirror
@@ -7791,51 +7795,137 @@ async def _inject_api_connections(
         server_brief.set_mirror_attached([])  # and no mirror line (MIR-4)
     except Exception as exc:  # the class only
         _log.warning("api.briefs_unavailable", error=type(exc).__name__)
+    gate = _api_run_gate(agent, agent_name, organization_id=organization_id,
+                         is_authorized=is_authorized, batch_thread=batch_thread,
+                         no_egress=no_egress)
+    if gate is None:
+        return frozenset()
+    org, member, has = gate
+    names: frozenset[str] = frozenset()
+    try:
+        from orchestrator import api_tools
+
+        names = frozenset(await api_tools.attach(agent, org=org, member=member, has=has))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("api.attach_failed", error=type(exc).__name__)
+    try:
+        from orchestrator import mirror_tools
+
+        await mirror_tools.attach(agent, org=org, member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mirror.attach_failed", error=type(exc).__name__)
+    return names
+
+
+def _api_run_gate(
+    agent: Any,
+    agent_name: str,
+    *,
+    organization_id: str | None,
+    is_authorized: Any,
+    batch_thread: bool,
+    no_egress: bool,
+) -> tuple[str, str, Any] | None:
+    """THE gate of the API tools of one run: ``(org, member, has)``, or None.
+
+    API-10c-S (task 5435). The chat run (:func:`_inject_api_connections`) and
+    the spawn worker (:func:`_inject_job_api_tools`) both ask it, so the two
+    runs have one gate. Each value comes from the server: *organization_id*
+    is the run's stamp or the run binding, the member is the verified member
+    of the run binding, and *has* is the folded check of *is_authorized*. No
+    model argument and no channel text sets one. The list of checks is in
+    :func:`_inject_api_connections`. A fault reads as None."""
     if no_egress or batch_thread or is_authorized is None:
-        return
+        return None
     has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
     if not callable(has):
-        return
+        return None
     if agent_name in UNTRUSTED_INPUT_AGENTS:
         _log.info("api.untrusted_input_agent_skipped", agent=agent_name)
-        return
+        return None
     if _holds_untrusted_pack(agent):
         _log.info("api.untrusted_pack_skipped", agent=agent_name)
-        return
+        return None
     org = organization_id or _run_org_or_none()
     if not org:
-        return
-    member = ""
+        return None
     try:
         from orchestrator import _maf_mcp, api_tools
 
         if not api_tools.flags_on(str(org)):
-            return
+            return None
         if not _maf_mcp.connected_systems_org_allowed(str(org)):
             # The "Connected systems" block is the only text that names a
             # connection, and it shows only for an org of CONNECTED_SYSTEMS_ORGS
             # (``executor._connected_systems_block``). With no block the model
             # cannot name a connection, so no tool attaches.
             _log.info("api.no_brief_block", agent=agent_name)
-            return
+            return None
         if not _maf_mcp.is_native_maf_agent(agent) or not _maf_mcp._person_present():
-            return
+            return None
         from orchestrator.executor import _verified_run_member
 
         member = _verified_run_member()
-        if not member:
-            return
-        await api_tools.attach(agent, org=str(org), member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
-        if not member:
-            return
-    try:
-        from orchestrator import mirror_tools
+        return None
+    return (str(org), member, has) if member else None
 
-        await mirror_tools.attach(agent, org=str(org), member=member, has=has)
-    except Exception as exc:  # the class only: a DB message can echo a value
-        _log.warning("mirror.attach_failed", error=type(exc).__name__)
+
+async def _inject_job_api_tools(
+    agents: list[Any],
+    agent_name: str,
+    run_tools: Any,
+    *,
+    organization_id: str | None,
+    is_authorized: Any,
+    batch_thread: bool,
+    no_egress: bool,
+) -> frozenset[str]:
+    """API-10c-S (task 5435): the API tools of a spawn worker whose job names
+    one. Gives *run_tools* with the names that attached.
+
+    ``subagent_contract.parse_jobs`` lets a job name an API tool only when the
+    parent run holds it, so the parent passed :func:`_api_run_gate`. The
+    worker asks that same gate again, with its own run values: the parent's
+    org, the parent's verified member (the run binding of a delegated run)
+    and the check folded on the parent's chat. So the worker never holds an
+    API tool that its parent lacks. A flag that turned off, or a member who
+    left, gives none. The job and its tools are server state
+    (``subagent_contract.bound_job``), never model input.
+
+    The class gate stays at the call: ``api_read`` runs the read route, and
+    the route reads the template and refuses an op that is not class A
+    (``routes.api_connections.read_for``). An op that the catalog adds later
+    is refused there too. No mirror tool attaches here."""
+    held = frozenset(str(n) for n in (run_tools or ()))
+    try:
+        from acb_skills.subagent_contract import INTERNAL_AGENTS, bound_job
+
+        from orchestrator import api_tools
+    except ImportError:
+        return held
+    if str(agent_name or "") not in INTERNAL_AGENTS:
+        return held
+    job = bound_job()
+    wanted = (frozenset(api_tools.TOOL_NAMES) & frozenset(job.tools) if job is not None
+              else frozenset())
+    if not wanted:
+        return held
+    for agent in agents:
+        gate = _api_run_gate(agent, agent_name, organization_id=organization_id,
+                             is_authorized=is_authorized, batch_thread=batch_thread,
+                             no_egress=no_egress)
+        if gate is None:
+            continue
+        org, member, has = gate
+        try:
+            got = await api_tools.attach(agent, org=org, member=member, has=has)
+        except Exception as exc:  # the class only: a DB message can echo a value
+            _log.warning("api.attach_failed", error=type(exc).__name__)
+            continue
+        held |= frozenset(got) & wanted
+    return held
 
 
 async def _note_withheld_servers(
