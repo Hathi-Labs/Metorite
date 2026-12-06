@@ -326,5 +326,5 @@ def test_the_sweep_gives_back_under_the_org_of_the_run_record(monkeypatch) -> No
     monkeypatch.setattr(stream_relay, "push_event", _push)
     monkeypatch.setattr(stream_relay, "get_run_actor", _none)
     monkeypatch.setattr(stream_relay, "mark_inactive", _none)
-    asyncio.run(run_liveness.interrupt_run(THREAD))
+    asyncio.run(run_liveness.interrupt_run(THREAD, organization_id=ORG_A))
     assert ("RUN_FINISHED", ORG_B) in pushed

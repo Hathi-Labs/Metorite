@@ -376,7 +376,7 @@ def route_world(monkeypatch, fake_redis):
     async def _noop(*_a, **_k):
         return None
 
-    async def _route(thread_id, actor, text_):
+    async def _route(thread_id, actor, text_, *, organization_id):
         return TurnDecision(getattr(Route, w.route), "test")
 
     async def _apply(decision, req, agent_name, actor, room, *, organization_id):
@@ -513,7 +513,7 @@ def test_a_refusal_after_the_cap_frees_the_reservation(route_world, fake_redis, 
     from fastapi import HTTPException
     from gateway.routes import agent
 
-    async def _busy(thread_id, actor):
+    async def _busy(thread_id, actor, *, organization_id):
         raise HTTPException(status_code=409, detail={"error": "run_in_progress"})
 
     monkeypatch.setattr(agent, "_refuse_if_another_run_is_active", _busy)
