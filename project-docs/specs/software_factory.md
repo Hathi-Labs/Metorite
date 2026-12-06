@@ -26,6 +26,10 @@ SF-12 (task 4321) is BUILT as a pure module (§6.2). AMR-18 (task 4301) is its
 first caller, built and dark. The write half of SF-10 (task 4318) is BUILT
 (§5.3). Apart from the slices below, nothing else in §3 to §8 is built.
 
+**SF-10c (task 4387) is BUILT, dark behind `AGENT_PERSON_REVIEW_ORGS`
+(2026-12-06, not merged).** A member records a review verdict under an open
+run of that member, through the SF-10 route (§5.3). It adds no migration.
+
 **SF-11 (task 4319) is BUILT (2026-11-30, §5.4).** It adds the kit page
 `kit/factory-protocol`, the prompt `factory_protocol`, their fence and the
 conformance scenario `factory`. Both texts sit behind `PLAYBOOK_ORGS`. No live
@@ -1891,42 +1895,42 @@ round order. A verifier verdict is not a review record, because the map reads a
 **Other tasks.**
 
 - SF-10b (task 4386): the read, below. It gates AMR-19.
-- SF-10c (task 4387): a record from a person. The route refuses a person today. See "A record from a person (SF-10c)" below. The owner picks A or B.
+- SF-10c (task 4387): a record from a person. The owner chose A on 2026-12-06. Built, dark behind `AGENT_PERSON_REVIEW_ORGS`, not merged. See "A record from a person (SF-10c)" below.
 
 #### A record from a person (SF-10c, task 4387)
 
-**Status: the owner has not chosen (asked 2026-12-06).** Nothing below is built. The pick lands as a one-line edit of this section, then the build.
+**Status: the owner chose A on 2026-12-06 (answer 3fdf2257). Built, dark behind `AGENT_PERSON_REVIEW_ORGS`, branch `sf10c-spec`, not merged.** Option B (read the review events of GitHub) stays an owner-gated alternative. Nothing builds it.
 
-**The gap.** `report_job` refuses a person with 422 `JOB_PERSON_REFUSED`. A job needs an open run with an agent connection. So a person who reviews a PR cannot record the verdict.
+**The gap.** Before SF-10c, `report_job` refused a person with 422 `JOB_PERSON_REFUSED`. So a person who reviewed a PR could not record the verdict.
 
-**Option A. A member records under that member's own open run (recommended).**
+**The design.**
 
-- The record is the SF-10 record. It adds no table, no column and no migration.
-- The caller is a person session. The server takes the member from the session and never from the body.
-- The run is an open run of that member. A person with no open run still gets the refusal.
-- The write goes to the same row and obeys the same rules. One job holds one verdict. A job that ended never changes. The record grants nothing.
-- This is a person write on the run seam. The build is HIGH. It needs a red R8 test first, an Opus verifier, an Opus diff-reviewer and the approval of the exact head by the owner.
-- It ships dark, behind its own flag. The route answers 404 while the flag leaves out the organization.
-- R8 cases: a member records under the own run. A member cannot record under the run of another member. A member of another organization gets 404 and no row changes. A person with no open run gets 422. A repeat of the same job key changes nothing.
+1. The route and the body do not change. A member sends the SF-10 body to `POST /projects/agent-runs/{run_id}/jobs` with the web session, not with an agent token.
+2. No new route, table, column or migration. The door tables, the chat manifest and the MCP edge do not change. The edge still sends only agent calls.
+3. Dark. While `AGENT_PERSON_REVIEW_ORGS` or `AGENT_MAP_ORGS` leaves out the org, a person gets the one 404 before any read. The agent arm does not read the new flag.
+4. A person sends only kind `review` with `verdict`, `round` and `pr`. Any other body is 422 `JOB_PERSON_REFUSED`. The body takes no member, connection or org field (422).
+5. The member comes from the session. The run must be a task run of that member. A run of another member, of another org, or no run is the one 404.
+6. A first report needs the run open, holding its task, on a task that the member sees. A run that ended is the one 404.
+7. The row is the SF-10 row. It carries the member, the connection and the stamp of the parent run. `started_by` holds the member, so the row tells a person record from an agent's.
+8. A person record ends at its first report. A person never moves a row. The key of an open job (always the agent's) is 409 `JOB_PERSON_OPEN_JOB`. The key of an ended job answers the row, 200, and changes nothing.
+9. A later report of the agent on the key of a person record meets an ended row. It changes nothing.
+10. The record grants nothing. The read of SF-10b counts a person record as it counts an agent's.
 
-**Option B. Read GitHub review events.**
+**No screen in SF-10c.** The route is the deliverable. A member reaches it only through the web session until a later slice adds a screen.
 
-- The server reads the review of the PR on GitHub and writes the record.
-- This meets the owner gate on a server reader of GitHub (`agent_coordination.md`). The build waits for that gate.
-- A person records nothing by hand. A review done outside GitHub has no record.
-
-**Why A.** A adds no reader of GitHub and no second store. It reuses the SF-10 record and its fences. A person with no run stays refused.
-
-**Fences.** `test_agent_review_record_r8.py` (R8),
-`test_agent_label_fence.py` (`TestTheReviewRecordGrantsNothing`) and
+**Fences.** `test_agent_review_record_person_r8.py` (R8, the person arm),
+`test_agent_review_record_r8.py` (R8), `test_agent_run_jobs_r8.py` (R8),
+`test_agent_label_fence.py` (`TestTheReviewRecordGrantsNothing`),
+`test_flag_reload.py` (the reader of the flag) and
 `test_mcp_edge_report_job.py`.
 
 **Verify.**
 
 ```bash
 eval "$(bash scripts/dev_db.sh --export)"
-uv run pytest -q -rs tests/unit/test_agent_review_record_r8.py \
-  tests/unit/test_agent_run_jobs_r8.py tests/unit/test_agent_label_fence.py \
+uv run pytest -q -rs tests/unit/test_agent_review_record_person_r8.py \
+  tests/unit/test_agent_review_record_r8.py tests/unit/test_agent_run_jobs_r8.py \
+  tests/unit/test_agent_review_read_r8.py tests/unit/test_agent_label_fence.py \
   tests/unit/test_mcp_edge_report_job.py tests/unit/test_mcp_edge_coverage.py
 ```
 
@@ -2459,7 +2463,7 @@ the gaps as "not found", not "does not exist".
 | SF-9 | F3 | Stage entry times, derived at read time (BUILT) | AGENT-SAFE · STANDARD | 4317 |
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
 | SF-10b | F3 | The read: the rounds of a PR and the first-pass share (BUILT, §5.3) | AGENT-SAFE · STANDARD | 4386 |
-| SF-10c | F3 | A review record from a person | HIGH | 4387 |
+| SF-10c | F3 | A review record from a person. BUILT, dark (2026-12-06, not merged, §5.3) | HIGH | 4387 |
 | SF-11 | F3 | The factory protocol in the kit (BUILT, §5.4) | AGENT-SAFE · STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor (BUILT, pure module; AMR-18 is its first caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |
