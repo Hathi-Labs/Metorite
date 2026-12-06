@@ -71,6 +71,18 @@ describe("the People directory refresh (AROH-8 stage 8c)", () => {
     }
   });
 
+  it("keeps the 12 px floor: a size under 1rem is a max(12px, …)", () => {
+    // Compact density scales the root, so a plain 0.75rem draws 10.5 px.
+    const body = peopleBlock().replace(/\/\*[\s\S]*?\*\//g, "");
+    const sizes = [...body.matchAll(/font-size:\s*([^;]+);/g)].map((m) => m[1].trim());
+    expect(sizes.length).toBeGreaterThan(3);
+    for (const v of sizes) {
+      const rem = Number(v.match(/^([\d.]+)rem$/)?.[1] ?? v.match(/^max\(12px, ([\d.]+)rem\)$/)?.[1]);
+      if (v.startsWith("max(")) continue;
+      expect(rem * 16 * 0.875, v).toBeGreaterThanOrEqual(12);
+    }
+  });
+
   it("spells no colour and sets no accent token", () => {
     const body = peopleBlock().replace(/\/\*[\s\S]*?\*\//g, "");
     expect(body).not.toMatch(/#[0-9a-f]{3,8}\b/i);

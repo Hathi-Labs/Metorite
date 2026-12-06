@@ -4219,7 +4219,8 @@ html[data-refresh] [data-design-refresh="people"] [data-rf-group] > h2 > span {
   color: var(--rf-ink-3);
 }
 
-/* A row: a 15 px bold name, a 13 px quiet line under it, 12 px chips. The row
+/* A row: a 15 px bold name, a 13 px quiet line under it, 12 px chips. The small
+   sizes keep the 12 px floor of THEME-1f at compact density. The row
    tints on hover, and the open person tints with the accent. */
 html[data-refresh] [data-design-refresh="people"] [data-rf-row] {
   border-color: var(--rf-card-line);
@@ -4231,11 +4232,11 @@ html[data-refresh] [data-design-refresh="people"] [data-rf-row] .text-sm.text-fo
   color: var(--rf-ink);
 }
 html[data-refresh] [data-design-refresh="people"] [data-rf-row] .block.text-xs {
-  font-size: 0.8125rem;
+  font-size: max(12px, 0.8125rem);
   color: var(--rf-ink-3);
 }
 html[data-refresh] [data-design-refresh="people"] [data-rf-row] .text-\[10px\] {
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
 }
 html[data-refresh] [data-design-refresh="people"] [data-rf-row]:hover {
   background: color-mix(in srgb, var(--rf-ink) 5%, transparent);
