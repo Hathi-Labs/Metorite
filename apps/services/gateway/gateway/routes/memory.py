@@ -69,6 +69,9 @@ class SearchRequest(BaseModel):
 class AddRequest(BaseModel):
     messages: list[dict[str, str]]
     agent_id: str = "orchestrator"
+    #: The chat thread that the turns come from (task 4732). When it holds a
+    #: forwarded WhatsApp message, the save is skipped.
+    thread_id: str | None = None
 
 
 def _deny(detail: str, status_code: int = 403) -> HTTPException:
@@ -290,6 +293,24 @@ async def delete_memory(
     await client.delete(memory_id)
 
 
+async def _thread_holds_forward(user: UserContext, thread_id: str | None) -> bool:
+    """True when *thread_id* names a thread that holds a forwarded turn.
+
+    No thread id is False: the other callers of ``add`` save no chat thread.
+    The chat route sends one each time. With no org on the session it is
+    True, because nothing can be checked (fail closed).
+    """
+    sid = (thread_id or "").strip()
+    if not sid:
+        return False
+    org = str(getattr(user, "organization_id", None) or "").strip()
+    if not org:
+        return True
+    from gateway.routes.whatsapp_channel.bot_run import thread_holds_forward
+
+    return await thread_holds_forward(org, sid)
+
+
 @router.post("/{scope}/add", status_code=202, summary="Save a conversation to Mem0")
 async def add_memories(
     scope: str,
@@ -303,6 +324,15 @@ async def add_memories(
     """
     scope = _canonical_scope(scope)
     _authorize_scope(scope, user, write=True)
+    # Task 4732 (WB-45): a forwarded WhatsApp message is never the member's
+    # own words. The web chat sends its thread's turns as plain member turns,
+    # so a thread that holds a forward is not saved at all. The org is the
+    # session's (R5), and a fault of the read skips the save (fail closed).
+    # No flag: the path is older than WB-45. Fence:
+    # ``tests/unit/test_memory_forward_guard.py``.
+    if await _thread_holds_forward(user, req.thread_id):
+        _log.info("memory.add_skipped_forwarded_thread")
+        return {"status": "skipped", "reason": "forwarded_thread"}
     client = _get_mem0()
     if client is None:
         return {"status": "mem0_disabled"}

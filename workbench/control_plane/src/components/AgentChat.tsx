@@ -1890,7 +1890,7 @@ export default function AgentChat({
   // a covered run. See lib/chatMemorySave.ts.
   useEffect(() => {
     return () => {
-      saveConversationOnUnmount({ memoryUserId, messages: messagesRef.current });
+      saveConversationOnUnmount({ memoryUserId, threadId: sessionIdRef.current, messages: messagesRef.current });
     };
   }, [memoryUserId]);
 
