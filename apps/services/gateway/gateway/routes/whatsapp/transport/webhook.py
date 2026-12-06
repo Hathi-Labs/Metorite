@@ -4,7 +4,7 @@ Two verbs, no auth (Meta calls it):
 
 * ``GET  /whatsapp/webhook`` — the subscription handshake. Meta sends
   ``hub.mode/hub.verify_token/hub.challenge``; we echo the challenge when the
-  token matches the configured one.
+  token matches ``WHATSAPP_VERIFY_TOKEN``. The handshake reads no database.
 * ``POST /whatsapp/webhook`` — the event feed. We verify the
   ``X-Hub-Signature-256`` HMAC over the RAW body, parse it, resolve the owning
   account AND its tenant by ``phone_number_id``, bind that tenant, persist
@@ -92,22 +92,12 @@ async def verify_webhook(request: Request):
     challenge = params.get("hub.challenge", "")
     configured = os.environ.get("WHATSAPP_VERIFY_TOKEN")
 
-    ok_token = configured and token == configured
-    if not ok_token:
-        # Fall back to matching any stored per-account verify token.
-        # H4/H6: service-identity route — Meta calls this with no session and
-        # no ambient tenant; the lookup is deliberately cross-account, and a
-        # tenant would have to come from the matched wa_accounts row.
-        db = await _get_db()
-        try:
-            row = (await db.execute(
-                text("""SELECT 1 FROM wa_accounts
-                        WHERE webhook_verify_token = :t LIMIT 1"""),
-                {"t": token},
-            )).fetchone()
-            ok_token = bool(row)
-        finally:
-            await db.close()
+    # Meta verifies one token for the whole app, so the platform token is the
+    # only one. Task 4637: a fallback to the per-account ``wa_accounts`` token
+    # read the table on a session with no tenant bound, saw no row under FORCE
+    # ROW LEVEL SECURITY, and never matched. It is gone. The handshake reads no
+    # database, and an unset token fails closed.
+    ok_token = bool(configured) and hmac.compare_digest(token or "", configured)
 
     if mode == "subscribe" and ok_token:
         return Response(content=challenge, media_type="text/plain")
