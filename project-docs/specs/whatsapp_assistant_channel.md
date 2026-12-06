@@ -789,8 +789,8 @@ uv run pytest tests/unit/test_wac_*.py -q   # not test_whatsapp_assistant_*, whi
 uv run pytest tests/unit/test_tenant_coverage.py tests/unit/test_index_completeness.py tests/unit/test_handoff_queue.py -q
 uv run pytest tests/unit/test_whatsapp_webhook*.py -q                 # the WS-20 path stays green
 uv run pytest tests/unit/test_team_channel_*.py -q                    # CH-TEAM and FO-43 (§19.3)
-uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_integration_access_rules.py tests/unit/test_integration_access_r8.py tests/unit/test_tenant_coverage.py -q   # FO-43b, after dev_db.sh
-uv run ruff check apps/services/gateway/gateway/team_channels tests/unit/test_team_channel_*.py
+uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_integration_access_rules.py tests/unit/test_integration_access_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_org_purge_tenant.py tests/unit/test_flag_registry.py -q   # FO-43b, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/admin/team_channel_policy.py apps/services/gateway/gateway/routes/admin/_common.py tests/unit/test_team_channel_*.py
 node .claude/hooks/ste-lint.mjs project-docs/specs/whatsapp_assistant_channel.md
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run   # the My Profile section
 ```
@@ -2427,8 +2427,8 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 - **A6. One owner of each rule.** FO-43b owns rules 1 and 2 of `front_office_apps.md` §2.7: limit (a) at save, and the store. CH-TEAM-1b owns rule 3 and `channel_read_scope`.
 - **A7. A save that names a `group:<slug>` that is not in the org gets 422.**
 - **A8. `fields` names CRM kinds only.** A task of a named project posts what `list_tasks` prints today. A later slice may add a Projects key to `fields`, with no migration.
-- **A9. A CRM field name is a core field only.** A name is legal when it is a field of the record model of the kind (`Entity.model` in `apps/services/gateway/gateway/routes/crm/core.py`). A custom field stays out until a later slice adds it.
-- **A10. The helper takes no org argument.** It reads the org from the bound session. Item 22i of `apps/services/gateway/AGENTS.md` (branch `ch-team-1`) says that the `team_channels` package takes no org from an argument (R5).
+- **A9. A CRM field name is a core field only.** A name is legal when it is a field of the record model of the kind (`Entity.model` in `apps/services/gateway/gateway/routes/crm/core.py`), and it is not a field of `MirrorFields` (`custom`, `ext_*`) or a projected field such as `organization_name`. A custom field stays out until a later slice adds it.
+- **A10. The helper takes no org argument.** It reads the org from the bound session. Item 22j of `apps/services/gateway/AGENTS.md` (branch `ch-team-1`) says that the `team_channels` package takes no org from an argument (R5).
 - **A11. The save locks the group row `FOR NO KEY UPDATE`, not `FOR SHARE`.** A member write takes `FOR SHARE`, and two `FOR SHARE` locks do not wait for each other. So a save with `FOR SHARE` cannot stop a member write that starts at the same time.
 
 **The table.** `team_channel_policies`, one row for each channel.
@@ -2527,11 +2527,13 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 9. A caller with no `admin:access:manage` gets a 403 on each of the three routes.
 10. An admin of a second org reads, saves and removes no policy of the first org. A channel of the first org gets 404 for that admin (R8).
 11. An `archived` channel gets 404. An org that `TEAM_CHANNELS_ORGS` does not hold gets 404 before any other check.
-12. The delete of a group that an `active` channel binds gets a 409. The test then sets `state = 'archived'` on the channel in SQL, because no archive route exists yet. After that, the delete passes.
+12. The delete of an empty group that an `active` channel binds gets a 409, and the detail names the channel. The group has no members, because `delete_group` refuses a group with members first. The test then sets `state = 'archived'` on the channel in SQL, because no archive route exists yet. After that, the delete passes.
 13. A member add or remove on a bound group gets a 403 without `admin:access:manage`. With it, the write passes.
 14. A save that holds the group lock makes a group delete wait. After the save commits, the delete gets a 409.
 15. The 409 and the 403 of the integration-rule case do not change. Fence: `tests/unit/test_integration_access_r8.py` and `tests/unit/test_integration_access_rules.py` stay green.
 16. `tests/unit/test_tenant_coverage.py` passes with the new table.
+17. The API refuses `fields: {"deals": ["custom"]}` with a 422 (A9).
+18. `team_channels_orgs` is in `flag_registry.py` at its sorted place. Fence: `tests/unit/test_flag_registry.py`.
 
 **Fence.** `tests/unit/test_team_channel_policy_r8.py` (planned), R8, with a second org. It is the file that rules 1 and 2 of `front_office_apps.md` §2.7 name.
 
