@@ -188,7 +188,10 @@ MAF_CODING_TARGETS = frozenset(
 #: ``tests/unit/test_sandbox_broker_compute.py``.
 COMPUTE_AGENT = "compute"
 #: The tmpfs is owned by the run's uid, or the non-root user cannot write it.
-COMPUTE_WORKSPACE_TMPFS = "/workspace:rw,nosuid,size=64m"
+#: Task 5399: it holds the inputs (at most :data:`COMPUTE_MAX_INPUT_BYTES`),
+#: ``out/`` and the scratch files of the code, so it is larger than that cap.
+#: Its pages count against ``COMPUTE_MEMORY``, so it adds no memory to the box.
+COMPUTE_WORKSPACE_TMPFS = "/workspace:rw,nosuid,size=192m"
 COMPUTE_OUT_TARGET = "/workspace/out"
 COMPUTE_CPUS = "1"
 COMPUTE_MEMORY = "1g"
@@ -199,7 +202,9 @@ COMPUTE_STREAM_CAP = 256 * 1024
 COMPUTE_MAX_FILES = 5
 COMPUTE_MAX_FILE_BYTES = 1024 * 1024
 COMPUTE_MAX_TOTAL_BYTES = 3 * 1024 * 1024
-COMPUTE_MAX_INPUT_BYTES = 8 * 1024 * 1024
+#: Task 5399 (the owner table of task 5428): twice the 64 MiB bound of the
+#: ``compute_run`` tool (``acb_skills.compute_run.MAX_INPUT_BYTES``).
+COMPUTE_MAX_INPUT_BYTES = 128 * 1024 * 1024
 COMPUTE_OUT_SUFFIXES = frozenset({"csv", "png", "json", "txt"})
 _COMPUTE_INPUT_NAME = re.compile(r"^(main\.py|inputs/tr_[0-9a-f]{8}\.txt)$")
 _COMPUTE_OUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")

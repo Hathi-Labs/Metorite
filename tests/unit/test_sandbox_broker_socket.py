@@ -28,10 +28,12 @@ Tasks 5066 and 5067, parent task 579.
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import shutil
 import struct
 import sys
+import tarfile
 import tempfile
 from collections.abc import AsyncIterator, Iterator, Sequence
 from pathlib import Path
@@ -193,6 +195,38 @@ async def test_compute_run_through_the_socket_equals_the_in_process_run(
     assert docker.removals() == local_docker.removals() == ["cid-1"]
 
 
+def test_the_compute_frame_cap_holds_the_broker_input_cap() -> None:
+    """Task 5399: a compute frame at the broker cap of 128 MiB is not refused
+    on the wire. Each other verb keeps 12 MiB."""
+    assert sb.COMPUTE_MAX_INPUT_BYTES == 128 * 1024 * 1024
+    assert client.REQUEST_MAX_BYTES == 12 * 1024 * 1024
+    base64_len = 4 * ((sb.COMPUTE_MAX_INPUT_BYTES + 2) // 3)
+    assert base64_len < client.COMPUTE_REQUEST_MAX_BYTES <= base64_len + 1024 * 1024
+
+
+async def test_a_compute_input_over_the_old_12_mib_cap_runs_through_the_socket(
+    served: BrokerServer, docker: ComputeDocker,
+) -> None:
+    """Task 5399: 16 MiB of input makes a frame of about 21 MiB."""
+    big = {"main.py": MAIN, "inputs/tr_0123abcd.txt": b"1,2\n" * (4 * 1024 * 1024)}
+    got = await client.run_compute(
+        served.path, org=ORG, member="m@example.com", thread="t-big", files=big, timeout_s=5,
+    )
+    assert got.exit_code == 0
+    (stdin,) = docker.stdins
+    with tarfile.open(fileobj=io.BytesIO(stdin or b"")) as tar:
+        member = tar.extractfile("inputs/tr_0123abcd.txt")
+        assert member is not None and member.read() == big["inputs/tr_0123abcd.txt"]
+
+
+async def test_a_status_frame_over_12_mib_is_refused_by_the_size_cap(
+    served: BrokerServer,
+) -> None:
+    body = b'{"verb":"status"}' + b" " * client.REQUEST_MAX_BYTES
+    reply = await _raw(served.path, struct.pack(">I", len(body)) + body)
+    assert reply == {"ok": False, "error": "refused", "message": "The frame is over the size cap."}
+
+
 # ── 3. the gateway in socket mode starts no docker child ─────────────────────
 
 
@@ -312,7 +346,7 @@ def _frame(message: Any) -> bytes:
 
 
 @pytest.mark.parametrize(("label", "payload"), [
-    ("over the cap", struct.pack(">I", client.REQUEST_MAX_BYTES + 1)),
+    ("over the compute cap", struct.pack(">I", client.COMPUTE_REQUEST_MAX_BYTES + 1)),
     ("not an object", _frame(["compute_run"])),
     ("not json", struct.pack(">I", 3) + b"{x}"),
     ("unknown verb", _frame({"verb": "docker_run"})),

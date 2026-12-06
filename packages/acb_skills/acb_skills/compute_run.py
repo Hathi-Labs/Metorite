@@ -15,15 +15,19 @@ Rules that bind:
    another org, member or thread, and a ref that is malformed, expired or
    unknown, all answer ONE "not found" text.
 2. **Untrusted output.** The output is data. Each of stdout and stderr is cut
-   to 8 KB (head and tail) and framed in an ``UntrustedFrame``. When ANY
+   to 32 KB (head and tail) and framed in an ``UntrustedFrame``. When ANY
    input was untrusted, the chat session is marked (``mark_untrusted_answer``)
    before the output returns.
 3. **Files.** Output files go to the chat as artifacts through
    ``write_artifact``. The model sees names and sizes only, never the bytes.
 4. **Dark.** ``sandbox_broker.compute_enabled(org)`` decides, on EVERY call,
    so a late call after a flip is refused.
-5. **Cap.** A daily count in tenant Redis: 50 runs for an org and 20 for a
-   member. A Redis fault refuses. A refused start gives the slot back.
+5. **Cap.** A daily count in tenant Redis: 1,000 runs for an org and 300
+   for a member (task 5399, the owner table of task 5428). A Redis fault
+   refuses. A refused start gives the slot back.
+5a. **Inputs.** At most 64 refs and 64 MB of input text in all. The broker
+   bound is twice that (``COMPUTE_MAX_INPUT_BYTES``, 128 MB), so the tool
+   bound is the one that a member meets.
 6. **Logs** hold counts, an exit code and a reason. They hold no code, no
    input text and no output text.
 7. **Meter (SBX-7b).** Each call is one ``metered_step``: the Console admits
@@ -41,21 +45,26 @@ from typing import Any
 
 from acb_common import get_logger
 
+from acb_skills.tool_result_spill import TTL_S as _SPILL_TTL_S
+
 _log = get_logger("acb_skills.compute_run")
 
-#: The beta daily caps (spec 6a', pending on task 3786). A run that passes
+#: The daily caps (spec 6a'). The owner raised them on 2026-12-06 (task 5428,
+#: "remove all of these very aggressive restrictions"). A run that passes
 #: either cap is refused until the 24 h window ends. They are code constants
 #: until the owner sets a plan limit.
-DAILY_ORG_CAP = 50
-DAILY_MEMBER_CAP = 20
+DAILY_ORG_CAP = 1000
+DAILY_MEMBER_CAP = 300
 DAY_S = 24 * 3600
 CAP_TIMEOUT_S = 2.0
 #: Redis namespace. A namespace holds no ``:``, so ``day`` is the first part.
 CAP_NAMESPACE = "compute_run"
 
 MAX_CODE_BYTES = 20 * 1024
-MAX_REFS = 8
-MAX_INPUT_BYTES = 2 * 1024 * 1024
+MAX_REFS = 64
+#: The UTF-8 bytes of all input text of one run. The broker bound
+#: (``sandbox_broker.COMPUTE_MAX_INPUT_BYTES``) is twice this.
+MAX_INPUT_BYTES = 64 * 1024 * 1024
 MIN_TIMEOUT_S = 1
 MAX_TIMEOUT_S = 60
 DEFAULT_TIMEOUT_S = 30
@@ -64,12 +73,22 @@ DEFAULT_TIMEOUT_S = 30
 #: the price of the timeout plus this, plus its own slack of 60 s.
 COMPUTE_LEASE_SLACK_S = 30
 #: Each of stdout and stderr, in characters of text, before the cut.
-MAX_STREAM_CHARS = 8 * 1024
+MAX_STREAM_CHARS = 32 * 1024
 
+def _lifetime(seconds: int) -> str:
+    """The life of a stored result in words, from ``tool_result_spill.TTL_S``."""
+    if seconds >= 3600 and seconds % 3600 == 0:
+        hours = seconds // 3600
+        return f"{hours} hour" if hours == 1 else f"{hours} hours"
+    return f"{max(1, seconds // 60)} minutes"
+
+
+#: The ONE text for a ref that is malformed, foreign, expired or unknown. It
+#: names the life of the spill store, so a change of ``TTL_S`` changes it too.
 NOT_FOUND = (
     "compute_run: an input was not found. A ref is gone, or it never existed in "
-    "this chat. A stored result lives for 30 minutes in this chat only. Call the "
-    "tool again, and pass the ref that its last line names."
+    f"this chat. A stored result lives for {_lifetime(_SPILL_TTL_S)} in this chat "
+    "only. Call the tool again, and pass the ref that its last line names."
 )
 PARTIAL = (
     "compute_run: an input holds only the first part of its tool result, so a "
@@ -270,7 +289,8 @@ async def compute_run(
 
     Args:
         code: The Python source, at most 20 KB. It runs as main.py.
-        inputs: Up to 8 refs, such as tr_3f9c0a1b.
+        inputs: Up to 64 refs, such as tr_3f9c0a1b, with at most 64 MB of
+            text in all.
         timeout_s: 1 to 60 seconds. The default is 30.
 
     Returns {"ok", "exit_code", "stdout", "stderr", "files": [{name, size}]}.
@@ -303,6 +323,9 @@ async def compute_run(
     untrusted = False
     in_bytes = 0
     for ref in refs:
+        # The ONE resolver. A handle that is not a `tr_` ref reads no store.
+        # A later handle (the API walk of task 5396) meets the contract of
+        # agent_sandbox.md §12 row SBX-19: it resolves through this call.
         entry = spill.peek_entry(ref) if _REF.match(ref) else None
         if entry is None:
             return _refused("not_found", NOT_FOUND)

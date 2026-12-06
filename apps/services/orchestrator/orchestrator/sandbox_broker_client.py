@@ -64,6 +64,7 @@ from typing import Any, BinaryIO
 from acb_common import get_logger
 
 from orchestrator.sandbox_broker import (
+    COMPUTE_MAX_INPUT_BYTES,
     COMPUTE_MAX_TIMEOUT_S,
     REMOTE_COPY_FAILED,
     TOOLS_TARGET,
@@ -95,9 +96,13 @@ _MIB = 1024 * 1024
 
 #: The length prefix of a frame: 4 bytes, big-endian, unsigned.
 HEADER = struct.Struct(">I")
-#: The largest request frame. The compute inputs are at most 8 MiB, and
-#: base64 makes them 4/3 larger.
+#: The largest request frame of each verb but ``compute_run``.
 REQUEST_MAX_BYTES = 12 * 1024 * 1024
+#: Task 5399: the largest ``compute_run`` request frame. The inputs are at most
+#: ``COMPUTE_MAX_INPUT_BYTES`` (128 MiB), base64 makes them 4/3 larger, and
+#: 1 MiB holds the names and the keys. The server reads a frame up to this
+#: cap, and refuses each other verb over :data:`REQUEST_MAX_BYTES`.
+COMPUTE_REQUEST_MAX_BYTES = 4 * ((COMPUTE_MAX_INPUT_BYTES + 2) // 3) + _MIB
 #: The largest reply frame: two capped streams and at most 3 MB of files.
 REPLY_MAX_BYTES = 16 * 1024 * 1024
 
@@ -227,6 +232,18 @@ async def read_frame(reader: asyncio.StreamReader, *, cap: int) -> dict[str, Any
 
     Raises :class:`asyncio.IncompleteReadError` when the peer closes early.
     """
+    value, _size = await read_frame_sized(reader, cap=cap)
+    return value
+
+
+async def read_frame_sized(
+    reader: asyncio.StreamReader, *, cap: int,
+) -> tuple[dict[str, Any], int]:
+    """:func:`read_frame`, and the size of the body in bytes (task 5399).
+
+    The server reads with the compute cap, then refuses each other verb over
+    :data:`REQUEST_MAX_BYTES`.
+    """
     head = await reader.readexactly(HEADER.size)
     (size,) = HEADER.unpack(head)
     if size > cap:
@@ -238,7 +255,7 @@ async def read_frame(reader: asyncio.StreamReader, *, cap: int) -> dict[str, Any
         raise FrameError("The frame is not JSON.") from None
     if not isinstance(value, dict):
         raise FrameError("The frame is not one JSON object.")
-    return value
+    return value, size
 
 
 async def write_stream(writer: asyncio.StreamWriter, source: BinaryIO) -> int:
@@ -323,8 +340,13 @@ def result_from_wire(raw: object) -> ComputeResult:
     )
 
 
-async def call(path: str, request: dict[str, Any], *, wait_s: float) -> Any:
+async def call(
+    path: str, request: dict[str, Any], *, wait_s: float, cap: int = REQUEST_MAX_BYTES,
+) -> Any:
     """Send *request* to the socket at *path*, and give back the ``result``.
+
+    *cap* is the size cap of the request frame. Only ``compute_run`` passes
+    :data:`COMPUTE_REQUEST_MAX_BYTES`.
 
     Raises the class of the error kind of the reply. A socket that does not
     answer, closes early, or gives a reply that does not parse raises
@@ -333,7 +355,7 @@ async def call(path: str, request: dict[str, Any], *, wait_s: float) -> Any:
     if not path:
         raise SandboxUnavailable(NOT_ANSWERING)
     try:
-        frame = encode_frame(request, cap=REQUEST_MAX_BYTES)
+        frame = encode_frame(request, cap=cap)
     except FrameError:
         raise SandboxRefused("The request is too large for the sandbox broker.") from None
     writer: asyncio.StreamWriter | None = None
@@ -387,7 +409,7 @@ async def run_compute(
         "files": encode_files(files), "timeout_s": seconds,
     }
     wait_s = max(1, min(seconds, COMPUTE_MAX_TIMEOUT_S)) + _RUN_GRACE_S
-    result = await call(path, request, wait_s=wait_s)
+    result = await call(path, request, wait_s=wait_s, cap=COMPUTE_REQUEST_MAX_BYTES)
     try:
         return result_from_wire(result)
     except FrameError:
