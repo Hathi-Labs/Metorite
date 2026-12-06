@@ -49,7 +49,10 @@ figures of each field in `connections/profiler.py`, and their checks in
 SEM-13e-3, and it is dark too. The owner chose option A of task
 4184 on 2026-11-30.**
 
-**SEM-19a wrote the design in §10.12. SEM-19 builds after task 4573.**
+**SEM-19a wrote the design in §10.12. SEM-19 (task 4185) is BUILT, dark
+behind `CONNECTION_MODEL_ORGS` (2026-12-06): the joins that the sample
+confirms, in `connections/profiler.py`, and their checks and
+`model_joins` in `crm_sync/catalogue.py`.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
 owner chose Option A for D-SEM-3. D-SEM-8 goes to a new connector spec.
@@ -717,7 +720,7 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-18** (task 4184) | 3 | **BUILT, dark (2026-12-01).** **Company intelligence rung 3 (task 4166, D235.4).** The sample figures of each field of a connection that the profiler reaches through a cloud HTTP MCP server (§4.2). They come from the records of the shape reads, at most 50 for each list, inside the caps of §4.2. For each field: the share of filled records, the count of distinct values, the length range of a text and the shares of closed pattern words. Never a record, never a value, and no minimum, maximum or top value. The draft marks each figure as a sample, with its size. The figures stay out of `shape_hash` and never go to a model. The keys, the null rule, the pattern words, the record floor, the merge and the fences are in §10.9. The audit of 2026-11-30 asked for that design (SEM-18a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the closed lists, `FIGURE_KEYS` and `has_money_mark`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_value_profile.py` (new). The writer `connections/semantic_model.py` does not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right figures, and no value of the fixture appears in the draft. The caps of §4.2 hold. `test_semantic_shape_only.py` (extended): one case for each new row of §10.9. The mutation of each is in §14 | SEM-13b, and a GO audit of SEM-18a |
 | **SEM-18a** (task 4571) | 3 | The design of SEM-18, docs only: §10.9. From the audit of SEM-18 (task 4184, 2026-11-30). The owner chose option A of task 4184 on 2026-11-30, and the design holds under it | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-18a that says GO | SEM-13b |
 | **SEM-18b** | 3 | The profile of an API connection. A template row can mark itself a shape read (`api_connections.md` §2.1, "Operations"). Today the profiler refuses an API connection, because `_server_of` takes only an `mcp:` row. This row profiles the shape reads of an API template with no member, with the shape of §10.5 and the figures of §10.9. **Not ready: it needs a design section first**: the no-member entry for an API op, its caps and its approvals | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-18, and the API op read of `api_connections.md` §2.3 |
-| **SEM-19** (task 4185) | 3 | **Joins that the sample confirms.** The owner chose option A on 2026-11-30 (task 4184), so no count runs in SQL. The profiler proposes a join from the names of the keys, and tests it on the records of the shape reads. It keeps the join only when the sample proves it. A join that the sample cannot prove stays a question for the admin, never a part of the model. The signals, the cap, the verdict rules, the keyed hash of a run and the fences are in §10.12 (SEM-19a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the join words, `JOIN_FIGURE_KEYS` and `model_joins`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_semantic_model_r8.py` (extended, R8), `tests/unit/test_connection_join_confirm.py` (new). `profiler_decide.py` and the writer `connections/semantic_model.py` do not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join that the sample proves is kept, a join of two unrelated columns is dropped, and no key value reaches the draft. `test_semantic_shape_only.py` (extended): one case for each new row of §10.12. `test_connection_semantic_model_r8.py` (extended): a body with joins saves and reads back. The mutation of each is in §14 | SEM-18, task 4573 (the record count), and a GO audit of SEM-19a |
+| **SEM-19** (task 4185) | 3 | **BUILT, dark (2026-12-06).** **Joins that the sample confirms.** The owner chose option A on 2026-11-30 (task 4184), so no count runs in SQL. The profiler proposes a join from the names of the keys, and tests it on the records of the shape reads. It keeps the join only when the sample proves it. A join that the sample cannot prove stays a question for the admin, never a part of the model. The signals, the cap, the verdict rules, the keyed hash of a run and the fences are in §10.12 (SEM-19a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the join words, `JOIN_FIGURE_KEYS` and `model_joins`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_semantic_model_r8.py` (extended, R8), `tests/unit/test_connection_join_confirm.py` (new). `profiler_decide.py` and the writer `connections/semantic_model.py` do not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join that the sample proves is kept, a join of two unrelated columns is dropped, and no key value reaches the draft. `test_semantic_shape_only.py` (extended): one case for each new row of §10.12. `test_connection_semantic_model_r8.py` (extended): a body with joins saves and reads back. The mutation of each is in §14 | SEM-18, task 4573 (the record count), and a GO audit of SEM-19a |
 | **SEM-19a** (task 4185) | 3 | The design of SEM-19, docs only: §10.12. It holds under option A of task 4184 (2026-11-30) | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-19a that says GO | SEM-18a |
 | **SEM-20** (task 4186) | 3 | A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. **D257 (2026-12-05):** v1 maps a source to the core types of `company_types.py` (ONT-1a) and to the types of the pack that the admin chose (`company_model.md` §3.3). Certified company types join the map later (ONT-5b). With no pack chosen, v1 maps to the core types only. When the admin picks a pack, SEM-20 proposes a new map. A table that fits none stays unmapped, and its gap becomes a question for the area holder. The same shape in two sources forms one term family, so "customer" in Zoho Books and "account" in an outside database name one type. The model proposes the map once per source, at write time, through the Router (D128, D235.4) | `gateway/connections/profiler_decide.py`, `crm_sync/terms.py` | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from `company_types.py` (the core list of `knowledge_graph.md` §3.1a) and the chosen pack, and a table that fits none stays unmapped | SEM-19, ONT-1a, ONT-1c |
 | **SEM-21** (task 4187) | 3 | Certify, then keep. An admin certifies the map in the panel of SEM-16 (D-SEM-4: `integrations:manage`). An area holder of D257.2 certifies parts of the company model only, never a part of a source model. A certified part and a part that a member corrected survive a new profile. A new profile proposes a diff only | `gateway/connections/semantic_model.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (extended): a certified part is the same after a new profile, and the diff holds only the new parts | SEM-16, SEM-20 |
@@ -2788,8 +2791,9 @@ pair between them. They are siblings that point to one parent, not a child
 and its parent.
 
 **One direction for signal B.** Signal B proposes one direction of each
-pair, never both. In a 1:1 sample, both directions could read `confirmed`.
-The run keeps the direction whose child field names the parent entity.
+pair, never both. In a 1:1 sample, both directions give the same share, so
+two items would ask the admin one question twice. The run keeps the
+direction whose child field names the parent entity.
 That pair is a pair of signal A, by the rule above. When neither or both
 fields name the other entity, the run keeps the direction whose parent is
 the first entity key by sort order. That pair gets `question`, never
@@ -3692,7 +3696,7 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
     case fails.
   - A repeat: `test_a_parent_key_that_repeats_refutes_the_join`. **Mutation:**
     drop rule 1, and the pair reads `confirmed`, so the case fails.
-  - No absence: `test_no_match_is_a_question_never_refuted`. Ten child values
+  - No absence: `test_no_match_of_one_kind_is_a_question`. Ten child values
     of the same word, and none in the parent sample, give a `question` with
     `matched` 0.0 and `checked` 10. **Mutation:** refute a pair with `m` of
     0, and the case fails.
@@ -3707,8 +3711,8 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
     `confirmed`, and the case fails.
   - Two signals: `test_a_pair_of_both_signals_counts_once_as_signal_a`.
     `shipments.order_no` to `orders.order_no` uses one place of the cap.
-    **Mutation:** count it as two pairs, and the cap case keeps 19 other
-    pairs in place of 20, so the case fails.
+    **Mutation:** count it as two pairs, and the cap case keeps 18 other
+    pairs in place of 19, so the case fails.
   - The share: `test_a_low_share_is_a_question`. 6 of 10 values match.
     **Mutation:** set `JOIN_SHARE` to 0.5, and the case fails.
   - The floor: `test_under_the_floor_is_a_question_with_no_figure`. 4 child
