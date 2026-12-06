@@ -1375,6 +1375,12 @@ stays `source_not_open`. Its one reader is
 also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+WS-STU I9c-1 (`ai_studio_rows/I9c.md`) reads the same flag. In a listed org,
+the owner's preview of an own draft also counts a connected org row of
+`mcp:<server>` as met. It needs the grant
+`integrations:use:mcp-<server>`. That applies at the door check and at the
+live read. Off, each such need of a draft stays `org_approval`.
+
 `STUDIO_LOGIC_ORGS` opens the logic module of the Studio action door
 (`ai_studio.md` §14 B4a). For each listed org, a `logic:<name>` action of a
 package runs a first-party module of the gateway. `*` lists every org, and the

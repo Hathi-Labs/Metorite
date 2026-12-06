@@ -2,6 +2,8 @@
 
 Tier: HIGH
 
+🔨 **I9c-1 BUILT, dark (2026-12-06, task 5476).** I9c-2 is open. Fences: `tests/unit/test_studio_preview_owner.py` and `tests/unit/test_studio_preview_owner_r8.py` (R8).
+
 Gate: AGENT-SAFE. After I9b-2 and I1d. Dark behind `STUDIO_LIVE_PREVIEW_ORGS`. A flip is the `enforcement-flip` act, after the owner preview (D218).
 
 ## What
@@ -12,7 +14,7 @@ An Opus spec audit (2026-12-06) returned GO-NARROWED and wrote these decisions f
 
 | Slice | Task | Scope | Tier | Status |
 |---|---|---|---|---|
-| I9c-1 | 5476 | The rule in `package_host/resolve.py`, and the door preview and the live read in `routes/studio/invoke.py`. No migration, route, UI or new flag | HIGH | open |
+| I9c-1 | 5476 | The rule in `package_host/resolve.py`, and the door preview and the live read in `routes/studio/invoke.py`. No migration, route, UI or new flag | HIGH | 🔨 BUILT, dark (2026-12-06) |
 | I9c-2 | 5477 | The I8a read and the ask in `routes/studio/connections.py` read the same rule. After I9c-1 | HIGH | open |
 
 ## Decisions

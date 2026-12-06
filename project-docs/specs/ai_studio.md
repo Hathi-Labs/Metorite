@@ -1566,7 +1566,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I9** | 🔨 I9a BUILT, dark (2026-11-14, task 3169) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9.md) |
 | **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
 | **I9b-2** | 🔨 BUILT, dark (2026-12-04), task 3357 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
-| **I9c** | open, decided 2026-12-06 (owner answer 746ea231). I9c-1 task 5476, I9c-2 task 5477 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9c.md) |
+| **I9c** | decided 2026-12-06 (owner answer 746ea231). I9c-1 🔨 BUILT, dark (2026-12-06, task 5476). I9c-2 open (task 5477) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9c.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
 | **I10a** | 🔨 I10a-1 to I10a-3 BUILT, dark (2026-12-04 to 12-05). Tasks 3300, 5180, 5288, 5181 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
 | **I10b** | 🔨 I10b-1 BUILT, dark (2026-12-05), task 3301. I10b-2 🔨 BUILT, dark (2026-12-06), task 5360 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
