@@ -39,6 +39,7 @@ import {
 } from "./whoCanUse";
 import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
 import { parseConnectionUsers, type ConnectionUsers } from "./usedBy";
+import { parseMcpBrief, parseMcpUse, type McpBrief, type McpUse } from "./mcpUse";
 import { productName } from "@/lib/brand";
 
 export class IntegrationsError extends Error {
@@ -128,6 +129,27 @@ export async function getConnectionUsers(id: string): Promise<ConnectionUsers | 
   // A failed read throws, so the caller tells it from a dark route (`null`).
   if (!res.ok) throw new Error("The list of what uses this connection did not load.");
   return parseConnectionUsers(await res.json().catch(() => null));
+}
+
+/**
+ * CSY-9: what the chat reads about one MCP server, from the gateway's
+ * `server_brief`. A failed read throws, and the panel says so.
+ */
+export async function getMcpBrief(name: string): Promise<McpBrief> {
+  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/brief`);
+  if (!res.ok) throw new Error("What the chat reads did not load.");
+  const out = parseMcpBrief(await res.json().catch(() => null));
+  if (!out) throw new Error("What the chat reads did not load.");
+  return out;
+}
+
+/** CSY-9: the chat use of one MCP server in 7 days (CSY-8). A failed read throws. */
+export async function getMcpUse(name: string): Promise<McpUse> {
+  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/use`);
+  if (!res.ok) throw new Error("The chat use did not load.");
+  const out = parseMcpUse(await res.json().catch(() => null));
+  if (!out) throw new Error("The chat use did not load.");
+  return out;
 }
 
 export async function disconnect(id: string): Promise<void> {

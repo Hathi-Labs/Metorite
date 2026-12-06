@@ -2464,6 +2464,101 @@ async def read_mcp_use(
     return await mcp_use.read_use(org, name, server_brief.REASONS)
 
 
+@router.get(
+    "/mcp/{name}/brief", summary="What the chat reads about one MCP server",
+    dependencies=[_REQUIRE_MANAGE],
+)
+async def read_mcp_brief(
+    name: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """CSY-9 (task 3409, spec ``chat_connected_systems.md`` §3.7): the brief for the panel.
+
+    The text comes from ``server_brief.server_brief``, the one builder that the chat
+    uses (CSY-1), with the label, the name, the admin's description and the remote
+    tool names. The tool names come from the cached ``tools/list`` of the server
+    (``mcp_tools.skill_tools``). This read never calls the server, so the server's own
+    instructions (CSY-6) are not in the text, and ``instructions_shown`` says so. The
+    summary of the APPROVED model (SEM-14) is in it, as the chat reads it
+    (``_tool_injection._mcp_models``): ``semantic_model.read_approved`` in
+    ``tenant_session(org)``, only a body that is not of untrusted origin, within
+    :data:`_BRIEF_MODEL_S`. ``model_shown`` says whether a summary went in. ``destructive_tools`` names each cached tool
+    whose ``destructiveHint`` is true, for the read-only nudge. A server that is off
+    or not connected gets no brief, as the chat attaches no tool of it. The org comes
+    from the session, and a server of another org is 404. A Redis fault gives
+    ``tools_listed: false`` and no tool names.
+    """
+    org = current_tenant()
+    if not org:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    try:
+        from gateway.connections import mcp as mcp_registry
+
+        found = next((s for s in await mcp_registry.list_servers(org) if s.name == name), None)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.brief_failed", error=type(exc).__name__)
+        raise HTTPException(500, "The MCP server could not be read.") from exc
+    if found is None:
+        raise HTTPException(404, f"MCP server '{name}' not found.")
+    from acb_skills import server_brief
+    from gateway.connections import mcp_tools
+
+    in_chat = bool(found.enabled) and found.status == connection_store.STATUS_CONNECTED
+    tools: list[dict[str, Any]] = []
+    listed = False
+    if in_chat:
+        try:
+            cached = await mcp_tools.skill_tools(org, [found])
+            listed = name in cached
+            tools = cached.get(name, [])
+        except Exception as exc:  # the class only, as above
+            _log.warning("mcp.brief_tools_unavailable", error=type(exc).__name__)
+    names = [str(t["name"]) for t in tools if t.get("name")]
+    destructive = sorted({
+        str(t["name"]) for t in tools
+        if t.get("name") and isinstance(t.get("annotations"), dict)
+        and t["annotations"].get("destructiveHint") is True
+    })
+    model = await _approved_model(org, found) if in_chat else None
+    brief = (server_brief.server_brief(str(found.label or found.name), str(found.name),
+                                       str(found.description or ""), names, None, model)
+             if in_chat else "")
+    return {
+        "server": name, "in_chat": in_chat, "brief": brief,
+        "tools_listed": listed, "instructions_shown": False,
+        "model_shown": model is not None,
+        "destructive_tools": destructive,
+    }
+
+
+#: The most seconds that the panel waits for the approved model, as the chat does.
+_BRIEF_MODEL_S = 2.0
+
+
+async def _approved_model(org: str, server: Any) -> dict[str, Any] | None:
+    """CSY-9: the body of the approved model of *server*, as the chat reads it
+    (``_tool_injection._mcp_models``), or None. ``read_approved`` checks
+    ``CONNECTION_MODEL_ORGS`` itself. A body of untrusted origin gives None. A
+    fault or the time limit gives None, and the panel still answers."""
+    import asyncio
+
+    if not getattr(server, "connection_id", ""):
+        return None
+    try:
+        from gateway.connections import semantic_model
+
+        if not semantic_model.connection_model_allowed(org):
+            return None
+        async with asyncio.timeout(_BRIEF_MODEL_S), tenant_session(org) as db:
+            approved = await semantic_model.read_approved(db, server.connection_id)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mcp.brief_model_unavailable", error=type(exc).__name__)
+        return None
+    if approved is None or approved.untrusted_origin is not False:
+        return None
+    return dict(approved.body)
+
+
 #: D85: an MCP server over stdio starts a process on the host.
 _MCP_STDIO_REFUSED = (
     branded("Metorite does not run MCP servers over stdio. Use an http-sse server.")
