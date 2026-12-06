@@ -561,14 +561,16 @@ def test_two_of_fifteen_scopes_names_each_missing_scope_of_the_template() -> Non
 
     zb, _, _ = _templates()
     found = _attention("connected", zb, meta=_meta(zb),
-                       scopes=("ZohoBooks.estimates.READ", "ZohoBooks.bills.READ"))
+                       scopes=("ZohoBooks.estimates.READ", "ZohoBooks.banking.READ"))
     assert found.attention == "more_access"
     # API-10c-2 (task 5219): the sales ops need more scopes, so the list
     # derives from the template (a change on purpose).
+    # API-10c-3 (task 5391): the bill ops need the bills scope, so the scope
+    # that no op needs is now the banking scope (a change on purpose).
     need = {connect.op_scope(zb, op) for op in zb.operations}
     assert [s["id"] for s in found.missing()["scopes"]] == sorted(need - {"ZohoBooks.estimates.READ"})
     assert {_ZB_CONTACTS, _ZB_INVOICES, _ZB_SETTINGS} <= need
-    assert "ZohoBooks.bills.READ" not in need, "a scope that no op needs is never missing"
+    assert "ZohoBooks.banking.READ" not in need, "a scope that no op needs is never missing"
     ops = [o["id"] for o in found.missing()["operations"]]
     assert ops == sorted(op.name for op in zb.operations
                          if connect.op_scope(zb, op) != "ZohoBooks.estimates.READ")

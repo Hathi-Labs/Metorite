@@ -303,6 +303,22 @@ def test_each_op_has_its_scope() -> None:
         "customerpayments": "ZohoBooks.customerpayments.READ",
         "retainerinvoices": "ZohoBooks.invoices.READ",
     }
+    # API-10c-3 (task 5391): the scope that Zoho's OpenAPI file names for the
+    # GET of each purchase module. Each one is of the 15, so no org connects
+    # again. The vendor credits take the debit note scope, and the read of one
+    # recurring bill is on ``recurring_bills`` (recurring-bills.yml).
+    assert {m: connect.ZOHO_BOOKS_SCOPE_OF_MODULE[m] for m in (
+        "expenses", "recurringexpenses", "purchaseorders", "bills", "recurringbills",
+        "recurring_bills", "vendorcredits", "vendorpayments")} == {
+        "expenses": "ZohoBooks.expenses.READ",
+        "recurringexpenses": "ZohoBooks.expenses.READ",
+        "purchaseorders": "ZohoBooks.purchaseorders.READ",
+        "bills": "ZohoBooks.bills.READ",
+        "recurringbills": "ZohoBooks.bills.READ",
+        "recurring_bills": "ZohoBooks.bills.READ",
+        "vendorcredits": "ZohoBooks.debitnotes.READ",
+        "vendorpayments": "ZohoBooks.vendorpayments.READ",
+    }
 
 
 def test_the_inventory_reads_are_class_a_and_keep_one_word() -> None:

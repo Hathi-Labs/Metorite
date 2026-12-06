@@ -1,12 +1,15 @@
-"""API-10c-2 (task 5219): the Zoho Books sales ops match Zoho's OpenAPI files.
+"""API-10c-2 (task 5219) and API-10c-3 (task 5391): the Zoho Books sales ops
+and purchase ops match Zoho's OpenAPI files.
 
-Spec: ``project-docs/specs/api_connections.md`` §2.10. The fixture
+Spec: ``project-docs/specs/api_connections.md`` §2.10a and §2.10b. The fixture
 ``tests/unit/fixtures/zoho_books_oas_sales.json`` is a trimmed copy of Zoho's
 own OpenAPI files (``openapi-all.zip`` of the Books v3 API, read on
 2026-12-06). It holds, for each op, the OAS file, the path, the scope of the
 GET, the documented query keys (each parameter and each variant that its
 description names), the list key of the answer and the fields of one list
-item. A script made it. This test reads no file outside the repository.
+item. A script made it. API-10c-3 added the 14 purchase rows with the same
+script, and the script gave each of the 22 older rows back with no change.
+This test reads no file outside the repository.
 
 The rules:
 
@@ -31,6 +34,14 @@ failed.
 | Z4 | ``list_customer_payments`` marks ``amount`` with ``currency_code`` | ``test_a_list_op_with_no_currency_field_has_no_total`` |
 | Z5 | ``list_sales_orders`` drops its total | ``test_each_money_list_op_marks_the_fields_of_its_oas_row`` |
 | Z6 | ``_SEARCH_WORD`` takes one letter (``{1,64}``) | ``test_a_filter_refuses_a_value_that_leaves_one_word`` |
+| Z7 | ``ZOHO_BOOKS_SCOPE_OF_MODULE`` maps ``vendorcredits`` to the bills scope | ``test_each_sales_op_has_the_path_and_the_scope_of_its_oas_row`` |
+| Z8 | ``list_bills`` drops its total | ``test_each_money_list_op_marks_the_fields_of_its_oas_row`` |
+| Z9 | ``list_recurring_expenses`` marks ``total`` with ``currency_code`` | ``test_a_list_op_with_no_currency_field_has_no_total`` |
+| Z10 | ``get_recurring_bill`` reads ``/recurringbills/{recurring_bill_id}`` | ``test_each_sales_op_has_the_path_and_the_scope_of_its_oas_row`` |
+| Z11 | ``list_expenses`` takes ``status`` as ``_WORD`` | ``test_the_expense_status_takes_a_dash_and_no_dot`` |
+
+Z7 to Z11 are of API-10c-3. Each one was made by hand on 2026-12-06, and the
+named test failed.
 
 A ``_SEARCH_WORD`` that takes a space or a dot fails earlier: the validator
 refuses the template at import (``query_open_shape``).
@@ -59,7 +70,8 @@ ROOT = "/books/v3"
 OPS = {op.name: op for op in ZOHO_BOOKS.operations}
 
 #: The ops that the OAS fixture covers: each op of the template but the
-#: inventory reads of API-10c-a, whose source is Zoho's items page.
+#: inventory reads of API-10c-a, whose source is Zoho's items page. The name
+#: stays from API-10c-2, and the set holds the purchase ops of API-10c-3 too.
 SALES_OPS = sorted(set(OPS) - {"list_items", "get_item", "list_locations"})
 
 #: The keys that the template takes and no OAS row names, with the reason.
@@ -98,8 +110,12 @@ def test_each_query_key_is_documented_in_the_oas_row() -> None:
 
 def test_each_money_list_op_marks_the_fields_of_its_oas_row() -> None:
     marked = {name for name in SALES_OPS if OPS[name].total is not None}
+    # API-10c-3 adds the four purchase lists whose row has ``total`` and
+    # ``currency_code`` (a change on purpose: the set had the six sales lists).
     assert marked == {"list_invoices", "list_estimates", "list_sales_orders",
-                      "list_sales_receipts", "list_credit_notes", "list_retainer_invoices"}
+                      "list_sales_receipts", "list_credit_notes", "list_retainer_invoices",
+                      "list_expenses", "list_purchase_orders", "list_bills",
+                      "list_vendor_credits"}
     for name in marked:
         total, row = OPS[name].total, OAS[name]
         assert total.items == row["list_key"], name
@@ -107,14 +123,33 @@ def test_each_money_list_op_marks_the_fields_of_its_oas_row() -> None:
         assert total.currency == "currency_code" and total.currency in row["item_fields"], name
 
 
+#: The amount fields of a list row.
+_AMOUNTS = frozenset({"total", "amount", "sub_total", "balance"})
+
+
 def test_a_list_op_with_no_currency_field_has_no_total() -> None:
-    """The recurring invoices have no amount, and the payments no currency."""
-    recurring = set(OAS["list_recurring_invoices"]["item_fields"])
-    assert not recurring & {"total", "amount", "sub_total", "balance"}
-    payments = set(OAS["list_customer_payments"]["item_fields"])
-    assert "amount" in payments and not {f for f in payments if "currency" in f}
-    for name in ("list_recurring_invoices", "list_customer_payments"):
+    """The recurring invoices and the recurring bills have no amount, and the
+    customer payments and the vendor payments no currency (API-10c-3 adds
+    the two purchase lists)."""
+    for name in ("list_recurring_invoices", "list_recurring_bills"):
+        assert not set(OAS[name]["item_fields"]) & _AMOUNTS, name
+    for name in ("list_customer_payments", "list_vendor_payments"):
+        payments = set(OAS[name]["item_fields"])
+        assert "amount" in payments and not {f for f in payments if "currency" in f}, name
+    for name in ("list_recurring_invoices", "list_customer_payments", "list_recurring_bills",
+                 "list_vendor_payments", "list_recurring_expenses"):
         assert OPS[name].total is None, name
+
+
+def test_the_recurring_expenses_have_an_amount_of_one_cycle_and_no_total() -> None:
+    """API-10c-3: the row has ``total`` and ``currency_code``, but each
+    ``total`` is the amount of one cycle, and ``recurrence_frequency`` can
+    differ from row to row. A sum would add a week to a year."""
+    row = set(OAS["list_recurring_expenses"]["item_fields"])
+    assert {"total", "currency_code", "recurrence_frequency"} <= row
+    op = OPS["list_recurring_expenses"]
+    assert op.total is None and op.summary is None
+    assert "recurrence_frequency" in op.projection.fields
 
 
 def test_the_debit_notes_share_the_invoice_paths_and_list_by_a_choice() -> None:
@@ -142,6 +177,23 @@ def test_no_op_reads_the_delivery_challans() -> None:
     assert not any("deliverychallans" in s for s in connect.ZOHO_BOOKS_SCOPES)
 
 
+def test_the_read_of_one_recurring_bill_takes_the_path_of_its_file() -> None:
+    """recurring-bills.yml reads one profile on ``/recurring_bills/{id}``,
+    with an underscore, and lists them on ``/recurringbills``. The op takes
+    the path of the file, under the bills scope (§2.10b)."""
+    assert OAS["get_recurring_bill"]["path"] == "/recurring_bills/{recurring_bill_id}"
+    assert OAS["list_recurring_bills"]["path"] == "/recurringbills"
+    for name in ("get_recurring_bill", "list_recurring_bills"):
+        assert connect.op_scope(ZOHO_BOOKS, OPS[name]) == "ZohoBooks.bills.READ", name
+
+
+def test_the_vendor_credits_take_the_debit_note_scope() -> None:
+    """Zoho names the scope of a vendor credit ``debitnotes`` (vendor-credits.yml)."""
+    for name in ("list_vendor_credits", "get_vendor_credit"):
+        assert OAS[name]["scope"] == ["ZohoBooks.debitnotes.READ"], name
+        assert connect.op_scope(ZOHO_BOOKS, OPS[name]) == "ZohoBooks.debitnotes.READ", name
+
+
 def test_the_ops_have_distinct_paths() -> None:
     paths = [op.path for op in ZOHO_BOOKS.operations]
     assert len(paths) == len(set(paths))
@@ -167,6 +219,21 @@ def _path_args(op) -> dict[str, str]:
     ("list_credit_notes", {"status": "open", "creditnote_number": "CN-00001"}),
     ("list_customer_payments", {"customer_name_startswith": "Acme", "date": "2026-03-01"}),
     ("list_retainer_invoices", {"sort_column": "date", "sort_order": "D"}),
+    ("list_expenses", {"status": "unbilled", "vendor_name_contains": "Acme",
+                       "account_name_startswith": "Travel", "date_after": "2026-04-01"}),
+    ("list_recurring_expenses", {"status": "active", "next_expense_date_before": "2026-12-31",
+                                 "recurrence_name_contains": "Rent"}),
+    ("list_purchase_orders", {"status": "partially_billed", "vendor_id": "460000000038029",
+                              "purchaseorder_number_startswith": "PO-00"}),
+    ("list_bills", {"status": "overdue", "vendor_name_contains": "Steel",
+                    "due_date_before": "2026-11-06", "sort_column": "due_date",
+                    "sort_order": "A"}),
+    ("list_recurring_bills", {"status": "active", "vendor_name_startswith": "Acme",
+                              "start_date_after": "2026-01-01"}),
+    ("list_vendor_credits", {"status": "open", "vendor_credit_number_contains": "DN-00",
+                             "date_end": "2026-12-31"}),
+    ("list_vendor_payments", {"bill_id": "460000000068231", "payment_number_contains": "VP-7",
+                              "date_start": "2026-04-01"}),
 ])
 def test_a_documented_filter_passes(op: str, args: dict[str, str]) -> None:
     call = build(ZOHO_BOOKS, op, {**args, "page": 1})
@@ -179,7 +246,10 @@ def test_a_documented_filter_passes(op: str, args: dict[str, str]) -> None:
 ])
 def test_a_filter_refuses_a_value_that_leaves_one_word(value: str) -> None:
     for op, key in (("list_invoices", "customer_name"), ("list_contacts", "contact_name_contains"),
-                    ("list_estimates", "search_text"), ("list_sales_orders", "salesorder_number")):
+                    ("list_estimates", "search_text"), ("list_sales_orders", "salesorder_number"),
+                    ("list_bills", "vendor_name_contains"), ("list_expenses", "account_name"),
+                    ("list_vendor_credits", "reference_number"),
+                    ("list_vendor_payments", "payment_number_startswith")):
         with pytest.raises(BadCall) as caught:
             build(ZOHO_BOOKS, op, {key: value})
         assert caught.value.why == "shape", (op, key, value)
@@ -197,16 +267,30 @@ def test_a_date_and_a_period_keep_their_shapes() -> None:
 def test_filter_by_is_unknown_where_each_value_holds_a_dot() -> None:
     """``list_invoices`` takes ``filter_by`` as a choice key (API-10c-P), so
     it is out of this list on purpose. It still refuses a word that is not a
-    choice."""
+    choice. Each purchase list of API-10c-3 has ``filter_by`` values with a
+    dot only, such as ``Status.Open`` or ``PaymentMode.Cash``, so each one is
+    in the list. ``status`` takes the same words with no dot."""
     for op in ("list_contacts", "list_estimates", "list_sales_orders",
                "list_recurring_invoices", "list_credit_notes", "list_customer_payments",
-               "list_retainer_invoices"):
+               "list_retainer_invoices", "list_expenses", "list_recurring_expenses",
+               "list_purchase_orders", "list_bills", "list_recurring_bills",
+               "list_vendor_credits", "list_vendor_payments"):
         with pytest.raises(BadCall) as caught:
             build(ZOHO_BOOKS, op, {"filter_by": "Active"})
         assert (caught.value.name, caught.value.why) == ("filter_by", "unknown"), op
     with pytest.raises(BadCall) as caught:
         build(ZOHO_BOOKS, "list_invoices", {"filter_by": "Active"})
     assert caught.value.name == "filter_by"
+
+
+def test_the_expense_status_takes_a_dash_and_no_dot() -> None:
+    """expenses.yml names the status ``non-billable``. The shape of the
+    expense status takes a dash, and still refuses a dot and a space."""
+    call = build(ZOHO_BOOKS, "list_expenses", {"status": "non-billable"})
+    assert dict(call.query)["status"] == "non-billable"
+    for value in ("Status.Nonbillable", "non billable", "a&b", ""):
+        with pytest.raises(BadCall):
+            build(ZOHO_BOOKS, "list_expenses", {"status": value})
 
 
 def test_organization_id_is_refused_on_each_op() -> None:
@@ -240,9 +324,11 @@ def test_a_path_op_needs_its_ids() -> None:
 
 
 def _page(name: str, count: int, currency: str = "INR", amount: str = "125.50") -> bytes:
-    """One answer page of *name* in the shape of the OAS example answer."""
+    """One answer page of *name* in the shape of the OAS example answer. A
+    purchase row names the vendor in place of the customer (API-10c-3)."""
     row = OAS[name]
-    items = [{"total": amount, "currency_code": currency, "customer_name": "Acme",
+    party = "customer_name" if "customer_name" in row["item_fields"] else "vendor_name"
+    items = [{"total": amount, "currency_code": currency, party: "Acme",
               "date": "2026-11-01", "status": "open"} for _ in range(count)]
     for item in items:
         assert set(item) <= set(row["item_fields"]), name
@@ -250,7 +336,9 @@ def _page(name: str, count: int, currency: str = "INR", amount: str = "125.50") 
 
 
 @pytest.mark.parametrize("name", ["list_estimates", "list_sales_orders", "list_sales_receipts",
-                                  "list_credit_notes", "list_retainer_invoices"])
+                                  "list_credit_notes", "list_retainer_invoices",
+                                  "list_expenses", "list_purchase_orders", "list_bills",
+                                  "list_vendor_credits"])
 async def test_the_total_of_a_sales_list_adds_one_currency(monkeypatch, name: str) -> None:
     from tests.unit import _api_call_fakes as f
 
@@ -269,7 +357,8 @@ async def test_the_total_of_a_sales_list_adds_one_currency(monkeypatch, name: st
     assert all(urlsplit(s.url).path == OPS[name].path for s in wire.sent)
 
 
-@pytest.mark.parametrize("name", ["list_estimates", "list_sales_receipts", "list_credit_notes"])
+@pytest.mark.parametrize("name", ["list_estimates", "list_sales_receipts", "list_credit_notes",
+                                  "list_bills", "list_expenses"])
 async def test_the_total_of_a_sales_list_gives_one_sum_for_each_currency(
     monkeypatch, name: str,
 ) -> None:
@@ -291,11 +380,16 @@ async def test_the_total_of_a_sales_list_gives_one_sum_for_each_currency(
         {"currency": "USD", "sum": "125.50", "records": 1}]
 
 
-async def test_a_total_on_the_payments_is_refused(monkeypatch) -> None:
+@pytest.mark.parametrize("name", ["list_customer_payments", "list_vendor_payments",
+                                  "list_recurring_bills", "list_recurring_expenses"])
+async def test_a_total_on_the_payments_is_refused(monkeypatch, name: str) -> None:
+    """API-10c-3 adds the vendor payments, the recurring bills and the
+    recurring expenses (a change on purpose: the test read the customer
+    payments only)."""
     from tests.unit import _api_call_fakes as f
 
     _, wire, _ = f.hermetic(monkeypatch)
     r = await f.call(f.user(), "POST", "/connections/api/zoho_books/read",
-                     body=f.read("list_customer_payments", total=True))
+                     body=f.read(name, total=True))
     assert r.status_code == 422 and r.json()["detail"]["code"] == "no_total"
     assert wire.sent == []
