@@ -162,7 +162,7 @@ _DB_GATE = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def private_db():
-    """A copy of the H3 template: the whole ladder, migration 641 and the
+    """A copy of the H3 template: the whole ladder, migration 645 and the
     four tenancy phases, so ``organization_id`` and FORCE RLS are there as on
     production. The template build calls ``owner_parity``, and the copy gets
     ``mark_scratch``. One role with no BYPASSRLS stands for the gateway. The

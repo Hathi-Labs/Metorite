@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-06, the database refuses an empty mail row (DIG-7a, task 5258, §24.4).** Built on branch `devx-5258`, not merged, with no flag. Migration 641 adds the CHECK `email_messages_not_empty_shell` `NOT VALID`, with exemption E for an id of the EWS form.
+> **Dated 2026-12-06, the database refuses an empty mail row (DIG-7a, task 5258, §24.4).** Built on branch `devx-5258`, not merged, with no flag. Migration 645 adds the CHECK `email_messages_not_empty_shell` `NOT VALID`, with exemption E for an id of the EWS form.
 >
 > Before the CHECK, the file deletes each row that the CHECK refuses and that no other row points at (§24.9c item 12). It runs no VALIDATE, and DIG-7b (task 5393) validates later. The merge waits for a production read that finds no linked row outside E (§24.9c). Fence: `tests/unit/test_email_messages_shell_check_r8.py` (R8).
 
@@ -24780,7 +24780,7 @@ decision.
 
 **Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5. DIG-6a (task 5257) built the CRM store of the health check dark on 2026-12-06 (§24.2a), behind `CRM_HEALTH_ORGS`. DIG-6b (task 5257) built the Calendar store dark on 2026-12-06 (§24.2b), behind `CALENDAR_HEALTH_ORGS`.
 
-DIG-3 (task 5254) merged as PR 3825: each mail list orders `NULLS LAST`, with migration 635. DIG-3b (task 5268) merged as PR 3881, with migration 639. DIG-4a (task 5378) merged as PR 3893: an Outlook draft with no `receivedDateTime` gets a date. DIG-7a (task 5258) built migration 641 on 2026-12-06: the CHECK `email_messages_not_empty_shell`, `NOT VALID`, fenced by `tests/unit/test_email_messages_shell_check_r8.py` (R8). Its merge waits for the production read of §24.9c.
+DIG-3 (task 5254) merged as PR 3825: each mail list orders `NULLS LAST`, with migration 635. DIG-3b (task 5268) merged as PR 3881, with migration 639. DIG-4a (task 5378) merged as PR 3893: an Outlook draft with no `receivedDateTime` gets a date. DIG-7a (task 5258) built migration 645 on 2026-12-06: the CHECK `email_messages_not_empty_shell`, `NOT VALID`, fenced by `tests/unit/test_email_messages_shell_check_r8.py` (R8). Its merge waits for the production read of §24.9c.
 
 ### 24.0 The answer, in six rules
 

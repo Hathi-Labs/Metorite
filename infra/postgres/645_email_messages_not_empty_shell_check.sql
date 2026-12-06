@@ -1,11 +1,11 @@
 -- ============================================================================
--- 641_email_messages_not_empty_shell_check.sql - the database refuses an
+-- 645_email_messages_not_empty_shell_check.sql - the database refuses an
 -- empty mail row (DIG-7a, Metorite task 5258, epic 5250)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §24.4 (DIG-7), §24.9c
 --   and §24.14. R1 · R5 · R6 · R8.
 --
--- R1: the box ledger booked 641 for task 5258 on 2026-12-06. Check the
+-- R1: booked 645 for task 5258 on 2026-12-06 (641 at build; main passed it). Check the
 --   number again at merge (scripts/premerge.sh).
 --
 -- What: one CHECK constraint on `email_messages`,
@@ -58,8 +58,9 @@
 --   fail on the CHECK, so the sync of its mailbox would stop. The file first
 --   deletes each row that fails the whole CHECK body and is outside E. Such a
 --   row holds no date, no sender, no subject, no body, no recipient and no
---   attachment, so it holds no data. If the mail is real, the next sync
---   fetches it again with its fields. A row that another row points at stays,
+--   attachment, so it holds no data. An Outlook delta may not list the
+--   item again, so the row may not come back. The row held nothing, so the
+--   delete loses no data. A row that another row points at stays,
 --   as in 634: each single-column foreign key to `email_messages(id)`, the
 --   soft links that 634 lists, and `pm_tasks.origin->>'email_id'`. The NOTICE
 --   names the deleted count and the count that stays. A row that stays
@@ -195,7 +196,7 @@ BEGIN
         EXECUTE kept INTO left_rows;
     END IF;
 
-    RAISE NOTICE '641: deleted % empty shell row(s) outside E with no link; % such row(s) with a link stay',
+    RAISE NOTICE '645: deleted % empty shell row(s) outside E with no link; % such row(s) with a link stay',
         total, left_rows;
 END $dig7a_repair$;
 

@@ -1364,7 +1364,7 @@ def _sign(m: SimpleNamespace, signature: str) -> None:
 
 
 def _seed_row(admin: Any, *, org: str, account_id: str, pmid: str) -> str:
-    # DIG-7a (task 5258): a date, so the CHECK of migration 641 keeps the
+    # DIG-7a (task 5258): a date, so the CHECK of migration 645 keeps the
     # row. An empty draft of the drafting route has one too (received_at).
     with admin.begin() as c:
         return str(c.execute(text(
