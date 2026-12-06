@@ -233,3 +233,69 @@ def test_the_answer_is_read_once_for_each_run(world) -> None:
         _call(world.gated, org=ORG, run_ctx=_web_run("web-thread-clean"), fact="x")
     assert world.asked == [(ORG, "web-thread-clean")]
     assert len(world.mem0) == 3
+
+
+# ── The /copilot/chat route of gateway/main.py ────────────────────────────
+#
+# That route builds the orchestrator agent itself, so the executor's tool
+# gate never wraps its tools. It removes the store writes before the run.
+
+
+def _orchestrator_agent(monkeypatch) -> Any:
+    """The real agent that ``copilot_chat`` builds."""
+    from orchestrator.agents import build_orchestrator_agent
+
+    return build_orchestrator_agent(with_history=False, organization_id=ORG)
+
+
+def _tool_names(agent: Any) -> set[str]:
+    return {ti._held_tool_name(t) for t in agent.default_options["tools"]}
+
+
+def test_the_copilot_route_drops_store_writes_in_a_forward_thread(world, monkeypatch) -> None:
+    world.forwards.add("wa-thread-1")
+    agent = _orchestrator_agent(monkeypatch)
+    before = _tool_names(agent) & egress.STORE_WRITES
+    assert "save_memory" in before, "non-vacuity: the agent holds save_memory"
+    removed = asyncio.run(ti.withhold_forward_store_writes(agent, ORG, "wa-thread-1"))
+    assert removed == before
+    assert not (_tool_names(agent) & egress.STORE_WRITES)
+    assert world.asked == [(ORG, "wa-thread-1")]
+
+
+def test_the_copilot_route_keeps_store_writes_in_a_clean_thread(world, monkeypatch) -> None:
+    agent = _orchestrator_agent(monkeypatch)
+    before = _tool_names(agent)
+    assert asyncio.run(ti.withhold_forward_store_writes(agent, ORG, "web-1")) == frozenset()
+    assert _tool_names(agent) == before
+
+
+def test_the_copilot_route_fails_closed(world, monkeypatch) -> None:
+    world.fault = True
+    agent = _orchestrator_agent(monkeypatch)
+    asyncio.run(ti.withhold_forward_store_writes(agent, ORG, "web-1"))
+    assert not (_tool_names(agent) & egress.STORE_WRITES)
+    agent = _orchestrator_agent(monkeypatch)
+    asyncio.run(ti.withhold_forward_store_writes(agent, None, "web-1"))
+    assert not (_tool_names(agent) & egress.STORE_WRITES), "no org: nothing to check"
+
+
+def test_the_copilot_route_asks_before_the_run_with_the_session_org() -> None:
+    """``copilot_chat`` calls the check on its agent, with the org of the
+    session user and the run's thread, before the runner takes the agent."""
+    import ast
+
+    src = (ROOT / "apps/services/gateway/gateway/main.py").read_text(encoding="utf-8")
+    route = next(n for n in ast.walk(ast.parse(src))
+                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "copilot_chat")
+    calls = [n for n in ast.walk(route) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", "") == "withhold_forward_store_writes"]
+    assert len(calls) == 1
+    assert [getattr(a, "id", None) for a in calls[0].args] == [
+        "agent", "_organization_id", "_thread_id"]
+    runner = next(n for n in ast.walk(route) if isinstance(n, ast.Call)
+                  and getattr(n.func, "id", "") == "_AgentFrameworkAgent")
+    assert calls[0].lineno < runner.lineno
+    org = next(n for n in ast.walk(route) if isinstance(n, ast.Assign)
+               and any(getattr(t, "id", "") == "_organization_id" for t in n.targets))
+    assert ast.unparse(org.value) == "getattr(user, 'organization_id', None)"

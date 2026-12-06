@@ -1439,6 +1439,45 @@ async def _store_write_refusal(tool_name: str) -> str | None:
     return None
 
 
+def _held_tool_name(tool: Any) -> str:
+    """The name that the model calls *tool* by: a ``FunctionTool``'s name, or
+    the function's own name."""
+    return str(getattr(tool, "name", None)
+               or getattr(getattr(tool, "func", tool), "__name__", "") or "")
+
+
+async def withhold_forward_store_writes(
+    agent: Any, organization_id: str | None, thread_id: str | None,
+) -> frozenset[str]:
+    """Remove each :data:`STORE_WRITES` tool from *agent* when its chat holds
+    a forwarded WhatsApp message (task 5514, WB-45). Returns the names removed.
+
+    For a run that the executor does not bind, such as the ``/copilot/chat``
+    route of ``gateway/main.py``. That route builds the orchestrator agent
+    itself, so :func:`_gate_injected_tool` never wraps its tools. The caller
+    gives the org of the session user and the thread of the run, never a
+    request field. The check is ``bot_run.forward_blocks_memory``. A fault
+    reads as a forward, so the tools go (fail closed). Fence:
+    ``tests/unit/test_forward_store_write_guard.py``.
+    """
+    try:
+        from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+        held = await forward_blocks_memory(organization_id, thread_id)
+    except Exception:  # fail closed
+        held = True
+    if not held:
+        return frozenset()
+    opts = getattr(agent, "default_options", None)
+    tools = opts.get("tools") if isinstance(opts, dict) else None
+    if not isinstance(tools, list):
+        return frozenset()
+    removed = frozenset(_held_tool_name(t) for t in tools) & STORE_WRITES
+    tools[:] = [t for t in tools if _held_tool_name(t) not in STORE_WRITES]
+    _log.info("permission.forward_store_writes_withheld", tools=sorted(removed))
+    return removed
+
+
 #: The "no forward" answers of :func:`_run_thread_holds_forward`, by run. The
 #: key is the run id, the org and the chats, all from the run's binding.
 #: Bounded: a full map is cleared. A cleared entry only costs one more read.

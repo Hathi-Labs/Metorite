@@ -1865,6 +1865,19 @@ if _HAS_MAF:
             except Exception:
                 pass
 
+            # The thread of this run. The control plane always sends it.
+            _thread_id: str = (
+                input_data.get("thread_id") or input_data.get("threadId") or ""
+            )
+
+            # Task 5514 (WB-45): this route builds the agent itself, so the
+            # executor's tool gate never sees it. In a thread that holds a
+            # forwarded WhatsApp message, no tool writes a memory store or a
+            # note. The org is the session user's. A fault removes them too.
+            from orchestrator._tool_injection import withhold_forward_store_writes
+
+            await withhold_forward_store_writes(agent, _organization_id, _thread_id)
+
             protocol_runner = _AgentFrameworkAgent(agent=agent)
 
             async def event_generator():
@@ -1901,9 +1914,7 @@ if _HAS_MAF:
             # Redis subscriber: client disconnects don't kill the run, and the
             # reconnect endpoint can replay missed events.  thread_id comes from
             # the AG-UI request body (the control plane always sends it).
-            _thread_id: str = (
-                input_data.get("thread_id") or input_data.get("threadId") or ""
-            )
+            # ``_thread_id`` is read above, before the agent's tools are set.
 
             # Authoritative persistence at run end (core_loop_unification
             # Phase 1/2): fold the run's Redis event log into the same row
