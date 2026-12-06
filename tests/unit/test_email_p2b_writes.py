@@ -43,7 +43,7 @@ Red first (R7). Each mutation below turns at least one test red:
   ``before`` of the preview -> ``test_the_removal_sends_the_before_of_the_preview``.
 * M4. ``_mailbox_is_shared`` returns False -> the shared tests.
 * M5. ``_own_mailbox_row`` falls back to the raw id -> the foreign id test.
-* M6. ``_LOAD_PAGES_MAX`` = 10 -> ``test_a_load_refuses_more_than_three_pages``.
+* M6. ``_LOAD_PAGES_MAX`` = 10 -> ``test_a_load_refuses_more_than_fifty_pages``.
 """
 from __future__ import annotations
 
@@ -702,11 +702,11 @@ async def test_an_exhausted_load_says_so(gw: Gateway, chat) -> None:
     assert "no more mail inside 180 days" in out
 
 
-@pytest.mark.parametrize("pages", [0, 4, 10, -1, True, "3", 2.5])
-async def test_a_load_refuses_more_than_three_pages(gw: Gateway, chat, pages: Any) -> None:
+@pytest.mark.parametrize("pages", [0, 51, 100, -1, True, "3", 2.5])
+async def test_a_load_refuses_more_than_fifty_pages(gw: Gateway, chat, pages: Any) -> None:
     """Decision 5. Mutation M6 -> red."""
     out = await agents.sync_account(BOX, load_older=True, pages=pages)
-    assert out.startswith("Nothing loaded. pages is a whole number from 1 to 3.")
+    assert out.startswith("Nothing loaded. pages is a whole number from 1 to 50.")
     assert gw.calls == [] and gw.cards == []
 
 
@@ -742,7 +742,7 @@ def test_the_ceiling_of_the_card_is_the_ceiling_of_the_sync() -> None:
     from email_ingestion import import_window
 
     assert agents._IMPORT_CEILING_DAYS == import_window.CEILING_DAYS
-    assert agents._LOAD_PAGES_MAX == 3
+    assert agents._LOAD_PAGES_MAX == 50  # CAPS-3: was 3
 
 
 # ── 5. The trash card of one mail (decision 3) ──────────────────────────────
