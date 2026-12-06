@@ -1,0 +1,282 @@
+"use client";
+
+/**
+ * Projects · Who answers for me — the side panel (SW-121b, task 5038).
+ *
+ * Reading this as: one docked panel of "Questions for me" with two lists and one
+ * add form. The giver adds a stand-in, sees the row and removes it. The panel
+ * decides nothing. The routes decide who may stand in, the cap and the ends
+ * (`answer_stand_ins.py`), and `lib/answerStandIns.ts` holds the words.
+ *
+ * ⚠️ **Only the confirm writes.** "Add" opens `ConfirmDialog`, and the dialog's
+ * confirm sends the POST. No line here says that a person was told: the bell of
+ * a create and a revoke is not built (task 5456).
+ */
+import { useCallback, useState } from "react";
+
+import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { Input } from "@/components/ui/Input";
+import { RailRow } from "@/components/ui/RailRow";
+import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { useToast } from "@/components/ui/Toast";
+
+import {
+  STAND_INS_COPY as C,
+  type StandInRow,
+  type StandInVia,
+  type StandInsPage,
+  addFailure,
+  confirmBody,
+  endLine,
+  roleLine,
+  sinceLine,
+  standInsApi,
+  untilToIso,
+} from "../lib/answerStandIns";
+
+export interface StandInsPanelProps {
+  page: StandInsPage | null;
+  /** One line when the read failed. The panel then draws it with Retry, never an empty list. */
+  error: string | null;
+  /** `card` when the card action opened the panel. The POST sends it as `via`. */
+  via: StandInVia;
+  onReload: () => void;
+  onClose: () => void;
+}
+
+function StandInRecord({
+  record,
+  action,
+  busy,
+  onAct,
+  failed,
+}: {
+  record: StandInRow;
+  action: string;
+  busy: boolean;
+  onAct: () => void;
+  failed: string | null;
+}) {
+  const role = roleLine(record);
+  return (
+    <li className="space-y-0.5 py-1" data-stand-in-row={record.id}>
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <RailRow
+            label={record.display_name}
+            meta={`${sinceLine(record.created_at)} · ${endLine(record.expires_at)}`}
+          />
+        </div>
+        <Button size="sm" variant="secondary" disabled={busy} data-stand-in-act="" onClick={onAct}>
+          {action}
+        </Button>
+      </div>
+      {role ? (
+        <p className="px-2 text-xs text-muted-foreground" data-stand-in-role="">
+          {role}
+        </p>
+      ) : null}
+      {failed ? (
+        <p role="alert" className="px-2 text-xs text-destructive">
+          {failed}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
+export function StandInsPanel({ page, error, via, onReload, onClose }: StandInsPanelProps) {
+  const toast = useToast();
+  const [pick, setPick] = useState<SearchHit | null>(null);
+  const [day, setDay] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [endError, setEndError] = useState<Record<string, string>>({});
+
+  const search = useCallback(async (q: string) => {
+    const all = await standInsApi.candidates();
+    const needle = q.trim().toLowerCase();
+    return needle ? all.filter((h) => `${h.name} ${h.id}`.toLowerCase().includes(needle)) : all;
+  }, []);
+
+  const today = new Date();
+  const min = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+
+  function ask() {
+    setAddError(null);
+    if (!pick) return;
+    if (day && (day < min || untilToIso(day) === null)) {
+      setAddError(C.pastDay);
+      return;
+    }
+    setAsking(true);
+  }
+
+  async function confirm() {
+    if (!pick) return;
+    setBusy("add");
+    try {
+      await standInsApi.add(pick.id, day, via);
+      setAsking(false);
+      setPick(null);
+      setDay("");
+      toast.show({ key: "stand-in-added", variant: "success", title: C.added });
+      onReload();
+    } catch (err) {
+      setAsking(false);
+      setAddError(addFailure(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function end(record: StandInRow, done: string) {
+    setBusy(record.id);
+    setEndError((e) => ({ ...e, [record.id]: "" }));
+    try {
+      await standInsApi.remove(record.id);
+      toast.show({ key: `stand-in-ended:${record.id}`, variant: "success", title: done });
+      onReload();
+    } catch {
+      setEndError((e) => ({ ...e, [record.id]: C.endFailed }));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const empty = page !== null && page.mine.length === 0 && page.for_others.length === 0;
+
+  return (
+    <aside
+      aria-label={C.title}
+      data-stand-ins-panel=""
+      className="fixed inset-0 z-40 flex min-h-0 flex-col border-l border-border bg-card sm:static sm:z-auto sm:h-full sm:w-[380px]"
+    >
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+        <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{C.title}</h3>
+        <Button variant="ghost" size="icon" icon="X" aria-label={C.close} onClick={onClose} />
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-4 overflow-auto px-3 py-3">
+        {error ? (
+          <div className="flex flex-wrap items-center gap-2" data-stand-ins-error="">
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+            <Button size="sm" variant="secondary" icon="RefreshCw" onClick={onReload}>
+              Retry
+            </Button>
+          </div>
+        ) : null}
+
+        {page === null && !error ? (
+          <div className="space-y-2" aria-label={C.loading}>
+            <Skeleton className="h-4 w-40" />
+            <Skeleton className="h-8 w-full" />
+            <Skeleton className="h-8 w-full" />
+          </div>
+        ) : null}
+
+        {page ? (
+          <>
+            <section aria-label={C.theirs} className="space-y-1">
+              <h4 className="text-xs font-medium text-muted-foreground">{C.theirs}</h4>
+              {empty ? (
+                <p className="text-xs text-muted-foreground" data-stand-ins-empty="">
+                  {C.empty}
+                </p>
+              ) : null}
+              <ul>
+                {page.mine.map((r) => (
+                  <StandInRecord
+                    key={r.id}
+                    record={r}
+                    action={C.remove}
+                    busy={busy !== null}
+                    failed={endError[r.id] || null}
+                    onAct={() => void end(r, C.removed)}
+                  />
+                ))}
+              </ul>
+            </section>
+
+            <section aria-label={C.addLabel} className="space-y-2" data-stand-in-add="">
+              <SearchPicker
+                label={C.addLabel}
+                aria-label={C.addLabel}
+                placeholder={C.pickerPlaceholder}
+                search={search}
+                searchEmpty
+                value={pick}
+                onChange={(next) => {
+                  setPick(next);
+                  setAddError(null);
+                }}
+                clearable
+                icon="User"
+                invalid={addError !== null}
+                disabled={busy !== null}
+              />
+              <label className="block text-xs text-muted-foreground">
+                {C.until}
+                <Input
+                  type="date"
+                  className="mt-1"
+                  value={day}
+                  min={min}
+                  disabled={busy !== null}
+                  onChange={(e) => {
+                    setDay(e.target.value);
+                    setAddError(null);
+                  }}
+                />
+              </label>
+              {addError ? (
+                <p role="alert" className="text-xs text-destructive" data-stand-in-add-error="">
+                  {addError}
+                </p>
+              ) : null}
+              <Button size="sm" icon="UserPlus" disabled={!pick || busy !== null} onClick={ask}>
+                {C.add}
+              </Button>
+            </section>
+
+            {page.for_others.length > 0 ? (
+              <section aria-label={C.yours} className="space-y-1">
+                <h4 className="text-xs font-medium text-muted-foreground">{C.yours}</h4>
+                <ul>
+                  {page.for_others.map((r) => (
+                    <StandInRecord
+                      key={r.id}
+                      record={r}
+                      action={C.stop}
+                      busy={busy !== null}
+                      failed={endError[r.id] || null}
+                      onAct={() => void end(r, C.stopped)}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+
+      <ConfirmDialog
+        open={asking}
+        title={C.confirmTitle}
+        subject={pick?.name ?? null}
+        body={confirmBody(pick?.name ?? "")}
+        confirmLabel={C.confirmLabel}
+        confirmVariant="primary"
+        icon="UserPlus"
+        busy={busy === "add"}
+        onConfirm={() => void confirm()}
+        onCancel={() => setAsking(false)}
+      />
+    </aside>
+  );
+}
