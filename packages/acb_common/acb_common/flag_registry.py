@@ -1262,6 +1262,18 @@ class FlagRegistry(BaseSettings):
     # a flip is gate `enforcement-flip`. Fences:
     # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
     graph_keys_orgs: str = ""
+    # WS-KG KG-22a (knowledge_graph.md §8 and §9, KG-V1 of semantic_model.md
+    # §15.8). The organization ids whose nightly graph sweep also scores the
+    # AMBIGUOUS sets of an email by name, domain and company, with fixed
+    # weights. The pick row stays AMBIGUOUS, and only its confidence takes the
+    # score, so search shows no pick. `*` is each org. Empty, the default,
+    # means no organization, and the next sweep sets each pick back to 1/n. It
+    # needs `graph_sweep_orgs` too. The one reader is
+    # `gateway.kb_entities.graph.name_match_allowed`. It calls no model and
+    # spends nothing. AGENT-SAFE dark: the owner approves the flip (D218.5).
+    # Fences: tests/unit/test_kg_match_probabilistic.py,
+    # test_kg_match_probabilistic_r8.py.
+    graph_name_match_orgs: str = ""
     # WS-KG KG-23a (knowledge_graph.md §8 and §9). The organization ids whose
     # holders of `knowledge:manage` reach the graph review routes: the
     # candidate sets of AMBIGUOUS rows, confirm and unconfirm, remove and
