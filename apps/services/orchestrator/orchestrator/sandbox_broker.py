@@ -6160,18 +6160,24 @@ class SandboxBroker:
             self._compute_drop(handle)
             await asyncio.shield(self._spawn_background(self._remove(handle)))
         # Task 5376: the stdout goes to the model, so it gets the one model
-        # scrub, as the stderr does in collect. Two events can cut the stdout
-        # inside a token: the cap, and a run that ended early. Python buffers
-        # its stdout to a pipe, so a kill can stop the bytes mid-token. In
-        # each case the stdout first drops the token-like run at its edge.
-        raw_out = ran.stdout
-        ended_early = ran.timed_out or ran.rc is None or ran.rc == 137
+        # scrub, as the stderr does in collect. Two events can cut a stream
+        # inside a token: the cap, and a run that ended early. A run ends
+        # early on a timeout, with no rc, or on a signal. `timeout -s KILL`
+        # passes on the signal of its child, so docker reports 128 + the
+        # signal (134, 137, 139, 143), or a negative rc. Python buffers a
+        # pipe, so such an end can stop the bytes mid-token. Then the stdout
+        # and the stderr each drop the token-like run at their edge. collect
+        # already did this for a stderr that the cap cut.
+        raw_out, raw_err = ran.stdout, ran.stderr
+        ended_early = ran.timed_out or ran.rc is None or ran.rc < 0 or ran.rc > 128
         if ran.stdout_truncated or ended_early:
             raw_out = _drop_cut_edge(raw_out)
+        if ended_early:
+            raw_err = _drop_cut_edge(raw_err)
         return ComputeResult(
             exit_code=None if (timed_out or killed or ran.rc is None) else ran.rc,
             stdout=scrub_for_model(raw_out.decode("utf-8", errors="replace")),
-            stderr=ran.stderr.decode("utf-8", errors="replace"),
+            stderr=raw_err.decode("utf-8", errors="replace"),
             timed_out=timed_out,
             files=out_files,
             duration_ms=int((self._clock() - began) * 1000),

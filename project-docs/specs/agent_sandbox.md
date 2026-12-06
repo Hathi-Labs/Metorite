@@ -6773,12 +6773,14 @@ section again there.
    run at the edge (`_drop_cut_edge`):
    - The cap cut. `CollectResult` names the cut stream in `stdout_truncated`
      and `stderr_truncated`.
-   - The kill cut. A run that timed out, ended with rc 137 or has no rc can
-     stop its stdout mid-token, because Python buffers a pipe.
+   - The kill cut. A run that ends on a signal (an rc above 128 or below
+     0), on a timeout or with no rc can stop a stream mid-token, because
+     Python buffers a pipe. Then the stdout and the stderr each drop their
+     edge.
 
    Two limits stay open. `REDACTION_SHAPES` has no PEM private-key body and
-   no `password=` pair, so the scrub does not take them. A follow-up task
-   adds them. The one list also changes member text that matches a shape,
+   no `password=` pair, so the scrub does not take them. Task 5381 adds
+   them. The one list also changes member text that matches a shape,
    for example `pk_order_id`. That is by design of the one list.
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
@@ -7195,9 +7197,9 @@ here, and each needs its own check before anyone acts on it.
 
 - 2026-12-05: task 5376. The compute stdout gets the model scrub in
   `run_compute_bound`, so the remote broker unit gets it too. A stream that
-  the cap cut, or a stdout that a kill or a timeout cut, drops the
-  token-like run at its edge before the scrub. A PEM body and a
-  `password=` pair stay open (§12.12 decision 4).
+  the cap cut drops the token-like run at its edge. After a signal end, a
+  timeout or no rc, the stdout and the stderr drop it too. A PEM body and
+  a `password=` pair stay open for task 5381 (§12.12 decision 4).
 
 - 2026-12-05: task 5354. `CappedOutput.text` drops the token-like run on
   each side of the cut, and the marker counts it. `_smoke` puts `pkg/` back

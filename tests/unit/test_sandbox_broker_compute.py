@@ -412,7 +412,9 @@ async def test_a_cut_stdout_keeps_no_part_of_the_token_at_its_edge(
     assert result.stdout.startswith("row ok\n")
 
 
-@pytest.mark.parametrize(("rc", "timed_out"), [(137, False), (None, True)])
+@pytest.mark.parametrize(
+    ("rc", "timed_out"), [(137, False), (139, False), (134, False), (None, True)],
+)
 async def test_a_killed_run_keeps_no_part_of_the_token_at_its_edge(
     broker: sb.SandboxBroker, docker: ComputeDocker, rc: int | None, timed_out: bool,
 ) -> None:
@@ -428,6 +430,21 @@ async def test_a_killed_run_keeps_no_part_of_the_token_at_its_edge(
     assert result.stdout == "row ok\nkey "
 
 
+async def test_a_killed_run_keeps_no_part_of_the_token_at_the_stderr_edge(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5376 review round 3. A kill (rc 137) can stop the stderr inside
+    a token, with no cap cut. collect scrubs the stderr, but the short prefix
+    matches no shape. So the broker drops the token-like run at the edge."""
+    docker.python_result = sb.CollectResult(
+        137, b"", b"Traceback\nkey ghp_AbCdEfGh", False, False,
+    )
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert "ghp_" not in result.stderr and "AbCdEfGh" not in result.stderr
+    assert result.stderr == "Traceback\nkey "
+
+
 async def test_a_stdout_at_the_cap_keeps_its_last_token_when_only_stderr_was_cut(
     broker: sb.SandboxBroker, docker: ComputeDocker,
 ) -> None:
@@ -441,18 +458,22 @@ async def test_a_stdout_at_the_cap_keeps_its_last_token_when_only_stderr_was_cut
     )
     with bound_run(ORG):
         result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
-    assert result.stdout.endswith("forty_two")
+    assert result.stdout[-40:].endswith("forty_two")
 
 
+@pytest.mark.parametrize("rc", [0, 1])
 async def test_an_uncut_stdout_keeps_its_last_token(
-    broker: sb.SandboxBroker, docker: ComputeDocker,
+    broker: sb.SandboxBroker, docker: ComputeDocker, rc: int,
 ) -> None:
-    """Task 5376. Only a cut stream drops its edge. A short stdout that ends
-    in a word keeps that word."""
-    docker.python_result = sb.CollectResult(0, b"answer forty_two", b"", False, False)
+    """Task 5376. Only a cut stream drops its edge. A normal exit, with rc 0
+    or rc 1, keeps the last word of the stdout and of the stderr."""
+    docker.python_result = sb.CollectResult(
+        rc, b"answer forty_two", b"boom forty_two", False, False,
+    )
     with bound_run(ORG):
         result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
     assert result.stdout == "answer forty_two"
+    assert result.stderr == "boom forty_two"
 
 
 # ── the run: exit, timeout, cleanup ──────────────────────────────────────────
