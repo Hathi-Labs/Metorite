@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-06, the health check covers the Calendar store (DIG-6b, task 5257, §24.2b).** Built on branch `dig6b-cal`, not merged. Dark behind `CALENDAR_HEALTH_ORGS` (off). The `calendar` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Calendar has five classes, each `log`, and no migration. Fence: `tests/unit/test_calendar_health_r8.py` (R8), with Zoho Books and Salesforce still waiting for DIG-6c and DIG-6d.
+
 > **Dated 2026-12-06, the health check covers the CRM store (DIG-6a, task 5257, §24.2a).** Built on branch `dig6-crm`, not merged. Dark behind `CRM_HEALTH_ORGS` (off). `gateway/mail_health.STORES` holds one entry for each synced store, and the one DIG-2 job reads each store whose flag lists the org. CRM has five classes, each `log`. No migration. Fences: `tests/unit/test_crm_health_r8.py` (R8) and `tests/unit/test_data_health_coverage.py`. Calendar, Zoho Books and Salesforce wait for DIG-6b to DIG-6d.
 
 > **Dated 2026-12-06, the doors of the mail history (HIST-3, task 5264, §14.4.5b).** Built on branch `hist3`, after HIST-2 merged as `9862e4d1c9`, not merged. Dark: the UI shows only when the extend route of HIST-2 answers for the mailbox, so `EMAIL_HISTORY_EXTEND` (off) gates it. Two doors open one dialog: the left-rail mailbox menu and "What your AI can read". The sync banner draws the run, Stop and its end. Three DEBT rows of the parity table hold the chat tools of extend and Stop.
@@ -24740,7 +24742,7 @@ decision.
 
 ## 24. Mail data integrity guards (DIG, epic 5250, D254, 2026-12-05)
 
-**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5. DIG-6a (task 5257) built the CRM store of the health check dark on 2026-12-06 (§24.2a), behind `CRM_HEALTH_ORGS`.
+**Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5. DIG-6a (task 5257) built the CRM store of the health check dark on 2026-12-06 (§24.2a), behind `CRM_HEALTH_ORGS`. DIG-6b (task 5257) built the Calendar store dark on 2026-12-06 (§24.2b), behind `CALENDAR_HEALTH_ORGS`.
 
 ### 24.0 The answer, in six rules
 
@@ -24803,6 +24805,28 @@ The CRM store is what the Zoho sync engine fills (`crm_sync/engine.py`, `EXT_SOU
 
 **Dropped.** "A cursor behind a finished run" has no single predicate. `crm_sync_cursors.cursor_state` is JSON whose meaning changes with the entity. An incremental run also leaves the cursors of some entities alone on purpose. DIG-6a does not check it.
 
+### 24.2b The invariants of the Calendar store (DIG-6b)
+
+The Calendar store is what the calendar sync fills (`calendar_sync/writer.py`). Its rows are the rows of `calendar_entries` with `kind = 'external'`. A member-made event (`kind = 'event'`) and a mailed invite never count, even when Metorite wrote the event out to a connection. The attendee table has no class, because the sync writes only the answer of the owner there.
+
+**The subject.** The subject of a Calendar finding is one connection (`integration_connections`, `owning_app = 'calendar'`, `scope_kind = 'member'`). Its label is `google` or `outlook`. One run reads at most `MAX_MAILBOXES` connections. The label may enter a task, and the connection id never does. The `ref` is `sha256("<org>:calendar:<connection>:<class>")`.
+
+| Class key | The rule | The predicate (a match is a broken row) | Severity |
+|---|---|---|---|
+| `empty_row` | No synced event is empty in each field that describes it | `title = '(No title)'` (`provider.UNTITLED`, the fallback of `clean_title`) and `notes`, `location` and `conference_url` are empty | log |
+| `duplicate` | One provider event has one row for each connection | Two rows of one connection share `ical_uid`, `recurrence_id` and the original start. The unique index `calendar_entries_external_uq` stops a second row for one event id, so a match is a second event id for one event | log |
+| `bad_id_form` | The event id has the form of its provider | `source = 'google' AND external_id !~ '^[A-Za-z0-9_-]+$'`, or `source = 'outlook' AND external_id !~ '^[A-Za-z0-9_=+/-]+$'` (`CAL_ID_FORMS`) | log |
+| `no_date` | Each synced event starts after 1970 | `starts_at < '1971-01-01' OR start_date < '1971-01-01'` (`CAL_MIN_DATE`). A start of year 1 is the sentinel that Graph sends for a missing time, and it sorts first | log |
+| `run_stalled` | A connected calendar has a good sync of the last hour | `status = 'connected' AND coalesce(last_sync_at, created_at) < now() - 1 hour` (`CAL_STALL_SECONDS`). The loop syncs each minute, and `store.mark_synced` sets `last_sync_at` after a good write. An org with `CALENDAR_SYNC_READ` off is never due, so the class reads nothing for it | log |
+
+**Severity.** Each Calendar class is `log` until a canary reads it zero, by the rule of §24.2. With `CALENDAR_HEALTH_ORGS` on, the job files no Calendar task yet. It writes the log line `mail_health.finding store=calendar`.
+
+**Dropped, and why.**
+
+The NULL form of "no date" cannot exist. The CHECK `calendar_entries_time` needs a timed pair or an all-day pair, so the class reads the sentinel date instead. A "cursor behind a finished run" has no table. The sync cursor lives in `integration_connections.provider_meta`, and the sync keeps no run row, so `run_stalled` reads `last_sync_at`.
+
+An empty title is not a class, because `clean_title` and the CHECK `calendar_entries_title` give each row a title. A private event that a provider sends with no title also reads `empty_row`. The class stays `log` for that reason.
+
 ### 24.3 The health check (DIG-2)
 
 **The seams.** It extends four seams, and it adds no new one (`building_blocks.md` §6.1, D205):
@@ -24814,7 +24838,7 @@ The CRM store is what the Zoho sync engine fills (`crm_sync/engine.py`, `EXT_SOU
 | The board task | The one capture core `routes/projects/intake.capture_task_in`, as `github_issues._create` uses it |
 | The settings | Explicit fields in `acb_common/settings.py`, as `tool_failure_org_id` and `tool_failure_project_id` are |
 
-The module is `gateway/mail_health.py`. Its tuple `CHECKS` holds one entry for each class of §24.2. It is a list in one module, with no table. **Since DIG-6a, the classes are per store.** `STORES` holds one entry for each synced store: its key, its flag reader, its subject read, its classes, its rules and its severity. `CHECKS` is the list of the `mail` entry, and `CRM_CHECKS` is the list of the `crm` entry. The seed enqueues one job when the flag of any store lists the org. The job reads only the stores whose flag lists it. The job, the seed hook, the task writer, the caps, the lock and the timeout stay one for every store. `gateway/main.py` imports the module, as it imports the other job modules. `docs/job_queue.md` §5c gets one consumer line.
+The module is `gateway/mail_health.py`. Its tuple `CHECKS` holds one entry for each class of §24.2. It is a list in one module, with no table. **Since DIG-6a, the classes are per store.** `STORES` holds one entry for each synced store: its key, its flag reader, its subject read, its classes, its rules and its severity. `CHECKS` is the list of the `mail` entry, `CRM_CHECKS` is the list of the `crm` entry, and `CAL_CHECKS` is the list of the `calendar` entry. The seed enqueues one job when the flag of any store lists the org. The job reads only the stores whose flag lists it. The job, the seed hook, the task writer, the caps, the lock and the timeout stay one for every store. `gateway/main.py` imports the module, as it imports the other job modules. `docs/job_queue.md` §5c gets one consumer line.
 
 **The job.** `worker.register("mail_health.check", check, mode="detached", idempotent=True, effect="write", policy=<the D254 text>)`. It must be `detached`, because it opens two sessions: one in the org of the mail, and one in the operator org. A session handler must use only its own session (`worker.register`, fence `test_job_effects_fence.py`).
 
@@ -24908,6 +24932,7 @@ One field with a value keeps the message, so each real draft passes. The predica
 |---|---|---|---|---|
 | `MAIL_HEALTH_ORGS` | `acb_common/flag_registry.py` | The orgs that the hourly check reads. A `*_ORGS` flag reloads with no restart (`docs/flag_reload.md`) | empty (off) | the owner (D218 step 4) |
 | `CRM_HEALTH_ORGS` | `acb_common/flag_registry.py` | The orgs whose CRM store the same job reads (DIG-6a). The one reader is `mail_health.crm_health_orgs`. A `*_ORGS` flag reloads with no restart | empty (off) | the owner (D218 step 4) |
+| `CALENDAR_HEALTH_ORGS` | `acb_common/flag_registry.py` | The orgs whose Calendar store the same job reads (DIG-6b). The one reader is `mail_health.calendar_health_orgs`. A `*_ORGS` flag reloads with no restart | empty (off) | the owner (D218 step 4) |
 | `mail_health_org_id` | `acb_common/settings.py` | The operator org that takes the tasks | empty (no task) | the owner, on a box (`env-write`) |
 | `mail_health_project_id` | `acb_common/settings.py` | The operator project that takes the tasks | empty (no task) | the owner, on a box (`env-write`) |
 
@@ -24925,7 +24950,7 @@ One field with a value keeps the message, so each real draft passes. The predica
 | DIG-4 | 5255 | Documented provider shapes for Outlook, Gmail and IMAP. Recorded shapes wait for DIG-5. | STANDARD | AGENT-SAFE | — | 1 |
 | DIG-4a | 5378 | An Outlook item with no `receivedDateTime` gets a date, and the upsert never writes a NULL or an estimate over a stored date | STANDARD | AGENT-SAFE | DIG-4 | 1 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |
-| DIG-6 | 5257 | `STORES` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence. DIG-6a built the registry, the CRM store (§24.2a) and the fence on 2026-12-06, dark behind `CRM_HEALTH_ORGS`. DIG-6b (Calendar), DIG-6c (Zoho Books) and DIG-6d (Salesforce) wait in the `PENDING` list of the fence | STANDARD | AGENT-SAFE | DIG-2 | 2 |
+| DIG-6 | 5257 | `STORES` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence. DIG-6a built the registry, the CRM store (§24.2a) and the fence on 2026-12-06, dark behind `CRM_HEALTH_ORGS`. DIG-6b built the Calendar store (§24.2b) on 2026-12-06, dark behind `CALENDAR_HEALTH_ORGS`. DIG-6c (Zoho Books) and DIG-6d (Salesforce) wait in the `PENDING` list of the fence | STANDARD | AGENT-SAFE | DIG-2 | 2 |
 | DIG-7 | 5258 | The CHECK constraint, `NOT VALID`, then validated | HIGH, migration | AGENT-SAFE to build. The VALIDATE waits for the clean-up | DIG-1, the clean-up | 2 |
 | Demo | 5259 | The owner sees a broken row refused, sorted last and filed on the board within an hour | — | owner | DIG-1, DIG-2, DIG-3 | 1 |
 
@@ -24943,6 +24968,7 @@ The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with n
 | No list query sorts a row with no date first | `tests/unit/test_email_list_nulls_last.py` (source fence) and an R8 test of the order | DIG-3 |
 | Each synced store has a health check | `tests/unit/test_data_health_coverage.py` | DIG-6a |
 | Each CRM class finds its seeded rows once, reads one tenant, and files one task when it is `file` | `tests/unit/test_crm_health_r8.py` (R8) | DIG-6a |
+| Each Calendar class finds its seeded rows once, counts no member-made row, reads one tenant, and files one task when it is `file` | `tests/unit/test_calendar_health_r8.py` (R8) | DIG-6b |
 | The done rule of §24.5 | the coverage part since DIG-6a. The 24-hour read stays advisory | — |
 
 ### 24.9 Acceptance of DIG-2

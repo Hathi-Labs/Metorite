@@ -446,6 +446,18 @@ class FlagRegistry(BaseSettings):
 
     brief_orgs: str = ""
 
+    # `CALENDAR_HEALTH_ORGS` (DIG-6b, task 5257, email_app_master_plan.md
+    # §24.2b) lists the organization ids whose Calendar store the hourly
+    # health check reads, with a comma between ids, or `*`. Empty: off, the
+    # default. Off, the job reads no calendar row. The job is the one DIG-2
+    # job of `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.calendar_health_orgs`. A SIGHUP reload applies a
+    # change. Each Calendar class is `log` until a canary reads it zero, so it
+    # files no task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_calendar_health_r8.py,
+    # tests/unit/test_data_health_coverage.py.
+    calendar_health_orgs: str = ""
+
     # ── Calendar: invites from a connected inbox (WS-CAL CE-16, CE-17) ──────
     #
     # CALENDAR_INVITES_ORGS: a comma list of organization ids, or `*`. Empty:

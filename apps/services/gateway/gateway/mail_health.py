@@ -1,18 +1,18 @@
 """The hourly health check of each synced store (DIG-2, task 5253, D254).
 
 Spec: ``project-docs/specs/email_app_master_plan.md`` §24.2, §24.3 and §24.9.
-Fences: ``tests/unit/test_mail_health_r8.py`` and ``test_crm_health_r8.py``
-(R8), ``tests/unit/test_data_health_coverage.py``.
+Fences: ``tests/unit/test_mail_health_r8.py``, ``test_crm_health_r8.py`` and
+``test_calendar_health_r8.py`` (R8), ``tests/unit/test_data_health_coverage.py``.
 
 **The stores (DIG-6, task 5257).** :data:`STORES` holds one :class:`Store`
 for each synced store: its key, its flag, its subject read and its classes.
-Mail is the first entry. CRM is the second. The ONE job, the ONE seed hook and
-the ONE task writer below serve each store. A store adds an entry, never a
+Mail is the first entry. CRM is the second. Calendar is the third. The ONE
+job, the ONE seed hook and the ONE task writer below serve each store. A store adds an entry, never a
 second job.
 
 **The writer.** :func:`seed` is a hook of ``worker.seed_hooks``. For an org in
-the flag of any store (``MAIL_HEALTH_ORGS``, ``CRM_HEALTH_ORGS``) it enqueues
-one :data:`KIND` job for each UTC hour. The queue dedupes a key only while its
+the flag of any store (``MAIL_HEALTH_ORGS``, ``CRM_HEALTH_ORGS``,
+``CALENDAR_HEALTH_ORGS``) it enqueues one :data:`KIND` job for each UTC hour. The queue dedupes a key only while its
 job is live, so the seed asks
 ``queue.seen_key`` first, as ``connections/profile_job.seed_week`` does. It
 starts no loop and no scheduler.
@@ -73,6 +73,7 @@ POLICY = (
 )
 MAIL = "mail"
 CRM = "crm"
+CALENDAR = "calendar"
 ACTOR = "system:mail_health"
 SOURCE = "mail_health"
 #: The most mailboxes one run reads (§24.3 step 2).
@@ -149,6 +150,17 @@ def crm_org_enabled(org: object) -> bool:
     return _listed(crm_health_orgs(), org)
 
 
+def calendar_health_orgs() -> frozenset[str]:
+    """The org ids of ``CALENDAR_HEALTH_ORGS``, as :func:`health_orgs` reads its
+    flag. The ONE reader of the Calendar flag. Empty is off, the default."""
+    return _orgs("calendar_health_orgs")
+
+
+def calendar_org_enabled(org: object) -> bool:
+    """True when ``CALENDAR_HEALTH_ORGS`` lists *org*, or holds ``*``."""
+    return _listed(calendar_health_orgs(), org)
+
+
 @dataclass(frozen=True)
 class Target:
     """The operator org and project that take the tasks."""
@@ -221,6 +233,8 @@ class _Ctx:
     #: None when the folder read failed. The classes that need it then skip.
     folders: list[tuple[str, str, int]] | None
     store: str = MAIL
+    #: The org of the scan. Only the Calendar store reads it.
+    org: str = ""
 
     def draft_pairs(self) -> tuple[list[str], list[str]]:
         """The (account, folder) pairs whose folder maps to ``drafts``."""
@@ -474,6 +488,113 @@ async def _crm_context(_db: Any, _org: str) -> _Ctx:
     return _Ctx(ids=[EXT_SOURCE], providers={EXT_SOURCE: EXT_SOURCE}, folders=None, store=CRM)
 
 
+# ── The Calendar store (DIG-6b, task 5257, §24.2b) ──────────────────────────
+
+#: The rows that the calendar sync wrote: ``kind = 'external'`` (``writer.py``).
+#: A member-made row (``kind = 'event'``) and a mailed invite never count.
+#: The subject is the connection, so ``:ids`` holds connection ids.
+_CAL_SYNCED = "kind = 'external' AND connection_id = ANY(CAST(:ids AS uuid[]))"
+#: The form of a provider event id. Google sends letters, digits and ``_``
+#: (an instance adds ``_<start>``). Graph sends URL-safe base64.
+CAL_ID_FORMS: dict[str, str] = {"google": "^[A-Za-z0-9_-]+$", "outlook": "^[A-Za-z0-9_=+/-]+$"}
+#: A start before this date is a sentinel (Graph sends year 1 for a missing
+#: time), and it sorts first.
+CAL_MIN_DATE = "1971-01-01"
+#: A connection that reads ``connected`` and has not synced for this long
+#: stopped early. The loop runs each minute (``scheduler.INTERVAL_SECONDS``).
+CAL_STALL_SECONDS = 3600
+
+
+def _cal_agg(where: str) -> str:
+    return ("SELECT connection_id::text AS account_id, count(*) AS n, "
+            f"(array_agg(id ORDER BY id))[1:{SAMPLES}] AS sample FROM calendar_entries "
+            f"WHERE {_CAL_SYNCED} AND ({where}) GROUP BY connection_id")
+
+
+#: A row with the fallback title of ``provider.clean_title`` and no other value.
+_CAL_EMPTY_SQL = _cal_agg(
+    "title = :untitled AND coalesce(notes, '') = '' AND coalesce(location, '') = '' "
+    "AND coalesce(conference_url, '') = ''")
+#: The date of a row is never NULL (CHECK ``calendar_entries_time``), so the
+#: class reads a sentinel date instead.
+_CAL_NO_DATE_SQL = _cal_agg(
+    f"starts_at < '{CAL_MIN_DATE}' OR start_date < '{CAL_MIN_DATE}'")
+_CAL_BAD_ID_SQL = _cal_agg(" OR ".join(
+    f"(source = '{src}' AND external_id !~ '{form}')" for src, form in CAL_ID_FORMS.items()))
+#: One provider event in two rows of one connection: the unique key of
+#: ``calendar_entries_external_uq`` holds the event id, so a match is a second
+#: id for one iCalendar UID and one instance.
+_CAL_DUP_SQL = (
+    "SELECT connection_id::text AS account_id, count(*) AS n, "
+    f"(array_agg(id ORDER BY id))[1:{SAMPLES}] AS sample FROM ("
+    "SELECT connection_id, id, count(*) OVER (PARTITION BY connection_id, ical_uid, "
+    "coalesce(recurrence_id, ''), coalesce(original_start::text, original_start_date::text, '')) "
+    f"AS k FROM calendar_entries WHERE {_CAL_SYNCED} AND ical_uid IS NOT NULL) d "
+    "WHERE k > 1 GROUP BY connection_id")
+#: A connection with no good sync for an hour. ``last_sync_at`` is set by
+#: ``store.mark_synced`` after each good write.
+_CAL_RUN_SQL = (
+    "SELECT id::text AS account_id, 1 AS n, ARRAY[id::text] AS sample "
+    "FROM integration_connections WHERE id = ANY(CAST(:ids AS uuid[])) "
+    "AND status = 'connected' "
+    "AND coalesce(last_sync_at, created_at) < now() - make_interval(secs => :secs)"
+)
+
+#: The rule of each Calendar class, in the words of a task.
+CAL_RULES: dict[str, str] = {
+    "empty_row": "No synced event is empty in each field that describes it.",
+    "duplicate": "One provider event has one row for each connection.",
+    "bad_id_form": "The event id has the form of its provider.",
+    "no_date": "Each synced event starts after 1970.",
+    "run_stalled": "A connected calendar has a good sync of the last hour.",
+}
+#: Each Calendar class stays ``log`` until a canary reads it zero (§24.2).
+CAL_SEVERITY: dict[str, str] = {k: LOG for k in CAL_RULES}
+
+
+def _cal_extra() -> dict[str, Any]:
+    from gateway.calendar_sync.provider import UNTITLED
+
+    return {"untitled": UNTITLED}
+
+
+async def _cal_stalled(db: Any, ctx: _Ctx) -> list[Finding]:
+    """A connection of an org whose sync flag is off is never due, so it reads
+    stale on purpose and counts for nothing."""
+    from gateway.calendar_sync import flags
+
+    if not flags.read_allowed(ctx.org):
+        return []
+    return await _agg(db, ctx, "run_stalled", _CAL_RUN_SQL, {"secs": CAL_STALL_SECONDS})
+
+
+CAL_CHECKS: tuple[tuple[str, Read], ...] = (
+    ("empty_row", lambda db, ctx: _agg(db, ctx, "empty_row", _CAL_EMPTY_SQL, _cal_extra())),
+    ("duplicate", lambda db, ctx: _agg(db, ctx, "duplicate", _CAL_DUP_SQL)),
+    ("bad_id_form", lambda db, ctx: _agg(db, ctx, "bad_id_form", _CAL_BAD_ID_SQL)),
+    ("no_date", lambda db, ctx: _agg(db, ctx, "no_date", _CAL_NO_DATE_SQL)),
+    ("run_stalled", _cal_stalled),
+)
+
+_CAL_SUBJECTS_SQL = (
+    "SELECT id, provider FROM integration_connections WHERE owning_app = 'calendar' "
+    "AND scope_kind = 'member' AND provider = ANY(CAST(:providers AS text[])) "
+    "ORDER BY id LIMIT :cap"
+)
+
+
+async def _calendar_context(db: Any, org: str) -> _Ctx:
+    """The subject of Calendar is one connection. Its label is ``google`` or
+    ``outlook``."""
+    from gateway.calendar_sync.connections import SOURCES
+
+    rows = (await db.execute(text(_CAL_SUBJECTS_SQL),
+                             {"providers": list(SOURCES), "cap": MAX_MAILBOXES})).fetchall()
+    return _Ctx(ids=[str(r.id) for r in rows],
+                providers={str(r.id): SOURCES[str(r.provider)] for r in rows},
+                folders=None, store=CALENDAR, org=org)
+
+
 # ── The registry of stores ──────────────────────────────────────────────────
 
 
@@ -501,6 +622,9 @@ STORES: dict[str, Store] = {
                 lambda: CHECKS, lambda: RULES, lambda k, p: severity(k, p)),
     CRM: Store(CRM, "CRM", "source", lambda org: crm_org_enabled(org), _crm_context,
                lambda: CRM_CHECKS, lambda: CRM_RULES, lambda k, _p: CRM_SEVERITY.get(k, LOG)),
+    CALENDAR: Store(CALENDAR, "Calendar", "connection", lambda org: calendar_org_enabled(org),
+                    _calendar_context, lambda: CAL_CHECKS, lambda: CAL_RULES,
+                    lambda k, _p: CAL_SEVERITY.get(k, LOG)),
 }
 
 
