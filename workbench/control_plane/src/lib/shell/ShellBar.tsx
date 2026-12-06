@@ -63,7 +63,7 @@
  * `e2e/shell-account.spec.ts`.
  */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Icon from "@/components/Icon";
@@ -103,6 +103,33 @@ function isTyping(target: EventTarget | null): boolean {
  */
 const GLASS_ROUND = "glass:glass-chrome glass:glass-press glass:rounded-full";
 
+/**
+ * Whether the command bar is open, and the words it opened with (task 5205).
+ * The words typed into its field are the bar's own and are not held.
+ * One store for the tab, outside the component. Only one `ShellFrame` mounts
+ * at a time, and a turn of the window across the phone width swaps it for the
+ * other layout's. With the state here, a bar that is open stays open when that
+ * happens.
+ */
+type CommandBarState = { open: boolean; seed: string };
+let commandBar: CommandBarState = { open: false, seed: "" };
+const commandBarListeners = new Set<() => void>();
+function setCommandBar(next: CommandBarState) {
+  commandBar = next;
+  commandBarListeners.forEach((l) => l());
+}
+function subscribeCommandBar(l: () => void) {
+  commandBarListeners.add(l);
+  return () => void commandBarListeners.delete(l);
+}
+function useCommandBarState() {
+  const state = useSyncExternalStore(subscribeCommandBar, () => commandBar, () => commandBar);
+  const openWith = useCallback((query: string) => setCommandBar({ open: true, seed: query }), []);
+  const close = useCallback(() => setCommandBar({ ...commandBar, open: false }), []);
+  const toggle = useCallback(() => setCommandBar({ open: !commandBar.open, seed: "" }), []);
+  return { open: state.open, seed: state.seed, openWith, close, toggle };
+}
+
 export function ShellFrame({
   children,
   bar = true,
@@ -124,12 +151,7 @@ export function ShellFrame({
    */
   lead?: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
-  const [seed, setSeed] = useState("");
-  const openWith = useCallback((query: string) => {
-    setSeed(query);
-    setOpen(true);
-  }, []);
+  const { open, seed, openWith, close, toggle } = useCommandBarState();
 
   // D99: the chat bar's key. Read once, as the flags below are.
   const [chatOn] = useState(() => shellChatOn());
@@ -163,8 +185,7 @@ export function ShellFrame({
           search("");
           return;
         }
-        setSeed("");
-        setOpen((o) => !o);
+        toggle();
         return;
       }
       if (chatOn && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "j" || e.key === "J")) {
@@ -190,7 +211,13 @@ export function ShellFrame({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [chatOn, unified, search]);
+  }, [chatOn, unified, search, toggle]);
+
+  // A bar that the phone opened must not carry its modal onto a desktop that
+  // has the one field (D102): the modal never opens there. Drop the held flag.
+  useEffect(() => {
+    if (unified && open) close();
+  }, [unified, open, close]);
 
   useEffect(() => {
     const onOpen = (e: Event) => search((e as CustomEvent<{ query?: string }>).detail?.query ?? "");
@@ -232,9 +259,9 @@ export function ShellFrame({
       ) : null}
       {children}
       <CommandBar
-        open={open}
+        open={open && !unified}
         seed={seed}
-        onClose={() => setOpen(false)}
+        onClose={close}
         panes={panes}
         here={here}
         email={session?.user?.email ?? null}

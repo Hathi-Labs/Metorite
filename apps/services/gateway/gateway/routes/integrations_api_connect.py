@@ -1116,7 +1116,9 @@ async def _org_room(org: str, template_id: str) -> None:
 async def _org_spend(org: str, member: str) -> None:
     """One call of the limiter, in the API namespace, before the test read."""
     try:
-        await mcp_tools._spend(org, member, namespace=api_egress.API_NAMESPACE)
+        await mcp_tools._spend(org, member, namespace=api_egress.API_NAMESPACE,
+                               member_cap=api_egress.API_MEMBER_CALLS_PER_MINUTE,
+                               org_cap=api_egress.API_ORG_CALLS_PER_MINUTE)
     except mcp_tools.LiveLimited as exc:
         raise HTTPException(status_code=429, detail={"code": "rate_limit"},
                             headers={"Retry-After": str(exc.retry_after)}) from None

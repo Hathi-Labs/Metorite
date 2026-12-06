@@ -2138,6 +2138,10 @@ PACKS: dict[str, Pack] = {
             "auto-categorize", "auto categorize", "auto-categorise",
             "my senders", "list the senders", "sender list", "this sender", "email account", "email accounts",
             "mailbox account",
+            # HIST-3b (task 5383): the extend and Stop of the mail history are modes of update_account.
+            "import older mail", "import older emails", "stop the import",
+            "mail history import", "extend my mail history", "extend the mail history",
+            "import more mail history",
         ),
     ),
     # Last in the order on purpose (OA-8a narrowing 5): with all three packs

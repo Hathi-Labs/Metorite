@@ -17,7 +17,9 @@ starts no process of its own (fence ``tests/unit/test_sandbox_broker_seam.py``).
    and logs ``sandbox_broker_server.peer_refused`` with the uid.
 3. It reads one frame (the format is in ``sandbox_broker_client``). It refuses
    a frame over the cap, an unknown verb and an extra key before any Docker
-   call. No caller sends a Docker argument.
+   call. No caller sends a Docker argument. The cap of ``compute_run`` is
+   ``COMPUTE_REQUEST_MAX_BYTES``, and each other verb keeps
+   ``REQUEST_MAX_BYTES`` (task 5399).
 4. The verbs ``status`` and ``compute_run`` (BH-3a). ``compute_run`` checks
    the org with :func:`compute_enabled` and the settings of THIS process,
    then runs :meth:`SandboxBroker.run_compute_bound`.
@@ -101,6 +103,7 @@ from orchestrator.sandbox_broker import (
     tools_enabled,
 )
 from orchestrator.sandbox_broker_client import (
+    COMPUTE_REQUEST_MAX_BYTES,
     FAILED,
     KIND_BUSY,
     KIND_FAILED,
@@ -127,7 +130,7 @@ from orchestrator.sandbox_broker_client import (
     exec_to_wire,
     grant_to_wire,
     kind_of,
-    read_frame,
+    read_frame_sized,
     read_stream,
     result_to_wire,
     write_stream,
@@ -402,10 +405,14 @@ class BrokerServer:
             await _reply_error(writer, KIND_REFUSED, _PEER_REFUSED)
             return
         try:
-            request = await asyncio.wait_for(
-                read_frame(reader, cap=REQUEST_MAX_BYTES), _READ_WAIT_S,
+            # Task 5399: the verb is inside the frame, so the read takes the
+            # compute cap. Each other verb keeps the cap of REQUEST_MAX_BYTES.
+            request, size = await asyncio.wait_for(
+                read_frame_sized(reader, cap=COMPUTE_REQUEST_MAX_BYTES), _READ_WAIT_S,
             )
             verb = check_request(request)
+            if verb != VERB_COMPUTE_RUN and size > REQUEST_MAX_BYTES:
+                raise FrameError("The frame is over the size cap.")
         except (FrameError, SandboxRefused) as exc:
             _log.info("sandbox_broker_server.request_refused", reason=str(exc)[:200])
             await _reply_error(writer, KIND_REFUSED, str(exc))
@@ -797,7 +804,9 @@ class BrokerServer:
     ) -> None:
         try:
             binding = compute_binding_for(request["org"], request["member"], request["thread"])
-            files = decode_files(request["files"])
+            # Task 5399: pop, so the base64 text (up to 4/3 of 128 MiB) is
+            # freed while the run holds its inputs as bytes.
+            files = decode_files(request.pop("files"))
             seconds = _int_value(request["timeout_s"])
             if not compute_enabled(binding.org):
                 # The settings of THIS process decide, whatever the gateway allowed.

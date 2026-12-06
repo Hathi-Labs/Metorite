@@ -1114,6 +1114,13 @@ CREATE POLICY crm_consents_tenant_isolation ON crm_consents
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE crm_form_mails ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_form_mails FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_form_mails_tenant_isolation ON crm_form_mails;
+CREATE POLICY crm_form_mails_tenant_isolation ON crm_form_mails
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE summary_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summary_run FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS summary_run_tenant_isolation ON summary_run;

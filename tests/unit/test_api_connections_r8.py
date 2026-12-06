@@ -291,29 +291,60 @@ def _no_sentinel(*texts: str) -> None:
             assert quote(s, safe="") not in blob
 
 
-async def test_an_echoed_credential_never_reaches_the_answer_or_the_log(
-        ns, caplog: pytest.LogCaptureFixture) -> None:
-    await _seed(ns, ns.org_a, f.credential())
-    echo = json.dumps({"code": 0, "invoices": [{
-        "total": 1, "note": f"token {f.S_ACCESS}",
-        "url": f"https://x.test/?authtoken={quote(f.S_ACCESS, safe='')}",
-        "header": f"Zoho-oauthtoken {f.S_ACCESS}", "hid​den": f"{f.S_REFRESH}",
-        f.S_ACCESS: "a key"}]}).encode()
+def _echo_row() -> dict[str, Any]:
+    """A row that echoes the credential in each form, in kept fields of the
+    invoice projection and in fields that it drops."""
+    return {
+        "total": 1, "customer_name": f"token {f.S_ACCESS}",
+        "salesperson_name": f"https://x.test/?authtoken={quote(f.S_ACCESS, safe='')}",
+        "invoice_number": f"Zoho-oauthtoken {f.S_ACCESS}", "branch_name": f.S_REFRESH,
+        "note": f"token {f.S_ACCESS}", "hid\u200bden": f"{f.S_REFRESH}", f.S_ACCESS: "a key"}
+
+
+async def _echo_call(ns: Any, caplog: pytest.LogCaptureFixture, body: bytes,
+                     read: dict[str, Any], op: str) -> Any:
     from gateway import outbound_guard
 
-    ns.wire.answer = outbound_guard.Answer(status_code=200, body=echo)
+    ns.wire.answer = outbound_guard.Answer(status_code=200, body=body)
     caplog.set_level(logging.DEBUG)
     with structlog.testing.capture_logs() as events:
-        r = await _call(ns, f.user(org=ns.org_a), "POST", READ, body=f.read())
+        r = await _call(ns, f.user(org=ns.org_a), "POST", READ, body=read)
     assert r.status_code == 200, r.text
     _no_sentinel(r.text, json.dumps(events, default=str),
                  "\n".join(rec.getMessage() for rec in caplog.records))
     (line,) = [e for e in events if e.get("event") == "api.call"]
     assert set(line) >= {"connection", "op", "status", "ms", "bytes"}
-    assert line["op"] == "list_invoices" and line["status"] == 200
+    assert line["op"] == op and line["status"] == 200
     assert "args" not in line and "url" not in line and "headers" not in line
-    item = r.json()["data"]["invoices"][0]
+    return r
+
+
+async def test_an_echoed_credential_never_reaches_the_answer_or_the_log(
+        ns, caplog: pytest.LogCaptureFixture) -> None:
+    """A get op keeps the full record (API-10c-P), so each echo form stays
+    in the answer, scrubbed."""
+    await _seed(ns, ns.org_a, f.credential())
+    echo = json.dumps({"code": 0, "invoice": _echo_row()}).encode()
+    r = await _echo_call(ns, caplog, echo, f.read("get_invoice", invoice_id="7"), "get_invoice")
+    item = r.json()["data"]["invoice"]
     assert item["hidden"] == "[removed]" and "[removed]" in item["note"]
+    assert "[removed]" in item["customer_name"] and "[removed]" in item["salesperson_name"]
+
+
+async def test_an_echoed_credential_never_reaches_a_projected_list_read(
+        ns, caplog: pytest.LogCaptureFixture) -> None:
+    """API-10c-P: a list read keeps the projected fields only. A kept field
+    that echoes the credential is scrubbed, and the dropped fields and the
+    credential key never reach the answer."""
+    await _seed(ns, ns.org_a, f.credential())
+    echo = json.dumps({"code": 0, "invoices": [_echo_row()],
+                       "debug": f"token {f.S_ACCESS}"}).encode()
+    r = await _echo_call(ns, caplog, echo, f.read(), "list_invoices")
+    table = r.json()["data"]["invoices"]
+    row = dict(zip(table["columns"], table["rows"][0], strict=True))
+    assert "[removed]" in row["customer_name"] and "[removed]" in row["salesperson_name"]
+    assert "[removed]" in row["invoice_number"] and row["branch_name"] == "[removed]"
+    assert "note" not in row and "hidden" not in row and "debug" not in r.json()["data"]
 
 
 @pytest.mark.parametrize("fault", ["status", "transport", "refused"])

@@ -175,6 +175,20 @@ class FlagRegistry(BaseSettings):
     # 404. Fence: tests/unit/test_agent_review_read_r8.py.
     agent_map_orgs: str = ""
 
+    # ── Agents: a review record from a person (WS-SF SF-10c, task 4387,
+    #    software_factory.md §5.3) ───────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a signed-in member records one review verdict through
+    # `POST /projects/agent-runs/{run_id}/jobs` under an open run of that
+    # member. Off, a person's call answers the one 404 of an unknown run,
+    # before any read. The agent arm does not read it. The route also needs
+    # AGENT_MAP_ORGS. The one reader is
+    # `gateway.routes.projects.agent_summary.agent_person_review_allowed`. A
+    # SIGHUP reload applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_review_record_person_r8.py.
+    agent_person_review_orgs: str = ""
+
     # ── The policy store of agent work (WS-MCP SW-94, agent_coordination.md
     #    §3.11.5 and SW-94) ───────────────────────────────────────────────────
     #
@@ -445,6 +459,18 @@ class FlagRegistry(BaseSettings):
     auto_park_orgs: str = ""
 
     brief_orgs: str = ""
+
+    # `CALENDAR_HEALTH_ORGS` (DIG-6b, task 5257, email_app_master_plan.md
+    # §24.2b) lists the organization ids whose Calendar store the hourly
+    # health check reads, with a comma between ids, or `*`. Empty: off, the
+    # default. Off, the job reads no calendar row. The job is the one DIG-2
+    # job of `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.calendar_health_orgs`. A SIGHUP reload applies a
+    # change. Each Calendar class is `log` until a canary reads it zero, so it
+    # files no task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_calendar_health_r8.py,
+    # tests/unit/test_data_health_coverage.py.
+    calendar_health_orgs: str = ""
 
     # ── Calendar: invites from a connected inbox (WS-CAL CE-16, CE-17) ──────
     #
@@ -955,12 +981,14 @@ class FlagRegistry(BaseSettings):
     # lists the organization ids whose web forms may queue and send the
     # thank-you mail (`crm_conversational.md` CRM-M12, "S13 build notes"),
     # in the grammar of `crm_orgs`, or `*`. Default empty means NO
-    # organization: no form queues a mail. S13a adds the flag and no reader.
-    # S13b adds the one reader. The opt-out door (`mail_optout`) never reads
-    # it, so a link in a sent mail works when the flag is off (B7). A
+    # organization: no form queues a mail. The one reader is
+    # `gateway.routes.crm.flags.forms_mail_allowed` (S13b). The opt-out door
+    # (`mail_optout`) never reads it, so a link in a sent mail works when the
+    # flag is off (B7). A
     # `*_ORGS` key, so a SIGHUP reload applies it. A flip sends mail to a real
     # person, so it is owner-only (CLAUDE.md §3a rule 3, work_plan.md §6.1).
-    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py.
+    # Fences: tests/unit/test_crm_suppression.py, tests/unit/test_flag_flip.py,
+    # tests/unit/test_crm_thank_you_queue.py.
     crm_forms_mail_orgs: str = ""
 
     # `crm_forms_orgs` (CRM-FORMS S2, task 4936, 2026-12-04) lists the
@@ -1515,6 +1543,17 @@ class FlagRegistry(BaseSettings):
     # reload applies a change. A flip is gate `enforcement-flip`. Fence:
     # tests/unit/test_mcp_last_test.py.
     mcp_test_state_orgs: str = ""
+
+    # `MCP_URL_MASK_ONLY_ORGS` (INT-SEC-1 release 2, task 5356,
+    # integrations_console.md §3.4) lists the organization ids where each
+    # writer of an MCP server URL keeps only its mask in `provider_meta.url`.
+    # The full URL then lives in the encrypted blob only. It acts only for an
+    # org that `MCP_URL_SEALED_ORGS` also lists. Comma list, `*` for all,
+    # empty (default) for none. Off, each write is the write of release 1.
+    # The one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A
+    # SIGHUP reload applies a change. A flip is gate `enforcement-flip`.
+    # Fence: tests/unit/test_mcp_url_mask_only_r8.py.
+    mcp_url_mask_only_orgs: str = ""
 
     # `MCP_URL_SEALED_ORGS` (INT-SEC-1 release 1, task 4722,
     # integrations_console.md §3.4) lists the organization ids where each
