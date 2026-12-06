@@ -37,6 +37,7 @@ from acb_common.settings import get_settings
 from email_ingestion import import_window, window_policy
 from email_ingestion.import_window import CEILING_DAYS, DAYS_PER_MONTH
 from fastapi import HTTPException
+from gateway.routes.email import mailbox_access
 from gateway.routes.email.transport import accounts, import_history
 
 from tests.unit.test_email_imap_import import DatedImap, _daily, _provider
@@ -54,6 +55,12 @@ AID = "a0000000-0000-4000-8000-000000000002"
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _PROOF() -> import_history.OwnerProof:  # noqa: N802 — reads as a constant
+    """The owner proof that a handler builds."""
+    return import_history.owner_proof(
+        mailbox_access.mailbox_predicate(uid="uid", level="manage"))
 
 
 @pytest.fixture()
@@ -159,7 +166,7 @@ async def test_extend_refuses_a_mailbox_that_a_sync_holds(monkeypatch, history_f
     monkeypatch.setattr(sched, "hold_mailbox", _busy)
     with pytest.raises(HTTPException) as caught:
         await import_history.extend_window(AID, ME.email, ME.organization_id,
-        owned=import_history.owner_sql(), months=3)
+        owned=_PROOF(), months=3)
     assert caught.value.status_code == 409
 
 
@@ -194,7 +201,7 @@ async def test_patch_with_the_flag_on_extends(monkeypatch, history_flag) -> None
         return aid, None
 
     async def _extend(aid, owner, org, *, owned, months=None, since=None):
-        assert owned == import_history.owner_sql()
+        assert owned == _PROOF()
         seen.append({"aid": aid, "owner": owner, "org": org, "months": months})
         raise HTTPException(status_code=418, detail="stop here")
 
@@ -260,7 +267,7 @@ async def test_extend_restarts_the_sync_loop(monkeypatch, history_flag) -> None:
     restarted = _extend_db(monkeypatch, [row, _written(row)])
     state = await import_history.extend_window(
         AID, ME.email, ME.organization_id,
-        owned=import_history.owner_sql(), months=3)
+        owned=_PROOF(), months=3)
     assert state.import_phase == "history"
     assert restarted == [(AID, ME.organization_id)]
 
@@ -270,7 +277,7 @@ async def test_a_paused_mailbox_stays_paused_after_an_extend(
     row = _owned()
     restarted = _extend_db(monkeypatch, [row, _written(row, sync_enabled=False)])
     await import_history.extend_window(AID, ME.email, ME.organization_id,
-        owned=import_history.owner_sql(), months=3)
+        owned=_PROOF(), months=3)
     assert restarted == [], "an extend never starts a paused mailbox"
 
 
@@ -283,7 +290,7 @@ async def test_the_restart_follows_the_value_that_the_update_returned(
                              if k != "sync_enabled"})
     restarted = _extend_db(monkeypatch, [row, _written(row, sync_enabled=returned)])
     await import_history.extend_window(AID, ME.email, ME.organization_id,
-        owned=import_history.owner_sql(), months=3)
+        owned=_PROOF(), months=3)
     assert bool(restarted) is returned
 
 
@@ -302,7 +309,7 @@ async def test_a_row_that_changed_under_the_lock_names_the_case(
     with pytest.raises(HTTPException) as caught:
         await import_history.extend_window(
             AID, ME.email, ME.organization_id,
-        owned=import_history.owner_sql(), months=3)
+        owned=_PROOF(), months=3)
     assert (caught.value.status_code, caught.value.detail) == (status, detail)
     assert restarted == []
 
@@ -669,12 +676,25 @@ def test_the_history_migration_is_expand_only() -> None:
 
 async def test_extend_takes_only_the_owner_predicate(history_flag) -> None:
     """A caller cannot pass a weaker owner check (owner scope fence). A plain
-    text, and a proof that ``owner_sql`` did not build, both raise."""
-    forged = import_history.OwnerProof("true", object())
-    for owned in ("true", import_history.OwnerProof("true"), forged):
+    text, a proof with no key, and a copy by ``dataclasses.replace`` all
+    raise. ``owner_proof`` refuses a text that ``mailbox_predicate`` does
+    not give, with the flag off or on."""
+    import dataclasses
+
+    real = _PROOF()
+    copied = dataclasses.replace(real, sql="true")
+    same = dataclasses.replace(real)
+    for owned in ("true", import_history.OwnerProof("true"), copied, same):
         with pytest.raises(ValueError):
             await import_history.extend_window(
                 AID, ME.email, ME.organization_id, owned=owned, months=3)
+    for weak in ("true", "user_id = :other", "1 = 1 OR user_id = :uid"):
+        with pytest.raises(ValueError):
+            import_history.owner_proof(weak)
+    for state in (False, True):
+        text_ = mailbox_access.mailbox_predicate(
+            uid="uid", level="manage", shared=state)
+        assert import_history.owner_proof(text_).sql == text_
 
 
 @pytest.mark.parametrize("route", ["post", "patch"])

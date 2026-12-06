@@ -1156,11 +1156,13 @@ async def _extend_if_on(
         return lock, False
     from gateway.routes.email.transport.import_history import (
         extend_window,
-        owner_sql,
+        owner_proof,
     )
 
+    # The owner proof, built once in this body (HIST-2b).
+    owned = owner_proof(mailbox_predicate(uid="uid", level="manage"))
     await extend_window(account_id, owner, user.organization_id,
-                        owned=owner_sql(), months=months)
+                        owned=owned, months=months)
     return nullcontext(), True
 
 

@@ -207,30 +207,45 @@ def _state(row: Any) -> HistoryStateModel:
         import_count=row.import_count)
 
 
-#: The key that only :func:`owner_sql` puts in an :class:`OwnerProof`.
-_PROOF_KEY = object()
-
-
 @dataclass(frozen=True)
 class OwnerProof:
-    """The owner predicate of one extend, built ONCE by :func:`owner_sql`.
+    """The owner predicate of one extend, built ONCE in the handler.
 
     WS-17 HIST-2b (task 5363). The text of ``mailbox_predicate`` follows the
     flag of the shared mailbox. Before, :func:`extend_window` built the text
     again and compared it with the text of the caller. A flag reload between
     the two builds made them differ, and the request answered 500. Now the
-    caller builds the proof once, and :func:`extend_window` checks the key
-    and uses that one text for the read and the UPDATE."""
+    handler builds the text once, in its own body, so the owner scope fence
+    sees ``mailbox_predicate`` there. :func:`owner_proof` wraps it, and
+    :func:`extend_window` uses that one text for the read and the UPDATE.
+
+    Only :func:`owner_proof` makes a valid proof. It sets ``_key`` to an
+    object that no caller holds. ``_key`` is not an argument of the
+    constructor, so ``OwnerProof(...)`` and ``dataclasses.replace`` both give
+    a proof with no key, which :func:`extend_window` refuses."""
 
     sql: str
-    _key: object = field(default=None, repr=False, compare=False)
+    _key: object = field(default=None, init=False, repr=False, compare=False)
 
 
-def owner_sql() -> OwnerProof:
-    """The owner proof of an extend: the member ``:uid`` manages the mailbox
-    (``mailbox_predicate``). Each caller of :func:`extend_window` passes it,
-    so the owner proof sits in the caller too."""
-    return OwnerProof(mailbox_predicate(uid="uid", level="manage"), _PROOF_KEY)
+#: The key that only :func:`owner_proof` puts in an :class:`OwnerProof`.
+_PROOF_KEY = object()
+
+
+def owner_proof(pred: str) -> OwnerProof:
+    """The owner proof of an extend, from ``pred``, the text that the handler
+    built with ``mailbox_predicate(uid="uid", level="manage")``.
+
+    ``pred`` must be one of the two texts of that call, with the flag of the
+    shared mailbox off or on. So a caller cannot pass a weaker owner check,
+    and a flag reload after the build does not matter. Else ValueError."""
+    variants = {mailbox_predicate(uid="uid", level="manage", shared=state)
+                for state in (False, True)}
+    if pred not in variants:
+        raise ValueError("owner_proof takes mailbox_predicate(uid, manage)")
+    proof = OwnerProof(pred)
+    object.__setattr__(proof, "_key", _PROOF_KEY)
+    return proof
 
 
 async def extend_window(
@@ -240,13 +255,13 @@ async def extend_window(
     """Check and write one extend, then restart the sync loop.
 
     ``account_id`` is the canonical id. ``owner`` and ``organization_id``
-    come from the session of the member. ``owned`` is :func:`owner_sql`. The
+    come from the session of the member. ``owned`` is :func:`owner_proof`. The
     owner read and the UPDATE both hold it. The owner read runs first, so a
     stranger gets 404 and learns nothing else."""
     from email_ingestion.scheduler import CATCH_UP_MARGIN, MailboxBusy, hold_mailbox
 
     if not isinstance(owned, OwnerProof) or owned._key is not _PROOF_KEY:
-        raise ValueError("extend_window takes the owner proof of owner_sql()")
+        raise ValueError("extend_window takes the owner proof of owner_proof()")
     pred = owned.sql
     params = {"id": account_id, "uid": owner}
     async with _tenant_session() as db:
@@ -324,7 +339,7 @@ async def extend_import(
     # The owner proof: the read and the UPDATE of the extend both hold the
     # mailbox predicate of this member, so a stranger gets 404. It is built
     # once, so a flag reload cannot make two texts differ (HIST-2b).
-    owned = owner_sql()
+    owned = owner_proof(mailbox_predicate(uid="uid", level="manage"))
     return await extend_window(aid, owner, user.organization_id, owned=owned,
                                months=body.months, since=body.since)
 
