@@ -1688,11 +1688,16 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
    (`template.MAX_ANSWER_CAP`, owner task 5428). The guard keeps its 64 KiB
    default for each other caller. `api_egress.fetch` passes the cap of the
    op to the guard as `max_bytes` (`api_egress.raw_read_cap`).
-2. **How a 1 MiB answer reaches the model.** With `TOOL_RESULT_SPILL` on,
-   the spill keeps an answer over 24,000 characters in one store entry
+2. **How a 1 MiB answer reaches the model.** The spill covers an agent when
+   two things are true. `TOOL_RESULT_SPILL` is on, and the agent holds
+   `read_tool_result`. `_tool_injection.spill_covers` holds this rule, and
+   `_apply_tool_result_spill` uses it too.
+   Today only the orchestrator holds that tool. For a covered agent, the
+   spill keeps an answer over 24,000 characters in one store entry
    (`MAX_STORED_CHARS`, 2,000,000). The model gets a preview and a handle,
-   and it reads more with `read_tool_result`, 16,000 characters a page. With
-   the spill off, `api_read` refuses an answer over 64 KiB
+   and it reads more with `read_tool_result`, 16,000 characters a page. The
+   attach reads the rule for the agent of the run (`Binding.spill`). For
+   every other agent, `api_read` refuses an answer over 64 KiB
    (`api_tools.NO_SPILL_ANSWER_CHARS`). Its text asks for a summary or a
    narrower filter. A whole answer never goes into each later model call.
 3. **The projection.** A list op can name `Projection(items, fields,
@@ -1743,6 +1748,12 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
       `daily_budget`). The nightly org read keeps that quarter.
     - One walk spends at most a quarter (`WALK_BUDGET_PART`, code
       `walk_budget`): 125 pages, or 25,000 invoices.
+
+    The connection counter counts first, then the member's share. A refused
+    call gives its count back (`api_egress.refund_day`). A refused member
+    share also gives back the connection call. So a refused call never
+    shrinks the reserve of the org read. The owner keeps these shares and
+    the row bound of 100,000 (fix round 2).
 11. **The bounds of a walk.** No bound counts pages. Before each later page
     the walk checks these bounds:
     - The rows: the next full page must fit 100,000 rows
@@ -1753,7 +1764,10 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
     - The time: the next page, at the 10 s deadline of the guard, must end
       by 300 s (`WALK_SECONDS`, owner). The chat tool takes the tool limit of
       the watchdog (300 s) less 40 s, so the watchdog never cuts a walk that
-      is in time.
+      is in time. Caddy sets no read timeout for the gateway, and uvicorn
+      sets none, so no proxy cuts the HTTP route before 300 s. No screen
+      calls that route. A client that leaves early does not stop the walk,
+      and the walk shares bound what it can spend.
     - The budget shares of rule 10, and a 429 of the API on a later page.
 
     With the Zoho budget of 500, the walk share binds first: 25,000
@@ -1809,15 +1823,21 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
 **Not delivered: a sub-agent cannot use the API reads (addendum row 7).**
 `tool_annotations` holds `api_find_operations`, `api_describe_operation` and
 `api_read` as read-only, and `api_tools` reads its hints from there. That
-alone changes nothing for a sub-agent. The executor builds the parent's
+alone changes nothing for a sub-agent.
+
+The executor builds the parent's
 `run_tools` before `_inject_api_connections`, so that set holds no API tool,
 and the spawn refuses a job that names one. The worker run of a sub-agent
 never calls `_inject_api_connections`, and `api_read` is a closure of each
-run. A safe fix adds the API names to `run_tools` after the attach. It also
+run.
+
+A safe fix adds the API names to `run_tools` after the attach. It also
 attaches the tools in the worker run with the same gates. The gates are a
 person present, a verified member, the flags, the grant and the gate. That is an executor
 change of its own, with an end-to-end test of the spawn path. A later slice
-owns it. `api_read` runs class A only. A later slice can add a write op. The row
+owns it.
+
+`api_read` runs class A only. A later slice can add a write op. The row
 then asks the admin again, and the read route gives that op its one 404.
 
 ## 3. Options not taken

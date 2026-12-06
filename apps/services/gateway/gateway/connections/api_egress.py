@@ -236,6 +236,12 @@ async def spend_day(org: str, redis: Callable[[], tenant_redis.TenantRedis], now
     *cap* raises :class:`Refused` 429 *code*. *redis* gives the client
     inside the guard, so a fault of the client too raises 503
     ``budget_unavailable`` (fail closed).
+
+    API-10c-P (fix round 2): a refused call gives its count back
+    (:func:`refund_day`), so a refused call never shrinks a budget, such as
+    the reserve of the nightly org read. Two callers that race at the cap
+    can both be refused for a moment, and then both counts go back: the
+    count never ends above the calls that went.
     """
     day, ends_at, left = call.utc_day(now)
     try:
@@ -251,7 +257,22 @@ async def spend_day(org: str, redis: Callable[[], tenant_redis.TenantRedis], now
         _log.warning("api.budget_unavailable", error=type(exc).__name__)
         raise Refused(503, "budget_unavailable") from None
     if count > cap:
+        await refund_day(org, redis, now, namespace=namespace, counter=counter)
         raise Refused(429, code, retry_after=left)
+
+
+async def refund_day(org: str, redis: Callable[[], tenant_redis.TenantRedis], now: datetime,
+                     *, namespace: str, counter: str) -> None:
+    """Give one call of the daily counter *counter* back: a call that
+    :func:`spend_day` counted, and that did not go. Best effort: a fault
+    logs its class only, and the call stays counted (the safe side)."""
+    day, _ends_at, _left = call.utc_day(now)
+    try:
+        with tenant_redis.organization_scope(org):
+            client = redis()
+            await client.decrby(client.key(namespace, counter, day), 1)
+    except Exception as exc:  # the class only
+        _log.warning("api.budget_refund_failed", error=type(exc).__name__)
 
 
 # ── Step 5: the arguments ───────────────────────────────────────────────────
@@ -594,6 +615,7 @@ __all__ = [
     "raw_read_cap",
     "ready",
     "refresher",
+    "refund_day",
     "revoke_client_token",
     "spend_day",
     "test_read",

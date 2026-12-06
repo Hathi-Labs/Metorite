@@ -132,6 +132,11 @@ class FakeRedis:
         self.data[key] = int(self.data.get(key, 0)) + amount
         return int(self.data[key])
 
+    async def decrby(self, key: str, amount: int = 1) -> int:
+        self._check()
+        self.data[key] = int(self.data.get(key, 0)) - amount
+        return int(self.data[key])
+
     async def ttl(self, key: str) -> int:
         self._check()
         return self.ttls.get(key, -1)

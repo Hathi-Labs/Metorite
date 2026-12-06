@@ -358,21 +358,30 @@ async def _spend_limiter(found: _Found) -> None:
 async def _spend_day(found: _Found) -> None:
     """One call of the connection's daily budget (``api_egress.spend_day``).
 
-    API-10c-P (review P2): the member's own share counts first
-    (``api_egress.member_budget``, code ``member_budget``). Then the
-    connection counter, whose cap for the members keeps the reserve of the
-    nightly org read (``api_egress.members_budget``, code ``daily_budget``).
-    So one member, or one long walk, never spends the whole day."""
+    API-10c-P (review P2, fix round 2): the connection counter counts first,
+    with the cap of the members (``api_egress.members_budget``, code
+    ``daily_budget``), which keeps the reserve of the nightly org read. Then
+    the member's own share (``api_egress.member_budget``, code
+    ``member_budget``). A refused step gives its own count back
+    (``spend_day``), and a refused member share also gives back the
+    connection call (``refund_day``). So a refused call costs no budget, and
+    one member, or one long walk, never spends the whole day."""
     now = _utcnow()
+    connection = str(found.row.id)
     try:
         await api_egress.spend_day(
-            found.org, _redis, now, namespace=api_egress.MEMBER_BUDGET_NAMESPACE,
-            counter=f"{found.row.id}:{mcp_tools._member_part(found.member)}",
-            cap=api_egress.member_budget(found.template), code="member_budget")
-        await api_egress.spend_day(
             found.org, _redis, now, namespace=BUDGET_NAMESPACE,
-            counter=str(found.row.id), cap=api_egress.members_budget(found.template),
+            counter=connection, cap=api_egress.members_budget(found.template),
             code="daily_budget")
+        try:
+            await api_egress.spend_day(
+                found.org, _redis, now, namespace=api_egress.MEMBER_BUDGET_NAMESPACE,
+                counter=f"{connection}:{mcp_tools._member_part(found.member)}",
+                cap=api_egress.member_budget(found.template), code="member_budget")
+        except api_egress.Refused:
+            await api_egress.refund_day(found.org, _redis, now,
+                                        namespace=BUDGET_NAMESPACE, counter=connection)
+            raise
     except api_egress.Refused as exc:
         raise _http(exc) from None
 

@@ -436,7 +436,7 @@ async def test_the_walk_stops_with_partial_before_the_budget_is_passed(monkeypat
     from gateway.connections.api.template import Limits
 
     _fixed_day(monkeypatch)
-    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(f.books_page(SIZE))))
+    _, wire, raw = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(f.books_page(SIZE))))
     small = replace(ZOHO_BOOKS, limits=Limits(per_minute=100, per_day=40))
     f.use_template(monkeypatch, small)
     assert (api_egress.members_budget(small), api_egress.member_budget(small),
@@ -450,6 +450,11 @@ async def test_the_walk_stops_with_partial_before_the_budget_is_passed(monkeypat
     out = r.json()
     assert out["pages_read"] == len(wire.sent) == 1
     assert out["partial"] is True and out["stopped_by"] == "daily_budget"
+    # Fix round 2: the refused page gave its count back, so the counter of
+    # the connection stays at the cap of the members (15), and the reserve
+    # of the org read is whole.
+    (key,) = [k for k in raw.data if ":api-budget:" in k]
+    assert int(raw.data[key]) == api_egress.members_budget(small) == 15
 
 
 async def test_the_api_limits_are_60_and_300_and_the_studio_keeps_10_and_60(monkeypatch) -> None:
@@ -925,8 +930,6 @@ def test_an_answer_past_64_kib_needs_the_spill(monkeypatch) -> None:
     from orchestrator import api_tools
 
     big = "x" * (api_tools.NO_SPILL_ANSWER_CHARS + 1)
-    monkeypatch.setattr(api_tools, "_spill_on", lambda: True)
-    assert api_tools.fit_answer(big) == big
-    monkeypatch.setattr(api_tools, "_spill_on", lambda: False)
-    assert api_tools.fit_answer(big) == api_tools.NO_SPILL_TOO_LARGE_TEXT
-    assert api_tools.fit_answer("small") == "small"
+    assert api_tools.fit_answer(big, spill=True) == big
+    assert api_tools.fit_answer(big, spill=False) == api_tools.NO_SPILL_TOO_LARGE_TEXT
+    assert api_tools.fit_answer("small", spill=False) == "small"

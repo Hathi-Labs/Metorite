@@ -249,9 +249,11 @@ TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     # and send nothing. `api_read` runs a class A op only: the read route
     # refuses each class B or C op, and a hidden op is the one 404. It reaches
     # the API, so it says `open_world`. `api_tools` reads these hints from
-    # here, so a spawn job may name the three (`annotated_read_only`). A
-    # write tool of a later slice gets its own name and entry, so it never
-    # passes as read-only by accident.
+    # here, so the hints have one source. ⚠️ A sub-agent still cannot use
+    # them: the parent's `run_tools` holds no API tool, and the worker run
+    # attaches none (`api_connections.md` §2.15, "Not delivered"). A write
+    # tool of a later slice gets its own name and entry, so it never passes
+    # as read-only by accident.
     "api_find_operations":   {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
     "api_describe_operation": {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
     "api_read":              {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": True},

@@ -216,6 +216,10 @@ class Binding:
     org: str
     member: str
     has: Callable[[str], bool] = field(repr=False)
+    #: True when ``TOOL_RESULT_SPILL`` covers the agent of this run
+    #: (``_tool_injection.spill_covers``, read at the attach). False keeps
+    #: each ``api_read`` answer to 64 KiB (fail closed).
+    spill: bool = False
 
 
 def _bound_org() -> str:
@@ -315,20 +319,13 @@ _READ_DESCRIPTION = (
 )
 
 
-def _spill_on() -> bool:
-    """True when ``TOOL_RESULT_SPILL`` is ``on``. A fault reads as off."""
-    try:
-        from acb_common.settings import tool_result_spill_mode
-
-        return tool_result_spill_mode() == "on"
-    except Exception:
-        return False
-
-
-def fit_answer(text: str) -> str:
+def fit_answer(text: str, *, spill: bool) -> str:
     """*text*, or :data:`NO_SPILL_TOO_LARGE_TEXT` when it passes
-    :data:`NO_SPILL_ANSWER_CHARS` and the spill is not on."""
-    if len(text) > NO_SPILL_ANSWER_CHARS and not _spill_on():
+    :data:`NO_SPILL_ANSWER_CHARS` and the spill does not cover this run's
+    agent (*spill* is ``Binding.spill``, from ``_tool_injection.spill_covers``
+    at the attach). The global mode alone is not enough: the spill attaches
+    only to an agent that holds ``read_tool_result``."""
+    if len(text) > NO_SPILL_ANSWER_CHARS and not spill:
         return NO_SPILL_TOO_LARGE_TEXT
     return text
 
@@ -450,7 +447,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         if rows is not None and isinstance(summary, dict):
             words = f"{summary.get('field', '')} by {summary.get('by', '')}"
             out = {**out, "file": await _save_file(connection, str(op), words, rows, out)}
-        return fit_answer(json.dumps(out, ensure_ascii=False, default=str))
+        return fit_answer(json.dumps(out, ensure_ascii=False, default=str), spill=binding.spill)
 
     # The risk note of each tool rides on its function (``egress._risk_of``).
     for fn in (api_find_operations, api_describe_operation, api_read):
@@ -509,8 +506,9 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
     from gateway.routes import api_connections as routes
 
     from orchestrator import _maf_mcp
+    from orchestrator._tool_injection import spill_covers
 
-    binding = Binding(org=org, member=member, has=has)
+    binding = Binding(org=org, member=member, has=has, spill=spill_covers(agent))
     caller = routes.ChatCaller(organization_id=org, email=member, has_permission=has)
     rows = await routes.chat_connections(caller)
     usable = [c for c in rows if c.usable]
