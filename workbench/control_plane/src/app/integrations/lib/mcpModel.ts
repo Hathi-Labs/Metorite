@@ -231,8 +231,8 @@ export function actMessage(status: number, detail: unknown, ok: ActMessage): Act
 export function readAgainConfirmCopy(label: string, version: number): { title: string; body: string; note: string } {
   return {
     title: `Read ${label} again?`,
-    body: `A new draft replaces draft ${version}. Your accepts and rejects on draft ${version} do not carry over.`,
-    note: "Items from an admin do not carry over either.",
+    body: `A new draft can replace draft ${version}. Code items that you rejected on draft ${version} come back.`,
+    note: "Items from an admin do not carry over to a new draft.",
   };
 }
 

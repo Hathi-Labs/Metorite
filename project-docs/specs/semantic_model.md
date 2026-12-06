@@ -2408,7 +2408,10 @@ decision). Each one has a test in `test_connection_profiler.py`.
 - **D6.** The run makes both reads in the first session, before the decide
   step. No session stays open across the decide step.
 - **D7.** A row made by `admin`. On a same hash, the row rule of SEM-13e-1
-  stays: the run ends `same` with no request, also on an admin press. On a
+  stays: the run ends `same` with no request, also on an admin press. One
+  exception: the SEM-16a restore (§10.13). An admin press on a same hash
+  writes a new draft when the source shows a `code` item that the row lacks.
+  On a
   new hash, the run copies only the `ai` items of the row, by entity, and
   the new draft holds `admin: {}`. The run never copies an `admin` item,
   because `shape_only` does not check that a measure or a join names a field
@@ -3229,9 +3232,11 @@ preview).**
    words say that the chat does not read that version. After the approve,
    the message says only "Approved.".
 4. **A confirm step before "Read it again".** With a draft, the panel
-   opens `ConfirmDialog`. Its title names the system. The words say that a new draft replaces the old draft. The
-   accepts and rejects on the old draft do not carry over. The items from an admin do not
-   carry over either. With no draft, the press starts the read at once. The confirm
+   opens `ConfirmDialog`. Its title names the system. The words say that a
+   new draft can replace the old draft, and that the `code` items that the
+   admin rejected come back. A run that ends `same` writes no draft, so the
+   words do not promise one. The items from an admin do not carry over to a
+   new draft (D7). With no draft, the press starts the read at once. The confirm
    step of Approve shows the icon `Check`, not the trash icon of a delete.
 
 **Done when:** the commands of §14 for SEM-16a pass.

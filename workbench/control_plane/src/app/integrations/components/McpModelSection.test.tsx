@@ -265,8 +265,8 @@ describe("Approve and Read it again", () => {
     const [, again] = dialogs(ModelView(p));
     expect(again.open).toBe(true);
     expect(again.title).toBe("Read Tally again?");
-    expect(again.body).toBe("A new draft replaces draft 2. Your accepts and rejects on draft 2 do not carry over.");
-    expect(again.note).toBe("Items from an admin do not carry over either.");
+    expect(again.body).toBe("A new draft can replace draft 2. Code items that you rejected on draft 2 come back.");
+    expect(again.note).toBe("Items from an admin do not carry over to a new draft.");
     expect(readAgainConfirmCopy("Tally", 2).title).toBe(again.title);
     again.onConfirm();
     expect(p.acts).toEqual(["again"]);
