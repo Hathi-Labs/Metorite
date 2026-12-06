@@ -3298,7 +3298,7 @@ def _inject_agent_tools(
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
                         # Wrap as FunctionTool so _prepare_tools() picks it up.
-                        wrapped = _norm([fn])[0] if _norm is not None else fn
+                        wrapped = _clean_descriptions(_norm([fn]))[0] if _norm is not None else fn
                         agent._tools.append(wrapped)
 
                 # Append tool guidance to the system message so the LLM knows
@@ -3385,9 +3385,15 @@ def _inject_agent_tools(
                 # join the list (they are gated above already). The same B6
                 # gate that the Copilot branch gives its own tools.
                 _gate_own_maf_tools(_do["tools"])
+                # Task 5510: MAF built the own tools from the raw ``__doc__``,
+                # and it wraps a plain callable the same way at run time. So
+                # clean the own list here, and append each injected tool as a
+                # cleaned ``FunctionTool``. Python 3.12 then sends the text
+                # that 3.13 sends.
+                _do["tools"][:] = _clean_descriptions(_do["tools"])
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
-                        _do["tools"].append(fn)
+                        _do["tools"].append(_as_agent_tools([fn])[0])
                 # Give native MAF agents the LIVE agent registry so they can
                 # discover and delegate to ALL registered specialists via
                 # call_agent (Copilot-SDK agents get this through the
@@ -3514,7 +3520,7 @@ def _inject_agent_tools(
                 }
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
-                        wrapped = _norm_legacy([fn])[0] if _norm_legacy is not None else fn
+                        wrapped = _clean_descriptions(_norm_legacy([fn]))[0] if _norm_legacy is not None else fn
                         existing.append(wrapped)
                 opts.tools = existing
                 injected = True
@@ -5243,6 +5249,15 @@ class PackApply:
         return out
 
 
+def _clean_descriptions(tools: Iterable[Any]) -> list[Any]:
+    """*tools*, each MAF description cleaned the same way on Python 3.12 and
+    3.13 (task 5510). ``tool_packs.clean_descriptions`` owns the rule. Every
+    ``normalize_tools`` call of this module goes through it."""
+    from acb_skills.tool_packs import clean_descriptions  # noqa: PLC0415
+
+    return clean_descriptions(list(tools))
+
+
 def _as_agent_tools(tools: list[Any]) -> list[Any]:
     """*tools* in the shape of the agent's own list: a MAF ``FunctionTool``
     for each, as ``Agent.__init__`` makes them. The ``func`` of each is the
@@ -5253,7 +5268,7 @@ def _as_agent_tools(tools: list[Any]) -> list[Any]:
         from agent_framework._tools import normalize_tools
     except ImportError:  # pragma: no cover - MAF ships with the platform
         return list(tools)
-    return list(normalize_tools(list(tools)))
+    return _clean_descriptions(normalize_tools(list(tools)))
 
 
 def _delegates_to(tool: Any) -> str | None:

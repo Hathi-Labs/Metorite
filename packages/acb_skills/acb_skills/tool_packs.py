@@ -48,6 +48,7 @@ the tenant wrapper (R5). Fences: ``tests/unit/test_tool_packs_registry.py``,
 from __future__ import annotations
 
 import asyncio
+import inspect
 import contextlib
 import contextvars
 import functools
@@ -6375,6 +6376,31 @@ def _token_room(
     return tuple(gone)
 
 
+def clean_descriptions(tools: Sequence[Any]) -> list[Any]:
+    """*tools* with each MAF ``description`` passed through
+    :func:`inspect.cleandoc` (task 5510).
+
+    MAF takes the description of a ``FunctionTool`` from the raw ``__doc__``.
+    Python 3.13 strips the indent of a docstring, and 3.12 keeps it, so on
+    3.12 the same tool sent about 890 more schema tokens and turn 4 of
+    ``stu_cap`` passed :data:`FIND_SCHEMA_TOKENS`. This is the one place that
+    makes the text the same on each version. A tool with no text description,
+    or whose description cannot be set, stays as it is."""
+    out = list(tools)
+    for item in out:
+        text = getattr(item, "description", None)
+        if not isinstance(text, str) or not text:
+            continue
+        clean = inspect.cleandoc(text)
+        if clean == text:
+            continue
+        try:
+            item.description = clean
+        except (AttributeError, TypeError):  # a frozen tool keeps its text
+            continue
+    return out
+
+
 def _agent_shape(tools: Sequence[Any]) -> tuple[Any, ...]:
     """*tools* as MAF ``FunctionTool`` objects, the shape of the agent's own
     list. When MAF has no ``normalize_tools``, nothing comes back, so the
@@ -6384,7 +6410,7 @@ def _agent_shape(tools: Sequence[Any]) -> tuple[Any, ...]:
     except ImportError:
         _log.warning("tool_packs.load_refused", reason="normalize_tools")
         return ()
-    return tuple(normalize_tools(list(tools)))
+    return tuple(clean_descriptions(normalize_tools(list(tools))))
 
 
 def run_lock(record: Any) -> asyncio.Lock:

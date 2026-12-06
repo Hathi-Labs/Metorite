@@ -1558,3 +1558,52 @@ def test_mutation_the_heading_rule_removed_lets_the_bare_bullet_pass(
     assert not _fair(text)
     monkeypatch.setattr(ck, "_named_under_draft_heading", lambda answer, live: False)
     assert _fair(text)  # red: the false pass is back
+
+
+# ── task 5510: the margin of stu_cap turn 4, the same on Python 3.12 and 3.13 ──
+
+#: The tokens that turn 4 of ``stu_cap`` keeps under ``FIND_SCHEMA_TOKENS``. On
+#: 2026-12-06 it had 6 tokens of room on 3.12, and one text change on main
+#: (CAPS-4) turned main red. With each description cleaned, the room is about
+#: 720 tokens on both versions. A change that eats it must raise the budget
+#: (spec §4.2.9) or cut tool text, and say which in its PR.
+CAP_TURN4_MARGIN = 400
+
+
+def test_the_cap_turn_4_find_keeps_a_margin_under_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 5510. Turn 4 of ``stu_cap`` still finds ``studio_skill_list`` when the
+    budget is :data:`CAP_TURN4_MARGIN` tokens smaller. CI runs Python 3.12, so
+    this is the run that counts. Mutation: no ``clean_descriptions`` at the
+    native MAF branch of ``_inject_agent_tools`` -> 3.12 needs about 29,710
+    tokens -> past 29,600 -> red."""
+    small = tool_packs.FIND_SCHEMA_TOKENS - CAP_TURN4_MARGIN
+    monkeypatch.setattr(tool_packs, "FIND_SCHEMA_TOKENS", small)
+    rows, problems = _cap_run((SEARCH,))
+    assert problems == [], problems
+    row = next(r for r in rows if r["scenario"] == "stu_cap" and r["turn"] == 4)
+    assert row["found_tools"] == ["studio_skill_list"], (small, row["found_tools"])
+    assert row["checks"]["found_tool"] is True
+
+
+def test_each_tool_description_is_clean_on_every_python() -> None:
+    """Task 5510. Python 3.12 keeps the indent of a docstring, and 3.13 strips
+    it. MAF takes the raw ``__doc__``, so the seam cleans it. Mutation:
+    ``clean_descriptions`` returns its input untouched -> red on any Python,
+    because this text has its indent at run time."""
+    import inspect
+
+    from agent_framework._tools import normalize_tools
+
+    from orchestrator._tool_injection import _as_agent_tools
+
+    def probe(x: int) -> int:
+        return x
+
+    probe.__doc__ = "Count the drafts.\n\n        Args:\n            x: a number.\n        "
+    raw = normalize_tools([probe])[0].description
+    assert raw != inspect.cleandoc(raw)  # the control: MAF keeps the indent
+    for tool in (tool_packs.clean_descriptions(normalize_tools([probe]))[0],
+                 _as_agent_tools([probe])[0]):
+        assert tool.description == "Count the drafts.\n\nArgs:\n    x: a number."
