@@ -1891,7 +1891,31 @@ round order. A verifier verdict is not a review record, because the map reads a
 **Other tasks.**
 
 - SF-10b (task 4386): the read, below. It gates AMR-19.
-- SF-10c (task 4387): a record from a person. The route refuses a person today.
+- SF-10c (task 4387): a record from a person. The route refuses a person today. See "A record from a person (SF-10c)" below. The owner picks A or B.
+
+#### A record from a person (SF-10c, task 4387)
+
+**Status: the owner has not chosen (asked 2026-12-06).** Nothing below is built. The pick lands as a one-line edit of this section, then the build.
+
+**The gap.** `report_job` refuses a person with 422 `JOB_PERSON_REFUSED`. A job needs an open run with an agent connection. So a person who reviews a PR cannot record the verdict.
+
+**Option A. A member records under that member's own open run (recommended).**
+
+- The record is the SF-10 record. It adds no table, no column and no migration.
+- The caller is a person session. The server takes the member from the session and never from the body.
+- The run is an open run of that member. A person with no open run still gets the refusal.
+- The write goes to the same row and obeys the same rules. One job holds one verdict. A job that ended never changes. The record grants nothing.
+- This is a person write on the run seam. The build is HIGH. It needs a red R8 test first, an Opus verifier, an Opus diff-reviewer and the approval of the exact head by the owner.
+- It ships dark, behind its own flag. The route answers 404 while the flag leaves out the organization.
+- R8 cases: a member records under the own run. A member cannot record under the run of another member. A member of another organization gets 404 and no row changes. A person with no open run gets 422. A repeat of the same job key changes nothing.
+
+**Option B. Read GitHub review events.**
+
+- The server reads the review of the PR on GitHub and writes the record.
+- This meets the owner gate on a server reader of GitHub (`agent_coordination.md`). The build waits for that gate.
+- A person records nothing by hand. A review done outside GitHub has no record.
+
+**Why A.** A adds no reader of GitHub and no second store. It reuses the SF-10 record and its fences. A person with no run stays refused.
 
 **Fences.** `test_agent_review_record_r8.py` (R8),
 `test_agent_label_fence.py` (`TestTheReviewRecordGrantsNothing`) and
