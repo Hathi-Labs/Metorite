@@ -1,4 +1,4 @@
-"""WS-STU I9c-1 — the owner's preview counts the org MCP row, on a real database (R8).
+"""WS-STU I9c-1 and I9c-2 — the owner's preview counts the org MCP row, on a real database (R8).
 
 Spec: ``project-docs/specs/ai_studio_rows/I9c.md`` (decisions D1 to D8 and
 "Done when"). Code: ``gateway/package_host/resolve.py`` (``need_reason`` and
@@ -27,6 +27,18 @@ b. Each refused case answers 409 ``needs_connection`` (or 404 for a member
 c. The install paths do not change: the sidebar of the owner, a ``run_as``
    run, a workflow publish and a skill load.
 
+**Acceptance (I9c-2, D9).** The read ``GET /studio/packages/{id}/connections``
+and the ask ``POST .../connections/ask`` of ``routes/studio/connections.py``.
+
+d. The owner with the grant reads ``met`` True and ``reason`` ``ok`` on the
+   line of a proven connected ``mcp:<s>`` org row. An ask of that line
+   answers 409 ``already_met``. Each negative line reads as before: another
+   member gets 404, the owner with no grant and the flag off read
+   ``org_approval``, a keyless row, a ``needs_reconnect`` row and a row of
+   org B read ``missing``, a ``zoho`` org need reads ``org_approval``, an
+   ``as: member`` mcp need reads ``missing``, and a need with more scopes
+   reads ``reconnect``.
+
 **The mutations (R7), each ran by hand on 2026-12-06.** The build report
 names the red tests of each.
 
@@ -43,6 +55,18 @@ names the red tests of each.
   passes the pins only with an install, and then builds no set.
 * N6. ``_needs_connection``: drop the ``preview`` test.
   ``test_r8_a_direct_run_of_the_draft_gives_org_approval`` goes red.
+
+**The mutations of I9c-2 (R7), each ran by hand on 2026-12-06.**
+
+* C1. ``connections._need_reason``: drop ``preview_owner=owner``.
+  ``test_r8_i9c2_the_owner_with_the_grant_reads_a_met_line`` and
+  ``test_r8_i9c2_an_ask_of_the_met_line_answers_already_met`` go red.
+* C1b. ``package_connections``: drop ``owner`` from the call of
+  ``connection_rows``. ``test_r8_i9c2_the_owner_with_the_grant_reads_a_met_line``
+  goes red, and so do the keyless, reconnect, org B, zoho and scope lines.
+* C2. ``preview_owner_names``: drop the grant test.
+  ``test_r8_i9c2_the_owner_without_the_grant_reads_org_approval`` and
+  ``test_r8_i9c2_an_ask_of_the_met_line_answers_already_met`` go red.
 
 Run (one R8 suite at a time on the shared scratch database)::
 
@@ -523,3 +547,196 @@ def test_r8_a_workflow_publish_and_a_skill_load_still_refuse(live) -> None:
     assert trigger == ("t1", "org_approval", f"mcp:{s}")
     assert kept == []
     _nothing_sent(live)
+
+
+# ── d. I9c-2: the read and the ask of connections.py ──────────────────────
+
+
+class _AskBody:
+    """The body stream that the ask reads."""
+
+    def __init__(self, name: str) -> None:
+        self._raw = ('{"name": "' + name + '"}').encode("utf-8")
+
+    async def stream(self) -> Any:
+        yield self._raw
+
+
+def _route_user(org: str, email: str, grants: tuple[str, ...]) -> UserContext:
+    return UserContext(email=email, role=UserRole.EMPLOYEE,
+                       access=build_access(["feature:studio", *grants]), organization_id=org)
+
+
+async def _bound(org: str, fn: Any) -> tuple[int, Any]:
+    token = bind_tenant(org)
+    try:
+        return 200, await fn()
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+async def _line(org: str, email: str, pid: str, *, grants: tuple[str, ...]) -> tuple[int, Any]:
+    from gateway.routes.studio import connections
+
+    return await _bound(org, lambda: connections.package_connections(
+        package_id=pid, user=_route_user(org, email, grants)))
+
+
+async def _ask_line(org: str, email: str, pid: str, name: str, *,
+                    grants: tuple[str, ...]) -> tuple[int, Any]:
+    from gateway.routes.studio import connections
+
+    return await _bound(org, lambda: connections.ask_admin(
+        package_id=pid, request=_AskBody(name),  # type: ignore[arg-type]
+        user=_route_user(org, email, grants)))
+
+
+def _one(got: tuple[int, Any], name: str) -> dict[str, Any]:
+    status, body = got
+    assert status == 200, got
+    return next(r for r in body["connections"] if r["name"] == name)
+
+
+def _reads(got: tuple[int, Any], name: str, met: bool, reason: str) -> None:
+    row = _one(got, name)
+    assert (row["met"], row["reason"]) == (met, reason), row
+
+
+def test_r8_i9c2_the_owner_with_the_grant_reads_a_met_line(live) -> None:
+    async def go() -> tuple[str, tuple[int, Any]]:
+        s = await live.server(live.a)
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
+        return s, await _line(live.a, OWEN, pid, grants=(_grant(s),))
+
+    s, got = _run(live, go)
+    row = _one(got, f"mcp:{s}")
+    assert (row["met"], row["reason"], row["asked"]) == (True, "ok", False), row
+    _nothing_sent(live)
+
+
+def test_r8_i9c2_an_ask_of_the_met_line_answers_already_met(live) -> None:
+    """The ask of the met line refuses, and stores no ask. With no grant the
+    same ask passes the check of ``already_met`` (the I9b-1 line)."""
+    from gateway.routes.studio import connections
+
+    async def go() -> tuple[str, tuple[int, Any], tuple[int, Any]]:
+        s = await live.server(live.a)
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
+        met = await _ask_line(live.a, OWEN, pid, f"mcp:{s}", grants=(_grant(s),))
+        unmet = await _ask_line(live.a, OWEN, pid, f"mcp:{s}", grants=())
+        return s, met, unmet
+
+    s, met, unmet = _run(live, go)
+    assert met[0] == 409 and met[1]["code"] == connections.ALREADY_MET, met
+    assert unmet == (200, {"asked": True, "new": True}), unmet
+    with live.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM integration_attention WHERE provider = :p"),
+                  {"p": f"mcp:{s}"})
+    _nothing_sent(live)
+
+
+def test_r8_i9c2_another_member_with_the_grant_gets_404(live) -> None:
+    async def go() -> tuple[tuple[int, Any], tuple[int, Any]]:
+        s = await live.server(live.a)
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
+        return (await _line(live.a, MEL, pid, grants=(_grant(s),)),
+                await _ask_line(live.a, MEL, pid, f"mcp:{s}", grants=(_grant(s),)))
+
+    read, ask = _run(live, go)
+    assert read[0] == 404 and ask[0] == 404, (read, ask)
+
+
+def test_r8_i9c2_the_owner_without_the_grant_reads_org_approval(live) -> None:
+    async def go() -> tuple[str, tuple[int, Any]]:
+        s = await live.server(live.a)
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
+        return s, await _line(live.a, OWEN, pid, grants=())
+
+    s, got = _run(live, go)
+    _reads(got, f"mcp:{s}", False, "org_approval")
+
+
+def test_r8_i9c2_a_keyless_unproven_row_reads_missing(live) -> None:
+    async def go() -> tuple[str, tuple[int, Any]]:
+        s = await live.server(live.a, headers={})
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
+        return s, await _line(live.a, OWEN, pid, grants=(_grant(s),))
+
+    s, got = _run(live, go)
+    _reads(got, f"mcp:{s}", False, "missing")
+
+
+def test_r8_i9c2_a_row_that_needs_a_reconnect_reads_missing(live) -> None:
+    async def go() -> tuple[str, tuple[int, Any]]:
+        s = await live.server(live.a)
+        with live.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE integration_connections SET status = 'needs_reconnect' "
+                           "WHERE organization_id = CAST(:o AS uuid) AND provider = :p"),
+                      {"o": live.a, "p": f"mcp:{s}"})
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
+        return s, await _line(live.a, OWEN, pid, grants=(_grant(s),))
+
+    s, got = _run(live, go)
+    _reads(got, f"mcp:{s}", False, "missing")
+
+
+def test_r8_i9c2_a_row_of_org_b_reads_missing_in_org_a(live) -> None:
+    async def go() -> tuple[str, tuple[int, Any]]:
+        s = await live.server(live.b)
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
+        return s, await _line(live.a, OWEN, pid, grants=(_grant(s),))
+
+    s, got = _run(live, go)
+    _reads(got, f"mcp:{s}", False, "missing")
+
+
+def test_r8_i9c2_with_the_flag_off_the_line_reads_org_approval(live, monkeypatch) -> None:
+    async def go() -> tuple[str, tuple[int, Any]]:
+        s = await live.server(live.a)
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}"], s)
+        monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", live.b)
+        return s, await _line(live.a, OWEN, pid, grants=(_grant(s),))
+
+    s, got = _run(live, go)
+    _reads(got, f"mcp:{s}", False, "org_approval")
+
+
+def test_r8_i9c2_a_zoho_org_need_reads_org_approval(live) -> None:
+    async def go() -> tuple[str, tuple[int, Any]]:
+        s = await live.server(live.a)
+        with live.p.admin_engine.begin() as c:
+            live.extra.append(str(c.execute(text(
+                "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+                "scope_kind, status) VALUES (CAST(:o AS uuid), 'zoho', 'integrations', 'org', "
+                "'connected') RETURNING id"), {"o": live.a}).scalar_one()))
+        pid = await _draft(live.a, OWEN, [f"mcp:{s}", "zoho"], s)
+        return s, await _line(live.a, OWEN, pid, grants=(_grant(s), "integrations:use:*"))
+
+    s, got = _run(live, go)
+    _reads(got, "zoho", False, "org_approval")
+    _reads(got, f"mcp:{s}", True, "ok")
+
+
+def test_r8_i9c2_an_mcp_need_as_member_reads_missing(live) -> None:
+    """The org row of the server never meets an ``as: member`` need of the
+    same name, with the grant and the flag on."""
+    async def go() -> tuple[str, tuple[int, Any]]:
+        s = await live.server(live.a)
+        pid = await _draft(live.a, OWEN, [{"name": f"mcp:{s}", "as": "member"}], s)
+        return s, await _line(live.a, OWEN, pid, grants=(_grant(s),))
+
+    s, got = _run(live, go)
+    _reads(got, f"mcp:{s}", False, "missing")
+
+
+def test_r8_i9c2_a_need_with_more_scopes_than_the_row_reads_reconnect(live) -> None:
+    async def go() -> tuple[str, tuple[int, Any]]:
+        s = await live.server(live.a)
+        need = [{"name": f"mcp:{s}", "as": "org", "scopes": ["admin"]}]
+        pid = await _draft(live.a, OWEN, need, s)
+        return s, await _line(live.a, OWEN, pid, grants=(_grant(s),))
+
+    s, got = _run(live, go)
+    _reads(got, f"mcp:{s}", False, "reconnect")

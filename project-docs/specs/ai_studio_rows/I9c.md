@@ -2,7 +2,7 @@
 
 Tier: HIGH
 
-🔨 **I9c-1 BUILT, dark (2026-12-06, task 5476).** I9c-2 is open. Fences: `tests/unit/test_studio_preview_owner.py` and `tests/unit/test_studio_preview_owner_r8.py` (R8).
+🔨 **I9c-1 and I9c-2 BUILT, dark (2026-12-06, tasks 5476 and 5477).** Fences: `tests/unit/test_studio_preview_owner.py` and `tests/unit/test_studio_preview_owner_r8.py` (R8).
 
 Gate: AGENT-SAFE. After I9b-2 and I1d. Dark behind `STUDIO_LIVE_PREVIEW_ORGS`. A flip is the `enforcement-flip` act, after the owner preview (D218).
 
@@ -15,7 +15,7 @@ An Opus spec audit (2026-12-06) returned GO-NARROWED and wrote these decisions f
 | Slice | Task | Scope | Tier | Status |
 |---|---|---|---|---|
 | I9c-1 | 5476 | The rule in `package_host/resolve.py`, and the door preview and the live read in `routes/studio/invoke.py`. No migration, route, UI or new flag | HIGH | 🔨 BUILT, dark (2026-12-06) |
-| I9c-2 | 5477 | The I8a read and the ask in `routes/studio/connections.py` read the same rule. After I9c-1 | HIGH | open |
+| I9c-2 | 5477 | The I8a read and the ask in `routes/studio/connections.py` read the same rule. After I9c-1 | HIGH | 🔨 BUILT, dark (2026-12-06) |
 
 ## Decisions
 
@@ -49,7 +49,7 @@ The checks of I9c-1. Each must fail when its guard is removed.
   - `as: member` on an mcp name with `member_met` set stays unmet.
   - A need with more scopes than the row gives `reconnect`.
 - R8, install paths unchanged: `resolve_for` keeps `needs_setup` for the owner's org install. A `run_as` run is unchanged. A workflow publish and a skill load in the same org still refuse.
-- A structural fence fails if a file other than `routes/studio/invoke.py` names `preview_owner=` or `preview_owner_names(`.
+- A structural fence fails if a file other than `routes/studio/invoke.py` names `preview_owner=` or `preview_owner_names(`. I9c-2 adds `routes/studio/connections.py`, where only `_need_reason` and `_preview_owner` may name them.
 - Mutations, each one turns a named test red: drop the `install is None` test, the grant test, the flag test, the `mcp:` prefix test, the `org_approved is False` test, and the preview test.
 - 0 skips in the R8 files.
 
