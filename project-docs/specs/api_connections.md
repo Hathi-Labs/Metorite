@@ -854,7 +854,7 @@ three inventory reads of API-10c-a (`list_items`, `get_item`,
 | `get_sales_receipt` | `/salesreceipts/{sales_receipt_id}` | invoices | | full record | | |
 | `list_recurring_invoices` | `/recurringinvoices` | invoices | 200 | 13 fields | none: the list item has no amount | none |
 | `get_recurring_invoice` | `/recurringinvoices/{recurring_invoice_id}` | invoices | | full record | | |
-| `list_credit_notes` | `/creditnotes` | creditnotes | 200 | 13 fields | `total`, `currency_code` | `balance` or `total`, by customer or location, no age buckets |
+| `list_credit_notes` | `/creditnotes` | creditnotes | 200 | 13 fields | `total`, `currency_code` | `balance` or `total`, by customer, branch or location, no age buckets |
 | `get_credit_note` | `/creditnotes/{creditnote_id}` | creditnotes | | full record | | |
 | `list_customer_payments` | `/customerpayments` | customerpayments | 200 | 11 fields | none: the list item has no currency | none |
 | `get_customer_payment` | `/customerpayments/{payment_id}` | customerpayments | | full record | | |
@@ -909,7 +909,9 @@ and the one builder refuses each value above the page.
 age bucket needs a due date in the list row.
 
 - `list_credit_notes` adds `balance`, the credit that is not used yet. A
-  credit note has no due date, so it has no age buckets.
+  credit note has no due date, so it has no age buckets. It groups by
+  customer, branch or location, because an older org sends `branch_name`
+  and no `location_name`, as on the invoices.
 - `list_retainer_invoices` adds `balance`, the part that is not paid yet.
   The list row has no due date, so it has no age buckets.
 - `list_estimates` and `list_sales_orders` have no summary. An estimate or
@@ -1977,9 +1979,20 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
     With the Zoho budget of 500, the walk share binds first: 25,000
     invoices. When a bound stops the walk, the answer says `partial: true`
     and names the bound in `stopped_by`: `row_limit`, `byte_limit`,
-    `time_limit`, `walk_budget`, `member_budget`, `daily_budget` or
-    `provider_rate_limit`. A page or an answer over the cap is
-    `walk_too_large`, and the text asks for a narrower filter.
+    `time_limit`, `walk_budget`, `member_budget`, `daily_budget`,
+    `provider_rate_limit` or `empty_page`. A page or an answer over the cap
+    is `walk_too_large`, and the text asks for a narrower filter.
+
+    **The end of the list (API-10c-2).** Only `invoices.yml` names 200 as
+    the largest page, and Zoho can give fewer rows than the walk asks. So
+    `page_context.has_more_page` decides the end when a page holds it as a
+    bool. `false` ends the list, also after a full page. `true` reads the
+    next page, also after a short page. The API pages by page number, so
+    the next page follows at the size of the API. The bounds above still
+    stop the walk with `partial`. `true` on a page with no row stops the
+    walk with `empty_page`, so it never loops. A page with no
+    `has_more_page` ends the list when it holds fewer rows than the size.
+    Fence: `test_api_zoho_books_projection.py`.
 12. **The answer of a walk.** It holds the sum of the field and the count of
     the groups. It holds the sum and the count of each age bucket, and a top
     list of 10 groups. It never holds the rows.
@@ -2216,7 +2229,7 @@ The R8 files must show no skip.
 | API-8a S4a: the draft route gives GET ops only, and only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap (§2.14, OT15, OT16, OT30 to OT46, OT52 to OT59) | `tests/unit/test_api_discovery_draft.py`, `tests/unit/test_api_discovery_r8.py`, `tests/unit/test_outbound_guard_cap.py` |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
 | API-10c-2: each sales op of Zoho Books has the path, the scope and the documented query keys of its OpenAPI row. Each money list op marks the list key, the amount and the currency of its row. A filter takes one word, and the total gives one sum for each currency (§2.10a) | `tests/unit/test_api_zoho_books_oas.py` (new), `tests/unit/fixtures/zoho_books_oas_sales.json` |
-| API-10c-2: each list op of Zoho Books has a projection or a named reason. Each kept field is in the OAS row or named. A page of large rows fits the raw cap and a quarter of the answer cap. A find with no words lists each op. Each op maps to one of the 15 read scopes, and an org of the old consent needs no reconnect (§2.10a) | `tests/unit/test_api_zoho_books_projection.py` (new) |
+| API-10c-2: each list op of Zoho Books has a projection or a named reason. Each kept field is in the OAS row or named. Each summary adds money fields of its OAS row. A walk follows `has_more_page`, and an empty page with more pages stops it. A page of large rows fits the raw cap and a quarter of the answer cap. A find with no words lists each op. Each op maps to one of the 15 read scopes, and an org of the old consent needs no reconnect (§2.10a) | `tests/unit/test_api_zoho_books_projection.py` (new) |
 | API-10c-P: the projection fits 200 large rows in the cap and drops each key that it does not name. A get op keeps the full record. The walk adds `balance` by age bucket over 3 pages. It stops at its row, byte, time and budget bounds with `partial`. A row with no date or a bad date is in a visible bucket. The filter keys reach Zoho, and the builder refuses an unknown key or word. The page takes 200 and refuses 201. The file has one total line for each currency (§2.16) | `tests/unit/test_api_projection.py` (new), `test_api_call_limits.py` |
 | API-10c-P: only `crm_sources/salesforce/`, `connections/api_discovery.py` and `connections/api_egress.py` pass a cap to the guard | `tests/unit/test_outbound_guard_cap.py` |
 

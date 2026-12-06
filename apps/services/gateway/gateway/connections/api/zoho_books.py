@@ -598,6 +598,9 @@ ZOHO_BOOKS = Template(
                 fields=("balance", "total"),
                 by=(
                     GroupBy(word="customer", key="customer_id", label="customer_name"),
+                    # An older org sends ``branch_name`` and no
+                    # ``location_name``, as on the invoices.
+                    GroupBy(word="branch", key="branch_name", label="branch_name"),
                     GroupBy(word="location", key="location_name", label="location_name"),
                 ),
                 currency="currency_code",

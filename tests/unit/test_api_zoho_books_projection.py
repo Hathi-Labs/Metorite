@@ -33,6 +33,15 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | Q5 | ``MAX_FIND`` is 20 | ``test_a_find_with_no_words_lists_each_op_of_each_template`` |
 | Q6 | the summary of the credit notes adds ``total`` for ``balance`` | ``test_the_balance_by_customer_adds_across_two_pages`` |
 | Q7 | an op maps to ``ZohoBooks.deliverychallans.READ`` | ``test_each_op_maps_to_one_of_the_15_read_scopes_and_needs_no_reconnect`` |
+| Q8 | ``_walk`` ends at a short page and ignores ``has_more_page`` | ``test_a_short_page_with_more_pages_goes_on_and_adds_both_pages`` |
+| Q9 | ``_walk`` drops the empty-page stop | ``test_an_empty_page_with_more_pages_stops_with_partial`` |
+| Q10 | ``_walk`` reads on after a short page with no ``page_context`` | ``test_a_short_page_with_no_page_context_ends_the_list_as_before`` |
+| Q11 | a summary adds ``customer_id`` (review M12) | ``test_each_summary_adds_money_fields_of_its_oas_row`` |
+| Q12 | the credit note summary has no branch grouping | ``test_the_credit_note_summary_groups_an_older_org_by_branch`` |
+
+The fix round of the review (2026-12-06) added Q8 to Q12. Only
+``invoices.yml`` names 200 as the largest page. Zoho may give fewer rows on
+another list, so ``page_context.has_more_page`` decides the end of a walk.
 """
 
 from __future__ import annotations
@@ -325,3 +334,135 @@ def test_each_op_maps_to_one_of_the_15_read_scopes_and_needs_no_reconnect() -> N
             connect.META_WRITE_OPS_HASH: connect.write_ops_hash(before)}
     assert connect.ops_verdict(ZOHO_BOOKS, meta) == connect.OPS_SOFT
     assert connect.ops_approved(ZOHO_BOOKS, meta)
+
+
+# ── The summaries (fix round, review M12 and the branch grouping) ───────────
+
+#: The money fields of a Zoho Books list row, as
+#: ``test_api_zoho_books_oas.test_each_money_list_op_marks_the_fields_of_its_oas_row``
+#: reads them.
+MONEY_FIELDS = frozenset({"total", "balance", "sub_total", "bcy_total", "tax_total",
+                          "amount", "bcy_amount"})
+
+
+def test_each_summary_adds_money_fields_of_its_oas_row() -> None:
+    summed = [op for op in ZOHO_BOOKS.operations if op.summary is not None]
+    assert {op.name for op in summed} == {"list_invoices", "list_credit_notes",
+                                          "list_retainer_invoices"}
+    for op in summed:
+        row = set(OAS[op.name]["item_fields"])
+        for field in op.summary.fields:
+            assert field in MONEY_FIELDS and field in row, (op.name, field)
+        assert op.summary.currency == "currency_code" and "currency_code" in row, op.name
+
+
+async def test_the_credit_note_summary_groups_an_older_org_by_branch(monkeypatch) -> None:
+    """An older org sends ``branch_name`` and no ``location_name``. The
+    branch grouping names each branch, and no row falls in ``(none)``."""
+    op = OPS["list_credit_notes"]
+    rows = []
+    for n in range(6):
+        row = large_row(op, n, balance="5", branch_name=f"Branch {n % 2}")
+        del row["location_name"]
+        rows.append(row)
+    f.hermetic(monkeypatch, wire=f.Wire(answer=_ok(large_page(op, rows, more=False))))
+    r = await f.call(f.user(), "POST", READ,
+                     body=f.read("list_credit_notes", summary={"field": "balance", "by": "branch"}))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert {t["name"]: Decimal(t["sum"]) for t in out["top"]} == {
+        "Branch 0": Decimal(15), "Branch 1": Decimal(15)}
+    assert out["groups"] == 2
+
+
+# ── The end of a walk (fix round: ``page_context.has_more_page``) ───────────
+
+
+def _estimates(count: int, *, more: bool | None, total: str = "10") -> outbound_guard.Answer:
+    """A page of ``list_estimates`` with *count* rows. *more* None leaves
+    ``page_context`` out."""
+    op = OPS["list_estimates"]
+    rows = [large_row(op, n, total=total, currency_code="INR") for n in range(count)]
+    body: dict[str, Any] = {"code": 0, "message": "success", "estimates": rows}
+    if more is not None:
+        body["page_context"] = {"page": 1, "per_page": op.paging.size, "has_more_page": more}
+    return _ok(json.dumps(body).encode())
+
+
+def _pages_asked(wire: f.Wire) -> list[tuple[str, str]]:
+    asked = [dict(parse_qsl(urlsplit(s.url).query)) for s in wire.sent]
+    return [(q["page"], q["per_page"]) for q in asked]
+
+
+async def test_a_short_page_with_more_pages_goes_on_and_adds_both_pages(monkeypatch) -> None:
+    """Zoho gives 100 of the 200 rows asked and says that more pages come.
+    The walk reads page 2, and the total adds both pages."""
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=[
+        _estimates(100, more=True), _estimates(30, more=False)]))
+    r = await f.call(f.user(), "POST", READ, body=f.read("list_estimates", total=True))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["total"], out["records"], out["pages_read"]) == ("1300", 130, 2)
+    assert (out["incomplete"], out["stopped_by"]) == (False, None)
+    assert _pages_asked(wire) == [("1", "200"), ("2", "200")]
+
+
+async def test_a_short_page_with_more_pages_goes_on_in_the_summary_walk(monkeypatch) -> None:
+    op = OPS["list_retainer_invoices"]
+    first = [large_row(op, n, balance="2") for n in range(50)]
+    last = [large_row(op, n, balance="2") for n in range(10)]
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=[
+        _ok(large_page(op, first, more=True)), _ok(large_page(op, last, more=False))]))
+    r = await f.call(f.user(), "POST", READ, body=f.read(
+        "list_retainer_invoices", summary={"field": "balance", "by": "customer"}))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["rows"], out["pages_read"], out["partial"]) == (60, 2, False)
+    assert Decimal(out["sum"]) == 120
+    assert len(wire.sent) == 2
+
+
+async def test_more_pages_forever_stop_at_a_bound_with_partial(monkeypatch) -> None:
+    """Each page is short and says that more pages come. The row bound of
+    the walk stops it, and the answer says so."""
+    monkeypatch.setattr(routes, "WALK_MAX_ROWS", 500)
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _estimates(100, more=True)))
+    r = await f.call(f.user(), "POST", READ, body=f.read("list_estimates", total=True))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["incomplete"], out["stopped_by"], out["total"]) == (True, "row_limit", None)
+    # The bound needs room for one full page (200) before each later page:
+    # 300 + 200 fits 500, and 400 + 200 does not.
+    assert (out["pages_read"], out["records"], out["partial_total"]) == (4, 400, "4000")
+    assert len(wire.sent) == 4
+
+
+async def test_an_empty_page_with_more_pages_stops_with_partial(monkeypatch) -> None:
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: (
+        _estimates(100, more=True) if len(wire.sent) == 1 else _estimates(0, more=True))))
+    r = await f.call(f.user(), "POST", READ, body=f.read("list_estimates", total=True))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["incomplete"], out["stopped_by"]) == (True, routes.EMPTY_PAGE)
+    assert (out["pages_read"], out["records"], out["partial_total"]) == (2, 100, "1000")
+    assert len(wire.sent) == 2
+
+
+async def test_a_short_page_with_no_page_context_ends_the_list_as_before(monkeypatch) -> None:
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=[_estimates(100, more=None)]))
+    r = await f.call(f.user(), "POST", READ, body=f.read("list_estimates", total=True))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["total"], out["pages_read"], out["incomplete"]) == ("1000", 1, False)
+    assert len(wire.sent) == 1
+
+
+async def test_a_full_page_that_says_no_more_pages_ends_the_list(monkeypatch) -> None:
+    """``has_more_page: false`` on a full page ends the walk, so the walk
+    spends no call on an empty page 2."""
+    size = OPS["list_estimates"].paging.size
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=[_estimates(size, more=False)]))
+    r = await f.call(f.user(), "POST", READ, body=f.read("list_estimates", total=True))
+    assert r.status_code == 200, r.text
+    assert (r.json()["records"], r.json()["incomplete"]) == (size, False)
+    assert len(wire.sent) == 1
