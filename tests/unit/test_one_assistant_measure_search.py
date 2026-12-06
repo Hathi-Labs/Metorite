@@ -1594,7 +1594,6 @@ def test_each_tool_description_is_clean_on_every_python() -> None:
     import inspect
 
     from agent_framework._tools import normalize_tools
-
     from orchestrator._tool_injection import _as_agent_tools
 
     def probe(x: int) -> int:

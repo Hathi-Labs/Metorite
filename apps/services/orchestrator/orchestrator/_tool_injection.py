@@ -1178,7 +1178,7 @@ def _gate_injected_tool(fn: Any) -> Any:
     .wraps) so the SDK/MAF tool registration is unchanged.
     """
     import functools  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     tool_name = getattr(fn, "__name__", "tool")
 
@@ -1550,7 +1550,7 @@ def _gate_own_maf_tools(tools: list[Any]) -> int:
     ):
         return 0
     import copy  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     wrapped = 0
     for i, tool in enumerate(tools):
@@ -3387,13 +3387,14 @@ def _inject_agent_tools(
                 _gate_own_maf_tools(_do["tools"])
                 # Task 5510: MAF built the own tools from the raw ``__doc__``,
                 # and it wraps a plain callable the same way at run time. So
-                # clean the own list here, and append each injected tool as a
-                # cleaned ``FunctionTool``. Python 3.12 then sends the text
-                # that 3.13 sends.
+                # clean the own list here (copies), and give each injected
+                # callable a clean ``__doc__``. Python 3.12 then sends the
+                # text that 3.13 sends.
                 _do["tools"][:] = _clean_descriptions(_do["tools"])
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
-                        _do["tools"].append(_as_agent_tools([fn])[0])
+                        _clean_doc(fn)
+                        _do["tools"].append(fn)
                 # Give native MAF agents the LIVE agent registry so they can
                 # discover and delegate to ALL registered specialists via
                 # call_agent (Copilot-SDK agents get this through the
@@ -5253,9 +5254,21 @@ def _clean_descriptions(tools: Iterable[Any]) -> list[Any]:
     """*tools*, each MAF description cleaned the same way on Python 3.12 and
     3.13 (task 5510). ``tool_packs.clean_descriptions`` owns the rule. Every
     ``normalize_tools`` call of this module goes through it."""
-    from acb_skills.tool_packs import clean_descriptions  # noqa: PLC0415
+    from acb_skills.tool_packs import clean_descriptions
 
     return clean_descriptions(list(tools))
+
+
+def _clean_doc(fn: Any) -> None:
+    """Give the injected callable *fn* the clean ``__doc__`` (task 5510).
+    *fn* is the gate wrapper of this injection, so no other agent shares it.
+    A callable whose ``__doc__`` cannot be set keeps it."""
+    import inspect
+
+    doc = getattr(fn, "__doc__", None)
+    if isinstance(doc, str) and doc and inspect.cleandoc(doc) != doc:
+        with contextlib.suppress(AttributeError, TypeError):
+            fn.__doc__ = inspect.cleandoc(doc)
 
 
 def _as_agent_tools(tools: list[Any]) -> list[Any]:

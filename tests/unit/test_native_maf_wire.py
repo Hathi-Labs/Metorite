@@ -92,8 +92,16 @@ def test_every_think_mode_reaches_the_model_and_finishes(
 @pytest.mark.parametrize("name", sorted(_NATIVE))
 def test_the_schema_the_model_sees_is_the_factorys(name: str, monkeypatch) -> None:
     """Gating an own tool swaps its ``func`` only. The name, the description
-    and the parameter schema on the wire stay the ones the factory built."""
+    and the parameter schema on the wire stay the ones the factory built.
+    Task 5510: the description goes through ``inspect.cleandoc``, so Python
+    3.12 sends the text that 3.13 sends."""
+    import inspect
+
     expected = _own_tool_specs(_NATIVE[name])
+    for spec in expected.values():
+        fn = spec.get("function", spec)
+        if isinstance(fn.get("description"), str):
+            fn["description"] = inspect.cleandoc(fn["description"])
     model = ScriptedModel([text_turn("done")])
     drive_native(name, _NATIVE[name], monkeypatch, model)
 

@@ -48,6 +48,7 @@ the tenant wrapper (R5). Fences: ``tests/unit/test_tool_packs_registry.py``,
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import contextlib
 import contextvars
@@ -6385,19 +6386,22 @@ def clean_descriptions(tools: Sequence[Any]) -> list[Any]:
     3.12 the same tool sent about 890 more schema tokens and turn 4 of
     ``stu_cap`` passed :data:`FIND_SCHEMA_TOKENS`. This is the one place that
     makes the text the same on each version. A tool with no text description,
-    or whose description cannot be set, stays as it is."""
+    or whose description cannot be set, stays as it is. A changed tool is a
+    shallow copy, and the input is never changed."""
     out = list(tools)
-    for item in out:
+    for i, item in enumerate(out):
         text = getattr(item, "description", None)
         if not isinstance(text, str) or not text:
             continue
         clean = inspect.cleandoc(text)
         if clean == text:
             continue
-        try:
-            item.description = clean
+        try:  # a copy, so a module-level tool that other agents share keeps its text
+            clone = copy.copy(item)
+            clone.description = clean
         except (AttributeError, TypeError):  # a frozen tool keeps its text
             continue
+        out[i] = clone
     return out
 
 
