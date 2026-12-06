@@ -775,6 +775,23 @@ async def test_a_server_with_a_1001st_tool_is_left_out_and_logged(monkeypatch):
         await _maf_mcp.close_mcp_tools(opened)
 
 
+async def test_a_large_server_writes_one_hint_line_with_counts(monkeypatch):
+    """CAPS-2: a server of 60 tools writes ONE ``mcp.tool_annotations`` line.
+    It counts all 60 tools and names the hints of the first 50 only.
+
+    Mutation: log one line for each tool again. Then this test fails."""
+    _agent, opened, _fleet, logs = await _attach(monkeypatch, {"big": _many(60, params=1)})
+    try:
+        lines = [e for e in logs if e["event"] == "mcp.tool_annotations"]
+        assert len(lines) == 1, len(lines)
+        (line,) = lines
+        assert line["server"] == "big" and line["tools"] == 60
+        assert len(line["named"]) == _maf_mcp.HINT_LOG_TOOLS == 50
+        assert line["named_left"] == 10
+    finally:
+        await _maf_mcp.close_mcp_tools(opened)
+
+
 async def test_a_21st_server_is_left_out_in_name_order_and_logged(monkeypatch):
     """CAPS-2: the server cap is 20."""
     names = [f"s{i:02d}" for i in (21, 3, 1, 7, 5, 2, 8, 4, 6, *range(9, 21))]

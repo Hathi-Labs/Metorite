@@ -7,7 +7,8 @@ and the questions at its end, with no word on how much went.
 CAPS-2 (task 5429): an answer above the spill size goes to the one spill
 store under the PARENT's key (org, member, thread), and the parent gets the
 preview and the footer. The parent reads the ref, and another owner gets
-NOT_FOUND. With no spill, the cut is at 100,000.
+NOT_FOUND. With the spill not ``on``, or a parent that does not hold
+``read_tool_result``, the cut stays at 24,000.
 """
 from __future__ import annotations
 
@@ -78,13 +79,13 @@ def test_marker_names_the_characters_left_out():
 
 def test_default_holds_a_whole_draft():
     """Mutation: put the default back to 8000. This test then fails."""
-    assert _SUB_AGENT_RESULT_CHARS_DEFAULT == 100_000
+    assert _SUB_AGENT_RESULT_CHARS_DEFAULT == 24_000
     src = inspect.getsource(executor._run_sub_agent_streaming)
     assert "str(_SUB_AGENT_RESULT_CHARS_DEFAULT)" in src
     assert "_sub_agent_answer(\n                raw_result, agent_name, _parent_spill_owner," in src
     # The parent's key is read on the parent's frame, before the sub-run
     # derives its own context.
-    read = src.index("_parent_spill_owner = _spill_owner_key()")
+    read = src.index("_spill_owner_key() if _run_holds_tool(_SPILL_READ_TOOL) else None")
     assert read < src.index("derive_artifact_context(\n        no_egress=_sub_no_egress")
 
 
@@ -99,10 +100,14 @@ def spill_on(monkeypatch):
     trs.clear_store()
 
 
-def _bind(org: str, member: str, thread: str) -> Any:
+#: The run tools of a parent that holds the page reader (the orchestrator).
+READER = frozenset({trs.READ_TOOL})
+
+
+def _bind(org: str, member: str, thread: str, run_tools: frozenset[str] = READER) -> Any:
     token = bind_tenant(org)
     bind_run_context(user=member, thread_id=thread)
-    bind_artifact_context(session_id=thread, member=member)
+    bind_artifact_context(session_id=thread, member=member, run_tools=run_tools)
     return token
 
 
@@ -151,20 +156,32 @@ def test_a_long_answer_spills_under_the_parent_key(spill_on):
             release_tenant(token)
 
 
-@pytest.mark.parametrize("why", ["spill_off", "no_parent_key"])
-def test_with_no_spill_the_cut_is_at_100000(monkeypatch, spill_on, why):
-    """The spill off, or a parent with no key: an answer up to 100,000 chars
-    goes back whole, and a longer one is cut with the head and the tail."""
-    if why == "spill_off":
-        monkeypatch.setattr(get_settings(), "tool_result_spill", "off")
+@pytest.mark.parametrize("why", ["spill_off", "spill_shadow", "no_parent_key"])
+def test_with_no_spill_the_cut_stays_at_24000(monkeypatch, spill_on, why):
+    """The spill ``off`` or ``shadow`` (production today), or a parent with no
+    key: the answer is cut at 24,000 with the head and the tail, so ten joined
+    answers stay near 240,000 chars. Only a spilled answer is larger, and it
+    lives behind the handle.
+
+    Mutation: put the default back to 100,000. This test then fails."""
+    if why != "no_parent_key":
+        monkeypatch.setattr(get_settings(), "tool_result_spill", why.split("_")[1])
     parent = None if why == "no_parent_key" else (ORG, MEMBER, THREAD)
-    whole = "w" * 60_000
-    assert _sub_agent_answer(whole, "drafts", parent, 100_000) == whole
+    whole = "w" * 20_000
+    assert _sub_agent_answer(whole, "drafts", parent, _SUB_AGENT_RESULT_CHARS_DEFAULT) == whole
     long = "Dear Asha,\n" + "x" * 150_000 + "\nRegards, Ravi"
     out = _sub_agent_answer(long, "drafts", parent, _SUB_AGENT_RESULT_CHARS_DEFAULT)
     assert out.startswith("Dear Asha,") and out.endswith("Regards, Ravi")
-    assert "[Sub-agent result cut:" in out and 99_000 < len(out) <= 100_200
+    assert "[Sub-agent result cut:" in out and 23_000 < len(out) <= 24_200
     assert len(trs._STORE) == 0
+
+
+def test_with_the_spill_on_a_long_answer_spills(spill_on):
+    """``on`` and a parent that reads handles: the answer goes behind a handle."""
+    out = _sub_agent_answer("y" * 150_000, "drafts", (ORG, MEMBER, THREAD),
+                            _SUB_AGENT_RESULT_CHARS_DEFAULT)
+    assert "[Stored result tr_" in out and len(out) < 24_000
+    assert len(trs._STORE) == 1
 
 
 def test_a_short_answer_never_spills(spill_on):
@@ -173,13 +190,20 @@ def test_a_short_answer_never_spills(spill_on):
     assert len(trs._STORE) == 0
 
 
-def test_a_real_sub_run_keeps_its_long_answer_for_the_parent(tmp_path, monkeypatch, spill_on):
+@pytest.mark.parametrize(("parent", "run_tools"), [
+    ("orchestrator", READER),
+    ("crm-assistant", frozenset({"call_agent", "search_company"})),
+])
+def test_a_real_sub_run_keeps_its_long_answer_for_the_parent(
+        tmp_path, monkeypatch, spill_on, parent, run_tools):
     """``_run_sub_agent_streaming`` -> ``run_agent`` -> the real worker. Only
     the model wire and the loader are replaced. The worker answers 40,000
-    chars. The parent gets the preview, and reads the ref on its own frame.
+    chars. A parent that holds ``read_tool_result`` gets the preview, and
+    reads the ref on its own frame. A specialist parent that does not hold it
+    gets the answer cut at 24,000 and no handle, because it cannot read one.
 
-    Mutation: drop the spill from the executor. The parent then gets the
-    whole answer, and this test fails."""
+    Mutation: drop the spill from the executor, or spill for every parent.
+    Then one of the two cases fails."""
     import gateway.routes.agent as routes_agent
     import httpx
 
@@ -234,13 +258,18 @@ def test_a_real_sub_run_keeps_its_long_answer_for_the_parent(tmp_path, monkeypat
         token = _bind(ORG, MEMBER, THREAD)
         try:
             bind_artifact_context(
-                run_id="run-subcap", agent_name="orchestrator", session_id=THREAD,
+                run_id="run-subcap", agent_name=parent, session_id=THREAD,
                 workspace_root=str(tmp_path), no_egress=False, member=MEMBER,
-                batch_thread=False,
+                batch_thread=False, run_tools=run_tools,
             )
             sc.bind_job(sc.Job(number=1, job="Read.", tools=(), tier="fast"))
             text = asyncio.run(executor._run_sub_agent_streaming(
                 "worker", "Read.", "child-run", None, model="tier-fast"))
+            if trs.READ_TOOL not in run_tools:
+                assert "[Stored result" not in text, "a handle the parent cannot read"
+                assert "[Sub-agent result cut:" in text and len(text) <= 24_200
+                assert len(trs._STORE) == 0
+                return
             assert len(text) < 24_000, "the parent got the whole answer"
             ref = _ref_of(text)
             assert "fact of the long answer" in _read(ref)
@@ -251,3 +280,23 @@ def test_a_real_sub_run_keeps_its_long_answer_for_the_parent(tmp_path, monkeypat
                 release_tenant(other)
         finally:
             release_tenant(token)
+
+
+def test_run_tools_name_the_page_reader_only_where_the_agent_holds_it():
+    """The parent's ``run_tools`` name ``read_tool_result`` when its agent
+    holds it as an OWN tool (the orchestrator with the spill ``on``), so
+    ``run_holds_tool`` answers on the parent's frame. A specialist that does
+    not hold it gets no name, so it gets no handle.
+
+    Mutation: drop the reader from ``_with_source_reads``. Then the
+    orchestrator case fails."""
+    from types import SimpleNamespace
+
+    from orchestrator import _tool_injection as ti
+
+    def call_agent() -> None: ...
+
+    reader = SimpleNamespace(tools=[trs.read_tool_result, call_agent], _default_options={})
+    specialist = SimpleNamespace(tools=[call_agent], _default_options={})
+    assert trs.READ_TOOL in ti._with_source_reads(frozenset({"call_agent"}), [reader])
+    assert trs.READ_TOOL not in ti._with_source_reads(frozenset({"call_agent"}), [specialist])

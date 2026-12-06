@@ -3068,7 +3068,8 @@ each later turn. A preview cuts the input tokens, so each call is faster.
    ref, the size and the next offset. A sub-agent answer above that size goes
    to the same store under the key of the PARENT's run (CAPS-2,
    `executor._sub_agent_answer`). The parent reads the ref, and another owner
-   gets "not found". With the spill off, the answer is cut at 100,000 chars
+   gets "not found". The spill applies only in `on`, and only for a parent
+   that holds `read_tool_result`. Else the answer is cut at 24,000 chars
    (`SUB_AGENT_MAX_RESULT_CHARS`). Fence: `test_sub_agent_result_cap.py`.
 4. `read_tool_result(ref, offset=0)` returns pages of 16000 chars. With the
    setting `on`, it joins the core list of the orchestrator for the whole
