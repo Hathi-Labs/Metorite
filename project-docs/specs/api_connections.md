@@ -14,7 +14,9 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
 - **API-5 is built dark (task 3791).** The connector row of Zoho Books, "Connect an API", the pick sheet, the result card and the used-by line (§2.12). It also closes gaps 1, 3 and 4 of §2.11.
 - **API-10a is built dark (task 4274).** The Zoho Books template has the
   class A read `list_contacts`, with the page keys only. The status says
-  `operations_changed`. The console shows it in API-10a-ui (task 4278).
+  `operations_changed`.
+- **API-10a-ui is built dark (task 4278).** The console says "Connect again"
+  in three places when a template gained ops. §4.0 holds the detail.
 - **API-10b is built dark (task 4275).** Steps 5 to 9 of the read route
   moved into one seam, `connections/api_egress.py`. The new entry
   `connections/api_org_read.py` `org_read` reads with no member, through the
@@ -68,6 +70,25 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   `test_s3c_load_many_gives_the_none_of_load`) and `test_api_org_templates_r8.py`
   (`test_s3c_the_stored_size_edge_65536_is_saved_and_65537_is_refused`,
   `test_s3c_the_batched_read_gives_the_rows_and_the_nones_of_the_one_by_one_read`).
+- **API-10c rule slice is built dark (task 5219, 2026-12-05).** It holds the
+  re-approval rule of D-API-10 (§2.2) and the missing-scope rule. The new
+  Books read ops are not built in this slice. **No op has had a live read.**
+- **API-10c-P is built (task 5396, 2026-12-06).** The projection, the summary
+  walk, the due-date and `filter_by` filters of `list_invoices`, and the file
+  of the walk (§2.16). The owner limits of task 5428 apply. An answer is at
+  most 1 MiB, and a page is 200. A walk stops at 100,000 rows or 5 minutes.
+  A member makes 60 API calls a minute, and an org 300. A sub-agent may use the API reads since API-10c-S (§4.0). It has no flag of its own. `API_CHAT_ORGS` keeps the
+  tools of the chat dark. No call ran with a real credential.
+- **API-10c-S is built dark (task 5435, 2026-12-06).** A `spawn_subagents`
+  job may name `api_read`. The worker acts as the parent's verified member,
+  and the class gate stays at the call. §4.0 holds the row.
+
+- **The connection lifecycle is specified** (FLOW-0, task 5239,
+  epic 5236, D256). §2.2 and §2.11 name the target changes, and
+  `integrations_console.md` §3.11 owns the states.
+- **FLOW-1 is built (task 5240, 2026-12-05).** §2.2a holds the rules of the
+  granted scopes. The status responses and the connection list carry the
+  three keys of `integrations_console.md` §3.11.3.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -238,6 +259,98 @@ call.
   `connections/store.py` seals them today.
 - A template change that adds or changes an operation asks the admin again.
   STU-B1b-3 does this for a changed MCP tool. This spec reuses that rule.
+- **Amended by D-API-10 (API-10c, task 5219, 2026-12-05).** One function,
+  `connect.ops_approved`, holds the rule. The read route, the chat list, the
+  org read and the two status routes call it. A template is *scoped* when
+  each operation maps to a scope that the consent asks for. Today only Zoho
+  Books is scoped. For a scoped template, a new or changed class A operation
+  asks nothing. The connect stores `write_ops_hash`, the hash of the class B
+  and C operations, and only a change of that set answers 409
+  `operations_changed`. A row with no `write_ops_hash` stays approved while the
+  template has no class B or C operation. Salesforce and each org template
+  keep the strict `ops_hash`. A soft change logs one line,
+  `api.ops_soft_change`, with the template id only. Fence:
+  `tests/unit/test_api_ops_approval.py`.
+- **The scopes of a row (API-10c).** The connect stores the scopes of the
+  consent (`credential.scopes`). A refresh never writes the column. When the
+  stored scopes lack the scope of an operation, the status route and the
+  connection list read `needs_reconnect`, so the console shows "Connect
+  again". Only the operations of the missing scopes refuse, with 409
+  `needs_reconnect` and no request (`api_egress.ready`). The other operations
+  keep working.
+
+#### 2.2a The granted scopes (FLOW-1, task 5240, built 2026-12-05)
+
+**Before FLOW-1, the row held the ASKED scopes, not the granted ones.**
+`exchange_code` wrote its `scopes` argument to the credential and read no
+`scope` key of the token answer. So each row of before FLOW-1 holds the asked
+list.
+
+**Built.** `auth.granted_scopes` holds the rule below. The Books callback
+passes `read_granted_scopes=True` through `ZohoSource.finish_consent`. The
+callback logs `api.connect_scopes` with two counts only. Fence:
+`tests/unit/test_api_ops_approval.py`.
+
+⚠️ **Still unverified: whether the Zoho token answer carries `scope`.** FLOW-1
+had no real consent and no page of Zoho that says so (2026-12-05). The code
+takes both answers. Until one real consent shows a `scope`, expect each new
+row to carry the mark `scopes_unconfirmed`.
+
+**The rules of FLOW-1.**
+
+- `exchange_code` changes by opt-in. A new argument, off by default, turns on
+  the read of `scope`, and only the API connect passes it (through
+  `finish_consent`). So the CRM row stays as it is today.
+- An answer with a `scope` text: split it at each comma or space, and drop the
+  empty parts. Each name must match `^[A-Za-z][A-Za-z0-9_.]{0,80}$`. The list
+  holds at most 64 names. Store those names as the scopes of the row.
+- An answer with no `scope`, an empty one, a name that fails the pattern or more
+  than 64 names: store the asked list, as today, and mark the row.
+- The mark is the `provider_meta` key `scopes_unconfirmed`, with the value `1`.
+  A confirmed list has no such key. Add the key to `connect.PUBLIC_META_KEYS`.
+  `connect.provider_meta` copies only the keys that it names, so it must copy
+  this one explicitly.
+- A row of before FLOW-1 holds the asked list and no mark. So the lack of the
+  mark proves nothing, and no text reads it as proof.
+- A row with no confirmed list is never called "granted" in a text or an
+  answer. Metorite claims no access that it cannot know.
+- The mark alone never changes `attention`. So no existing row gets
+  `reconnect` or `more_access` because of FLOW-1. No backfill and no migration.
+- `missing` comes from the stored list only, with `connect.missing_scopes`.
+- The pending pick keeps the list and the mark (`connect.credential_text`).
+- The CRM and the other callers of `exchange_code` keep their behaviour.
+
+#### 2.2b Soft re-approval: built and target (FLOW-2, task 5241)
+
+| Case | Built (PR 3798, task 5219, D-API-10) | Target (FLOW-2, not built) |
+|---|---|---|
+| Zoho Books, new or changed class A op | Asks nothing (owner answer `67b1a13d`) | The same |
+| Zoho Books, an op whose scope the row lacks | Only that op answers 409 `needs_reconnect`. The list reads `needs_reconnect` | Only that op refuses. `attention` is `more_access` |
+| Zoho Books, new class B or C op | The whole connection answers 409 `operations_changed` | Only that op refuses, with `more_access`. The reads go on |
+| Zoho Books, changed class B or C op | The whole connection answers 409 `operations_changed` | Not changed by this text (open question FLOW-Q1) |
+| Org template (T2, T3) | Strict `ops_hash`: the whole connection asks again | The same rule as Zoho Books. **This changes D-API-10** |
+| Salesforce | Strict `ops_hash` | Strict. Not changed (open question FLOW-Q2) |
+
+**The ops_hash rule of the target.** A new class A operation that the granted
+scopes cover needs no re-approval.
+
+**The change to D-API-10.** D-API-10 says that the org templates keep the
+strict hash. FLOW-2 replaces that part for the org templates (D256). The build
+keeps these limits.
+
+- An operation that no admin approved never runs. D-API-6 stays: Metorite runs
+  no org operation that the admin did not approve.
+- A change of the host, the base URL or the sign-in of an org template stays
+  strict.
+- An org template has no scope list. So "the scopes cover it" never approves a
+  new org operation by itself.
+- Today the row holds one hash for all writes (`write_ops_hash`). To refuse one
+  write, the row needs the approval of each write. A row with no such record
+  refuses each new write.
+
+`connect.ops_approved` stays the one rule (`connections/api/connect.py` line
+581). The writes themselves stay with API-9 (D-API-4), so a test template is the
+fence of the write cases.
 
 ### 2.3 The gateway routes
 
@@ -755,10 +868,27 @@ hold, each route answers 404 before the feature gate and the permission.
    `integrations:use:api-zoho_books` AND `integrations:manage`. Only the admin
    role holds `integrations:manage`, and the owner holds `*`. API-2 writes no
    role permission and no member override. Those writes are owner acts.
-3. **The scopes.** `connect.ZOHO_BOOKS_SCOPES` holds `ZohoBooks.settings.READ`
-   for the organizations and `ZohoBooks.invoices.READ` for the invoices. Zoho
-   refuses a whole consent for one unknown scope. The first real consent
-   confirms the two names, and that consent is an owner act.
+3. **The scopes.** `connect.ZOHO_BOOKS_SCOPES` holds the READ scope of each of
+   the 15 Books modules that Zoho lists (API-10b, task 5217, 2026-12-05).
+   `ZohoBooks.settings.READ` reads the organizations. `test_each_op_has_its_scope`
+   maps each op of the template to a granted scope. Zoho
+   refuses a whole consent for one unknown scope, so each name is copied from
+   Zoho's OAuth page (https://www.zoho.com/books/api/v3/oauth/).
+
+**Target: reconnect (FLOW-4, task 5243, not built).** A reconnect is a new
+consent on an org that has a row, connected or disconnected.
+
+| Rule | Today | Target |
+|---|---|---|
+| The row | The save updates the one row (AC8, `store.save_credential`) | The same |
+| The grant and the settings | The save replaces `provider_meta`, and `connect.provider_meta` writes `grant = admin` (`connect.py` line 619). No route writes another grant today | Keep the stored grant and each setting of the row. Take the sign-in facts from the new consent |
+| The Zoho organization | Several organizations always open the pick sheet. One organization connects with no check against the old one | When the consent names the stored `organization_id`, pick it with no sheet. Else show the sheet |
+| The test read and the old token | Run before the save, and the old refresh token is revoked after it | The same |
+
+A disconnect keeps `provider_meta` of the row (`store.disconnect`), so the
+stored organization is there for the next consent. Each connect also writes a
+new `consent_id` (`connections/store.py` line 41), so an account approval of
+Studio asks again (open question FLOW-Q4).
 
 **The console disconnect.** The row id of an API connection is
 `api:zoho_books:<uuid>`. The console splits an `api:` id at its last colon
@@ -1542,6 +1672,197 @@ chat reads from it.
 S3a comes first, then S3b. S4a needs S3b. S4b needs S4a. S5 needs S4a. S6 needs S3b and S5. The flip of
 `API_DISCOVERY_ORGS` waits for the owner's preview of S6 (D218).
 
+### 2.15 The fetch into a dataset (DATA-2b, task 5398)
+
+**Status: PROPOSED, not built.** `datasets.md` owns the dataset, its handle,
+its query and the ladder. This section owns the API side of the fetch.
+
+- **One walk.** The walk of task 5396 (API-10c-P) writes its projected rows to
+  a dataset (`datasets.md` §5). It is not a second walk. The gateway total of
+  §2.3a stays for a small list.
+- **The chat tool.** `data_fetch(connection, op, args)` takes a class A list
+  op with paging. The grant, the 404 and the approved ops are those of
+  `_resolve`. The org and the member come from the run binding.
+- **The egress.** Each page goes through `api_egress.fetch`, the one seam. The
+  projection of 5396 and the secret fields go before a row is written.
+- **The wire cap.** The fetch asks the guard for its own wire cap a page,
+  through the `max_bytes` argument (`outbound_guard.py`). The answer cap of 64
+  KiB stays for `api_read`, because the model reads that answer.
+- **The limits.** The walk spends its own namespace, `data_fetch`, at the
+  template's own rate, and a share of the daily budget of the connection. A
+  refusal of a limit stops the walk, and the dataset says `partial` with the
+  reason.
+- **The numbers.** The wire cap, the share of the budget and the bounds of
+  rows, bytes and time have one home: the bounds table of `datasets.md` §11.2.
+- **The log line.** One `api.call` line for each page, as the route writes.
+- **Fence.** `tests/unit/test_data_fetch.py` (new, DATA-2b), with
+  `test_api_call_egress.py` and `test_api_call_limits.py`.
+
+### 2.16 API-10c-P: the projection, the summary walk and the file (task 5396)
+
+**Status: BUILT (task 5396, 2026-12-06), with the owner limits of task 5428
+and fix round 1.** No call ran with a real credential. Row 7 of the
+addendum (a sub-agent holds the API reads) is delivered by API-10c-S
+(task 5435). The last part of this section says how.
+
+**The problem.** A member of Total Tools asked the chat for "unpaid invoices
+over 90 days". A page of 49 invoices passed the 64 KiB answer cap, and the
+gateway refused the cut answer. The gateway total added `total` and not
+`balance`. `list_invoices` had no due-date filter.
+
+**The rules.** Each rule is a part of the ONE seam of an API template, so a
+later template op opts in with one line. Fence: `test_api_projection.py`.
+
+1. **The answer cap.** An op's answer must fit 1 MiB raw
+   (`template.MAX_ANSWER_CAP`, owner task 5428). The guard keeps its 64 KiB
+   default for each other caller. `api_egress.fetch` passes the cap of the
+   op to the guard as `max_bytes` (`api_egress.raw_read_cap`).
+2. **How a 1 MiB answer reaches the model.** The spill covers an agent when
+   two things are true. `TOOL_RESULT_SPILL` is on, and the agent holds
+   `read_tool_result`. `_tool_injection.spill_covers` holds this rule, and
+   `_apply_tool_result_spill` uses it too.
+   Today only the orchestrator holds that tool. For a covered agent, the
+   spill keeps an answer over 24,000 characters in one store entry
+   (`MAX_STORED_CHARS`, 2,000,000). The model gets a preview and a handle,
+   and it reads more with `read_tool_result`, 16,000 characters a page. The
+   attach reads the rule for the agent of the run (`Binding.spill`). For
+   every other agent, `api_read` refuses an answer over 64 KiB
+   (`api_tools.NO_SPILL_ANSWER_CHARS`). Its text asks for a summary or a
+   narrower filter. A whole answer never goes into each later model call.
+3. **The projection.** A list op can name `Projection(items, fields,
+   raw_cap, keep)`. The guard reads up to `raw_cap` bytes, at most
+   `MAX_RAW_CAP` (4 MiB). The gateway keeps only the named fields of each
+   row, and only the top-level keys of `keep`, such as `page_context`. It
+   does this BEFORE the clean and the size check. A list or an object on a
+   kept field reads null. So a key that a later version of the API adds
+   never reaches the chat. The chat gets the rows as `columns` and `rows`,
+   and the size check measures that form. A get op has no projection, so it
+   keeps the full record.
+4. **The projection never keeps a secret field.** The validator refuses it
+   with the rule `projection`. An org template takes no projection.
+5. **The invoice page is 200.** Zoho's reference gives 200 as the largest
+   `per_page` of `GET /invoices`. The closed shape grammar has no
+   alternation, so no shape takes 1 to 200 and refuses 201. The shape
+   `[1-9]{1}[0-9]{0,2}` bounds the digits, with no leading zero. The one
+   builder refuses each value above 200 at each call, before any request
+   (`template._size_digits_held`). The contacts and the items keep 19 until
+   a slice gives them a projection.
+6. **The filters.** `list_invoices` takes `due_date_start`, `due_date_end`,
+   `due_date_before` and `due_date_after` (Zoho's reference, `invoices.yml`).
+   `status` already takes `overdue`, `unpaid` and the other status words.
+7. **The choice keys.** A value of Zoho can hold a dot, such as
+   `Status.OverDue`, and the closed grammar refuses a dot. A query key can take
+   a closed list of words (`choices`). The chat sends a word that fits the
+   shape of the key. The one builder then puts in the value of the reviewed
+   template. The builder refuses a word that is not in the list (`choice`).
+   `filter_by` takes the `Status.*` values, `Date.PaymentExpectedDate` and
+   `Type.DebitNote` for the customer debit notes
+   (`customer-debit-notes.yml`). A choice is part of `ops_hash`.
+8. **The summary walk.** `api_read` with `summary: {field, by}` makes the
+   gateway read the pages itself. The gateway total uses the same walk
+   (`routes/api_connections._walk`). The model never pages for a total.
+9. **The limits of an API call.** A member makes at most 60 API calls a
+   minute, and an org 300 (`api_egress.API_MEMBER_CALLS_PER_MINUTE` and
+   `API_ORG_CALLS_PER_MINUTE`, owner task 5428). One walk is ONE call. These
+   values apply to the namespace `api-call` only. That namespace holds the
+   read route, find, describe and the connect test read of an org template.
+   It also holds the org window of the nightly org read. The Studio live read and the API discovery keep 10
+   and 60.
+10. **The daily budget.** For Zoho Books the budget is 500 calls a day
+    (`per_day // 2`). Each page of a walk after the first spends one call of
+    it, and never a call of the member's limit. Three shares hold it:
+    - One member spends at most half of the day (`MEMBER_BUDGET_PART`,
+      code `member_budget`).
+    - The members never spend the last quarter (`ORG_READ_RESERVE`, code
+      `daily_budget`). The nightly org read keeps that quarter.
+    - One walk spends at most a quarter (`WALK_BUDGET_PART`, code
+      `walk_budget`): 125 pages, or 25,000 invoices.
+
+    The connection counter counts first, then the member's share. A refused
+    call gives its count back (`api_egress.refund_day`). A refused member
+    share also gives back the connection call. So a refused call never
+    shrinks the reserve of the org read. The owner keeps these shares and
+    the row bound of 100,000 (fix round 2).
+11. **The bounds of a walk.** No bound counts pages. Before each later page
+    the walk checks these bounds:
+    - The rows: the next full page must fit 100,000 rows
+      (`WALK_MAX_ROWS`, owner).
+    - The raw bytes: the next page at its raw cap must fit 100,000 raw rows
+      of 5 KiB (`WALK_MAX_BYTES`, about 488 MiB). The walk holds one raw page
+      at a time, so this bounds the network and not the memory.
+    - The time: the next page, at the 10 s deadline of the guard, must end
+      by 300 s (`WALK_SECONDS`, owner). The chat tool takes the tool limit of
+      the watchdog (300 s) less 40 s, so the watchdog never cuts a walk that
+      is in time. Caddy sets no read timeout for the gateway, and uvicorn
+      sets none, so no proxy cuts the HTTP route before 300 s. No screen
+      calls that route. A client that leaves early does not stop the walk,
+      and the walk shares bound what it can spend.
+    - The budget shares of rule 10, and a 429 of the API on a later page.
+
+    With the Zoho budget of 500, the walk share binds first: 25,000
+    invoices. When a bound stops the walk, the answer says `partial: true`
+    and names the bound in `stopped_by`: `row_limit`, `byte_limit`,
+    `time_limit`, `walk_budget`, `member_budget`, `daily_budget` or
+    `provider_rate_limit`. A page or an answer over the cap is
+    `walk_too_large`, and the text asks for a narrower filter.
+12. **The answer of a walk.** It holds the sum of the field and the count of
+    the groups. It holds the sum and the count of each age bucket, and a top
+    list of 10 groups. It never holds the rows.
+13. **One sum for each currency.** The walk and the gateway total refuse no
+    currency. `currencies` holds one sum for each currency, with its own
+    buckets. A row with no good code is in the currency `unknown`. With one
+    currency, `sum`, `currency` and `buckets` give it at the top too. With
+    more than one, they are null, and each entry of the top list names its
+    currency. The top-level `currency` is null for `unknown`, in the total
+    and in the summary.
+14. **The age buckets.** `not_due`, `0_30`, `31_60`, `61_90` and `over_90`
+    come from `due_date`. A row with no date is in `no_date`, and a row whose
+    date does not parse is in `bad_date`. The walk drops no row. "Today" is
+    `as_of`: the UTC date of the gateway clock when the walk starts. Zoho gives
+    a date with no time zone, so near midnight a row can be one day off. The
+    answer says this rule in `age_rule`.
+15. **The file.** `api_read` with `file: true` writes the projected rows of
+    the walk to an Excel file. The file keeps at most 10,000 rows
+    (`FILE_MAX_ROWS`, the row cap of the DOC-6 writer). When the walk read
+    more, the file says that it holds the first rows only, and the sums
+    still count every row. The file adds what the summary adds: an amount
+    that is not a plain number, such as `1e5`, is text with
+    "(not a number)". The rows group by currency, and each currency has its
+    own total line. No line adds two currencies. When the file was not made,
+    the answer says whether the sums are complete or partial.
+
+**What leaves, and to whom.**
+
+- Each request goes only to the Zoho host of the connection, with the
+  `organization_id` of the connection. The chat sends no host, no org and no
+  value with a dot.
+- The answer of a walk goes to the model vendor of the chat, as each API
+  answer does (D-API-7). It holds sums, counts and the names of at most 10
+  groups for each currency. The rows do not go to the model.
+- The file stays in Metorite. `routes.workbook`, the one XLSX writer of
+  DOC-6, builds it, and `documents.save_outputs` saves it in the outputs of
+  the chat, where each DOC-6 file goes. The run's artifact context gives the
+  working dir, the thread and the member, never the model (R5). A run that
+  does not hold `make_document` gets no file, and the answer says so.
+- The HTTP read route never gives the rows of a walk. Only the chat tool asks
+  for them.
+- No new table, no SQL and no new connection site. No new flag:
+  `API_CHAT_ORGS` keeps the tools of the chat dark.
+
+**Delivered by API-10c-S (task 5435): a sub-agent may use the API reads.**
+`tool_annotations` holds `api_find_operations`, `api_describe_operation` and
+`api_read` as read-only, and `api_tools` reads its hints from there. The
+executor adds the names that attached to `run_tools`, so the spawn accepts a
+job that names one. The worker run attaches the tools through the same gate,
+with the parent's verified member. §4.0 holds the row. A spawned read counts against the same member limiter and the same budget
+keys as a chat read. A walk of a worker is limited as a walk of the chat. The
+answer cap of a worker is the 64 KiB of its own agent, unless it holds
+`read_tool_result`. A file of a walk needs `make_document` in the worker's
+`run_tools`.
+
+`api_read` runs class A only. A later slice can add a write op. The row
+then asks the admin again, and the read route gives that op its one 404.
+
 ## 3. Options not taken
 
 | Option | Why not |
@@ -1609,8 +1930,10 @@ call door and its egress steps. metorite-78 decided both on 2026-11-29
 
 | Id | What | Tier | Label |
 |---|---|---|---|
-| API-10a (task 4274) | The Zoho Books template gains the class A read op `list_contacts`, with a closed query shape and pages. The new op changes `connect.ops_hash`. So each connected org answers "operations changed" until an admin approves again (`routes/api_connections.py` `_resolve`). The console names that step. Fences: `test_api_templates.py` (extended), `test_api_connect_zoho_books.py` (the re-approval case) | HIGH (egress) | **BUILT dark (task 4274).** The query takes `page` and `per_page` only, and a page holds at most 19 contacts, so a page with custom fields fits the answer cap. The status route sends `operations_changed`. The console shows it in API-10a-ui (task 4278). No live call ran with a real credential |
+| API-10a (task 4274) | The Zoho Books template gains the class A read op `list_contacts`, with a closed query shape and pages. The new op changes `connect.ops_hash`. So each connected org answers "operations changed" until an admin approves again (`routes/api_connections.py` `_resolve`). The console names that step. Fences: `test_api_templates.py` (extended), `test_api_connect_zoho_books.py` (the re-approval case) | HIGH (egress) | **BUILT dark (task 4274).** The query takes `page` and `per_page` only, and a page holds at most 19 contacts, so a page with custom fields fits the answer cap. The status route sends `operations_changed`. API-10a-ui (task 4278) shows it in the console. No live call ran with a real credential |
 | API-10b (task 4275) | A background org read with no member, for the graph sweep. Steps 6 to 9 of the route (the guard, the host check, the secret forms and the scrub) move into one shared function. The route and the new `org_read` entry both call it, so no second egress seam exists. `org_read` takes a tenant session, a connection name and a class A op. It refuses each class B or C op. It spends from its own capped share of the daily budget, and it logs one line with no credential. The grant mark of the connection still decides who sees a result: the graph hides a node from a member without the grant (KG-20). Fences: `test_api_call_egress.py`, `test_api_no_env_credentials.py`, `test_api_connections_r8.py` (extended: no read across orgs, no write, no spend past the share) | HIGH (egress, identity) | **BUILT dark (task 4275).** `connections/api_egress.py` holds steps 5 to 9 and the daily counter. The route and `org_read` call it. The session tenant must equal the org argument. The share is a quarter of the daily budget, so the members keep three quarters. The share counts before the connection budget. KG-20 (task 4175) is the first and only caller: `kb_entities/graph_connections.py`. `test_nothing_calls_org_read_yet` names it and refuses each other caller. No live call ran with a real credential |
+| API-10c (task 5219) | Every Zoho Books read. Slice 1 is the rule: `connect.ops_approved` is the one approval of the five sites (D-API-10, §2.2). A new class A op of a scoped template asks nothing, and a change of a write asks again. A row whose stored scopes lack the scope of an op reads `needs_reconnect`, and only that op refuses. Slice 2 adds a list op and a get op for each documented read module. **Done when (slice 1):** the five sites call `ops_approved`, and a row of the first consent runs `list_invoices` and refuses `list_contacts` with `needs_reconnect`. Fences: `test_api_ops_approval.py`, `test_api_connections_r8.py` | HIGH (egress, consent) | **Slice 1 BUILT dark (task 5219).** Slice 2 waits: task 5219a ships the first new ops. No op has had a live read. The owner runs one 15-scope consent before slice 2 ships (D-API-10) |
+| API-10c-S (task 5435) | A `spawn_subagents` job may name an API tool. The chat run adds the API tools that attached to `run_tools`, so `parse_jobs` lets a job name them. The worker run asks the one gate of the API tools again (`_tool_injection._api_run_gate`): the parent's org, the parent's verified member and the check folded on the parent's chat. The worker gets only the API tools that its job names. A class B or C op stays refused at the call, because the read route reads the class from the template then. The member limiter and the daily budget count a spawned read as the member's call. The tool registry marks the three tools read-only. **Done when:** in the Total Tools chat, a spawn job that names `api_read` runs and returns rows or a total. Fences: `test_spawn_api_tools.py`, `test_spawn_api_tools_r8.py` | HIGH (identity, egress) | **BUILT dark (task 5435).** No new flag: the flags of the API tools and `SPAWN_SUBAGENTS_ORGS` gate it. No spawn has made a live read |
 
 The first live call with a real credential stays an owner act (§4).
 
@@ -1621,7 +1944,15 @@ The first live call with a real credential stays an owner act (§4).
 - Close the database session before the outside fetch, as the route does. `org_read` holds the caller's transaction open during the fetch.
 - Keep the fence `test_nothing_calls_org_read_yet` true for each new path. It scans `apps/` only.
 
-**Before API-4 (review of API-10a).** No console view shows the step yet. API-10a-ui (task 4278) shows "Connect again" in the dialog "Connect an API", the connection list and the member view (`my_integrations.py`, ACC-3). `granted` does not check `ops_hash`, so those views read the row as usable until then. API-10a-ui lands before the chat calls a connection.
+**API-10a-ui (task 4278), built dark.** `granted` does not check `ops_hash`. So `api_connections.ops_approved` is the one check, and the call route, the chat list and the two views read it. A template that does not load fails it.
+
+- **Dialog "Connect an API".** The row reads "Needs reconnect" and "Connect again", with one muted line: "Zoho Books has new reads. Connect again to approve them." The Salesforce row follows the same rule.
+- **Connections list.** `GET /integrations/connections` sends such a row as `needs_reconnect` with `last_error` `operations_changed`. The list and the sheet draw the same muted line. A row whose template does not load reads `error` with `template_unavailable`.
+- **Member view (ACC-3).** A row that the grant allows reads `allowed` false, with the reason `operations-changed`. A template that does not load gives no row. No screen draws this answer yet, because the "My access" list of integrations is not built.
+
+**INT-RECON (task 5232).** In Connections, a Zoho Books or Salesforce row that is `disconnected` or `needs_reconnect` has "Connect again", on the row and in the sheet. Zoho Books starts `/integrations/api/zoho_books/start`, the start of "Connect an API". Salesforce opens its form. After a disconnect, the toast has Undo, which does the same, because the token is revoked. A member with no `integrations:manage` reads "Ask an admin to connect it again." and gets no button.
+
+A change that lets covered reads go on must change `ops_approved` and the words above together. Fences: `test_integrations_connections.py`, `test_auth_me_integrations.py`, `apiConnect.test.ts`, `ApiConnect.test.tsx`, `connections.test.ts` and `console.test.ts`.
 
 ### 4.1 Verify API-3
 
@@ -1704,6 +2035,8 @@ The R8 files must show no skip.
 | API-8a S3b: `closed_list`, the member view and the chat list read the org rows only through the loader (§2.14) | `test_integration_access_rules.py`, `test_integration_access_r8.py` (R8), `test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py` (R8), `test_api_chat_tools.py` |
 | API-8a S4a: the draft route gives GET ops only, and only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap (§2.14, OT15, OT16, OT30 to OT46, OT52 to OT59) | `tests/unit/test_api_discovery_draft.py`, `tests/unit/test_api_discovery_r8.py`, `tests/unit/test_outbound_guard_cap.py` |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
+| API-10c-P: the projection fits 200 large rows in the cap and drops each key that it does not name. A get op keeps the full record. The walk adds `balance` by age bucket over 3 pages. It stops at its row, byte, time and budget bounds with `partial`. A row with no date or a bad date is in a visible bucket. The filter keys reach Zoho, and the builder refuses an unknown key or word. The page takes 200 and refuses 201. The file has one total line for each currency (§2.16) | `tests/unit/test_api_projection.py` (new), `test_api_call_limits.py` |
+| API-10c-P: only `crm_sources/salesforce/`, `connections/api_discovery.py` and `connections/api_egress.py` pass a cap to the guard | `tests/unit/test_outbound_guard_cap.py` |
 
 ## 6. Seams that other specs own
 
@@ -1766,3 +2099,20 @@ list after it holds the answers.
 7. **D-API-7.** Accepted. The data notice is the same as for MCP and LNK-Q2.
 8. **D-API-8.** Accepted. The flag is `API_CONNECTIONS_ORGS`.
 9. **D-API-9.** Accepted. An API answer does not mark the chat as untrusted, the same as an MCP answer today. The open risk of §2.5 stays: text in an answer can try to steer another tool of the chat.
+
+**D-API-10 (task 5219, owner 2026-12-05, owner top priority).** A new read
+operation of a scoped template asks no new approval. The owner asked for
+every Zoho Books read, and each connected org would otherwise answer
+`operations_changed` until an admin connects again. The rule is in §2.2:
+only a change of the class B and C operations asks again. Salesforce and the
+org templates keep the strict hash. A missing scope refuses only its own
+operations, with `needs_reconnect`.
+
+**To be changed by D256 (2026-12-05).** When FLOW-2 (task 5241) merges, the
+org templates leave the strict hash (§2.2b). Until then this rule is the code.
+
+**Owner answer (2026-12-05, task 5219, answer `67b1a13d`).** The soft rule
+ships as written. A changed read operation also asks no new approval. No test
+Books org exists, so the slice 2 read operations ship with no live proof.
+**Owner act before slice 2 reaches production:** the owner runs one consent
+with the 15 scopes. No operation of API-10c has had a live read.

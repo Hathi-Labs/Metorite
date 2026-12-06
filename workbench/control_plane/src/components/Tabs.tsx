@@ -22,6 +22,17 @@ import Link from "next/link";
 import React from "react";
 import Icon from "@/components/Icon";
 
+/**
+ * The tab counts. They are dimmed to 60% (underline) and 50% (segmented),
+ * which put them at 3.70 : 1 in Aroh light. Under the design refresh
+ * (`html[data-refresh]`) they keep the tab's own ink, 4.5 : 1 or more
+ * (THEME-1m, task 5451). Flag off: unchanged. A CSS variant, not
+ * `DESIGN_REFRESH`: this file is in the Studio screen kit, whose runtime has
+ * no `process` (`frameRuntime.test.ts`).
+ */
+export const UNDERLINE_COUNT_CLASS = "ml-1 text-[10px] tabular-nums opacity-60 [html[data-refresh]_&]:opacity-100";
+export const SEGMENTED_COUNT_CLASS = "ml-1 opacity-50 [html[data-refresh]_&]:opacity-100";
+
 export interface TabDef {
   id: string;
   label: string;
@@ -158,7 +169,7 @@ export default function Tabs({
               {t.icon && <Icon name={t.icon} className={`w-3.5 h-3.5 ${t.iconClass ?? ""}`} />}
               {t.label}
               {t.count !== undefined && (
-                <span className="ml-1 text-[10px] tabular-nums opacity-60">{t.count}</span>
+                <span className={UNDERLINE_COUNT_CLASS}>{t.count}</span>
               )}
             </>
           );
@@ -241,7 +252,7 @@ export default function Tabs({
               {t.icon && <Icon name={t.icon} className="w-3.5 h-3.5" />}
               {t.label}
               {t.count !== undefined && (
-                <span className="ml-1 opacity-50">{t.count}</span>
+                <span className={SEGMENTED_COUNT_CLASS}>{t.count}</span>
               )}
             </button>
           );

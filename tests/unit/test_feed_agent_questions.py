@@ -79,11 +79,11 @@ def world(monkeypatch):
         w.reads += 1
         return [(r, h) for r, h, _q in w.pairs]
 
-    async def rows(db, vis, page, *, review):
+    async def rows(db, vis, page, *, review, me=""):
         by_run = {q.run_id: q for _r, _h, q in w.pairs}
         return [aq.question_row(r, by_run[r.run_id], [{"id": "p", "name": "Metorite"},
                                                       {"id": "q", "name": "AI Studio"}],
-                                review=review) for r, _h in page]
+                                review=review, me=me) for r, _h in page]
 
     monkeypatch.setattr(filters, "agent_questions_allowed", lambda org: w.on)
     monkeypatch.setattr(aq, "agent_runs_enabled", lambda: w.runs)

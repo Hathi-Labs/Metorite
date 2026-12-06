@@ -45,7 +45,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { decodePageState } from "@/lib/studio/pageState";
-import { FILTER_DEBOUNCE_MS, mergePageQuery, usePageState, type PageStateApi } from "@/lib/studio/usePageState";
+import { FILTER_DEBOUNCE_MS, enterPage, mergePageQuery, usePageState, type PageStateApi } from "@/lib/studio/usePageState";
+import { withTileLink } from "@/lib/studio/periodModel";
 import { PAGE_STATE_LIMITS, type PageTabs } from "@/lib/studio/pageState";
 import { closeRecord, openRecord, withFullPage } from "@/lib/studio/recordPageModel";
 
@@ -376,5 +377,44 @@ describe("mergePageQuery and the period of a dashboard", () => {
     expect(hist.url).not.toContain("period=");
     hist.back();
     expect(mount().state.period).toBe("7d");
+  });
+});
+
+/**
+ * STU-LY-7c: Open the list goes to the list with the tile keys, and Back returns to the dashboard (task 5113).
+ * Mutation: take `key === "tile"` out of `OWNED`. "replaces the tile keys" turns red.
+ * Mutation: take `tile: undefined` out of `enterPage`. "a page change takes the tile away" turns red.
+ */
+describe("the list that a tile opens", () => {
+  const keys = () => new URLSearchParams(hist.url.split("?")[1] ?? "");
+  it("adds a history entry, and Back returns to the dashboard with its period", () => {
+    hist.reset("/studio/package-preview?pkg=abc&page=home&period=7d");
+    mount().go((s) => withTileLink(enterPage(s, "list"), "open", "home", "7d"));
+    expect(keys().get("page")).toBe("list");
+    expect(keys().get("tile")).toBe("open");
+    expect(keys().get("tpage")).toBe("home");
+    expect(keys().get("tperiod")).toBe("7d");
+    expect(keys().has("period")).toBe(false);
+    expect(keys().get("pkg")).toBe("abc");
+    hist.back();
+    const back = mount().state;
+    expect(back.page).toBe("home");
+    expect(back.period).toBe("7d");
+    expect(back.tile).toBeUndefined();
+  });
+  it("replaces the tile keys on each merge", () => {
+    const one = mergePageQuery("pkg=abc", withTileLink(decodePageState(""), "open", "home", "7d"));
+    const two = mergePageQuery(one, withTileLink(decodePageState(""), "late", "home", null));
+    const q = new URLSearchParams(two);
+    expect(q.getAll("tile")).toEqual(["late"]);
+    expect(q.has("tperiod")).toBe(false);
+  });
+  it("a page change takes the tile away", () => {
+    hist.reset("/studio/package-preview?pkg=abc&page=list&tile=open&tpage=home&tperiod=7d&bucket=v.won");
+    mount().setPage("other");
+    expect(keys().has("bucket")).toBe(false);
+    expect(keys().has("tile")).toBe(false);
+    expect(keys().has("tpage")).toBe(false);
+    expect(keys().has("tperiod")).toBe(false);
   });
 });

@@ -36,6 +36,11 @@ and the real ``/crm`` router:
 9. The member preview of the real router: a sandbox page with no script for
    a member of the org, and 404 for company B.
 10. The page escapes a stored script after a real round trip.
+11. S3b (task 5009): a stored post that makes or links a record emits ONE
+    ``crm.form.submitted`` after the commit. The record and the submission
+    row are visible to a second connection when the event goes out, and the
+    task binds the org of the door. A duplicate, a honeypot hit and a 503
+    emit nothing. The real dispatcher starts the workflow of org A only.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -124,7 +129,9 @@ def ns(promoted, monkeypatch):  # noqa: F811 — a fixture
     with promoted.admin_engine.begin() as c:
         for org in (promoted.org_a, promoted.org_b):
             o = {"o": org}
-            for table in ("crm_form_submissions", "crm_forms", "public_doors", "crm_activities",
+            for table in ("crm_form_mails", "crm_consents", "crm_form_submissions", "crm_forms",
+                          "public_doors",
+                          "crm_activities",
                           "crm_leads", "crm_contacts", "crm_lead_pipeline_stages",
                           "crm_pipeline_stages", "crm_pipelines", "crm_lead_statuses",
                           "crm_field_defs", "crm_settings"):
@@ -192,8 +199,19 @@ def _ft(p: Any, form: dict[str, Any], age: float = 10.0) -> str:
     return public_form.issue_ft(_door_id(p, form["id"]), now=time.time() - age)
 
 
+def _notice_version(p: Any, form: dict[str, Any]) -> str:
+    """The consent version that the page of *form* shows now (S4, B3)."""
+    from gateway.routes.crm import form_consent
+
+    row = _q(p, "SELECT o.display_name, f.privacy_contact FROM crm_forms f "
+                "JOIN organization o ON o.id = f.organization_id WHERE f.id = CAST(:f AS uuid)",
+             f=form["id"])[0]
+    return form_consent.render(row.display_name, row.privacy_contact or "").notice_version
+
+
 def _post_body(p: Any, form: dict[str, Any], fields: dict[str, Any], **over: Any) -> dict[str, Any]:
     body = {"fields": fields, "tag": "stall", "hp": "", "ft": _ft(p, form),
+            "consent": {"marketing": False, "notice_version": _notice_version(p, form)},
             "context": {"page_url": "https://shop.test/contact", "referrer": "https://ads.test/",
                         "utm": {"utm_source": "poster"}}}
     body.update(over)
@@ -675,3 +693,161 @@ class TestThePreview:
         assert 'for="f_first_name"' in page.text
         other = await _call(ns, _rep(ns.org_b), "GET", f"/forms/{form['id']}/preview")
         assert other.status_code == 404
+
+
+# ── 11. S3b: the "form submitted" event ─────────────────────────────────────
+
+
+@pytest.fixture
+def events(ns, monkeypatch):
+    """A sink on the real bus that reads, at emit time, the record and the
+    submission row through the ADMIN engine: a second connection, which sees
+    only committed rows. It also notes the bound tenant. The flag is on for
+    each org."""
+    from types import SimpleNamespace
+
+    from acb_common.db import current_tenant
+    from gateway import core_events
+    from ingestion import event_hooks
+
+    monkeypatch.setattr(core_events, "get_settings",
+                        lambda: SimpleNamespace(core_events_orgs="*"))
+    got: list[tuple[str, str, dict[str, Any], Any, Any]] = []
+
+    async def _sink(source: str, event_type: str, payload: dict[str, Any]) -> None:
+        rid = payload.get("record_id")
+        lead = _q(ns, "SELECT id FROM crm_leads WHERE id = CAST(:r AS uuid)", r=rid) if rid else []
+        sub = _q(ns, "SELECT outcome FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid) "
+                     "AND record_id = CAST(:r AS uuid) ORDER BY created_at",
+                 f=payload["form_id"], r=rid) if rid else []
+        got.append((source, event_type, payload, current_tenant(),
+                    (len(lead), [r.outcome for r in sub])))
+
+    event_hooks.clear_event_sinks()
+    event_hooks.register_event_sink(_sink)
+    yield got
+    event_hooks.clear_event_sinks()
+
+
+@_DB_GATE
+class TestTheEvent:
+
+    async def test_a_new_lead_emits_once_after_the_commit(self, ns, events) -> None:
+        a = ns.org_a
+        form = await _form(ns, a)
+        res = await _submit(ns, form, {"first_name": "Asha", "email": "asha@event.test",
+                                       "message": "visitor words"})
+        assert res.status_code == 200, res.text
+        lead_id = str(_q(ns, "SELECT id FROM crm_leads WHERE organization_id = CAST(:o AS uuid)",
+                         o=a)[0].id)
+        ((source, event_type, payload, bound, visible),) = events
+        assert (source, event_type) == ("crm", "crm.form.submitted")
+        assert payload == {"form_id": form["id"], "target": "lead", "record_kind": "lead",
+                           "record_id": lead_id, "outcome": "created", "tag": "stall",
+                           "organization_id": a}
+        assert bound == a, "the task binds the org of the door row"
+        assert visible == (1, ["created"]), "the record and the row are committed at emit time"
+        assert "visitor words" not in repr(payload) and "asha" not in repr(payload)
+
+    async def test_a_match_links_and_emits_and_a_duplicate_does_not(self, ns, events) -> None:
+        form = await _form(ns, ns.org_a)
+        fields = {"first_name": "Asha", "email": "asha@event.test"}
+        await _submit(ns, form, fields)
+        await _submit(ns, form, {**fields, "message": "second"})
+        await _submit(ns, form, {**fields, "message": "second"})
+        outcomes = [e[2]["outcome"] for e in events]
+        assert outcomes == ["created", "linked"], outcomes
+        assert events[1][4][0] == 1
+
+    async def test_a_honeypot_hit_and_a_503_emit_nothing(self, ns, events, monkeypatch) -> None:
+        from gateway.routes.crm import public_form
+
+        form = await _form(ns, ns.org_a)
+        hit = await _submit(ns, form, {"first_name": "Bot", "email": "bot@event.test"},
+                            hp="http://spam.example")
+        assert hit.status_code == 200
+        monkeypatch.setattr(public_form, "_INSERT_SQL",
+                            public_form._INSERT_SQL.replace("address_hash)", "no_such_column)"))
+        res = await _submit(ns, form, {"first_name": "Zed", "email": "zed@event.test"})
+        assert res.status_code == 503
+        assert events == []
+
+    async def test_the_flag_off_emits_nothing(self, ns, events, monkeypatch) -> None:
+        from types import SimpleNamespace
+
+        from gateway import core_events
+
+        monkeypatch.setattr(core_events, "get_settings",
+                            lambda: SimpleNamespace(core_events_orgs=""))
+        form = await _form(ns, ns.org_a)
+        res = await _submit(ns, form, {"first_name": "Off", "email": "off@event.test"})
+        assert res.status_code == 200
+        assert events == []
+
+    async def test_the_real_dispatcher_starts_the_workflow_of_org_a_only(self, ns, monkeypatch) -> None:
+        """The demo of S3b, on the app role: a published workflow of each org
+        listens for the event. A post to a form of org A starts the run of
+        org A, with the ids and the tag, and org B starts nothing."""
+        from types import SimpleNamespace
+
+        import httpx
+        from gateway import core_events
+        from gateway.routes.workflows import triggers, unattended
+        from ingestion import event_hooks
+
+        from tests.unit.test_workflows_triggers_r8 import _drain_runs, _trivial
+
+        monkeypatch.setattr(core_events, "get_settings",
+                            lambda: SimpleNamespace(core_events_orgs="*"))
+        monkeypatch.setattr(unattended, "get_settings", lambda: SimpleNamespace(
+            workflow_unattended_orgs=f"{ns.org_a},{ns.org_b}"))
+        monkeypatch.delenv("WORKFLOW_SCHEDULER_ENABLED", raising=False)
+        wf: dict[str, str] = {}
+        graph = json.dumps(_trivial())
+        for tag, org in (("A", ns.org_a), ("B", ns.org_b)):
+            wid = str(uuid.uuid4())
+            _exec(ns, "INSERT INTO workflows (id, name, description, owner_email, status, "
+                      "latest_version, hook_token, organization_id) VALUES (CAST(:id AS uuid), :n, "
+                      "'', :o, 'published', 1, :t, CAST(:org AS uuid))",
+                  id=wid, n=f"Form in {tag}", o=_rep_email(org), t=f"s3b-{uuid.uuid4().hex}", org=org)
+            _exec(ns, "INSERT INTO workflow_versions (workflow_id, version, serialized, "
+                      "published_by, organization_id) VALUES (CAST(:w AS uuid), 1, "
+                      "CAST(:s AS jsonb), 'seed', CAST(:org AS uuid))", w=wid, s=graph, org=org)
+            _exec(ns, "INSERT INTO workflow_triggers (workflow_id, kind, config, enabled, "
+                      "organization_id) VALUES (CAST(:w AS uuid), 'event', CAST(:c AS jsonb), "
+                      "true, CAST(:org AS uuid))", w=wid, org=org,
+                  c=json.dumps({"source": "crm", "event_type": "crm.form.submitted"}))
+            wf[tag] = wid
+        event_hooks.clear_event_sinks()
+        event_hooks.register_event_sink(triggers.dispatch_event)
+        try:
+            form = await _form(ns, ns.org_a)
+            body = _post_body(ns, form, {"first_name": "Run", "email": "run@event.test"})
+            async with tenant_engine_scope(_app_dsn(ns)):
+                transport = httpx.ASGITransport(app=_app())
+                async with httpx.AsyncClient(transport=transport, base_url="https://forms.test",
+                                             headers={"X-Real-IP": "198.51.100.30"}) as client:
+                    res = await client.post(f"/f/{form['token']}/submit",
+                                            content=json.dumps(body).encode())
+                await _drain_runs()
+            assert res.status_code == 200, res.text
+            lead_id = str(_q(ns, "SELECT id FROM crm_leads WHERE organization_id = CAST(:o AS uuid)",
+                             o=ns.org_a)[0].id)
+            runs_a = _q(ns, "SELECT status, trigger_kind, started_by, trigger_payload, "
+                            "CAST(organization_id AS text) AS org FROM workflow_runs "
+                            "WHERE workflow_id = CAST(:w AS uuid)", w=wf["A"])
+            assert len(runs_a) == 1
+            run = runs_a[0]
+            assert (run.status, run.trigger_kind, run.started_by, run.org) == (
+                "succeeded", "event", "event:crm", ns.org_a)
+            payload = run.trigger_payload
+            assert (payload["form_id"], payload["record_id"], payload["tag"], payload["outcome"]) == (
+                form["id"], lead_id, "stall", "created")
+            assert _q(ns, "SELECT 1 FROM workflow_runs WHERE workflow_id = CAST(:w AS uuid)",
+                      w=wf["B"]) == []
+        finally:
+            event_hooks.clear_event_sinks()
+            ids = list(wf.values())
+            for table, col in (("workflow_runs", "workflow_id"), ("workflow_triggers", "workflow_id"),
+                               ("workflow_versions", "workflow_id"), ("workflows", "id")):
+                _exec(ns, f"DELETE FROM {table} WHERE {col} = ANY(CAST(:ids AS uuid[]))", ids=ids)

@@ -30,6 +30,10 @@
  *    `limit`, always with a `limit`, so the body is never the `{id}` of a delete.
  *    Mutation: drop `history` from `READ_SOURCE`. "a history reads" turns red.
  *    Mutation: post `source.args` whole for a history. "a history body holds only" turns red.
+ * 9. The runs (STU-D22c-2). `door.read` sends `object:<name>.runs` with only `id`, `after` and
+ *    `limit`, always with a `limit`, as the history does.
+ *    Mutation: drop `runs` from `READ_SOURCE`. "a runs read reads one row" turns red.
+ *    Mutation: post `source.args` whole for the runs. "a runs body holds only" turns red.
  */
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,19 +41,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAll, invalidate, read as cacheRead } from "@/lib/dataCache";
 import { recordTabs } from "./recordPageModel";
 import {
-  AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
+  AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, RUNS_KEYS, RUNS_LIMIT, runsBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
+  type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
 import { canRetryRead, recordMeta, rowsMeta, sourceKey } from "./dataDoor";
 import { signedLine } from "./stepPlayerModel";
 import { readRefusal } from "./formModel";
+import { mapView } from "./viewBlocks";
 
 beforeEach(() => clearAll());
 
 const PKG = "123e4567-e89b-12d3-a456-426614174000";
+/** One object with one text field, for the form view of a test. */
+const VISIT_OBJECT = {
+  name: "visit", label: "Visit",
+  fields: [{ key: "site", type: "text", label: "Site", required: true, many: false, options: null, to: null }],
+} as unknown as ObjectRow;
 const ACTIONS = [
   { id: "find", uses: "object:visit.list" },
   { id: "peek", uses: "object:visit.get" },
@@ -262,6 +273,49 @@ describe("a write", () => {
     expect(res.ok).toBe(false);
     expect(calls.length).toBe(1);
   });
+  // STU-E3-2a. A form view sends its id in `X-Studio-View`. Mutation: drop the header in `post`, and
+  // the first case turns red. Mutation: send it with each write, and the second case turns red.
+  it("sends the view id of a form view as X-Studio-View, and only on the grammar", async () => {
+    const { impl, spy } = fakeFetch(200, { record: { id: "a", data: {} } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.run("object:visit.create", { data: { site: "A" } }, { view: "new_visit" });
+    const sent = spy.mock.calls[0][1]?.headers as Record<string, string>;
+    expect(sent).toEqual({ "Content-Type": "application/json", "X-Studio-View": "new_visit" });
+    for (const bad of ["New", "a b", "", "a".repeat(49)]) {
+      await door.run("object:visit.create", { data: {} }, { view: bad });
+      expect(spy.mock.calls.at(-1)?.[1]?.headers).toEqual({ "Content-Type": "application/json" });
+    }
+  });
+  // STU-E3-2a fix. A form view with a declared submit posts THAT id. The verb map would pick the
+  // first plain create (`add`) and skip an action with a `set`. Mutation: map the form action back
+  // through the verb (`uses`) in `mapView`, and both cases post to `add` and turn red.
+  it("posts the declared submit of a form view, not the first create of its verb", async () => {
+    const actions = [
+      ...ACTIONS,
+      { id: "quick_add", uses: "object:visit.create" },
+      { id: "open_add", uses: "object:visit.create", set: { status: "open" } },
+    ];
+    for (const submit of ["quick_add", "open_add"]) {
+      const { impl, calls, spy } = fakeFetch(200, { record: { id: "a", data: {} } });
+      const door = createRealDoor({ packageId: PKG, actions, fetchImpl: impl });
+      const form = mapView({ id: "new_visit", block: "form", object: "visit", submit }, { actions, objects: [VISIT_OBJECT], owner: true });
+      if (form?.kind !== "form") throw new Error("expected a form");
+      expect((await door.run(form.action, { data: { site: "A" } }, { view: form.view })).ok).toBe(true);
+      expect(calls).toEqual([{ url: `/api/studio/apps/${PKG}/actions/${submit}`, body: { data: { site: "A" } } }]);
+      expect(spy.mock.calls[0][1]?.headers).toEqual({ "Content-Type": "application/json", "X-Studio-View": "new_visit" });
+    }
+  });
+  it("sends no view id for a row action, a board move or a dialog", async () => {
+    const { impl, spy } = fakeFetch(200, { record: { id: "a", data: {} } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.run("close_visit", { id: "a" });
+    await door.run("object:visit.update", { id: "a", data: { status: "done" } });
+    await door.run("object:visit.create", { data: { site: "A" } }, {});
+    expect(spy).toHaveBeenCalledTimes(3);
+    for (const call of spy.mock.calls) {
+      expect(call[1]?.headers).toEqual({ "Content-Type": "application/json" });
+    }
+  });
   it("answers a network failure with a plain sentence", async () => {
     const impl = (async () => { throw new TypeError("fetch failed: ECONNRESET"); }) as unknown as typeof fetch;
     const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
@@ -367,6 +421,12 @@ describe("the package routes", () => {
     const manifest = { actions: ACTIONS, objects: [{ name: "pay", access }, { name: "note" }] };
     const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects: [] }).impl);
     expect(got.objectAccess).toEqual({ pay: access, note: null });
+  });
+  it("getPackage puts the notes_of of the manifest on the row of the notes object (STU-D22b-2)", async () => {
+    const manifest = { actions: ACTIONS, objects: [{ name: "ticket" }, { name: "comment", notes_of: "ticket" }, { name: "odd", notes_of: 3 }] };
+    const rows = ["ticket", "comment", "odd"].map((name) => ({ id: name, name, label: null, fields: [], rules: [] }));
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Desk", manifest }, objects: rows }).impl);
+    expect(got.objects.map((o) => o.notes_of ?? null)).toEqual([null, "ticket", null]);
   });
   it("getPackage names ALL the objects of the manifest, not the published rows (REL-R4c-3)", async () => {
     // The twin of `_declared_objects` in invoke.py: each object entry of the manifest with a text name.
@@ -746,6 +806,51 @@ describe("the history (STU-C4b)", () => {
   });
 });
 
+describe("the runs (STU-D22c-2)", () => {
+  const WITH_RUNS = [...ACTIONS, { id: "ran", uses: "object:visit.runs" }];
+  const ANSWER = { runs: [{ id: "run-1", workflow_name: "Notify", status: "succeeded", trigger: "updated", started_at: "2026-11-15T10:00:00Z", finished_at: "2026-11-15T10:00:01Z" }], next: null };
+
+  it("a runs read reads one row, the answer of the door, from the declared id", async () => {
+    const { impl, calls } = fakeFetch(200, ANSWER);
+    const door = createRealDoor({ packageId: PKG, actions: WITH_RUNS, fetchImpl: impl });
+    expect(isReadSource("object:visit.runs")).toBe(true);
+    const rows = await door.read({ action: "object:visit.runs", args: { id: "r1", after: "run-0" } });
+    expect(rows).toEqual([ANSWER]);
+    expect(calls[0]).toEqual({ url: `/api/studio/apps/${PKG}/actions/ran`, body: { id: "r1", after: "run-0", limit: RUNS_LIMIT } });
+  });
+  it("a runs body holds only id, after and limit, and always a limit", async () => {
+    const { impl, calls } = fakeFetch(200, ANSWER);
+    const door = createRealDoor({ packageId: PKG, actions: WITH_RUNS, fetchImpl: impl });
+    await door.read({ action: "object:visit.runs", args: { id: "r1", data: { a: 1 }, read: true, after: null } });
+    expect(calls[0].body).toEqual({ id: "r1", limit: RUNS_LIMIT });
+    expect(runsBody({ id: "r1", limit: 5 })).toEqual({ id: "r1", limit: 5 });
+    expect(Object.keys(runsBody(undefined))).toEqual(["limit"]);
+    expect([...RUNS_KEYS]).toEqual(["id", "after", "limit"]);
+    expect(RUNS_LIMIT).toBeLessThanOrEqual(50);
+  });
+  it("the keys equal RUNS_INPUT_KEYS of the gateway door", () => {
+    const src = readFileSync(new URL("../../../../../apps/services/gateway/gateway/routes/studio/invoke.py", import.meta.url), "utf8");
+    const m = /RUNS_INPUT_KEYS[^=]*=\s*frozenset\(\{([^}]*)\}\)/.exec(src);
+    expect(m).not.toBeNull();
+    expect([...m![1].matchAll(/"([a-z_]+)"/g)].map((x) => x[1]).sort()).toEqual([...RUNS_KEYS].sort());
+  });
+  it("a runs read that the package does not declare makes no call", async () => {
+    const { impl, spy } = fakeFetch();
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await expect(door.read({ action: "object:visit.runs", args: { id: "r1" } })).rejects.toThrow(/does not declare/);
+    expect(spy).not.toHaveBeenCalled();
+  });
+  it("a viewer door keeps the runs read, and the verb map holds it", () => {
+    expect(readActions(WITH_RUNS).map((a) => a.id)).toContain("ran");
+    expect(verbMap(WITH_RUNS)["object:visit.runs"]).toBe("ran");
+  });
+  it("an answer that is no runs list fails with a plain sentence", async () => {
+    const { impl } = fakeFetch(200, { history: [] });
+    const door = createRealDoor({ packageId: PKG, actions: WITH_RUNS, fetchImpl: impl });
+    await expect(door.read({ action: "object:visit.runs", args: { id: "r1" } })).rejects.toThrow("That did not work. Try again.");
+  });
+});
+
 describe("STU-D14b-1: the rows keep who and when as record meta", () => {
   const META_ACTIONS = [
     { id: "find", uses: "object:step.list" },
@@ -795,5 +900,88 @@ describe("STU-D14b-1: the rows keep who and when as record meta", () => {
     expect(JSON.parse(JSON.stringify(row))).toEqual({ id: "s1", title: "Fit" });
     const node = flattenTree({ nodes: [{ record: { ...REC, data: {} }, level: 1, parent_id: null }] })![0];
     expect(Object.keys({ ...node }).sort()).toEqual(["__level", "__parent", "id"]);
+  });
+});
+
+// STU-L1c D3 (done-when 3). Mutations, each turns a named case red:
+//   - let `ask` take a declared id or `render` -> "refuses a declared id, a render and a read".
+//   - drop `ask=1` from the query -> "posts ask=1".
+//   - send the args in a spend -> "a spend posts no body".
+describe("the ask and the spend of a custom screen (STU-L1c D3)", () => {
+  const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const ASK_ACTIONS = [
+    ...ACTIONS,
+    { id: "pdf", uses: "object:visit.render" },
+    { id: "ping", uses: "crm.list_deals" },
+  ];
+
+  it("posts ask=1 with the body, and maps a 202 to a request that waits", async () => {
+    const { impl, spy } = fakeFetch(202, { state: "awaiting", request_id: RID, expires_at: "2026-12-06T00:00:00Z" });
+    const door = createRealDoor({ packageId: PKG, actions: ASK_ACTIONS, fetchImpl: impl });
+    const got = await door.ask!("object:visit.create", { data: { site: "A" } });
+    expect(got).toEqual({ state: "awaiting", requestId: RID, expiresAt: "2026-12-06T00:00:00Z" });
+    expect(String(spy.mock.calls[0][0])).toBe(`/api/studio/apps/${PKG}/actions/add?ask=1`);
+    expect(spy.mock.calls[0][1]?.body).toBe(JSON.stringify({ data: { site: "A" } }));
+    // No view header, so the BFF has no view to sign.
+    expect(spy.mock.calls[0][1]?.headers).toEqual({ "Content-Type": "application/json" });
+    for (const [verb, id] of [["update", "change"], ["delete", "remove"]]) {
+      await door.ask!(`object:visit.${verb}`, { id: "a" });
+      expect(String(spy.mock.calls.at(-1)?.[0])).toBe(`/api/studio/apps/${PKG}/actions/${id}?ask=1`);
+    }
+  });
+
+  it("refuses a declared id, a render, a read and a door op with no network call (H2)", async () => {
+    const { impl, spy } = fakeFetch(202, { request_id: RID });
+    const door = createRealDoor({ packageId: PKG, actions: ASK_ACTIONS, fetchImpl: impl });
+    for (const action of ["add", "ping", "pdf", "object:visit.render", "object:visit.list", "object:visit.get",
+      "crm.list_deals", "object:Visit.create", "", 7 as unknown as string]) {
+      const got = await door.ask!(action, {});
+      expect(got).toMatchObject({ ok: false, message: NOT_OPEN_SENTENCE, status: 0 });
+      const spent = await door.spend!(action, RID);
+      expect(spent).toMatchObject({ ok: false, status: 0 });
+    }
+    // A write verb that the package does not declare.
+    const none = createRealDoor({ packageId: PKG, actions: [], fetchImpl: impl });
+    expect(await none.ask!("object:visit.create", {})).toMatchObject({ ok: false, message: NOT_DECLARED_SENTENCE, status: 0 });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("maps each other status through mapAnswer, with the status and the code", async () => {
+    const cases: [number, unknown, string][] = [
+      [403, { detail: { code: "approval_required", message: "send ask=1" } }, APPROVAL_SENTENCE],
+      [403, { detail: { code: "read_only" } }, READ_ONLY_SENTENCE],
+      [409, { detail: { code: "request_spent", message: "send ask=1" } }, ACTION_FAILED],
+      [401, {}, SIGN_IN_SENTENCE],
+    ];
+    for (const [status, body, message] of cases) {
+      const { impl } = fakeFetch(status, body);
+      const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+      const got = await door.ask!("object:visit.create", { data: {} });
+      const code = (body as { detail?: { code?: string } }).detail?.code;
+      expect(got).toEqual({ ...mapAnswer(status, body), status, ...(code ? { code } : {}) });
+      expect(got).toMatchObject({ ok: false, message });
+    }
+    // A 202 with no request id is a fault, never a card.
+    const { impl } = fakeFetch(202, { state: "awaiting" });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    expect(await door.ask!("object:visit.create", {})).toEqual({ ok: false, message: ACTION_FAILED, status: 202 });
+    // A network fault.
+    const down = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: (async () => { throw new Error("down"); }) as unknown as typeof fetch });
+    expect(await down.ask!("object:visit.create", {})).toEqual({ ok: false, message: ACTION_FAILED, status: 0 });
+  });
+
+  it("a spend posts no body with request_id, and answers the write", async () => {
+    const { impl, spy } = fakeFetch(200, { record: { id: "r1", data: { site: "A" } } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    const got = await door.spend!("object:visit.create", RID);
+    expect(got).toEqual({ ok: true, data: { record: { id: "r1", data: { site: "A" } } }, status: 200 });
+    expect(String(spy.mock.calls[0][0])).toBe(`/api/studio/apps/${PKG}/actions/add?request_id=${RID}`);
+    expect(spy.mock.calls[0][1]?.body).toBeUndefined();
+    expect(spy.mock.calls[0][1]?.headers).toEqual({});
+    // A request id that is not a UUID makes no call.
+    for (const bad of ["x", `${RID}&ask=1`, RID.toUpperCase(), ""]) {
+      expect(await door.spend!("object:visit.create", bad)).toMatchObject({ ok: false, status: 0 });
+    }
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 });

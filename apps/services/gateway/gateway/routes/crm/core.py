@@ -1527,7 +1527,53 @@ class ExtraFilterInput:
     updated_to: str | None = None
     close_from: str | None = None
     close_to: str | None = None
+    #: Deals only (AH-4, ``navigation_shell.md`` §4.6.9a): a range of
+    #: ``closed_at`` by day in the CRM zone, for the "Won this month" link.
+    closed_from: str | None = None
+    closed_to: str | None = None
     custom: tuple[tuple[str, str], ...] = ()
+
+
+#: ``?state=`` of the deal list (AH-4, ``navigation_shell.md`` §4.6.9a): the
+#: deals whose stage type is open (not won and not lost), or won. The Home
+#: tiles "Closing this month" and "Won this month" link to these lists. Each
+#: value is a literal of this module, and the types are bound.
+DEAL_STATES: dict[str, tuple[str, str]] = {
+    "open": ("type <> ALL(CAST(:state_types AS text[]))", "closing"),
+    "won": ("type = ANY(CAST(:state_types AS text[]))", "won"),
+}
+
+
+def deal_state_filter(
+    entity: Entity, state: str | None,
+) -> tuple[tuple[str, ...], dict[str, Any]]:
+    """The ``?state=`` filter of a list, as SQL and bound values.
+
+    ``open`` keeps a deal whose stage type is not in :data:`CLOSING_TYPES`.
+    ``won`` keeps a deal whose stage type is ``won``. A value outside
+    :data:`DEAL_STATES`, or the filter on an entity other than deals, is a
+    422. A silent drop would answer with the whole table. The stage read
+    keeps the row level security scope of the session.
+    """
+    if not state:
+        return (), {}
+    word = str(state).strip().lower()
+    if entity.table != "crm_deals":
+        raise HTTPException(
+            status_code=422,
+            detail=f"{entity.slug} have no deal stage, so '?state' cannot filter "
+                   "them. Drop the parameter.",
+        )
+    if word not in DEAL_STATES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown state '{state}'. One of: {', '.join(DEAL_STATES)}.",
+        )
+    clause, types = DEAL_STATES[word]
+    return (
+        (f"status_id IN (SELECT id FROM crm_deal_statuses WHERE {clause})",),
+        {"state_types": list(CLOSING_TYPES) if types == "closing" else ["won"]},
+    )
 
 
 def in_parts(value: str) -> list[str]:
@@ -1630,6 +1676,11 @@ async def extra_filters(
         ("close_from", given.close_from,
          "expected_close_date >= CAST(:close_from AS date)"),
         ("close_to", given.close_to, "expected_close_date <= CAST(:close_to AS date)"),
+        # AH-4: a day of `closed_at` in the CRM zone, as `created_*` reads.
+        ("closed_from", given.closed_from,
+         f"closed_at >= {day_start('CAST(:closed_from AS date)')}"),
+        ("closed_to", given.closed_to,
+         f"closed_at < {day_start('CAST(:closed_to AS date) + 1')}"),
     )
     mirror: bool | None = None
     for name, raw, clause in ranges:
@@ -1638,6 +1689,17 @@ async def extra_filters(
             continue
         if not name.startswith("close_") and ZONE_PARAM not in bound:
             bound[ZONE_PARAM] = await crm_zone(db, current_tenant())
+        if name.startswith("closed_"):
+            # AH-4: the Zoho sync writes no `closed_at`, so in Mirror mode a
+            # range on it would answer with no deal. Refused, as `created_*`.
+            if mirror is None:
+                mirror = await is_mirror_mode(db, current_tenant())
+            if mirror:
+                raise HTTPException(status_code=422, detail={
+                    "code": "closed_range_mirror",
+                    "message": "The close time of a synced deal is not kept. "
+                               "Filter by the close date instead.",
+                })
         if name.startswith("created_"):
             # ⚠️ In Mirror mode `created_at` is the import time:
             # `upsert_from_source` refuses to write it. A range on it would
@@ -1651,7 +1713,7 @@ async def extra_filters(
                     "message": "The created date of a synced record is not "
                                "kept. Filter by the updated date instead.",
                 })
-        if name.startswith("close_") and entity.table != "crm_deals":
+        if name.startswith(("close_", "closed_")) and entity.table != "crm_deals":
             raise HTTPException(
                 status_code=422,
                 detail=f"{entity.slug} have no close date, so '?{name}' cannot "
@@ -3842,9 +3904,16 @@ RESET_TABLES: tuple[str, ...] = (
 #: the capture of the business, not of the old account. Its live door stays,
 #: so a start over never breaks a snippet on a site. A pipeline or stage that
 #: went reads as gone (FX-9), and a submission keeps its answers.
+#: CRM-FORMS S4 (task 1439): the consent records too. A consent is the record
+#: of what a person agreed to. Only an org purge, and later UX-7 (task 5017),
+#: removes one.
 RESET_KEEPS: tuple[str, ...] = (
     "crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
     "crm_business_rules", "crm_change_log", "crm_forms", "crm_form_submissions",
+    "crm_consents",
+    # CRM-FORMS S13b (task 5349): the thank-you mail queue names the forms and
+    # the submissions above, so it stays with them.
+    "crm_form_mails",
 )
 
 

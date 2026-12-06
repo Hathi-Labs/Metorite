@@ -186,12 +186,25 @@ def test_every_tools_caller_uses_the_one_gate() -> None:
                         found.append(f"{path.relative_to(root)}:{call.lineno} {fn.name}")
     assert not found, f"a scope call of the tools target outside tools_enabled: {found}"
 
-    sites = {
-        "apps/services/orchestrator/orchestrator/sandbox_broker.py": "acquire_tool",
-        "packages/acb_skills/acb_skills/user_tool_build.py": "build_tool_open",
-        "apps/services/orchestrator/orchestrator/_tool_injection.py": "_build_gate_open",
-    }
-    for rel, name in sites.items():
+    # BH-3b split ``acquire_tool``: the gate now lives in
+    # ``acquire_tool_bound``, which the in-process path and the broker unit
+    # both run. The broker unit checks again on each exec and grant
+    # (``sandbox_broker_server._check_tools_org``).
+    sites = [
+        ("apps/services/orchestrator/orchestrator/sandbox_broker.py", "acquire_tool_bound"),
+        ("apps/services/orchestrator/orchestrator/sandbox_broker_server.py", "_check_tools_org"),
+        ("packages/acb_skills/acb_skills/user_tool_build.py", "build_tool_open"),
+        ("apps/services/orchestrator/orchestrator/_tool_injection.py", "_build_gate_open"),
+    ]
+    broker = ast.parse(
+        (root / "apps/services/orchestrator/orchestrator/sandbox_broker.py").read_text(encoding="utf-8")
+    )
+    entry = [n for n in ast.walk(broker)
+             if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == "acquire_tool"]
+    assert len(entry) == 1
+    entry_calls = {_call_name(c) for c in ast.walk(entry[0]) if isinstance(c, ast.Call)}
+    assert "acquire_tool_bound" in entry_calls, "acquire_tool must reach the gate through acquire_tool_bound"
+    for rel, name in sites:
         tree = ast.parse((root / rel).read_text(encoding="utf-8"))
         fns = [n for n in ast.walk(tree)
                if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == name]

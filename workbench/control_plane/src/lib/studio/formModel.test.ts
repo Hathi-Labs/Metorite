@@ -14,11 +14,12 @@ import { describe, expect, it } from "vitest";
 
 import type { ActionResult, StudioDataDoor } from "./dataDoor";
 import {
-  addRow, afterLogicSend, checkLogicForm, editInput, editRow, initialLogicState, isShown, logicFormSpec, newFormKey,
-  removeRow, rowFieldKey, sendArgs, shownFields, type LogicState,
+  addRow, afterLogicSend, checkLogicForm, editInput, editRow, initialLogicState, isShown, logicFieldErrors, logicFormSpec,
+  newFormKey, removeRow, rowFieldKey, sendArgs, sendRecord, shownFields, type LogicState,
 } from "./formModel";
 import type { ViewDef } from "./manifest";
-import { createRealDoor } from "./realDoor";
+import { createRealDoor, mapAnswer } from "./realDoor";
+import { mapView } from "./viewBlocks";
 
 const ITEM = "11111111-1111-4111-8111-111111111111";
 const HERE = "22222222-2222-4222-8222-222222222222";
@@ -60,12 +61,12 @@ function filled(kind: string, make = keys()): LogicState {
 
 /** A door that records each call and answers from a list. */
 function fakeDoor(answers: Array<ActionResult | Error>) {
-  const calls: Array<{ action: string; args: Record<string, unknown> | undefined }> = [];
+  const calls: Array<{ action: string; args: Record<string, unknown> | undefined; opts?: { view?: string } }> = [];
   const door: StudioDataDoor = {
     scope: "app:live",
     read: async () => [],
-    run: async (action, args) => {
-      calls.push({ action, args });
+    run: async (action, args, opts) => {
+      calls.push(opts === undefined ? { action, args } : { action, args, opts });
       const a = answers.shift() ?? { ok: true };
       if (a instanceof Error) throw a;
       return a;
@@ -263,5 +264,117 @@ describe("a refusal", () => {
     const next = afterLogicSend(spec, state, out, { savedMessage: "Sent" });
     expect(next.status).toEqual({ ok: false, text: message });
     expect(next.state.key).toBe("K");
+  });
+});
+
+// STU-E3-2a. A form view sends its view id with its submit. Mutation: drop `opts` in `sendArgs`, and
+// the first case turns red. Mutation: always pass an opts object, and the second case turns red.
+describe("the view id of a form submit", () => {
+  it("a form view sends its view id, for a record form and for a logic form", async () => {
+    const { door, calls } = fakeDoor([{ ok: true }, { ok: true }]);
+    await sendRecord(door, "object:visit.create", { site: "A" }, { current: false }, undefined, { view: "new_visit" });
+    await sendArgs(door, "post", { kind: "receipt", key: "K" }, { current: false }, { view: "post_form" });
+    expect(calls).toEqual([
+      { action: "object:visit.create", args: { data: { site: "A" } }, opts: { view: "new_visit" } },
+      { action: "post", args: { kind: "receipt", key: "K" }, opts: { view: "post_form" } },
+    ]);
+  });
+
+  it("a dialog with no view and a row action send no view id", async () => {
+    const { door, calls } = fakeDoor([{ ok: true }, { ok: true }, { ok: true }]);
+    await sendRecord(door, "object:visit.update", { site: "B" }, { current: false }, { id: "r1" });
+    await sendArgs(door, "close_visit", { id: "r1" }, { current: false });
+    await sendArgs(door, "close_visit", { id: "r1" }, { current: false }, {});
+    expect(calls.every((c) => !("opts" in c))).toBe(true);
+  });
+
+  it("the form block of a view carries the view id, so its form can send it", () => {
+    const actions = [{ id: "add", uses: "object:visit.create" }, { id: "post", uses: "logic:ops_post_stock" }];
+    const objects = [{ name: "visit", label: "Visit", fields: [{ key: "site", type: "text" }] }];
+    const ctx = { actions, objects, owner: true } as unknown as Parameters<typeof mapView>[1];
+    const record = mapView({ id: "new_visit", block: "form", object: "visit" } as ViewDef, ctx);
+    const logic = mapView({ id: "post_form", block: "form", submit: "post", ...VIEW } as ViewDef, ctx);
+    expect(record).toMatchObject({ kind: "form", view: "new_visit" });
+    expect(logic).toMatchObject({ kind: "form", view: "post_form" });
+  });
+});
+
+// OPM-1e-3. The door names the input of a `bad_input` as `lines.<index>.<key>`. The form shows the
+// sentence under that input of that line. Mutation 6: return `out.fieldErrors` as it came from
+// `logicFieldErrors`. "a receipt with no rate shows the sentence at the rate" turns red.
+describe("a bad_input that names an input of a line (OPM-1e-3)", () => {
+  const rated = logicFormSpec({
+    inputs: [{ key: "kind", type: "select", required: true, options: ["receipt", "issue"] }],
+    lines: {
+      label: "Lines", max: 3,
+      fields: [
+        { key: "qty", type: "number", required: true },
+        { key: "rate", type: "money", label: "Rate", when: { field: "kind", values: ["receipt"] } },
+      ],
+    },
+  });
+  const TEXT = "This line brings stock in, so it needs a rate. Enter the rate.";
+  /** The 422 of the door for a receipt whose line `index` has no rate, through the real map. */
+  const refusal = (index: number, field = "rate") => mapAnswer(422, { detail: {
+    code: "bad_input", message: `Line ${index + 1}: ${TEXT}`, rule: null,
+    fieldErrors: [{ field: `lines.${index}.${field}`, message: TEXT }],
+  } });
+  const twoLines = (kind: string) => {
+    const make = keys();
+    let s = addRow(initialLogicState(rated, make), rated, make);
+    s = editInput(s, "kind", kind, make);
+    s = editRow(s, 0, "qty", "1", make);
+    return editRow(s, 1, "qty", "2", make);
+  };
+  const sendAnd = async (state: LogicState, answer: ActionResult) => {
+    const { door } = fakeDoor([answer]);
+    const out = await sendArgs(door, "post", { key: state.key }, { current: false });
+    if (out.kind !== "sent") throw new Error("busy");
+    return afterLogicSend(rated, state, out, { savedMessage: "Sent", sentKey: state.key });
+  };
+
+  it("a receipt with no rate shows the sentence at the rate of its line, and focuses it", async () => {
+    const state = twoLines("receipt");
+    const next = await sendAnd(state, refusal(1));
+    expect(next.errors).toEqual({ [rowFieldKey("lines", 1, "rate")]: TEXT });
+    expect(next.focus).toBe(rowFieldKey("lines", 1, "rate"));
+    expect(next.status).toBeNull();
+    expect(next.state).toBe(state);
+  });
+
+  it("a line input that does not show goes to the status line with its line number", async () => {
+    const next = await sendAnd(twoLines("issue"), refusal(0));
+    expect(next.errors).toEqual({});
+    expect(next.status).toEqual({ ok: false, text: `Line 1: ${TEXT}` });
+  });
+
+  it("an input of the form shows at that input, and a refusal with no field keeps the door's sentence", async () => {
+    const own = await sendAnd(twoLines("receipt"), mapAnswer(422, { detail: {
+      code: "bad_input", message: "Pick a kind.", rule: null, fieldErrors: [{ field: "kind", message: "Pick a kind." }],
+    } }));
+    expect(own.errors).toEqual({ kind: "Pick a kind." });
+    const fixed = "The input does not fit this logic module, so send the input that it declares.";
+    const none = await sendAnd(twoLines("receipt"), mapAnswer(422, { detail: {
+      code: "bad_input", message: fixed, rule: null, fieldErrors: [],
+    } }));
+    expect(none.errors).toEqual({});
+    expect(none.status).toEqual({ ok: false, text: fixed });
+  });
+
+  it("after an edit while the send was pending, a line error shows in the status line", async () => {
+    const state = twoLines("receipt");
+    const { door } = fakeDoor([refusal(1)]);
+    const out = await sendArgs(door, "post", { key: state.key }, { current: false });
+    if (out.kind !== "sent") throw new Error("busy");
+    const edited = removeRow(state, 0, () => "newer");
+    const next = afterLogicSend(rated, edited, out, { savedMessage: "Sent", sentKey: state.key });
+    expect(next.errors).toEqual({});
+    expect(next.status?.text).toBe(`Line 2: ${TEXT}`);
+  });
+
+  it("names no line of another lines key, and keeps it as it came", () => {
+    const placed = logicFieldErrors(rated, twoLines("receipt"), { "parts.0.rate": "x", "lines.9.rate": "y" });
+    expect(placed.errors).toEqual({ "parts.0.rate": "x", "Line 10": "y" });
+    expect(placed.rows).toEqual({});
   });
 });

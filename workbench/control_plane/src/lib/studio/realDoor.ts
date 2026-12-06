@@ -14,8 +14,8 @@
  *
  * 1. The client guard: `door.read` accepts only `object:<name>.list`,
  *    `object:<name>.get`, `object:<name>.aggregate` (STU-D4b), `object:<name>.tree`
- *    (STU-D18-2b) and `object:<name>.history` (STU-C4b), and refuses every
- *    other source with no network call. It
+ *    (STU-D18-2b), `object:<name>.history` (STU-C4b) and `object:<name>.runs` (STU-D22c-2), and
+ *    refuses every other source with no network call. It
  *    holds for the manifest that the page read at open. The door maps a verb to the
  *    action id of that manifest. A later draft can re-point an id at a write, and the
  *    page does not know until it reads the package again.
@@ -30,6 +30,8 @@
  * 4. The history body (STU-C4b): the door takes only `id`, `after` and `limit`, and refuses a
  *    `read` marker. So the body holds `id` and ALWAYS a `limit` (`historyBody`). A delete takes
  *    exactly `{id}`, an update `{id, data}`, so a re-pointed id still cannot match a write.
+ * 5. The runs body (STU-D22c-2): the same rule as the history, with `RUNS_KEYS` (`runsBody`). The
+ *    body holds `id` and ALWAYS a `limit`, so it is never the `{id}` of a delete.
  *
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
@@ -39,12 +41,17 @@
  *
  * Pure of React, so a test drives it in the node environment.
  */
-import { type ActionResult, type Row, type StudioDataDoor, type StudioSource, withMeta, withRecordMeta } from "./dataDoor";
+import { WAITING_SENTENCE } from "./doorWords";
+import {
+  type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
+  withMeta, withRecordMeta,
+} from "./dataDoor";
+import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 
 /** The one shape of a source that a read may name. */
-const READ_SOURCE = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history)$/;
+const READ_SOURCE = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history|runs)$/;
 /**
  * The keys of an aggregate body: the C2b input schema (`AGGREGATE_INPUT_KEYS` of
  * `gateway/routes/studio/invoke.py`). `realDoor.test.ts` holds the two equal.
@@ -60,9 +67,21 @@ export const TREE_KEYS = ["root_id", "depth", "limit"] as const;
  * The door answers it with `{file, record}`, and the recordPdf block is its one caller.
  */
 const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete|render)$/;
+/**
+ * STU-L1c D3 (audit H2). The one shape of a write that a screen may ask for: a create, an update or a
+ * delete of an object. No declared id, no `render` and no door op, because a declared id can name a
+ * class A door op, which runs with no proof and no card.
+ */
+const ASK_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete)$/;
+/** STU-L1c D3. The canonical text of a request id (a UUID). */
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A declared action id (A2). */
 const ACTION_ID = /^[a-z][a-z0-9_]{0,47}$/;
 const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;
+/** STU-E3-2a. A view id of the manifest grammar (`studio_manifest._DASHED`). */
+const VIEW_ID = /^[a-z][a-z0-9_-]{0,47}$/;
+/** STU-E3-2a. The header of the view id of a form submit (`STUDIO_VIEW_HEADER` of `lib/gateway.ts`). */
+export const VIEW_HEADER = "X-Studio-View";
 
 export const NOT_DECLARED_SENTENCE =
   "This app does not declare that action yet, so it cannot run here. Ask Mira to add the action to the app.";
@@ -71,11 +90,7 @@ export const NEEDS_CONNECTION_SENTENCE =
 export const NOT_OPEN_SENTENCE = "This action is not open on this page.";
 export const APPROVAL_SENTENCE =
   "Direct edits are not on for your workspace yet, so this change was not saved.";
-/**
- * A 202 of the door: the change waits for an approval card, and nothing is
- * written yet (STU-B2c-2a). It is never a save.
- */
-export const WAITING_SENTENCE = "This change waits for an approval, so it is not saved yet.";
+export { WAITING_SENTENCE };
 export const GONE_SENTENCE = "That record is gone. Reload the list.";
 export const UNPUBLISHED_SENTENCE = "This package has no such object yet. Publish the package first.";
 export const SIGN_IN_SENTENCE = "Your session ended. Sign in again.";
@@ -204,6 +219,22 @@ export function historyBody(args: Record<string, unknown> | undefined): Record<s
   const out: Record<string, unknown> = {};
   for (const k of HISTORY_KEYS) if (args && args[k] !== undefined && args[k] !== null) out[k] = args[k];
   if (typeof out.limit !== "number") out.limit = HISTORY_LIMIT;
+  return out;
+}
+
+/** The keys of a runs body: the D22c-1 input (`RUNS_INPUT_KEYS` of `invoke.py`). `after` is a run id. */
+export const RUNS_KEYS = ["id", "after", "limit"] as const;
+/** The page size of a runs read. The door allows 1 to 50. */
+export const RUNS_LIMIT = 20;
+
+/**
+ * The body of a runs read: `id`, `after` when a cursor is given, and ALWAYS a `limit`, so the body
+ * is never the `{id}` of a delete (see the file header, guard 5).
+ */
+export function runsBody(args: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of RUNS_KEYS) if (args && args[k] !== undefined && args[k] !== null) out[k] = args[k];
+  if (typeof out.limit !== "number") out.limit = RUNS_LIMIT;
   return out;
 }
 
@@ -344,6 +375,17 @@ export function actionUrl(packageId: string, actionId: string): string {
   return `/api/studio/apps/${packageId}/actions/${actionId}`;
 }
 
+/** STU-L1c D3. Is `action` a write that a screen may ask for? */
+export function isAskAction(action: unknown): action is string {
+  return typeof action === "string" && ASK_ACTION.test(action);
+}
+
+/** STU-L1c D3. The `mapAnswer` of an answer, with its status and the refusal code of the door. */
+export function doorAnswer(status: number, body: unknown, retryAfter?: string | null): DoorAnswer {
+  const code = detailOf(body).code;
+  return { ...mapAnswer(status, body, retryAfter), status, ...(typeof code === "string" ? { code } : {}) };
+}
+
 /** A read that failed. The message is a plain sentence, and `status` is the HTTP status. */
 export class DoorReadError extends Error {
   constructor(message: string, readonly status: number) {
@@ -358,11 +400,18 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
   const declared = new Set((opts.actions ?? []).map((a) => a?.id).filter((x): x is string => typeof x === "string"));
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
 
-  async function post(actionId: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown; wait: string | null }> {
-    const res = await fetchImpl(actionUrl(opts.packageId, actionId), {
+  async function post(
+    actionId: string, body: Record<string, unknown> | null, view?: string, query?: string,
+  ): Promise<{ status: number; body: unknown; wait: string | null }> {
+    // STU-E3-2a: a form view sends its id. The BFF signs it into the proof (`studioDirectHeaders`).
+    // STU-L1c: an ask or a spend sends no view, and a spend sends no body.
+    const headers: Record<string, string> = body === null ? {} : { "Content-Type": "application/json" };
+    if (typeof view === "string" && VIEW_ID.test(view)) headers[VIEW_HEADER] = view;
+    const url = actionUrl(opts.packageId, actionId) + (query ? `?${query}` : "");
+    const res = await fetchImpl(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      headers,
+      ...(body === null ? {} : { body: JSON.stringify(body) }),
     });
     const parsed: unknown = await res.json().catch(() => ({}));
     return { status: res.status, body: parsed, wait: res.headers?.get?.("Retry-After") ?? null };
@@ -381,11 +430,13 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       const isAggregate = source.action.endsWith(".aggregate");
       const isTree = source.action.endsWith(".tree");
       const isHistory = source.action.endsWith(".history");
+      const isRuns = source.action.endsWith(".runs");
       // A tree body holds `root_id`, `depth` and `limit` only, as the aggregate body holds its keys.
       const out = await post(id, isGet ? { ...(source.args ?? {}), read: true }
         : isAggregate ? aggregateBody(source.args)
           : isTree ? treeBody(source.args)
-            : isHistory ? historyBody(source.args) : (source.args ?? {}));
+            : isHistory ? historyBody(source.args)
+              : isRuns ? runsBody(source.args) : (source.args ?? {}));
       if (out.status < 200 || out.status >= 300) {
         const failed = mapAnswer(out.status, out.body, out.wait);
         throw new DoorReadError(failed.message ?? ACTION_FAILED, out.status);
@@ -411,6 +462,11 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
         if (!isObject(out.body) || !Array.isArray(out.body.history)) throw new DoorReadError(ACTION_FAILED, 502);
         return [out.body];
       }
+      // The runs answer ONE row, `{runs, next}`, as `parseRuns` reads it.
+      if (isRuns) {
+        if (!isObject(out.body) || !Array.isArray(out.body.runs)) throw new DoorReadError(ACTION_FAILED, 502);
+        return [out.body];
+      }
       const rows = flattenRecords(out.body);
       if (!rows) throw new DoorReadError(ACTION_FAILED, 502);
       const b = isObject(out.body) ? out.body : {};
@@ -421,17 +477,53 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       });
     },
 
-    async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
+    async run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
       // A write is a verb of an object, or an action that the package declares.
       let id: string | undefined;
       if (WRITE_ACTION.test(action)) id = verbs[action];
       else if (declared.has(action)) id = action;
       if (!id) return { ok: false, message: WRITE_ACTION.test(action) ? NOT_DECLARED_SENTENCE : NOT_OPEN_SENTENCE };
       try {
-        const out = await post(id, args ?? {});
+        const out = await post(id, args ?? {}, runOpts?.view);
         return mapAnswer(out.status, out.body, out.wait);
       } catch {
         return { ok: false, message: ACTION_FAILED };
+      }
+    },
+
+    // STU-L1c D3. The ask of a custom screen. The query holds `ask=1`, so the BFF signs no proof
+    // (D1), and the gateway opens one card and runs nothing.
+    async ask(action: string, args?: Record<string, unknown>): Promise<AskAnswer> {
+      if (!isAskAction(action)) return { ok: false, message: NOT_OPEN_SENTENCE, status: 0 };
+      const id = verbs[action];
+      if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 0 };
+      try {
+        const out = await post(id, args ?? {}, undefined, "ask=1");
+        if (out.status === 202) {
+          const b = isObject(out.body) ? out.body : {};
+          if (typeof b.request_id !== "string" || !REQUEST_ID.test(b.request_id)) {
+            return { ok: false, message: ACTION_FAILED, status: 202 };
+          }
+          return { state: "awaiting", requestId: b.request_id, expiresAt: typeof b.expires_at === "string" ? b.expires_at : null };
+        }
+        return doorAnswer(out.status, out.body, out.wait);
+      } catch {
+        return { ok: false, message: ACTION_FAILED, status: 0 };
+      }
+    },
+
+    // STU-L1c D3. The spend of one approved request. No body: the gateway reads none, and runs the
+    // call that it stored at the ask.
+    async spend(action: string, requestId: string): Promise<DoorAnswer> {
+      if (!isAskAction(action)) return { ok: false, message: NOT_OPEN_SENTENCE, status: 0 };
+      const id = verbs[action];
+      if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE, status: 0 };
+      if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) return { ok: false, message: ACTION_FAILED, status: 0 };
+      try {
+        const out = await post(id, null, undefined, `request_id=${requestId}`);
+        return doorAnswer(out.status, out.body, out.wait);
+      } catch {
+        return { ok: false, message: ACTION_FAILED, status: 0 };
       }
     },
   };
@@ -492,6 +584,8 @@ export interface ObjectRow {
   rules: Array<Record<string, unknown>>;
   /** STU-AF5c. The record page of the manifest object (`RecordDef`). The store row has none, so `getPackage` copies it. */
   record?: { tabs?: unknown[] } | null;
+  /** STU-D22b-2. The parent of a notes object (D22b-1). The store row has none, so `getPackage` copies it. */
+  notes_of?: string | null;
 }
 
 /**
@@ -521,7 +615,15 @@ export interface PackageDetail {
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
   objectNames?: string[];
+  /**
+   * LOOK-4c-2. The `manifest_hash` of the draft that this answer holds, for the owner only. A viewer
+   * answer names the hash of the installed version, which is no draft, so it stays out.
+   */
+  draftHash?: string;
 }
+
+/** A `manifest_hash`: 64 hexadecimal digits. */
+export const MANIFEST_HASH = /^[0-9a-f]{64}$/;
 
 /**
  * The access of a package answer. The owner's answer names no `access`. Each other
@@ -615,27 +717,66 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   if (!PACKAGE_ID.test(id)) throw new StudioOff();
   const body = await getJson(`/api/studio/packages/${id}`, fetchImpl);
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
-  const manifest = isObject(pkg.manifest) ? pkg.manifest : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
+  const access = packageAccess(pkg);
+  const detail = manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects);
+  // LOOK-4c-2: the owner's frame names the hash of its manifest. The draft pane (ONE-2) mounts no probe.
+  const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
+    ? pkg.manifest_hash : null;
+  return hash ? { ...detail, draftHash: hash } : detail;
+}
+
+/**
+ * The detail of a package from its manifest and its object rows. Pure. `getPackage` gives the rows of
+ * the store. The app pane of the Studio IDE (ONE-2, `lib/studio/draftFrame.ts`) gives rows that it
+ * makes from the DRAFT manifest, so both read the manifest the same way.
+ */
+export function manifestDetail(
+  id: string, name: string, access: PackageAccess, raw: unknown, objects: readonly ObjectRow[],
+): PackageDetail {
+  const manifest = isObject(raw) ? raw : {};
   const actions = Array.isArray(manifest.actions) ? (manifest.actions.filter(isObject) as unknown as DeclaredAction[]) : [];
   const views = Array.isArray(manifest.views) ? (manifest.views.filter(isObject) as unknown as ViewDef[]) : [];
   const pages = Array.isArray(manifest.pages) ? (manifest.pages.filter(isObject) as unknown as PageDef[]) : [];
   const nav = Array.isArray(manifest.nav) ? (manifest.nav.filter(isObject) as unknown as NavSection[]) : [];
   const objectAccess: Record<string, Record<string, unknown>[] | null> = {};
   const records = new Map<string, NonNullable<ObjectRow["record"]>>();
+  const notesOf = new Map<string, string>();
   const objectNames: string[] = [];
   for (const o of Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : []) {
     if (typeof o.name !== "string") continue;
     objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
     objectNames.push(o.name);
     if (isObject(o.record)) records.set(o.name, o.record as NonNullable<ObjectRow["record"]>);
+    if (typeof o.notes_of === "string" && o.notes_of) notesOf.set(o.name, o.notes_of);
   }
   // STU-AF5c: the record page reads `record` from the row, so the manifest's value goes on it by name.
+  // STU-D22b-2: the same for `notes_of`, so the Activity tab finds the comments of a record.
   const rows = objects.map((row) => {
     const record = records.get(row.name);
-    return record ? { ...row, record } : row;
+    const notes = notesOf.get(row.name);
+    return record || notes ? { ...row, ...(record ? { record } : {}), ...(notes ? { notes_of: notes } : {}) } : row;
   });
-  return {
-    id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects: rows, views, pages, nav, objectAccess, objectNames,
-  };
+  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames };
+}
+
+/**
+ * LOOK-4c-2. One `PUT /packages/{id}/layout-report` of `{based_on, report}`. It never throws and
+ * never retries, and no caller shows the answer. A bad id, a bad hash or a body over the cap sends
+ * nothing.
+ */
+export async function sendLayoutReport(
+  id: string, basedOn: string, report: LayoutReport, fetchImpl: typeof fetch = fetch,
+): Promise<"stored" | "skipped" | "failed"> {
+  if (!PACKAGE_ID.test(id) || !MANIFEST_HASH.test(basedOn)) return "skipped";
+  const body = JSON.stringify({ based_on: basedOn, report: capReport(report) });
+  if (new TextEncoder().encode(body).length > MAX_REPORT_BODY_BYTES) return "skipped";
+  try {
+    const res = await fetchImpl(`/api/studio/packages/${id}/layout-report`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body,
+    });
+    return res.ok ? "stored" : "failed";
+  } catch {
+    return "failed";
+  }
 }

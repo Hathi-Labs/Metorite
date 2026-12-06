@@ -17,6 +17,10 @@ of the phase-4 rehearsal (NOSUPERUSER, NOBYPASSRLS).
   another org.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
+
+(c), (d) and the budget case of (a) carry ``r8_scale``. They skip on an R8
+database with under 2 vCPU, such as the Cloud SQL test tier, and they run on CI
+(``tests/conftest.py``, task 5372).
 """
 
 from __future__ import annotations
@@ -214,6 +218,7 @@ def test_the_trigger_fills_on_insert_and_on_a_change_of_its_text(seeded, app_eng
 
 # ── (c) the same answer, filled or NULL ─────────────────────────────────────
 
+@pytest.mark.r8_scale
 async def test_the_email_app_gets_the_same_answer_filled_or_null(seeded, app_engine) -> None:  # noqa: F811
     from gateway.routes.email.transport import messages as messages_mod
     from gateway.routes.email.transport import search as search_mod
@@ -258,6 +263,7 @@ async def test_the_email_app_gets_the_same_answer_filled_or_null(seeded, app_eng
 
 # ── (d) the backfill ────────────────────────────────────────────────────────
 
+@pytest.mark.r8_scale
 async def test_the_backfill_is_idempotent_and_resumable(seeded, app_engine) -> None:  # noqa: F811
     from gateway.routes.email.transport.search import backfill_fts
 
@@ -328,6 +334,7 @@ async def test_the_plan_tests_the_stored_column_first(seeded, app_engine) -> Non
     assert all(re.search(r"COALESCE\((em\.)?fts,", line) for line in filters), plan
 
 
+@pytest.mark.r8_scale
 async def test_the_email_source_answers_inside_its_budget(seeded, app_engine) -> None:  # noqa: F811
     from gateway.retrieval.sources import REGISTRY
 

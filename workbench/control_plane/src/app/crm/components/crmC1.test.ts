@@ -309,7 +309,8 @@ describe("a click on a child row", () => {
   it("goes through the page's pushView, and closes the drawer on a phone", () => {
     const page = read("../page.tsx");
     expect(page).toMatch(
-      /function chooseSection\(section: SettingsSectionId\): void \{\s*const next = selectSection\(view, section\);\s*if \(next !== view\) go\(next\);\s*if \(isMobile\) closeDrawer\(\);\s*\}/,
+      // AH-6: on the dashboard, the row leaves it, also for the view on screen.
+      /function chooseSection\(section: SettingsSectionId\): void \{\s*const next = selectSection\(view, section\);\s*if \(next !== view \|\| showHome\) go\(next\);\s*if \(isMobile\) closeDrawer\(\);\s*\}/,
     );
     // Both rails: the phone drawer and the desktop column.
     expect(page.match(/settings=\{railSettings\}/g)?.length).toBe(2);
@@ -451,7 +452,7 @@ describe("a click on the section or the view on screen", () => {
   it("is checked by both rail handlers of the page", () => {
     const page = read("../page.tsx");
     expect(page).toMatch(
-      /function chooseView\(tab: CrmView\["tab"\]\): void \{[^}]*const next = selectTab\(view, tab\);\s*if \(next !== view\) go\(next\);/,
+      /function chooseView\(tab: CrmView\["tab"\]\): void \{[^}]*const next = selectTab\(view, tab\);\s*if \(next !== view \|\| showHome\) go\(next\);/,
     );
   });
 });

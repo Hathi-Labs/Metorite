@@ -114,6 +114,7 @@ The rules, each one stated in the spec:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -166,6 +167,7 @@ from gateway.routes.projects.core import (
     wire,
 )
 from gateway.routes.projects.filters import (
+    ADDRESSED_TYPE,
     AGENT_RUN_ANSWER_WAITS_SQL,
     AGENT_RUN_OPEN_STATUSES,
     AGENT_RUN_STATE_SQL,
@@ -175,6 +177,7 @@ from gateway.routes.projects.filters import (
     BOUND_ORG_SQL,
     OPEN_STRANDS_SQL,
     addressed_answer_sql,
+    addressee_sql,
     agent_questions_allowed,
     agent_run_lease_s,
     agent_run_waiting_cap_min,
@@ -185,9 +188,11 @@ from gateway.routes.projects.filters import (
     app_lead_runs_allowed,
     ask_for_is_sql,
     attach_agent_state,
+    box_checked_sql,
     connection_gone_sql,
     holder_free,
     holder_free_sql,
+    host_source_of,
     lease_expired,
     lease_held_sql,
     live_answer_sql,
@@ -235,8 +240,10 @@ TERMINAL_STATUSES: frozenset[str] = frozenset(
 #: The stable code of the 409 for a task that another run holds (EA-14a).
 TASK_HELD = "task_held"
 
+#: The mirror of the CHECK of ``pm_agent_run_activities.type`` (267, and 640
+#: for ``addressed``). Fence: ``tests/unit/test_question_send_to_me.py``.
 ACTIVITY_TYPES: tuple[str, ...] = (
-    "prompt", "thought", "action", "response", "elicitation", "error",
+    "prompt", "thought", "action", "response", "elicitation", "error", ADDRESSED_TYPE,
 )
 AGENT_TYPES: frozenset[str] = frozenset(
     {"thought", "action", "response", "elicitation", "error"},
@@ -967,14 +974,22 @@ def clean_agent_label(value: str | None) -> str | None:
 
 
 def _clean_name(value: str | None, cap: int) -> str | None:
-    """The one clean of a name that an agent sends (SW-7b, SW-104)."""
-    cleaned = _clean_body(value)
-    if cleaned is None:
-        return None
-    kept = "".join(
-        " " if ch.isspace() else ch for ch in cleaned
-        if ch.isspace() or not unicodedata.category(ch).startswith("C"))
-    return _clean_body(" ".join(kept.split())[:cap])
+    """The one clean of a name that an agent sends (SW-7b, SW-104). It lives
+    in ``agent_oauth.clean_agent_name``, so the edge cleans a box name the
+    same way (BOX-ON-2)."""
+    return agent_oauth.clean_agent_name(value, cap)
+
+
+def box_place_name(value: str | None) -> str | None:
+    """BOX-ON-3 (task 5302). The name of a box, as the Agents map shows it:
+    ``agent_oauth.box_name_shown`` with the cap :data:`AGENT_PLACE_MAX`.
+    ``None`` when the name holds a box token, its start or a long token run.
+
+    :func:`clean_agent_place` must never show a box name. It cuts with no
+    token check, and its clean puts a token back together when a zero-width
+    or bidi character split it. Fence: ``tests/unit/test_box_name_token.py``.
+    """
+    return agent_oauth.box_name_shown(value, AGENT_PLACE_MAX)
 
 
 def clean_agent_place(value: str | None) -> str | None:
@@ -1076,7 +1091,10 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
                             {"cid": str(agent.connection_id)})).fetchone()
     if row is None or row.credential != agent_oauth.BOX_CREDENTIAL:
         return place
-    return AgentPlace(host=clean_agent_place(row.client_name) or place.host,
+    # BOX-ON-3: the token check runs on the uncut name, and a name that
+    # holds a token, its start or a long token run shows no name. The host
+    # that the agent sent stays then.
+    return AgentPlace(host=box_place_name(row.client_name) or place.host,
                       model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
@@ -1310,6 +1328,23 @@ _NEEDS_AGENT_REASON_SQL = (
 #: ``stopping`` run, a run whose answer waits, or a stranded run (SW-10a).
 _NEEDS_AGENT_SQL = f"({_NEEDS_AGENT_REASON_SQL} IS NOT NULL)"
 
+#: SW-50 (``agent_coordination.md`` §3.10.4). The box of the run ``r``: the
+#: name of its connection when that connection is a box token
+#: (``credential = 'box'``), of the same organization as the run, and not
+#: revoked or expired (:func:`filters.connection_gone_sql`). Else NULL. The
+#: server reads its own record of the connection, never a word of the agent.
+#: The organization arm is defence in depth beside FORCE RLS. Display data
+#: only: no gate, holder rule or visibility helper reads it. Fence:
+#: ``tests/unit/test_agent_run_box_r8.py``.
+_RUN_BOX_SQL = (
+    f"(CASE WHEN NOT {connection_gone_sql('r')} THEN"
+    " (SELECT bx.client_name FROM agent_connection bx"
+    "   WHERE bx.id = r.connection_id"
+    "     AND bx.organization_id = r.organization_id"
+    f"     AND bx.credential = '{agent_oauth.BOX_CREDENTIAL}')"
+    " END)"
+)
+
 #: EA-14a: every read of a run also carries ``idle_s`` (the seconds since its
 #: life clock, ``filters.run_idle_s_sql``, for the lease) and the display
 #: name of its member. SW-10a:
@@ -1318,12 +1353,16 @@ _NEEDS_AGENT_SQL = f"({_NEEDS_AGENT_REASON_SQL} IS NOT NULL)"
 #: H-409 item 3 (task 748): the join to the org of the bound session
 #: (``filters.BOUND_ORG_SQL``) is defence in depth beside FORCE RLS. It is in
 #: the prefix, so each read that starts with it holds it, and the prefix
-#: keeps no WHERE of its own.
+#: keeps no WHERE of its own. Task 3887: ``box_checked``
+#: (``filters.box_checked_sql``) feeds ``host_source`` of the wire. It is
+#: display data, and no WHERE, gate or holder rule reads it.
 _RUN_SELECT = (
     f"SELECT r.*, {AGENT_RUN_STATE_SQL} AS state, "
     f" {_NEEDS_AGENT_REASON_SQL} AS needs_agent, "
     f" {run_idle_s_sql('r')} AS idle_s, "
     f" {connection_gone_sql('r')} AS connection_gone, "
+    f" {box_checked_sql('r')} AS box_checked, "
+    f" {_RUN_BOX_SQL} AS box, "
     " (SELECT u.display_name FROM app_user u"
     "   WHERE lower(u.email) = lower(r.member_email) LIMIT 1) AS member_name "
     "FROM pm_agent_runs r"
@@ -1359,8 +1398,16 @@ _OPEN_ELICITATION_TEST = (
     + _not_before_reopen_sql("a")
 )
 
+def question_cols(alias: str) -> str:
+    """Task 5284. The columns of a question row over the alias *alias*: the
+    row, and ``addressee``, the person it is for by the one text of
+    :func:`filters.addressee_sql`. :func:`addressee_of` reads that column.
+    Each read of a question that feeds :func:`addressee_of` selects these."""
+    return f"{alias}.*, {addressee_sql(alias)} AS addressee"
+
+
 _OPEN_ELICITATIONS_SQL = (
-    "SELECT DISTINCT ON (a.run_id) a.*"
+    "SELECT DISTINCT ON (a.run_id) " + question_cols("a") +
     "  FROM pm_agent_run_activities a"
     " WHERE a.run_id = ANY(CAST(:ids AS uuid[]))"
     + _OPEN_ELICITATION_TEST
@@ -1414,6 +1461,17 @@ def _waiting_out(row: Any, notes: dict[str, Any]) -> dict[str, Any] | None:
     return {**found, "note": notes.get(str(row.id))}
 
 
+def _host_source_out(row: Any) -> str | None:
+    """Task 3887. ``host_source`` of one run on the wire, by the one rule
+    :func:`filters.host_source_of`. The row is of :data:`_RUN_SELECT`, which
+    carries ``box_checked``. A kind outside :data:`AGENT_HOST_KINDS` counts
+    as no kind, as on the map read."""
+    host = getattr(row, "agent_host", None) or None
+    kind = getattr(row, "agent_host_kind", None)
+    return host_source_of(host, kind if kind in AGENT_HOST_KINDS else None,
+                          getattr(row, "box_checked", None))
+
+
 #: The shape of one open strand. The one builder lives in ``filters``.
 _stranded_out = stranded_of
 
@@ -1431,7 +1489,7 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
     # LIMIT-1b (§3.12.20): the paused word of each run, only while
     # AGENT_LIMIT_ALERTS_ORGS holds the org, so a flag-off wire is unchanged.
     limits_on = bool(ids) and limit_pause.limits_on()
-    paused = await limit_pause.paused_of(db, ids) if limits_on else {}
+    paused = await limit_pause.paused_marks(db, ids) if limits_on else {}
     if ids:
         for found in (await db.execute(text(_OPEN_ELICITATIONS_SQL), {"ids": ids})).fetchall():
             questions[str(found.run_id)] = _activity_out(found)
@@ -1502,9 +1560,18 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             "agent_label": getattr(row, "agent_label", None),
             # SW-104: the machine, its kind and the model of the session, as
             # the agent or its box token reported them. Display data only.
-            "agent_host": getattr(row, "agent_host", None),
+            "agent_host": agent_oauth.host_shown(getattr(row, "agent_host", None)),
             "agent_model": getattr(row, "agent_model", None),
             "agent_host_kind": getattr(row, "agent_host_kind", None),
+            # Task 3887 (SW-106): ``checked`` when the run's own connection
+            # is a box token of its organization, ``reported`` for an agent's
+            # machine, else None. The one rule of the map read. Display data
+            # only: no gate, holder rule or WHERE reads it.
+            "host_source": _host_source_out(row),
+            # SW-50: the box that the run runs on, from the server's own record
+            # of the connection (`_RUN_BOX_SQL`), or None. A revoked or
+            # expired box token reads None. Display data only.
+            "box": box_place_name(getattr(row, "box", None)),
             # SW-59a: the role of the session, one of AGENT_RUN_ROLES or
             # None. Display data only: it grants nothing.
             "role": getattr(row, "role", None),
@@ -1545,9 +1612,11 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             # SW-43. Only with the flag on, so a flag-off wire is unchanged.
             out[-1]["answer"] = answers.get(key)
         if limits_on:
-            # LIMIT-1b: `usage_limit`, `credits_out` or null. Display data
+            # LIMIT-1b: `usage_limit`, `credits_out`, `signed_out` or null. Display data
             # only: no gate, holder rule or visibility helper reads it.
-            out[-1]["paused_limit"] = paused.get(key)
+            # FLEET-4: `paused_resets_at` is the future reset of a
+            # subscription limit, or null.
+            out[-1]["paused_limit"], out[-1]["paused_resets_at"] = paused.get(key, (None, None))
     return out
 
 
@@ -1757,7 +1826,7 @@ async def _newest_open_question(db: Any, run_id: str) -> Any | None:
     """
     return (await db.execute(
         text(
-            "SELECT a.* FROM pm_agent_run_activities a "
+            f"SELECT {question_cols('a')} FROM pm_agent_run_activities a "
             " WHERE a.run_id = CAST(:rid AS uuid) AND a.type = 'elicitation' "
             "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p "
             "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id) "
@@ -2195,8 +2264,8 @@ async def _stamp_answer(
     if kind != "prompt" or in_reply_to is None or _agent_via(user) is not None:
         return
     question = (await db.execute(
-        text("SELECT * FROM pm_agent_run_activities"
-             " WHERE id = CAST(:qid AS uuid) AND run_id = CAST(:rid AS uuid)"),
+        text(f"SELECT {question_cols('a')} FROM pm_agent_run_activities a"
+             " WHERE a.id = CAST(:qid AS uuid) AND a.run_id = CAST(:rid AS uuid)"),
         {"qid": in_reply_to, "rid": str(run.id)},
     )).fetchone()
     right = await answer_right(db, run, question, user)
@@ -4125,6 +4194,12 @@ NO_REVIEW: dict[str, Any] = {
     "review_verdict": None, "review_round": None, "review_pr": None,
 }
 
+#: FLEET-9. The binds of a child with no switch record: a sub-agent, a job of
+#: another kind, and a switch job that reports no record.
+NO_SWITCH: dict[str, Any] = {
+    "switch_box": None, "switch_from": None, "switch_to": None, "switch_test": None,
+}
+
 #: SW-39. The one writer of a child run. No task, no app, no lease and no
 #: session key: a child shows only under its parent. SW-114: the key of
 #: :func:`child_key`. A conflict on the key writes nothing and returns no id.
@@ -4138,23 +4213,31 @@ NO_REVIEW: dict[str, Any] = {
 #: :func:`_check_open_parent` still writes no child. The caller then reads
 #: the connection again and answers the 401. A SELECT gives no column type
 #: to its binds, so each value has its own CAST.
+#:
+#: SF-10c (task 4387): ``started_by`` is ``:by``. An agent binds the stamp of
+#: the parent, as before. A person's review record binds the member, as a
+#: run that a member starts does, so the row tells a person record from an
+#: agent's. ``:cid`` and ``:via`` are those of the parent for both.
 _INSERT_CHILD_SQL = (
     "INSERT INTO pm_agent_runs "
     "(task_id, app, kind, parent_run_id, member_email, connection_id, client_via,"
     " status, started_by, started_at, ended_at, last_activity_at, last_agent_activity_at,"
     " idempotency_key, session_key, agent_label, agent_host, agent_model,"
     " agent_host_kind, job_kind, external_link,"
-    " review_verdict, review_round, review_pr) "
+    " review_verdict, review_round, review_pr,"
+    " switch_box, switch_from, switch_to, switch_test) "
     "SELECT CAST(NULL AS uuid), CAST(NULL AS text), 'child', CAST(:parent AS uuid),"
     "       CAST(:me AS text), CAST(:cid AS uuid), CAST(:via AS text),"
-    "       CAST(:status AS text), CAST(:via AS text), CAST(:started AS timestamptz),"
+    "       CAST(:status AS text), CAST(:by AS text), CAST(:started AS timestamptz),"
     "       CAST(:ended AS timestamptz), CAST(:ts AS timestamptz),"
     "       CAST(:ts AS timestamptz), CAST(:key AS text), CAST(NULL AS text),"
     "       CAST(:label AS text),"
     "       CAST(:host AS text), CAST(:model AS text), CAST(:kind AS text),"
     "       CAST(:job_kind AS text), CAST(:link AS text),"
     "       CAST(:review_verdict AS text), CAST(:review_round AS integer),"
-    "       CAST(:review_pr AS text) "
+    "       CAST(:review_pr AS text),"
+    "       CAST(:switch_box AS text), CAST(:switch_from AS text),"
+    "       CAST(:switch_to AS text), CAST(:switch_test AS text) "
     f"{OWN_CONNECTION_LIVE_SQL}"
     "ON CONFLICT DO NOTHING RETURNING id"
 )
@@ -4162,18 +4245,21 @@ _INSERT_CHILD_SQL = (
 
 def _child_binds(*, status: str, ts: Any, job_kind: str | None = None,
                  link: str | None = None,
-                 review: dict[str, Any] | None = None) -> dict[str, Any]:
+                 review: dict[str, Any] | None = None,
+                 switch: dict[str, Any] | None = None) -> dict[str, Any]:
     """SW-116. The binds of :data:`_INSERT_CHILD_SQL` that tell a sub-agent
     from a job. A sub-agent starts ``in_progress``, with no job kind and no
     link. A job starts in the status of its first report: a queued job has
     no start time yet, and a final one has its end time. SF-10: *review* is
-    the record of :func:`review_record`, or ``None``."""
+    the record of :func:`review_record`, or ``None``. FLEET-9: *switch* is
+    the record of :func:`switch_record`, or ``None``."""
     return {
         "status": status,
         "started": None if status == "created" else ts,
         "ended": ts if status in TERMINAL_STATUSES else None,
         "job_kind": job_kind, "link": link,
         **(review or NO_REVIEW),
+        **(switch or NO_SWITCH),
     }
 
 
@@ -4273,7 +4359,7 @@ def child_run_out(row: Any) -> dict[str, Any]:
         "kind": row.kind,
         "status": row.status,
         "agent_label": row.agent_label,
-        "agent_host": row.agent_host,
+        "agent_host": agent_oauth.host_shown(row.agent_host),
         "agent_model": row.agent_model,
         "agent_host_kind": row.agent_host_kind,
         "created_at": wire(row.created_at),
@@ -4312,13 +4398,28 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
     SW-114c: *session* is set when the caller named no run id
     (:func:`_child_parent`). Then the locked run must carry that session key
     and be of the caller's connection, else the one 404. So a pick that a
-    concurrent write made stale writes nothing, and never answers the 403."""
+    concurrent write made stale writes nothing, and never answers the 403.
+
+    SF-10c (task 4387): a PERSON caller reaches this only from
+    :func:`report_job`, for a review record, after its own flag. The member
+    test is the same, so a run of another member is the one 404. A person
+    has no connection and no session key, so the connection tests do not
+    apply, and a *session* is the one 404. A first report needs an open run
+    that holds its task, on a task that the person still sees."""
     refused = HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
     await db.execute(text(_LOCK_TASK_RUN_SQL), {"rid": parent_id})
     parent = (await db.execute(text(_LOAD_TASK_RUN_SQL), {"rid": parent_id})).fetchone()
     if (parent is None or getattr(parent, "kind", "run") != "run"
             or parent.member_email != _member(user) or parent.connection_id is None):
         raise refused
+    if getattr(user, "agent", None) is None:
+        if session is not None:
+            raise refused
+        if start:
+            await _check_open_parent(db, user, parent)
+        else:
+            await _person_sees_task(db, user, parent)
+        return parent
     if session is not None and (
             getattr(parent, "session_key", None) != session
             or str(parent.connection_id) != (_agent_connection(user) or "")):
@@ -4328,6 +4429,18 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
     if start:
         await _check_open_parent(db, user, parent)
     return parent
+
+
+async def _person_sees_task(db: Any, user: UserContext, parent: Any) -> None:
+    """SF-10c (verifier P2-1). A person report on a key that holds a job
+    needs the person to still see the task of *parent*, as
+    :func:`_check_open_parent` asks of a first report. Else the one 404
+    :data:`CHILD_PARENT_REFUSED`, before any read of a job row. So a hidden
+    task shows no row, no stored kind and no 409, whatever the key."""
+    try:
+        await load_visible_task(db, await resolve_visibility(db, user), str(parent.task_id))
+    except HTTPException as exc:
+        raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED) from exc
 
 
 async def _check_open_parent(db: Any, user: UserContext, parent: Any) -> None:
@@ -4367,6 +4480,18 @@ def _child_writes_on(user: UserContext) -> bool:
     from gateway.routes.projects.agent_summary import agent_map_allowed
 
     return agent_map_allowed(getattr(user, "organization_id", None))
+
+
+def _person_review_on(user: UserContext) -> bool:
+    """SF-10c (task 4387). The review record of a person is dark behind
+    ``AGENT_PERSON_REVIEW_ORGS``, a flag of its own, because
+    ``AGENT_MAP_ORGS`` is ``*`` on production.
+    ``agent_summary.agent_person_review_allowed`` is the one reader. The
+    organization is the one of the signed context, never a value of the
+    request (R5). The import is local, as in :func:`_child_writes_on`."""
+    from gateway.routes.projects.agent_summary import agent_person_review_allowed
+
+    return agent_person_review_allowed(getattr(user, "organization_id", None))
 
 
 @router.post("/agent-runs/{run_id}/children", status_code=201, dependencies=_ENABLED)
@@ -4459,7 +4584,8 @@ async def start_child_run(
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
             "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
             "own": _agent_connection(user),
-            "via": parent.client_via, "ts": ts, "key": key, "label": label,
+            "via": parent.client_via, "by": parent.client_via, "ts": ts, "key": key,
+            "label": label,
             **_place_binds(place), **_child_binds(status="in_progress", ts=ts),
         })).fetchone()
         if made is None:
@@ -4548,9 +4674,12 @@ async def list_child_runs(
 
 # ── External jobs (WS-MCP SW-116, agent_coordination.md §3.12.11) ───────────
 
-#: SW-116. The five kinds of a job. The CHECK ``pm_agent_runs_job_kind_check``
-#: of the migration holds the same list, and the edge holds a copy.
-JOB_KINDS: tuple[str, ...] = ("github_action", "ci_local", "merge_queue", "release", "review")
+#: SW-116. The kinds of a job. The CHECK ``pm_agent_runs_job_kind_check_v2``
+#: of the migration holds the same list, and the edge holds a copy. FLEET-9
+#: (task 5090) adds ``account_switch``: the record of a switch of the account
+#: of a machine (``agent_coordination.md`` §3.14 rule F7).
+JOB_KINDS: tuple[str, ...] = (
+    "github_action", "ci_local", "merge_queue", "release", "review", "account_switch")
 #: SW-116. The four states that a lane reports, in their order.
 JOB_STATES: tuple[str, ...] = ("queued", "running", "passed", "failed")
 #: SW-116. The run status that each state writes. ``passed`` and ``failed``
@@ -4570,7 +4699,15 @@ MAX_OPEN_JOBS = 20
 JOB_CAP_REFUSED = (
     "This run already has 20 open jobs. Report the end of one before you report another.")
 #: SW-116. A person never reports a job: a hook of the agent reports it.
-JOB_PERSON_REFUSED = "Only an agent reports a job, under one of its runs."
+#: SF-10c (task 4387): the one exception is a review record from a member,
+#: under an open run of that member (:func:`_person_record_only`).
+JOB_PERSON_REFUSED = (
+    "Only an agent reports a job, under one of its runs. A person sends only kind"
+    " review, with verdict, round and pr.")
+#: SF-10c. The 409 of a person report on the key of an OPEN job. A person
+#: record ends at its first report, so an open job is always the agent's, and
+#: a person never moves it.
+JOB_PERSON_OPEN_JOB = "That job_id is an open job of your agent."
 #: SW-116. The 409 of a first report whose key another run of the member holds.
 JOB_KEY_USED = "That job_id is the key of another run of yours."
 #: SW-116. The 422 of a link that is not https, or that names a user or a
@@ -4582,7 +4719,8 @@ JOB_ID_PATTERN = CHILD_AGENT_ID_PATTERN
 #: SW-116. The longest link, as the CHECK of migration 267 holds it.
 JOB_LINK_MAX = 2_048
 
-JobKind = Literal["github_action", "ci_local", "merge_queue", "release", "review"]
+JobKind = Literal[
+    "github_action", "ci_local", "merge_queue", "release", "review", "account_switch"]
 JobState = Literal["queued", "running", "passed", "failed"]
 
 # ── The review-round record (WS-SF SF-10, software_factory.md §5.3) ─────────
@@ -4613,6 +4751,43 @@ REVIEW_PR_REFUSED = "pr must be owner/repo#N, such as acme/app#12."
 REVIEW_KIND_REFUSED = (
     "That job_id is a job of another kind. Report a review under its own job_id.")
 
+# ── The switch record (FLEET-9, agent_coordination.md §3.14 rules F4, F7) ──
+
+#: FLEET-9. The job kind of a switch of the account of a machine.
+SWITCH_KIND = "account_switch"
+#: FLEET-9. The results of the test call after a switch (rule F6). The CHECK
+#: ``pm_agent_runs_switch_test_check`` holds the same words, and the edge
+#: holds a copy.
+SWITCH_TESTS: tuple[str, ...] = ("passed", "failed", "not_run")
+SwitchTest = Literal["passed", "failed", "not_run"]
+#: FLEET-9. A masked name: ``agent_oauth.BOX_ACCOUNT_MASKED_PATTERN``. The
+#: CHECKs ``pm_agent_runs_switch_from_check`` and ``_to_check`` hold the same
+#: pattern, anchored. A pin test holds the two equal.
+SWITCH_ACCOUNT_RE = re.compile(agent_oauth.BOX_ACCOUNT_MASKED_PATTERN)
+#: FLEET-9. The longest masked name that the pattern takes: one character,
+#: ``***@`` and a domain of 253. The body model caps the input with it.
+SWITCH_ACCOUNT_MAX = 258
+#: FLEET-9. The body model caps ``box`` here. :func:`switch_record` holds the
+#: real rule of the label (``agent_oauth.BOX_HOST_LABEL_MAX``) with its own
+#: 422 text.
+SWITCH_BOX_INPUT_MAX = 200
+#: FLEET-9. The 422 texts of a switch record. The edge maps each one by its
+#: text.
+SWITCH_FIELDS_REFUSED = (
+    "box, to_account and test come together, only with kind account_switch and a"
+    " state of passed or failed. from_account comes only with them.")
+SWITCH_BOX_REFUSED = (
+    "box must be the label of the machine: 1 to 60 characters, with no @ and no"
+    " control or format character.")
+SWITCH_ACCOUNT_REFUSED = (
+    "from_account and to_account must be masked names, such as a***@example.com.")
+SWITCH_STATE_REFUSED = "state passed needs test passed."
+SWITCH_NAME_REFUSED = "The name of an account switch must not hold @."
+#: A link path is free text, so a switch job takes no link (F7).
+SWITCH_LINK_REFUSED = "An account switch takes no link."
+SWITCH_KIND_REFUSED = (
+    "That job_id is a job of another kind. Report a switch under its own job_id.")
+
 
 class JobIn(BaseModel):
     """``POST /projects/agent-runs/{run_id}/jobs`` (SW-116, §3.12.11). One
@@ -4624,7 +4799,11 @@ class JobIn(BaseModel):
     the signed context, never from this body (R5).
 
     SF-10: ``verdict``, ``round`` and ``pr`` are the review record. They are
-    optional, and :func:`review_record` holds their rules."""
+    optional, and :func:`review_record` holds their rules.
+
+    FLEET-9: ``box``, ``from_account``, ``to_account`` and ``test`` are the
+    switch record. They are optional, and :func:`switch_record` holds their
+    rules."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -4636,6 +4815,10 @@ class JobIn(BaseModel):
     verdict: ReviewVerdict | None = None
     round: int | None = Field(default=None, strict=True, ge=1, le=REVIEW_ROUND_MAX)
     pr: str | None = Field(default=None, max_length=REVIEW_PR_MAX)
+    box: str | None = Field(default=None, max_length=SWITCH_BOX_INPUT_MAX)
+    from_account: str | None = Field(default=None, max_length=SWITCH_ACCOUNT_MAX)
+    to_account: str | None = Field(default=None, max_length=SWITCH_ACCOUNT_MAX)
+    test: SwitchTest | None = None
 
 
 def review_record(payload: JobIn) -> dict[str, Any] | None:
@@ -4664,6 +4847,56 @@ def review_record(payload: JobIn) -> dict[str, Any] | None:
     if not ref.isascii() or re.fullmatch(REVIEW_PR_PATTERN, key) is None:
         raise HTTPException(status_code=422, detail=REVIEW_PR_REFUSED)
     return {"review_verdict": verdict, "review_round": number, "review_pr": key}
+
+
+def _person_record_only(payload: JobIn) -> None:
+    """SF-10c (task 4387). A person sends only a review record: kind
+    ``review`` and all three of ``verdict``, ``round`` and ``pr``. Any other
+    kind, a plain job, a review with no record or a part of one, and an
+    account switch are 422 :data:`JOB_PERSON_REFUSED`. :func:`review_record`
+    then holds the rest of the rules: a final state that goes with the
+    verdict, and the shape of ``pr``."""
+    if (payload.kind != "review" or payload.verdict is None or payload.round is None
+            or payload.pr is None):
+        raise HTTPException(status_code=422, detail=JOB_PERSON_REFUSED)
+
+
+def switch_record(payload: JobIn) -> dict[str, Any] | None:
+    """FLEET-9 (``agent_coordination.md`` §3.14 rules F4 and F7). The binds of
+    the switch record of one report, or ``None`` when it sends none of the
+    four fields. A report with no record still works (R6). Nothing guesses a
+    field from a name, a link or a comment.
+
+    ``box``, ``to_account`` and ``test`` come together, only with kind
+    ``account_switch`` and a final state. ``from_account`` is optional, and
+    it comes only with them. Else 422 :data:`SWITCH_FIELDS_REFUSED`. The
+    state ``passed`` needs the test ``passed``, else 422
+    :data:`SWITCH_STATE_REFUSED`. ``box`` takes the rule of a lane: 1 to
+    ``BOX_HOST_LABEL_MAX`` characters with no ``@`` and no control or format
+    character, else 422 :data:`SWITCH_BOX_REFUSED`. Each account must be a
+    masked name, never a full address or a token, else 422
+    :data:`SWITCH_ACCOUNT_REFUSED` (rule F4). The box is stored with no outer
+    white space, and :func:`box_health.list_agent_machines` matches it to the
+    label of the machine."""
+    box, source, target, test = (
+        payload.box, payload.from_account, payload.to_account, payload.test)
+    if box is None and source is None and target is None and test is None:
+        return None
+    if (box is None or target is None or test is None or payload.kind != SWITCH_KIND
+            or payload.state not in ("passed", "failed")):
+        raise HTTPException(status_code=422, detail=SWITCH_FIELDS_REFUSED)
+    if payload.state == "passed" and test != "passed":
+        raise HTTPException(status_code=422, detail=SWITCH_STATE_REFUSED)
+    label = box.strip()
+    if (not label or len(label) > agent_oauth.BOX_HOST_LABEL_MAX
+            or agent_oauth.box_lane_refused(label)):
+        raise HTTPException(status_code=422, detail=SWITCH_BOX_REFUSED)
+    # ``fullmatch`` refuses a trailing newline, and the pattern is ASCII only.
+    for account in (source, target):
+        if account is not None and SWITCH_ACCOUNT_RE.fullmatch(account) is None:
+            raise HTTPException(status_code=422, detail=SWITCH_ACCOUNT_REFUSED)
+    return {"switch_box": label, "switch_from": source, "switch_to": target,
+            "switch_test": test}
 
 
 def job_key(parent_id: str, job_id: str) -> str:
@@ -4731,7 +4964,12 @@ _MOVE_JOB_SQL = (
     # takes only an open row. So an ended job never gains or changes one.
     " review_verdict = CAST(:review_verdict AS text),"
     " review_round = CAST(:review_round AS integer),"
-    " review_pr = CAST(:review_pr AS text)"
+    " review_pr = CAST(:review_pr AS text),"
+    # FLEET-9: the switch record, under the same rule as the review record.
+    " switch_box = CAST(:switch_box AS text),"
+    " switch_from = CAST(:switch_from AS text),"
+    " switch_to = CAST(:switch_to AS text),"
+    " switch_test = CAST(:switch_test AS text)"
     f"{OWN_CONNECTION_LIVE_SQL}"
     "  AND kind = 'child' AND job_kind IS NOT NULL"
     "   AND parent_run_id = CAST(:rid AS uuid)"
@@ -4745,6 +4983,50 @@ def _lower_statuses(status: str) -> list[str]:
     """SW-116. The open statuses of a job that rank below *status*."""
     return [s for s, rank in JOB_RANK.items()
             if rank < JOB_RANK[status] and s in OPEN_STATUSES]
+
+
+def _job_caller(user: UserContext, payload: JobIn) -> bool:
+    """SW-116 and SF-10c. The checks of a job report that read no row, in
+    their order. Gives True for a person, False for an agent.
+
+    The map flag comes first (:func:`_child_writes_on`): off, the one 404.
+    An agent then needs the write scope and a client stamp. A person needs
+    ``AGENT_PERSON_REVIEW_ORGS`` (:func:`_person_review_on`), else the one
+    404 before any read, and a body that is a review record
+    (:func:`_person_record_only`), else 422."""
+    if not _child_writes_on(user):
+        raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
+    if getattr(user, "agent", None) is not None:
+        _require_write_scope(user)
+        _agent_via(user)  # 403 for a connection with no client stamp
+        return False
+    if not _person_review_on(user):
+        raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
+    _person_record_only(payload)
+    return True
+
+
+def _person_replay(old: Any) -> dict[str, Any]:
+    """SF-10c. A person report on a key that holds a job never moves it. A
+    person record ends at its first report, so an open job is the agent's:
+    409 :data:`JOB_PERSON_OPEN_JOB`. An ended job answers as it is."""
+    if old.status in OPEN_STATUSES:
+        raise HTTPException(status_code=409, detail=JOB_PERSON_OPEN_JOB)
+    return {"run": child_run_out(old), "created": False, "moved": False}
+
+
+def _job_writer_binds(user: UserContext, parent: Any, *, person: bool) -> dict[str, Any]:
+    """SW-116 and SF-10c. The binds of :data:`_INSERT_CHILD_SQL` that name
+    the writer of a job. An agent binds its own connection and the stamp of
+    the parent as ``started_by``, as before. A person's row carries the
+    connection and the stamp of the parent, and the member as
+    ``started_by``. ``:own`` is NULL for a person, so the live arm passes, as
+    for any person write. Nothing here comes from the body (R5)."""
+    if person:
+        return {"cid": str(parent.connection_id), "own": None,
+                "via": parent.client_via, "by": _member(user)}
+    return {"cid": _agent_connection(user), "own": _agent_connection(user),
+            "via": parent.client_via, "by": parent.client_via}
 
 
 @router.post("/agent-runs/{run_id}/jobs", status_code=201, dependencies=_ENABLED)
@@ -4765,7 +5047,8 @@ async def report_job(
     lower or equal state, or any report after the end, changes nothing and
     answers the row as it is (``moved`` false). An own run of another
     connection is 403. Every other miss is the one 404 of
-    :data:`CHILD_PARENT_REFUSED`. A person gets 422.
+    :data:`CHILD_PARENT_REFUSED`. A person gets 422, except for the record
+    of SF-10c below.
 
     Task 5008: a caller whose own connection is revoked or expired gets the
     401 of branch 0 for a move and for a replay, and no row changes. So a
@@ -4779,13 +5062,31 @@ async def report_job(
     (:func:`review_record`): one job for each verdict. A move that carries a
     record onto a job of another kind is 422 :data:`REVIEW_KIND_REFUSED`. A
     report after the end changes nothing, so a job never gains or changes a
-    record once it ended."""
-    if not _child_writes_on(user):
-        raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
-    if getattr(user, "agent", None) is None:
-        raise HTTPException(status_code=422, detail=JOB_PERSON_REFUSED)
-    _require_write_scope(user)
-    _agent_via(user)  # 403 for a connection with no client stamp
+    record once it ended.
+
+    FLEET-9: a final report of an ``account_switch`` job may carry the switch
+    record (:func:`switch_record`) under the same rules. The name of a switch
+    job holds no ``@`` (422 :data:`SWITCH_NAME_REFUSED`), so no address
+    reaches the row through the name. A switch job takes no link (422
+    :data:`SWITCH_LINK_REFUSED`). A switch writes one child row and
+    nothing else: no gate, holder rule or slot reads it.
+
+    SF-10c (task 4387, ``software_factory.md`` §5.3): a signed-in member, a
+    person with no agent, records one review verdict under an open run of
+    that member. It is dark: while ``AGENT_PERSON_REVIEW_ORGS``
+    (:func:`_person_review_on`) leaves out the org, a person gets the one 404
+    before any read, lock or write. The member comes from the session, never
+    from the body. The run must be a task run of that member
+    (:func:`_parent_for_child`), and a first report needs it open, holding
+    its task and visible (:func:`_check_open_parent`). A person sends only a
+    review record (:func:`_person_record_only`), so the row is final at its
+    first report. The row carries the connection and the stamp of the parent,
+    and the member as ``started_by``. A person never moves a row: a report
+    on the key of an open job, which is always the agent's, is 409
+    :data:`JOB_PERSON_OPEN_JOB`. A report on the key of an ended job changes
+    nothing, 200. A later report of the agent on the key of a person record
+    meets an ended row, so it moves nothing either."""
+    person = _job_caller(user, payload)
     try:
         parent_id = str(uuid.UUID(str(run_id)))
     except (TypeError, ValueError) as exc:
@@ -4793,8 +5094,13 @@ async def report_job(
     label = clean_agent_label(payload.name)
     if label is None:
         raise HTTPException(status_code=422, detail="name names the job.")
+    if payload.kind == SWITCH_KIND and "@" in payload.name:
+        raise HTTPException(status_code=422, detail=SWITCH_NAME_REFUSED)
+    if payload.kind == SWITCH_KIND and payload.link:
+        raise HTTPException(status_code=422, detail=SWITCH_LINK_REFUSED)
     link = clean_job_link(payload.link)
     review = review_record(payload)
+    switch = switch_record(payload)
     key = job_key(parent_id, payload.job_id)
     status = JOB_STATUS[payload.state]
     async with _tenant_session() as db:
@@ -4808,7 +5114,13 @@ async def report_job(
             # SF-10: a move ignores ``kind``, so check the kind that is stored.
             if review is not None and old.job_kind != "review":
                 raise HTTPException(status_code=422, detail=REVIEW_KIND_REFUSED)
+            if switch is not None and old.job_kind != SWITCH_KIND:
+                raise HTTPException(status_code=422, detail=SWITCH_KIND_REFUSED)
+            if link is not None and old.job_kind == SWITCH_KIND:
+                raise HTTPException(status_code=422, detail=SWITCH_LINK_REFUSED)
             response.status_code = 200
+            if person:
+                return _person_replay(old)
             lower = _lower_statuses(status)
             moved = None
             if lower:
@@ -4818,6 +5130,7 @@ async def report_job(
                     "status": status, "ts": ts, "link": link, "lower": lower,
                     "ended": ts if status in TERMINAL_STATUSES else None,
                     "own": _agent_connection(user), **(review or NO_REVIEW),
+                    **(switch or NO_SWITCH),
                 })).fetchone()
                 if moved is None:
                     # Task 5008: the move was not forward, or the connection
@@ -4836,12 +5149,12 @@ async def report_job(
                 raise HTTPException(status_code=429, detail=JOB_CAP_REFUSED)
         ts = await _clock(db)
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
-            "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
-            "own": _agent_connection(user),
-            "via": parent.client_via, "ts": ts, "key": key, "label": label,
+            "parent": parent_id, "me": parent.member_email,
+            **_job_writer_binds(user, parent, person=person),
+            "ts": ts, "key": key, "label": label,
             **_place_binds(None),
             **_child_binds(status=status, ts=ts, job_kind=payload.kind, link=link,
-                           review=review),
+                           review=review, switch=switch),
         })).fetchone()
         if made is None:
             # Task 5005: as for a sub-agent, a dead connection is the 401.
@@ -5288,11 +5601,16 @@ async def post_agent_activity(
             response.status_code = 200
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
         out_activity = _activity_out(written.activity)
+        # Task 5270: after the write, because the audience reads the question.
+        # A replay reads the state of now, not of the write, so it gets none.
+        for_me = (await no_decider_audience(db, run, payload)
+                  if written.created else None)
     if written.commented:
         await emit("pm.task.comment_added", {"task_id": out_run["task_id"]})
     # AP-BUG-3: an answer closed the question, so its bell rows are read.
     await _bump_cleared(user, written.cleared)
-    return {"activity": out_activity, "run": out_run, "created": written.created}
+    return {"activity": out_activity, "run": out_run, "created": written.created,
+            FOR_ME_KEY: for_me}
 
 
 async def _refuse_an_outside_answer(
@@ -5330,13 +5648,14 @@ async def _refuse_an_outside_answer(
     if await answer_right(db, run, question, user) is not None:
         return
     name = getattr(run, "member_name", None) or run.member_email
-    named = (from_jsonb(question.content) or {}).get(ASK_FOR_KEY)
-    if addressee_of(question) is not None and answer_addressee_only(
+    # Task 5284: the one reader, so a person who took the question counts.
+    named = addressee_of(question)
+    if named is not None and answer_addressee_only(
             getattr(user, "organization_id", None)):
         # SW-121 rule 5: the rule table refuses with a code, and the text
         # names the addressee only.
         raise await _addressee_only_refusal(db, question)
-    if isinstance(named, str) and named:
+    if named:
         # AP-16: the refusal names the person that the question is for.
         shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar()
         raise HTTPException(status_code=403, detail=ANSWER_REFUSED_FOR.format(
@@ -5554,7 +5873,8 @@ def asked_you_sql(run_id: str, *, me: str = "me") -> str:
     reads. It binds ``:me``, or the name in *me*. ``ask_for_of`` writes the
     address in lower case, and the test folds it again."""
     return (
-        "EXISTS (SELECT 1 FROM (SELECT fq.content FROM pm_agent_run_activities fq"
+        "EXISTS (SELECT 1 FROM (SELECT fq.id, fq.run_id, fq.content"
+        "   FROM pm_agent_run_activities fq"
         f"  WHERE fq.run_id = {run_id} AND fq.type = 'elicitation'"
         "    AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities fp"
         "                     WHERE fp.run_id = fq.run_id AND fp.in_reply_to = fq.id)"
@@ -5717,6 +6037,9 @@ ADDRESSEE_RIGHTS: frozenset[str] = frozenset(ANSWERER_STAMPS)
 #: SW-121 rule 5. The code and the text of the 403 of the rule table. The
 #: text names the addressee only, and never lists the stand-ins.
 ANSWER_ADDRESSEE_ONLY = "answer_addressee_only"
+#: Task 5284. :func:`addressee_of` tells a row with no ``addressee`` column
+#: from a row whose column is NULL.
+_NO_COLUMN = object()
 ANSWER_ADDRESSEE_ONLY_TEXT = (
     "Only {named} can answer this question, or an admin that {named} chose. "
     "Add a comment on the task."
@@ -5725,10 +6048,17 @@ ANSWER_ADDRESSEE_ONLY_TEXT = (
 
 def addressee_of(question: Any) -> str | None:
     """SW-121. The address that the elicitation row *question* names in
-    ``for`` (AP-16), in lower case, or ``None``. ``ask_for_of`` wrote it."""
+    ``for`` (AP-16), in lower case, or ``None``. ``ask_for_of`` wrote it.
+
+    Task 5284. A row read with :func:`question_cols` carries ``addressee``,
+    the one text of :func:`filters.addressee_sql`: the newest ``addressed``
+    row of a person who took the question wins over ``for``. Each read of a
+    question that reaches this function selects that column."""
     if question is None:
         return None
-    named = (from_jsonb(getattr(question, "content", None)) or {}).get(ASK_FOR_KEY)
+    taken = getattr(question, "addressee", _NO_COLUMN)
+    named = (taken if taken is not _NO_COLUMN
+             else (from_jsonb(getattr(question, "content", None)) or {}).get(ASK_FOR_KEY))
     if not isinstance(named, str) or not named.strip():
         return None
     return named.strip().lower()
@@ -5843,6 +6173,168 @@ async def question_audience(db: Any, run: Any, pool: list[str | None]) -> list[s
     if row is None:
         return keep
     return keep + [a for i, a in enumerate(offered) if getattr(row, f"a{i}")]
+
+
+#: Task 5270. The key of the activity answer that names who sees a question
+#: with no ``for`` in For me. ``ask_on_task`` turns it into its audience line.
+FOR_ME_KEY = "for_me"
+
+
+async def no_decider_audience(db: Any, run: Any, payload: ActivityIn) -> list[str] | None:
+    """Task 5270. Who sees a question with no ``for`` in For me: the run's
+    member, the creator and the assignees, as :func:`question_audience` reads
+    them. The text is the one of the bell, so the line and For me cannot
+    drift.
+
+    ``None`` for each other write: an activity that is not a question, a
+    question that names a person in ``for``, and an organization off
+    ``AGENT_QUESTIONS_ORGS``, where For me is off. So a question with ``for``
+    costs no query here. The question row must exist first, because
+    :func:`question_audience` reads the open question.
+    """
+    if payload.type != "elicitation" or payload.ask_for is not None:
+        return None
+    if not agent_questions_allowed(getattr(run, "organization_id", None)):
+        return None
+    task_id = str(run.task_id)
+    return await question_audience(db, run, [
+        *await _task_assignees(db, task_id), await _task_creator(db, task_id)])
+
+
+# ── Task 5284: a person takes a question that names nobody ("Send to me") ───
+
+#: Task 5284. The codes of the refusals of a take. Each refusal writes nothing.
+TAKE_NOT_OPEN = "question_not_open"
+TAKE_HAS_DECIDER = "question_has_decider"
+TAKE_REFUSED = "take_refused"
+
+#: Task 5284. The one-line text of each refusal, for a person.
+TAKE_NOT_OPEN_TEXT = "This question is not open now. Read the list again."
+TAKE_TYPED_TEXT = "Only the member of the run decides this request."
+TAKE_HAS_DECIDER_TEXT = "This question is already for {named}."
+TAKE_REFUSED_TEXT = (
+    "You cannot take this question. Only a person of the circle of the task,"
+    " or an owner, admin or manager, can take it."
+)
+TAKE_AGENT_TEXT = "Only a person takes a question."
+
+#: Task 5284. The line of the timeline. The display name of the person who
+#: took the question goes in ``{name}``.
+TAKEN_BODY = "{name} took this question"
+
+
+def take_key(question_id: str, me: str) -> str:
+    """Task 5284. The idempotency key of the take of *question_id* by the
+    session member *me*. The server makes it, so a repeat by the same person
+    finds the first row and writes no second one. A hash of the address keeps
+    the key under the 128 characters of the CHECK of 267."""
+    digest = hashlib.sha256(me.encode("utf-8")).hexdigest()[:24]
+    return f"{ADDRESSED_TYPE}:{question_id}:{digest}"
+
+
+async def _write_take(
+    db: Any, run: Any, user: UserContext, question_id: str, key: str,
+) -> _Written:
+    """Task 5284. The checks and the row of a take, on a LOCKED run, inside
+    the caller's transaction. Each refusal comes before the insert, so it
+    writes no row, no comment and no bell.
+
+    * The run waits (``awaiting``), and *question_id* is its newest open
+      question (:func:`_newest_open_question`). Else 409 :data:`TAKE_NOT_OPEN`.
+    * A typed request is the member's alone: 409 :data:`TAKE_NOT_OPEN`.
+    * The question names nobody, by the one reader :func:`addressee_of`: no
+      ``for`` and no earlier take. Else 409 :data:`TAKE_HAS_DECIDER`.
+    * The session member passes :func:`ask_for_of`, the one circle check of
+      AP-16 (D239). Else 403 :data:`TAKE_REFUSED`.
+
+    The row is of the type ``addressed``. Its ``for`` is the session member,
+    never a request field (R5). It does not move the run: no
+    :func:`transition`, no :func:`_move_run`, and no change to
+    ``last_activity_at``. Its timeline comment sends no bell
+    (``quiet``): the person took the question, so the person needs no bell.
+    """
+    run_id = str(run.id)
+    me = _member(user)
+    question = (await _newest_open_question(db, run_id)
+                if run.status == "awaiting" else None)
+    if question is None or str(question.id) != question_id:
+        raise _refusal(409, TAKE_NOT_OPEN, TAKE_NOT_OPEN_TEXT)
+    if typed_question(question):
+        raise _refusal(409, TAKE_NOT_OPEN, TAKE_TYPED_TEXT)
+    named = addressee_of(question)
+    if named is not None:
+        shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar()
+        raise _refusal(409, TAKE_HAS_DECIDER, TAKE_HAS_DECIDER_TEXT.format(
+            named="you" if named == me else (shown or "a member")))
+    try:
+        address = await ask_for_of(db, run, me)
+    except HTTPException as exc:
+        if exc.status_code == 422:
+            raise _refusal(403, TAKE_REFUSED, TAKE_REFUSED_TEXT) from exc
+        raise
+    if address is None:
+        raise _refusal(403, TAKE_REFUSED, TAKE_REFUSED_TEXT)
+    body = TAKEN_BODY.format(name=await _member_name(db, address))
+    content: dict[str, Any] = {"body": body, ASK_FOR_KEY: address, "question": question_id}
+    made = (await db.execute(
+        text(
+            "INSERT INTO pm_agent_run_activities "
+            "(run_id, task_id, type, content, ephemeral, actor, actor_via, idempotency_key) "
+            "VALUES (CAST(:rid AS uuid), CAST(:tid AS uuid), :type, CAST(:content AS jsonb), "
+            "        false, :actor, NULL, :key) "
+            "ON CONFLICT DO NOTHING RETURNING *"
+        ),
+        {"rid": run_id, "tid": str(run.task_id), "type": ADDRESSED_TYPE,
+         "content": _jsonb(content), "actor": me, "key": key},
+    )).fetchone()
+    if made is None:  # the same key, written between the check and the insert
+        again = await _existing_activity(db, run_id, key)
+        if again is None:
+            raise HTTPException(status_code=409, detail="Send it again.")
+        return _Written(again, False, False)
+    made = await _comment(db, run, made, author=me, via=None, text_=body,
+                          question=False, quiet=True)
+    return _Written(made, True, True)
+
+
+@router.post("/agent-runs/{run_id}/questions/{question_id}/take", status_code=201,
+             dependencies=_ENABLED)
+async def take_agent_question(
+    run_id: str, question_id: str, response: Response,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Task 5284 ("Send to me", AP-16, ``waiting_on_me.md``). The session
+    member takes an open question that names nobody. 201 with the new
+    ``addressed`` row, or 200 with the first row on a repeat by the same
+    person (R5). The question then shows in that person's For me, with the
+    reason ``asked_you``, because each reader of "the person a question is
+    for" reads :func:`filters.addressee_sql`.
+
+    Dark with the Questions list: 404 while ``AGENT_QUESTIONS_ORGS`` does not
+    hold the session's org, and while ``agent_runs_enabled`` is off. The
+    request has no body: the person is the session member, never input.
+    An agent caller gets 403. :func:`_write_take` holds the other refusals.
+    """
+    run_id = _parse_uuid(run_id, "Agent run")
+    question_id = _parse_uuid(question_id, "Question")
+    if not agent_questions_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if _agent_via(user) is not None:
+        raise _refusal(403, TAKE_REFUSED, TAKE_AGENT_TEXT)
+    key = take_key(question_id, _member(user))
+    async with _tenant_session() as db:
+        await _load_visible_run(db, user, run_id)
+        run = await _lock_run(db, run_id)
+        found = await _existing_activity(db, run_id, key)
+        written = (_Written(found, False, False) if found is not None
+                   else await _write_take(db, run, user, question_id, key))
+        out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
+        out_activity = _activity_out(written.activity)
+    # No `pm.task.comment_added`, as Resume: the line says that a person took
+    # the question, and a workflow that fires on a comment must not run on it.
+    if not written.created:
+        response.status_code = 200
+    return {"activity": out_activity, "run": out_run, "created": written.created}
 
 
 # ── The lane of a released task (task 3648) ─────────────────────────────────
@@ -6477,7 +6969,8 @@ async def _refuse_a_taker(
             raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
         return
     question = (await db.execute(
-        text("SELECT * FROM pm_agent_run_activities WHERE id = CAST(:qid AS uuid)"),
+        text(f"SELECT {question_cols('a')} FROM pm_agent_run_activities a"
+             " WHERE a.id = CAST(:qid AS uuid)"),
         {"qid": str(row.question_id)},
     )).fetchone()
     if row.taker != _member(user):

@@ -235,6 +235,9 @@ def box(tmp_path):
     ("AROH_VPC", "default", "aroh-vpc only"),
     ("AROH_SQL_RANGE", "10.0.0.0/16", "10.41.0.0/16"),
     ("AROH_SQL_SHARDS", "12", "1 to 8"),
+    ("AROH_SQL_R8_FILES", "../../etc/passwd", "tests/unit/<name>.py"),
+    ("AROH_SQL_R8_FILES", "tests/unit/test_no_such_file_5228.py", "does not exist"),
+    ("AROH_SQL_R8_FILES", "tests/unit/test_*.py", "glob character"),
     ("AROH_PROJECT", "other-project-1", "metorite-513907 only"),
 ])
 def test_a_value_outside_the_fences_stops_before_any_google_call(box, var, value, needle):
@@ -557,6 +560,69 @@ def test_a_run_of_mostly_skips_is_not_a_pass(box):
     r = box.run("summary")
     assert r.returncode != 0
     assert "did not reach the database" in r.stderr
+
+
+def _scale_skips(path: Path, passed: int, scale: int, other: int = 0) -> None:
+    """A junit file with *scale* skips by the tier rule (task 5372)."""
+    reason = "r8_scale: the R8 database has 1 vCPU (tier db-custom-1-3840), under 2."
+    cases = [f'<testcase classname="t" name="ok{i}" file="tests/unit/test_a.py"/>'
+             for i in range(passed)]
+    cases += [f'<testcase classname="t" name="sc{i}"><skipped message="{reason}"/></testcase>'
+              for i in range(scale)]
+    cases += [f'<testcase classname="t" name="sk{i}"><skipped message="R8"/></testcase>'
+              for i in range(other)]
+    path.write_text('<testsuites><testsuite name="pytest">' + "".join(cases)
+                    + "</testsuite></testsuites>", encoding="utf-8")
+
+
+def test_skips_by_the_tier_rule_are_counted_apart_and_do_not_fail_the_run(box):
+    """3 run and 3 skip by the tier rule: a pass, and the line names the rule.
+    Mutation: count them toward "half the run skipped" -> red."""
+    out = box.lanes / "aroh-sql-test" / "r8"
+    out.mkdir(parents=True)
+    _scale_skips(out / "shard-1.xml", passed=3, scale=3)
+    r = box.run("summary")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "skip 3: r8_scale cases, by the tier rule (task 5372)" in r.stdout
+    assert "skip 3: r8_scale: the R8" not in r.stdout
+
+
+def test_other_skips_still_fail_a_run_beside_tier_rule_skips(box):
+    """The half-run check still reads every other skip."""
+    out = box.lanes / "aroh-sql-test" / "r8"
+    out.mkdir(parents=True)
+    _scale_skips(out / "shard-1.xml", passed=2, scale=5, other=2)
+    r = box.run("summary")
+    assert r.returncode != 0
+    assert "did not reach the database" in r.stderr
+
+
+def test_a_run_where_every_case_skips_by_the_tier_rule_is_not_a_pass(box):
+    out = box.lanes / "aroh-sql-test" / "r8"
+    out.mkdir(parents=True)
+    _scale_skips(out / "shard-1.xml", passed=0, scale=3)
+    r = box.run("summary")
+    assert r.returncode != 0
+    assert "nothing ran" in r.stderr
+
+
+@pytest.mark.parametrize(("tier", "vcpu"), [
+    ("db-custom-1-3840", "1"), ("db-custom-4-15360", "4"),
+    ("db-f1-micro", "0"), ("db-g1-small", "0"), ("db-perf-optimized-N-2", ""),
+])
+def test_tier_vcpu_reads_the_vcpu_of_the_tier(tier, vcpu):
+    head = SCRIPT.read_text(encoding="utf-8").split("\n_args=()", 1)[0]
+    r = subprocess.run(["bash", "-c", head + '\ntier_vcpu "$1"', "tier_vcpu", tier],
+                       capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == vcpu
+
+
+def test_the_r8_shards_get_the_tier_for_the_scale_rule():
+    """tests/conftest.py reads R8_DB_VCPU (task 5372). Mutation: drop the
+    export -> the small tier runs the scale cases again -> red."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert 'export R8_DB_TIER="$TIER" R8_DB_VCPU="$(tier_vcpu "$TIER")"' in text
 
 
 def test_a_clean_run_passes(box):

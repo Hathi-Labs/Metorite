@@ -22,8 +22,13 @@
  * midnight of the first day and `lt` the local midnight of tomorrow, both in UTC with a final `Z`.
  *
  * **The tile link.** A stat or a chart tile may open the page that draws a list of its object on arrival
- * (`drawnViews`). A list in a later tab or in a side panel does not count. The period and the filter of the
- * tile do not carry over, and the dashboard says so.
+ * (`drawnViews`). A list in a later tab or in a side panel does not count.
+ *
+ * **The tile filter on the list (STU-LY-7c).** The list keeps the filter of the tile and the period. The URL
+ * holds only the tile, its dashboard page and the period id (`tile`, `tpage`, `tperiod` of `PageState`). The list
+ * page builds the conditions again from the manifest (`tileListFilter`), so a URL never carries a raw condition.
+ * The list view's own conditions come first in the read (`mapView`), and the read holds at most `MAX_FILTERS`.
+ * So the link shows only when each own condition is already in the tile filter, and the join fits.
  */
 import type { PageModel } from "./pageModel";
 import type { PageState } from "./pageState";
@@ -255,4 +260,60 @@ export function tileTarget(
     if (p.viewIds.some((id) => lists.has(id) && objectOf(id) === object)) return p.id;
   }
   return null;
+}
+
+/** One condition as a key: the field, the op and the value, in that order. Two equal conditions give one key. */
+function conditionKey(c: unknown): string {
+  if (!c || typeof c !== "object" || Array.isArray(c)) return JSON.stringify(c);
+  const x = c as { field?: unknown; op?: unknown; value?: unknown };
+  return JSON.stringify([x.field, x.op, x.value]);
+}
+
+/**
+ * The conditions that a list opened from a tile adds to its read (STU-LY-7c), or `null` when the tile gets no link.
+ * `tile` is the filter of the tile source, with the `me` token resolved: `null` when it cannot resolve. `period` is
+ * the range of the dashboard period, or `null`. `own` is the filter of the list view (`ownListArgs`).
+ *
+ * The read is `own` and then these conditions, so it holds the tile filter, the period and nothing more:
+ * - an own condition that is not in the tile filter would cut the list below the tile, so it gives `null`;
+ * - a tile condition that is already in `own` is not sent twice;
+ * - a join of more than `MAX_FILTERS` would be cut with no word (`mapView`), so it gives `null`.
+ *
+ * `bucket` holds the conditions of one group of a chart tile (STU-LY-7c-2, `bucketFilter.ts`). They come last.
+ */
+export function tileListFilter(
+  tile: readonly unknown[] | null, period: readonly PeriodFilter[] | null, own: readonly unknown[],
+  bucket: readonly unknown[] = [],
+): unknown[] | null {
+  if (tile === null) return null;
+  const inTile = new Set(tile.map(conditionKey));
+  if (own.some((c) => !inTile.has(conditionKey(c)))) return null;
+  const seen = new Set(own.map(conditionKey));
+  const add: unknown[] = [];
+  for (const c of [...tile, ...(period ?? []), ...bucket]) {
+    const k = conditionKey(c);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    add.push(c);
+  }
+  return own.length + add.length > MAX_FILTERS ? null : add;
+}
+
+/**
+ * The state of a list that a tile opens: the tile, its dashboard page and the period, if one cuts the tile.
+ * `bucket` is the group of a chart tile that the member chose (STU-LY-7c-2), or `null` for the whole tile.
+ */
+export function withTileLink(state: PageState, tile: string, from: string, period: string | null, bucket: string | null = null): PageState {
+  const next: PageState = { ...state, tile, tpage: from };
+  if (period === "7d" || period === "30d" || period === "90d") next.tperiod = period;
+  else delete next.tperiod;
+  if (bucket) next.bucket = bucket;
+  else delete next.bucket;
+  return next;
+}
+
+/** The state with no tile: the list shows every record that its own view and the bar let through. */
+export function clearedTile(state: PageState): PageState {
+  const { tile: _t, tpage: _p, tperiod: _r, bucket: _b, ...rest } = state; // eslint-disable-line @typescript-eslint/no-unused-vars
+  return rest;
 }

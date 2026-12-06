@@ -256,6 +256,21 @@ def _limits_migration_path() -> Path:
     return found[0]
 
 
+#: FLEET-3 (task 5083). The migration that raises the bound of ``limits`` to
+#: 3 items, for the kind ``signed_out``. Found by CONTENT (R1).
+_LIMITS_THREE_MARK = "DROP CONSTRAINT IF EXISTS agent_box_health_limits"
+
+
+def _limits_three_migration_path() -> Path:
+    """The FLEET-3 migration, found by CONTENT (R1)."""
+    found = [
+        p for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+        if _LIMITS_THREE_MARK in p.read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
+
 def test_the_capacity_migration_adds_the_ten_columns() -> None:
     """MCAP-1: each field of ``agent_oauth.BOX_CAPACITY_KEYS`` is one nullable
     column, with no default and no backfill."""
@@ -387,6 +402,9 @@ def test_one_channel_writes_the_machine_record() -> None:
         # nothing. The write stays in box_health.py.
         "apps/services/gateway/gateway/routes/projects/limit_pause.py",
         _limits_migration_path().relative_to(_REPO).as_posix(),
+        # FLEET-3 (task 5083): the CHECK of the limits takes 3 items. It
+        # changes the CHECK only, and it reads and writes no row.
+        _limits_three_migration_path().relative_to(_REPO).as_posix(),
         # AROH-1e (task 4420): the NULLIF move of every tenant policy names the
         # table once in its ALTER POLICY list. It reads and writes no row.
         # Found by name, so a renumber at merge does not break this line.
@@ -1062,7 +1080,7 @@ class TestTheTenant:
                 " WHERE oid = to_regclass('agent_box_health')")).one()
             policies = c.execute(text(
                 "SELECT qual IS NOT NULL AS using_, with_check IS NOT NULL AS check_"
-                " FROM pg_policies WHERE tablename = 'agent_box_health'")).all()
+                " FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'agent_box_health'")).all()
         assert (row.relrowsecurity, row.relforcerowsecurity) == (True, True)
         assert policies and all(p.using_ and p.check_ for p in policies)
 
@@ -1392,6 +1410,35 @@ class TestTheCapacityFields:
         b = _boxes(await _person_get(live, MEMBER_B))
         assert b[live.c["box_b"]]["host_label"] == "b-only-label"
 
+    async def test_the_read_carries_room_for_and_its_limit(self, live, monkeypatch):
+        """MCAP-4. The real writer, the real columns and the real read. The
+        read holds ``room_for`` and ``room_limit`` from ``machine_room``, on
+        the route and through the edge. A row with no capacity reads null and
+        ``not_reported``. An offline row reads 0 and ``offline``. Mutation:
+        drop the two keys from ``_machine`` -> red."""
+        body = {**GOOD_BODY, "quota_state": "ok", "account_state": "ok",
+                **CAPACITY, "mem_free_min_15m_mb": 12000}
+        _ok(await _call(live, "box_a", **body))
+        # RAM: floor((12000 - 3276.8) / 2048) = 4. CPU: floor(12.8 - 1.25) = 11.
+        row = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert (row["room_for"], row["room_limit"]) == (4, "ram")
+        out = _ok(await _call(live, "oauth_a", "list_agent_machines"))
+        (box,) = out["machines"]
+        assert (box["room_for"], box["room_limit"]) == (4, "ram")
+        # The quota binds when it is near its limit.
+        _ok(await _call(live, "box_a", **{**body, "quota_state": "near_limit"}))
+        row = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert (row["room_for"], row["room_limit"]) == (0, "quota")
+        # A seeded row with no capacity, then the same row offline.
+        _seed_row(live, "box_a2", MEMBER_A2)
+        row = _boxes(await _person_get(live, MEMBER_A2))[live.c["box_a2"]]
+        assert (row["room_for"], row["room_limit"]) == (None, "not_reported")
+        monkeypatch.setattr(box_health, "_fixed_now",
+                            datetime.now(UTC) + timedelta(minutes=10))
+        row = _boxes(await _person_get(live, MEMBER_A2))[live.c["box_a2"]]
+        assert row["offline"] is True
+        assert (row["room_for"], row["room_limit"]) == (0, "offline")
+
     @pytest.mark.parametrize("column,value", [
         ("mem_total_mb", "-1"), ("mem_free_min_15m_mb", "10000001"), ("cpu_count", "0"),
         ("cpu_count", "1025"), ("cpu_pct", "100.5"), ("cpu_pct_peak_15m", "-1"),
@@ -1510,6 +1557,10 @@ class TestTheCapacityFields:
         with live.admin.begin() as c:
             _exec_file(c, str(_limits_migration_path()))
         assert shape() == before
+        # FLEET-3: a second run of the bound file gives the same valid CHECK.
+        with live.admin.begin() as c:
+            _exec_file(c, str(_limits_three_migration_path()))
+        assert shape() == before
 
 
 def test_the_edge_keeps_each_value_in_its_shape() -> None:
@@ -1566,6 +1617,28 @@ def test_the_edge_keeps_the_capacity_in_its_shape() -> None:
     assert box["reporter_version"] == {"untrusted_text": "1.0.0"}
 
 
+@pytest.mark.parametrize("room_for,room_limit,want", [
+    (3, "ram", (3, "ram")), (0, "offline", (0, "offline")),
+    (None, "not_reported", (None, "not_reported")),
+    (-1, "cpu", (None, "cpu")), (True, "disk", (None, "disk")), ("2", "quota", (None, "quota")),
+    (2.5, "RAM", (None, None)), (1, "gpu", (1, None)), (1, None, (1, None)),
+])
+def test_the_edge_keeps_the_room_in_its_shape(room_for: Any, room_limit: Any,
+                                              want: tuple[Any, Any]) -> None:
+    """MCAP-4. The edge pins ``room_for`` (a count or null) and ``room_limit``
+    (a word of ``capacity_advice.ROOM_LIMITS`` or null). A value out of its
+    shape reads null. Mutation: drop either key from ``machine()`` -> red."""
+    from acb_common.capacity_advice import ROOM_LIMITS
+
+    props = tools.LIST_AGENT_MACHINES.output_schema["properties"]["machines"]["items"][
+        "properties"]
+    assert {"room_for", "room_limit"} <= set(props)
+    (box,) = tools.agent_machines({"machines": [
+        {"room_for": room_for, "room_limit": room_limit}]})["machines"]
+    assert (box["room_for"], box["room_limit"]) == want
+    assert set(tools._ROOM_LIMIT_WORDS) == set(ROOM_LIMITS)
+
+
 def test_the_body_and_the_read_share_the_capacity_keys() -> None:
     """MCAP-1. The model, the edge input, the edge read and the gateway read
     each name the ten capacity keys."""
@@ -1582,8 +1655,9 @@ def test_the_body_and_the_read_share_the_capacity_keys() -> None:
     read = box_health._machine(row)
     assert keys <= set(read) and "account_note" not in read
     assert {k: read[k] for k in keys} == CAPACITY
-    # No room_for and no room_limit yet: MCAP-4 adds them.
-    assert "room_for" not in read and "room_limit" not in read
+    # MCAP-4: RAM floor((3900 - 3276.8) / 2048) = 0 binds before the CPU
+    # (cpu_pct with no load_1m: floor(12.8 - 1.968) = 10).
+    assert (read["room_for"], read["room_limit"]) == (0, "ram")
 
 
 def test_the_read_tool_is_a_read_that_a_runner_never_covers() -> None:

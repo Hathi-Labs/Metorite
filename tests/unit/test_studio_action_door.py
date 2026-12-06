@@ -245,7 +245,7 @@ def world(monkeypatch):
     w = SimpleNamespace(org=None, packages={}, objects=[], records=[], statements=[],
                         log=[], session_args=[], audits=[], catalog=list(CATALOG),
                         catalog_fails=False, queries=[], query_raises=None,
-                        store_says_none=False, viewers=[], aggregates=[])
+                        store_says_none=False, viewers=[], vias=[], aggregates=[])
 
     @asynccontextmanager
     async def _session(*args: Any):
@@ -1286,10 +1286,10 @@ class TestTheTables:
         """The class table and the A2 ``uses`` grammar list the same verbs, in
         the same order. A verb in one and not the other fails here. The
         aggregate (D4b) is the sixth, after the five record verbs, the tree
-        (D18-2a) the seventh, the history (C4a-2) the eighth and the render
-        (D13c) the ninth. The name of the test stays."""
+        (D18-2a) the seventh, the history (C4a-2) the eighth, the render
+        (D13c) the ninth and the runs (D22c-1) the tenth. The name of the test stays."""
         assert tuple(OBJECT_OP_CLASSES) == OBJECT_OPS
-        assert (*RECORD_OPS, "aggregate", "tree", "history", "render") == OBJECT_OPS
+        assert (*RECORD_OPS, "aggregate", "tree", "history", "render", "runs") == OBJECT_OPS
         assert len(RECORD_OPS) == 5
         for verb in OBJECT_OPS:
             ref = parse_uses(f"object:visit.{verb}")
@@ -1302,7 +1302,8 @@ class TestTheTables:
         assert set(OBJECT_OP_CLASSES.values()) <= set(CLASSES) - {"X"}
         assert OBJECT_OP_CLASSES == {"list": "A", "get": "A", "create": "B",
                                      "update": "B", "delete": "C", "aggregate": "A",
-                                     "tree": "A", "history": "A", "render": "B"}
+                                     "tree": "A", "history": "A", "render": "B",
+                                     "runs": "A"}
 
     def test_parse_uses_names_the_source_of_each_form(self):
         assert parse_uses(f"workflow:{WORKFLOW}").source == "workflow"
@@ -1317,7 +1318,7 @@ class TestTheTables:
         assert invoke.DOOR_OP == ("manifest", None)
         assert set(invoke.OPEN_EXECUTORS) == {("object", "get"), ("object", "list"),
                                               ("object", "aggregate"), ("object", "tree"),
-                                              ("object", "history"),
+                                              ("object", "history"), ("object", "runs"),
                                               invoke.DOOR_OP}
         # Each open object read has one executor, and no other verb has one.
         assert set(invoke._READS) == {str(op) for src, op in invoke.OPEN_EXECUTORS
@@ -1372,6 +1373,7 @@ class TestTheTables:
                     "bad_list": invoke.BAD_LIST_INPUT, "body_too_large": invoke.BODY_OVER_CAP,
                     "bad_aggregate": invoke.BAD_AGGREGATE_INPUT,
                     "bad_history": invoke.BAD_HISTORY_INPUT,
+                    "bad_runs": invoke.BAD_RUNS_INPUT,
                     "request_refused": invoke.ASK_AGAIN,
                     "approval_ask": invoke.APPROVAL_ASK,
                     "read_busy": invoke.READ_BUSY_MESSAGE,
@@ -1426,8 +1428,9 @@ def dw(world, monkeypatch):
     world.writes, world.audits_in, world.write_raises = [], [], None
     world.audit_in_raises, world.write_gate = None, None
 
-    async def _apply(db, actor, *, package_id, writes, viewer):
+    async def _apply(db, actor, *, package_id, writes, viewer, via=None):
         world.viewers.append(viewer)
+        world.vias.append(via)
         world.log.append("write")
         world.writes.append((db, actor, package_id, list(writes)))
         if world.write_gate is not None:
@@ -2059,6 +2062,8 @@ class TestTheDelegatedWrites:
         assert (step.record_id, step.data) == (BODIES[action].get("id"),
                                                BODIES[action].get("data"))
         assert akw["detail"]["outcome"] == "ran" and akw["detail"]["request_id"] == RID
+        # C4a-1: the history of a delegated write names an agent and its request.
+        assert rw.vias == [("agent", RID)]
 
     def test_a_refused_spend_writes_nothing_and_answers_its_reason(self, rw):
         pid, _, _ = _setup(rw)
@@ -2711,6 +2716,18 @@ NEEDS_TALLY: dict[str, Any] = {
 NEEDS_TALLY_ORG: dict[str, Any] = {**MANIFEST, "connections": ["mcp:tally"]}
 
 
+def _org_row(scopes: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """WS-STU I9b-2: one connected org row of ``mcp:tally`` with an id and a
+    consent id. :data:`_TALLY_PIN` approves it."""
+    from gateway.connections.store import OrgAccount
+
+    return {"mcp:tally": (OrgAccount(id="row-t", consent_id="consent-t", scopes=scopes),)}
+
+
+_ORG_ROW = _org_row()
+_TALLY_PIN = {"mcp:tally": invoke._resolve.AccountPin("row-t", "consent-t")}
+
+
 @pytest.fixture
 def cw(world, monkeypatch):
     """The world of the door, with the gate on for every org and the one read
@@ -2718,13 +2735,22 @@ def cw(world, monkeypatch):
     ``met_reads`` holds the viewer of each read."""
     world.met = invoke._resolve.Met()
     world.met_reads = []
+    #: WS-STU I9b-2: the approved org accounts of the installed version.
+    world.pins = {}
+    world.pin_reads = []
 
     async def _met(db: Any, *, viewer: str) -> invoke._resolve.Met:
         assert db.org == ORG, "the read runs in the session of the check"
         world.met_reads.append(viewer)
         return world.met
 
+    async def _pins(db: Any, *, app_id: str, version: int | None) -> dict[str, Any]:
+        assert db.org == ORG, "the read runs in the session of the check"
+        world.pin_reads.append((app_id, version))
+        return dict(world.pins)
+
     monkeypatch.setattr(invoke._resolve, "met_connections", _met)
+    monkeypatch.setattr(invoke._resolve, "account_pins", _pins)
     monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "*")
     return world
 
@@ -2861,7 +2887,8 @@ class TestTheConnections:
         """I9a: the installed version meets an `org` need only when the install
         is an org install and the version is `approved`."""
         pid = _package(cw, owner=BEN, manifest=MANIFEST)
-        cw.met = invoke._resolve.Met(org=frozenset({"mcp:tally"}))
+        cw.met = invoke._resolve.Met(org=_ORG_ROW)
+        cw.pins = _TALLY_PIN
         state: dict[str, Any] = {}
 
         async def _installed(db: Any, *, viewer: str, app_id: str) -> Any:
@@ -2880,6 +2907,16 @@ class TestTheConnections:
         state = {"scope_kind": "org", "review_status": "approved"}
         r = _call(_client(cw), pid, "find", {})
         assert r.status_code != 409, r.text
+        # I9b-2: the pins of the installed version, read once for the approved install.
+        assert cw.pin_reads[-1] == (pid, 2)
+        # I9b-2: an approved install with no approval of the account, or a pin of
+        # another row or another consent, says org_approval.
+        for pins in ({}, {"mcp:tally": invoke._resolve.AccountPin("row-other", "consent-t")},
+                     {"mcp:tally": invoke._resolve.AccountPin("row-t", "consent-old")}):
+            cw.pins = pins
+            r = _call(_client(cw), pid, "find", {})
+            assert (r.status_code, _code(r)) == (409, invoke.NEEDS_CONNECTION), pins
+            assert r.json()["detail"]["reason"] == "org_approval", pins
 
     def test_the_owners_draft_never_meets_an_org_need(self, cw):
         """I9a, the known limit until I9b: the draft of the owner is no install."""
@@ -2918,10 +2955,11 @@ class TestTheConnections:
              "org_approval", "An admin must approve this app before it can use the org account."),
             (org_scoped, "pending", invoke._resolve.Met(),
              "org_approval", "An admin must approve this app before it can use the org account."),
-            # An approved install whose org row lacks scopes: the viewer asks an admin.
-            (org_scoped, "approved", invoke._resolve.Met(org={"mcp:tally": (frozenset({"x"}),)}),
+            # An approved install whose approved org row lacks scopes: the viewer asks an admin.
+            (org_scoped, "approved", invoke._resolve.Met(org=_org_row(frozenset({"x"}))),
              "reconnect", "Ask an admin to reconnect tally with the scopes this app needs."),
         ]
+        cw.pins = _TALLY_PIN
         for manifest, review, met, reason, text in cases:
             state.update(manifest=manifest, review=review)
             cw.met = met

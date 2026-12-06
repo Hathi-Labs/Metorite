@@ -589,6 +589,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.email_send_later_loop_skipped", error=str(exc))
 
+    # Start the thank-you mail job of the web forms (routes/crm/form_mail_job.py;
+    # spec crm_conversational.md "S13c build notes" N1). It starts with no
+    # condition. Each tick checks CRM_FORMS_MAIL_ORGS first, so with the flag
+    # empty it reads nothing and sends nothing. Fence: test_crm_thank_you_send.py.
+    try:
+        from gateway.routes.crm.form_mail_job import start_form_mail_loop
+        _log.info("gateway.crm_form_mail_loop", started=await start_form_mail_loop())
+    except Exception as exc:
+        _log.warning("gateway.crm_form_mail_loop_skipped", error=str(exc))
+
     # Start the reminder loop (gateway/reminders/loop.py; spec
     # calendar_events_reminders.md §5.4, WS-66 RM-2). Every 60 s it fires the
     # reminders that are due, checks back, and reschedules. Dark by default:
@@ -697,6 +707,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway import provider_alerts as _provider_alerts  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
+    try:
+        # The mail health kind and its seed hook register at import (DIG-2,
+        # gateway/mail_health.py, D254). Dark: the seed needs MAIL_HEALTH_ORGS
+        # or CRM_HEALTH_ORGS (DIG-6a).
+        # Its own try, for the reason above.
+        from gateway import mail_health as _mail_health  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.mail_health_jobs_skipped", error=type(exc).__name__)
     try:
         # The write-back kind of GitHub issues registers at import (WS-SF
         # SF-8a, gateway/github_writeback.py). Dark: no hook enqueues it yet
@@ -921,6 +939,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.routes.email.automation.send_later import stop_send_later_loop
         await stop_send_later_loop()
+    except Exception:
+        pass
+
+    # Stop the thank-you mail job and wait for a tick in progress.
+    try:
+        from gateway.routes.crm.form_mail_job import stop_form_mail_loop
+        await stop_form_mail_loop()
     except Exception:
         pass
 
@@ -1265,6 +1290,11 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # reads no cookie and sets none. routes/public_door.py.
     "/f/{token}",
     "/f/{token}/submit",
+    # CRM-FORMS S6 (task 4939) — GET and HEAD /f/embed.js, the static embed
+    # script of a web form (workbench/control_plane/public/embed/form.js). It
+    # reads no database, no flag and no cookie, and it binds no tenant. It is
+    # declared before /f/{token}. routes/public_door.py.
+    "/f/embed.js",
 })
 
 def docs_enabled(env: str) -> bool:
@@ -2220,7 +2250,7 @@ except Exception:  # pragma: no cover
 
 try:
     # STU-O1 (task 1506) — GET /f/{token} and POST /f/{token}/submit, in
-    # PUBLIC_ROUTES above. The door token authenticates each request, and
+    # PUBLIC_ROUTES above, and GET /f/embed.js (CRM-FORMS S6). The door token authenticates each request, and
     # PUBLIC_DOOR_ORGS keeps the door dark: an org off the list gets 404.
     from gateway.routes.public_door import router as _public_door_router
 
@@ -2804,8 +2834,11 @@ except Exception:  # pragma: no cover
 # Dark: 404 while `PLAYBOOK_ORGS` does not hold the caller's org. A plain
 # import, so a real import error stops the start and does not hide.
 from gateway.routes.agent_kit import router as _agent_kit_router  # noqa: E402
+from gateway.routes.agent_kit import studio_router as _studio_kit_router  # noqa: E402
 
 app.include_router(_agent_kit_router)
+# ONE-6: the outside kit of a Studio app, behind the gate of Studio.
+app.include_router(_studio_kit_router)
 
 # SBX-3a (agent_sandbox.md §12.5 decision 4): the one write route of the
 # sandbox door, `POST /sandbox/v1/batch`. Only a sandbox call reaches it, and

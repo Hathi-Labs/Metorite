@@ -38,6 +38,8 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | R9 | ``org_read`` drops the class check | ``test_org_read_cannot_write`` |
 | R10 | ``org_read`` skips its share of the daily budget | ``test_org_read_cannot_spend_past_its_share`` |
 | R11 | ``chat_connections`` or ``_resolve`` reads the row in a session of another org (API-4) | ``test_a_chat_tool_of_org_a_never_reaches_a_connection_of_org_b`` |
+| R12 | FLOW-1: ``_with_attention`` skips the ``api:`` rows | ``test_flow1_each_org_reads_the_state_of_its_own_row`` |
+| R13 | FLOW-1: the Books status route never reads ``_finishing`` | ``test_flow1_a_pending_pick_is_finishing_for_its_admin_in_its_org_only`` |
 """
 
 from __future__ import annotations
@@ -236,8 +238,12 @@ async def test_read_runs_class_a_only_and_write_refuses_every_call(ns, monkeypat
     r = await _call(ns, admin, "POST", WRITE, body=f.read("list_invoices"))
     assert (r.status_code, r.json()["detail"]["code"]) == (403, "wrong_class")
     found = await _call(ns, admin, "GET", FIND)
-    assert [o["op"] for o in found.json()["operations"]] == [
-        "get_invoice", "list_contacts", "list_invoices"]
+    # The class A reads of the catalog, and never the class B writer. Derived
+    # from the template, so a new read in the catalog does not turn this red
+    # (task 5234, after PR 3791 added three reads).
+    class_a = sorted(o.name for o in ZOHO_BOOKS.operations if o.cls == "A")
+    assert {"get_invoice", "list_contacts", "list_invoices"} <= set(class_a)
+    assert [o["op"] for o in found.json()["operations"]] == class_a
     described = await _call(ns, admin, "GET", "/connections/api/zoho_books/ops/create_invoice")
     assert described.status_code == 404
     assert ns.wire.sent == []
@@ -249,8 +255,10 @@ async def test_a_changed_template_asks_the_admin_again(ns) -> None:
     from gateway.connections.api.template import Operation
     from gateway.connections.api.zoho_books import ZOHO_BOOKS
 
+    # API-10c (D-API-10): only a change of a write asks again for Zoho Books.
     older = f.with_op(ZOHO_BOOKS, Operation(
-        name="list_bills", method="GET", path="/books/v3/bills", cls="A", title="List the bills."))
+        name="create_invoice", method="POST", path="/books/v3/invoices", cls="B",
+        title="Make an invoice.", always_confirm=True))
     await _seed(ns, ns.org_a, f.credential(template=older))
     r = await _call(ns, f.user(org=ns.org_a), "POST", READ, body=f.read())
     assert (r.status_code, r.json()["detail"]["code"]) == (409, "operations_changed")
@@ -283,29 +291,60 @@ def _no_sentinel(*texts: str) -> None:
             assert quote(s, safe="") not in blob
 
 
-async def test_an_echoed_credential_never_reaches_the_answer_or_the_log(
-        ns, caplog: pytest.LogCaptureFixture) -> None:
-    await _seed(ns, ns.org_a, f.credential())
-    echo = json.dumps({"code": 0, "invoices": [{
-        "total": 1, "note": f"token {f.S_ACCESS}",
-        "url": f"https://x.test/?authtoken={quote(f.S_ACCESS, safe='')}",
-        "header": f"Zoho-oauthtoken {f.S_ACCESS}", "hid​den": f"{f.S_REFRESH}",
-        f.S_ACCESS: "a key"}]}).encode()
+def _echo_row() -> dict[str, Any]:
+    """A row that echoes the credential in each form, in kept fields of the
+    invoice projection and in fields that it drops."""
+    return {
+        "total": 1, "customer_name": f"token {f.S_ACCESS}",
+        "salesperson_name": f"https://x.test/?authtoken={quote(f.S_ACCESS, safe='')}",
+        "invoice_number": f"Zoho-oauthtoken {f.S_ACCESS}", "branch_name": f.S_REFRESH,
+        "note": f"token {f.S_ACCESS}", "hid\u200bden": f"{f.S_REFRESH}", f.S_ACCESS: "a key"}
+
+
+async def _echo_call(ns: Any, caplog: pytest.LogCaptureFixture, body: bytes,
+                     read: dict[str, Any], op: str) -> Any:
     from gateway import outbound_guard
 
-    ns.wire.answer = outbound_guard.Answer(status_code=200, body=echo)
+    ns.wire.answer = outbound_guard.Answer(status_code=200, body=body)
     caplog.set_level(logging.DEBUG)
     with structlog.testing.capture_logs() as events:
-        r = await _call(ns, f.user(org=ns.org_a), "POST", READ, body=f.read())
+        r = await _call(ns, f.user(org=ns.org_a), "POST", READ, body=read)
     assert r.status_code == 200, r.text
     _no_sentinel(r.text, json.dumps(events, default=str),
                  "\n".join(rec.getMessage() for rec in caplog.records))
     (line,) = [e for e in events if e.get("event") == "api.call"]
     assert set(line) >= {"connection", "op", "status", "ms", "bytes"}
-    assert line["op"] == "list_invoices" and line["status"] == 200
+    assert line["op"] == op and line["status"] == 200
     assert "args" not in line and "url" not in line and "headers" not in line
-    item = r.json()["data"]["invoices"][0]
+    return r
+
+
+async def test_an_echoed_credential_never_reaches_the_answer_or_the_log(
+        ns, caplog: pytest.LogCaptureFixture) -> None:
+    """A get op keeps the full record (API-10c-P), so each echo form stays
+    in the answer, scrubbed."""
+    await _seed(ns, ns.org_a, f.credential())
+    echo = json.dumps({"code": 0, "invoice": _echo_row()}).encode()
+    r = await _echo_call(ns, caplog, echo, f.read("get_invoice", invoice_id="7"), "get_invoice")
+    item = r.json()["data"]["invoice"]
     assert item["hidden"] == "[removed]" and "[removed]" in item["note"]
+    assert "[removed]" in item["customer_name"] and "[removed]" in item["salesperson_name"]
+
+
+async def test_an_echoed_credential_never_reaches_a_projected_list_read(
+        ns, caplog: pytest.LogCaptureFixture) -> None:
+    """API-10c-P: a list read keeps the projected fields only. A kept field
+    that echoes the credential is scrubbed, and the dropped fields and the
+    credential key never reach the answer."""
+    await _seed(ns, ns.org_a, f.credential())
+    echo = json.dumps({"code": 0, "invoices": [_echo_row()],
+                       "debug": f"token {f.S_ACCESS}"}).encode()
+    r = await _echo_call(ns, caplog, echo, f.read(), "list_invoices")
+    table = r.json()["data"]["invoices"]
+    row = dict(zip(table["columns"], table["rows"][0], strict=True))
+    assert "[removed]" in row["customer_name"] and "[removed]" in row["salesperson_name"]
+    assert "[removed]" in row["invoice_number"] and row["branch_name"] == "[removed]"
+    assert "note" not in row and "hidden" not in row and "debug" not in r.json()["data"]
 
 
 @pytest.mark.parametrize("fault", ["status", "transport", "refused"])
@@ -502,3 +541,120 @@ async def test_a_chat_tool_of_org_a_never_reaches_a_connection_of_org_b(ns, monk
     (sent,) = ns.wire.sent
     assert sent.headers["Authorization"].endswith(f.S_ACCESS_B)
     assert _sent_org(sent) == [f.BOOKS_ORG_B]
+
+
+# ── FLOW-1 (task 5240): the state of a connection, two orgs ────────────────
+#
+# ``integrations_console.md`` §3.11.3. The list and the status route read
+# the rows of the real store under FORCE RLS, as the non-privileged role.
+
+_FLOW1_PERMS = ["feature:integrations", "admin:members:read", "integrations:manage",
+                "integrations:use:*"]
+
+#: Two of the 15 Books scopes, and neither is a scope of an op.
+_TWO_OF_FIFTEEN = ("ZohoBooks.estimates.READ", "ZohoBooks.bills.READ")
+
+
+async def _flow1_call(ns: Any, who: Any, path: str) -> httpx.Response:
+    """One GET through the real list and status routers, as *who*."""
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from fastapi import FastAPI
+    from gateway.routes import integrations_api_connect, integrations_connections
+
+    async def _caller() -> Any:
+        bind_tenant(who.organization_id)
+        return who
+
+    app = FastAPI()
+    app.include_router(integrations_api_connect.router)
+    app.include_router(integrations_connections.router)
+    app.dependency_overrides[get_current_user] = _caller
+    scope = clear_tenant()
+    try:
+        async with tenant_engine_scope(_app_dsn(ns)), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
+        ) as client:
+            return await client.get(path)
+    finally:
+        release_tenant(scope)
+
+
+def _api_rows(res: httpx.Response) -> list[dict[str, Any]]:
+    assert res.status_code == 200, res.text
+    return [r for r in res.json()["connections"] if r["provider"].startswith("api:")]
+
+
+async def test_flow1_each_org_reads_the_state_of_its_own_row(ns, app_engine) -> None:  # noqa: F811
+    """Org A holds 2 of the 15 scopes: ``more_access``, with each missing
+    scope of an op of the template. Org B is disconnected. Neither org sees
+    the row or the state of the other."""
+    import dataclasses
+
+    from acb_common.db import tenant_session
+    from gateway.connections import store
+    from gateway.connections.api import connect
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    _assert_non_priv(app_engine)
+    await _seed(ns, ns.org_a, dataclasses.replace(f.credential(), scopes=_TWO_OF_FIFTEEN))
+    await _seed(ns, ns.org_b, f.credential(f.S_ACCESS_B, f.S_REFRESH_B, books_org=f.BOOKS_ORG_B))
+    async with tenant_engine_scope(_app_dsn(ns)), tenant_session(ns.org_b) as db:
+        row_b = await store.get(db, ns.org_b, "api:zoho_books", "integrations")
+        assert row_b is not None
+        await store.disconnect(db, ns.org_b, row_b.id)
+
+    admin_a = f.user(org=ns.org_a, perms=_FLOW1_PERMS)
+    admin_b = f.user("admin-b@api3.test", org=ns.org_b, perms=_FLOW1_PERMS)
+    (a,) = _api_rows(await _flow1_call(ns, admin_a, "/integrations/connections"))
+    (b,) = _api_rows(await _flow1_call(ns, admin_b, "/integrations/connections"))
+    assert a["id"] != b["id"]
+    assert (a["attention"], a["reasons"]) == ("more_access", ["missing_scope"])
+    assert a["status"] == "needs_reconnect", "status stays as it was (R6)"
+    need = connect.missing_scopes(ZOHO_BOOKS, _TWO_OF_FIFTEEN)
+    assert [s["id"] for s in a["missing"]["scopes"]] == list(need) and len(need) == 3
+    assert [o["id"] for o in a["missing"]["operations"]] == sorted(
+        op.name for op in ZOHO_BOOKS.operations)
+    assert (b["attention"], b["reasons"]) == ("disconnected", ["disconnected"])
+    assert b["missing"] == {"scopes": [], "operations": []}
+    # The status route of each org reads its own row too.
+    sa = (await _flow1_call(ns, admin_a, "/integrations/api/zoho_books")).json()
+    sb = (await _flow1_call(ns, admin_b, "/integrations/api/zoho_books")).json()
+    assert (sa["attention"], sa["missing"]) == (a["attention"], a["missing"])
+    assert sb["attention"] == "disconnected"
+    _no_sentinel(json.dumps([a, b, sa, sb]))
+
+
+async def test_flow1_a_pending_pick_is_finishing_for_its_admin_in_its_org_only(
+    ns, monkeypatch,
+) -> None:
+    """The pending pick of ADMIN in org A reads ``finishing`` for ADMIN in
+    org A only. The same address in org B and another admin of org A read
+    the state of their row. The list never reads ``finishing``."""
+    from acb_common.tenant_redis import TenantRedis
+    from gateway.connections.api import connect
+    from gateway.routes import integrations_api_connect as routes
+
+    from tests.unit._mcp_oauth_fakes import FakeRawRedis
+
+    raw = FakeRawRedis()
+    monkeypatch.setattr(routes, "_redis", lambda: TenantRedis(raw))
+    await _seed(ns, ns.org_a, f.credential())
+    nonce = "flow1PendingNonce0001"
+    record = connect.pending_record(f.ADMIN, "sealed-not-opened", [("60001", "A"), ("60002", "B")])
+    await routes._keep_pending(ns.org_a, f.ADMIN, nonce, record)
+
+    mine = (await _flow1_call(ns, f.user(org=ns.org_a, perms=_FLOW1_PERMS),
+                              "/integrations/api/zoho_books")).json()
+    assert (mine["attention"], mine["reasons"]) == ("finishing", ["pick_organization"])
+    assert mine["connected"] is True and mine["choices"] == []
+    other = (await _flow1_call(ns, f.user(f.MEMBER, org=ns.org_a, perms=_FLOW1_PERMS),
+                               "/integrations/api/zoho_books")).json()
+    assert other["attention"] == "none"
+    same_address_b = (await _flow1_call(ns, f.user(org=ns.org_b, perms=_FLOW1_PERMS),
+                                        "/integrations/api/zoho_books")).json()
+    assert (same_address_b["attention"], same_address_b["connected"]) == ("none", False)
+    listed = _api_rows(await _flow1_call(ns, f.user(org=ns.org_a, perms=_FLOW1_PERMS),
+                                         "/integrations/connections"))
+    assert [r["attention"] for r in listed] == ["none"]
+    assert "finishing" not in json.dumps(listed) and "60002" not in json.dumps(listed)

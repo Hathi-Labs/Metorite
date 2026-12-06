@@ -1780,6 +1780,7 @@ CARD_WRITE_KEY = "card_write"
 #: spends the Zoho API credits of the org, and no owner decision keeps
 #: ``crm_set_module_sync``. So a held chat drops both. Task 3959 (P-3i): no
 #: owner decision keeps ``crm_rename_records``, so a held chat drops it.
+#: Task 5352 (CRM-M10 S10b): no owner decision keeps the seven form writes, so a held chat drops all seven.
 #: ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
@@ -2181,7 +2182,9 @@ HELD_OFF_PACK_WRITES: Mapping[str, frozenset[str]] = {
     # only this entry drops it from a held build. Guidance steers each later
     # agent of the org, so mail that a held chat read must not write it. The
     # read ``agent_guidance`` stays. Fence: ``tests/unit/test_guidance_chat_tools.py``.
-    "settings": frozenset({"set_agent_guidance"}),
+    # PAR-14 (task 5117): the delete of the assistant profile, on the same
+    # terms. Mail that a held chat read must not delete the member's profile.
+    "settings": frozenset({"set_agent_guidance", "profile_delete"}),
 }
 
 

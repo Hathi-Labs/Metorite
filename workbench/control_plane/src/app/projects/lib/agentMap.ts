@@ -895,6 +895,9 @@ export interface MapEdge {
    * dispatcher to the card of the target, as corner points. A tree edge has none.
    */
   points?: { x: number; y: number }[];
+  /** AMR-25: the trunk of a dispatch line, and where its branch leaves the trunk. */
+  fan?: string;
+  dot?: { x: number; y: number };
 }
 
 export interface MapLayout {
@@ -1470,15 +1473,17 @@ export function layoutAgentMap(
     const to = `s:${line.to}`;
     return { id: `${from}~${to}`, from, to, kind: "line" };
   });
+  // AMR-25. A trunk holds the lines of one dispatcher and one kind.
+  const kindOf = new Map(map.lines.map((l) => [`s:${l.from}~s:${l.to}`, l.kind ?? "dispatched_by"]));
   // AMR-24. The routes come after the placing. Grouped, they move the columns right to make room.
-  const routes = routeDispatchLines(nodes, lineEdges, {
+  const routes = routeDispatchLines(nodes, lineEdges.map((e) => ({ ...e, kind: kindOf.get(e.id) })), {
     grouped,
     bandFrom: NODE_W.task,
     bandWidth: DEPTH_STEP - NODE_W.task,
   });
   for (const edge of lineEdges) {
-    const points = routes.get(edge.id);
-    edges.push(points ? { ...edge, points } : edge);
+    const route = routes.get(edge.id);
+    edges.push(route ? { ...edge, ...route } : edge);
   }
   return { nodes, edges };
 }

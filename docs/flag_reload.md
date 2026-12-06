@@ -99,6 +99,17 @@ needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_PERSON_REVIEW_ORGS` lets a member record a review verdict for each org
+(`software_factory.md` §5.3, SF-10c). A signed-in member sends the record to
+`POST /projects/agent-runs/{run_id}/jobs`, under an open run of that member.
+`*` lists every org, and the default is empty. Empty means a person's call
+answers the one 404 before any read. The agent arm does not read it.
+
+The route also needs `AGENT_MAP_ORGS`. Its one reader is
+`gateway.routes.projects.agent_summary.agent_person_review_allowed`, and only
+the gateway reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AGENT_QUESTIONS_ORGS` changes who may answer an agent's question
 (`external_agent_access.md` §12.8). A reload changes how the flip applies, and
 it does not change who may flip it. The flip stays OWNER-GATE
@@ -112,6 +123,13 @@ and 1 row for each item. They are not `*_ORGS` or `*_MODES` keys, so a reload
 does NOT apply them. The gateway counts the writes, and the agent edge names
 the numbers in each write tool. Set both units to the same values. Then
 restart `acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
+(`enforcement-flip`).
+
+`AGENT_WRITE_MOVE_ROWS` (MCP-G28e, task 4124, default off) makes the row
+counter of that cap bind on a bulk move. On, `POST /projects/tasks/move` costs
+one row for each distinct task of its body, and its preview costs no row. It is
+not a `*_ORGS` or `*_MODES` key, so a reload does NOT apply it. Restart
+`acb-gateway`. It tightens a live cap, so a flip stays OWNER-GATE
 (`enforcement-flip`).
 
 `AI_TURN_KIND_NOWAIT_ORGS` stops the turn-kind wait of a delegated run
@@ -160,11 +178,31 @@ reader is `acb_common.api_connections_flag.api_discovery_allowed`.
 A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
 until the owner approves the walk of S6 (D218).
 
+`APP_HOME_ORGS` lets the sidebar of each listed org open an app with a Home
+on that Home (`navigation_shell.md` §4.6, D253, AH-1). `*` lists every org,
+and the default is empty. Empty opens each app on its old first page. The
+flag opens no data and no route. Its one reader is
+`gateway.app_home_flag.app_home_allowed`, and each shell read asks it.
+`GET /auth/me/shell` serves the answer as `app_home`, so a reload applies at
+the next shell read. The flip is owner-only until the owner approves the
+captures (D145, `work_plan.md` §6.0 D4).
+
 `APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
 Release and Resume an agent run on that project (`agent_coordination.md`
 §3.10.2, SW-48). Its one reader is
 `gateway.routes.projects.filters.app_lead_runs_allowed`. The flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`ASSISTANT_PROFILE_CHAT_DELETES_ORGS` lets the chat tool `profile_delete`
+delete parts of the assistant profile (`chat_parity.md` §6.2, PAR-14). It
+forgets the whole profile, resets the interview or one area, or deletes the
+chat summaries. Each delete shows ONE card that names the count, and only its
+yes sends the route.
+
+`*` lists every org, and the default is empty. Empty keeps each chat call of
+the five routes a 422, as before PAR-14. Its one reader is
+`acb_common.assistant_profile.chat_deletes_for`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
 
 `ASSISTANT_PROFILE_CONCERNS_ORGS` lets the offer card of the chat keep a
 concern (`personalization.md` §20.1, PZ-54). A concern is what the member
@@ -176,6 +214,17 @@ every answer, prompt and tool list stays as before PZ-54. The offer also
 needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
 `acb_common.assistant_profile.concerns_for`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
+
+`CALENDAR_HEALTH_ORGS` turns on the hourly health check of the Calendar store
+(`email_app_master_plan.md` §24.2b, DIG-6b, task 5257). For each listed org,
+the one job of `MAIL_HEALTH_ORGS` also reads the rows that the calendar sync
+wrote, for five classes of broken row. `*` lists every org, and the default is
+empty. Empty reads no calendar row. Each Calendar class is `log`, so it files
+no task until a canary reads it zero.
+
+Its readers are `gateway.mail_health.calendar_health_orgs` and
+`gateway.mail_health.calendar_org_enabled`. The seed and each job ask them, so
+a reload applies at the next hour. A flip is `enforcement-flip`.
 
 `CALENDAR_INVITES_ORGS` turns on invites from a connected inbox
 (`calendar_events_reminders.md` §8.4, CE-16 and CE-17). For each listed org, a
@@ -613,6 +662,17 @@ Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it o
 each call. A reload applies a change. The flip is the owner's act (CRM-M10
 "Gate").
 
+`CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
+(`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,
+the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Zoho CRM sync for
+five classes of broken row. `*` lists every org, and the default is empty.
+Empty reads no CRM row. Each CRM class is `log`, so it files no task until a
+canary reads it zero.
+
+Its readers are `gateway.mail_health.crm_health_orgs` and
+`gateway.mail_health.crm_org_enabled`. The seed and each job ask them, so a
+reload applies at the next hour. A flip is `enforcement-flip`.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
@@ -758,6 +818,13 @@ Its one reader is `gateway.retrieval.find.find_allowed`, and each search
 asks it. A reload applies a change. The flip is AGENT-SAFE under the
 `enforcement-flip` grant, after the FIND-1 eval.
 
+`FLEET_PLAYBOOK_ORGS` is the second flag of the fleet page and of the prompt
+`run_my_fleet` (`orchestration_playbook.md` §6f, FLEET-10a). Both need
+`PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
+reader is `acb_auth.agent_oauth.fleet_playbook_allowed`, and only the edge
+calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge.
+The flip is owner-only.
+
 `FOCUS_LOG_ORGS` opens the focus-session log of My Day for an org
 (`my_day_command_centre.md` §9.3). With the org off the list, each
 `/projects/my/focus-sessions` route answers 404 before any database work. A
@@ -795,6 +862,16 @@ E.164 form, and a number that 5 records or more share links nothing. Its
 one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
 `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
 AGENT-SAFE under the `enforcement-flip` grant.
+
+`GRAPH_NAME_MATCH_ORGS` turns on the name scorer of KG-22a in the graph sweep
+(`knowledge_graph.md` §8). For each listed org, the sweep scores each
+AMBIGUOUS set of an email by name, domain and company, with fixed weights.
+The pick row stays AMBIGUOUS, and only its confidence takes the score, so
+search shows no pick. `*` lists every org, and the default is empty.
+
+Its one reader is `gateway.kb_entities.graph.name_match_allowed`. The sweep
+also needs `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep.
+The owner approves the flip (D218.5).
 
 `GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
 (`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`
@@ -864,6 +941,34 @@ restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
 Only the owner flips it (`--owner-approved`), because a pairing gives a
 program on a customer's machine read access to the books.
 
+`MAIL_HEALTH_ORGS` turns on the hourly mail health check
+(`email_app_master_plan.md` §24, DIG-2, task 5253). For each listed org, the
+job reads each mailbox for six classes of broken row. It files one task for
+each finding on the operator's board in My Email. `*` lists every org, and the
+default is empty. Empty seeds no job, and a job that is already queued reads
+nothing.
+
+Its readers are `gateway.mail_health.health_orgs` and
+`gateway.mail_health.org_enabled`. The seed and each job ask them, so a reload
+applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
+`MAIL_HEALTH_PROJECT_ID`. They are not `*_ORGS` keys, so a change to them needs
+a restart. With either one empty, the job files nothing. The owner answers
+DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
+(`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
+of a turn connect at the same time, 8 at a time in name order. The whole step
+ends within 15 s. A timeout or a transport fault gets one more try in the
+time left. A 401, a 403, a guard refusal and a Stop get no retry.
+
+`*` lists every org, and the default is empty. Empty keeps the old path: one
+server after another, 10 s each, and no retry. One `mcp.connect_retry` line
+names the outcome of each retry.
+
+Its one reader is `orchestrator._maf_mcp.connect_retry_org_allowed`, which
+`attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
 upload of a signed agent answers 404 and `attachment_ids` answers 422, and the
@@ -890,6 +995,54 @@ Its one reader is `acb_skills.egress.mcp_mail_precedence_on`, which
 `tool_packs.choose` and `_tool_injection._with_server_words` ask on each turn,
 on the run's org. A reload applies a change. Any value other than empty is
 owner-only (`work_plan.md` §6 D4), and the §3a window does not open it.
+
+`MCP_TEST_STATE_ORGS` lets the Integrations console show the last Test of an
+MCP row (`integrations_console.md` §7.2, INT-WALK-2). For a listed org, a
+connected MCP row says "Not tested yet" until a Test passes, and "Test failed"
+after a Test that failed. Off, the row says "Connected" from its status. The
+Test stores its result with the flag on or off.
+
+Its one reader is
+`gateway.routes.integrations_connections.mcp_test_state_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`MCP_URL_MASK_ONLY_ORGS` keeps only the mask of an MCP server URL in
+`provider_meta.url` (`integrations_console.md` §3.4, INT-SEC-1 release 2, task
+5356). It acts only for an org that `MCP_URL_SEALED_ORGS` also lists. For such
+an org, each writer of the URL writes the mask, `url_sealed: true` and a
+random `url_ref`. The move of an old `mcp_servers` row also clears the URL of
+that row. `*` lists every org, and the default is empty. Empty writes what
+release 1 wrote.
+
+The flag alone changes only the rows that a writer saves. A row that nobody
+saves keeps its full URL in the meta until the strip runs. Do these steps in
+this order for each org:
+
+1. Turn on `MCP_URL_SEALED_ORGS` for the org.
+2. Run `scripts/mcp_seal_urls.py --org <id> --apply`. It seals the URL of each row in its blob.
+3. Turn on `MCP_URL_MASK_ONLY_ORGS` for the org.
+4. Run `scripts/mcp_seal_urls.py --org <id> --strip --apply`. It writes the mask-only meta.
+
+Each run without `--apply` is a dry run that only counts. The strip changes
+only a row whose blob seals the URL. It counts the others as `not_sealed`.
+It seals the full OAuth `resource` of a row in the blob, and keeps only its
+mask in the meta. It clears the URL of the old `mcp_servers` row too. After
+step 4, a row with `not_sealed` or `unreadable` still holds its URL in clear
+until an admin saves it again.
+
+Its one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`), and so does
+each run of the script on production.
+
+`MCP_URL_SEALED_ORGS` seals the full URL of an MCP server in the encrypted
+blob of its row (`integrations_console.md` §3.4, INT-SEC-1 release 1, task
+4722). For a listed org, each writer of the URL seals it beside the headers or
+the OAuth tokens, and still writes it to `provider_meta.url`. `*` lists every
+org, and the default is empty. Empty writes what main wrote before. Each
+reader prefers a sealed URL with the flag on or off.
+
+Its one reader is `gateway.connections.mcp.mcp_url_sealed_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MEMBER_ACTIONS_ORGS` turns on the act record of each listed org
 (`personalization.md` §19.4, MM-1). The email send, reply, forward, mark done,
@@ -994,6 +1147,20 @@ door reads the list after the token resolves. An org off the list gets the same
 flat 404 as a forged token. Its one reader is `gateway.public_door.door_allowed`,
 and it reads the settings on each request, so a reload applies a change. The
 flip is owner-only, because it opens a surface with no sign-in to the internet.
+
+`GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
+binds no org.
+
+`SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
+store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed
+org, the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Salesforce
+mirror and its run lock, for five classes of broken row. `*` lists every org,
+and the default is empty. Empty reads no Salesforce row. Each Salesforce class
+is `log`, so it files no task until a canary reads it zero.
+
+Its readers are `gateway.mail_health.salesforce_health_orgs` and
+`gateway.mail_health.salesforce_org_enabled`. The seed and each job ask them,
+so a reload applies at the next hour. A flip is `enforcement-flip`.
 
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
@@ -1127,6 +1294,18 @@ modules keeps the 409 of today. Its one reader is
 The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CODE_SCREENS_ORGS` opens the custom screens of a viewer
+(`ai_studio_rows/L1.md`, L1b). For each listed org, a viewer reads the screen
+files of an approved installed version through
+`GET /studio/packages/{id}/screen`. With `STUDIO_CODE_APPROVAL_ORGS` too, the
+owner may ask for the approval of a version of screen and module files.
+Another holder of `studio:publish` approves it with its `files_sha256`. The client cell also needs `NEXT_PUBLIC_STUDIO_CODE_SCREENS`.
+
+`*` lists every org, and the default is empty. Empty means the route answers
+404, and a version with a screen file keeps 409 `SCREEN_REVIEW_WAITS`. Its one
+reader is `gateway.routes.studio.flags.code_screens_allowed`. A reload applies
+a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the
 install `needs_setup`, and the action door refuses each action with 409
@@ -1177,6 +1356,26 @@ org, and the default is empty. Its one reader is
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_FOLDER_ORGS` opens the draft of a Studio app as a folder
+(`ai_studio.md` §6.5, ONE-3). For each listed org, the owner of a draft reads it
+with `GET /studio/packages/{id}/tree` and saves it with `PUT` on the same path.
+The server splits and joins the folder in `acb_common.studio_folder`. `*` lists
+every org, and the default is empty. Empty means both routes answer 404. Its one
+reader is `acb_auth.agent_oauth.studio_folder_allowed`, which
+`gateway.routes.studio.flags.folder_allowed` calls on each request.
+
+The routes also need `STUDIO_ORGS`. STU-ONE-5 adds two check routes and the create route
+`POST /studio/packages/tree`. The MCP edge hides `studio_pull`, `studio_check` and
+`studio_push` for an org that the reader leaves out. A reload applies a change,
+and the flip stays OWNER-GATE (`enforcement-flip`).
+
+The edge reads only `apps/services/agent_edge/.env`, so it reads `STUDIO_ORGS`
+from that file too. Before you open `STUDIO_FOLDER_ORGS`, copy the root value
+into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
+`flag_flip.py` refuses a `STUDIO_FOLDER_ORGS` flip that opens the flag while the
+two files hold different `STUDIO_ORGS` values. A flip that closes the flag
+always runs.
+
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
 `preview=1` call of an `mcp:<server>.<tool>` action calls that tool of the
@@ -1195,6 +1394,19 @@ and each request asks it. The registry of modules ships empty, so the flag opens
 nothing until a module registers. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
+catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,
+`GET /studio/actions?modules=true` lists one `module:<package>.<name>` row for
+each module of an approved version that reaches the member. The row is
+`runnable: false`, and nothing runs it. The default answer never holds such a
+row.
+
+`*` lists every org, and the default is empty. Empty means the opt-in
+answer is empty. Its one reader is
+`gateway.routes.studio.flags.module_actions_allowed`, and each request asks it.
+The route also needs `STUDIO_ORGS`. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_NUM_F8_ORGS` adds the float8 test to a number filter of the Studio
 object query (`ai_studio.md` §14 C2c). For each listed org, the query tests
 `studio_record_hot.v_num_f8` beside the exact `v_num` test, so the app role
@@ -1202,6 +1414,30 @@ can use the index. `*` lists every org, and the default is empty. Its one
 reader is `acb_common.studio_flags.num_f8_allowed`, and each query asks
 it. The query honours it for an org only after the backfill of migration 433 ends (`_warm_f8`), so the records are right at every step. Runbook: after a restore or any trigger work (`DISABLE TRIGGER`, `session_replication_role = replica`, `pg_restore --disable-triggers`), restart the gateway before you trust the flag, because a ready answer is cached for up to 600 seconds.
 A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_PRESS_ORGS` opens the view check and the form event of the Studio
+action door (`ai_studio_rows/E3.md` E3-2a). For each listed org, the door checks
+a form submit with a `v2` direct proof against its view. A submit that commits
+emits `studio.form.submitted`. `*` lists every org, and the default is empty.
+Empty means the door ignores the view id, and the call stays a direct call as
+before.
+
+The one reader of `STUDIO_PRESS_ORGS` is
+`gateway.routes.studio.flags.press_allowed`, and each request asks it. The door
+also needs `STUDIO_ORGS`, and a workflow run also needs
+`WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_REVISIONS_ORGS` opens the save history of a Studio draft
+(`ai_studio_rows/G17.md`, task 5293). For each listed org, the owner of a draft
+reads its revisions, reads one revision, and reverts to a revision. `*` lists
+every org, and the default is empty. Empty means each of the three routes
+answers 404.
+
+The one reader of `STUDIO_REVISIONS_ORGS` is
+`gateway.routes.studio.flags.revisions_allowed`, and each request asks it. It
+also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_RUN_AS_CONSENT_ORGS` opens the consent of a named member
 (`ai_studio_rows/B6c-3.md`, STU-B6c-3b). For each listed org, a member reads

@@ -221,11 +221,19 @@ KIND_ORDER = {
     # WS-STU I8b-1b (ai_studio.md §8.2): a member asks an admin to connect a
     # provider. It sits beside the approvals, the other admin queue.
     "connection_ask": 6,
-    "due_today": 7, "notification": 8,
-    "needs_reply": 9,
+    # WS-STU I10a-2b (ai_studio_rows/I10a.md): an org connection that a live
+    # org install names broke. It comes right after the asks, the oldest
+    # first, and it is not a yielding kind: a broken app is the member's own work.
+    "connection_broken": 7,
+    "due_today": 8, "notification": 9,
+    # CRM-FORMS S8 (crm_conversational.md "S8 build notes"): a lead, contact
+    # or deal that holds an open form task of the member. It comes after
+    # `notification` and before `needs_reply`, the newest first.
+    "form_record": 10,
+    "needs_reply": 11,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6): a reminder that Metorite
     # stopped checking is the last of the needs kinds.
-    "reminder_unconfirmed": 10}
+    "reminder_unconfirmed": 12}
 #: The kinds that take only the room the member's own rows leave inside the
 #: limit. An admin's approvals and connection asks must never push out their
 #: own work.
@@ -235,7 +243,8 @@ NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "notification": True, "needs_reply": False,
                 "reminder_due": False, "reminder_check": False,
                 "reminder_unconfirmed": False, "provider_alert": True,
-                "connection_ask": False, "timer_soon": False}
+                "connection_ask": False, "timer_soon": False,
+                "connection_broken": False, "form_record": True}
 
 Item = dict[str, Any]
 Act = dict[str, Any]
@@ -1511,6 +1520,113 @@ async def _connection_asks(user: UserContext) -> Found:
                  capped=len(items) > PER_APP or len(asks) >= attention.OPEN_ASKS_LIMIT)
 
 
+# ── Studio: an org connection that an app needs broke (WS-STU I10a-2b) ─────
+#
+# ai_studio_rows/I10a.md, "The decisions of I10a-2b". An open `broken` row of
+# `integration_attention` (I10a-1) names a provider. This source gives ONE row
+# for each such provider, kind `connection_broken`, app `integrations`, to:
+#   - the `connected_by` of an org row of the provider that is not
+#     `connected` (`store.broken_by`). A member row never counts.
+#   - the owner of a Studio app that a live org install names
+#     (`resolve.owners_naming`, the rule of `NAMED_IN_ORG_SQL`).
+# Any other member gets no row. The row names the provider only: no member and
+# no app of another owner. It opens the connect flow of the owning app
+# (`setup_href_for`), and a reconnect clears the `broken` row.
+#
+# The source writes no SQL and opens no session. `attention.open_breaks` reads
+# the rows under its own `tenant_session(org)`. When it finds none, the source
+# stops. Else `attention.break_audience` opens ONE `tenant_session(org)` for
+# the two reads. The org comes from the session (R5). Two flags gate it inside
+# (SourceAbsent): `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS`. With either
+# off, the source reads `absent` and sends no SQL. It gives no feed signal.
+# Its Reach class is `none`. The client `NEEDS_SOURCE_APP` does not map it, so
+# it never overwrites the count of the `integrations` asks (`countsByApp`).
+# Fence: `TestTheConnectionBrokenSource` in `tests/unit/test_shell_needs.py`,
+# and `TestTheConnectionBrokenSource` in `tests/unit/test_shell_needs_r8.py` (R8).
+
+CONNECTION_BROKEN_KINDS = frozenset({"connection_broken"})
+#: The detail of a broken row. It names no member and no app.
+BROKEN_DETAIL = "An app needs this connection, and it stopped working."
+
+
+async def _connection_breaks(user: UserContext) -> Found:
+    from acb_common import studio_flags as gate_flags
+    from gateway.connections import attention
+    from gateway.routes.integrations_connections import setup_href_for
+    from gateway.routes.studio import flags as studio_flags
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not studio_flags.studio_allowed(org):
+        raise SourceAbsent("STUDIO_ORGS does not hold the org")
+    if not gate_flags.connection_gate_on(org):
+        raise SourceAbsent("STUDIO_CONNECTION_GATE_ORGS does not hold the org")
+    me = str(getattr(user, "email", None) or "").strip().lower()
+    if "@" not in me:
+        return Found([], 0, capped=False)
+    breaks = await attention.open_breaks(org)
+    if not breaks:
+        return Found([], 0, capped=False)
+    audience = await attention.break_audience(org, {b.provider for b in breaks})
+    mine = {provider for provider, member in audience if member == me}
+    items = [
+        _item(id=f"studio_connections:broken:{b.provider}", app="integrations",
+              kind="connection_broken", title=f"Reconnect {ask_label(b.provider)}",
+              detail=BROKEN_DETAIL, href=setup_href_for(b.provider), at=b.asked_at)
+        for b in breaks if b.provider in mine
+    ]
+    shown = _sort(items)[:PER_APP]
+    return Found(shown, len(items),
+                 capped=len(items) > PER_APP or len(breaks) >= attention.OPEN_BREAKS_LIMIT)
+
+
+# ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────
+#
+# crm_conversational.md "S8 build notes", navigation_shell.md §7.2 amendment.
+# One row for each lead, contact or deal that holds an open form task of the
+# member. The CRM app's own read (`activities.my_form_records`) opens the one
+# tenant session, so this file writes no SQL (§5.2 rules 6 and 7). The row
+# clears when the member completes or deletes the task, so it has no read
+# state and no act. It gives no feed signal, so no My Day card holds it.
+#
+# The gate, in the order of the CRM router: `feature:crm` (the Provider), then
+# the forms flag (`CRM_FORMS_ORGS` with the CRM switch), then the access rule.
+# A closed flag and a 403 of the access rule each raise `SourceAbsent` BEFORE
+# any read, so the source reads `absent`, never `failed`, and sends no SQL.
+#
+# ⚠️ The title (the task subject) and the detail (the record name) hold
+# visitor text. The bell draws them as plain text, and the assistant's
+# `home_read` gives them to the model in one untrusted frame (FX-62).
+# Fences: `TestTheFormBell` in `tests/unit/test_shell_needs.py`, and
+# `TestTheFormBell` in `tests/unit/test_shell_needs_r8.py` (R8).
+
+FORM_KINDS = frozenset({"form_record"})
+
+
+async def _crm_forms(user: UserContext) -> Found:
+    from gateway.retrieval.sources import crm_href
+    from gateway.routes.crm import access, activities, flags
+
+    if not flags.forms_allowed(getattr(user, "organization_id", None)):
+        raise SourceAbsent("CRM_FORMS_ORGS or the CRM switch does not hold the org")
+    try:
+        await access.require_crm_access(user)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise SourceAbsent("the CRM access rule refuses the member") from None
+        raise
+    found = await activities.my_form_records(user, limit=PER_APP + 1)
+    items = [
+        _item(id=f"crm_forms:{row['record_kind']}:{row['record_id']}", app="crm",
+              kind="form_record", title=row.get("subject"), detail=row.get("label"),
+              href=crm_href(row["record_kind"], row["record_id"]), at=row.get("created_at"))
+        for row in found
+    ]
+    shown = _sort(items)[:PER_APP]
+    # The read asks for one row more than the cap, so more rows than the cap
+    # make the count a floor.
+    return Found(shown, len(shown), capped=len(items) > PER_APP)
+
+
 # Approvals runs LAST of the needs providers (the module note). Three of them
 # also carry a Handled read (MD-2c). Projects has none: a closed task is
 # My Tasks' row, and a read notification closed nothing.
@@ -1524,6 +1640,12 @@ register(Provider("email", ("email",), _email, frozenset({"needs_reply"}),
 # right `integrations:manage` (`permission`). The two flags live inside.
 register(Provider("integrations", ("integrations",), _connection_asks, CONNECTION_ASK_KINDS,
                   permission=CONNECT_RIGHT))
+# WS-STU I10a-2b: the broken org connections register right after
+# `integrations`. The gate is `feature:studio`, with no permission: an app
+# owner builds in Studio, and an owner of an org connection holds `feature:*`.
+# The two flags live inside (SourceAbsent).
+register(Provider("studio_connections", ("studio",), _connection_breaks,
+                  CONNECTION_BROKEN_KINDS, app="integrations"))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
 # flags live inside. STU-B6c-3b: the right `studio:publish` chooses the app and
 # skill rows inside the run (`hash_permission`), so a member with no right
@@ -1534,6 +1656,10 @@ register(Provider("studio", ("studio",), _studio_approvals, frozenset({"approval
 # `providers`. The gate is `feature:studio`, and the flags live inside
 # (SourceAbsent). It has no permission, because the person field names the member.
 register(Provider("studio_timers", ("studio",), _studio_timers, TIMER_KINDS, app="studio"))
+# CRM-FORMS S8: a new record from a web form registers right after
+# `studio_timers` and before `providers`, so approvals stays last. The gate is
+# `feature:crm`, and the forms flag and the access rule live inside (SourceAbsent).
+register(Provider("crm_forms", ("crm",), _crm_forms, FORM_KINDS, app="crm"))
 # AO-2: the AI vendor alerts of the operator org, for its admins only. It
 # registers before the reminders, so approvals stays last and the reminders
 # stay beside it. The gate is `feature:chat`: the alert says the chat fell

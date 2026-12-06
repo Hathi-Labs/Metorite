@@ -1,7 +1,7 @@
 """Team channels: the record and the audience check (WS-47 CH-TEAM-1a, task 2442).
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 CH-TEAM-1 and
-``project-docs/specs/front_office_apps.md`` §2.7 rule 7. Migration 615
+``project-docs/specs/front_office_apps.md`` §2.7 rule 7. Migration 645
 (``team_channels`` and ``team_channel_participants``).
 
 A team channel is one record of one org: a WhatsApp group, an email list of

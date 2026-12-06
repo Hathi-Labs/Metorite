@@ -422,7 +422,29 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). G16a pays them.
     # B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4).
     # STU-B6c-3 (task 5025) added the run-as consent read and write, paid by P-9 (8 to 10).
-    assert cp.DEBT_CEILING["studio"] == 10
+    # STU-G16c-2 (task 5162) added the check PUT (10 to 11), and paid the files read and save (11 to 9). SBX-6d (4802) added one read (9 to 10).
+    assert cp.DEBT_CEILING["studio"] == 13  # STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
+
+
+def test_g16c2_the_files_rows_are_covered_and_the_check_put_is_debt() -> None:
+    """STU-G16c-2 (task 5162): the files read and save of the Files branch name
+    ``studio_files`` and ``studio_file_save``, whose sources send each route. The
+    check PUT of the screen preview is a DEBT row of P-9, because only a browser
+    compiles. The UI sends no GET of the check, so no row names it. Mutation:
+    point ``_read_draft`` at another path -> red."""
+    acts, _ = _read()
+    pairs = {
+        "GET /api/studio/packages/{}/files": ("studio_files", "GET", "/studio/packages/{}/files"),
+        "PUT /api/studio/packages/{}/files": ("studio_file_save", "PUT", "/studio/packages/{}/files"),
+    }
+    for key, (tool, verb, path) in pairs.items():
+        assert key in acts, key
+        assert cp.COVERED[key] == tool and key not in cp.DEBT, key
+        assert r.reaches(tool, verb, path), (key, verb, path)
+    check = "PUT /api/studio/packages/{}/files/check"
+    assert check in acts and cp.DEBT[check] == "P-9" and check not in cp.COVERED
+    assert "GET /api/studio/packages/{}/files/check" not in acts
+    assert 5162 in cp.WAVES["P-9"][2]
 
 
 def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
@@ -458,8 +480,24 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     assert cp.COVERED[key] == "studio_install_package" and key not in cp.DEBT
     assert r.reaches("studio_install_package", "POST", "/studio/packages/{}/install")
     assert cp.EXEMPT["GET /api/studio/packages/{}/install/consent"][0] == "stream"
-    assert cp.DEBT_CEILING["studio"] == 10 and cp.P0_CEILING["studio"] == 0  # G8c (4859) and B1b-4 (3374) added two rows each
+    assert cp.DEBT_CEILING["studio"] == 13 and cp.P0_CEILING["studio"] == 0  # G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
     assert 4816 in cp.WAVES["P-9"][2]
+
+
+def test_par14_the_profile_deletes_are_covered_by_profile_delete() -> None:
+    """PAR-14 (task 5117, owner answer cda8cbf1): the five DELETE rows of the
+    assistant profile name ``profile_delete``, whose source sends each route.
+    Mutation: drop one DELETE of ``profile_delete``, or put a row back in DEBT
+    -> red."""
+    acts, _ = _read()
+    for tail in ("", "/interview", "/interview/{}", "/summaries", "/summaries/{}"):
+        key = f"DELETE /api/auth/me/assistant-profile{tail}"
+        gateway = f"/auth/me/assistant-profile{tail}"
+        assert key in acts, key
+        assert cp.COVERED[key] == ("profile_delete", f"DELETE {gateway}"), key
+        assert key not in cp.DEBT, key
+        assert r.reaches("profile_delete", "DELETE", gateway), key
+    assert cp.DEBT_CEILING["settings"] == 0
 
 
 def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
@@ -473,7 +511,7 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
         assert key in acts, key
         assert cp.COVERED[key] == "studio_connection_ask" and key not in cp.DEBT, key
         assert r.reaches("studio_connection_ask", verb, "/studio/packages/{}/connections/ask"), key
-    assert cp.DEBT_CEILING["studio"] == 10  # G8c (4859) and B1b-4 (3374) hold the rows. I8b-2 adds no debt.
+    assert cp.DEBT_CEILING["studio"] == 13  # STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
@@ -596,6 +634,10 @@ def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.Mo
         assert cp.EXEMPT[key][0] == "file-upload" and key not in cp.DEBT, key
         assert key not in cp.COVERED, key
         assert cp.app_of(key.split(" ", 1)[1]) == app, key
+    # ACC-3b (task 4093) added one People read, GET /api/me/integrations (1 to 2).
+    # ACC-3c (task 5235) paid it with people_my_integrations (2 to 1).
+    # HIST-3 (task 5264) added three Email rows of the mail history (1 to 4).
+    # HIST-3b (task 5383) paid them with tool modes (4 to 1).
     ceilings = (cp.DEBT_CEILING["people"], cp.DEBT_CEILING["email"], cp.DEBT_CEILING["chat"])
     assert ceilings == (1, 1, 1)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "file-upload"}
@@ -622,7 +664,8 @@ def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch)
         assert cp.EXEMPT[key][0] == "member-only" and key not in cp.DEBT, key
         assert key not in cp.COVERED, key
         assert cp.app_of(key.split(" ", 1)[1]) == app, key
-    assert (cp.DEBT_CEILING["settings"], cp.DEBT_CEILING["whatsapp"]) == (5, 5)
+    # PAR-14 (task 5117) then paid the five profile deletes, so settings is 0.
+    assert (cp.DEBT_CEILING["settings"], cp.DEBT_CEILING["whatsapp"]) == (0, 5)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "member-only"}
     monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
     assert bad_exemptions(_tables()) == [

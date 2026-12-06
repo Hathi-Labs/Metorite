@@ -35,16 +35,18 @@ def test_each_row_of_the_list_has_a_card_and_the_offer_follows_the_row() -> None
 
 
 def test_a_row_that_the_chat_does_not_read_says_so_and_offers_no_build() -> None:
-    """API-5 (``api_connections.md`` §2.12). Zoho Books has no chat reader
-    before API-4 (task 3790). The card says what is true now and what comes
-    next, and it offers no app: an app cannot read the connection either."""
-    card = result_card("api:zoho_books")
+    """API-5 (``api_connections.md`` §2.12). A row with no chat reader says
+    what is true now and what comes next, and it offers no app. Salesforce is
+    that row since the chat reads Zoho Books (task 5230, 2026-12-05)."""
+    card = result_card("api:salesforce")
     assert card is not None and card["chat_reads"] is False
     assert card["build_offer"] is False
-    assert card["works_now"]["mira"] == "The chat cannot read Zoho Books yet. That comes in a later release."
+    assert card["works_now"]["mira"] == "The chat cannot read Salesforce yet. That comes in a later release."
     line = chat_line(card)
     assert "Mira can now" not in line and "Next step" not in line
-    assert line.startswith("Zoho Books is connected.")
+    assert line.startswith("Salesforce is connected.")
+    books = result_card("api:zoho_books")
+    assert books is not None and books["chat_reads"] is True
     # Only an api: row carries the switch. Every other row reads as true.
     for row in cl.connector_rows():
         assert (cl.CHAT_READS in row) is row["id"].startswith("api:"), row["id"]

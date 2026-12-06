@@ -125,6 +125,7 @@ class _Msg:
     unsubscribe_link: str | None = "https://unsub.example/x"
     received_at: Any = field(
         default_factory=lambda: datetime(2026, 10, 7, 9, 30, 15, 123456, tzinfo=UTC))
+    received_at_estimated: bool = False
 
 
 @pytest.fixture(scope="module")
@@ -133,19 +134,20 @@ def private_db():
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine import make_url
 
-    from tests.unit._tenant_ladder import apply_ladder
+    from tests.unit._tenant_ladder import apply_ladder, create_scratch_db, owner_parity
 
     admin_url = make_url(_URL)
     name = f"{admin_url.database}_upguard_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
     eng = create_engine(admin_url.set(database=name), future=True)
     try:
         with eng.begin() as conn:
             apply_ladder(conn)
+            owner_parity(conn)  # the login seeds and reads below with no tenant bound
         with eng.begin() as conn:
             org = str(conn.execute(text(
                 "INSERT INTO organization (slug, display_name) "
@@ -199,6 +201,16 @@ def _row(db, pmid: str):
             "SELECT xmin::text AS xmin, updated_at, is_read, body_text, snippet, "
             "       categories "
             "FROM email_messages "
+            "WHERE account_id = :a AND provider_message_id = :p"),
+            {"a": db.account, "p": pmid}).one()
+
+
+def _date(db, pmid: str):
+    from sqlalchemy import text
+
+    with db.engine.connect() as c:
+        return c.execute(text(
+            "SELECT xmin::text AS xmin, received_at FROM email_messages "
             "WHERE account_id = :a AND provider_message_id = :p"),
             {"a": db.account, "p": pmid}).one()
 
@@ -471,3 +483,58 @@ class TestColdHtml:
 
         assert second.xmin != first.xmin
         assert _html_of(private_db, msg.provider_message_id) == "<p>the body</p>"
+
+
+_LATER = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+
+
+@_DB_GATE
+class TestTheStoredDateStays:
+    """DIG-4a (task 5378): a NULL or an estimate never replaces a stored
+    ``received_at``. A date that the provider gave still replaces it."""
+
+    async def test_a_null_date_keeps_the_stored_date(self, private_db):
+        msg = _Msg(provider_message_id=_pmid())
+        await _upsert(private_db, msg)
+        first = _date(private_db, msg.provider_message_id)
+
+        await _upsert(private_db, replace(msg, received_at=None))
+        second = _date(private_db, msg.provider_message_id)
+
+        assert second.received_at == msg.received_at
+        assert second.xmin == first.xmin
+
+    async def test_an_estimate_keeps_the_stored_date(self, private_db):
+        msg = _Msg(provider_message_id=_pmid())
+        await _upsert(private_db, msg)
+        first = _date(private_db, msg.provider_message_id)
+
+        await _upsert(private_db, replace(
+            msg, received_at=_LATER, received_at_estimated=True))
+        second = _date(private_db, msg.provider_message_id)
+
+        assert second.received_at == msg.received_at
+        assert second.xmin == first.xmin
+
+    async def test_a_provider_date_still_replaces_the_stored_date(self, private_db):
+        msg = _Msg(provider_message_id=_pmid())
+        await _upsert(private_db, msg)
+
+        await _upsert(private_db, replace(msg, received_at=_LATER))
+
+        assert _date(private_db, msg.provider_message_id).received_at == _LATER
+
+    async def test_an_estimate_dates_a_new_row_and_a_row_with_no_date(
+        self, private_db,
+    ):
+        new = _Msg(provider_message_id=_pmid(), received_at=_LATER,
+                   received_at_estimated=True)
+        await _upsert(private_db, new)
+        assert _date(private_db, new.provider_message_id).received_at == _LATER
+
+        old = _Msg(provider_message_id=_pmid(), received_at=None)
+        await _upsert(private_db, old)
+        assert _date(private_db, old.provider_message_id).received_at is None
+        await _upsert(private_db, replace(
+            old, received_at=_LATER, received_at_estimated=True))
+        assert _date(private_db, old.provider_message_id).received_at == _LATER

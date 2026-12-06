@@ -1,0 +1,168 @@
+"""CRM · the codes, the links and the QR images of a web form (CRM-FORMS S6).
+
+Spec: ``project-docs/specs/crm_conversational.md`` "CRM-M10. Forms", the
+route table and the "S6 build notes", which win where they differ. Task 4939,
+epic 4933. No migration.
+
+    GET /crm/forms/{form_id}/embed    {hosted_url, script_snippet, iframe_snippet,
+                                       links:[{tag,url}], qr:[{tag,svg_url}]}
+    GET /crm/forms/{form_id}/qr.svg   image/svg+xml (?tag=)
+
+**The gates** are those of every read of ``routes/crm/forms.py``: the CRM
+router (the kill switch, ``feature:crm``, the access rule), then
+``flags.require_crm_forms`` (404 for an org off ``CRM_FORMS_ORGS``). The form
+loads through ``forms._load`` in the one ``tenant_session``, so a form of
+another org is 404 (R5). This module runs no SQL of its own.
+
+**The states.** A ``live`` or a ``paused`` form answers with its STORED
+token, so a paused form keeps its code. A ``draft`` is 409 ``form_not_live``.
+A ``closed`` form is 409 ``form_closed``.
+
+**The base** is ``brand.forms_base_url()``. When it is empty, both routes
+give 503 ``forms_host_missing``. A link is never relative.
+
+**The codes.** The script code is ``<script src="{base}/f/embed.js"
+data-form="{token}" async></script>``. The iframe code has a fixed height,
+because no script sizes it. The server escapes each attribute value with
+``form_page.esc``. The browser builds no code (S9 rule).
+
+**The QR image** is an SVG from ``segno``. It holds paths only, with no
+script and no link. The answer has ``nosniff`` and the CSP ``default-src
+'none'``. A tag that the form does not hold is 422 ``unknown_tag``.
+
+Fences: ``tests/unit/test_crm_form_embed.py`` and
+``tests/unit/test_crm_ui_actions.py`` (the planned rows of S10).
+"""
+
+from __future__ import annotations
+
+import io
+from typing import Any
+from urllib.parse import quote, urlencode
+
+import segno
+from acb_auth import UserContext, get_current_user
+from acb_common import brand
+from fastapi import Depends, HTTPException, Query
+from gateway.routes.crm import flags, form_page
+from gateway.routes.crm.core import _tenant_session, router
+from gateway.routes.crm.forms import TAG_RE, _form_id, _load, _refused
+from starlette.responses import Response
+
+#: The height of the plain iframe code. No script sizes it.
+IFRAME_HEIGHT = 640
+
+#: The headers of a QR image.
+QR_HEADERS: dict[str, str] = {
+    "Content-Security-Policy": "default-src 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "private, no-store",
+}
+
+_GATE = [Depends(flags.require_crm_forms)]
+
+
+def _base() -> str:
+    """The forms base, or 503 ``forms_host_missing``. Never relative."""
+    base = brand.forms_base_url().strip().rstrip("/")
+    if not base.startswith(("https://", "http://")):
+        raise HTTPException(status_code=503, detail={
+            "code": "forms_host_missing",
+            "message": "The forms address is not set on this server."})
+    return base
+
+
+def _open_row(row: Any) -> Any:
+    """The form when it has a code: ``live`` or ``paused``. Else 409."""
+    if row.status == "closed":
+        raise _refused("form_closed", "This form is closed.", status=409)
+    if row.status not in ("live", "paused") or not row.token:
+        raise _refused("form_not_live", "This form is not live.", status=409)
+    return row
+
+
+def hosted_url(base: str, token: str) -> str:
+    """The page of the form on the forms host."""
+    return f"{base}/f/{quote(str(token), safe='')}"
+
+
+def tagged(url: str, tag: str | None) -> str:
+    """*url* with ``?tag=`` for a tag, or as it is."""
+    return f"{url}?{urlencode({'tag': tag})}" if tag else url
+
+
+def script_snippet(base: str, token: str) -> str:
+    """The one line of the script embed. Each attribute value is escaped."""
+    src = form_page.esc(f"{base}/f/embed.js")
+    return f'<script src="{src}" data-form="{form_page.esc(token)}" async></script>'
+
+
+def iframe_snippet(url: str, name: str) -> str:
+    """The plain iframe code, with a fixed height."""
+    return (f'<iframe src="{form_page.esc(url)}" title="{form_page.esc(name)}" '
+            f'width="100%" height="{IFRAME_HEIGHT}" style="border:0" loading="lazy"></iframe>')
+
+
+def qr_path(form_id: str, tag: str | None) -> str:
+    """The member route of the QR image of one tag."""
+    return tagged(f"/crm/forms/{form_id}/qr.svg", tag)
+
+
+def embed_out(row: Any, base: str) -> dict[str, Any]:
+    """The answer of ``GET /crm/forms/{id}/embed`` for an open form."""
+    url = hosted_url(base, row.token)
+    tags: list[str | None] = [None, *[t for t in (row.source_tags or []) if t]]
+    return {
+        "hosted_url": url,
+        "script_snippet": script_snippet(base, row.token),
+        "iframe_snippet": iframe_snippet(url, row.name),
+        "links": [{"tag": t, "url": tagged(url, t)} for t in tags],
+        "qr": [{"tag": t, "svg_url": qr_path(str(row.id), t)} for t in tags],
+    }
+
+
+def qr_svg(data: str) -> bytes:
+    """An SVG of the QR code of *data*: dark paths on a white field."""
+    buf = io.BytesIO()
+    segno.make(data, error="m").save(
+        buf, kind="svg", scale=8, border=4, dark="#000", light="#fff",
+        xmldecl=False, svgclass=None, lineclass=None)
+    return buf.getvalue()
+
+
+@router.get("/forms/{form_id}/embed", dependencies=_GATE)
+async def form_embed(form_id: str, user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """The codes, the links and the QR addresses of a live or paused form."""
+    fid = _form_id(form_id)
+    async with _tenant_session() as db:
+        row = _open_row(await _load(db, fid))
+    return embed_out(row, _base())
+
+
+@router.get("/forms/{form_id}/qr.svg", dependencies=_GATE)
+async def form_qr(
+    form_id: str,
+    tag: str | None = Query(default=None, max_length=64),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    """The QR image of the link of one tag, or of the link with no tag."""
+    fid = _form_id(form_id)
+    async with _tenant_session() as db:
+        row = _open_row(await _load(db, fid))
+    wanted = (tag or "").strip() or None
+    if wanted is not None and (not TAG_RE.match(wanted) or wanted not in list(row.source_tags or [])):
+        raise _refused("unknown_tag", "This form has no such source tag.")
+    url = tagged(hosted_url(_base(), row.token), wanted)
+    return Response(qr_svg(url), media_type="image/svg+xml", headers=dict(QR_HEADERS))
+
+
+__all__ = [
+    "IFRAME_HEIGHT",
+    "embed_out",
+    "form_embed",
+    "form_qr",
+    "hosted_url",
+    "iframe_snippet",
+    "qr_svg",
+    "script_snippet",
+]

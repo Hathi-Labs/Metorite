@@ -94,7 +94,7 @@ function orderedCategories(counts: Record<string, number>) {
  * `statusAccent` — the same vocabulary the board draws — so a lane is the
  * same colour in both places (AGENTS.md rule 5).
  */
-function MixBar({ counts, total }: { counts: Record<string, number>; total: number }) {
+export function MixBar({ counts, total }: { counts: Record<string, number>; total: number }) {
   if (total === 0) {
     return (
       <div className="h-1.5 w-full rounded-full bg-muted" aria-hidden="true" />

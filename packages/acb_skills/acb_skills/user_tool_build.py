@@ -231,6 +231,14 @@ COUNTS_UNREADABLE = "smoke_counts_unreadable"
 DOOR_FAULT = "smoke_door_5xx"
 SANDBOX_FAILED = "sandbox_failed"
 ROUND_FAULT = "smoke_round_fault"
+#: Task 5354: ``revoke_step`` failed twice, so a capability may still live.
+#: The round fails, and the next round refuses and ends the build. A run
+#: step reads it as ``run_revoke_failed`` (:func:`_as_run`).
+REVOKE_FAILED = "smoke_revoke_failed"
+#: Task 5354: the restore of ``pkg/`` after a smoke command failed, so
+#: ``pkg/`` may hold bytes that a command with the token wrote. The round
+#: fails, and the next round refuses and ends the build.
+RESTORE_FAILED = "smoke_restore_failed"
 # The fixed codes of a build row.
 NO_PASS = "build_no_pass"
 BUILD_BUDGET = "build_budget"
@@ -303,6 +311,28 @@ class SmokeRoundsExhausted(RuntimeError):
 
 class BuildBudgetExceeded(RuntimeError):
     """The build has no time left. No command ran (decision 8)."""
+
+
+class BuildClosed(RuntimeError):
+    """An earlier round left the build unsafe (task 5354). No command ran,
+    and the build ends with :attr:`code`."""
+
+    code = REVOKE_FAILED
+
+
+class SmokeRevokeFailed(BuildClosed):
+    """An earlier ``revoke_step`` of this build failed twice (task 5354), so
+    a capability may still live. No command ran, and the build ends with
+    :data:`REVOKE_FAILED`."""
+
+    code = REVOKE_FAILED
+
+
+class SmokeRestoreFailed(BuildClosed):
+    """The restore of ``pkg/`` after an earlier smoke command failed (task
+    5354). No command ran, and the build ends with :data:`RESTORE_FAILED`."""
+
+    code = RESTORE_FAILED
 
 
 @dataclass(frozen=True)
@@ -725,16 +755,33 @@ class ToolBuild:
     #: then waits in ``_held_rows`` until the record answers the credits,
     #: after the release (§12.9 decision 6). False keeps each row as before.
     hold_rows: bool = False
+    #: CE-4c-2: False for a module run of :func:`run_module`. Then no held-card
+    #: watcher starts, so each held write expires at the batch deadline and
+    #: nothing writes. True keeps the watcher of a run with a write scope.
+    show_cards: bool = True
     _held_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
     _round_copy: CheckedCopy | None = field(default=None, repr=False)
     _round_token: str | None = field(default=None, repr=False)
     #: One round at a time. MAF can run two tool calls at once, and a round
     #: keeps its copy and its token on this build until it ends.
     _round_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    #: Task 5354: True when ``revoke_step`` failed twice. The next round
+    #: refuses with :class:`SmokeRevokeFailed`, and the build ends.
+    revoke_failed: bool = False
+    #: Task 5354: True when the restore of ``pkg/`` after a smoke failed. The
+    #: next round refuses with :class:`SmokeRestoreFailed`, and the session
+    #: file store refuses each read.
+    restore_failed: bool = False
 
     @property
     def tool_data(self) -> Path:
         return Path(self.handle.binding.tool_data)
+
+    def closed_class(self) -> str | None:
+        """The error class that closed this build (task 5354), or None."""
+        if self.revoke_failed:
+            return REVOKE_FAILED
+        return RESTORE_FAILED if self.restore_failed else None
 
     def remaining(self) -> float:
         """The seconds left of the whole build (decision 8)."""
@@ -758,6 +805,12 @@ class ToolBuild:
 
     async def _run_smoke(self) -> RoundResult:
         """:meth:`run_smoke` under the lock of the round."""
+        if self.revoke_failed:
+            raise SmokeRevokeFailed(
+                "A capability of an earlier round may still live, so no round runs.")
+        if self.restore_failed:
+            raise SmokeRestoreFailed(
+                "The package of an earlier round could not be put back, so no round runs.")
         if self.rounds >= MAX_ROUNDS:
             raise SmokeRoundsExhausted(f"A build has at most {MAX_ROUNDS} smoke rounds.")
         if self.remaining() <= 0:
@@ -912,15 +965,24 @@ class ToolBuild:
     async def _revoke(self, minted: bool, *, phase: str = "smoke") -> None:
         """The end of each round and of the first run, also on a failure or
         a cancel (decisions 3 and 4, and §12.6 decision 2). Each step logs its
-        error class and goes on."""
+        error class and goes on.
+
+        Task 5354: a failed ``revoke_step`` gets one more try. A second fault
+        sets :attr:`revoke_failed`, so the round or the run step fails with
+        :data:`REVOKE_FAILED`, and the next round refuses."""
         from acb_auth import sandbox_capabilities
 
         if minted:
-            try:
-                await sandbox_capabilities.revoke_step(
-                    org=self.org, run_id=self.run_id, phase=phase)
-            except Exception as exc:
-                _log.warning("user_tool_build.revoke_failed", error=type(exc).__name__)
+            for attempt in (1, 2):
+                try:
+                    await sandbox_capabilities.revoke_step(
+                        org=self.org, run_id=self.run_id, phase=phase)
+                    break
+                except Exception as exc:
+                    _log.warning("user_tool_build.revoke_failed", error=type(exc).__name__,
+                                 phase=phase, attempt=attempt)
+            else:
+                self.revoke_failed = True
         try:
             await _broker().revoke_egress(self.handle)
         except Exception as exc:
@@ -939,8 +1001,13 @@ class ToolBuild:
         ran: Any = None
         counts: Any = None
         faults: int | None = None
+        # Task 5354: the smoke command holds the token and can write pkg/.
+        # The finally puts back the files of the model, so each later read
+        # of the session file store gives bytes that the model wrote.
+        snapshot: dict[str, bytes] | None = None
         try:
             async with asyncio.timeout(budget):
+                snapshot = await self._pkg_snapshot()
                 await self._write_input(package)
                 await broker.grant_egress(self.handle, "user_tool_smoke", (sb.DOOR_HOST,))
                 capability = await sandbox_capabilities.mint(
@@ -968,8 +1035,97 @@ class ToolBuild:
         except sb.SandboxError:
             return RoundResult(False, "failed", SANDBOX_FAILED)
         finally:
-            await asyncio.shield(self._revoke(minted))
+            try:
+                await asyncio.shield(self._revoke(minted))
+            finally:
+                if snapshot is not None:
+                    # Fail closed: pkg/ may hold bytes of the command. The
+                    # flag clears only when the restore ends with success, so
+                    # a cancel or a timeout of this await leaves it set.
+                    self.restore_failed = True
+                    try:
+                        await asyncio.shield(self._restore_pkg(snapshot))
+                    except Exception as exc:
+                        _log.warning("user_tool_build.restore_failed",
+                                     error=type(exc).__name__)
+                    else:
+                        self.restore_failed = False
+        if self.revoke_failed:
+            return RoundResult(False, "failed", REVOKE_FAILED, getattr(ran, "exit_code", None))
+        if self.restore_failed:
+            return RoundResult(False, "failed", RESTORE_FAILED, getattr(ran, "exit_code", None))
         return await self._judge(package, ran, counts, faults)
+
+    async def _pkg_snapshot(self) -> dict[str, bytes]:
+        """The package files of ``pkg/`` on the host, before a smoke command
+        (task 5354). At most the five names of :data:`PACKAGE_FILES`, each
+        read through the safe opener with the limit :data:`PACKAGE_MAX_BYTES`.
+        It reads what :class:`PackageFileStore` writes."""
+        from acb_skills import safe_open
+
+        root = self.tool_data
+
+        def take() -> dict[str, bytes]:
+            found = safe_open.list_dir(root, PKG_DIR) or []
+            kept: dict[str, bytes] = {}
+            for name, kind in found:
+                if kind != "file" or name not in PACKAGE_FILES:
+                    continue
+                raw = safe_open.read_bytes(root, f"{PKG_DIR}/{name}", limit=PACKAGE_MAX_BYTES)
+                if raw is not None:
+                    kept[name] = raw
+            return kept
+
+        async with _broker().host_files(self.handle):
+            return await asyncio.to_thread(take)
+
+    async def _restore_pkg(self, snapshot: dict[str, bytes]) -> None:
+        """Put ``pkg/`` back to *snapshot* after a smoke command (task 5354).
+        Each changed file gets its old bytes, and each new name goes. A link
+        is never followed. First the owner gets ``rwx`` on ``pkg/`` and each
+        dir below it, so a ``chmod 555`` of the command cannot stop the
+        restore. A fault goes up, and :meth:`_smoke` then fails closed. The
+        log line holds counts only, never a name or content."""
+        from acb_skills import safe_open
+
+        root = self.tool_data
+
+        def restore() -> tuple[int, int]:
+            pkg = root / PKG_DIR
+            try:
+                real_dir = stat.S_ISDIR(os.lstat(pkg).st_mode)
+            except FileNotFoundError:
+                real_dir = False
+            if real_dir:
+                safe_open.make_tree_writable(root, PKG_DIR)
+            else:
+                safe_open.remove_tree(root, PKG_DIR)
+                safe_open.ensure_dir(root, PKG_DIR)
+            added = 0
+            for name in os.listdir(pkg):
+                if name not in snapshot:
+                    safe_open.remove_tree(root, f"{PKG_DIR}/{name}")
+                    added += 1
+            changed = 0
+            for name, data in snapshot.items():
+                rel = f"{PKG_DIR}/{name}"
+                try:
+                    now = safe_open.read_bytes(root, rel, limit=PACKAGE_MAX_BYTES)
+                except (safe_open.UnsafePath, OSError):
+                    now = None
+                if now == data:
+                    continue
+                if now is None:
+                    safe_open.remove_tree(root, rel)
+                safe_open.replace_bytes(root, rel, data)
+                changed += 1
+            return changed, added
+
+        async with _broker().host_files(self.handle):
+            changed, added = await asyncio.to_thread(restore)
+        if changed or added:
+            _log.warning("user_tool_build.smoke_wrote_pkg", org=self.org,
+                         changed=changed, added=added)
 
     async def _judge(self, package: Package, ran: Any, counts: Any,
                      faults: int | None = 0) -> RoundResult:
@@ -1184,7 +1340,9 @@ class ToolBuild:
                 )
                 minted = True
                 self.run_token = agent_tokens.hash_token(capability.token)
-                if writes:
+                # CE-4c-2: a module run shows no card, so no watcher decides
+                # a held row. The row expires at the batch deadline.
+                if writes and self.show_cards:
                     watcher = asyncio.create_task(self._watch(stop, report))
                 ran = await broker.exec(
                     self.handle, RUN_COMMAND, float(RUN_COMMAND_S),
@@ -1208,6 +1366,10 @@ class ToolBuild:
                     self.watch_report = await self._end_watch(watcher, stop, report)
             finally:
                 await asyncio.shield(self._revoke(minted, phase="run"))
+        if self.revoke_failed:
+            # Task 5354: the run capability may still live (run_revoke_failed).
+            return _as_run(RoundResult(False, "failed", REVOKE_FAILED,
+                                       getattr(ran, "exit_code", None)))
         return _as_run(await self._judge(copy.package, ran, counts))
 
     async def _watch(self, stop: asyncio.Event, report: Any) -> Any:
@@ -1427,6 +1589,8 @@ async def start_build(
                 yield build
                 if build.passed:
                     outcome, error_class = "succeeded", None
+                elif (closed_class := build.closed_class()) is not None:
+                    outcome, error_class = "failed", closed_class
                 elif build.timed_out or build.remaining() <= 0:
                     outcome, error_class = "timeout", BUILD_BUDGET
             except asyncio.CancelledError:
@@ -1437,6 +1601,9 @@ async def start_build(
                 raise
             except SmokeRoundsExhausted:
                 outcome, error_class = "failed", ROUNDS_EXHAUSTED
+                raise
+            except BuildClosed as closed:
+                outcome, error_class = "failed", closed.code
                 raise
             finally:
                 try:
@@ -1471,10 +1638,13 @@ def _build_lease_s(step_s: int) -> int:
 
 
 @contextlib.asynccontextmanager
-async def start_run(*, app_id: str, version: int) -> AsyncIterator[ToolBuild]:
+async def start_run(*, app_id: str, version: int,
+                    show_cards: bool = True) -> AsyncIterator[ToolBuild]:
     """Start one run of a stored tool in the bound run (SBX-5b4, §12.6
     decisions 5 and 6). The one entry of a run with no build. Only
-    :func:`run_tool` calls it, after the store read and the hash check.
+    :func:`run_tool` and :func:`run_module` call it, after the store read and
+    the hash check. :func:`run_module` (CE-4c-2) sets *show_cards* to False,
+    and the :class:`ToolBuild` then starts no held-card watcher.
 
     The org, the member, the thread and the run come from the run binding
     only (R5). Before any start it refuses a run with no member, egress off,
@@ -1511,6 +1681,7 @@ async def start_run(*, app_id: str, version: int) -> AsyncIterator[ToolBuild]:
                 run_id=_run_id(binding.thread), approved=frozenset(),
                 deadline=time.monotonic() + RUN_BUDGET_S, backend=_backend_name(),
                 app_id=app_id, version=version, hold_rows=bool(step.metered),
+                show_cards=bool(show_cards),
             )
             try:
                 try:
@@ -1548,6 +1719,9 @@ BRIEF_MAX = 4000
 SESSION_COMMAND_MAX_S = 120
 #: The most characters of a command output that the session model reads.
 SESSION_OUTPUT_MAX = 8000
+#: The frame label of that output (task 4890). It is in
+#: ``untrusted.FRAME_LABELS``, so a fold keeps the block whole.
+SESSION_OUTPUT_LABEL = "SANDBOX OUTPUT"
 #: The fixed lines of the card (decision 12).
 CARD_TITLE = "Build a new tool for this need?"
 CARD_PYPI = "The build may download Python packages from PyPI."
@@ -1959,6 +2133,8 @@ async def _build_and_run(stack: contextlib.AsyncExitStack, build: ToolBuild, *, 
                     _log.warning("user_tool.package_changed", org=org, gap=gap)
                     error_class = PACKAGE_CHANGED
                 ran_ok = first.passed and error_class is None
+    except BuildClosed as closed:
+        return False, closed.code
     except (SmokeRoundsExhausted, BuildBudgetExceeded) as exc:
         return False, ROUNDS_EXHAUSTED if isinstance(exc, SmokeRoundsExhausted) else BUILD_BUDGET
     except asyncio.CancelledError:
@@ -2489,6 +2665,8 @@ async def _studio_session(stack: contextlib.AsyncExitStack, build: ToolBuild,
             error_class = next((r.error_class for r in reversed(build.results)
                                 if r.error_class), None)
             passed = build.passed and build.checked is not None
+    except BuildClosed as closed:
+        return False, closed.code
     except (SmokeRoundsExhausted, BuildBudgetExceeded) as exc:
         return False, ROUNDS_EXHAUSTED if isinstance(exc, SmokeRoundsExhausted) else BUILD_BUDGET
     except Exception as exc:
@@ -2851,6 +3029,188 @@ def _cards_stopped_line(report: Any) -> str:
 run_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]
 
 
+# ── The run of a module (CE-4c-2, ``ai_studio_rows/CE-4.md``) ───────────────
+
+#: The line of a module run: org, run, package, module, version, backend,
+#: outcome and wall ms. No input, no output and no token.
+MODULE_EVENT = "sandbox.module.run"
+#: The fixed answers of :func:`run_module`. Only ids and fixed codes fill
+#: them, and the result goes in as fenced data.
+MODULE_REFUSED_OFF = "run_module refused: module runs are not on for this org. Nothing ran."
+MODULE_REFUSED_INPUT = "run_module refused: {why}. Nothing ran."
+MODULE_REFUSED = ("run_module refused: the module {module} of the package {package} cannot "
+                  "run ({why}). Nothing ran.")
+MODULE_NOT_STARTED = ("run_module could not start the module {module} of the package "
+                      "{package} ({why}).")
+MODULE_FAILED = ("The run of the module {module} of version {version} of the package "
+                 "{package} failed ({why}).")
+MODULE_RAN = ("The module {module} of version {version} of the package {package} ran. Its "
+              "result follows as data: {result}")
+
+#: The shape of a module name (``packages_store.MODULE_NAME``). The store
+#: checks the reserved names again.
+_MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
+
+
+def _module_run_open(org: str) -> bool:
+    """The gate of a module run (CE-4c-2 decision 5) for *org*, the bound
+    tenant: ``STUDIO_MODULE_ACTIONS_ORGS`` and :func:`build_tool_open`. A
+    fault reads as off."""
+    try:
+        from gateway.routes.studio.flags import module_actions_allowed
+
+        return bool(module_actions_allowed(org)) and build_tool_open(org)
+    except Exception:
+        return False
+
+
+def _module_copy(files: Any, sha256: Any, name: str) -> dict[str, str]:
+    """The five files of the module *name*, after the hash check of the WHOLE
+    version (CE-4c-2 decision 2). ``modules/<name>/<file>`` becomes
+    ``<file>``. A hash that differs, or a value that is not text, raises
+    :class:`FilesHashMismatch`. A module with a missing file raises
+    :class:`PackageRefused`."""
+    ok = (isinstance(files, dict) and isinstance(sha256, str)
+          and all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()))
+    if not ok or files_sha256(dict(files)) != sha256:
+        _log.warning("user_tool.files_hash_mismatch")
+        raise FilesHashMismatch("The stored files do not match their hash.")
+    prefix = f"modules/{name}/"
+    picked = {k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)}
+    if set(picked) != set(PACKAGE_FILES):
+        raise PackageRefused(MISSING_FILE)
+    return picked
+
+
+async def _stored_module(org: str, member: str, package_id: str,
+                         name: str) -> tuple[CheckedCopy | None, int | None, str | None]:
+    """The checked files of the module *name* that *member* runs, with the
+    version, or ``(None, None, code)`` (CE-4c-2).
+
+    ONE ``tenant_session(org)`` reads the row through
+    ``packages_store.runnable_module_files``, with the org and the member of
+    the run binding (R5), as :func:`_stored_tool` does. Then the hash check
+    of the whole version, and the rules of :func:`check_package` on the five
+    module files, with the read and the write scopes of the door."""
+    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store
+
+    try:
+        async with tenant_session(org) as db:
+            found = await packages_store.runnable_module_files(db, member, package_id, name)
+    except Exception as exc:
+        _log.warning("user_tool_build.module_read_failed", error=type(exc).__name__)
+        return None, None, PKG_UNREADABLE
+    if found is None:
+        return None, None, PKG_NOT_FOUND
+    if found.refusal is not None:
+        return None, found.version, str(found.refusal)
+    try:
+        files = _module_copy(found.files, found.files_sha256, name)
+        package = _check_files({n: files[n].encode("utf-8") for n in PACKAGE_FILES},
+                               SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES)
+    except FilesHashMismatch:
+        return None, found.version, PKG_FILES_HASH
+    except PackageRefused as refused:
+        return None, found.version, refused.code
+    return CheckedCopy(package=package, files=files, sha256=files_sha256(files)), \
+        found.version, None
+
+
+def _log_module(org: str, run: str, package: str, module: str, version: int | None,
+                backend: str | None, outcome: str, wall_ms: int) -> None:
+    """The line of a module run: ids, an outcome and the time only."""
+    _log.info(MODULE_EVENT, org=org, run=run, tool=package, module=module, version=version,
+              backend=backend, outcome=outcome, wall_ms=wall_ms)
+
+
+def _module_call(package_id: Any, name: Any,
+                 inputs: Any) -> tuple[str, str, str, str, str, str] | str:
+    """``(org, member, run, package, module, inputs text)`` of a call of
+    :func:`run_module`, or its fixed refusal. The org, the member and the
+    thread come from the run binding only (R5). The binding org must be the
+    bound tenant."""
+    from acb_common.db import current_tenant
+    from orchestrator import sandbox_broker as sb
+
+    try:
+        binding = sb.read_tool_binding()
+    except sb.SandboxError:
+        return MODULE_REFUSED_OFF
+    org = str(binding.org or "").strip().lower()
+    if not org or org != str(current_tenant() or "").strip().lower():
+        return MODULE_REFUSED_OFF
+    if not _module_run_open(org):
+        return MODULE_REFUSED_OFF
+    pid = package_ref(package_id)
+    if pid is None:
+        return MODULE_REFUSED_INPUT.format(why="package_id must be a package id")
+    if not isinstance(name, str) or not _MODULE_NAME.fullmatch(name):
+        return MODULE_REFUSED_INPUT.format(why="name must be the name of a module")
+    text = inputs_text(inputs)
+    if text is None:
+        return MODULE_REFUSED_INPUT.format(
+            why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
+    member = str(binding.member or "").strip().lower()
+    if not member:
+        return MODULE_NOT_STARTED.format(module=name, package=pid, why=NO_RUN_BOUND)
+    return org, member, _run_id(binding.thread), pid, name, text
+
+
+async def run_module(package_id: str, name: str, inputs: dict[str, Any]) -> str:
+    """Run the module *name* of an approved version of *package_id* as the
+    viewer, with no chat turn and no card (CE-4c-2).
+
+    The viewer is the member of the run binding, never an argument (R5,
+    §19.10 rule 8). The run takes its container only through
+    :func:`start_run`, so one lease sits inside the ``run`` meter step, and
+    the run row takes the billed credits. With ``show_cards`` False no
+    held-card watcher starts. So each held write expires at the batch
+    deadline, and nothing writes. In CE-4c-2 only a test calls it."""
+    from orchestrator import sandbox_broker as sb
+
+    started = time.monotonic()
+    call = _module_call(package_id, name, inputs)
+    if isinstance(call, str):
+        return call
+    org, member, run, pid, module, text = call
+    copy, version, why = await _stored_module(org, member, pid, module)
+    if why is not None or copy is None:
+        _log_module(org, run, pid, module, version, None, f"refused_{why}", 0)
+        return MODULE_REFUSED.format(module=module, package=pid, why=why)
+    if not _valid(copy.package.input_schema, inputs):
+        _log_module(org, run, pid, module, version, None, f"refused_{RUN_INPUT_SCHEMA}", 0)
+        return MODULE_REFUSED_INPUT.format(why="inputs do not match the input_schema")
+    backend: str | None = None
+    try:
+        async with start_run(app_id=pid, version=int(version or 0),
+                             show_cards=False) as module_run:
+            backend = module_run.backend
+            result = await module_run.stored_run(copy, text)
+    except sandbox_meter.MeterRefused as exc:
+        _log_module(org, run, pid, module, version, backend, "not_started",
+                    int((time.monotonic() - started) * 1000))
+        return exc.text
+    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+        _log_module(org, run, pid, module, version, backend, "not_started",
+                    int((time.monotonic() - started) * 1000))
+        return MODULE_NOT_STARTED.format(module=module, package=pid, why=type(exc).__name__)
+    except BuildStartFault:
+        _log_module(org, run, pid, module, version, backend, "failed",
+                    int((time.monotonic() - started) * 1000))
+        return MODULE_FAILED.format(module=module, version=version, package=pid,
+                                    why=SANDBOX_FAILED)
+    wall_ms = int((time.monotonic() - started) * 1000)
+    _log_module(org, run, pid, module, version, backend,
+                "succeeded" if result.passed else result.outcome, wall_ms)
+    if result.passed:
+        return MODULE_RAN.format(module=module, version=version, package=pid,
+                                 result=_result_text(result.value))
+    return MODULE_FAILED.format(module=module, version=version, package=pid,
+                                why=result.error_class or RUN_FAULT)
+
+
 # ── The build session (SBX-4b2, §12.4 decision 13) ──────────────────────────
 
 _SESSION_INSTRUCTIONS = branded("""You build ONE small Python tool for a member of \
@@ -2939,9 +3299,17 @@ class PackageFileStore:
         async with _broker().host_files(self._build.handle):
             yield self._build.tool_data
 
+    def _refuse_if_unsafe(self) -> None:
+        """Task 5354: after a failed restore, ``pkg/`` may hold bytes or names
+        that a command with the token wrote. Each read of the store refuses."""
+        if self._build.restore_failed:
+            raise ValueError("The package could not be put back after the smoke test, "
+                             "so no file of it is read.")
+
     async def read(self, path: str) -> str | None:
         from acb_skills import safe_open
 
+        self._refuse_if_unsafe()
         rel = f"{PKG_DIR}/{self._name(path)}"
         async with self._held() as root:
             raw = await asyncio.to_thread(safe_open.read_bytes, root, rel,
@@ -2972,6 +3340,7 @@ class PackageFileStore:
     async def file_exists(self, path: str) -> bool:
         from acb_skills import safe_open
 
+        self._refuse_if_unsafe()
         rel = f"{PKG_DIR}/{self._name(path)}"
         async with self._held() as root:
             return bool(await asyncio.to_thread(safe_open.is_file, root, rel))
@@ -2981,6 +3350,7 @@ class PackageFileStore:
 
         from acb_skills import safe_open
 
+        self._refuse_if_unsafe()
         if str(directory or "").strip() not in ("", ".", "/"):
             return []
         async with self._held() as root:
@@ -3026,9 +3396,8 @@ async def _session_command(build: ToolBuild, command: str, timeout_s: Any) -> st
         ran = await broker.exec(build.handle, command, limit)
     except sb.SandboxError as exc:
         return f"run_command failed: {type(exc).__name__}. Nothing more ran."
-    out = str(ran.output or "")[-SESSION_OUTPUT_MAX:]
     state = "timed out" if ran.timed_out else f"exit code {ran.exit_code}"
-    return f"[{state}]\n{out}"
+    return _session_reply(f"[{state}]", ran.output, "run_command")
 
 
 async def _session_smoke(build: ToolBuild, done: asyncio.Event) -> str:
@@ -3036,17 +3405,38 @@ async def _session_smoke(build: ToolBuild, done: asyncio.Event) -> str:
     A pass, the round cap or the budget ends the session."""
     try:
         result = await build.run_smoke()
-    except (SmokeRoundsExhausted, BuildBudgetExceeded) as exc:
+    except (SmokeRoundsExhausted, BuildBudgetExceeded, BuildClosed) as exc:
         done.set()
         return f"smoke_test refused: {exc} The build ends."
     if result.passed:
         done.set()
         return "smoke_test passed. The build is done. Stop now."
-    if build.rounds >= MAX_ROUNDS:
+    if build.rounds >= MAX_ROUNDS or build.revoke_failed or build.restore_failed:
         done.set()
-    out = str(result.output or "")[-SESSION_OUTPUT_MAX:]
-    return (f"smoke_test failed: {result.error_class} (round {build.rounds} of "
-            f"{MAX_ROUNDS}).\n{out}")
+    return _session_reply(
+        f"smoke_test failed: {result.error_class} (round {build.rounds} of {MAX_ROUNDS}).",
+        result.output, "smoke_test")
+
+
+def _session_reply(state: str, output: Any, tool: str) -> str:
+    """The answer of a session tool (task 4890): *state* first, then the
+    note and one framed block of the sandbox output.
+
+    The order is fixed. The broker scrubs the WHOLE output first
+    (:func:`orchestrator.sandbox_broker.scrub_for_model`), so a cut never
+    splits a secret out of its shape. Then the tail of
+    :data:`SESSION_OUTPUT_MAX` characters stays. Then the frame neutralises
+    it and wraps it, so the close line always stays. *state* is text of
+    this module only, so it stays outside the frame."""
+    from orchestrator import sandbox_broker as sb
+
+    from acb_skills import untrusted
+
+    out = sb.scrub_for_model(str(output or ""))[-SESSION_OUTPUT_MAX:]
+    framed, note = untrusted.frame_untrusted(
+        SESSION_OUTPUT_LABEL, out,
+        what=f"The output of {tool} in the sandbox follows.")
+    return f"{state}\n{note}\n{framed}"
 
 
 def _session_pin() -> list[Any]:
@@ -3154,7 +3544,7 @@ def _studio_session_tools(build: ToolBuild) -> list[Any]:
         return await _studio_read(build, "studio_list_actions",
                                   lambda: st.studio_list_actions(
                                       query=query, offset=offset, limit=limit, app=app,
-                                      for_skill=False, gaps=False))
+                                      for_skill=False, gaps=False, own_names=True))
 
     return [tool(studio_describe, name="studio_describe", approval_mode="never_require"),
             tool(studio_list_actions, name="studio_list_actions",
@@ -3240,6 +3630,8 @@ __all__ = [
     "Package",
     "PackageRefused",
     "RoundResult",
+    "SmokeRestoreFailed",
+    "SmokeRevokeFailed",
     "SmokeRoundsExhausted",
     "ToolBuild",
     "build_tool",

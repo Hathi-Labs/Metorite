@@ -17,30 +17,22 @@
  * 4. Two spaces can each hold a #234. The title the answer wrote after the
  *    number now picks the one it names (`pickTask`'s `echoed`).
  *
- * vitest here is node-env with no DOM. `ControlLink` is a stub that keeps its
- * `onActivate`, as in `chatTaskRef.test.ts`.
+ * vitest here is node-env with no DOM. `next/link` is a stub that keeps its
+ * `onClick`, as in `chatTaskRef.test.ts`.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createElement, type ReactNode } from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { click, type RenderedLink } from "@/lib/nextLinkMock.fixture";
+
 const push = vi.fn();
-const activations: Array<{ href: string; go: () => void }> = [];
+const links = vi.hoisted(() => [] as unknown[]) as RenderedLink[];
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
-vi.mock("@/components/ControlLink", () => ({
-  ControlLink: ({
-    href,
-    onActivate,
-    children,
-    ...rest
-  }: { href: string; onActivate: () => void; children?: ReactNode } & Record<string, unknown>) => {
-    activations.push({ href, go: onActivate });
-    return createElement("a", { href, ...rest }, children);
-  },
-}));
+vi.mock("next/link", async () => (await import("@/lib/nextLinkMock.fixture")).nextLinkModule(links));
 
 import ChatEntityPill from "@/components/ChatEntityPill";
 import ConfirmationCard from "@/components/ConfirmationCard";
@@ -117,7 +109,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   push.mockClear();
-  activations.length = 0;
+  links.length = 0;
 });
 
 /** The owner's turn: the orchestrator asked the Projects assistant
@@ -165,9 +157,9 @@ describe("cause 1: the main chat's answer links its task numbers", () => {
 
   it("opens the task on a plain click", () => {
     mainChat(OWNER_REPLY);
-    const link = activations.find((a) => a.href === `/projects?task=${idOf(234)}`);
+    const link = links.find((a) => a.href === `/projects?task=${idOf(234)}`);
     expect(link).toBeDefined();
-    link!.go();
+    click(link!, push);
     expect(push).toHaveBeenCalledWith(`/projects?task=${idOf(234)}`);
   });
 
@@ -272,11 +264,11 @@ describe("task 1595: the word task names a task the reply used", () => {
     // The word stays words before the pill, and the bracket closes on it.
     expect(html).toContain("then task <a ");
     expect(html).toMatch(/\(task <a [^>]*>.*?<\/a>\) waits\./);
-    activations.length = 0;
+    links.length = 0;
     mainChat("Then task 235.", "orchestrator", READ_THREE);
-    const link = activations.find((a) => a.href === `/projects?task=${idOf(235)}`);
+    const link = links.find((a) => a.href === `/projects?task=${idOf(235)}`);
     expect(link).toBeDefined();
-    link!.go();
+    click(link!, push);
     expect(push).toHaveBeenCalledWith(`/projects?task=${idOf(235)}`);
   });
 
@@ -591,8 +583,8 @@ describe("cause 2: a card's task names open the task", () => {
 
   it("opens the task from the From row", () => {
     card();
-    const link = activations.find((a) => a.href === `/projects?task=${idOf(247)}`);
-    link!.go();
+    const link = links.find((a) => a.href === `/projects?task=${idOf(247)}`);
+    click(link!, push);
     expect(push).toHaveBeenCalledWith(`/projects?task=${idOf(247)}`);
   });
 
@@ -753,8 +745,8 @@ describe("review P2: a task pill in the phone's assistant sheet closes the sheet
   it("runs the surface's step before it navigates, for every linked pill", () => {
     const before = vi.fn();
     renderToStaticMarkup(createElement(PillNavigateContext.Provider, { value: before }, pill()));
-    const link = activations.find((a) => a.href === `/projects?task=${idOf(247)}`);
-    link!.go();
+    const link = links.find((a) => a.href === `/projects?task=${idOf(247)}`);
+    click(link!, push);
     expect(before).toHaveBeenCalledWith(`/projects?task=${idOf(247)}`);
     expect(push).toHaveBeenCalledWith(`/projects?task=${idOf(247)}`);
     expect(before.mock.invocationCallOrder[0]).toBeLessThan(push.mock.invocationCallOrder[0]);
@@ -762,7 +754,7 @@ describe("review P2: a task pill in the phone's assistant sheet closes the sheet
 
   it("navigates as before with no provider", () => {
     renderToStaticMarkup(pill());
-    activations.find((a) => a.href === `/projects?task=${idOf(247)}`)!.go();
+    click(links.find((a) => a.href === `/projects?task=${idOf(247)}`)!, push);
     expect(push).toHaveBeenCalledWith(`/projects?task=${idOf(247)}`);
   });
 

@@ -327,9 +327,9 @@ def test_only_the_share_of_another_owner_moves_to_409() -> None:
 def test_the_audit_row_holds_the_addresses_and_no_value(world: _World) -> None:
     assert _share({"people": [ANA, BEN, ANA]}).status_code == 200
     [row] = world.audits
-    assert row == {"app_id": PID, "user_email": OWEN, "kind": "action",
-                   "detail": {"op": "package.share", "install_id": INSTALL, "count": 2,
-                              "people": [ANA.lower(), BEN]}}
+    assert row == {"app_id": PID, "user_email": OWEN, "kind": "action", "app_version": 1,
+                   "detail": {"op": "package.share", "install_id": INSTALL,
+                              "count": 2, "people": [ANA.lower(), BEN]}}
 
 
 # ── 8. The R8 twin runs in CI ──────────────────────────────────────────────

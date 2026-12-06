@@ -158,6 +158,18 @@ describe("mapView: a card list (LOOK-2c)", () => {
     expect(plain?.kind === "node" && plain.node.props.name).toBe("dataGrid");
   });
 
+  // Task 5156. Mutation: drop the `ctx.bulk` test of the card branch. "draws the main table of a bulk page" turns red.
+  it("draws the main table of a bulk page, for a writer and for a viewer", () => {
+    const cards = view({ id: "c", block: "table", object: "visit", emphasis: "card" });
+    const bulk = { view: "c", ids: ["update_visit"] };
+    for (const owner of [true, false]) {
+      const m = mapView(cards, cardCtx({ owner, bulk }));
+      expect(m?.kind === "node" && m.node.props.name, String(owner)).toBe("dataGrid");
+    }
+    const other = mapView(cards, cardCtx({ bulk: { view: "other", ids: ["update_visit"] } }));
+    expect(other?.kind === "node" && other.node.props.name).toBe("gallery");
+  });
+
   it("refuses an undeclared list as the table does", () => {
     const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card" }), cardCtx({ actions: [] }));
     expect(m).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
@@ -245,9 +257,31 @@ describe("mapView: chart and stat read through the aggregate op", () => {
 });
 
 describe("mapView: form and detail", () => {
-  it("gives the form its fields without a computed one, and its create action", () => {
+  it("gives the form its fields without a computed one, and its declared submit action", () => {
     const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "create_visit" }), ctx());
-    expect(m).toMatchObject({ kind: "form", action: "object:visit.create", title: "New Visit" });
+    expect(m).toMatchObject({ kind: "form", action: "create_visit", view: "f", title: "New Visit" });
+  });
+
+  it("gives a form with no submit the typed create verb", () => {
+    const m = mapView(view({ id: "f", block: "form", object: "visit" }), ctx());
+    expect(m).toMatchObject({ kind: "form", action: "object:visit.create", view: "f" });
+  });
+
+  // STU-E3-2a fix. The verb map takes the FIRST plain create, so the typed verb would name
+  // `create_visit` here. The gateway answers 422 when the action is not the submit of the view.
+  it("sends the second of two create actions when the view submits to it", () => {
+    const two = [...ACTIONS, { id: "quick_visit", uses: "object:visit.create" }];
+    const m = mapView(view({ id: "quick", block: "form", object: "visit", submit: "quick_visit" }), ctx({ actions: two }));
+    expect(m).toMatchObject({ kind: "form", action: "quick_visit", view: "quick" });
+  });
+
+  it("sends a submit action that carries a `set`, which the verb map leaves out", () => {
+    const withSet = [
+      ...ACTIONS.filter((a) => a.id !== "create_visit"),
+      { id: "open_visit", uses: "object:visit.create", set: { status: "open" } },
+    ];
+    const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "open_visit" }), ctx({ actions: withSet }));
+    expect(m).toMatchObject({ kind: "form", action: "open_visit", view: "f" });
   });
 
   it("gives a viewer the read-only sentence in place of the form", () => {
@@ -287,9 +321,9 @@ describe("mapView: form and detail", () => {
     expect(mapView(moveForm, ctx({ actions: LOGIC, owner: false }))).toEqual({ kind: "problem", reason: READ_ONLY_SENTENCE });
   });
 
-  it("keeps the record form as before: no logic part, and the create action", () => {
+  it("keeps the record form a record form: no logic part, and its declared create action", () => {
     const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "create_visit" }), ctx({ actions: LOGIC }));
-    expect(m).toMatchObject({ kind: "form", action: "object:visit.create" });
+    expect(m).toMatchObject({ kind: "form", action: "create_visit" });
     expect(m && "logic" in m).toBe(false);
   });
 
@@ -566,6 +600,37 @@ describe("the ready apps map with no problem view", () => {
       }
     });
   }
+
+  // OPM-1e-2 (task 4729). Mutation: drop `row_actions` from the ledger view of `operations.json`.
+  // "operations: the ledger table" turns red.
+  describe("operations: the movement form and the ledger (OPM-1e-2)", () => {
+    const m = JSON.parse(readFileSync(resolve(dir, "operations.json"), "utf-8"));
+    const objects = (m.objects ?? []).map((o: Record<string, unknown>) => ({ rules: [], ...o }));
+    const of = (id: string) => (m.views as ViewDef[]).find((x) => x.id === id) as ViewDef;
+
+    it("operations: the movement form submits to the posting logic action", () => {
+      const out = mapView(of("movement"), { actions: m.actions, objects, owner: true });
+      if (out?.kind !== "form" || !out.logic) throw new Error("no logic form");
+      expect(out.action).toBe("post_stock");
+      expect((m.actions as DeclaredAction[]).find((a) => a.id === out.action)?.uses).toBe("logic:ops_post_stock");
+      expect(out.fields.map((f) => f.key)).toEqual(["kind", "source"]);
+      expect(out.logic.lines?.fields.map((f) => f.key)).toEqual(
+        ["item", "location", "qty", "direction", "rate", "batch", "to_location"]);
+      expect(out.logic.lines?.when).toEqual({
+        direction: { field: "kind", values: ["adjustment"] },
+        rate: { field: "kind", values: ["receipt", "adjustment"] },
+        to_location: { field: "kind", values: ["transfer"] },
+      });
+    });
+
+    it("operations: the ledger table has the Reverse row action, which asks first", () => {
+      const out = mapView(of("ledger"), { actions: m.actions, objects, owner: true });
+      const data = (out as unknown as { node: { props: { data: { rowActions?: unknown } } } }).node.props.data;
+      expect(data.rowActions).toEqual([{
+        action: "post_stock", label: "Reverse", args: { reverses: "posting_id" }, fixed: { kind: "reversal" }, confirm: true,
+      }]);
+    });
+  });
 
   it("field visits: the check_in form with an update submit is not built yet", () => {
     const m = JSON.parse(readFileSync(resolve(dir, "field_visits.json"), "utf-8"));

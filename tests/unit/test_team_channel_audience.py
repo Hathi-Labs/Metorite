@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 CH-TEAM-1 and
 ``project-docs/specs/front_office_apps.md`` §2.7 rule 7. Code:
-``gateway/team_channels/``. Migration 615, found by CONTENT and never by
+``gateway/team_channels/``. Migration 645, found by CONTENT and never by
 number (R1).
 
 Two halves.

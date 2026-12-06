@@ -150,7 +150,7 @@ def test_the_four_tables_force_row_level_security(promoted) -> None:  # noqa: F8
                 "WHERE oid = to_regclass(:t)"), {"t": table}).first()
             assert row == (True, True), f"{table} does not FORCE row level security"
             policies = c.execute(text(
-                "SELECT count(*) FROM pg_policies WHERE tablename = :t"),
+                "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t"),
                 {"t": table}).scalar()
             assert policies >= 1, f"{table} has no policy"
 
@@ -272,6 +272,10 @@ def test_the_migration_revokes_delete_from_the_app_role() -> None:
 # ── The seed of `email:shared:manage` ───────────────────────────────────────
 
 def _held(conn: Any, org: str) -> dict[str, set[str]]:
+    # org_role_permission has FORCE row level security. An owner without
+    # BYPASSRLS sees no row until this binds the tenant (task 5207).
+    # The bind is local to the open transaction of the caller.
+    conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
     return {
         row[0]: set(row[1] or [])
         for row in conn.execute(
@@ -354,5 +358,5 @@ def test_the_migration_runs_twice(promoted) -> None:  # noqa: F811
         assert src.count(f"'{CAPABILITY}'") == 1
         for table in TABLES:
             assert c.execute(text(
-                "SELECT count(*) FROM pg_policies WHERE tablename = :t"),
+                "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t"),
                 {"t": table}).scalar() == 1

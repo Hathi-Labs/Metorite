@@ -122,6 +122,7 @@ from orchestrator._tool_injection import (
     _narrow_to_held,
     _close_mcp_tools,
     _inject_api_connections,
+    _inject_job_api_tools,
     _inject_mcp_servers,
     NoEgressRefused,
     _run_covered,
@@ -2517,38 +2518,58 @@ async def _pack_switch_event(
         return None
 
 
-def _quiet_on() -> bool:
-    """True when the stream of this run drops the rows of the pack loaders
-    (STL-7). It reads ``tool_packs.seamless_on`` of the bound tenant, never
-    request input (R5). A fault reads as off."""
+def _quiet_names() -> frozenset[str]:
+    """The tool names whose step rows this run drops from the stream. Empty
+    means that each row shows.
+
+    Two flags add names, and the union is the set. STL-7: an org on
+    ``tool_packs.seamless_on`` drops ``load_skill_tools`` and ``find_tools``.
+    SBX-21b (``agent_sandbox.md`` §12.11 decision 2): an org on
+    ``user_tool_build.inline_on`` drops ``build_tool``, ``run_tool`` and
+    ``find_tools``, through ``tool_gap_path.inline_quiet_names``, because the
+    executor never imports the engine. Both read the bound tenant, never
+    request input (R5). A fault in one reader reads as off for that flag
+    only."""
+    names: set[str] = set()
     try:
         from acb_common.db import current_tenant
-        from acb_skills.tool_packs import seamless_on
 
-        return seamless_on(current_tenant())
+        org = current_tenant()
+    except Exception:  # no bound tenant reads as off
+        return frozenset()
+    try:
+        from acb_skills.tool_packs import FIND_TOOL, LOAD_TOOL, seamless_on
+
+        if seamless_on(org):
+            names |= {LOAD_TOOL, FIND_TOOL}
     except Exception:  # the stream of today after a fault
-        return False
+        pass
+    try:
+        from orchestrator.tool_gap_path import inline_quiet_names
+
+        names |= inline_quiet_names(org)
+    except Exception:  # the stream of today after a fault
+        pass
+    return frozenset(names)
 
 
-def _quiet_pack_calls(on: bool) -> Callable[[Any], bool]:
-    """STL-7 (``one_assistant_context.md`` §11.5.5): the test that drops the
-    step rows of ``load_skill_tools`` and ``find_tools`` from the stream of
-    an org on the flag.
+def _quiet_pack_calls(names: frozenset[str]) -> Callable[[Any], bool]:
+    """The ONE step filter of the stream (STL-7, ``one_assistant_context.md``
+    §11.5.5, and SBX-21b, ``agent_sandbox.md`` §12.11 decision 2). It drops
+    the step rows of the tools in *names*, which :func:`_quiet_names` gives.
 
-    It gives ``hides(event)``. A ``TOOL_CALL_START`` of one of the two tools
+    It gives ``hides(event)``. A ``TOOL_CALL_START`` of one of the tools
     marks its call id, and each ``TOOL_CALL_*`` frame of a marked id is
-    hidden: the start, the arguments, a partial, the end and the result. The
-    caller calls it on EVERY event of ``_translate_update``, in order, and
+    hidden: the start, the arguments, a partial, the end and the result. Any
+    other event shows, so a ``confirmation_requested`` card of a write always
+    reaches the member. The caller calls it on EVERY event, in order, and
     hides an event only at the point where it sends it. So the idle watchdog
     and the loop guard still count the frames before the filter, and a slow
-    ``find_tools`` still parks the watchdog. With *on* False each event
-    shows, so the stream keeps its bytes. Fence:
+    ``find_tools`` or ``build_tool`` still parks the watchdog. With *names*
+    empty each event shows, so the stream keeps its bytes. Fence:
     ``tests/unit/test_seamless_tools.py``."""
-    if not on:
+    if not names:
         return lambda _event: False
-    from acb_skills.tool_packs import FIND_TOOL, LOAD_TOOL
-
-    names = frozenset({LOAD_TOOL, FIND_TOOL})
     quiet: set[str] = set()
 
     def hides(event: Any) -> bool:
@@ -2558,8 +2579,13 @@ def _quiet_pack_calls(on: bool) -> Callable[[Any], bool]:
         if not kind.startswith("TOOL_CALL_"):
             return False
         cid = str(event.get("toolCallId") or "")
-        if kind == "TOOL_CALL_START" and event.get("toolCallName") in names and cid:
-            quiet.add(cid)
+        if kind == "TOOL_CALL_START" and cid:
+            # A provider can use a call id again. The newest start decides, so
+            # the row of a later write with the same id shows.
+            if event.get("toolCallName") in names:
+                quiet.add(cid)
+            else:
+                quiet.discard(cid)
         return bool(cid) and cid in quiet
 
     return hides
@@ -2738,6 +2764,27 @@ def _pack_left_block(agent_name: str) -> str:
 
         run = artifact_context().get(PACKS_KEY)
         return " ".join(filter(None, (left_line(run), retired_off_line(run))))
+    except Exception:
+        return ""
+
+
+def _skill_reconnect_block(agent_name: str) -> str:
+    """WS-STU I10c-1: the line that names each skill that a broken connection
+    of the member kept out of this turn, and the provider to reconnect
+    (``_tool_injection.skill_reconnect_line``), or "".
+
+    It reads the run binding, which the stream path derived after
+    ``bind_artifact_context``, never the payload (R5). A delegated run drops
+    the key, so it gets no line. After the cache break, as
+    :func:`_pack_left_block`. Never raises."""
+    if agent_name != _PACK_AGENT:
+        return ""
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        from orchestrator._tool_injection import SKILL_RECONNECT_KEY, skill_reconnect_line
+
+        return skill_reconnect_line(artifact_context().get(SKILL_RECONNECT_KEY))
     except Exception:
         return ""
 
@@ -3006,19 +3053,23 @@ def _without_pack_keys(agent_name: str = "") -> dict[str, Any]:
     (``_tool_injection._APP_RECORDS_KEY``). So a load and a search of a child
     keep the 13 tools of ``studio-more`` unless the child marks its own turn.
     WS-STU F10b-3: it drops the mark of a viewer turn too
-    (``_tool_injection._APP_VIEWER_KEY``)."""
+    (``_tool_injection._APP_VIEWER_KEY``). WS-STU I10c-1: it drops the
+    skills to reconnect of the parent too
+    (``_tool_injection.SKILL_RECONNECT_KEY``)."""
     try:
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
         from orchestrator._tool_injection import (
             _APP_RECORDS_KEY,
             _APP_VIEWER_KEY,
+            SKILL_RECONNECT_KEY,
             SKILL_RUN_NOTES_KEY,
         )
     except ImportError:
         return {}
     return {PACK_RUN_KEY: None, PACKS_KEY: None, SKILL_RUN_NOTES_KEY: None,
-            _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None, **_job_pack_keys(agent_name)}
+            _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None, SKILL_RECONNECT_KEY: None,
+            **_job_pack_keys(agent_name)}
 
 
 def _job_pack_keys(agent_name: str, ctx: Any = None) -> dict[str, Any]:
@@ -6484,6 +6535,20 @@ class _BatchMcp:
     opened: list[Any] = dataclasses.field(default_factory=list)
 
 
+@dataclasses.dataclass(frozen=True)
+class _JobApi:
+    """What the API tools of a spawn worker need (API-10c-S, task 5435).
+
+    :func:`_run_agent_inner` makes it for a delegated run only, from the run
+    boundary: *organization_id* is the parent's org (server side, R11), and
+    *is_authorized* is the run's one access lookup, which reads the parent's
+    member and folds the parent's chat (MCP-C3)."""
+
+    organization_id: str | None
+    is_authorized: Any
+    batch_thread: bool
+
+
 @dataclasses.dataclass
 class _BatchPacks:
     """What the read packs of a WhatsApp turn need (G2, task 3494).
@@ -6591,6 +6656,7 @@ async def _assemble_batch_agents(
     mcp: _BatchMcp | None = None,
     packs: _BatchPacks | None = None,
     step: bool = False,
+    job_api: _JobApi | None = None,
 ) -> tuple[list[Any], Any, frozenset[str]]:
     """Build and arm the agents of a batch run.
 
@@ -6618,6 +6684,10 @@ async def _assemble_batch_agents(
     tool name (:func:`_unknown_tool_view`). *step* is the mode of that
     answer. The view comes after each seam of the injection and before the
     MCP servers, in the order of the stream path.
+
+    *job_api* (API-10c-S, task 5435) gives a delegated run the API tools that
+    its spawn job names (:func:`_inject_job_api_tools`). Only the worker of
+    a job that names one gets them.
     """
     agents = loaded.build_agents()
     # Honour .github/agents/<name>.agent.md (instructions override).
@@ -6662,12 +6732,24 @@ async def _assemble_batch_agents(
             )
             # API-4: the shared API tools, with the same org and grant check.
             # A holder exists only for a run that is not a batch thread.
-            await _inject_api_connections(
+            # API-10c-S: the names that attached join `run_tools`.
+            run_tools = frozenset(run_tools) | await _inject_api_connections(
                 _a, agent_name,
                 organization_id=mcp.organization_id,
                 is_authorized=mcp.is_authorized,
                 no_egress=no_egress,
             )
+    if job_api is not None and not no_egress:
+        # API-10c-S (task 5435): a spawn worker whose job names an API tool
+        # gets it through the one gate of the API tools, as its parent's
+        # member, in its parent's org. A retry passes none, so it only narrows.
+        run_tools = await _inject_job_api_tools(
+            agents, agent_name, run_tools,
+            organization_id=job_api.organization_id,
+            is_authorized=job_api.is_authorized,
+            batch_thread=job_api.batch_thread,
+            no_egress=no_egress,
+        )
     return agents, md_spec, frozenset(run_tools)
 
 
@@ -7134,6 +7216,12 @@ async def _run_agent_inner(
                 mcp=_batch_mcp,
                 packs=_batch_packs,  # G2: None unless the flag names the org
                 step=_answer_step,  # HRD-1b
+                # API-10c-S: a delegated run, so a spawn worker may get the
+                # API tools that its job names. Other agents get none.
+                job_api=(_JobApi(organization_id=organization_id,
+                                 is_authorized=_authorizer,
+                                 batch_thread=_batch_thread)
+                         if _parent_ctx.get("run_id") else None),
             )
             # The retry narrows to what this attempt holds (never a union).
             _anneal_inputs = dataclasses.replace(
@@ -8537,15 +8625,21 @@ async def run_agent_stream(
                          "session_id": thread_id or run_id, "agent_name": agent_name,
                          "member": _corr_user, "batch_thread": _batch_thread,
                          "no_egress": _stream_no_egress}
-            _pack_apply = await _apply_pack_turn(
-                _pack_task, agents, _pack_ctx,
-                agent_name=agent_name,
-                tool_scope=_merged_tool_scope(
-                    loaded.config.get("tool_scope") or None, _agent_md_spec,
-                ),
-                agent_config=loaded.config,
-                is_authorized=_authorizer,
-            )
+            # WS-STU I10c-1: the skills that a broken connection of the
+            # member kept out of this turn go in a holder, also when no pack
+            # loads. The bind below puts them in the run binding.
+            from orchestrator._tool_injection import skill_reconnect_scope
+
+            with skill_reconnect_scope() as _skill_reconnect:
+                _pack_apply = await _apply_pack_turn(
+                    _pack_task, agents, _pack_ctx,
+                    agent_name=agent_name,
+                    tool_scope=_merged_tool_scope(
+                        loaded.config.get("tool_scope") or None, _agent_md_spec,
+                    ),
+                    agent_config=loaded.config,
+                    is_authorized=_authorizer,
+                )
             # WT-4: the switch line, read-only on the hold mark.
             _pack_switch = await _pack_switch_event(
                 _pack_task, _pack_apply, _pack_ctx, agent_name=agent_name)
@@ -8595,6 +8689,12 @@ async def run_agent_stream(
             # that can change data runs with no card. A run with no member
             # (no authority), a body's claim of a member, or a batch run has
             # nobody behind it, so such a tool is refused there.
+            # B1b-6 S4: a tool that a kept skill brings runs only when its LIVE
+            # item hashes to the approval, with the cleaned cached text.
+            from orchestrator._tool_injection import skill_mcp_pins
+
+            _skill_pins = skill_mcp_pins(_pack_apply)
+            _api_names: frozenset[str] = frozenset()
             for _a in agents if not _stream_no_egress else []:
                 await _inject_mcp_servers(
                     _a, agent_name,
@@ -8603,17 +8703,21 @@ async def run_agent_stream(
                     opened=_mcp_opened,
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
+                    skill_pins=_skill_pins,
                 )
                 # API-4 (api_connections.md §2.4): the shared API tools, with
                 # the same org and grant check. It needs a verified member, and
                 # it attaches nothing in a batch run.
-                await _inject_api_connections(
+                _api_names |= await _inject_api_connections(
                     _a, agent_name,
                     organization_id=organization_id,
                     is_authorized=_authorizer,
                     batch_thread=_batch_thread,
                     no_egress=_stream_no_egress,
                 )
+            # API-10c-S (task 5435): the API tools that attached join
+            # `run_tools`, so a spawn job may name them (`parse_jobs`).
+            _run_tools = frozenset(_run_tools) | _api_names
             if _pack_apply is not None and agents:
                 # TOF-5a-1: a skill whose MCP server did not attach is a log
                 # line. TOF-5a-2 closes the gap.
@@ -8736,6 +8840,11 @@ async def run_agent_stream(
                 await _open_build_scope(
                     _build_stack, _pack_apply, _caller_thread_id,
                     delegated=_delegated_run)
+            # WS-STU I10c-1: the skills to reconnect, with or without a pack
+            # apply. No entry adds no key (``_skill_reconnect_block``).
+            from orchestrator._tool_injection import skill_reconnect_binding
+
+            _derive_ctx(**skill_reconnect_binding(_skill_reconnect))
             _laps.lap("bind")
 
             # Chat speed (2026-10-25): the tier question asks System 1, and it
@@ -9323,11 +9432,13 @@ async def run_agent_stream(
                         # Idle budgets + tier-selection now come from the shared
                         # WatchdogPolicy (see idle-watchdog block below).
                         _tools_open = 0
-                        # STL-7: the rows of the pack loaders stay off the
-                        # stream of an org on the flag. Each event goes
-                        # through ``_hides`` first, and the bookkeeping below
-                        # still counts it, so the watchdog sees each frame.
-                        _hides = _quiet_pack_calls(_quiet_on())
+                        # STL-7 and SBX-21b: the rows of the pack loaders and
+                        # of the inline user tools stay off the stream of an
+                        # org on a flag. Each event goes through ``_hides``
+                        # first, and the bookkeeping below still counts it,
+                        # so the watchdog and the loop guard see each frame.
+                        # The queue events (a write card) never pass it.
+                        _hides = _quiet_pack_calls(_quiet_names())
                         # Loop detection: a model can wedge itself calling the
                         # SAME tool with the SAME args over and over (bad plan,
                         # ignored error). Track a per-call signature (name+args)
@@ -10145,9 +10256,10 @@ async def run_agent_stream(
                             options=_run_opts_inner if _run_opts_inner else None,
                             session=_agent_sess,
                         )
-                        # STL-7: the rows of the pack loaders stay off the
-                        # stream of an org on the flag.
-                        _hides = _quiet_pack_calls(_quiet_on())
+                        # STL-7 and SBX-21b: the rows of the pack loaders and
+                        # of the inline user tools stay off the stream of an
+                        # org on a flag.
+                        _hides = _quiet_pack_calls(_quiet_names())
                         async for _update in _stream:
                             # ONE canonical mapping (event_translator);
                             # Copilot extras (TODO_LIST interception,
@@ -10772,6 +10884,10 @@ async def run_agent_stream(
                     )
                 return getattr(response, "text", "") or ""
 
+            # SBX-21b: the same one step filter as Tier 1 and Tier 1.5. The
+            # shim rows of the quiet tools stay off the relay. A card on the
+            # queue is no ``TOOL_CALL_*`` frame, so it always passes.
+            _t2_hides = _quiet_pack_calls(_quiet_names())
             run_task = asyncio.create_task(_run_task())
 
             # Drain the queue until the task finishes. Task 851: when the
@@ -10784,7 +10900,7 @@ async def run_agent_stream(
                         ev = await asyncio.wait_for(queue.get(), timeout=0.1)
                         if ev is None:
                             break
-                        if _relayable(ev):
+                        if _relayable(ev) and not _t2_hides(ev):
                             yield _sse(ev)
                             for _ml in _mark.after(ev):
                                 yield _ml
@@ -10793,7 +10909,7 @@ async def run_agent_stream(
                             # Drain any remaining events
                             while not queue.empty():
                                 ev = queue.get_nowait()
-                                if _relayable(ev):
+                                if _relayable(ev) and not _t2_hides(ev):
                                     yield _sse(ev)
                                     for _ml in _mark.after(ev):
                                         yield _ml
@@ -10896,6 +11012,26 @@ async def run_agent_stream(
         for _push_ev in _push_note_events(_drop_agent_push(run_id, "the turn failed")):
             yield _sse(_push_ev)
         yield _sse(run_error_event(exc, run_id=run_id, where="run_agent_stream"))
+        return
+    except asyncio.CancelledError as exc:
+        # CSY-14 (task 5297, run e9f5c7c1). A Stop, a new run, a park and a
+        # shutdown each cancel the run task, so the task has a cancel
+        # request, and the cancel goes up. A cancel with NO request came
+        # from inside the run, for example an SDK task group. That is a
+        # fault: the run ends with a RUN_ERROR that offers Retry. It is
+        # yielded here, so it lands in Redis before the finally below
+        # clears the active flag.
+        current = asyncio.current_task()
+        if current is None or current.cancelling():
+            raise
+        _log.warning("executor.inner_cancel", agent=agent_name, run_id=run_id)
+        for _push_ev in _push_note_events(_drop_agent_push(run_id, "the turn failed")):
+            yield _sse(_push_ev)
+        yield _sse(run_error_event(
+            exc, run_id=run_id, code="unknown",
+            message="The run stopped, but no member stopped it.",
+            where="run_agent_stream.inner_cancel",
+        ))
         return
     finally:
         # TOF-3a F12b: the rows of the skills of this run, in their own task,
@@ -13101,6 +13237,9 @@ def _context_preamble_parts(
     # payload (R5). Last, so each block above keeps its place. An empty line
     # adds nothing.
     parts.extend(filter(None, [_pack_left_block(agent_name)]))
+    # WS-STU I10c-1: the skills that a broken connection of the member kept
+    # out of this turn. From the run binding, never the payload (R5).
+    parts.extend(filter(None, [_skill_reconnect_block(agent_name)]))
     # Task 3594 (chat_organization.md §16.3): the mails that the member
     # approved and the system sent in this chat, then one rule line. From the
     # run binding that `_prime_sent_acts` set, never the payload (R5). Last,

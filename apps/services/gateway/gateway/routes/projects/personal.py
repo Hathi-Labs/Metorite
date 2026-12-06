@@ -37,17 +37,21 @@ so no request can be made to read or write somebody else's practice.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
-from gateway.calendar_sync.flags import invites_allowed, rsvp_allowed
+from gateway.calendar_sync.flags import invites_allowed, mail_rsvp_allowed, rsvp_allowed
 from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
 from gateway.routes.projects.core import (
+    ACTOR_VIA,
     CLOSING_CATEGORIES,
     ListResponse,
     Page,
@@ -116,10 +120,13 @@ from gateway.routes.projects.tasks import (
     move_task_in,
 )
 from gateway.routes.projects.text_links import Saved, link_from_text
+from gateway.routes.tasks.email_origin import public_origin, reveal_owned_origins
 from gateway.routes.tasks.entries import events_enabled, read_my_entries
 from gateway.routes.tasks.priority import important_from_importance
 from pydantic import BaseModel
 from sqlalchemy import text
+
+_log = get_logger("gateway.projects.personal")
 
 #: Migration 48's vocabulary, unchanged — WS-27h had to move every old task row
 #: onto these and a renamed disposition would make that a translation.
@@ -1646,7 +1653,12 @@ def _project_task(row: Any) -> tuple[dict[str, Any], str]:
     # capture names its sender. `TaskModel` has no such field, so the column
     # rode in `t.*` and fell on the floor. One projection here serves the
     # inbox, the calendar and the single read alike (S8a).
-    task["origin"] = from_jsonb(getattr(row, "origin", None))
+    # ⚠️ Task 5134 (D-EM-4): an email origin leaves here as {"kind": "email"}
+    # only, so a member who does not own the mailbox reads no mail detail.
+    # A route that shows the owner the full origin calls
+    # `reveal_owned_origins` on its page. Fences:
+    # tests/unit/test_my_task_email_origin_r8.py, test_my_task_email_origin.py.
+    task["origin"] = public_origin(getattr(row, "origin", None))
     _apply_overlay(task, row)
     if effective != "WAITING":
         # A task I no longer wait on names nobody, even when the overlay
@@ -1919,6 +1931,7 @@ async def my_inbox(
         await attach_my_parents(db, params, items, vis=run_vis)
         if untriaged:
             await _attach_assigned_by(db, email, items)
+        await reveal_owned_origins(db, email, items)  # task 5134
 
     total = len(items)
     window = items[page.offset : page.offset + page.limit]
@@ -2076,7 +2089,7 @@ _COMPLETED_SINCE_SQL = (
     + MY_TASKS_FROM
     + " AND t.completed_at IS NOT NULL"
     " AND t.completed_at >= CAST(:since AS timestamptz)"
-    " ORDER BY t.completed_at DESC, t.id LIMIT :limit"
+    " ORDER BY t.completed_at DESC NULLS LAST, t.id LIMIT :limit"
 )
 
 
@@ -2274,7 +2287,7 @@ _UNBLOCKED_BY = (
     f" 'closed_by', CASE WHEN ({_BLOCKER_VISIBLE}) THEN {_closed_by_sql('b')} END,"
     " 'closed_at', b.completed_at)"
     + _BLOCKERS_FROM + _CLOSED_SINCE
-    + " ORDER BY b.completed_at DESC, b.id LIMIT 1) AS unblocked_by"
+    + " ORDER BY b.completed_at DESC NULLS LAST, b.id LIMIT 1) AS unblocked_by"
 )
 
 #: An open task of my lens that a blocker closed since ``:since``, and that
@@ -2494,6 +2507,7 @@ async def led_projects_for(
         mine.append(task)
     await attach_assignees(db, mine)
     await attach_my_parents(db, params, mine, vis=vis)
+    await reveal_owned_origins(db, who, mine)  # task 5134
     for task in mine:
         led[str(task["project_id"])]["my_tasks"].append(task)
     return list(led.values())
@@ -2688,6 +2702,7 @@ async def _read_my_task(
     task, _ = _project_task(row)
     await attach_assignees(db, [task])
     await attach_my_parents(db, binds, [task], vis=run_vis)
+    await reveal_owned_origins(db, email, [task])  # task 5134
     return task
 
 
@@ -2833,6 +2848,7 @@ async def my_calendar(
             items.append(task)
         await attach_assignees(db, items)
         await attach_my_parents(db, params, items, vis=run_vis)
+        await reveal_owned_origins(db, email, items)  # task 5134
         # CE-4: the entries, in the same session. The flag is read first, so
         # with it off nothing else here runs.
         # H-444 gap 4: a dispatched run reads no calendar entry. The entries
@@ -2842,7 +2858,8 @@ async def my_calendar(
             org = str(user.organization_id or "") or None
             entries = await read_my_entries(
                 db, email, window["start"], window["end"],
-                invites=invites_allowed(org), rsvp=rsvp_allowed(org, email))
+                invites=invites_allowed(org), rsvp=rsvp_allowed(org, email),
+                mail_rsvp=mail_rsvp_allowed(org, email))
 
     items.sort(key=calendar_key)
     # Deliberately unpaged: a window is already the bound, and a paged calendar
@@ -2900,6 +2917,48 @@ async def member_contexts(
 
 # ── Completion, from the personal side ──────────────────────────────────────
 
+#: MCP task 1095. ``meta.kind`` of the timeline line that the tick writes when
+#: it marks the linked email thread Done.
+EMAIL_THREAD_DONE_KIND = "email_thread_done"
+
+
+async def _record_thread_done(db: Any, task: Any, email: str) -> None:
+    """One ``system`` line on the task: the tick marked its email thread Done.
+
+    The body names the change and the client (``ACTOR_VIA``). ``meta`` holds
+    ``kind``, and ``record_activity`` adds ``via``. ⚠️ No mailbox id goes in:
+    ``GET /projects/tasks/{id}/timeline`` returns ``meta`` to every member who
+    sees the task, and only the mailbox owner may read the ids (D-EM-4). No
+    subject and no text of the mail goes in either.
+
+    The hop already told the provider Done, so a failed line must not roll the
+    tick back. The write runs in a savepoint, and an error is logged and
+    dropped. The one timeline writer is ``record_activity``."""
+    via = ACTOR_VIA.get("")
+    body = "Marked the linked email thread Done" + (f" (client {via})" if via else "")
+    try:
+        async with _savepoint(db):
+            await record_activity(
+                db, activity_type="system", created_by=email, task_id=str(task.id),
+                body=body, meta={"kind": EMAIL_THREAD_DONE_KIND})
+    except Exception:  # the line is a record, never a gate
+        _log.warning("projects.email_thread_line_failed", task_id=str(task.id),
+                     exc_info=True)
+
+
+@contextlib.asynccontextmanager
+async def _savepoint(db: Any) -> AsyncIterator[None]:
+    """A ``SAVEPOINT`` around one write, so its error leaves the transaction
+    usable. A test fake with no nested transaction passes through (the idiom
+    of ``agent_runs._savepoint``)."""
+    begin_nested = getattr(db, "begin_nested", None)
+    if begin_nested is None:
+        yield
+        return
+    async with begin_nested():
+        yield
+
+
 async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     """Move a task into its done lane, and mark it DONE on MY overlay.
 
@@ -2913,15 +2972,20 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     Three more effects ride on it, so no caller can forget one: the
     `pm.task.status_changed` event the workflow engine binds triggers to
     (`routes/workflows/catalog.py`), and, for a task captured from an email,
-    the thread is marked Done through `propagate_task_done_to_thread`, the
-    same hop `PATCH /tasks/items/{id}` makes on the retiring store. That hop
-    is best-effort: the close stands if the mailbox is unreachable.
+    the thread is marked Done through `propagate_task_done_to_thread`. This
+    function is the only caller of that hop. Three paths reach it: the tick
+    (`POST /projects/tasks/{id}/complete`), organize do-now
+    (`organize_my_task`, kind `do-now`), and `item_lens._PmLens.mark_done_by_thread`
+    when a thread is already Done. The hop is best-effort: the close stands
+    if the mailbox is unreachable. When the hop marks the thread Done, the
+    task timeline gets one `system` line (`_record_thread_done`, MCP task
+    1095). ⚠️ `PATCH /projects/tasks/{id}` does not call the hop, so a status
+    move leaves the thread alone (owner choice A, 2026-11-11). Fence:
+    `test_task_linked_email.py` `test_only_the_tick_modules_reach_the_done_hop`.
 
     `task` is any row carrying `id`, `project_id`, `status_id` and, when it
     has one, `origin`.
     """
-    import contextlib
-
     from gateway.routes.projects.core import apply_status_transition
 
     # The FIRST Done status by position (D79). There is no "chosen" Done
@@ -2943,10 +3007,14 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     if getattr(task, "origin", None):
         # projects -> tasks is the allowed import direction. Function-local so
         # the leaf this package imports at load gains no edge.
-        from gateway.routes.tasks.email_link import propagate_task_done_to_thread
+        from gateway.routes.tasks import email_link
 
+        marked = None
         with contextlib.suppress(Exception):
-            await propagate_task_done_to_thread(db, task, closer_email=email)
+            marked = await email_link.propagate_task_done_to_thread(
+                db, task, closer_email=email)
+        if marked is not None:
+            await _record_thread_done(db, task, email)
     await emit("pm.task.status_changed", {
         "task_id": str(task.id), "from": moved["from"].name,
         "to": moved["to"].name, "to_category": moved["to"].category,

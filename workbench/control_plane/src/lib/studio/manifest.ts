@@ -47,7 +47,8 @@ export type BlockName =
   | "map"
   | "markdown"
   | "tree"
-  | "recordPdf";
+  | "recordPdf"
+  | "code";
 
 export type NavIcon =
   | "Home"
@@ -178,6 +179,8 @@ export interface FieldDef {
   reset?: string | null;
   // C23a. The code system of a `coded` field.
   system?: string | null;
+  // D22b-1. The store fills the field on a create: a person with the author, a datetime with the clock.
+  fill?: "author" | "created" | null;
 }
 
 export interface RecordDef {
@@ -199,6 +202,8 @@ export interface ObjectDef {
   append_only?: boolean;
   // OPM-1a. The one logic module that writes records of the object. No `writer` means any path.
   writer?: string | null;
+  // D22b-1. The object holds the comments of the object that it names. `draftProblems.ts` checks its shape.
+  notes_of?: string | null;
 }
 
 export interface ActionDef {
@@ -282,6 +287,9 @@ export const ROW_RESERVED_NAMES = [
   "member", "member_email", "user", "user_id", "actor", "email",
 ] as const;
 
+// OPM-1e-4: the longest question text of a row action. studio_manifest.py holds the same number.
+export const MAX_CONFIRM_TEXT_CHARS = 160;
+
 // STU task 4849: a button on each row of a table view. It runs the declared action `action`.
 export interface RowActionDef {
   action: string;
@@ -292,6 +300,20 @@ export interface RowActionDef {
   fixed?: Record<string, string | number | boolean>;
   // The button asks before it runs. An action that writes must set it.
   confirm?: boolean;
+  // OPM-1e-4. The field that names the row in the question, as `row.<field>`. A relation shows its title.
+  subject?: string | null;
+  // OPM-1e-4. The question text in place of the default sentence: what the act changes. Plain text.
+  confirm_text?: string | null;
+}
+
+// STU-LY-5a: the caps of the steps of a form view. studio_manifest.py holds the same numbers.
+export const MAX_FORM_STEPS = 10;
+export const MAX_STEP_TITLE = 60;
+
+// STU-LY-5a: one step of a form view.
+export interface StepDef {
+  title: string;
+  fields: string[];
 }
 
 export interface ViewDef {
@@ -323,6 +345,10 @@ export interface ViewDef {
   lines?: LinesDef | null;
   // STU task 4849: a button on each row of a table view. `actions` stays a list of action ids.
   row_actions?: RowActionDef[];
+  // L1b D1: the custom screen of a `code` view, the folder `screens/<name>/` of the version files.
+  screen?: string | null;
+  // STU-LY-5a: the steps of a form of an object, 1 to MAX_FORM_STEPS. Each field of the form is in one step.
+  steps?: StepDef[] | null;
 }
 
 // STU-D11a: how the views sit on a page. A view stays one block.
@@ -384,6 +410,9 @@ export const PRESET_REGIONS: Record<LayoutName, Record<string, RegionRule>> = {
 
 export const REGION_NAMES = ["list", "main", "detail", "kpis", "charts", "worklist", "recent"] as const;
 
+// STU-LY-2b: the most actions of the bulk bar of a table workspace (`MAX_BULK_ACTIONS` of `studio_manifest.py`).
+export const MAX_BULK_ACTIONS = 3;
+
 // STU-AF7: the count of a page header. It counts the records of one object.
 export interface HeaderCount {
   object: string;
@@ -415,6 +444,8 @@ export interface PageDef {
   side?: SideDef | null;
   layout?: LayoutName | null;
   regions?: Record<string, string[]>;
+  // STU-LY-2b: the ids of the actions of the bulk bar of a table workspace.
+  bulk?: string[];
 }
 
 export interface NavRow {

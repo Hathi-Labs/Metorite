@@ -3884,6 +3884,25 @@ def _apply_keep_for_compute(agents: list[Any], agent_name: str | None) -> None:
         _log.info("executor.keep_for_compute_on", agent=agent_name)
 
 
+def spill_covers(agent: Any) -> bool:
+    """True when ``TOOL_RESULT_SPILL`` spills the large results of *agent*:
+    the mode is ``on`` and the agent holds ``read_tool_result``. It is THE
+    rule of :func:`_apply_tool_result_spill`. ``api_tools.attach`` reads it
+    too (API-10c-P), so an agent that the spill does not cover never gets an
+    ``api_read`` answer over 64 KiB. A fault reads as False (fail closed)."""
+    try:
+        from acb_common.settings import tool_result_spill_mode
+        from acb_skills.tool_result_spill import READ_TOOL
+
+        if tool_result_spill_mode() != "on":
+            return False
+        held = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
+        return READ_TOOL in held
+    except Exception as exc:  # the class only
+        _log.warning("executor.spill_check_failed", error=type(exc).__name__)
+        return False
+
+
 def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     """The preview-and-handle view of a large tool result on ONE run (CTX-1).
 
@@ -3905,7 +3924,7 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     if mode == "off":
         return
     try:
-        from acb_skills.tool_result_spill import READ_TOOL, ToolResultSpillProvider
+        from acb_skills.tool_result_spill import ToolResultSpillProvider
         from agent_framework import Agent
     except ImportError as exc:
         _log.warning("executor.tool_result_spill_unavailable", error=str(exc)[:200])
@@ -3915,10 +3934,8 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     for i, agent in enumerate(agents):
         if not isinstance(agent, Agent):
             continue
-        if mode == "on":
-            held = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
-            if READ_TOOL not in held:
-                continue
+        if mode == "on" and not spill_covers(agent):
+            continue
         agents[i] = agent_with_providers(agent, [ToolResultSpillProvider(
             mode, tool_result_spill_chars(), tool_result_preview_chars())])
         _log.info("executor.tool_result_spill_on", agent=agent_name, mode=mode)
@@ -5200,6 +5217,10 @@ class PackApply:
     #: WS-STU F10b-3: each app of this turn is an install viewer app
     #: (:func:`_turn_is_viewer_only`).
     app_viewer: bool = False
+    #: B1b-6 S4: the pin of each MCP tool that the skill map of this turn
+    #: served, by local name (``_maf_mcp.SkillPin``). :func:`skill_mcp_pins`
+    #: reads it for the attach.
+    skill_mcp_pins: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
     def context(self) -> dict[str, Any]:
         """The keys that the executor derives into the run binding, after
@@ -5571,6 +5592,9 @@ async def _apply_tool_packs(
     # WS-STU F10b-1: the read adds each app that the words name, also one that
     # its build refuses (:data:`_APPS_NAMED`).
     facts_token = _SKILL_FACTS.set({})
+    # B1b-6 S4: the skill map of the turn adds the pin of each served tool.
+    mcp_pins: dict[str, Any] = {}
+    pins_token = _SKILL_MCP_PINS.set(mcp_pins)
     apps_named: list[str] = []
     named_token = _APPS_NAMED.set(apps_named)
     # F10b-3: the read adds each named install viewer app here too.
@@ -5583,6 +5607,7 @@ async def _apply_tool_packs(
         facts = _SKILL_FACTS.get() or {}
     finally:
         _SKILL_FACTS.reset(facts_token)
+        _SKILL_MCP_PINS.reset(pins_token)
         _APPS_NAMED.reset(named_token)
         _VIEWER_APPS_NAMED.reset(viewers_token)
     # CSY-4 (chat_connected_systems.md §3.4): the words of the servers that may
@@ -5797,6 +5822,7 @@ async def _apply_tool_packs(
     _note_dry_run_loaded(skill_slugs)  # WS-STU F4b
     applied = PackApply(builds=tuple(builds), record=record, run_key=run_key,
                         skills=tuple(skills), app_records=app_records, app_viewer=app_viewer,
+                        skill_mcp_pins=dict(mcp_pins),
                         skill_notes=_skill_run_notes(
                             facts, skills, run_ctx, run_key,
                             words=str(getattr(turn, "words", "") or ""),
@@ -5889,7 +5915,12 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
     same session reads the skill of each approved org install that the member
     sees and does not own (:func:`_viewer_app_skill_rows`), after the owner
     apps. Each named viewer app goes in :data:`_VIEWER_APPS_NAMED` before its
-    build, and its build keeps reads only."""
+    build, and its build keeps reads only.
+
+    WS-STU I1c: for an org on ``STUDIO_CONNECTION_GATE_ORGS``, the same
+    session drops each skill whose body names a connection that the member of
+    the turn may not use (:func:`_connection_gated`). It runs before the MCP
+    lookahead, so a dropped skill reaches no server."""
     from acb_common.db import current_tenant
     from acb_skills import skill_packs, tool_packs
     from acb_skills.skill_dry_run import current_dry_run
@@ -5927,6 +5958,8 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
                 named, named_apps, flag = _named_by_description(words, heads, apps)
             pairs = (await skills_store.loadable_versions(
                 db, member, named[:cap]) if named else [])
+            # I1c: a skill with a missing connection does not load.
+            pairs = await _connection_gated(db, org, member, pairs)
             # TOF-5a-1: the flags, then the approvals in THIS session, only
             # for a turn whose skills name an ``mcp:`` action.
             mcp_ids = _skill_mcp_ids(pairs)
@@ -5975,6 +6008,145 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
         if app_pack is not None:
             packs.append(app_pack)
     return dataclasses.replace(turn, skills=tuple(packs)) if packs else turn
+
+
+async def _connection_gated(db: Any, org: str, member: str,
+                            pairs: Sequence[tuple[Any, Any]]) -> list[tuple[Any, Any]]:
+    """WS-STU I1c. The *pairs* whose connections the member of the turn may
+    use. Each other pair writes one ``executor.skill_refused`` line with the
+    reason ``needs_connection`` and the code of the first unmet need.
+
+    *org* is the bound tenant of the turn, and *member* is the verified member
+    of the run, never request input (R5). With ``STUDIO_CONNECTION_GATE_ORGS``
+    off for *org* (``studio_flags.connection_gate_on``), the pairs come back
+    as they were, and no statement runs. With it on, the met set comes from
+    ``package_host/resolve.met_connections`` in the tenant session *db*, ONCE
+    a turn, and only when a body names ``connections``. The rule is
+    ``resolve.first_unmet_need``, the one rule of a connection need. A skill
+    is no approved org install, so an ``org`` need fails closed until I9b-2.
+    A fault of the read propagates, so the caller loads no skill.
+
+    WS-STU I10c-1: a refused skill whose first unmet need is a ``member``
+    need goes to :func:`_note_skill_reconnect`, which notes the skill for the
+    line of the turn when the member's own row of the provider is broken."""
+    from acb_common.studio_flags import connection_gate_on
+
+    if not pairs or not connection_gate_on(org):
+        return list(pairs)
+    if not any(isinstance(v.body, Mapping) and "connections" in v.body for _s, v in pairs):
+        return list(pairs)
+    from gateway.package_host import resolve
+
+    met = await resolve.met_connections(db, viewer=member)
+    kept: list[tuple[Any, Any]] = []
+    refused: list[tuple[Any, str]] = []  # I10c-1: the member needs only
+    for skill, version in pairs:
+        unmet = resolve.first_unmet_need(version.body, met, org_approved=False)
+        if unmet is None:
+            kept.append((skill, version))
+            continue
+        _log.info("executor.skill_refused", skill=skill.id, version=version.version,
+                  reason="needs_connection", unmet=unmet[2])
+        if unmet[1] == "member" and unmet[0]:
+            refused.append((skill, str(unmet[0])))
+    await _note_skill_reconnect(db, org, member, refused)
+    return kept
+
+
+async def _note_skill_reconnect(db: Any, org: str, member: str,
+                                refused: Sequence[tuple[Any, str]]) -> None:
+    """WS-STU I10c-1. Add one ``(skill name, provider label)`` entry to the
+    holder of the turn (:func:`skill_reconnect_scope`) for each refused skill
+    whose ``member`` need names a provider of an OWN member row of *member*
+    that is not ``connected`` (``connections/store.own_broken_providers``).
+
+    *refused* holds only ``member`` needs: an ``org`` need never gives an
+    entry, because a line would tell a skill user that the org holds an
+    account (I9b-1). A need with no row gives no entry either. With no holder
+    or no refused pair, no statement runs. The read runs in a SAVEPOINT of the
+    tenant session *db*, so a fault leaves the session usable. A fault of the
+    read or of the label (``connections/labels.provider_label``) gives no
+    entry and drops no other skill. The log line names the class only."""
+    holder = _RECONNECT_NAMED.get()
+    if holder is None or not refused:
+        return
+    try:
+        from gateway.connections import labels
+        from gateway.connections import store as connections
+
+        async with db.begin_nested():
+            broken = await connections.own_broken_providers(
+                db, org, member, [provider for _s, provider in refused])
+        entries = [(str(getattr(skill, "name", "") or ""), labels.provider_label(provider))
+                   for skill, provider in refused if provider in broken]
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.skill_reconnect_unread", error_type=type(exc).__name__)
+        return
+    holder.extend(entries)
+
+
+#: WS-STU I10c-1. The key of the run binding that holds the
+#: ``(skill name, provider label)`` entries of :func:`_note_skill_reconnect`.
+#: The executor derives it after ``bind_artifact_context``, also when no pack
+#: loads (:func:`skill_reconnect_binding`). A delegated or spawned run drops it
+#: (``executor._without_pack_keys``).
+SKILL_RECONNECT_KEY = "i10c_skill_reconnect"
+
+#: WS-STU I10c-1. The holder of the entries of one turn. None outside
+#: :func:`skill_reconnect_scope`, and then the gate notes nothing and sends no
+#: statement for a line.
+_RECONNECT_NAMED: contextvars.ContextVar[list[tuple[str, str]] | None] = (
+    contextvars.ContextVar("i10c_skill_reconnect", default=None))
+
+#: WS-STU I10c-1. The text of one entry of the line.
+SKILL_RECONNECT_TEXT = 'The skill "{skill}" did not load: Reconnect {label}.'
+#: WS-STU I10c-1. The rule that ends the line.
+SKILL_RECONNECT_RULE = (
+    " Tell the member to reconnect in Connections. Do not call a tool of these skills.")
+
+
+@contextlib.contextmanager
+def skill_reconnect_scope() -> Any:
+    """WS-STU I10c-1. Bind a fresh holder of entries around the apply of the
+    packs of one turn, and give it to the caller. The caller derives
+    :func:`skill_reconnect_binding` of it into the run binding."""
+    holder: list[tuple[str, str]] = []
+    token = _RECONNECT_NAMED.set(holder)
+    try:
+        yield holder
+    finally:
+        _RECONNECT_NAMED.reset(token)
+
+
+def skill_reconnect_binding(holder: Sequence[tuple[str, str]] | None) -> dict[str, Any]:
+    """WS-STU I10c-1. The keys of the run binding for *holder*: ``{}`` for no
+    entry, so a turn with no broken connection keeps its binding."""
+    return {SKILL_RECONNECT_KEY: tuple(holder)} if holder else {}
+
+
+def _clean_name(value: Any) -> str:
+    """One line of text, with no quote mark, of at most 80 characters."""
+    text = " ".join(str(value or "").replace('"', "'").split())
+    return text[:80]
+
+
+def skill_reconnect_line(entries: Any) -> str:
+    """WS-STU I10c-1. The ONE line of the context of a turn that names each
+    skill that a broken connection of the member kept out, and the provider to
+    reconnect, or "". *entries* is the value of :data:`SKILL_RECONNECT_KEY`."""
+    if not isinstance(entries, tuple | list):
+        return ""
+    seen: list[tuple[str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, tuple | list) or len(entry) != 2:
+            continue
+        pair = (_clean_name(entry[0]), _clean_name(entry[1]))
+        if pair[0] and pair[1] and pair not in seen:
+            seen.append(pair)
+    if not seen:
+        return ""
+    return " ".join(SKILL_RECONNECT_TEXT.format(skill=s, label=lab)
+                    for s, lab in seen) + SKILL_RECONNECT_RULE
 
 
 async def _app_skill_rows(db: Any, member: str) -> list[Any]:
@@ -6258,7 +6430,60 @@ async def _skill_mcp_map(
         _log.info("executor.skill_mcp_refused", server=name, reason="mcp_name_reserved")
     for name in sorted({_mcp_server_of(i) for i in unapproved}):
         _log.info("executor.skill_mcp_refused", server=name, reason="mcp_not_approved")
+    _note_skill_mcp_pins(served, lists, approved)  # B1b-6 S4
     return served, unapproved, reserved
+
+
+def _note_skill_mcp_pins(served: Mapping[str, str],
+                         lists: Mapping[str, Sequence[Mapping[str, Any]]],
+                         approved: Mapping[tuple[str, str], str]) -> None:
+    """B1b-6 S4. Add one ``_maf_mcp.SkillPin`` to :data:`_SKILL_MCP_PINS` for
+    each id of *served*: its approved version 2 hash and its cleaned cached
+    item. Outside an apply it notes nothing. The attach checks the LIVE item
+    against the pin (``_maf_mcp._hold_skill_pins``)."""
+    holder = _SKILL_MCP_PINS.get()
+    if holder is None:
+        return
+    from acb_common.studio_manifest import parse_uses
+    from gateway.studio import mcp_actions
+
+    from orchestrator._maf_mcp import SkillPin
+
+    for uses, local in served.items():
+        ref = parse_uses(uses)
+        if ref is None or not ref.server or not ref.tool:
+            continue
+        server, tool = str(ref.server), str(ref.tool)
+        item = next((t for t in mcp_actions.unique_tools(lists.get(server) or ())
+                     if t.get("name") == tool), None)
+        holder[local] = SkillPin(server=server, local=local, tool=tool,
+                                 approved=approved.get((server, tool)),
+                                 item=dict(item) if item is not None else None)
+
+
+def skill_mcp_pins(applied: Any) -> dict[str, dict[str, Any]]:
+    """B1b-6 S4. The pins of the attach, ``{server: {local name: SkillPin}}``.
+
+    One pin for each MCP tool of each skill that the run kept
+    (``applied.skills``, ``SkillPack.mcp_tools``). The pin comes from
+    ``applied.skill_mcp_pins``. A kept tool with no pin there gets a pin with
+    no approval, so the attach drops it (fail closed). A tool that no kept
+    skill brings gets no pin, so it attaches as before. With no apply, or no
+    skill with an MCP tool, it gives an empty map."""
+    from orchestrator._maf_mcp import SkillPin
+
+    noted = getattr(applied, "skill_mcp_pins", None) or {}
+    out: dict[str, dict[str, Any]] = {}
+    for skill in getattr(applied, "skills", ()) or ():
+        for server, local in tuple(getattr(skill, "mcp_tools", ()) or ()):
+            pin = noted.get(local)
+            if not isinstance(pin, SkillPin) or pin.server != server:
+                tool = local[len(server) + 1:] if local.startswith(f"{server}_") else ""
+                pin = SkillPin(server=server, local=local, tool=tool, approved=None)
+            out.setdefault(server, {})[local] = pin
+    return out
+
+
 
 
 def _mcp_server_of(action_id: str) -> str:
@@ -6314,6 +6539,13 @@ UNOBSERVED = "unobserved"
 #: object.
 _SKILL_FACTS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "acb_skill_run_facts", default=None)
+
+#: B1b-6 S4. The pin of each MCP tool that :func:`_skill_mcp_map` served this
+#: turn, by local name. :func:`_apply_tool_packs` binds an empty dict around
+#: ``_turn_with_skills``, so a call from any other place keeps no pin. The
+#: default is None, never a mutable object.
+_SKILL_MCP_PINS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "acb_skill_mcp_pins", default=None)
 
 #: The live tasks of :func:`schedule_skill_runs`, so that no task is lost
 #: before it ends.
@@ -6918,7 +7150,9 @@ async def _attachable_rows(agent: Any, agent_name: str, org: Any, is_authorized:
         return []
     from gateway.connections import mcp as mcp_registry
 
-    rows = await mcp_registry.enabled_meta(str(org))
+    # LNK-4b part b: "fresh". A row of this read can attach to the run and
+    # take a call through the link, so a stale link row stays out.
+    rows = await mcp_registry.enabled_meta(str(org), link_filter="fresh")
     return [srv for srv in rows
             if _row_may_attach(srv, agent_name, is_authorized, log_stdio=log_stdio)]
 
@@ -7351,6 +7585,7 @@ async def _inject_mcp_servers(
     is_authorized: Any = None,
     opened: list[Any] | None = None,
     member_present: bool = False,
+    skill_pins: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> None:
     """Give *agent* the enabled MCP servers of the run's organization.
 
@@ -7393,6 +7628,12 @@ async def _inject_mcp_servers(
     the read, whatever ``ACB_GRAPH_TENANT_BIND`` says. It decrypts the
     headers, and they go to the MCP client as an argument only. An old
     ``mcp_servers`` row of the org moves into the registry on that read.
+
+    **A skill tool** (B1b-6 S4). *skill_pins* is :func:`skill_mcp_pins` of
+    the apply of the turn. The attach runs each pinned tool only when its
+    LIVE item hashes to the approval, with the cleaned cached text. A tool
+    with no pin, which is each tool of the general chat path, attaches as
+    before.
 
     Best-effort: a registry fault or a server fault never blocks the run.
     Fences: ``tests/unit/test_maf_mcp_injection.py``,
@@ -7460,6 +7701,9 @@ async def _inject_mcp_servers(
                 failures=failures,
                 # Task 3924, review P2: a first-party name never autoloads a server tool.
                 reserved=reserved,
+                skill_pins=skill_pins,  # B1b-6 S4
+                # CSY-11: the run's org reads MCP_CONNECT_RETRY_ORGS.
+                organization_id=str(org),
             )
             # CSY-10: only a server that attached (after the grant check and
             # the connect) gets a label, so a refused one never shows.
@@ -7498,7 +7742,7 @@ async def _inject_api_connections(
     is_authorized: Any = None,
     batch_thread: bool = False,
     no_egress: bool = False,
-) -> None:
+) -> frozenset[str]:
     """Give *agent* the shared API tools of the run's org (API-4,
     ``api_connections.md`` §2.4). It runs right after :func:`_inject_mcp_servers`
     at both call sites, with the same org and grant check.
@@ -7523,6 +7767,10 @@ async def _inject_api_connections(
     grant of the routes, adds the tools, installs the gate and writes the
     brief lines. A fault never blocks the run.
 
+    API-10c-S (task 5435): it gives the names of the API tools that attached,
+    and the executor adds them to ``run_tools``. So a ``spawn_subagents`` job
+    may name ``api_read``. :func:`_api_run_gate` holds the checks above.
+
     MIR-4 (``crm_connectors.md`` §7.4): ``orchestrator.mirror_tools.attach``
     runs after it, as a step of its own. So a fault or a refusal of the API
     step, such as a changed Salesforce template, never blocks the mirror
@@ -7537,51 +7785,137 @@ async def _inject_api_connections(
         server_brief.set_mirror_attached([])  # and no mirror line (MIR-4)
     except Exception as exc:  # the class only
         _log.warning("api.briefs_unavailable", error=type(exc).__name__)
+    gate = _api_run_gate(agent, agent_name, organization_id=organization_id,
+                         is_authorized=is_authorized, batch_thread=batch_thread,
+                         no_egress=no_egress)
+    if gate is None:
+        return frozenset()
+    org, member, has = gate
+    names: frozenset[str] = frozenset()
+    try:
+        from orchestrator import api_tools
+
+        names = frozenset(await api_tools.attach(agent, org=org, member=member, has=has))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("api.attach_failed", error=type(exc).__name__)
+    try:
+        from orchestrator import mirror_tools
+
+        await mirror_tools.attach(agent, org=org, member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mirror.attach_failed", error=type(exc).__name__)
+    return names
+
+
+def _api_run_gate(
+    agent: Any,
+    agent_name: str,
+    *,
+    organization_id: str | None,
+    is_authorized: Any,
+    batch_thread: bool,
+    no_egress: bool,
+) -> tuple[str, str, Any] | None:
+    """THE gate of the API tools of one run: ``(org, member, has)``, or None.
+
+    API-10c-S (task 5435). The chat run (:func:`_inject_api_connections`) and
+    the spawn worker (:func:`_inject_job_api_tools`) both ask it, so the two
+    runs have one gate. Each value comes from the server: *organization_id*
+    is the run's stamp or the run binding, the member is the verified member
+    of the run binding, and *has* is the folded check of *is_authorized*. No
+    model argument and no channel text sets one. The list of checks is in
+    :func:`_inject_api_connections`. A fault reads as None."""
     if no_egress or batch_thread or is_authorized is None:
-        return
+        return None
     has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
     if not callable(has):
-        return
+        return None
     if agent_name in UNTRUSTED_INPUT_AGENTS:
         _log.info("api.untrusted_input_agent_skipped", agent=agent_name)
-        return
+        return None
     if _holds_untrusted_pack(agent):
         _log.info("api.untrusted_pack_skipped", agent=agent_name)
-        return
+        return None
     org = organization_id or _run_org_or_none()
     if not org:
-        return
-    member = ""
+        return None
     try:
         from orchestrator import _maf_mcp, api_tools
 
         if not api_tools.flags_on(str(org)):
-            return
+            return None
         if not _maf_mcp.connected_systems_org_allowed(str(org)):
             # The "Connected systems" block is the only text that names a
             # connection, and it shows only for an org of CONNECTED_SYSTEMS_ORGS
             # (``executor._connected_systems_block``). With no block the model
             # cannot name a connection, so no tool attaches.
             _log.info("api.no_brief_block", agent=agent_name)
-            return
+            return None
         if not _maf_mcp.is_native_maf_agent(agent) or not _maf_mcp._person_present():
-            return
+            return None
         from orchestrator.executor import _verified_run_member
 
         member = _verified_run_member()
-        if not member:
-            return
-        await api_tools.attach(agent, org=str(org), member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
-        if not member:
-            return
-    try:
-        from orchestrator import mirror_tools
+        return None
+    return (str(org), member, has) if member else None
 
-        await mirror_tools.attach(agent, org=str(org), member=member, has=has)
-    except Exception as exc:  # the class only: a DB message can echo a value
-        _log.warning("mirror.attach_failed", error=type(exc).__name__)
+
+async def _inject_job_api_tools(
+    agents: list[Any],
+    agent_name: str,
+    run_tools: Any,
+    *,
+    organization_id: str | None,
+    is_authorized: Any,
+    batch_thread: bool,
+    no_egress: bool,
+) -> frozenset[str]:
+    """API-10c-S (task 5435): the API tools of a spawn worker whose job names
+    one. Gives *run_tools* with the names that attached.
+
+    ``subagent_contract.parse_jobs`` lets a job name an API tool only when the
+    parent run holds it, so the parent passed :func:`_api_run_gate`. The
+    worker asks that same gate again, with its own run values: the parent's
+    org, the parent's verified member (the run binding of a delegated run)
+    and the check folded on the parent's chat. So the worker never holds an
+    API tool that its parent lacks. A flag that turned off, or a member who
+    left, gives none. The job and its tools are server state
+    (``subagent_contract.bound_job``), never model input.
+
+    The class gate stays at the call: ``api_read`` runs the read route, and
+    the route reads the template and refuses an op that is not class A
+    (``routes.api_connections.read_for``). An op that the catalog adds later
+    is refused there too. No mirror tool attaches here."""
+    held = frozenset(str(n) for n in (run_tools or ()))
+    try:
+        from acb_skills.subagent_contract import INTERNAL_AGENTS, bound_job
+
+        from orchestrator import api_tools
+    except ImportError:
+        return held
+    if str(agent_name or "") not in INTERNAL_AGENTS:
+        return held
+    job = bound_job()
+    wanted = (frozenset(api_tools.TOOL_NAMES) & frozenset(job.tools) if job is not None
+              else frozenset())
+    if not wanted:
+        return held
+    for agent in agents:
+        gate = _api_run_gate(agent, agent_name, organization_id=organization_id,
+                             is_authorized=is_authorized, batch_thread=batch_thread,
+                             no_egress=no_egress)
+        if gate is None:
+            continue
+        org, member, has = gate
+        try:
+            got = await api_tools.attach(agent, org=org, member=member, has=has)
+        except Exception as exc:  # the class only: a DB message can echo a value
+            _log.warning("api.attach_failed", error=type(exc).__name__)
+            continue
+        held |= frozenset(got) & wanted
+    return held
 
 
 async def _note_withheld_servers(
@@ -7718,6 +8052,47 @@ async def _count_left_out(org: str, reasons: dict[str, str]) -> None:
         _log.warning("mcp_use.counter_fault", op="count_left_out", error=type(exc).__name__)
 
 
+#: CSY-13 (task 5299, §3.6): ``{server name: server_brief.Unanswered}`` of the
+#: servers that did not answer in THIS run. :func:`_mcp_reasons` sets it, and
+#: :func:`_note_mcp_briefs` reads it. Empty when ``CONNECTED_SYSTEMS_ORGS`` is off.
+_UNANSWERED: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "acb_mcp_unanswered", default=None)
+
+
+async def _note_unanswered(org: str, names: list[str]) -> None:
+    """CSY-13: for each server in *names* (each one ``unreachable`` in this run),
+    keep the time of this failure and the last chat tool call of the CSY-8 counter. The counter read is ``mcp_use.read_use``: one Redis read
+    with its own deadline, through the tenant wrapper, with no call to the
+    server. A fault gives ``known`` False. Never raises."""
+    from datetime import UTC, datetime
+
+    from acb_skills import server_brief
+
+    _UNANSWERED.set({})
+    if not names:
+        return
+    try:
+        from acb_common import mcp_use
+
+        now = datetime.now(UTC)
+        reads = await asyncio.gather(*(mcp_use.read_use(org, n, ()) for n in names),
+                                     return_exceptions=True)
+        found: dict[str, Any] = {}
+        for name, read in zip(names, reads, strict=True):
+            ok = isinstance(read, dict) and bool(read.get("available"))
+            # The counter keeps the last chat TOOL CALL of any outcome (a
+            # timeout too), and no connect. So the line states the call only,
+            # and says that its outcome is unknown. A real last good connect
+            # needs the fault kind from ``_maf_mcp`` first (PR 3849).
+            last = read.get("last_call_at") if ok else None
+            found[name] = server_brief.Unanswered(
+                failed_at=now, last_call_at=datetime.fromtimestamp(int(last), UTC) if last else None,
+                known=ok, days=mcp_use.DAYS)
+        _UNANSWERED.set(found)
+    except Exception as exc:  # the class only
+        _log.warning("mcp.unanswered_unavailable", error=type(exc).__name__)
+
+
 async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures: dict[str, str],
                        tools: Any, member_present: bool) -> dict[str, str]:
     """CSY-5: ``{server name: reason}`` for each server of this run that is out of reach or
@@ -7730,6 +8105,7 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
         if not _maf_mcp.connected_systems_org_allowed(org):
             return {}
         out = {str(n): r for n, r in failures.items() if r in ("unreachable", "reconnect")}
+        await _note_unanswered(org, [n for n, r in out.items() if r == "unreachable"])
         names = {str(n) for n in (attached or [])}
         from acb_skills.egress import session_is_marked
         from acb_skills.permission_policy import MCP_READ_ONLY, MCP_READ_ONLY_KEY, decide
@@ -7842,8 +8218,11 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
                 (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
+        # CSY-13: a server that did not answer gets its time and last tool call.
+        unanswered = (_UNANSWERED.get() or {}) if reasons else {}
         notes = [
-            (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)]))
+            (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)],
+                                                   unanswered.get(str(s.name))))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
         server_brief.set_attached(briefs, notes)

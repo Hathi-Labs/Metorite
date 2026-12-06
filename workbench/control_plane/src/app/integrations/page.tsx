@@ -107,6 +107,8 @@ function IntegrationsPageInner() {
   // The server says whether LINK_CONNECTOR_ORGS holds this org. A failed read is off.
   const linkFlag = useCachedResource(canRead && canManage ? "integrations:link-flag" : null, api.getLinkConnectorsFlag);
   const linkOn = mcpOpen && linkFlag.data === true;
+  // LNK-5: the Download button of the pairing dialog. Read here, so it is known before the dialog opens.
+  const downloadFlag = useCachedResource(canRead && canManage ? "integrations:link-download-flag" : null, api.getLinkDownloadFlag);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
   // I8a: Studio's ask opens the Add form once, with the name, when this member may add a server.
@@ -267,6 +269,7 @@ function IntegrationsPageInner() {
       {pairing && (
         <ConnectorPairModal
           rows={list.data ?? null}
+          download={linkOn && downloadFlag.data === true}
           onClose={() => setPairing(false)}
           onPaired={() => {
             invalidateConnections();

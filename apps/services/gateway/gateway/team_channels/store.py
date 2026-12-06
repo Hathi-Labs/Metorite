@@ -1,7 +1,7 @@
 """The team channel record and its participant list (CH-TEAM-1a, task 2442).
 
 This module is the ONE writer of ``team_channel_participants`` and of
-``team_channels.participants_version`` (migration 615).
+``team_channels.participants_version`` (migration 645).
 
 Rules that must stay true:
 

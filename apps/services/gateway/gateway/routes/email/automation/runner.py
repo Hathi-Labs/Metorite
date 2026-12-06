@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from email_ingestion.import_window import history_sql
 from email_ingestion.llm_cap import automation_job
 from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException, Query
@@ -1643,7 +1644,7 @@ async def _project_thread_status_for_backfill(
 
 
 async def _download_past_range(
-    account_id: str, start: datetime | None,
+    account_id: str, start: datetime | None, job_token: int | None = None,
 ) -> str | None:
     """The deep download before a Process past run. Returns why it failed.
 
@@ -1669,6 +1670,13 @@ async def _download_past_range(
     if failure:
         _log.warning("email.process_past_sync_failed",
                      account_id=account_id, error=failure)
+    # Task 5395: a mail that the database refused is skipped, and the run
+    # goes on. The polled progress row says how many.
+    skipped = res.get("mails_skipped") if isinstance(res, dict) else None
+    if isinstance(skipped, int) and not isinstance(skipped, bool) and skipped:
+        job = _PAST_JOBS.guarded(account_id, job_token)
+        if job:
+            job["mails_skipped"] = skipped
     return failure
 
 
@@ -1706,7 +1714,7 @@ async def _process_past_emails_job(
     # range query below is simply empty and the feature no-ops ("No emails found
     # in that range."). A deep sync from the `start` floor backfills it; the apply
     # itself stays bounded to [start, end] via _date_range_clause.
-    failure = await _download_past_range(account_id, start)
+    failure = await _download_past_range(account_id, start, job_token)
     if failure:
         _past_job_finish(account_id, token=job_token, error=failure)
         return
@@ -1974,8 +1982,13 @@ _SCHEDULER = "scheduler"
 #: which the member starts. With no enabled rule, the bound is NULL and the
 #: run selects nothing (the hook already returns early then). The manual run
 #: and Process past keep no bound.
+#:
+#: WS-17 HIST-2 (D-EM-74): it skips history too, through the one predicate
+#: ``import_window.history_sql``. The floor is not enough, because a rule can
+#: be older than ``history_before``.
 _NEW_MAIL_ONLY = f"""
-       AND em.received_at >= {NEW_MAIL_FLOOR_SQL}"""
+       AND em.received_at >= {NEW_MAIL_FLOOR_SQL}
+       AND NOT {history_sql("em")}"""
 
 
 @automation_job  # EM-T4b: the cap and the daily budget bind its model calls

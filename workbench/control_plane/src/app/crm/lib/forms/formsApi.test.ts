@@ -25,12 +25,16 @@ describe("the forms client", () => {
     const first = await api.list();
     expect(first.items).toHaveLength(2);
     await api.list(first.next_cursor);
-    const made = await api.create(await input());
+    // Publish needs a privacy contact (S4 build notes, B4).
+    const ready = { ...(await input()), privacy_contact: "privacy@example.com" };
+    const made = await api.create(ready);
     expect(made).toMatchObject({ status: "draft", version: 1, token: null });
     await api.get(made.id);
-    const saved = await api.update(made.id, await input(), 1);
+    const saved = await api.update(made.id, ready, 1);
     expect(saved.version).toBe(2);
     expect((await api.publish(made.id)).status).toBe("live");
+    await api.embed(made.id);
+    await api.rotateToken(made.id);
     expect((await api.pause(made.id)).status).toBe("paused");
     expect((await api.close(made.id)).status).toBe("closed");
     await api.remove(made.id);
@@ -43,6 +47,8 @@ describe("the forms client", () => {
       "GET /api/crm/forms/{id}",
       "PATCH /api/crm/forms/{id}",
       "POST /api/crm/forms/{id}/publish",
+      "GET /api/crm/forms/{id}/embed",
+      "POST /api/crm/forms/{id}/rotate-token",
       "POST /api/crm/forms/{id}/pause",
       "POST /api/crm/forms/{id}/close",
       "DELETE /api/crm/forms/{id}",
@@ -53,8 +59,10 @@ describe("the forms client", () => {
     expect(patch.version).toBe(1);
     expect(Object.keys(patch)).not.toContain("status");
   });
-  it("reads a longText target type as textarea", async () => {
+  it("reads a longText target type as textarea, and builds the QR address on the BFF", async () => {
     const { api } = setup();
+    expect(api.qrUrl("form-live", "poster")).toBe("/api/crm/forms/form-live/qr.svg?tag=poster");
+    expect(api.qrUrl("form-live", null)).toBe("/api/crm/forms/form-live/qr.svg");
     vi.stubGlobal("fetch", async (path: string) =>
       new Response(
         JSON.stringify(
@@ -83,7 +91,7 @@ describe("each refusal has plain words", () => {
   };
   it("403 not_crm_admin", async () => {
     const { api } = setup({ admin: false });
-    for (const run of [() => api.publish("form-draft"), () => api.pause("form-live"), () => api.close("form-live")]) {
+    for (const run of [() => api.publish("form-draft"), () => api.pause("form-live"), () => api.close("form-live"), () => api.rotateToken("form-live")]) {
       expect(await words(run)).toBe(FORM_ERROR_WORDS.not_crm_admin);
     }
   });
@@ -96,14 +104,27 @@ describe("each refusal has plain words", () => {
     expect(await words(() => api.publish("form-closed"))).toBe(FORM_ERROR_WORDS.form_closed);
     expect(await words(() => api.pause("form-draft"))).toBe(FORM_ERROR_WORDS.form_not_live);
     expect(await words(() => api.close("form-draft"))).toBe(FORM_ERROR_WORDS.form_not_live);
+    expect(await words(() => api.embed("form-draft"))).toBe(FORM_ERROR_WORDS.form_not_live);
+    expect(await words(() => api.embed("form-closed"))).toBe(FORM_ERROR_WORDS.form_closed);
   });
   it("the S2 refusals of publish and save", async () => {
     const { api } = setup();
-    expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS.target_not_ready);
-    for (const code of ["duplicate_mapping", "required_unmapped"]) {
+    for (const code of ["duplicate_mapping", "required_unmapped", "target_not_ready"]) {
       vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ detail: { code } }), { status: 422 }));
       expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS[code]);
     }
+  });
+  it("publishes a Deal form with an open stage, and refuses a won stage (S7)", async () => {
+    const { api, stub } = setup();
+    // Publish also needs a privacy contact (S4, S9b).
+    const draft = stub.forms.find((x) => x.id === "form-draft");
+    Object.assign(draft!, { privacy_contact: "privacy@example.com" });
+    const live = await api.publish("form-draft");
+    expect(live.status).toBe("live");
+    const closed = stub.forms.find((x) => x.id === "form-paused");
+    Object.assign(closed!, { target: "deal", deal_pipeline_id: "pl-sales", deal_stage_id: "st-won" });
+    expect(await words(() => api.publish("form-paused"))).toBe(FORM_ERROR_WORDS.stage_closed);
+    expect(FORM_ERROR_WORDS.stage_closed).toMatch(/open stage/);
   });
   it("409 mirror_mode_create", async () => {
     const { api } = setup({ mirror: true });

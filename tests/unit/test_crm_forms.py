@@ -17,8 +17,9 @@ This file pins the shapes that need no database:
 * The checks of a save: the origin rule, the redirect rule, the field spec
   (``textarea`` as ``longText``, no ``placeholder`` and no ``maps_to``), the
   mapping rules (FX-2) and the required rule of publish (FX-1).
-* The registry of form targets: ``lead`` is ready to publish and ``deal`` is
-  not, a second target of one id raises, and a bad id raises.
+* The registry of form targets: ``lead`` and ``deal`` are ready to publish
+  (``deal`` since S7, task 4940), a second target of one id raises, and a bad
+  id raises.
 * Migration 612 (found by content): FORCE RLS on both tables, ``lock_timeout``,
   the NOT VALID and VALIDATE steps, and no DROP of a table.
 * ``core.SOURCES`` holds ``form``, and the start over keeps the two tables.
@@ -50,7 +51,8 @@ S2_ROUTES = {
 }
 #: S3 (task 4937) adds the preview page. S6 adds ``/embed`` and ``/qr.svg``.
 S3_ROUTES = {("GET", "/crm/forms/{form_id}/preview")}
-ADMIN_ACTS = ("publish_form", "pause_form", "close_form", "rotate_form_token")
+ADMIN_ACTS = ("publish_form", "pause_form", "close_form", "rotate_form_token",
+              "approve_confirmation_mail")
 
 
 def _form_routes() -> list[object]:
@@ -69,10 +71,15 @@ def _migration() -> str:
 # ── The routes ──────────────────────────────────────────────────────────────
 
 
-def test_the_router_serves_the_routes_of_s2_and_s3_and_no_other() -> None:
+#: CRM-FORMS S6 (task 4939): the codes and the QR image, in ``form_embed.py``.
+S6_ROUTES = {("GET", "/crm/forms/{form_id}/embed"), ("GET", "/crm/forms/{form_id}/qr.svg")}
+#: CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
+S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
+
+
+def test_the_router_serves_the_routes_of_s2_s3_s6_and_s13b_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
-    assert served == S2_ROUTES | S3_ROUTES
-    assert not any(p.endswith(("/embed", "/qr.svg")) for _, p in served)
+    assert served == S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:
@@ -297,12 +304,13 @@ def test_the_body_refuses_a_server_key_and_a_bad_tag() -> None:
 # ── The registry ────────────────────────────────────────────────────────────
 
 
-def test_lead_is_ready_to_publish_and_deal_is_not() -> None:
+def test_lead_and_deal_are_ready_to_publish() -> None:
     assert [t.target_id for t in form_targets.targets()][:2] == ["lead", "deal"]
     lead, deal = form_targets.target_for("lead"), form_targets.target_for("deal")
-    assert lead.publish_ready and not deal.publish_ready
-    # S3 (task 4937) gives the lead its create. S7 gives the deal its create.
-    assert lead.create is not None and deal.create is None
+    assert lead.publish_ready and deal.publish_ready
+    # S3 (task 4937) gives the lead its create. S7 (task 4940) gives the deal its create.
+    assert lead.create is not None and deal.create is not None
+    assert deal.name_keys == ("contact.email", "contact.phone", "contact.mobile")
     assert lead.dedupe_keys == ("email", "phone", "mobile")
     assert deal.dedupe_keys == ("contact.email", "contact.phone", "contact.mobile")
 
