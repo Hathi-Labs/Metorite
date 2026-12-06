@@ -1567,7 +1567,7 @@ def answer_changeable_sql(r: str, p: str) -> str:
 #: is this name, and only ``agent_runs.ask_for_of`` fills it.
 ASK_FOR_KEY = "for"
 
-#: Task 5284 (migration 638). The type of the activity that a person writes
+#: Task 5284 (migration 640). The type of the activity that a person writes
 #: when they take a question that names nobody ("Send to me"). Its
 #: ``content.for`` is the address of that person, from the session, and its
 #: ``content.question`` is the id of the question. The question row does not

@@ -240,7 +240,7 @@ TERMINAL_STATUSES: frozenset[str] = frozenset(
 #: The stable code of the 409 for a task that another run holds (EA-14a).
 TASK_HELD = "task_held"
 
-#: The mirror of the CHECK of ``pm_agent_run_activities.type`` (267, and 638
+#: The mirror of the CHECK of ``pm_agent_run_activities.type`` (267, and 640
 #: for ``addressed``). Fence: ``tests/unit/test_question_send_to_me.py``.
 ACTIVITY_TYPES: tuple[str, ...] = (
     "prompt", "thought", "action", "response", "elicitation", "error", ADDRESSED_TYPE,

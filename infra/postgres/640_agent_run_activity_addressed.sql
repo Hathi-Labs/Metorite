@@ -1,5 +1,5 @@
 -- ============================================================================
--- 638_agent_run_activity_addressed.sql — a person takes an agent question
+-- 640_agent_run_activity_addressed.sql — a person takes an agent question
 -- that names nobody (task 5284, AP-16 "Send to me", waiting_on_me.md).
 --
 -- What: the CHECK of `pm_agent_run_activities.type` (267) also takes
