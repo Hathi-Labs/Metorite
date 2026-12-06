@@ -1,11 +1,11 @@
 -- ============================================================================
--- 640_email_messages_not_empty_shell_check.sql - the database refuses an
+-- 641_email_messages_not_empty_shell_check.sql - the database refuses an
 -- empty mail row (DIG-7a, Metorite task 5258, epic 5250)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §24.4 (DIG-7), §24.9c
 --   and §24.14. R1 · R5 · R6 · R8.
 --
--- R1: the box ledger booked 640 for task 5258 on 2026-12-06. Check the
+-- R1: the box ledger booked 641 for task 5258 on 2026-12-06. Check the
 --   number again at merge (scripts/premerge.sh).
 --
 -- What: one CHECK constraint on `email_messages`,
