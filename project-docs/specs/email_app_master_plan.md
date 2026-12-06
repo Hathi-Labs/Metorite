@@ -25053,12 +25053,19 @@ DIG-7a is task 5258. The R8 file is `tests/unit/test_email_messages_shell_check_
 9. A unit test pins the attachment bind of `persist._message_params`.
 10. The fixtures that the CHECK refuses get a valid shape. In `test_mail_health_r8.py`, the shell of `_seed_file_classes` gets an id in E, and its expected refs gain `("shell", "bad_id_form")`. DIG-2 acceptance item 2 still holds. In `test_email_outlook_stub_rows.py`, the draft of `TestRepairMigration` gets one To recipient. Migration 634 does not read recipients, so the draft still tests condition 7 of 634. Both files pass with no skip.
 11. `tests/fences.json` lists the R8 file in `r8.must_run`. A skip in it is a fail.
+12. The repair. The file first deletes each row that the CHECK refuses and that no other row points at. The links are each single-column foreign key to `email_messages(id)`, the soft links of migration 634 and `pm_tasks.origin->>'email_id'`. The test drops the CHECK and inserts four rows. Row 1 is a Microsoft shell with a Graph id and no link. Row 2 is the same shell with a link in `email_thread_status`. Row 3 is a shell in E, and row 4 is a real mail. After the file runs, only row 1 is gone, and a second run deletes nothing. The gate read of §24.14 shows the same counts before and after.
 
-**The merge gate.** Before the pull request merges, a person allowed on production runs the read of §24.14. It counts the rows that break the whole CHECK, term E included, by provider. A row in E passes the CHECK, so the read does not count it. One counted row stops the merge, because any UPDATE of that row would fail after the deploy.
+In item 5, the planted shell gets a link, so it stays.
+
+**The merge gate.** Before the pull request merges, a person allowed on production runs the read of §24.14. It counts the rows that break the whole CHECK, term E included, by provider. A row in E passes the CHECK, so the read does not count it.
+
+The read splits each counted row by its links. The repair deletes a row with no link at deploy, so that row does not stop the merge. One row with a link stops the merge, because the repair keeps it. Any UPDATE of that row would fail after the deploy.
 
 The read also shows the count of E rows for each provider. That count is information only. A lane may not run this read.
 
-**Non-goals of DIG-7a.** It does no row clean-up and no VALIDATE. It adds no trigger. It does not change the predicates of `mail_health`.
+**The gate of 2026-12-06.** The first read, at 09:20 UTC, found 1 Microsoft row outside E. It is in the inbox, with no date, "(no subject)" and no attachment. Its Graph id has no `/` or `+`. The repair of item 12 was added for that row.
+
+**Non-goals of DIG-7a.** It runs no VALIDATE. It adds no trigger. It does not change the predicates of `mail_health`. Its one row write is the repair of item 12.
 
 ### 24.14 Verify commands of DIG-7
 
@@ -25078,9 +25085,23 @@ A skip in an R8 file is a fail. pr-check also runs the migration ladder.
 
 ```sql
 SELECT a.provider,
-       count(*) FILTER (WHERE NOT e_row) AS rows_failing_check,
-       count(*) FILTER (WHERE e_row)     AS rows_in_e
-  FROM (SELECT m.*, (strpos(m.provider_message_id, ':') = 0 AND m.provider_message_id ~ '[/+]') AS e_row
+       count(*) FILTER (WHERE e_row IS FALSE AND linked)     AS rows_failing_check,
+       count(*) FILTER (WHERE e_row IS FALSE AND NOT linked) AS rows_the_repair_deletes,
+       count(*) FILTER (WHERE e_row)                         AS rows_in_e
+  FROM (SELECT m.*,
+               (strpos(m.provider_message_id, ':') = 0 AND m.provider_message_id ~ '[/+]') AS e_row,
+               (   EXISTS (SELECT 1 FROM email_attachments     l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_embeddings      l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_executed_rules  l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_insights        l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_rule_guidance   l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_scheduled_sends l WHERE l.draft_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_contacts        l WHERE l.source_message_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM email_thread_status   l WHERE l.last_message_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM email_rule_patterns   l WHERE l.message_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM calendar_entries      l WHERE l.mail_message_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM email_send_log        l WHERE l.draft_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM pm_tasks l WHERE l.origin->>'email_id' = m.id::text)) AS linked
           FROM email_messages m) m
   JOIN email_accounts a ON a.id = m.account_id
  WHERE (    m.received_at IS NOT NULL
@@ -25097,6 +25118,6 @@ SELECT a.provider,
  GROUP BY a.provider;
 ```
 
-The merge goes on only when `rows_failing_check` is 0 for each provider. `rows_in_e` is the count of old EWS stub rows (8 on production at 2026-12-06 06:36 UTC). DIG-7b runs the same read before its VALIDATE.
+The link list is the one of the repair in the migration, read from the R8 database on 2026-12-06. A table that is missing makes the read fail, and that is never a false zero. The merge goes on only when `rows_failing_check` is 0 for each provider. `rows_the_repair_deletes` is information: the file deletes those rows at deploy, and its NOTICE names the count. `rows_in_e` is the count of old EWS stub rows (8 on production at 2026-12-06 06:36 UTC). DIG-7b runs the same read before its VALIDATE.
 
 Known, not blocking: two hydrate writers can raise a CheckViolation on an old row that holds only `body_html`, or only `has_attachments`. They are `core.py` `_store_hydrated_body` and `transport/messages.py` near line 1040. Each runs in a savepoint or logs `get_message.hydrate_failed`, so the sync is safe. The open loses the attachment metadata of that one row.

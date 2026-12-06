@@ -20,13 +20,17 @@ Each case maps to one item of §24.9c:
     unrelated column raise (the hazard);
 (f) VALIDATE passes with only E shells, and fails with the planted shell;
 (g) the drafting upsert of an empty draft passes;
-(h) (b), (c) and (d) run again as a role that FORCE RLS binds.
+(h) (b), (c) and (d) run again as a role that FORCE RLS binds;
+(i) the repair (e) of the file deletes an unlinked shell outside E, in the
+    shape of the gate row of 2026-12-06, and keeps a linked shell, a shell in
+    E and a real mail.
 
 The file finds the migration by its CONTENT, never by its number (R1).
 ``triggers_off`` does not switch off a CHECK, so this file does not use it.
 
 Mutation: make the CHECK stricter than the seam (drop a term), and a case of
 (c) fails. Drop the term E, and (d) fails. Drop ``NOT VALID``, and (a) fails.
+Drop the link guard of the repair, and (e) and (i) fail.
 """
 from __future__ import annotations
 
@@ -107,15 +111,18 @@ def test_an_attachment_list_binds_has_attachments_true():
 
 
 def test_the_migration_is_expand_only():
-    """No VALIDATE, no row write, no trigger, and NOT VALID (§24.9c)."""
+    """No VALIDATE, no UPDATE, no trigger, and NOT VALID (§24.9c). The one
+    row write is the repair (e) of the file: a DELETE of `email_messages`."""
     sql = _migration().read_text(encoding="utf-8")
     body = "\n".join(line for line in sql.splitlines()
                      if not line.lstrip().startswith("--"))
     upper = body.upper()
     assert "NOT VALID" in upper
-    for word in ("VALIDATE CONSTRAINT", "UPDATE EMAIL_MESSAGES", "DELETE FROM",
+    for word in ("VALIDATE CONSTRAINT", "UPDATE ", "INSERT ", "TRUNCATE",
                  "CREATE TRIGGER", "CREATE POLICY", "GRANT "):
         assert word not in upper, word
+    assert upper.count("DELETE FROM") == 1
+    assert "DELETE FROM EMAIL_MESSAGES D WHERE D.ID IN (SELECT M.ID" in upper
     assert "SET lock_timeout" in body
 
 
@@ -247,6 +254,57 @@ def _constraint(db) -> tuple:
             "SELECT oid, convalidated, pg_get_constraintdef(oid) FROM pg_constraint "
             "WHERE conrelid = 'email_messages'::regclass AND conname = :n"),
             {"n": _NAME}).one())
+
+
+def _constraint_exists(db) -> bool:
+    from sqlalchemy import text
+
+    with db.engine.connect() as c:
+        return c.execute(text(
+            "SELECT 1 FROM pg_constraint WHERE conrelid = 'email_messages'::regclass "
+            "AND conname = :n"), {"n": _NAME}).first() is not None
+
+
+def _link(db, t, pmid: str) -> None:
+    """A soft link to the row: Reply Zero's ``email_thread_status``."""
+    from sqlalchemy import text
+
+    with _bound(db, t, None) as conn:
+        conn.execute(text(
+            "INSERT INTO email_thread_status (account_id, thread_id, status, "
+            " last_message_id) SELECT :a, :th, 'FYI', id FROM email_messages "
+            "WHERE account_id = :a AND provider_message_id = :p"),
+            {"a": t.account, "th": f"th-{uuid.uuid4().hex[:8]}", "p": pmid})
+
+
+def _present(db, t, pmid: str) -> bool:
+    from sqlalchemy import text
+
+    with _bound(db, t, None) as conn:
+        return conn.execute(text(
+            "SELECT 1 FROM email_messages WHERE account_id = :a "
+            "AND provider_message_id = :p"),
+            {"a": t.account, "p": pmid}).first() is not None
+
+
+def _gate(db) -> dict[str, tuple[int, int, int]]:
+    """The merge-gate read of §24.14, taken from the spec text, as the table
+    owner (it bypasses RLS, as the production read must)."""
+    import re
+
+    from sqlalchemy import text
+
+    spec = (_ROOT / "project-docs/specs/email_app_master_plan.md").read_text(
+        encoding="utf-8")
+    part = spec[spec.index("### 24.14 Verify commands of DIG-7"):]
+    sql = re.search(r"```sql\n(.*?)```", part, re.S).group(1)
+    with db.engine.connect() as c:
+        return {r[0]: (r[1], r[2], r[3]) for r in c.execute(text(sql))}
+
+
+def _delta(after, before, provider: str) -> tuple[int, ...]:
+    a, b = after.get(provider, (0, 0, 0)), before.get(provider, (0, 0, 0))
+    return tuple(x - y for x, y in zip(a, b, strict=True))
 
 
 def _run_file(db) -> None:
@@ -383,12 +441,15 @@ class TestTheCheckOnARealDatabase:
         assert _constraint(db)[1] is False
 
         # (e) Plant an old shell that is not in E: drop the CHECK (the table
-        # owner runs it), insert, and run the file again.
+        # owner runs it), insert, and run the file again. A link keeps the
+        # shell through the repair (e) of the file.
         planted = _pid("gmail")
         with db.engine.begin() as c:
             c.execute(text(f"ALTER TABLE email_messages DROP CONSTRAINT {_NAME}"))
         assert _insert_shell(db, t, planted) is True
+        _link(db, t, planted)
         _run_file(db)
+        assert _present(db, t, planted)
         assert _constraint(db)[1] is False
         try:
             with pytest.raises(exc.IntegrityError) as caught, \
@@ -406,8 +467,61 @@ class TestTheCheckOnARealDatabase:
         finally:
             with _bound(db, t, None) as conn:
                 conn.execute(text(
+                    "DELETE FROM email_thread_status WHERE account_id = :a"),
+                    {"a": t.account})
+                conn.execute(text(
                     "DELETE FROM email_messages WHERE account_id = :a "
                     "AND provider_message_id = :p"), {"a": t.account, "p": planted})
+        assert _constraint(db)[1] is False
+
+    def test_i_the_repair_deletes_an_unlinked_shell_outside_e_only(self, private_db):
+        """The repair (e) of the file, in the shape of the gate row of
+        2026-12-06: a Microsoft inbox shell with a Graph id and no link goes.
+        A linked shell, a shell in E and a real mail stay. A second run
+        deletes nothing."""
+        from sqlalchemy import text
+
+        db = private_db
+        t = _tenant(db, "microsoft")
+        graph = "AAMkAD" + uuid.uuid4().hex * 4        # no '/', '+' or ':'
+        linked = "AAMkAD" + uuid.uuid4().hex * 4
+        in_e = _pid("ews")
+        real = _pid("gmail")
+        before = _gate(db)
+        with db.engine.begin() as c:
+            c.execute(text(f"ALTER TABLE email_messages DROP CONSTRAINT {_NAME}"))
+        try:
+            for pmid in (graph, linked, in_e):
+                assert _insert_shell(db, t, pmid) is True
+            with _bound(db, t, None) as conn:
+                conn.execute(text(
+                    "INSERT INTO email_messages (account_id, provider_message_id, "
+                    " folder, from_address, to_addresses, subject) "
+                    "VALUES (:a, :p, 'inbox', '{\"name\": \"\", \"email\": "
+                    "\"a@b.test\"}'::jsonb, '[]'::jsonb, '(no subject)')"),
+                    {"a": t.account, "p": real})
+            _link(db, t, linked)
+            # The gate read sees what the repair will do: one row it keeps
+            # (it stops the merge), one row it deletes, and one row in E.
+            assert _delta(_gate(db), before, "microsoft") == (1, 1, 1)
+            _run_file(db)
+            assert [_present(db, t, p) for p in (graph, linked, in_e, real)] \
+                == [False, True, True, True]
+            assert _delta(_gate(db), before, "microsoft") == (1, 0, 1)
+            _run_file(db)  # a second run deletes nothing
+            assert [_present(db, t, p) for p in (graph, linked, in_e, real)] \
+                == [False, True, True, True]
+            assert _constraint(db)[1] is False
+        finally:
+            with _bound(db, t, None) as conn:
+                conn.execute(text(
+                    "DELETE FROM email_thread_status WHERE account_id = :a"),
+                    {"a": t.account})
+                conn.execute(text(
+                    "DELETE FROM email_messages WHERE account_id = :a"),
+                    {"a": t.account})
+            if not _constraint_exists(db):
+                _run_file(db)
         assert _constraint(db)[1] is False
 
     @pytest.mark.parametrize("bound", [False, True])
