@@ -7816,8 +7816,14 @@ async def _inject_api_connections(
     step, such as a changed Salesforce template, never blocks the mirror
     tools. That step also needs ``SALESFORCE_MIRROR_ORGS``, and refuses a run
     that refuses cards (a WhatsApp run).
+
+    DATA-2c (``datasets.md`` §6.2): ``orchestrator.data_tools.attach`` runs
+    last, in a step of its own, with the same org, member and folded check.
+    It also needs ``DATASETS_ORGS``. Its names do not join the returned set,
+    so no spawn job names ``data_query`` before DATA-3b.
     Fences: ``tests/unit/test_api_chat_tools.py``,
-    ``tests/unit/test_mirror_chat_tools.py``."""
+    ``tests/unit/test_mirror_chat_tools.py``,
+    ``tests/unit/test_data_query_compile.py``."""
     try:
         from acb_skills import server_brief
 
@@ -7844,6 +7850,12 @@ async def _inject_api_connections(
         await mirror_tools.attach(agent, org=org, member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("mirror.attach_failed", error=type(exc).__name__)
+    try:
+        from orchestrator import data_tools
+
+        await data_tools.attach(agent, org=org, member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("data.attach_failed", error=type(exc).__name__)
     return names
 
 

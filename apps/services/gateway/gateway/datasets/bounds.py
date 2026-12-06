@@ -2,7 +2,7 @@
 
 §11.2 is the one home of each number in the spec, and this module is its one
 home in the code. No other module copies a number of this list. It imports
-nothing of the gateway, so each later slice (the fetch, the query, the file)
+nothing of the gateway (only the one grammar's ``MAX_GROUPS``), so each later slice (the fetch, the query, the file)
 can read it.
 
 The owner asked for high limits (2026-12-06): a set holds at least 100,000
@@ -15,6 +15,8 @@ The life of a set is the setting ``DATASET_TTL_HOURS`` (§5.4), read by
 from __future__ import annotations
 
 from datetime import timedelta
+
+from acb_common.studio_query import MAX_GROUPS as _GRAMMAR_MAX_GROUPS
 
 #: The most rows of one set (§11.2, "A fetch"). The owner's floor is 100,000.
 MAX_ROWS_PER_SET = 200_000
@@ -39,6 +41,16 @@ ROWS_PER_STATEMENT = 5_000
 #: The rows that one statement of the sweep deletes (§5.4).
 SWEEP_BATCH_ROWS = 50_000
 
+#: The time cap of each statement of a query, in seconds (§11.2: 5 seconds).
+QUERY_SECONDS = 5
+
+#: The most rows of a list answer (§11.2: 20 rows).
+MAX_LIST_ROWS = 20
+
+#: The most groups of an aggregate answer (§6.3). The one grammar owns the
+#: number, so this is the same name for the same value, never a copy.
+MAX_GROUPS = _GRAMMAR_MAX_GROUPS
+
 
 def set_life() -> timedelta:
     """The life of a set, from ``DATASET_TTL_HOURS`` (§5.4). A value below 1
@@ -55,9 +67,12 @@ def set_life() -> timedelta:
 __all__ = [
     "MAX_BYTES_PER_ORG",
     "MAX_BYTES_PER_SET",
+    "MAX_GROUPS",
+    "MAX_LIST_ROWS",
     "MAX_LIVE_SETS_PER_MEMBER",
     "MAX_ROWS_PER_READ",
     "MAX_ROWS_PER_SET",
+    "QUERY_SECONDS",
     "ROWS_PER_STATEMENT",
     "SWEEP_BATCH_ROWS",
     "set_life",

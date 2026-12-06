@@ -34,6 +34,14 @@ the old sets. Any failure is None, and the caller shows :data:`NOT_FOUND`.
 **The bounds.** ``datasets/bounds.py`` holds each number. An append writes
 the rows that fit and stops at the first bound. The set then reads
 ``partial`` and names the bound in ``stopped_by``.
+
+**The query (DATA-2c, §6.2).** :func:`query_set` runs ONE statement that
+``datasets/query.py`` compiled, over the rows of one set. The transaction is
+READ ONLY and has a LOCAL ``statement_timeout``. The read check of §5.3 runs
+first, in the same transaction. The compile runs after the check, so a set
+that the caller cannot read gives None and never a grammar error. The
+caller's permission check is the folded access of its run, so a room run
+reads with the intersection of its members (§5.3).
 """
 
 from __future__ import annotations
@@ -49,6 +57,7 @@ from typing import Any, Protocol
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from gateway.datasets import bounds
 from gateway.db import tenant_session
@@ -111,6 +120,11 @@ class DataSetNotFound(Exception):
     def __init__(self) -> None:
         super().__init__(NOT_FOUND)
         self.text = NOT_FOUND
+
+
+class DataSetQueryTimeout(Exception):
+    """A query that its ``statement_timeout`` cancelled (DATA-2c). The caller
+    shows the fixed text of §14."""
 
 
 class Caller(Protocol):
@@ -286,6 +300,22 @@ _READ_ROWS_SQL = (
     "SELECT row FROM data_set_rows WHERE data_set_id = :id "
     "AND ord >= :offset ORDER BY ord LIMIT :limit"
 )
+
+#: The name of the rows of ONE set in a compiled query (DATA-2c). The query
+#: module reads ``FROM`` this name only, and :func:`query_set` binds it to
+#: :data:`_QUERY_SOURCE_SQL`, so no other module names the table.
+QUERY_SOURCE = "dset_rows"
+#: The bound parameter of the handle in :data:`_QUERY_SOURCE_SQL`. A compiled
+#: query must not use it.
+QUERY_SOURCE_PARAM = "dset_id"
+_QUERY_SOURCE_SQL = f"SELECT ord, row FROM data_set_rows WHERE data_set_id = :{QUERY_SOURCE_PARAM}"
+
+#: A query writes nothing. The database refuses a write in the transaction.
+_READ_ONLY_SQL = "SET TRANSACTION READ ONLY"
+#: The LOCAL ``statement_timeout`` of each statement of a query, in ms.
+_QUERY_TIMEOUT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+#: The SQLSTATE of a statement that the timeout cancelled.
+_QUERY_CANCELED = "57014"
 
 _DROP_SQL = "DELETE FROM data_sets WHERE id = :id AND member_email = :member RETURNING id"
 
@@ -606,6 +636,64 @@ async def read_rows(
     return [dict(_json(r[0], {})) for r in rows]
 
 
+class CompiledQuery(Protocol):
+    """One statement that ``datasets/query.py`` compiled. ``sql`` reads the
+    rows of the set as :data:`QUERY_SOURCE` only, and ``params`` holds every
+    key and value of the query as a bound parameter."""
+
+    sql: str
+    params: Mapping[str, Any]
+
+
+def _cancelled(exc: DBAPIError) -> bool:
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return str(code) == _QUERY_CANCELED
+
+
+async def query_set(
+    caller: Caller,
+    handle: str,
+    build: Callable[[DataSet], CompiledQuery],
+    *,
+    timeout_ms: int,
+) -> tuple[DataSet, CompiledQuery, list[Mapping[str, Any]]] | None:
+    """Run one compiled query over the rows of a set that the caller may
+    read (DATA-2c, §6.2). None when any check of §5.3 fails.
+
+    The order, in ONE ``tenant_session(org)``: READ ONLY, the LOCAL
+    ``statement_timeout`` of *timeout_ms*, the read check, then
+    ``build(set)``, then the statement. *build* compiles the query against
+    the columns of the set, and its :class:`QueryError` passes up. A
+    statement that the timeout cancels raises :class:`DataSetQueryTimeout`.
+    Returns the set, the compiled query and the result rows.
+    """
+    org, member = _who(caller)
+    if not (org and member) or not datasets_allowed(org) or not is_handle(handle):
+        return None
+    ms = max(1, int(timeout_ms))
+    try:
+        async with tenant_session(org) as db:
+            await db.execute(text(_READ_ONLY_SQL))
+            await db.execute(text(_QUERY_TIMEOUT_SQL), {"ms": str(ms)})
+            found = await _readable(db, caller, org, member, handle)
+            if found is None:
+                return None
+            compiled = build(found)
+            if QUERY_SOURCE_PARAM in compiled.params:
+                raise DataSetRefused("bad_input", BAD_INPUT_TEXT)
+            sql = f"WITH {QUERY_SOURCE} AS ({_QUERY_SOURCE_SQL}) {compiled.sql}"
+            result = await db.execute(
+                text(sql), {**compiled.params, QUERY_SOURCE_PARAM: handle})
+            rows = [dict(r) for r in result.mappings().all()]
+    except DBAPIError as exc:
+        if _cancelled(exc):
+            _log.info("datasets.query_timeout", handle=handle)
+            raise DataSetQueryTimeout() from None
+        raise
+    return found, compiled, rows
+
+
 # ── The deletes of other owners ─────────────────────────────────────────────
 
 
@@ -665,12 +753,16 @@ __all__ = [
     "NOT_FOUND",
     "OFF_TEXT",
     "ORG_FULL_TEXT",
+    "QUERY_SOURCE",
+    "QUERY_SOURCE_PARAM",
     "READABLE_STATES",
     "SOURCE_KINDS",
     "AppendResult",
     "Caller",
+    "CompiledQuery",
     "DataSet",
     "DataSetNotFound",
+    "DataSetQueryTimeout",
     "DataSetRefused",
     "RunRef",
     "SweepResult",
@@ -682,6 +774,7 @@ __all__ = [
     "finish_set",
     "is_handle",
     "purge_member",
+    "query_set",
     "quota_text",
     "read_rows",
     "read_set",
