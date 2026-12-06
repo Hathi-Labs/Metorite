@@ -63,11 +63,13 @@ failed read drops the stored list unless that list is NEWER than the start.
 So a late failure keeps the list of a newer refresh, and it drops an older
 list also when the slot has expired.
 
-**The server identity.** Each cached list holds a hash of the url, the
+**The server identity.** Each cached list holds a hash of the URL ref, the
 ``connected_by`` and the ``created_at`` of the server (``_identity``, I11a).
-``enabled_meta`` gives the three with no secret. The catalog serves a list
+``enabled_meta`` gives the three with no secret and no blob. The catalog serves a list
 only when its hash equals the hash of the server of NOW, so a new server
-with an old name never gets the tools of the old one.
+with an old name never gets the tools of the old one. INT-SEC-1 release 2
+(F1): the URL ref is ``StoredServer.url_ref``, which both reads take from
+the meta, so a mask-only row gives one identity on both sides.
 
 **The live read of a preview (STU-I11a).** :func:`call_read_tool` is the
 one path of the action door that calls a tool, for a class A ``mcp:`` action
@@ -258,16 +260,38 @@ class ToolList:
     identity: str = ""
 
 
+def _url_part(server: Any) -> str:
+    """What stands for the URL in :func:`_identity`: ``url_ref``, or ``url``
+    on an object that no registry read made (a test double)."""
+    ref = getattr(server, "url_ref", None)
+    if ref is None:
+        ref = getattr(server, "url", "")
+    return str(ref or "")
+
+
 def _identity(server: Any) -> str:
-    """The hash of the connection identity of one server: its url, its
+    """The hash of the connection identity of one server: its URL ref, its
     ``connected_by`` and its ``created_at``.
 
     None of the three is a secret, and ``enabled_meta`` gives them with no
     blob opened. A new server with an old name gets another hash: another
     url, and also the same url that another admin or a new row connected
-    (STU-I11a, the rule of the B1b-2 review)."""
+    (STU-I11a, the rule of the B1b-2 review).
+
+    INT-SEC-1 release 2 (F1). The two sides of each check are a metadata read
+    (``enabled_meta``) and a run read (``servers_for_org``). The run read
+    gives the sealed URL, and on a mask-only row the meta gives only the
+    mask, so a hash of ``url`` would never match. So the URL part is
+    ``StoredServer.url_ref``, which ``mcp._server`` takes from the META on
+    both reads. On a mask-only row it is ``provider_meta.url_ref``: a random
+    id that each writer of the URL sets anew when the URL changes, and keeps
+    when it stays. It is no hash of the URL, and it opens no blob. On a row
+    of before it is ``provider_meta.url``, so the hash of an old row is the
+    hash of before and its cached list does not miss at the deploy. A row
+    that a mask-only writer saves gets a new hash, so its cached list misses
+    once, and the next refresh fills it."""
     created = getattr(server, "created_at", None)
-    parts = [str(getattr(server, "url", "") or ""), str(getattr(server, "connected_by", "") or ""),
+    parts = [_url_part(server), str(getattr(server, "connected_by", "") or ""),
              created.isoformat() if hasattr(created, "isoformat") else str(created or "")]
     text = json.dumps(parts, ensure_ascii=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()[:32]

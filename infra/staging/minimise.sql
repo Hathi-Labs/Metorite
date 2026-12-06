@@ -133,6 +133,13 @@ BEGIN
   -- The legacy plaintext MCP auth (gateway/connections/mcp.py clears it only
   -- when a server moves to the encrypted registry, one org at a time).
   UPDATE public.mcp_servers             SET headers = '{}'::jsonb, env_vars = '{}'::jsonb;
+  -- An MCP server URL can hold a key, such as a Zoho key in the path
+  -- (INT-SEC-1, integrations_console.md §3.4). No URL of an MCP server
+  -- leaves: not the meta URL, not the OAuth resource, not the old row's URL.
+  -- '' and not NULL: the check of mcp_servers needs a URL on an http-sse row.
+  UPDATE public.integration_connections SET provider_meta = provider_meta - 'url' - 'resource'
+   WHERE left(provider, 4) = 'mcp:';
+  UPDATE public.mcp_servers             SET url = '' WHERE url IS NOT NULL;
   -- Names of env vars, not values. Blanked so that step 6 never stops the export on them.
   UPDATE public.custom_api_definitions  SET env_vars = '{}'::jsonb;
   -- The member's own words to the assistant (WS-63 PZ-9, personalization.md

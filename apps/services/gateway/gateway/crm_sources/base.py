@@ -102,6 +102,12 @@ class SourceCredential:
     #: in the sealed blob only, and a refresh carries it over. Empty for
     #: every other connection, and for an older blob.
     server_url: str = field(default="", repr=False)
+    #: INT-SEC-1 release 2 (task 5356): the full RFC 8707 ``resource`` of an
+    #: MCP OAuth row, sealed in the blob only when ``MCP_URL_SEALED_ORGS``
+    #: holds the org. ``provider_meta["resource"]`` then holds its mask. The
+    #: resource is a URL and can hold a key, so it is kept out of ``repr``.
+    #: Empty for every other connection, and for an older blob.
+    resource_url: str = field(default="", repr=False)
 
 
 # ── Records and paging ──────────────────────────────────────────────────────
