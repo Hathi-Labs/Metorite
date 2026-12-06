@@ -94,6 +94,11 @@ OWNER_FILES: dict[str, str] = {
 #: fixed words of ``send_email``, ``update_account`` and ``sync_account``, and
 #: of ``draft_choice.report``. No value of a stranger reaches the answer in a
 #: new way, so each stays as it was classified.
+#: Task 5383 (HIST-3b, 2026-12-06) added the extend, Stop and estimate of the
+#: mail history to ``update_account``, and one sentence to the answer of the
+#: older-mail load of ``sync_account``. The answers hold fixed words, a count,
+#: a date and the mailbox label of the member, and the 409 and 422 words of the
+#: gateway route (first-party text). So each stays ``False``.
 #: Task 5225 (2026-12-05) added ``import_months`` to ``update_account``. The
 #: new answers hold fixed words, the count of months and the mailbox name of
 #: the member, as the other answers do. So it stays ``False``.
@@ -126,9 +131,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "763eca799f7e6076550f362d17797dbbc4631999ba2c9f96d7a87dd00aa4f452",
         (EA, "sync_account"):
-            "9e107343d051d12232e9f6ac6ed319b5712b1ef47efbbf779e4a2e7840f9b267",
+            "f8c3179a725337dc275660b929f9628a58b5909cc53b808d74e869faa43b1dcc",
         (EA, "update_account"):
-            "a60b644b62143723fcb9b92855beac1e23b0f033c269232ebe9189e85a8852a9",
+            "28374f956958a089adf48f6b9eb038fa4b9e09229fcabde4005974f38ba09255",
         (EA, "update_assistant_settings"):
             "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
     },
@@ -160,9 +165,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "6787515849b6a8a7b9a5882717331dea1e5e210d2a20cb8bd06f468c87217e2c",
         (EA, "sync_account"):
-            "dcbe9acd04155aa8a4a25a3e95cbe3df7f19be8b94bd7438f4faf7e447a4df58",
+            "d869dc34c80f4486eceb68b009c5d19f373dcbe8519867570ce04f8d2bf5a972",
         (EA, "update_account"):
-            "2ac38ba688942cda9206b81a9900f46f0cd2eeaa42497b411fc113d5c439f46e",
+            "f0fa318608fd101372bbf0b6d1b9f8ec74a9b60a55a1c1a9b39f258d6e8e90a1",
         (EA, "update_assistant_settings"):
             "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
     },
