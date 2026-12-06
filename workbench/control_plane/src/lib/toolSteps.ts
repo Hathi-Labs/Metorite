@@ -377,6 +377,17 @@ export function startsOpen(event: Pick<ToolEvent, "name" | "args" | "status" | "
   return !describeToolStep(event).terminal;
 }
 
+/**
+ * Did the call fail, for the header of the trail? An error on the wire does.
+ * So does a code run that the step row reads as failed: a refusal, a
+ * non-zero exit, a time-out or a memory stop. The header and the row agree.
+ */
+export function eventFailed(event: Pick<ToolEvent, "name" | "args" | "status" | "subAgentName" | "result" | "mcp">): boolean {
+  if (event.status === "error") return true;
+  return event.status === "done" && isComputeRunTool(bareToolName(event.name))
+    && describeToolStep(event).status === "failed";
+}
+
 /** The command a shell step ran, as one string. */
 export function commandOf(args: Record<string, unknown> | undefined, name: string): string {
   const a = args ?? {};

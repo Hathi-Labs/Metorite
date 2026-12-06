@@ -74,8 +74,6 @@ export function withoutRefMarker(text: string): string {
 export interface RunFile {
   name: string;
   size: number;
-  /** The file in the chat's workspace, under `outputs/`. Absent when not saved. */
-  path?: string;
 }
 
 export interface RunOutput {
@@ -108,12 +106,9 @@ function filesOf(v: unknown): RunFile[] {
   for (const item of v) {
     const f = asRecord(item);
     if (!f || typeof f.name !== "string" || !f.name) continue;
-    const saved = typeof f.saved_as === "string" && f.saved_as ? f.saved_as : null;
-    out.push({
-      name: f.name,
-      size: typeof f.size === "number" ? f.size : 0,
-      ...(saved && f.shown_in_chat !== false ? { path: `outputs/${saved}` } : {}),
-    });
+    // No path: `saved_as` is the last segment only, and `write_artifact` may
+    // put the file in the chat's own folder. The step draws a plain chip.
+    out.push({ name: f.name, size: typeof f.size === "number" ? f.size : 0 });
   }
   return out;
 }

@@ -48,7 +48,6 @@ import rehypeStreamCaret from "@/lib/streamCaret";
 import { TRAIL_AXIS, TRAIL_ICON_CELL, trailBodySize } from "@/lib/trailLayout";
 import { memberLineOf } from "@/lib/cardOutcomes";
 import { withoutFrame } from "@/lib/readout";
-import { ArtifactFileAnchor, ArtifactOpenContext } from "@/components/ArtifactLink";
 import {
   parseRunResult, runningLine, tokenizePython, withoutRefMarker,
   type PyToken, type RunView,
@@ -59,6 +58,7 @@ import {
   capOutput,
   commandOf,
   describeToolStep,
+  eventFailed,
   isProfileGroup,
   profileGroupLabel,
   scriptOf,
@@ -367,7 +367,6 @@ function highlightPython(code: string): React.ReactNode[] {
 
 /** The output of a run: stdout, stderr, the fixed notes, the exit code, the files. */
 function RunOutputView({ view }: { view: RunView }) {
-  const openers = useContext(ArtifactOpenContext);
   if (view.kind === "refused") {
     return (
       <div data-run-refusal={view.refusal} className="text-destructive whitespace-pre-wrap break-words leading-snug">
@@ -411,23 +410,19 @@ function RunOutputView({ view }: { view: RunView }) {
       {out.files.length > 0 && (
         <div data-run-files="" className="flex flex-wrap gap-1.5 pt-0.5">
           {out.files.map((f) => {
-            const chip = (
-              <span className="inline-flex items-center gap-1 rounded border border-term-fg/20 px-1.5 py-px text-[10px] text-term-fg">
+            // A plain chip, never a link: the result names the last segment of
+            // the saved file only, and `write_artifact` may move it into the
+            // chat's own folder. The full path is not known here, so a link
+            // could fail to open. The file card of the chat opens the file.
+            return (
+              <span
+                key={f.name}
+                data-run-file={f.name}
+                className="inline-flex items-center gap-1 rounded border border-term-fg/20 px-1.5 py-px text-[10px] text-term-fg"
+              >
                 <AppIcon name="FileText" size={10} />
                 {f.name}
               </span>
-            );
-            if (!f.path || !openers) return <span key={f.name}>{chip}</span>;
-            return (
-              <ArtifactFileAnchor
-                key={f.name}
-                file={{ sessionId: openers.sessionId, path: f.path, name: f.name }}
-                openers={openers}
-                isMobile={false}
-                navigate={(href) => { window.location.assign(href); }}
-              >
-                {chip}
-              </ArtifactFileAnchor>
             );
           })}
         </div>
@@ -893,8 +888,8 @@ export default function ThinkingContainer({
     return parts.slice(0, 3).join(", ");
   }, [toolEvents, hasReasoning, hasNarration]);
 
-  const hasError = toolEvents.some((t) => t.status === "error");
-  const failedCount = toolEvents.filter((t) => t.status === "error").length;
+  const hasError = toolEvents.some(eventFailed);
+  const failedCount = toolEvents.filter(eventFailed).length;
 
   // Live tail of the model's chain-of-thought — shown in the header while
   // active so the user sees the "stream of consciousness" even collapsed
