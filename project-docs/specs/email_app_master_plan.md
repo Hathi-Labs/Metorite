@@ -24873,7 +24873,14 @@ One field with a value keeps the message, so each real draft passes. The predica
 
 **DIG-3 (the list).** Each query of a mail list orders `received_at DESC NULLS LAST`. A source fence fails a new list query that orders `received_at DESC` without `NULLS LAST`. A row with no date shows "No date", never "now". The indexes `(account_id, folder, received_at DESC)` and `(account_id, received_at DESC)` put NULLs first. So DIG-3 runs `EXPLAIN` on the largest seeded mailbox, and it changes an index when a sort replaces the index scan.
 
-**DIG-7 (the database).** A CHECK constraint refuses an empty shell row. The CHECK must not be stricter than the DIG-1 predicate above, or the database refuses a row that the seam keeps, such as a real draft. DIG-7 adds it `NOT VALID` first. `VALIDATE CONSTRAINT` runs in a later release, after the clean-up of the 23 rows (R6).
+**DIG-7 (the database).** The CHECK constraint `email_messages_not_empty_shell` refuses an empty shell row. DIG-7 has two slices (§24.7). DIG-7a (task 5258) adds the CHECK `NOT VALID`. DIG-7b (task 5393) runs `VALIDATE CONSTRAINT` in a later release (R6).
+
+- **Never stricter than the seam.** The CHECK must not be stricter than `persist.refusal_class`, or the database refuses a row that the seam keeps, such as a real draft. Each term of the CHECK reads one term of the DIG-1 predicate. Each term has a `COALESCE`, because a CHECK passes on a NULL result. A recipient whose address is not a string passes the CHECK. So the CHECK is weaker there, and the rule permits that.
+- **The attachment bind.** `persist._message_params` binds `has_attachments` as `bool(msg.has_attachments or msg.attachments)`. The seam keeps a mail that has only an attachment list. Without this bind, the row would get `has_attachments` false, and the CHECK would refuse it.
+- **Exemption E.** Postgres checks a `NOT VALID` CHECK on each later INSERT and UPDATE of a row. A CHECK cannot tell an INSERT from an UPDATE. Postgres checks the whole new row, even when the UPDATE changed only an unrelated column. On production, 8 Microsoft stub rows with no twin stay after migration 634 (task 5289, read on 2026-12-06 at 06:36 UTC). Each has no date, and its id holds `/` or `+`. `persist._update_known_state` writes `is_read` and `is_flagged` on such a row. Without an exemption, the sync of that mailbox would fail on each cycle.
+- **The term of E.** So the CHECK passes a row whose id has the EWS form: `strpos(provider_message_id, ':') = 0 AND provider_message_id ~ '[/+]'`. E makes the CHECK weaker than the seam, and the rule permits that. An IMAP id `<mailbox>:<uid>` holds a `:`, so the CHECK still holds for each IMAP row. E opens no insert path. The Outlook parse marks an item with such an id `update_only` (task 5248), and `upsert_message` never inserts it.
+- **ON CONFLICT.** `INSERT ... ON CONFLICT` checks the proposed row before the conflict test. So an insert of a shell with `DO NOTHING` also raises. That is safe, because DIG-1 refuses a shell before any SQL.
+- **What DIG-7a does not do.** It changes no row and runs no VALIDATE. It adds no trigger. It does not change the predicates of `mail_health`. DIG-7b validates only after a production read shows 0 rows outside E.
 
 ### 24.5 The done rule for every synced store
 
@@ -24905,7 +24912,8 @@ One field with a value keeps the message, so each real draft passes. The predica
 | DIG-4a | 5378 | An Outlook item with no `receivedDateTime` gets a date, and the upsert never writes a NULL or an estimate over a stored date | STANDARD | AGENT-SAFE | DIG-4 | 1 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |
 | DIG-6 | 5257 | `CHECKS` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence | STANDARD | AGENT-SAFE | DIG-2 | 2 |
-| DIG-7 | 5258 | The CHECK constraint, `NOT VALID`, then validated | HIGH, migration | AGENT-SAFE to build. The VALIDATE waits for the clean-up | DIG-1, the clean-up | 2 |
+| DIG-7a | 5258 | Migration A: the CHECK constraint `email_messages_not_empty_shell`, `NOT VALID`, with exemption E, and the attachment bind (§24.4, §24.9c) | HIGH, migration | AGENT-SAFE to build. The merge waits for the production read of §24.9c | DIG-1 | 2 |
+| DIG-7b | 5393 | Migration B: `VALIDATE CONSTRAINT email_messages_not_empty_shell` | HIGH, migration | AGENT-SAFE to build | A production read that shows 0 rows outside E | 2 |
 | Demo | 5259 | The owner sees a broken row refused, sorted last and filed on the board within an hour | — | owner | DIG-1, DIG-2, DIG-3 | 1 |
 
 The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with no date first (DIG-3) and the hourly check reads zero (DIG-2). The demo of rung 1 is task 5259. The demo of rung 2 is the coverage fence red on a store with no check (DIG-6). DIG-4, DIG-5 and DIG-6 get their own done-when in this section before dispatch.
@@ -25025,3 +25033,58 @@ timeout 300 uv run python scripts/affected_tests.py --gate --base origin/main
 ```
 
 A skip in `test_mail_provider_fixtures.py` is a fail. The last command must list that file in `files`. Read it only for that, and do not run the set.
+
+### 24.9c Acceptance of DIG-7 (Migration A)
+
+DIG-7a is task 5258. The R8 file is `tests/unit/test_email_messages_shell_check_r8.py`. It finds the migration by its content, never by its number (R1).
+
+1. After the ladder applies the file, `pg_constraint` holds `email_messages_not_empty_shell` with `convalidated` false. A second run of the file changes nothing.
+2. A raw INSERT of an empty shell raises `CheckViolation`. The test tries three ids: a Gmail hex id, the IMAP id `INBOX/Sub:12` and the Graph REST id `AAMk...-a_b=`.
+3. Parity. The test inserts each case of §24.9a item 4 with `persist._INSERT` and `persist._message_params`. It skips the seam on purpose. It adds the Gmail `[DELETED]` marker. It also adds a mail with only one of these: Cc, Bcc, a snippet, `body_html` or an attachment. The INSERT passes each time that `refusal_class(msg)` gives None.
+4. A stub with an EWS id (`AAMk.../a+b=`) inserts. Then the test sends a task 5248 stub with `isRead` to `upsert_message`. It updates that row and returns True.
+5. The test drops the CHECK in its private copy. It inserts a shell that is not in E, and it runs the file again. Then `UPDATE ... SET is_read = true` on that row raises `CheckViolation`. This proves the hazard of §24.4.
+6. `VALIDATE CONSTRAINT` passes when each shell is in E. It fails when the shell of item 5 is there. The test runs it inside a transaction that it rolls back.
+7. The drafting upsert (`drafting._upsert_local_draft`) of an empty draft passes, because it writes `received_at = now()` on insert and on update.
+8. Each case gives the same result under a bound tenant, with FORCE RLS.
+9. A unit test pins the attachment bind of `persist._message_params`.
+10. The fixtures that the CHECK refuses get a valid shape. In `test_mail_health_r8.py`, the shell of `_seed_file_classes` gets an id in E, and its expected refs gain `("shell", "bad_id_form")`. DIG-2 acceptance item 2 still holds. In `test_email_outlook_stub_rows.py`, the draft of `TestRepairMigration` gets one To recipient. Migration 634 does not read recipients, so the draft still tests condition 7 of 634. Both files pass with no skip.
+11. `tests/fences.json` lists the R8 file in `r8.must_run`. A skip in it is a fail.
+
+**The merge gate.** Before the pull request merges, a person allowed on production runs the read of §24.14. It counts the rows that break the CHECK with no term E, by provider. One such row stops the merge. A lane may not run this read.
+
+**Non-goals of DIG-7a.** It does no row clean-up and no VALIDATE. It adds no trigger. It does not change the predicates of `mail_health`.
+
+### 24.14 Verify commands of DIG-7
+
+Run one pytest process at a time, under `timeout`. Never use `-n`, and never name a directory. A hermetic run may use `unshare -rn uv run --frozen --no-sync pytest`.
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_email_messages_shell_check_r8.py -q -rs
+timeout 1800 uv run pytest tests/unit/test_email_persist_refuse.py tests/unit/test_email_outlook_stub_rows.py tests/unit/test_mail_health_r8.py tests/unit/test_email_upsert_guard.py tests/unit/test_email_list_nulls_last_r8.py -q -rs
+timeout 600 uv run pytest tests/unit/test_migration_prefixes.py tests/unit/test_migration_reservation.py tests/unit/test_tenant_coverage.py tests/unit/test_fence_lists.py tests/unit/test_r8_owner_parity_static.py tests/unit/test_triggers_off_r8.py -q
+timeout 120 uv run ruff check apps/services/email_ingestion/email_ingestion/persist.py tests/unit/test_email_messages_shell_check_r8.py tests/unit/test_mail_health_r8.py tests/unit/test_email_outlook_stub_rows.py
+```
+
+A skip in an R8 file is a fail. pr-check also runs the migration ladder.
+
+**The read of the merge gate.** Only a person allowed on production runs it. `email_messages` has FORCE RLS, so a role with no tenant bound sees no row, and the read then gives a false zero. Run it as a role with BYPASSRLS, or once for each organization after `set_config('app.tenant_id', <org>, true)`, as migration 634 does.
+
+```sql
+SELECT a.provider, count(*) AS rows_outside_e
+  FROM email_messages m JOIN email_accounts a ON a.id = m.account_id
+ WHERE (    m.received_at IS NOT NULL
+         OR COALESCE(m.internet_message_id, '') <> ''
+         OR COALESCE(m.from_address->>'email', '') <> ''
+         OR COALESCE(m.subject, '') NOT IN ('', '(no subject)')
+         OR COALESCE(m.body_text, '') <> ''
+         OR COALESCE(m.body_html, '') <> ''
+         OR COALESCE(m.snippet, '') <> ''
+         OR COALESCE(m.to_addresses,  '[]'::jsonb) @? '$[*].email ? (@.type() != "string" || @ != "")'
+         OR COALESCE(m.cc_addresses,  '[]'::jsonb) @? '$[*].email ? (@.type() != "string" || @ != "")'
+         OR COALESCE(m.bcc_addresses, '[]'::jsonb) @? '$[*].email ? (@.type() != "string" || @ != "")'
+         OR COALESCE(m.has_attachments, false)) IS NOT TRUE
+ GROUP BY a.provider;
+```
+
+The merge goes on only when the read gives no row. DIG-7b runs the same read, with the term E added, before its VALIDATE.
