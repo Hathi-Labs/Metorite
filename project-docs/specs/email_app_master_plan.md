@@ -25054,7 +25054,9 @@ DIG-7a is task 5258. The R8 file is `tests/unit/test_email_messages_shell_check_
 10. The fixtures that the CHECK refuses get a valid shape. In `test_mail_health_r8.py`, the shell of `_seed_file_classes` gets an id in E, and its expected refs gain `("shell", "bad_id_form")`. DIG-2 acceptance item 2 still holds. In `test_email_outlook_stub_rows.py`, the draft of `TestRepairMigration` gets one To recipient. Migration 634 does not read recipients, so the draft still tests condition 7 of 634. Both files pass with no skip.
 11. `tests/fences.json` lists the R8 file in `r8.must_run`. A skip in it is a fail.
 
-**The merge gate.** Before the pull request merges, a person allowed on production runs the read of §24.14. It counts the rows that break the whole CHECK, term E included, by provider. A row in E passes the CHECK, so the read does not count it. One counted row stops the merge, because any UPDATE of that row would fail after the deploy. The read also shows the count of E rows for each provider. That count is information only. A lane may not run this read.
+**The merge gate.** Before the pull request merges, a person allowed on production runs the read of §24.14. It counts the rows that break the whole CHECK, term E included, by provider. A row in E passes the CHECK, so the read does not count it. One counted row stops the merge, because any UPDATE of that row would fail after the deploy.
+
+The read also shows the count of E rows for each provider. That count is information only. A lane may not run this read.
 
 **Non-goals of DIG-7a.** It does no row clean-up and no VALIDATE. It adds no trigger. It does not change the predicates of `mail_health`.
 
