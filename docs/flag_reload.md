@@ -640,6 +640,17 @@ Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it o
 each call. A reload applies a change. The flip is the owner's act (CRM-M10
 "Gate").
 
+`CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
+(`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,
+the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Zoho CRM sync for
+five classes of broken row. `*` lists every org, and the default is empty.
+Empty reads no CRM row. Each CRM class is `log`, so it files no task until a
+canary reads it zero.
+
+Its readers are `gateway.mail_health.crm_health_orgs` and
+`gateway.mail_health.crm_org_enabled`. The seed and each job ask them, so a
+reload applies at the next hour. A flip is `enforcement-flip`.
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
@@ -829,6 +840,16 @@ E.164 form, and a number that 5 records or more share links nothing. Its
 one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
 `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
 AGENT-SAFE under the `enforcement-flip` grant.
+
+`GRAPH_NAME_MATCH_ORGS` turns on the name scorer of KG-22a in the graph sweep
+(`knowledge_graph.md` §8). For each listed org, the sweep scores each
+AMBIGUOUS set of an email by name, domain and company, with fixed weights.
+The pick row stays AMBIGUOUS, and only its confidence takes the score, so
+search shows no pick. `*` lists every org, and the default is empty.
+
+Its one reader is `gateway.kb_entities.graph.name_match_allowed`. The sweep
+also needs `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep.
+The owner approves the flip (D218.5).
 
 `GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
 (`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`

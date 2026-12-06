@@ -699,7 +699,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
     try:
         # The mail health kind and its seed hook register at import (DIG-2,
-        # gateway/mail_health.py, D254). Dark: the seed needs MAIL_HEALTH_ORGS.
+        # gateway/mail_health.py, D254). Dark: the seed needs MAIL_HEALTH_ORGS
+        # or CRM_HEALTH_ORGS (DIG-6a).
         # Its own try, for the reason above.
         from gateway import mail_health as _mail_health  # noqa: F401
     except Exception as exc:

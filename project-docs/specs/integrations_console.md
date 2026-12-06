@@ -529,6 +529,11 @@ after a Test that passed. A local connector row keeps its own state. Fences: `te
 > 2026-10-12 at 09:43 UTC. **Needs:** IN-4 merged, because the flow writes the
 > registry row of the server.
 
+> **The Studio return (I8f, task 3219).** A consent that starts from a Studio
+> add returns to the Studio build. The console keeps the return in
+> `sessionStorage` and checks it with `safeStudioReturn`. This section's
+> gateway return and BFF route do not change. `ai_studio_rows/I8f.md` owns it.
+
 #### 3.6.1 What it is
 
 Many MCP servers take no static key. They ask for an OAuth consent, and they
