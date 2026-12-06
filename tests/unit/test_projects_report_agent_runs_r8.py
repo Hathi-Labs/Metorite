@@ -501,6 +501,31 @@ class TestReopenedRunGap:
                 {"r": rid}).scalar()
         assert float(secs) / 60.0 == pytest.approx(110 - 5 - 60, abs=1)
 
+    async def test_g7_a_take_of_the_question_ends_no_wait(self, w):
+        """Task 5284. Asked at -100, a person took the question at -90 (an
+        ``addressed`` row, no client stamp), the answer came at -60 and the
+        agent went on at -50. The wait ends at the answer: 110 - 40 = 70
+        minutes. Mutation: ``_NEXT_AGENT_ACT`` takes the take as an agent act,
+        and the wait ends at -90 (100 minutes)."""
+        from gateway.routes.projects import analytics_agents as ag
+
+        tid = _task(w, "done")
+        rid = _run(w, tid, "completed", started=120, ended=10, last_agent=10)
+        q = _run_act(w, rid, tid, "elicitation", minutes_ago=100)
+        took = _run_act(w, rid, tid, "addressed", minutes_ago=90,
+                        extra={"for": A_EMAIL, "question": q})
+        _run_act(w, rid, tid, "prompt", minutes_ago=60, reply_to=q)
+        _run_act(w, rid, tid, "response", minutes_ago=50)
+        _run_act(w, rid, tid, "response", minutes_ago=10)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_run_activities SET actor_via = NULL"
+                           " WHERE id = CAST(:a AS uuid)"), {"a": took})
+            secs = c.execute(text(
+                f"SELECT {ag.RUN_AGENT_SECONDS_SQL} FROM pm_agent_runs r"
+                f" {ag.run_time_joins_sql()} WHERE r.id = CAST(:r AS uuid)"),
+                {"r": rid}).scalar()
+        assert float(secs) / 60.0 == pytest.approx(70, abs=1)
+
     async def test_g1_the_idle_gap_of_a_reopened_run_is_not_agent_time(self, w):
         """35 minutes, not 75: the 40 minutes between the first finish and the
         prompt are the member's. It is not long, and the twin agrees."""

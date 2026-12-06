@@ -40,6 +40,8 @@ class _Rows:
     def __init__(self) -> None:
         self.rows: dict[str, store.Connection] = {}
         self.headers: dict[str, dict[str, str] | None] = {}
+        #: Task 4722 (INT-SEC-1): the URL that the blob of a row seals.
+        self.sealed: dict[str, str] = {}
 
     def put(self, name: str, meta: dict[str, Any], headers: dict[str, str] | None) -> None:
         provider = mcp.provider_for(name)
@@ -71,6 +73,9 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> _Rows:
     async def _headers(db: Any, org: str, prefix: str, app: str) -> dict[str, Any]:
         return dict(found.headers) if org == ORG else {}
 
+    async def _sealed_url(db: Any, org: str, provider: str, app: str) -> str:
+        return found.sealed.get(provider, "") if org == ORG else ""
+
     async def _merge(db: Any, org: str, provider: str, app: str, extra: dict[str, Any]) -> Any:
         conn = found.rows[provider]
         found.rows[provider] = replace(conn, provider_meta={**conn.provider_meta, **extra})
@@ -89,6 +94,7 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> _Rows:
     monkeypatch.setattr(mcp, "_utcnow", lambda: T0)
     monkeypatch.setattr(store, "lock_row", _lock_row)
     monkeypatch.setattr(store, "load_headers_by_prefix", _headers)
+    monkeypatch.setattr(store, "load_sealed_url", _sealed_url)
     monkeypatch.setattr(store, "merge_meta_by_key", _merge)
     monkeypatch.setattr(store, "save_headers", _save_headers)
     monkeypatch.setattr(mcp, "_lock_name", _nothing)
@@ -181,6 +187,17 @@ def test_the_row_reads_its_consent_id() -> None:
         connected_by=None, last_sync_at=None, last_error=None,
         created_at=None, updated_at=None)
     assert mcp._server(conn, {}, with_headers=False).consent == "c9"
+
+
+async def test_a_row_with_a_sealed_url_takes_only_a_test_of_that_url(rows: _Rows) -> None:
+    """INT-SEC-1 (task 4722): the run and the Test send to the URL that the
+    blob seals, so the row takes a result only for that URL."""
+    rows.put(NAME, _meta(url=URL_A), {})
+    rows.sealed[mcp.provider_for(NAME)] = URL_B
+    assert not await mcp.record_test(ORG, _tested(url=URL_A), ok=True)
+    assert "last_test" not in rows.meta(NAME)
+    assert await mcp.record_test(ORG, _tested(url=URL_B), ok=True)
+    assert rows.meta(NAME)["last_test"]["ok"] is True
 
 
 async def test_a_link_row_and_a_missing_row_take_no_result(rows: _Rows) -> None:
