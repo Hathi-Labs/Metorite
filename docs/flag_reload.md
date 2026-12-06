@@ -99,6 +99,17 @@ needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_PERSON_REVIEW_ORGS` lets a member record a review verdict for each org
+(`software_factory.md` §5.3, SF-10c). A signed-in member sends the record to
+`POST /projects/agent-runs/{run_id}/jobs`, under an open run of that member.
+`*` lists every org, and the default is empty. Empty means a person's call
+answers the one 404 before any read. The agent arm does not read it.
+
+The route also needs `AGENT_MAP_ORGS`. Its one reader is
+`gateway.routes.projects.agent_summary.agent_person_review_allowed`, and only
+the gateway reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AGENT_QUESTIONS_ORGS` changes who may answer an agent's question
 (`external_agent_access.md` §12.8). A reload changes how the flip applies, and
 it does not change who may flip it. The flip stays OWNER-GATE

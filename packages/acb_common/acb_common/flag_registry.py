@@ -175,6 +175,20 @@ class FlagRegistry(BaseSettings):
     # 404. Fence: tests/unit/test_agent_review_read_r8.py.
     agent_map_orgs: str = ""
 
+    # ── Agents: a review record from a person (WS-SF SF-10c, task 4387,
+    #    software_factory.md §5.3) ───────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a signed-in member records one review verdict through
+    # `POST /projects/agent-runs/{run_id}/jobs` under an open run of that
+    # member. Off, a person's call answers the one 404 of an unknown run,
+    # before any read. The agent arm does not read it. The route also needs
+    # AGENT_MAP_ORGS. The one reader is
+    # `gateway.routes.projects.agent_summary.agent_person_review_allowed`. A
+    # SIGHUP reload applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_review_record_person_r8.py.
+    agent_person_review_orgs: str = ""
+
     # ── The policy store of agent work (WS-MCP SW-94, agent_coordination.md
     #    §3.11.5 and SW-94) ───────────────────────────────────────────────────
     #

@@ -538,6 +538,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # dispatch record for an org. A tenant must not open it for another org,
     # so only the owner writes it.
     "AGENT_DISPATCH_RECORD_ORGS",
+    # WS-SF SF-10c: AGENT_PERSON_REVIEW_ORGS lets a member write a review
+    # record for an org. A tenant must not open it for another org, so only
+    # the owner writes it.
+    "AGENT_PERSON_REVIEW_ORGS",
     # WS-MCP AMR-1: AGENT_LENSES_ORGS shows the new Agents view to the members
     # of an org. The owner previews it first, so only the owner writes it.
     "AGENT_LENSES_ORGS",
