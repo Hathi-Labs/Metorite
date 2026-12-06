@@ -260,37 +260,34 @@ __all__ = [
 
 async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
     """Make a FILE from Metorite's data: a PDF deck, a PDF report, or an Excel
-    spreadsheet. A deck or a report is slides or pages with charts, tiles and
-    tables. The member gets a card with a preview and a download. Collect the
-    facts first (CRM, email, projects). Never invent a number.
+    spreadsheet. Collect the facts first (CRM, email, projects). Never invent a
+    number.
 
     An export, Excel or spreadsheet ask is {"format": "spreadsheet", "title",
-    "sheets": [1-10 of {"name", "source", "columns", "where", "sort",
-    "group_by", "totals"}]}. The server reads the records as the member and
-    writes ALL matching rows, so do not read them first and never type them
-    in. source: {"type": "crm", "module": leads|deals|
-    contacts|organizations|a module name, filters "q", "owner" ("me"),
-    "status_id", "created_from", "created_to", "updated_from", "updated_to",
-    "custom": {key: value}} or {"type": "tasks", filters "project_id",
-    "status_category", "assignees", "overdue", "due_before", "tags", "q",
-    "scope": "mine"} or {"type": "stored", "ref": "tr_...", "path"} (the
-    JSON rows of a stored tool result, such as an api_read answer. "path"
-    picks a list, as "data.invoices") or {"type": "rows", "rows": [{key:
-    value}]} (5,000 rows you hold). One file takes crm, or tasks, or rows and
-    stored sources. A file holds at most 200,000 rows from a stored result,
-    10,000 CRM rows, 5,000 task rows. If "cut" comes back, say it. columns:
-    field names or {"field",
-    "header", "type": text|number|integer|currency|date|datetime}. where:
-    [{"field", "equals"|"contains"|"in"|"empty": value}]. sort: ["-amount"].
-    group_by: a field, with a subtotal for each group. totals: true. A wrong
-    field answers with the fields that exist. Say the row count and filters.
+    "sheets": [1-10 of {name, source, columns, where, sort, group_by,
+    totals}]}. The server reads the records as the member and
+    writes ALL matching rows: never read them first or type them in. source:
+    {"type": "crm", "module": leads|deals|contacts|organizations|a module
+    name, filters q, owner ("me"), status_id, created_from, created_to,
+    updated_from, updated_to, custom: {key: value}} or {"type": "tasks",
+    filters project_id, status_category, assignees, overdue, due_before, tags,
+    q, scope: "mine"} or {"type":
+    "stored", "ref": "tr_...", "path"} (the JSON rows of a stored tool result,
+    as an api_read answer. "path" picks a list, as "data.invoices") or
+    {"type": "rows", "rows": [{key: value}]} (5,000 rows you hold). One file
+    takes crm, or tasks, or rows and stored sources. At most 200,000 stored
+    rows, 10,000 CRM rows, 5,000 task rows. If "cut" comes back, say it.
+    columns: field names or {"field", "header", "type":
+    text|number|integer|currency|date|datetime}. where: [{"field",
+    "equals"|"contains"|"in"|"empty": value}]. sort: ["-amount"]. group_by: a
+    field, with a subtotal for each group. totals: true. Say the row count and
+    filters.
 
     spec: {"format": "deck"|"report", "title", "subtitle", "for" (who it is
     for), "filename",
-    deck: "slides": [{"type": "cover"|"section"|"content"|"quote"|"closing",
-    "title", "subtitle", "text", "bullets" (8), "quote", "by", "visual"}]
-    x 1-20;
-    report: "sections": [{"heading", "text", "bullets", "visual"}] x 1-30}.
+    deck: "slides": [{"type": cover|section|content|quote|closing, title,
+    subtitle, text, bullets (8), quote, by, visual}] x 1-20;
+    report: "sections": [{heading, text, bullets, visual}] x 1-30}.
     A "visual" is {"kind": chart|stats|table|board|timeline|gantt|agenda,
     "title", ...}, at most 12, and only on a "content" slide:
     - chart: {"type": bar|line|area|donut|funnel|progress|waterfall|...,
@@ -301,12 +298,11 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
     - timeline: {"events": [{"date", "title", "state"}]}
     - gantt: {"rows": [{"label", "start", "end"}]}
     - agenda: {"items": [{"start": "09:30", "end", "title", "detail"}]}
-    Text and numbers only: **bold** works, and no HTML, image or URL. One
-    idea a slide: a title that says the point, 3 to 5 short bullets or one
-    visual with a lead line.
+    Text and numbers only: **bold** works, no HTML, image or URL. One idea a
+    slide: a title that says the point, 3 to 5 short bullets or one visual.
 
-    Returns {"ok": true, "path"}: a card shows the file, so name it in words
-    and paste no link. Or {"ok": false, "error"}: fix the spec, call again.
+    Returns {"ok": true, "path"} (a card shows the file: name it in words,
+    paste no link) or {"ok": false, "error"} (fix the spec, call again).
     """
     import asyncio
     import json
