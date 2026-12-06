@@ -43,6 +43,19 @@ i. A draft that names ``mailbox``, ``whatsapp`` or a key of the console
 j. A draft that names the bare id ``mcp`` or an id off the list (``slack``)
    gets the same, because no writer writes them. A real ``mcp:<server>``
    stays checkable.
+
+**Acceptance (I10a-3).** The draft names a ``member`` need of a provider that
+the registry holds (``google_calendar``, ``google_drive``).
+
+k. Owen's OWN member row that a store writer moved to ``needs_reconnect``
+   reads ``broken``. A ``needs_reset`` or ``disconnected`` own row reads
+   ``broken`` too.
+l. Ben's broken member row never reads ``broken`` for Owen. Owen reads
+   ``missing``.
+m. An ``org`` need reads ``org_approval``, even when the org row is broken and
+   Owen holds a broken member row of the same provider (I9b-1).
+n. Owen's broken member row in org B gives nothing in org A. Owen reads
+   ``missing`` there.
 """
 
 from __future__ import annotations
@@ -62,6 +75,8 @@ from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import HTTPException
+from gateway.connections import store as conn_store
+from gateway.db import tenant_session
 from gateway.routes.studio import connections, packages
 from sqlalchemy import text
 
@@ -160,7 +175,8 @@ def world(promoted, monkeypatch):  # noqa: F811
             c.execute(text(
                 "INSERT INTO app_user (email, display_name, role, status, organization_id) "
                 "VALUES (:e, :e, 'employee', 'active', :org)"), {"e": email, "org": org})
-    yield SimpleNamespace(p=p, a=p.org_a, b=p.org_b)
+    ns = SimpleNamespace(p=p, a=p.org_a, b=p.org_b, ids=[])
+    yield ns
     with p.admin_engine.begin() as c:
         ids = [str(r[0]) for r in c.execute(text(
             "SELECT id FROM apps WHERE slug LIKE :t"), {"t": _SLUG_LIKE}).all()]
@@ -171,6 +187,9 @@ def world(promoted, monkeypatch):  # noqa: F811
         c.execute(text("DELETE FROM apps WHERE slug LIKE :t"), {"t": _SLUG_LIKE})
         c.execute(text("DELETE FROM integration_connections WHERE provider LIKE :p"),
                   {"p": f"%{TAG}%"})
+        # I10a-3: the rows of a real provider id, by their ids.
+        c.execute(text("DELETE FROM integration_connections WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                  {"ids": ns.ids})
         c.execute(text("DELETE FROM app_user WHERE email LIKE :e"), {"e": _EMAIL_LIKE})
 
 
@@ -178,12 +197,14 @@ def _row(world: Any, provider: str, org: str, *, member: str | None = None,
          status: str = "connected") -> str:
     """One registry row, as the superuser. No blob, so no credential."""
     with world.p.admin_engine.begin() as c:
-        return str(c.execute(text(
+        cid = str(c.execute(text(
             "INSERT INTO integration_connections (organization_id, provider, owning_app, "
             "scope_kind, member_email, status) VALUES (CAST(:o AS uuid), :p, 'integrations', "
             ":k, :m, :s) RETURNING id"),
             {"o": org, "p": provider, "k": "member" if member else "org",
              "m": member.lower() if member else None, "s": status}).scalar_one())
+    world.ids.append(cid)
+    return cid
 
 
 def _met(answer: dict[str, Any]) -> dict[str, bool]:
@@ -353,3 +374,63 @@ def test_r8_j_a_bare_mcp_and_an_id_off_the_list_are_blocked(world) -> None:
             ("slack", False, False, False),
             (TALLY, False, True, grants == ADMIN),
         ], grants
+
+
+# ── k to n. I10a-3: the broken reason of an own member row ────────────────
+
+CAL = "google_calendar"
+DRIVE = "google_drive"
+
+
+def _reasons(answer: dict[str, Any]) -> dict[str, str]:
+    return {r["name"]: r["reason"] for r in answer["connections"]}
+
+
+def _break(world: Any, org: str, cid: str) -> None:
+    """Move a row to ``needs_reconnect`` with the store writer, as the app role."""
+    async def go() -> None:
+        async with tenant_session(org) as db:
+            await conn_store.mark_needs_reconnect(db, org, cid, "invalid_grant")
+    _run(world, lambda: _bound(org, go))
+    with world.p.admin_engine.connect() as c:
+        assert c.execute(text("SELECT status FROM integration_connections WHERE id = "
+                              "CAST(:i AS uuid)"), {"i": cid}).scalar_one() == "needs_reconnect"
+
+
+def test_r8_k_an_own_broken_member_row_reads_broken(world) -> None:
+    _break(world, world.a, _row(world, CAL, world.a, member=OWEN))
+    pid = _run(world, lambda: _new(world.a, OWEN, [{"name": CAL, "as": "member"}]))
+    status, got = _run(world, lambda: _read(world.a, OWEN, pid))
+    assert status == 200, got
+    assert [(r["name"], r["met"], r["reason"]) for r in got["connections"]] == [
+        (CAL, False, "broken")]
+
+
+@pytest.mark.parametrize("state", ["needs_reset", "disconnected"])
+def test_r8_k_each_status_that_is_not_connected_reads_broken(world, state: str) -> None:
+    _row(world, CAL, world.a, member=OWEN, status=state)
+    pid = _run(world, lambda: _new(world.a, OWEN, [{"name": CAL, "as": "member"}]))
+    assert _reasons(_run(world, lambda: _read(world.a, OWEN, pid))[1]) == {CAL: "broken"}
+
+
+def test_r8_l_another_members_broken_row_reads_missing(world) -> None:
+    _break(world, world.a, _row(world, CAL, world.a, member=BEN))
+    pid = _run(world, lambda: _new(world.a, OWEN, [{"name": CAL, "as": "member"}]))
+    assert _reasons(_run(world, lambda: _read(world.a, OWEN, pid))[1]) == {CAL: "missing"}
+
+
+def test_r8_m_an_org_need_reads_org_approval_whatever_the_rows_hold(world) -> None:
+    """The privacy case. Owen holds a broken member row of the provider, and the org
+    row is broken too. The org need still reads ``org_approval``."""
+    _row(world, DRIVE, world.a, status="needs_reconnect")
+    _row(world, DRIVE, world.a, member=OWEN, status="needs_reconnect")
+    pid = _run(world, lambda: _new(world.a, OWEN, [{"name": DRIVE, "as": "org"}]))
+    status, got = _run(world, lambda: _read(world.a, OWEN, pid))
+    assert status == 200, got
+    assert _reasons(got) == {DRIVE: "org_approval"}
+
+
+def test_r8_n_a_broken_row_of_org_b_gives_nothing_in_org_a(world) -> None:
+    _row(world, CAL, world.b, member=OWEN, status="needs_reconnect")
+    pid = _run(world, lambda: _new(world.a, OWEN, [{"name": CAL, "as": "member"}]))
+    assert _reasons(_run(world, lambda: _read(world.a, OWEN, pid))[1]) == {CAL: "missing"}
