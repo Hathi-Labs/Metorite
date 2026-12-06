@@ -55,6 +55,15 @@ the column.
   (``gateway/studio/account_approvals.py``), so a connect of another account,
   or of the same account again, asks the admin again. Fences:
   ``tests/unit/test_studio_account_approval.py`` and its R8 twin.
+* **A disconnect deletes the datasets of the row (WS-DATA DATA-2a).**
+  :func:`disconnect` and a :func:`set_status` to ``disconnected`` call
+  :func:`_drop_data_sets` with the row that their statement returned. For an
+  ``api:`` or ``mcp:`` row it calls ``datasets/store.delete_for_connection``,
+  the one writer of those tables, in a savepoint. Each API disconnect goes
+  through :func:`disconnect`. :func:`delete` does not call it: no API row is
+  deleted, and no MCP set exists before DATA-5a. A set of a deleted row reads
+  "not found", and the sweep deletes it at its expiry. Fence:
+  ``tests/unit/test_datasets_r8.py``.
 """
 
 from __future__ import annotations
@@ -643,6 +652,35 @@ async def _on_break(db: Any, conn: Connection | None, *, removed: bool = False) 
         _log.warning("connections.break_write_failed", error=type(exc).__name__)
 
 
+#: The providers whose rows can be the source of a dataset (datasets.md §4).
+_DATA_SET_PROVIDERS = ("api:", "mcp:")
+
+
+async def _drop_data_sets(db: Any, conn: Connection | None, *, removed: bool = False) -> None:
+    """Delete the datasets of *conn* when it reads ``disconnected``, or when
+    a caller says that the row went (*removed*) (WS-DATA DATA-2a,
+    ``datasets.md`` §5.4).
+
+    It acts only for a provider of :data:`_DATA_SET_PROVIDERS`, and it reads
+    no flag, so a set never outlives the grant of its source. The delete runs
+    in a savepoint, as :func:`_on_break` does: a failure never fails the
+    disconnect, which is the act of the member. A set left by a failure is
+    still not readable, because its row is not served, and the sweep deletes
+    it at its expiry. ``datasets.store`` is imported here, so the store has no
+    import cycle."""
+    if conn is None or not conn.provider.startswith(_DATA_SET_PROVIDERS):
+        return
+    if not removed and conn.status != STATUS_DISCONNECTED:
+        return
+    from gateway.datasets import store as datasets
+
+    try:
+        async with db.begin_nested():
+            await datasets.delete_for_connection(db, conn.organization_id, conn.id)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("connections.data_set_delete_failed", error=type(exc).__name__)
+
+
 def _key(
     org: str, provider: str, owning_app: str, scope_kind: str, member_email: str | None,
 ) -> dict[str, Any]:
@@ -1164,6 +1202,7 @@ async def set_status(
     await _clear_asks(db, conn)
     if break_hook:
         await _on_break(db, conn)
+    await _drop_data_sets(db, conn)
     return conn
 
 
@@ -1302,6 +1341,7 @@ async def disconnect(db: Any, org: str, connection_id: str) -> Connection | None
         row = (await db.execute(text(_DISCONNECT_OTHER_SQL), params)).first()
     conn = _connection(row) if row is not None else None
     await _on_break(db, conn)
+    await _drop_data_sets(db, conn)
     return conn
 
 

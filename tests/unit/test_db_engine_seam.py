@@ -859,6 +859,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "not go blind. Every read and write after it binds one organization "
         "with `tenant_session`, and the sweep starts only while "
         "`agent_run_sweep_enabled` is on",
+    ("apps/services/gateway/gateway/datasets/sweep.py",
+     "_organization_ids"):
+        "WS-DATA DATA-2a: which organizations the sweep of expired datasets "
+        "looks at (datasets.md §5.4). It lists the RLS-EXEMPT `organization` "
+        "table, so it does not go blind. Each delete after it runs in "
+        "`datasets/store.sweep_org`, which binds one organization with "
+        "`tenant_session`. It reads no flag, so a set never outlives its life",
     ("apps/services/gateway/gateway/package_host/expiry_loop.py",
      "_organization_ids"):
         "WS-PKG PKG-10b: which organizations the daily expiry of the package "

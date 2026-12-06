@@ -1294,3 +1294,19 @@ def test_the_mail_suppression_tables_are_tenant_scoped(table: str) -> None:
         encoding="utf-8",
     )
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["data_sets", "data_set_rows"])
+def test_the_dataset_tables_are_tenant_scoped(table: str) -> None:
+    """WS-DATA DATA-2a (task 5408, ``datasets.md`` §5.2, migration 643). A
+    dataset holds rows that one member fetched from a source of the org.
+    Neither table may be exempt, and the committed policy phase must carry
+    each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies

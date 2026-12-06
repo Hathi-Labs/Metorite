@@ -271,6 +271,48 @@ class TestThePurge:
                 _cleanup(conn, slug=victim, org=v_org)
                 _cleanup(conn, slug=bystander, org=b_org)
 
+    async def test_an_org_holding_datasets_purges_whole(self, eng):
+        """WS-DATA DATA-2a (task 5408, migration 643, ``datasets.md`` §5.4).
+        The sets and the rows of an org go with the org by the cascade, and
+        the neighbour keeps its own."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        tables = ("data_sets", "data_set_rows")
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+
+        def counts(conn, org: str) -> dict[str, int]:
+            return {t: conn.execute(text(
+                f"SELECT count(*) FROM {t} WHERE organization_id = CAST(:o AS uuid)"),
+                {"o": org}).scalar_one() for t in tables}
+
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            for org in (v_org, b_org):
+                handle = "dset_" + uuid.uuid4().hex
+                conn.execute(text(
+                    "INSERT INTO data_sets (id, organization_id, member_email, source_kind, "
+                    "expires_at) VALUES (:h, CAST(:o AS uuid), 'asha@data.test', 'file', "
+                    "now() + interval '1 day')"), {"h": handle, "o": org})
+                conn.execute(text(
+                    "INSERT INTO data_set_rows (organization_id, data_set_id, ord, row) "
+                    "VALUES (CAST(:o AS uuid), :h, 0, '{\"a\": 1}')"), {"h": handle, "o": org})
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                assert counts(conn, v_org) == dict.fromkeys(tables, 0)
+                assert counts(conn, b_org) == dict.fromkeys(tables, 1)
+        finally:
+            with eng.begin() as conn:
+                conn.execute(text(
+                    "DELETE FROM data_sets WHERE organization_id = CAST(:o AS uuid)"),
+                    {"o": b_org})
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
     async def test_one_org_dies_whole_and_its_neighbour_survives_whole(self, eng):
         """The headline: the victim's rows are gone from every seeded table via
         the cascade; the second org — same tables, same shapes — keeps all."""

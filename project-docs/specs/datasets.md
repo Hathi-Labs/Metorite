@@ -2,8 +2,10 @@
 
 **Status: ACTIVE (2026-12-06, task 5398, DATA-0).** The owner agreed the
 principle in chat on 2026-12-06: rows never pass through the model. The owner
-questions of §15 stay open, and each one has a default. Nothing in this spec is
-built. The spec holds the state of each slice in §17.
+questions of §15 stay open, and each one has a default. DATA-2a is built
+(task 5408, migration 643): the store, dark behind `DATASETS_ORGS`, with no
+caller. No other slice is built. The spec holds the state of each slice in
+§17.
 
 **Tier: INFORMED.** It records a design and its reasons. The slice rows of §17
 tell agents what to build.
@@ -256,11 +258,14 @@ owner to confirm this reading.
 - `data_sets`: one row for each dataset. Its columns:
   - `id`, the handle, `organization_id` and `member_email`
   - `source_kind` (`api`, `mcp` or `file`), `connection_id`, `op` and `args` (jsonb)
+  - `connection_consent_id`: the `consent_id` of the connection at the fetch
+    (§5.3). Each connect writes a new consent id
   - `columns` (jsonb): the name, type, label and meaning ref of each column (§6.1)
   - `row_count`, `bytes`, `state` (`fetching`, `ready`, `partial` or `failed`) and `stopped_by`
   - `thread_id`, `run_id`, `created_at` and `expires_at`
 - `data_set_rows`: `organization_id`, `data_set_id` (a cascade on delete),
-  `ord` and `row` (jsonb). The key is `(data_set_id, ord)`.
+  `ord` and `row` (jsonb). The key is `(data_set_id, ord)`. The foreign key
+  is `(organization_id, data_set_id)`, because a foreign key check skips RLS.
 - Both tables are tenant-scoped with FORCE RLS. `organization_id` defaults to
   `app.tenant_id`, as `artifacts` does. One module, `gateway/datasets/store.py`,
   is the one writer. Every statement runs in a short `tenant_session(org)`,
@@ -280,6 +285,8 @@ owner to confirm this reading.
   is the maker. The member still holds the grant of the connection. The read
   finds the connection row by `connection_id` (`integration_connections.id`),
   never by its name, and then asks `routes/api_connections.py` `granted`. The
+  `consent_id` of the row must equal `connection_consent_id`, so a reconnect
+  under the same name reads none of the old sets. The
   dataset has not expired. Any failure gives one "not found" text.
 - **A dataset is private to its member** (D12). In a shared chat, the fetch
   uses the folded access of the run, which is the intersection of the access
@@ -728,6 +735,11 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-7b | 5 | The DOC-6 writer takes the source `mail`: a list of mail metadata of the member's own mailbox, read in place (audit row 15) | HIGH (mail) | OWNER-GATE: D-DATA-9 | `MAIL_EXPORT_ORGS` | `test_xlsx_export.py` (extended), `test_mail_copies_in_chat_stores.py` | A file of 2,000 threads holds no body. Another member's mailbox gives "not found" | DATA-7a, D-DATA-9 | 5424 |
 | DATA-6a | 6 | A kept dataset: no TTL, an incremental cursor, the background org read, the earn counts and the setup item | HIGH (a lasting copy) | OWNER-GATE: D-DATA-5 and the measurement of D247.3 | `KEPT_DATASETS_ORGS` | `test_kept_datasets_r8.py` (new) | A change at the source shows after one sync. A delete at the source removes the row. A member with no grant reads 0 rows | DATA-2b, API-10b | 5425 |
 | DATA-6b | 6 | Joins by a confirmed join of the meaning model, with the CRM side through its visibility read | HIGH (SQL, visibility) | AGENT-SAFE | `DATASET_JOINS_ORGS` | `test_data_query_join_r8.py` (new) | A join of invoices to deals gives the fixture totals. A deal that the member cannot open joins no row | DATA-2c, SEM-19 | 5426 |
+
+**Built.** DATA-2a (task 5408, migration 643): `gateway/datasets/store.py`,
+`bounds.py` and `sweep.py`, dark behind `DATASETS_ORGS`. The bounds are the
+ones of §11.2, and a set holds 200,000 rows. An `mcp` set gives "not found"
+until DATA-5a adds its grant check.
 
 **Rung 1 needs no DATA code.** Task 5396 builds it. DATA-1a proves it on
 production. The DATA store starts at rung 2, and DATA-2b moves the walk of

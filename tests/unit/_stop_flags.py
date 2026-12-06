@@ -24,6 +24,7 @@ _PATHS = (
     "calendar_sync/scheduler",
     "crm_sync/salesforce_scheduler",
     "crm_sync/scheduler",
+    "datasets/sweep",
     "github_reconcile_loop",
     "jobs/worker",
     "kb_index/sweep",
