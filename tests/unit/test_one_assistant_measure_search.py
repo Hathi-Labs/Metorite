@@ -1564,8 +1564,8 @@ def test_mutation_the_heading_rule_removed_lets_the_bare_bullet_pass(
 
 #: The tokens that turn 4 of ``stu_cap`` keeps under ``FIND_SCHEMA_TOKENS``. On
 #: 2026-12-06 it had 6 tokens of room on 3.12, and one text change on main
-#: (CAPS-4) turned main red. With each description cleaned, the room is about
-#: 720 tokens on both versions. A change that eats it must raise the budget
+#: (CAPS-4) turned main red. With each injected description cleaned, the room
+#: is about 570 tokens on 3.12 and 720 on 3.13. A change that eats it must raise the budget
 #: (spec §4.2.9) or cut tool text, and say which in its PR.
 CAP_TURN4_MARGIN = 400
 

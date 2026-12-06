@@ -3298,7 +3298,8 @@ def _inject_agent_tools(
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
                         # Wrap as FunctionTool so _prepare_tools() picks it up.
-                        wrapped = _clean_descriptions(_norm([fn]))[0] if _norm is not None else fn
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
+                        wrapped = _norm([fn])[0] if _norm is not None else fn
                         agent._tools.append(wrapped)
 
                 # Append tool guidance to the system message so the LLM knows
@@ -3385,12 +3386,10 @@ def _inject_agent_tools(
                 # join the list (they are gated above already). The same B6
                 # gate that the Copilot branch gives its own tools.
                 _gate_own_maf_tools(_do["tools"])
-                # Task 5510: MAF built the own tools from the raw ``__doc__``,
-                # and it wraps a plain callable the same way at run time. So
-                # clean the own list here (copies), and give each injected
-                # callable a clean ``__doc__``. Python 3.12 then sends the
-                # text that 3.13 sends.
-                _do["tools"][:] = _clean_descriptions(_do["tools"])
+                # Task 5510: MAF wraps a plain callable from its raw
+                # ``__doc__`` at run time, so each injected callable gets a
+                # clean ``__doc__``. The own list stays as the agent built it:
+                # the shell-tool fences match its entries by identity.
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
                         _clean_doc(fn)
@@ -3521,7 +3520,8 @@ def _inject_agent_tools(
                 }
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
-                        wrapped = _clean_descriptions(_norm_legacy([fn]))[0] if _norm_legacy is not None else fn
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
+                        wrapped = _norm_legacy([fn])[0] if _norm_legacy is not None else fn
                         existing.append(wrapped)
                 opts.tools = existing
                 injected = True
