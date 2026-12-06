@@ -1061,8 +1061,14 @@ async def fetch_for(user: Caller, name: str,
         args = {**dict(body.args), op.paging.page_key: "1",
                 op.paging.size_key: str(op.paging.size)}
         _check_args(found, op, args)
-        await open_set(FetchSource(connection_id=str(found.row.id),
-                                   template_id=found.template.id, op=op))
+        try:
+            await open_set(FetchSource(connection_id=str(found.row.id),
+                                       template_id=found.template.id, op=op))
+        except Exception:
+            # A refusal of the store (the flag, mail, a quota, the grant).
+            # The line says 409, and the caller reads the refusal.
+            record.status = 409
+            raise
         await _spend_fetch_page(found)
         ready = await _ready(found, op)
         if mail_host(ready.host):
@@ -1089,7 +1095,7 @@ async def fetch_for(user: Caller, name: str,
         record.status = exc.status_code
         raise
     except Exception:
-        record.status = 500
+        record.status = record.status or 500
         raise
     finally:
         _log_call(found, _known_op(found, op_name), record, started)
