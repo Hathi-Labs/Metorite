@@ -869,6 +869,12 @@ onClear(() => {
 export interface AssistantFacts {
   /** A short name for the chip, such as a project's name. Data. */
   label?: string;
+  /**
+   * The name of the app the member is in, when it is more specific than the
+   * pane. The Studio IDE sets it to the app it builds. The phone sheet's back
+   * row (ONE-1d) shows it. Without it, the row shows the pane's name. Data.
+   */
+  app?: string;
   /** Sentences of fact: the open record, its id, the view. Data. */
   facts: string[];
 }
