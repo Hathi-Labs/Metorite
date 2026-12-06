@@ -1074,6 +1074,14 @@ class Settings(FlagRegistry):
     # organization pays (spec §11). Fence: tests/unit/test_narrowing_pick.py.
     narrowing_agents: str = ""
 
+    # ── The life of a dataset (WS-DATA DATA-2a, datasets.md §5.4 and §11.2) ─
+    #
+    # `DATASET_TTL_HOURS`, the hours that a dataset lives after its fetch.
+    # The sweep deletes it after that. The one reader is
+    # `gateway.datasets.bounds.set_life`, and a value below 1 reads as 1.
+    # Fence: tests/unit/test_datasets_store.py.
+    dataset_ttl_hours: int = 24
+
     # ── System 1 on the decision model (WS-48 N3, D93) ──────────────────────
     #
     # ON: the System-1 `decide` of a covered agent sends each typed item to

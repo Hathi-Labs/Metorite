@@ -1,0 +1,689 @@
+"""The one writer of the dataset store (WS-DATA DATA-2a, task 5408).
+
+Spec: ``project-docs/specs/datasets.md`` §4.4, §5.2 to §5.4 and §11.2.
+Migration: ``infra/postgres/646_data_sets.sql``.
+
+**The one module.** Only this module runs SQL on ``data_sets`` and
+``data_set_rows``. The member purge (``routes/admin/members.py``), the
+disconnect of a connection (``connections/store.py``) and the sweep
+(``datasets/sweep.py``) call it. Fence: ``tests/unit/test_datasets_store.py``.
+
+**The tenant (R5).** The org and the member come from the caller, and the
+caller takes them from the session or the run binding, never from a tool
+argument. Each statement runs in a short ``tenant_session(org)``, and no
+session stays open across a provider call. The purge and the disconnect
+delete run on the session of their caller, in its transaction.
+
+**The flag.** ``DATASETS_ORGS`` (default empty). With the org off, each write
+refuses with ``off`` and opens no session, and each read returns None. The
+sweep, the member purge and the disconnect delete do not read the flag.
+
+**Mail (§4.4).** :func:`create_data_set` asks ``egress.run_holds_mail``
+before it writes, under the org of the caller. A run that holds mail, a run
+with an unknown mark and a run with no chat session get
+:data:`MAIL_REFUSED`. The writer joins the structural fence
+``test_each_memory_writer_asks_the_predicate``.
+
+**The read check (§5.3).** Each read checks four things on the server: the
+org (RLS), the member is the maker, the member still holds the grant of the
+connection, and the set has not expired. The read finds the connection by
+``connection_id``, never by its name, and the ``consent_id`` of the row must
+equal the one of the fetch. So a reconnect under the same name reads none of
+the old sets. Any failure is None, and the caller shows :data:`NOT_FOUND`.
+
+**The bounds.** ``datasets/bounds.py`` holds each number. An append writes
+the rows that fit and stops at the first bound. The set then reads
+``partial`` and names the bound in ``stopped_by``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Protocol
+
+from acb_common import get_logger, get_settings
+from acb_common.brand import branded
+from sqlalchemy import text
+
+from gateway.datasets import bounds
+from gateway.db import tenant_session
+
+_log = get_logger("gateway.datasets.store")
+
+#: The prefix of a handle. The data engine of the sandbox uses ``ds_``, so a
+#: handle never names a container dataset (§5.3).
+HANDLE_PREFIX = "dset_"
+_HANDLE_RE = re.compile(r"^dset_[0-9a-f]{32}$")
+
+#: The sources of a set. ``mcp`` waits for DATA-5a, so its read and its
+#: create give "not found" until that slice adds its grant check.
+SOURCE_KINDS: tuple[str, ...] = ("api", "mcp", "file")
+#: The end states that :func:`finish_set` takes.
+END_STATES: tuple[str, ...] = ("ready", "partial", "failed")
+#: The states that a reader may read.
+READABLE_STATES: tuple[str, ...] = ("ready", "partial")
+_STOP_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+# ── The fixed texts ─────────────────────────────────────────────────────────
+
+#: The one text of each failed read (§5.3).
+NOT_FOUND = "Dataset not found."
+#: The refusal of a run that holds mail (§4.4).
+MAIL_REFUSED = branded(
+    "The data fetch did not run. This chat holds text from email, and Metorite "
+    "keeps no copy of email in a dataset. Answer with what you have.")
+#: The refusal while ``DATASETS_ORGS`` does not hold the org.
+OFF_TEXT = "Datasets are off for this organization."
+#: The refusal of a set over the bytes of the org.
+ORG_FULL_TEXT = "The datasets of this organization are full. Drop a dataset first."
+#: The refusal of an append to a set that is not fetching.
+CLOSED_TEXT = "This dataset is complete. Fetch the data again for new rows."
+#: The refusal of a bad argument of the code.
+BAD_INPUT_TEXT = "The dataset input is not valid."
+
+
+def quota_text(count: int, oldest: str | None) -> str:
+    """The refusal of a member at the quota (§14): it names the oldest set."""
+    tail = f" The oldest is {oldest}. Drop it, or wait until it expires." if oldest else ""
+    return f"You have {count} datasets.{tail}"
+
+
+class DataSetRefused(Exception):
+    """A write that the store refused. ``reason`` is a short word and ``text``
+    is the fixed text for the member."""
+
+    def __init__(self, reason: str, text_: str, *, oldest: str | None = None) -> None:
+        super().__init__(text_)
+        self.reason = reason
+        self.text = text_
+        self.oldest = oldest
+
+
+class DataSetNotFound(Exception):
+    """A write that names a set that the caller cannot write. Its text is
+    always :data:`NOT_FOUND`."""
+
+    def __init__(self) -> None:
+        super().__init__(NOT_FOUND)
+        self.text = NOT_FOUND
+
+
+class Caller(Protocol):
+    """The caller: the org and the member of the session or the run binding,
+    and the folded permission check of the run (``ChatCaller`` of
+    ``routes/api_connections.py`` has this shape)."""
+
+    organization_id: Any
+    email: Any
+    has_permission: Callable[[str], bool]
+
+
+@dataclass(frozen=True)
+class RunRef:
+    """The run that asks for a set, from the run binding of the server.
+
+    ``thread_id`` is the chat session that holds the egress mark of §4.4.
+    """
+
+    agent_name: str | None
+    thread_id: str | None
+    run_id: str | None = None
+    batch_thread: bool = False
+
+
+@dataclass(frozen=True)
+class DataSet:
+    """The metadata of one set. It holds no row."""
+
+    handle: str
+    source_kind: str
+    connection_id: str | None
+    op: str | None
+    args: dict[str, Any]
+    columns: list[Any]
+    row_count: int
+    bytes: int
+    state: str
+    stopped_by: str | None
+    created_at: datetime | None
+    expires_at: datetime | None
+
+
+@dataclass(frozen=True)
+class AppendResult:
+    """What one append did: the rows it wrote, the rows of the set after it,
+    and the bound that stopped it, or None."""
+
+    written: int
+    row_count: int
+    stopped_by: str | None
+
+
+@dataclass
+class SweepResult:
+    """What one sweep of one org deleted."""
+
+    sets: int = 0
+    rows: int = 0
+    handles: list[str] = field(default_factory=list)
+
+
+# ── The flag ────────────────────────────────────────────────────────────────
+
+
+def datasets_allowed(organization_id: Any) -> bool:
+    """True when ``DATASETS_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    THE reader of the flag. It reads ``get_settings()`` on each call, so a
+    flag reload applies a change with no restart. No org is False, and a
+    fault reads as off.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    try:
+        raw = str(getattr(get_settings(), "datasets_orgs", "") or "")
+    except Exception:
+        return False
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def is_handle(value: Any) -> bool:
+    """True for a string of the shape ``dset_<32 hex>``."""
+    return isinstance(value, str) and bool(_HANDLE_RE.fullmatch(value))
+
+
+def _who(caller: Caller) -> tuple[str, str]:
+    org = str(getattr(caller, "organization_id", "") or "").strip()
+    member = str(getattr(caller, "email", "") or "").strip().lower()
+    return org, member
+
+
+def _writable(caller: Caller) -> tuple[str, str]:
+    """The org and the member of a write, or the refusal ``off``."""
+    org, member = _who(caller)
+    if not (org and member) or not datasets_allowed(org):
+        raise DataSetRefused("off", OFF_TEXT)
+    return org, member
+
+
+# ── The SQL ─────────────────────────────────────────────────────────────────
+
+#: One lock for each org, so two writers never pass the quotas together.
+_ORG_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
+
+_SET_COLUMNS = (
+    "id, source_kind, CAST(connection_id AS text) AS connection_id, "
+    "CAST(connection_consent_id AS text) AS connection_consent_id, op, args, columns, "
+    "row_count, bytes, state, stopped_by, created_at, expires_at"
+)
+
+#: The live sets of a member, the oldest first. A failed set is not live.
+_MEMBER_LIVE_SQL = (
+    "SELECT id FROM data_sets WHERE member_email = :member "
+    "AND expires_at > now() AND state <> 'failed' ORDER BY created_at, id"
+)
+
+#: The bytes of the live sets of the bound org.
+_ORG_BYTES_SQL = (
+    "SELECT COALESCE(sum(bytes), 0) FROM data_sets "
+    "WHERE expires_at > now() AND state <> 'failed'"
+)
+
+_INSERT_SET_SQL = (
+    "INSERT INTO data_sets (id, member_email, source_kind, connection_id, "
+    "connection_consent_id, op, args, columns, thread_id, run_id, expires_at) "
+    "VALUES (:id, :member, :kind, CAST(:cid AS uuid), CAST(:consent AS uuid), :op, "
+    "CAST(:args AS jsonb), CAST(:columns AS jsonb), :thread, :run, "
+    "now() + make_interval(secs => :life)) "
+    f"RETURNING {_SET_COLUMNS}"
+)
+
+#: The set of the member, for a write, locked.
+_LOCK_SET_SQL = (
+    "SELECT row_count, bytes, state FROM data_sets "
+    "WHERE id = :id AND member_email = :member AND expires_at > now() FOR UPDATE"
+)
+
+_INSERT_ROWS_SQL = (
+    "INSERT INTO data_set_rows (data_set_id, ord, row) "
+    "SELECT :id, CAST(CAST(:start AS integer) + e.n - 1 AS integer), e.value "
+    "FROM jsonb_array_elements(CAST(:rows AS jsonb)) WITH ORDINALITY AS e(value, n)"
+)
+
+_UPDATE_COUNTS_SQL = (
+    "UPDATE data_sets SET row_count = :rows, bytes = :bytes, "
+    "state = CASE WHEN CAST(:stopped AS text) IS NULL THEN state ELSE 'partial' END, "
+    "stopped_by = COALESCE(stopped_by, CAST(:stopped AS text)) "
+    "WHERE id = :id"
+)
+
+#: An end state. A set that an append cut stays ``partial`` unless the walk
+#: failed.
+_FINISH_SQL = (
+    "UPDATE data_sets SET "
+    "state = CASE WHEN state = 'partial' AND CAST(:state AS text) <> 'failed' "
+    "THEN 'partial' ELSE CAST(:state AS text) END, "
+    "stopped_by = COALESCE(stopped_by, CAST(:stopped AS text)) "
+    "WHERE id = :id AND member_email = :member AND expires_at > now() "
+    "AND state IN ('fetching', 'partial') RETURNING state"
+)
+
+#: The set of the member that a reader may read (§5.3, parts 1, 2 and 4).
+_READ_SET_SQL = (
+    f"SELECT {_SET_COLUMNS} FROM data_sets "
+    "WHERE id = :id AND member_email = :member AND expires_at > now() "
+    "AND state IN ('ready', 'partial')"
+)
+
+_READ_ROWS_SQL = (
+    "SELECT row FROM data_set_rows WHERE data_set_id = :id "
+    "AND ord >= :offset ORDER BY ord LIMIT :limit"
+)
+
+_DROP_SQL = "DELETE FROM data_sets WHERE id = :id AND member_email = :member RETURNING id"
+
+_PURGE_MEMBER_SQL = (
+    "DELETE FROM data_sets WHERE organization_id = CAST(:org AS uuid) "
+    "AND member_email = :email RETURNING id"
+)
+
+_DELETE_FOR_CONNECTION_SQL = (
+    "DELETE FROM data_sets WHERE organization_id = CAST(:org AS uuid) "
+    "AND connection_id = CAST(:cid AS uuid) RETURNING id"
+)
+
+#: The sets that the sweep deletes: expired, or failed (§14).
+_SWEEP_SETS_SQL = (
+    "SELECT id FROM data_sets WHERE expires_at <= now() OR state = 'failed' "
+    "ORDER BY expires_at, id LIMIT :limit"
+)
+
+#: One batch of rows of one swept set, so a delete never holds a long lock.
+_SWEEP_ROWS_SQL = (
+    "DELETE FROM data_set_rows WHERE data_set_id = :id AND ord IN ("
+    "SELECT ord FROM data_set_rows WHERE data_set_id = :id ORDER BY ord LIMIT :batch)"
+)
+
+_SWEEP_SET_SQL = (
+    "DELETE FROM data_sets WHERE id = :id AND (expires_at <= now() OR state = 'failed') "
+    "RETURNING id"
+)
+
+
+# ── Helpers ─────────────────────────────────────────────────────────────────
+
+
+def _clean(value: Any) -> Any:
+    """*value* with each NUL character removed. Postgres jsonb takes no NUL."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, Mapping):
+        return {_clean(str(k)): _clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean(v) for v in value]
+    return value
+
+
+def _dumps(value: Any) -> str:
+    """Compact JSON. A value that JSON cannot hold (NaN, an object) refuses."""
+    try:
+        return json.dumps(_clean(value), ensure_ascii=False, allow_nan=False,
+                          separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        raise DataSetRefused("bad_input", BAD_INPUT_TEXT) from exc
+
+
+def _json(value: Any, empty: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return empty
+    return empty if value is None else value
+
+
+def _data_set(row: Any) -> DataSet:
+    return DataSet(
+        handle=str(row.id),
+        source_kind=str(row.source_kind),
+        connection_id=row.connection_id,
+        op=row.op,
+        args=dict(_json(row.args, {})),
+        columns=list(_json(row.columns, [])),
+        row_count=int(row.row_count),
+        bytes=int(row.bytes),
+        state=str(row.state),
+        stopped_by=row.stopped_by,
+        created_at=row.created_at,
+        expires_at=row.expires_at,
+    )
+
+
+async def _lock_org(db: Any, org: str) -> None:
+    await db.execute(text(_ORG_LOCK_SQL), {"key": f"data_sets:{org}"})
+
+
+async def _source_consent(
+    db: Any, caller: Caller, org: str, kind: str, connection_id: str | None,
+) -> str | None:
+    """The ``consent_id`` of the source connection when the caller may read
+    it now, ``""`` for a file, and None for a refusal (§5.3, part 3).
+
+    The connection is found by its id, in the bound org. It must be an org
+    API connection that the routes serve, and the caller must hold its grant
+    (``routes/api_connections.granted``, the one rule). ``mcp`` is None until
+    DATA-5a adds its grant check.
+    """
+    if kind == "file":
+        return ""
+    if kind != "api" or not connection_id:
+        return None
+    from gateway.connections import store as connections
+    from gateway.routes import api_connections
+
+    row = await connections.get_by_id(db, org, connection_id)
+    if (row is None or not api_connections.served(row)
+            or row.owning_app != api_connections.OWNING_APP
+            or row.scope_kind != connections.SCOPE_ORG
+            or not row.provider.startswith("api:")):
+        return None
+    if not api_connections.granted(caller.has_permission, row.provider[4:], row):
+        return None
+    return row.consent_id or ""
+
+
+async def _holds_mail(org: str, member: str, run: RunRef | None) -> bool:
+    """True when the run can hold mail (§4.4), under the org of the caller.
+
+    A run with no chat session has no mark to read, so it counts as unknown,
+    and unknown counts as mail. A bound tenant of another org fails closed.
+    """
+    from acb_common.db import bind_tenant, current_tenant, release_tenant
+    from acb_skills import egress
+
+    if run is None or not str(run.thread_id or "").strip():
+        return True
+    bound = current_tenant()
+    if bound and str(bound) != org:
+        return True
+    ctx = {"session_id": str(run.thread_id), "member": member,
+           "batch_thread": bool(run.batch_thread)}
+    token = None if bound else bind_tenant(org)
+    try:
+        return await egress.run_holds_mail(run.agent_name, ctx)
+    finally:
+        release_tenant(token)
+
+
+# ── The writes ──────────────────────────────────────────────────────────────
+
+
+async def create_data_set(
+    caller: Caller,
+    run: RunRef | None,
+    *,
+    source_kind: str,
+    connection_id: str | None,
+    op: str | None,
+    args: Mapping[str, Any] | None = None,
+    columns: Sequence[Any] = (),
+) -> DataSet:
+    """Make a new empty set in the state ``fetching``, for the caller.
+
+    The order of the checks: the flag (no session), the input, mail
+    (``egress.run_holds_mail``, no session), and then, under the lock of the
+    org, the source connection, the live sets of the member and the bytes of
+    the org. A refusal raises :class:`DataSetRefused` and writes no row. A
+    source that the caller cannot read raises :class:`DataSetNotFound`.
+    """
+    org, member = _writable(caller)
+    if source_kind not in SOURCE_KINDS or (source_kind == "file") != (not connection_id):
+        raise DataSetRefused("bad_input", BAD_INPUT_TEXT)
+    if op is not None and not (isinstance(op, str) and 0 < len(op) <= 200):
+        raise DataSetRefused("bad_input", BAD_INPUT_TEXT)
+    args_json = _dumps(dict(args or {}))
+    columns_json = _dumps(list(columns))
+    if await _holds_mail(org, member, run):
+        raise DataSetRefused("mail", MAIL_REFUSED)
+
+    handle = HANDLE_PREFIX + secrets.token_hex(16)
+    async with tenant_session(org) as db:
+        await _lock_org(db, org)
+        consent = await _source_consent(db, caller, org, source_kind, connection_id)
+        if consent is None:
+            raise DataSetNotFound()
+        live = [str(r[0]) for r in (await db.execute(
+            text(_MEMBER_LIVE_SQL), {"member": member})).fetchall()]
+        if len(live) >= bounds.MAX_LIVE_SETS_PER_MEMBER:
+            raise DataSetRefused("sets", quota_text(len(live), live[0]), oldest=live[0])
+        used = int((await db.execute(text(_ORG_BYTES_SQL))).scalar() or 0)
+        if used >= bounds.MAX_BYTES_PER_ORG:
+            raise DataSetRefused("org_bytes", ORG_FULL_TEXT)
+        row = (await db.execute(text(_INSERT_SET_SQL), {
+            "id": handle, "member": member, "kind": source_kind,
+            "cid": connection_id or None, "consent": consent or None, "op": op,
+            "args": args_json, "columns": columns_json,
+            "thread": (run.thread_id if run else None) or None,
+            "run": (run.run_id if run else None) or None,
+            "life": bounds.set_life().total_seconds(),
+        })).first()
+    _log.info("datasets.created", handle=handle, source_kind=source_kind)
+    return _data_set(row)
+
+
+async def append_rows(caller: Caller, handle: str, rows: Sequence[Mapping[str, Any]]) -> AppendResult:
+    """Append *rows* to a set of the caller in the state ``fetching``.
+
+    It writes the rows that fit and stops at the first bound of
+    ``bounds.py``: the rows of the set (``rows``), the bytes of the set
+    (``bytes``) or the bytes of the org (``org_bytes``). A cut set reads
+    ``partial`` and names the bound. A row must be a JSON object.
+    """
+    org, member = _writable(caller)
+    if not is_handle(handle):
+        raise DataSetNotFound()
+    encoded: list[str] = []
+    for one in rows:
+        if not isinstance(one, Mapping):
+            raise DataSetRefused("bad_input", BAD_INPUT_TEXT)
+        encoded.append(_dumps(one))
+    async with tenant_session(org) as db:
+        await _lock_org(db, org)
+        found = (await db.execute(text(_LOCK_SET_SQL),
+                                  {"id": handle, "member": member})).first()
+        if found is None:
+            raise DataSetNotFound()
+        if found.state != "fetching":
+            raise DataSetRefused("closed", CLOSED_TEXT)
+        used = int((await db.execute(text(_ORG_BYTES_SQL))).scalar() or 0)
+        count, size = int(found.row_count), int(found.bytes)
+        room_org = bounds.MAX_BYTES_PER_ORG - used
+        take: list[str] = []
+        took_bytes = 0
+        stopped: str | None = None
+        for item in encoded:
+            weight = len(item.encode("utf-8"))
+            if count + len(take) >= bounds.MAX_ROWS_PER_SET:
+                stopped = "rows"
+            elif size + took_bytes + weight > bounds.MAX_BYTES_PER_SET:
+                stopped = "bytes"
+            elif took_bytes + weight > room_org:
+                stopped = "org_bytes"
+            if stopped:
+                break
+            take.append(item)
+            took_bytes += weight
+        step = bounds.ROWS_PER_STATEMENT
+        for start in range(0, len(take), step):
+            chunk = take[start:start + step]
+            await db.execute(text(_INSERT_ROWS_SQL), {
+                "id": handle, "start": count + start, "rows": "[" + ",".join(chunk) + "]"})
+        await db.execute(text(_UPDATE_COUNTS_SQL), {
+            "id": handle, "rows": count + len(take), "bytes": size + took_bytes,
+            "stopped": stopped})
+    if stopped:
+        _log.info("datasets.append_stopped", handle=handle, rows=count + len(take),
+                  stopped_by=stopped)
+    return AppendResult(written=len(take), row_count=count + len(take), stopped_by=stopped)
+
+
+async def finish_set(caller: Caller, handle: str, state: str, *, stopped_by: str | None = None) -> str:
+    """End the fetch of a set: ``ready``, ``partial`` or ``failed``. A set
+    that an append cut stays ``partial`` unless *state* is ``failed``.
+    Returns the state that the set holds now."""
+    org, member = _writable(caller)
+    if state not in END_STATES or (stopped_by is not None and not _STOP_RE.fullmatch(stopped_by)):
+        raise DataSetRefused("bad_input", BAD_INPUT_TEXT)
+    if not is_handle(handle):
+        raise DataSetNotFound()
+    async with tenant_session(org) as db:
+        done = (await db.execute(text(_FINISH_SQL), {
+            "id": handle, "member": member, "state": state, "stopped": stopped_by})).first()
+    if done is None:
+        raise DataSetNotFound()
+    _log.info("datasets.finished", handle=handle, state=done.state)
+    return str(done.state)
+
+
+async def drop_set(caller: Caller, handle: str) -> bool:
+    """Delete a set of the caller and its rows. False when no such set."""
+    org, member = _writable(caller)
+    if not is_handle(handle):
+        return False
+    async with tenant_session(org) as db:
+        gone = (await db.execute(text(_DROP_SQL), {"id": handle, "member": member})).first()
+    if gone is not None:
+        _log.info("datasets.dropped", handle=handle)
+    return gone is not None
+
+
+# ── The reads (§5.3) ────────────────────────────────────────────────────────
+
+
+async def _readable(db: Any, caller: Caller, org: str, member: str, handle: str) -> DataSet | None:
+    """The set when each of the four checks passes, else None."""
+    row = (await db.execute(text(_READ_SET_SQL), {"id": handle, "member": member})).first()
+    if row is None:
+        return None
+    consent = await _source_consent(db, caller, org, row.source_kind, row.connection_id)
+    if consent is None or (row.source_kind != "file"
+                           and consent != (row.connection_consent_id or "")):
+        return None
+    return _data_set(row)
+
+
+async def read_set(caller: Caller, handle: str) -> DataSet | None:
+    """The metadata of a set that the caller may read, or None (§5.3)."""
+    org, member = _who(caller)
+    if not (org and member) or not datasets_allowed(org) or not is_handle(handle):
+        return None
+    async with tenant_session(org) as db:
+        return await _readable(db, caller, org, member, handle)
+
+
+async def read_rows(
+    caller: Caller, handle: str, *, offset: int = 0, limit: int = bounds.MAX_ROWS_PER_READ,
+) -> list[dict[str, Any]] | None:
+    """The rows of a set that the caller may read, from *offset*, at most
+    ``MAX_ROWS_PER_READ``. None when any check of §5.3 fails."""
+    org, member = _who(caller)
+    if not (org and member) or not datasets_allowed(org) or not is_handle(handle):
+        return None
+    offset = max(0, int(offset))
+    limit = max(0, min(int(limit), bounds.MAX_ROWS_PER_READ))
+    async with tenant_session(org) as db:
+        if await _readable(db, caller, org, member, handle) is None:
+            return None
+        rows = (await db.execute(text(_READ_ROWS_SQL), {
+            "id": handle, "offset": offset, "limit": limit})).fetchall()
+    return [dict(_json(r[0], {})) for r in rows]
+
+
+# ── The deletes of other owners ─────────────────────────────────────────────
+
+
+async def purge_member(db: Any, org: str, email: str) -> int:
+    """Delete each set of *email* in *org*, with its rows, on the session of
+    the member purge (``members.purge_member_rows``). It reads no flag.
+    Returns the count of sets."""
+    member = str(email or "").strip().lower()
+    if not member:
+        return 0
+    gone = (await db.execute(text(_PURGE_MEMBER_SQL),
+                             {"org": str(org), "email": member})).fetchall()
+    return len(gone)
+
+
+async def delete_for_connection(db: Any, org: str, connection_id: str) -> int:
+    """Delete each set of the connection *connection_id* in *org*, with its
+    rows, on the session of the disconnect (``connections/store.py``). It
+    reads no flag. Returns the count of sets."""
+    gone = (await db.execute(text(_DELETE_FOR_CONNECTION_SQL),
+                             {"org": str(org), "cid": str(connection_id)})).fetchall()
+    if gone:
+        _log.info("datasets.connection_deleted", sets=len(gone))
+    return len(gone)
+
+
+async def sweep_org(org: str, *, max_sets: int = 100) -> SweepResult:
+    """Delete the expired and failed sets of *org* (§5.4). Each batch of
+    ``SWEEP_BATCH_ROWS`` rows commits in its own short ``tenant_session``,
+    so a delete never holds a long lock. It reads no flag."""
+    result = SweepResult()
+    async with tenant_session(org) as db:
+        due = [str(r[0]) for r in (await db.execute(
+            text(_SWEEP_SETS_SQL), {"limit": int(max_sets)})).fetchall()]
+    for handle in due:
+        while True:
+            async with tenant_session(org) as db:
+                cut = (await db.execute(text(_SWEEP_ROWS_SQL), {
+                    "id": handle, "batch": bounds.SWEEP_BATCH_ROWS})).rowcount or 0
+            result.rows += int(cut)
+            if cut < bounds.SWEEP_BATCH_ROWS:
+                break
+        async with tenant_session(org) as db:
+            gone = (await db.execute(text(_SWEEP_SET_SQL), {"id": handle})).first()
+        if gone is not None:
+            result.sets += 1
+            result.handles.append(handle)
+    return result
+
+
+__all__ = [
+    "BAD_INPUT_TEXT",
+    "CLOSED_TEXT",
+    "END_STATES",
+    "HANDLE_PREFIX",
+    "MAIL_REFUSED",
+    "NOT_FOUND",
+    "OFF_TEXT",
+    "ORG_FULL_TEXT",
+    "READABLE_STATES",
+    "SOURCE_KINDS",
+    "AppendResult",
+    "Caller",
+    "DataSet",
+    "DataSetNotFound",
+    "DataSetRefused",
+    "RunRef",
+    "SweepResult",
+    "append_rows",
+    "create_data_set",
+    "datasets_allowed",
+    "delete_for_connection",
+    "drop_set",
+    "finish_set",
+    "is_handle",
+    "purge_member",
+    "quota_text",
+    "read_rows",
+    "read_set",
+    "sweep_org",
+]
