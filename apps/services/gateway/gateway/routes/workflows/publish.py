@@ -399,6 +399,10 @@ PAUSE_CHECK_UNAVAILABLE = (
 PAUSE_CHECK_SKIPPED = (
     "tick skipped — the connections of this workflow could not be checked"
 )
+#: WS-STU I10b-2. What a read of a workflow (``GET /workflows/{id}``) and the
+#: answer of ``set_trigger_state`` say when the check could not run. The doors
+#: fail closed in that state, so the sentence says that nothing runs.
+PAUSE_READ_UNAVAILABLE = "We could not check the connections of this workflow."
 
 
 class PauseUnchecked(Exception):
@@ -488,6 +492,20 @@ async def trigger_pause(org: str, facts: PauseFacts | None) -> str | None:
     from gateway.connections.labels import provider_label
 
     return PAUSED_TEXT.format(label=provider_label(name) if name else "a connection")
+
+
+async def pause_note(org: str, workflow_id: str, facts: PauseFacts | None) -> str | None:
+    """The pause sentence for a read or an arm answer (WS-STU I10b-2), or None.
+
+    The caller holds no session. A fault does not fail the read: it answers
+    :data:`PAUSE_READ_UNAVAILABLE` and logs one line that names the workflow
+    id only. The sentence has no suffix, because the read is not a run.
+    """
+    try:
+        return await trigger_pause(org, facts)
+    except PauseUnchecked:
+        _log.warning("workflows.pause_read_unchecked", workflow_id=workflow_id)
+        return PAUSE_READ_UNAVAILABLE
 
 
 @router.post("/{workflow_id}/publish", dependencies=[require_permission(PUBLISH_PERMISSION)])
@@ -1046,6 +1064,7 @@ async def set_trigger_state(
                 "state. Only a schedule, webhook or event trigger has one."
             ),
         )
+    facts: PauseFacts | None = None
     async with _tenant_session() as db:
         row = await load_workflow_or_404(db, workflow_id)
         # Lock every trigger of the workflow, then the workflow row: the same
@@ -1091,6 +1110,18 @@ async def set_trigger_state(
                 text("UPDATE workflows SET updated_at = now() WHERE id = :id"),
                 {"id": workflow_id},
             )
+        # WS-STU I10b-2: read the facts of the live version in this session
+        # only when the answer could say `live: true`. The org is the org of
+        # the row (R5). A turn-off, a draft and an off org read nothing.
+        if (
+            body.enabled
+            and row.status == "published"
+            and row.latest_version
+            and unattended.org_allowed(str(row.organization_id or ""))
+        ):
+            facts = await pause_facts(
+                db, str(row.organization_id), workflow_id, int(row.latest_version)
+            )
     if changed:
         _log.info(
             "workflows.trigger_state",
@@ -1103,6 +1134,16 @@ async def set_trigger_state(
     # The org of the row that RLS let this session read. The doors ask the
     # same list for the same org before they start a run.
     org_listed = unattended.org_allowed(str(row.organization_id or ""))
+    live = bool(
+        body.enabled and row.status == "published" and row.latest_version and org_listed
+    )
+    note = _state_note(body.enabled, row.status, org_listed)
+    if live:
+        # WS-STU I10b-2: the check runs with no session open. The pause is
+        # computed here and never stored (D3).
+        paused = await pause_note(str(row.organization_id), workflow_id, facts)
+        if paused is not None:
+            live, note = False, paused
     return {
         "workflow_id": workflow_id,
         "trigger_id": str(target.id),
@@ -1110,8 +1151,6 @@ async def set_trigger_state(
         "enabled": body.enabled,
         "changed": changed,
         "workflow_status": row.status,
-        "live": bool(
-            body.enabled and row.status == "published" and row.latest_version and org_listed
-        ),
-        "note": _state_note(body.enabled, row.status, org_listed),
+        "live": live,
+        "note": note,
     }
