@@ -40,6 +40,7 @@ import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useDismiss } from "@/hooks/useDismiss";
 import { filterWord } from "@/lib/shell/registry";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 import type { FieldDef } from "../lib/fields";
 import {
@@ -311,6 +312,7 @@ export default function FilterBar({
     <div
       className="shrink-0 border-b border-border px-3 py-2 sm:px-4"
       data-testid="crm-filter-bar"
+      {...(DESIGN_REFRESH ? { "data-rf-crm-filters": "" } : {})}
     >
       <div ref={root} className="flex flex-wrap items-center gap-2">
         {searchBox}
