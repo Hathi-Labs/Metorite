@@ -1,13 +1,6 @@
 # DIG-3 (task 5254): each DESC sort on a nullable time column with no NULLS LAST,
 # from before tests/unit/test_order_nulls_last.py. One path<TAB>clause line per hit.
 # This file may only shrink. Repair a read, then delete its line. Never add one.
-apps/services/gateway/gateway/crm_sync/profiles.py	ORDER BY fetched_at DESC
-apps/services/gateway/gateway/crm_sync/runs.py	ORDER BY finished_at DESC
-apps/services/gateway/gateway/crm_sync/runs.py	ORDER BY finished_at DESC
-apps/services/gateway/gateway/crm_sync/runs.py	ORDER BY started_at DESC
-apps/services/gateway/gateway/crm_sync/runs.py	ORDER BY started_at DESC
-apps/services/gateway/gateway/crm_sync/runs.py	ORDER BY started_at DESC
-apps/services/gateway/gateway/crm_sync/runs.py	ORDER BY started_at DESC
 apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
 apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
 apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
@@ -17,13 +10,6 @@ apps/services/gateway/gateway/kb_sync/runs.py	ORDER BY r.started_at DESC
 apps/services/gateway/gateway/routes/admin/access_requests.py	ORDER BY last_seen_at DESC
 apps/services/gateway/gateway/routes/agent.py	ORDER BY started_at DESC
 apps/services/gateway/gateway/routes/chat.py	ORDER BY m.received_at DESC
-apps/services/gateway/gateway/routes/crm/activities.py	ORDER BY em.account_id, COALESCE(em.thread_id, em.id::text), em.received_at DESC
-apps/services/gateway/gateway/routes/crm/activities.py	ORDER BY received_at DESC
-apps/services/gateway/gateway/routes/crm/cutover.py	ORDER BY fetched_at DESC
-apps/services/gateway/gateway/routes/crm/cutover.py	ORDER BY started_at DESC
-apps/services/gateway/gateway/routes/crm/cutover.py	ORDER BY started_at DESC
-apps/services/gateway/gateway/routes/crm/cutover.py	ORDER BY started_at DESC
-apps/services/gateway/gateway/routes/crm/fill_rank.py	ORDER BY fetched_at DESC
 apps/services/gateway/gateway/routes/debug.py	ORDER BY started_at DESC
 apps/services/gateway/gateway/routes/email/automation/assistant.py	ORDER BY received_at DESC
 apps/services/gateway/gateway/routes/email/automation/cleanup.py	ORDER BY em.received_at DESC
@@ -49,14 +35,6 @@ apps/services/gateway/gateway/routes/notes/live_session.py	ORDER BY ls.started_a
 apps/services/gateway/gateway/routes/notes/live_session.py	ORDER BY ls.started_at DESC
 apps/services/gateway/gateway/routes/notes/settings.py	ORDER BY started_at DESC
 apps/services/gateway/gateway/routes/observability.py	ORDER BY started_at DESC
-apps/services/gateway/gateway/routes/projects/agent_summary.py	ORDER BY ar.started_at DESC
-apps/services/gateway/gateway/routes/projects/agent_summary.py	ORDER BY ended_at DESC
-apps/services/gateway/gateway/routes/projects/authorities.py	ORDER BY pinned_at DESC
-apps/services/gateway/gateway/routes/projects/checks.py	ORDER BY r.last_activity_at DESC
-apps/services/gateway/gateway/routes/projects/limit_pause.py	ORDER BY {}, h.limits_at DESC
-apps/services/gateway/gateway/routes/projects/needs_attention.py	ORDER BY r.id, s2.recovered_at DESC
-apps/services/gateway/gateway/routes/projects/personal.py	ORDER BY b.completed_at DESC
-apps/services/gateway/gateway/routes/projects/personal.py	ORDER BY t.completed_at DESC
 apps/services/gateway/gateway/routes/releases.py	ORDER BY released_at DESC
 apps/services/gateway/gateway/routes/whatsapp/transport/messages.py	ORDER BY m.sent_at DESC
 apps/services/gateway/gateway/routes/workflows/crud.py	ORDER BY r.started_at DESC

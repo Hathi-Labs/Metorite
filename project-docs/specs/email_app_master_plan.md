@@ -24869,6 +24869,8 @@ One field with a value keeps the message, so each real draft passes. The predica
 - **The Outlook id.** An id that holds `/` or `+` is done by task 5248 at parse (`update_only`). DIG-1 adds no id check.
 - **What stays.** DIG-2 reads no refusal count, so DIG-1 adds no table, column or migration. The inbound receiver stamps `received_at` with the arrival time, so it cannot make a shell.
 
+**DIG-3b (the other apps, task 5268).** The Projects and CRM reads of the DIG-3 baseline order `DESC NULLS LAST`, and their lines leave the baseline. Postgres does not use NOT NULL to match a sort order. So a `DESC NULLS LAST` read cannot take its top rows from a `DESC` index, even on a NOT NULL column. Migration 639 adds `crm_sync_runs (organization_id, started_at DESC NULLS LAST)` and `agent_run (agent_name, started_at DESC NULLS LAST, run_id DESC)`. `tests/unit/test_nulls_last_run_indexes_r8.py` holds their plans.
+
 **DIG-3 (the list).** Each query of a mail list orders `received_at DESC NULLS LAST`. A source fence fails a new list query that orders `received_at DESC` without `NULLS LAST`. A row with no date shows "No date", never "now". The indexes `(account_id, folder, received_at DESC)` and `(account_id, received_at DESC)` put NULLs first. So DIG-3 runs `EXPLAIN` on the largest seeded mailbox, and it changes an index when a sort replaces the index scan.
 
 **DIG-7 (the database).** A CHECK constraint refuses an empty shell row. The CHECK must not be stricter than the DIG-1 predicate above, or the database refuses a row that the seam keeps, such as a real draft. DIG-7 adds it `NOT VALID` first. `VALIDATE CONSTRAINT` runs in a later release, after the clean-up of the 23 rows (R6).
@@ -24898,6 +24900,7 @@ One field with a value keeps the message, so each real draft passes. The predica
 | DIG-1 | 5252 | The upsert seam refuses an empty row (§24.4) | HIGH | AGENT-SAFE | 5248 | 0 |
 | DIG-2 | 5253 | The hourly health check and the board task (§24.3), dark | HIGH, R8 | AGENT-SAFE to build. OWNER-GATE to flip, after DIG-Q1 | DIG-0 | 0 |
 | DIG-3 | 5254 | `NULLS LAST` in each list query, "No date", and the source fence | STANDARD | AGENT-SAFE | — | 0 |
+| DIG-3b | 5268 | `NULLS LAST` in the list queries of Projects and CRM, with an index in the new order for each top-N read (migration 639). Calendar has no read in the baseline | HIGH, migration, R8 | AGENT-SAFE | DIG-3 | 0 |
 | DIG-4 | 5255 | Documented provider shapes for Outlook, Gmail and IMAP. Recorded shapes wait for DIG-5. | STANDARD | AGENT-SAFE | — | 1 |
 | DIG-4a | 5378 | An Outlook item with no `receivedDateTime` gets a date, and the upsert never writes a NULL or an estimate over a stored date | STANDARD | AGENT-SAFE | DIG-4 | 1 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |

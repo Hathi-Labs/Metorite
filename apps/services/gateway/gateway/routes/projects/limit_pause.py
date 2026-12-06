@@ -147,7 +147,7 @@ def _newest_limit_sql(run: str, *, young: bool = False) -> str:
         f"       - make_interval(secs => {int(agent_oauth.BOX_LIMIT_FRESH_S)})"
         f"   AND {match}"
         + (f"   AND {YOUNG_SQL}" if young else "")
-        + f"  ORDER BY {_RANK_SQL}, h.limits_at DESC"
+        + f"  ORDER BY {_RANK_SQL}, h.limits_at DESC NULLS LAST"
         "  LIMIT 1"
     )
 
