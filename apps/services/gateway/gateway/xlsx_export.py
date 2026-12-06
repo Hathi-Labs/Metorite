@@ -41,8 +41,17 @@ MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 #: The longest ``spec`` query parameter of an export route.
 MAX_SPEC_CHARS = 8000
 #: The most data rows of one file, over all its sheets. Above it the file is
-#: refused whole: this writer never makes a partial file.
-MAX_EXPORT_ROWS = 10_000
+#: refused whole: this writer never makes a partial file. CAPS-4 (task 5431)
+#: raised it from 10,000. The owner asked for 500,000, and the memory budget
+#: of one build is 512 MB: a build holds every row, a typed copy and the
+#: lines in memory before the write-only sheet streams them out. Measured on
+#: 2026-12-06 (RSS of one process, short text cells): 100,000 x 20 = 371 MB,
+#: 400,000 x 5 = 476 MB, 20,000 x 100 = 394 MB. So the bound is 200,000 rows
+#: AND :data:`MAX_EXPORT_CELLS`. Fence: ``tests/unit/test_xlsx_export.py``.
+MAX_EXPORT_ROWS = 200_000
+#: The most cells (rows x fields of the source) of one file. It keeps a wide
+#: table inside the same 512 MB budget as a long one.
+MAX_EXPORT_CELLS = 2_000_000
 MAX_SHEETS = 10
 MAX_COLUMNS = 100
 MAX_SORTS = 5
@@ -142,6 +151,26 @@ def too_many(rows: int, *, at_least: bool = False) -> SpreadsheetError:
         f"{counted} rows match, and the export cap is {MAX_EXPORT_ROWS} rows in one "
         "file. Nothing was exported. Add a filter and export again."
     )
+
+
+def too_wide(rows: int, columns: int) -> SpreadsheetError:
+    """The refusal of a file over :data:`MAX_EXPORT_CELLS`."""
+    return SpreadsheetError(
+        f"{rows} rows of {columns} fields are {rows * columns} cells, and the export cap "
+        f"is {MAX_EXPORT_CELLS} cells in one file. Nothing was exported. Add a filter, "
+        "or name fewer columns, and export again."
+    )
+
+
+def check_size(rows: int, columns: int, *, at_least: bool = False) -> None:
+    """Refuse *rows* of *columns* fields that pass a bound of one file.
+
+    A route calls it before it reads every page, so the memory bound holds
+    for the read as well as for the build (CAPS-4)."""
+    if rows > MAX_EXPORT_ROWS:
+        raise too_many(rows, at_least=at_least)
+    if rows * max(1, columns) > MAX_EXPORT_CELLS:
+        raise too_wide(rows, max(1, columns))
 
 
 # ── The spec ──────────────────────────────────────────────────────────────
@@ -618,6 +647,9 @@ def build(plans: Sequence[SheetPlan], tables: Sequence[Table]) -> Built:
     read = sum(len(t.rows) for t in tables)
     if read > MAX_EXPORT_ROWS:
         raise too_many(read)
+    cells = sum(len(t.rows) * max(1, len(t.fields)) for t in tables)
+    if cells > MAX_EXPORT_CELLS:
+        raise too_wide(read, -(-cells // max(1, read)))
     shaped = [shape(p, t) for p, t in zip(plans, tables, strict=True)]
     # Write-only: a large file never holds one object for each cell.
     book = Workbook(write_only=True)
@@ -725,6 +757,7 @@ def list_workbook(
 
 
 __all__ = [
+    "MAX_EXPORT_CELLS",
     "MAX_EXPORT_ROWS",
     "MAX_SPEC_CHARS",
     "MEDIA_TYPE",
@@ -737,6 +770,7 @@ __all__ = [
     "Table",
     "build",
     "cell_value",
+    "check_size",
     "infer_type",
     "list_workbook",
     "parse_query_spec",
@@ -746,5 +780,6 @@ __all__ = [
     "source_args",
     "summary_header",
     "too_many",
+    "too_wide",
     "workbook_response",
 ]

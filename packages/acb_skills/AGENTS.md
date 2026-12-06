@@ -269,6 +269,7 @@ not write a second copy of that seam. A bare test file name is under
    - `narrow_and_read` and the delegation tools never spill.
    - Task 3849: `SpillToolResults` records the ref that it wrote in the list of `recording_spill`, a ContextVar for ONE call. `is_spill_footer` reads the exact footer of one ref only. A frame lifts no footer by its shape. Fence: `test_mcp_result_untrusted_frame.py`.
    - Fence: `test_tool_result_spill.py`.
+   - CAPS-4: the `stored` source of `spreadsheets.py` reads an entry through `peek_entry` only, so it takes the spill's own owner key. It marks the chat for an untrusted entry. Fence: `test_make_spreadsheet_stored.py`.
 5l-1b. progress_notice.py -- one line for the member while a slow tool runs (HRD-6 part 1, task 2985, spec `chat_run_continuity.md` §4.11). Dark behind `CHAT_PROGRESS_NOTICE_ORGS`.
    - `emit_progress` is the ONE writer. The web chat gets one CUSTOM `progress` event on the run's own queue (`resolve_run_queue`). WhatsApp gets the line through `whatsapp_ui.WhatsAppRun.notify`, once in a reply. Do not add a second event channel or a second channel path.
    - `ProgressNotice` starts a timer on each tool call. After `NOTICE_AFTER_S` a read-only tool sends `LONG_READ_TEXT`, and any other tool sends `SLOW_STEP_TEXT`. Each call gets one line at most, and a tool's own line wins. While one line shows, the line of a parallel call waits, and it goes once when the showing line goes (the marks live on the queue).

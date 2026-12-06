@@ -2807,13 +2807,27 @@ routes stay off the door. The owner decided it on task 4128 (activity
   `GET /crm/export/workbook.xlsx` or `GET /projects/export/workbook.xlsx`.
   Each route sits on the router of its app, so the access rules of that app
   hold.
-- A `rows` source (at most 500 rows) holds a small table that the model already
-  has. One file takes CRM sources, or task sources, or rows.
+- A `rows` source (at most 5,000 rows) holds a small table that the model
+  already has. One file takes CRM sources, or task sources, or rows and stored
+  sources.
+- **CAPS-4 PR 1 (task 5431): BUILT 2026-12-06.** A `stored` source names the
+  ref (`tr_…`) of a stored tool result, such as an `api_read` answer. The skill
+  reads the rows from the spill store with the spill's own owner key: the org,
+  the member and the thread of the run. A ref of another member, org or thread
+  gets the same "not found" as a ref that is gone. The model passes the ref
+  only, and the answer holds counts and the file, never the rows. A result
+  that is no JSON list of objects fails with the shape that it needs.
+- **The bound of one file (CAPS-4).** The writer takes at most 200,000 rows and
+  2,000,000 cells. A build holds every row in memory, and these values fit a
+  budget of 512 MB. A `stored` source over the bound is cut, and the answer
+  says "the first N of M stored rows". Fences: `test_xlsx_export.py` and
+  `test_make_spreadsheet_stored.py`.
 - There is one XLSX writer, `gateway/xlsx_export.py`. Task 4139 (Excel in the
   Export menus) uses it. Its cell rule is the rule of the sandbox data engine.
-- **The cap.** A CRM file holds at most 10,000 rows. A task file holds at most
-  5,000 rows, the cap of the Projects export route. Over the cap, the answer
-  says so and gives no partial file.
+- **The cap.** A file of a core CRM entity holds at most 10,000 rows, the cap
+  of the CRM export route. A file of a CRM module holds at most the bound of
+  the writer. A task file holds at most 5,000 rows, the cap of the Projects
+  export route. Over the cap, the answer says so and gives no partial file.
 - A filter or a field that does not exist is refused by name. A filter is never
   dropped.
 
@@ -2822,6 +2836,7 @@ routes stay off the door. The owner decided it on task 4128 (activity
 - `tests/unit/test_xlsx_export.py`: the cell rule parity, the formula guard,
   the shape and the cap.
 - `tests/unit/test_make_spreadsheet.py`: the tool.
+- `tests/unit/test_make_spreadsheet_stored.py`: the `stored` source (CAPS-4).
 - `tests/unit/test_make_spreadsheet_r8.py`: a member who cannot see a record
   never gets it.
 

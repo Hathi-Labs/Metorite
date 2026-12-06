@@ -9,6 +9,12 @@ the file as the member, through the access rules of that app
 and gets back the file. For ``rows`` the model gives a small table that it
 already holds, and the same writer builds it here.
 
+CAPS-4 (task 5431): a ``stored`` source names the handle (``tr_…``) of a
+tool result that the spill store holds (``tool_result_spill``). The rows of an
+API answer, an MCP answer or a ``compute_run`` output then reach the file with
+no copy in the prompt. The read takes the spill's own owner key (org, member
+and thread of the run binding, R5), so another member's handle is "not found".
+
 The file becomes a card in the chat through the safe writer of
 ``documents.save_outputs``. There is one XLSX writer, ``gateway.xlsx_export``.
 
@@ -19,14 +25,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
-#: The most rows that a ``rows`` source holds. A larger set comes from a query.
-MAX_INLINE_ROWS = 500
+#: The most rows that a ``rows`` source holds. A larger set comes from a query
+#: or a ``stored`` source. CAPS-4 raised it from 500 (task 5431). The bound
+#: stays: the model types these rows, so each one costs prompt tokens.
+MAX_INLINE_ROWS = 5_000
 #: The most keys of one inline row.
 MAX_INLINE_KEYS = 40
+#: The most different keys of the rows of a ``stored`` source. The writer
+#: shows at most ``xlsx_export.MAX_COLUMNS`` of them, so a wider table names
+#: its columns.
+MAX_STORED_KEYS = 500
+#: How deep the search for the list of rows goes in a stored JSON object.
+MAX_STORED_DEPTH = 4
 #: The longest wait for the gateway to read the rows and build the file.
 TIMEOUT_SECONDS = 240.0
 FILENAME_MAX = 80
@@ -78,6 +94,24 @@ def filename_of(title: str, given: str = "") -> str:
     return f"{stem}.xlsx"
 
 
+#: The source types that this module builds itself, with no gateway route.
+LOCAL_KINDS = frozenset({"rows", "stored"})
+_REF = re.compile(r"^tr_[0-9a-f]{8}$")
+
+#: One text for a handle that is gone, malformed or of another owner (R5):
+#: it gives no hint that the handle exists for someone else.
+STORED_NOT_FOUND = (
+    "the stored result was not found. It is gone, or it never existed in this "
+    "chat. Call the tool again, then pass its new ref.")
+STORED_PARTIAL = (
+    "the stored result holds only the first {stored:,} of {total:,} characters, "
+    "so it is not whole JSON. Ask the tool for a smaller page.")
+STORED_SHAPE = (
+    "a \"stored\" source needs a tool result in JSON: a list of objects, one for "
+    "each row, or an object that holds such a list (for example "
+    '{{"data": {{"invoices": [...]}}}}). {why}')
+
+
 def _error(message: str) -> dict[str, Any]:
     return {"ok": False, "error": message}
 
@@ -91,9 +125,9 @@ def _source_types(spec: Any) -> list[str]:
         source = sheet.get("source") if isinstance(sheet, dict) else None
         kind = str((source or {}).get("type") or "").strip().lower() \
             if isinstance(source, dict) else ""
-        if kind not in ("crm", "tasks", "rows"):
+        if kind not in ("crm", "tasks", *sorted(LOCAL_KINDS)):
             raise ValueError(
-                f'sheets[{i}].source needs "type": "crm", "tasks" or "rows"')
+                f'sheets[{i}].source needs "type": "crm", "tasks", "rows" or "stored"')
         kinds.append(kind)
     return kinds
 
@@ -142,7 +176,7 @@ def _inline(plan: Any) -> Any:
     if len(rows) > MAX_INLINE_ROWS:
         raise xe.SpreadsheetError(
             f'"rows" holds at most {MAX_INLINE_ROWS} rows. Use a "crm" or "tasks" source, '
-            "so the server reads them")
+            'or a "stored" source with the ref of a tool result, so the server reads them')
     keys: dict[str, None] = {}
     for row in rows:
         keys.update(dict.fromkeys(map(str, row)))
@@ -153,12 +187,166 @@ def _inline(plan: Any) -> Any:
     return xe.Table(fields=[xe.Field(k, k) for k in keys], rows=clean)
 
 
-def _build_inline(spec: dict[str, Any]) -> tuple[bytes, int, list[dict[str, Any]]]:
+@dataclass
+class _Budget:
+    """What is left of the bounds of one file, and each cut that was made."""
+
+    rows: int
+    cells: int
+    cuts: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _unframed(text: str) -> str:
+    """The body of ONE untrusted frame around the whole of *text*, or *text*."""
+    from acb_skills.untrusted import MARKER_LINE_RE
+
+    lines = text.strip().splitlines()
+    opens = [i for i, line in enumerate(lines) if (m := MARKER_LINE_RE.match(line.strip()))
+             and not m.group(1)]
+    if len(opens) != 1:
+        return text
+    start = MARKER_LINE_RE.match(lines[opens[0]].strip())
+    for j in range(len(lines) - 1, opens[0], -1):
+        end = MARKER_LINE_RE.match(lines[j].strip())
+        if end and end.group(1) and end.group(2, 3) == start.group(2, 3):
+            return "\n".join(lines[opens[0] + 1:j])
+    return text
+
+
+def _row_lists(value: Any, path: str, depth: int, out: list[tuple[str, list[Any]]]) -> None:
+    """Each list of objects in *value*, by its dotted path. A list of rows is
+    not searched further, so a list inside a row is never a candidate."""
+    if isinstance(value, list):
+        if all(isinstance(v, dict) for v in value):
+            out.append((path, value))
+        return
+    if isinstance(value, dict) and depth < MAX_STORED_DEPTH:
+        for key, inner in value.items():
+            _row_lists(inner, f"{path}.{key}" if path else str(key), depth + 1, out)
+
+
+def stored_rows(text: str, path: str = "") -> list[dict[str, Any]]:
+    """The rows of a stored tool result: a JSON list of objects, or the list
+    of objects in a JSON object. *path* ("data.invoices") picks one list
+    when the object holds more than one. The message of an error names the
+    shape that a source needs."""
+    from gateway import xlsx_export as xe
+
+    try:
+        data = json.loads(_unframed(text))
+    except ValueError:
+        raise xe.SpreadsheetError(STORED_SHAPE.format(why="This result is not JSON.")) from None
+    if path:
+        for part in path.split("."):
+            if not isinstance(data, dict) or part not in data:
+                raise xe.SpreadsheetError(STORED_SHAPE.format(
+                    why=f'The result has no "{path}".'))
+            data = data[part]
+        if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+            raise xe.SpreadsheetError(STORED_SHAPE.format(
+                why=f'"{path}" is not a list of objects.'))
+        return data
+    found: list[tuple[str, list[Any]]] = []
+    _row_lists(data, "", 0, found)
+    full = [(p, rows) for p, rows in found if rows] or found
+    if not full:
+        raise xe.SpreadsheetError(STORED_SHAPE.format(why="This result holds no such list."))
+    if len(full) > 1:
+        named = ", ".join(f'"{p}" ({len(r)} rows)' for p, r in full[:10])
+        raise xe.SpreadsheetError(
+            f'the stored result holds more than one list of rows: {named}. Add "path" '
+            "to the source to pick one.")
+    return full[0][1]
+
+
+def _stored(plan: Any, texts: dict[str, str], budget: _Budget) -> Any:
+    """The table of a ``stored`` source, cut to what is left of the bounds."""
+    from gateway import xlsx_export as xe
+
+    unknown = sorted(set(plan.source) - {"type", "ref", "path"})
+    if unknown:
+        raise xe.SpreadsheetError(
+            f'a "stored" source takes "ref" and "path" only, not {", ".join(unknown)}')
+    path = plan.source.get("path") or ""
+    if not isinstance(path, str):
+        raise xe.SpreadsheetError('"path" is text, such as "data.invoices"')
+    rows = stored_rows(texts[str(plan.source.get("ref") or "").strip()], path.strip())
+    keys: dict[str, None] = {}
+    for row in rows:
+        keys.update(dict.fromkeys(map(str, row)))
+        if len(keys) > MAX_STORED_KEYS:
+            raise xe.SpreadsheetError(
+                f"the rows hold more than {MAX_STORED_KEYS} different keys. Name the "
+                '"columns" that the file needs.')
+    if len(keys) > xe.MAX_COLUMNS and not plan.columns:
+        raise xe.SpreadsheetError(
+            f"the rows hold {len(keys)} different keys, and a sheet shows at most "
+            f'{xe.MAX_COLUMNS}. Name the "columns" that the file needs.')
+    width = max(1, len(keys))
+    keep = max(0, min(budget.rows, budget.cells // width))
+    if keep < len(rows):
+        budget.cuts.append({"sheet": plan.name, "rows": keep, "of": len(rows)})
+        rows = rows[:keep]
+    budget.rows -= len(rows)
+    budget.cells -= len(rows) * width
+    clean = [{str(k): v if v is None or isinstance(v, (str, int, float, bool)) else json.dumps(v)
+              for k, v in row.items()} for row in rows]
+    return xe.Table(fields=[xe.Field(k, k) for k in keys], rows=clean)
+
+
+def _build_local(
+    spec: dict[str, Any], texts: dict[str, str],
+) -> tuple[bytes, int, list[dict[str, Any]], list[dict[str, Any]]]:
+    """The file of the ``rows`` and ``stored`` sources, built here."""
     from gateway import xlsx_export as xe
 
     plans = xe.parse_spec(spec)
-    built = xe.build(plans, [_inline(p) for p in plans])
-    return built.data, built.rows, built.sheets
+    budget = _Budget(xe.MAX_EXPORT_ROWS, xe.MAX_EXPORT_CELLS)
+    tables = []
+    for plan in plans:
+        if plan.source.get("type") == "stored":
+            tables.append(_stored(plan, texts, budget))
+        else:
+            table = _inline(plan)
+            budget.rows -= len(table.rows)
+            budget.cells -= len(table.rows) * max(1, len(table.fields))
+            tables.append(table)
+    built = xe.build(plans, tables)
+    return built.data, built.rows, built.sheets, budget.cuts
+
+
+async def _stored_texts(spec: dict[str, Any]) -> dict[str, str]:
+    """The text of each ``stored`` ref of *spec*, read with the spill's own
+    owner key (R5). A ref of another org, member or thread, a gone ref and a
+    malformed ref give ONE "not found". An untrusted entry marks the chat
+    first, as ``compute_run`` does, because its keys come back as headers."""
+    from acb_skills import tool_result_spill as spill
+    from acb_skills.egress import mark_untrusted_answer
+
+    texts: dict[str, str] = {}
+    untrusted = False
+    for sheet in spec["sheets"]:
+        source = sheet["source"]
+        if source["type"] != "stored":
+            continue
+        ref = str(source.get("ref") or "").strip()
+        entry = spill.peek_entry(ref) if _REF.match(ref) else None
+        if entry is None:
+            raise ValueError(STORED_NOT_FOUND)
+        if entry.total != len(entry.text):
+            raise ValueError(STORED_PARTIAL.format(stored=len(entry.text), total=entry.total))
+        texts[ref] = entry.text
+        untrusted = untrusted or entry.untrusted
+    if untrusted:
+        await mark_untrusted_answer()
+    return texts
+
+
+def _cut_note(cuts: list[dict[str, Any]]) -> str:
+    """The plain words of each cut, for the model to say to the member."""
+    return " ".join(
+        f'Sheet "{c["sheet"]}" holds the first {c["rows"]:,} of {c["of"]:,} stored rows: '
+        f"it was cut at the bound of one file." for c in cuts)
 
 
 async def _fetch(kind: str, spec: dict[str, Any]) -> tuple[bytes, int, list[dict[str, Any]]]:
@@ -203,13 +391,15 @@ async def make_file(spec: dict[str, Any]) -> dict[str, Any]:
                       "exported. Ask for it in the web chat.")
     try:
         kinds = _source_types(spec)
-        if len(set(kinds)) > 1:
-            return _error("one file takes crm sources, or tasks sources, or rows. "
-                          "Make one file for each.")
+        if len(set(kinds)) > 1 and not set(kinds) <= LOCAL_KINDS:
+            return _error("one file takes crm sources, or tasks sources, or rows and "
+                          "stored sources. Make one file for each.")
         kind = kinds[0]
         checked = _normalised(spec)
-        if kind == "rows":
-            data, rows, sheets = await asyncio.to_thread(_build_inline, checked)
+        cuts: list[dict[str, Any]] = []
+        if kind in LOCAL_KINDS:
+            texts = await _stored_texts(checked)
+            data, rows, sheets, cuts = await asyncio.to_thread(_build_local, checked, texts)
         else:
             from acb_skills.memory_tools import run_member_address
 
@@ -243,12 +433,20 @@ async def make_file(spec: dict[str, Any]) -> dict[str, Any]:
     if "error" in saved:
         return _error(f"the spreadsheet was made but not saved: {saved['error']}")
     written = saved["files"][".xlsx"]
-    return {"ok": True, "path": written["path"],
-            "download_url": written.get("download_url"),
-            "rows": rows, "sheets": sheets, "filters": _filters(checked),
-            "row_cap": 10_000,
-            "note": "A card in the chat shows the file. Name it, say how many rows each "
-                    "sheet holds and which filters picked them, and paste no link."}
+    from gateway.xlsx_export import MAX_EXPORT_ROWS
+
+    out = {"ok": True, "path": written["path"],
+           "download_url": written.get("download_url"),
+           "rows": rows, "sheets": sheets, "filters": _filters(checked),
+           "row_cap": MAX_EXPORT_ROWS,
+           "note": "A card in the chat shows the file. Name it, say how many rows each "
+                   "sheet holds and which filters picked them, and paste no link."}
+    if cuts:
+        # CAPS-4: a bound that is hit is said plainly, never silent.
+        out["cut"] = cuts
+        out["note"] += " Say this to the member in plain words: " + _cut_note(cuts)
+    return out
 
 
-__all__ = ["MAX_INLINE_ROWS", "SOURCE_READS", "filename_of", "make_file"]
+__all__ = ["LOCAL_KINDS", "MAX_INLINE_ROWS", "MAX_STORED_KEYS", "SOURCE_READS", "filename_of",
+           "make_file", "stored_rows"]

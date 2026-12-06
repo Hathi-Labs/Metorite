@@ -215,6 +215,9 @@ async def _module_table(
         if page == 1:
             module_name = str(found.module or module)
             definitions = list(found.field_defs)
+            # CAPS-4: the cell bound before every page is read, so a wide
+            # module cannot fill memory (the four record columns added).
+            xe.check_size(total, len(definitions) + 4)
             known = {d.key for d in definitions}
             # The list route drops a custom key that no field has. Here that
             # would export every record, so it is refused.

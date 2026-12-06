@@ -170,10 +170,39 @@ def test_currencies_that_differ_are_never_added() -> None:
     assert _grid(book.worksheets[0])[-1][1] == "mixed currencies"
 
 
-def test_the_cap_refuses_the_whole_file() -> None:
+def test_the_cap_refuses_the_whole_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The real bound is pinned below. A small one keeps this test fast.
+    monkeypatch.setattr(xe, "MAX_EXPORT_ROWS", 10_000)
     table = xe.Table(fields=_fields("n"), rows=[{"n": i} for i in range(xe.MAX_EXPORT_ROWS + 1)])
     with pytest.raises(xe.SpreadsheetError, match="10001 rows match"):
         _make(_sheet(), table)
+
+
+def test_the_bounds_of_one_file_are_pinned() -> None:
+    """CAPS-4 (task 5431), R7. The owner asked for 500,000 rows. A build holds
+    every row in memory, so the bound is what fits a budget of 512 MB:
+    200,000 rows and 2,000,000 cells (measured in the comment of the
+    constant). Mutation: raise either value with no new measurement, and
+    this test turns red."""
+    assert xe.MAX_EXPORT_ROWS == 200_000
+    assert xe.MAX_EXPORT_CELLS == 2_000_000
+
+
+def test_the_cell_bound_refuses_a_wide_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Mutation: drop the cell check of build, and a wide file passes.
+    monkeypatch.setattr(xe, "MAX_EXPORT_CELLS", 30)
+    table = xe.Table(fields=_fields("a", "b", "c", "d"), rows=[{"a": i} for i in range(8)])
+    with pytest.raises(xe.SpreadsheetError, match="32 cells, and the export cap is 30 cells"):
+        _make(_sheet(), table)
+
+
+def test_check_size_names_the_bound_that_binds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xe, "MAX_EXPORT_CELLS", 100)
+    xe.check_size(10, 10)
+    with pytest.raises(xe.SpreadsheetError, match="110 cells"):
+        xe.check_size(11, 10)
+    with pytest.raises(xe.SpreadsheetError, match="200001 rows match"):
+        xe.check_size(xe.MAX_EXPORT_ROWS + 1, 0)
 
 
 def test_two_thousand_rows_work() -> None:
