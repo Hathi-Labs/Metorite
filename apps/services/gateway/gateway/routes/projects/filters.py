@@ -1567,6 +1567,40 @@ def answer_changeable_sql(r: str, p: str) -> str:
 #: is this name, and only ``agent_runs.ask_for_of`` fills it.
 ASK_FOR_KEY = "for"
 
+#: Task 5284 (migration 640). The type of the activity that a person writes
+#: when they take a question that names nobody ("Send to me"). Its
+#: ``content.for`` is the address of that person, from the session, and its
+#: ``content.question`` is the id of the question. The question row does not
+#: change. ``agent_runs.take_agent_question`` is the one writer.
+ADDRESSED_TYPE = "addressed"
+#: Task 5284. The ``content`` key of an ``addressed`` row that holds the id of
+#: its question. It is not ``in_reply_to``: a row that replies to a question
+#: closes it for each open-question read.
+ADDRESSED_QUESTION_KEY = "question"
+
+
+def addressee_sql(question: str) -> str:
+    """Task 5284. The ONE text of "the person that the question alias
+    *question* is for", in lower case, or NULL. The NEWEST ``addressed`` row
+    of the question wins over the ``for`` that the agent wrote on the
+    question. With no such row, it is that ``for`` (AP-16). The alias
+    *question* must give ``id``, ``run_id`` and ``content``.
+
+    :func:`ask_for_is_sql` and :func:`addressed_answer_sql` read it, and
+    ``agent_runs`` reads it as the column ``addressee`` of each question row
+    (``agent_runs.addressee_of``). So For me, the reason ``asked_you``, the
+    answer rule and the card cannot drift. Fence:
+    ``tests/unit/test_question_send_to_me_r8.py``.
+    """
+    return (
+        "coalesce((SELECT lower(adq.content ->> '" + ASK_FOR_KEY + "')"
+        " FROM pm_agent_run_activities adq"
+        f" WHERE adq.run_id = {question}.run_id AND adq.type = '{ADDRESSED_TYPE}'"
+        f" AND adq.content ->> '{ADDRESSED_QUESTION_KEY}' = CAST({question}.id AS text)"
+        " ORDER BY adq.seq DESC LIMIT 1),"
+        f" lower(nullif({question}.content ->> '{ASK_FOR_KEY}', '')))"
+    )
+
 
 def ask_for_is_sql(question: str, who: str) -> str:
     """SW-120. The ONE text of "the question alias *question* is for *who*".
@@ -1575,9 +1609,10 @@ def ask_for_is_sql(question: str, who: str) -> str:
 
     ``agent_runs.asked_you_sql`` (who may answer, For me) and
     :func:`live_answer_sql` (whose answer is the run's answer) both read it,
-    so the two rules cannot drift.
+    so the two rules cannot drift. Task 5284: it reads
+    :func:`addressee_sql`, so a person who took the question counts.
     """
-    return f"lower({question}.content ->> '{ASK_FOR_KEY}') = {who}"
+    return f"{addressee_sql(question)} = {who}"
 
 
 #: SW-121 (``agent_coordination.md`` §5.13.8, item 2 of "The one answerer
@@ -1610,8 +1645,9 @@ def _question_of_sql(prompt: str, test: str) -> str:
 
 def addressed_answer_sql(prompt: str) -> str:
     """SW-121. The prompt alias *prompt* answers an addressed question: its
-    question names a person in ``for`` (AP-16)."""
-    return _question_of_sql(prompt, f"coalesce(aq.content ->> '{ASK_FOR_KEY}', '') <> ''")
+    question names a person in ``for`` (AP-16), or a person took it (task
+    5284, :func:`addressee_sql`)."""
+    return _question_of_sql(prompt, f"coalesce({addressee_sql('aq')}, '') <> ''")
 
 
 def _member_wrote_sql(prompt: str, run: str) -> str:

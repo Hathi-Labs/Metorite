@@ -156,6 +156,28 @@ def test_a_task_names_no_id_and_no_mail_field() -> None:
     assert ref in words and len(ref) == 32
 
 
+class _PgError(Exception):
+    def __init__(self, sqlstate: str, message: str) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+class _Wrapper(Exception):
+    def __init__(self, orig: BaseException) -> None:
+        super().__init__("wrapped")
+        self.orig = orig
+
+
+def test_only_a_statement_timeout_counts_as_a_timeout() -> None:
+    timeout = _PgError("57014", "canceling statement due to statement timeout")
+    operator = _PgError("57014", "canceling statement due to user request")
+    assert mh._timed_out(timeout) is True
+    assert mh._timed_out(_Wrapper(timeout)) is True
+    assert mh._timed_out(operator) is False
+    assert mh._timed_out(_Wrapper(operator)) is False
+    assert mh._timed_out(_PgError("42703", "statement timeout")) is False
+
+
 def test_a_member_cannot_capture_the_source_mail_health() -> None:
     from gateway.routes.projects import intake
 
@@ -555,6 +577,19 @@ def test_a_failed_folder_read_skips_its_classes_and_the_rest_still_file(world, m
     assert [f["class"] for f in w.log.events("mail_health.class_failed")] == ["folders"]
     skipped = {f["class"] for f in w.log.events("mail_health.class_skipped")}
     assert skipped == {"no_sender", "folder_key"}
+
+
+@_DB_GATE
+def test_a_slow_folder_read_logs_its_time(world, monkeypatch) -> None:
+    w = world
+    _mail(w, _account(w, "nodate"), received=None)
+    slow = f"SELECT q.* FROM ({mh._FOLDERS_SQL}) q CROSS JOIN pg_sleep(0.05)"
+    monkeypatch.setattr(mh, "_FOLDERS_SQL", slow)
+    monkeypatch.setattr(mh, "SLOW_MS", 10)
+    assert _check(w).filed == 1
+    assert not w.log.events("mail_health.class_failed")
+    folders = [f for f in w.log.events("mail_health.class_slow") if f["class"] == "folders"]
+    assert len(folders) == 1 and folders[0]["ms"] > 10
 
 
 @_DB_GATE

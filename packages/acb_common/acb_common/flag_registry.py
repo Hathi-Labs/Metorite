@@ -977,6 +977,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     crm_forms_orgs: str = ""
 
+    # `CRM_HEALTH_ORGS` (DIG-6, task 5257, email_app_master_plan.md §24.2a)
+    # lists the organization ids whose CRM store the hourly health check
+    # reads, with a comma between ids, or `*`. Empty: off, the default. Off,
+    # the job reads no CRM row. The job is the one DIG-2 job of
+    # `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.crm_health_orgs`. A SIGHUP reload applies a change.
+    # Each CRM class is `log` until a canary reads it zero, so it files no
+    # task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_health_r8.py, tests/unit/test_data_health_coverage.py.
+    crm_health_orgs: str = ""
+
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
     # long read of up to 180 s (`crm_platform.md` §18.11, CRM-Q25e), in the
@@ -1253,6 +1264,18 @@ class FlagRegistry(BaseSettings):
     # a flip is gate `enforcement-flip`. Fences:
     # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
     graph_keys_orgs: str = ""
+    # WS-KG KG-22a (knowledge_graph.md §8 and §9, KG-V1 of semantic_model.md
+    # §15.8). The organization ids whose nightly graph sweep also scores the
+    # AMBIGUOUS sets of an email by name, domain and company, with fixed
+    # weights. The pick row stays AMBIGUOUS, and only its confidence takes the
+    # score, so search shows no pick. `*` is each org. Empty, the default,
+    # means no organization, and the next sweep sets each pick back to 1/n. It
+    # needs `graph_sweep_orgs` too. The one reader is
+    # `gateway.kb_entities.graph.name_match_allowed`. It calls no model and
+    # spends nothing. AGENT-SAFE dark: the owner approves the flip (D218.5).
+    # Fences: tests/unit/test_kg_match_probabilistic.py,
+    # test_kg_match_probabilistic_r8.py.
+    graph_name_match_orgs: str = ""
     # WS-KG KG-23a (knowledge_graph.md §8 and §9). The organization ids whose
     # holders of `knowledge:manage` reach the graph review routes: the
     # candidate sets of AMBIGUOUS rows, confirm and unconfirm, remove and
@@ -1494,6 +1517,18 @@ class FlagRegistry(BaseSettings):
     # reload applies a change. A flip is gate `enforcement-flip`. Fence:
     # tests/unit/test_mcp_last_test.py.
     mcp_test_state_orgs: str = ""
+
+    # `MCP_URL_SEALED_ORGS` (INT-SEC-1 release 1, task 4722,
+    # integrations_console.md §3.4) lists the organization ids where each
+    # writer of an MCP server URL also seals the full URL in the encrypted
+    # blob of the row. Comma list, `*` for all, empty (default) for none.
+    # Release 1 still writes the URL to `provider_meta.url` too. Off, each
+    # write is the write of before. Each reader prefers a sealed URL with the
+    # flag on or off. The one reader is
+    # `gateway.connections.mcp.mcp_url_sealed_allowed`. A SIGHUP reload
+    # applies a change. A flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_mcp_url_sealed_r8.py.
+    mcp_url_sealed_orgs: str = ""
 
     # MM-1: MEMBER_ACTIONS_ORGS lists the org ids where the act record
     # (`member_action`) takes rows. `*` opens every org. Empty opens none, and
@@ -1974,8 +2009,10 @@ class FlagRegistry(BaseSettings):
     # STU-ONE-3: STUDIO_FOLDER_ORGS lists the org ids where the owner of a
     # Studio draft reads and saves it as a folder (GET and PUT
     # /studio/packages/{id}/tree). `*` opens every org. Empty opens none, and
-    # both routes answer 404. Reader: `gateway.routes.studio.flags.folder_allowed`,
-    # which also needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # both routes answer 404. Reader: `acb_auth.agent_oauth.studio_folder_allowed`,
+    # which also needs STUDIO_ORGS. `gateway.routes.studio.flags.folder_allowed`
+    # calls it, and STU-ONE-5 adds the two check routes, the create route and
+    # the three Studio tools of the MCP edge. A SIGHUP reload applies a change
     # (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`. Spec: ai_studio.md section 6.5.
     studio_folder_orgs: str = ""
@@ -2305,6 +2342,22 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_wa_forward_path.py.
     whatsapp_forward_guard_orgs: str = ""
 
+    # ── WhatsApp: the read-back of a team group (FO-74, task 5107,
+    # front_office_apps.md §2.7, D250) ──
+    #
+    # WHATSAPP_GROUP_READBACK_ORGS: a comma list of organization ids, or `*`.
+    # Empty is off, the default. Off, `whatsapp_channel/readback.py` reads no
+    # group message, starts no voice transcription and gives the tag run no
+    # window. On, a tag run gets the messages of its own group since the last
+    # answer of the bot, and `read_earlier_group_messages` pages back. The one
+    # reader is `gateway.routes.whatsapp_channel.flags.group_readback_on`. A
+    # SIGHUP reload applies a change (`gateway/flag_reload.py`). The flip is
+    # owner-only, and only the owner flips it: it sends group text to a model
+    # and spends `tier-stt` credits (`work_plan.md` §6 D4). Fences:
+    # tests/unit/test_team_channel_readback.py and
+    # tests/unit/test_team_channel_readback_r8.py.
+    whatsapp_group_readback_orgs: str = ""
+
     # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
     # workflow run that is running. The engine starts no new node, and a
     # resume of a paused run of a disabled workflow starts nothing. Empty, the
@@ -2408,5 +2461,6 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_assistant_writes_orgs
     whatsapp_bots_orgs
     whatsapp_forward_guard_orgs
+    whatsapp_group_readback_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)

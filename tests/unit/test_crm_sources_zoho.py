@@ -1052,9 +1052,10 @@ def test_the_credential_is_provider_neutral() -> None:
     # ``client_secret`` (WS-54 IN-8a) is the sealed secret of a DCR client.
     # It names no provider either, and it is empty for Zoho. ``issued_at``
     # (WS-54 IN-8b) is when the token was issued: no provider word, and None
-    # for Zoho.
+    # for Zoho. ``server_url`` (INT-SEC-1 release 1) is the sealed URL of an
+    # MCP server: no provider word, and empty for Zoho.
     assert names == {"access_token", "refresh_token", "expires_at", "scopes",
-                     "provider_meta", "client_secret", "issued_at"}
+                     "provider_meta", "client_secret", "issued_at", "server_url"}
     params = inspect.signature(CrmSource.finish_consent).parameters
     assert set(params) == {"self", "params", "scopes"}
 

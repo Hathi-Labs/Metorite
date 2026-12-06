@@ -30,6 +30,7 @@ import logging
 import os
 import re
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -268,8 +269,11 @@ def test_the_drafts_hold_the_field_that_keeps_them():
     assert _gmail_draft().internet_message_id is None
     assert _imap_draft().received_at is not None
     assert _imap_draft().subject == "(no subject)"
-    assert _outlook_draft().received_at is None
+    # DIG-4a (task 5378): the draft now has an estimated date. Its
+    # Message-ID still keeps it on its own, with the date taken away.
+    assert _outlook_draft().received_at_estimated is True
     assert _outlook_draft().internet_message_id
+    assert refusal_class(replace(_outlook_draft(), received_at=None)) is None
 
 
 def test_an_inbound_mail_with_no_message_id_is_not_refused(monkeypatch):

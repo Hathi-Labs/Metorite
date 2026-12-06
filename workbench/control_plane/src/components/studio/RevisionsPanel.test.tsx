@@ -32,6 +32,11 @@ describe("RevisionsPanel", () => {
     expect(page).toContain("applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload })");
     expect(page).toContain("dirty={editor.dirty || files.dirty}");
   });
+  it("the page passes the last files read as filesBasedOn, and the panel sends it", () => {
+    const page = readFileSync(new URL("../../app/studio/build/page.tsx", import.meta.url), "utf-8");
+    expect(page).toContain("filesBasedOn={filesBasedOnFor(files.state.loaded)}");
+    expect(SRC).toContain("draft.manifestHash, draft, fetch, filesBasedOn");
+  });
   it("is mounted only while the one IDE is on", () => {
     const page = readFileSync(new URL("../../app/studio/build/page.tsx", import.meta.url), "utf-8");
     expect(page).toMatch(/ONE_IDE \? <RevisionsPanel/);

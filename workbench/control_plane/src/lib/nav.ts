@@ -42,7 +42,8 @@ import { isInAppPath } from "@/lib/inAppLink";
 const PROJECTS_HOME_HREF = "/projects/home";
 const PROJECTS_HOME: PaneHome = {
   href: PROJECTS_HOME_HREF,
-  // No card component yet: `app/projects/home/page.tsx` draws each region.
+  // No card component yet: `app/projects/components/ProjectsHome.tsx` draws
+  // each region, in the canvas of the Projects page (AH-6).
   // The company Home (Rung 5) names the cards that it reuses here.
   regions: {},
 };
@@ -51,7 +52,8 @@ const PROJECTS_HOME: PaneHome = {
 const CRM_HOME_HREF = "/crm/home";
 const CRM_HOME: PaneHome = {
   href: CRM_HOME_HREF,
-  // No card component yet: `app/crm/home/page.tsx` draws each region.
+  // No card component yet: `app/crm/components/CrmHome.tsx` draws each
+  // region, in the canvas of the CRM page (AH-6).
   regions: {},
 };
 

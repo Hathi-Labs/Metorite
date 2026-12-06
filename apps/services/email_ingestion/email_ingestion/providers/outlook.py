@@ -135,7 +135,8 @@ _MESSAGE_SELECT = ("id,internetMessageId,subject,from,toRecipients,"
                    "ccRecipients,bccRecipients,receivedDateTime,isRead,"
                    "hasAttachments,flag,bodyPreview,categories,"
                    "parentFolderId,conversationId,importance,"
-                   "internetMessageHeaders")
+                   "internetMessageHeaders,isDraft,lastModifiedDateTime,"
+                   "createdDateTime")
 
 #: The Graph path of each folder key that is not a folder id.
 _WELL_KNOWN_PATHS: dict[str, str] = {
@@ -2877,6 +2878,33 @@ class OutlookProvider(BaseEmailProvider):
         except (ValueError, TypeError):
             return None
 
+    def _graph_date(self, raw: dict[str, Any]) -> tuple[datetime | None, bool]:
+        """The date of one Graph item, and True when it is an estimate.
+
+        DIG-4a (task 5378), class ``no_date`` of §24.2: each row has a date,
+        the received time or the last change of a draft.
+
+        1. ``receivedDateTime`` when Graph sends one that parses.
+        2. A draft (``isDraft``) takes ``lastModifiedDateTime``, its last
+           change. Its row moves when the member edits it.
+        3. A draft with no last change takes ``createdDateTime``, else the
+           time of this read. Each is an ESTIMATE, and the upsert never
+           writes an estimate over a stored date (``persist._SYNCED_COLUMNS``).
+
+        An item that is no draft gets no date here. Then ``refusal_class``
+        can still refuse an empty shell (task 5252), and a stub
+        (``partial_item_reason``, task 5248) still inserts no row.
+        """
+        received = self._parse_received_datetime(raw.get("receivedDateTime"))
+        if (received is not None or raw.get("isDraft") is not True
+                or partial_item_reason(raw) is not None):
+            return received, False
+        changed = self._parse_received_datetime(raw.get("lastModifiedDateTime"))
+        if changed is not None:
+            return changed, False
+        created = self._parse_received_datetime(raw.get("createdDateTime"))
+        return created or datetime.now(UTC), True
+
     def _parse_graph_message(self, raw: dict[str, Any]) -> EmailMessage:
         """Parse a Microsoft Graph message into our normalized EmailMessage."""
 
@@ -2929,6 +2957,8 @@ class OutlookProvider(BaseEmailProvider):
         if not unsubscribe_link:
             unsubscribe_link = find_unsubscribe_link_in_html(body_html)
 
+        received_at, estimated = self._graph_date(raw)
+
         return EmailMessage(
             provider_message_id=raw["id"],
             internet_message_id=raw.get("internetMessageId"),
@@ -2959,7 +2989,8 @@ class OutlookProvider(BaseEmailProvider):
             categories=categories,
             categories_authoritative=True,
             unsubscribe_link=unsubscribe_link,
-            received_at=self._parse_received_datetime(raw.get("receivedDateTime")),
+            received_at=received_at,
+            received_at_estimated=estimated,
             raw=raw,
             has_invite_part=raw.get("@odata.type") in _INVITE_TYPES,
             update_only=partial_item_reason(raw) is not None,

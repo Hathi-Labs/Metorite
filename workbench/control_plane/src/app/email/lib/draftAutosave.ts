@@ -519,12 +519,16 @@ export function threadWithoutComposerDrafts<T extends { id: string }>(
  * the larger id. That is the order of `_THREAD_DRAFT_SQL` on the gateway.
  */
 export function newerDraft(
-  a: { id: string; receivedAt: string },
-  b: { id: string; receivedAt: string },
+  a: { id: string; receivedAt: string | null },
+  b: { id: string; receivedAt: string | null },
 ): boolean {
-  const ta = Date.parse(a.receivedAt);
-  const tb = Date.parse(b.receivedAt);
-  if (ta !== tb) return (Number.isNaN(ta) ? -Infinity : ta) > (Number.isNaN(tb) ? -Infinity : tb);
+  // A draft with no date (DIG-3) parses to NaN, so it is the oldest.
+  // Map NaN first: NaN !== NaN, so two undated drafts must still reach the id.
+  const pa = Date.parse(a.receivedAt ?? "");
+  const pb = Date.parse(b.receivedAt ?? "");
+  const ta = Number.isNaN(pa) ? -Infinity : pa;
+  const tb = Number.isNaN(pb) ? -Infinity : pb;
+  if (ta !== tb) return ta > tb;
   return a.id.toLowerCase() > b.id.toLowerCase();
 }
 
@@ -548,7 +552,7 @@ export function isForwardSubject(subject: string | null | undefined): boolean {
   return FORWARD_SUBJECT.test(subject ?? "");
 }
 
-export function draftToContinue<T extends { id: string; receivedAt: string }>(
+export function draftToContinue<T extends { id: string; receivedAt: string | null }>(
   thread: readonly T[] | null,
   gone: readonly string[],
   isDraft: (m: T) => boolean,

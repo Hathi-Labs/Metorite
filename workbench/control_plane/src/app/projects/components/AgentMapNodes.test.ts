@@ -6,7 +6,8 @@ import { type ReactElement, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { limitsOfSessions, parseAgentMachines } from "../lib/agentMachines";
+import { type AgentMachine, MACHINE_NOT_REPORTED, limitsOfSessions, machineOfSession, machineRows, parseAgentMachines, roomRowWords } from "../lib/agentMachines";
+import { accentForHue } from "@/lib/statusAccent";
 import { type GraphNode, layoutGraph } from "../lib/agentGraph";
 import { type LensSession, buildLensModel } from "../lib/agentLenses";
 import { mapOf, run, session, splitFleet } from "../lib/agentLensesFixtures";
@@ -20,12 +21,12 @@ import { programStrip } from "../lib/agentProgram";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails, TEAM_TERM, machineNodeSelection, machineSelection, selectionNodeId, selectionNodeIds, selectionTitle } from "./AgentDetails";
 import { AgentsOutline, laneOfWords } from "./AgentsOutline";
-import { DownShort, MACHINE_CHIP_CLASS, MachineChip, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
+import { DownShort, MACHINE_CHIP_CLASS, MACHINE_CHIP_WARN, MachineChip, MachineChipFace, MachineRecords, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
 import { CARD_FIT, CHEVRON_TIP, GraphCard, HEAD_TEAM_CHIP_CLASS, NODE_MOVE, ROLLUP_FIT, Rollup, cardNeeds, isDimmed, readingOrder } from "./AgentGraphLens";
 import { ROW_FIT, rowSquares } from "./AgentSquares";
 import { topologyChip } from "../lib/agentTeams";
 import { GRAPH_H, GRAPH_W, labelWidth } from "../lib/agentGraph";
-import { FOLDED_TREE, NO_MACHINE_HINT, NO_MACHINE_WORD, noMachineHint, OPEN_TREE, foldsToLevel, machineNodeId, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
+import { FOLDED_TREE, NO_MACHINE_HINT, NO_MACHINE_WORD, noMachineHint, OPEN_TREE, foldsToLevel, machineChipTone, machineNodeId, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
 import { DEFAULT_BY_MACHINE } from "../lib/agentMapLayout";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
@@ -486,7 +487,7 @@ describe("the host chip is the machine (AMR-20, task 4374)", () => {
   });
   it("opens the machine card with a click on the chip, and never the card under it", () => {
     const onOpen = vi.fn();
-    const chip = MachineChip({ session: named, onOpen }) as ReactElement<{ onClick: (e: { stopPropagation: () => void }) => void }>;
+    const chip = MachineChipFace({ session: named, onOpen }) as ReactElement<{ onClick: (e: { stopPropagation: () => void }) => void }>;
     const stop = vi.fn();
     chip.props.onClick({ stopPropagation: stop });
     expect(onOpen).toHaveBeenCalledTimes(1);
@@ -1035,8 +1036,11 @@ describe("AMR-20d: a machine node opens its machine card, and a lane apart says 
     // Ana and Ben both run on metorite-home: each node opens the card of its own person.
     const home = machines.filter((n) => n.label === "metorite-home");
     expect(home.map((n) => n.sessions.length).sort()).toEqual([1, 2]);
-    // The host chip still opens the card of every agent on the machine.
-    expect(text(card(machineSelection(m.byId.get("h1")!) as NonNullable<ReturnType<typeof machineNodeSelection>>))).toContain("Agents 3 ·");
+    // MCAP-2 (task 4398, finding F2): the host chip opens the card of the member of its card on that machine,
+    // so it counts what the node of that member counts, and what the Machines panel counts (one match, B6).
+    const h1 = m.byId.get("h1")!;
+    const own = home.find((n) => n.person === h1.person)!;
+    expect(text(card(machineSelection(h1) as NonNullable<ReturnType<typeof machineNodeSelection>>))).toContain(`Agents ${own.sessions.length} ·`);
   });
   it("says the hint of 'Machine not named' for one agent on its node and its card", () => {
     const none = machines.find((n) => n.label === NO_MACHINE_WORD)!;
@@ -1220,5 +1224,114 @@ describe("AMR-20d round 3: the head chip of a team with no frame stays in its ca
         expect(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h, `${a.id} and ${b.id}`).toBe(false);
       }
     }
+  });
+});
+
+describe("MCAP-2 (task 4398): the host chip shows its machine's health", () => {
+  const m = buildLensModel(
+    {
+      ...splitFleet(),
+      sessions: splitFleet().sessions.map((x, i) =>
+        i < 3 ? { ...x, host: "metorite-home", host_kind: "server" as const, host_source: "reported" as const } : x,
+      ),
+    },
+    new Map(),
+    { email: "ana@x.test" },
+  );
+  const named = m.sessions.find((x) => x.host === "metorite-home")!;
+  const plain = m.sessions.find((x) => !x.host)!;
+  const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString();
+  const record = (over: Partial<AgentMachine> = {}): AgentMachine => ({
+    connection_id: "c-home",
+    member_email: named.person,
+    reported_at: at(1),
+    offline: false,
+    mem_free_mb: 6144,
+    disk_free_mb: 50_000,
+    load_1m: 1,
+    sessions: 2,
+    sign_in_state: "signed_in",
+    account_state: "ok",
+    quota_state: "ok",
+    ci_lane_busy: 0,
+    leases: {},
+    idle_counts: {},
+    mem_total_mb: 16384,
+    cpu_pct: 34,
+    cpu_pct_peak_15m: 71,
+    disk_busy_pct: 12,
+    host_label: " Metorite-Home ",
+    room_for: 2,
+    room_limit: "ram",
+    ...over,
+  });
+  const withRecords = (records: AgentMachine[] | null, child: ReturnType<typeof createElement>) =>
+    renderToStaticMarkup(createElement(MachineRecords.Provider, { value: { records, nowMs: NOW } }, child));
+
+  it("takes the warning tone only on the server's words: offline, quota near or out, no room for disk or RAM", () => {
+    expect(machineChipTone(null)).toBe("ok");
+    expect(machineChipTone(record())).toBe("ok");
+    expect(machineChipTone(record({ offline: true }))).toBe("warning");
+    expect(machineChipTone(record({ quota_state: "near_limit" }))).toBe("warning");
+    expect(machineChipTone(record({ quota_state: "limited" }))).toBe("warning");
+    expect(machineChipTone(record({ room_for: 0, room_limit: "disk" }))).toBe("warning");
+    expect(machineChipTone(record({ room_for: 0, room_limit: "ram" }))).toBe("warning");
+    // Room limited by CPU, or a busy disk with room left, is no warning: the server decides the limit.
+    expect(machineChipTone(record({ room_for: 0, room_limit: "cpu" }))).toBe("ok");
+    expect(machineChipTone(record({ disk_busy_pct: 95, room_for: 1, room_limit: "disk" }))).toBe("ok");
+    // The warning tone is the statusAccent amber chip, no raw colour.
+    expect(MACHINE_CHIP_WARN).toBe(accentForHue("amber").chip);
+  });
+
+  it("writes the seven rows, and 'Not reported' for each field that the machine does not send", () => {
+    expect(machineRows(record(), NOW)).toEqual([
+      { term: "CPU", value: "34%, peak 71% in 15 min" },
+      { term: "RAM", value: "10.0 GB of 16.0 GB (63%)" },
+      { term: "Disk busy", value: "12%" },
+      { term: "Quota", value: "Quota ok" },
+      { term: "Agents", value: "2" },
+      { term: "Last report", value: "1 min ago" },
+      { term: "Room", value: "Room for 2 more agents (limited by RAM)" },
+    ]);
+    const bare = record({
+      cpu_pct: null, cpu_pct_peak_15m: null, mem_total_mb: null, disk_busy_pct: null,
+      quota_state: null, sessions: null, room_for: null, room_limit: null,
+    });
+    expect(machineRows(bare, NOW).map((r) => r.value)).toEqual([
+      MACHINE_NOT_REPORTED, MACHINE_NOT_REPORTED, MACHINE_NOT_REPORTED, MACHINE_NOT_REPORTED,
+      MACHINE_NOT_REPORTED, "1 min ago", MACHINE_NOT_REPORTED,
+    ]);
+    expect(machineRows(record({ offline: true, reported_at: at(12) }), NOW)[5].value).toBe("Offline since 12 min");
+    expect(roomRowWords({ room_for: 1, room_limit: "offline" })).toBe("Room for 1 more agent");
+  });
+
+  it("finds the record of the same member on the folded label, and none for another member or no name", () => {
+    expect(machineOfSession([record()], named)?.connection_id).toBe("c-home");
+    expect(machineOfSession([record({ member_email: "someone@x.test" })], named)).toBeNull();
+    expect(machineOfSession([record({ host_label: null })], { person: named.person, host: null })).toBeNull();
+    expect(machineOfSession(null, named)).toBeNull();
+  });
+
+  it("draws the tone on the chip only with a record that warns, and no tone or card with no record (flag off)", () => {
+    const chip = createElement(MachineChip, { session: named, onOpen: () => {} });
+    expect(withRecords(null, chip)).not.toContain("data-agent-machine-tone");
+    expect(withRecords([record()], chip)).not.toContain("data-agent-machine-tone");
+    const warn = withRecords([record({ offline: true })], chip);
+    expect(warn).toContain('data-agent-machine-tone="warning"');
+    expect(warn).toContain(MACHINE_CHIP_WARN.split(" ")[0]);
+    // A chip with a hover card drops the native tip, so the name is not read twice.
+    expect(withRecords([record()], chip)).not.toContain("title=");
+    expect(withRecords(null, chip)).toContain("title=");
+  });
+
+  it("shows the same rows on the Health line of the dock's machine card, and 'Not reported' with no record", () => {
+    const props = { model: m, selection: machineSelection(named), onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW };
+    const on = text(withRecords([record()], createElement(AgentDetails, props)));
+    for (const row of machineRows(record(), NOW)) expect(on).toContain(`${row.term} ${row.value}`);
+    const off = text(withRecords(null, createElement(AgentDetails, props)));
+    expect(off).toContain("Health Not reported");
+    // "Machine not named" has no record, so its Health line reads "Not reported".
+    const none = text(withRecords([record()], createElement(AgentDetails, { ...props, selection: machineSelection(plain) })));
+    expect(none).toContain("Health Not reported");
   });
 });

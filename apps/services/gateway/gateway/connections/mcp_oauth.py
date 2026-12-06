@@ -781,8 +781,9 @@ async def refresh(
     * **No revoke of the old refresh token.** A provider that rotates ends
       the old token itself, and none of the six providers of §3.6.2 asks a
       client to revoke it. A reconnect and a delete still revoke (§3.6.4).
-    * ``provider_meta`` and ``client_secret`` carry over unchanged. The meta
-      holds public facts only, because the store copies it to a plain column.
+    * ``provider_meta``, ``client_secret`` and ``server_url`` (INT-SEC-1)
+      carry over unchanged. The meta holds public facts only, because the
+      store copies it to a plain column.
     """
     meta: Mapping[str, str] = credential.provider_meta
     if not credential.refresh_token:
@@ -825,6 +826,8 @@ async def refresh(
         provider_meta=dict(meta),
         client_secret=credential.client_secret,
         issued_at=issued,
+        # INT-SEC-1: the sealed server URL of the row stays with its tokens.
+        server_url=credential.server_url,
     )
 
 

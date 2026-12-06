@@ -45,6 +45,9 @@
   (`chat_run_continuity.md` §4.11). The rest of SBX-20 is not built.
   SBX-21a is merged dark (PR 3434), and SBX-21b is merged dark (PR 3673).
   SBX-21c is built dark on a branch (2026-12-04, §12.11).
+  Task 5354 is built on branch `sbx-capscrub` (2026-12-05). The output cap
+  drops a token-like run at the cut. Each smoke puts `pkg/` back after it.
+  `_revoke` retries `revoke_step` once (§6.3, §12.12 decision 4).
   §12.12 holds the spec of SBX-12, in SBX-12a (task 3427), SBX-12b (task
   4888) and SBX-12c (task 4889). SBX-12 is not built. Its entry and its
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
@@ -1430,6 +1433,28 @@ capability (§5.3). It passes when all four hold:
 2. The output matches the output schema.
 3. The step stayed inside its limits.
 4. No call hit a route outside the tool's declared scopes.
+
+(Task 5354, 2026-12-05) The smoke command holds the token, and it can write
+`pkg/`. So the engine keeps a host copy of the package files before the
+command, at most the five files, each under `PACKAGE_MAX_BYTES`. After the
+command, a `finally` puts back each changed file and removes each new name.
+It logs `user_tool_build.smoke_wrote_pkg` with counts only. So each read of
+the session file store gives bytes that the model wrote.
+
+(Task 5354) The command can `chmod 555` the package dir. So the restore first
+gives the owner `rwx` on `pkg/` and each dir below it, through
+`safe_open.make_tree_writable`, and follows no link. The engine sets the
+flag `restore_failed` before the restore, and clears it only when the
+restore ends with success. So a restore that fails, or a cancel during it,
+closes the build.
+
+(Task 5354) A closed build fails the round with `smoke_restore_failed`. The session
+file store refuses each read, list and check of a name. The next round
+refuses and ends the build.
+
+(Task 5354) A `revoke_step` that fails gets one more try. A second fault
+fails the round with `smoke_revoke_failed`, and the next round refuses and
+ends the build. A run step reads it as `run_revoke_failed`.
 
 On a failure, the session may fix the code and run the smoke test again. It
 has at most 3 rounds, inside the build budget of 600 seconds. Then the build
@@ -6436,6 +6461,9 @@ section. This section closes its four gaps. Its anchors were read again at
 takes 12.12. Task 4890 landed `scrub_for_model` on 2026-12-05, and SBX-12a
 reuses it (decision 4).
 
+Task 5354 (built 2026-12-05, branch `sbx-capscrub`) closes the two limits
+of decision 4 and the revoke gap.
+
 Decisions 2 to 10 are **proposed, for Vijay's review in this PR**.
 Decision 1 and the narrowing of signal 3 in decision 3 **need Vijay's
 decision**. SBX-12a is not dispatchable until he answers both.
@@ -6688,8 +6716,9 @@ section again there.
    **`/tmp` of the failed run.** `_clean_round` does not touch `/tmp`. The
    container mounts `/tmp` as a tmpfs (`sandbox_broker.py:1771`), and
    only a new container empties it. The run step calls `grant_egress`
-   before the command (`user_tool_build.py:1159`). Its `finally` calls
-   `_revoke` (`:1193`), and `_revoke` calls `revoke_egress` (`:908`).
+   before the command (`user_tool_build.py:1283`). Its `finally` calls
+   `_revoke` (`:1319`, defined at `:932`), and `_revoke` calls
+   `revoke_egress` (`:954`). Task 5354 read these anchors on 2026-12-05.
 
    `revoke_egress` (`sandbox_broker.py:4640`) recreates the container
    through `_restart` (`:4123`), which removes it (`:4133`) and starts a
@@ -6719,12 +6748,131 @@ section again there.
    The repair session inherits the fix. SBX-12a reuses `scrub_for_model`
    and does not add a second scrubber.
 
-   Two limits stay open after task 4890:
-   - The harness file tool reads `pkg/` through `PackageFileStore.read`,
-     and that read gives the raw bytes of the file. No scrub runs on it.
-   - The broker cuts the output in `CappedOutput` before the scrub. A
-     secret that the cap splits can lose its prefix, and then no shape
-     finds the fragment.
+   Task 4890 left two limits open. Task 5354 (2026-12-05) closes both, and
+   the revoke gap:
+   - The file tool of the harness reads `pkg/` through `PackageFileStore.read`,
+     and that read gives the raw bytes of the file. Now `_smoke` puts
+     `pkg/` back after each smoke command (§6.3). So each byte that a file
+     read gives came from the model, and never from a command that held the
+     token. A restore that fails ends the build with `smoke_restore_failed`,
+     and the file store then refuses each read.
+   - The broker cuts the output in `CappedOutput` before the scrub. Now a
+     truncated output drops the token-like run (`[A-Za-z0-9_\-.+/=~]+`) at
+     the end of the head and at the start of the tail. The marker names
+     the count of dropped characters. An untruncated output keeps each
+     byte. The leased path (`exec_from_wire`) reads the same text, so it
+     needs no change.
+   - The engine logged a `revoke_step` fault, and the build went on. Now `_revoke`
+     tries once more. A second fault fails the round with
+     `smoke_revoke_failed`, or the run step with `run_revoke_failed`. The
+     next round refuses, and the build ends with that class.
+
+   Task 5376 closed the limit of the raw compute stdout. `run_compute_bound`
+   now gives the stdout through `scrub_for_model`, on the local and the
+   remote broker. Two cuts can split a token, and both drop the token-like
+   run at the edge (`_drop_cut_edge`):
+   - The cap cut. `CollectResult` names the cut stream in `stdout_truncated`
+     and `stderr_truncated`.
+   - The kill cut. A run that ends on a signal (an rc above 128 or below
+     0), on a timeout or with no rc can stop a stream mid-token, because
+     Python buffers a pipe. Then the stdout and the stderr each drop their
+     edge.
+
+   Task 5381 closed the PEM body and the `password=` pair (2026-12-06).
+   `REDACTION_SHAPES` now has a PEM private key row, an SSH2 private key
+   row and a password row.
+   - The PEM row takes the BEGIN line, up to 8 armor header lines, the
+     body and the END line. The PGP form (`PRIVATE KEY BLOCK`) counts too.
+     The SSH2 row takes the form `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`
+     in the same way. A header line has the form `Name: text` or
+     `Name:text`. The name holds letters, digits, `_` and `-`. The text
+     can hold any character, as in `Comment: Alice <a@x.com>`. A line can
+     end with a new line or with the JSON escape `\n`, so a block inside
+     JSON goes too. A block that the cap cut has no END line, so the row
+     takes it to the end of the text. The row never takes text after an
+     END line.
+   - The password row takes the value of a pair whose key ends with
+     `password` or `passwd`, and the key and the separator stay. Text may
+     stand before the key word, so `PGPASSWORD=x` and `mypassword=x` lose
+     the value. `password_hash` and `passwords=3` stay, because the
+     separator must follow the key. One space or one tab may stand before
+     the separator.
+   - The separator is `=`, `=>` or `:`. After `=` or `=>`, each value goes
+     except code (`os.environ[...]`, `getpass()`). After `:`, a quoted
+     value goes. An unquoted value goes only when it holds a digit or a
+     symbol. So `password: required` and `Enter your password:` stay.
+   - A quoted value runs to its closing quote and skips an escaped quote.
+     A triple quote (`"""x"""` or `'''x'''`) runs to its triple quote. A
+     value that was encoded more than once (`\"x\"` or `\'x\'`, up to 32
+     backslashes) runs to a quote with the same count of backslashes. An
+     unquoted value can hold a quote after its first character.
+   - A value that is a whole marker of a consumer stays, so a second pass
+     changes nothing. The markers are `(secret)`, `[redacted]`, `{secret}`,
+     `<secret removed>`, `<link removed>`, `<address removed>`,
+     `<path removed>`, `<redacted>` and `<secret>`. A bare marker is whole
+     when white space, `&`, `,`, `;` or the end of the text follows it. A
+     quote after a bare marker is no end, because the value opened no
+     quote. A quoted marker is whole only when the same quote, with the
+     same count of backslashes, closes it.
+   - A marker with text after it goes, with the text. A key row can run
+     first and leave `password=(secret)!tail9`, and the row then takes
+     `(secret)!tail9`. A value that starts with `<` and is no marker goes,
+     so `password=<hunter2>` gives `password=(secret)`.
+   - A value that starts with `$`, `%`, `*`, `=`, `>` or `|` stays, so
+     `${DB_PASS}` and `****` stay. Bare text in brackets that is no marker
+     stays too, as in `password: (required)`.
+   - The SECRET_SHAPES row "named secret with a value" skips only a whole
+     `<` marker, bare or in quotes. So `looks_like_secret` flags
+     `password=<hunter2>` and `password=<redacted>hunter2`, and
+     `api_key="<secret removed>"` stays whole. The row takes a quoted value
+     with a marker as one unit, so `token = "sk-abcdef!tail9"` gives one
+     `<secret removed>`. `agent_registry_tools._scrub` writes one clean
+     `<secret removed>` marker, and `_scrub_line` keeps a marker only when
+     it is the whole value by the same rule.
+   - Closed in the fourth round: an armor header in a block inside JSON,
+     a header name with a digit or `_`, and `Comment:x` with no space.
+     Before, each of them left the body.
+
+   These limits stay open:
+   - After `:`, a value of letters alone stays, as in YAML
+     `password: letmein`. A YAML block (`password: >-` or `|`) stays, and
+     its lines stay too.
+   - Two or more spaces before the separator stop the match. `pwd=` and
+     `MYSQL_PWD` are not keys of the row.
+   - The row knows a key quote with 0, 1 or 3 backslashes. A key in JSON
+     that a writer encoded four times or more is not a key of the row, so
+     its value stays.
+   - An unquoted value stops at `&`, `,` or `;`. A password that holds one
+     of them keeps its tail, as in `password=ab,cd`.
+   - The row also takes some prose and code, for example
+     `password: 8 characters` and `password = self.pw`. That is the safe
+     direction.
+   - A PEM body longer than 16384 characters keeps its tail.
+   - Some headers stop the row: more than 8 header lines, a header line
+     longer than 512 characters, a header that goes on to a second line
+     (the `\` of RFC 4716), a space before the colon, and a dotted header
+     name. Each stops the row only when the header text holds a character
+     outside the body class, such as `<`. Then the body stays.
+   - A block in JSON that a writer encoded twice keeps its body, when a
+     header holds a character outside the body class.
+   - `looks_like_secret` flags less than main for a whole marker, such as
+     `token=<secret>`. It flags more than main for a marker with a tail,
+     such as `token=<link removed>x`. That is by design.
+   - `agent_registry_tools._scrub` also runs the SECRET_SHAPES rows. So it
+     turns `password=[redacted]`, `password={secret}` and
+     `password: (required)` into a bare `<secret removed>`. The model scrub
+     keeps all three.
+   - A second pass reads a bare marker before `}` or `)` as a marker with
+     a tail. So `{"password":(secret)}` loses its `}`. No secret stays.
+   - The PEM body stops at a character outside its class. An HTML tag, the
+     `> ` of a quoted mail or a `#` prefix stops it, and the lines after
+     that character stay.
+   - `scripts/home_server/orch_watch.py` runs SECRET_SHAPES first. Its
+     header row takes the BEGIN line, so the PEM row does not match there.
+     That is not a regression, because the text is a lane log.
+
+   The one list also changes member text that matches a shape, for example
+   `pk_order_id`. That is by design of the one list.
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
    version N, byte for byte. A change to one of them refuses version N+1,
@@ -7137,6 +7285,34 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-06: task 5381. `REDACTION_SHAPES` takes a PEM private key block,
+  with or without its END line, and the value of a `password` or `passwd`
+  pair. A cap cut in a PEM body leaves no body line now. The password rule
+  keeps prose, a column name, code and a scrubbed value (§12.12 decision 4).
+  The rule changed in a fix round. A key can have text before `password`.
+  A quoted value skips an escaped quote, and `=>` is a separator. The PGP
+  and SSH2 key forms count. The Agent Registry scrub writes one clean
+  marker. In a third round, the two password rules skip only the exact
+  markers. The rows of a key block take the armor headers. The password
+  row takes `\'`, a triple quote and a value in JSON encoded up to three
+  times. In a fourth round, a marker protects only a whole value, and the
+  armor headers of a block inside JSON go. §12.12 decision 4 lists the
+  limits that stay open. In a fifth round, a quote after a bare marker
+  no longer ends the value, and the "named secret" row reads a marker
+  in quotes.
+
+- 2026-12-05: task 5376. The compute stdout gets the model scrub in
+  `run_compute_bound`, so the remote broker unit gets it too. A stream that
+  the cap cut drops the token-like run at its edge. After a signal end, a
+  timeout or no rc, the stdout and the stderr drop it too. A PEM body and
+  a `password=` pair stay open for task 5381 (§12.12 decision 4).
+
+- 2026-12-05: task 5354. `CappedOutput.text` drops the token-like run on
+  each side of the cut, and the marker counts it. `_smoke` puts `pkg/` back
+  after each smoke command. `_revoke` tries `revoke_step` once more, and a
+  second fault ends the build with `smoke_revoke_failed`. The compute
+  stdout scrub stays open (§12.12 decision 4).
 
 - 2026-12-04: task 5057, the route of SBX-G10 (owner answer `bc0016e4`):
   WireGuard from the Hostinger gateway to `aroh-sandbox-1`. The box dials out

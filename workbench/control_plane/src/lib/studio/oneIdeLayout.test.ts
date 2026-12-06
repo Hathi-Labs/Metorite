@@ -16,7 +16,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  APP_TAB, closeFile, closeTab, FILES_VIEW, fileTabId, followSelected, initialTabs, isFoldKey, keepFiles, openFile,
+  APP_TAB, closeFile, followSheet, initialPhone, phoneAppTabs, phonePick, phoneStart, PHONE_VIEWS, setPhoneView, closeTab, FILES_VIEW, fileTabId, followSelected, initialTabs, isFoldKey, keepFiles, openFile,
   openFilesView, problemsLineShown, problemsLineText, readFilesOpen, showTab, tabFile, tabList, writeFilesOpen,
 } from "./oneIdeLayout";
 import { foldKeyLabel, installFoldKey } from "./useIdeFoldKey";
@@ -231,5 +231,50 @@ describe("the Problems line", () => {
     expect(problemsLineShown(1)).toBe(true);
     expect(problemsLineText(1)).toBe("1 problem");
     expect(problemsLineText(3)).toBe("3 problems");
+  });
+});
+
+// ── ONE-1b: the phone switch ──
+// Mutation: make `initialPhone` start on "app", or let `followSheet` flip before the sheet was seen.
+//   "first view is Chat" or "a sheet not yet open is no close" turns red.
+describe("phone view (ONE-1b)", () => {
+  it("first view is Chat, and the switch has two views", () => {
+    expect(initialPhone().view).toBe("chat");
+    expect(PHONE_VIEWS.map((v) => v.id)).toEqual(["chat", "app"]);
+  });
+  it("the first view follows the sheet (ONE-1b fix)", () => {
+    expect(phoneStart({ open: true, mode: "peek" }).view).toBe("app");
+    expect(phoneStart({ open: false, mode: "full" }).view).toBe("chat");
+    expect(phoneStart({ open: true, mode: "full" }).view).toBe("chat");
+  });
+  it("the switch toggles", () => {
+    const app = setPhoneView(initialPhone(), "app");
+    expect(app.view).toBe("app");
+    expect(setPhoneView(app, "chat").view).toBe("chat");
+    expect(setPhoneView(app, "nope")).toBe(app);
+  });
+  it("a file pick or an Explorer pick shows App", () => {
+    expect(phonePick(initialPhone()).view).toBe("app");
+    const app = phonePick(initialPhone());
+    expect(phonePick(app)).toBe(app);
+  });
+  it("Problems shows only with a problem", () => {
+    const tabs = [{ id: "explorer" }, { id: "editor" }, { id: "problems" }];
+    expect(phoneAppTabs(tabs, 0).map((t) => t.id)).toEqual(["explorer", "editor"]);
+    expect(phoneAppTabs(tabs, 2).map((t) => t.id)).toEqual(["explorer", "editor", "problems"]);
+  });
+  it("a sheet not yet open is no close", () => {
+    const s = initialPhone();
+    expect(followSheet(s, false)).toBe(s);
+  });
+  it("a sheet that the member closes by itself gives App", () => {
+    const seen = followSheet(initialPhone(), true);
+    expect(seen).toEqual({ view: "chat", sheetSeen: true });
+    expect(followSheet(seen, false)).toEqual({ view: "app", sheetSeen: false });
+  });
+  it("a close with App in front keeps App, and the sheet may open again", () => {
+    const seen = followSheet(setPhoneView(initialPhone(), "app"), true);
+    expect(followSheet(seen, false).view).toBe("app");
+    expect(followSheet(initialPhone(), true).sheetSeen).toBe(true);
   });
 });

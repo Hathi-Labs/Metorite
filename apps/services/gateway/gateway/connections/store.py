@@ -13,6 +13,13 @@ the column.
   :class:`SourceCredential`. A static-header connection (an MCP server, WS-54
   IN-4) seals ``{"headers": {...}}``: :func:`save_headers` and
   :func:`load_headers_by_prefix`. Each reader opens only its own shape.
+* **The sealed server URL (INT-SEC-1 release 1, task 4722).** An MCP row can
+  hold the full URL of its server in the blob, under :data:`SEALED_URL_KEY`,
+  in either shape. The header shape takes it through
+  ``save_headers(sealed_url=...)``, and the token shape through
+  ``SourceCredential.server_url``. A blob with no such key is the shape of
+  before. :func:`load_sealed_url` and :func:`load_sealed_urls_by_prefix` read
+  the key only, and never return a header or a token.
 * **The key.** The blob uses the Fernet key of ``acb_llm.key_store``
   (``ACB_MASTER_KEY``). This module makes no second key.
 * **The session.** Each function takes the ``db`` that ``tenant_session`` gave
@@ -55,7 +62,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -349,6 +356,19 @@ _BLOBS_PREFIX_SQL = (
     "AND COALESCE(provider_meta->>'auth', '') <> 'oauth'"
 )
 
+#: INT-SEC-1: the blob of each row of one provider family, in either shape,
+#: for the sealed server URL only (:func:`load_sealed_urls_by_prefix`).
+_ALL_BLOBS_PREFIX_SQL = (
+    "SELECT provider, credentials_encrypted FROM integration_connections "
+    "WHERE organization_id = CAST(:org AS uuid) AND owning_app = :owning_app "
+    "AND scope_kind = :scope_kind AND COALESCE(member_email, '') = :member "
+    "AND left(provider, length(CAST(:prefix AS text))) = CAST(:prefix AS text)"
+)
+
+#: INT-SEC-1: the blob of one row, under any status, for its sealed server URL
+#: only (:func:`load_sealed_url`).
+_SEALED_URL_SQL = f"SELECT credentials_encrypted FROM integration_connections WHERE {_KEY_WHERE}"
+
 # ── The OAuth shape on a static-header row (WS-54 IN-8a, MCP OAuth) ─────────
 #
 # An MCP server that needs a consent keeps its registry row. The consent
@@ -390,6 +410,14 @@ _UPDATE_OAUTH_PUBLIC_SQL = (
     f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
+#: INT-SEC-1: :data:`_UPDATE_OAUTH_PUBLIC_SQL` that also writes the blob, for a
+#: register that seals the server URL beside the tokens. The tokens in the new
+#: blob are the tokens that the row lock read, so a token, the consent and
+#: ``auth`` stay.
+_UPDATE_OAUTH_PUBLIC_SEAL_SQL = _UPDATE_OAUTH_PUBLIC_SQL.replace(
+    "UPDATE integration_connections SET ",
+    "UPDATE integration_connections SET credentials_encrypted = :blob, ", 1)
+
 _UPSERT_HEADERS_SQL = (
     "INSERT INTO integration_connections (organization_id, provider, "
     "owning_app, scope_kind, member_email, status, provider_meta, "
@@ -416,6 +444,19 @@ _DELETE_SQL = (
     f"DELETE FROM integration_connections WHERE {_KEY_WHERE} RETURNING {_PUBLIC_COLUMNS}"
 )
 
+#: WS-STU I1d. True for each row EXCEPT an ``mcp:`` row that no sign-in and no
+#: passing Test proved: no ``auth = 'oauth'``, ``keyless = true`` (``mcp.save``
+#: writes it for an empty header map), and no ``last_test.ok = true``. Each term
+#: is NOT NULL, so a row with no such key keeps the rule of before. The two
+#: reads of the met set (:data:`_MET_SQL`, :data:`_ORG_ACCOUNT_SQL`) append it,
+#: and nothing else reads it. Neither read has a column alias.
+_MCP_PROVEN_SQL = (
+    "NOT (provider LIKE 'mcp:%' "
+    f"AND COALESCE(provider_meta->>'auth', '') <> '{AUTH_OAUTH}' "
+    "AND (provider_meta->'keyless') IS NOT DISTINCT FROM CAST('true' AS jsonb) "
+    "AND (provider_meta->'last_test'->'ok') IS DISTINCT FROM CAST('true' AS jsonb))"
+)
+
 #: The providers that one member may use now (WS-STU I1a, split by I9a): each
 #: ``connected`` org row, and each ``connected`` member row of that member.
 #: The row of another member never counts. It reads the provider, the kind and
@@ -426,7 +467,8 @@ _MET_SQL = (
     "FROM integration_connections "
     f"WHERE organization_id = CAST(:org AS uuid) AND status = '{STATUS_CONNECTED}' "
     f"AND (scope_kind = '{SCOPE_ORG}' OR (scope_kind = '{SCOPE_MEMBER}' "
-    "AND member_email = :member))"
+    "AND member_email = :member)) "
+    f"AND {_MCP_PROVEN_SQL}"
 )
 
 #: WS-STU I10a-2b. The ``connected_by`` of each ORG row of a set of providers
@@ -458,7 +500,7 @@ _ORG_ACCOUNT_SQL = (
     "SELECT CAST(id AS text), CAST(consent_id AS text), scopes FROM integration_connections "
     "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid) "
     f"AND provider = :provider AND scope_kind = '{SCOPE_ORG}' "
-    f"AND status = '{STATUS_CONNECTED}' FOR KEY SHARE"
+    f"AND status = '{STATUS_CONNECTED}' AND {_MCP_PROVEN_SQL} FOR KEY SHARE"
 )
 
 #: The table that holds the connection of an owning app OUTSIDE this
@@ -649,6 +691,8 @@ def _seal(credential: SourceCredential) -> str:
         sealed["client_secret"] = credential.client_secret
     if credential.issued_at is not None:  # IN-8b: only an MCP OAuth blob
         sealed["issued_at"] = credential.issued_at.isoformat()
+    if credential.server_url:  # INT-SEC-1: only an MCP OAuth blob of a listed org
+        sealed[SEALED_URL_KEY] = credential.server_url
     return _keys().encrypt(json.dumps(sealed, separators=(",", ":")))
 
 
@@ -677,6 +721,7 @@ def _unseal(blob: str) -> SourceCredential:
             client_secret=str(data.get("client_secret") or ""),
             issued_at=(datetime.fromisoformat(data["issued_at"])
                        if data.get("issued_at") else None),
+            server_url=_url_of(data),
         )
     # ValueError covers binascii.Error, UnicodeDecodeError and a bad JSON.
     except (InvalidToken, ValueError, KeyError, TypeError) as exc:
@@ -687,14 +732,52 @@ def _clean_headers(headers: dict[str, Any] | None) -> dict[str, str]:
     return {str(k): str(v) for k, v in (headers or {}).items()}
 
 
-def _seal_headers(headers: dict[str, Any] | None) -> str:
+#: INT-SEC-1 release 1 (task 4722): the key of the full server URL of an MCP
+#: row inside its sealed blob, in either shape.
+SEALED_URL_KEY = "url"
+
+
+def _url_of(data: Any) -> str:
+    """The sealed server URL of an opened blob, or empty. A value that is not
+    text counts as no URL, so a reader falls back to ``provider_meta.url``."""
+    value = data.get(SEALED_URL_KEY) if isinstance(data, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def _seal_headers(headers: dict[str, Any] | None, url: str = "") -> str:
     """The second sealed shape: a static header map, ``{"headers": {...}}``.
 
-    An empty map is sealed too, so every row of the family holds a blob and
-    the plain columns never say how many headers a server has.
+    An empty map is sealed too, so every row of the family holds a blob.
+    The plain columns do not say how many headers a server has, with one
+    exception: ``mcp.save`` writes ``provider_meta.keyless`` for an empty map
+    (WS-STU I1d). No API answer copies that key.
+
+    INT-SEC-1: a non-empty *url* goes in beside the map, under
+    :data:`SEALED_URL_KEY`. An empty one adds no key, so the blob is the shape
+    of before.
     """
-    plain = json.dumps({"headers": _clean_headers(headers)}, separators=(",", ":"))
+    body: dict[str, Any] = {"headers": _clean_headers(headers)}
+    if url:
+        body[SEALED_URL_KEY] = str(url)
+    plain = json.dumps(body, separators=(",", ":"))
     return _keys().encrypt(plain)
+
+
+def _sealed_url(blob: str | None) -> str:
+    """The sealed server URL of *blob*, in either shape, or empty.
+
+    No blob, a blob with no URL, and a blob that does not open all give an
+    empty string, so the reader falls back to ``provider_meta.url``. The key
+    store is fetched outside the ``try``, for the reason that :func:`_unseal`
+    gives. Nothing else of the blob leaves this function."""
+    if not blob:
+        return ""
+    keys = _keys()
+    try:
+        return _url_of(json.loads(keys.decrypt(blob)))
+    except (InvalidToken, ValueError, TypeError) as exc:
+        _log.warning("connection blob does not open for its url (%s)", type(exc).__name__)
+        return ""
 
 
 def _unseal_headers(blob: str) -> dict[str, str]:
@@ -803,7 +886,9 @@ async def met_providers(
     the id. The rows are never merged: a need with scopes is met only when one
     row holds all of them, so no union appears that no single account has. The
     member row of another member never counts, and ``needs_reconnect``,
-    ``needs_reset`` and ``disconnected`` never count. The two maps stay apart,
+    ``needs_reset`` and ``disconnected`` never count. WS-STU I1d: an ``mcp:``
+    row with no header that no sign-in and no passing Test proved never counts
+    (:data:`_MCP_PROVEN_SQL`). The two maps stay apart,
     because a need that asks for the member's own account is never met by an
     org row, and an org need is never met by a member row. It reads the
     ``provider``, ``scope_kind``, ``scopes``, ``id`` and ``consent_id``
@@ -861,9 +946,11 @@ async def own_broken_providers(db: Any, org: str, member: str,
 
     An org row never counts, and a member row of another member never counts.
     An empty *member* or an empty *providers* sends no statement. It reads no
-    blob. ``orchestrator/_tool_injection._connection_gated`` is the one
-    caller, in the tenant session of the turn, and only for a skill that the
-    gate refused."""
+    blob. It has two callers. ``orchestrator/_tool_injection._connection_gated``
+    calls it in the tenant session of the turn, and only for a skill that the
+    gate refused (I10c-1). ``routes/studio/connections.package_connections``
+    calls it in the session of the read, and only for the unmet ``member``
+    needs of a draft (I10a-3)."""
     who = (member or "").strip().lower()
     wanted = sorted({str(p) for p in providers if p})
     if not who or not wanted:
@@ -875,7 +962,8 @@ async def own_broken_providers(db: Any, org: str, member: str,
 
 async def org_account(db: Any, org: str, connection_id: str, provider: str) -> OrgAccount | None:
     """The ``connected`` org row *connection_id* of *provider* in *org*, or
-    None (WS-STU I9b-2). The approval of an org account reads it, in the
+    None (WS-STU I9b-2). An unproven ``mcp:`` row is None too
+    (:data:`_MCP_PROVEN_SQL`, WS-STU I1d). The approval of an org account reads it, in the
     transaction of the approval, and holds the row with ``FOR KEY SHARE``. A
     malformed id is None. It reads no blob."""
     try:
@@ -1284,6 +1372,42 @@ async def load_headers_by_prefix(
     return out
 
 
+async def load_sealed_urls_by_prefix(
+    db: Any,
+    org: str,
+    prefix: str,
+    owning_app: str,
+    *,
+    scope_kind: str = SCOPE_ORG,
+    member_email: str | None = None,
+) -> dict[str, str]:
+    """The sealed server URL of each row of the family, by provider (INT-SEC-1).
+
+    Both shapes, any status. A row with no blob, a blob with no URL and a blob
+    that does not open are left out, so the caller falls back to
+    ``provider_meta.url``. It returns the URL only, never a header or a token.
+    """
+    if not prefix:
+        raise ValueError("a provider prefix is not empty")
+    params = _key(org, prefix, owning_app, scope_kind, member_email)
+    params["prefix"] = params.pop("provider")
+    rows = (await db.execute(text(_ALL_BLOBS_PREFIX_SQL), params)).fetchall()
+    found = {row.provider: _sealed_url(row.credentials_encrypted) for row in rows}
+    return {provider: url for provider, url in found.items() if url}
+
+
+async def load_sealed_url(
+    db: Any, org: str, provider: str, owning_app: str,
+) -> str:
+    """The sealed server URL of one org row, any status, or empty (INT-SEC-1).
+
+    A writer calls it after :func:`lock_row`, in the same transaction, so the
+    blob that it reads is the blob that the lock holds."""
+    params = _key(org, provider, owning_app, SCOPE_ORG, None)
+    row = (await db.execute(text(_SEALED_URL_SQL), params)).first()
+    return _sealed_url(row.credentials_encrypted) if row is not None else ""
+
+
 async def save_headers(
     db: Any,
     org: str,
@@ -1298,10 +1422,14 @@ async def save_headers(
     scope_kind: str = SCOPE_ORG,
     member_email: str | None = None,
     break_hook: bool = True,
+    sealed_url: str = "",
 ) -> Connection | None:
     """Insert a static-header connection, or replace the one that exists.
 
     The headers go into the blob only. *provider_meta* must hold no secret.
+    INT-SEC-1: a non-empty *sealed_url* goes into the blob beside the headers.
+    An empty one writes the blob of before, so a replace drops a URL that an
+    earlier save sealed.
     *enabled* is the status: ``connected`` or ``disconnected``. A disabled row
     keeps its blob, because the admin may test it or enable it again.
 
@@ -1318,7 +1446,7 @@ async def save_headers(
     params.update(
         status=STATUS_CONNECTED if enabled else STATUS_DISCONNECTED,
         provider_meta=json.dumps(dict(provider_meta)),
-        blob=_seal_headers(headers),
+        blob=_seal_headers(headers, sealed_url),
         connected_by=(connected_by or "").strip().lower() or None,
     )
     sql = _UPSERT_HEADERS_SQL.format(
@@ -1362,13 +1490,18 @@ async def attach_oauth_credential(
     ``auth = 'oauth'`` merge in. ⚠️ That map goes to a PLAIN column, so it
     must hold public facts only. ``credential.client_secret`` goes in the
     blob only, and no SQL parameter reads it.
+
+    INT-SEC-1: *check* reads the row with the URL that a run sends to. A
+    server URL sealed in the blob stands in for ``provider_meta.url`` in the
+    row that *check* gets. ``before`` keeps the row as it is.
+    ``credential.server_url`` goes in the blob only.
     """
     params = _key(org, provider, owning_app, SCOPE_ORG, None)
     row = (await db.execute(text(_LOCK_ROW_SQL), params)).first()
     if row is None:
         return None
     before = _connection(row)
-    if check is not None and not check(before):
+    if check is not None and not check(_with_sealed_url(before, row.credentials_encrypted)):
         return None
     previous: SourceCredential | None = None
     if before.provider_meta.get("auth") == AUTH_OAUTH and row.credentials_encrypted:
@@ -1389,6 +1522,16 @@ async def attach_oauth_credential(
     after = _connection(after_row)
     await _clear_asks(db, after)
     return OAuthAttach(before=before, after=after, previous=previous)
+
+
+def _with_sealed_url(conn: Connection, blob: str | None) -> Connection:
+    """*conn* with the server URL that its blob seals as ``provider_meta.url``
+    (INT-SEC-1), or *conn* as it is when the blob seals none. Only a check in
+    this module reads the copy. No writer stores it."""
+    url = _sealed_url(blob)
+    if not url:
+        return conn
+    return replace(conn, provider_meta={**conn.provider_meta, "url": url})
 
 
 async def lock_row(
@@ -1416,18 +1559,29 @@ async def lock_row(
 
 async def update_oauth_public(
     db: Any, conn: Connection, extra: dict[str, Any], *, enabled: bool,
+    credential: SourceCredential | None = None,
 ) -> Connection:
     """Merge public keys into an OAuth row that :func:`lock_row` read.
 
     The blob, ``auth`` and ``connected_by`` stay: the connection still acts
     as the admin who gave the consent (D98). *extra* must hold no secret and
     no ``auth`` key.
+
+    INT-SEC-1: with *credential*, the same statement seals it as the new blob.
+    The caller passes the credential that :func:`lock_row` read, with its
+    ``server_url`` set, so the tokens and the consent stay. ``None`` keeps the
+    blob, as before.
     """
     kept = {str(k): v for k, v in extra.items() if k != "auth"}
-    row = (await db.execute(text(_UPDATE_OAUTH_PUBLIC_SQL), {
+    params: dict[str, Any] = {
         "id": conn.id, "org": conn.organization_id,
         "extra": json.dumps(kept), "enabled": bool(enabled),
-    })).first()
+    }
+    sql = _UPDATE_OAUTH_PUBLIC_SQL
+    if credential is not None:
+        sql = _UPDATE_OAUTH_PUBLIC_SEAL_SQL
+        params["blob"] = _seal(credential)
+    row = (await db.execute(text(sql), params)).first()
     updated = _connection(row)
     await _clear_asks(db, updated)
     await _on_break(db, updated)
