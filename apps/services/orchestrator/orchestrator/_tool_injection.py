@@ -5261,8 +5261,10 @@ def _clean_descriptions(tools: Iterable[Any]) -> list[Any]:
 
 def _clean_doc(fn: Any) -> None:
     """Give the injected callable *fn* the clean ``__doc__`` (task 5510).
-    *fn* is the gate wrapper of this injection, so no other agent shares it.
-    A callable whose ``__doc__`` cannot be set keeps it."""
+    With the gate on, *fn* is the fresh gate wrapper of this injection. In
+    ``approve_all`` mode it is the shared function, and every agent then gets
+    the clean text: the change is whitespace only, and the same each time. A
+    callable whose ``__doc__`` cannot be set keeps it."""
     import inspect
 
     doc = getattr(fn, "__doc__", None)
