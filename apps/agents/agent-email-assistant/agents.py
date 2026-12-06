@@ -1384,9 +1384,9 @@ async def update_account(
 
     The mail history (it may be off): ``extend_months`` (1 to 24) or
     ``extend_since`` (a past date, YYYY-MM-DD), not both, moves the start of
-    the mail that Metorite keeps earlier, and reads the older mail in. Read
-    the counts first with get_account_overview and import_estimate=true.
-    ``stop_history=true`` ends a run. Each goes alone, on one card, for a
+    the mail that Metorite keeps earlier, and reads the older mail in. The
+    estimate (get_account_overview with import_estimate=true) is optional, and
+    its tool may not be in this turn. ``stop_history=true`` ends a run. Each goes alone, on one card, for a
     mailbox that you manage."""
     if extend_months is not None or extend_since is not None or stop_history:
         if name is not None or color_slot is not None or in_all_inboxes is not None \

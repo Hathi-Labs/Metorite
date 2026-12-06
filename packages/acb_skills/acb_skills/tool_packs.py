@@ -2140,7 +2140,8 @@ PACKS: dict[str, Pack] = {
             "mailbox account",
             # HIST-3b (task 5383): the extend and Stop of the mail history are modes of update_account.
             "import older mail", "import older emails", "stop the import",
-            "mail history", "email history",
+            "mail history import", "extend my mail history", "extend the mail history",
+            "import more mail history",
         ),
     ),
     # Last in the order on purpose (OA-8a narrowing 5): with all three packs
