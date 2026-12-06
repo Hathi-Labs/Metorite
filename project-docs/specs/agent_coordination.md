@@ -4425,7 +4425,7 @@ No R8 test may skip. A skip means that the database is not exported.
 
 The owner answered all eight on 2026-12-04, on task 4821 (answer `8e5baab5`). The question listed each recommendation. The owner chose "Approve the spec with every recommended answer". So each point below holds its recommendation as the answer.
 
-**The orchestrator reading of `8e5baab5` and the Q24g text (2026-12-06, task 5444).** Two texts that the owner approved can disagree for a stand-in:
+**The orchestrator reading (2026-12-06, task 5444).** It reads `8e5baab5` together with the Q24g text. Two approved texts can disagree for a stand-in:
 
 - The spec text of Q24c recommends that no kind stays with the giver in this version.
 - The question text of Q24g said: "A flag flip, a production act, money or identity stays yours alone."
