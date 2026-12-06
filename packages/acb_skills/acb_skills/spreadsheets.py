@@ -295,10 +295,11 @@ def _stored(plan: Any, texts: dict[str, str], budget: _Budget) -> Any:
     return xe.Table(fields=[xe.Field(k, k) for k in keys], rows=clean)
 
 
-def _build_local(
+def _prepare_local(
     spec: dict[str, Any], texts: dict[str, str],
-) -> tuple[bytes, int, list[dict[str, Any]], list[dict[str, Any]]]:
-    """The file of the ``rows`` and ``stored`` sources, built here."""
+) -> tuple[list[Any], list[Any], list[dict[str, Any]]]:
+    """The plans, the tables and the cuts of the ``rows`` and ``stored``
+    sources. No slot: a stored entry is at most ``MAX_STORED_CHARS``."""
     from gateway import xlsx_export as xe
 
     plans = xe.parse_spec(spec)
@@ -307,13 +308,32 @@ def _build_local(
     # stored sheet leaves room for them, and the file is built with the note.
     inline = {i: _inline(p) for i, p in enumerate(plans)
               if p.source.get("type") != "stored"}
+    typed = sum(len(t.rows) for t in inline.values())
+    if typed > xe.MAX_EXPORT_ROWS:
+        # The rows the model types keep the file cap of main, over all sheets.
+        raise xe.SpreadsheetError(
+            f'the "rows" sources hold {typed} rows in all, and a file holds at most '
+            f'{xe.MAX_EXPORT_ROWS} typed rows. Use a "stored" source with the ref '
+            "of a tool result")
     for table in inline.values():
         budget.rows -= len(table.rows)
         budget.cells -= len(table.rows) * max(1, len(table.fields))
     tables = [inline[i] if i in inline else _stored(p, texts, budget)
               for i, p in enumerate(plans)]
-    built = xe.build(plans, tables, max_rows=xe.MAX_STORED_ROWS)
-    return built.data, built.rows, built.sheets, budget.cuts
+    return plans, tables, budget.cuts
+
+
+async def _build_local(
+    spec: dict[str, Any], texts: dict[str, str],
+) -> tuple[bytes, int, list[dict[str, Any]], list[dict[str, Any]]]:
+    """The file of the ``rows`` and ``stored`` sources, built here. A large
+    build holds a slot until its thread ends (``xlsx_export.run_in_slot``)."""
+    from gateway import xlsx_export as xe
+
+    plans, tables, cuts = await asyncio.to_thread(_prepare_local, spec, texts)
+    built = await xe.run_in_slot(xe.is_large(tables), xe.build, plans, tables,
+                                 max_rows=xe.MAX_STORED_ROWS)
+    return built.data, built.rows, built.sheets, cuts
 
 
 async def _stored_texts(spec: dict[str, Any]) -> dict[str, str]:
@@ -351,7 +371,10 @@ def _row_cap(kinds: list[str]) -> int:
 
         return MAX_STORED_ROWS
     if kinds[0] == "rows":
-        return MAX_INLINE_ROWS
+        # The file total of typed rows (each sheet holds MAX_INLINE_ROWS).
+        from gateway.xlsx_export import MAX_EXPORT_ROWS
+
+        return MAX_EXPORT_ROWS
     if kinds[0] == "crm":
         from gateway.routes.crm.export import MAX_EXPORT_ROWS as crm_cap
 
@@ -417,14 +440,8 @@ async def make_file(spec: dict[str, Any]) -> dict[str, Any]:
         checked = _normalised(spec)
         cuts: list[dict[str, Any]] = []
         if kind in LOCAL_KINDS:
-            from gateway import xlsx_export as xe
-
-            # CAPS-4: the read and the build hold one of the process's slots
-            # of a large export. A third export is refused at once.
-            with xe.export_slot():
-                texts = await _stored_texts(checked)
-                data, rows, sheets, cuts = await asyncio.to_thread(
-                    _build_local, checked, texts)
+            texts = await _stored_texts(checked)
+            data, rows, sheets, cuts = await _build_local(checked, texts)
         else:
             from acb_skills.memory_tools import run_member_address
 

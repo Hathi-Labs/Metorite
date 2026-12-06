@@ -2824,11 +2824,19 @@ routes stay off the door. The owner decided it on task 4128 (activity
   file, and it gives the number of characters. A `stored` source over the row
   or cell bound is cut, and the answer says "the first N of M stored rows". A
   build holds every row in memory, and these values fit a budget of 512 MB.
-  One process runs at most 2 large exports at once. A third one gets "Another
-  large export is running. Try again in a minute." Fences:
+  A build of more than 20,000 rows or 200,000 cells is large. The gateway
+  runs at most 2 large builds at once, and the thread of a build holds its
+  slot until the build ends, also when the chat stops waiting. A third large
+  build gets "Another large export is running. Try again in a minute." A
+  smaller file never waits. The gateway runs one uvicorn process, so the
+  bound of 2 holds for the whole gateway. With more workers, it holds for
+  each worker. The CRM page read takes no slot, because its size is known
+  only after it. The CRM row cap and the cell check before each page bound
+  that read. The `rows` sources of one file hold at most 10,000 rows in all,
+  and more is refused. Fences:
   `test_xlsx_export.py` and `test_make_spreadsheet_stored.py`.
-- **Follow-ups (CAPS-4).** The CRM and task sources keep 10,000 rows until a
-  measured streaming read raises them. CAPS-2 (task 5429) raises the spill
+- **Follow-ups (CAPS-4).** The CRM sources keep 10,000 rows and the task
+  sources keep 5,000 rows until a measured streaming read raises them. CAPS-2 (task 5429) raises the spill
   store, and so the real size of a `stored` source. The cells and headers of
   a `stored` source come from outside keys and reach the model with no frame,
   as the output of `compute_run` does.

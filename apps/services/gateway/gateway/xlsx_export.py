@@ -24,12 +24,14 @@ sends cells for a record: it sends a query and this shape.
 
 from __future__ import annotations
 
-import contextlib
+import asyncio
+import contextvars
+import functools
 import io
 import json
 import re
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -59,10 +61,18 @@ MAX_STORED_ROWS = 200_000
 #: The most cells (rows x fields of the source) of one file. It keeps a wide
 #: table inside the same 512 MB budget as a long one.
 MAX_EXPORT_CELLS = 2_000_000
-#: The most large exports that run at once in one process (CAPS-4). A third
+#: The most large builds that run at once in one process (CAPS-4). A third
 #: one is refused at once and never waits, so the process holds at most two
-#: builds of the memory budget. Fence: ``tests/unit/test_xlsx_export.py``.
+#: builds of the memory budget. The gateway runs ONE uvicorn process (no
+#: ``--workers``, ``deploy/hostinger/acb-gateway.service``), so this is the
+#: bound of the whole gateway. With N workers it is 2 for each worker.
+#: Fence: ``tests/unit/test_xlsx_export.py``.
 MAX_BUSY_EXPORTS = 2
+#: A build is large, and takes a slot, above either value. A smaller file
+#: never waits for a slot, so it never gets :data:`BUSY_TEXT`. At the
+#: measured ~155 bytes a cell, 200,000 cells is about 30 MB.
+LARGE_EXPORT_ROWS = 20_000
+LARGE_EXPORT_CELLS = 200_000
 BUSY_TEXT = "Another large export is running. Try again in a minute."
 MAX_SHEETS = 10
 MAX_COLUMNS = 100
@@ -168,18 +178,43 @@ def too_many(rows: int, *, at_least: bool = False, cap: int | None = None) -> Sp
 _BUSY = threading.BoundedSemaphore(MAX_BUSY_EXPORTS)
 
 
-@contextlib.contextmanager
-def export_slot() -> Iterator[None]:
-    """One of the :data:`MAX_BUSY_EXPORTS` slots of a large export, or
-    :class:`SpreadsheetError` with :data:`BUSY_TEXT` at once. The acquire never
-    blocks, so neither the event loop nor a worker thread waits. The slot is
-    freed when the block ends, also after an error."""
+def is_large(tables: Sequence[Table]) -> bool:
+    """True when a build of *tables* passes :data:`LARGE_EXPORT_ROWS` rows or
+    :data:`LARGE_EXPORT_CELLS` cells, so it takes a slot."""
+    rows = sum(len(t.rows) for t in tables)
+    cells = sum(len(t.rows) * max(1, len(t.fields)) for t in tables)
+    return rows > LARGE_EXPORT_ROWS or cells > LARGE_EXPORT_CELLS
+
+
+async def run_in_slot(large: bool, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """``fn(*args, **kwargs)`` in a worker thread. A *large* build holds one of
+    the :data:`MAX_BUSY_EXPORTS` slots until the THREAD ends.
+
+    The acquire never blocks: with no free slot it raises
+    :class:`SpreadsheetError` with :data:`BUSY_TEXT` at once. The THREAD frees
+    the slot when *fn* ends, and the await is shielded. So a cancel of the
+    caller (a turn deadline, a member who stops the turn) leaves the slot held
+    while the thread still builds. A failure before the submit frees the slot
+    at once, and the job never runs, so it never frees it twice. This is the
+    one way to take a slot, so no caller can free it early."""
+    if not large:
+        return await asyncio.to_thread(fn, *args, **kwargs)
     if not _BUSY.acquire(blocking=False):
         raise SpreadsheetError(BUSY_TEXT)
+    ctx = contextvars.copy_context()
+
+    def job() -> Any:
+        try:
+            return ctx.run(functools.partial(fn, *args, **kwargs))
+        finally:
+            _BUSY.release()
+
     try:
-        yield
-    finally:
-        _BUSY.release()
+        fut = asyncio.get_running_loop().run_in_executor(None, job)
+    except BaseException:
+        _BUSY.release()  # nothing was submitted, so the job will not free it
+        raise
+    return await asyncio.shield(fut)
 
 
 def too_wide(rows: int, columns: int) -> SpreadsheetError:
@@ -793,6 +828,8 @@ def list_workbook(
 
 __all__ = [
     "BUSY_TEXT",
+    "LARGE_EXPORT_CELLS",
+    "LARGE_EXPORT_ROWS",
     "MAX_BUSY_EXPORTS",
     "MAX_EXPORT_CELLS",
     "MAX_EXPORT_ROWS",
@@ -809,11 +846,12 @@ __all__ = [
     "build",
     "cell_value",
     "check_size",
-    "export_slot",
     "infer_type",
+    "is_large",
     "list_workbook",
     "parse_query_spec",
     "parse_spec",
+    "run_in_slot",
     "shape",
     "sheet_names",
     "source_args",

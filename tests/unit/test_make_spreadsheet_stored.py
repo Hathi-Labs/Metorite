@@ -261,13 +261,34 @@ async def test_inline_rows_after_a_cut_stored_sheet_still_build(run, monkeypatch
     assert out["cut"] == [{"sheet": "Invoices", "rows": 45, "of": 80}]
 
 
-async def test_a_third_export_is_busy_and_writes_nothing(run) -> None:
-    ref = run.keep(_invoices(3))
-    with xe.export_slot(), xe.export_slot():
-        out = await _make(ref)
-    assert out == {"ok": False, "error": f"{xe.BUSY_TEXT} Nothing was exported."}
+async def test_a_large_export_is_busy_and_a_small_one_still_works(run, monkeypatch) -> None:
+    """With both slots held, a 50-row file still builds, and a large one gets
+    the busy text. Mutation: take a slot for every file, and the small one
+    turns red."""
+    held = [xe._BUSY.acquire(blocking=False) for _ in range(xe.MAX_BUSY_EXPORTS)]
+    try:
+        out = await _make(run.keep(_invoices(50)))
+        assert out["ok"] is True and out["rows"] == 50, out
+        monkeypatch.setattr(xe, "LARGE_EXPORT_ROWS", 40)
+        out = await _make(run.keep(_invoices(50)))
+        assert out == {"ok": False, "error": f"{xe.BUSY_TEXT} Nothing was exported."}
+    finally:
+        for _ in held:
+            xe._BUSY.release()
+    assert len(run.files()) == 1
+
+
+async def test_typed_rows_keep_the_file_cap_of_main(run) -> None:
+    """Ten inline sheets of 5,000 rows would pass main's 10,000. Mutation: drop
+    the total check, and the file is built."""
+    spec = {"format": "spreadsheet", "sheets": [
+        {"source": {"type": "rows", "rows": [{"a": i} for i in range(5_000)]}},
+        {"source": {"type": "rows", "rows": [{"a": i} for i in range(5_000)]}},
+        {"source": {"type": "rows", "rows": [{"a": 1}]}}]}
+    out = await documents.make_document(spec)
+    assert out["ok"] is False and "hold 10001 rows in all" in out["error"], out
+    assert "at most 10000 typed rows" in out["error"]
     assert run.files() == []
-    assert (await _make(ref))["ok"] is True
 
 
 async def test_the_row_cap_is_the_cap_of_the_source(run) -> None:
@@ -277,6 +298,6 @@ async def test_the_row_cap_is_the_cap_of_the_source(run) -> None:
 
     out = await _make(run.keep(_invoices(2)))
     assert out["row_cap"] == xe.MAX_STORED_ROWS
-    assert spreadsheets._row_cap(["rows"]) == spreadsheets.MAX_INLINE_ROWS
+    assert spreadsheets._row_cap(["rows"]) == xe.MAX_EXPORT_ROWS
     assert spreadsheets._row_cap(["crm"]) == crm_export.MAX_EXPORT_ROWS
     assert spreadsheets._row_cap(["tasks"]) == pm_export.MAX_EXPORT_ROWS

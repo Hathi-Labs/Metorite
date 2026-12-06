@@ -20,7 +20,6 @@ file. Like ``export.py``, it writes nothing.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 from urllib.parse import urlencode
 
@@ -297,16 +296,19 @@ async def export_workbook(
     """The records that the sources of *spec* pick, as one Excel file."""
     try:
         plans = xe.parse_query_spec(spec, "crm")
-        # CAPS-4: the page read and the build hold one of the process's
-        # slots of a large export. A third export is refused at once.
-        with xe.export_slot():
-            tables: list[xe.Table] = []
-            for plan in plans:
-                tables.append(await _table(plan, user))
-                read = sum(len(t.rows) for t in tables)
-                if read > xe.MAX_EXPORT_ROWS:
-                    raise xe.too_many(read, at_least=True)
-            built = await asyncio.to_thread(xe.build, plans, tables)
+        tables: list[xe.Table] = []
+        for plan in plans:
+            tables.append(await _table(plan, user))
+            read = sum(len(t.rows) for t in tables)
+            if read > xe.MAX_EXPORT_ROWS:
+                raise xe.too_many(read, at_least=True)
+        # CAPS-4: a large build holds one of the process's slots until its
+        # thread ends, and a small one takes none. The page read takes no
+        # slot, by choice: the size is known only after it, and the read is
+        # bounded by MAX_EXPORT_ROWS and by the cell check before each page
+        # (``check_size``). The read has no timeout of its own here. The
+        # skill's 240 s client timeout ends the wait of the chat, not the read.
+        built = await xe.run_in_slot(xe.is_large(tables), xe.build, plans, tables)
     except xe.SpreadsheetError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return xe.workbook_response(built)
