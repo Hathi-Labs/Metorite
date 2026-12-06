@@ -57,15 +57,27 @@ books connectors. This file only names what the mechanism carries.
   age buckets from ``due_date``. The vendor credits have a summary of
   ``balance`` with no age buckets. The recurring bills read 130 rows a page,
   because each row holds its lines.
+* **The ledger and settings reads (API-10c-4, task 5392).** A list op and a
+  get op for each of the bank accounts, the bank transactions, the chart of
+  accounts, the journals, the projects, the time entries, the users, the
+  taxes and the currencies. Each module maps to a scope of the 15: banking,
+  accountants, projects or settings. Each list has a projection and a page
+  of 200, and no total and no summary (§2.10c names the reason of each). A
+  ``filter_by`` value with a dot comes from a closed list of ``choices``.
+  The gateway removes each bank number (:data:`_BANK_NUMBERS`) from each
+  answer of the bank and account ops, so the chat never gets one.
+* **The contact reports (API-10c-4).** ``get_contact_income_and_expense``
+  and ``get_contact_profit_and_loss`` read a report of one contact. Each one
+  is a get op with no projection and an answer cap of 64 KiB.
 * **No delivery challans.** ``delivery-challans.yml`` names the scope
   ``ZohoBooks.deliverychallans.READ``. Zoho's OAuth page does not list it,
-  and Zoho refuses a whole consent for one unknown scope. Task 5392 holds
-  that decision.
+  and Zoho refuses a whole consent for one unknown scope. So no op reads a
+  delivery challan, and the consent does not ask for the scope (task 5392,
+  §2.10c). The owner decides after a consent test on a test org.
 
-**No report op yet.** §2.10 asks whether Zoho Books has a report op, such as
-profit and loss. The spec and the code name no path of such an op. So API-1
-adds none, and a later slice that reads Zoho's own API page adds it as one
-more class A read.
+**No report of the organization yet.** The two contact reports read one
+contact. Zoho's OpenAPI files name no profit and loss of the organization,
+so this template has no such op.
 """
 
 from __future__ import annotations
@@ -312,6 +324,144 @@ _VENDOR_GROUPS: tuple[GroupBy, ...] = (
 #: The top-level keys that each projected list keeps beside its rows.
 _KEEP = ("page_context",)
 
+# ── The ledger and settings reads (API-10c-4, task 5392) ─────────────────────
+
+#: The bank numbers that the gateway removes from each answer of a ledger op
+#: (``secret_fields``, §2.3 step 8). ``bank-accounts.yml`` names
+#: ``account_number`` and ``routing_number`` on the list row and on the read
+#: of one account, and ``chart-of-accounts.yml`` names
+#: ``bank_account_number``. The other names are the forms that Zoho uses in
+#: other regions and in other files. The chat needs no number to answer a
+#: question about a balance or a transaction, so no op of this slice gives
+#: one, also in the full record of a get op.
+_BANK_NUMBERS: tuple[str, ...] = (
+    "account_number", "routing_number", "bank_account_number", "iban", "swift_code",
+    "bic", "ifsc_code", "sort_code",
+)
+
+#: The projections of the ledger and settings lists (API-10c-4). Each one
+#: keeps the id first, the name, the dates, the status and the money fields
+#: of each row. Each name is a field of the list row of Zoho's OpenAPI file,
+#: or a field that ``test_api_zoho_books_projection.py`` names with its
+#: reason. Each row drops its custom fields, notes, tags, documents and
+#: rules. No projection keeps a bank number (:data:`_BANK_NUMBERS`).
+_BANK_ACCOUNT_FIELDS: tuple[str, ...] = (
+    "account_id", "account_name", "account_code", "account_type", "bank_name", "is_active",
+    "is_primary_account", "balance", "bank_balance", "bcy_balance", "currency_code",
+    "uncategorized_transactions",
+)
+_BANK_TRANSACTION_FIELDS: tuple[str, ...] = (
+    "transaction_id", "date", "account_id", "account_name", "account_type",
+    "transaction_type", "debit_or_credit", "amount", "currency_code", "status",
+    "reference_number", "payee", "description", "offset_account_name", "customer_id", "source",
+)
+#: ``current_balance`` comes only when the call sends ``showbalance=true``.
+_ACCOUNT_FIELDS: tuple[str, ...] = (
+    "account_id", "account_name", "account_code", "account_type", "parent_account_id",
+    "parent_account_name", "depth", "is_active", "is_system_account", "current_balance",
+)
+#: The list row of a journal names no ``status``. The status filter takes
+#: it, so the projection keeps it, and it reads null where a row lacks it.
+#: The row names ``currency_id`` and no ``currency_code``.
+_JOURNAL_FIELDS: tuple[str, ...] = (
+    "journal_id", "journal_date", "entry_number", "reference_number", "journal_type",
+    "entity_type", "status", "total", "bcy_total", "currency_id",
+)
+_PROJECT_FIELDS: tuple[str, ...] = (
+    "project_id", "project_name", "customer_id", "customer_name", "status", "billing_type",
+    "rate", "total_hours", "billable_hours",
+)
+#: The cost rate and the cost amount of a time entry are the pay of a
+#: person, so the list leaves them out. The read of one entry keeps them.
+_TIME_ENTRY_FIELDS: tuple[str, ...] = (
+    "time_entry_id", "log_date", "log_time", "begin_time", "end_time", "project_id",
+    "project_name", "task_id", "task_name", "user_id", "user_name", "customer_id",
+    "customer_name", "is_billable", "billed_status", "invoice_id",
+)
+_USER_FIELDS: tuple[str, ...] = (
+    "user_id", "name", "email", "user_role", "user_type", "status", "is_current_user",
+)
+_TAX_FIELDS: tuple[str, ...] = (
+    "tax_id", "tax_name", "tax_percentage", "tax_type", "tax_specific_type",
+    "tax_authority_name", "is_default_tax", "is_value_added",
+)
+_CURRENCY_FIELDS: tuple[str, ...] = (
+    "currency_id", "currency_code", "currency_name", "currency_symbol", "exchange_rate",
+    "effective_date", "is_base_currency",
+)
+
+#: The ``filter_by`` words of the ledger lists. Each Zoho value holds a dot,
+#: so the chat sends the word and the builder puts in the value (§2.16 rule
+#: 7). Each value is copied from the ``filter_by`` text of the OpenAPI file
+#: of the op, and ``test_api_zoho_books_oas.py`` holds each one to it.
+_STATUS_ACTIVE: tuple[tuple[str, str], ...] = (
+    ("status_all", "Status.All"),
+    ("status_active", "Status.Active"),
+    ("status_inactive", "Status.Inactive"),
+)
+_BANK_TRANSACTION_FILTER: tuple[tuple[str, str], ...] = (
+    ("status_all", "Status.All"),
+    ("status_uncategorized", "Status.Uncategorized"),
+    ("status_categorized", "Status.Categorized"),
+    ("status_manually_added", "Status.ManuallyAdded"),
+    ("status_excluded", "Status.Excluded"),
+    ("status_matched", "Status.Matched"),
+)
+_ACCOUNT_FILTER: tuple[tuple[str, str], ...] = (
+    ("all", "AccountType.All"),
+    ("active", "AccountType.Active"),
+    ("inactive", "AccountType.Inactive"),
+    ("asset", "AccountType.Asset"),
+    ("liability", "AccountType.Liability"),
+    ("equity", "AccountType.Equity"),
+    ("income", "AccountType.Income"),
+    ("expense", "AccountType.Expense"),
+)
+_JOURNAL_FILTER: tuple[tuple[str, str], ...] = (
+    ("all", "JournalDate.All"),
+    ("today", "JournalDate.Today"),
+    ("this_week", "JournalDate.ThisWeek"),
+    ("this_month", "JournalDate.ThisMonth"),
+    ("this_quarter", "JournalDate.ThisQuarter"),
+    ("this_year", "JournalDate.ThisYear"),
+)
+_TIME_ENTRY_FILTER: tuple[tuple[str, str], ...] = (
+    ("all", "Date.All"),
+    ("today", "Date.Today"),
+    ("this_week", "Date.ThisWeek"),
+    ("this_month", "Date.ThisMonth"),
+    ("this_quarter", "Date.ThisQuarter"),
+    ("this_year", "Date.ThisYear"),
+    ("previous_day", "Date.PreviousDay"),
+    ("previous_week", "Date.PreviousWeek"),
+    ("previous_month", "Date.PreviousMonth"),
+    ("previous_quarter", "Date.PreviousQuarter"),
+    ("previous_year", "Date.PreviousYear"),
+    ("custom_date", "Date.CustomDate"),
+    ("unbilled", "Status.Unbilled"),
+    ("invoiced", "Status.Invoiced"),
+)
+_USER_FILTER: tuple[tuple[str, str], ...] = (
+    *_STATUS_ACTIVE,
+    ("status_invited", "Status.Invited"),
+    ("status_deleted", "Status.Deleted"),
+)
+_CURRENCY_FILTER: tuple[tuple[str, str], ...] = (
+    ("exclude_base_currency", "Currencies.ExcludeBaseCurrency"),
+)
+#: ``showbalance`` of the chart of accounts is a bool of the OpenAPI file.
+#: The closed grammar has no alternation, so a choice pins the two words.
+_BOOL = r"[a-z]{4,5}"
+_BOOL_WORDS: tuple[tuple[str, str], ...] = (("true", "true"), ("false", "false"))
+
+#: The answer cap of the two contact reports (API-10c-4). Zoho's OpenAPI
+#: file names no body of either answer, only ``code`` and ``message``. A
+#: report of one contact is a few sums for each period, so it is far below
+#: 64 KiB, the answer that a chat with no spill takes (§2.16 rule 2). A
+#: larger answer is refused with ``answer_too_large``, and nothing of it
+#: goes on. ``test_api_zoho_books_projection.py`` holds the cap.
+_REPORT_ANSWER_CAP = 64 * 1024
+
 
 def _word_keys(key: str, *variants: str) -> tuple[tuple[str, str], ...]:
     """*key* and each of its documented variants, each one search word."""
@@ -332,9 +482,9 @@ ZOHO_BOOKS = Template(
     id="zoho_books",
     label="Zoho Books",
     summary=(
-        "Sales, purchases and inventory in Zoho Books: invoices, estimates, orders, receipts,"
-        " credit notes, payments, contacts, expenses, purchase orders, bills, vendor credits"
-        " and stock."
+        "Zoho Books: invoices, orders, payments, contacts, expenses, bills, vendor credits,"
+        " stock, bank accounts and transactions, chart of accounts, journals, projects, time,"
+        " users, taxes and currencies."
     ),
     hosts=tuple((region, f"https://{dc.api_host}") for region, dc in ZOHO_DATA_CENTRES.items()),
     sign_in=SignIn(kind="oauth_code", header="Authorization", scheme="Zoho-oauthtoken",
@@ -1047,6 +1197,356 @@ ZOHO_BOOKS = Template(
             cls="A",
             title="Read one vendor payment, with the bills that it pays.",
             path_shapes=(("payment_id", _NUMBER_ID),),
+        ),
+        # ── The ledger and settings reads (API-10c-4, task 5392) ───────────
+        # bank-accounts.yml, GET /bankaccounts, under ZohoBooks.banking.READ.
+        # No total and no summary: one page holds each account of an org,
+        # each row has its own balance, and the balance of a credit card
+        # account is a debt. A sum of all rows adds that debt to the cash.
+        Operation(
+            name="list_bank_accounts",
+            method="GET",
+            path="/books/v3/bankaccounts",
+            cls="A",
+            title=(
+                "List the bank and credit card accounts with their balances. Filter by"
+                " status_active or status_inactive in filter_by. No account numbers."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("filter_by", _WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            secret_fields=_BANK_NUMBERS,
+            projection=Projection(items="bankaccounts", fields=_BANK_ACCOUNT_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            choices=(("filter_by", _STATUS_ACTIVE),),
+        ),
+        # bank-accounts.yml, GET /bankaccounts/{account_id}. The full record
+        # names the account number and the routing number. The gateway
+        # removes both.
+        Operation(
+            name="get_bank_account",
+            method="GET",
+            path="/books/v3/bankaccounts/{account_id}",
+            cls="A",
+            title="Read one bank or credit card account, with its balances. No account numbers.",
+            path_shapes=(("account_id", _NUMBER_ID),),
+            secret_fields=_BANK_NUMBERS,
+        ),
+        # bank-transactions.yml, GET /banktransactions. ``amount`` has no
+        # sign: ``debit_or_credit`` says the way. A sum adds money in to
+        # money out, so the op has no total and no summary. An amount filter
+        # holds a dot, so the op takes none.
+        Operation(
+            name="list_bank_transactions",
+            method="GET",
+            path="/books/v3/banktransactions",
+            cls="A",
+            title=(
+                "List the bank transactions. Filter by account_id, transaction_type, status, the"
+                " date range, one word of the reference or search_text, or a status in filter_by."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("account_id", _NUMBER_ID),
+                ("transaction_type", _WORD),
+                ("status", _WORD),
+                ("date", _DATE),
+                ("date_start", _DATE),
+                ("date_end", _DATE),
+                ("reference_number", _SEARCH_WORD),
+                ("search_text", _SEARCH_WORD),
+                ("filter_by", _WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            secret_fields=_BANK_NUMBERS,
+            projection=Projection(items="banktransactions", fields=_BANK_TRANSACTION_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            choices=(("filter_by", _BANK_TRANSACTION_FILTER),),
+        ),
+        # bank-transactions.yml, GET /banktransactions/{bank_transaction_id}.
+        Operation(
+            name="get_bank_transaction",
+            method="GET",
+            path="/books/v3/banktransactions/{bank_transaction_id}",
+            cls="A",
+            title="Read one bank transaction, with its accounts, its tax and its lines.",
+            path_shapes=(("bank_transaction_id", _NUMBER_ID),),
+            secret_fields=_BANK_NUMBERS,
+        ),
+        # chart-of-accounts.yml, GET /chartofaccounts, under
+        # ZohoBooks.accountants.READ. No total and no summary: the row has no
+        # currency field, and a sum of an asset and a liability means
+        # nothing. ``current_balance`` comes with ``showbalance=true`` only.
+        Operation(
+            name="list_chart_of_accounts",
+            method="GET",
+            path="/books/v3/chartofaccounts",
+            cls="A",
+            title=(
+                "List the chart of accounts. Send showbalance true for the current balance."
+                " Filter by account type in filter_by, such as income or expense, or one word"
+                " of the account name or code."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("showbalance", _BOOL),
+                ("filter_by", _WORD),
+                ("account_id", _NUMBER_ID),
+                ("account_name", _SEARCH_WORD),
+                ("account_name_contains", _SEARCH_WORD),
+                ("account_name_starts_with", _SEARCH_WORD),
+                ("account_name_ends_with", _SEARCH_WORD),
+                ("account_code", _SEARCH_WORD),
+                ("account_code_contains", _SEARCH_WORD),
+                ("account_code_starts_with", _SEARCH_WORD),
+                ("account_code_ends_with", _SEARCH_WORD),
+                ("search_text", _SEARCH_WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            secret_fields=_BANK_NUMBERS,
+            projection=Projection(items="chartofaccounts", fields=_ACCOUNT_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            choices=(("showbalance", _BOOL_WORDS), ("filter_by", _ACCOUNT_FILTER)),
+        ),
+        # chart-of-accounts.yml, GET /chartofaccounts/{account_id}. The
+        # schema names ``bank_account_number``, and the gateway removes it.
+        Operation(
+            name="get_chart_of_account",
+            method="GET",
+            path="/books/v3/chartofaccounts/{account_id}",
+            cls="A",
+            title="Read one account of the chart of accounts, with its closing balance.",
+            path_shapes=(("account_id", _NUMBER_ID),),
+            secret_fields=_BANK_NUMBERS,
+        ),
+        # journals.yml, GET /journals, under ZohoBooks.accountants.READ. The
+        # row names ``currency_id`` and no ``currency_code``, and the debits
+        # of a journal equal its credits. So it has no total and no summary.
+        # A total filter holds a dot, and a list of ids holds a comma, so the
+        # op takes neither.
+        Operation(
+            name="list_journals",
+            method="GET",
+            path="/books/v3/journals",
+            cls="A",
+            title=(
+                "List the manual journals. Filter by status, the date range, a period in"
+                " filter_by, customer_id, vendor_id, account_id, project_id, or one word of the"
+                " entry number, the reference or the notes."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("status", _WORD),
+                ("journal_type", _WORD),
+                ("filter_by", _WORD),
+                *_word_keys("entry_number", *_NAME_VARIANTS),
+                *_word_keys("reference_number", *_NAME_VARIANTS),
+                *_word_keys("notes", *_NAME_VARIANTS),
+                *_date_keys("date", *_DATE_VARIANTS),
+                ("customer_id", _NUMBER_ID),
+                ("vendor_id", _NUMBER_ID),
+                ("account_id", _NUMBER_ID),
+                ("project_id", _NUMBER_ID),
+                ("search_text", _SEARCH_WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="journals", fields=_JOURNAL_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            choices=(("filter_by", _JOURNAL_FILTER),),
+        ),
+        # journals.yml, GET /journals/{journal_id}.
+        Operation(
+            name="get_journal",
+            method="GET",
+            path="/books/v3/journals/{journal_id}",
+            cls="A",
+            title="Read one manual journal, with its debit and credit lines.",
+            path_shapes=(("journal_id", _NUMBER_ID),),
+        ),
+        # projects.yml, GET /projects, under ZohoBooks.projects.READ. The row
+        # has a rate and hours, and no currency, so no total and no summary.
+        # The file types ``page_context`` as an array. The walk reads
+        # ``has_more_page`` from an object only, and this op has no walk.
+        Operation(
+            name="list_projects",
+            method="GET",
+            path="/books/v3/projects",
+            cls="A",
+            title=(
+                "List the projects with their hours. Filter by customer_id, or by"
+                " status_active or status_inactive in filter_by."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("filter_by", _WORD),
+                ("customer_id", _NUMBER_ID),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="projects", fields=_PROJECT_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            choices=(("filter_by", _STATUS_ACTIVE),),
+        ),
+        # projects.yml, GET /projects/{project_id}.
+        Operation(
+            name="get_project",
+            method="GET",
+            path="/books/v3/projects/{project_id}",
+            cls="A",
+            title="Read one project, with its tasks, its budget and its billed and unbilled hours.",
+            path_shapes=(("project_id", _NUMBER_ID),),
+        ),
+        # time-entries.yml, GET /projects/timeentries. The path is under
+        # /projects, so the scope is ZohoBooks.projects.READ. The row has
+        # no currency, so no total and no summary.
+        Operation(
+            name="list_time_entries",
+            method="GET",
+            path="/books/v3/projects/timeentries",
+            cls="A",
+            title=(
+                "List the time entries (timesheets). Filter by project_id, user_id, from_date"
+                " and to_date, or a period or a billing state in filter_by."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("from_date", _DATE),
+                ("to_date", _DATE),
+                ("filter_by", _WORD),
+                ("project_id", _NUMBER_ID),
+                ("user_id", _NUMBER_ID),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="time_entries", fields=_TIME_ENTRY_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            choices=(("filter_by", _TIME_ENTRY_FILTER),),
+        ),
+        # time-entries.yml, GET /projects/timeentries/{time_entry_id}.
+        Operation(
+            name="get_time_entry",
+            method="GET",
+            path="/books/v3/projects/timeentries/{time_entry_id}",
+            cls="A",
+            title="Read one time entry, with its project, its task and its notes.",
+            path_shapes=(("time_entry_id", _NUMBER_ID),),
+        ),
+        # users.yml, GET /users, under ZohoBooks.settings.READ.
+        Operation(
+            name="list_users",
+            method="GET",
+            path="/books/v3/users",
+            cls="A",
+            title="List the users of the organization in Zoho Books, with their roles and status.",
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("filter_by", _WORD),
+                ("sort_column", _COLUMN),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="users", fields=_USER_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            choices=(("filter_by", _USER_FILTER),),
+        ),
+        # users.yml, GET /users/{user_id}.
+        Operation(
+            name="get_user",
+            method="GET",
+            path="/books/v3/users/{user_id}",
+            cls="A",
+            title="Read one user of the organization in Zoho Books.",
+            path_shapes=(("user_id", _NUMBER_ID),),
+        ),
+        # taxes.yml, GET /settings/taxes, under ZohoBooks.settings.READ.
+        Operation(
+            name="list_taxes",
+            method="GET",
+            path="/books/v3/settings/taxes",
+            cls="A",
+            title="List the taxes and their rates.",
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="taxes", fields=_TAX_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+        ),
+        # taxes.yml, GET /settings/taxes/{tax_id}. The file types the answer
+        # key ``tax`` as an array. A get op keeps the full record, so the
+        # type changes nothing here.
+        Operation(
+            name="get_tax",
+            method="GET",
+            path="/books/v3/settings/taxes/{tax_id}",
+            cls="A",
+            title="Read one tax, with its rate and its tax authority.",
+            path_shapes=(("tax_id", _NUMBER_ID),),
+        ),
+        # currency.yml, GET /settings/currencies, under
+        # ZohoBooks.settings.READ.
+        Operation(
+            name="list_currencies",
+            method="GET",
+            path="/books/v3/settings/currencies",
+            cls="A",
+            title=(
+                "List the currencies with their exchange rates. Send exclude_base_currency in"
+                " filter_by to leave out the base currency."
+            ),
+            query=(
+                ("page", _PAGE),
+                ("per_page", _PER_PAGE),
+                ("filter_by", _WORD),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="currencies", fields=_CURRENCY_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            choices=(("filter_by", _CURRENCY_FILTER),),
+        ),
+        # currency.yml, GET /settings/currencies/{currency_id}.
+        Operation(
+            name="get_currency",
+            method="GET",
+            path="/books/v3/settings/currencies/{currency_id}",
+            cls="A",
+            title="Read one currency, with its symbol and its format.",
+            path_shapes=(("currency_id", _NUMBER_ID),),
+        ),
+        # contacts.yml, GET /contacts/{contact_id}/incomeandexpense, under
+        # ZohoBooks.contacts.READ. A report, not a list: no paging and no
+        # projection. The file names no body, so the answer cap is small.
+        Operation(
+            name="get_contact_income_and_expense",
+            method="GET",
+            path="/books/v3/contacts/{contact_id}/incomeandexpense",
+            cls="A",
+            title="Read the income and expense summary of one contact.",
+            path_shapes=(("contact_id", _NUMBER_ID),),
+            answer_cap=_REPORT_ANSWER_CAP,
+        ),
+        # contacts.yml, GET /contacts/{contact_id}/profitandloss. The same.
+        Operation(
+            name="get_contact_profit_and_loss",
+            method="GET",
+            path="/books/v3/contacts/{contact_id}/profitandloss",
+            cls="A",
+            title="Read the profit and loss summary of one contact.",
+            path_shapes=(("contact_id", _NUMBER_ID),),
+            answer_cap=_REPORT_ANSWER_CAP,
         ),
     ),
     # Third-party guides give 100 calls a minute for each organization

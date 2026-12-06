@@ -1,7 +1,8 @@
-"""API-10c-2 (task 5219) and API-10c-3 (task 5391): the Zoho Books sales ops
-and purchase ops match Zoho's OpenAPI files.
+"""API-10c-2 (task 5219), API-10c-3 (task 5391) and API-10c-4 (task 5392):
+the Zoho Books sales, purchase, ledger and settings ops match Zoho's OpenAPI
+files.
 
-Spec: ``project-docs/specs/api_connections.md`` §2.10a and §2.10b. The fixture
+Spec: ``project-docs/specs/api_connections.md`` §2.10a, §2.10b and §2.10c. The fixture
 ``tests/unit/fixtures/zoho_books_oas_sales.json`` is a trimmed copy of Zoho's
 own OpenAPI files (``openapi-all.zip`` of the Books v3 API, read on
 2026-12-06). It holds, for each op, the OAS file, the path, the scope of the
@@ -40,8 +41,19 @@ failed.
 | Z10 | ``get_recurring_bill`` reads ``/recurringbills/{recurring_bill_id}`` | ``test_each_sales_op_has_the_path_and_the_scope_of_its_oas_row`` |
 | Z11 | ``list_expenses`` takes ``status`` as ``_WORD`` | ``test_the_expense_status_takes_a_dash_and_no_dot`` |
 
+| Z12 | ``ZOHO_BOOKS_SCOPE_OF_MODULE`` maps ``journals`` to the settings scope | ``test_each_sales_op_has_the_path_and_the_scope_of_its_oas_row`` |
+| Z13 | ``_ACCOUNT_FILTER`` maps ``income`` to ``AccountType.Revenue`` | ``test_each_choice_of_a_ledger_list_is_a_filter_by_value_of_its_oas_row`` |
+| Z14 | ``list_bank_accounts`` marks ``balance`` with ``currency_code`` as a total | ``test_the_ledger_lists_have_no_total_and_no_summary`` |
+| Z15 | ``get_bank_account`` drops ``secret_fields`` | ``test_the_bank_numbers_never_leave_the_gateway`` |
+| Z16 | ``list_time_entries`` reads ``/books/v3/timeentries`` | ``test_each_sales_op_has_the_path_and_the_scope_of_its_oas_row`` |
+
 Z7 to Z11 are of API-10c-3. Each one was made by hand on 2026-12-06, and the
-named test failed.
+named test failed. Z12 to Z16 are of API-10c-4 (task 5392), each made by
+hand on 2026-12-06. API-10c-4 adds 20 rows (the ledger and settings reads
+and the two contact reports) with the same method. Its script gave each of
+the 36 older rows back with no change. Each new list row with a
+``filter_by`` also holds ``filter_by_values``, the values that the text of
+the key names.
 
 A ``_SEARCH_WORD`` that takes a space or a dot fails earlier: the validator
 refuses the template at import (``query_open_shape``).
@@ -112,6 +124,7 @@ def test_each_money_list_op_marks_the_fields_of_its_oas_row() -> None:
     marked = {name for name in SALES_OPS if OPS[name].total is not None}
     # API-10c-3 adds the four purchase lists whose row has ``total`` and
     # ``currency_code`` (a change on purpose: the set had the six sales lists).
+    # API-10c-4 adds no total: ``test_the_ledger_lists_have_no_total_and_no_summary``.
     assert marked == {"list_invoices", "list_estimates", "list_sales_orders",
                       "list_sales_receipts", "list_credit_notes", "list_retainer_invoices",
                       "list_expenses", "list_purchase_orders", "list_bills",
@@ -199,6 +212,156 @@ def test_the_ops_have_distinct_paths() -> None:
     assert len(paths) == len(set(paths))
 
 
+# ── The ledger and settings reads (API-10c-4, task 5392) ────────────────────
+
+#: The list ops of API-10c-4, and the scope that the OAS row of each names.
+LEDGER_LISTS: dict[str, str] = {
+    "list_bank_accounts": "ZohoBooks.banking.READ",
+    "list_bank_transactions": "ZohoBooks.banking.READ",
+    "list_chart_of_accounts": "ZohoBooks.accountants.READ",
+    "list_journals": "ZohoBooks.accountants.READ",
+    "list_projects": "ZohoBooks.projects.READ",
+    "list_time_entries": "ZohoBooks.projects.READ",
+    "list_users": "ZohoBooks.settings.READ",
+    "list_taxes": "ZohoBooks.settings.READ",
+    "list_currencies": "ZohoBooks.settings.READ",
+}
+
+#: The get op of each ledger list, and the two contact reports.
+LEDGER_GETS: dict[str, str] = {
+    "get_bank_account": "ZohoBooks.banking.READ",
+    "get_bank_transaction": "ZohoBooks.banking.READ",
+    "get_chart_of_account": "ZohoBooks.accountants.READ",
+    "get_journal": "ZohoBooks.accountants.READ",
+    "get_project": "ZohoBooks.projects.READ",
+    "get_time_entry": "ZohoBooks.projects.READ",
+    "get_user": "ZohoBooks.settings.READ",
+    "get_tax": "ZohoBooks.settings.READ",
+    "get_currency": "ZohoBooks.settings.READ",
+    "get_contact_income_and_expense": "ZohoBooks.contacts.READ",
+    "get_contact_profit_and_loss": "ZohoBooks.contacts.READ",
+}
+
+
+def test_each_ledger_module_has_a_list_and_a_get_of_a_scope_of_the_15() -> None:
+    """Each of the nine modules has a list op and a get op in the zip, and
+    each OAS row names a scope of the 15. So no org connects again."""
+    for name, scope in {**LEDGER_LISTS, **LEDGER_GETS}.items():
+        assert OAS[name]["scope"] == [scope], name
+        assert connect.op_scope(ZOHO_BOOKS, OPS[name]) == scope, name
+        assert scope in connect.ZOHO_BOOKS_SCOPES, name
+    assert len(LEDGER_LISTS) == 9 and len(LEDGER_GETS) == 11
+
+
+def test_each_ledger_list_key_is_an_array_in_its_oas_row() -> None:
+    """A projection fails closed with ``not_a_list`` on an object, as the
+    credit notes can. Each list key of the nine files is an array."""
+    for name in LEDGER_LISTS:
+        assert OAS[name]["list_type"] == "array", name
+        assert OPS[name].projection.items == OAS[name]["list_key"], name
+
+
+def test_each_choice_of_a_ledger_list_is_a_filter_by_value_of_its_oas_row() -> None:
+    """Each Zoho value of a ``filter_by`` holds a dot, so the op takes it as
+    a choice (§2.16 rule 7). The values of the choices are the values that
+    the OAS text names, each one once, no more and no less."""
+    with_filter = {name for name in LEDGER_LISTS if "filter_by" in OAS[name]["query_keys"]}
+    assert with_filter == set(LEDGER_LISTS) - {"list_taxes"}
+    for name in with_filter:
+        choices = dict(OPS[name].choices)["filter_by"]
+        assert sorted(value for _, value in choices) == OAS[name]["filter_by_values"], name
+
+
+def test_a_ledger_choice_sends_the_value_and_refuses_another_word() -> None:
+    call = build(ZOHO_BOOKS, "list_chart_of_accounts",
+                 {"showbalance": "true", "filter_by": "income", "account_name_contains": "Rent"})
+    assert dict(call.query) == {"showbalance": "true", "filter_by": "AccountType.Income",
+                                "account_name_contains": "Rent"}
+    call = build(ZOHO_BOOKS, "list_time_entries", {"filter_by": "previous_month"})
+    assert dict(call.query)["filter_by"] == "Date.PreviousMonth"
+    call = build(ZOHO_BOOKS, "list_currencies", {"filter_by": "exclude_base_currency"})
+    assert dict(call.query)["filter_by"] == "Currencies.ExcludeBaseCurrency"
+    for op, args, why in (
+        ("list_chart_of_accounts", {"showbalance": "maybe"}, "choice"),
+        ("list_chart_of_accounts", {"showbalance": "True"}, "shape"),
+        ("list_chart_of_accounts", {"filter_by": "revenue"}, "choice"),
+        ("list_bank_accounts", {"filter_by": "Status.Active"}, "shape"),
+        ("list_journals", {"filter_by": "this_decade"}, "choice"),
+    ):
+        with pytest.raises(BadCall) as caught:
+            build(ZOHO_BOOKS, op, args)
+        assert caught.value.why == why, (op, args)
+
+
+def test_the_ledger_lists_have_no_total_and_no_summary() -> None:
+    """§2.10c names why. The bank accounts and the bank transactions have an
+    amount and ``currency_code``, but a sum would add the debt of a card to
+    the cash, or money out to money in. The other rows name no
+    ``currency_code``."""
+    for name in LEDGER_LISTS:
+        assert OPS[name].total is None and OPS[name].summary is None, name
+    accounts = set(OAS["list_bank_accounts"]["item_fields"])
+    assert {"balance", "currency_code", "account_type"} <= accounts
+    moves = set(OAS["list_bank_transactions"]["item_fields"])
+    assert {"amount", "currency_code", "debit_or_credit"} <= moves
+    for name in set(LEDGER_LISTS) - {"list_bank_accounts", "list_bank_transactions"}:
+        assert "currency_code" not in OAS[name]["item_fields"] or not (
+            set(OAS[name]["item_fields"]) & _AMOUNTS), name
+    assert "currency_code" not in OAS["list_journals"]["item_fields"]
+    assert "currency_id" in OAS["list_journals"]["item_fields"]
+
+
+@pytest.mark.parametrize("name", sorted(LEDGER_LISTS))
+async def test_a_total_on_a_ledger_list_is_refused(monkeypatch, name: str) -> None:
+    from tests.unit import _api_call_fakes as f
+
+    _, wire, _ = f.hermetic(monkeypatch)
+    r = await f.call(f.user(), "POST", "/connections/api/zoho_books/read",
+                     body=f.read(name, total=True))
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "no_total"
+    assert wire.sent == []
+
+
+#: The three bank numbers that a Zoho file names, and one that it may name
+#: later in another region.
+_BANK_NUMBER_FIELDS = ("account_number", "routing_number", "bank_account_number", "iban")
+
+
+def test_the_bank_numbers_never_leave_the_gateway() -> None:
+    """``bank-accounts.yml`` names ``account_number`` and ``routing_number``
+    on the list row and on the read of one. ``chart-of-accounts.yml`` names
+    ``bank_account_number``. No projection keeps one, and each bank and
+    account op removes each one from its answer (``secret_fields``)."""
+    assert {"account_number", "routing_number"} <= set(OAS["list_bank_accounts"]["item_fields"])
+    for op in ZOHO_BOOKS.operations:
+        if op.projection is not None:
+            assert not set(op.projection.fields) & set(_BANK_NUMBER_FIELDS), op.name
+    for name in ("list_bank_accounts", "get_bank_account", "list_bank_transactions",
+                 "get_bank_transaction", "list_chart_of_accounts", "get_chart_of_account"):
+        assert set(_BANK_NUMBER_FIELDS) <= set(OPS[name].secret_fields), name
+
+
+async def test_a_bank_account_read_gives_no_bank_number(monkeypatch) -> None:
+    """The full record of one bank account goes to the chat without its
+    numbers, also where a number sits in a nested object."""
+    from tests.unit import _api_call_fakes as f
+
+    body = {"code": 0, "message": "success", "bankaccount": {
+        "account_id": "460000000048001", "account_name": "Current Account",
+        "account_number": "50200012345678", "routing_number": "HDFC0000123",
+        "balance": 125000.5, "currency_code": "INR",
+        "feeds": {"iban": "GB33BUKB20201555555555", "bank_name": "Bank"}}}
+    f.hermetic(monkeypatch, wire=f.Wire(answer=_ok(json.dumps(body).encode())))
+    r = await f.call(f.user(), "POST", "/connections/api/zoho_books/read",
+                     body=f.read("get_bank_account", account_id="460000000048001"))
+    assert r.status_code == 200, r.text
+    account = r.json()["data"]["bankaccount"]
+    assert account["account_name"] == "Current Account" and account["balance"] == 125000.5
+    for secret in ("50200012345678", "HDFC0000123", "GB33BUKB20201555555555",
+                   "account_number", "routing_number", "iban"):
+        assert secret not in r.text, secret
+
+
 # ── The filters ─────────────────────────────────────────────────────────────
 
 
@@ -234,6 +397,21 @@ def _path_args(op) -> dict[str, str]:
                              "date_end": "2026-12-31"}),
     ("list_vendor_payments", {"bill_id": "460000000068231", "payment_number_contains": "VP-7",
                               "date_start": "2026-04-01"}),
+    # API-10c-4 (task 5392): the ledger and settings lists.
+    ("list_bank_accounts", {"sort_column": "account_name"}),
+    ("list_bank_transactions", {"account_id": "460000000048001", "transaction_type": "expense",
+                                "status": "uncategorized", "date_start": "2026-04-01",
+                                "date_end": "2026-04-30", "reference_number": "UTR-0042"}),
+    ("list_chart_of_accounts", {"account_code_starts_with": "40", "search_text": "Rent"}),
+    ("list_journals", {"status": "published", "entry_number_contains": "JE-00",
+                       "notes_contains": "accrual", "date_before": "2026-03-31",
+                       "vendor_id": "460000000038029", "sort_column": "journal_date"}),
+    ("list_projects", {"customer_id": "460000000012345", "sort_column": "project_name"}),
+    ("list_time_entries", {"from_date": "2026-11-01", "to_date": "2026-11-30",
+                           "user_id": "460000000099001", "project_id": "460000000098001"}),
+    ("list_users", {"sort_column": "user_role"}),
+    ("list_taxes", {"per_page": "50"}),
+    ("list_currencies", {"per_page": "200"}),
 ])
 def test_a_documented_filter_passes(op: str, args: dict[str, str]) -> None:
     call = build(ZOHO_BOOKS, op, {**args, "page": 1})
@@ -249,7 +427,11 @@ def test_a_filter_refuses_a_value_that_leaves_one_word(value: str) -> None:
                     ("list_estimates", "search_text"), ("list_sales_orders", "salesorder_number"),
                     ("list_bills", "vendor_name_contains"), ("list_expenses", "account_name"),
                     ("list_vendor_credits", "reference_number"),
-                    ("list_vendor_payments", "payment_number_startswith")):
+                    ("list_vendor_payments", "payment_number_startswith"),
+                    # API-10c-4 adds the keys of the ledger lists.
+                    ("list_bank_transactions", "search_text"),
+                    ("list_chart_of_accounts", "account_name_contains"),
+                    ("list_journals", "notes_startswith")):
         with pytest.raises(BadCall) as caught:
             build(ZOHO_BOOKS, op, {key: value})
         assert caught.value.why == "shape", (op, key, value)
