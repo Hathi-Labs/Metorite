@@ -1,6 +1,6 @@
 # Claude Code pack
 
-kit_version: 3
+kit_version: 4
 
 This pack makes Claude Code show each sub-agent on the Agents map. It holds no second copy of the rules.
 

@@ -25,6 +25,11 @@ This module is the ONE owner of three rules. Do not copy them:
 §14.4.5 item 1, D-EM-54 and D-EM-56). This module does not import
 ``html_tier.py``, and ``html_tier.py`` does not import this module.
 
+**History (WS-17 HIST-2, D-EM-74).** An extend of the window brings in
+older mail, and that mail is history. :func:`history_sql` is the ONE
+predicate of history, and :func:`sweep_floor` keeps the recurring sweep
+above ``history_before``. No other module writes a copy of either.
+
 The sync core passes the floor on every sync, deep or shallow, and drops a
 message older than the floor before it writes (:func:`below_floor`). Fence:
 ``tests/unit/test_email_import_floor.py``.
@@ -45,8 +50,10 @@ __all__ = [
     "below_floor",
     "ceiling",
     "first_connect_columns",
+    "history_sql",
     "is_import_months",
     "since_for_months",
+    "sweep_floor",
     "sync_floor",
 ]
 
@@ -171,3 +178,41 @@ def below_floor(received_at: datetime | None, floor: datetime) -> bool:
     if received_at is None:
         return False
     return _aware(received_at) < _aware(floor)
+
+
+def sweep_floor(floor: datetime, history_before: datetime | None) -> datetime:
+    """The floor of the recurring sweep: the later of ``floor`` and
+    ``history_before`` (WS-17 HIST-2, §14.4.5b).
+
+    The extend act moves ``import_since`` earlier. Only the history run and a
+    deep sync may read below the old start, so the sweep keeps it as its
+    floor. A mailbox with ``history_before`` NULL keeps ``floor``."""
+    if history_before is None:
+        return floor
+    return max(_aware(floor), _aware(history_before))
+
+
+def history_sql(alias: str = "em") -> str:
+    """The SQL test that the ``email_messages`` row ``alias`` is history.
+
+    WS-17 HIST-2, §14.4.5b, D-EM-74. A message is history when both are true:
+
+    * ``received_at < history_before`` of its mailbox.
+    * ``created_at >= history_set_at`` of its mailbox. So a row that
+      Metorite held before the first extend never changes its treatment.
+
+    A mailbox with ``history_before`` NULL has no history. The row needs the
+    columns ``account_id``, ``received_at`` and ``created_at``. An automatic
+    path adds ``AND NOT <this>``. The text binds no parameter, and ``alias``
+    must be a plain name. Fence: ``tests/unit/test_email_history_extend.py``
+    (one owner) and its R8 file (the predicate itself).
+    """
+    if not alias.isidentifier():
+        raise ValueError("history_sql takes a plain table alias")
+    return (
+        "EXISTS (SELECT 1 FROM email_accounts hist_ea"
+        f" WHERE hist_ea.id = {alias}.account_id"
+        " AND hist_ea.history_before IS NOT NULL"
+        f" AND {alias}.received_at < hist_ea.history_before"
+        f" AND {alias}.created_at >= hist_ea.history_set_at)"
+    )

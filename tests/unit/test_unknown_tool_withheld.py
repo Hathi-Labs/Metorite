@@ -471,7 +471,7 @@ def stream(tmp_path, monkeypatch):
     async def _zero(*_a, **_k):
         return 0
 
-    async def enabled_meta(org: str) -> list[Any]:
+    async def enabled_meta(org: str, **_k: Any) -> list[Any]:
         state["reads"].append(org)
         if isinstance(state["rows"], Exception):
             raise state["rows"]
@@ -721,7 +721,7 @@ async def _orchestrator_turn(
 
     reads: list[str] = []
 
-    async def enabled_meta(org: str) -> list[Any]:
+    async def enabled_meta(org: str, **_k: Any) -> list[Any]:
         reads.append(org)
         return list(rows)
 

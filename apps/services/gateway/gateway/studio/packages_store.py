@@ -3881,12 +3881,15 @@ _DRAFT_TREE_LOCK_SQL = (
 class DraftTree:
     """The draft of one package as a folder (ONE-3). ``folder`` maps each
     folder path to its text (``studio_folder.split_folder``). ``tree_sha`` is
-    the base that a save names (``studio_folder.tree_sha``)."""
+    the base that a save names (``studio_folder.tree_sha``). ``files`` is the
+    stored file map, so a folder route checks the files only when a save
+    changes them, as :func:`save_draft_tree` does (STU-ONE-5)."""
 
     folder: dict[str, str]
     tree_sha: str
     manifest_hash: str
     files_sha256: str | None
+    files: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
 
 def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
@@ -3894,7 +3897,7 @@ def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
     found = manifest_hash(manifest)
     folder = split_folder(manifest, files) if split else {}
     return DraftTree(folder=folder, tree_sha=tree_sha(found, files_sha), manifest_hash=found,
-                     files_sha256=files_sha)
+                     files_sha256=files_sha, files=dict(files))
 
 
 async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | None:
@@ -3909,6 +3912,20 @@ async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | N
         return None
     sha = None if row[2] is None else str(row[2])
     return _draft_tree(_json_doc(row[0]), _draft_snap(row[1], sha).doc, sha)
+
+
+async def tree_code_refusal(db: Any, member: str, files: Mapping[str, str],
+                            stored: Mapping[str, str], *, studio_held: bool | None
+                            ) -> code_right.Refusal | None:
+    """The code-right gate of :func:`save_draft_tree`, for a check that
+    writes nothing (STU-ONE-5 review P2b). The save asks
+    ``code_right.code_refusal`` only when the file map changed and is not
+    empty, and so does this. So ``POST .../tree/check`` and ``POST
+    /studio/folder/check`` agree with the push. *stored* is the stored file
+    map, and empty for a new draft. Ask *studio_held* before *db*."""
+    if not files or dict(files) == dict(stored):
+        return None
+    return await code_right.code_refusal(db, member, studio_held=studio_held)
 
 
 async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[str, Any],

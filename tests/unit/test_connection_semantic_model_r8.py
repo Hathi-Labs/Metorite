@@ -44,6 +44,8 @@ the phase-4 rehearsal (no superuser, no BYPASSRLS), with two organizations:
 16. (SEM-14b) the attach step reads the models of three connections in one
     session. The read of the second one fails in the database, and the other
     two keep their model.
+17. (SEM-19) a body with a ``confirmed`` and a ``question`` join saves,
+    approves and reads back the same (case 7).
 
 A hermetic fake agrees with any SQL that it gets, so none of this could be
 proved without the database.
@@ -108,10 +110,16 @@ def _migration() -> Path:
     return hits[0]
 
 
-def _body(label: str = "Sales vouchers", admin: bool = False) -> dict[str, Any]:
+def _body(label: str = "Sales vouchers", admin: bool = False,
+          old: bool = False) -> dict[str, Any]:
+    """A body of one entity. *old* adds ``records``, which the profiler no
+    longer writes, as a draft saved before task 4573 holds it."""
+    entity: dict[str, Any] = {"key": "Sales", "label": label}
+    if old:
+        entity["records"] = 12
     body: dict[str, Any] = {
         "v": 1,
-        "code": {"entities": [{"key": "Sales", "label": label, "records": 12}]},
+        "code": {"entities": [entity]},
         "ai": {},
         "admin": {},
     }
@@ -432,6 +440,48 @@ async def test_7_approve_leaves_one_approved_row_and_archives_the_old(db) -> Non
     assert await _refused(db, db.org_a, "approve", cid, 2, "Admin Of Acme") == "role"
 
 
+async def test_7_an_old_draft_with_records_still_approves(db) -> None:
+    """Task 4573: the profiler no longer writes ``records``. A draft saved
+    before that still holds it, and ``approve`` runs ``shape_only`` on the
+    stored body again. So the old draft must still pass. Mutation: drop
+    ``records`` from ``catalogue._CODE_ENTITY_KEYS``, and the approve
+    refuses."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(old=True), _HASH, False)
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
+    got = await _call(db, db.org_a, "read_approved", cid)
+    assert got.version == 1 and got.body["code"]["entities"][0]["records"] == 12
+
+
+async def test_7_a_body_with_joins_saves_and_reads_back(db) -> None:
+    """SEM-19 (§10.12.4). A body with a ``confirmed`` and a ``question``
+    join goes to ``save_draft``. After ``approve``, ``read_approved`` gives
+    it back the same, and ``model_joins`` gives the ``confirmed`` join only.
+    Mutation: drop ``joins`` from the ``code`` parts of ``SECTION_PARTS``,
+    and the writer refuses the body, so this fails."""
+    from gateway.crm_sync.catalogue import model_joins, shape_only
+
+    confirmed = {"kind": "join", "module": "invoices", "field": "customer_id",
+                 "target": "customers", "target_field": "id", "verdict": "confirmed",
+                 "matched": 0.96, "checked": 25}
+    question = {"kind": "join", "module": "payments", "field": "customer_id",
+                "target": "customers", "target_field": "id", "verdict": "question",
+                "matched": 0.75, "checked": 8}
+    body: dict[str, Any] = {"v": 1, "code": {
+        "entities": [{"key": k} for k in ("customers", "invoices", "payments")],
+        "fields": [{"entity": "customers", "key": "id", "type": "string"},
+                   {"entity": "invoices", "key": "customer_id", "type": "string"},
+                   {"entity": "payments", "key": "customer_id", "type": "string"}],
+        "joins": [confirmed, question]}, "ai": {}, "admin": {}}
+    assert shape_only(body) is None
+    cid = _connection(db, db.org_a)
+    assert await _call(db, db.org_a, "save_draft", cid, body, _HASH, False) == 1
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
+    got = await _call(db, db.org_a, "read_approved", cid)
+    assert got.version == 1 and got.body == body
+    assert model_joins(got.body) == [confirmed]
+
+
 async def test_7_the_two_steps_of_approve_are_one_transaction(db, monkeypatch) -> None:
     """When the second step fails, the archive of the first step is undone,
     so the old version stays approved."""
@@ -587,7 +637,7 @@ async def test_10_a_body_with_float_figures_is_written_and_the_check_agrees(db) 
     from gateway.crm_sync.catalogue import shape_only
 
     body: dict[str, Any] = {"v": 1, "code": {
-        "entities": [{"key": "Sales", "records": 10, "sample": 10}],
+        "entities": [{"key": "Sales", "sample": 10}],
         "fields": [
             {"entity": "Sales", "key": "city", "type": "string", "fill": 0.8, "distinct": 6,
              "len_min": 3, "len_max": 10,

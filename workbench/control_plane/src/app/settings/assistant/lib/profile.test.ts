@@ -4,6 +4,8 @@ import { clearAll, peek, put, read, subscribe } from "@/lib/dataCache";
 import {
   CAPS,
   LANGUAGES,
+  concernsGate,
+  factCount,
   addLanguage,
   focusAfterRemove,
   pickLanguageButton,
@@ -485,5 +487,30 @@ describe("the focus after a change of the language list (PZ-53)", () => {
   it("answers null when the list holds no wanted row", () => {
     expect(pickLanguageButton(rows, [{ tag: "ta", act: "up" }])).toBeNull();
     expect(pickLanguageButton([], focusAfterRemove(["en"], 0))).toBeNull();
+  });
+});
+
+describe("the concerns (PZ-55)", () => {
+  it("normalize moves a concern out of the facts, in stored order", () => {
+    const p = normalize({
+      facts: [
+        { id: "f1", text: "I work in Pune", kind: "work" },
+        { id: "fc1", text: "Overdue invoices", kind: "concern", source: "chat" } as never,
+        { id: "f2", text: "Tea, no sugar", kind: "preference" },
+        { id: "fc2", text: "The Acme launch", kind: "concern" } as never,
+      ],
+    });
+    expect(p.facts.map((f) => f.id)).toEqual(["f1", "f2"]);
+    expect(p.concerns.map((c) => c.id)).toEqual(["fc1", "fc2"]);
+    expect(factCount(p)).toBe(4);
+    expect(normalize({}).concerns).toEqual([]);
+    expect(EMPTY_PROFILE.concerns).toEqual([]);
+  });
+
+  it("the gate is on only for a true concerns_enabled", () => {
+    expect(concernsGate({ concerns_enabled: true })).toBe(true);
+    for (const raw of [null, {}, { concerns_enabled: "true" }, { concerns_enabled: false }]) {
+      expect(concernsGate(raw)).toBe(false);
+    }
   });
 });

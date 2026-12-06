@@ -44,6 +44,15 @@ pytestmark = _DB_GATE
 async def _race(w, route_call, check):
     """Run *route_call* against a held HIGH row, close the loop of the
     deadlock, and check the 409. Then send the same request again."""
+    with w.p.admin_engine.connect() as c:
+        if not c.execute(text(
+                "SELECT has_parameter_privilege('deadlock_timeout', 'SET')")).scalar():
+            # Task 5377: deadlock_timeout is a superuser setting, and Cloud SQL's
+            # postgres is not one. The holder must wait 30 s before it checks for
+            # the deadlock, so the route is always the victim. CI runs the race.
+            pytest.skip("the admin lacks the SET privilege on deadlock_timeout (no "
+                        "superuser, as on Cloud SQL), so the race cannot pick its "
+                        "victim; CI runs this case")
     low, high = sorted(_task(w.p, w.p.org_a, w.alice, w.proj) for _ in range(2))
     async with _session(w.p) as call:
         holder = w.p.admin_engine.connect()

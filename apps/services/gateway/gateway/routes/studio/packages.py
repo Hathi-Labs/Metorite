@@ -14,6 +14,9 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``PUT /packages/{id}/draft``             replace the draft manifest
 ``GET /packages/{id}/tree``              the draft as a folder (ONE-3)
 ``PUT /packages/{id}/tree``              save changed files of the folder
+``POST /packages/{id}/tree/check``       check changed files, write nothing
+``POST /packages/tree``                  a new private draft from a folder
+``POST /folder/check``                   check a whole folder, write nothing
 ``POST /packages/{id}/versions``         publish the draft, project its objects
 ``GET /packages/{id}/versions``          a page of 100 versions, no manifest
 ``GET /packages/{id}/versions/{n}``      one version, its manifest and hash
@@ -493,9 +496,17 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.studio_consent import consent, consent_hash, widens
-from acb_common.studio_folder import FolderRefused, file_sha, join_folder, place_errors
+from acb_common.studio_folder import (
+    FolderRefused,
+    file_sha,
+    folder_path,
+    join_folder,
+    other_paths,
+    place_errors,
+    tree_sha,
+)
 from acb_common.studio_limits import ERROR_CODES
-from acb_common.studio_manifest import manifest_hash
+from acb_common.studio_manifest import held_targets, manifest_hash
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from gateway.db import tenant_session as _tenant_session
@@ -976,49 +987,66 @@ def _draft_author(user: UserContext) -> store.Author:
     return store.member_author(user.email)
 
 
-async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
-                          resume: bool = False) -> dict[str, Any]:
-    """Create a private draft package of the caller from *manifest*. The create
-    route and the template route both call it, so the checks (a repeat manifest
-    id is 409 ``package_exists``, the per-member limit) stay in one place.
+async def _create_checked(db: Any, user: UserContext, manifest: dict[str, Any], *,
+                          resume: bool = False) -> tuple[store.Package, bool]:
+    """Create a private draft package of the caller from *manifest*, in the
+    open session *db*. Answers the package, and True when this call made it.
+    The create route, the template route and the folder create route
+    (STU-ONE-5) call it, so the checks (a repeat manifest id is 409
+    ``package_exists``, the per-member limit) stay in one place. The caller
+    runs ``store.check_manifest`` first, and it writes the audit row of a
+    made package (:func:`_audit_create`).
 
     With *resume* (the template route only, STU-K1a), the session first takes
     the create lock of the member and the manifest id, so a parallel call
     waits. A draft of the caller with that manifest id and no live version is
     the trace of a call whose publish failed. The answer is that draft, and
-    no new package. The create route sends no *resume*, so its answers do not
-    change."""
-    with _store_errors():
-        encoded = store.check_manifest(manifest)
-    async with _tenant_session() as db:
-        with _store_errors():
-            if resume:
-                await store.lock_create(db, user.email, manifest["id"])
-            held = await store.list_summaries(db, user.email)
-            for found in held:
-                if found.manifest_id == manifest["id"]:
-                    if resume and found.live_version is None:
-                        draft = await store.get_package(db, user.email, found.id)
-                        if draft is None:
-                            raise _not_found()
-                        if manifest_hash(draft.manifest) != manifest_hash(manifest):
-                            # A hand-made or changed draft is not the template.
-                            raise _package_exists(found.id)
-                        return {"package": _package_out(draft)}
+    no new package. The other routes send no *resume*, so their answers do
+    not change."""
+    if resume:
+        await store.lock_create(db, user.email, manifest["id"])
+    held = await store.list_summaries(db, user.email)
+    for found in held:
+        if found.manifest_id == manifest["id"]:
+            if resume and found.live_version is None:
+                draft = await store.get_package(db, user.email, found.id)
+                if draft is None:
+                    raise _not_found()
+                if manifest_hash(draft.manifest) != manifest_hash(manifest):
+                    # A hand-made or changed draft is not the template.
                     raise _package_exists(found.id)
-            if len(held) >= MAX_PACKAGES_PER_MEMBER:
-                raise HTTPException(status_code=409, detail={
-                    "code": PACKAGE_LIMIT,
-                    "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
-                    "that one member holds."})
-            # The author comes from the session and the bound stamp (G17, R5).
-            package = await store.create_package(db, user.email, manifest,
-                                                 author=_draft_author(user))
+                return draft, False
+            raise _package_exists(found.id)
+    if len(held) >= MAX_PACKAGES_PER_MEMBER:
+        raise HTTPException(status_code=409, detail={
+            "code": PACKAGE_LIMIT,
+            "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
+            "that one member holds."})
+    # The author comes from the session and the bound stamp (G17, R5).
+    package = await store.create_package(db, user.email, manifest, author=_draft_author(user))
+    return package, True
+
+
+async def _audit_create(user: UserContext, package: store.Package, encoded: str) -> None:
+    """The audit row of a package that :func:`_create_checked` made."""
     await record_app_audit_bound(
         app_id=package.id, user_email=user.email, kind="action",
         detail={"op": "package.create",
                 "sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
                 "bytes": len(encoded.encode("utf-8"))})
+
+
+async def _create_draft(user: UserContext, manifest: dict[str, Any], *,
+                        resume: bool = False) -> dict[str, Any]:
+    """The create of the create route and the template route: the checks of
+    the manifest, :func:`_create_checked` in one session, and the audit row."""
+    with _store_errors():
+        encoded = store.check_manifest(manifest)
+    async with _tenant_session() as db:
+        with _store_errors():
+            package, created = await _create_checked(db, user, manifest, resume=resume)
+    if created:
+        await _audit_create(user, package, encoded)
     return {"package": _package_out(package)}
 
 
@@ -1031,7 +1059,7 @@ async def create_package(
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     manifest = await _json_body(request)
-    return await _create_checked(user, manifest)
+    return await _create_draft(user, manifest)
 
 
 def _template_served(template_id: object, organization_id: str | None) -> bool:
@@ -1087,7 +1115,7 @@ async def create_from_template(
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
     # The catalog first: a catalog that is down answers 503 and writes nothing.
     known = await _catalog(user)
-    created = await _create_checked(user, manifest, resume=True)
+    created = await _create_draft(user, manifest, resume=True)
     pid = created["package"]["id"]
     published = await _publish_draft(user, pid, "", None, ORIGIN_IDE, known=known,
                                      first_of=manifest["id"], template_manifest=manifest)
@@ -1399,6 +1427,134 @@ async def get_draft_tree(
     return _tree_out(found)
 
 
+#: STU-ONE-5. The refusal of a whole-folder body that is not ``{files}`` or
+#: ``{name, files}``.
+BAD_FOLDER_BODY = ("The body is {\"files\": {path: text}}, the whole folder, with app.json. "
+                   "A new draft also sends \"name\". No file is null.")
+BAD_FOLDER_NAME = "name is the name of the new app: 1 to 120 characters of text."
+#: STU-ONE-5. The longest ``name`` of a new draft from a folder.
+MAX_FOLDER_NAME_CHARS = 120
+
+
+def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
+                  name: str | None = None, stored: Mapping[str, str] | None = None
+                  ) -> tuple[dict[str, Any] | None, dict[str, str], list[dict[str, Any]]]:
+    """The ONE join and the checks of the four folder routes (ONE-3, STU-ONE-5,
+    ``ai_studio.md`` §6.5 rule 1). ``PUT /tree``, ``POST /tree/check``,
+    ``POST /studio/folder/check`` and ``POST /studio/packages/tree`` call it.
+
+    It joins *folder* with ``studio_folder.join_folder``, runs the record
+    actions of ``PUT /draft`` (STU-BETA-2) into *record*, and then the
+    checks of the store that need no database: ``check_manifest`` with the
+    held targets of the manifest, and ``check_draft_files`` for a file map
+    that is not empty. *stored* is the stored file map of a draft: when the
+    folder leaves it as it is, ``check_draft_files`` does not run, as in
+    ``store.save_draft_tree``. So a stored file that a newer rule refuses
+    does not block a save of the manifest. *name* (the create from a
+    folder) replaces the name of ``app.json`` before the validator.
+
+    Answers ``(manifest, files, problems)``. Each problem is ``{file, line,
+    path, message}``, and the manifest is None when a problem exists. A path
+    that no round trip keeps raises ``FolderRefused``. The checks of the
+    store that read the database run in the save, under its row lock, and
+    :func:`_placed_save` places their refusals the same way."""
+
+    def complete(manifest: dict[str, Any]) -> dict[str, Any]:
+        if name is not None:
+            manifest = {**manifest, "name": name}
+        # The record actions of each object (STU-BETA-2), as ``PUT /draft`` adds them.
+        done, added, skipped = complete_record_actions(manifest)
+        record.update(added=[a["id"] for a in added], skipped=skipped)
+        return done
+
+    manifest, files, problems = join_folder(folder, finish=complete)
+    if problems or manifest is None:
+        return None, files, problems
+    try:
+        store.check_manifest(manifest, held=held_targets(manifest))
+        if files and (stored is None or dict(files) != dict(stored)):
+            store.check_draft_files(files)
+    except store.PackageStoreError as exc:
+        return None, files, place_errors(folder, exc.errors, manifest)
+    return manifest, files, []
+
+
+@contextlib.contextmanager
+def _placed_save(folder: Mapping[str, str], manifest: Mapping[str, Any]) -> Iterator[None]:
+    """A refusal of the store in a folder save, placed in the folder as the
+    422 of :func:`_folder_refused`."""
+    try:
+        yield
+    except store.PackageStoreError as exc:
+        raise _folder_refused(place_errors(folder, exc.errors, manifest)) from None
+
+
+def _record() -> dict[str, Any]:
+    return {"added": [], "skipped": []}
+
+
+def _folder_gate(user: UserContext) -> None:
+    """The 404 of the four folder routes while ``STUDIO_FOLDER_ORGS`` leaves
+    the org out (§6.5 rule 6). Each handler checks ``STUDIO_ORGS`` first,
+    as ``test_studio_package_routes.py`` holds. It opens no session."""
+    if not flags.folder_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+
+
+def _changed_folder(current: store.DraftTree, changes: Mapping[str, str | None]
+                    ) -> dict[str, str]:
+    """The folder of the stored draft with the changed files of a save. A null deletes."""
+    folder = dict(current.folder)
+    for path, body in changes.items():
+        if body is None:
+            folder.pop(path, None)
+        else:
+            folder[path] = body
+    return folder
+
+
+def _whole_folder(payload: dict[str, Any], *, named: bool) -> tuple[str | None, dict[str, str]]:
+    """The name and the whole folder of a body of ``POST /studio/folder/check``
+    (no name) or of ``POST /studio/packages/tree`` (a name). A null file, a
+    missing key or another key is 422 (§6.5 rule 2)."""
+    allowed = {"name", "files"} if named else {"files"}
+    files = payload.get("files")
+    if (set(payload) - allowed or not isinstance(files, dict)
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items())):
+        raise _unprocessable(BAD_FOLDER_BODY, [{"path": "$.files", "message": BAD_FOLDER_BODY}])
+    if not all(_is_utf8(k) and _is_utf8(v) for k, v in files.items()):
+        raise _folder_refused([{"file": None, "line": None, "path": "$.files",
+                                "message": NOT_UTF8}])
+    if not named:
+        return None, files
+    name = payload.get("name")
+    if (not isinstance(name, str) or not name.strip() or len(name) > MAX_FOLDER_NAME_CHARS
+            or not _is_utf8(name)):
+        raise _unprocessable(BAD_FOLDER_NAME, [{"path": "$.name", "message": BAD_FOLDER_NAME}])
+    return name.strip(), files
+
+
+def _code_problems(refused: str | None, files: Mapping[str, str],
+                   stored: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The code-right gate of a save, as a problem of a check route (STU-ONE-5
+    review P2b). A push answers 403 for it. A check asks the same gate
+    (``store.tree_code_refusal``), so a check and a push agree. The problem
+    names the first file that the save changes, and carries the code."""
+    if refused is None:
+        return []
+    changed = sorted(p for p in {*files, *stored} if files.get(p) != stored.get(p))
+    return [{"file": folder_path(changed[0]), "line": None, "path": "$",
+             "message": ERROR_CODES[refused], "code": refused}]
+
+
+def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
+               record: Mapping[str, Any]) -> dict[str, Any]:
+    """The answer of a check route: ``ok``, ``problems``, ``other_paths`` and
+    the record actions that a save would add."""
+    return _encodable({"ok": not problems, "problems": problems[:MAX_PROBLEMS],
+                       "other_paths": other_paths(folder), "record_actions": dict(record)})
+
+
 @router.put("/packages/{package_id}/tree", dependencies=[Depends(capture_actor_via)])
 async def save_draft_tree(
     package_id: str,
@@ -1408,9 +1564,9 @@ async def save_draft_tree(
     """Save the changed files of the folder of a draft of the caller (ONE-3,
     §6.5). The body is ``{"base": tree_sha, "files": {path: text or null}}``,
     and null deletes a file. The server joins the folder with
-    ``studio_folder.join_folder``, the one join, and runs the record actions
-    of ``PUT /draft``. The store saves the manifest and the files under one
-    row lock, with one revision (``store.save_draft_tree``).
+    :func:`_join_checked`, the one join of the four folder routes, and runs
+    the record actions of ``PUT /draft``. The store saves the manifest and
+    the files under one row lock, with one revision (``store.save_draft_tree``).
 
     A stale base is 409 ``draft_changed``. A folder that does not join or
     does not pass the validator is 422, with problems of the shape ``{file,
@@ -1421,18 +1577,10 @@ async def save_draft_tree(
     each other caller gets the one 404 body. Answers the new ``tree_sha``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    if not flags.folder_allowed(user.organization_id):
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    _folder_gate(user)
     pid = _package_id(package_id)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
-    record: dict[str, Any] = {"added": [], "skipped": []}
-
-    def complete(manifest: dict[str, Any]) -> dict[str, Any]:
-        # The record actions of each object (STU-BETA-2), as ``PUT /draft`` adds them.
-        done, added, skipped = complete_record_actions(manifest)
-        record.update(added=[a["id"] for a in added], skipped=skipped)
-        return done
-
+    record = _record()
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
@@ -1442,24 +1590,138 @@ async def save_draft_tree(
             base, changes = _tree_body(_parse_json(raw))
             if base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-            folder = dict(current.folder)
-            for path, body in changes.items():
-                if body is None:
-                    folder.pop(path, None)
-                else:
-                    folder[path] = body
-            manifest, files, problems = join_folder(folder, finish=complete)
+            folder = _changed_folder(current, changes)
+            manifest, files, problems = _join_checked(folder, record, stored=current.files)
             if problems or manifest is None:
                 raise _folder_refused(problems)
-            try:
+            with _placed_save(folder, manifest):
                 saved = await store.save_draft_tree(
                     db, user.email, pid, manifest, files, base=base,
                     author=_draft_author(user), studio_held=held)
-            except store.PackageStoreError as exc:
-                raise _folder_refused(place_errors(folder, exc.errors, manifest)) from None
         if saved is None:
             raise _not_found()
     return {"tree_sha": saved.tree_sha, "record_actions": record}
+
+
+def _check_body(payload: dict[str, Any]) -> tuple[str | None, dict[str, str | None]]:
+    """The body of ``POST /tree/check``: the body of ``PUT /tree``. ``base``
+    may be left out, and then the check reads the stored draft as it is now
+    (STU-ONE-5: ``studio_check`` takes no base)."""
+    if "base" in payload:
+        return _tree_body(payload)
+    _, files = _tree_body({**payload, "base": "0" * 64})
+    return None, files
+
+
+@router.post("/packages/{package_id}/tree/check")
+async def check_draft_tree(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Check the changed files of the folder of a draft of the caller, and
+    write nothing (STU-ONE-5, ``ai_studio.md`` §6.5 rule 1). The body is the
+    body of ``PUT /tree``, and ``base`` may be left out. A base that is not
+    the stored ``tree_sha`` is 409 ``draft_changed``. The join and the checks
+    are those of ``PUT /tree`` (:func:`_join_checked`). Answers ``ok``,
+    ``problems`` (each ``{file, line, path, message}``), ``other_paths`` and
+    ``record_actions``. Only the owner checks, and each other caller gets the
+    one 404 body. The session reads and never writes."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    _folder_gate(user)
+    pid = _package_id(package_id)
+    raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
+    record = _record()
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            current = await store.get_draft_tree(db, user.email, pid)
+            if current is None:
+                raise _not_found()
+            base, changes = _check_body(_parse_json(raw))
+            if base is not None and base != current.tree_sha:
+                raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
+            folder = _changed_folder(current, changes)
+            _manifest, files, problems = _join_checked(folder, record, stored=current.files)
+            if not problems:
+                refused = await store.tree_code_refusal(
+                    db, user.email, files, current.files, studio_held=held)
+                problems = _code_problems(refused, files, current.files)
+    return _check_out(folder, problems, record)
+
+
+@router.post("/folder/check")
+async def check_folder(
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Check a whole folder that is no draft yet, and write nothing
+    (STU-ONE-5, §6.5 rule 1). The body is ``{"files": {path: text}}``, with
+    ``app.json``. The join and the checks are those of ``PUT /tree``
+    (:func:`_join_checked`), and the code-right gate of the create runs as a
+    problem (:func:`_code_problems`). Answers as ``POST /tree/check``. It
+    opens a session only for a folder with files."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    _folder_gate(user)
+    raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
+    record = _record()
+    _, folder = _whole_folder(_parse_json(raw), named=False)
+    with _store_errors():
+        _manifest, files, problems = _join_checked(folder, record)
+    if not problems and files:
+        # The code-right gate of the create from a folder. It opens a session
+        # only for a folder with files.
+        held = await _studio_held(user)
+        async with _tenant_session() as db:
+            refused = await store.tree_code_refusal(
+                db, user.email, files, {}, studio_held=held)
+        problems = _code_problems(refused, files, {})
+    return _check_out(folder, problems, record)
+
+
+@router.post("/packages/tree", status_code=201, dependencies=[Depends(capture_actor_via)])
+async def create_package_from_folder(
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """A new private draft of the caller from a whole folder (STU-ONE-5,
+    ``ai_studio.md`` §6.5 rule 3). The body is ``{"name": text, "files":
+    {path: text}}``. The server joins the folder with :func:`_join_checked`
+    and sets the name of ``app.json`` to ``name``. Then, in ONE session,
+    :func:`_create_checked` (a repeat manifest id is 409 ``package_exists``
+    with the id of the draft that holds it, and the member limit) and
+    ``store.save_draft_tree`` with the files. The code-right gate runs when
+    the folder holds files. Each refusal writes nothing.
+
+    The route shares nothing, installs nothing and publishes nothing.
+    Answers ``package_id``, ``tree_sha`` and ``record_actions``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    _folder_gate(user)
+    raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
+    record = _record()
+    name, folder = _whole_folder(_parse_json(raw), named=True)
+    with _store_errors():
+        manifest, files, problems = _join_checked(folder, record, name=name)
+    if problems or manifest is None:
+        raise _folder_refused(problems)
+    with _store_errors():
+        encoded = store.check_manifest(manifest)
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            package, _made = await _create_checked(db, user, manifest)
+            base = tree_sha(manifest_hash(package.manifest), None)
+            with _placed_save(folder, manifest):
+                saved = await store.save_draft_tree(
+                    db, user.email, package.id, manifest, files, base=base,
+                    author=_draft_author(user), studio_held=held)
+        if saved is None:
+            raise _not_found()
+    await _audit_create(user, package, encoded)
+    return {"package_id": package.id, "tree_sha": saved.tree_sha, "record_actions": record}
 
 
 async def _checked_draft(user: UserContext, pid: str) -> store.DraftFiles:

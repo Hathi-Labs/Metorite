@@ -49,7 +49,9 @@ then the ``ai`` section of the draft is empty.
 
 **The sample figures (SEM-18, task 4184, §10.9).** ``_Shape`` counts the
 distinct records of each entity from the results that ``_Reads.one``
-passes, so each cap holds. Each field gets ``fill``, ``distinct``, a length
+passes, so each cap holds. A record with an ``id`` counts once over all
+reads (task 4573). An entity that two or more reads fill gets no figure when
+a record holds no ``id``. The body holds no ``records`` count. Each field gets ``fill``, ``distinct``, a length
 range and the shares of the closed pattern words (:func:`pattern_word`),
 only at ``catalogue.SAMPLE_FLOOR`` records. A field that names a secret gets
 ``fill`` only. The figures never hold a value, never go to a model and stay
@@ -77,9 +79,13 @@ Fences: ``tests/unit/test_connection_profiler.py``,
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import math
 import re
+import secrets
 import time
+import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -92,6 +98,11 @@ from gateway.connections import mcp_tools, profiler_decide, semantic_model, stor
 from gateway.crm_sync.catalogue import (
     _SECRET_WORDS,
     FIGURE_KEYS,
+    JOIN_PAIRS_MAX,
+    JOIN_SHARE,
+    JOIN_SUFFIXES,
+    JOIN_VERDICTS,
+    KIND_JOIN,
     LENGTH_WORDS,
     PART_ITEMS_MAX,
     PATTERN_WORDS,
@@ -112,6 +123,7 @@ __all__ = [
     "RESULT_BYTES_MAX",
     "RUN_S",
     "Profile",
+    "key_value",
     "normalise_key",
     "normalise_type",
     "pattern_word",
@@ -187,7 +199,11 @@ class Profile:
     ``base`` stays None.
 
     SEM-18: ``figures`` is the count of the field items of the saved body
-    that hold a sample figure. It is 0 when the run saves no row."""
+    that hold a sample figure. It is 0 when the run saves no row.
+
+    SEM-19: ``joins`` is the count of the ``code`` join items of the saved
+    body. It is 0 when the run saves no row, and after a drop of the
+    figures (§10.12.5)."""
 
     outcome: str
     calls: int = 0
@@ -199,6 +215,7 @@ class Profile:
     decide: str | None = None
     base: str | None = None
     figures: int = 0
+    joins: int = 0
 
 
 # ── The pure parts ──────────────────────────────────────────────────────────
@@ -381,6 +398,29 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _record_id(obj: Mapping[str, Any]) -> str | None:
+    """The ``id`` of one record as canonical text, else ``None``.
+
+    Only the exact raw name ``id`` counts. The value must be a text, an
+    integer or a finite number that is not null (task 4573, §10.9). So
+    ``1``, ``"1"`` and ``1.0`` give the same text ``1``. A text counts
+    after ``str.strip()``. Another finite number gives ``repr``, so ``1.5``
+    and ``"1.5"`` match. NaN and infinity give no id. The text lives in
+    memory for one run only."""
+    value = obj.get("id")
+    if value is None or isinstance(value, bool) or _is_null(value):
+        return None
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return str(int(value)) if value.is_integer() else repr(value)
+    return None
+
+
 def _names_secret(key: str) -> bool:
     """True when the field key holds a word of ``catalogue._SECRET_WORDS``,
     in any case, as ``_key_problem`` reads a key name."""
@@ -418,6 +458,14 @@ class _Figures:
             self.len_max = size if not self.long else max(self.len_max, size)
             self.long.add(digest)
 
+    def top(self) -> list[tuple[str, int]]:
+        """The first :data:`catalogue.PATTERNS_MAX` pattern words and their
+        counts, the most common first, then in the order of the words."""
+        order = {w: i for i, w in enumerate(PATTERN_WORDS)}
+        ranked = sorted(self.words.items(),
+                        key=lambda kv: (-kv[1], order.get(kv[0], len(order))))
+        return ranked[:PATTERNS_MAX]
+
     def items(self, sample: int, *, secret: bool) -> dict[str, Any]:
         """The figure keys of the field, under the floor rules of §10.9.
         *sample* is the count of the distinct records of its entity, at
@@ -425,11 +473,8 @@ class _Figures:
         out: dict[str, Any] = {"fill": round(self.filled / sample, 2)}
         if secret or self.filled < SAMPLE_FLOOR:
             return out
-        order = {w: i for i, w in enumerate(PATTERN_WORDS)}
-        ranked = sorted(self.words.items(),
-                        key=lambda kv: (-kv[1], order.get(kv[0], len(order))))
         out["patterns"] = [{"word": w, "share": round(n / self.filled, 2)}
-                           for w, n in ranked[:PATTERNS_MAX]]
+                           for w, n in self.top()]
         if len(self.values) >= SAMPLE_FLOOR:
             out["distinct"] = len(self.values)
         if len(self.long) >= SAMPLE_FLOOR:
@@ -437,13 +482,147 @@ class _Figures:
         return out
 
 
+# ── The joins that the sample confirms (SEM-19, §10.12) ─────────────────────
+
+#: The leading words that a stem of an entity drops, one at most.
+_STEM_HEADS: tuple[str, ...] = ("list_", "get_", "all_", "search_")
+#: The shortest stem of an entity.
+_STEM_MIN = 3
+#: The final types of a field that can be a side of a join (§10.12.1).
+_JOIN_TYPES = frozenset({"string", "integer", "number", UNKNOWN})
+#: The largest number with no fraction that compares as an integer.
+_EXACT_MAX = 2 ** 53
+#: The verdicts of a pair. The run drops a ``refuted`` pair, and the draft
+#: holds the two words of ``catalogue.JOIN_VERDICTS`` only.
+_CONFIRMED, _QUESTION = JOIN_VERDICTS
+_REFUTED = "refuted"
+
+
+def key_value(value: Any) -> str | None:
+    """The text of a key value (§10.12.3), or None for no key value.
+
+    A JSON integer gives its decimal text. A number with no fraction under
+    2^53 gives the text of the integer, so ``42.0`` gives ``42``. A text
+    gives its NFKC form after ``str.strip()``, then ``str.casefold()``, and
+    zeros at the head stay. An empty text, a boolean, a list, an object, a
+    number with a fraction and a null give None. The text lives in memory
+    for one run only."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer() and abs(value) < _EXACT_MAX:
+            return str(int(value))
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        return unicodedata.normalize("NFKC", text).casefold() if text else None
+    return None
+
+
+def _name_form(key: str) -> str:
+    """The name form of a key: its lower case, with each ``_`` removed."""
+    return key.lower().replace("_", "")
+
+
+def _may_join(key: str) -> bool:
+    """True when the field *key* can be a side of a join: its name form ends
+    in a word of ``catalogue.JOIN_SUFFIXES``, and it names no secret."""
+    return _name_form(key).endswith(JOIN_SUFFIXES) and not _names_secret(key)
+
+
+def _stems(entity: str) -> frozenset[str]:
+    """The stems of an entity key (§10.12.1): the key with one leading
+    ``list_``, ``get_``, ``all_`` or ``search_`` dropped, as a name form,
+    and that form with a final ``s`` or ``es`` removed. A final ``ies`` also
+    gives a stem that ends in ``y``. A stem under 3 letters is no stem."""
+    low = entity.lower()
+    head = next((h for h in _STEM_HEADS if low.startswith(h)), "")
+    form = _name_form(entity[len(head):])
+    stems = {form}
+    if form.endswith("s"):
+        stems.add(form[:-1])
+    if form.endswith("es"):
+        stems.add(form[:-2])
+    if form.endswith("ies"):
+        stems.add(form[:-3] + "y")
+    return frozenset(stem for stem in stems if len(stem) >= _STEM_MIN)
+
+
+#: A side of a join: an entity key and a field key.
+_Side = tuple[str, str]
+#: A proposed pair: the child entity and field, then the parent entity and
+#: field. Its sort order is the order of ``module``, ``field``, ``target``
+#: and ``target_field``.
+_Pair = tuple[str, str, str, str]
+
+
+def _signal_a(sides: Mapping[_Side, str]) -> set[_Pair]:
+    """The pairs of signal A: the form of C is a stem of E2 and then a
+    suffix, and the form of P is that suffix or the form of C."""
+    by_stem: dict[str, set[str]] = {}
+    for entity in {e for e, _f in sides}:
+        for stem in _stems(entity):
+            by_stem.setdefault(stem, set()).add(entity)
+    by_entity: dict[str, list[tuple[str, str]]] = {}
+    for (entity, field), form in sides.items():
+        by_entity.setdefault(entity, []).append((field, form))
+    pairs: set[_Pair] = set()
+    for (e1, c), form in sides.items():
+        for suffix in JOIN_SUFFIXES:
+            if not form.endswith(suffix):
+                continue
+            for e2 in by_stem.get(form[:-len(suffix)], ()):
+                if e2 == e1:
+                    continue
+                pairs.update((e1, c, e2, p) for p, other in by_entity[e2]
+                             if other in (suffix, form))
+    return pairs
+
+
+def _proposals(sides: Mapping[_Side, str]) -> list[tuple[_Pair, bool]]:
+    """The pairs that one run tests, each with True for signal A, under the
+    cap (§10.12.1). Signal A comes first, then signal B, each group in its
+    sort order. Signal B keeps one direction of each pair: the one whose
+    parent entity sorts first. A pair of both signals counts once, as
+    signal A. Two siblings of one parent of signal A make no pair."""
+    a = _signal_a(sides)
+    parents: dict[_Side, set[str]] = {}
+    for e1, c, e2, _p in a:
+        parents.setdefault((e1, c), set()).add(e2)
+    by_form: dict[str, list[_Side]] = {}
+    for side, form in sides.items():
+        if any(form.endswith(s) and len(form) > len(s) for s in JOIN_SUFFIXES):
+            by_form.setdefault(form, []).append(side)
+    b: set[_Pair] = set()
+    for group in by_form.values():
+        for i, x in enumerate(group):
+            for y in group[i + 1:]:
+                if x[0] == y[0]:
+                    continue
+                xy, yx = (*x, *y), (*y, *x)
+                # The kept direction: the parent is the first entity key.
+                kept = yx if x[0] < y[0] else xy
+                if xy in a and yx in a:
+                    # Each field names the other entity: one direction, and
+                    # it is a question.
+                    a.difference_update((xy, yx))
+                elif xy in a or yx in a or parents.get(x, set()) & parents.get(y, set()):
+                    # The pair of signal A counts once, or the two are
+                    # siblings of one parent.
+                    continue
+                b.add(kept)
+    ordered = [(pair, True) for pair in sorted(a)] + [(pair, False) for pair in sorted(b)]
+    return ordered[:JOIN_PAIRS_MAX]
+
+
 # ── The shape of the reads of one run ───────────────────────────────────────
 
 
 class _Entity:
-    def __init__(self, key: str) -> None:
+    def __init__(self, key: str, run_key: bytes | None) -> None:
         self.key = key
-        self.records = 0
         self.fields: dict[str, str | None] = {}
         self.sources: dict[str, str] = {}
         #: The raw name of each field key of :attr:`sources`, the other way.
@@ -454,19 +633,39 @@ class _Entity:
         #: counts of each field over them (§10.9). Never written or logged.
         self.seen: set[str] = set()
         self.figures: dict[str, _Figures] = {}
+        #: Task 4573: the reads that gave the entity a record, and whether a
+        #: record held no ``id``. Never written or logged.
+        self.reads: set[int] = set()
+        self.unkeyed = False
+        #: SEM-19 (§10.12.3): the run key, the keyed hash of each key value
+        #: of each field that can join, and the count of those key values
+        #: over the distinct records (``n``). Never written or logged.
+        self.run_key = run_key
+        self.keyed: dict[str, set[bytes]] = {}
+        self.keyed_count: dict[str, int] = {}
 
     @property
     def sample(self) -> int:
-        """The count of the distinct records of the entity that the run read."""
+        """The count of the distinct records of the entity that the run
+        read. It is 0 when two or more reads gave records and a record held
+        no ``id``: the run cannot tell one record in two forms (§10.9)."""
+        if len(self.reads) > 1 and self.unkeyed:
+            return 0
         return len(self.seen)
 
-    def record(self, cells: Iterable[tuple[Any, Any]]) -> None:
-        """Count one record for the figures (§10.9 "One entity over several
-        reads"). The record is the object from each ``str`` name to its
-        value. A record that the run already read adds nothing. A field
-        reads only the raw name that :attr:`sources` keeps for its key."""
+    def record(self, cells: Iterable[tuple[Any, Any]], read: int) -> None:
+        """Count one record of the read *read* for the figures (§10.9 "One
+        entity over several reads"). The record is the object from each
+        ``str`` name to its value. Its identity is its ``id`` when it holds
+        one, else the whole object. A record whose identity the run already
+        read adds nothing, so the first form wins. A field reads only the
+        raw name that :attr:`sources` keeps for its key."""
         obj = {name: value for name, value in cells if isinstance(name, str)}
-        digest = _digest(obj)
+        self.reads.add(read)
+        ident = _record_id(obj)
+        if ident is None:
+            self.unkeyed = True
+        digest = _digest(obj if ident is None else ["id", ident])
         if digest in self.seen:
             return
         self.seen.add(digest)
@@ -474,6 +673,37 @@ class _Entity:
             key = self.raw.get(name)
             if key is not None:
                 self.figures.setdefault(key, _Figures()).add(value)
+                self._key(key, value)
+
+    def _key(self, key: str, value: Any) -> None:
+        """Keep the keyed hash of the key value of *value* for the field
+        *key*, when the field can join (§10.12.3). The type of the field is
+        final only after all reads, so ``_Shape.body`` filters by it."""
+        if self.run_key is None or not _may_join(key):
+            return
+        text = key_value(value)
+        if text is None:
+            return
+        mac = hmac.new(self.run_key, text.encode("utf-8", "surrogatepass"), "sha256")
+        self.keyed.setdefault(key, set()).add(mac.digest())
+        self.keyed_count[key] = self.keyed_count.get(key, 0) + 1
+
+    def words(self, key: str) -> set[str] | None:
+        """The pattern words that the field *key* writes, or None when it
+        writes no ``patterns`` (§10.9): under the floor of the entity or of
+        the field."""
+        fig = self.figures.get(key)
+        if fig is None or self.sample < SAMPLE_FLOOR or fig.filled < SAMPLE_FLOOR:
+            return None
+        return {word for word, _n in fig.top()}
+
+    def forget(self) -> None:
+        """Empty each set of keyed hashes, and drop the run key."""
+        for one in self.keyed.values():
+            one.clear()
+        self.keyed.clear()
+        self.keyed_count.clear()
+        self.run_key = None
 
     def date(self, value: str) -> None:
         self.first = value if self.first is None else min(self.first, value)
@@ -492,6 +722,11 @@ class _Shape:
         #: the only words that may fill a required argument.
         self.keys: list[str] = []
         self.fields = 0
+        #: The number of the current read: one call of :meth:`add`.
+        self.read = 0
+        #: SEM-19: a new key for each run, never written, logged or
+        #: returned. :meth:`body` sets it to None (§10.12.3).
+        self.run_key: bytes | None = secrets.token_bytes(32)
 
     @property
     def left_out(self) -> int:
@@ -502,7 +737,7 @@ class _Shape:
         if key is None or (len(self.entities) >= PART_ITEMS_MAX and key not in self.entities):
             self.dropped.add(("", raw))
             return None
-        return self.entities.setdefault(key, _Entity(key))
+        return self.entities.setdefault(key, _Entity(key, self.run_key))
 
     def _field(self, ent: _Entity, raw: Any, kind: str | None) -> None:
         name = str(raw)
@@ -522,7 +757,6 @@ class _Shape:
         ent.fields[key] = _merge_type(ent.fields[key], kind)
 
     def _records(self, ent: _Entity, records: list[Mapping[str, Any]]) -> None:
-        ent.records = max(ent.records, len(records))
         for record in records:
             for raw, value in record.items():
                 kind = _value_type(value)
@@ -530,13 +764,12 @@ class _Shape:
                 found = _date_of(value)
                 if found is not None:
                     ent.date(found)
-            ent.record(record.items())
+            ent.record(record.items(), self.read)
 
     def _table(self, ent: _Entity, columns: list[Any], rows: Any) -> None:
         """A table of named, typed columns and rows. A column name is a key
         and its declared type is a type, so neither is a value."""
         rows = rows if isinstance(rows, list) else []
-        ent.records = max(ent.records, len(rows))
         names: list[Any] = []
         for col in columns:
             name = col.get("name") if isinstance(col, Mapping) else None
@@ -556,11 +789,13 @@ class _Shape:
                 if isinstance(name, str) and found is not None:
                     ent.date(found)
             if isinstance(row, list | Mapping):
-                ent.record(cells)
+                ent.record(cells, self.read)
 
     def add(self, tool: str, result: Mapping[str, Any], named: str | None = None) -> None:
         """Add the shape of one cut, cleaned result of *tool*. *named* is the
-        key that filled the argument of the call, when one did."""
+        key that filled the argument of the call, when one did. Each call
+        is one read of §10.9."""
+        self.read += 1
         datas: list[Any] = []
         if isinstance(result.get("structured"), Mapping):
             datas.append(result["structured"])
@@ -605,7 +840,7 @@ class _Shape:
         entities: list[dict[str, Any]] = []
         fields: list[dict[str, Any]] = []
         for ent in self.entities.values():
-            item: dict[str, Any] = {"key": ent.key, "records": ent.records}
+            item: dict[str, Any] = {"key": ent.key}
             if ent.first is not None and ent.last is not None:
                 item["first_date"], item["last_date"] = ent.first, ent.last
             # SEM-18: the figures, only at the record floor (§10.9).
@@ -619,12 +854,81 @@ class _Shape:
                     field.update(ent.figures.get(k, _Figures()).items(
                         sample, secret=_names_secret(k)))
                 fields.append(field)
-        return {"v": 1, "code": {"entities": entities, "fields": fields}, "ai": {}, "admin": {}}
+        code: dict[str, Any] = {"entities": entities, "fields": fields}
+        # SEM-19: the joins that the sample tests, then no key hash is left,
+        # also when ``_joins`` raises.
+        try:
+            joins = self._joins()
+        finally:
+            self.forget()
+        if joins:
+            code["joins"] = joins
+        return {"v": 1, "code": code, "ai": {}, "admin": {}}
+
+    def forget(self) -> None:
+        """Empty each set of keyed hashes, and drop the run key (§10.12.3)."""
+        for ent in self.entities.values():
+            ent.forget()
+        self.run_key = None
+
+    def _joins(self) -> list[dict[str, Any]]:
+        """The ``code`` join items of the run (§10.12). Each side has a
+        final type that can join. A ``refuted`` pair gives no item."""
+        sides = {(ent.key, k): _name_form(k) for ent in self.entities.values()
+                 for k, t in ent.fields.items()
+                 if (t or UNKNOWN) in _JOIN_TYPES and _may_join(k)}
+        items: list[dict[str, Any]] = []
+        for (e1, c, e2, p), signal_a in _proposals(sides):
+            item = _join_item(self.entities[e1], c, self.entities[e2], p, signal_a=signal_a)
+            if item is not None:
+                items.append(item)
+        return items
 
     def reduced(self) -> list[dict[str, Any]]:
         """The entities with the key and type of each field: no count, no date."""
         return sorted(({"key": e.key, "fields": {k: t or UNKNOWN for k, t in e.fields.items()}}
                        for e in self.entities.values()), key=lambda e: e["key"])
+
+
+def _join_item(child: _Entity, c: str, parent: _Entity, p: str, *,
+               signal_a: bool) -> dict[str, Any] | None:
+    """The ``code`` join item of one pair, or None when the sample refutes
+    it (§10.12.2). The first rule that applies gives the verdict:
+
+    1. ``n`` is more than ``p``: a repeat in the parent. Refuted.
+    2. Both fields write ``patterns``, their words share no word, and ``m``
+       is 0. Refuted.
+    3. ``k`` or ``p`` is under the floor: a question with no figure.
+    4. A pair of signal A with ``m`` at the floor and ``m / k`` at
+       ``catalogue.JOIN_SHARE`` or more: confirmed.
+    5. Each other case, ``m`` of 0 included: a question.
+
+    A side whose record count is unknown (``sample`` 0, task 4573) gives a
+    question with no figure before rule 1, because a record in two forms
+    looks like a repeat.
+
+    The item holds the share ``matched`` and the count ``checked`` only,
+    never a value or a hash."""
+    child_set = child.keyed.get(c, set())
+    parent_set = parent.keyed.get(p, set())
+    k, distinct = len(child_set), len(parent_set)
+    m = len(child_set & parent_set)
+    item: dict[str, Any] = {"kind": KIND_JOIN, "module": child.key, "field": c,
+                            "target": parent.key, "target_field": p}
+    if child.sample == 0 or parent.sample == 0:
+        # The run cannot count the records of a side (task 4573), so a
+        # record in two forms can look like a repeat. No refute rests on it.
+        return {**item, "verdict": _QUESTION}
+    if parent.keyed_count.get(p, 0) > distinct:
+        return None
+    words_c, words_p = child.words(c), parent.words(p)
+    if words_c is not None and words_p is not None and not words_c & words_p and m == 0:
+        return None
+    if k < SAMPLE_FLOOR or distinct < SAMPLE_FLOOR:
+        return {**item, "verdict": _QUESTION}
+    share = m / k
+    verdict = _CONFIRMED if signal_a and m >= SAMPLE_FLOOR and share >= JOIN_SHARE else _QUESTION
+    return {**item, "verdict": verdict, "matched": round(share, 2), "checked": k}
 
 
 # ── The run ─────────────────────────────────────────────────────────────────
@@ -783,22 +1087,28 @@ async def _run(run: mcp_tools.OrgReadRun) -> Profile | tuple[dict[str, Any], str
         elif len(required) == 1 and next(iter(required.values())) == "string":
             keyed.append((name, next(iter(required))))
     reads = _Reads(run, start)
+    # SEM-19 (§10.12.3): each exit of the reads and of the body empties the
+    # key hashes and drops the run key: a stop, an empty run, an error and a
+    # cancel.
     try:
-        # The plan, in one fixed order: the reads with no argument by tool
-        # name, then the keyed reads by tool name and key. Each part is cut
-        # to the calls that are left, so the hash of a run does not depend
-        # on where a cap would fall.
-        for name in reads.cut(plain):
-            await reads.one(name, {}, None)
-        found = sorted(reads.shape.keys)
-        for name, arg, key in reads.cut([(n, a, k) for n, a in keyed for k in found]):
-            await reads.one(name, {arg: key}, key)
-    except _Stop as stop:
-        _log.info("connections.profiler.stopped", cap=stop.cap, calls=reads.calls)
-        return Profile(f"stopped:{stop.cap}", calls=reads.calls, left_out=reads.left_out)
-    if not reads.shape.entities:
-        return Profile(EMPTY, calls=reads.calls, left_out=reads.left_out)
-    body = reads.shape.body()
+        try:
+            # The plan, in one fixed order: the reads with no argument by tool
+            # name, then the keyed reads by tool name and key. Each part is cut
+            # to the calls that are left, so the hash of a run does not depend
+            # on where a cap would fall.
+            for name in reads.cut(plain):
+                await reads.one(name, {}, None)
+            found = sorted(reads.shape.keys)
+            for name, arg, key in reads.cut([(n, a, k) for n, a in keyed for k in found]):
+                await reads.one(name, {arg: key}, key)
+        except _Stop as stop:
+            _log.info("connections.profiler.stopped", cap=stop.cap, calls=reads.calls)
+            return Profile(f"stopped:{stop.cap}", calls=reads.calls, left_out=reads.left_out)
+        if not reads.shape.entities:
+            return Profile(EMPTY, calls=reads.calls, left_out=reads.left_out)
+        body = reads.shape.body()
+    finally:
+        reads.shape.forget()
     digest = shape_hash({"tools": tools, "entities": reads.shape.reduced()})
     return body, digest, reads
 
@@ -835,12 +1145,14 @@ def _cause(body: Mapping[str, Any]) -> str:
 
 def _without_figures(body: dict[str, Any]) -> dict[str, Any]:
     """*body* with each key of ``catalogue.FIGURE_KEYS`` dropped from the
-    entity and field items of its ``code`` section (§10.9). The other
-    sections stay as they are."""
+    entity and field items of its ``code`` section (§10.9), and with no
+    ``joins`` part in that section (SEM-19, §10.12.5). A confirmed join
+    with no figure would fail ``shape_only``, so the whole part goes. The
+    other sections stay as they are."""
     code = body.get("code")
     if not isinstance(code, Mapping):
         return body
-    plain: dict[str, Any] = dict(code)
+    plain: dict[str, Any] = {k: v for k, v in code.items() if k != "joins"}
     for part in ("entities", "fields"):
         items = code.get(part)
         if isinstance(items, list):
@@ -1059,10 +1371,11 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
     except semantic_model.ModelRefused as no:
         return Profile(f"refused:model:{no.code}", **done)
     saved = _figure_count(body)
-    if computed and dropped is not None and _without_figures(body) == body:
+    if computed and had and dropped is not None and _without_figures(body) == body:
         # The event holds a closed cause and one count, never a figure.
         _log.info("connections.profiler.figures_dropped", cause=dropped, fields=had)
-    return Profile(SAVED, version=version, figures=saved, **done)
+    return Profile(SAVED, version=version, figures=saved,
+                   joins=len(_items(body.get("code"), "joins")), **done)
 
 
 async def profile(org: str, connection_id: Any, *, lister: mcp_tools.Lister | None = None,

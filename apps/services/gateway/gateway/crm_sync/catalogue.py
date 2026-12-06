@@ -1278,6 +1278,38 @@ SAMPLE_FLOOR = 5
 #: The most words of ``patterns`` on one field.
 PATTERNS_MAX = 3
 
+# ── The joins that the sample confirms (SEM-19, §10.12) ─────────────────────
+#
+# The profiler proposes a ``code`` join from the names of the keys, and tests
+# it on the records of its shape reads. Each word below lives here only, and
+# ``profiler.py`` reads it (fence: ``test_connection_join_confirm.py``).
+
+#: The suffixes of a key that can be one side of a join, in this order
+#: (§10.12.1). The name form of the key ends in one of them.
+JOIN_SUFFIXES: tuple[str, ...] = ("id", "key", "code", "ref", "no")
+#: The verdicts that a ``code`` join may hold. The run also computes
+#: ``refuted``, and it drops that pair, so the draft never holds the word.
+JOIN_VERDICTS: tuple[str, ...] = ("confirmed", "question")
+#: The most pairs that one run tests. The rest get no item.
+JOIN_PAIRS_MAX = 20
+#: The share of the key values of the child that the sample of the parent
+#: holds, at or over which a pair of signal A reads ``confirmed``.
+JOIN_SHARE = 0.9
+#: The two sample figures of a ``code`` join. ``FIGURE_KEYS`` stays the six
+#: keys of §10.9, and a reader that leaves out the figures of a join reads
+#: this list.
+JOIN_FIGURE_KEYS = frozenset({"matched", "checked"})
+#: The keys of a ``code`` join: no ``label``, and ``target_field`` and
+#: ``verdict`` are required.
+_CODE_JOIN_KEYS = frozenset({"kind", "module", "field", "target", "target_field",
+                             "verdict"}) | JOIN_FIGURE_KEYS
+#: The keys of a join that ``_join_problem`` (SEM-7) does not know.
+_JOIN_NEW_KEYS = _CODE_JOIN_KEYS - _JOIN_KEYS
+#: An ``admin`` join keeps the keys of SEM-7, and may name ``target_field``.
+_ADMIN_JOIN_KEYS = _JOIN_KEYS | {"target_field"}
+
+#: ``records`` stays accepted for an old draft only. The profiler no longer
+#: writes it (task 4573, §10.9). A later slice removes it after SEM-16.
 _CODE_ENTITY_KEYS = frozenset({"key", "label", "records", "first_date", "last_date",
                                "sample"})
 _CODE_FIELD_KEYS = frozenset({"entity", "key", "label", "type", "fill", "grain", "options",
@@ -1591,10 +1623,102 @@ def _synonym(targets: frozenset[str]) -> Any:
     return run
 
 
-#: The check of a part that only one section may hold, or that has one rule
-#: in each section. The section check comes first in :func:`shape_only`.
+def _connection_join(section: str) -> Any:
+    """The check of a join of a connection body, in *section* (SEM-19,
+    §10.12.4). It runs ``_join_problem`` on the item without the new keys,
+    so the CRM path (``semantic_problem``) keeps :data:`_JOIN_KEYS`.
+
+    A ``code`` join holds the eight keys of :data:`_CODE_JOIN_KEYS`, with
+    ``target_field`` and ``verdict``. ``matched`` and ``checked`` come
+    together, and a ``confirmed`` join holds them over its floor. An
+    ``admin`` join keeps the keys of SEM-7, and may name ``target_field``.
+    The key rule of ``target_field`` and the ``ref`` check run later, in
+    :func:`_part_problem`."""
+    code = section == SECTION_CODE
+
+    def run(item: Mapping[str, Any]) -> str | None:
+        if "kind" in item and item["kind"] != KIND_JOIN:
+            return "kind"
+        if not set(item) <= (_CODE_JOIN_KEYS if code else _ADMIN_JOIN_KEYS):
+            return "keys"
+        if code and not {"target_field", "verdict"} <= set(item):
+            return "keys"
+        found = _join_problem({k: v for k, v in item.items() if k not in _JOIN_NEW_KEYS})
+        if found is not None or not code:
+            return found
+        if item["verdict"] not in JOIN_VERDICTS:
+            return "verdict"
+        figures = JOIN_FIGURE_KEYS & set(item)
+        if figures and figures != JOIN_FIGURE_KEYS:
+            return "matched"
+        if figures and not (_share_value(item["matched"]) and _count(item["checked"])
+                            and item["checked"] >= SAMPLE_FLOOR):
+            return "matched"
+        if item["verdict"] == "confirmed" and (
+                not figures or item["matched"] < JOIN_SHARE or item["checked"] < SAMPLE_FLOOR):
+            return "verdict"
+        return None
+    return run
+
+
+def _code_refs(body: Mapping[str, Any]) -> tuple[frozenset[str], frozenset[tuple[str, str]]]:
+    """The entity keys and the (entity, field) keys of the ``code`` section
+    of *body*. A key that is not a text is no key here."""
+    parts = body.get(SECTION_CODE)
+    if not isinstance(parts, Mapping):
+        return frozenset(), frozenset()
+    entities = parts.get("entities")
+    fields = parts.get("fields")
+    keys = frozenset(e["key"] for e in entities if isinstance(e, Mapping)
+                     and isinstance(e.get("key"), str)) if isinstance(entities, list) else frozenset()
+    pairs = frozenset((f["entity"], f["key"]) for f in fields if isinstance(f, Mapping)
+                      and isinstance(f.get("entity"), str) and isinstance(f.get("key"), str)
+                      ) if isinstance(fields, list) else frozenset()
+    return keys, pairs
+
+
+def _join_ref_problem(item: Mapping[str, Any],
+                      refs: tuple[frozenset[str], frozenset[tuple[str, str]]]) -> str | None:
+    """``ref`` when a ``code`` join names no two entities of ``code``, or a
+    field that ``code.fields`` does not hold (§10.12.4). No self-join."""
+    entities, fields = refs
+    module, target = item.get("module"), item.get("target")
+    if module == target or module not in entities or target not in entities:
+        return "ref"
+    if (module, item.get("field")) not in fields or (target, item.get("target_field")) not in fields:
+        return "ref"
+    return None
+
+
+def _join_four(item: Mapping[str, Any]) -> tuple[Any, Any, Any, Any]:
+    """The identity of a join: ``module``, ``field``, ``target`` and
+    ``target_field``."""
+    return (item.get("module"), item.get("field"), item.get("target"), item.get("target_field"))
+
+
+def model_joins(body: Any) -> list[dict[str, Any]]:
+    """The joins of the model of a connection body (SEM-19, §10.12.4).
+
+    Each ``admin`` join, then each ``code`` join whose verdict is
+    ``confirmed`` and that no ``admin`` join with the same four keys
+    replaces. It never gives a ``question``. Each reader of the joins of a
+    connection model reads this one function. It is pure."""
+    def joins(section: str) -> list[Mapping[str, Any]]:
+        parts = body.get(section) if isinstance(body, Mapping) else None
+        items = parts.get("joins") if isinstance(parts, Mapping) else None
+        return [i for i in items if isinstance(i, Mapping)] if isinstance(items, list) else []
+
+    admin = [dict(i) for i in joins(SECTION_ADMIN)]
+    kept = {repr(_join_four(i)) for i in admin}
+    code = [dict(i) for i in joins(SECTION_CODE)
+            if i.get("verdict") == "confirmed" and repr(_join_four(i)) not in kept]
+    return [*admin, *code]
+
+
+#: The check of a part that only one section may hold. The section check
+#: comes first in :func:`shape_only`. A join has one rule in each section,
+#: so :func:`_part_problem` takes :func:`_connection_join` for it (SEM-19).
 _PART_CHECKS: Mapping[str, Any] = {
-    "joins": _kind_then(KIND_JOIN, _join_problem),
     "measures": _kind_then(KIND_MEASURE, _measure_problem),
     "queries": _kind_then(KIND_QUERY, _query_problem),
     "tax_marks": _tax_mark,
@@ -1636,7 +1760,8 @@ def _key_values(part: str, item: Mapping[str, Any]) -> Iterable[Any]:
     """Each value of *item* that names a key of the model: an entity, a
     field, a module, a target or a measure."""
     names = {"entities": ("key",), "fields": ("entity", "key"),
-             "joins": ("module", "field", "target"), "tax_marks": ("entity", "field"),
+             "joins": ("module", "field", "target", "target_field"),
+             "tax_marks": ("entity", "field"),
              "measures": ("key", "module"), "queries": ("key",),
              "synonyms": ("target",)}.get(part, ())
     for name in names:
@@ -1749,26 +1874,38 @@ def _connection_item_problem(part: str, item: Mapping[str, Any],
     return _filter_option_problem(item, options) if part == "measures" else None
 
 
-def _part_problem(section: str, part: str, items: Any, targets: frozenset[str],
-                  options: Mapping[tuple[Any, Any], frozenset[Any]],
-                  samples: Mapping[Any, int]) -> str | None:
-    if not isinstance(items, list) or len(items) > PART_ITEMS_MAX:
-        return "items"
+def _check_of(section: str, part: str, targets: frozenset[str]) -> Any:
+    """The item check of *part* in *section*, or None for no part."""
+    if part == "joins":
+        return _connection_join(section)
     if section == SECTION_CODE and part == "entities":
-        check: Any = _code_entity
-    elif section == SECTION_CODE and part == "fields":
-        check = _code_field
-    elif section == SECTION_AI and part in ("entities", "fields"):
+        return _code_entity
+    if section == SECTION_CODE and part == "fields":
+        return _code_field
+    if section == SECTION_AI and part in ("entities", "fields"):
         def check(item: Mapping[str, Any]) -> str | None:
             return _ai_item(part, item)
-    elif part == "synonyms":
-        check = _synonym(targets)
-    else:
-        check = _PART_CHECKS.get(part)
+        return check
+    if part == "synonyms":
+        return _synonym(targets)
+    return _PART_CHECKS.get(part)
+
+
+def _part_problem(section: str, part: str, items: Any, targets: frozenset[str],
+                  options: Mapping[tuple[Any, Any], frozenset[Any]],
+                  samples: Mapping[Any, int],
+                  refs: tuple[frozenset[str], frozenset[tuple[str, str]]]) -> str | None:
+    """The first problem of the items of *part* in *section*. *refs* is the
+    context of :func:`_code_refs`, which :func:`shape_only` computes once.
+    A ``code`` join checks its ``ref`` after the key rule (SEM-19)."""
+    if not isinstance(items, list) or len(items) > PART_ITEMS_MAX:
+        return "items"
+    code_join = section == SECTION_CODE and part == "joins"
+    check = _check_of(section, part, targets)
     if check is None:
         return "part"
     seen: set[Any] = set()
-    identity = _IDENTITY.get(part)
+    identity = _join_four if code_join else _IDENTITY.get(part)
     for item in items:
         if not isinstance(item, Mapping):
             return "item"
@@ -1777,6 +1914,8 @@ def _part_problem(section: str, part: str, items: Any, targets: frozenset[str],
             return found
         found = _connection_item_problem(part, item, options,
                                          samples if check is _code_field else None)
+        if found is None and code_join:
+            found = _join_ref_problem(item, refs)
         if found is not None:
             return found
         if identity is not None:
@@ -1808,6 +1947,9 @@ def shape_only(body: Any) -> str | None:
     * The sample figures of SEM-18 (§10.9): ``code.entities:sample``, and
       ``code.fields:`` ``distinct``, ``length``, ``patterns``, ``secret`` or
       ``floor`` (:func:`_figure_problem`).
+    * The joins of SEM-19 (§10.12.4): ``code.joins:`` ``keys``,
+      ``verdict``, ``matched``, ``ref`` or ``duplicate``
+      (:func:`_connection_join`, :func:`_join_ref_problem`).
     """
     if not isinstance(body, Mapping) or set(body) != {"v", *MODEL_SECTIONS}:
         return "body"
@@ -1819,6 +1961,7 @@ def shape_only(body: Any) -> str | None:
     targets = _targets(body)
     options = _declared_options(body)
     samples = _samples(body)
+    refs = _code_refs(body)
     for section in MODEL_SECTIONS:
         parts = body[section]
         if not isinstance(parts, Mapping):
@@ -1828,7 +1971,7 @@ def shape_only(body: Any) -> str | None:
             if part not in SECTION_PARTS[section]:
                 known = any(part in s for s in SECTION_PARTS.values())
                 return f"{where}:{'section' if known else 'part'}"
-            found = _part_problem(section, str(part), items, targets, options, samples)
+            found = _part_problem(section, str(part), items, targets, options, samples, refs)
             if found is not None:
                 return f"{where}:{found}"
     return None
@@ -1848,6 +1991,11 @@ __all__ = [
     "FILTERS_MAX",
     "GRAINS",
     "GROUP_MAX",
+    "JOIN_FIGURE_KEYS",
+    "JOIN_PAIRS_MAX",
+    "JOIN_SHARE",
+    "JOIN_SUFFIXES",
+    "JOIN_VERDICTS",
     "KEY_PARTS",
     "KIND_CATALOGUE",
     "KIND_JOIN",
@@ -1918,6 +2066,7 @@ __all__ = [
     "is_semantic",
     "item_problem",
     "merge_item",
+    "model_joins",
     "number_like",
     "parts_of",
     "problem",
