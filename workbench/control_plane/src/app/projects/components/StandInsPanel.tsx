@@ -153,7 +153,7 @@ export function StandInsPanel({ page, error, via, onReload, onClose }: StandInsP
     <aside
       aria-label={C.title}
       data-stand-ins-panel=""
-      className="fixed inset-0 z-40 flex min-h-0 flex-col border-l border-border bg-card pb-[var(--phone-bar-h)] sm:static sm:z-auto sm:pb-0 sm:h-full sm:w-[380px]"
+      className="fixed inset-0 z-40 flex min-h-0 flex-col border-l border-border bg-card pb-[var(--phone-bar-h)] sm:static sm:z-auto sm:pb-0 sm:h-full sm:w-full sm:max-w-sm sm:shrink-0 sm:min-w-0 sm:overflow-hidden"
     >
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{C.title}</h3>

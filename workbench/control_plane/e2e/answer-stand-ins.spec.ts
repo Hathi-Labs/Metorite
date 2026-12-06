@@ -245,3 +245,28 @@ test("a reader who is not the addressee sees no card action", async ({ page }) =
   await expect(page.locator("[data-stand-ins-door]")).toBeVisible();
   await expect(page.locator("[data-stand-in-card-action]")).toHaveCount(0);
 });
+
+test("at compact density the panel stays inside the window", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stub(page, {
+    mine: [record({ display_name: "Bartholomew Featherstonehaugh-Smythe III" }), record({ id: "s3", holds_role: false })],
+  });
+  await page.evaluate(() => document.documentElement.style.setProperty("--ui-scale", "0.92"));
+  await page.locator("[data-stand-ins-door]").click({ timeout: 30_000 });
+  await expect(panel(page)).toBeVisible();
+  // The frame eases its width. Measure when it has settled.
+  await expect(page.locator(".side-panel[data-panel-phase=open]")).toBeVisible();
+  const frame = await page.locator(".side-panel[data-panel-phase=open]").evaluate((el) => el.getBoundingClientRect().right);
+  expect(frame).toBeLessThanOrEqual(1440);
+  // Each control sits inside the frame, which is the width of the dock under the density.
+  for (const control of [
+    panel(page).getByRole("button", { name: "Remove" }).first(),
+    panel(page).getByRole("combobox"),
+    panel(page).locator('input[type="date"]'),
+    panel(page).getByRole("button", { name: "Close" }),
+  ]) {
+    const right = await control.evaluate((el) => el.getBoundingClientRect().right);
+    expect(right).toBeLessThanOrEqual(frame + 0.5);
+  }
+});
