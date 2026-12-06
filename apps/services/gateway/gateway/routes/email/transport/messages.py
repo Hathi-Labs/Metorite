@@ -722,11 +722,17 @@ _PRIORITY_EXCLUDE_CATEGORIES = ("newsletter", "marketing", "cold email",
                                 "notification")
 
 
+#: CAPS-3 (task 5430): the most rows of one /priority page. It was 100.
+PRIORITY_MAX_LIMIT = 1000
+
+
 @router.get("/priority")
 async def priority_inbox(
     account_id: str = Query(...),
     days: int = Query(30, ge=1, le=365),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(20, ge=1, le=PRIORITY_MAX_LIMIT),
+    # CAPS-3: the page starts here. Zero keeps the old answer.
+    offset: int = Query(0, ge=0),
     user: UserContext = Depends(get_current_user),
 ):
     """The emails that most need the user's attention — answers "what are the most
@@ -738,6 +744,8 @@ async def priority_inbox(
     Bulk/automated senders (Newsletter / Marketing / Cold Email / Notification)
     are excluded so the list stays high-signal. Returns one row per thread with
     the reason it ranked, newest-first within score."""
+    # A direct call that leaves offset out holds the Query default (an object).
+    offset = offset if isinstance(offset, int) else 0
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -779,8 +787,8 @@ async def priority_inbox(
                -- The id breaks a tie, so a bigger LIMIT begins with the
                -- smaller one (the chat pages by a bigger LIMIT).
                ORDER BY score DESC, received_at DESC NULLS LAST, id DESC
-               LIMIT :limit"""
-        ), {"aid": account_id, "days": days, "limit": limit,
+               LIMIT :limit OFFSET :offset"""
+        ), {"aid": account_id, "days": days, "limit": limit, "offset": offset,
             "human_cats": HUMAN_SENDER_CATEGORIES_LOWER})).fetchall()
 
         out = []

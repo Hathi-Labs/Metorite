@@ -1151,6 +1151,17 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
 
+`SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
+store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed
+org, the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Salesforce
+mirror and its run lock, for five classes of broken row. `*` lists every org,
+and the default is empty. Empty reads no Salesforce row. Each Salesforce class
+is `log`, so it files no task until a canary reads it zero.
+
+Its readers are `gateway.mail_health.salesforce_health_orgs` and
+`gateway.mail_health.salesforce_org_enabled`. The seed and each job ask them,
+so a reload applies at the next hour. A flip is `enforcement-flip`.
+
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
 list and `API_CONNECTIONS_ORGS` hold the org. `*` lists every org, and the
