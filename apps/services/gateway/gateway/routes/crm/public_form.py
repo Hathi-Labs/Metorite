@@ -24,11 +24,16 @@ and rolls the transaction back.
   CSP of ``form_page.page_csp``, a signed issue time ``ft``, the consent
   notice, the marketing box when it shows, and ``nv``, the version of those
   texts (``form_consent.render``).
+* The page context (S6, task 4939): :func:`_context` keeps the origin and the
+  path of ``page_url`` (with its ``utm_*`` keys) and of ``referrer``. With
+  ``embed=1``, :func:`resize_target` picks the origin that the page posts its
+  height to, as ``pm`` in the value of the script, or None for no message.
 
 **A post** (``POST /f/{token}/submit``), :meth:`FormSurface.submit`, in order:
 
 1. The body is a JSON object, else 400 ``invalid``. A NUL byte or a lone
-   UTF-16 surrogate in any key or value is 400.
+   UTF-16 surrogate in any key or value is 400. The ``context`` is not
+   checked here: :func:`_context` drops a bad value in it (S6, B5).
 2. The form, the flag, the mode and the state, as for a page read. Any miss
    is the flat JSON 404, and so is a closed, paused or past form, and a live
    form with no ``privacy_contact`` (S4, B4).
@@ -53,6 +58,12 @@ and rolls the transaction back.
    A new person, a match, a duplicate, a failed write, a tick, no tick and a
    honeypot hit get the same bytes. The answer never says who is a contact
    (FX-61).
+9. The event (S3b, task 5009): for the outcomes ``created``, ``linked`` and
+   ``needs_fix``, the thank-you carries a ``BackgroundTask`` of
+   ``core_events.emit_form_submitted`` (:func:`with_event`). It runs after the
+   door commits and releases the tenant, with the org of the door row. The
+   payload holds ids, the target, the outcome and the checked tag, never an
+   answer. A failed commit gives no event.
 
 **The consent rows** (S4, task 1439). Each stored submission gets one
 ``enquiry_notice`` row. A ``marketing_email`` row goes in only when
@@ -100,17 +111,19 @@ import secrets
 import time
 from datetime import UTC, date, datetime
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from acb_common import get_logger, get_settings
 from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
-from gateway import form_targets, public_door
+from gateway import core_events, form_targets, public_door
 from gateway.routes.crm import flags, form_consent, form_page
 from gateway.routes.crm.core import is_mirror_mode
 from gateway.routes.crm.form_lead import phone_key
 from gateway.routes.crm.forms import DOOR_KIND, TAG_RE, redirect_ok
 from gateway.routes.crm.records import ACTIVE_MEMBER_RULE, refuse_nul_tree
 from sqlalchemy import text
+from starlette.background import BackgroundTask
 from starlette.responses import Response
 
 _log = get_logger("gateway.crm.public_form")
@@ -391,17 +404,110 @@ def summary(fields: list[dict[str, Any]], answers: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: A NUL, a C0 control character or a lone surrogate. A context value that
+#: holds one is dropped, on the page read and on the store (S6, B5).
+_BAD_CONTEXT = re.compile("[\x00-\x1f\ud800-\udfff]")
+
+#: The most bytes of the context as JSON (``ensure_ascii``, an upper bound of
+#: what the page posts). The page posts the context back, so the bound keeps a
+#: long form under the 16 KiB cap of the door (S6, B5).
+CONTEXT_MAX_BYTES = 3072
+
+
+def _context_text(raw: Any, cap: int) -> str | None:
+    """A trimmed context value cut to *cap*, or None for an empty value or a
+    value with a character of :data:`_BAD_CONTEXT`."""
+    if not isinstance(raw, str) or _BAD_CONTEXT.search(raw):
+        return None
+    value = raw.strip()
+    return value[:cap] if value else None
+
+
+def origin_of(raw: Any) -> str | None:
+    """``scheme://host[:port]`` in lower case for an http or https origin with
+    no path, no query and no user part, or None."""
+    value = _context_text(raw, URL_MAX)
+    if value is None:
+        return None
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if (parts.scheme.lower() not in ("http", "https") or not host or "@" in parts.netloc
+            or parts.path or parts.query or parts.fragment):
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme.lower()}://{netloc}" + (f":{port}" if port is not None else "")
+
+
+def clean_url(raw: Any, *, keep_utm: bool = False) -> str | None:
+    """The origin and the path of an http or https URL, with no user part, no
+    fragment and no query. With *keep_utm*, the ``utm_*`` keys of the query
+    stay (the first of each key, cut to :data:`UTM_MAX`). Cut to
+    :data:`URL_MAX`. Any other value is None (S6, B3)."""
+    if not isinstance(raw, str) or _BAD_CONTEXT.search(raw) or not raw.strip():
+        return None
+    try:
+        parts = urlsplit(raw.strip())
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc += f":{port}"
+    out = f"{parts.scheme.lower()}://{netloc}{parts.path or '/'}"
+    if keep_utm:
+        kept: dict[str, str] = {}
+        for key, value in parse_qsl(parts.query):
+            text_value = _context_text(value, UTM_MAX)
+            if key in UTM_KEYS and key not in kept and text_value:
+                kept[key] = text_value
+        if kept:
+            out += "?" + urlencode(kept)
+    return out[:URL_MAX]
+
+
+def _context_size(page_url: str | None, referrer: str | None, utm: dict[str, str] | None) -> int:
+    return len(json.dumps({"page_url": page_url, "referrer": referrer, "utm": utm or {}}).encode("ascii"))
+
+
 def _context(given: Any) -> tuple[str | None, str | None, dict[str, str] | None]:
-    """``(page_url, referrer, utm)`` of the post, each capped. Display only."""
+    """``(page_url, referrer, utm)`` of the post or of the page query. Display
+    only. Each URL is the origin and the path (the page URL keeps its utm
+    keys), each value is capped, and a value with a NUL, a C0 control or a
+    lone surrogate is dropped. Past :data:`CONTEXT_MAX_BYTES`, the referrer
+    goes first, then the page URL, then the utm keys (S6, B3 and B5)."""
     ctx = given if isinstance(given, dict) else {}
-
-    def _url(raw: Any) -> str | None:
-        return raw.strip()[:URL_MAX] if isinstance(raw, str) and raw.strip() else None
-
     utm_in = ctx.get("utm") if isinstance(ctx.get("utm"), dict) else {}
-    utm = {k: str(utm_in[k]).strip()[:UTM_MAX] for k in UTM_KEYS
-           if isinstance(utm_in.get(k), str) and utm_in[k].strip()}
-    return _url(ctx.get("page_url")), _url(ctx.get("referrer")), (utm or None)
+    utm = {k: v for k in UTM_KEYS if (v := _context_text(utm_in.get(k), UTM_MAX))} or None
+    page_url = clean_url(ctx.get("page_url"), keep_utm=True)
+    referrer = clean_url(ctx.get("referrer"))
+    if _context_size(page_url, referrer, utm) > CONTEXT_MAX_BYTES:
+        referrer = None
+    if _context_size(page_url, referrer, utm) > CONTEXT_MAX_BYTES:
+        page_url = None
+    if _context_size(page_url, referrer, utm) > CONTEXT_MAX_BYTES:
+        utm = None
+    return page_url, referrer, utm
+
+
+def resize_target(query: Any, allowed: Any) -> str | None:
+    """The target origin of the resize message of the page, or None for no
+    message (S6, B1). Only a page with ``embed=1`` posts. With an allowed
+    list, the ``origin`` query value counts only when the list holds it, and
+    the page never posts to ``*``. With an empty list, it is that value when
+    it is a valid origin, else ``*``."""
+    query = query if isinstance(query, dict) else {}
+    if query.get("embed") != "1":
+        return None
+    origin = origin_of(query.get("origin"))
+    listed = [str(o).strip().rstrip("/").lower() for o in (allowed or ()) if o]
+    if listed:
+        return origin if origin is not None and origin in listed else None
+    return origin or "*"
 
 
 def _tag(raw: Any, form: Any) -> str | None:
@@ -577,6 +683,7 @@ class FormSurface:
             "ft": issue_ft(req.door.id),
             "tag": _tag(req.query.get("tag"), form),
             "context": {"page_url": page_url, "referrer": referrer, "utm": utm or {}},
+            "pm": resize_target(req.query, origins),
             "t": form_page.TEXTS,
             "nv": wording.notice_version,
             "codes": {
@@ -597,7 +704,10 @@ class FormSurface:
             body = json.loads(req.body or b"null")
         except (json.JSONDecodeError, UnicodeDecodeError):
             body = None
-        if not isinstance(body, dict) or _unstorable(body):
+        # The context is display only. ``_context`` drops a bad value in it,
+        # so a link with ``utm_source=%00`` never blocks a submit (S6, B5).
+        if not isinstance(body, dict) or _unstorable(
+                {k: v for k, v in body.items() if k != "context"}):
             return _error(400, "invalid", fields={})
         form = await load_form(db, req.door)
         contact = _contact(form) if form is not None else None
@@ -707,7 +817,21 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
         _log.warning("crm.public_form.store_failed", form_id=fid, error_class=type(exc).__name__)
         return _error(503, "unavailable")
     _log.info("crm.public_form.stored", form_id=fid, outcome=made.outcome, kind=made.record_kind)
-    return _thanks(form)
+    return with_event(_thanks(form), org, form, made, tag)
+
+
+def with_event(resp: Response, org: str, form: Any, made: form_targets.Made,
+               tag: str | None) -> Response:
+    """Put the ``crm.form.submitted`` emit on the thank-you as a
+    ``BackgroundTask`` (S3b, B1). The door commits before it sends the answer,
+    so the task runs after the commit, and a failed commit sends the flat 404
+    with no task. *org* is the org of the door row. *tag* is the checked
+    ``_tag()``. Another outcome gets no task. The bytes do not change."""
+    if made.outcome in core_events.FORM_EMIT_OUTCOMES:
+        resp.background = BackgroundTask(
+            core_events.emit_form_submitted, str(org), str(form.id), str(form.target),
+            made.record_kind, made.record_id, made.outcome, tag)
+    return resp
 
 
 async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget | None,
@@ -783,4 +907,5 @@ __all__ = [
     "summary",
     "thank_you_body",
     "wants_marketing",
+    "with_event",
 ]

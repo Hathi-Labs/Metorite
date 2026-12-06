@@ -433,9 +433,15 @@ async def _write_app_activity(
     request: dict[str, Any] | None = None,
     selected: str | None = None,
     in_reply_to: str | None = None,
+    own: str | None = None,
 ) -> Any:
     """Write one activity on a LOCKED app run, in the caller's transaction,
     and move the run by the status machine of ``agent_runs``.
+
+    Task 5053. *own* is the connection of the AGENT that opens the request,
+    and the move binds it (the live arm of task 5019). So a revoke that
+    commits after the insert moves no run, and the ask answers the 401 of
+    branch 0. A member's decision is a person's move, and passes ``None``.
 
     The app variant of ``agent_runs._write_activity``: no task comment, no
     bell and no cap of ephemeral rows. A prompt is a person's word, so a run
@@ -479,7 +485,7 @@ async def _write_app_activity(
     })).fetchone()
     if made is None:
         raise HTTPException(status_code=409, detail="Send the request again.")
-    await agent_runs._move_run(db, run, new_status, ts=ts, user=None, via=None)
+    await agent_runs._move_run(db, run, new_status, ts=ts, user=None, via=None, own=own)
     return made
 
 
@@ -736,7 +742,7 @@ async def open_request(
     }
     asked = await _write_app_activity(
         db, run, kind="elicitation", event="app_ask", actor=me, via=via,
-        body=REQUEST_BODY, options=OPTIONS, request=request,
+        body=REQUEST_BODY, options=OPTIONS, request=request, own=conn,
     )
     _log.info("app_requests.opened", app=app, op=op, cls=cls, source=source,
               request_id=str(asked.id))

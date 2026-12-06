@@ -45,7 +45,9 @@ describe("the preview model", () => {
   });
   it("shows the marketing box only when it is on, and says Send", () => {
     expect(previewModel(form([])).marketing).toBeNull();
-    expect(previewModel(form([], { show_marketing_box: true })).marketing).not.toBeNull();
+    expect(previewModel(form([], { show_marketing_box: true })).marketing).toBeNull();
+    expect(previewModel(form([field("email")], { show_marketing_box: true })).marketing).not.toBeNull();
+    expect(previewModel(form([field("email")], { show_marketing_box: false })).marketing).toBeNull();
     expect(previewModel(form([])).submit).toBe(SUBMIT_WORD);
     expect(previewModel(form([])).notice).toContain("privacy notice");
   });

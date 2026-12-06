@@ -514,12 +514,17 @@ class _PmLens(ItemSource):
         ), {"id": str(item_id), "patch": json.dumps(patch),
             "vis_org": await resolve_organization_id(db, uid.lower())})
 
-    async def mark_done_by_thread(self, db, uid, thread_id):
+    async def mark_done_by_thread(self, db, uid, thread_id, *, account_id=None):
         if not thread_id:
             return []
         who = uid.lower()
         closed: list[str] = []
-        for item in await self.items_by_origin(db, uid, "thread_id", thread_id):
+        # Task 5153: the mailbox condition is the one of items_by_origin. Only
+        # a bound call passes it, so each other call keeps its exact arguments.
+        # Fence: tests/unit/test_thread_done_mailbox_r8.py.
+        extra = {} if account_id is None else {"account_id": account_id}
+        for item in await self.items_by_origin(
+                db, uid, "thread_id", thread_id, **extra):
             await complete_for_member(db, item, who)
             closed.append(item.id)
         return closed
