@@ -3982,8 +3982,9 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
    `aside` and the desktop title bar, and it skips a size variant, so four
    pieces of the chrome stayed at 10.5 px at compact density (the rail heading
    rule above now has its own `max(12px, ...)`):
-   • The count pill of a rail row and of the account menu. It carries
-     `glass:text-caption`, a size variant.
+   • The count pill of a rail row and of the phone drawer (both are in an
+     `aside`). It carries `glass:text-caption`, a size variant. The
+     `[role="menu"]` arm is spare: no pill sits in one today.
    • The app chip of the Ask bar (`data-ask-field-context`, in the shell bar).
      The bar sits outside `main` and `aside`.
    • The account avatar initial is `text-cat-N` on a 10 percent tint of the same
