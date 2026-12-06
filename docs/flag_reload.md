@@ -1004,9 +1004,11 @@ this order for each org:
 Each run without `--apply` is a dry run that only counts. The strip changes
 only a row whose blob seals the URL. It skips each other row and counts it
 by its kind. `not_sealed`: the blob seals no URL. `unreadable`: the blob does
-not open. `mismatch`: the meta URL is not the sealed URL or its mask. It
-seals the full OAuth `resource` of a row in the blob, and keeps only its
-mask in the meta. It clears the URL of the old `mcp_servers` row too.
+not open. `mismatch`: the meta URL is not the sealed URL or its mask.
+
+The strip seals the full OAuth `resource` of a row in the blob, and keeps
+only its mask in the meta. It clears the URL of the old `mcp_servers` row
+too.
 
 After step 4, a skipped row still holds its full URL in the meta. Repair it
 by its kind:
