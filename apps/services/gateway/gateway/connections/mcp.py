@@ -2034,7 +2034,7 @@ async def strip_meta_urls(org: str, *, apply: bool) -> dict[str, int]:
 
     * With *apply*, it FIRST locks those old rows with ``FOR UPDATE``, in the
       order ``created_at, name`` (:data:`_LEGACY_LOCK_SQL`). Then it counts
-      and clears them. A dry run takes no lock.
+      and clears them. A dry run takes no old-row lock.
     * It locks old rows only, and no registry row. So it never waits on a
       registry lock in the other order.
     * Each writer that locks more than one old row takes them in that one

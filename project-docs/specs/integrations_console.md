@@ -57,7 +57,7 @@
 > pending flow in Redis. No migration. Release 3 is not built.
 > Fences: `test_mcp_url_mask_only.py` and `test_mcp_url_mask_only_r8.py`.
 > 🔨 **The repair of task 5434 is BUILT** (2026-12-06). The strip locks the
-> old `mcp_servers` rows in the order of the move before it clears them, so a
+> old `mcp_servers` rows in the order of the move before it clears them. So a
 > strip and a read at one time do not deadlock. §3.4 names the repair of each
 > skipped row, and the old rows that keep their URL.
 > 🔨 **IN-10a is BUILT** (2026-12-05, task 3173), dark behind
@@ -527,11 +527,16 @@ integration resolvers. IN-5 removes the old writes.
     `resource` too. The repair depends on the kind of row:
     - A header row: an admin saves it. With both flags, the save writes the
       mask-only meta and seals the URL in the blob.
-    - An OAuth row: a new consent, then the strip again. A save alone does
-      not repair it. A save never changes the plain `resource`. A save of a
-      row whose blob does not open keeps the full `meta.url`. A new consent
-      seals the URL and the `resource` in the blob, and masks the plain
-      `resource`. It keeps the full `meta.url` until the strip runs again.
+    - An OAuth row with `not_sealed` or `unreadable`: a new consent, then
+      the strip again. A new consent seals the URL and the `resource` in the
+      blob, and masks the plain `resource`. It keeps the full `meta.url`
+      until the strip runs again.
+    - An OAuth row with `mismatch`: an admin saves it, then the strip
+      again. A new consent does not repair it, because the consent keeps
+      the meta URL.
+    - A save alone never repairs an OAuth row. A save never changes the
+      plain `resource`. A save of a row whose blob does not open keeps the
+      full `meta.url`.
   - Two kinds of old `mcp_servers` row keep their URL after the steps of
     `docs/flag_reload.md`:
     - A row that the move never moves: a name that fails `NAME_RE`, or a

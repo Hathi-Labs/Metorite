@@ -936,6 +936,7 @@ async def test_the_strip_locks_the_old_rows_in_the_order_of_the_move(ns, monkeyp
             finally:
                 if not strip.done():
                     strip.cancel()
+                    await asyncio.gather(strip, return_exceptions=True)
     finally:
         if tx.is_active:
             tx.rollback()
