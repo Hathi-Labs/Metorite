@@ -4,7 +4,7 @@ import Button from "@/components/ui/Button";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { useState, useEffect, useRef } from "react";
 import { Email } from "../lib/types";
-import { fullDateLabel, initials, buildOptimisticSent, bodyMatchKey } from "../lib/utils";
+import { NO_DATE, fullDateLabel, initials, buildOptimisticSent, bodyMatchKey } from "../lib/utils";
 import { useEmailStore, isRealFolder, foldersInScope } from "../lib/emailStore";
 import {
   fromWarning, mailboxOf, ownAddresses, replyRecipients, sendBlocked, swapSignature,
@@ -307,7 +307,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
       `From: ${target.from.name} <${target.from.email}>\n` +
       `To: ${target.to.map((t) => t.email).join(", ")}\n` +
       `Subject: ${target.subject}\n` +
-      `Date: ${target.receivedAt}\n\n` +
+      `Date: ${target.receivedAt ?? NO_DATE}\n\n` +
       body;
     const url = URL.createObjectURL(
       new Blob([eml], { type: "message/rfc822" })
@@ -777,12 +777,12 @@ export function EmailDetail({ email }: EmailDetailProps) {
       setReplyQuote(
         `---------- Forwarded message ----------\n` +
         `From: ${src.from.name} <${src.from.email}>\n` +
-        `Date: ${src.receivedAt}\nSubject: ${src.subject}\n\n${quoteSrc}`
+        `Date: ${src.receivedAt ?? NO_DATE}\nSubject: ${src.subject}\n\n${quoteSrc}`
       );
     } else {
       const { to, cc } = replyRecipients(src, mode, own, sendingAddress);
       const quote =
-        `On ${src.receivedAt}, ${src.from.name} wrote:\n> ` +
+        `On ${src.receivedAt ?? NO_DATE}, ${src.from.name} wrote:\n> ` +
         quoteSrc.replace(/\n/g, "\n> ");
       if (held) {
         // The draft keeps its own text and recipients.

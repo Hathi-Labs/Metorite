@@ -205,7 +205,8 @@ export function mapEmail(raw: Record<string, unknown>): Email {
           (l) => !/^[A-Z_]+$/.test(l)
         ),
     folder: String(raw.folder ?? "INBOX"),
-    receivedAt: raw.received_at ? String(raw.received_at) : new Date().toISOString(),
+    // DIG-3 (task 5254): no date stays null, never "now" (incident 5248).
+    receivedAt: raw.received_at ? String(raw.received_at) : null,
     syncedAt: raw.synced_at ? String(raw.synced_at) : new Date().toISOString(),
     snoozedUntil: raw.snoozed_until != null ? String(raw.snoozed_until) : null,
     // Present only on /email/search results.

@@ -24,7 +24,7 @@
  * machine waits for the heartbeat read of SW-77b (task 4289) and the machine
  * card of SW-110 (task 3631), so it reads "Not reported".
  */
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
@@ -60,6 +60,7 @@ import {
   waitNow,
 } from "../lib/agentLenses";
 import { isJobRow, reconcileJobs } from "../lib/agentDownstream";
+import { machineOfSession } from "../lib/agentMachines";
 import { MODEL_ICON, NOT_REPORTED, hostKindIcon, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
 import { isActive } from "../lib/agentScale";
 import {
@@ -70,9 +71,9 @@ import {
   machinePlace,
   machineNodeId,
   machineUnnamed,
-  machineSessions,
   noMachineHint,
   namedMachines,
+  sessionsOfChip,
   sessionsOfMachine,
   type TeamSpread,
   type WholeTree,
@@ -87,7 +88,7 @@ import { workPath } from "../lib/agentWorkPath";
 import { AgentJobs } from "./AgentJobs";
 import { AgentRunPanel } from "./AgentRunPanel";
 import { AgentSessionRelease } from "./AgentSessionRelease";
-import { PausedLimitChip, STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
+import { MachineRecords, MachineRowsList, PausedLimitChip, STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
 import { AgentSubagents } from "./AgentSubagents";
 import { AgentWorkPath } from "./AgentWorkPath";
 
@@ -138,8 +139,16 @@ export function machineCardSessions(
   selection: Extract<LensSelection, { kind: "machine" }>,
   mapSessions?: readonly LensSession[] | null,
 ): LensSession[] {
-  if (!selection.person) return machineSessions(model.sessions, selection.key);
-  return machineSessions((mapSessions ?? model.sessions).filter((s) => s.person === selection.person), selection.key);
+  // MCAP-2 (task 4398): a machine is one member on one label (B6). A card that a host chip opened
+  // holds the agents of the member of that card, so it counts what the hover card and the Machines panel count.
+  const person = machinePerson(model, selection);
+  if (person === null) return [];
+  return sessionsOfChip(selection.person ? (mapSessions ?? model.sessions) : model.sessions, person, selection.key);
+}
+
+/** MCAP-2. The member of a machine selection: the person of a node, else the person of the card whose chip opened it. */
+export function machinePerson(model: LensModel, selection: Extract<LensSelection, { kind: "machine" }>): string | null {
+  return selection.person ?? model.byId.get(selection.from)?.person ?? null;
 }
 
 /**
@@ -165,7 +174,7 @@ export function selectionNodeId(selection: LensSelection | null): string | null 
 
 /**
  * MCAP-3 (task 4490). The nodes that a selection lights as a set. A machine
- * selection lights the cards of its agents (`machineSessions`), and only while
+ * selection lights the cards of its agents (`machineCardSessions`), and only while
  * the Machines panel shows that machine (`panelShows`). Any other selection
  * lights the one node of `selectionNodeId`, or none.
  */
@@ -179,14 +188,14 @@ export function selectionNodeIds(
   // Every other node dims (`isDimmed`), as for a pick of the Machines panel.
   if (selection?.kind === "machine" && selection.person && !panelShows) {
     const person = selection.person;
-    const on = machineSessions(model.sessions.filter((s) => s.person === person), selection.key);
+    const on = sessionsOfChip(model.sessions, person, selection.key);
     return new Set([machineNodeId(person, selection.key), ...on.map((s) => sessionNodeId(s.id))]);
   }
   if (selection?.kind === "machine") {
     if (!panelShows) return new Set();
     // `picked`: the row of the panel. It lights the agents of that member on that label (B6),
-    // so a padded or upper-case host still lights. Without it, `machineSessions` finds them by key.
-    const on = picked ? sessionsOfMachine(model.sessions, picked) : machineSessions(model.sessions, selection.key);
+    // so a padded or upper-case host still lights. Without it, the machine of the selection lights (MCAP-2: one match).
+    const on = picked ? sessionsOfMachine(model.sessions, picked) : machineCardSessions(model, selection);
     return new Set(on.map((s) => sessionNodeId(s.id)));
   }
   const id = selectionNodeId(selection);
@@ -611,11 +620,17 @@ export const NO_LIVE_SESSION = "No live session.";
 
 /**
  * AMR-20 (task 4374). The card of one machine: what the map read gives. Its
- * name, its kind, its source, and the sessions on it, of every person on the
- * map. The heartbeat (memory, load, quota, disk, offline) is not in the read.
+ * name, its kind, its source, and the sessions on it.
+ *
+ * MCAP-2 (task 4398, folds in SW-110b). The Health line shows the rows of the
+ * machine record (`MachineRowsList`), the same rows as the hover card of the
+ * chip. With no record (the flag is off, or no record matches), it reads
+ * "Not reported", as before.
  */
 function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: readonly LensSession[] }) {
   const chip = machineChip(sessions[0]);
+  const { records, nowMs } = useContext(MachineRecords);
+  const record = machineOfSession(records, sessions[0]);
   // AMR-20c: one name is one machine. A known kind and "checked" win.
   const place = machinePlace(sessions);
   const live = sessions.filter(isActive).sort(compareSessions);
@@ -635,7 +650,9 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
         <Fact term="Kind">{hostKindWord(place.kind)}</Fact>
         <Fact term="Source">{hostSourceSentence(place.source)}</Fact>
         <Fact term="Agents">{`${sessions.length} · ${live.length} live`}</Fact>
-        <Fact term={MACHINE_HEALTH_TERM}>{NOT_REPORTED}</Fact>
+        <Fact term={MACHINE_HEALTH_TERM}>
+          {record ? <MachineRowsList machine={record} nowMs={nowMs || props.nowMs} className="text-xs" /> : NOT_REPORTED}
+        </Fact>
       </dl>
       <section aria-label={MACHINE_LIVE_LABEL} className="flex flex-col gap-1">
         <h4 className="text-[11px] font-medium text-muted-foreground">{MACHINE_LIVE_LABEL}</h4>

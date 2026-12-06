@@ -68,6 +68,8 @@ This spec does not add a second app model. It grows the AI Studio package (`ai_s
 
 ### 3.1 The rule
 
+**D257 (2026-12-05).** ONT-3e of `company_model.md` adds the field `company_type` to each object of a manifest, read by the one validator. It is a field of the `objects` section, not a second manifest.
+
 **One manifest, one schema, one validator.** The A2 schema of `ai_studio.md` holds the Studio fields: objects, actions, views, workflows and skill. This spec owns the fields below. The A2 validator checks both halves.
 
 | Field | Owner | Meaning |

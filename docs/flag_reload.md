@@ -898,6 +898,20 @@ restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
 Only the owner flips it (`--owner-approved`), because a pairing gives a
 program on a customer's machine read access to the books.
 
+`MAIL_HEALTH_ORGS` turns on the hourly mail health check
+(`email_app_master_plan.md` §24, DIG-2, task 5253). For each listed org, the
+job reads each mailbox for six classes of broken row. It files one task for
+each finding on the operator's board in My Email. `*` lists every org, and the
+default is empty. Empty seeds no job, and a job that is already queued reads
+nothing.
+
+Its readers are `gateway.mail_health.health_orgs` and
+`gateway.mail_health.org_enabled`. The seed and each job ask them, so a reload
+applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
+`MAIL_HEALTH_PROJECT_ID`. They are not `*_ORGS` keys, so a change to them needs
+a restart. With either one empty, the job files nothing. The owner answers
+DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step
@@ -1255,9 +1269,20 @@ OWNER-GATE (`enforcement-flip`).
 with `GET /studio/packages/{id}/tree` and saves it with `PUT` on the same path.
 The server splits and joins the folder in `acb_common.studio_folder`. `*` lists
 every org, and the default is empty. Empty means both routes answer 404. Its one
-reader is `gateway.routes.studio.flags.folder_allowed`, and each request asks
-it. The routes also need `STUDIO_ORGS`. A reload applies a change, and the flip
-stays OWNER-GATE (`enforcement-flip`).
+reader is `acb_auth.agent_oauth.studio_folder_allowed`, which
+`gateway.routes.studio.flags.folder_allowed` calls on each request.
+
+The routes also need `STUDIO_ORGS`. STU-ONE-5 adds two check routes and the create route
+`POST /studio/packages/tree`. The MCP edge hides `studio_pull`, `studio_check` and
+`studio_push` for an org that the reader leaves out. A reload applies a change,
+and the flip stays OWNER-GATE (`enforcement-flip`).
+
+The edge reads only `apps/services/agent_edge/.env`, so it reads `STUDIO_ORGS`
+from that file too. Before you open `STUDIO_FOLDER_ORGS`, copy the root value
+into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
+`flag_flip.py` refuses a `STUDIO_FOLDER_ORGS` flip that opens the flag while the
+two files hold different `STUDIO_ORGS` values. A flip that closes the flag
+always runs.
 
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
