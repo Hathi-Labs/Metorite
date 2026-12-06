@@ -172,6 +172,8 @@ Not now: `invoice`, `ticket` and chat. The CRM invoices are P 2738, and
 their kind comes in a later expand. A ticket is a task type, so its kind is
 `task`.
 
+**D257 (2026-12-05).** The closed list below stays the core types. `company_model.md` §3.3 adds pack types as data and company types that a person certifies. A `connection_record` or a `studio_record` takes its type from the certified bindings of the company model (ONT-3c). ONT-1a writes the core list into `company_types.py`, its one home in code.
+
 **The object types.** A closed list: `person`, `company`, `deal`,
 `invoice`, `thread`, `task`, `page`, `project`, `event` and `document`. A
 core kind maps to its type by a fixed table in code:

@@ -15,6 +15,15 @@ do, so ``main.py`` mounts no second router and the gate
 ``asked``. The IDE draws one
 line for each name, with Connect on an unmet one.
 
+* ``reason`` is ``ok``, ``missing``, ``reconnect``, ``org_approval`` or
+  ``broken``. WS-STU I10a-3: the read upgrades ``missing`` to ``broken`` for a
+  ``member`` need when the caller holds an OWN member row of the name that is
+  not ``connected`` (``connections/store.own_broken_providers``). The read
+  asks the store once, and only when such a need is unmet and checkable. The
+  rule of the door (:func:`_need_reason`) does not change, so the door, the
+  sidebar and the ask read as before. An ``org`` need never reads ``broken``,
+  and a row of another member never counts (I9b-1).
+
 * ``met`` comes from ``package_host/resolve.met_connections``, the one read of
   a connection need (I1a). It reads the bound org of the session, and the org
   rows and the member rows of the caller only. The route adds no second query
@@ -124,6 +133,11 @@ ALREADY_MET = "already_met"
 CAN_CONNECT = "can_connect"
 ADMIN_CANNOT_CONNECT = "admin_cannot_connect"
 TOO_MANY_ASKS = "too_many_asks"
+
+#: The reason of an unmet ``member`` line whose OWN row of the caller stopped
+#: working (WS-STU I10a-3). Only this read gives it, so it lives here and not
+#: in ``package_host/resolve.py``.
+REASON_BROKEN = "broken"
 
 BAD_ASK_TEXT = 'Send {"name": "<connection>"} with one name of the draft.'
 ASK_TOO_LARGE_TEXT = "The ask is too large. Send one name only."
@@ -262,7 +276,8 @@ def _admin_can_meet(name: str, whose: str) -> bool:
 
 def connection_rows(needs: Sequence[tuple[Any, ...]], met: host_resolve.Met,
                     user: UserContext,
-                    asked: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+                    asked: frozenset[str] = frozenset(),
+                    broken: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """One row for each ``(name, as, scopes)``, in order. Pure: it reads no
     database. Each need has three items: a shorter one raises, so no need
     meets by default.
@@ -271,12 +286,20 @@ def connection_rows(needs: Sequence[tuple[Any, ...]], met: host_resolve.Met,
     (:func:`_need_reason`), for the DRAFT of the owner. A draft is never an
     approved install, so each ``org`` need reads ``org_approval`` and ``met``
     False, whatever the org rows hold (I9b-1). ``reason`` is ``ok``,
-    ``missing``, ``reconnect`` or ``org_approval``. ``asked`` (I8b-1a) is True
-    only on a line that is not met."""
+    ``missing``, ``reconnect``, ``org_approval`` or ``broken``. ``asked``
+    (I8b-1a) is True only on a line that is not met.
+
+    WS-STU I10a-3: a ``member`` line that reads ``missing`` and whose name is
+    in *broken* reads ``broken``, with ``met`` False. An ``org`` line keeps
+    ``org_approval`` and a ``reconnect`` line keeps ``reconnect``, whatever
+    *broken* holds."""
     rows: list[dict[str, Any]] = []
     for need in needs:
         name, whose, scopes = need[0], need[1], need[2]
         reason = _need_reason(name, whose, scopes, met)
+        if (whose == "member" and reason == host_resolve.REASON_MISSING
+                and name in broken):
+            reason = REASON_BROKEN
         rows.append({
             "name": name,
             "label": _label(name),
@@ -307,6 +330,15 @@ async def _met(db: Any, user: UserContext) -> host_resolve.Met:
     return await host_resolve.met_connections(db, viewer=user.email)
 
 
+def _own_missing(needs: Sequence[Need], met: host_resolve.Met) -> list[str]:
+    """The names of the ``member`` needs that read ``missing`` and that the
+    registry can hold (WS-STU I10a-3). Only these names may read ``broken``,
+    so the read of the own rows asks for these names only. Pure."""
+    return sorted({n for n, whose, scopes in needs
+                   if whose == "member" and checkable(n)
+                   and _need_reason(n, whose, scopes, met) == host_resolve.REASON_MISSING})
+
+
 @router.get("/packages/{package_id}/connections")
 async def package_connections(
     package_id: str,
@@ -325,7 +357,10 @@ async def package_connections(
         unmet = [n for n, whose, scopes in needs if not _need_met(n, whose, scopes, met)]
         asked = (await attention.asked_by(db, str(user.organization_id), user.email, unmet)
                  if unmet else frozenset())
-    return {"connections": connection_rows(needs, met, user, asked)}
+        own = _own_missing(needs, met)
+        broken = (await connections_store.own_broken_providers(
+            db, str(user.organization_id), user.email, own) if own else frozenset())
+    return {"connections": connection_rows(needs, met, user, asked, broken)}
 
 
 async def _ask_name(request: Request) -> str:

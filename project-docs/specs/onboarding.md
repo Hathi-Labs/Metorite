@@ -315,6 +315,8 @@ three asks.
 
 ### 12.3 The new organization: company context
 
+**D257 (2026-12-05).** The company profile feeds the seed of the company model (`company_model.md` §4.1, ONT-1d).
+
 No company profile exists today (`external_agent_access.md` §4, item 8). The
 assistant therefore knows almost nothing about a new company. This is the
 context that the admin is urged to give.
