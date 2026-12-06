@@ -1074,13 +1074,13 @@ def test_prove_compute_print_matches_the_broker(tmp_path: Path) -> None:
     broker = _read(REPO / "apps" / "services" / "orchestrator" / "orchestrator" / "sandbox_broker.py")
     assert 'COMPUTE_CPUS = "1"' in broker and 'COMPUTE_MEMORY = "1g"' in broker
     assert "COMPUTE_PIDS = 64" in broker
-    assert 'COMPUTE_WORKSPACE_TMPFS = "/workspace:rw,nosuid,size=64m"' in broker
+    assert 'COMPUTE_WORKSPACE_TMPFS = "/workspace:rw,nosuid,size=192m"' in broker
     res = _sh("prove_compute.sh", "--print", env=_prove_env(tmp_path))
     assert res.returncode == 0, res.stderr
     run = res.stdout.splitlines()[0]
     for flag in ("--runtime=runsc", "--network none", "--read-only", "--cap-drop ALL",
                  "--security-opt no-new-privileges", "--init", "--cpus 1", "--memory 1g",
-                 "--memory-swap 1g", "--pids-limit 64", "--tmpfs /workspace:rw,nosuid,size=64m,",
+                 "--memory-swap 1g", "--pids-limit 64", "--tmpfs /workspace:rw,nosuid,size=192m,",
                  "--user 4242:4242", "--rm",
                  "--env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"):
         assert flag in run, flag
