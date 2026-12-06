@@ -3967,6 +3967,13 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent {
 aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
   color: inherit;
 }
+/* THEME-1k (task 5449): the link of the active row takes the row's ink. The
+   rail link rule above sets the sidebar ink on every `a`, and the label and
+   icon sit in that `a`. So they kept the sidebar ink on the accent fill, at
+   2.73 : 1 in Aroh light. Fence: `refreshTextFloor.test.ts`. */
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
+  color: inherit;
+}
 /* The classic sidebar puts a note under each item. On the accent fill of the
    active row, the note takes the accent's own ink at full strength, so it passes AA. */
 aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
