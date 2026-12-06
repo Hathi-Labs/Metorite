@@ -7,6 +7,7 @@ import { AutomationFeature, EmailAccount } from "../../lib/types";
 import { settingsHeader } from "../../lib/mailboxSettings";
 import { MailboxChip } from "../MailboxChip";
 import { AISettingsView } from "./AISettingsView";
+import type { MailHistoryGate } from "../useMailHistory";
 import { DashboardView } from "./DashboardView";
 import { BulkUnsubscribeView } from "./BulkUnsubscribeView";
 import { AnalyticsView } from "./AnalyticsView";
@@ -47,6 +48,9 @@ interface AutomationViewProps {
   /** HIST-3 (task 5264): opens Process past emails for a mailbox. With it,
    *  AI settings draws "What your AI can read". */
   onProcessPast?: (account: EmailAccount) => void;
+  /** HIST-3: the gate and the extend of the page, shared by both doors. */
+  mailHistory?: MailHistoryGate;
+  onExtendHistory?: (id: string, body: { months: number } | { since: string }) => Promise<string | null>;
 }
 
 const META: Record<
@@ -177,6 +181,8 @@ export function AutomationView({
   processPastFrom = null,
   onProcessPastOpened,
   onProcessPast,
+  mailHistory,
+  onExtendHistory,
 }: AutomationViewProps) {
   return (
     <div className="flex flex-col h-full w-full bg-background">
@@ -201,6 +207,8 @@ export function AutomationView({
             processPastFrom={processPastFrom}
             onProcessPastOpened={onProcessPastOpened}
             onProcessPast={onProcessPast}
+            mailHistory={mailHistory}
+            onExtendHistory={onExtendHistory}
             onCleanOlder={onNavigate ? () => onNavigate("unsubscribe") : undefined}
           />
         )}

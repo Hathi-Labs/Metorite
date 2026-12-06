@@ -17,13 +17,12 @@
 import { useState } from "react";
 
 import Button from "@/components/ui/Button";
-import { extendMailHistory } from "../../../lib/api";
 import { useEmailStore } from "../../../lib/emailStore";
 import { historyLine } from "../../../lib/mailHistory";
 import type { EmailAccount } from "../../../lib/types";
 import { ImportOlderMailDialog } from "../../ImportOlderMailDialog";
 import { mailboxLabel } from "../../MailboxChip";
-import { useMailHistory } from "../../useMailHistory";
+import type { MailHistoryGate } from "../../useMailHistory";
 import { SectionHeader, SettingCard } from "../ui";
 
 export const MAIL_HISTORY_SECTION = "What your AI can read";
@@ -38,9 +37,15 @@ export const MAIL_HISTORY_SECTION_COPY = {
 
 export function MailHistorySection({
   accountId,
+  gate,
+  onExtend,
   onProcessPast,
   onCleanOlder,
 }: {
+  /** The ONE gate of the page (one probe for each mailbox, not two). */
+  gate: MailHistoryGate;
+  /** The ONE extend path of the page. It clears the old Stop and end rows. */
+  onExtend: (id: string, body: { months: number } | { since: string }) => Promise<string | null>;
   /** The mailbox in view. Process past emails acts on it. */
   accountId: string | null;
   /** Opens Process past emails for a mailbox. */
@@ -49,8 +54,6 @@ export function MailHistorySection({
   onCleanOlder?: () => void;
 }) {
   const accounts = useEmailStore((s) => s.accounts);
-  const refreshAccounts = useEmailStore((s) => s.refreshAccounts);
-  const gate = useMailHistory(accounts);
   const [opened, setOpened] = useState<EmailAccount | null>(null);
 
   if (!gate.any) return null;
@@ -104,15 +107,7 @@ export function MailHistorySection({
           opened
             ? {
                 stats: gate.stats(opened.id),
-                onExtend: async (id, body) => {
-                  try {
-                    await extendMailHistory(id, body);
-                  } catch (e) {
-                    return e instanceof Error && e.message ? e.message : "The import could not start. Try again.";
-                  }
-                  await refreshAccounts();
-                  return null;
-                },
+                onExtend,
                 onProcessPast: (account) => {
                   setOpened(null);
                   onProcessPast(account);

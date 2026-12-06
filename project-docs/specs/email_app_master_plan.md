@@ -19350,7 +19350,7 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 - **The door in AI settings.** The tab "Advanced Settings" starts with "What your AI can read". It holds one row for each mailbox with the same line and action, and the rows Process past emails and Clean older mail.
 - **The count of the line.** `GET .../storage/older` with `before` = now gives the stored count.
 - **The estimate.** The estimate route counts from a start to now, and HIST-1 sends no `until`. So the dialog asks it with `since` = the current start. The new history of a choice is its count less that count. The size is the new count times the mean size of a stored mail. The estimate route stays dark behind `EMAIL_SYNC_WINDOW_CHOICE`. A 404 shows no estimate.
-- **The choices.** 3, 6, 12 and 24 months, and a date. A choice that is not earlier than the current start reads "Already here". A choice past the bound reads "Not available yet". The bound is `max_days` of the estimate, else 180 days.
+- **The choices.** 3, 6, 12 and 24 months, and a date. A choice that is not earlier than the current start reads "Already here". A choice past the bound reads "Not available yet". The bound is `max_days` of the estimate. With the estimate route off (404), it is 180 days. While the estimate loads, times out or fails, the bound is unknown. Each choice then stays open, and the route answers 409 for a late one.
 - **The end of a run.** The page keeps the last list of mailboxes. A mailbox that leaves the phase `history` gets an end row: stopped after the member's Stop, the limit when the meter is full, else done. "Storage settings" opens "Remove older mail from Metorite".
 - **The chat.** The chat tools of extend and Stop are not built. `chat_parity.py` holds the estimate read, the extend and Stop as DEBT of the wave P-2 (the email ceiling goes from 1 to 4).
 
@@ -19391,6 +19391,9 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
 | Process past reaches history | `test_process_past_reaches_history` (R8), HIST-2b, not built |
 | The Insights job skips history | `test_insights_skips_mail_before_history`, in the PR of EM-T14b-2 |
 | IMAP imports no Drafts | `tests/unit/test_email_imap_import.py` (task 5287 changes it) |
+| The gate request of the UI, the extend with the body `{}`, answers 422 "Send months or since, and not both.", writes nothing, and answers 404 to a non-owner | `tests/unit/test_email_history_gate.py` (HIST-3) |
+| While the estimate loads, times out or fails, 12 and 24 months stay open. With the estimate route off (404), the bound is 180 days | `mailHistory.test.ts` (HIST-3) |
+| Both doors share one probe and one extend path, which clears the old Stop and end row | `mailHistory.test.ts` (HIST-3) |
 | One dialog for both doors, one estimate, and the gate | `workbench/control_plane/src/app/email/lib/mailHistory.test.ts` (HIST-3, built) |
 | The banner shows the phase `history` with Stop, and its end | `lib/onboarding.test.ts` and `lib/mailHistory.test.ts` (HIST-3, built) |
 | The window past 180 days | The fences of §14.6.6 and §14.6.7 (HIST-1) |

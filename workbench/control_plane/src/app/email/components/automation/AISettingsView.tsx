@@ -10,6 +10,7 @@ import { SettingsTab } from "./ai-settings/SettingsTab";
 import { RulesTab, RuleEditorModalLoader } from "./ai-settings/RulesTab";
 import { MailHistorySection } from "./ai-settings/MailHistorySection";
 import type { EmailAccount } from "../../lib/types";
+import type { MailHistoryGate } from "../useMailHistory";
 
 interface AISettingsViewProps {
   accountId: string | null;
@@ -21,6 +22,9 @@ interface AISettingsViewProps {
   /** HIST-3: opens Process past emails for a mailbox, from the section
    *  "What your AI can read" or its dialog. */
   onProcessPast?: (account: EmailAccount) => void;
+  /** HIST-3: the gate and the extend of the page, shared by both doors. */
+  mailHistory?: MailHistoryGate;
+  onExtendHistory?: (id: string, body: { months: number } | { since: string }) => Promise<string | null>;
   /** HIST-3: opens the Cleaner, which holds Clean older mail. */
   onCleanOlder?: () => void;
 }
@@ -175,6 +179,8 @@ export function AISettingsView({
   onProcessPastOpened,
   onProcessPast,
   onCleanOlder,
+  mailHistory,
+  onExtendHistory,
 }: AISettingsViewProps) {
   const [tab, setTab] = useState<Tab>("rules");
   // A date of Process past emails opens the Rules tab, which opens the
@@ -272,9 +278,11 @@ export function AISettingsView({
             <SettingsTab
               accountId={accountId}
               top={
-                onProcessPast ? (
+                onProcessPast && mailHistory && onExtendHistory ? (
                   <MailHistorySection
                     accountId={accountId}
+                    gate={mailHistory}
+                    onExtend={onExtendHistory}
                     onProcessPast={onProcessPast}
                     onCleanOlder={onCleanOlder}
                   />

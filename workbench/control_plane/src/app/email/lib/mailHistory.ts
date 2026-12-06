@@ -201,10 +201,17 @@ export function estimateReady(answer: ImportEstimate): EstimateRead {
   return { kind: "ready", maxDays: answer.maxDays, base, presets };
 }
 
-/** The bound of a new start, in days back. The estimate names it. Without
- *  one, the bound of today holds: 180 days. The gateway checks it again. */
+/** The bound of a new start, in days back.
+ *
+ * - A ready estimate names it (`max_days`).
+ * - `none` is the 404 of the estimate route: the window flag is off, so the
+ *   bound of today holds, 180 days.
+ * - While loading, and after a timeout or a failure, the bound is unknown.
+ *   Every preset stays open, and the route answers 409 for one that is past
+ *   its bound (F1 of the review, 2026-12-06). */
 export function boundDays(read: EstimateRead): number {
-  return read.kind === "ready" ? Math.min(MAX_WINDOW_DAYS, read.maxDays) : CEILING_DAYS;
+  if (read.kind === "ready") return Math.min(MAX_WINDOW_DAYS, read.maxDays);
+  return read.kind === "none" ? CEILING_DAYS : MAX_WINDOW_DAYS;
 }
 
 /** The count of new history from a total count to now, or null. */

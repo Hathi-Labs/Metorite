@@ -192,9 +192,26 @@ describe("mail-history: the dialog", () => {
   it("says that the estimate took too long, and still lets the member import", () => {
     const views = historyChoices(box, { kind: "timeout" }, stats, NOW);
     for (const v of views.slice(0, 2)) expect(v.estimate).toBe(MAIL_HISTORY_COPY.timeout);
-    // With no answer, the bound of today holds: 6 months at most.
-    expect(view(views, 12).disabled).toBe(true);
+    // With no answer the bound is unknown, so 12 and 24 months stay open.
+    expect(view(views, 12).disabled).toBe(false);
     expect(extendBody(firstOpenChoice(views), "", dateRange(box, { kind: "timeout" }, NOW))).toEqual({ months: 3 });
+  });
+
+  it.each<[string, EstimateRead]>([
+    ["loading", { kind: "loading" }],
+    ["a timeout", { kind: "timeout" }],
+    ["a failure", { kind: "failed" }],
+  ])("keeps 12 and 24 months open while the estimate is %s, and the route answers 409", (_n, read) => {
+    const views = historyChoices(box, read, stats, NOW);
+    for (const m of [12, 24]) expect(view(views, m)).toMatchObject({ disabled: false, reason: null });
+    expect(dateRange(box, read, NOW).min).toBe(daysAgo(730).slice(0, 10));
+  });
+
+  it("keeps the bound of 180 days when the estimate route is off (404)", () => {
+    const views = historyChoices(box, { kind: "none" }, stats, NOW);
+    expect(view(views, 12)).toMatchObject({ disabled: true, reason: MAIL_HISTORY_COPY.notYet });
+    expect(view(views, 24).disabled).toBe(true);
+    expect(view(views, 6).disabled).toBe(false);
   });
 
   it("says nothing about an estimate while the estimate route is off", () => {
@@ -261,11 +278,7 @@ describe("mail-history: one dialog for both doors", () => {
   it("no other file draws the dialog, the estimate read or the extend", () => {
     const owners: Record<string, string[]> = {
       fetchImportEstimate: ["components/ImportOlderMailDialog.tsx", "lib/api.ts"],
-      extendMailHistory: [
-        "components/automation/ai-settings/MailHistorySection.tsx",
-        "lib/api.ts",
-        "page.tsx",
-      ],
+      extendMailHistory: ["lib/api.ts", "page.tsx"],
     };
     const files = walk(EMAIL_APP).map((f) => [f.replace(/\\/g, "/").split("/app/email/")[1], codeOnly(readFileSync(f, { encoding: "utf-8" }))] as const);
     for (const [name, allowed] of Object.entries(owners)) {
@@ -275,6 +288,22 @@ describe("mail-history: one dialog for both doors", () => {
     expect(files.filter(([, src]) => src.includes("MAIL_HISTORY_COPY.title")).map(([f]) => f)).toEqual([
       "components/ImportOlderMailDialog.tsx",
     ]);
+  });
+
+  it("both doors share one probe and one extend path, which clears the old end", () => {
+    const page = codeOnly(read("page.tsx"));
+    const section = codeOnly(read("components/automation/ai-settings/MailHistorySection.tsx"));
+    // One hook instance, passed down. The section runs no probe of its own.
+    expect(page.match(/useMailHistory\(/g)).toHaveLength(1);
+    expect(section).not.toMatch(/useMailHistory\(|probeMailHistory|extendMailHistory/);
+    expect(page).toContain("mailHistory={mailHistory}");
+    expect(page).toContain("onExtendHistory={extendHistory}");
+    // The shared path clears the Stop mark and the old end row of the mailbox.
+    const body = page.slice(page.indexOf("const extendHistory = useCallback"));
+    const path = body.slice(0, body.indexOf("[refreshAccounts]"));
+    expect(path).toContain("setHistoryEndRows((rows) => rows.filter((r) => r.id !== id))");
+    expect(path).toContain("setHistoryStopped(");
+    expect(section).toContain("onExtend,");
   });
 
   it("uses the primitives and the tokens, and no control of its own", () => {

@@ -1122,6 +1122,8 @@ export default function EmailPage() {
             processPastFrom={processPastFrom}
             onProcessPastOpened={() => setProcessPastFrom(null)}
             onProcessPast={processPastFor}
+            mailHistory={mailHistory}
+            onExtendHistory={extendHistory}
             onOpenEmail={(id) => {
               // A dashboard row navigates to its conversation: fetch/select the
               // message (it may live outside the loaded folder) and drop back
