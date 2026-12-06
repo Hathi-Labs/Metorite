@@ -18,7 +18,9 @@ Each kind (``crm_form`` in S3) registers a handler with
 answer is the flat 404.
 
 Dark: while ``PUBLIC_DOOR_ORGS`` does not hold the org of the token, every
-request gets the flat 404.
+request gets the flat 404. The one exception is the kind ``mail_optout``
+(``gateway/mail_optout.py``, CRM-FORMS S13a, B7). This module imports it, so
+its kind is registered in every process that serves the door.
 
 Fences: ``tests/unit/test_public_door.py``, ``tests/unit/test_public_door_r8.py``
 and ``tests/unit/test_default_deny_auth.py``.
@@ -30,7 +32,7 @@ from pathlib import Path
 
 from acb_common import get_logger
 from fastapi import APIRouter, Request
-from gateway import public_door
+from gateway import mail_optout, public_door  # noqa: F401 — mail_optout registers its kind
 from starlette.responses import Response
 
 _log = get_logger("gateway.routes.public_door")

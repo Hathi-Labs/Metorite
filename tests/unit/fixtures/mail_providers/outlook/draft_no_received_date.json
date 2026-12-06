@@ -1,0 +1,15 @@
+{
+  "_provenance": {
+    "source": "repo",
+    "ref": "tests/unit/test_email_persist_refuse.py:234"
+  },
+  "response": {
+    "id": "AAMkAGZpeHR1cmU-draft_0001AAA=",
+    "subject": "",
+    "isDraft": true,
+    "internetMessageId": "<outlook-draft-0001@mail.example.com>",
+    "from": null,
+    "toRecipients": [],
+    "bodyPreview": ""
+  }
+}

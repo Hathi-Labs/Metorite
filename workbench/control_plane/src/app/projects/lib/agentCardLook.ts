@@ -36,11 +36,14 @@
  */
 
 import {
+  type HostSource,
   NOT_REPORTED,
   type Place,
   hostKindIcon,
   hostKindWord,
+  hostSourceWord,
   placeKind,
+  placeSource,
   placeText,
 } from "./agentPlace";
 import {
@@ -140,11 +143,16 @@ export function agentCardLook(
 export interface AgentPlaceLook {
   /** The icon of the kind of machine. */
   icon: string;
-  /** "Machine: VJ laptop (Computer) · Model: Sonnet 5.5". */
+  /** "Machine: VJ laptop (Computer), checked · Model: Sonnet 5.5". */
   line: string;
   /** The same facts in two parts, for a tip. */
   machine: string;
   model: string;
+  /**
+   * Task 3887. The mark of the machine, as on the Map: `checked` when a box
+   * token proved it, `reported` when the agent named it, `null` for none.
+   */
+  source: HostSource | null;
   /** True when the session sent no machine, no kind and no model. */
   none: boolean;
 }
@@ -154,30 +162,38 @@ export interface AgentPlaceFacts {
   agent_host?: unknown;
   agent_host_kind?: unknown;
   agent_model?: unknown;
+  /** Task 3887. `checked`, `reported` or null, from the run read. */
+  host_source?: unknown;
 }
 
 /**
- * One line for the run panel: the machine with its kind, then the model. A
- * value that the agent did not send reads "Not reported". The line never
- * holds a network address. The run read gives no box proof, so the line makes
- * no "checked" claim. The Map does (`host_source` of the map read).
+ * One line for the run panel: the machine with its kind and its mark, then
+ * the model. A value that the agent did not send reads "Not reported". The
+ * line never holds a network address. Task 3887: the run read gives
+ * `host_source` by the one rule of the map read, so the line shows the same
+ * "checked" or "reported" mark as the Map. A run with no machine and no kind
+ * has no mark, whatever the read says.
  */
 export function agentPlaceLine(facts: AgentPlaceFacts): AgentPlaceLook {
+  const host = placeText(facts.agent_host);
+  const hostKind = placeKind(facts.agent_host_kind);
   const place: Place = {
-    host: placeText(facts.agent_host),
-    kind: placeKind(facts.agent_host_kind),
-    source: null,
+    host,
+    kind: hostKind,
+    source: host || hostKind ? placeSource(facts.host_source) : null,
     model: placeText(facts.agent_model),
   };
   const name = place.host ?? NOT_REPORTED;
   const kind = place.kind ? ` (${hostKindWord(place.kind)})` : "";
   const machine = `${name}${kind}`;
   const model = place.model ?? NOT_REPORTED;
+  const mark = place.source ? `, ${hostSourceWord(place.source)}` : "";
   return {
     icon: hostKindIcon(place.kind),
     machine,
     model,
-    line: `Machine: ${machine} \u00b7 Model: ${model}`,
+    source: place.source,
+    line: `Machine: ${machine}${mark} \u00b7 Model: ${model}`,
     none: !place.host && !place.kind && !place.model,
   };
 }

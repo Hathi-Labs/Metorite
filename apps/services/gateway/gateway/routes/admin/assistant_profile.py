@@ -85,8 +85,10 @@ offer card of the web chat writes one: ``X-Profile-Via: chat`` and
 ``X-Profile-Offer: 1``, while ``ASSISTANT_PROFILE_CONCERNS_ORGS`` names the
 session's org (``concerns_for``). The relay builds its own headers, so a
 browser cannot send either one. A Settings write, a WhatsApp write and a
-PATCH are a 422. A PATCH never changes a stored concern, and an undo never
-brings one back. A DELETE and Forget all remove one. Off, a concern is a 422
+PATCH are a 422. A PATCH never makes a concern. Only the member's own text
+edit in Settings changes a stored concern ("What I watch", PZ-55): no
+``X-Profile-Via``, no agent, sandbox or run in the session, and the text only.
+A chat PATCH never changes one, and an undo never brings one back. A DELETE and Forget all remove one. Off, a concern is a 422
 as before PZ-54, byte for byte. Only the member's own GET and export show a
 concern. The block drops it (``without_concerns``). Fences:
 ``tests/unit/test_assistant_profile.py`` and
@@ -480,6 +482,16 @@ def _fact_update(expr: str) -> str:
 
 
 _PATCH_FACT_SQL = _fact_update(_PATCH_ITEM_EXPR)
+
+#: The one PATCH that may change a concern (PZ-55, §20.1 item 4): the text
+#: of a fact, from "What I watch" in Settings, by the member. Only
+#: :func:`_member_edits_text` picks it. The guard in the ``UPDATE`` lets the
+#: patch hold the text only, so the kind of a concern never changes here.
+#: Every chat PATCH keeps :data:`_NOT_A_CONCERN` (:data:`_PATCH_FACT_CHAT_SQL`).
+_PATCH_FACT_TEXT_SQL = _item_update(_PATCH_ITEM_EXPR).replace(
+    " RETURNING assistant_profile",
+    " AND (CAST(:patch AS jsonb) - 'text') = CAST('{}' AS jsonb)"
+    " RETURNING assistant_profile", 1)
 
 # ── The last chat change (PZ-6a fix round 1) ───────────────────────────────
 #
@@ -993,6 +1005,10 @@ async def get_assistant_profile(
     # Like ``enabled``, the key is not part of the stored shape.
     out["summaries_enabled"] = chat_summary_for(getattr(user, "organization_id", None))
     out["apps"] = apps
+    # PZ-55: Settings shows "What I watch" only with the concerns on. With
+    # them off the answer has no such key, so its shape is as it was.
+    if concerns_for(getattr(user, "organization_id", None)):
+        out["concerns_enabled"] = True
     # PZ-43: Settings shows "Celebrations" only with the flag on. It holds
     # the list that the picker offers, and no festival while the list is empty.
     # With the flag off the answer has no such key, so its shape is as it was.
@@ -1385,10 +1401,13 @@ async def _add(uid: str, key: str, item: dict[str, Any],
 
 
 async def _patch(uid: str, key: str, item_id: str, patch: dict[str, Any],
-                 via: str | None = None) -> dict[str, Any]:
+                 via: str | None = None, member_text: bool = False) -> dict[str, Any]:
     params = {"uid": uid, "lkey": key, "iid": item_id, "patch": json.dumps(patch)}
     fact = key == "facts"
     sql = _PATCH_FACT_SQL if fact else _PATCH_ITEM_SQL
+    if fact and member_text and via is None:
+        # PZ-55: the member edits the text in Settings. A concern may change.
+        sql = _PATCH_FACT_TEXT_SQL
     if via is not None:
         params["last"] = _last({"op": "patch", "list": key, "id": item_id})
         sql = _PATCH_FACT_CHAT_SQL if fact else _PATCH_ITEM_CHAT_SQL
@@ -1417,6 +1436,23 @@ async def _holds_concern(db: Any, uid: str, item_id: str) -> bool:
     items = raw.get("facts") if isinstance(raw, dict) else None
     return any(_is_concern(f) and f.get("id") == item_id
                for f in (items if isinstance(items, list) else []))
+
+
+def _member_edits_text(user: UserContext, via: str | None, patch: dict[str, Any]) -> bool:
+    """True when a fact PATCH is the member's own text edit in Settings, the
+    one write that may change a concern (PZ-55, §20.1 item 4).
+
+    All must hold. The org of the session has the concerns on
+    (:func:`concerns_for`). The call has no ``X-Profile-Via``, so it is not
+    the chat tool. The session is the member's own: no outside agent, no
+    sandbox run and no dispatched run (``UserContext`` fields that only the
+    server sets, R5). And the patch holds the text only. A chat call and a
+    model call keep :data:`_NOT_A_CONCERN`."""
+    return (via is None and set(patch) == {"text"}
+            and getattr(user, "agent", None) is None
+            and getattr(user, "sandbox", None) is None
+            and getattr(user, "run_agent", None) is None
+            and concerns_for(getattr(user, "organization_id", None)))
 
 
 def _offer_yes(value: Any) -> bool:
@@ -1496,7 +1532,8 @@ async def edit_fact(
     such fact. A change that names an area is an interview answer, so the
     server sets ``at`` again: the interview reads its time (fix of
     2026-10-27). The client never sends ``at``. A PATCH never writes a
-    concern, and never changes one (PZ-54): only the offer card writes it."""
+    concern (PZ-54): only the offer card writes it. Only the member's own
+    text edit in Settings changes one (:func:`_member_edits_text`, PZ-55)."""
     uid = _member(user)
     via = _via(x_profile_via)
     if (isinstance(body, dict) and body.get("kind") == CONCERN
@@ -1504,9 +1541,10 @@ async def edit_fact(
         # Off, :class:`FactPatch` refuses the kind as before PZ-54.
         raise _refuse(CONCERN_OFFER_ONLY)
     patch = _validate(FactPatch, body).model_dump(exclude_unset=True)
+    member_text = _member_edits_text(user, via, patch)
     if "area" in patch:
         patch["at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return await _patch(uid, "facts", fact_id, patch, via)
+    return await _patch(uid, "facts", fact_id, patch, via, member_text)
 
 
 @me_router.delete("/me/assistant-profile/facts/{fact_id}", status_code=204,

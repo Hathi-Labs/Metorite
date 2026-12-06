@@ -220,7 +220,7 @@ def lw(dw, monkeypatch):  # noqa: F811
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(mcp_tools, "_now", lambda: raw.now)
 
-    async def _enabled_meta(org: str) -> list[Any]:
+    async def _enabled_meta(org: str, **_k: Any) -> list[Any]:
         w.meta_reads.append(org)
         return [SimpleNamespace(**{**vars(s), "headers": {}}) for s in w.servers.get(org, [])]
 

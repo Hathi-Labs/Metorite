@@ -130,6 +130,37 @@ def member_of(engine, role: str):
             c.execute(text(f'REVOKE "{role}" FROM CURRENT_USER'))
 
 
+def member_in_tx(conn, role: str) -> None:
+    """The twin of :func:`member_of` for a ``role`` that a test makes inside
+    its own open transaction (task 5379). The login of ``conn`` becomes a
+    member of ``role`` WITH INHERIT TRUE, SET TRUE, so it may give a table to
+    ``role``, alter it after that, and SET ROLE to it. The GRANT is part of
+    the transaction, so the rollback of the test takes it away. A superuser
+    needs nothing, so on CI nothing is granted.
+
+    The membership gives the privileges of the owner, not the ownership. A
+    table that ``role`` owns with FORCE ROW LEVEL SECURITY still binds the
+    login: read it one organization at a time with :func:`rows_in_org`."""
+    if session_is_superuser(conn):
+        return
+    conn.execute(text(f'GRANT "{role}" TO CURRENT_USER WITH INHERIT TRUE, SET TRUE'))
+
+
+def rows_in_org(conn, org: str, sql: str) -> list:
+    """The rows of ``sql`` with ``app.tenant_id`` bound to ``org``, in a
+    savepoint that rolls back (task 5379). ``sql`` filters on ``:org``
+    itself, so a superuser, whom RLS does not bind, gets the same rows.
+
+    The rollback puts back the value of the setting, but a setting that was
+    never set reads ``''`` after it, not NULL, and ``''::uuid`` fails. So
+    call this only after the step that must run with no tenant."""
+    with conn.begin_nested() as sp:
+        conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+        rows = conn.execute(text(sql), {"org": org}).all()
+        sp.rollback()
+    return rows
+
+
 # ── A replay of migration text, as the owner of each function it replaces ────
 #
 # AROH-1i 2c-e (task 5226). Migration 550 gives the cross-tenant lookups to
