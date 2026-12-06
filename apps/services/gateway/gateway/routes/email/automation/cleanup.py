@@ -571,7 +571,7 @@ async def sweep_uncategorized(
     in its own block. A last block persists rotated credentials.
     """
     summary: dict[str, Any] = {
-        "scanned": 0, "categorized": 0, "no_evidence": 0, "failed": 0,
+        "scanned": 0, "categorized": 0, "no_evidence": 0, "failed": 0, "gone": 0,
         "by_category": {}, "by_reason": {}, "dry_run": dry_run,
         "exhausted": False,
         # True when the run stopped because it hit max_apply, i.e. there is more
@@ -701,6 +701,22 @@ async def sweep_uncategorized(
                         _sweep_tick(account_id, applied, summary["scanned"],
                                     token=job_token)
                     except Exception as exc:  # noqa: BLE001 — one bad message
+                        if _provider_says_gone(exc):
+                            # Task 5395: a 404 means the mail is already gone
+                            # at the provider. Mark the local row and count
+                            # it as gone, never as a failure. The row leaves
+                            # the inbox, so it leaves the window as well.
+                            try:
+                                async with _tenant_session() as db:
+                                    await db.execute(text(
+                                        "UPDATE email_messages SET folder = "
+                                        "'TRASH', updated_at = now() "
+                                        "WHERE id = :id"), {"id": str(r.id)})
+                                summary["gone"] += 1
+                                page_applied += 1
+                                continue
+                            except Exception as mark_exc:
+                                exc = mark_exc
                         # must not abort the sweep; the rest still gets cleaned.
                         # But it must be COUNTED: `by_category` was incremented at
                         # decision time, `categorized` counts only successful
@@ -732,6 +748,13 @@ async def sweep_uncategorized(
                      error=str(exc)[:200])
         summary["error"] = str(exc)[:200]
         return summary
+
+
+def _provider_says_gone(exc: BaseException) -> bool:
+    """True when *exc* is a provider answer 404: the mail is gone there.
+    It reads the status of an HTTP error, and never the text. Task 5395."""
+    resp = getattr(exc, "response", None)
+    return getattr(resp, "status_code", None) == 404
 
 
 def _sweep_tick(account_id: str, applied: int, scanned: int = 0,

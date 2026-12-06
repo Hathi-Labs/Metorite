@@ -32,6 +32,7 @@ watched fakes of the same test file fail on a call made with a block open.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import json
 import logging
@@ -54,6 +55,7 @@ from acb_common.db import (
     tenant_session,
 )
 from sqlalchemy import text
+from sqlalchemy.exc import DataError, DBAPIError, IntegrityError
 
 from email_ingestion import (
     body_backfill,
@@ -801,10 +803,75 @@ async def _drop_below_floor(
     return kept
 
 
+#: Task 5395. The class key of a mail whose write the database refused.
+#: It joins ``EMPTY_SHELL`` as a reason why a mail adds no row.
+WRITE_REFUSED = "write_refused"
+
+
+#: What :func:`_upsert_isolated` returns for a mail that the database refused.
+#: A stubbed upsert returns ``None``, which counts as a change, so ``None``
+#: cannot be the signal.
+_ROW_REFUSED: Any = object()
+
+
+#: Task 5395. The mails that one sync cycle skipped. ``_sync_account`` sets
+#: it, and the import adds to it, so no signature of the import changes.
+_skip_stats: contextvars.ContextVar[dict[str, int] | None] = (
+    contextvars.ContextVar("email_sync_skip_stats", default=None))
+
+
+def _count_skips(count: int) -> None:
+    """Add *count* mails that the database refused to the running cycle."""
+    stats = _skip_stats.get()
+    if stats is not None and count:
+        stats["skipped"] = stats.get("skipped", 0) + count
+
+
+async def _upsert_isolated(
+    db: Any, account_id: str, msg: Any, skips: list[str] | None, *,
+    reclaim: bool, **kw: Any,
+) -> Any:
+    """:func:`upsert_message` for one mail, inside its own savepoint.
+
+    A mail that the database refuses (a ``DataError`` such as a value that
+    Postgres cannot store) rolls back its savepoint only. The rows of the
+    batch that came before it stay. The refusal adds the key of its class to
+    *skips*, logs the class and the account (no value of the mail), and
+    returns ``_ROW_REFUSED`` so the caller can go on (task 5395). A lost connection
+    is not a bad mail: it raises, as before. A database with no savepoint
+    (a test fake) runs the plain upsert."""
+    begin = getattr(db, "begin_nested", None)
+    if begin is None:
+        return await upsert_message(db, account_id, msg, reclaim=reclaim, **kw)
+    try:
+        async with begin():
+            return await upsert_message(
+                db, account_id, msg, reclaim=reclaim, **kw)
+    except DBAPIError as exc:
+        if exc.connection_invalidated or not _is_row_error(exc):
+            raise
+        logger.warning("email.upsert_refused account=%s class=%s error=%s",
+                       account_id, WRITE_REFUSED, type(exc.orig).__name__)
+        if skips is not None:
+            skips.append(WRITE_REFUSED)
+        return _ROW_REFUSED
+
+
+def _is_row_error(exc: DBAPIError) -> bool:
+    """True when *exc* is about the data of one row: SQLSTATE class 22 (a
+    data exception, such as a NUL in text) or 23 (an integrity violation).
+    The asyncpg driver gives a plain ``Error`` and not a ``DataError``, so the
+    code of the database decides. Any other fault stops the batch."""
+    code = (getattr(exc.orig, "sqlstate", None)
+            or getattr(exc.orig, "pgcode", None) or "")
+    return str(code)[:2] in ("22", "23") or isinstance(
+        exc, (DataError, IntegrityError))
+
+
 async def _write_messages(
     db: Any, account_id: str, messages: list[Any], floor: datetime, *,
     learn_labels: bool = False, reclaim: bool = False,
-    mark_invites: bool = False,
+    mark_invites: bool = False, skips: list[str] | None = None,
 ) -> tuple[list[Any], list[Any], int]:
     """Write *messages* in the session of the caller. Returns the messages
     that it wrote, the label changes, and how many rows really changed (an
@@ -825,6 +892,8 @@ async def _write_messages(
     The upsert refuses an empty shell (DIG-1). Such a message stays in the
     list that it returns, because the reconcile reads the listed set. It
     writes one ``email.sync_refused`` line with the count.
+    A mail that the database refuses adds no row and fails no batch: it adds
+    to *skips* (task 5395, :func:`_upsert_isolated`).
     It never calls ``commit()``."""
     kept = await _drop_below_floor(db, account_id, messages, floor)
     label_changes: list[Any] = []
@@ -861,7 +930,9 @@ async def _write_messages(
         if getattr(msg, "update_only", False):
             # Task 5248: a stub carries no categories. So it never feeds the
             # label learner, which would read it as a member who cleared them.
-            if await upsert_message(db, account_id, msg, reclaim=reclaim) is not False:
+            if await _upsert_isolated(
+                    db, account_id, msg, skips, reclaim=reclaim) not in (
+                        False, _ROW_REFUSED):
                 changed += 1
             continue
         if learn_labels and repeat:
@@ -875,12 +946,15 @@ async def _write_messages(
         # ONE shared ingest upsert (message + attachments); see
         # email_ingestion.persist.upsert_message.
         # ``None`` (a stubbed upsert) counts as a change, never as a skip.
-        if await upsert_message(db, account_id, msg, reclaim=reclaim,
-                                **marked) is not False:
+        wrote = await _upsert_isolated(db, account_id, msg, skips,
+                                       reclaim=reclaim, **marked)
+        if wrote is not False and wrote is not _ROW_REFUSED:
             changed += 1
         # DIG-1: a refused shell wrote no row, so it never feeds the label
-        # learner, which would read its empty categories as a change.
-        if old_categories is not None and refusal_class(msg) is None:
+        # learner, which would read its empty categories as a change. A mail
+        # that the database refused (task 5395) feeds it no more.
+        if (old_categories is not None and wrote is not _ROW_REFUSED
+                and refusal_class(msg) is None):
             label_changes.append((msg, old_categories))
     refused = _refused_count(kept)
     if refused:
@@ -984,7 +1058,7 @@ def _watermark_outcome(
 def _cycle_result(
     synced: int, history_id: Any, import_error: str | None, catch_up: _CatchUp,
     *, limit: bool = False, changed: int | None = None,
-    resume_soon: bool = False,
+    resume_soon: bool = False, skipped: int = 0,
 ) -> dict[str, Any]:
     """The result of a sync cycle. A failed import is an error for each
     caller, after the new mail landed. A short catch-up is a soft failure:
@@ -1002,6 +1076,9 @@ def _cycle_result(
         result["limit"] = True
     if resume_soon:
         result["resume_soon"] = True
+    if skipped:
+        # Task 5395: the mails that the database refused. The run goes on.
+        result["mails_skipped"] = skipped
     if catch_up.back_off:
         result["catch_up_incomplete"] = True
     elif catch_up.note:
@@ -1289,12 +1366,14 @@ async def _import_in_batches(
         await _run_import(org, account_id, provider, row, floor=floor,
                           progress=progress, tally=tally, history=history)
     except Exception as exc:
+        _count_skips(tally.get("skipped", 0))
         logger.warning("sync.import_failed account=%s written=%d error=%s",
                        account_id, tally["written"], str(exc)[:200])
         stop = (_IMPORT_RATE_LIMITED
                 if (progress or history) and isinstance(exc, ProviderRateLimited)
                 else None)
         return tally["written"], str(exc), tally["limit"], stop
+    _count_skips(tally.get("skipped", 0))
     return (tally["written"], None, tally["limit"],
             _IMPORT_PAUSED if tally["paused"] else None)
 
@@ -1490,13 +1569,15 @@ async def _run_import(
             on_estimate=on_estimate)) as batches:
         async for batch in batches:
             pids = [m.provider_message_id for m in batch if m.provider_message_id]
+            skips: list[str] = []
             try:
                 async with tenant_session(org) as db:
                     await meter.before_write(db, pids)
                     kept, _, _ = await _write_messages(
                         db, account_id, batch, floor,
                         reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False),
-                        mark_invites=not history and mail_invites.wanted(org))
+                        mark_invites=not history and mail_invites.wanted(org),
+                        skips=skips)
                     reached = count
                     if progress or history:
                         reached = await _write_progress(
@@ -1508,6 +1589,9 @@ async def _run_import(
                             account_id, count)
                 break
             count = reached
+            # Task 5395: the mails that the database refused in this batch.
+            if skips:
+                tally["skipped"] = tally.get("skipped", 0) + len(skips)
             # Task 5248: a refused stub counts as no mail.
             tally["written"] += len(_storable(kept))
             if snapshot is not None:
@@ -1998,6 +2082,8 @@ async def _sync_cycle(
     # (EM-G4b-f3).
     imported = 0
     import_error: str | None = None
+    skip_stats: dict[str, int] = {}
+    _skip_stats.set(skip_stats)
     import_stop: str | None = None
     try:
         # ── (a) the account row, the 'syncing' status and the log row ──────
@@ -2165,6 +2251,7 @@ async def _sync_cycle(
         learn_labels = hooks.learn_label_changes is not None
 
         # ── (c) persist the messages ────────────────────────────────────────
+        sweep_skips: list[str] = []
         async with tenant_session(org) as db:
             # The backstop of the floor, for a provider that ignores ``since``.
             # The reconcile below then reads the same list.
@@ -2172,7 +2259,8 @@ async def _sync_cycle(
                 db, account_id, sync_result.messages, swept,
                 learn_labels=learn_labels,
                 reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False),
-                mark_invites=mail_invites.wanted(org))
+                mark_invites=mail_invites.wanted(org), skips=sweep_skips)
+        skip_stats["skipped"] = skip_stats.get("skipped", 0) + len(sweep_skips)
         persisted_count = imported + len(_storable(sync_result.messages))
         changed_count = imported + changed
 
@@ -2278,7 +2366,8 @@ async def _sync_cycle(
         )
         return _cycle_result(persisted_count, cursor,
                              import_error, catch_up, limit=stopped_at_limit,
-                             changed=changed_count, resume_soon=resume_soon)
+                             changed=changed_count, resume_soon=resume_soon,
+                             skipped=skip_stats.get("skipped", 0))
 
     except Exception as exc:
         logger.warning(
