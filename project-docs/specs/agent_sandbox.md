@@ -4,8 +4,9 @@
 
 - **Status:** ACTIVE, 2026-10-27. The box side of `aroh-sandbox-1` is scripted
   in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). Task 5399
-  (2026-12-06, branch `sbx-prod6a`) adds `prove_compute.sh`, the box proof of
-  a `compute` run (§4.6). It is not run on the box yet. **D130** answers every owner call of §14,
+  (2026-12-06) adds `prove_compute.sh`, the box proof of a `compute` run
+  (§4.6). PR 3929 merged as `d4a096fefe`. Nobody has run it on the box yet,
+  because no session can reach `aroh-sandbox-1` (read 2026-12-06). **D130** answers every owner call of §14,
   and takes each recommendation. **D187** amends the spec on 2026-11-07
   (§0a): a user tool is an AI Studio package. **D224** sets the order of
   work on 2026-11-15 (§0b): chains of existing actions first, code last.
@@ -58,7 +59,7 @@
   `sandbox_meter`, and nobody set a price. SBX-7b is built dark on a branch,
   not merged (2026-12-04, branch `sbx7b`). It puts `metered_step` at the
   three call sites. The setting `sandbox_meter_mode` keeps it off.
-  Task 5399 is built dark on branch `sbx-caps6a` (2026-12-06), not merged. It
+  Task 5399 is built dark and merged (2026-12-06, PR 3932, `231d284d48`). It
   sets the compute caps of the owner table of task 5428 (§12 row SBX-19,
   §4.6). `COMPUTE_RUN_ORGS` keeps it off. **The flip gate:** do not add an
   org to `COMPUTE_RUN_ORGS` until task 5429 merges. The owner can also
@@ -518,7 +519,7 @@ section owns the input rule of `compute_run`.
   writes the rows as `inputs/dset_<32 hex>.csv`. The input name pattern of the
   broker (`_COMPUTE_INPUT_NAME`) gains that shape.
 - A dataset input gets its own cap. DATA-4a measures it inside the container
-  limits (1 CPU, 1 GB and a 64 MB tmpfs) before it sets the number. The
+  limits (1 CPU, 1 GB, a 192 MB `/workspace` tmpfs and 128 MiB of broker input) before it sets the number. The
   number has one home: the bounds table of `datasets.md` §11.2.
 - The rules of 6a′ stay. The code has no network, no secret and no door. The
   daily count stays. The box keeps no data at rest.

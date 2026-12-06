@@ -215,6 +215,17 @@ needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
 `acb_common.assistant_profile.concerns_for`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_HEALTH_ORGS` turns on the hourly health check of the Calendar store
+(`email_app_master_plan.md` §24.2b, DIG-6b, task 5257). For each listed org,
+the one job of `MAIL_HEALTH_ORGS` also reads the rows that the calendar sync
+wrote, for five classes of broken row. `*` lists every org, and the default is
+empty. Empty reads no calendar row. Each Calendar class is `log`, so it files
+no task until a canary reads it zero.
+
+Its readers are `gateway.mail_health.calendar_health_orgs` and
+`gateway.mail_health.calendar_org_enabled`. The seed and each job ask them, so
+a reload applies at the next hour. A flip is `enforcement-flip`.
+
 `CALENDAR_INVITES_ORGS` turns on invites from a connected inbox
 (`calendar_events_reminders.md` §8.4, CE-16 and CE-17). For each listed org, a
 mailed invite shows, and one event with one iCalendar UID shows once. The
@@ -1139,6 +1150,17 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
+
+`SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
+store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed
+org, the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Salesforce
+mirror and its run lock, for five classes of broken row. `*` lists every org,
+and the default is empty. Empty reads no Salesforce row. Each Salesforce class
+is `log`, so it files no task until a canary reads it zero.
+
+Its readers are `gateway.mail_health.salesforce_health_orgs` and
+`gateway.mail_health.salesforce_org_enabled`. The seed and each job ask them,
+so a reload applies at the next hour. A flip is `enforcement-flip`.
 
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this

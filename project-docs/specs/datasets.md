@@ -570,7 +570,7 @@ reason, or name the slice of §17 that removes them.
 | Stream cut of a tool result | 2,000 characters | `orch/event_translator.py:56` | UI | Stays |
 | MCP live read | 5 pages, 1 MiB, 50 rows | `gw/connections/mcp_tools.py:187`, `:193`, `:1060` | Platform | Stays for the live read |
 | Grammar | 50 groups, 4 measures, 8 filters | `cm/studio_query.py:513`, `:515`, `:74` | Model | Stays |
-| Compute container | 1 CPU, 1 GB, tmpfs 64 MB, 8 MiB in, 3 MiB out | `orch/sandbox_broker.py:191` to `:202` | Platform | Stays. DATA-4a measures a dataset input inside it |
+| Compute container | 1 CPU, 1 GB, tmpfs 192 MB, 128 MiB in at the broker (64 MiB in the tool), 3 MiB out | `orch/sandbox_broker.py:191` to `:202` | Platform | Stays. DATA-4a measures a dataset input inside it |
 | Data engine answer | 900,000 bytes, 100 to 500 rows | `apps/services/orchestrator/sandbox/data_engine.py:97` | Platform | Stays |
 
 **The root, from the audit.** Data passes through the model for API

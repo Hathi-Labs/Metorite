@@ -33,6 +33,7 @@ _PATHS = (
     "package_host/expiry_loop",
     "reach/loop",
     "reminders/loop",
+    "routes/crm/form_mail_job",
     "routes/crm/sync_zoho",
     "routes/email/automation/send_later",
     "routes/knowledge/proposal_expiry",

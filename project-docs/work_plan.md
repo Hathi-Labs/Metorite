@@ -7013,9 +7013,9 @@ the chat surface."
 - **D239.2.** The named person is the whole answer set, plus the stand-ins. D239.2 added that person to the set.
 - **D183.6.** The app lead who is not named does not answer.
 - **D186.10 (SW-75).** A policy never answers an addressed question.
-- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. Q24g of the spec asks the owner how D243.5 goes on. The recommendation is a second named person, `also_for`. SW-121f builds it, and it amends D239.1. The flag does not flip before that answer.
+- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. The owner answered Q24g of the spec with a second named person, `also_for` (answer `8e5baab5`). SW-121f builds it, and it amends D239.1. The flag does not flip before SW-121f lands.
 
-**Not decided here.** Q24a to Q24h of `agent_coordination.md` §5.13.8 stay open. Each has a recommendation.
+**Q24a to Q24h: decided, 2026-12-04.** The owner chose "Approve the spec with every recommended answer" on task 4821 (answer `8e5baab5`). Each point of `agent_coordination.md` §5.13.8 holds its recommendation as the answer. One orchestrator reading narrows Q24c (2026-12-06, task 5444). A flag flip, a production act, money or identity stays with the giver, also for a stand-in. §5.13.8 "The answers to Q24a to Q24h" holds it, and the owner sees it again at the head of SW-121a.
 
 This decision flips no flag. The rule ships dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`, and the flip is an owner act (D218 step 4).
 
@@ -7145,7 +7145,7 @@ The owner did not tick the options on the task. The agent metorite-78 read the w
 4. **O-4, the question budget.** A session that the member starts holds at most 8 questions. Outside a session, a model question counts inside the daily budget of D-PZ-13. That budget is 1 a day, with a 14-day wait after a dismiss. Model questions also get a cap of 2 a week. This amends D-PZ-13 in two ways: the session and the weekly cap. A setup-coach question keeps D-PZ-13 as it is.
 5. **O-5, one owning spec and no new block.** `specs/company_model.md` owns the new parts. The model is the company level of the block "Data meaning". The cohesion-map row of company terms and rules splits. A rule about how records relate goes to the company model. Terms and prose rules stay in org memory.
 6. **O-6, the name and the place.** Customers see "Company model", with the page title "How <company> works", in AI Studio. Every member reads it. The admin and the holders change it.
-7. **O-7, the order.** ONT-1 takes the place of CI rung 3 in the D235 order. CI rungs 1, 2 and 4 go first. Tasks 4164, 4165 and 4167 block ONT-1a (task 5312). ONT-1 absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of CI rung 3 and its demo (task 4166) stay. This amends D235.5.
+7. **O-7, the order.** ONT-1 takes the place of CI rung 3 in the D235 order. CI rungs 1, 2 and 4 go first. Tasks 4164, 4165 and 4167 block ONT-1a (task 5312). ONT-1 absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of CI rung 3 and its demo (task 4166) stay. This amends D235.5. **Amended 2026-12-06 (owner answer on task 5304):** CI rung 4 (task 4167) no longer blocks ONT-1a. ONT-1a is pure code, and it reads neither open slice of rung 4. MEM-12 (task 4194) blocks ONT-2b (task 5320) instead. PZ-56 (task 4190) blocks no ONT slice. CI rungs 1 and 2 still block ONT-1a.
 
 The binding rules stay. They are D12, D15, D235.4 (a model proposes, a person certifies), D236.2 and D247 with its measurement. No person gets a score, and a finding's entity is never a person. This decision flips no flag and opens no owner gate.
 
@@ -7430,8 +7430,7 @@ and one thing that cannot be written until a second person exists.
 > get 403 `answer_addressee_only`. It acts only where `AGENT_QUESTIONS_ORGS` also
 > names the org. It changes who may answer, so the flip is an owner act. To build
 > SW-121 to SW-121f is AGENT-SAFE, and each slice ships dark. The flip waits for
-> SW-121e and the owner answer to Q24g. It also waits for SW-121f when that answer
-> is (d). The owner approves the flip after a preview (D218 step 4).
+> SW-121e and SW-121f, because the owner answered Q24g with (d). The owner approves the flip after a preview (D218 step 4).
 > `specs/agent_coordination.md` §5.13.8 is the authority. No plan-guard rule
 > names this flag, so this text is the only fence.
 >

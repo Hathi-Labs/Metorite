@@ -152,6 +152,10 @@ SALESFORCE_READS: dict[tuple[str, str], str] = {
     ("routes/crm/core.py", "_salesforce_count_sql = "):
         "the CRM start over counts the Salesforce rows that it deletes (§4.8). "
         "A count, no row value",
+    ("mail_health.py", "_SF_ROWS = "):
+        "the DIG-6d health check (task 5257, email_app_master_plan.md §24.2c) reads the "
+        "mirror rows on purpose. It counts them by class, and only a row id reaches the "
+        "log line. No row value reaches a task or the chat",
 }
 
 #: ``(path, text)``: a read of ``crm_field_defs`` whose entity the code binds

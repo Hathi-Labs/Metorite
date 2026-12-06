@@ -201,15 +201,15 @@ class TestTheTool:
     async def test_it_reads_the_route_with_the_scope_of_the_chat(self, gw):
         await agents.query_insights("finance")
         assert gw.calls == [("/email/insights", {
-            "domain": "finance", "window": "open", "state": "open", "limit": "20"})]
+            "domain": "finance", "window": "open", "state": "open", "limit": "20", "offset": "0"})]
 
     async def test_it_passes_each_filter(self, gw):
         await agents.query_insights(
             "finance", fact_type="invoice", window="all", counterpart=" Acme ",
-            limit=500, account_id=AID.upper())
+            limit=500, offset=40, account_id=AID.upper())
         assert gw.calls[0][1] == {
-            "domain": "finance", "window": "all", "state": "all", "limit": "50",
-            "fact_type": "invoice", "counterpart": "Acme", "account_id": AID}
+            "domain": "finance", "window": "all", "state": "all", "limit": "500",
+            "offset": "40", "fact_type": "invoice", "counterpart": "Acme", "account_id": AID}
 
     @pytest.mark.parametrize("args", [
         {"domain": "hr"}, {"domain": "finance", "window": "soon"},
@@ -296,7 +296,8 @@ class TestTheTool:
         assert gw.calls == []
 
     @pytest.mark.parametrize(("limit", "want"), [
-        ("abc", "20"), (None, "20"), ("7", "7"), (0, "1"), (-3, "1"), (99, "50"),
+        ("abc", "20"), (None, "20"), ("7", "7"), (0, "1"), (-3, "1"), (99, "99"),
+        (500, "500"), (501, "500"), (9999, "500"),
     ])
     async def test_a_limit_that_is_not_a_number_is_20(self, gw, limit, want):
         await agents.query_insights("finance", limit=limit)
@@ -316,6 +317,15 @@ class TestTheTool:
         gw.answer = _answer(total_count=80, truncated=True)
         out = await agents.query_insights("finance")
         assert "More facts match: 80 in all" in out.splitlines()[-1]
+        # CAPS-3: the line names the next offset.
+        assert "offset=1 " in out.splitlines()[-1]
+        gw.calls.clear()
+        out = await agents.query_insights("finance", offset=50)
+        assert gw.calls[0][1]["offset"] == "50"
+        assert "offset=51 " in out.splitlines()[-1]
+
+    def test_the_caps_of_caps_3_are_pinned(self):
+        assert route.MAX_LIMIT == 500 and agents._INSIGHT_LIMIT_MAX == 500
 
     def test_the_tool_is_a_registered_read(self):
         assert agents.query_insights in agents._TOOLS
@@ -634,6 +644,36 @@ class TestTheFold:
             for row in pooled["rows"]:
                 aid, mid = older[row["id"]].split("|")
                 assert (row["account_id"], row["message_id"]) == (aid, mid)
+        finally:
+            _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestPastTheOldCap:
+    async def test_rows_51_to_60_read_with_offset_50(
+        self, promoted, app_engine, flag_on,  # noqa: F811
+    ):
+        """CAPS-3 (R7): 60 facts, and the page past the old cap of 50."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        owner = f"a-{tag}{_SUFFIX}"
+        box = _mailbox(p.admin_engine, org=p.org_a, owner=owner, label="a")
+        for n in range(60):
+            _fact(p.admin_engine, box, org=p.org_a, key=f"k{n:02d}",
+                  due_in=n, amount="1.00")
+        me = SimpleNamespace(email=owner)
+        try:
+            async with _as_member(p, p.org_a):
+                first = await _list(me, limit=50)
+                rest = await _list(me, limit=50, offset=50)
+                whole = await _list(me, limit=500)
+            assert len(first["rows"]) == 50 and first["truncated"] is True
+            assert len(rest["rows"]) == 10 and rest["truncated"] is False
+            assert len(whole["rows"]) == 60
+            assert [r["id"] for r in rest["rows"]] == [r["id"] for r in whole["rows"][50:]]
+            assert _ids(first).isdisjoint(_ids(rest))
+            # The totals cover all 60 facts on every page.
+            assert rest["totals"][0]["count"] == 60
+            assert rest["totals"][0]["amount"] == "60.00"
         finally:
             _purge(p.admin_engine, tag)
 

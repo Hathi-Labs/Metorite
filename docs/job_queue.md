@@ -285,7 +285,7 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   callables. `run_org` runs each one once for each org and each 15-minute
   bucket of the UTC clock (`worker.SEED_BUCKET`, `worker.seed_bucket`). It
   is the ONE recurring seam of the queue. A consumer that needs a job on a
-  clock adds a hook here, and starts no second loop.
+  clock adds a hook here, and starts no second loop. One recorded exception: the thank-you mail job of CRM-FORMS S13c is its own loop on the `send_later` pattern (`crm_conversational.md`, note N1).
 - **What a hook does.** It reads its own switch, and it returns when the
   switch or the org is off. Then it opens `tenant_session(org)` and calls
   `enqueue` with a dedupe key of the bucket, for example
@@ -360,7 +360,9 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   operator project. Its effect is `write`. Since DIG-6a (task 5257), the job
   serves each synced store of `mail_health.STORES`. The seed also runs for an
   org that `CRM_HEALTH_ORGS` names, and the job then reads the CRM invariants
-  of §24.2a. A store adds an entry there, never a second kind or seed hook.
+  of §24.2a. `CALENDAR_HEALTH_ORGS` does the same for the Calendar invariants
+  of §24.2b, and `SALESFORCE_HEALTH_ORGS` for the Salesforce invariants of
+  §24.2c. A store adds an entry there, never a second kind or seed hook.
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 
