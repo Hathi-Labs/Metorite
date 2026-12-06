@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from dataclasses import replace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router, require_permission
@@ -396,8 +397,13 @@ async def mcp_oauth_callback(
     except OAuthFailed as exc:
         return _failed(exc.code)
     # 6. The save on the row of the server, under its row lock. The row must
-    #    still be the server that the consent was for.
+    #    still be the server that the consent was for. The check reads the
+    #    URL that a run sends to: the sealed URL of the row when it has one.
+    #    INT-SEC-1: a listed org seals that URL beside the new tokens. The
+    #    check proves that it is the URL of the row.
     provider = mcp_registry.provider_for(pending.name)
+    if mcp_registry.mcp_url_sealed_allowed(org):
+        credential = replace(credential, server_url=pending.server_url)
     async with tenant_session(org) as db:
         attached = await store.attach_oauth_credential(
             db, org, provider, mcp_registry.OWNING_APP, credential,
