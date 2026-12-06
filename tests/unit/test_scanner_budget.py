@@ -98,6 +98,12 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_background_ai_member.py": "task 4495, new in the refresh of 2026-12-04, 64 s",
     "tests/unit/test_router_schema_budget.py": "task 4495, new in the refresh of 2026-12-04, 67 s",
     "tests/unit/test_run_member_address.py": "task 4495, new in the refresh of 2026-12-04, 60 s",
+    # Over the budget in the refresh of 2026-12-06 (CIV-4e-1).
+    "tests/unit/test_probe_present_tests.py": "task 4495, new in the refresh of 2026-12-06, 53 s",
+    "tests/unit/test_r8_shared_base_replay.py": "task 4495, new in the refresh of 2026-12-06, 59 s",
+    "tests/unit/test_studio_live_preview.py": "task 4495, new in the refresh of 2026-12-06, 54 s",
+    "tests/unit/test_studio_package_routes.py": "task 4495, new in the refresh of 2026-12-06, 51 s",
+    "tests/unit/test_workflow_runs_record_link.py": "task 4495, new in the refresh of 2026-12-06, 64 s",
 }
 
 
