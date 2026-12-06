@@ -14,6 +14,9 @@ Spec: ``project-docs/specs/knowledge_graph.md`` §9 (the KG-22a row) and
    only: no network, no model, no database.
 5. The read and the write name the org, the write touches a live AMBIGUOUS
    row of the resolver only, and the job runs the scorer only behind the flag.
+6. KG-22a-2 (task 5384): a letter with no fold makes no false initial, the
+   scorer leaves time to the job, the review shows no suggestion with the
+   flag off, and a failed ``participant`` form stops the scorer.
 """
 
 from __future__ import annotations
@@ -184,7 +187,7 @@ def test_probable_imports_the_standard_library_and_the_name_matcher_only() -> No
         elif isinstance(node, ast.ImportFrom):
             found |= {f"{node.module}.{a.name}" if node.module == "acb_common" else
                       str(node.module) for a in node.names}
-    assert found == {"__future__", "math", "collections.abc", "dataclasses",
+    assert found == {"__future__", "math", "re", "collections.abc", "dataclasses",
                      "acb_common.name_match"}, found
     source = PROBABLE.read_text(encoding="utf-8")
     assert "name_match.word_score" in source and "name_match.NEAR_SCORE" in source
@@ -207,6 +210,38 @@ def test_the_read_and_the_write_name_the_org_and_touch_own_rows_only() -> None:
                  "l.provenance = 'AMBIGUOUS'"):
         assert part in write, part
     assert "SET confidence = u.score " in write and "provenance =" not in write.split("WHERE")[0]
+
+
+class _Nested:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc: Any) -> bool:
+        return False
+
+
+class _Result:
+    rowcount = 0
+
+    def scalar_one(self) -> str:
+        return "0"
+
+    def fetchall(self) -> list[Any]:
+        return []
+
+
+class _FakeDb:
+    """A session with no database. It keeps each statement that it gets."""
+
+    def __init__(self) -> None:
+        self.sql: list[tuple[str, dict[str, Any]]] = []
+
+    def begin_nested(self) -> _Nested:
+        return _Nested()
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.sql.append((str(stmt), dict(params or {})))
+        return _Result()
 
 
 def _edge(i: str, conf: float, prov: str = "AMBIGUOUS", kept: bool = False) -> graph.Edge:
@@ -239,7 +274,8 @@ def test_the_review_answer_holds_the_suggestion_and_each_score() -> None:
     from gateway.routes.knowledge import graph_review
 
     got = graph_review.set_dict(graph.ReviewSet(
-        "email", "m1", "participant", 0.5, (_edge("a", 0.9974), _edge("b", 0.5))))
+        "email", "m1", "participant", 0.5, (_edge("a", 0.9974), _edge("b", 0.5))),
+        scored=True)
     assert got["suggestion"] == "a"
     assert [(c["edge_id"], c["score"]) for c in got["candidates"]] == [("a", 0.9974), ("b", 0.5)]
 
@@ -264,20 +300,9 @@ async def test_the_job_runs_the_scorer_behind_both_switches(
         calls.append("sweep")
         return graph.SweepResult()
 
-    async def fake_score(db: Any, org: str) -> graph.NameMatchResult:
+    async def fake_score(db: Any, org: str, **kw: Any) -> graph.NameMatchResult:
         calls.append("score")
         return graph.NameMatchResult(sets=2, picks=1, written=1)
-
-    class _Nested:
-        async def __aenter__(self) -> None:
-            return None
-
-        async def __aexit__(self, *exc: Any) -> bool:
-            return False
-
-    class _Db:
-        def begin_nested(self) -> _Nested:
-            return _Nested()
 
     monkeypatch.setattr(graph, "current_tenant", lambda: "acme")
     monkeypatch.setattr(graph, "sweep_org", fake_sweep)
@@ -286,25 +311,146 @@ async def test_the_job_runs_the_scorer_behind_both_switches(
                         raising=False)
     monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "acme" if match_on else "",
                         raising=False)
-    await graph.sweep_job(_Db(), {})
+    await graph.sweep_job(_FakeDb(), {})
     assert calls.count("score") == runs
     assert calls[:1] == (["sweep"] if sweep_on else [])
 
 
 async def test_a_fault_of_the_scorer_never_stops_the_sweep(monkeypatch) -> None:
-    async def broken(db: Any, org: str) -> graph.NameMatchResult:
+    async def broken(db: Any, org: str, **kw: Any) -> graph.NameMatchResult:
         raise RuntimeError("boom")
 
-    class _Nested:
-        async def __aenter__(self) -> None:
-            return None
-
-        async def __aexit__(self, *exc: Any) -> bool:
-            return False
-
-    class _Db:
-        def begin_nested(self) -> _Nested:
-            return _Nested()
-
     monkeypatch.setattr(graph, "score_names", broken)
-    await graph._name_match_step(_Db(), "acme")  # no raise
+    await graph._name_match_step(_FakeDb(), "acme", 60.0)  # no raise
+
+
+# ── 6. KG-22a-2 (task 5384) ─────────────────────────────────────────────────
+
+def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
+    """ı and ø have no fold to a to z, so ``name_match.words`` splits "ışık"
+    into ``s`` and ``k``, and "Søren" into ``s`` and ``ren``. Those pieces
+    were initials of the wrong candidate, and made a pick at 0.9926."""
+    cands = [probable.Candidate("a", "person", "Selim Kaya"),
+             probable.Candidate("b", "person", "Isik Kaya")]
+    assert probable.score_set("ışık Kaya", "", cands)[0] is None
+    cands = [probable.Candidate("a", "person", "Selim Ren Kaya"),
+             probable.Candidate("b", "person", "Isik Kaya")]
+    assert probable.score_set("Søren Kaya", "", cands)[0] is None
+    assert probable._words("ışık Kaya") == ("kaya",)
+    assert probable._words("Søren Kaya") == ("kaya",)
+    # A token of one word keeps it, so these names do not change.
+    assert probable._words("J. R. Tolkien") == ("j", "r", "tolkien")
+    assert probable._words("O'Brien") == ("o", "brien")
+    assert probable._words("Dr. Sofía Álvarez") == ("sofia", "alvarez")
+    # Non-vacuity: the folded spelling still picks its candidate.
+    assert probable.score_set("Isik Kaya", "", [
+        probable.Candidate("a", "person", "Selim Kaya"),
+        probable.Candidate("b", "person", "Isik Kaya")])[0] == "b"
+
+
+def test_the_scorer_leaves_time_to_the_job() -> None:
+    from gateway.jobs import worker
+
+    assert graph.NAME_MATCH_MARGIN_S > 0
+    assert graph.NAME_MATCH_MAX_S < worker.HANDLER_TIMEOUT
+    assert 0 < graph.NAME_MATCH_MIN_S < graph.NAME_MATCH_MAX_S
+    assert graph.name_match_budget(0.0) == graph.NAME_MATCH_MAX_S
+    late = worker.HANDLER_TIMEOUT - graph.NAME_MATCH_MARGIN_S - 5.0
+    assert graph.name_match_budget(late) == 5.0 < graph.NAME_MATCH_MIN_S
+
+
+async def test_each_statement_of_the_scorer_runs_under_the_time_left(monkeypatch) -> None:
+    db = _FakeDb()
+    monkeypatch.setattr(graph, "current_tenant", lambda: "acme")
+    await graph._name_match_step(db, "acme", 60.0)
+    kinds = [("read" if "current_setting('statement_timeout')" in q else
+              "limit" if "set_config('statement_timeout'" in q else
+              "sets" if "WITH amb AS" in q else "other") for q, _ in db.sql]
+    # No set: the read, then no write. The old timeout comes back at the end.
+    assert kinds == ["read", "limit", "sets", "limit"], kinds
+    first, last = db.sql[1][1]["ms"], db.sql[-1][1]["ms"]
+    assert 0 < int(first) <= 60_000 and last == "0"
+    # Past the deadline, the scorer reads nothing and writes nothing.
+    db = _FakeDb()
+    got = await graph.score_names(db, "acme", deadline=0.0)
+    assert got.late and db.sql == []
+
+
+async def test_with_too_little_time_the_scorer_does_not_run(monkeypatch) -> None:
+    import structlog
+    from gateway.jobs import worker
+
+    calls: list[str] = []
+
+    async def fake_sweep(db: Any, org: str) -> graph.SweepResult:
+        return graph.SweepResult()
+
+    async def fake_score(db: Any, org: str, **kw: Any) -> graph.NameMatchResult:
+        calls.append("score")
+        return graph.NameMatchResult()
+
+    monkeypatch.setattr(graph, "current_tenant", lambda: "acme")
+    monkeypatch.setattr(graph, "sweep_org", fake_sweep)
+    monkeypatch.setattr(graph, "score_names", fake_score)
+    monkeypatch.setattr(get_settings(), "graph_sweep_orgs", "acme", raising=False)
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "acme", raising=False)
+    monkeypatch.setattr(worker, "HANDLER_TIMEOUT", graph.NAME_MATCH_MARGIN_S + 5.0)
+    with structlog.testing.capture_logs() as logs:
+        await graph.sweep_job(_FakeDb(), {})
+    assert calls == []
+    assert [e["reason"] for e in logs if e["event"] == "graph.name_match.skipped"] == ["no_time"]
+
+
+def test_with_the_flag_off_the_review_shows_no_suggestion(monkeypatch) -> None:
+    """An unconfirm leaves the kept row at 1.0 when no sibling comes back, and
+    no scorer wrote it. With the scorer off, no row is a suggestion."""
+    from gateway.routes.knowledge import graph_review
+
+    lone = graph.ReviewSet("email", "m1", "participant", 0.5,
+                           (_edge("a", 1.0), _edge("b", 0.5)))
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "", raising=False)
+    assert graph_review.set_dict(lone)["suggestion"] is None
+    off = graph.name_match_allowed("acme")
+    assert graph_review.set_dict(lone, scored=off)["suggestion"] is None
+    # Non-vacuity: the same set with the scorer on suggests the row.
+    assert graph_review.set_dict(lone, scored=True)["suggestion"] == "a"
+
+
+async def test_a_failed_participant_form_stops_the_scorer(monkeypatch) -> None:
+    import structlog
+
+    calls: list[str] = []
+    broken = {"participant"}
+
+    async def fake_write(db: Any, org: str, form: Any, extra: Any = None) -> int:
+        if form.relation in broken:
+            raise RuntimeError("boom")
+        return 0
+
+    async def fake_reconcile(db: Any, org: str, form: Any, extra: Any = None) -> tuple[int, int]:
+        return 0, 0
+
+    async def fake_calling(db: Any, org: str) -> dict[str, Any]:
+        return {}
+
+    async def fake_score(db: Any, org: str, **kw: Any) -> graph.NameMatchResult:
+        calls.append("score")
+        return graph.NameMatchResult()
+
+    monkeypatch.setattr(graph, "current_tenant", lambda: "acme")
+    monkeypatch.setattr(graph, "_write_edges", fake_write)
+    monkeypatch.setattr(graph, "_reconcile", fake_reconcile)
+    monkeypatch.setattr(graph, "_calling_params", fake_calling)
+    monkeypatch.setattr(graph, "score_names", fake_score)
+    monkeypatch.setattr(get_settings(), "graph_sweep_orgs", "acme", raising=False)
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "acme", raising=False)
+    assert "participant" in {f.relation for f in graph.sweep_forms("acme")}
+    with structlog.testing.capture_logs() as logs:
+        await graph.sweep_job(_FakeDb(), {})
+    assert calls == []
+    assert [e["reason"] for e in logs if e["event"] == "graph.name_match.skipped"] == [
+        "form_failed"]
+    # Non-vacuity: with no failed form, the scorer runs.
+    broken.clear()
+    await graph.sweep_job(_FakeDb(), {})
+    assert calls == ["score"]

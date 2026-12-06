@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import functools
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -1188,11 +1189,13 @@ class SweepResult:
 
     ``written``, ``updated`` and ``deleted`` count edges by relation.
     ``total`` counts the edges written. ``changes`` counts every row that
-    the sweep changed, so a sweep with no change gives 0."""
+    the sweep changed, so a sweep with no change gives 0. ``failed`` holds
+    the relation of each form that failed (KG-22a-2)."""
 
     written: dict[str, int] = field(default_factory=dict)
     updated: dict[str, int] = field(default_factory=dict)
     deleted: dict[str, int] = field(default_factory=dict)
+    failed: set[str] = field(default_factory=set)
 
     @property
     def total(self) -> int:
@@ -1226,6 +1229,7 @@ async def sweep_org(db: Any, org: str) -> SweepResult:
             _log.warning("graph.sweep.form_failed", relation=form.relation,
                          source_kind=form.source_kind, target_kind=form.target_kind,
                          error=type(exc).__name__)
+            result.failed.add(form.relation)
             continue
         name = form.relation
         result.written[name] = result.written.get(name, 0) + made
@@ -1264,15 +1268,29 @@ def sweep_allowed(organization_id: str | None) -> bool:
 
 async def sweep_job(db: Any, payload: dict[str, Any]) -> None:
     """The ``session`` handler of :data:`SWEEP_KIND`. The worker binds the
-    org. With the org off the switch, it writes nothing."""
+    org. With the org off the switch, it writes nothing.
+
+    The scorer runs after the sweep, under the time that the worker leaves
+    (:func:`name_match_budget`). It does not run when a ``participant``
+    form failed, because its sets would read the rows of yesterday
+    (KG-22a-2)."""
+    started = time.monotonic()
     org = current_tenant()
     if not sweep_allowed(org):
         return
     result = await sweep_org(db, str(org))
     _log.info("graph.sweep.done", total=result.total, changes=result.changes,
               **result.written)
-    if name_match_allowed(org):
-        await _name_match_step(db, str(org))
+    if not name_match_allowed(org):
+        return
+    if "participant" in result.failed:
+        _log.warning("graph.name_match.skipped", reason="form_failed")
+        return
+    budget = name_match_budget(time.monotonic() - started)
+    if budget < NAME_MATCH_MIN_S:
+        _log.warning("graph.name_match.skipped", reason="no_time", budget_s=round(budget, 1))
+        return
+    await _name_match_step(db, str(org), budget)
 
 
 async def seed(org: str, now: datetime) -> None:
@@ -1937,6 +1955,26 @@ async def restore_edge(db: Any, user: UserContext, edge_id: str) -> bool:
 
 #: The most rows that one run reads. Over it, the run writes nothing.
 NAME_MATCH_MAX_ROWS = 100_000
+#: The most seconds that one run of the scorer may take (KG-22a-2).
+NAME_MATCH_MAX_S = 120.0
+#: The seconds of the worker's limit that the scorer leaves to the rest of
+#: the job, so a slow scorer never makes the worker cancel the sweep.
+NAME_MATCH_MARGIN_S = 30.0
+#: With less time than this left, the scorer does not run.
+NAME_MATCH_MIN_S = 10.0
+
+#: The LOCAL ``statement_timeout`` of the scorer, as ``studio/objects_store.py``
+#: sets it.
+_TIMEOUT_READ_SQL = "SELECT current_setting('statement_timeout')"
+_TIMEOUT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+
+
+def name_match_budget(elapsed: float) -> float:
+    """The seconds that the scorer may take, after *elapsed* seconds of the
+    job. ``worker.HANDLER_TIMEOUT`` covers the sweep and the scorer, and its
+    cancel rolls back the whole job, so the scorer stops
+    :data:`NAME_MATCH_MARGIN_S` before it."""
+    return min(NAME_MATCH_MAX_S, worker.HANDLER_TIMEOUT - elapsed - NAME_MATCH_MARGIN_S)
 
 
 def name_match_allowed(organization_id: str | None) -> bool:
@@ -2008,6 +2046,7 @@ class NameMatchResult:
     picks: int = 0
     written: int = 0
     capped: bool = False
+    late: bool = False
 
 
 def _company_host(raw: Any) -> str:
@@ -2019,11 +2058,30 @@ def _company_host(raw: Any) -> str:
     return host
 
 
-async def score_names(db: Any, org: str) -> NameMatchResult:
+async def _arm(db: Any, deadline: float | None) -> bool:
+    """Set the LOCAL ``statement_timeout`` to the time left before
+    *deadline*. False, and nothing set, when no time is left. A wait for a
+    lock counts toward the timeout."""
+    if deadline is None:
+        return True
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return False
+    await db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int(left * 1000)))})
+    return True
+
+
+async def score_names(db: Any, org: str, *, deadline: float | None = None) -> NameMatchResult:
     """Score each AMBIGUOUS set of an email ``participant`` row of *org*,
     and write the score of each pick on its row. *db* is a session bound to
     *org*. It calls no model and no network. Over
-    :data:`NAME_MATCH_MAX_ROWS` rows it writes nothing."""
+    :data:`NAME_MATCH_MAX_ROWS` rows it writes nothing.
+
+    With a *deadline* (``time.monotonic``), each statement runs under a
+    LOCAL ``statement_timeout`` of the time left. Past the deadline before
+    the write, it writes nothing and answers ``late``."""
+    if not await _arm(db, deadline):
+        return NameMatchResult(late=True)
     rows = (await db.execute(text(_NAME_SETS_SQL), {
         "org": org, "resolver": RESOLVER, "least": probable.MIN_CANDIDATES,
         "most": probable.MAX_CANDIDATES, "cap": NAME_MATCH_MAX_ROWS + 1,
@@ -2060,23 +2118,37 @@ async def score_names(db: Any, org: str) -> NameMatchResult:
         ids.append(str(row.edge_id))
         scores.append(score[pick])
     if ids:
+        if not await _arm(db, deadline):
+            result.late = True
+            return result
         done = await db.execute(text(_NAME_PICKS_SQL), {
             "org": org, "resolver": RESOLVER, "ids": ids, "scores": scores})
         result.written = int(done.rowcount or 0)
     return result
 
 
-async def _name_match_step(db: Any, org: str) -> None:
-    """The scorer in a savepoint of the sweep job. A fault loses the picks
-    of one night, and never the sweep. The log holds counts only."""
+async def _name_match_step(db: Any, org: str, budget_s: float) -> None:
+    """The scorer in a savepoint of the sweep job, for *budget_s* seconds at
+    most. A fault or a timeout loses the picks of one night, and never the
+    sweep. The log holds counts only.
+
+    A timeout raises SQLSTATE 57014, and the savepoint rolls back, its
+    ``statement_timeout`` too. After a success the old timeout comes back:
+    a LOCAL setting of a released savepoint holds to the end of the job's
+    transaction, and ``queue.complete`` runs in it."""
+    deadline = time.monotonic() + budget_s
     try:
+        old = str((await db.execute(text(_TIMEOUT_READ_SQL))).scalar_one())
         async with db.begin_nested():
-            got = await score_names(db, org)
+            got = await score_names(db, org, deadline=deadline)
+        await db.execute(text(_TIMEOUT_SQL), {"ms": old})
     except Exception as exc:  # the scorer must not stop the sweep
         _log.warning("graph.name_match.failed", error=type(exc).__name__)
         return
     if got.capped:
         _log.warning("graph.name_match.capped", max_rows=NAME_MATCH_MAX_ROWS)
+    if got.late:
+        _log.warning("graph.name_match.late", budget_s=round(budget_s, 1))
     _log.info("graph.name_match.done", sets=got.sets, picks=got.picks,
               written=got.written, capped=got.capped)
 
@@ -2093,7 +2165,9 @@ def is_probable(edge: Edge) -> bool:
 
 def suggestion_of(s: ReviewSet) -> str | None:
     """The edge id of the one pick of set *s*, or None: "no clear match".
-    A set with a kept row, or with two rows that read as a pick, has none."""
+    A set with a kept row, or with two rows that read as a pick, has none.
+    Only the caller knows when the scorer is on for the org (KG-22a-2), so
+    ``graph_review.set_dict`` asks this only when ``name_match_allowed``."""
     if any(c.kept for c in s.candidates):
         return None
     picks = [c.id for c in s.candidates if is_probable(c)]
@@ -2229,7 +2303,10 @@ __all__ = [
     "MAX_EDGES",
     "MAX_REVIEW_SCAN",
     "MAX_SOURCE_ROWS",
+    "NAME_MATCH_MARGIN_S",
     "NAME_MATCH_MAX_ROWS",
+    "NAME_MATCH_MAX_S",
+    "NAME_MATCH_MIN_S",
     "NATIONAL_DIGITS",
     "NODE_KINDS",
     "ONE_COMPANY_HOSTS_SQL",
@@ -2270,6 +2347,7 @@ __all__ = [
     "is_probable",
     "keys_allowed",
     "name_match_allowed",
+    "name_match_budget",
     "neighbour_edges",
     "org_default_code",
     "pans_anywhere",

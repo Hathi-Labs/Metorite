@@ -19,7 +19,8 @@ The last term is a "none of them" arm, so at most one candidate can reach
 the network or a database, and the same input gives the same output.
 
 **The name.** Each name becomes its words through ``acb_common.name_match``
-(the one matcher, HRD-18a). Two words are equal when
+(the one matcher, HRD-18a), one token of the text at a time. A token that
+splits in two words, such as "ışık", gives no word. Two words are equal when
 ``name_match.word_score`` gives 1.0 in either direction, so a fold variant
 and an initial are equal. Two words are near at ``name_match.NEAR_SCORE``.
 
@@ -51,6 +52,7 @@ It imports the standard library and ``acb_common.name_match`` only. Fence:
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
@@ -125,8 +127,26 @@ class Candidate:
 Words = tuple[str, ...]
 
 
+#: One token of a name as the text spells it: Unicode letters and digits.
+_TOKEN = re.compile(r"[^\W_]+")
+
+
 def _words(text: str | None) -> Words:
-    return tuple(w for w in name_match.words(text) if w not in TITLES)
+    """The words of *text*, with no title.
+
+    ``name_match.words`` folds each token to ``a`` to ``z`` and ``0`` to
+    ``9``, so a letter with no fold (ı, ø, ł, đ, æ, œ) splits a token in
+    two. "ışık" gives ``s`` and ``k``, and two false initials can make a
+    pick (KG-22a-2). So each token of the text counts alone: a token that
+    gives two words or more gives none. "J. R. Tolkien" and "O'Brien" keep
+    each word, because each of their tokens gives one word.
+    """
+    out: list[str] = []
+    for token in _TOKEN.findall(str(text or "")):
+        got = name_match.words(token)
+        if len(got) == 1:
+            out.extend(got)
+    return tuple(w for w in out if w not in TITLES)
 
 
 def _usable(text: str | None, words: Words) -> bool:
