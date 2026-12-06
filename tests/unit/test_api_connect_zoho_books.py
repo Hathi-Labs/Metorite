@@ -319,6 +319,20 @@ def test_each_op_has_its_scope() -> None:
         "vendorcredits": "ZohoBooks.debitnotes.READ",
         "vendorpayments": "ZohoBooks.vendorpayments.READ",
     }
+    # API-10c-4 (task 5392): the scope that Zoho's OpenAPI file names for the
+    # GET of each ledger and settings module. The time entries are under
+    # /projects, and the taxes and the currencies under /settings.
+    assert {m: connect.ZOHO_BOOKS_SCOPE_OF_MODULE[m] for m in (
+        "bankaccounts", "banktransactions", "chartofaccounts", "journals", "projects",
+        "users", "settings")} == {
+        "bankaccounts": "ZohoBooks.banking.READ",
+        "banktransactions": "ZohoBooks.banking.READ",
+        "chartofaccounts": "ZohoBooks.accountants.READ",
+        "journals": "ZohoBooks.accountants.READ",
+        "projects": "ZohoBooks.projects.READ",
+        "users": "ZohoBooks.settings.READ",
+        "settings": "ZohoBooks.settings.READ",
+    }
 
 
 def test_the_inventory_reads_are_class_a_and_keep_one_word() -> None:

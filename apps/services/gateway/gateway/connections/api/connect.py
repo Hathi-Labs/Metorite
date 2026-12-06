@@ -136,6 +136,18 @@ ZOHO_BOOKS_SCOPE_OF_MODULE: dict[str, str] = {
     "recurring_bills": "ZohoBooks.bills.READ",  # recurring-bills.yml, the read of one
     "vendorcredits": "ZohoBooks.debitnotes.READ",  # vendor-credits.yml
     "vendorpayments": "ZohoBooks.vendorpayments.READ",  # vendor-payments.yml
+    # API-10c-4 (task 5392): the ledger and settings reads, from the same
+    # files. The time entries are under /projects, and the taxes and the
+    # currencies under /settings, so their modules are ``projects`` and
+    # ``settings``. The two contact reports are under /contacts. No file
+    # names a scope outside the 15, so no org connects again.
+    "bankaccounts": "ZohoBooks.banking.READ",  # bank-accounts.yml
+    "banktransactions": "ZohoBooks.banking.READ",  # bank-transactions.yml
+    "chartofaccounts": "ZohoBooks.accountants.READ",  # chart-of-accounts.yml
+    "journals": "ZohoBooks.accountants.READ",  # journals.yml
+    "projects": "ZohoBooks.projects.READ",  # projects.yml, time-entries.yml
+    "users": "ZohoBooks.settings.READ",  # users.yml
+    "settings": "ZohoBooks.settings.READ",  # taxes.yml, currency.yml
 }
 
 #: The name of each scope of :data:`ZOHO_BOOKS_SCOPES` for a person: the

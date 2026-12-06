@@ -140,11 +140,14 @@ NOT_FOUND = "Not Found"
 #: The most ops that one find answers. A find with no words lists each op, so
 #: the chat can see each op of a template. So this is above the op count of
 #: each T1 template, and above ``template.MAX_ORG_OPS`` (50) of an org
-#: template. The Zoho Books template has 37 ops after the purchase reads of
-#: API-10c-3 (task 5391). A find of 60 ops is near 12 KiB.
+#: template. The Zoho Books template has 57 ops after the ledger and settings
+#: reads of API-10c-4 (task 5392), so 60 left room for 3. API-10c-4 raised it
+#: to 80. ``template.MAX_ORG_OPS`` stays at most this value. A find with no
+#: words of the 57 ops is near 8.5 KiB, near 2,200 tokens, and the fence
+#: holds it under 16 KiB.
 #: Fence: ``test_api_zoho_books_projection.py``
 #: (``test_a_find_with_no_words_lists_each_op_of_each_template``).
-MAX_FIND = 60
+MAX_FIND = 80
 #: The most argument keys of one call.
 MAX_ARGS = api_egress.MAX_ARGS
 

@@ -551,9 +551,10 @@ async def test_a_chat_tool_of_org_a_never_reaches_a_connection_of_org_b(ns, monk
 _FLOW1_PERMS = ["feature:integrations", "admin:members:read", "integrations:manage",
                 "integrations:use:*"]
 
-#: Two of the 15 Books scopes. The estimates scope is a scope of an op, and
-#: the banking scope is not. API-10c-3 (task 5391) gave the bills scope its
-#: ops, so the second scope is now the banking scope (a change on purpose).
+#: Two of the 15 Books scopes. API-10c-3 (task 5391) gave the bills scope its
+#: ops, so the second scope became the banking scope. API-10c-4 (task 5392)
+#: gave the banking scope its ops too, so each of the two is a scope of an op
+#: now, and neither is missing (a change on purpose).
 _TWO_OF_FIFTEEN = ("ZohoBooks.estimates.READ", "ZohoBooks.banking.READ")
 
 
@@ -618,10 +619,13 @@ async def test_flow1_each_org_reads_the_state_of_its_own_row(ns, app_engine) -> 
     # purpose: FLOW-1 pinned 3 scopes and each op).
     need = connect.missing_scopes(ZOHO_BOOKS, _TWO_OF_FIFTEEN)
     assert [s["id"] for s in a["missing"]["scopes"]] == list(need)
-    assert len(need) == len({connect.op_scope(ZOHO_BOOKS, op) for op in ZOHO_BOOKS.operations}) - 1
+    # API-10c-4 (task 5392): the banking ops need the banking scope, so both
+    # granted scopes are scopes of an op, and 13 are missing (a change on
+    # purpose: the count was the op scopes less 1).
+    assert len(need) == len({connect.op_scope(ZOHO_BOOKS, op) for op in ZOHO_BOOKS.operations}) - 2
     assert [o["id"] for o in a["missing"]["operations"]] == sorted(
         op.name for op in ZOHO_BOOKS.operations
-        if connect.op_scope(ZOHO_BOOKS, op) != "ZohoBooks.estimates.READ")
+        if connect.op_scope(ZOHO_BOOKS, op) not in _TWO_OF_FIFTEEN)
     assert (b["attention"], b["reasons"]) == ("disconnected", ["disconnected"])
     assert b["missing"] == {"scopes": [], "operations": []}
     # The status route of each org reads its own row too.
