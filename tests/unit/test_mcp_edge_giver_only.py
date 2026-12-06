@@ -56,7 +56,9 @@ def test_the_kinds_match_the_gateway():
 def test_the_description_says_what_the_mark_is_for():
     text = " ".join(tools.TOOLS["ask_on_task"].describe()["description"].split())
     assert "a flag flip, a production act, money or identity" in text
-    assert "a stand-in may not" in text
+    assert "a stand-in may not answer it" in text
+    assert "only the person in for" not in text
+    assert "Read answered_as and on_behalf_of of each answer." in text
 
 
 async def test_giver_only_goes_with_the_question_only(runs_on):  # noqa: F811

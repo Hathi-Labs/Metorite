@@ -12600,14 +12600,16 @@ ASK_GIVER_ONLY_INPUT = "giver_only"
 #: SW-121g. The text of the edge refusal of ``giver_only`` with no ``for``.
 TEXT_GIVER_ONLY_NEEDS_FOR = (
     "giver_only needs for. Name the person in for, or send no giver_only."
-    " Nothing was asked.")
+    " The tool asked nothing.")
 #: SW-121g. The rule of ``giver_only`` in the ``ask_on_task`` text. The gateway
 #: keeps the mark always. A stand-in is refused only for an organization that
 #: has the stand-in arm on, so the edge sends the mark with no check of the flag.
 ASK_GIVER_ONLY_RULE = (
     " Set giver_only when the answer is a flag flip, a production act, money or"
-    " identity. The value is flag_flip, production, money or identity. Then only"
-    " the person in for may answer, and a stand-in may not. It needs for. "
+    " identity. The value is flag_flip, production, money or identity. It needs"
+    " for. Where the organization keeps an addressed question for the person in"
+    " for, a stand-in may not answer it. Read answered_as and on_behalf_of of"
+    " each answer. "
 )
 #: SW-126 (``agent_coordination.md`` §5.13, FM 6). Who gets the notification
 #: of a question, in the words of ``agent_runs.question_audience`` and
@@ -12794,8 +12796,9 @@ _ASK_INPUT: dict[str, Any] = {
             "type": "string", "enum": list(GIVER_ONLY_KINDS),
             "description": (
                 "Mark a question whose answer is a flag flip, a production act,"
-                " money or identity. Then only the person in for may answer it,"
-                " and a stand-in may not. It needs for."),
+                " money or identity. It needs for. Where the organization keeps an"
+                " addressed question for the person in for, a stand-in may not"
+                " answer it."),
         },
     },
     "required": ["task_id", "question", "idempotency_key"],
