@@ -198,7 +198,7 @@ The agent cannot save a template or make a project from one. Do that in Metorite
 
 ### Studio apps
 
-When your organization has Studio folders turned on, three tools let a coding agent build a Studio app as a folder of files. They need the scope **Build your Studio apps** (`studio:write`). The agent must ask for it by name, and its switch on the consent page starts off, so you turn it on. No other scope gives it, so a connection that you made before this scope existed shows none of the three tools. Connect the agent again to give it.
+When your organization has Studio folders turned on, three tools let a coding agent build a Studio app as a folder of files. They need the scope **Build your Studio apps** (`studio:write`). The agent must ask for `studio:write` by name, because a request with no scope never includes it. Its switch on the consent page starts off, so you turn it on. No other scope gives it, so a connection that you made before this scope existed shows none of the three tools. Connect the agent again to give it.
 
 | Tool | What it does |
 |---|---|

@@ -370,15 +370,21 @@ def test_the_consent_page_starts_studio_write_off():
 
 
 @pytest.mark.parametrize("scopes,listed", [
+    # Catches a mutation that requires an app scope (`s in APP_SCOPES`): the
+    # step-up path of §19.4 for an old connection would close.
+    (("projects:write",), True),
+    # Catches a mutation that drops the `OPT_IN_SCOPES` test: studio:write
+    # alone would list app_write.
     (("studio:write",), False),
-    (("projects:write",), False),
-    (("projects:read", "studio:write", "projects:write"), False),
+    (("projects:read", "studio:write"), False),
+    # Catches a mutation that drops app_write for every scope.
     (("knowledge:write",), True),
 ])
-def test_only_an_app_write_scope_lists_app_write(scopes, listed, monkeypatch):
-    """Review P3. ``covered_by("studio:write")`` is ``studio:read``, so the old
-    test of any write scope listed ``app_write`` for studio:write alone.
-    Mutation: test ``covered_by`` of any scope again and this test fails."""
+def test_app_write_lists_for_a_write_scope_but_not_for_studio_write(scopes, listed, monkeypatch):
+    """Review P3 and the delta review P2. ``covered_by("studio:write")`` is
+    ``studio:read``, so the old test of any write scope listed ``app_write``
+    for studio:write alone. An opt-in scope does not count, and each other
+    write scope still lists it (``external_agent_access.md`` §19.4)."""
     monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", True)
     monkeypatch.setattr(get_settings(), "agent_door_apps", "knowledge")
     org = "11111111-2222-4333-8444-555555555555"

@@ -16045,12 +16045,13 @@ def _covered(tool: Tool, scopes: frozenset[str], organization_id: object = None)
 
     SW-77a: *scopes* that hold ``box:runner`` cover the box tools only.
 
-    STU-ONE-5 review P3: the write scope must be an app write scope
-    (``<app>:write`` of :data:`agent_oauth.APP_SCOPES`). So ``studio:write``
-    or ``projects:write`` alone lists no ``app_write``, whose call needs an
-    app scope at check 8. Fence: ``tests/unit/test_mcp_edge_studio_folder.py``."""
+    STU-ONE-5 review P3: an opt-in scope (:data:`agent_oauth.OPT_IN_SCOPES`,
+    ``studio:write``) is not a write scope here. So ``studio:write`` alone
+    lists no ``app_write``. ``projects:write`` still lists it, so a call names
+    the app and gets the step-up 403 of §19.4. Fence:
+    ``tests/unit/test_mcp_edge_studio_folder.py``."""
     if tool.app_scope == "write" and not any(
-            s in agent_oauth.APP_SCOPES and agent_oauth.covered_by(s) for s in scopes):
+            s not in agent_oauth.OPT_IN_SCOPES and agent_oauth.covered_by(s) for s in scopes):
         return False
     if agent_oauth.box_scopes_in(scopes) and not tool.box:
         # SW-77a: a runner token covers the box tools and nothing else, not
