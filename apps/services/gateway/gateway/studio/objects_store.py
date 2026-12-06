@@ -364,7 +364,7 @@ from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from acb_common import studio_query
+from acb_common import jsonb_casts, studio_query
 from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
     AccessError,
@@ -3326,30 +3326,33 @@ def _q_hot_row(i: int, rid: str) -> str:
     )
 
 
+#: The jsonb column of a record, for the shared casts of ``acb_common.jsonb_casts``.
+_RECORD_DATA = "r.data"
+
+
 def _q_data(kind: str, i: int) -> str:
     """The value of a field that is not hot, read from ``data`` with the
-    bound key of condition *i*, in the SQL type of its hot column."""
+    bound key of condition *i*, in the SQL type of its hot column.
+
+    DATA-2c (``datasets.md`` §5.1): the casts are the checked forms of
+    ``acb_common.jsonb_casts``, which the dataset compiler shares. The text
+    is the same as before, byte for byte (``test_data_query_compile.py``)."""
     kref = f"CAST(:fk{i} AS text)"
     if kind == "relation":
         # The id, in the one form that `studio_fields.relation_key` gives a hot row.
         rid = f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'object' THEN r.data -> {kref} ->> 'id' END)"
         return f"(CASE WHEN {rid} ~ {_UUID_FORM} THEN CAST({rid} AS uuid)::text ELSE {rid} END)"
     if kind in ("text", "email", "select", "person"):
-        return f"(r.data ->> {kref})"
+        return jsonb_casts.text_of(_RECORD_DATA, kref)
     if kind == "number":
-        return (f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'number' "
-                f"THEN CAST(r.data ->> {kref} AS numeric) END)")
+        return jsonb_casts.number_of(_RECORD_DATA, kref)
     if kind == "money":
-        return (f"(CASE WHEN jsonb_typeof(r.data -> {kref} -> 'minor') = 'number' "
-                f"THEN CAST(r.data -> {kref} ->> 'minor' AS numeric) END)")
+        return jsonb_casts.minor_of(_RECORD_DATA, kref)
     if kind == "date":
-        return (f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'string' "
-                f"THEN CAST((r.data ->> {kref}) || 'T00:00:00Z' AS timestamptz) END)")
+        return jsonb_casts.date_of(_RECORD_DATA, kref)
     if kind == "datetime":
-        return (f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'string' "
-                f"THEN CAST(r.data ->> {kref} AS timestamptz) END)")
-    return (f"(CASE WHEN jsonb_typeof(r.data -> {kref}) = 'boolean' "
-            f"THEN CAST(r.data ->> {kref} AS boolean) END)")
+        return jsonb_casts.datetime_of(_RECORD_DATA, kref)
+    return jsonb_casts.boolean_of(_RECORD_DATA, kref)
 
 
 #: The number ops that get the float8 test (C2c), with its NON-STRICT operator.
