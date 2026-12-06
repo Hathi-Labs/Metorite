@@ -6784,10 +6784,13 @@ section again there.
    - The PEM row takes the BEGIN line, up to 8 armor header lines, the
      body and the END line. The PGP form (`PRIVATE KEY BLOCK`) counts too.
      The SSH2 row takes the form `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`
-     in the same way. A header line has the form `Name: text`, and the
-     text can hold any character, as in `Comment: Alice <a@x.com>`. A
-     block that the cap cut has no END line, so the row takes it to the
-     end of the text. The row never takes text after an END line.
+     in the same way. A header line has the form `Name: text` or
+     `Name:text`. The name holds letters, digits, `_` and `-`. The text
+     can hold any character, as in `Comment: Alice <a@x.com>`. A line can
+     end with a new line or with the JSON escape `\n`, so a block inside
+     JSON goes too. A block that the cap cut has no END line, so the row
+     takes it to the end of the text. The row never takes text after an
+     END line.
    - The password row takes the value of a pair whose key ends with
      `password` or `passwd`, and the key and the separator stay. Text may
      stand before the key word, so `PGPASSWORD=x` and `mypassword=x` lose
@@ -6803,16 +6806,26 @@ section again there.
      value that was encoded more than once (`\"x\"` or `\'x\'`, up to 32
      backslashes) runs to a quote with the same count of backslashes. An
      unquoted value can hold a quote after its first character.
-   - A value that starts with `(`, `[`, `{`, `$`, `%`, `*`, `=`, `>` or `|`
-     stays, so `password=(secret)` and `****` stay. A value that is an
-     exact marker of a consumer stays too: `<secret removed>`,
-     `<link removed>`, `<address removed>`, `<path removed>`, `<redacted>`
-     and `<secret>`. Any other value that starts with `<` goes, so
-     `password=<hunter2>` gives `password=(secret)`.
-   - The SECRET_SHAPES row "named secret with a value" skips the same
-     exact markers, and nothing more. So `looks_like_secret` still flags
-     `password=<hunter2>`, and `agent_registry_tools._scrub` writes one
-     clean `<secret removed>` marker.
+   - A value that is a whole marker of a consumer stays, so a second pass
+     changes nothing. The markers are `(secret)`, `[redacted]`, `{secret}`,
+     `<secret removed>`, `<link removed>`, `<address removed>`,
+     `<path removed>`, `<redacted>` and `<secret>`. A marker is whole when
+     the value ends after it.
+   - A marker with text after it goes, with the text. A key row can run
+     first and leave `password=(secret)!tail9`, and the row then takes
+     `(secret)!tail9`. A value that starts with `<` and is no marker goes,
+     so `password=<hunter2>` gives `password=(secret)`.
+   - A value that starts with `$`, `%`, `*`, `=`, `>` or `|` stays, so
+     `${DB_PASS}` and `****` stay. Bare text in brackets that is no marker
+     stays too, as in `password: (required)`.
+   - The SECRET_SHAPES row "named secret with a value" skips only a whole
+     `<` marker. So `looks_like_secret` flags `password=<hunter2>` and
+     `password=<redacted>hunter2`. `agent_registry_tools._scrub` writes one
+     clean `<secret removed>` marker, and `_scrub_line` keeps a marker only
+     when it is the whole value.
+   - Closed in the fourth round: an armor header in a block inside JSON,
+     a header name with a digit or `_`, and `Comment:x` with no space.
+     Before, each of them left the body.
 
    These limits stay open:
    - After `:`, a value of letters alone stays, as in YAML
@@ -6828,10 +6841,12 @@ section again there.
    - The row also takes some prose and code, for example
      `password: 8 characters` and `password = self.pw`. That is the safe
      direction.
-   - A PEM body longer than 16384 characters keeps its tail. A block with
-     more than 8 header lines, a header line longer than 512 characters,
-     or a header that goes on to a second line (the `\` of RFC 4716)
-     stops the row in the headers.
+   - A PEM body longer than 16384 characters keeps its tail.
+   - A block with more than 8 header lines, a header line longer than 512
+     characters, or a header that goes on to a second line (the `\` of
+     RFC 4716) may stop the row in the headers. It stops the row only when
+     the rest of the header text holds a character outside the body
+     class, such as `<`. Then the body stays.
    - The PEM body stops at a character outside its class. An HTML tag, the
      `> ` of a quoted mail or a `#` prefix stops it, and the lines after
      that character stay.
@@ -7262,9 +7277,11 @@ here, and each needs its own check before anyone acts on it.
   A quoted value skips an escaped quote, and `=>` is a separator. The PGP
   and SSH2 key forms count. The Agent Registry scrub writes one clean
   marker. In a third round, the two password rules skip only the exact
-  markers. The rows of a key block take the armor headers. The password row takes
-  `\'`, a triple quote and a value encoded up to five times. §12.12
-  decision 4 lists the limits that stay open.
+  markers. The rows of a key block take the armor headers. The password
+  row takes `\'`, a triple quote and a value in JSON encoded up to three
+  times. In a fourth round, a marker protects only a whole value, and the
+  armor headers of a block inside JSON go. §12.12 decision 4 lists the
+  limits that stay open.
 
 - 2026-12-05: task 5376. The compute stdout gets the model scrub in
   `run_compute_bound`, so the remote broker unit gets it too. A stream that

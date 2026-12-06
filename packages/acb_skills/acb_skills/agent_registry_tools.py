@@ -252,6 +252,9 @@ _VALUE_WORD = re.compile(r"[^\s,;]{0,200}")
 _PLAIN_VALUE = re.compile(r"^(?:-?\d{1,20}(?:\.\d{1,20})?|true|false|True|False|null|None|"
                           r"\"\"|''|\{|\[)?$")
 _REMOVED = "<secret removed>"
+#: A value that is the WHOLE marker: the marker, then the end of the value.
+#: A marker with text after it keeps a tail of the secret (task 5381).
+_REMOVED_VALUE = re.compile(r"[\"']{0,8}" + re.escape(_REMOVED) + r"(?![^\s&,;\"'])")
 
 _ON_WHATSAPP = (branded("Nothing was done. The Agent Registry belongs to the Metorite web app. Open "
                 "the assistant there to use it."))
@@ -417,8 +420,9 @@ def _scrub_line(line: str) -> str:
         rest = out[hit.end():]
         word = (_VALUE_WORD.match(rest) or _VALUE_WORD.match("")).group(0)
         # A number, a switch or an empty value holds no secret (``max_tokens: 100``).
-        # A value that the shape scrub removed already stays as it is.
-        if _PLAIN_VALUE.match(word.strip("\"'")) or rest.lstrip("\"'").startswith(_REMOVED):
+        # A value that the shape scrub removed already stays as it is, when
+        # the marker is the whole value.
+        if _PLAIN_VALUE.match(word.strip("\"'")) or _REMOVED_VALUE.match(rest):
             continue
         # The assignment can be anywhere in the line (``export KEY=V``,
         # ``set -x; TOKEN=V``). The rest of the line goes.

@@ -46,6 +46,16 @@ _PEM = re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----")
 #: A value that IS one of them is not a secret. Any other value that starts
 #: with ``<`` can be one (task 5381).
 _MARKER = r"<(?:(?:secret|link|address|path) removed|redacted|secret)>"
+#: Each scrub marker of a consumer: the ``<`` markers, ``(secret)``
+#: (``sandbox_broker``), ``[redacted]`` (``_maf_mcp``, ``v1_compat``) and
+#: ``{secret}`` (``chat_cant_sweep``).
+_ANY_MARKER = r"(?:" + _MARKER + r"|\(secret\)|\[redacted\]|\{secret\})"
+#: The end of a value: the end of the text, white space, ``&``, ``,``,
+#: ``;`` or a quote. A marker is the WHOLE value only when this follows it.
+#: A key row can run first and leave a marker with the rest of the value
+#: after it (``password=(secret)!tail9``). So a marker that a value only
+#: starts with protects nothing, and the tail must go (task 5381 round 4).
+_VALUE_END = r"(?![^\s&,;\"'])"
 
 SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     *_KEY_ROWS,
@@ -53,11 +63,12 @@ SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private key block", _PEM),
     ("bearer value", re.compile(r"(?i)\bbearer[ \t]{1,8}[A-Za-z0-9._~+/-]{16,512}+")),
     (
-        # A value that is an exact scrub marker is not a secret (task 5381).
+        # A value that is a whole "<" marker is not a secret (task 5381). A
+        # marker with text after it is one, so the first form takes it.
         "named secret with a value",
         re.compile(
             r"(?i)\b(?:password|passwd|secret|token|api[_-]?key)[ \t]{0,8}[:=][ \t]{0,8}"
-            + rf"(?!{_MARKER})\S{{6,512}}+"
+            + rf"(?:{_MARKER}(?=[^\s&,;\"'])\S{{1,512}}+|(?!{_MARKER})\S{{6,512}}+)"
         ),
     ),
 )
@@ -78,8 +89,15 @@ _PEM_LABEL = r"(?:(?!PRIVATE )[A-Z0-9]{1,20}+ ){0,4}+PRIVATE KEY(?: BLOCK)?-----
 #: Up to 8 armor header lines after a BEGIN line, as ``Comment: Alice
 #: <a@x.com>`` or ``Proc-Type: 4,ENCRYPTED``. A header line can hold any
 #: character, so a character outside the body class does not stop the block
-#: in a header.
-_ARMOR = r"(?:\r?\n(?:[A-Za-z-]{1,40}+: [^\r\n]{0,512}+\r?\n){0,8}+)?+"
+#: in a header. The name holds letters, digits, ``_`` and ``-``, and zero or
+#: one space follows the colon. A line ends with a new line, or with the
+#: JSON escape ``\n`` or ``\r\n``. So the header text stops at a backslash
+#: before ``r`` or ``n``.
+_EOL = r"(?:\r?\n|(?:\\r)?\\n)"
+_ARMOR = (
+    r"(?:" + _EOL + r"(?:[A-Za-z0-9_-]{1,40}+: ?(?:[^\r\n\\]|\\(?![rn])){0,512}+"
+    + _EOL + r"){0,8}+)?+"
+)
 #: A whole PEM private key block, for the scrub (task 5381). The match is the
 #: BEGIN line, the armor headers, the body, and the END line when it is
 #: there. The body is
@@ -122,13 +140,15 @@ _SSH2_BLOCK = re.compile(
 #:   it holds a digit or a symbol. So ``password: required`` and
 #:   ``Enter your password:`` stay. A word of letters alone stays, as in
 #:   YAML ``password: letmein``. That is a known gap of the rule.
-#: * A value that starts with ``(``, ``[``, ``{``, ``$``, ``%``, ``*``,
-#:   ``=``, ``>`` or ``|`` stays. That keeps a scrub marker
-#:   (``password=(secret)``), a placeholder (``${DB_PASS}``), a mask
-#:   (``****``) and ``==``. A value that is an exact ``<`` marker of
-#:   :data:`_MARKER` stays too. Any other value that starts with ``<`` goes.
-#:   A YAML block (``password: >-`` or ``|``) stays, and its lines stay too.
-#:   That is a known gap of the rule.
+#: * A value that is a whole scrub marker of :data:`_ANY_MARKER` stays, so a
+#:   second pass changes nothing. A marker with text after it goes whole,
+#:   with its tail. A value that starts with ``$``, ``%``, ``*``, ``=``,
+#:   ``>`` or ``|`` stays. That keeps a placeholder (``${DB_PASS}``), a mask
+#:   (``****``) and ``==``. An unquoted value that starts with ``(``, ``[``
+#:   or ``{`` and is not a marker stays too, as in ``password: (required)``.
+#:   Any other value that starts with ``<`` goes. A YAML block
+#:   (``password: >-`` or ``|``) stays, and its lines stay too. That is a
+#:   known gap of the rule.
 #: * A quoted value runs to its closing quote, or to the end of the line. It
 #:   skips an escaped quote. A triple quote runs to its triple quote. A value
 #:   that was encoded more than once (``\"x\"``, ``\\\"x\\\"``, up to 32
@@ -149,14 +169,22 @@ def _password_after(*seps: str) -> str:
     return rf"(?:{spaced}|(?:{bare})(?! [^ \t]))[ \t]{{0,8}}+"
 
 
-#: A value that stays: a marker, a placeholder, a mask, ``==`` or a YAML block.
-_KEPT_START = r"(?!(?:\\{0,32}+[\"'])?(?:[(\[{$%*=>|]|" + _MARKER + "))"
-#: A quoted value. In order: a triple quote, a quote after 1 to 32
-#: backslashes (a value that was encoded more than once), a quote, and an
-#: unquoted value. An unquoted value can hold a quote after its first
-#: character, so a quote in it does not leave the rest of it. The second form ends at a quote with the same count of
-#: backslashes as its start. A longer run of backslashes is an inner
-#: escaped quote, so the value goes on.
+#: A value that stays: a whole marker (bare, or in quotes), a placeholder, a
+#: mask, ``==``, a YAML block, or bare text in brackets that is no marker.
+_QUOTE = r"(?:\\{0,32}+[\"'])"
+_KEPT_START = (
+    r"(?!" + _QUOTE + r"?[$%*=>|]"
+    + r"|" + _QUOTE + _ANY_MARKER + _QUOTE
+    + r"|" + _ANY_MARKER + _VALUE_END
+    + r"|(?!" + _ANY_MARKER + r")[(\[{])"
+)
+#: A value. In order: a triple quote, a quote after 1 to 32 backslashes (a
+#: value that was encoded more than once), a quote, a marker with a tail, and
+#: an unquoted value. The second form ends at a quote with the same count of
+#: backslashes as its start. A longer run of backslashes is an inner escaped
+#: quote, so the value goes on. A marker with a tail goes whole, though
+#: ``<secret removed>`` holds a space. An unquoted value can hold a quote
+#: after its first character, so a quote in it does not leave the rest of it.
 _PASSWORD_TEXT = (
     r'(?:"""(?:[^"\\]|\\[\s\S]|"(?!"")){1,1024}+(?:""")?'
     r"|'''(?:[^'\\]|\\[\s\S]|'(?!'')){1,1024}+(?:''')?"
@@ -165,11 +193,12 @@ _PASSWORD_TEXT = (
     r"(?:(?P=esc)(?P=q))?"
     r"|\"(?:[^\"\\\r\n]|\\.){1,512}+\"?"
     r"|'(?:[^'\\\r\n]|\\.){1,512}+'?"
+    r"|" + _ANY_MARKER + r"[^\s&,;]{0,512}+"
     r"|[^\s\"'&,;][^\s&,;]{0,511}+)"
 )
 _PASSWORD_VALUE = re.compile(
     r"(?i)(?:(?<=[=:>])|(?<=[=:>] ))(?:"
-    + _password_after("=", "=>") + _KEPT_START + r"(?![\w.]{0,200}+[(\[])"
+    + _password_after("=", "=>") + _KEPT_START + r"(?![\w.]{1,200}+[(\[])"
     + "|" + _password_after(":") + _KEPT_START
     + r"(?=\\{0,32}+[\"']|[A-Za-z.,;:!?]{0,512}+[^\sA-Za-z.,;:!?]))"
     + _PASSWORD_TEXT

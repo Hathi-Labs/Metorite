@@ -274,6 +274,7 @@ def test_a_password_pair_with_a_literal_value_is_scrubbed(text: str, want: str) 
         "password=<secret removed>",
         "password=<redacted>",
         "password=<link removed> and password: <path removed>",
+        "password=[redacted] password={secret} password: (required)",
         "password = os.environ['DB_PASSWORD']",
         "password=getpass()",
         "password=${DB_PASS}",
@@ -473,6 +474,114 @@ def test_the_new_rows_are_linear() -> None:
         lambda n: ("password=a" + "\"'" * 300 + " ") * (n // 611),
         lambda n: ("password=" + "\\" * 40 + '"x') * (n // 51),
         lambda n: ("-----BEGIN PRIVATE KEY-----\n" + "Ab-c: " + "x" * 600 + "\n") * (n // 640),
+        lambda n: ("-----BEGIN PRIVATE KEY-----\\n" + "X_1:" + "x\\" * 300 + "\\n") * (n // 640),
+        lambda n: ("password=<secret>" + "x" * 600 + " ") * (n // 620),
+        lambda n: ("password=(secret)" + "!" * 600 + " ") * (n // 620),
+        lambda n: "token=<redacted>" * (n // 16),
     ]
+    every = (REDACTION_BEARER, *REDACTION_SHAPES, *(rx for _, rx in SECRET_SHAPES))
+
+    def _every(text: str) -> None:
+        for rx in every:
+            rx.sub("#", text)
+
     for make in hostile:
-        assert_linear(lambda size, make=make: (lambda text=make(size): _scrubbed(text)), 160_000)
+        assert_linear(lambda size, make=make: (lambda text=make(size): _every(text)), 160_000)
+
+
+_JSON_BODY = "lQOYBF0abcdEFGHijklMNOP\nZYXWvutsRQPonmlk0123==\n"
+
+
+@pytest.mark.parametrize(
+    ("begin", "header", "end"),
+    [
+        (
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+            "Comment: Alice <a@x.com>",
+            "-----END PGP PRIVATE KEY BLOCK-----",
+        ),
+        (
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+            "X_Comment1: Alice <a@x.com>",
+            "-----END PGP PRIVATE KEY BLOCK-----",
+        ),
+        (
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+            "Comment:Alice's key (work)",
+            "-----END PGP PRIVATE KEY BLOCK-----",
+        ),
+        (
+            "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----",
+            'Comment: "root@host [x]"',
+            "---- END SSH2 ENCRYPTED PRIVATE KEY ----",
+        ),
+    ],
+)
+@pytest.mark.parametrize("as_json", [False, True])
+def test_an_armor_header_in_any_form_does_not_stop_the_block(
+    begin: str, header: str, end: str, as_json: bool
+) -> None:
+    """Task 5381 round 4. A header name can hold a digit or ``_``, and no
+    space need follow its colon. In JSON each line end is the escape ``\\n``.
+    No body line and no END line stay, with the END line and after a cap
+    cut. The text after the END line stays. A fail before the fix: the body
+    stayed."""
+    import json
+
+    block = f"{begin}\n{header}\n\n{_JSON_BODY}{end}"
+    text = json.dumps({"k": block, "n": 1}) if as_json else f"a\n{block}\nafter the key"
+    out = _scrubbed(text)
+    for line in [*_JSON_BODY.splitlines(), end]:
+        assert line[:12] not in out, out
+    assert out.endswith('"n": 1}' if as_json else "\nafter the key"), out
+    cut_block = f"{begin}\n{header}\n\n{_JSON_BODY}{_JSON_BODY[:15]}"
+    cut = json.dumps({"k": cut_block})[:-2] if as_json else f"a\n{cut_block}"
+    out = _scrubbed(cut)
+    for line in _JSON_BODY.splitlines():
+        assert line[:12] not in out, out
+
+
+@pytest.mark.parametrize(
+    ("text", "tail"),
+    [
+        ("password=sk-abcdef!tail9", "tail9"),
+        ("password=ghp_" + "a1B2c3D4e5F6g7H8i9J0" + "!tail9", "tail9"),
+        ("password=<secret>realpass", "realpass"),
+        ("password=<redacted>hunter2", "hunter2"),
+        ("password: <secret removed>x9", "x9"),
+        ("password='<redacted> abc9'", "abc9"),
+        ("password=(secret)tail9", "tail9"),
+    ],
+)
+def test_a_marker_with_a_tail_loses_the_tail(text: str, tail: str) -> None:
+    """Task 5381 round 4. A marker keeps a value only when the marker is the
+    whole value. A key row that ran first can leave a marker with the rest
+    of the value after it. The tail goes too, in the model scrub and in the
+    Agent Registry scrub. A second pass changes nothing. A fail before the
+    fix: the tail stayed."""
+    from acb_skills import agent_registry_tools as ar
+
+    model = _scrubbed(text)
+    assert tail not in model and model.endswith("(secret)"), model
+    assert _scrubbed(model) == model
+    registry = ar._scrub(text)
+    assert tail not in registry and registry.endswith("<secret removed>"), registry
+    assert ar._scrub(registry) == registry
+
+
+@pytest.mark.parametrize(
+    ("text", "flagged"),
+    [
+        ("password=<secret>realpass", True),
+        ("password=<redacted>hunter2", True),
+        ("token=<secret removed>x9abc", True),
+        ("password=<secret>", False),
+        ("password=<redacted>", False),
+        ("token=<secret removed>", False),
+    ],
+)
+def test_detection_skips_only_a_whole_marker(text: str, flagged: bool) -> None:
+    """Task 5381 round 4. ``looks_like_secret`` skips a value only when it is
+    a whole marker. A marker with text after it is a secret, as on main.
+    A fail before the fix: the values with a tail were False."""
+    assert looks_like_secret(text) is flagged
