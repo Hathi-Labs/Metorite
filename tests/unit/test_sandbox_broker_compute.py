@@ -17,6 +17,7 @@ The first half drives the broker with a fake Docker. The last test carries the
 from __future__ import annotations
 
 import io
+import re
 import tarfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -249,7 +250,7 @@ async def test_the_compute_argv_is_closed(
     assert flag_values(argv, "--memory-swap") == ["1g"]
     assert flag_values(argv, "--pids-limit") == ["64"]
     tmpfs = flag_values(argv, "--tmpfs")
-    assert "/workspace:rw,nosuid,size=64m,uid=1000,gid=1000,mode=0700" in tmpfs
+    assert "/workspace:rw,nosuid,size=192m,uid=1000,gid=1000,mode=0700" in tmpfs
     assert any(t.startswith("/tmp:rw,nosuid,nodev,size=") for t in tmpfs)
     env = dict(e.split("=", 1) for e in flag_values(argv, "--env"))
     assert env["MPLBACKEND"] == "Agg"
@@ -314,6 +315,51 @@ async def test_a_bad_input_name_is_refused_before_docker(
     with bound_run(ORG), pytest.raises(sb.SandboxRefused):
         await broker.run_compute({"main.py": MAIN, name: b"x"}, timeout_s=5)
     assert docker.calls == []
+
+
+def test_the_input_cap_is_128_mib_and_the_workspace_holds_it() -> None:
+    """Task 5399: twice the 64 MiB bound of the tool, the owner table of task 5428."""
+    assert sb.COMPUTE_MAX_INPUT_BYTES == 128 * 1024 * 1024
+    size = re.search(r"size=(\d+)m", sb.COMPUTE_WORKSPACE_TMPFS)
+    assert size and int(size.group(1)) * 1024 * 1024 > sb.COMPUTE_MAX_INPUT_BYTES + (
+        sb.COMPUTE_MAX_TOTAL_BYTES)
+    # The fixed limits of the container do not change (1 CPU, 1 GB, 64 pids).
+    assert (sb.COMPUTE_CPUS, sb.COMPUTE_MEMORY, sb.COMPUTE_PIDS) == ("1", "1g", 64)
+
+
+def test_the_tar_takes_128_mib_and_refuses_one_byte_more() -> None:
+    cap = 128 * 1024 * 1024  # the value, not the name: the test pins both
+    code = b"pass\n"
+    raw = bytes(cap - len(code))  # zeros: cheap to make
+    tar = sb.build_compute_tar({"main.py": code, "inputs/tr_0123abcd.txt": raw})
+    assert len(tar) > cap
+    del tar
+    with pytest.raises(sb.SandboxRefused, match="too large"):
+        sb.build_compute_tar({"main.py": code, "inputs/tr_0123abcd.txt": raw + b"x"})
+
+
+async def test_an_input_over_the_old_8_mib_cap_runs(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5399 review: 16 MiB was refused by the 8 MiB cap before."""
+    big = b"1,2\n" * (4 * 1024 * 1024)
+    with bound_run(ORG):
+        result = await broker.run_compute(
+            {"main.py": MAIN, "inputs/tr_0123abcd.txt": big}, timeout_s=5)
+    assert result.exit_code == 0
+    (stdin,) = docker.stdins
+    with tarfile.open(fileobj=io.BytesIO(stdin or b"")) as tar:
+        member = tar.extractfile("inputs/tr_0123abcd.txt")
+        assert member is not None and member.read() == big
+
+
+async def test_an_input_over_128_mib_is_refused_before_docker(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    files = {"main.py": MAIN, "inputs/tr_0123abcd.txt": bytes(sb.COMPUTE_MAX_INPUT_BYTES)}
+    with bound_run(ORG), pytest.raises(sb.SandboxRefused, match="too large"):
+        await broker.run_compute(files, timeout_s=5)
+    assert docker.calls == [] and broker._compute_live == {}
 
 
 def test_the_output_tar_keeps_only_flat_valid_regular_files() -> None:
@@ -935,6 +981,29 @@ async def test_the_reaper_stops_a_compute_container_past_the_longest_run(
     assert await broker.reap_once() == 1
     gate.set()
     with pytest.raises(sb.SandboxRefused):  # the next step sees the drop
+        await task
+
+
+def test_the_stale_window_holds_the_longest_working_run() -> None:
+    """Task 5399 review: 30 s put, 60 s script, 15 s grace and 30 s collect."""
+    longest = (sb._SMALL_TIMEOUT_SECONDS + sb.COMPUTE_MAX_TIMEOUT_S + sb._HOST_GRACE_SECONDS
+               + sb._SMALL_TIMEOUT_SECONDS)
+    assert longest == 135
+    assert sb.COMPUTE_STALE_AFTER_S == 150 > longest
+
+
+async def test_the_reaper_keeps_a_run_inside_the_window_and_takes_it_after(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    now = [0.0]
+    broker._clock = lambda: now[0]
+    task, gate = await _hold(broker, docker, ORG, "t-1")
+    now[0] = 140.0  # a slow put and a slow collect: still a working run
+    assert await broker.reap_once() == 0
+    now[0] = sb.COMPUTE_STALE_AFTER_S + 1
+    assert await broker.reap_once() == 1
+    gate.set()
+    with pytest.raises(sb.SandboxRefused):
         await task
 
 

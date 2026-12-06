@@ -109,6 +109,7 @@ from typing import Any
 from acb_auth import UserContext, UserRole
 from acb_common import get_settings
 from acb_common.db import bind_tenant, current_tenant, release_tenant
+from email_ingestion.import_window import history_sql
 from gateway.routes.crm.core import (
     LEADS,
     LeadIn,
@@ -193,13 +194,23 @@ CLIP_MARKER = "…"
 #: overflow count. Two copies would let the count answer a different question
 #: from the batch — and the count is the number an operator reads to decide
 #: whether the cap is hurting.
+#:
+#: WS-17 HIST-2b (D-EM-74, email §14.4.5b): it skips history, through the one
+#: predicate ``import_window.history_sql``. A member act, such as "Process
+#: past emails", can set ``rules_processed_at`` on a history row, and
+#: ``activated_at`` can be older than the history. So without this a member
+#: act would make a lead from old mail. The statement reads
+#: ``email_messages`` with no alias, so the predicate takes the table name.
+#: Fence: ``tests/unit/test_email_history_consumers_r8.py``
+#: (``test_auto_lead_skips_history``).
 _CANDIDATE_WHERE = (
     "account_id = :account_id "
     "AND LOWER(folder) = :folder "
     "AND rules_processed_at IS NOT NULL "
     "AND rules_held_back_at IS NULL "
     "AND received_at > :activated_at "
-    "AND rules_processed_at > :watermark"
+    "AND rules_processed_at > :watermark "
+    f"AND NOT {history_sql('email_messages')}"
 )
 
 #: ⚠️ The projection is the privacy boundary: ``body_text`` and ``snippet`` are

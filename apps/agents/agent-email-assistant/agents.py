@@ -1152,6 +1152,211 @@ async def _import_older_mail(account_id: str, where: str, months: Any) -> str:
     return f"The import of {where} started. It goes back {span}."
 
 
+# ── The mail history of a mailbox: extend and Stop (HIST-3b, task 5383) ──────
+#
+# ``email_app_master_plan.md`` §14.4.5b. The member moves the start of the
+# window of a mailbox earlier, and ends the run with Stop. The two acts are
+# modes of ``update_account``, and the estimate is a mode of
+# ``get_rules_and_settings``. Both tools sit in the pack ``email-setup``, so no
+# tool joins a pack, the pack size and the request cap do not change (P-2a and
+# P-2b did the same), and the ``email`` pack gains no schema token.
+#
+# The gateway routes are dark. ``EMAIL_HISTORY_EXTEND`` gates extend and Stop,
+# and ``EMAIL_SYNC_WINDOW_CHOICE`` gates the estimate. Each route answers 404
+# while its flag is off, and for a mailbox that the member does not manage. A
+# tool reads no flag and never fakes success. It shows no card while the
+# gateway answers 404.
+
+#: The longest preset of an extend, in months. The one owner is
+#: ``import_history.EXTEND_MAX_MONTHS``. ``test_email_history_chat.py`` holds
+#: the two equal.
+_EXTEND_MAX_MONTHS = 24
+_HISTORY_OFF = (
+    "Nothing changed. The mail history is not available for this mailbox. "
+    "Either the feature is off, or you do not manage this mailbox. Use the "
+    "Email app, or ask the owner of the mailbox.")
+_ESTIMATE_OFF = (
+    "Nothing read. The estimate of older mail is not available for this mailbox. "
+    "Either the feature is off, or you do not manage this mailbox.")
+_HISTORY_NO_CHECK = (
+    "Nothing changed. The check of this mailbox failed, so nothing changed. "
+    "Try again.")
+
+
+async def _history_gate(box: str) -> bool | None:
+    """True when the extend route is on for *box* and the member manages it.
+
+    The Email app asks the same question: it sends the extend with the body
+    ``{}``. That body names no start, so the route writes nothing. It answers
+    404 while the flag is off or for a mailbox that the member does not manage,
+    else 422. Only the 422 is a yes. A 404 is a no, and any other answer is
+    None (unknown), so the caller changes nothing."""
+    try:
+        await _post(f"/email/accounts/{box}/import/extend", {})
+    except GatewayError as exc:
+        if exc.status == 404:
+            return False
+        return True if exc.status == 422 else None
+    except httpx.HTTPError:
+        return None
+    return None
+
+
+def _history_refusal(exc: GatewayError) -> str:
+    """The answer of an extend or Stop that the route refused. A 404 is the
+    dark flag or a mailbox that the member does not manage. A 409 or a 422
+    gives the words of the route. Any other fault goes on."""
+    if exc.status == 404:
+        return _HISTORY_OFF
+    if exc.status in (409, 422) and exc.detail:
+        return f"Nothing changed. {exc.detail}"
+    raise exc
+
+
+async def _history_act(account_id: str, months: Any, since: Any, stop: bool) -> str:
+    """``update_account(extend_months=... or extend_since=... or stop_history=true)``.
+
+    1. Exactly one of the three modes, with a value of the right shape.
+    2. The mailbox must be in the member's own list.
+    3. The gate (:func:`_history_gate`) runs before any card, so a dark route
+       shows no card.
+    4. ONE card. After an approve, ``POST .../import/extend`` gets exactly
+       ``months`` or ``since``, or ``POST .../import/stop`` runs, once."""
+    if sum([months is not None, since is not None, bool(stop)]) != 1:
+        return ("Nothing changed. Send extend_months or extend_since, and not both, "
+                "or stop_history. Each goes alone.")
+    day: date | None = None
+    if months is not None:
+        if isinstance(months, bool) or not isinstance(months, int) \
+                or not 1 <= months <= _EXTEND_MAX_MONTHS:
+            return (f"Nothing changed. extend_months is a whole number from 1 to "
+                    f"{_EXTEND_MAX_MONTHS}.")
+    elif since is not None:
+        shown = str(since).strip()
+        try:
+            day = date.fromisoformat(shown) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", shown) else None
+        except ValueError:
+            day = None
+        if day is None or day > datetime.now(UTC).date():
+            return ("Nothing changed. extend_since is a date in the past, for "
+                    "example 2025-01-01.")
+    row, refusal = await _own_mailbox_row(account_id, "update_account")
+    if row is None:
+        return refusal
+    box, label = str(row["id"]), _mailbox_text(row)
+    gate = await _history_gate(box)
+    if gate is None:
+        return _HISTORY_NO_CHECK
+    if not gate:
+        return _HISTORY_OFF
+    if stop:
+        return await _history_stop(box, label)
+    if months is not None:
+        span = "1 month" if months == 1 else f"{months} months"
+        goes, body = f"back {span}", {"months": months}
+    else:
+        assert day is not None
+        goes, body = f"back to {day.isoformat()}", {"since": day.isoformat()}
+    refusal = await _card_refusal(
+        f"Read the older mail of {label} {goes}?",
+        branded("It reads older mail into Metorite. It changes nothing at the provider."),
+        "No older mail was read.",
+        "\n".join([
+            f"Mailbox: {label}",
+            f"New start of the mail that {product_name()} keeps: {goes}",
+            "The mail counts toward the storage limit of the mailbox. At the "
+            "limit, the import stops.",
+            "The run starts at once. Stop ends it, and the mail read so far stays.",
+        ]),
+    )
+    if refusal:
+        return refusal
+    try:
+        done = await _post(f"/email/accounts/{box}/import/extend", body)
+    except GatewayError as exc:
+        return _history_refusal(exc)
+    if not isinstance(done, dict) or done.get("import_phase") != "history":
+        return (f"{product_name()} took the request for {label} and gave no state of the run. "
+                "Read the mailbox in the Email app before you say that it started.")
+    start = str(done.get("import_since") or "")[:10]
+    return (f"The import of the older mail of {label} started. It reads back to "
+            f"{start or 'the new start'}. Stop it with stop_history.")
+
+
+async def _history_stop(box: str, label: str) -> str:
+    """The Stop of ``update_account(stop_history=true)``, after ONE card."""
+    refusal = await _card_refusal(
+        f"Stop the import of older mail of {label}?",
+        branded("The mail read so far stays in Metorite. The import does not go on. "
+                "It changes nothing at the provider."),
+        "The import was not stopped.",
+        f"Mailbox: {label}",
+    )
+    if refusal:
+        return refusal
+    try:
+        done = await _post(f"/email/accounts/{box}/import/stop", {})
+    except GatewayError as exc:
+        return _history_refusal(exc)
+    if not isinstance(done, dict) or done.get("import_phase") == "history":
+        return (f"{product_name()} took the request for {label}, and the run still shows as "
+                "open. Read the mailbox in the Email app before you say that it stopped.")
+    start = str(done.get("import_since") or "")[:10]
+    return (f"Stopped the import of older mail of {label}. The mail read so far stays"
+            + (f", back to {start}." if start else "."))
+
+
+async def _history_estimate(account_id: str, since: Any) -> str:
+    """``get_rules_and_settings(import_estimate=true)``: the count of mail and the
+    AI calls of each window that the member can choose, as the dialog "Import
+    older mail" shows them (``GET .../import/estimate``). It is a read."""
+    day = ""
+    if since is not None and str(since).strip():
+        day = str(since).strip()
+        if not _past_day(day):
+            return "Give estimate_since as a date in the past, for example 2025-01-01."
+        day = day.partition("T")[0].partition(" ")[0]
+    box, question = await _read_mailbox(account_id, "get_rules_and_settings")
+    if question:
+        return question
+    try:
+        data = await _get(f"/email/accounts/{box}/import/estimate",
+                          {"since": day} if day else None)
+    except GatewayError as exc:
+        if exc.status == 404:
+            return _ESTIMATE_OFF
+        if exc.status in (409, 422) and exc.detail:
+            return f"Nothing read. {exc.detail}"
+        raise
+    data = data if isinstance(data, dict) else {}
+    lines = [await _mailbox_line(box)]
+    shown = 0
+    for choice in data.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        months, count = _count(choice.get("months")), _count(choice.get("messages"))
+        name = f"{months} months" if months else "Custom date"
+        start = str(choice.get("since") or "")[:10]
+        if count is None:
+            figure = "no count"
+        else:
+            figure = f"{'' if choice.get('exact') else 'about '}{count} mail(s)"
+        calls = [f"{n} {what}" for what, n in (
+            ("rule calls", _count(choice.get("rules_calls"))),
+            ("Insights calls", _count(choice.get("insights_calls")))) if n is not None]
+        lines.append(f"• {name}, from {start or 'a date'}: {figure}"
+                     + (f", {', '.join(calls)}" if calls else ""))
+        shown += 1
+    if not shown:
+        return "\n".join([*lines, "No window is open for this mailbox now."])
+    bound = _count(data.get("max_days"))
+    lines.append("Each count covers mail from that start to now."
+                 + (f" The bound is {bound} days." if bound else ""))
+    lines.append("To read the older mail, call update_account with extend_months or "
+                 "extend_since. It shows a card.")
+    return "\n".join(lines)
+
+
 @_annotate_risk(destructive=True, open_world=False)
 async def update_account(
     account_id: str,
@@ -1162,6 +1367,9 @@ async def update_account(
     disconnect: bool = False,
     remove_before: str | None = None,
     import_months: int | None = None,
+    extend_months: int | None = None,
+    extend_since: str | None = None,
+    stop_history: bool = False,
 ) -> str:
     """Change a mailbox: ``name`` ("" restores the default), ``color_slot``
     (1 to 12), ``in_all_inboxes``, or ``make_default=true`` to open the Email
@@ -1173,7 +1381,20 @@ async def update_account(
     ``disconnect`` and ``remove_before`` each go alone. ``remove_before`` acts
     only in the main chat, before it reads any email.
 
-    ``import_months`` (1 to 6, IMAP only, alone) imports older mail."""
+    ``import_months`` (1 to 6, IMAP only, alone) imports older mail.
+
+    The mail history (it may be off): ``extend_months`` (1 to 24) or
+    ``extend_since`` (a past date, YYYY-MM-DD), not both, moves the start of
+    the mail that Metorite keeps earlier, and reads the older mail in. The
+    estimate is get_rules_and_settings with import_estimate=true.
+    ``stop_history=true`` ends a run. Each goes alone, on one card, for a
+    mailbox that you manage."""
+    if extend_months is not None or extend_since is not None or stop_history:
+        if name is not None or color_slot is not None or in_all_inboxes is not None \
+                or make_default or disconnect or remove_before is not None \
+                or import_months is not None:
+            return "Nothing changed. The mail history changes nothing else. Ask for it alone."
+        return await _history_act(account_id, extend_months, extend_since, stop_history)
     if remove_before is not None:
         alone = all(v is None for v in (name, color_slot, in_all_inboxes, import_months)) \
             and not (make_default or disconnect)
@@ -1625,8 +1846,8 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
     synced = _count(res.get("synced")) or 0
     lines = [f"{product_name()} read {synced} mail(s) of that folder of {label} at the "
              "provider again, and kept a copy of each one that it did not hold. "
-             f"The count holds mail that {product_name()} already kept. The provider is "
-             "not changed."]
+             f"The count holds mail that {product_name()} already kept. It read only "
+             f"the newest {most} mails of the folder. The provider is not changed."]
     if res.get("exhausted") is True:
         lines.append(
             f"The folder has no more mail inside {_IMPORT_CEILING_DAYS} days, or "
@@ -2414,7 +2635,9 @@ async def get_account_overview(account_id: str, days: int = 30,
 
     ``older_than`` (a date, for example 2025-01-01) gives in place of the
     snapshot how many emails Metorite keeps from before that date, and their
-    size. It changes nothing."""
+    size. It changes nothing.
+
+    """
     if older_than:
         return await _older_mail(account_id, older_than)
     try:
@@ -5500,8 +5723,17 @@ def _held_widening_refusal(rule: dict[str, Any], widens: bool) -> str | None:
 
 
 @_annotate_risk(open_world=False)
-async def get_rules_and_settings(account_id: str) -> str:
-    """List the account's automation rules and assistant settings."""
+async def get_rules_and_settings(
+    account_id: str, import_estimate: bool = False,
+    estimate_since: str | None = None,
+) -> str:
+    """List the account's automation rules and assistant settings.
+
+    ``import_estimate=true`` gives in place of the rules the count of mail and
+    the AI calls of each start that the member can choose for the mail history
+    (it may be off). ``estimate_since`` (a past date) adds one start."""
+    if import_estimate:
+        return await _history_estimate(account_id, estimate_since)
     rules = (await _get("/email/rules", {"account_id": account_id})).get("rules", [])
     settings_obj = await _get(
         "/email/assistant/settings", {"account_id": account_id}
