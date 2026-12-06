@@ -1731,6 +1731,8 @@ BAD_ACCOUNTS: list[Any] = [
     [{**_account(ACC_A), "token": CANARY}], [{**_account(ACC_A), "email": CANARY}],
     [{**_account(ACC_A), "access_token": CANARY}],
     [_account(ACC_A, session_pct=100.5)], [_account(ACC_A, session_pct=True)],
+    # Verifier: a huge whole number raised OverflowError in isfinite (a 500).
+    [_account(ACC_A, session_pct=10 ** 400)],
     [_account(ACC_A, weekly_pct="50")], [_account(ACC_A, weekly_pct=-1)],
     [_account(ACC_A, provider="openai")], [_account(ACC_A, provider="Claude")],
     [_account(ACC_A, plan="")], [_account(ACC_A, plan="x" * 41)],

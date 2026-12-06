@@ -1276,7 +1276,8 @@ def _box_account_ok(item: Any) -> bool:
         pct = item.get(key)
         if pct is not None and (
                 isinstance(pct, bool) or not isinstance(pct, int | float)
-                or not math.isfinite(pct) or not 0 <= pct <= BOX_PCT_MAX):
+                or (isinstance(pct, float) and not math.isfinite(pct))
+                or not 0 <= pct <= BOX_PCT_MAX):
             return False
     for key in BOX_ACCOUNT_TIME_KEYS:
         when = item.get(key)

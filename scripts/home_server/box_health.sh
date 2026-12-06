@@ -124,7 +124,7 @@ log() { printf 'box_health: %s\n' "$1"; }
 # the values of this line. No argument holds a token.
 record_body() { # <memavail_mb> <load1> <lanes_live> <quota>
   python3 - "$IDLE_REPORT" "$BOX_IDLE_KEYS" "$@" <<'PY'
-import datetime as dt, json, math, re, shutil, subprocess, sys, time
+import datetime as dt, json, math, os, re, shutil, subprocess, sys, time
 
 # idle_work.py runs every 2 hours (engineering_practice.md 7b.11). An older
 # run is stale: send no idle_counts, so a hand run of last month never reads live.
@@ -231,11 +231,16 @@ def accounts_of(status):
             "weekly_pct": pct_of(weekly), "weekly_resets_at": reset_of(weekly),
             "usage_error": word_of(item.get("usageError")),
         })
+    # Review: each listed account dropped out, so the hub format is unknown.
+    # Send no field, so the stored list stays.
+    if items and not out:
+        return None
     return out
 
 
 hub = shutil.which("hub")
-if hub:
+# Review: the second send after a refusal leaves the accounts out.
+if hub and os.environ.get("BOX_HEALTH_NO_ACCOUNTS") != "1":
     try:
         # The answer and the errors of the hub stay here: never a log line.
         done = subprocess.run([hub, "status", "--json"], capture_output=True, check=False,
@@ -274,7 +279,7 @@ except OSError:
     log "no runner token file at $RUNNER_ENV. The machine record is not sent."
     return 0
   fi
-  local hdr tok code rc
+  local hdr tok sent
   # tmp is not local: the EXIT trap reads it after the function returns.
   tmp="$(mktemp -d)" || { log "could not make a temp folder. The record is not sent."; return 0; }
   # send_record runs in a subshell, so its EXIT is the end of the send.
@@ -291,25 +296,43 @@ except OSError:
     return 0
   fi
   record_body "$@" > "$tmp/body.json" || { unset -v tok; log "could not build the record."; return 0; }
+  post_record
+  if [ "$sent" = refused ] && grep -q '"accounts"' "$tmp/body.json"; then
+    # FLEET-8 review: an edge of an older release refuses the accounts key.
+    # Send the record once more without it, as machine_health_report.py does.
+    BOX_HEALTH_NO_ACCOUNTS=1 record_body "$@" > "$tmp/body.json" \
+      || { unset -v tok; log "could not build the record."; return 0; }
+    post_record
+    [ "$sent" = ok ] && log "the edge refused the accounts. The record went without them."
+  fi
+  unset -v tok
+  [ "$sent" = refused ] && log "the edge refused the record (a tool error). The record is not sent."
+  return 0
+}
+
+# One POST of $tmp/body.json. Sets sent to ok, refused or failed.
+post_record() {
+  local code rc
   # printf is a builtin. curl reads the header from stdin, so argv holds no token.
   code="$(printf 'Authorization: Bearer %s\n' "$tok" | "$CURL" -sS -o "$tmp/answer.json" \
     -w '%{http_code}' --max-time 20 -H @- -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' \
     --data-binary @"$tmp/body.json" "$MCP_URL" 2>/dev/null)"
   rc=$?
-  unset -v tok
+  sent=failed
   if [ "$rc" != 0 ]; then
     log "curl failed (exit $rc). The record is not sent."
   elif [ "$code" != 200 ]; then
     log "the edge answered HTTP $code. The record is not sent."
-  elif ! python3 -c '
+  elif python3 -c '
 import json, sys
 m = json.load(open(sys.argv[1], encoding="utf-8"))
 sys.exit(0 if isinstance(m, dict) and "error" not in m and not (m.get("result") or {}).get("isError") else 1)
 ' "$tmp/answer.json" 2>/dev/null; then
-    log "the edge refused the record (a tool error). The record is not sent."
+    sent=ok
+  else
+    sent=refused
   fi
-  return 0
 }
 
 ( send_record "$(mem MemAvailable)" "$(cut -d' ' -f1 /proc/loadavg 2>/dev/null)" \

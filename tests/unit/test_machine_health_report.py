@@ -2086,6 +2086,11 @@ class TestTheAccounts:
              "weekly_resets_at": None, "usage_error": "token_expired"}]
         assert "alice" not in json.dumps(out)
         assert mhr.clean_accounts({"accounts": "x"}) is None and mhr.clean_accounts([]) is None
+        # FLEET-8 review: a listed account in a format the reporter does not
+        # know gives no field, never an empty list that reads "no account".
+        assert mhr.clean_accounts({"accounts": [
+            {"id": "a1b2c3d4e5f6a7b8", "provider": "claude", "live": True}]}) is None
+        assert mhr.clean_accounts({"accounts": []}) == []
 
     def test_the_hub_is_read_with_a_timeout_and_never_logged(self) -> None:
         calls: list[tuple[Any, ...]] = []

@@ -846,6 +846,11 @@ def clean_accounts(status: Any) -> list[dict[str, Any]] | None:
             "weekly_resets_at": _account_reset(weekly),
             "usage_error": _usage_word(item.get("usageError")),
         })
+    # Review: the hub listed accounts and each one dropped out, so its format
+    # is one this reporter does not know. Send no field, and the stored list
+    # stays. An empty list would say "no account" on the record.
+    if items and not out:
+        return None
     return out
 
 

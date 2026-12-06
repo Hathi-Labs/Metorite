@@ -69,7 +69,12 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+echo x >> "$CAP/posts"
+if [ -n "${FAKE_REFUSE_ACCOUNTS:-}" ] && grep -q '"accounts"' "$CAP/body.json"; then
+  echo '{"jsonrpc":"2.0","id":1,"result":{"isError":true}}' > "$out"
+else
 echo "${FAKE_ANSWER:-{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"reported_at\":\"x\"}}}}" > "$out"
+fi
 printf '%s' "${FAKE_CODE:-200}"
 """
 
@@ -413,7 +418,11 @@ def test_the_accounts_of_hub_ride_on_the_record(box) -> None:
 
 
 @pytest.mark.parametrize("status,code", [
-    (HUB_STATUS, 1), ("not json", 0), ({"accounts": "x"}, 0), ([], 0)])
+    (HUB_STATUS, 1), ("not json", 0), ({"accounts": "x"}, 0), ([], 0),
+    # FLEET-8 review: a hub format that the reporter does not know. Each item
+    # drops out, so no field goes, and the stored list stays.
+    ({"accounts": [{"id": "a1b2c3d4e5f6a7b8", "provider": "claude", "live": True}]}, 0),
+    ({"accounts": [{"id": "0123456789ab", "provider": "anthropic", "live": True}]}, 0)])
 def test_a_failed_or_absent_hub_sends_no_accounts(box, status, code) -> None:
     _tmp, home, cap, env = _with_hub(box, status, code)
     _write_token(home)
@@ -453,3 +462,15 @@ def test_the_two_reporters_map_the_hub_alike(box) -> None:
         _write_token(home)
         assert _run(env).returncode == 0
         assert _arguments(cap)["accounts"] == mhr.clean_accounts(status), status
+
+
+def test_an_old_edge_that_refuses_accounts_gets_the_record_without_them(box) -> None:
+    """FLEET-8 review. An edge of an older release refuses the accounts key
+    as a tool error. The script sends the record once more without it."""
+    _tmp, home, cap, env = _with_hub(box, HUB_STATUS)
+    _write_token(home)
+    r = _run({**env, "FAKE_REFUSE_ACCOUNTS": "1"})
+    assert r.returncode == 0, r.stderr
+    assert len((cap / "posts").read_text(encoding="utf-8").splitlines()) == 2
+    assert "accounts" not in _arguments(cap)
+    assert "went without them" in r.stdout and "is not sent" not in r.stdout

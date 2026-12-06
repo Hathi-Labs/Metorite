@@ -1002,8 +1002,10 @@ def _type_ok(value: Any, kind: str | list[str]) -> bool:
     if kind == "number":
         # SP-8a: the appetite of an epic contract. A bool is not a number, and
         # neither is an infinity or a NaN, which JSON cannot carry back.
+        # FLEET-8 verify: an int never overflows. math.isfinite(10**400)
+        # raised OverflowError, a 500 for each number field of each tool.
         return (isinstance(value, int | float) and not isinstance(value, bool)
-                and math.isfinite(value))
+                and (isinstance(value, int) or math.isfinite(value)))
     if kind == "boolean":
         return isinstance(value, bool)
     if kind == "object":

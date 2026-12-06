@@ -32,6 +32,7 @@ Mutations (R7), each turns this file red:
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -72,8 +73,11 @@ def _columns() -> set[str]:
     """Each column of ``agent_box_health``, from the migration files."""
     columns: set[str] = set()
     create = re.compile(
-        r"CREATE TABLE IF NOT EXISTS agent_box_health \((.*?)\n\);", re.DOTALL)
-    add = re.compile(r"ADD COLUMN IF NOT EXISTS (\w+)")
+        r"CREATE TABLE IF NOT EXISTS (?:public\.)?agent_box_health \((.*?)\n\);", re.DOTALL)
+    # Review: each form of ADD COLUMN, with or without COLUMN and IF NOT
+    # EXISTS, never ADD CONSTRAINT.
+    add = re.compile(r"\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!CONSTRAINT\b)(\w+)",
+                     re.IGNORECASE)
     for path in sorted(_MIGRATIONS.glob("[0-9]*_*.sql")):
         sql = path.read_text(encoding="utf-8")
         if "agent_box_health" not in sql:
@@ -86,7 +90,8 @@ def _columns() -> set[str]:
                 if word:
                     columns.add(word.group(1))
         for statement in re.split(r";\s*\n", sql):
-            if re.search(r"ALTER TABLE\s+agent_box_health\b", statement):
+            if re.search(r"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?"
+                         r"agent_box_health\b", statement, re.IGNORECASE):
                 columns.update(add.findall(statement))
     return columns
 
@@ -228,3 +233,19 @@ def test_the_account_keys_are_one_list() -> None:
         {**_ACCOUNT, "token": "x", "email": "a@b.c"}]})
     assert tuple(box_health._machine(extra)["accounts"][0]) == agent_oauth.BOX_ACCOUNT_KEYS
     assert "accounts" in tools.BOX_HEALTH_BODY_KEYS
+
+
+@pytest.mark.parametrize("statement", [
+    "ALTER TABLE agent_box_health ADD COLUMN session_token TEXT;",
+    "ALTER TABLE IF EXISTS agent_box_health ADD COLUMN IF NOT EXISTS session_token TEXT;",
+    "ALTER TABLE public.agent_box_health ADD session_token TEXT;",
+    "alter table only agent_box_health add column session_token text;",
+])
+def test_each_form_of_add_column_is_read(statement, tmp_path, monkeypatch):
+    """Verifier: the column read matched only ``ADD COLUMN IF NOT EXISTS``
+    after a plain ``ALTER TABLE agent_box_health``. Main holds the other forms."""
+    (tmp_path / "999_x.sql").write_text(
+        statement + "\nALTER TABLE agent_box_health ADD CONSTRAINT c CHECK (true);\n",
+        encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "_MIGRATIONS", tmp_path)
+    assert _columns() == {"session_token"}
