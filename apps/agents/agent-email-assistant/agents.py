@@ -22,7 +22,7 @@ from collections.abc import Awaitable
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -1263,7 +1263,7 @@ async def update_account(
 # ``tests/unit/test_email_p2b_writes.py``.
 
 #: The most pages of 100 mails that one load from the chat reads (decision 5).
-_LOAD_PAGES_MAX = 3
+_LOAD_PAGES_MAX = 50
 #: The ceiling of each sync, in days. The one owner is
 #: ``email_ingestion.import_window.CEILING_DAYS``. The agent cannot import the
 #: ingestion package, so ``test_email_p2b_writes.py`` holds the two equal.
@@ -1638,16 +1638,24 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
     return "\n".join(lines)
 
 
+#: CAPS-3 (task 5430): one search_emails page. It showed 10.
+_SEARCH_PAGE = 50
+
+
 async def search_emails(
     query: str, folder: str = "inbox", account_id: str | None = None,
-    to: str | None = None, attachment: str | None = None,
+    to: str | None = None, attachment: str | None = None, offset: int = 0,
 ) -> str:
     """Search emails (subject/body/sender). Returns matches with their ids.
+    A page holds up to 50 matches. The answer names the next ``offset``.
 
     to: a word of a To or Cc recipient (address or name), for "what I sent to
       Mahesh" (use folder="sent").
     attachment: a word of an attachment file name, for "the NDA I sent"."""
-    params: dict[str, Any] = {"query": query, "folder": folder}
+    start, size = _page_start(offset, _SEARCH_PAGE)
+    params: dict[str, Any] = {"query": query, "folder": folder,
+                              "page_size": str(size),
+                              "page": str(start // size + 1)}
     if account_id:
         params["account_id"] = account_id
     if to:
@@ -1660,7 +1668,7 @@ async def search_emails(
     labels = {} if account_id else await _account_labels()
     multi = len(labels) > 1
     lines = [f"Found {total} emails matching '{query}' in {folder}:"]
-    for e in emails[:10]:
+    for e in emails:
         frm = e.get("from_address", {}) or {}
         acct = f" [{labels.get(str(e.get('account_id')), '?')}]" if multi else ""
         lines.append(
@@ -1668,8 +1676,8 @@ async def search_emails(
             f"{frm.get('name') or frm.get('email')}: "
             f"{e.get('subject', '(no subject)')} — {(e.get('snippet') or '')[:90]}"
         )
-    if total > 10:
-        lines.append(f"… and {total - 10} more")
+    if hint := page_line(total, start, len(emails), noun="emails"):
+        lines.append(hint)
     return "\n".join(lines)
 
 
@@ -2291,20 +2299,38 @@ async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
 @_annotate_risk(open_world=False)
 async def find_needs_reply(account_id: str | None = None, offset: int = 0) -> str:
     """List threads whose latest message is inbound and awaiting your reply.
+    A page holds 15 threads, and the answer names the next ``offset``. The
+    route reads up to 2,000 threads for one mailbox.
     With no ``account_id``, it reads each mailbox in All inboxes and names it."""
     return await _per_mailbox(
         account_id, lambda aid: _find_needs_reply_one(aid, offset))
 
 
+class _OffsetPage(NamedTuple):
+    """One page that a route cut with a real OFFSET: its rows and the hint line."""
+
+    items: list[Any]
+    line: str
+
+
+def _offset_page(rows: list[Any], start: int, size: int, noun: str) -> _OffsetPage:
+    """A page of a route that cut with OFFSET and was asked for ``size + 1``
+    rows. The extra row tells that a next page exists, and it shows nowhere."""
+    items = rows[:size]
+    return _OffsetPage(items, page_line(
+        None, start, len(items), more=len(rows) > size, noun=noun))
+
+
 async def _find_needs_reply_one(account_id: str, offset: int = 0) -> str:
-    # `/email/reply-zero` has a LIMIT (at most 200) and no OFFSET.
-    start, size, ask = prefix_limit(offset, 15, default=15, cap=200)
+    # CAPS-3: the route takes a real OFFSET and a LIMIT of up to 2,000. One
+    # page stays 15 lines, and the tool asks for one more row to see a next page.
+    start, size = bounds(offset, 15, default=15, maximum=15)
     data = await _get(
         "/email/reply-zero",
-        {"account_id": account_id, "type": "needs_reply", "limit": str(ask)},
+        {"account_id": account_id, "type": "needs_reply",
+         "limit": str(size + 1), "offset": str(start)},
     )
-    page = prefix_page(data.get("threads", []), start, size, cap=200, asked=ask,
-                       noun="threads")
+    page = _offset_page(data.get("threads", []), start, size, "threads")
     if not page.items:
         return page.line or "Nothing needs a reply — inbox zero!"
     lines = ["Needs reply:"]
@@ -2332,7 +2358,9 @@ async def find_priority(account_id: str | None = None, kind: str = "needs_reply"
 
     Results render as an interactive card. For a categorized breakdown across
     departments/projects, gather ids here and pass them to present_email_groups.
-    offset reads the next page.
+    offset reads the next page: a page holds 20 emails (15 threads for
+    ``needs_reply``), the answer names the next offset, and a list reads up to
+    1,000 emails for one mailbox.
     """
     k = (kind or "needs_reply").strip().lower()
     if k in ("important", "priority", "check"):
@@ -2810,6 +2838,7 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 
 def _frame_insights(
     data: dict[str, Any], frame: UntrustedFrame, window: str, *, pooled: bool = False,
+    offset: int = 0,
 ) -> str:
     """The answer of ``GET /email/insights``, for the model.
 
@@ -2836,7 +2865,10 @@ def _frame_insights(
     total = data.get("total_count", len(rows))
     if not rows:
         return f"No facts match (window {window}). Try window all, or search with query_inbox."
-    lines.append(f"Facts from mail (window {window}): {len(rows)} of {total} shown.")
+    shown_to = offset + len(rows)
+    lines.append(
+        f"Facts from mail (window {window}): {len(rows)} of {total} shown"
+        + (f" (facts {offset + 1}-{shown_to})." if offset else "."))
     totals = [t for t in (data.get("totals") or []) if isinstance(t, dict)]
     if totals:
         lines.append(
@@ -2857,17 +2889,22 @@ def _frame_insights(
     if data.get("truncated"):
         lines.append(
             f"[More facts match: {total} in all. The totals cover all of them. "
-            "Narrow the window or the counterpart, or raise the limit to 50.]")
+            f"Call query_insights again with the same filters and offset={shown_to} "
+            "for the next page. Or narrow the window or the counterpart.]")
     return "\n".join(lines)
 
 
+#: CAPS-3 (task 5430): the most facts of one query_insights page. It was 50.
+_INSIGHT_LIMIT_MAX = 500
+
+
 def _insight_limit(limit: Any) -> int:
-    """*limit* as a page size from 1 to 50. A value that is not a number is 20."""
+    """*limit* as a page size from 1 to 500. A value that is not a number is 20."""
     try:
         value = int(limit)
     except (TypeError, ValueError):
         return 20
-    return max(1, min(value, 50))
+    return max(1, min(value, _INSIGHT_LIMIT_MAX))
 
 
 @_annotate_risk(open_world=False, destructive=False)
@@ -2878,6 +2915,7 @@ async def query_insights(
     counterpart: str | None = None,
     limit: int = 20,
     account_id: str | None = None,
+    offset: int = 0,
 ) -> str:
     """Read the stored FACTS from mail: invoices, payment requests, purchase
     orders, payments and credit notes, and later deadlines and deals.
@@ -2892,10 +2930,13 @@ async def query_insights(
         all (each fact, also done and dismissed)
       counterpart: part of a company name or a sender address
       account_id: one mailbox. Leave it out in All inboxes.
+      limit: facts in one page, from 1 to 500 (20 when you give none).
+      offset: facts to skip. The answer names the next offset when more match.
     The answer gives the totals from the database, one for each currency and
     direction. Use them as they are, and never add amounts yourself. Each fact
     names its source mail as email_id, and its quote is text from that mail.
     """
+    start, _ = bounds(offset, 1, default=1, maximum=1)
     if domain not in _INSIGHT_DOMAINS:
         return f"Give a domain: one of {', '.join(_INSIGHT_DOMAINS)}."
     if window not in _INSIGHT_WINDOWS:
@@ -2908,6 +2949,7 @@ async def query_insights(
         "window": window,
         "state": "all" if window == "all" else "open",
         "limit": str(_insight_limit(limit)),
+        "offset": str(start),
     }
     if account_id:
         aid = _canonical_id(account_id)
@@ -2921,7 +2963,7 @@ async def query_insights(
     data = await _get("/email/insights", params)
     return _frame_insights(data if isinstance(data, dict) else {},
                            UntrustedFrame.new(), window,
-                           pooled="account_id" not in params)
+                           pooled="account_id" not in params, offset=start)
 
 
 @_annotate_risk(open_world=False)
@@ -2932,8 +2974,10 @@ async def get_important_emails(account_id: str | None = None, days: int = 30,
 
     Ranks recent inbox threads by needs-reply status, unread, high importance,
     starred, and personal/support senders; excludes newsletters, marketing,
-    notifications and cold email so the list stays high-signal. With no
-    ``account_id``, it reads each mailbox in All inboxes and names it."""
+    notifications and cold email so the list stays high-signal. A page holds
+    20 emails, and the answer names the next ``offset``. The ranking reads up
+    to 1,000 emails for one mailbox. With no ``account_id``, it reads each
+    mailbox in All inboxes and names it."""
     return await _per_mailbox(
         account_id, lambda aid: _important_one(aid, days, offset))
 
@@ -2952,14 +2996,15 @@ def _important_reason(e: dict[str, Any]) -> str:
 
 
 async def _important_one(account_id: str, days: int = 30, offset: int = 0) -> str:
-    # `/email/priority` ranks with a LIMIT (at most 100) and no OFFSET.
-    start, size, ask = prefix_limit(offset, 20, default=20, cap=100)
+    # CAPS-3: the route takes a real OFFSET and a LIMIT of up to 1,000. One
+    # page stays 20 lines, and the tool asks for one more row to see a next page.
+    start, size = bounds(offset, 20, default=20, maximum=20)
     data = await _get(
         "/email/priority",
-        {"account_id": account_id, "days": days, "limit": ask},
+        {"account_id": account_id, "days": days, "limit": size + 1,
+         "offset": start},
     )
-    page = prefix_page(data.get("emails", []), start, size, cap=100, asked=ask,
-                       noun="emails")
+    page = _offset_page(data.get("emails", []), start, size, "emails")
     if not page.items:
         return page.line or "Nothing pressing — no high-priority emails to check right now."
     lines = ["Most important emails to check:"]
