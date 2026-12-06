@@ -76,8 +76,11 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
 - **API-10c-2 is built dark (task 5219, 2026-12-06).** The Zoho Books
   template has the sales reads of §2.10a: 17 new class A ops, the closed
   filters and six totals. Each path, key and field comes from Zoho's OpenAPI
-  files. No op needs a reconnect for a row of the 15-scope consent. **No op
-  has had a live read.**
+  files. Each sales list has a projection on the seam of §2.16 and a page of
+  200 (the sales receipts 145). The credit notes and the retainer invoices
+  have a summary of `balance` by customer. A find lists up to 60 ops. No op
+  needs a reconnect for a row of the 15-scope consent. **No op has had a
+  live read.**
 - **API-10c-P is built (task 5396, 2026-12-06).** The projection, the summary
   walk, the due-date and `filter_by` filters of `list_invoices`, and the file
   of the walk (§2.16). The owner limits of task 5428 apply. An answer is at
@@ -452,7 +455,9 @@ build follows these decisions.
   `numbers`, `not_numbers` and `incomplete`. When a limit stops the loop,
   `incomplete` is true, and `total` is null. The sum so far is in
   `partial_total`. When the total mark names a currency field and the pages
-  hold more than one currency, the gateway refuses with the list.
+  hold more than one currency, the gateway refused with the list. API-10c-P
+  changed this (§2.16): each currency now has its own sum in `currencies`,
+  and no list is refused.
   - A number with an exponent past `MAX_EXPONENT` (40), either way, counts
     as `not_numbers`. It never raises.
   - The gateway adds in its own `decimal` context of 80 digits. The context
@@ -833,85 +838,152 @@ from Zoho's own OpenAPI files (`openapi-all.zip` of the Books v3 API, read on
 three inventory reads of API-10c-a (`list_items`, `get_item`,
 `list_locations`) do not change.
 
-| Op | Path under `/books/v3` | Scope | Page | Total |
-|---|---|---|---|---|
-| `list_invoices` | `/invoices` | invoices | 49 | `invoices.total`, `currency_code` |
-| `get_invoice` | `/invoices/{invoice_id}` | invoices | | |
-| `list_contacts` | `/contacts` | contacts | 19 | none |
-| `get_contact` | `/contacts/{contact_id}` | contacts | | |
-| `list_contact_persons` | `/contacts/{contact_id}/contactpersons` | contacts | 49 | none |
-| `get_contact_person` | `/contacts/{contact_id}/contactpersons/{contact_person_id}` | contacts | | |
-| `list_estimates` | `/estimates` | estimates | 49 | `estimates.total`, `currency_code` |
-| `get_estimate` | `/estimates/{estimate_id}` | estimates | | |
-| `list_sales_orders` | `/salesorders` | salesorders | 19 | `salesorders.total`, `currency_code` |
-| `get_sales_order` | `/salesorders/{salesorder_id}` | salesorders | | |
-| `list_sales_receipts` | `/salesreceipts` | invoices | 9 | `salesreceipts.total`, `currency_code` |
-| `get_sales_receipt` | `/salesreceipts/{sales_receipt_id}` | invoices | | |
-| `list_recurring_invoices` | `/recurringinvoices` | invoices | 19 | none: the list item has no amount |
-| `get_recurring_invoice` | `/recurringinvoices/{recurring_invoice_id}` | invoices | | |
-| `list_credit_notes` | `/creditnotes` | creditnotes | 49 | `creditnotes.total`, `currency_code` |
-| `get_credit_note` | `/creditnotes/{creditnote_id}` | creditnotes | | |
-| `list_customer_payments` | `/customerpayments` | customerpayments | 49 | none: the list item has no currency |
-| `get_customer_payment` | `/customerpayments/{payment_id}` | customerpayments | | |
-| `list_retainer_invoices` | `/retainerinvoices` | invoices | 49 | `retainerinvoices.total`, `currency_code` |
-| `get_retainer_invoice` | `/retainerinvoices/{retainerinvoice_id}` | invoices | | |
+| Op | Path under `/books/v3` | Scope | Page | Projection | Total | Summary |
+|---|---|---|---|---|---|---|
+| `list_invoices` | `/invoices` | invoices | 200 | 13 fields (§2.16) | `total`, `currency_code` | `balance` or `total`, by customer, branch, location or salesperson, with age buckets |
+| `get_invoice` | `/invoices/{invoice_id}` | invoices | | full record | | |
+| `list_contacts` | `/contacts` | contacts | 19 | none: KG-20 reads each field | none | none |
+| `get_contact` | `/contacts/{contact_id}` | contacts | | full record | | |
+| `list_contact_persons` | `/contacts/{contact_id}/contactpersons` | contacts | 200 | 9 fields | none | none |
+| `get_contact_person` | `/contacts/{contact_id}/contactpersons/{contact_person_id}` | contacts | | full record | | |
+| `list_estimates` | `/estimates` | estimates | 200 | 15 fields | `total`, `currency_code` | none |
+| `get_estimate` | `/estimates/{estimate_id}` | estimates | | full record | | |
+| `list_sales_orders` | `/salesorders` | salesorders | 200 | 15 fields | `total`, `currency_code` | none |
+| `get_sales_order` | `/salesorders/{salesorder_id}` | salesorders | | full record | | |
+| `list_sales_receipts` | `/salesreceipts` | invoices | 145 | 14 fields | `total`, `currency_code` | none |
+| `get_sales_receipt` | `/salesreceipts/{sales_receipt_id}` | invoices | | full record | | |
+| `list_recurring_invoices` | `/recurringinvoices` | invoices | 200 | 13 fields | none: the list item has no amount | none |
+| `get_recurring_invoice` | `/recurringinvoices/{recurring_invoice_id}` | invoices | | full record | | |
+| `list_credit_notes` | `/creditnotes` | creditnotes | 200 | 13 fields | `total`, `currency_code` | `balance` or `total`, by customer or location, no age buckets |
+| `get_credit_note` | `/creditnotes/{creditnote_id}` | creditnotes | | full record | | |
+| `list_customer_payments` | `/customerpayments` | customerpayments | 200 | 11 fields | none: the list item has no currency | none |
+| `get_customer_payment` | `/customerpayments/{payment_id}` | customerpayments | | full record | | |
+| `list_retainer_invoices` | `/retainerinvoices` | invoices | 200 | 15 fields | `total`, `currency_code` | `balance` or `total`, by customer, no age buckets |
+| `get_retainer_invoice` | `/retainerinvoices/{retainerinvoice_id}` | invoices | | full record | | |
 
 Each scope is `ZohoBooks.<name>.READ`, and each one is in
 `connect.ZOHO_BOOKS_SCOPES`. `connect.ZOHO_BOOKS_SCOPE_OF_MODULE` maps each
 new module to the scope that its OpenAPI file names. So `connect.scoped`
 stays true, and a row of the 15-scope consent runs each new op with no
-reconnect (§2.2).
+reconnect (§2.2). The connect still asks the same 15 read scopes.
 
-**The page sizes.** The size of one item of the OpenAPI example answer sets
-each page, with room for custom fields. The answer cap is 64 KiB, and the
-gateway refuses a cut answer. A sales receipt holds its lines, so its page
-is 9. A receipt of 16 lines still fits. A sales order and a recurring
-invoice carry custom fields, so their page is 19, as for a contact. The size
-shape of each op takes no number above its page.
+**The projection (on the seam of §2.16).** Each sales list op has a
+`Projection`. It keeps the ids, the number, the customer, the dates and the
+status of each row. It also keeps the money fields, `currency_code`, the
+branch or location and the salesperson. It drops the addresses, the custom
+fields, the line items, the notes, the terms and the tags.
 
-**The credit note total.** Zoho's OpenAPI file types the `creditnotes` list
-as an object, not an array. If the live answer follows the file, the total
-refuses it as `not_a_list` and adds nothing. The live read after the release
-checks this.
+Each kept field is a field of the list row of the OpenAPI file, or the fence
+names it with a reason. A field that a row does not hold reads null. Each
+get op keeps the full record.
+
+Three list ops keep each field, and the fence names each one:
+
+- `list_contacts`. The KG-20 graph read takes the email, the website, the
+  phones and `gst_no` of each contact as an object. A projection of the
+  contacts needs a slice with KG-20 in view. Its page stays 19.
+- `list_items`. It is inventory, not sales (API-10c-a). Its page stays 19.
+- `list_locations`. It has no paging. It is the short list of the
+  warehouses.
+
+**The page sizes.** A page is Zoho's largest page, 200. `invoices.yml` names
+200, and no other file names a smaller one. The fence builds a large row of
+each list. The row has 8 custom fields, two addresses, notes and terms of
+500 characters, and a long text in each kept field. The fence holds two
+caps:
+
+- **The answer.** A large projected row is near 0.4 to 0.7 KiB, so 200 rows
+  are near 86 to 134 KiB. That is under a quarter of the 1 MiB answer cap.
+  A chat with no spill takes 64 KiB (§2.16), so a page of such large rows
+  needs the spill. A row of a usual org is near half that size.
+- **The raw page.** The raw cap is 4 MiB (`MAX_RAW_CAP`). A large row with
+  no lines is near 5 to 6 KiB, so 200 rows are near 1.2 MiB.
+
+The sales receipts are the one page below 200. Each receipt holds its
+`line_items`. A large receipt has 30 lines, and it is near 21 KiB raw. 200
+of them pass the raw cap. 145 are near 3 MiB, the largest page that keeps a
+quarter of the raw cap free. The size shape of each page bounds the digits,
+and the one builder refuses each value above the page.
+
+**The summaries.** A summary needs a money field that is still open. An
+age bucket needs a due date in the list row.
+
+- `list_credit_notes` adds `balance`, the credit that is not used yet. A
+  credit note has no due date, so it has no age buckets.
+- `list_retainer_invoices` adds `balance`, the part that is not paid yet.
+  The list row has no due date, so it has no age buckets.
+- `list_estimates` and `list_sales_orders` have no summary. An estimate or
+  an order is not money that a customer owes. The expiry date and the
+  shipment date are not due dates. The total gives the sum.
+- `list_sales_receipts` has no summary. A receipt is paid at the sale, so
+  it has no balance.
+- `list_customer_payments` has no summary. Its row has no currency field,
+  so a sum could add two currencies.
+
+**The totals.** The total gives one sum for each currency (§2.16). A list of
+two currencies has no one `total`, and `currencies` holds each sum.
+
+**The list keys, before the first live read.** A projection refuses an
+answer with no list under its key (`not_a_list`). Two keys need the first
+live read:
+
+- `credit-notes.yml` and Zoho's API page type `creditnotes` as one object.
+  The total and the projection both take a list. If the live answer is an
+  object, `list_credit_notes` refuses each read until the projection goes.
+- `customer-payments.yml` and Zoho's API page name the list
+  `customer_payments`. If the live answer uses another key, such as
+  `customerpayments`, `list_customer_payments` refuses each read until the
+  key changes.
 
 **The filters.** A list op takes the documented query keys that the chat
 needs, each with a closed shape. They are the status, the customer id,
 `search_text`, `sort_column`, the dates and the name and number keys. A date
 key also comes with its `_start`, `_end`, `_before` and `_after` variants
 where Zoho documents them. A name or number key also comes with its
-`_startswith` and `_contains` variants. `organization_id` stays a context key, and
-`build` refuses it as an argument.
+`_startswith` and `_contains` variants. `organization_id` stays a context
+key, and `build` refuses it as an argument.
 
 - **A name takes one word.** The closed grammar has no space and no dot, and
   `QUERY_PROBES` refuse both. So the chat sends one word of a company name
   to a `_contains` key. A name with a space, `&` or `'` cannot pass.
-- **No `filter_by` with a dot.** Each value such as `Status.Active` holds a
-  dot, so no op takes `filter_by`. The one exception is the period
-  `filter_by` of the sales receipts, such as `ThisMonth`, which has no dot.
+  On the invoices, the estimates, the credit notes and the recurring
+  invoices, `customer_name` has no `_contains` variant, because Zoho's
+  OpenAPI files name none.
+- **A `filter_by` with a dot is a choice.** `list_invoices` takes the
+  closed list of `filter_by` words of §2.16, such as `status_overdue`. The
+  builder puts in the value, such as `Status.OverDue`. No other op takes a
+  `filter_by` with a dot. The period `filter_by` of the sales receipts, such
+  as `ThisMonth`, has no dot, so it needs no choice.
 - **No email or phone filter.** An email holds `@` and a dot.
 
 **The debit notes.** Zoho keeps a customer debit note on the invoice paths
-(`customer-debit-notes.yml`). The list is `GET /invoices` with
-`filter_by=Type.DebitNote`, and the read of one is `GET /invoices/{id}`. A
-shape cannot pin `Type.DebitNote`, because the grammar has no dot. So no op
-lists the debit notes, and `get_invoice` reads one debit note by its id. The
-debit note list also has no currency field, so it could carry no total.
+(`customer-debit-notes.yml`). The list is `list_invoices` with the choice
+`filter_by=debit_notes`, which sends `Type.DebitNote`. The read of one is
+`get_invoice` by its id. The debit note row has no currency field, so its
+total and its summary put each row in the currency `unknown`.
 
 **No delivery challans.** `delivery-challans.yml` names the scope
 `ZohoBooks.deliverychallans.READ`. Zoho's OAuth page does not list it, and
 Zoho refuses a whole consent for one unknown scope. So this slice adds no
-delivery challan op, and the consent does not ask for the scope.
+delivery challan op, and the consent does not ask for the scope. Task 5392
+holds that decision.
+
+**The op search.** A find with no words lists each op of the template, so
+`MAX_FIND` in `routes/api_connections.py` is 60. That is above the op count
+of each template and above `MAX_ORG_OPS` (50). The vendor side (task 5391)
+adds near 14 ops to the 23.
 
 **The slices.**
 
 | Slice | What | State |
 |---|---|---|
-| API-10c-2 (task 5219) | The sales reads above, the filters and the totals | Built dark behind `API_CONNECTIONS_ORGS`. No op has had a live read |
+| API-10c-2 (task 5219) | The sales reads above, the filters, the totals, the projections, the pages, the two summaries and `MAX_FIND` | Built dark behind `API_CONNECTIONS_ORGS`. No op has had a live read |
 | Task 5391 | API-10c-3: the vendor side (expenses, recurring expenses, purchase orders, bills, recurring bills, vendor credits, vendor payments) | Not built |
 | Task 5392 | API-10c-4: the ledger and settings reads, and the decision on the delivery challan scope | Not built |
 
-A list of the debit notes, a `filter_by` with a dot and a name with a space
-each need a change of the closed grammar. No slice holds that change yet.
+A name with a space needs a change of the closed grammar. No slice holds
+that change yet. The choices of §2.16 give the debit note list and a
+`filter_by` with a dot.
 
 ### 2.11 The connect flow (API-2)
 
@@ -1847,8 +1919,9 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
    alternation, so no shape takes 1 to 200 and refuses 201. The shape
    `[1-9]{1}[0-9]{0,2}` bounds the digits, with no leading zero. The one
    builder refuses each value above 200 at each call, before any request
-   (`template._size_digits_held`). The contacts and the items keep 19 until
-   a slice gives them a projection.
+   (`template._size_digits_held`). The contacts and the items keep 19.
+   API-10c-2 gives each sales list a projection and a page (§2.10a). It
+   names why the contacts and the items keep each field.
 6. **The filters.** `list_invoices` takes `due_date_start`, `due_date_end`,
    `due_date_before` and `due_date_after` (Zoho's reference, `invoices.yml`).
    `status` already takes `overdue`, `unpaid` and the other status words.
@@ -2142,7 +2215,8 @@ The R8 files must show no skip.
 | API-8a S3b: `closed_list`, the member view and the chat list read the org rows only through the loader (§2.14) | `test_integration_access_rules.py`, `test_integration_access_r8.py` (R8), `test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py` (R8), `test_api_chat_tools.py` |
 | API-8a S4a: the draft route gives GET ops only, and only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap (§2.14, OT15, OT16, OT30 to OT46, OT52 to OT59) | `tests/unit/test_api_discovery_draft.py`, `tests/unit/test_api_discovery_r8.py`, `tests/unit/test_outbound_guard_cap.py` |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
-| API-10c-2: each sales op of Zoho Books has the path, the scope and the documented query keys of its OpenAPI row. Each money list op marks the list key, the amount and the currency of its row. A filter takes one word, and the total refuses two currencies (§2.10a) | `tests/unit/test_api_zoho_books_oas.py` (new), `tests/unit/fixtures/zoho_books_oas_sales.json` |
+| API-10c-2: each sales op of Zoho Books has the path, the scope and the documented query keys of its OpenAPI row. Each money list op marks the list key, the amount and the currency of its row. A filter takes one word, and the total gives one sum for each currency (§2.10a) | `tests/unit/test_api_zoho_books_oas.py` (new), `tests/unit/fixtures/zoho_books_oas_sales.json` |
+| API-10c-2: each list op of Zoho Books has a projection or a named reason. Each kept field is in the OAS row or named. A page of large rows fits the raw cap and a quarter of the answer cap. A find with no words lists each op. Each op maps to one of the 15 read scopes, and an org of the old consent needs no reconnect (§2.10a) | `tests/unit/test_api_zoho_books_projection.py` (new) |
 | API-10c-P: the projection fits 200 large rows in the cap and drops each key that it does not name. A get op keeps the full record. The walk adds `balance` by age bucket over 3 pages. It stops at its row, byte, time and budget bounds with `partial`. A row with no date or a bad date is in a visible bucket. The filter keys reach Zoho, and the builder refuses an unknown key or word. The page takes 200 and refuses 201. The file has one total line for each currency (§2.16) | `tests/unit/test_api_projection.py` (new), `test_api_call_limits.py` |
 | API-10c-P: only `crm_sources/salesforce/`, `connections/api_discovery.py` and `connections/api_egress.py` pass a cap to the guard | `tests/unit/test_outbound_guard_cap.py` |
 

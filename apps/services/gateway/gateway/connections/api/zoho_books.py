@@ -24,11 +24,16 @@ books connectors. This file only names what the mechanism carries.
   currency (API-10c-P). An op whose list answer has no currency field gets
   no total: the recurring invoices (no amount either) and the customer
   payments.
-* **The projection, the summary and the filters (API-10c-P, task 5396).**
+* **The projection and the summary (API-10c-P, task 5396).**
   ``list_invoices`` keeps the 13 fields of ``_INVOICE_FIELDS`` of each row,
   reads up to 200 rows a page, and has a summary walk of ``balance`` or
   ``total`` by customer, branch, location or salesperson, with age buckets
-  from ``due_date``. ``get_invoice`` keeps the full record.
+  from ``due_date``. API-10c-2 gives each sales list a projection too, and a
+  page of 200 (the sales receipts 145). The credit notes and the retainer
+  invoices have a summary of ``balance`` or ``total`` by customer, with no
+  age buckets, because their rows have no due date. Each get op keeps the
+  full record. ``list_contacts`` and ``list_items`` keep each field, and
+  ``tests/unit/test_api_zoho_books_projection.py`` names why.
 * **The filters.** A list op takes the query keys of its OpenAPI entry that
   the chat needs, each with a closed shape. The closed grammar has no dot
   and no space, and ``QUERY_PROBES`` refuse both. So a name or a number
@@ -140,10 +145,12 @@ _FILTER_BY: tuple[tuple[str, str], ...] = (
 #: takes 0 to 19 (the closed grammar has no number bound), and ``build``
 #: refuses ``0``.
 #: API-10c-P (owner task 5428) gives each page the largest page of the
-#: provider. The contacts and the items have no projection yet, and a page of
+#: provider. The contacts and the items have no projection, and a page of
 #: 200 contacts with many custom fields can pass the 1 MiB cap. So they keep
-#: 19 until the slice of task 5219 gives them a projection. The KG-20 graph
-#: read pages the contacts by this size.
+#: 19. API-10c-2 leaves both out on purpose: the KG-20 graph read takes the
+#: email, the website, the phones and ``gst_no`` of each contact as an
+#: object, and pages the contacts by this size. The items are inventory, not
+#: sales. ``test_api_zoho_books_projection.py`` names both with the reason.
 _CONTACTS_PAGE_SIZE = 19
 _CONTACTS_PER_PAGE = r"[1]{0,1}[0-9]{1}"
 
@@ -163,29 +170,76 @@ _ITEMS_PER_PAGE = _CONTACTS_PER_PAGE
 #: sends one word of it to a ``_contains`` key.
 _SEARCH_WORD = r"[A-Za-z0-9_\-]{2,64}"
 
-#: The page sizes of the sales lists (API-10c-2). Each comes from the size of
-#: one item of the example answer of the OpenAPI file, then room for custom
-#: fields and long names. The answer cap is 64 KiB, and a cut answer is
-#: refused, so the page must fit.
+#: The projections of the sales lists (API-10c-2 on the seam of API-10c-P).
+#: Each list op keeps the ids, the number, the customer, the dates, the
+#: status, the money fields, ``currency_code``, the branch or location and
+#: the salesperson of each row. Each row drops its addresses, custom fields,
+#: line items, notes, terms and tags. Each name is a field of the list row of
+#: the OpenAPI file, or a field that ``test_api_zoho_books_projection.py``
+#: names with its reason. A field that a row does not hold reads null. Each
+#: get op keeps the full record.
 #:
-#: * Estimates: 601 bytes. 49 of them are near 29 KiB.
-#: * Sales orders: 688 bytes, with ``custom_fields``. A filled custom field
-#:   is near 300 bytes (it comes twice, as for a contact, review of API-10a),
-#:   so the page is the contact page of 19 (review of API-10c-2).
-#: * Credit notes: 466 bytes. 49 are near 23 KiB.
-#: * Customer payments: 381 bytes. 49 are near 19 KiB.
-#: * Retainer invoices: 638 bytes. 49 are near 31 KiB.
-#: * Contact persons: 411 bytes. 49 are near 20 KiB.
-#: * Recurring invoices: 832 bytes, with two addresses and ``custom_fields``.
-#:   A page of 39 reached the cap when the item doubled, so the page is the
-#:   contact page of 19 (review of API-10c-2).
-#: * Sales receipts: each item holds its ``line_items``. The receipt with no
-#:   lines is near 656 bytes, and one line of the example is near 397 bytes
-#:   (a description, a tax and ``tags``). A receipt of 16 lines is near
-#:   7 KiB, so a page of 9 is near 63 KiB. A page of 19 broke the cap at 8
-#:   lines (review of API-10c-2), and the total always sends the full page.
-_RECEIPTS_PAGE_SIZE = 9
-_RECEIPTS_PER_PAGE = r"[0-9]{1}"
+#: **The page.** Each projected list reads Zoho's largest page, 200
+#: (invoices.yml names 200, and no other file names a smaller one), with one
+#: exception. ``test_api_zoho_books_projection.py`` builds a large row of each
+#: list: 8 custom fields, two addresses, notes and terms of 500 characters, and
+#: a long text in each kept field. It holds two caps:
+#:
+#: * The answer. A large projected row is near 0.4 to 0.7 KiB, so 200 rows
+#:   are near 86 to 134 KiB. That is under a quarter of the 1 MiB answer cap.
+#: * The raw page, before the projection. The raw cap is :data:`MAX_RAW_CAP`
+#:   (4 MiB). A large row with no lines is near 5 to 6 KiB, so 200 rows are
+#:   near 1.2 MiB.
+#:
+#: The exception is the sales receipts. Each one holds its ``line_items``. A
+#: large receipt has 30 lines of near 0.5 KiB each, so it is near 21 KiB raw.
+#: 200 of them pass the raw cap. 145 are near 3 MiB, the largest page that
+#: keeps a quarter of the raw cap free.
+_RECEIPTS_PAGE_SIZE = 145
+#:
+#: Zoho's list row names ``location_name``. An older org sends
+#: ``branch_name``, so each projection keeps both, as the invoices do.
+_ESTIMATE_FIELDS: tuple[str, ...] = (
+    "estimate_id", "estimate_number", "reference_number", "customer_id", "customer_name",
+    "date", "expiry_date", "accepted_date", "declined_date", "status", "total",
+    "currency_code", "branch_name", "location_name", "salesperson_name",
+)
+_SALES_ORDER_FIELDS: tuple[str, ...] = (
+    "salesorder_id", "salesorder_number", "reference_number", "customer_id", "customer_name",
+    "date", "shipment_date", "status", "sub_total", "total", "bcy_total", "currency_code",
+    "branch_name", "location_name", "salesperson_name",
+)
+_SALES_RECEIPT_FIELDS: tuple[str, ...] = (
+    "sales_receipt_id", "receipt_number", "customer_id", "customer_name", "date", "status",
+    "payment_mode", "sub_total", "tax_total", "total", "currency_code", "branch_name",
+    "location_name", "salesperson_name",
+)
+_RECURRING_INVOICE_FIELDS: tuple[str, ...] = (
+    "recurring_invoice_id", "recurrence_name", "customer_id", "customer_name", "status",
+    "start_date", "end_date", "last_sent_date", "next_invoice_date", "currency_code",
+    "branch_name", "location_name", "salesperson_name",
+)
+_CREDIT_NOTE_FIELDS: tuple[str, ...] = (
+    "creditnote_id", "creditnote_number", "reference_number", "customer_id", "customer_name",
+    "date", "status", "total", "balance", "currency_code", "branch_name", "location_name",
+    "salesperson_name",
+)
+_CUSTOMER_PAYMENT_FIELDS: tuple[str, ...] = (
+    "payment_id", "payment_number", "invoice_number", "customer_id", "customer_name", "date",
+    "payment_mode", "amount", "bcy_amount", "branch_name", "location_name",
+)
+_RETAINER_INVOICE_FIELDS: tuple[str, ...] = (
+    "retainerinvoice_id", "retainerinvoice_number", "reference_number", "customer_id",
+    "customer_name", "project_or_estimate_name", "date", "status", "total", "balance",
+    "currency_code", "last_payment_date", "branch_name", "location_name", "salesperson_name",
+)
+_CONTACT_PERSON_FIELDS: tuple[str, ...] = (
+    "contact_person_id", "first_name", "last_name", "email", "phone", "mobile",
+    "designation", "department", "is_primary_contact",
+)
+
+#: The top-level keys that each projected list keeps beside its rows.
+_KEEP = ("page_context",)
 
 
 def _word_keys(key: str, *variants: str) -> tuple[tuple[str, str], ...]:
@@ -355,6 +409,8 @@ ZOHO_BOOKS = Template(
                 ("per_page", _PER_PAGE),
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="contact_persons", fields=_CONTACT_PERSON_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
         ),
         # contact-persons.yml,
         # GET /contacts/{contact_id}/contactpersons/{contact_person_id}.
@@ -390,6 +446,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="estimates", field="total", currency="currency_code"),
+            projection=Projection(items="estimates", fields=_ESTIMATE_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
         ),
         # estimates.yml, GET /estimates/{estimate_id}.
         Operation(
@@ -412,7 +470,7 @@ ZOHO_BOOKS = Template(
             ),
             query=(
                 ("page", _PAGE),
-                ("per_page", _CONTACTS_PER_PAGE),
+                ("per_page", _PER_PAGE),
                 ("status", _WORD),
                 ("customer_id", _NUMBER_ID),
                 *_word_keys("customer_name", *_NAME_VARIANTS),
@@ -422,8 +480,10 @@ ZOHO_BOOKS = Template(
                 ("search_text", _SEARCH_WORD),
                 ("sort_column", _COLUMN),
             ),
-            paging=Paging(page_key="page", size_key="per_page", size=_CONTACTS_PAGE_SIZE),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="salesorders", field="total", currency="currency_code"),
+            projection=Projection(items="salesorders", fields=_SALES_ORDER_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
         ),
         # sales-order.yml, GET /salesorders/{salesorder_id}.
         Operation(
@@ -446,7 +506,7 @@ ZOHO_BOOKS = Template(
             ),
             query=(
                 ("page", _PAGE),
-                ("per_page", _RECEIPTS_PER_PAGE),
+                ("per_page", _PER_PAGE),
                 ("customer_id", _NUMBER_ID),
                 *_word_keys("receipt_number", *_NAME_VARIANTS),
                 *_date_keys("date", *_DATE_VARIANTS),
@@ -455,6 +515,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_RECEIPTS_PAGE_SIZE),
             total=Total(items="salesreceipts", field="total", currency="currency_code"),
+            projection=Projection(items="salesreceipts", fields=_SALES_RECEIPT_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
         ),
         # sales-receipt.yml, GET /salesreceipts/{sales_receipt_id}.
         Operation(
@@ -478,7 +540,7 @@ ZOHO_BOOKS = Template(
             ),
             query=(
                 ("page", _PAGE),
-                ("per_page", _CONTACTS_PER_PAGE),
+                ("per_page", _PER_PAGE),
                 ("status", _WORD),
                 ("customer_id", _NUMBER_ID),
                 ("recurrence_name", _SEARCH_WORD),
@@ -488,7 +550,9 @@ ZOHO_BOOKS = Template(
                 ("search_text", _SEARCH_WORD),
                 ("sort_column", _COLUMN),
             ),
-            paging=Paging(page_key="page", size_key="per_page", size=_CONTACTS_PAGE_SIZE),
+            paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="recurring_invoices", fields=_RECURRING_INVOICE_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
         ),
         # recurring-invoices.yml, GET /recurringinvoices/{recurring_invoice_id}.
         Operation(
@@ -499,9 +563,12 @@ ZOHO_BOOKS = Template(
             title="Read one recurring invoice profile, with its lines and its schedule.",
             path_shapes=(("recurring_invoice_id", _NUMBER_ID),),
         ),
-        # credit-notes.yml, GET /creditnotes. The file types ``creditnotes`` as
-        # one object. The total takes a list only, so it refuses each other
-        # answer with ``not_a_list`` and adds nothing.
+        # credit-notes.yml, GET /creditnotes. The file and Zoho's API page type
+        # ``creditnotes`` as one object. The total and the projection take a
+        # list only, so each refuses an object with ``not_a_list``. The first
+        # live read checks it (§2.10a). The summary adds ``balance``, the
+        # credit that is not used yet. A credit note has no due date, so it
+        # has no age buckets.
         Operation(
             name="list_credit_notes",
             method="GET",
@@ -509,7 +576,8 @@ ZOHO_BOOKS = Template(
             cls="A",
             title=(
                 "List the credit notes. Filter by status, customer_id, one word of the customer"
-                " name or the credit note number, the date, or search_text."
+                " name or the credit note number, the date, or search_text. For unused credit by"
+                " customer, ask a summary of balance."
             ),
             query=(
                 ("page", _PAGE),
@@ -524,6 +592,16 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="creditnotes", field="total", currency="currency_code"),
+            projection=Projection(items="creditnotes", fields=_CREDIT_NOTE_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            summary=Summary(
+                fields=("balance", "total"),
+                by=(
+                    GroupBy(word="customer", key="customer_id", label="customer_name"),
+                    GroupBy(word="location", key="location_name", label="location_name"),
+                ),
+                currency="currency_code",
+            ),
         ),
         # credit-notes.yml, GET /creditnotes/{creditnote_id}.
         Operation(
@@ -535,7 +613,10 @@ ZOHO_BOOKS = Template(
             path_shapes=(("creditnote_id", _NUMBER_ID),),
         ),
         # customer-payments.yml, GET /customerpayments. Its list item has
-        # ``amount`` but no currency field, so it has no total.
+        # ``amount`` but no currency field, so it has no total and no summary.
+        # The file and Zoho's API page name the list ``customer_payments``. A
+        # projection refuses an answer with another list key, and the first
+        # live read checks it (§2.10a).
         Operation(
             name="list_customer_payments",
             method="GET",
@@ -555,6 +636,8 @@ ZOHO_BOOKS = Template(
                 ("sort_column", _COLUMN),
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
+            projection=Projection(items="customer_payments", fields=_CUSTOMER_PAYMENT_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
         ),
         # customer-payments.yml, GET /customerpayments/{payment_id}.
         Operation(
@@ -566,13 +649,18 @@ ZOHO_BOOKS = Template(
             path_shapes=(("payment_id", _NUMBER_ID),),
         ),
         # retainer-invoices.yml, GET /retainerinvoices. The scope is the
-        # invoices scope. Each of its filter_by values holds a dot.
+        # invoices scope. Each of its filter_by values holds a dot. The
+        # summary adds ``balance``, the part not paid yet. The list row has no
+        # due date, so it has no age buckets.
         Operation(
             name="list_retainer_invoices",
             method="GET",
             path="/books/v3/retainerinvoices",
             cls="A",
-            title="List the retainer invoices (advance payments), one page at a time, sorted by sort_column.",
+            title=(
+                "List the retainer invoices (advance payments), one page at a time, sorted by"
+                " sort_column. For unpaid retainers by customer, ask a summary of balance."
+            ),
             query=(
                 ("page", _PAGE),
                 ("per_page", _PER_PAGE),
@@ -581,6 +669,13 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="retainerinvoices", field="total", currency="currency_code"),
+            projection=Projection(items="retainerinvoices", fields=_RETAINER_INVOICE_FIELDS,
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+            summary=Summary(
+                fields=("balance", "total"),
+                by=(GroupBy(word="customer", key="customer_id", label="customer_name"),),
+                currency="currency_code",
+            ),
         ),
         # retainer-invoices.yml, GET /retainerinvoices/{retainerinvoice_id}.
         Operation(
