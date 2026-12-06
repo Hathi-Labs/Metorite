@@ -17,7 +17,9 @@ module keeps no second copy of the checks.
 **The callers.** No caller exists in SEM-12. SEM-13 (the profiler) and
 SEM-16 (an admin's edit) call :func:`save_draft`. SEM-16 calls
 :func:`accept_part` and :func:`approve`, behind ``integrations:manage``.
-SEM-14b and SEM-15 call :func:`read_approved`. Only the profiler calls
+SEM-14b and SEM-15 call :func:`read_approved`. SEM-20c adds
+:func:`read_approved_all`, the approved rows of all connections of the bound
+org in one ``SELECT``, with no caller yet. ONT-1d is its first caller. Only the profiler calls
 :func:`read_shape` (SEM-13e-1, §10.10) and :func:`read_model_row`
 (SEM-13e-2), so no read of a draft reaches the chat (D-SEM-11). Fence:
 ``test_semantic_shape_only.py``.
@@ -45,7 +47,7 @@ trips, and a failure of the second step undoes the first.
 **The flag.** ``CONNECTION_MODEL_ORGS``, default empty. With the org off,
 each write refuses with ``off``, and :func:`read_approved`,
 :func:`read_shape` and :func:`read_model_row` return None with no table
-SQL.
+SQL. :func:`read_approved_all` returns an empty list with no table SQL.
 """
 
 from __future__ import annotations
@@ -82,6 +84,7 @@ __all__ = [
     "connection_model_allowed",
     "made_by",
     "read_approved",
+    "read_approved_all",
     "read_model_row",
     "read_shape",
     "save_draft",
@@ -166,6 +169,17 @@ _READ_SQL = (
     f"untrusted_origin FROM {TABLE} "
     f"WHERE organization_id = {_BOUND_ORG} AND connection_id = CAST(:cid AS uuid) "
     f"AND state = '{STATE_APPROVED}'"
+)
+
+#: SEM-20c (§10.13.6): the approved row of each connection of the bound org,
+#: in one statement. FORCE RLS and the org filter both keep it to the bound
+#: org. The partial unique index gives at most one approved row for each
+#: connection.
+_ALL_SQL = (
+    "SELECT connection_id::text AS connection_id, version, body, shape_hash, made_by, "
+    f"approved_role, approved_at, untrusted_origin FROM {TABLE} "
+    f"WHERE organization_id = {_BOUND_ORG} AND state = '{STATE_APPROVED}' "
+    "ORDER BY connection_id"
 )
 
 #: SEM-13e-1: the highest version of one hash, in any state. No body.
@@ -440,6 +454,26 @@ async def read_approved(db: Any, connection_id: Any) -> ApprovedModel | None:
         shape_hash=str(row.shape_hash), made_by=str(row.made_by),
         approved_role=str(row.approved_role), approved_at=row.approved_at,
         untrusted_origin=bool(row.untrusted_origin))
+
+
+async def read_approved_all(db: Any) -> list[ApprovedModel]:
+    """The approved version of the model of each connection of the bound
+    org, in one ``SELECT``, sorted by the connection id (SEM-20c, §10.13.6).
+
+    *db* is a session of ``tenant_session(org)``, so FORCE RLS and the org
+    filter give the rows of the bound org only. It takes no org argument.
+    It never returns a draft or an archived row (D-SEM-11). With the org off
+    the list, or no bound tenant, it reads nothing and returns an empty
+    list."""
+    org = (await db.execute(text(_BOUND_SQL))).scalar()
+    if not connection_model_allowed(org):
+        return []
+    rows = (await db.execute(text(_ALL_SQL))).all()
+    return [ApprovedModel(
+        connection_id=str(row.connection_id), version=int(row.version), body=dict(row.body),
+        shape_hash=str(row.shape_hash), made_by=str(row.made_by),
+        approved_role=str(row.approved_role), approved_at=row.approved_at,
+        untrusted_origin=bool(row.untrusted_origin)) for row in rows]
 
 
 async def read_shape(db: Any, connection_id: Any, shape_hash: Any) -> ShapeRow | None:
