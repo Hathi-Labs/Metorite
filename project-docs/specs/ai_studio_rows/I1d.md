@@ -56,7 +56,7 @@ D11. **Non-goals:** a refresh failure that keeps the row `connected`, and a blob
 **The choices of the build (2026-12-06).** The code made these choices.
 
 1. `_MCP_PROVEN_SQL` is the positive form: `NOT (...)` of the four terms, so the two reads append `AND {_MCP_PROVEN_SQL}`. That is the same SQL as `AND NOT (...)`, and the constant name says what it keeps.
-2. Each term of the predicate is NOT NULL. `keyless` uses `IS NOT DISTINCT FROM` and `last_test.ok` uses `IS DISTINCT FROM`. So a row with no `provider_meta` key, or a NULL `provider_meta`, keeps today's rule and never drops out by a NULL.
+2. Each term of the predicate is NOT NULL. `keyless` uses `IS NOT DISTINCT FROM` and `last_test.ok` uses `IS DISTINCT FROM`. So a row with no such key keeps today's rule. A NULL `provider_meta` keeps it too.
 3. The SQL uses `CAST('true' AS jsonb)` in place of `'true'::jsonb`, as the other SQL of store.py does.
 4. Neither read has a column alias, so the predicate names the columns bare.
 5. Case (i) runs in the approval world of `test_studio_connections_whose_r8.py`, because `approve_account` needs a real version in review. The row comes from the real `mcp.save`.
