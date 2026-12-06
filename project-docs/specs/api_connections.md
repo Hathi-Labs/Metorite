@@ -74,9 +74,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   re-approval rule of D-API-10 (§2.2) and the missing-scope rule. The new
   Books read ops are not built in this slice. **No op has had a live read.**
 
-- **The connection lifecycle is specified and not built** (FLOW-0, task 5239,
+- **The connection lifecycle is specified** (FLOW-0, task 5239,
   epic 5236, D256). §2.2 and §2.11 name the target changes, and
   `integrations_console.md` §3.11 owns the states.
+- **FLOW-1 is built (task 5240, 2026-12-05).** §2.2a holds the rules of the
+  granted scopes. The status responses and the connection list carry the
+  three keys of `integrations_console.md` §3.11.3.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -267,20 +270,22 @@ call.
   `needs_reconnect` and no request (`api_egress.ready`). The other operations
   keep working.
 
-#### 2.2a Target: the granted scopes (FLOW-1, task 5240, not built)
+#### 2.2a The granted scopes (FLOW-1, task 5240, built 2026-12-05)
 
-**Today the row holds the ASKED scopes, not the granted ones.**
-`exchange_code` takes `scopes` as an argument and writes it to the credential
-(`crm_sources/zoho/auth.py` lines 235 to 275). It reads no `scope` key of the
-token answer. The callback passes `connect.ZOHO_BOOKS_SCOPES`
-(`routes/integrations_api_connect.py` line 607), and `_finish` saves
-`credential.scopes` (line 524). So each existing row holds the asked list.
+**Before FLOW-1, the row held the ASKED scopes, not the granted ones.**
+`exchange_code` wrote its `scopes` argument to the credential and read no
+`scope` key of the token answer. So each row of before FLOW-1 holds the asked
+list.
 
-⚠️ **Unverified: whether the Zoho token answer carries `scope`.** No fixture
-for Zoho in `tests/` holds one (`test_crm_sources_zoho.py` `token_body`, line
-605), and `docs/ZOHO_OAUTH_SETUP.md` does not say. Task 5240 states it as a
-claim. FLOW-1 checks Zoho's own documentation or one real consent first, and
-records the result here.
+**Built.** `auth.granted_scopes` holds the rule below. The Books callback
+passes `read_granted_scopes=True` through `ZohoSource.finish_consent`. The
+callback logs `api.connect_scopes` with two counts only. Fence:
+`tests/unit/test_api_ops_approval.py`.
+
+⚠️ **Still unverified: whether the Zoho token answer carries `scope`.** FLOW-1
+had no real consent and no page of Zoho that says so (2026-12-05). The code
+takes both answers. Until one real consent shows a `scope`, expect each new
+row to carry the mark `scopes_unconfirmed`.
 
 **The rules of FLOW-1.**
 
@@ -1657,6 +1662,32 @@ chat reads from it.
 
 S3a comes first, then S3b. S4a needs S3b. S4b needs S4a. S5 needs S4a. S6 needs S3b and S5. The flip of
 `API_DISCOVERY_ORGS` waits for the owner's preview of S6 (D218).
+
+### 2.15 The fetch into a dataset (DATA-2b, task 5398)
+
+**Status: PROPOSED, not built.** `datasets.md` owns the dataset, its handle,
+its query and the ladder. This section owns the API side of the fetch.
+
+- **One walk.** The walk of task 5396 (API-10c-P) writes its projected rows to
+  a dataset (`datasets.md` §5). It is not a second walk. The gateway total of
+  §2.3a stays for a small list.
+- **The chat tool.** `data_fetch(connection, op, args)` takes a class A list
+  op with paging. The grant, the 404 and the approved ops are those of
+  `_resolve`. The org and the member come from the run binding.
+- **The egress.** Each page goes through `api_egress.fetch`, the one seam. The
+  projection of 5396 and the secret fields go before a row is written.
+- **The wire cap.** The fetch asks the guard for its own wire cap a page,
+  through the `max_bytes` argument (`outbound_guard.py`). The answer cap of 64
+  KiB stays for `api_read`, because the model reads that answer.
+- **The limits.** The walk spends its own namespace, `data_fetch`, at the
+  template's own rate, and a share of the daily budget of the connection. A
+  refusal of a limit stops the walk, and the dataset says `partial` with the
+  reason.
+- **The numbers.** The wire cap, the share of the budget and the bounds of
+  rows, bytes and time have one home: the bounds table of `datasets.md` §11.2.
+- **The log line.** One `api.call` line for each page, as the route writes.
+- **Fence.** `tests/unit/test_data_fetch.py` (new, DATA-2b), with
+  `test_api_call_egress.py` and `test_api_call_limits.py`.
 
 ## 3. Options not taken
 

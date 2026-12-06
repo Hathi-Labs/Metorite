@@ -1546,6 +1546,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I1a** | 🔨 BUILT, dark (2026-11-14), task 1197 | STD | AGENT-SAFE | [row](ai_studio_rows/I1a.md) |
 | **I1b** | 🔨 BUILT, dark (2026-12-02), task 3204 | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
 | **I1c** | 🔨 BUILT, dark (2026-12-04), task 3205. Known limit: `/studio/skills/match` can match a gated skill | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
+| **I1d** | 🔨 BUILT, dark (2026-12-06), task 5386 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I1d.md) |
 | **I2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I2.md) |
 | **I3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I3.md) |
 | **I4** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/I4.md) |

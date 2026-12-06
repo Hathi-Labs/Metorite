@@ -841,6 +841,16 @@ one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
 `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
 AGENT-SAFE under the `enforcement-flip` grant.
 
+`GRAPH_NAME_MATCH_ORGS` turns on the name scorer of KG-22a in the graph sweep
+(`knowledge_graph.md` §8). For each listed org, the sweep scores each
+AMBIGUOUS set of an email by name, domain and company, with fixed weights.
+The pick row stays AMBIGUOUS, and only its confidence takes the score, so
+search shows no pick. `*` lists every org, and the default is empty.
+
+Its one reader is `gateway.kb_entities.graph.name_match_allowed`. The sweep
+also needs `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep.
+The owner approves the flip (D218.5).
+
 `GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
 (`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`
 reads the candidate sets of the AMBIGUOUS links, confirms one candidate, and

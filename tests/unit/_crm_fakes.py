@@ -271,6 +271,26 @@ _JSONB_ANY_LOWER = re.compile(
     r"\s*=\s*:(\w+)\s*\)",
     re.I,
 )
+#: ``NOT EXISTS (SELECT 1 FROM email_accounts hist_ea WHERE hist_ea.id =
+#: <alias>.account_id AND hist_ea.history_before IS NOT NULL AND
+#: <alias>.received_at < hist_ea.history_before AND <alias>.created_at >=
+#: hist_ea.history_set_at)`` — ``AND NOT`` the one history predicate,
+#: ``import_window.history_sql`` (WS-17 HIST-2b). The auto-lead candidates
+#: carry it.
+#:
+#: ⚠️ Read it and STRIP it first. Its inner ``history_before IS NOT NULL`` is
+#: what `_IS_NULL` matches, and that reader would then drop each OUTER row,
+#: because an ``email_messages`` row has no ``history_before``. The rule is
+#: written out here and not imported, so the fake does not agree with a bug
+#: in the helper.
+_NOT_HISTORY = re.compile(
+    r"NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+email_accounts\s+hist_ea\s+"
+    r"WHERE\s+hist_ea\.id\s*=\s*(\w+)\.account_id\s+"
+    r"AND\s+hist_ea\.history_before\s+IS\s+NOT\s+NULL\s+"
+    r"AND\s+\1\.received_at\s*<\s*hist_ea\.history_before\s+"
+    r"AND\s+\1\.created_at\s*>=\s*hist_ea\.history_set_at\s*\)",
+    re.I,
+)
 #: ``LEFT JOIN email_thread_status ts ON ts.account_id = em.account_id AND
 #: ts.thread_id = em.thread_id`` — a COMPOSITE key. `_LEFT_JOIN` above demands
 #: literally ``ON <alias>.id = base.<fk>`` and matches nothing here.
@@ -1020,6 +1040,19 @@ class FakeCrmDB:
         return None
 
     # predicate ----------------------------------------------------------
+    def _is_history(self, message: dict[str, Any]) -> bool:
+        """The rule of ``import_window.history_sql``, written out: the
+        mailbox has a ``history_before``, the mail arrived before it, and the
+        row landed at or after ``history_set_at``."""
+        account = self._by_id("email_accounts", message.get("account_id"))
+        if account is None or account.get("history_before") is None:
+            return False
+        received, created = message.get("received_at"), message.get("created_at")
+        set_at = account.get("history_set_at")
+        if received is None or created is None or set_at is None:
+            return False
+        return received < account["history_before"] and created >= set_at
+
     def _email_predicates(
         self, where: str, rows: list[dict], args: dict,
     ) -> tuple[str, list[dict], bool]:
@@ -1032,6 +1065,10 @@ class FakeCrmDB:
         the refuse-to-match-everything guard below never fires.
         """
         seen = False
+        if _NOT_HISTORY.search(where):
+            seen = True
+            rows = [row for row in rows if not self._is_history(row)]
+            where = _NOT_HISTORY.sub("", where)
         scope = _ACCOUNT_SCOPE.search(where)
         if scope:
             seen = True

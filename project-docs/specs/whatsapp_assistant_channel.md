@@ -2453,6 +2453,7 @@ A participant maps to a member through the link table (a phone or a `from_user_i
   - The cap is 500 messages or 7 days, and the first limit that the run reaches stops it. An admin can change the cap, but never past the retention period (D241.11).
   - `tier-stt` turns each voice note in the window into text once, and the event keeps the text.
   - W-CHT-2 stays unchanged. All group text stays untrusted data.
+  - **Built dark (FO-74, task 5107, branch `fo-74`).** `routes/whatsapp_channel/readback.py` holds the window, the tool and the limits, behind `WHATSAPP_GROUP_READBACK_ORGS`. `CHANNEL_RUN_TOOLS` does not exist yet. CH-TEAM-1 adds the tool to it. Fences: `test_team_channel_readback.py` and `test_team_channel_readback_r8.py`.
 - **Item 5 and done-when 7 (D251, the summary, FO-75).** A member can ask "What happened on WhatsApp today?" in the member's own run. That run is web chat, the member's 1:1 chat with the bot, or My Day.
   - A read tool reads the events of each group whose bound `group:<slug>` the asker can read (D12). The answer gives one summary for each group, with a link to the messages behind each line.
   - The summary does not hold, and does not name, a group that the asker cannot read.

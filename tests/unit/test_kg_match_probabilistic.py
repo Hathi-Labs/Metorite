@@ -1,0 +1,310 @@
+"""KG-22a (task 4177): the name scorer of the graph, with no database.
+
+Spec: ``project-docs/specs/knowledge_graph.md`` §9 (the KG-22a row) and
+``project-docs/specs/semantic_model.md`` §15.6 to §15.8 (KG-V1). Code:
+``gateway/kb_entities/probable.py`` and the name match half of
+``gateway/kb_entities/graph.py``. The real database cases are in
+``test_kg_match_probabilistic_r8.py``.
+
+1. On the gold set of SEM-VM, the scorer passes the gate of §15.7, and each
+   category with no right pick gives no pick.
+2. Two runs, and each order of the candidates, give the same answer.
+3. The constants are pinned, and ``PICK_THRESHOLD`` stays over 0.5.
+4. ``probable.py`` imports the standard library and the one name matcher
+   only: no network, no model, no database.
+5. The read and the write name the org, the write touches a live AMBIGUOUS
+   row of the resolver only, and the job runs the scorer only behind the flag.
+"""
+
+from __future__ import annotations
+
+import ast
+import math
+from pathlib import Path
+from typing import Any
+
+import pytest
+from acb_common import get_settings
+from gateway.kb_entities import graph, probable
+
+from evals.kg_name_match import score as gold
+
+ROOT = Path(__file__).resolve().parents[2]
+PROBABLE = ROOT / "apps/services/gateway/gateway/kb_entities/probable.py"
+#: The gold set by path, so a change of the data picks this suite.
+GOLD = ROOT / "evals/kg_name_match/gold.json"
+
+
+def _candidates(s: dict[str, Any]) -> list[probable.Candidate]:
+    return [probable.Candidate(c["id"], c["kind"], c["name"], c["company"], c["company_domain"])
+            for c in s["candidates"]]
+
+
+def _domain(s: dict[str, Any]) -> str:
+    return s["identifier"].rsplit("@", 1)[1] if s["kind"] == "address" else ""
+
+
+def _picks(sets: list[dict[str, Any]]) -> dict[str, str | None]:
+    return {s["id"]: probable.score_set(s["display_name"], _domain(s), _candidates(s))[0]
+            for s in sets}
+
+
+# ── 1. The gold set ─────────────────────────────────────────────────────────
+
+def test_the_scorer_passes_the_gate_on_the_gold_set() -> None:
+    assert gold.GOLD == GOLD
+    sets = gold.load()
+    got = gold.score(sets, _picks(sets))
+    assert got.passes, got
+    assert got.precision is not None and got.precision >= gold.MIN_PRECISION
+    assert got.coverage >= gold.MIN_COVERAGE
+    # The run of the spec audit (2026-12-05): 31 picks, 31 right.
+    assert (got.picks, got.right, got.wrong) == (31, 31, ())
+
+
+def test_each_category_with_no_right_pick_gives_no_pick() -> None:
+    sets = gold.load()
+    picks = _picks(sets)
+    held = [s["id"] for s in sets if s["category"] in gold.NO_PICK and picks[s["id"]]]
+    assert held == []
+    # Non-vacuity: each category of NO_PICK has sets.
+    assert {s["category"] for s in sets if s["category"] in gold.NO_PICK} == set(gold.NO_PICK)
+
+
+def test_a_name_that_fits_one_candidate_gives_one_pick_and_two_give_none() -> None:
+    one = [probable.Candidate("p", "person", "Asha Menon"),
+           probable.Candidate("c", "contact", "Rahul Iyer")]
+    pick, scores = probable.score_set("Asha Menon", "", one)
+    assert pick == "p" and scores == {"c": 0.0001, "p": 0.9974}
+    two = [probable.Candidate("p", "person", "Asha Menon"),
+           probable.Candidate("c", "contact", "Asha Menon")]
+    assert probable.score_set("Asha Menon", "", two)[0] is None
+    # An empty name, an address and a role name give no pick.
+    for shown in ("", "  ", "asha@x.example.com", "Sales Team", "+999000000001"):
+        assert probable.score_set(shown, "", one)[0] is None, shown
+    # One candidate, or five, is no set.
+    assert probable.score_set("Asha Menon", "", one[:1]) == (None, {})
+    five = [probable.Candidate(str(i), "contact", f"N{i} X") for i in range(5)]
+    assert probable.score_set("N1 X", "", five) == (None, {})
+
+
+def test_one_word_on_either_side_is_first_at_most_and_never_picks() -> None:
+    """A one-word name never tells two people apart (verifier round of
+    2026-12-05): "Asha" against the record "Asha" gave 0.9505 at ``near``."""
+    assert probable.name_level(("asha",), ("asha",)) is probable.NAME_FIRST
+    assert probable.name_level(("asha",), ("asha", "menon")) is probable.NAME_FIRST
+    assert probable.name_level(("asha", "menon"), ("asha",)) is probable.NAME_FIRST
+    assert probable.name_level(("asha",), ("rahul",)) is probable.NAME_NONE
+    assert probable.name_level(("asha", "menon"), ("asha", "menon")) is probable.NAME_FULL
+    for shown, names in (("Asha", ["Asha", "Rahul Iyer"]), ("Asha Menon", ["Asha", "Rahul Iyer"]),
+                         ("Asha", ["Asha Menon", "Rahul Iyer"])):
+        cands = [probable.Candidate(str(i), "contact", n) for i, n in enumerate(names)]
+        assert probable.score_set(shown, "", cands)[0] is None, (shown, names)
+
+
+def test_a_company_or_a_domain_breaks_a_tie_of_names() -> None:
+    twins = [probable.Candidate("a", "contact", "Amit Kumar", "Lumen", "lumen.example.com"),
+             probable.Candidate("b", "contact", "Amit Kumar", "Orbit", "orbit.example.com")]
+    assert probable.score_set("Amit Kumar", "", twins)[0] is None
+    assert probable.score_set("Amit Kumar - Lumen", "", twins)[0] == "a"
+    assert probable.score_set("Amit Kumar", "orbit.example.com", twins)[0] == "b"
+    # A company alone, with no person name, picks nothing.
+    assert probable.score_set("Sales - Lumen", "", twins)[0] is None
+    assert probable.score_set("Lumen", "", twins)[0] is None
+    # A role record is never the pick, whatever its company.
+    role = [probable.Candidate("r", "contact", "Sales Team", "Lumen", "lumen.example.com"),
+            probable.Candidate("m", "contact", "Mei Tanaka", "Orbit", "orbit.example.com")]
+    assert probable.score_set("Asha - Lumen", "lumen.example.com", role)[0] is None
+
+
+def test_two_candidates_with_one_id_raise() -> None:
+    with pytest.raises(ValueError):
+        probable.score_set("A B", "", [probable.Candidate("x", "person", "A B"),
+                                       probable.Candidate("x", "contact", "A B")])
+
+
+# ── 2. The same answer each run and in each order ───────────────────────────
+
+def test_two_runs_and_each_order_give_the_same_answer() -> None:
+    for s in gold.load():
+        cands = _candidates(s)
+        first = probable.score_set(s["display_name"], _domain(s), cands)
+        assert probable.score_set(s["display_name"], _domain(s), cands) == first
+        for k in range(1, len(cands)):
+            turned = cands[k:] + cands[:k]
+            assert probable.score_set(s["display_name"], _domain(s), turned) == first, s["id"]
+        assert probable.score_set(s["display_name"], _domain(s), cands[::-1]) == first
+
+
+# ── 3. The constants ────────────────────────────────────────────────────────
+
+def test_the_constants_are_pinned() -> None:
+    weights = {
+        "full": probable.NAME_FULL, "near": probable.NAME_NEAR, "first": probable.NAME_FIRST,
+        "none": probable.NAME_NONE, "domain_agree": probable.DOMAIN_AGREE,
+        "domain_disagree": probable.DOMAIN_DISAGREE, "company": probable.COMPANY_AGREE,
+    }
+    assert {k: (v.m, v.u) for k, v in weights.items()} == {
+        "full": (0.80, 0.002), "near": (0.10, 0.005), "first": (0.06, 0.03),
+        "none": (0.04, 0.963), "domain_agree": (0.70, 0.10),
+        "domain_disagree": (0.10, 0.60), "company": (0.20, 0.001)}
+    assert {k: round(v.weight, 2) for k, v in weights.items()} == {
+        "full": 8.64, "near": 4.32, "first": 1.0, "none": -4.59, "domain_agree": 2.81,
+        "domain_disagree": -2.58, "company": 7.64}
+    assert probable.NONE_WEIGHT == 0.0 and probable.SCORE_PLACES == 4
+    assert probable.PICK_THRESHOLD == 0.95 and probable.PICK_THRESHOLD > 0.5
+    assert (probable.MIN_CANDIDATES, probable.MAX_CANDIDATES) == (2, 4)
+    assert probable.MAX_CANDIDATES == gold.MAX_CANDIDATES == graph.SHARED_KEY_MIN - 1
+    assert {"dr", "mr", "mrs", "ms", "miss", "prof", "sir", "shri", "smt"} == probable.TITLES
+    assert {
+        "sales", "team", "support", "info", "admin", "accounts", "account", "billing",
+        "office", "hr", "careers", "contact", "enquiry", "enquiries", "help", "noreply",
+        "reply", "service", "services", "marketing", "finance", "operations", "desk",
+        "hello", "mail", "care", "customer", "purchase", "purchasing", "procurement",
+        "department", "dept"} == probable.ROLE_WORDS
+    assert graph.NAME_MATCH_MAX_ROWS == 100_000
+
+
+def test_a_tie_has_no_pick_at_any_score() -> None:
+    """Two equal candidates share the mass, so each stays under 0.5."""
+    for w in (0.0, 8.64, 19.09):
+        p = 2.0 ** w / (2 * 2.0 ** w + 2.0 ** probable.NONE_WEIGHT)
+        assert p < 0.5 < probable.PICK_THRESHOLD
+    assert math.isclose(probable.NAME_FULL.weight, math.log2(400))
+
+
+# ── 4. No network, no model, no database ────────────────────────────────────
+
+def test_probable_imports_the_standard_library_and_the_name_matcher_only() -> None:
+    tree = ast.parse(PROBABLE.read_text(encoding="utf-8"))
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            found |= {f"{node.module}.{a.name}" if node.module == "acb_common" else
+                      str(node.module) for a in node.names}
+    assert found == {"__future__", "math", "collections.abc", "dataclasses",
+                     "acb_common.name_match"}, found
+    source = PROBABLE.read_text(encoding="utf-8")
+    assert "name_match.word_score" in source and "name_match.NEAR_SCORE" in source
+    assert "similarity(" not in source
+
+
+# ── 5. The read, the write, the derived pick and the switch ─────────────────
+
+def test_the_read_and_the_write_name_the_org_and_touch_own_rows_only() -> None:
+    read = graph._NAME_SETS_SQL
+    # amb, the two halves of shown, the two halves of cand, and the row join.
+    assert read.count("organization_id = CAST(:org AS uuid)") >= 7
+    assert "co.organization_id = CAST(:org AS uuid)" in read
+    assert "l.created_by = :resolver" in read and "LIMIT :cap" in read
+    for private in ("p.phone", "p.personal_email", "p.birthday", "p.emergency_contact"):
+        assert private not in read
+    write = graph._NAME_PICKS_SQL
+    for part in ("l.organization_id = CAST(:org AS uuid)", "l.page_id IS NULL",
+                 "l.removed_at IS NULL", "l.created_by = :resolver",
+                 "l.provenance = 'AMBIGUOUS'"):
+        assert part in write, part
+    assert "SET confidence = u.score " in write and "provenance =" not in write.split("WHERE")[0]
+
+
+def _edge(i: str, conf: float, prov: str = "AMBIGUOUS", kept: bool = False) -> graph.Edge:
+    return graph.Edge(id=i, source_kind="email", source_id="m1", relation="participant",
+                      target_kind="person", target_id=f"t{i}", provenance=prov,
+                      confidence=conf, removed=False, kept=kept)
+
+
+def test_a_pick_is_derived_and_the_suggestion_is_the_one_pick() -> None:
+    import struct
+
+    stored = struct.unpack("f", struct.pack("f", 0.95))[0]  # a `real` reads 0.949999988
+    assert stored < 0.95 and graph.is_probable(_edge("a", stored))
+    assert graph.is_probable(_edge("a", 0.9974))
+    assert not graph.is_probable(_edge("a", 0.5))
+    assert not graph.is_probable(_edge("a", 0.9974, "INFERRED"))
+    assert not graph.is_probable(_edge("a", 1.0, "EXTRACTED", kept=True))
+
+    def one(*edges: graph.Edge) -> graph.ReviewSet:
+        return graph.ReviewSet("email", "m1", "participant", 0.5, tuple(edges))
+
+    assert graph.suggestion_of(one(_edge("a", 0.9974), _edge("b", 0.5))) == "a"
+    assert graph.suggestion_of(one(_edge("a", 0.5), _edge("b", 0.5))) is None
+    assert graph.suggestion_of(one(_edge("a", 0.97), _edge("b", 0.97))) is None
+    kept = _edge("k", 1.0, "EXTRACTED", kept=True)
+    assert graph.suggestion_of(one(_edge("a", 0.9974), kept)) is None
+
+
+def test_the_review_answer_holds_the_suggestion_and_each_score() -> None:
+    from gateway.routes.knowledge import graph_review
+
+    got = graph_review.set_dict(graph.ReviewSet(
+        "email", "m1", "participant", 0.5, (_edge("a", 0.9974), _edge("b", 0.5))))
+    assert got["suggestion"] == "a"
+    assert [(c["edge_id"], c["score"]) for c in got["candidates"]] == [("a", 0.9974), ("b", 0.5)]
+
+
+def test_the_switch_is_off_by_default_and_reads_a_list(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "", raising=False)
+    assert not graph.name_match_allowed("acme")
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", " Acme , beta", raising=False)
+    assert graph.name_match_allowed("acme") and graph.name_match_allowed("BETA")
+    assert not graph.name_match_allowed("gamma") and not graph.name_match_allowed(None)
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "*", raising=False)
+    assert graph.name_match_allowed("gamma")
+
+
+@pytest.mark.parametrize("sweep_on,match_on,runs", [
+    (True, True, 1), (True, False, 0), (False, True, 0)])
+async def test_the_job_runs_the_scorer_behind_both_switches(
+        monkeypatch, sweep_on: bool, match_on: bool, runs: int) -> None:
+    calls: list[str] = []
+
+    async def fake_sweep(db: Any, org: str) -> graph.SweepResult:
+        calls.append("sweep")
+        return graph.SweepResult()
+
+    async def fake_score(db: Any, org: str) -> graph.NameMatchResult:
+        calls.append("score")
+        return graph.NameMatchResult(sets=2, picks=1, written=1)
+
+    class _Nested:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *exc: Any) -> bool:
+            return False
+
+    class _Db:
+        def begin_nested(self) -> _Nested:
+            return _Nested()
+
+    monkeypatch.setattr(graph, "current_tenant", lambda: "acme")
+    monkeypatch.setattr(graph, "sweep_org", fake_sweep)
+    monkeypatch.setattr(graph, "score_names", fake_score)
+    monkeypatch.setattr(get_settings(), "graph_sweep_orgs", "acme" if sweep_on else "",
+                        raising=False)
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "acme" if match_on else "",
+                        raising=False)
+    await graph.sweep_job(_Db(), {})
+    assert calls.count("score") == runs
+    assert calls[:1] == (["sweep"] if sweep_on else [])
+
+
+async def test_a_fault_of_the_scorer_never_stops_the_sweep(monkeypatch) -> None:
+    async def broken(db: Any, org: str) -> graph.NameMatchResult:
+        raise RuntimeError("boom")
+
+    class _Nested:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *exc: Any) -> bool:
+            return False
+
+    class _Db:
+        def begin_nested(self) -> _Nested:
+            return _Nested()
+
+    monkeypatch.setattr(graph, "score_names", broken)
+    await graph._name_match_step(_Db(), "acme")  # no raise
