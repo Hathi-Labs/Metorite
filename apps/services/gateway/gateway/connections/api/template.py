@@ -195,9 +195,24 @@ HOST_PARTITIONS: tuple[str, ...] = (
 #: holds the network code.
 MAX_ANSWER_CAP = 64 * 1024
 
-#: The gateway total reads at most this many pages (§2.3, §2.3a decision d).
-#: It equals the member limit of the call limiter, ten calls a minute.
-MAX_TOTAL_PAGES = 10
+# ── The bounds of a walk (API-10c-P, addendum of task 5396) ───────────────
+#
+# The gateway total and the summary walk read the pages themselves. A walk is
+# ONE call of the member's limiter, and each later page is one call of the
+# daily budget of the connection (§2.15). So no page bound ties a walk to the
+# member's ten calls a minute. Three bounds stop a walk, and each one says
+# ``partial``: the rows, the raw bytes and the seconds.
+
+#: The most rows of one walk. It equals ``xlsx_export.MAX_EXPORT_ROWS``, so
+#: the file of a walk holds each row that the walk read.
+#: ``test_api_projection.py`` checks that the two agree.
+WALK_MAX_ROWS = 10_000
+
+#: The most raw bytes of one walk, over all its pages.
+WALK_MAX_BYTES = 64 * 1024 * 1024
+
+#: The time of a walk when its op names none, in seconds.
+WALK_SECONDS = 60
 
 #: The largest page size of an op. The spec names no number. API-1 takes 200,
 #: the largest page that a list read needs for the rung 1 demo.
@@ -215,9 +230,9 @@ MAX_PROJECTION_FIELDS = 40
 #: brings the answer back under its cap before the size check.
 MAX_RAW_CAP = 4 * 1024 * 1024
 
-#: The longest time of one summary walk, in seconds. A walk stops before the
-#: next page when this time is gone, and says ``partial``.
-MAX_WALK_SECONDS = 60
+#: The longest time of one walk, in seconds. A walk stops before the next
+#: page when its time is gone, and says ``partial``.
+MAX_WALK_SECONDS = 120
 
 #: The most groups of the top list of a summary.
 MAX_TOP = 20
@@ -336,8 +351,8 @@ class Total:
     items: str
     #: The number field of each item.
     field: str
-    #: The most pages that the total reads. At most :data:`MAX_TOTAL_PAGES`.
-    max_pages: int = MAX_TOTAL_PAGES
+    #: The most rows that the total reads. At most :data:`WALK_MAX_ROWS`.
+    max_rows: int = WALK_MAX_ROWS
     #: The currency field of each item, or empty. With one, the gateway total
     #: refuses a list of more than one currency (§2.3a, decision d).
     currency: str = ""
@@ -394,10 +409,10 @@ class Summary:
     #: The currency field of each row, or empty. With one, a walk of more
     #: than one currency is refused, as the gateway total does.
     currency: str = ""
-    #: The most pages of one walk. At most :data:`MAX_TOTAL_PAGES`.
-    max_pages: int = MAX_TOTAL_PAGES
+    #: The most rows of one walk. At most :data:`WALK_MAX_ROWS`.
+    max_rows: int = WALK_MAX_ROWS
     #: The longest walk, in seconds. At most :data:`MAX_WALK_SECONDS`.
-    max_seconds: int = 30
+    max_seconds: int = WALK_SECONDS
     #: The most groups of the top list. At most :data:`MAX_TOP`.
     top: int = 10
 
@@ -807,8 +822,8 @@ def _check_summary(where: str, op: Operation) -> None:
     for name in (summ.age_from, summ.currency):
         if name and (not isinstance(name, str) or name not in kept):
             raise TemplateError("summary", where, "the date and the currency are kept fields")
-    if not _positive(summ.max_pages) or summ.max_pages > MAX_TOTAL_PAGES:
-        raise TemplateError("over_cap", where, f"a summary reads 1 to {MAX_TOTAL_PAGES} pages")
+    if not _positive(summ.max_rows) or summ.max_rows > WALK_MAX_ROWS:
+        raise TemplateError("over_cap", where, f"a summary reads 1 to {WALK_MAX_ROWS} rows")
     if not _positive(summ.max_seconds) or summ.max_seconds > MAX_WALK_SECONDS:
         raise TemplateError("over_cap", where, f"a summary walks 1 to {MAX_WALK_SECONDS} seconds")
     if not _positive(summ.top) or summ.top > MAX_TOP:
@@ -893,8 +908,8 @@ def _check_paging_and_total(where: str, op: Operation) -> None:
             raise TemplateError("total", where, "a total names keys of the answer")
         if op.total.currency and not _KEY.fullmatch(op.total.currency):
             raise TemplateError("total", where, "a currency field is a key of the answer")
-        if not _positive(op.total.max_pages) or op.total.max_pages > MAX_TOTAL_PAGES:
-            raise TemplateError("over_cap", where, f"a total reads 1 to {MAX_TOTAL_PAGES} pages")
+        if not _positive(op.total.max_rows) or op.total.max_rows > WALK_MAX_ROWS:
+            raise TemplateError("over_cap", where, f"a total reads 1 to {WALK_MAX_ROWS} rows")
 
 
 def validate(template: Template, client_hosts: ClientHosts) -> None:
@@ -1091,7 +1106,6 @@ __all__ = [
     "MAX_PROJECTION_FIELDS",
     "MAX_RAW_CAP",
     "MAX_TOP",
-    "MAX_TOTAL_PAGES",
     "MAX_WALK_SECONDS",
     "OP_CLASSES",
     "ORG_KEY_HEADERS",
@@ -1103,6 +1117,9 @@ __all__ = [
     "SHAPE_PRESETS",
     "SIGN_INS",
     "TEMPLATE_ID_PATTERN",
+    "WALK_MAX_BYTES",
+    "WALK_MAX_ROWS",
+    "WALK_SECONDS",
     "ClientHosts",
     "GroupBy",
     "Limits",

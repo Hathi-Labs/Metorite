@@ -64,13 +64,15 @@ TOOL_NAMES = (FIND_TOOL, DESCRIBE_TOOL, READ_TOOL)
 
 #: Metorite's own hints of ``api_read``, in the MCP form (§2.4).
 READ_HINTS: Mapping[str, bool] = {"readOnlyHint": True, "destructiveHint": False}
-#: The risk note of find and describe: they read our template, and send
-#: nothing off the platform (H-236).
-_LOCAL_READ_RISK = {"read_only": True, "destructive": False, "idempotent": True,
-                    "open_world": False}
-#: The risk note of ``api_read``: it reaches an outside API.
-_READ_RISK = {"read_only": True, "destructive": False, "idempotent": True,
-              "open_world": True}
+def _risk(name: str) -> dict[str, bool]:
+    """The risk note of the tool *name*, from the ONE risk registry
+    (``acb_skills.tool_annotations``, API-10c-P). Find and describe read our
+    template and send nothing off the platform. ``api_read`` reaches an
+    outside API. Each one reads only, so a spawn job may name it
+    (``subagent_contract.annotated_read_only``)."""
+    from acb_skills.tool_annotations import get_annotations
+
+    return dict(get_annotations(name) or {})
 
 #: The longest words of one find, as the route's query allows.
 MAX_WORDS = 200
@@ -381,11 +383,8 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         return json.dumps(out, ensure_ascii=False, default=str)
 
     # The risk note of each tool rides on its function (``egress._risk_of``).
-    tagged: list[tuple[Any, dict[str, bool]]] = [
-        (api_find_operations, _LOCAL_READ_RISK), (api_describe_operation, _LOCAL_READ_RISK),
-        (api_read, _READ_RISK)]
-    for fn, risk in tagged:
-        fn.__tool_risk__ = dict(risk)
+    for fn in (api_find_operations, api_describe_operation, api_read):
+        fn.__tool_risk__ = _risk(fn.__name__)
 
     find = FunctionTool(
         name=FIND_TOOL, description=_FIND_DESCRIPTION, func=api_find_operations,

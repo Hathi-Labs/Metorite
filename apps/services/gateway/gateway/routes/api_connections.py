@@ -53,18 +53,22 @@ budget run in ``gateway/connections/api_egress.py``. This route only turns its
 of the guard, the host check, the secret forms or the scrub exists.
 
 **The gateway total.** ``read`` with ``total`` reads the pages of a list op
-with a total mark, up to ``MAX_TOTAL_PAGES``. Each page after the first
-spends one call of the limiter and the budget. A limit stops the loop, and the
-answer says ``incomplete`` with no ``total`` (§2.3a, decision d).
+with a total mark, through :func:`_walk` (§2.3a, decision d). A bound stops
+the walk, and the answer says ``incomplete`` with no ``total``. API-10c-P:
+each currency has its own sum in ``currencies``, and a list of more than one
+currency is no longer refused.
 
 **The summary walk (API-10c-P).** ``read`` with ``summary: {field, by}`` walks
-the pages of a list op with a summary, through the same :func:`_walk` and the
-same meter as the total. A walk has two bounds: the most pages and the most
-seconds of the op's summary. It answers the sum of the field for each group,
-the age buckets and a short top list, with ``partial`` when a bound stopped
-it. The model never gets the rows. Only the chat tool asks for the rows of
-the walk (``rows_out``), and it writes them to an Excel file through
-:func:`workbook`, the one XLSX writer of DOC-6.
+the pages of a list op with a summary, through the same :func:`_walk` as the
+total. A walk is ONE call of the member's limiter. Each later page is one
+call of the daily budget of the connection only. Three bounds stop a walk:
+the rows (``WALK_MAX_ROWS``), the raw bytes (``WALK_MAX_BYTES``) and the
+seconds. A spent daily budget and a 429 of the API stop it too. It answers
+the sum of the field for each currency and group, the age buckets and a short
+top list, with ``partial`` when a bound stopped it. The model never gets the
+rows. Only the chat tool asks for the rows of the walk (``rows_out``), and it
+writes them to an Excel file through :func:`workbook`, the one XLSX writer of
+DOC-6.
 
 **The chat tools (API-4, §2.4).** :func:`find_for`, :func:`describe_for` and
 :func:`read_for` hold the body of each route. The route calls them with the
@@ -99,9 +103,12 @@ from gateway.connections import api as api_templates
 from gateway.connections import api_egress, api_org_templates, mcp_tools, store
 from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
-    MAX_TOTAL_PAGES,
+    MAX_ANSWER_CAP,
     MAX_WALK_SECONDS,
     TEMPLATE_ID_PATTERN,
+    WALK_MAX_BYTES,
+    WALK_MAX_ROWS,
+    WALK_SECONDS,
     GroupBy,
     Operation,
     Summary,
@@ -399,10 +406,12 @@ async def _fetch(ready: api_egress.Ready, args: dict[str, Any], record: _Record,
         raise _http(exc) from None
 
 
-#: The stop code of a walk whose time is gone (API-10c-P).
+#: The stop codes of a walk (API-10c-P). Each one says ``partial``.
 TIME_LIMIT = "time_limit"
-#: The stop code of a walk that read its most pages.
-PAGE_LIMIT = "page_limit"
+ROW_LIMIT = "row_limit"
+BYTE_LIMIT = "byte_limit"
+#: Zoho answered 429 to a later page of a walk.
+PROVIDER_LIMIT = "provider_rate_limit"
 
 
 def _monotonic() -> float:
@@ -410,60 +419,89 @@ def _monotonic() -> float:
     return time.monotonic()
 
 
+def _next_page_bytes(op: Operation) -> int:
+    """The most raw bytes of the next page of *op*: its raw cap, or the cap
+    of the guard (``MAX_ANSWER_CAP`` equals it, ``test_api_templates.py``)."""
+    cap = op.projection.raw_cap if op.projection is not None else 0
+    return max(cap, MAX_ANSWER_CAP)
+
+
 async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
-                record: _Record, *, pages: int, seconds: float | None,
+                record: _Record, *, max_rows: int, seconds: float,
                 on_page: Callable[[Any], int]) -> str | None:
     """THE page walk of the gateway total and of the summary (API-10c-P).
 
-    It reads pages 1 to *pages* of the paged op of *ready*, each one through
-    the one egress seam (``_fetch``). Page 1 has spent already. Each later
-    page spends one call of the limiter and of the daily budget first, so a
-    walk takes the same meter as each other call. *on_page* takes the page
-    and gives the count of its rows. Returns ``None`` when a short page ends
-    the list. Else it returns the code of the bound that stopped it:
-    :data:`PAGE_LIMIT`, the code of a 429 limit, or :data:`TIME_LIMIT` when
-    *seconds* passed before the next page.
+    It reads the pages of the paged op of *ready* from page 1, each one
+    through the one egress seam (``_fetch``). *on_page* takes the page and
+    gives the count of its rows. Returns ``None`` when a short page ends the
+    list. Else it returns the code of the bound that stopped it.
+
+    **The meter.** The walk is ONE call of the member's limiter: page 1
+    spent it, with one call of the daily budget, before the walk. Each later
+    page spends one call of the daily budget of the connection only
+    (``_spend_day``), so the pages count against Zoho's budget and not
+    against the member's ten calls a minute. A budget that the next page
+    would pass stops the walk with its code (``daily_budget``).
+
+    **The bounds.** Before each later page: the rows (the next full page
+    must fit *max_rows*, :data:`ROW_LIMIT`), the raw bytes (the next page at
+    its raw cap must fit ``WALK_MAX_BYTES``, :data:`BYTE_LIMIT`) and the
+    time (*seconds*, :data:`TIME_LIMIT`). A 429 of Zoho on a later page
+    stops it too (:data:`PROVIDER_LIMIT`). No bound counts pages.
     """
     op = ready.op
     if op.paging is None:
         raise _refused(422, "no_total")
     size = op.paging.size
     started = _monotonic()
-    for page in range(1, pages + 1):
+    rows = 0
+    page = 0
+    while True:
+        page += 1
         if page > 1:
-            if seconds is not None and _monotonic() - started >= seconds:
+            if rows + size > max_rows:
+                return ROW_LIMIT
+            if record.size + _next_page_bytes(op) > WALK_MAX_BYTES:
+                return BYTE_LIMIT
+            if _monotonic() - started >= seconds:
                 return TIME_LIMIT
             try:
-                await _spend(found)
+                await _spend_day(found)
             except HTTPException as exc:
                 if exc.status_code != 429:
                     raise
                 detail: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
-                return str(detail.get("code") or "rate_limit")
+                return str(detail.get("code") or "daily_budget")
         page_args = {**args, op.paging.page_key: str(page), op.paging.size_key: str(size)}
-        data = await _fetch(ready, page_args, record, exact=True)
+        try:
+            data = await _fetch(ready, page_args, record, exact=True)
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            if (page > 1 and detail.get("code") == "upstream_error"
+                    and detail.get("status") == 429):
+                return PROVIDER_LIMIT
+            raise
         try:
             count = on_page(data)
         except call.AnswerRefused as exc:
             raise _refused(422 if exc.code == "not_exact" else 502, exc.code) from None
+        rows += count
         if count < size:
             return None
-    return PAGE_LIMIT
 
 
 async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                  record: _Record) -> dict[str, Any]:
-    """The gateway total (§2.3a, decision d). Page 1 has spent already."""
+    """The gateway total (§2.3a, decision d). Page 1 has spent already.
+    API-10c-P: it walks with the bounds of :func:`_walk`, and gives one sum
+    for each currency."""
     op = ready.op
     if op.total is None or op.paging is None:
         raise _refused(422, "no_total")
     adder = call.Adder(op.total)
     stopped = await _walk(found, ready, args, record,
-                          pages=min(op.total.max_pages, MAX_TOTAL_PAGES), seconds=None,
-                          on_page=adder.add_page)
-    mixed = adder.mixed()
-    if mixed is not None:
-        raise _refused(422, "mixed_currency", currencies=mixed)
+                          max_rows=min(op.total.max_rows, WALK_MAX_ROWS),
+                          seconds=float(WALK_SECONDS), on_page=adder.add_page)
     try:
         out = adder.answer(incomplete=stopped is not None, stopped_by=stopped)
     except call.AnswerRefused as exc:
@@ -493,8 +531,8 @@ async def _summary(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                    rows_out: list[dict[str, Any]] | None) -> dict[str, Any]:
     """The summary walk (API-10c-P). Page 1 has spent already.
 
-    The walk reads the pages through :func:`_walk`, bounded by the pages AND
-    the time of the op's summary. The answer holds the sums, the age buckets
+    The walk reads the pages through :func:`_walk`, bounded by the rows, the
+    raw bytes and the time. Each currency has its own sum (no refusal). The answer holds the sums, the age buckets
     and a short top list, never the rows. *rows_out*, when a list, gets each
     projected row of the walk, with its days past due and its bucket. Only
     the chat tool passes it, for the file (DOC-6). The route never does, so
@@ -519,12 +557,9 @@ async def _summary(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
         return count
 
     stopped = await _walk(found, ready, args, record,
-                          pages=min(summ.max_pages, MAX_TOTAL_PAGES),
+                          max_rows=min(summ.max_rows, WALK_MAX_ROWS),
                           seconds=float(min(summ.max_seconds, MAX_WALK_SECONDS)),
                           on_page=_on_page)
-    mixed = adder.mixed()
-    if mixed is not None:
-        raise _refused(422, "mixed_currency", currencies=mixed)
     try:
         out = adder.answer(partial=stopped is not None, stopped_by=stopped)
     except call.AnswerRefused as exc:
@@ -885,8 +920,10 @@ async def write_operation(
 __all__ = [
     "API_NAMESPACE",
     "BUDGET_NAMESPACE",
+    "BYTE_LIMIT",
     "FILE_AGE_COLUMNS",
-    "PAGE_LIMIT",
+    "PROVIDER_LIMIT",
+    "ROW_LIMIT",
     "TIME_LIMIT",
     "WRITES_OFF",
     "ChatCaller",

@@ -18,13 +18,19 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | P4 | ``age_bucket`` drops a row with no date, or a bad date | ``test_a_row_with_no_date_or_a_bad_date_is_in_a_visible_bucket`` |
 | P5 | the summary adds ``total`` and not the field asked | ``test_the_balance_by_age_bucket_is_right_across_3_pages`` |
 | P6 | ``_walk`` has no time bound, or says complete at a bound | ``test_the_walk_stops_at_its_time_bound_with_partial`` |
-| P7 | ``_walk`` has no page bound | ``test_the_walk_stops_at_its_page_bound_with_partial`` |
+| P7 | ``_walk`` ignores the row bound of the op | ``test_the_walk_stops_at_a_smaller_row_bound`` |
 | P8 | the builder sends the choice word, not its value | ``test_the_filter_keys_reach_the_zoho_request`` |
 | P9 | an unknown key or word goes to Zoho | ``test_an_unknown_key_or_choice_word_is_still_refused`` |
 | P10 | the validator takes a projection of a secret field | ``test_the_grammar_refuses_a_bad_projection_summary_or_choice`` |
 | P11 | an org template takes a projection | ``test_an_org_template_takes_no_projection_summary_or_choice`` |
 | P12 | the summary answer holds rows | ``test_the_summary_answer_holds_no_row`` |
 | P13 | the HTTP route gives the rows of a walk | ``test_the_rows_of_a_walk_go_only_to_rows_out`` |
+| P14 | ``_walk`` keeps a page bound, or drops the row bound | ``test_the_walk_has_no_page_bound_and_stops_at_its_row_bound`` |
+| P15 | ``_walk`` drops the byte bound | ``test_the_walk_stops_at_its_byte_bound_with_partial`` |
+| P16 | a later page spends the member's limiter | ``test_a_walk_is_one_member_call_and_one_budget_call_a_page`` |
+| P17 | a later page skips the daily budget | ``test_the_walk_stops_with_partial_before_the_budget_is_passed`` |
+| P18 | a mixed currency walk is refused or summed together | ``test_a_mixed_currency_walk_gives_one_sum_for_each_currency`` |
+| P19 | ``api_read`` leaves the risk registry | ``test_a_spawn_job_may_name_api_read_and_never_a_write_tool`` |
 """
 
 from __future__ import annotations
@@ -46,7 +52,9 @@ from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
     MAX_ANSWER_CAP,
     MAX_RAW_CAP,
-    MAX_TOTAL_PAGES,
+    WALK_MAX_BYTES,
+    WALK_MAX_ROWS,
+    WALK_SECONDS,
     GroupBy,
     Operation,
     Paging,
@@ -132,6 +140,10 @@ def _fixed_day(monkeypatch: Any) -> None:
 
 
 def test_the_raw_cap_is_under_the_guard_ceiling() -> None:
+    from gateway import xlsx_export
+
+    # The file of a walk holds each row that the walk read.
+    assert WALK_MAX_ROWS == xlsx_export.MAX_EXPORT_ROWS
     assert MAX_ANSWER_CAP == outbound_guard.MAX_ANSWER_BYTES
     assert MAX_ANSWER_CAP < MAX_RAW_CAP <= outbound_guard.MAX_ANSWER_CEILING
     assert OP.projection is not None and OP.projection.raw_cap <= MAX_RAW_CAP
@@ -264,49 +276,127 @@ def test_the_bucket_rule_holds_each_edge() -> None:
     assert call.age_bucket(["2026-01-01"], AS_OF) == ("bad_date", None)
 
 
-async def test_the_walk_stops_at_its_page_bound_with_partial(monkeypatch) -> None:
+def _with_summary(monkeypatch: Any, **changes: Any) -> None:
+    """Serve Zoho Books with the summary of ``list_invoices`` changed."""
+    op = replace(OP, summary=replace(OP.summary, **changes))
+    f.use_template(monkeypatch, replace(ZOHO_BOOKS, operations=tuple(
+        op if o.name == "list_invoices" else o for o in ZOHO_BOOKS.operations)))
+
+
+def _counts(raw: f.FakeRedis, namespace: str, part: str = "") -> list[int]:
+    return [int(v) for k, v in raw.data.items() if namespace in k and part in k]
+
+
+async def test_the_walk_has_no_page_bound_and_stops_at_its_row_bound(monkeypatch) -> None:
+    """Addendum row 2: no page bound. With the default bound the walk reads
+    ``WALK_MAX_ROWS // 199`` = 50 pages, far past the 10 pages of before."""
     _fixed_day(monkeypatch)
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(f.books_page(SIZE))))
+    r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "total", "by": "customer"}))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert OP.summary.max_rows == WALK_MAX_ROWS == 10_000
+    assert out["pages_read"] == len(wire.sent) == WALK_MAX_ROWS // SIZE == 50
+    assert out["rows"] <= WALK_MAX_ROWS
+    assert out["partial"] is True and out["stopped_by"] == routes.ROW_LIMIT
+
+
+async def test_the_walk_stops_at_a_smaller_row_bound(monkeypatch) -> None:
+    _fixed_day(monkeypatch)
+    _with_summary(monkeypatch, max_rows=3 * SIZE + 5)
     full = page([invoice(n) for n in range(SIZE)])
     _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(full)))
     r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "balance", "by": "customer"}))
-    assert r.status_code == 200, r.text
     out = r.json()
-    assert OP.summary.max_pages == MAX_TOTAL_PAGES == len(wire.sent) == out["pages_read"]
-    assert out["partial"] is True and out["stopped_by"] == "page_limit"
+    assert out["pages_read"] == len(wire.sent) == 3 and out["rows"] == 3 * SIZE
+    assert out["partial"] is True and out["stopped_by"] == routes.ROW_LIMIT
+
+
+async def test_the_walk_stops_at_its_byte_bound_with_partial(monkeypatch) -> None:
+    _fixed_day(monkeypatch)
+    full = page([invoice(n) for n in range(SIZE)])
+    # Room for page 1, then one more page at its raw cap, and no third.
+    monkeypatch.setattr(routes, "WALK_MAX_BYTES", MAX_RAW_CAP + 2 * len(full) - 1)
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(full)))
+    r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "balance", "by": "customer"}))
+    out = r.json()
+    assert WALK_MAX_BYTES == 64 * 1024 * 1024
+    assert out["pages_read"] == len(wire.sent) == 2
+    assert out["partial"] is True and out["stopped_by"] == routes.BYTE_LIMIT
 
 
 async def test_the_walk_stops_at_its_time_bound_with_partial(monkeypatch) -> None:
     _fixed_day(monkeypatch)
-    clock = iter(range(0, 10_000, 31))
+    clock = iter(range(0, 10_000, 61))
     monkeypatch.setattr(routes, "_monotonic", lambda: float(next(clock)))
     full = page([invoice(n) for n in range(SIZE)])
     _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(full)))
     r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "total", "by": "salesperson"}))
     assert r.status_code == 200, r.text
     out = r.json()
-    assert OP.summary.max_seconds == 30
+    assert OP.summary.max_seconds == WALK_SECONDS == 60
     assert len(wire.sent) == 1 and out["pages_read"] == 1
     assert out["partial"] is True and out["stopped_by"] == routes.TIME_LIMIT
     assert out["sum"] == str(Decimal("2500.00") * SIZE)
 
 
-async def test_a_limit_stops_the_walk_with_partial(monkeypatch) -> None:
+async def test_a_walk_is_one_member_call_and_one_budget_call_a_page(monkeypatch) -> None:
+    """Addendum row 5: twelve pages spend ONE slot of the member's limit of
+    ten a minute, and twelve calls of the daily budget of the connection."""
     _fixed_day(monkeypatch)
-    full = page([invoice(n) for n in range(SIZE)])
-    f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(full)))
-    for _ in range(7):  # seven of the ten calls of the member are gone
-        assert (await f.call(f.user(), "POST", READ, body=f.read())).status_code == 200
-    r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "balance", "by": "customer"}))
+    pages = [_ok(f.books_page(SIZE)) for _ in range(11)] + [_ok(f.books_page(3))]
+    _, wire, raw = f.hermetic(monkeypatch, wire=f.Wire(answer=pages))
+    r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "total", "by": "customer"}))
     out = r.json()
-    assert out["partial"] is True and out["stopped_by"] == "rate_limit" and out["pages_read"] == 3
+    assert out["pages_read"] == len(wire.sent) == 12 and out["partial"] is False
+    assert _counts(raw, "api-call", ":m:") == [1]
+    assert _counts(raw, "api-budget") == [12]
+    # The member still has nine calls of the minute.
+    wire.answer = lambda sent: _ok(f.books_page(1))
+    for _ in range(9):
+        assert (await f.call(f.user(), "POST", READ, body=f.read())).status_code == 200
+    assert (await f.call(f.user(), "POST", READ, body=f.read())).status_code == 429
 
 
-async def test_a_mixed_currency_walk_is_refused(monkeypatch) -> None:
-    rows = [invoice(1), invoice(2, currency="USD")]
+async def test_the_walk_stops_with_partial_before_the_budget_is_passed(monkeypatch) -> None:
+    from gateway.connections.api.template import Limits
+
+    _fixed_day(monkeypatch)
+    _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(f.books_page(SIZE))))
+    f.use_template(monkeypatch, replace(ZOHO_BOOKS, limits=Limits(per_minute=100, per_day=8)))
+    r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "total", "by": "customer"}))
+    out = r.json()
+    assert call.daily_budget(replace(ZOHO_BOOKS, limits=Limits(per_minute=100, per_day=8))) == 4
+    assert out["pages_read"] == len(wire.sent) == 4
+    assert out["partial"] is True and out["stopped_by"] == "daily_budget"
+
+
+async def test_a_429_of_zoho_on_a_later_page_stops_the_walk_with_partial(monkeypatch) -> None:
+    _fixed_day(monkeypatch)
+    pages = [_ok(f.books_page(SIZE)), outbound_guard.Answer(status_code=429, body=b"{}")]
+    f.hermetic(monkeypatch, wire=f.Wire(answer=pages))
+    r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "total", "by": "customer"}))
+    out = r.json()
+    assert out["pages_read"] == 1 and out["partial"] is True
+    assert out["stopped_by"] == routes.PROVIDER_LIMIT
+
+
+async def test_a_mixed_currency_walk_gives_one_sum_for_each_currency(monkeypatch) -> None:
+    """Addendum row 4: no 422. Each currency has its own sum, buckets and top
+    list."""
+    _fixed_day(monkeypatch)
+    rows = [invoice(1, balance="10"), invoice(2, balance="5", currency="USD"),
+            invoice(3, balance="7"), invoice(4, balance="1", currency="usd")]
     f.hermetic(monkeypatch, wire=f.Wire(answer=_ok(page(rows, more=False))))
     r = await f.call(f.user(), "POST", READ, body=f.read(summary={"field": "balance", "by": "customer"}))
-    assert (r.status_code, r.json()["detail"]) == (422, {"code": "mixed_currency",
-                                                         "currencies": ["INR", "USD"]})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["sum"] is None and out["currency"] is None and out["buckets"] is None
+    got = {c["currency"]: (c["sum"], c["rows"]) for c in out["currencies"]}
+    assert got == {"INR": ("17", 2), "USD": ("5", 1), "unknown": ("1", 1)}
+    inr = next(c for c in out["currencies"] if c["currency"] == "INR")
+    assert {b["bucket"]: b["sum"] for b in inr["buckets"]}["over_90"] == "17"
+    assert {t["currency"] for t in out["top"]} == {"INR", "USD", "unknown"}
 
 
 @pytest.mark.parametrize(("body", "code"), [
@@ -480,9 +570,9 @@ def _clients() -> Any:
     ({"summary": Summary(fields=("cost",), by=(GroupBy("who", "who", "who"),))}, "summary"),
     ({"summary": Summary(fields=("amount",), by=(GroupBy("who", "who", "who"),), age_from="x")},
      "summary"),
-    ({"summary": Summary(fields=("amount",), by=(GroupBy("who", "who", "who"),), max_pages=11)},
+    ({"summary": Summary(fields=("amount",), by=(GroupBy("who", "who", "who"),), max_rows=WALK_MAX_ROWS + 1)},
      "over_cap"),
-    ({"summary": Summary(fields=("amount",), by=(GroupBy("who", "who", "who"),), max_seconds=61)},
+    ({"summary": Summary(fields=("amount",), by=(GroupBy("who", "who", "who"),), max_seconds=121)},
      "over_cap"),
     ({"choices": (("nope", (("open", "Status.Open"),)),)}, "query_choice"),
     ({"choices": (("kind", (("Open", "Status.Open"),)),)}, "query_choice"),
@@ -522,3 +612,62 @@ def test_the_zoho_invoice_page_is_the_largest_that_a_closed_shape_bounds() -> No
     assert SIZE == 199 and dict(OP.query)["per_page"] == r"[1]{0,1}[0-9]{1,2}"
     assert "filter_by" in dict(OP.choices)
     assert dict(dict(OP.choices)["filter_by"])["debit_notes"] == "Type.DebitNote"
+
+
+# ── A sub-agent may name the API reads (addendum row 7) ─────────────────────
+
+
+def test_the_api_tools_are_read_only_in_the_one_risk_registry() -> None:
+    """``annotated_read_only`` reads only the registry, so a spawn job that
+    named ``api_read`` was refused before. The tools take their hints from
+    the same entries, so there is one source."""
+    from acb_skills import subagent_contract as sc
+    from acb_skills.tool_annotations import get_annotations, risk_summary_block
+    from orchestrator import api_tools
+
+    for name in api_tools.TOOL_NAMES:
+        assert sc.annotated_read_only(name), name
+    assert get_annotations("api_read") == {"read_only": True, "destructive": False,
+                                           "idempotent": True, "open_world": True}
+    world = api_tools.Binding(org="o", member="m", has=lambda _p: False)
+    for tool in api_tools.build_tools(world):
+        assert tool.func.__tool_risk__ == get_annotations(tool.name), tool.name
+    # The risk block of each agent stays byte-identical.
+    assert "api_read" not in risk_summary_block()
+
+
+def test_a_spawn_job_may_name_api_read_and_never_a_write_tool() -> None:
+    from acb_skills import subagent_contract as sc
+
+    parent = {"api_read", "api_find_operations", "api_describe_operation", "api_write",
+              "api_write_invoice"}
+    plan = sc.parse_jobs([
+        {"job": "Sum the unpaid invoices over 90 days.",
+         "tools": ["api_find_operations", "api_describe_operation", "api_read"]},
+        {"job": "Write an invoice.", "tools": ["api_write"]},
+        {"job": "Write an invoice.", "tools": ["api_read", "api_write_invoice"]},
+    ], parent_tools=parent)
+    assert [j.number for j in plan.jobs] == [1]
+    assert set(plan.jobs[0].tools) == {"api_read", "api_find_operations", "api_describe_operation"}
+    assert len(plan.refused) == 2
+    # Fail closed: a name with no entry in the registry is not read-only.
+    assert not sc.annotated_read_only("api_write")
+
+
+async def test_a_class_b_op_added_later_is_still_refused_by_api_read(monkeypatch) -> None:
+    """``api_read`` is read-only because the read route runs class A only. A
+    write op that a later slice adds is the one 404 of an unknown op, and
+    nothing goes to Zoho."""
+    rows, wire, _ = f.hermetic(monkeypatch)
+    write = Operation(name="create_invoice", method="POST", path="/books/v3/invoices", cls="B",
+                      title="Make an invoice.", always_confirm=True)
+    later = f.with_op(ZOHO_BOOKS, write)
+    f.use_template(monkeypatch, later)
+    # A row of the first consent: a changed write asks the admin again.
+    r = await f.call(f.user(), "POST", READ, body=f.read("create_invoice"))
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "operations_changed")
+    # A row that approved the new template: the read route still runs class A only.
+    rows.put(f.ORG_A, f.credential(template=later))
+    r = await f.call(f.user(), "POST", READ, body=f.read("create_invoice"))
+    assert (r.status_code, r.json()["detail"]["code"]) == (404, "operation_not_found")
+    assert wire.sent == []

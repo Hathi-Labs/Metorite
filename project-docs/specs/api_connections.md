@@ -75,7 +75,8 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   Books read ops are not built in this slice. **No op has had a live read.**
 - **API-10c-P is built (task 5396, 2026-12-06).** The projection, the summary
   walk, the due-date and `filter_by` filters of `list_invoices`, and the file
-  of the walk (§2.15). It has no flag of its own. `API_CHAT_ORGS` keeps the
+  of the walk (§2.15). Rows, bytes and time bound a walk, and the walk gives
+  one sum for each currency. A spawn job may name `api_read`. It has no flag of its own. `API_CHAT_ORGS` keeps the
   tools of the chat dark. No call ran with a real credential.
 
 - **The connection lifecycle is specified and not built** (FLOW-0, task 5239,
@@ -1700,16 +1701,36 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
    `Type.DebitNote` for the customer debit notes
    (`customer-debit-notes.yml`). A choice is part of `ops_hash`.
 6. **The summary walk.** `api_read` with `summary: {field, by}` makes the
-   gateway read the pages itself. It uses the walk and the meter of the
-   gateway total. Each page after the first spends one call of the
-   limiter and of the daily budget. The walk stops at 10 pages, at 30
-   seconds, or at a limit. Then the answer says `partial: true` and names
-   the bound in `stopped_by`.
-7. **The answer of a walk.** It holds the sum of the field and the count of
+   gateway read the pages itself. The gateway total uses the same walk
+   (`routes/api_connections._walk`). The model never pages for a total.
+7. **The meter of a walk.** One walk is ONE call of the member's limiter
+   (10 a minute, 60 for the org). Page 1 spends it, with one call of the
+   daily budget of the connection. Each later page spends one call of the
+   daily budget only. For Zoho Books the budget is 500 calls a day
+   (`per_day // 2`).
+8. **The bounds of a walk.** No bound counts pages. Before each later page
+   the walk checks these bounds:
+   - The rows: the next full page must fit 10,000 rows (`WALK_MAX_ROWS`).
+     That is 50 pages of 199 invoices, and it equals the row cap of the
+     DOC-6 file.
+   - The raw bytes: the next page at its raw cap must fit 64 MiB
+     (`WALK_MAX_BYTES`).
+   - The time: 60 seconds for Zoho Books, at most 120 (`MAX_WALK_SECONDS`).
+   - The daily budget, and a 429 of the API on a later page.
+
+   When a bound stops the walk, the answer says `partial: true` and names
+   the bound in `stopped_by`: `row_limit`, `byte_limit`, `time_limit`,
+   `daily_budget` or `provider_rate_limit`.
+9. **The answer of a walk.** It holds the sum of the field and the count of
    the groups. It holds the sum and the count of each age bucket, and a top
-   list of 10 groups. It never holds the rows. The walk refuses more than one currency,
-   as the gateway total does.
-8. **The age buckets.** `not_due`, `0_30`, `31_60`, `61_90` and `over_90`
+   list of 10 groups. It never holds the rows.
+10. **One sum for each currency.** The walk and the gateway total refuse no
+    currency. `currencies` holds one sum for each currency, with its own
+    buckets. A row with no good code is in the currency `unknown`. With one
+    currency, `sum`, `currency` and `buckets` give it at the top too. With
+    more than one, they are null, and each entry of the top list names its
+    currency.
+11. **The age buckets.** `not_due`, `0_30`, `31_60`, `61_90` and `over_90`
    come from `due_date`. A row with no date is in `no_date`, and a row whose
    date does not parse is in `bad_date`. The walk drops no row. "Today" is
    `as_of`: the UTC date of the gateway clock when the walk starts. Zoho gives
@@ -1735,8 +1756,15 @@ later template op opts in with one line. Fence: `test_api_projection.py`.
 - No new table, no SQL and no new connection site. No new flag:
   `API_CHAT_ORGS` keeps the tools of the chat dark.
 
-**Not built here.** A sub-agent of the chat cannot call the API tools.
-That is a separate slice.
+**A sub-agent may name the API reads.** `annotated_read_only` reads only the
+risk registry, and `api_tools` set its hints on the function alone. So the
+spawn refused a job that named `api_read`. Now `tool_annotations` holds
+`api_find_operations`, `api_describe_operation` and `api_read` as read-only,
+and `api_tools` reads its hints from there. The risk block of each agent does
+not change (`_H236_UNLISTED`). `api_read` runs class A only. A later slice can
+add a write op. The row then asks the admin again. After the approval, the
+read route gives that op its one 404. A write tool gets its own name, with no entry, so a spawn job cannot
+name it. Fence: `test_api_projection.py`.
 
 ## 3. Options not taken
 

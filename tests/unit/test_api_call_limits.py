@@ -16,8 +16,8 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | L5 | a Redis fault lets the call go | ``test_redis_down_fails_closed`` |
 | L6 | ``_fetch`` ignores ``Answer.cut`` | ``test_a_cut_answer_is_refused_with_the_page_argument`` |
 | L7 | ``_read_capped`` never sets ``cut`` | ``test_the_guard_marks_a_cut_answer`` |
-| L8 | the total loop has no page bound | ``test_the_total_stops_at_the_page_limit_and_says_incomplete`` |
-| L9 | an incomplete total gives ``total`` | ``test_a_limit_stops_the_total_and_gives_no_figure`` |
+| L8 | the total loop has no row bound (API-10c-P) | ``test_the_total_stops_at_the_row_bound_and_says_incomplete`` |
+| L9 | an incomplete total gives ``total`` | ``test_a_spent_budget_stops_the_total_and_gives_no_figure`` |
 | L10 | ``plain_number`` drops the finite check or the exponent bound | ``test_the_total_adds_plain_numbers_only`` |
 | L11 | ``Adder.add_page`` adds with ``+=`` in the default context | ``test_a_sum_that_cannot_stay_exact_is_refused`` |
 | L12 | ``_total`` drops the answer cap of the total | ``test_the_total_answer_has_the_answer_cap`` |
@@ -40,7 +40,7 @@ from gateway import outbound_guard
 from gateway.connections import api as api_templates
 from gateway.connections import mcp_tools
 from gateway.connections.api import call
-from gateway.connections.api.template import MAX_TOTAL_PAGES, Limits
+from gateway.connections.api.template import WALK_MAX_ROWS, Limits
 from gateway.connections.api.zoho_books import ZOHO_BOOKS
 from gateway.routes import api_connections as routes
 
@@ -203,34 +203,42 @@ async def test_the_total_adds_the_pages_and_stops_at_a_short_page(monkeypatch) -
     assert all(q["per_page"] == str(SIZE) and q["status"] == "paid" for q in queries)
 
 
-async def test_the_total_stops_at_the_page_limit_and_says_incomplete(monkeypatch) -> None:
+async def test_the_total_stops_at_the_row_bound_and_says_incomplete(monkeypatch) -> None:
+    """API-10c-P: the walk has no page bound. It stops when the next full page
+    would pass ``WALK_MAX_ROWS``."""
     _, wire, _ = f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(f.books_page(SIZE))))
     r = await f.call(f.user(), "POST", READ, body=f.read(total=True))
     assert r.status_code == 200, r.text
     out = r.json()
-    assert MAX_TOTAL_PAGES == 10
-    assert out["pages_read"] == MAX_TOTAL_PAGES == len(wire.sent)
-    assert out["incomplete"] is True and out["stopped_by"] == "page_limit"
-    assert out["total"] is None and out["partial_total"] == str(MAX_TOTAL_PAGES * SIZE * 10)
+    pages = WALK_MAX_ROWS // SIZE
+    assert out["pages_read"] == pages == len(wire.sent) and out["records"] <= WALK_MAX_ROWS
+    assert out["incomplete"] is True and out["stopped_by"] == routes.ROW_LIMIT
+    assert out["total"] is None and out["partial_total"] == str(pages * SIZE * 10)
 
 
-async def test_a_limit_stops_the_total_and_gives_no_figure(monkeypatch) -> None:
+async def test_a_spent_budget_stops_the_total_and_gives_no_figure(monkeypatch) -> None:
+    """API-10c-P: the member's limit no longer stops a walk. The daily budget
+    of the connection does: 10 a day gives a budget of 5 calls."""
     f.hermetic(monkeypatch, wire=f.Wire(answer=lambda sent: _ok(f.books_page(SIZE))))
-    for _ in range(6):  # six of the ten calls of the member are gone
-        assert (await f.call(f.user(), "POST", READ, body=f.read())).status_code == 200
+    f.use_template(monkeypatch, replace(ZOHO_BOOKS, limits=Limits(per_minute=100, per_day=10)))
     r = await f.call(f.user(), "POST", READ, body=f.read(total=True))
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["incomplete"] is True and out["stopped_by"] == "rate_limit"
-    assert out["pages_read"] == 4 and out["total"] is None and out["partial_total"] == str(4 * SIZE * 10)
+    assert out["incomplete"] is True and out["stopped_by"] == "daily_budget"
+    assert out["pages_read"] == 5 and out["total"] is None and out["partial_total"] == str(5 * SIZE * 10)
 
 
-async def test_a_mixed_currency_total_is_refused_with_the_list(monkeypatch) -> None:
+async def test_a_mixed_currency_total_gives_one_sum_for_each_currency(monkeypatch) -> None:
+    """API-10c-P: no 422. Each currency has its own sum, and there is no one
+    total."""
     pages = [_ok(f.books_page(SIZE, currency="INR")), _ok(f.books_page(2, currency="USD"))]
     f.hermetic(monkeypatch, wire=f.Wire(answer=pages))
     r = await f.call(f.user(), "POST", READ, body=f.read(total=True))
-    assert r.status_code == 422, r.text
-    assert r.json()["detail"] == {"code": "mixed_currency", "currencies": ["INR", "USD"]}
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["total"] is None and out["currency"] is None and out["mixed_currency"] is True
+    assert out["currencies"] == [{"currency": "INR", "sum": str(SIZE * 10), "records": SIZE},
+                                 {"currency": "USD", "sum": "20", "records": 2}]
 
 
 async def test_a_total_on_an_op_with_no_mark_is_refused(monkeypatch) -> None:

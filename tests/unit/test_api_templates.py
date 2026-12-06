@@ -41,8 +41,8 @@ from gateway.connections.api.template import (
     MAX_PAGE_SIZE,
     MAX_PER_DAY,
     MAX_PER_MINUTE,
-    MAX_TOTAL_PAGES,
     PATH_PROBES,
+    WALK_MAX_ROWS,
     Limits,
     Operation,
     Paging,
@@ -158,7 +158,7 @@ def test_zoho_books_marks_the_invoice_amount_for_the_total():
     assert op is not None and op.total == Total(items="invoices", field="total",
                                            currency="currency_code")
     assert op.paging is not None and op.paging.size <= MAX_PAGE_SIZE
-    assert op.total.max_pages == MAX_TOTAL_PAGES
+    assert op.total.max_rows == WALK_MAX_ROWS
 
 
 def test_an_argument_that_names_a_context_key_is_refused():
@@ -439,7 +439,7 @@ def test_a_read_that_is_not_a_get_fails_by_name():
      "paging": Paging("page", "per_page", MAX_PAGE_SIZE + 1)},
     {"query": (("page", r"[0-9]{1,4}"), ("per_page", r"[1-4]{0,1}[0-9]{1}")),
      "paging": Paging("page", "per_page", 50),
-     "total": Total("items", "amount", max_pages=MAX_TOTAL_PAGES + 1)},
+     "total": Total("items", "amount", max_rows=WALK_MAX_ROWS + 1)},
 ])
 def test_an_op_over_a_cap_fails_by_name(changes):
     assert _rule(_with_op(_op(**changes))) == "over_cap"

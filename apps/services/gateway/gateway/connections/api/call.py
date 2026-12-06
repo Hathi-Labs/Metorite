@@ -367,9 +367,23 @@ def _decimal(value: Any) -> Decimal | None:
     return None
 
 
+def currency_of(row: Mapping[str, Any], key: str) -> str:
+    """The currency code of *row* under *key*: a code of
+    :data:`CURRENCY_CODE`, ``unknown`` for any other value, or ``""`` when
+    the mark names no currency key."""
+    if not key:
+        return ""
+    code = row.get(key)
+    return code if isinstance(code, str) and CURRENCY_CODE.fullmatch(code) else "unknown"
+
+
 @dataclass
 class Adder:
-    """The sum of the pages of one total (§2.3a, decision d)."""
+    """The sum of the pages of one total (§2.3a, decision d).
+
+    API-10c-P: it keeps ONE sum for each currency. A list of more than one
+    currency gives no one ``total``, and each currency has its own sum in
+    ``currencies``. No currency is refused."""
 
     mark: Total
     total: Decimal = Decimal(0)
@@ -378,6 +392,7 @@ class Adder:
     not_numbers: int = 0
     pages_read: int = 0
     currencies: set[str] = field(default_factory=set)
+    by_currency: dict[str, list[Any]] = field(default_factory=dict)
 
     def add_page(self, data: Any) -> int:
         """Add the items of one page. Returns the count of its items.
@@ -393,19 +408,21 @@ class Adder:
         for item in items:
             self.records += 1
             row = item if isinstance(item, dict) else {}
+            code = currency_of(row, self.mark.currency)
+            if self.mark.currency:
+                self.currencies.add(code)
+            part = self.by_currency.setdefault(code, [Decimal(0), 0])
+            part[1] += 1
             number = plain_number(row.get(self.mark.field))
             if number is None:
                 self.not_numbers += 1
-            else:
-                self.numbers += 1
-                try:
-                    self.total = SUM_CONTEXT.add(self.total, number)
-                except ArithmeticError:
-                    raise AnswerRefused("not_exact") from None
-            if self.mark.currency:
-                code = row.get(self.mark.currency)
-                self.currencies.add(code if isinstance(code, str)
-                                    and CURRENCY_CODE.fullmatch(code) else "unknown")
+                continue
+            self.numbers += 1
+            try:
+                self.total = SUM_CONTEXT.add(self.total, number)
+                part[0] = SUM_CONTEXT.add(part[0], number)
+            except ArithmeticError:
+                raise AnswerRefused("not_exact") from None
         return len(items)
 
     def mixed(self) -> list[str] | None:
@@ -414,18 +431,22 @@ class Adder:
 
     def answer(self, *, incomplete: bool, stopped_by: str | None) -> dict[str, Any]:
         """The answer of the total. A total that a limit stopped has no
-        ``total``: its sum so far is ``partial_total``. Raises
+        ``total``: its sum so far is ``partial_total``. A list of more than
+        one currency has no ``total`` and no ``partial_total``: each
+        currency has its own sum in ``currencies``. Raises
         :class:`AnswerRefused` (``not_exact``) for a figure past
         :data:`MAX_FIGURE` characters."""
-        figure = format(self.total, "f")
-        if len(figure) > MAX_FIGURE:
-            raise AnswerRefused("not_exact")
+        mixed = len(self.currencies) > 1
+        figure = None if mixed else _figure(self.total)
         currency = next(iter(self.currencies)) if len(self.currencies) == 1 else None
         return {
             "field": self.mark.field,
             "total": None if incomplete else figure,
             "partial_total": figure if incomplete else None,
             "currency": currency if currency != "unknown" else None,
+            "currencies": [{"currency": code or None, "sum": _figure(part[0]), "records": part[1]}
+                           for code, part in sorted(self.by_currency.items())],
+            "mixed_currency": mixed,
             "pages_read": self.pages_read,
             "records": self.records,
             "numbers": self.numbers,
@@ -547,14 +568,26 @@ def _figure(value: Decimal) -> str:
 
 
 @dataclass
+class _Currency:
+    """The sums of one currency of a walk."""
+
+    total: _Sum = field(default_factory=_Sum)
+    numbers: int = 0
+    not_numbers: int = 0
+    buckets: dict[str, _Sum] = field(default_factory=lambda: {b: _Sum() for b in AGE_BUCKETS})
+
+
+@dataclass
 class Summarizer:
     """The sums of one summary walk (API-10c-P).
 
-    It adds the number field *amount* of each row, for each group of *group*
-    and each age bucket. A row whose field is not a plain number counts in
-    ``not_numbers`` and in its bucket and group rows, with no amount. A row
-    whose group key is empty is in the group :data:`NO_GROUP`. No row is
-    dropped.
+    It adds the number field *amount* of each row, for each currency, each
+    group of *group* and each age bucket. A row whose field is not a plain
+    number counts in ``not_numbers`` and in its bucket and group rows, with
+    no amount. A row whose group key is empty is in the group
+    :data:`NO_GROUP`. A row with no good currency code is in the currency
+    ``unknown``. No row is dropped, and no currency is refused: each
+    currency has ONE sum of its own.
     """
 
     summary: Summary
@@ -562,14 +595,13 @@ class Summarizer:
     amount: str
     group: GroupBy
     as_of: date
-    total: _Sum = field(default_factory=_Sum)
+    rows: int = 0
     numbers: int = 0
     not_numbers: int = 0
     pages_read: int = 0
-    buckets: dict[str, _Sum] = field(default_factory=lambda: {b: _Sum() for b in AGE_BUCKETS})
-    groups: dict[str, _Sum] = field(default_factory=dict)
-    names: dict[str, str] = field(default_factory=dict)
-    currencies: set[str] = field(default_factory=set)
+    currencies: dict[str, _Currency] = field(default_factory=dict)
+    groups: dict[tuple[str, str], _Sum] = field(default_factory=dict)
+    names: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def add_page(self, data: Any) -> int:
         """Add the rows of one projected page. Returns the count of its rows.
@@ -585,52 +617,69 @@ class Summarizer:
         return len(rows)
 
     def add_row(self, row: Mapping[str, Any]) -> None:
+        self.rows += 1
+        code = currency_of(row, self.summary.currency)
+        money = self.currencies.setdefault(code, _Currency())
         number = plain_number(row.get(self.amount))
         if number is None:
             self.not_numbers += 1
+            money.not_numbers += 1
         else:
             self.numbers += 1
+            money.numbers += 1
         bucket = age_bucket(row.get(self.summary.age_from), self.as_of)[0] \
             if self.summary.age_from else ""
-        key = _group_text(row.get(self.group.key))
+        key = (code, _group_text(row.get(self.group.key)))
         if key not in self.groups:
             self.groups[key] = _Sum()
             self.names[key] = _group_text(row.get(self.group.label)) or NO_GROUP
-        for part in (self.total, self.groups[key], *((self.buckets[bucket],) if bucket else ())):
+        group = self.groups[key]
+        for part in (money.total, group, *((money.buckets[bucket],) if bucket else ())):
             part.rows += 1
             if number is not None:
                 part.total = _add(part.total, number)
-                if bucket and part is not self.buckets[bucket]:
-                    part.buckets[bucket] = _add(part.buckets.get(bucket, Decimal(0)), number)
-        if self.summary.currency:
-            code = row.get(self.summary.currency)
-            self.currencies.add(code if isinstance(code, str)
-                                and CURRENCY_CODE.fullmatch(code) else "unknown")
+        if bucket and number is not None:
+            group.buckets[bucket] = _add(group.buckets.get(bucket, Decimal(0)), number)
 
-    def mixed(self) -> list[str] | None:
-        """The sorted currencies when the rows hold more than one, else None."""
-        return sorted(self.currencies) if len(self.currencies) > 1 else None
+    def _buckets(self, money: _Currency) -> list[dict[str, Any]]:
+        return [{"bucket": b, "rows": money.buckets[b].rows,
+                 "sum": _figure(money.buckets[b].total)} for b in AGE_BUCKETS]
+
+    def _top(self, code: str) -> list[dict[str, Any]]:
+        mine = [(key, part) for key, part in self.groups.items() if key[0] == code]
+        mine.sort(key=lambda kv: (-kv[1].total, kv[0][1]))
+        return [{"key": key[1] or None, "name": self.names[key], "currency": code or None,
+                 "rows": part.rows, "sum": _figure(part.total),
+                 **({"buckets": {b: _figure(part.buckets[b]) for b in AGE_BUCKETS
+                                 if b in part.buckets}} if self.summary.age_from else {})}
+                for key, part in mine[:self.summary.top]]
 
     def answer(self, *, partial: bool, stopped_by: str | None) -> dict[str, Any]:
-        """The sums, the buckets and the top list. *partial* says that a
-        bound stopped the walk, so the sums hold only the pages read."""
-        currency = next(iter(self.currencies)) if len(self.currencies) == 1 else None
-        ranked = sorted(self.groups.items(), key=lambda kv: (-kv[1].total, kv[0]))
-        top = [{"key": key or None, "name": self.names[key], "rows": part.rows,
-                "sum": _figure(part.total),
-                **({"buckets": {b: _figure(part.buckets[b]) for b in AGE_BUCKETS
-                                if b in part.buckets}} if self.summary.age_from else {})}
-               for key, part in ranked[:self.summary.top]]
+        """The sums, the buckets and the top list, for each currency.
+        *partial* says that a bound stopped the walk, so the sums hold only
+        the pages read. With one currency, ``sum``, ``currency`` and
+        ``buckets`` give it at the top too. With more than one, they are
+        None, and ``currencies`` holds one sum for each."""
+        codes = sorted(self.currencies)
+        blocks = [{"currency": code or None, "rows": self.currencies[code].total.rows,
+                   "numbers": self.currencies[code].numbers,
+                   "not_numbers": self.currencies[code].not_numbers,
+                   "sum": _figure(self.currencies[code].total.total),
+                   **({"buckets": self._buckets(self.currencies[code])}
+                      if self.summary.age_from else {})}
+                  for code in codes]
+        one = blocks[0] if len(blocks) == 1 else None
         out: dict[str, Any] = {
             "field": self.amount,
             "by": self.group.word,
-            "currency": currency if currency != "unknown" else None,
-            "sum": _figure(self.total.total),
-            "rows": self.total.rows,
+            "currency": one["currency"] if one else None,
+            "sum": one["sum"] if one else ("0" if not blocks else None),
+            "rows": self.rows,
             "numbers": self.numbers,
             "not_numbers": self.not_numbers,
+            "currencies": blocks,
             "groups": len(self.groups),
-            "top": top,
+            "top": [entry for code in codes for entry in self._top(code)],
             "pages_read": self.pages_read,
             "partial": partial,
             "stopped_by": stopped_by,
@@ -640,8 +689,8 @@ class Summarizer:
                 "as_of": self.as_of.isoformat(),
                 "age_from": self.summary.age_from,
                 "age_rule": AGE_RULE,
-                "buckets": [{"bucket": b, "rows": self.buckets[b].rows,
-                             "sum": _figure(self.buckets[b].total)} for b in AGE_BUCKETS],
+                "buckets": (one["buckets"] if one else
+                            (self._buckets(_Currency()) if not blocks else None)),
             })
         return out
 
@@ -693,6 +742,7 @@ __all__ = [
     "clean",
     "clean_text",
     "context_values",
+    "currency_of",
     "daily_budget",
     "error_message",
     "parse",
