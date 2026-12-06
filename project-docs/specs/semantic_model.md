@@ -3781,7 +3781,9 @@ preview).**
    from the base row, also when the field shape of that entity changed. It
    copies an `ai` field item only when its `code` field is in the new body.
    The words come again from the closed words (D5), and the run sends no
-   request for the restored entity. Nothing else carries over.
+   request for the restored entity. The `ai.types` item of SEM-20b (§10.13.8)
+   follows the same rule (`profiler._reuse_types`), and the map step sends no
+   request for it. Nothing else carries over.
 
    The new draft holds `admin: {}`, because the run never copies an `admin`
    item (D7). SEM-21 owns that carry-over.

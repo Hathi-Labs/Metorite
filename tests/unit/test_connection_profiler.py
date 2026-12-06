@@ -1932,3 +1932,48 @@ def test_sem16a_restore_keeps_a_join_that_the_base_holds(dw) -> None:
     dw.rows.clear()
     _seed(dw, "ab" * 32, made_by="admin", body=only_join)
     assert _write(dw, body, again=True).outcome == profiler.SAME and dw.saved == []
+
+
+# ── SEM-16a and SEM-20b: a restore keeps the ``ai.types`` item ──────────────
+
+
+@pytest.mark.parametrize(("made_by", "map_mode"),
+                         [("admin", "on"), ("code", "on"), ("code", "off")])
+def test_sem16a_restore_keeps_the_types_item_and_never_maps_it(
+        dw, monkeypatch: pytest.MonkeyPatch, made_by: str, map_mode: str) -> None:
+    """SEM-16a (§10.14) with SEM-20b (§10.13.8): the admin rejected the entity
+    ``gone``, and the row keeps its ``ai.types`` item. The admin's press
+    restores the entity with that item, and the map step never asks about
+    it. Mutation: drop ``restore`` from the call of ``_reuse_types``, and the
+    item is lost (and in the mode ``on`` on a ``code`` row, a paid request
+    asks about ``gone``)."""
+    from gateway.connections import profiler_types
+    from gateway.crm_sync import catalogue as cat
+
+    from tests.unit.test_connection_object_map import FakeSource
+
+    monkeypatch.setattr(profiler_types, "SOURCE", FakeSource())
+    monkeypatch.setattr(profiler_types, "mode_of", lambda org: map_mode)
+    asked: list[set[str]] = []
+
+    async def _map(org: Any, connected_by: Any, body: Any, types: Any, *, skip: set[str]) -> Any:
+        asked.append({k for k in profiler._entity_keys(body) if k not in skip})
+        return profiler_types.Mapped("ok")
+
+    monkeypatch.setattr(profiler_types, "map_types", _map)
+    body = _big_code_body(2000)
+    kept = copy.deepcopy(body)
+    gone = kept["code"]["entities"].pop()["key"]
+    kept["code"]["fields"] = [f for f in kept["code"]["fields"] if f["entity"] != gone]
+    kept = _with_ai(kept, entities=[_purpose(gone)])
+    kept["ai"]["types"] = [{"entity": gone, "type": "person", "why": cat.TYPE_MODEL,
+                            "sure": 0.95}]
+    _seed(dw, "ab" * 32, made_by=made_by, body=kept)
+    out = _write(dw, body, again=True)
+    assert out.outcome == profiler.SAVED, out
+    assert all(gone not in keys for keys in asked)
+    if made_by == "admin":
+        assert asked == []
+    saved = dw.saved[-1]["body"]
+    assert [(t["entity"], t["type"]) for t in saved["ai"].get("types", [])
+            if t["entity"] == gone] == [(gone, "person")]

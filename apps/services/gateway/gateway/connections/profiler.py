@@ -1320,7 +1320,8 @@ def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool, restore: bool 
 
 
 def _reuse_types(body: Mapping[str, Any], base: Any, types: profiler_types.TypeList | None,
-                 *, ask_kept: bool) -> tuple[list[dict[str, Any]], set[str]]:
+                 *, ask_kept: bool, restore: bool = False,
+                 ) -> tuple[list[dict[str, Any]], set[str]]:
     """The copied ``ai.types`` items of *body*, and the entities that ask
     the map nothing (SEM-20b, §10.13.8 "Once").
 
@@ -1329,7 +1330,11 @@ def _reuse_types(body: Mapping[str, Any], base: Any, types: profiler_types.TypeL
     (``profiler_types.copy_types``). An entity with the same shape and no
     item to copy asks only when *ask_kept* is true (the admin's press in
     ``on``) and ``catalogue.map_gaps`` of *base* gives it. A new or changed
-    entity asks. An entity copies or asks, never both."""
+    entity asks. An entity copies or asks, never both.
+
+    SEM-16a (§10.14): a *restore* copies the item of an entity even when its
+    field shape differs from *base*, as ``_reuse`` does, because the admin
+    rejected a part of it."""
     base = base if isinstance(base, Mapping) else {}
     gaps = set(map_gaps(base)) if ask_kept else set()
     copied: list[dict[str, Any]] = []
@@ -1338,7 +1343,7 @@ def _reuse_types(body: Mapping[str, Any], base: Any, types: profiler_types.TypeL
         if not isinstance(entity, str):
             continue
         shape = _field_shape(base, entity)
-        if shape is None or shape != _field_shape(body, entity):
+        if not restore and (shape is None or shape != _field_shape(body, entity)):
             continue
         item = profiler_types.copy_types(base, entity, types)
         if item is not None:
@@ -1485,7 +1490,8 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
     # SEM-20b: the closed list of this run, read with no session open. The
     # production source of SEM-20b gives none, so the map asks nothing.
     types = profiler_types.list_of(org)
-    copied_types, type_skip = _reuse_types(body, base_body, types, ask_kept=map_kept)
+    copied_types, type_skip = _reuse_types(body, base_body, types, ask_kept=map_kept,
+                                           restore=restore)
     if same is not None and not asks:
         # SEM-16a: a restore alone asks neither step (D7 for an admin row).
         skip = set(_entity_keys(body))
