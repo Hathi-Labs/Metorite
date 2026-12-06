@@ -1356,7 +1356,7 @@ def test_crm_timeline_clamps_a_deep_offset_and_says_so(monkeypatch, crm_agent) -
 # ── 9. The shared tools: the parallel join and the attachment listing ──────
 
 def test_call_agents_parallel_names_the_tasks_it_did_not_run(monkeypatch) -> None:
-    """Five run in one call. Tasks 6 and 7 used to vanish from the join."""
+    """Ten run in one call (CAPS-2). Tasks 11 and 12 used to vanish from the join."""
     import json
 
     executor = pytest.importorskip("orchestrator.executor")
@@ -1366,11 +1366,11 @@ def test_call_agents_parallel_names_the_tasks_it_did_not_run(monkeypatch) -> Non
         return f"done: {message}"
 
     monkeypatch.setattr(executor, "_run_sub_agent_streaming", fake_run)
-    tasks = [{"agent": f"agent-{k}", "message": f"task {k}"} for k in range(1, 8)]
+    tasks = [{"agent": f"agent-{k}", "message": f"task {k}"} for k in range(1, 13)]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(tasks)))
-    assert "done: task 5" in out and "done: task 6" not in out
-    assert "Ran 5 of 7 tasks" in out
-    assert "agent-6" in out and "agent-7" in out
+    assert "done: task 10" in out and "done: task 11" not in out
+    assert "Ran 10 of 12 tasks" in out
+    assert "agent-11" in out and "agent-12" in out
 
 
 def test_call_agents_parallel_counts_only_the_tasks_that_ran(monkeypatch) -> None:
@@ -1386,10 +1386,10 @@ def test_call_agents_parallel_counts_only_the_tasks_that_ran(monkeypatch) -> Non
 
     monkeypatch.setattr(executor, "_run_sub_agent_streaming", fake_run)
     tasks = [{"agent": "a", "message": "m"}, {"agent": "b"}, *(
-        {"agent": f"x{k}", "message": "m"} for k in range(3, 8))]
+        {"agent": f"x{k}", "message": "m"} for k in range(3, 13))]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(tasks)))
-    assert "Ran 4 of 7 tasks" in out and "x6, x7" in out
-    bad = [{"agent": f"b{k}"} for k in range(5)] + [{"agent": "late", "message": "m"}]
+    assert "Ran 9 of 12 tasks" in out and "x11, x12" in out
+    bad = [{"agent": f"b{k}"} for k in range(10)] + [{"agent": "late", "message": "m"}]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(bad)))
     assert "late" in out and "did not run" in out
 
