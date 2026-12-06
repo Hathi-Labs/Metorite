@@ -3,7 +3,7 @@
 **Status: ACTIVE (2026-12-06, task 5398, DATA-0).** The owner agreed the
 principle in chat on 2026-12-06: rows never pass through the model. The owner
 questions of §15 stay open, and each one has a default. DATA-2a is built
-(task 5408, migration 643): the store, dark behind `DATASETS_ORGS`, with no
+(task 5408, migration 646): the store, dark behind `DATASETS_ORGS`, with no
 caller. No other slice is built. The spec holds the state of each slice in
 §17.
 
@@ -736,7 +736,7 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-6a | 6 | A kept dataset: no TTL, an incremental cursor, the background org read, the earn counts and the setup item | HIGH (a lasting copy) | OWNER-GATE: D-DATA-5 and the measurement of D247.3 | `KEPT_DATASETS_ORGS` | `test_kept_datasets_r8.py` (new) | A change at the source shows after one sync. A delete at the source removes the row. A member with no grant reads 0 rows | DATA-2b, API-10b | 5425 |
 | DATA-6b | 6 | Joins by a confirmed join of the meaning model, with the CRM side through its visibility read | HIGH (SQL, visibility) | AGENT-SAFE | `DATASET_JOINS_ORGS` | `test_data_query_join_r8.py` (new) | A join of invoices to deals gives the fixture totals. A deal that the member cannot open joins no row | DATA-2c, SEM-19 | 5426 |
 
-**Built.** DATA-2a (task 5408, migration 643): `gateway/datasets/store.py`,
+**Built.** DATA-2a (task 5408, migration 646): `gateway/datasets/store.py`,
 `bounds.py` and `sweep.py`, dark behind `DATASETS_ORGS`. The bounds are the
 ones of §11.2, and a set holds 200,000 rows. An `mcp` set gives "not found"
 until DATA-5a adds its grant check.

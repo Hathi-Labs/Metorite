@@ -1314,7 +1314,7 @@ def test_the_crm_form_mails_table_is_tenant_scoped() -> None:
 
 @pytest.mark.parametrize("table", ["data_sets", "data_set_rows"])
 def test_the_dataset_tables_are_tenant_scoped(table: str) -> None:
-    """WS-DATA DATA-2a (task 5408, ``datasets.md`` §5.2, migration 643). A
+    """WS-DATA DATA-2a (task 5408, ``datasets.md`` §5.2, migration 646). A
     dataset holds rows that one member fetched from a source of the org.
     Neither table may be exempt, and the committed policy phase must carry
     each (R5)."""

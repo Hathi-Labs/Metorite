@@ -283,7 +283,7 @@ class TestThePurge:
                 _cleanup(conn, slug=bystander, org=b_org)
 
     async def test_an_org_holding_datasets_purges_whole(self, eng):
-        """WS-DATA DATA-2a (task 5408, migration 643, ``datasets.md`` §5.4).
+        """WS-DATA DATA-2a (task 5408, migration 646, ``datasets.md`` §5.4).
         The sets and the rows of an org go with the org by the cascade, and
         the neighbour keeps its own."""
         from acb_auth.offboard import purge_tenant_organization

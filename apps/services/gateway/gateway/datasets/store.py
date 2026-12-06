@@ -1,7 +1,7 @@
 """The one writer of the dataset store (WS-DATA DATA-2a, task 5408).
 
 Spec: ``project-docs/specs/datasets.md`` §4.4, §5.2 to §5.4 and §11.2.
-Migration: ``infra/postgres/643_data_sets.sql``.
+Migration: ``infra/postgres/646_data_sets.sql``.
 
 **The one module.** Only this module runs SQL on ``data_sets`` and
 ``data_set_rows``. The member purge (``routes/admin/members.py``), the

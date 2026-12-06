@@ -1,5 +1,5 @@
 -- ============================================================================
--- 643_data_sets.sql — the dataset store (WS-DATA slice DATA-2a, task 5408).
+-- 646_data_sets.sql — the dataset store (WS-DATA slice DATA-2a, task 5408).
 --
 -- What:
 --   1. `data_sets`: one row for each dataset. A dataset is a copy of rows
