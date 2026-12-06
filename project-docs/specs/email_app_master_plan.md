@@ -24733,6 +24733,8 @@ Each invariant reads `email_messages m JOIN email_accounts a ON a.id = m.account
 
 **Expected on day one.** `folder_key` reads above zero for every IMAP account, because its INBOX rows store `INBOX`. This is known. DIG-2 does not change it, and the class stays `log`.
 
+**IMAP flag folders (DIG-4a, task 5378).** The same holds for an IMAP INBOX mail with the flag `\Draft` or `\Deleted`. The parse stores `DRAFTS` or `TRASH` for it (`providers/imap.py`), and `canonical_folder` reads both. DIG-4a keeps these keys. A change of the stored IMAP keys is a migration of its own, and the class stays `log`.
+
 **Threshold.** Zero for each class. One broken row is a finding.
 
 **What the invariants do not judge.** The truth of a field, for example a wrong subject, is out of scope. The check reads shape, presence and uniqueness.
@@ -24853,6 +24855,7 @@ One field with a value keeps the message, so each real draft passes. The predica
 | DIG-2 | 5253 | The hourly health check and the board task (§24.3), dark | HIGH, R8 | AGENT-SAFE to build. OWNER-GATE to flip, after DIG-Q1 | DIG-0 | 0 |
 | DIG-3 | 5254 | `NULLS LAST` in each list query, "No date", and the source fence | STANDARD | AGENT-SAFE | — | 0 |
 | DIG-4 | 5255 | Documented provider shapes for Outlook, Gmail and IMAP. Recorded shapes wait for DIG-5. | STANDARD | AGENT-SAFE | — | 1 |
+| DIG-4a | 5378 | An Outlook item with no `receivedDateTime` gets a date, and the upsert never writes a NULL or an estimate over a stored date | STANDARD | AGENT-SAFE | DIG-4 | 1 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |
 | DIG-6 | 5257 | `CHECKS` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence | STANDARD | AGENT-SAFE | DIG-2 | 2 |
 | DIG-7 | 5258 | The CHECK constraint, `NOT VALID`, then validated | HIGH, migration | AGENT-SAFE to build. The VALIDATE waits for the clean-up | DIG-1, the clean-up | 2 |
@@ -24924,7 +24927,9 @@ The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with n
 11. `bad_id_form` and `duplicate` stay `log` for `gmail` and `imap`. The test fails if one becomes `file` while no fixture of that provider has the source `recorded`.
 12. The README of the fixture folder holds the allowed sources and the scrub steps. Only a recorded fixture from a canary, approved by the owner on the task, can move a class to `file`, through an edit of §24.2.
 
-**Known gap (found by DIG-4).** `_parse_graph_message` reads `receivedDateTime` only. So a draft without it breaks `no_date`. The documented Graph drafts have the field. The shape comes from `tests/unit/test_email_persist_refuse.py`. The test holds the gap as a strict xfail, so a repair of the parser turns it red until the mark goes.
+**Gap closed (found by DIG-4, repaired by DIG-4a, task 5378).** `_graph_date` in `providers/outlook.py` gives each item a date. The order is `receivedDateTime`, then `lastModifiedDateTime` for a draft. For a draft with neither, the creation time or the time of the read is an estimate, and `received_at_estimated` marks it. An item that is no draft gets no date there, so the empty-shell refusal (DIG-1) still holds.
+
+The sweep and the delta select `isDraft`, `lastModifiedDateTime` and `createdDateTime`. The upsert never writes a NULL or an estimate over a stored `received_at`. A date that the provider gave still replaces it. `test_outlook_draft_with_no_received_date_keeps_every_invariant` passes with no mark. The R8 class `TestTheStoredDateStays` in `test_email_upsert_guard.py` fences the upsert.
 
 **What the shapes do not prove.** The documented shapes do not state the form of a Gmail id. The hex form comes from the repo fixtures.
 
