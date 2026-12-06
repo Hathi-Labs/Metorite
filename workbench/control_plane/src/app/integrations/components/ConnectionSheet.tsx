@@ -30,6 +30,9 @@ import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import { useViewMode } from "@/components/ViewModeProvider";
 
+import type { McpBrief, McpUse, PanelRead } from "../lib/mcpUse";
+import McpChatSection from "./McpChatSection";
+
 import {
   APP_LABEL,
   CONNECT_LABEL,
@@ -158,6 +161,11 @@ export interface SheetBodyProps {
   onApiReconnect?: () => void;
   /** True while that sign-in starts. */
   reconnecting?: boolean;
+  /**
+   * CSY-9: the two chat reads of an MCP server, for an admin. Absent for a
+   * member or another kind of row: the panel draws no chat part.
+   */
+  chat?: { brief: PanelRead<McpBrief>; use: PanelRead<McpUse> } | null;
 }
 
 export function SheetBody({
@@ -181,6 +189,7 @@ export function SheetBody({
   usersStatus,
   onApiReconnect,
   reconnecting,
+  chat,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
@@ -264,6 +273,15 @@ export function SheetBody({
           disabled={plan.readOnlyKey !== "edit" || switchLocked}
           onChange={(next) => onSwitches?.(tickSwitch(switches, "read_only_key", next))}
           note={plan.readOnlyKeyNote}
+        />
+      ) : null}
+      {row.kind === "mcp" && canManage && chat ? (
+        <McpChatSection
+          brief={chat.brief}
+          use={chat.use}
+          switches={switches}
+          keyEditable={plan.readOnlyKey === "edit"}
+          now={now}
         />
       ) : null}
       {plan.memberNote ? (

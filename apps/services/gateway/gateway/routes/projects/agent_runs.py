@@ -975,6 +975,18 @@ def _clean_name(value: str | None, cap: int) -> str | None:
     return agent_oauth.clean_agent_name(value, cap)
 
 
+def box_place_name(value: str | None) -> str | None:
+    """BOX-ON-3 (task 5302). The name of a box, as the Agents map shows it:
+    ``agent_oauth.box_name_shown`` with the cap :data:`AGENT_PLACE_MAX`.
+    ``None`` when the name holds a box token, its start or a long token run.
+
+    :func:`clean_agent_place` must never show a box name. It cuts with no
+    token check, and its clean puts a token back together when a zero-width
+    or bidi character split it. Fence: ``tests/unit/test_box_name_token.py``.
+    """
+    return agent_oauth.box_name_shown(value, AGENT_PLACE_MAX)
+
+
 def clean_agent_place(value: str | None) -> str | None:
     """SW-104 (``agent_coordination.md`` §3.12.3). The clean of ``host`` and
     ``model``: the rules of :func:`clean_agent_label`, with the cap
@@ -1074,7 +1086,10 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
                             {"cid": str(agent.connection_id)})).fetchone()
     if row is None or row.credential != agent_oauth.BOX_CREDENTIAL:
         return place
-    return AgentPlace(host=clean_agent_place(row.client_name) or place.host,
+    # BOX-ON-3: the token check runs on the uncut name, and a name that
+    # holds a token, its start or a long token run shows no name. The host
+    # that the agent sent stays then.
+    return AgentPlace(host=box_place_name(row.client_name) or place.host,
                       model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
@@ -1532,7 +1547,7 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             "agent_label": getattr(row, "agent_label", None),
             # SW-104: the machine, its kind and the model of the session, as
             # the agent or its box token reported them. Display data only.
-            "agent_host": getattr(row, "agent_host", None),
+            "agent_host": agent_oauth.host_shown(getattr(row, "agent_host", None)),
             "agent_model": getattr(row, "agent_model", None),
             "agent_host_kind": getattr(row, "agent_host_kind", None),
             # Task 3887 (SW-106): ``checked`` when the run's own connection
@@ -1543,7 +1558,7 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             # SW-50: the box that the run runs on, from the server's own record
             # of the connection (`_RUN_BOX_SQL`), or None. A revoked or
             # expired box token reads None. Display data only.
-            "box": clean_agent_place(getattr(row, "box", None)),
+            "box": box_place_name(getattr(row, "box", None)),
             # SW-59a: the role of the session, one of AGENT_RUN_ROLES or
             # None. Display data only: it grants nothing.
             "role": getattr(row, "role", None),
@@ -4326,7 +4341,7 @@ def child_run_out(row: Any) -> dict[str, Any]:
         "kind": row.kind,
         "status": row.status,
         "agent_label": row.agent_label,
-        "agent_host": row.agent_host,
+        "agent_host": agent_oauth.host_shown(row.agent_host),
         "agent_model": row.agent_model,
         "agent_host_kind": row.agent_host_kind,
         "created_at": wire(row.created_at),

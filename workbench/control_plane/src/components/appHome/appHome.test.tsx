@@ -35,7 +35,7 @@ const noop = () => {};
 
 function frame(over: Partial<AppHomeFrameProps> = {}): AppHomeFrameProps {
   return {
-    header: { title: "Projects", sentence: "Twelve active projects.", job: { label: "New project", onClick: noop } },
+    header: { app: "Projects", sentence: "Twelve active projects.", job: { label: "New project", onClick: noop } },
     numbers: { read: ready(nums(3)), empty: { message: "No numbers yet." } },
     places: { read: ready(places(2)), title: "Spaces", all: { label: "All spaces", href: "/projects" }, empty: { message: "No spaces yet." } },
     needs: { read: ready(rows(2, "need")), all: "/tasks" },
@@ -89,7 +89,7 @@ describe("no region draws past its limit (§4.6.2)", () => {
 describe("the frame draws no number that the reads did not send (§4.6.3 rule 1)", () => {
   it("each number in the markup is a number of the reads", () => {
     const p = frame({
-      header: { title: "Projects", sentence: "7 active projects. 2 need attention.", job: { label: "New project", onClick: noop } },
+      header: { app: "Projects", sentence: "7 active projects. 2 need attention.", job: { label: "New project", onClick: noop } },
       numbers: {
         read: ready([
           { key: "a", label: "Active projects", value: 7, href: "/projects?state=active" },
@@ -172,11 +172,11 @@ describe("each region has its own state, and fails alone (§4.6.3 rules 4 and 7)
 
   it("the header keeps the name and the job while its sentence loads or fails", () => {
     for (const header of [
-      { title: "Projects", loading: true, job: { label: "New project", onClick: noop } },
-      { title: "Projects", error: "Down", job: { label: "New project", onClick: noop } },
+      { app: "Projects", loading: true, job: { label: "New project", onClick: noop } },
+      { app: "Projects", error: "Down", job: { label: "New project", onClick: noop } },
     ]) {
       const m = region(html(frame({ header })), "header");
-      expect(m).toContain(">Projects</h2>");
+      expect(m).toContain(">Projects dashboard</h2>");
       expect(m).toContain("New project");
     }
   });
