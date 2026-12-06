@@ -29,7 +29,7 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_registry.py` holds `crm_forms_mail_orgs` as an owner-only flag. S13b adds its reader. See "S13 build notes".
 
-**Task 5349 (CRM-FORMS slice S13b) is built (2026-12-05, in review, migration 644, dark behind `CRM_FORMS_MAIL_ORGS`, sends no mail).** A form has the block `confirmation_mail` with B1, B2, B8 and B9, and `POST /crm/forms/{id}/confirmation-mail/approve`. The queue table is `crm_form_mails`. `routes/crm/form_mail.py` queues one mail or one skipped row inside the savepoint of a submission, under the caps of B3 and the suppression gate. See "S13 build notes".
+**Task 5349 (CRM-FORMS slice S13b) is merged (2026-12-06, PR 3882, migration 644, renumbered from 636 at merge, dark behind `CRM_FORMS_MAIL_ORGS`, sends no mail).** A form has the block `confirmation_mail` with B1, B2, B8 and B9, and `POST /crm/forms/{id}/confirmation-mail/approve`. The queue table is `crm_form_mails`. `routes/crm/form_mail.py` queues one mail or one skipped row inside the savepoint of a submission, under the caps of B3 and the suppression gate. See "S13 build notes".
 
 **Task 5009 (CRM-FORMS slice S3b) is built (2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS`).** A stored post that makes or links a record emits `crm.form.submitted` after the commit, on the one workflow bus. The Trigger panel offers "CRM forms" when the org takes forms. See "S3b build notes".
 
@@ -1603,7 +1603,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | 3 and 4, suppression and unsubscribe | S13 (task 1440) | S13a built (task 5348): the list, the gate and the link. S13b built (task 5349): the enqueue asks the gate. The check at send time comes with S13c |
 | 5, the Zoho `Email_Opt_Out` map | No slice yet. It needs a task under epic 4933 | Open |
 
-**Fence.** `tests/unit/test_crm_consent.py` and `tests/unit/test_crm_consent_r8.py` (S4, items 1, 2 and 6). `tests/unit/test_crm_suppression.py` (planned, items 3 and 4).
+**Fence.** `tests/unit/test_crm_consent.py` and `tests/unit/test_crm_consent_r8.py` (S4, items 1, 2 and 6). `tests/unit/test_crm_suppression.py` (S13a, items 3 and 4).
 
 ### CRM-M12. Thank-you mail and "connect it to our email" (#1440) — Wave 5
 
@@ -1670,14 +1670,14 @@ A row older than 7 days drops (FX-47). A deleted mailbox fails the row. A result
 
 **The slices, all HIGH and dark, in this order.**
 
-- **S13a (5348).** The suppression table, the gate module, the `mail_optout` door kind and its flag exemption. `crm_forms_mail_orgs` in `flag_registry.py` and in `OWNER_ONLY_FLAGS`, a §6 entry in `work_plan.md`, and `MAIL` in the held list of `scripts/dev_up.sh`. No send. Demo: on the local stack a minted link suppresses the address. **Built 2026-12-05, in review (migration 633).**
+- **S13a (5348).** The suppression table, the gate module, the `mail_optout` door kind and its flag exemption. `crm_forms_mail_orgs` in `flag_registry.py` and in `OWNER_ONLY_FLAGS`, a §6 entry in `work_plan.md`, and `MAIL` in the held list of `scripts/dev_up.sh`. No send. Demo: on the local stack a minted link suppresses the address. **Merged 2026-12-05 (PR 3865, migration 633).**
   - The link row is the table `mail_optout_links`. It keeps the SHA-256 of `u` and the address hash. S13b and S13c reuse it: the job calls `mail_suppression.mint_optout_link` for each mail, and the queue row keeps the id of the link row. This replaces "each queue row keeps a hash of `u`" in B6.
   - The door token of the org is kept in plain text in `public_doors.public_token`. A CHECK allows it for the kind `mail_optout` only. Each mail prints the token again, so it is not a secret, and `u` is the secret.
   - The door now runs the token lookup while `PUBLIC_DOOR_ORGS` is empty, because only the row names the kind. So each anonymous request of a good token shape costs one indexed database query, and B7 accepts that cost. The door limiter does not guard it, because the limiter counts only after the lookup finds a live row.
   - The done page shows only when the link row exists. A missing, cut or unknown `u` shows "This link is not complete. Open the link in the email again." A refusal of the door (403, 429, 503, or a fault) shows a plain HTML page of the kind, never JSON.
   - For S13c: the `List-Unsubscribe` URL, when a later slice adds the header, must be the `/f/<token>/submit?u=<u>` URL. A one-click POST (RFC 8058) goes to that URL, and the link in the body stays the GET URL.
   - A rotate and a close never touch a `mail_optout` door.
-- **S13b (5349).** The flag, `confirmation_mail` with B1 and B2, the queue table, and the enqueue inside the submission savepoint for `created`, `linked` and `needs_fix`. The caps. No send. **Built 2026-12-05, in review (migration 644).**
+- **S13b (5349).** The flag, `confirmation_mail` with B1 and B2, the queue table, and the enqueue inside the submission savepoint for `created`, `linked` and `needs_fix`. The caps. No send. **Merged 2026-12-06 (PR 3882, migration 644).**
   - The reader of the flag is `flags.forms_mail_allowed`, and it needs `CRM_FORMS_ORGS` too. With the flag off, a change of the block is 409 `mail_off`. A change that only stops the mail passes.
   - The block stores the member keys `enabled`, `subject`, `body` and `mailbox_account_id`, and the approval keys `approved_by`, `approved_at` and `approved_hash`. The `Form` answer carries `confirmation_mail` and `confirmation_mail_approval`. Any change of a member key clears the approval, the switch `enabled` too.
   - B1: a new mailbox needs a CRM admin who owns that private mailbox, else 403 `not_mailbox_owner`. A shared mailbox never passes. Only that owner approves, through `POST /crm/forms/{id}/confirmation-mail/approve` with the `version`.
@@ -1685,7 +1685,24 @@ A row older than 7 days drops (FX-47). A deleted mailbox fails the row. A result
   - The enqueue writes nothing while the flag or the block is off. Otherwise it writes one row: `queued`, or `skipped` with a reason (`not_approved`, `no_mailbox`, `no_email`, `suppressed`, `cap_address_form`, `cap_address_org` or `cap_mailbox`). A skipped row keeps no address. The caps count the rows that are not skipped, in the last 24 hours, under `pg_advisory_xact_lock` on the org.
   - The enqueue mints no opt-out link, because a mint needs the forms host and a submission must never fail on it. The job of S13c mints the link and sets `optout_link_id`.
   - The CRM start over keeps `crm_form_mails` (`core.RESET_KEEPS`). It names no member, so the member purge keeps it too.
-- **S13c (5350).** The job: claim, the checks, the send through a helper in `routes/email/transport`, the retry and expiry rules. Tests use a fake provider only. Demo: a captured mail with its link.
+- **S13c (5350).** The job: claim, the checks, the send through a helper in `routes/email/transport`, the retry and expiry rules. Tests use a fake provider only. Demo: a captured mail with its link. The decisions N1 to N8 below bind the slice (audit of 2026-12-06).
+
+**S13c build notes (task 5350).** Eight decisions, each pinned, so the builder does not choose.
+
+- **N1. The mechanism.** The job is a loop on the pattern of `routes/email/automation/send_later.py`. It is one `asyncio` task with its own `_stopping` event. `main.py` starts it in the lifespan and stops it at shutdown. It starts with no condition. The flag check sits inside the tick (`gateway/AGENTS.md` rule 1). So a tick sends nothing unless `flags.forms_mail_allowed(org)` is true. A thank-you mail must not wait for the 15-minute bucket of the seed hook (`docs/job_queue.md` §5c). The worker also needs `JOB_QUEUE`, which is an owner flip. This is a recorded exemption from the one-recurring-seam rule of §5c, and `send_later` is the precedent. The reviewer checks it first.
+- **N2. A check fails at send time.** Some failures only pause the mail. These are: the flag is off, the block is off, the hash no longer matches, the org is in Mirror mode, or the form has no `privacy_contact`. The row stays `queued`, because the switch is a pause (B9), and it drops at 7 days (N3). Other failures end the mail. The form is deleted. The address is suppressed. The mailbox is deleted. The owner is not active, or is not `approved_by`. The row is `failed` with an `error_code`, and it never retries. A closed form still sends (B9). The job never reads `crm_consents` or `confirmed_at` (B4).
+- **N3. Back-off and expiry.** A sign-in failure adds 1 to `attempts`. So does a read failure before the send call. Then `next_attempt_at` is now plus the smaller of 2 to the power `attempts` minutes and 6 hours. A row older than 7 days from `created_at` is `dropped`. A row in `sending` for more than 15 minutes is `failed` with `send_unknown`. An error after the send call starts is also `failed` with `send_unknown`, and it never retries (B8).
+- **N4. The body.** Plain text only. No HTML, no signature and no attachment. `{org}` and `{form}` are the only fill-ins (B3). The footer names the org and holds the opt-out link. The send does not use `transport/send.py::send_email`, which adds a signature and an HTML part. A new narrow helper in `routes/email/transport/` calls `provider_session` with the owner, and then `provider.send_message` with no HTML. It never calls `provider_session` with no user (B1).
+- **N5. The owner.** The owner is `email_accounts.user_id` of the mailbox. It must equal `approved_by`, it must be an active member, and its home org must be the org. The job reuses the `_member` logic of `send_later`, and does not copy it.
+- **N6. The opt-out link.** The job mints the link in the claim transaction, before the send, and sets `optout_link_id`. A retry mints a new link, and the old link rows stay valid. `mint_optout_link` keeps only the hash, so a retry cannot rebuild a URL. With no forms host, the row stays `queued` with back-off and the code `forms_host_missing`.
+- **N7. The audit.** One `acb_audit` row for each row that ends `sent` or `failed`. It holds the row id, the status and the `error_code`. It holds no address and no text.
+- **N8. The demo.** The R8 test captures the call of the fake provider and shows the subject, the body and the link. The provider factory gets no capture provider and no fake provider.
+
+**The send claim.** The job takes one due row at a time, in its own `tenant_session(org)`. That session commits before any provider call: `UPDATE crm_form_mails SET status = 'sending', claimed_at = now(), attempts = attempts + 1 WHERE id IN (SELECT id FROM crm_form_mails WHERE status = 'queued' AND next_attempt_at <= now() ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED)`. Migration 644 already holds the index `crm_form_mails_due_idx`, the columns `attempts`, `next_attempt_at`, `claimed_at`, `sent_at`, `error_code` and `optout_link_id`, and the status values. S13c adds no migration.
+
+**The org list and the session.** The org list comes from the one unbound read, `email_ingestion.scheduler._list_organizations()`. Then `bind_tenant(org)` and `tenant_session(org)` serve each step, as `send_later.run_tick` does. The slice adds no `get_db()` site.
+
+**The guard that keeps a mail from a real person.** No code refuses a send to a real person while outbound is off. The flag check in the tick is that guard. A test proves that the flag off gives zero provider calls. `CRM_FORMS_MAIL_ORGS` stays empty and owner-only. The first real send and the lawyer read of the footer stay with the owner (`work_plan.md` §6.1).
 - **S13d (5351).** The builder UI: the mail block, its preview and approval, and "No mail" notes on a row.
 
 **Not S13.** Bounces (FX-45), the bell notice for a mail that waits, `List-Unsubscribe` headers, the Zoho opt-out map (CRM-M11 item 5) and erasure (UX-7).
