@@ -397,6 +397,72 @@ def test_a_breach_during_the_pause_starts_no_run_after_the_reconnect(w) -> None:
     assert payload["record_id"] == rid
 
 
+# ── h. I10b-2: the read and the arm answer the pause ────────────────────────
+
+
+def _read(w: Any, name: str) -> Any:
+    from gateway.routes.workflows import crud
+
+    member = SimpleNamespace(email=OWNER_A)
+
+    async def go() -> Any:
+        return await crud.get_workflow(w.wf[name], user=member)
+
+    return _on_app_role(w, go, ambient=w.org["A"])
+
+
+def _arm(w: Any, name: str) -> Any:
+    """Turn on the one schedule trigger of *name* through the route."""
+    member = SimpleNamespace(email=OWNER_A)
+
+    async def go() -> Any:
+        return await publish.set_trigger_state(
+            w.wf[name], "schedule", publish.TriggerState(enabled=True), user=member)
+
+    return _on_app_role(w, go, ambient=w.org["A"])
+
+
+def _off_tick(w: Any, name: str = "Tick A") -> None:
+    with w.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO workflow_triggers (workflow_id, kind, config, enabled, "
+            "organization_id) VALUES (CAST(:w AS uuid), 'schedule', "
+            "CAST(:c AS jsonb), false, CAST(:o AS uuid))"),
+            {"w": w.wf[name], "c": json.dumps({"cron": "* * * * *"}), "o": w.org["A"]})
+
+
+def test_the_read_says_paused_until_the_connection_is_written(w) -> None:
+    """I10b-2 R1: ``GET /workflows/{id}`` answers the sentence, with no suffix,
+    and null once the real writer has stored the connection."""
+    assert _read(w, "Manual A")["paused"] == MEMBER_PAUSE
+    cid = _connect(w, MEMBER_NAME)
+    assert _read(w, "Manual A")["paused"] is None
+    _store(w, "disconnect", cid)
+    assert _read(w, "Manual A")["paused"] == MEMBER_PAUSE
+    _store(w, "reconnect", cid)
+    assert _read(w, "Manual A")["paused"] is None
+
+
+def test_the_arm_answers_the_pause_and_keeps_the_flag(w) -> None:
+    """I10b-2 R2: an arm of a paused workflow writes the flag and says
+    ``live: false`` with the sentence. After a connect it says ``live: true``."""
+    _off_tick(w)
+    out = _arm(w, "Tick A")
+    assert out["enabled"] is True and out["live"] is False
+    assert out["note"] == MEMBER_PAUSE
+    _connect(w, MEMBER_NAME)
+    again = _arm(w, "Tick A")
+    assert again["live"] is True and again["note"] != MEMBER_PAUSE
+
+
+def test_an_org_need_reads_the_same_sentence_with_or_without_an_org_row(w) -> None:
+    """I10b-2 R3 (I9b-1, D5): the read leaks nothing about the org account."""
+    without = _read(w, "Org manual A")["paused"]
+    _connect(w, ORG_NEED, member=None)
+    with_row = _read(w, "Org manual A")["paused"]
+    assert without == with_row == ORG_PAUSE
+
+
 def test_the_suite_is_named_in_the_r8_list() -> None:
     from pathlib import Path
 

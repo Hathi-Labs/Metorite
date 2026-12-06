@@ -33,9 +33,14 @@ interface AccountSidebarProps {
   onDisconnect?: (account: EmailAccount) => void;
   /** Rename and recolour a mailbox (EM-T8b). The page owns the dialog. */
   onEditMailbox?: (account: EmailAccount) => void;
-  /** "Import older mail" of an IMAP mailbox (task 5225). The page owns the
-   *  dialog. Gmail and Outlook do not offer it. */
+  /** "Import older mail" (task 5225). The page owns the dialog. While the
+   *  extend act is off, only an IMAP mailbox offers it. With `historyLine`,
+   *  each provider does (HIST-3). */
   onImportOlder?: (account: EmailAccount) => void;
+  /** HIST-3 (task 5264): the line "Mail history: …" of a mailbox whose
+   *  extend act is on, else null. With a line, the menu shows it and offers
+   *  "Import older mail" for each provider. */
+  historyLine?: (account: EmailAccount) => string | null;
   /** "Keep separate" (false) or "Show in All inboxes" (true): the store sends
    *  the `PATCH` (EM-T8g-2, D-EM-28). Without it the menu offers neither. */
   onToggleSeparate?: (id: string, pooled: boolean) => void;
@@ -71,10 +76,14 @@ export function accountMenuItems(
     onSetDefault?: (id: string) => void;
     onToggleSeparate?: (id: string, pooled: boolean) => void;
     onDisconnect?: (account: EmailAccount) => void;
+    historyLine?: (account: EmailAccount) => string | null;
   },
 ): CtxItem[] {
   const { onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect } = on;
   const items: CtxItem[] = [{ kind: "label", label: account.emailAddress }];
+  // HIST-3: the mail history of the mailbox, when its extend act is on.
+  const history = on.historyLine?.(account) ?? null;
+  if (history) items.push({ kind: "label", label: history });
   if (onEditMailbox) {
     items.push({
       kind: "item",
@@ -83,7 +92,7 @@ export function accountMenuItems(
       onSelect: () => onEditMailbox(account),
     });
   }
-  if (account.provider === "imap" && onImportOlder) {
+  if ((history || account.provider === "imap") && onImportOlder) {
     items.push({
       kind: "item",
       label: IMPORT_OLDER_LABEL,
@@ -157,6 +166,7 @@ export function AccountSidebar({
   onDisconnect,
   onEditMailbox,
   onImportOlder,
+  historyLine,
   onToggleSeparate,
   viewAll = false,
   folderSums = null,
@@ -349,7 +359,7 @@ export function AccountSidebar({
           x={menu.x}
           y={menu.y}
           items={accountMenuItems(menu.account, accounts, {
-            onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect,
+            onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect, historyLine,
           })}
           onClose={() => setMenu(null)}
         />

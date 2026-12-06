@@ -388,6 +388,10 @@ def runtime(monkeypatch) -> dict[str, Any]:
     async def _headers(db, org, prefix, app, **kw):
         return {"mcp:plain": {"X-Key": "header-value"}}
 
+    async def _sealed_urls(db, org, prefix, app, **kw):
+        # Task 4722 (INT-SEC-1): no row of this suite seals its URL.
+        return {}
+
     async def _get(db, org, provider, app, **kw):
         assert provider == "mcp:notion"
         state["locked"] += 1
@@ -416,6 +420,7 @@ def runtime(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(mcp, "migrate_legacy", _no_legacy)
     monkeypatch.setattr(store, "list_by_prefix", _list)
     monkeypatch.setattr(store, "load_headers_by_prefix", _headers)
+    monkeypatch.setattr(store, "load_sealed_urls_by_prefix", _sealed_urls)
     monkeypatch.setattr(store, "get", _get)
     monkeypatch.setattr(store, "load_credential_locked", _cred)
     monkeypatch.setattr(store, "load_credential", _unlocked)

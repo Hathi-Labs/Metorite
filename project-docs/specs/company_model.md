@@ -400,7 +400,7 @@ ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 | ONT-1a | 5312 | The core types in `company_types.py`, and one validator for core, pack and company types (§3.3) | STANDARD · AGENT-SAFE | none | `test_company_types.py` (new) | ONT-0, CI rungs 1, 2, 4 |
 | ONT-1b | 5313 | The store `company_models` and its one writer (§3.5) | HIGH (migration, tenancy) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_store_r8.py` (new) | ONT-1a |
 | ONT-1c | 5314 | The Manufacturer pack as data (§3.6) | STANDARD · AGENT-SAFE | none | `test_company_packs.py` (new) | ONT-1a |
-| ONT-1d | 5315 | The seed job `company_model.seed` (§4.1) | HIGH (model calls, credits) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_seed_r8.py` (new) | ONT-1b, ONT-1c, SEM-20 |
+| ONT-1d | 5315 | The seed job `company_model.seed` (§4.1) | HIGH (model calls, credits) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_seed_r8.py` (new) | ONT-1b, ONT-1c, SEM-20b, SEM-20c |
 | ONT-1e | 5316 | The read seam: the route, the `org_facts` provider, the chat tool | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_read_r8.py` (new), `test_chat_parity.py` | ONT-1b |
 | ONT-1f | 5317 | The model view v1 in AI Studio, the Map tab and the turn-on screen | STANDARD UI · owner preview before the nav entry | `COMPANY_MODEL_ORGS` | a Vitest of the page (new), the UI conformance suite | ONT-1e |
 | ONT-1g | 5318 | Areas and holders, the waiting kind, the review and the certify (§4.2, §4.6) | HIGH (fact writes, permission) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_certify_r8.py` (new), `test_shell_feed.py` | ONT-1e, ONT-1f, SEM-21 |

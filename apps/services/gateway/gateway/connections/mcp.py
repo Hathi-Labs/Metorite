@@ -80,6 +80,20 @@ and §7.3. The shape follows :mod:`gateway.connections.github`.
   (``routes/integrations_mcp_oauth.py``). A Test that began before that
   consent then writes nothing. The console reads it
   through ``StoredServer.last_test``. Fence: ``test_mcp_last_test.py``.
+* **The sealed URL (INT-SEC-1 release 1, task 4722).** A URL can hold a key,
+  such as a Zoho generated URL. For an org on ``MCP_URL_SEALED_ORGS``
+  (:func:`mcp_url_sealed_allowed`), each writer of the URL also seals the
+  full URL in the blob of the row, in either shape. Release 1 still writes
+  ``provider_meta.url`` too, so the two stay equal. The writers are
+  :func:`save` (both kinds of row), :func:`migrate_legacy`, the OAuth consent
+  (``routes/integrations_mcp_oauth.py``) and the token writers, which carry
+  the URL over (``mcp_oauth.refresh``, :func:`mark_unauthorized`). With the
+  flag off, a save writes the blob of before, so a sealed URL never goes
+  stale. Each reader, flag or not, prefers the sealed URL
+  (:func:`_stored_url`): :func:`_read` for the run and the Test,
+  :func:`save`, :func:`record_test`, :func:`mark_needs_signin` and the
+  consent check. A person still sees only the mask. Fence:
+  ``test_mcp_url_sealed_r8.py``.
 """
 
 from __future__ import annotations
@@ -96,7 +110,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from acb_common import get_logger
+from acb_common import get_logger, get_settings
 from acb_common.url_mask import holds_mask, mask_server_url
 from sqlalchemy import text
 
@@ -351,7 +365,34 @@ def _read_only_key(meta: dict[str, Any], *, oauth: bool) -> bool:
     return meta.get("read_only_key") is True and not oauth and not _always_confirm(meta)
 
 
-def _unmasked_url(name: str, url: str, existing: store.Connection | None) -> str:
+def mcp_url_sealed_allowed(organization_id: object) -> bool:
+    """``MCP_URL_SEALED_ORGS`` holds the org, or ``*`` (INT-SEC-1 release 1).
+
+    The ONE reader of the flag. Default off. On, each writer of a server URL
+    of the org also seals the full URL in the blob of the row. The org comes
+    from the session or the run binding, never from the request (R5). It
+    reads the value on each call, so a SIGHUP reload applies a change."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "mcp_url_sealed_orgs", "") or "")
+    listed = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return "*" in listed or org in listed
+
+
+def _stored_url(conn: store.Connection | None, sealed: str) -> str:
+    """The URL of a row that a run sends to (INT-SEC-1). The URL sealed in the
+    blob wins. A row with none, such as a row of before, gives
+    ``provider_meta.url``. ``None`` gives an empty string."""
+    if sealed:
+        return sealed
+    if conn is None:
+        return ""
+    return str((conn.provider_meta or {}).get("url") or "")
+
+
+def _unmasked_url(name: str, url: str, existing: store.Connection | None,
+                  sealed: str = "") -> str:
     """The URL that a save of *name* stores (task 5154).
 
     The list shows the mask of a stored URL (``acb_common.url_mask``). A form
@@ -359,10 +400,11 @@ def _unmasked_url(name: str, url: str, existing: store.Connection | None) -> str
     the mask over the key. A URL that holds the mask in a masked place, and
     that is not the mask of the stored URL, raises :class:`MaskedUrlRefused`
     (G6). That is an old mask after the stored URL changed, a changed mask, or
-    a mask with no stored row. Any other URL replaces the stored one."""
-    stored = ""
-    if existing is not None:
-        stored = str((existing.provider_meta or {}).get("url") or "")
+    a mask with no stored row. Any other URL replaces the stored one.
+
+    INT-SEC-1: the stored URL is the sealed URL of the row, *sealed*, when
+    the blob holds one, else ``provider_meta.url`` (:func:`_stored_url`)."""
+    stored = _stored_url(existing, sealed)
     if stored and url == mask_server_url(stored):
         return stored
     if holds_mask(url):
@@ -384,7 +426,11 @@ def _check_switches(*, always_confirm: bool, read_only_key: bool, oauth: bool) -
 
 def _server(
     conn: store.Connection, headers: dict[str, str], *, with_headers: bool,
+    sealed_url: str = "",
 ) -> StoredServer:
+    """One row as a :class:`StoredServer`. INT-SEC-1: *sealed_url* is the URL
+    that the blob of the row seals, and it wins over ``provider_meta.url``
+    (:func:`_stored_url`). A metadata read passes none."""
     meta = conn.provider_meta or {}
     name = conn.provider[len(PREFIX):]
     oauth = _is_oauth(conn)
@@ -395,7 +441,7 @@ def _server(
         # LNK-3b: the one reading of a ``link`` row, whatever its case and
         # spaces, so every filter and ``client_for`` agree on it.
         transport=LINK_TRANSPORT if _is_link(conn) else str(meta.get("transport") or "http-sse"),
-        url=str(meta.get("url") or ""),
+        url=_stored_url(conn, sealed_url),
         agent_scope=_scope(meta.get("agent_scope")),
         enabled=conn.status == store.STATUS_CONNECTED,
         header_names=tuple(sorted(headers)),
@@ -498,6 +544,8 @@ async def migrate_legacy(db: Any, org: str) -> int:
     if not legacy:
         return 0
     present = {c.provider for c in await store.list_by_prefix(db, org, PREFIX, OWNING_APP)}
+    # INT-SEC-1: a moved row of a listed org seals its URL too.
+    seal = mcp_url_sealed_allowed(org)
     moved = 0
     for row in legacy:
         name = str(row.name)
@@ -519,6 +567,7 @@ async def migrate_legacy(db: Any, org: str) -> int:
             connected_by=MIGRATED_BY, enabled=bool(row.enabled), only_if_absent=True,
             # I10a-2a: the insert makes a new row, so a disabled move is no break.
             break_hook=False,
+            sealed_url=str(row.url) if seal else "",
         )
         if saved is not None:
             moved += 1
@@ -906,7 +955,8 @@ async def mark_needs_signin(org: str, name: str, url: str) -> str:
 
     The row was added by URL, so it holds no OAuth tokens and shows
     ``connected``. Under the row lock, a row that is not OAuth, is still
-    ``connected``, still holds *url* (the URL that the run connected) and
+    ``connected``, still holds *url* (the URL that the run connected, the
+    sealed URL when the blob holds one, INT-SEC-1) and
     holds no header gets ``needs_reconnect`` with :data:`NEEDS_SIGNIN`,
     through the same store helper as :func:`mark_unauthorized`. Any other row
     stays (:data:`MARK_UNCHANGED`). With ``MCP_OAUTH_ENABLED`` off the console
@@ -923,8 +973,11 @@ async def mark_needs_signin(org: str, name: str, url: str) -> str:
         if locked is None:
             return MARK_UNCHANGED
         conn, _credential = locked
-        if (_is_oauth(conn) or conn.status != store.STATUS_CONNECTED
-                or str((conn.provider_meta or {}).get("url") or "") != url):
+        if _is_oauth(conn) or conn.status != store.STATUS_CONNECTED:
+            return MARK_UNCHANGED
+        # INT-SEC-1: the run connected to the sealed URL when the row holds one.
+        sealed_url = await store.load_sealed_url(db, org, provider, OWNING_APP)
+        if _stored_url(conn, sealed_url) != url:
             return MARK_UNCHANGED
         # A header row is a key connection. A blob that does not open counts
         # as a header row too (``None``).
@@ -999,6 +1052,9 @@ async def _read(
         await migrate_legacy(db, org)
         conns = await store.list_by_prefix(db, org, PREFIX, OWNING_APP)
         headers = await store.load_headers_by_prefix(db, org, PREFIX, OWNING_APP)
+        # INT-SEC-1: the sealed URL of each row, flag or not. It wins over
+        # ``provider_meta.url`` for the run, the Test and the OAuth start.
+        urls = await store.load_sealed_urls_by_prefix(db, org, PREFIX, OWNING_APP)
         if enabled_only:
             tokens, due = await _oauth_plan(db, org, conns, oauth_wanted)
     # IN-8b: after the read commits. A due row refreshes in its own session,
@@ -1011,6 +1067,7 @@ async def _read(
     for conn in conns:
         if enabled_only and conn.status != store.STATUS_CONNECTED:
             continue
+        url = urls.get(conn.provider, "")
         if _is_oauth(conn):
             # IN-8a. The console lists the row with no header. A run gets it
             # only with its bearer token (see ``_oauth_plan``).
@@ -1018,10 +1075,11 @@ async def _read(
                 if conn.provider not in tokens:
                     continue
                 header, refreshed = tokens[conn.provider]
-                out.append(replace(_server(conn, header, with_headers=with_headers),
+                out.append(replace(_server(conn, header, with_headers=with_headers,
+                                           sealed_url=url),
                                    refreshed=refreshed))
             else:
-                out.append(_server(conn, {}, with_headers=False))
+                out.append(_server(conn, {}, with_headers=False, sealed_url=url))
             continue
         sealed = headers.get(conn.provider, {})
         if sealed is None:
@@ -1031,7 +1089,7 @@ async def _read(
             if enabled_only:
                 continue
             sealed = {}
-        out.append(_server(conn, sealed, with_headers=with_headers))
+        out.append(_server(conn, sealed, with_headers=with_headers, sealed_url=url))
     return out
 
 
@@ -1425,6 +1483,12 @@ async def save(
     that holds the mask raises :class:`MaskedUrlRefused`, and nothing is
     written.
 
+    INT-SEC-1 release 1: the stored URL is the sealed URL when the blob holds
+    one. For an org on ``MCP_URL_SEALED_ORGS``, a header row seals *url* beside
+    its headers, and an OAuth row seals it beside the tokens that the lock
+    read. Both still write *url* to ``provider_meta.url``. With the flag off,
+    a header row gets the blob of before, and an OAuth row keeps its blob.
+
     LNK-1a (§3.8.7 rule a): the transport ``link`` raises ``ValueError``, and
     a row of that name that is a local connector raises
     :class:`LinkRowConflict`. The check runs under the name lock and the row
@@ -1448,7 +1512,13 @@ async def save(
         if create_only and locked is not None:
             # Task 5186: the add asked for a new name only. Nothing is written.
             raise McpNameTaken(name)
-        url = _unmasked_url(name, url, locked[0] if locked is not None else None)
+        # INT-SEC-1: the URL that the row holds is its sealed URL, when it
+        # has one. The lock above holds the blob, so the read sees no change.
+        sealed_url = (await store.load_sealed_url(db, org, provider_for(name), OWNING_APP)
+                      if locked is not None else "")
+        stored_url = _stored_url(locked[0] if locked is not None else None, sealed_url)
+        url = _unmasked_url(name, url, locked[0] if locked is not None else None, sealed_url)
+        seal = mcp_url_sealed_allowed(org)
         if always_confirm is None:
             # MCP-NC1 review (F7): keep the stored switch, under the row lock.
             always_confirm = locked is not None and _always_confirm(
@@ -1463,11 +1533,20 @@ async def save(
             # ``auth`` key, and only the public keys change. A new URL is
             # another server, and the token is for the old one.
             existing = locked[0]
-            if str(existing.provider_meta.get("url") or "") != url:
+            if stored_url != url:
                 raise OAuthUrlChange(name)
             if headers:
                 _log.info("mcp.oauth_headers_ignored", name=name)
-            conn = await store.update_oauth_public(db, existing, meta, enabled=enabled)
+            # INT-SEC-1: a listed org seals the URL beside the tokens that the
+            # lock read. The tokens stay. A blob that does not open (None) is
+            # left as it is, and the meta URL stays the URL of the row.
+            reseal = None
+            token = locked[1]
+            if seal and token is not None and token.server_url != url:
+                reseal = replace(token, server_url=url)
+            conn = await store.update_oauth_public(db, existing, meta, enabled=enabled,
+                                                   credential=reseal)
+            # The merged meta holds ``url`` too, so the row now reads *url*.
             return _server(conn, {}, with_headers=False)
         if not headers:
             # WS-STU I1d: a row with no header is not met until a sign-in or a
@@ -1480,6 +1559,8 @@ async def save(
             # I10a-2a: only a row that was connected before the save can break.
             # A second save of a disabled row is no break.
             break_hook=locked is not None and locked[0].status == store.STATUS_CONNECTED,
+            # INT-SEC-1: off, the blob of before, so an old sealed URL goes.
+            sealed_url=url if seal else "",
         )
     if conn is None:  # a replace always returns the row
         raise RuntimeError("the MCP server was not saved")
@@ -1664,8 +1745,10 @@ async def record_test(
             return False
         conn = locked[0]
         meta = conn.provider_meta or {}
+        # INT-SEC-1: the Test reached the sealed URL when the row holds one.
+        sealed_url = await store.load_sealed_url(db, org, provider, OWNING_APP)
         if (_is_link(conn) or _is_oauth(conn) != tested.oauth
-                or str(meta.get("url") or "") != tested.url
+                or _stored_url(conn, sealed_url) != tested.url
                 or str(meta.get("transport") or "http-sse") != tested.transport
                 or str(meta.get(CONSENT_KEY) or "") != tested.consent):
             return False

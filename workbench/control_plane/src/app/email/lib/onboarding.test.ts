@@ -585,17 +585,21 @@ describe("email-sync-banner-polls: every row keeps the page polling", () => {
     ["importing", { ...running, importPhase: "importing" }],
   ];
   const RESYNC: Partial<EmailAccount> = { ...running, initialSyncDone: true, importPhase: "resyncing" };
+  // HIST-3 (task 5264): the run of older mail after an extend.
+  const HISTORY: Partial<EmailAccount> = { ...running, initialSyncDone: true, importPhase: "history", importEstimate: null };
 
   const rowPhase = (account: Partial<EmailAccount>) => syncBanners([{ ...account, id: "a" }])[0]?.phase;
 
   it("the page gates its poll on shouldPollFirstSync", () => {
     const PAGE = codeOnly(read("page.tsx"));
     expect(PAGE).toContain("const firstSyncPending = shouldPollFirstSync(accounts);");
-    expect(PAGE).toMatch(/if \(!firstSyncPending\) return;/);
+    // HIST-3 (task 5264): a run of older mail polls too.
+    expect(PAGE).toMatch(/if \(!firstSyncPending && !historyPending\) return;/);
+    expect(PAGE).toContain("const historyPending = accounts.some(historyRunning);");
   });
 
   it("names a case for every phase that gives a row", () => {
-    const covered = [...FIRST_IMPORT.map(([p]) => p), rowPhase(RESYNC)].sort();
+    const covered = [...FIRST_IMPORT.map(([p]) => p), rowPhase(RESYNC), rowPhase(HISTORY)].sort();
     expect(covered).toEqual(Object.keys(SYNC_BANNER_LINES).sort());
   });
 
@@ -700,7 +704,8 @@ describe("email-sync-banner: the row on screen", () => {
     const PAGE = codeOnly(read("page.tsx"));
     expect(PAGE).toContain("const syncRows = syncBanners(accounts, importPanelAccount?.id ?? null);");
     expect(PAGE.match(/<SyncBanner\b/g)).toHaveLength(1);
-    expect(PAGE).toContain("<SyncBanner rows={syncRows} />");
+    // HIST-3 (task 5264) adds Stop and the end rows of a run of older mail.
+    expect(PAGE).toMatch(/<SyncBanner\s+rows=\{syncRows\}/);
     const at = PAGE.indexOf("<SyncBanner");
     // Below the reconnect banner, which wins attention for a failed mailbox.
     const reconnect = PAGE.indexOf("{action.label}");

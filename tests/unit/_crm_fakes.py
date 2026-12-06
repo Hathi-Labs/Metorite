@@ -389,28 +389,46 @@ def _parse_distinct_on(inner: str) -> tuple[list[str], list[tuple[str, str]], st
     return _split_terms(inner[head.end() : close]), projections, rest[at_from.start() :]
 
 
-def _order_terms(clause: str) -> list[tuple[str, bool]]:
-    """``ORDER BY a, COALESCE(b, c), d DESC`` → ``[(expr, descending), …]``."""
+def _order_terms(clause: str) -> list[tuple[str, bool, bool]]:
+    """``ORDER BY a, b DESC NULLS LAST`` → ``[(expr, descending, nulls_first), …]``.
+
+    With no NULLS order, Postgres puts NULL first under DESC and last under
+    ASC, so ``nulls_first`` defaults to ``descending`` (DIG-3b, task 5268).
+    """
     found = re.search(r"\bORDER\s+BY\b(.*?)(?:\bLIMIT\b|$)", clause, re.I | re.S)
     if found is None:
         return []
-    terms: list[tuple[str, bool]] = []
+    terms: list[tuple[str, bool, bool]] = []
     for term in _split_terms(found.group(1)):
-        descending = bool(re.search(r"\bDESC\b", term, re.I))
+        nulls = re.search(r"\s+NULLS\s+(FIRST|LAST)\s*$", term, re.I)
+        if nulls is not None:
+            term = term[: nulls.start()]
+        descending = bool(re.search(r"\bDESC\s*$", term, re.I))
+        nulls_first = (nulls.group(1).upper() == "FIRST") if nulls else descending
         expression = re.sub(r"\s+(ASC|DESC)\s*$", "", term, flags=re.I)
-        terms.append((expression.strip(), descending))
+        terms.append((expression.strip(), descending, nulls_first))
     return terms
 
 
-def _sorted_by(rows: list[Any], terms: list[tuple[str, bool]]) -> list[Any]:
-    """A multi-key sort, applied right-to-left so each key is stable."""
-    for expression, descending in reversed(terms):
+def _sorted_by(rows: list[Any], terms: list[tuple[str, bool, bool]]) -> list[Any]:
+    """A multi-key sort, applied right-to-left so each key is stable.
+
+    Each key sorts its values first, then a second stable sort moves the
+    NULL rows to the end that the NULLS order names.
+    """
+    for expression, descending, nulls_first in reversed(terms):
         rows = sorted(
             rows,
             key=lambda row, e=expression: (
                 _evaluate(e, row) is None, _sortable(_evaluate(e, row)),
             ),
             reverse=descending,
+        )
+        rows = sorted(
+            rows,
+            key=lambda row, e=expression, f=nulls_first: (
+                (_evaluate(e, row) is None) != f
+            ),
         )
     return rows
 

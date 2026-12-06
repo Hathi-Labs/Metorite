@@ -178,3 +178,18 @@ export function homeGate(a: {
 export function regionError(what: string): string {
   return `Could not load ${what}. Try again.`;
 }
+
+// ── The name of a Home (AH-6, §4.6.9b) ─────────────────────────────────────
+
+/** The first entry of an app's side navigation, and the "Open on" choice. */
+export const HOME_NAV_LABEL = "Dashboard";
+/** The icon of that entry. */
+export const HOME_NAV_ICON = "LayoutDashboard";
+
+/**
+ * The name a member reads for an App Home: "Projects dashboard". Routes and
+ * code names stay `home`.
+ */
+export function dashboardName(app: string): string {
+  return `${app} dashboard`;
+}
