@@ -16,6 +16,10 @@ from *caller*, which the chat tool builds from the run binding only. *run* is
 ``store.bound_run()``: the bound artifact context of the run, never a tool
 argument. The store compares it with the bound context again.
 
+**Mail (§4.4).** Before the store writes, this module asks
+``egress.run_holds_mail`` on the bound context (point 1), and the store asks
+it again. The route refuses a source of the mail class (point 2).
+
 **Small appends.** Each page is one append, so the org advisory lock of the
 store lasts for one page of at most 200 rows (``bounds.ROWS_PER_STATEMENT``
 bounds one statement).
@@ -37,8 +41,9 @@ Fences: ``tests/unit/test_data_fetch.py`` and
 
 from __future__ import annotations
 
+import contextlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -189,6 +194,15 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
     preview: list[dict[str, Any]] = []
 
     async def _open(source: Any) -> None:
+        # §4.4 point 1: the caller asks the predicate before it asks the
+        # store to write. The predicate reads the bound artifact context of
+        # the run (``ctx=None``). The store asks it again.
+        from acb_skills import egress
+
+        with _tenant_of(org) as bound:
+            if (not bound or run is None
+                    or await egress.run_holds_mail(run.agent_name, None)):
+                raise store.DataSetRefused("mail", store.MAIL_REFUSED)
         found = await store.create_data_set(
             caller, run, source_kind="api", connection_id=source.connection_id,
             op=source.op.name, args=dict(args) if isinstance(args, Mapping) else {},
@@ -234,6 +248,23 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
     _log.info("datasets.fetched", handle=handle, rows=found.row_count, state=found.state,
               stopped_by=found.stopped_by)
     return Outcome(body, None, "partial" if found.state == "partial" else "ok")
+
+
+@contextlib.contextmanager
+def _tenant_of(org: str) -> Iterator[bool]:
+    """Bind *org* as the tenant of this frame when none is bound. Yields False
+    when another org is bound, and the caller then refuses (fail closed)."""
+    from acb_common.db import bind_tenant, current_tenant, release_tenant
+
+    bound = current_tenant()
+    if bound and str(bound) != org:
+        yield False
+        return
+    token = None if bound else bind_tenant(org)
+    try:
+        yield True
+    finally:
+        release_tenant(token)
 
 
 async def _fail(caller: Any, made: Mapping[str, Any]) -> None:
