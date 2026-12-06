@@ -677,12 +677,22 @@ async def test_the_load_card_says_it_reads_the_newest_mail_again(gw: Gateway, ch
     assert out.splitlines() == [
         "Metorite read 250 mail(s) of that folder of Work · jane@acme.test at the "
         "provider again, and kept a copy of each one that it did not hold. The count "
-        "holds mail that Metorite already kept. The provider is not changed.",
+        "holds mail that Metorite already kept. It read only the newest 300 mails of "
+        "the folder. The provider is not changed.",
         "Older mail of the folder stays at the provider. The chat cannot reach it. "
         'Use "Load older messages from server" in the Email app.',
     ]
     for claim in ("stored each one", "older mail came in", "Load older mail of"):
         assert claim not in out + card["title"] + card["detail"]
+
+
+@pytest.mark.parametrize("pages", [1, 2, 3])
+async def test_the_load_answer_says_it_read_only_the_newest_mails(
+        gw: Gateway, chat, pages: int) -> None:
+    """Owner audit row 11 (2026-12-06): the old load never reaches mail older
+    than the newest N x 100, so the answer says so in plain words."""
+    out = await agents.sync_account(BOX, load_older=True, folder="inbox", pages=pages)
+    assert f"It read only the newest {pages * 100} mails of the folder." in out
 
 
 async def test_an_exhausted_load_says_so(gw: Gateway, chat) -> None:
