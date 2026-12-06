@@ -245,7 +245,7 @@ Production's list names `projects-plan` and `projects`, so both following packs 
 2. Gaps in the breakdown: a task with no owner, estimate or description. Also an estimate over 10 working days, a parent with one child, and a vague title ("work on X").
 3. Readiness (the Last Planner System) covers each task due in the next 6 weeks. A ready task has an owner, an estimate and no open blocker. The result lists the tasks that are not ready, with the reason.
 4. The finish: the critical path's end against the latest due date of the project.
-5. Unlinked mentions (EOS-8, task 5467, from the eos plan of `agent_coordination.md` §3.15). `get_plan` lists `unlinked_mentions`: a task number after "after", "blocked by", "depends on" or "waits for" in an open slice of the epic, when no `blocks` path joins the two and the other task is open. The Order view shows each one with an Add link act. The read changes nothing. Fence: `test_plan_analysis_r8.py`.
+5. Unlinked mentions (EOS-8, task 5467, from `agent_coordination.md` §3.15). `get_plan` lists `unlinked_mentions`. A mention is a task number in an open slice of the epic. A trigger word comes before it: "after", "blocked by", "depends on" or "waits for". It counts when the other task is open. No `blocks` path may join the two tasks. The Order view shows each one with an Add link act. The read changes nothing. Fence: `test_plan_analysis_r8.py`.
 
 **PJP-6a defaults (built).** Each default below is in the code as a named constant or a documented rule.
 - `REVIEW_WAIT_MINS = 60` per slice. SW-93 replaces it. Duration = `estimate_mins` + `REVIEW_WAIT_MINS`. A task with no estimate counts 0 minutes for the estimate, still gets the wait, is listed in `missing`, and never stops the read.

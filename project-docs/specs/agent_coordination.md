@@ -236,7 +236,9 @@ While the sweep is off, no fingerprint exists, so `stranded` is null. That is wh
 2. **Second miss.** One lease later, with no activity, the sweep turns the fingerprint into a recovery record with its evidence. The task shows in Needs attention (SW-11a) with a named owner and two acts, Resume and Close the run.
 3. **Never.** The sweep never reassigns the task, never picks a substitute agent and never marks the task done.
 
-**An early nudge (EOS-5, task 5465).** The first miss needs the lease to end, so a quiet run that blocks other work can hold a plan for 2 hours. The sweep sends one early nudge after 30 minutes of quiet when the task has an open `blocks` link to a task that is not done. The lease does not change, and the sweep never reassigns. Needs attention sorts these runs by the number of tasks they block. A `waiting` run and a run paused by LIMIT-1b get no early nudge. **Done when.** R8 with a moved clock: a quiet run of 35 minutes that blocks one open task gets one nudge. A quiet run that blocks nothing gets none before its lease ends. Fence: `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py`.
+**An early nudge (EOS-5, task 5465).** The first miss needs the lease to end. So a quiet run that blocks other work can hold a plan for 2 hours. The sweep sends one early nudge after 30 minutes of quiet. The task must have an open `blocks` link to a task that is not done. The lease does not change, and the sweep never reassigns.
+
+Needs attention sorts these runs by the number of tasks they block. A `waiting` run and a run paused by LIMIT-1b get no early nudge. **Done when.** R8 with a moved clock: a quiet run of 35 minutes that blocks one open task gets one nudge. A quiet run that blocks nothing gets none before its lease ends. Fence: `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py`.
 
 **Two clocks, two meanings.** The 5-minute **stale band** says whether an agent works on the task now. It is display only. The 2-hour **lease** says whether the run still keeps the task.
 
@@ -2030,7 +2032,9 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 **Source.** The repository `novaspivack/eos` (third party, AGPL-3.0). The notes are the comment "Research notes, 2026-12-06 (eos)" on epic 321, and task 5445 holds the review. The owner approved the plan on 2026-12-06 (task 5447): "go ahead with your recommendations for everything".
 
-**What it does.** eos coordinates several coding agents through one board of cards. A session claims a card, works a step, posts a check-in and waits. A person pauses the board with one command. A message from a person has a scope: one card, one epic or all. A claimed card refuses an edit. A quiet claim times out sooner when the card blocks other cards. A claim out of order needs a stated reason.
+**What it does.** eos coordinates several coding agents through one board of cards. A session claims a card, works a step, posts a check-in and waits. A person pauses the board with one command.
+
+A message from a person has a scope: one card, one epic or all. A claimed card refuses an edit. A quiet claim times out sooner when the card blocks other cards. A claim out of order needs a stated reason.
 
 **Verdict.** We adopt no code, because the licence is AGPL-3.0. We borrow seven patterns. Each pattern changes one host slice, so no second seam exists.
 
@@ -2050,22 +2054,22 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 | Row | Task | Host | Tier | Rung | Fence |
 |---|---|---|---|---|---|
 | EOS-0. Write these rows into the specs | 5461 | the specs | LOW | EOS 1 | Advisory (R7). `ste-lint` checks the added lines |
-| EOS-1. The kill switch pauses and does not stop | 1942 | SW-96 (§5.11) | HIGH | EOS 3 | `test_agent_pause_r8.py`, `test_mcp_edge_coverage.py` |
+| EOS-1. The kill switch pauses and does not stop | 1942 | SW-96 (§5.11) | HIGH | EOS 3 | `test_agent_pause_r8.py` (new), `test_mcp_edge_coverage.py` |
 | EOS-2. Remove invisible characters from untrusted text | 5446 | `external_agent_access.md` §9.4 | STANDARD | EOS 1 | Task 5446 names its file. Advisory until it merges |
-| SW-64. The notice channel (replaces deleted task 1910) | 5462 | SW-64 (§5.11) | HIGH | EOS 2 | `test_agent_notices_r8.py` |
-| EOS-3. One message to many runs | 5463 | SW-64 | HIGH | EOS 2 | `test_agent_notices_r8.py` |
-| EOS-4. Tell the holder when a person changes its task | 5464 | SW-64 | HIGH | EOS 2 | `test_agent_notices_r8.py` |
+| SW-64. The notice channel (replaces deleted task 1910) | 5462 | SW-64 (§5.11) | HIGH | EOS 2 | `test_agent_notices_r8.py` (new) |
+| EOS-3. One message to many runs | 5463 | SW-64 | HIGH | EOS 2 | `test_agent_notices_r8.py` (new) |
+| EOS-4. Tell the holder when a person changes its task | 5464 | SW-64 | HIGH | EOS 2 | `test_agent_notices_r8.py` (new) |
 | EOS-5. Nudge sooner when a quiet run blocks open work | 5465 | The sweep (§3.3), Needs attention | STANDARD | EOS 1 | `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py` |
 | EOS-7. A claim out of plan order names its reason | 5466 | SW-68a (§5.11) | STANDARD | EOS 1 | `test_my_work_plan_order_r8.py`, `test_mcp_edge_claim.py` |
 | EOS-8. Find dependencies written only in the text | 5467 | `get_plan`, PJP-6 (`project_planning.md` §3.4) | STANDARD | WS-ORD demo 4081 | `test_plan_analysis_r8.py` |
 
 1. **EOS-1.** A pause refuses new work and keeps the run alive. SW-96 no longer moves open runs to `stopping`. An agent finishes its step, posts a check-in and waits. Resume lifts the pause, and the runs continue.
 2. **EOS-2.** The agent door removes invisible characters from each untrusted text before the agent reads it. The text stays otherwise unchanged. Task 5446 decides the counter-precedent of `acb_skills.untrusted`, which keeps framed text unchanged.
-3. **SW-64 and EOS-3.** The notice route takes a target: one run, a project, a lane (SW-67) or all open runs of the sender's member. The server writes one notice for each open run that the sender may steer. It counts the others.
+3. **SW-64 and EOS-3.** The notice route takes a target. The target is one run, a project, a lane (SW-67) or all open runs of the sender's member. The server writes one notice for each open run that the sender may steer. It counts the rest.
 4. **EOS-4.** An edit of a held task writes one notice to its run, in fixed words. The words name the changed fields and never hold the new text. We do not lock people out (D140.2).
 5. **EOS-5.** The sweep sends one early nudge after 30 minutes of quiet when the task blocks an open task. The lease does not change. Needs attention sorts these runs by the number of tasks they block.
 6. **EOS-7.** A claim that skips a higher ready slice of the same epic returns a warning. `claim_task` takes an optional `skip_reason`, and the timeline records it. This is a warning only (§3.10 rule 3).
-7. **EOS-8.** `get_plan` lists `unlinked_mentions`: a task number after "after", "blocked by", "depends on" or "waits for", with no `blocks` path to it. The Order view offers Add link. The read changes nothing.
+7. **EOS-8.** `get_plan` lists `unlinked_mentions`: a task number after "after", "blocked by", "depends on" or "waits for". No `blocks` path joins the two tasks. The Order view offers Add link. The read changes nothing.
 
 **The ladder (D211).** Each rung ends in a demo that the owner sees.
 
@@ -2084,7 +2088,9 @@ Rung 1 has no migration. EOS-8 rides with the Order view rung (demo task 4081). 
 - **A refusal of an out-of-order claim.** eos refuses it. We warn and record the reason (EOS-7).
 - **Row 6, the rescue of unsaved work.** IDLE-0 does it already.
 
-**Not verified.** We did not install or run eos. Each statement above about eos comes from its README and the notes of task 5445. Open points: SW-94 (task 1940) waits on SW-31 (task 1048). The audit of task 1942 decides whether SW-96 needs more than the built SW-94 backend. Whether EOS-5 needs a migration is open. If it does, it becomes HIGH.
+**Not verified.** We did not install or run eos. Each statement above about eos comes from its README and the notes of task 5445.
+
+**Open points.** SW-94 (task 1940) waits on SW-31 (task 1048). The audit of task 1942 decides whether SW-96 needs more than the built SW-94 backend. Whether EOS-5 needs a migration is open. If it does, it becomes HIGH.
 
 **Fence.** Advisory (R7). Each row above names its own fence.
 
@@ -3112,7 +3118,7 @@ They keep their own gates.
 - **Scope.** The table `pm_agent_run_notices`. The route `POST /projects/agent-runs/{run_id}/notices` for `steer` and `pause`. Only the run's member and the app lead of the task (SW-48) may steer. The edge adds `notices` to the results named in §3.11.1. A notice leaves as `untrusted_text` with the name of the sender. The steer rule goes in the `work_on_task` steps and in a tip (PB-4), because the protocol block of SW-56 is capped at 6 lines. It tells the agent to follow a steer from its own member or from the app lead, and to treat a steer from any other sender as information. The agent reads a notice by a thought that names its id. The card shows "Steer not read" after 10 minutes. `my_work` rows carry the unread count.
 - **Done when.** R8: the run's member posts a steer, and the next `post_agent_activity` result holds it once. A manager who is neither the member nor the lead gets 403. A run that ended gets 409. The 11th steer in an hour gets 429. A replayed key writes once.
 - **Target (EOS-3, task 5463).** The notice route takes a target: one run, a project, a lane (SW-67) or all open runs of the sender's member. The server writes one notice for each open run of the target that the sender may steer. It skips the others and counts them. **Done when.** R8: a message to a project with three open runs writes three notices. The next `post_agent_activity` of each run holds its notice once. A run that the sender may not steer gets nothing.
-- **Edit notice (EOS-4, task 5464).** When a person edits the title, the description or the epic contract of a held task, the server writes one notice to the open run of the task. The words never change: "The task changed: <field names>. Read it again with get_task_context." They never hold the new text. An edit by the holder's own session writes nothing. We do not lock people out (D140.2). **Done when.** R8: a member edits the description of a held task, and the next `post_agent_activity` result holds one notice that names `description`.
+- **Edit notice (EOS-4, task 5464).** A person may edit the title, the description or the epic contract of a held task. Then the server writes one notice to the open run of the task. The words never change: "The task changed: <field names>. Read it again with get_task_context." They never hold the new text. An edit by the holder's own session writes nothing. We do not lock people out (D140.2). **Done when.** R8: a member edits the description of a held task, and the next `post_agent_activity` result holds one notice that names `description`.
 - **Fence.** `test_agent_notices_r8.py` (new), `test_mcp_edge_agent_runs.py`, `test_mcp_edge_prompts.py` for the protocol line, `test_tenant_coverage.py`.
 - **Risk.** HIGH (a migration, who may write to a run). **Gate.** AGENT-SAFE, dark behind `AGENT_NOTICES_ORGS`. **Depends on.** SW-7a, SW-48, SW-56.
 
