@@ -74,8 +74,14 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   # untrusted text: it keeps no control or format character, and it has at
   # most 60 characters. The token check runs on the whole cleaned name
   # BEFORE the cut: a token, "mbt_" and 8 or more token characters, or a run
-  # of 24 or more of [A-Za-z0-9_-] (a token body) shows no name. The line leaves as UTF-8 bytes, so a latin-1 locale cannot stop
-  # the proof of a good token.
+  # of 24 or more of [A-Za-z0-9_-] (a token body) shows no name. The check
+  # reads a probe of the name: NFKC, with no control, format or mark
+  # character and no Hangul filler, the rule of agent_oauth._token_probe
+  # (BOX-ON-3). test_whoami_box_name.py runs both on one list of names, so
+  # the two copies cannot drift. The line leaves as UTF-8 bytes, so a
+  # latin-1 locale cannot stop the proof of a good token. It runs on Python
+  # 3.6: subprocess.run takes stdout=PIPE and universal_newlines, not
+  # capture_output and text (3.7).
   # shellcheck disable=SC2034  # the scripts that source this file read it.
   BOX_WHOAMI_PY='import json, re, subprocess, sys, unicodedata, urllib.error, urllib.request
 url, helper, box_env, refused, label, client = sys.argv[1:7]
@@ -85,7 +91,8 @@ def fail(msg):
     sys.exit(1)
 
 try:
-    run = subprocess.run([helper, box_env], capture_output=True, text=True, timeout=30, check=False)
+    run = subprocess.run([helper, box_env], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         universal_newlines=True, timeout=30, check=False)
     auth = json.loads(run.stdout).get("Authorization", "")
 except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
     fail("the header helper gave no header.")
@@ -157,8 +164,11 @@ name = name.get("untrusted_text") if isinstance(name, dict) else None
 name = "".join(" " if c.isspace() else c for c in str(name or "")
                if c.isspace() or not unicodedata.category(c).startswith("C"))
 name = " ".join(name.split())
-if (re.search(r"mbt_[A-Za-z0-9_-]{43}", name) or re.search(r"mbt_[A-Za-z0-9_-]{8}", name, re.I)
-        or re.search(r"[A-Za-z0-9_-]{24}", name)):
+probe = "".join(" " if c.isspace() else c for c in unicodedata.normalize("NFKC", name)
+                if c.isspace() or not (unicodedata.category(c)[0] in "CM"
+                                       or c in "\u115f\u1160\u3164\uffa0"))
+if (re.search(r"mbt_[A-Za-z0-9_-]{43}", probe) or re.search(r"mbt_[A-Za-z0-9_-]{8}", probe, re.I)
+        or re.search(r"[A-Za-z0-9_-]{24}", probe)):
     name = ""
 name = name[:60].strip()
 sys.stdout.buffer.write(f"{email}\t{org}\t{name}\n".encode("utf-8"))
