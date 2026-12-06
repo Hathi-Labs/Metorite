@@ -807,6 +807,67 @@ def r8_doubles(monkeypatch):
     return seen
 
 
+def _lend_create(conn, role: str) -> bool:
+    """Grant *role* CREATE on schema public when it lacks it, and say so
+    (task 5473). PG16 lets a login that is not a superuser give an object
+    only to a role with CREATE on its schema. The caller revokes it in the
+    same transaction, so a right the role already had stays."""
+    if conn.execute(text("SELECT has_schema_privilege(:r, 'public', 'CREATE')"),
+                    {"r": role}).scalar():
+        return False
+    conn.execute(text(f'GRANT CREATE ON SCHEMA public TO "{role}"'))
+    return True
+
+
+#: The function that the blind-owner case gives away (task 5473).
+_GRANT_CHECK_SIG = "public.email_gmail_grant_shared(text, uuid)"
+
+
+def _give_function(admin_engine, sig: str, owner: str, to: str) -> None:
+    """Give the function *sig*, which *owner* owns, to the role *to*.
+
+    Task 5473. A superuser (CI) just runs ALTER FUNCTION. Cloud SQL's
+    ``postgres`` is not one. Migration 550 gave it ``acb_definer`` WITH
+    INHERIT FALSE, SET TRUE, so it is not the owner of the function, and
+    PG16 refuses: "must be owner of function". So the move runs under
+    ``SET LOCAL ROLE owner``. PG16 also lets the owner give the function
+    only to a role it may SET ROLE to, so *owner* gets ``to`` WITH SET TRUE,
+    INHERIT FALSE for this one transaction. The REVOKE in the same
+    transaction takes it back, and a failure rolls the GRANT back too. The
+    membership options of the login do not change."""
+    from tests.unit.r8_roles import member_of, session_is_superuser
+
+    with admin_engine.connect() as c:
+        superuser = session_is_superuser(c)
+        is_login = c.execute(text("SELECT current_user = :r"), {"r": owner}).scalar()
+    if superuser:
+        with admin_engine.begin() as c:
+            c.execute(text(f'ALTER FUNCTION {sig} OWNER TO "{to}"'))
+        return
+    if is_login:
+        with member_of(admin_engine, to), admin_engine.begin() as c:
+            lent = _lend_create(c, to)
+            c.execute(text(f'ALTER FUNCTION {sig} OWNER TO "{to}"'))
+            if lent:
+                c.execute(text(f'REVOKE CREATE ON SCHEMA public FROM "{to}"'))
+        return
+    with admin_engine.begin() as c:
+        lent = _lend_create(c, to)
+        held = c.execute(text(
+            "SELECT 1 FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid "
+            "JOIN pg_roles m ON m.oid = a.member WHERE r.rolname = :to "
+            "AND m.rolname = :owner"), {"to": to, "owner": owner}).first()
+        if held is None:
+            c.execute(text(f'GRANT "{to}" TO "{owner}" WITH INHERIT FALSE, SET TRUE'))
+        c.execute(text(f'SET LOCAL ROLE "{owner}"'))
+        c.execute(text(f'ALTER FUNCTION {sig} OWNER TO "{to}"'))
+        c.execute(text("RESET ROLE"))
+        if held is None:
+            c.execute(text(f'REVOKE "{to}" FROM "{owner}"'))
+        if lent:
+            c.execute(text(f'REVOKE CREATE ON SCHEMA public FROM "{to}"'))
+
+
 @_DB_GATE
 class TestTheDisconnectUnderForceRLS:
 
@@ -1019,10 +1080,7 @@ class TestTheDisconnectUnderForceRLS:
         user = UserContext(email=owner, role=UserRole.EMPLOYEE,
                            organization_id=p.org_b)
         app_dsn = p.app_url.render_as_string(hide_password=False)
-        with p.admin_engine.begin() as c:
-            c.execute(text(
-                "ALTER FUNCTION public.email_gmail_grant_shared(text, uuid) "
-                f"OWNER TO {_APP_ROLE}"))
+        _give_function(p.admin_engine, _GRANT_CHECK_SIG, prior, _APP_ROLE)
         log = _TeardownLog()
         monkeypatch.setattr(teardown, "_log", log)
         token = bind_tenant(p.org_b)
@@ -1048,10 +1106,18 @@ class TestTheDisconnectUnderForceRLS:
                                a=acc) == []
         finally:
             release_tenant(token)
-            with p.admin_engine.begin() as c:
+            from tests.unit.r8_roles import member_of
+
+            # The app role owns the function now. The login takes it back
+            # with the privileges of that role (task 5473). It may SET ROLE
+            # to *prior* (`acb_definer`: migration 550 gave it SET TRUE).
+            with member_of(p.admin_engine, _APP_ROLE), p.admin_engine.begin() as c:
+                lent = _lend_create(c, prior)
                 c.execute(text(
-                    "ALTER FUNCTION public.email_gmail_grant_shared(text, uuid) "
-                    f'OWNER TO "{prior}"'))
+                    f'ALTER FUNCTION {_GRANT_CHECK_SIG} OWNER TO "{prior}"'))
+                if lent:
+                    c.execute(text(f'REVOKE CREATE ON SCHEMA public FROM "{prior}"'))
+            with p.admin_engine.begin() as c:
                 c.execute(text("DELETE FROM email_accounts WHERE user_id = :u"),
                           {"u": owner})
 
