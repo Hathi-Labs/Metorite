@@ -975,6 +975,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     crm_forms_orgs: str = ""
 
+    # `CRM_HEALTH_ORGS` (DIG-6, task 5257, email_app_master_plan.md §24.2a)
+    # lists the organization ids whose CRM store the hourly health check
+    # reads, with a comma between ids, or `*`. Empty: off, the default. Off,
+    # the job reads no CRM row. The job is the one DIG-2 job of
+    # `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.crm_health_orgs`. A SIGHUP reload applies a change.
+    # Each CRM class is `log` until a canary reads it zero, so it files no
+    # task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_health_r8.py, tests/unit/test_data_health_coverage.py.
+    crm_health_orgs: str = ""
+
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
     # long read of up to 180 s (`crm_platform.md` §18.11, CRM-Q25e), in the

@@ -357,7 +357,10 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   same hour, because the seed runs in each 15-minute bucket. It runs only for
   an org that `MAIL_HEALTH_ORGS` names. The job reads the mail invariants of
   `email_app_master_plan.md` §24.2 and files one task for each finding in the
-  operator project. Its effect is `write`.
+  operator project. Its effect is `write`. Since DIG-6a (task 5257), the job
+  serves each synced store of `mail_health.STORES`. The seed also runs for an
+  org that `CRM_HEALTH_ORGS` names, and the job then reads the CRM invariants
+  of §24.2a. A store adds an entry there, never a second kind or seed hook.
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 
