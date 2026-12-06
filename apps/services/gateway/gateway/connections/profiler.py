@@ -23,7 +23,7 @@ then the ``ai`` section of the draft is empty.
    a cache that cannot count, a full org window and a call that raises a
    change of the server stop the run, and then the run writes nothing. The
    server identity is checked once, at the list read.
-3. **Decide (SEM-13b).** Only when no saved row has the shape
+3. **Decide (SEM-13b), then map (SEM-20b).** Only when no saved row has the shape
    (``semantic_model.read_shape``, SEM-13e-1) and the code body passes the
    local checks (``shape_only`` and the size cap): one request for each
    entity, with closed lists only, paid by the ``connected_by`` member
@@ -42,6 +42,11 @@ then the ``ai`` section of the draft is empty.
    and asks nothing. An entity with the same shape and no ``ai`` item asks
    only under the rule of ``again``. A new or changed entity asks. The run
    never copies an ``admin`` item.
+
+   **The map (SEM-20b, §10.13.8).** After the decide step, the map step of
+   ``connections/profiler_types.py`` asks which type of the closed list fits
+   each entity that asks. It reuses an ``ai.types`` item by the same rule,
+   when the item has the pack of the run and a type still in the list.
 4. **Write the draft.** The body keeps keys, types, counts and the first and
    last date only, never a value. Each key and type is normalised to the
    grammar of §10.4 (:func:`normalise_key`, :func:`normalise_type`).
@@ -94,7 +99,7 @@ from typing import Any
 from acb_common import get_logger
 
 from gateway.connections import mcp as mcp_registry
-from gateway.connections import mcp_tools, profiler_decide, semantic_model, store
+from gateway.connections import mcp_tools, profiler_decide, profiler_types, semantic_model, store
 from gateway.crm_sync.catalogue import (
     _SECRET_WORDS,
     FIGURE_KEYS,
@@ -108,9 +113,11 @@ from gateway.crm_sync.catalogue import (
     PATTERN_WORDS,
     PATTERNS_MAX,
     SAMPLE_FLOOR,
+    UNMAPPED,
     ai_description,
     connection_key_problem,
     has_money_mark,
+    map_gaps,
     number_like,
     shape_only,
 )
@@ -203,7 +210,14 @@ class Profile:
 
     SEM-19: ``joins`` is the count of the ``code`` join items of the saved
     body. It is 0 when the run saves no row, and after a drop of the
-    figures (§10.12.5)."""
+    figures (§10.12.5).
+
+    SEM-20b (§10.13.4): ``map`` is the reason that the map step ended
+    (``profiler_types.Mapped``), or None when it did not run. ``mapped`` and
+    ``unmapped`` count the ``ai.types`` items of the saved body with a type
+    id and with ``unmapped``. ``map_requests`` counts the map requests that
+    went out, and ``map_left`` the entities over the cap. Each is 0 or None
+    when the run saves no row."""
 
     outcome: str
     calls: int = 0
@@ -216,6 +230,11 @@ class Profile:
     base: str | None = None
     figures: int = 0
     joins: int = 0
+    map: str | None = None
+    mapped: int = 0
+    unmapped: int = 0
+    map_requests: int = 0
+    map_left: int = 0
 
 
 # ── The pure parts ──────────────────────────────────────────────────────────
@@ -1263,6 +1282,77 @@ def _reuse(body: Mapping[str, Any], base: Any, *, ask_kept: bool,
     return entities, fields, skip
 
 
+def _reuse_types(body: Mapping[str, Any], base: Any, types: profiler_types.TypeList | None,
+                 *, ask_kept: bool) -> tuple[list[dict[str, Any]], set[str]]:
+    """The copied ``ai.types`` items of *body*, and the entities that ask
+    the map nothing (SEM-20b, §10.13.8 "Once").
+
+    An entity with the same field key:type pairs in *base* copies its item
+    when the item has the pack of this run and a type still in the list
+    (``profiler_types.copy_types``). An entity with the same shape and no
+    item to copy asks only when *ask_kept* is true (the admin's press in
+    ``on``) and ``catalogue.map_gaps`` of *base* gives it. A new or changed
+    entity asks. An entity copies or asks, never both."""
+    base = base if isinstance(base, Mapping) else {}
+    gaps = set(map_gaps(base)) if ask_kept else set()
+    copied: list[dict[str, Any]] = []
+    skip: set[str] = set()
+    for entity in _entity_keys(body):
+        if not isinstance(entity, str):
+            continue
+        shape = _field_shape(base, entity)
+        if shape is None or shape != _field_shape(body, entity):
+            continue
+        item = profiler_types.copy_types(base, entity, types)
+        if item is not None:
+            copied.append(item)
+            skip.add(entity)
+        elif entity not in gaps:
+            skip.add(entity)
+    return copied, skip
+
+
+def _with_types(body: Mapping[str, Any], ai: dict[str, list[dict[str, Any]]],
+                items: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """*ai* with the part ``types`` of *items*, in the order of the entities
+    of the ``code`` section. With no item, *ai* has no part ``types``."""
+    if not items:
+        return ai
+    order = {k: i for i, k in enumerate(_entity_keys(body))}
+    return {**ai, "types": sorted(items, key=lambda t: order.get(t.get("entity"), len(order)))}
+
+
+async def _map_step(org: str, connected_by: Any, body: Mapping[str, Any],
+                    types: profiler_types.TypeList | None, skip: set[str],
+                    mapped: dict[str, Any]) -> list[dict[str, Any]]:
+    """The map step of SEM-20b (§10.13.8), after the decide step, with no
+    session open, and only when an entity asks. *body* holds the ai items
+    of this run, for the state. It sets the reason and the counts of the
+    step in *mapped*, and returns the new ``ai.types`` items."""
+    if all(key in skip for key in _entity_keys(body)):
+        return []
+    done = await profiler_types.map_types(org, connected_by, body, types, skip=skip)
+    mapped.update(map=done.reason, map_requests=done.requests, map_left=done.left)
+    return done.items
+
+
+def _mark_dropped(done: dict[str, Any], mapped: dict[str, Any]) -> None:
+    """Set the reason of each step that ran to ``ai_dropped`` (§10.10 D8,
+    §10.13.8 "The order with the drops")."""
+    if "decide" in done:
+        done["decide"] = AI_DROPPED
+    if "map" in mapped:
+        mapped["map"] = AI_DROPPED
+
+
+def _map_counts(body: Mapping[str, Any]) -> dict[str, int]:
+    """The ``mapped`` and ``unmapped`` counts of the ``ai.types`` items of
+    *body*."""
+    types = _items(body.get("ai"), "types")
+    unmapped = sum(1 for t in types if t.get("type") == UNMAPPED)
+    return {"mapped": len(types) - unmapped, "unmapped": unmapped}
+
+
 def _ai_of(body: Mapping[str, Any], entities: list[dict[str, Any]],
            fields: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """The ``ai`` section of *entities* and *fields*, in the order of the
@@ -1292,7 +1382,13 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
 
     SEM-18 (§10.9 "The size of the body"): the run drops the sample figures
     first, then the new ``ai`` items, then the copied items. When no ``ai``
-    item fits, it saves the code body of step 1 with its figures."""
+    item fits, it saves the code body of step 1 with its figures.
+
+    SEM-20b (§10.13.8): the map step (``profiler_types.map_types``) runs
+    after the decide step, under the same rules: no session open, a code
+    body that fits, and an entity that asks. Its new ``ai.types`` items are
+    new ``ai`` items for D8, so a drop takes them with the new items of the
+    decide step, and sets both reasons to ``ai_dropped``."""
     from gateway.db import tenant_session
 
     done: dict[str, Any] = {"calls": reads.calls, "left_out": reads.left_out,
@@ -1301,6 +1397,9 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
     # kept its shape and has no ``ai`` item. The mode read binds the tenant
     # and opens no session.
     ask_kept = again and profiler_decide.mode_of(org) == "on"
+    # SEM-20b (§10.13.8): the same rule for the map, on the mode of its own
+    # feature ``connection.map_types``.
+    map_kept = again and profiler_types.mode_of(org) == "on"
     async with tenant_session(org) as db:
         same = await semantic_model.read_shape(db, connection_id, digest)
         if same is not None:
@@ -1308,7 +1407,7 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
             # A saved row of the shape asks nothing and spends nothing, and
             # the run reads no body. A row made by ``admin`` never asks again
             # (§10.10 "The compare", D7).
-            if not ask_kept or same.made_by == _ADMIN:
+            if not (ask_kept or map_kept) or same.made_by == _ADMIN:
                 return Profile(SAME, **done)
         # The base row: the row of the same hash, else the highest version.
         base = await semantic_model.read_model_row(
@@ -1316,8 +1415,12 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
         if same is not None and base is None:
             # The row went between the two reads. Fail closed: no request.
             return Profile(SAME, **done)
-    copied_entities, copied_fields, skip = _reuse(
-        body, None if base is None else base.body, ask_kept=ask_kept)
+    base_body = None if base is None else base.body
+    copied_entities, copied_fields, skip = _reuse(body, base_body, ask_kept=ask_kept)
+    # SEM-20b: the closed list of this run, read with no session open. The
+    # production source of SEM-20b gives none, so the map asks nothing.
+    types = profiler_types.list_of(org)
+    copied_types, type_skip = _reuse_types(body, base_body, types, ask_kept=map_kept)
     # SEM-18 step 1: a code body that fails with its figures and passes
     # without them goes on without them. The figures never decide whether
     # the decide step runs.
@@ -1328,6 +1431,8 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
     if figures and not _fits(body) and _fits(plain):
         dropped, body, figures = _cause(body), plain, False
     fresh: dict[str, Any] = {}
+    fresh_types: list[dict[str, Any]] = []
+    mapped: dict[str, Any] = {}
     if _fits(body):
         # The decide spends credits, so it runs only for a code body that
         # the writer can save (§10.7 decision 9), and only when an entity
@@ -1338,9 +1443,11 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
             fresh = decided.ai
             done.update(questions=decided.questions, requests=decided.requests,
                         decide=decided.reason)
-        full = {**body, "ai": _ai_of(
-            body, [*copied_entities, *fresh.get("entities", [])],
-            [*copied_fields, *fresh.get("fields", [])])}
+        ai = _ai_of(body, [*copied_entities, *fresh.get("entities", [])],
+                    [*copied_fields, *fresh.get("fields", [])])
+        fresh_types = await _map_step(org, connected_by, {**body, "ai": ai}, types,
+                                      type_skip, mapped)
+        full = {**body, "ai": _with_types(body, ai, [*copied_types, *fresh_types])}
         if not _fits(full) and figures and _fits({**plain, "ai": full["ai"]}):
             # SEM-18 step 3: the figures go first, and the ai items stay.
             dropped, full = _cause(full), {**plain, "ai": full["ai"]}
@@ -1351,16 +1458,18 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
             # with the copied items holds no figure. The code body of step
             # 1 with no ai item keeps its figures.
             _log.info("connections.profiler.ai_dropped", requests=done.get("requests", 0))
-            fresh = {}
+            # SEM-20b: the new ai.types items go with the new items of the
+            # decide step, and the copied ones stay.
+            fresh, fresh_types = {}, []
             if figures:
                 dropped = _cause(full)
-            full = {**plain, "ai": _ai_of(body, copied_entities, copied_fields)}
+            full = {**plain, "ai": _with_types(
+                body, _ai_of(body, copied_entities, copied_fields), copied_types)}
             if not _fits(full):
                 full = {**body, "ai": {}}
-            if "decide" in done:
-                done["decide"] = AI_DROPPED
+            _mark_dropped(done, mapped)
         body = full
-    if same is not None and not fresh:
+    if same is not None and not fresh and not fresh_types:
         # An ask again that got no new ai item writes no row. A copied item
         # is never new (§10.10 D3).
         return Profile(SAME, **done)
@@ -1375,7 +1484,8 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
         # The event holds a closed cause and one count, never a figure.
         _log.info("connections.profiler.figures_dropped", cause=dropped, fields=had)
     return Profile(SAVED, version=version, figures=saved,
-                   joins=len(_items(body.get("code"), "joins")), **done)
+                   joins=len(_items(body.get("code"), "joins")), **done, **mapped,
+                   **_map_counts(body))
 
 
 async def profile(org: str, connection_id: Any, *, lister: mcp_tools.Lister | None = None,
