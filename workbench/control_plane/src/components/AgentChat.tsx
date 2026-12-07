@@ -56,6 +56,8 @@ import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import AskPin from "@/components/AskPin";
 import { scrollToEnd } from "@/lib/scrollWithin";
 import { HITL_TARGET, PIN_LEAD, pendingAsk, waitingTargets } from "@/lib/askPin";
+import { receiptHome, textSegments } from "@/lib/receiptPlace";
+import { ANSWERED_BY_YOU_TEXT, ANSWERED_ONCE_TEXT } from "@/lib/respondInput";
 import { cardSlot, foldedCardDrawsTurn, newestShown } from "@/lib/cardSlots";
 import {
   cardAnswerOf,
@@ -98,6 +100,7 @@ import {
   type FormEdit,
   type FormEdits,
   type PendingConfirmation,
+  type ConfirmationReceipt,
 } from "@/lib/confirmationQueue";
 import {
   UNCHANGED_CLOSE_MS,
@@ -447,8 +450,24 @@ interface AgentChatProps {
 /** The `answer` of a resolved card that closed with no answer. */
 const CARD_CLOSED_UNANSWERED: ReadonlySet<string> = new Set(["TIMEOUT", "CANCELLED"]);
 
+/** How long a notice that only informs stays (task 5553). */
+const PASSING_NOTICE_MS = 8000;
+
 /** The one line a member reads when compaction fails. Nothing was removed. */
 const COMPACT_FAILED_NOTICE = "Could not shorten this chat. Every message is kept.";
+
+/** Task 5553: the place of a receipt line of a card answered now: the reply
+ *  that the run writes into, and how much text it holds. */
+function receiptPlaceNow(threadId: string): { afterId: string | null; cutoff?: number; answeredAt: number } {
+  const st = getSessionState(threadId);
+  const afterId = receiptAnchorBeforeRun(st.messages, st.run.messageId, true);
+  const reply = st.messages.find((m) => m.id === afterId && m.role === "assistant");
+  return {
+    afterId,
+    ...(reply ? { cutoff: textSegments(reply.segments, reply.content).length } : {}),
+    answeredAt: Date.now(),
+  };
+}
 
 /** RESUME-3a: where the "Approved" line of a card that another device
  *  approved draws: under the last message before the reply that goes on.
@@ -954,6 +973,14 @@ export default function AgentChat({
   // One plain note under the box: a steer the server refused, or a model
   // that cannot take one. The words are back in the box when it shows.
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
+  // A notice that only informs goes by itself (task 5553).
+  const passingRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showPassingNotice = useCallback((text: string) => {
+    setComposerNotice(text);
+    clearTimeout(passingRef.current);
+    passingRef.current = setTimeout(
+      () => setComposerNotice((now) => (now === text ? null : now)), PASSING_NOTICE_MS);
+  }, []);
 
   // A run is "active" while the ONE run state says it may still run
   // (`lib/runStatus.ts`, owner report 2026-10-19): starting, working, waiting
@@ -1385,7 +1412,7 @@ export default function AgentChat({
           dispatchConfirmation({
             type: "resolved", requestId: String(rid),
             ...(typeof answer === "string" ? { answer } : {}),
-            ...(elsewhere ? { elsewhere: true, afterId: lineAnchorBeforeRun(sessionId) } : {}),
+            ...(elsewhere ? { elsewhere: true, afterId: lineAnchorBeforeRun(sessionId), answeredAt: Date.now() } : {}),
           });
         }
         // An answer from anywhere (another tab, another member of a room)
@@ -1729,16 +1756,9 @@ export default function AgentChat({
         // refusal has its own notice above.
         if (outcome === "retry") { restoreCard(otherAccount ? undefined : reason); return; }
         if (outcome === "answered") {
-          if (!answeredLine) {
-            setMessages((prev) => [...prev.filter((m) => m.id !== `answered-once-${payload.request_id}`), {
-              id: `answered-once-${payload.request_id}`,
-              role: "system",
-              content: `__ERROR__${JSON.stringify(answeredBy === "you"
-                ? { code: "answered_by_you", ref: null, raw: "" }
-                : { code: "answered_once", ref: null, raw: "" })}`,
-              timestamp: Date.now(),
-            }]);
-          }
+          // Task 5553: the notice says it and goes. It was a message at the end
+          // of the thread, under the answer, for good.
+          if (!answeredLine) showPassingNotice(answeredBy === "you" ? ANSWERED_BY_YOU_TEXT : ANSWERED_ONCE_TEXT);
           settle?.("answered", reason, answeredBy);
           return;
         }
@@ -1792,7 +1812,7 @@ export default function AgentChat({
         settle?.(outcome, reason);
       });
     },
-    [setMessages],
+    [setMessages, showPassingNotice],
   );
 
 
@@ -2563,7 +2583,7 @@ export default function AgentChat({
       // Task 3978: "Delete it" says that the member asked for the delete.
       ...(answer === DELETE_EARLIER_ANSWER ? { label: answerReceiptLabel(card, answer) } : {}),
       intent: rejecting ? "rejected" : "approved",
-      afterId: visibleMessages.length ? visibleMessages[visibleMessages.length - 1].id : null,
+      ...receiptPlaceNow(sessionId),
       ...(rejecting ? { undo: true } : {}),
     });
     const heldFor = sessionId;
@@ -2900,6 +2920,12 @@ export default function AgentChat({
     [rollupRegistry, waitingKey, onManualToggle],
   );
 
+  // Task 5553: each answered approval line, under the turn it belongs to.
+  const receiptsByHome = new Map<string | null, ConfirmationReceipt[]>();
+  for (const r of confirmations.receipts) {
+    const home = receiptHome(r, messages);
+    receiptsByHome.set(home, [...(receiptsByHome.get(home) ?? []), r]);
+  }
   // The cards that park a run draw after a message (`lib/cardSlots.ts`).
   // A card that waits draws after the LAST message of the thread, so a steer
   // the member sent while a card waits sits above it, never below it (owner
@@ -3170,6 +3196,10 @@ export default function AgentChat({
                   skillOfferOf={msg.role === "assistant"
                     ? { prompt: promptBefore(visibleMessages, i), solo: soloForOffer }
                     : undefined}
+                  // Task 5553: the answered approval lines draw inside the turn.
+                  receipts={msg.role === "assistant" ? receiptsByHome.get(msg.id) : undefined}
+                  onUndo={undoReject}
+                  onUndoArchive={undoArchive}
                   onRetryMessage={prevUserMsg ? handleRetryMessage : undefined} />}
                 {/* Mailbox switch — everything below this line is about a
                     different inbox, and the assistant's per-account
@@ -3180,11 +3210,14 @@ export default function AgentChat({
                     <MailboxMark key={`mbx-${msg.id}-${k}`} label={mk.label} />
                   ))}
                 {/* What became of each answered approval card (UXD-3). */}
-                <ConfirmationReceipts
-                  receipts={confirmations.receipts.filter((r) => r.afterId === msg.id)}
-                  onUndo={undoReject}
-                  onUndoArchive={undoArchive}
-                />
+                {/* A turn that draws no body (redacted) keeps its lines here. */}
+                {(msg.role !== "assistant" || msg.redacted) && (
+                  <ConfirmationReceipts
+                    receipts={receiptsByHome.get(msg.id) ?? []}
+                    onUndo={undoReject}
+                    onUndoArchive={undoArchive}
+                  />
+                )}
                 {/* WT-2: the server marked this held turn, and the shell can open
                     the fresh chat. Under the newest marked turn only. */}
                 {onContinueHeld && msg.id === continueOfferId && (
@@ -3199,15 +3232,12 @@ export default function AgentChat({
           {/* Fallback: a HITL prompt arrived before any assistant bubble exists
               (rare — e.g. a tool asks before any text streamed). Render at the
               list tail so the card is never lost. */}
-          {/* A line whose message is gone (a reload or a checkpoint swap gave
-              it a new id) draws at the tail, so it is never lost (UXD-3). A
-              message above the shown slice keeps its line in the history. */}
+          {/* A line with no message at all (an empty chat) draws here. A line
+              whose message is gone goes back to its turn (`receiptHome`). */}
           <ConfirmationReceipts
             onUndo={undoReject}
             onUndoArchive={undoArchive}
-            receipts={confirmations.receipts.filter(
-              (r) => !r.afterId || !messages.some((m) => m.id === r.afterId),
-            )}
+            receipts={receiptsByHome.get(null) ?? []}
           />
           {lastShownId === null && renderCardsAt(null)}
 

@@ -296,6 +296,28 @@ class TestTheDeal:
         assert links == 1
         assert _count(p, "crm_activities", a) == 2, "one task for each new deal"
 
+    async def test_a_replay_of_one_key_makes_no_second_deal(self, deal_ns, events) -> None:  # noqa: F811
+        """UX-1a (task 5011): a retry sends the key of its page load again.
+        The replay gets the same bytes and writes nothing, also with other
+        answers."""
+        p, a = deal_ns, deal_ns.org_a
+        form = await _form(p, a)
+        key = "deal-Page-Load-Key_0001"
+        first = await _submit(p, form, dict(ASHA), idem=key)
+        assert first.status_code == 200, first.text
+        before = (*_writes(p, a), _count(p, "crm_consents", a))
+        again = await _submit(p, form, dict(ASHA), idem=key)
+        other = await _submit(p, form, {**ASHA, "company": "Other Co", "amount": 9}, idem=key)
+        for res in (again, other):
+            assert (res.status_code, res.content) == (first.status_code, first.content)
+        assert (*_writes(p, a), _count(p, "crm_consents", a)) == before
+        (deal,) = _deals(p, a)
+        assert float(deal.amount) == 50000.0
+        assert [(s.outcome, s.idem_key) for s in _subs(p, form)] == [("created", key)]
+        assert [e[2]["outcome"] for e in events] == ["created"]
+        fresh = await _submit(p, form, {**ASHA, "message": "A new page"}, idem="deal-Page-Load-Key_0002")
+        assert fresh.status_code == 200 and len(_deals(p, a)) == 2, "a new key is a new post"
+
     async def test_no_company_text_takes_the_company_of_the_matched_contact(self, deal_ns) -> None:
         p, a = deal_ns, deal_ns.org_a
         form = await _form(p, a)

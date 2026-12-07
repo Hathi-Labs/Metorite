@@ -58,9 +58,10 @@ _log = get_logger("gateway.datasets.fetch")
 #: The text of a fetch that failed for a reason that is not the caller's.
 FAILED_TEXT = "The fetch failed. Say so, and do not guess its data."
 
-#: The column type of each field of a summary, and of the date of its age
-#: buckets (§6.1). Each other field is ``text``. DATA-3a gives each template
-#: its own types.
+#: The fallback column types of a projected field with no type of its own
+#: (§6.1). A field of a summary or of a total is ``money``, and the date of
+#: the age buckets is ``date``. Each other field is ``text``. A type of
+#: ``Projection.types`` (DATA-3a) wins over this rule.
 MONEY_TYPE = "money"
 DATE_TYPE = "date"
 TEXT_TYPE = "text"
@@ -72,12 +73,15 @@ PREVIEW_VALUE_CHARS = 40
 
 def columns_of(op: Any) -> list[dict[str, str]]:
     """The columns of a set of *op*: each projected field, in order, with
-    its type (§6.1). The summary fields and the total field are money, and
-    the date of the age buckets is a date. A secret field never reaches the
-    projection (``template`` rule ``projection``), so it is no column."""
+    its type (§6.1). The type of ``Projection.types`` comes first (DATA-3a).
+    A field with none falls back to the summary rule: the summary fields and
+    the total field are money, and the date of the age buckets is a date.
+    Each other field is text. A secret field never reaches the projection
+    (``template`` rule ``projection``), so it is no column."""
     projection = getattr(op, "projection", None)
     if projection is None:
         return []
+    declared = dict(getattr(projection, "types", ()) or ())
     money: set[str] = set()
     dates: set[str] = set()
     summary = getattr(op, "summary", None)
@@ -89,7 +93,8 @@ def columns_of(op: Any) -> list[dict[str, str]]:
     if total is not None:
         money.add(total.field)
     return [{"name": name,
-             "type": MONEY_TYPE if name in money else DATE_TYPE if name in dates else TEXT_TYPE}
+             "type": declared.get(name) or (
+                 MONEY_TYPE if name in money else DATE_TYPE if name in dates else TEXT_TYPE)}
             for name in projection.fields]
 
 
