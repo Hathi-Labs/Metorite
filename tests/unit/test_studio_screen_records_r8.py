@@ -38,9 +38,13 @@ h. ``GET /studio/screen/me`` answers the name, the email, the role and the org
 results of 2026-12-07 are in the report of task 5549.
 
 * M1. ``door_op.forwarded``: forward the email of another member. The private
-  task test goes red.
-* M2. ``flags.screen_sdk_allowed``: answer True. The flag-off tests go red.
-* M3. ``SCREEN_OPS``: add a calendar create. The import stops.
+  task test and the audit test go red.
+* M2. ``load_visible_task`` of Projects: drop its row rule. The same two go red.
+* M3. ``invoke_action`` and ``actions._core_rows``: take the flag as on. Both
+  flag-off tests go red.
+* M4. ``screen_op`` and ``screen_ids``: let ``calendar.create`` resolve to the
+  list row. The calendar test goes red. ``screen_op`` alone is caught by
+  ``test_studio_screen_sdk.py``, because the catalog still refuses it here.
 
 Run (one R8 suite at a time)::
 
