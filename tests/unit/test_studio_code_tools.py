@@ -1204,7 +1204,7 @@ async def test_a_frame_with_no_run_id_has_no_round_left(screens: Gateway) -> Non
 
 def test_the_check_tool_takes_only_the_package_id() -> None:
     assert list(inspect.signature(st.studio_check_screen).parameters) == ["package_id"]
-    src = inspect.getsource(st.studio_check_screen)
+    src = inspect.getsource(st._check_once)
     assert 'f"/studio/packages/{pid}/files/check"' in src
     assert "mark_untrusted_answer" not in src  # decision E: the trust of a file read
 
