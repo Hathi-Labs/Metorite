@@ -1460,7 +1460,16 @@ def test_a_save_without_restricted_keeps_the_effective_value() -> None:
                             "restricted": True}
     db = FakeDB()
     asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN, open_org=True))
-    assert db.row.value["restricted"] is False, "an open org stays open on an add"
+    assert db.row.value["restricted"] is True, "a first name on an empty open list restricts"
+    db = FakeDB({**_doc([]), "restricted": False})
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is True
+    db = FakeDB({**_doc([ANA]), "restricted": False})
+    asyncio.run(code_right.save_writers(db, writers=[ANA, GUS], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is False, "an add to a kept list of an open org stays open"
+    db = FakeDB({**_doc([]), "restricted": False})
+    asyncio.run(code_right.save_writers(db, writers=[], by=ADMIN, open_org=True))
+    assert db.row.value["restricted"] is False, "an empty save of an open org stays open"
     db = FakeDB(_doc([ANA]))
     asyncio.run(code_right.save_writers(db, writers=[], by=ADMIN))
     assert db.row.value == {"writers": [], "paused_at": None, "paused_by": None}

@@ -311,15 +311,15 @@ function Body(p: CodeRightViewProps) {
               <p id={SEARCH_NOTE_ID} role="status" className="break-words text-xs text-muted-foreground">{SEARCH_FAILED_HINT}</p>
             ) : null}
           </div>
-            {canOpenAgain(s) ? (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="min-w-0 break-words text-xs text-muted-foreground">{RESTRICTED_LINE}</p>
-                <Button type="button" variant="secondary" size="sm" className={TOUCH} icon="Users"
-                  disabled={p.busy} onClick={p.onOpenAll}>
-                  {OPEN_AGAIN_LABEL}
-                </Button>
-              </div>
-            ) : null}
+          {canOpenAgain(s) ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0 break-words text-xs text-muted-foreground">{RESTRICTED_LINE}</p>
+              <Button type="button" variant="secondary" size="sm" className={TOUCH} icon="Users"
+                disabled={p.busy} onClick={p.onOpenAll}>
+                {OPEN_AGAIN_LABEL}
+              </Button>
+            </div>
+          ) : null}
         </>
       )}
 

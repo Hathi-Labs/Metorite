@@ -314,9 +314,10 @@ async def save_writers(db: Any, *, writers: Iterable[Any], by: str,
 
     Task 5540 (D258). *open_org* is True for an org on
     ``STUDIO_CODE_OPEN_ORGS``. Then the new value always stores the key
-    ``restricted``: *restricted* when the caller sends it, else the
-    effective value of the old setting. So a save that removes the last
-    name never opens the org by the read rule. With *open_org* False, the
+    ``restricted``: *restricted* when the caller sends it. Else a save that
+    adds a name to an empty, open list stores True, and any other save
+    stores the effective value of the old setting. So a save that removes
+    the last name never opens the org by the read rule. With *open_org* False, the
     stored key stays as it is, and *restricted* must be None. ⚠️ One
     caller: ``routes/studio/code_settings.py``."""
     who = _by(by)
@@ -326,8 +327,12 @@ async def save_writers(db: Any, *, writers: Iterable[Any], by: str,
         raise CodeSettingStale(old)
     if restricted is not None and not open_org:
         raise CodeSettingError("This organization cannot open code to every member.")
-    if open_org:
-        keep: bool | None = old.is_restricted if restricted is None else restricted
+    if open_org and restricted is not None:
+        keep: bool | None = restricted
+    elif open_org:
+        # A first name on an empty open list means "only these people".
+        added = bool(folded) and not old.writers and not old.is_restricted
+        keep = True if added else old.is_restricted
     else:
         keep = old.restricted
     new = CodeSetting(writers=folded, paused_at=old.paused_at, paused_by=old.paused_by,

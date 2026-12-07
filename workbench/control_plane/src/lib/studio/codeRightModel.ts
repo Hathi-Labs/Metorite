@@ -295,9 +295,9 @@ export const RESTRICT_LABEL = "Restrict to named people";
 export const OPEN_AGAIN_LABEL = "Allow everyone again";
 export const RESTRICTED_LINE = "Only the people and groups on this list write code.";
 /** The words of the dialog that asks before code opens to every Studio member. */
-export const OPEN_CONFIRM_TITLE = "Allow everyone who can use AI Studio to write code?";
+export const OPEN_CONFIRM_TITLE = "Allow everyone to write code?";
 export const OPEN_CONFIRM_BODY =
-  "Each member who can use AI Studio can then write code. Drafts stay private, and approval rules do not change.";
+  "Each member who can use AI Studio can then write code in Studio. Drafts stay private, and approval rules do not change.";
 export const OPEN_CONFIRM_LABEL = "Allow everyone";
 
 /** True when each member who can use AI Studio writes code: the server sent `restricted: false`. */
