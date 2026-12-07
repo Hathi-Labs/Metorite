@@ -4,7 +4,9 @@ Spec: ``project-docs/specs/ai_studio_rows/J7.md`` (section J7a) and
 ``ai_studio.md`` §19.10 rules 4 and 5. Writing code is off by default. An
 admin names the members who may write code, as a list of D12 grant subjects
 (``group:<slug>`` or an email). One admin switch stops all code of the org.
-The code right is a Studio setting, not a permission (D180.4, D180.5).
+The code right is a Studio setting, not a permission (D180.4, D180.5). D258
+(task 5540) amends the default for an org on ``STUDIO_CODE_OPEN_ORGS``: each
+holder of ``feature:studio`` writes code until an admin restricts code.
 
 **The store.** The setting lives in the generic ``org_settings`` table under
 the key :data:`SETTING_KEY`. This module is the ONE module that names the key
@@ -13,10 +15,14 @@ the key :data:`SETTING_KEY`. This module is the ONE module that names the key
     {"writers": [<subject>...], "paused_at": <ISO time or null>,
      "paused_by": <email or null>}
 
-Task 5540 adds one optional key, ``"admins_removed": true``. Only an org on
-``STUDIO_CODE_ADMINS_ORGS`` writes it, when an admin removes the row "Admins
-(default)". A value without the key is a value of today, so the flag off
-changes no stored byte.
+Task 5540 (D258) adds one optional key, ``"restricted": true | false``. Only
+an org on ``STUDIO_CODE_OPEN_ORGS`` writes it (:func:`save_writers` with
+*open_org*). When the key is absent, the read rule is: the org is restricted
+when the list holds at least one subject. So an org that named a writer
+before the flag keeps its restriction, and an empty list or no row is open.
+A value without the key is a value of today, so the flag off changes no
+stored byte. A stored ``admins_removed`` key (an earlier, never set flag) is
+ignored on read, and the next write drops it.
 
 Each function takes a session that the caller opened with
 ``tenant_session()``, and no function takes an org. Each statement names the
@@ -43,12 +49,12 @@ is OPEN for the switch: a fault would read as "not paused".
    module imports that query and does not copy it, as ``routes/crm/access.py``
    does.
 4. A fault never answers None. A fault answers ``code_off``.
-5. Task 5540, dark behind ``STUDIO_CODE_ADMINS_ORGS``
-   (``routes/studio/flags.code_admins_allowed``). For a listed org, an owner
-   or an admin of the org (:data:`_ADMIN_SQL`) passes too, also with an empty
-   list, unless an admin removed the default (``admins_removed``). The switch
-   and the feature check of steps 1 and 2 still come first. With the org off
-   the list, the gate is as before.
+5. Task 5540 (D258), dark behind ``STUDIO_CODE_OPEN_ORGS``
+   (``routes/studio/flags.code_open_allowed``). For a listed org that is not
+   restricted (:attr:`CodeSetting.is_restricted`), each member passes after
+   steps 1 and 2, with no read of the list. A restricted org reads the list
+   as in step 3, and a restricted empty list is nobody. With the org off the
+   flag, the gate is as before.
 
 **The writers.** :func:`save_writers` writes the list, and :func:`pause_code`
 and :func:`resume_code` write the switch. They are separate writes, so a
@@ -113,17 +119,6 @@ _ENSURE_SQL = (
 
 _LOCK_SQL = _READ_SQL + " FOR UPDATE"
 
-#: Task 5540. A row when *email* is an active owner or admin of the bound org.
-#: It names the bound org beside RLS on the member and on the role.
-_ADMIN_SQL = (
-    "SELECT 1 FROM app_user u "
-    "JOIN user_role ur ON ur.user_id = u.id "
-    "JOIN org_role r ON r.id = ur.role_id "
-    f"WHERE u.organization_id = {_BOUND_ORG} AND r.organization_id = {_BOUND_ORG} "
-    "AND lower(u.email) = :email AND COALESCE(u.status, 'active') = 'active' "
-    "AND r.slug IN ('owner', 'admin') LIMIT 1"
-)
-
 _UPDATE_SQL = (
     "UPDATE org_settings SET value = CAST(:value AS JSONB), updated_by = :by, "
     f"updated_at = now() WHERE organization_id = {_BOUND_ORG} AND key = :key "
@@ -151,27 +146,37 @@ class CodeSettingStale(RuntimeError):
 @dataclass(frozen=True)
 class CodeSetting:
     """The setting of one org. The default is an empty list, not paused.
-    *admins_removed* is True when an admin removed the row "Admins (default)"
-    (task 5540). It acts only for an org on ``STUDIO_CODE_ADMINS_ORGS``."""
+    *restricted* is the stored key of task 5540 (D258), or None when the
+    value has no such key. :attr:`is_restricted` is the rule that the gate
+    reads. It acts only for an org on ``STUDIO_CODE_OPEN_ORGS``."""
 
     writers: tuple[str, ...] = ()
     paused_at: str | None = None
     paused_by: str | None = None
     updated_by: str | None = None
     updated_at: str | None = None
-    admins_removed: bool = False
+    restricted: bool | None = None
 
     @property
     def paused(self) -> bool:
         return self.paused_at is not None
 
+    @property
+    def is_restricted(self) -> bool:
+        """True when only the list may write code (task 5540, D258). The
+        stored key wins. With no key, a list with at least one subject is
+        restricted, so an org with a named writer keeps its restriction."""
+        if self.restricted is not None:
+            return self.restricted
+        return bool(self.writers)
+
     def doc(self) -> dict[str, Any]:
-        """The stored value. The key ``admins_removed`` is there only when it
-        is True, so a value of today keeps its bytes."""
+        """The stored value. The key ``restricted`` is there only when it is
+        not None, so a value of today keeps its bytes."""
         out: dict[str, Any] = {"writers": list(self.writers), "paused_at": self.paused_at,
                                "paused_by": self.paused_by}
-        if self.admins_removed:
-            out["admins_removed"] = True
+        if self.restricted is not None:
+            out["restricted"] = self.restricted
         return out
 
 
@@ -233,9 +238,10 @@ def _parse(row: Any) -> CodeSetting:
         raise CodeSettingCorrupt("paused_at is not a time")
     if paused_by is not None and not isinstance(paused_by, str):
         raise CodeSettingCorrupt("paused_by is not text")
-    admins_removed = raw.get("admins_removed", False)
-    if not isinstance(admins_removed, bool):
-        raise CodeSettingCorrupt("admins_removed is not true or false")
+    # A stored "admins_removed" key is ignored (task 5540, D258).
+    restricted = raw.get("restricted")
+    if restricted is not None and not isinstance(restricted, bool):
+        raise CodeSettingCorrupt("restricted is not true or false")
     try:
         folded = fold_subjects(writers)
     except CodeSettingError:
@@ -245,7 +251,7 @@ def _parse(row: Any) -> CodeSetting:
     return CodeSetting(writers=folded, paused_at=paused_at, paused_by=paused_by,
                        updated_by=getattr(row, "updated_by", None) or None,
                        updated_at=_iso(getattr(row, "updated_at", None)),
-                       admins_removed=admins_removed)
+                       restricted=restricted)
 
 
 async def read_setting(db: Any) -> CodeSetting:
@@ -297,25 +303,35 @@ def _same_time(stored: str | None, expected: datetime) -> bool:
 
 async def save_writers(db: Any, *, writers: Iterable[Any], by: str,
                        if_match: datetime | None = None,
-                       admins_default: bool | None = None,
+                       restricted: bool | None = None,
+                       open_org: bool = False,
                        ) -> tuple[CodeSetting, CodeSetting]:
     """Replace the list. The switch stays as it is. Answers ``(old, new)``.
     When the list does not change, nothing is written and ``new`` is
     ``old``. *if_match* is the ``updated_at`` of the read that the client
     edits. When it is not the stored time, :class:`CodeSettingStale` raises
-    and nothing is written. None skips the check. *admins_default* (task
-    5540) keeps the row "Admins (default)" with True and removes it with
-    False. None leaves it as it is. ⚠️ One caller:
-    ``routes/studio/code_settings.py``, which sends it only for an org on
-    ``STUDIO_CODE_ADMINS_ORGS``."""
+    and nothing is written. None skips the check.
+
+    Task 5540 (D258). *open_org* is True for an org on
+    ``STUDIO_CODE_OPEN_ORGS``. Then the new value always stores the key
+    ``restricted``: *restricted* when the caller sends it, else the
+    effective value of the old setting. So a save that removes the last
+    name never opens the org by the read rule. With *open_org* False, the
+    stored key stays as it is, and *restricted* must be None. ⚠️ One
+    caller: ``routes/studio/code_settings.py``."""
     who = _by(by)
     folded = fold_subjects(writers)
     old = await _locked(db, who)
     if if_match is not None and not _same_time(old.updated_at, if_match):
         raise CodeSettingStale(old)
-    removed = old.admins_removed if admins_default is None else not admins_default
+    if restricted is not None and not open_org:
+        raise CodeSettingError("This organization cannot open code to every member.")
+    if open_org:
+        keep: bool | None = old.is_restricted if restricted is None else restricted
+    else:
+        keep = old.restricted
     new = CodeSetting(writers=folded, paused_at=old.paused_at, paused_by=old.paused_by,
-                      admins_removed=removed)
+                      restricted=keep)
     return old, await _write(db, old, new, who)
 
 
@@ -328,7 +344,7 @@ async def pause_code(db: Any, *, by: str) -> tuple[CodeSetting, CodeSetting]:
     if old.paused:
         return old, old
     new = CodeSetting(writers=old.writers, paused_at=datetime.now(UTC).isoformat(),
-                      paused_by=who, admins_removed=old.admins_removed)
+                      paused_by=who, restricted=old.restricted)
     return old, await _write(db, old, new, who)
 
 
@@ -337,7 +353,7 @@ async def resume_code(db: Any, *, by: str) -> tuple[CodeSetting, CodeSetting]:
     ⚠️ One caller: ``routes/studio/code_settings.py``."""
     who = _by(by)
     old = await _locked(db, who)
-    new = CodeSetting(writers=old.writers, admins_removed=old.admins_removed)
+    new = CodeSetting(writers=old.writers, restricted=old.restricted)
     return old, await _write(db, old, new, who)
 
 
@@ -348,21 +364,15 @@ async def _member_groups(db: Any, member: str) -> set[str]:
     return {str(r.subject).lower() for r in rows if getattr(r, "subject", None)}
 
 
-def admins_default_on(setting: CodeSetting, org: Any) -> bool:
-    """True when the owners and the admins of *org* write code by default
-    (task 5540): the org is on ``STUDIO_CODE_ADMINS_ORGS`` and no admin
-    removed the default. *org* is the org of the session, never request
-    input (R5). The import is lazy: the package of the flags module imports
-    the routes, and the routes import this module."""
+def code_open(setting: CodeSetting, org: Any) -> bool:
+    """True when each holder of ``feature:studio`` writes code (task 5540,
+    D258): the org is on ``STUDIO_CODE_OPEN_ORGS`` and is not restricted.
+    *org* is the org of the session, never request input (R5). The import
+    is lazy: the package of the flags module imports the routes, and the
+    routes import this module."""
     from gateway.routes.studio import flags
 
-    return flags.code_admins_allowed(str(org or "") or None) and not setting.admins_removed
-
-
-async def _is_org_admin(db: Any, member: str) -> bool:
-    """True when *member* is an active owner or admin of the bound org."""
-    row = (await db.execute(text(_ADMIN_SQL), {"email": member})).first()
-    return row is not None
+    return flags.code_open_allowed(str(org or "") or None) and not setting.is_restricted
 
 
 async def code_refusal(db: Any, member: Any, *, studio_held: bool | None
@@ -389,22 +399,26 @@ async def code_refusal(db: Any, member: Any, *, studio_held: bool | None
     # 1. The org switch comes first, also for a listed member.
     if setting.paused:
         return CODE_PAUSED
-    admins = bool(org) and admins_default_on(setting, org)
-    if "@" not in who or not org or not (setting.writers or admins):
+    try:
+        opened = bool(org) and code_open(setting, org)
+    except Exception as exc:  # a fault, never a yes
+        _log.warning("studio.code_right.flag_failed", error=type(exc).__name__)
+        return CODE_OFF
+    if "@" not in who or not org or not (setting.writers or opened):
         return CODE_OFF
     # 2. An active member with feature:studio, as the caller resolved it.
     if studio_held is not True:
         return CODE_OFF
+    # 5. Task 5540 (D258): an open org that is not restricted passes here.
+    if opened:
+        return None
     # 3. The email, or a group of the member, is on the list.
     if who in setting.writers:
         return None
     try:
         async with db.begin_nested():
-            groups = await _member_groups(db, who) if setting.writers else set()
+            groups = await _member_groups(db, who)
             if groups & set(setting.writers):
-                return None
-            # 5. Task 5540: an owner or an admin of the org, by default.
-            if admins and await _is_org_admin(db, who):
                 return None
     except Exception as exc:  # a fault, never a yes
         _log.warning("studio.code_right.groups_failed", error=type(exc).__name__)

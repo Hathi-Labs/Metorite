@@ -19,9 +19,12 @@
  * Task 5540: the add field is the shared `SearchPicker` over the one directory
  * of the org (`fetchDirectory`, `/api/chat/directory`). `writerHits` turns the
  * people and the groups of a search into hits, and keeps a typed email or
- * `group:<slug>` that the directory does not hold. An org on
- * `STUDIO_CODE_ADMINS_ORGS` gets `admins_default` in each answer, and the card
- * then draws the row "Admins (default)".
+ * `group:<slug>` that the directory does not hold.
+ *
+ * Task 5540, D258: an org on `STUDIO_CODE_OPEN_ORGS` gets `restricted` in each
+ * answer. False means each member who can use AI Studio writes code, and the
+ * card says "Everyone who can use AI Studio". True means only the list writes
+ * code, and an empty list is nobody. With no key, the card is as before.
  *
  * Fence: `codeRightModel.test.ts`.
  */
@@ -44,11 +47,11 @@ export interface CodeSetting {
   updated_at: string | null;
   changed?: boolean;
   /**
-   * Task 5540. Only for an org on `STUDIO_CODE_ADMINS_ORGS`: true while the
-   * owners and the admins write code by default, false after an admin removed
-   * that row. Absent for every other org.
+   * Task 5540, D258. Only for an org on `STUDIO_CODE_OPEN_ORGS`: false while
+   * each member who can use AI Studio writes code, true while only the list
+   * writes code. Absent for every other org.
    */
-  admins_default?: boolean;
+  restricted?: boolean;
 }
 
 const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -70,7 +73,7 @@ export function readSetting(body: unknown): CodeSetting | null {
     updated_by: text(b.updated_by),
     updated_at: text(b.updated_at),
     ...(typeof b.changed === "boolean" ? { changed: b.changed } : {}),
-    ...(typeof b.admins_default === "boolean" ? { admins_default: b.admins_default } : {}),
+    ...(typeof b.restricted === "boolean" ? { restricted: b.restricted } : {}),
   };
 }
 
@@ -284,39 +287,65 @@ export function writerHits(entries: readonly DirectoryEntry[], query: string, cu
 export const SEARCH_FAILED_HINT =
   "The search of people and groups failed. Type a whole email address or group:<slug>, then pick it.";
 
-// ── The row "Admins (default)" (task 5540) ──────────────────────────────────
+// ── Everyone, or named people (task 5540, D258) ─────────────────────────────
 
-export const ADMINS_DEFAULT_LABEL = "Admins (default)";
-export const ADMINS_DEFAULT_HINT = "Each owner and admin of the organization";
-/** The words of the toast after a remove of the admins row. */
-export const ADMINS_REMOVED = "Admins (default) removed. Admins write code only when the list names them.";
-/** The line and the button that put the row back while the flag is on. */
-export const ADMINS_OFF_LINE = "Admins of the organization do not write code by default.";
-export const ADMINS_RESTORE = "Add Admins (default) back";
+export const OPEN_LABEL = "Everyone who can use AI Studio";
+export const OPEN_HINT = "Each member who can use AI Studio writes code. No list is needed.";
+export const RESTRICT_LABEL = "Restrict to named people";
+export const OPEN_AGAIN_LABEL = "Allow everyone again";
+export const RESTRICTED_LINE = "Only the people and groups on this list write code.";
+/** The words of the dialog that asks before code opens to every Studio member. */
+export const OPEN_CONFIRM_TITLE = "Allow everyone who can use AI Studio to write code?";
+export const OPEN_CONFIRM_BODY =
+  "Each member who can use AI Studio can then write code. Drafts stay private, and approval rules do not change.";
+export const OPEN_CONFIRM_LABEL = "Allow everyone";
 
-/** True when the org may get the admins row back: the flag is on, and an admin removed it. */
-export function adminsRestorable(s: Pick<CodeSetting, "admins_default">): boolean {
-  return s.admins_default === false;
+/** True when each member who can use AI Studio writes code: the server sent `restricted: false`. */
+export function openToEveryone(s: Pick<CodeSetting, "restricted">): boolean {
+  return s.restricted === false;
 }
 
-/** True when the card draws the row "Admins (default)". */
-export function showsAdminsDefault(s: Pick<CodeSetting, "admins_default">): boolean {
-  return s.admins_default === true;
+/** True when the card offers "Allow everyone again": the server sent `restricted: true`. */
+export function canOpenAgain(s: Pick<CodeSetting, "restricted">): boolean {
+  return s.restricted === true;
 }
 
-/** True when nobody can write code: no writer, and no admins by default. */
-export function nobodyWrites(s: Pick<CodeSetting, "writers" | "admins_default">): boolean {
-  return s.writers.length === 0 && !showsAdminsDefault(s);
+/** The line in the open state when the server keeps a list that does not count now. */
+export function keptListLine(s: Pick<CodeSetting, "writers" | "restricted">): string | null {
+  if (!openToEveryone(s) || s.writers.length === 0) return null;
+  const n = s.writers.length;
+  return `The list of ${n} named ${n === 1 ? "person or group" : "people and groups"} is kept. It counts again when you restrict code.`;
+}
+
+/** True when nobody can write code: the list decides, and it is empty. */
+export function nobodyWrites(s: Pick<CodeSetting, "writers" | "restricted">): boolean {
+  return s.writers.length === 0 && !openToEveryone(s);
 }
 
 export const EMPTY_LIST = "Nobody can write code yet. Add a person or a group.";
 export const EMPTY_LIST_HINT = "Until then, code is off for every member. Each member still builds with blocks.";
+/** The empty state when an admin restricted code and named nobody (D258). */
+export const EMPTY_RESTRICTED = "Nobody can write code. Code is restricted to named people, and nobody is named.";
+export const EMPTY_RESTRICTED_HINT = "Add a person or a group, or allow everyone again. Each member still builds with blocks.";
 
-/** The state of the switch, in words. */
-export function switchLine(s: Pick<CodeSetting, "paused" | "paused_at" | "paused_by">): string {
+/** The sentence under the title of the card. It must be true in each state. */
+export const INTRO_LIST = "A person or group on this list writes code in Studio. Every other member builds with blocks.";
+export const INTRO_OPEN =
+  "Each member who can use AI Studio writes code in Studio. An admin can restrict code to named people.";
+
+export function introLine(s: Pick<CodeSetting, "restricted"> | null): string {
+  return s && openToEveryone(s) ? INTRO_OPEN : INTRO_LIST;
+}
+
+/** The state of the switch, in words. With no list given, the words are those of a list with writers. */
+export function switchLine(
+  s: Pick<CodeSetting, "paused" | "paused_at" | "paused_by"> & Partial<Pick<CodeSetting, "writers" | "restricted">>,
+): string {
   if (s.paused) {
     return `Code is paused since ${whenText(s.paused_at)} by ${s.paused_by ?? "an unknown admin"}.`;
   }
+  if (s.restricted === false) return "Code is on for everyone who can use AI Studio.";
+  if (s.writers && s.writers.length === 0) return "Code is off for every member, because the list is empty.";
   return "Code is on for the people below.";
 }
 

@@ -26,17 +26,20 @@
  * The focus that comes back after a save does not open the list
  * (`openOnFocus` false), so the list never covers "Saved.".
  *
- * An org on `STUDIO_CODE_ADMINS_ORGS` (dark, task 5540) gets the row "Admins
- * (default)" first in the list. Its Remove sends the list with
- * `admins_default: false`. A remove is reversible, so it runs at once and
- * offers Undo (DESIGN_SYSTEM M5): the shared toast, and the one undo stack
- * (`useUndo`), so Ctrl+Z undoes it too. While the row is removed, the card
- * shows a button that puts it back.
+ * An org on `STUDIO_CODE_OPEN_ORGS` (dark, task 5540, D258) gets `restricted`
+ * in each answer. While it is false, the card says "Everyone who can use AI
+ * Studio" in place of the list and the picker, with "Restrict to named
+ * people". That act narrows access, so it runs at once. While it is true, the
+ * card shows the list and the picker, with "Allow everyone again". That act
+ * widens access, so the shared `ConfirmDialog` asks first (DESIGN_SYSTEM §11,
+ * the `primary` question with no loss). With no `restricted` key, the card is
+ * as before.
  *
  * Focus: a control is off while a call runs, so the browser drops the focus.
- * After each call the card puts it back. Add and Remove put it on the add
- * field. Pause and Resume put it on the switch button. A read that failed puts
- * it on "Try again".
+ * After each call the card puts it back. Add, Remove and Restrict put it on
+ * the add field. Allow everyone puts it on "Restrict to named people". Pause
+ * and Resume put it on the switch button. A read that failed puts it on "Try
+ * again".
  *
  * Touch: each control is at least `min-h-11` on a phone and under a coarse
  * pointer. The desktop look stays compact.
@@ -55,10 +58,8 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { SkeletonRows } from "@/components/ui/Skeleton";
-import { useToast } from "@/components/ui/Toast";
-import { useUndo } from "@/components/UndoProvider";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { fetchDirectory } from "@/lib/rooms";
-import type { UndoEntry } from "@/lib/undo";
 import {
   pauseCode,
   readCodeSetting,
@@ -67,23 +68,30 @@ import {
   type CodeReply,
 } from "@/lib/studio/codeRightApi";
 import {
-  ADMINS_DEFAULT_HINT,
-  ADMINS_DEFAULT_LABEL,
-  ADMINS_OFF_LINE,
-  ADMINS_REMOVED,
-  ADMINS_RESTORE,
-  SEARCH_FAILED_HINT,
-  adminsRestorable,
   EMPTY_LIST,
   EMPTY_LIST_HINT,
+  EMPTY_RESTRICTED,
+  EMPTY_RESTRICTED_HINT,
+  OPEN_AGAIN_LABEL,
+  OPEN_CONFIRM_BODY,
+  OPEN_CONFIRM_LABEL,
+  OPEN_CONFIRM_TITLE,
+  OPEN_HINT,
+  OPEN_LABEL,
   PICK_PLACEHOLDER,
+  RESTRICT_LABEL,
+  RESTRICTED_LINE,
+  SEARCH_FAILED_HINT,
+  canOpenAgain,
   checkWriter,
+  introLine,
+  keptListLine,
   lastChangeLine,
   leavesNoControls,
   listAfterAdd,
   listAfterRemove,
   nobodyWrites,
-  showsAdminsDefault,
+  openToEveryone,
   switchLabel,
   switchLine,
   writerHits,
@@ -115,10 +123,16 @@ export interface CodeRightViewProps {
   /** The admin picked a hit: its id is the writer to add. */
   onPick: (writer: string) => void;
   onRemove: (writer: string) => void;
-  /** Remove the row "Admins (default)". */
-  onRemoveAdmins: () => void;
-  /** Put the row "Admins (default)" back. */
-  onRestoreAdmins: () => void;
+  /** Restrict code to the people and groups on the list (D258). */
+  onRestrict?: () => void;
+  /** Ask to open code to each member who can use AI Studio (D258). */
+  onOpenAll?: () => void;
+  /** The dialog that asks before code opens to everyone is open. */
+  asking?: boolean;
+  /** The admin said yes in the dialog. */
+  onConfirmOpen?: () => void;
+  /** The admin said no in the dialog. */
+  onCancelOpen?: () => void;
   onToggle: () => void;
   onRetry: () => void;
 }
@@ -130,6 +144,7 @@ const FIELD_ERROR_ID = "code-right-writer-error";
 const SEARCH_NOTE_ID = "code-right-search-note";
 const TOGGLE_ID = "code-right-toggle";
 const RETRY_ID = "code-right-retry";
+const RESTRICT_ID = "code-right-restrict";
 /** The touch target of each control on a phone (44 px at the default density). */
 const TOUCH = "max-sm:min-h-11 pointer-coarse:min-h-11";
 
@@ -141,10 +156,23 @@ export function CodeRightView(p: CodeRightViewProps) {
       <div className="flex flex-col gap-1 border-b border-border p-3 sm:p-4">
         <h2 id="code-right-title" className="text-sm font-medium text-foreground">Who can write code</h2>
         <p className="text-xs text-muted-foreground">
-          A person or group on this list writes code in Studio. Every other member builds with blocks.
+          {introLine(p.load.kind === "ready" ? p.load.setting : null)}
         </p>
       </div>
       <Body {...p} />
+      {p.asking ? (
+        <ConfirmDialog
+          open
+          title={OPEN_CONFIRM_TITLE}
+          body={OPEN_CONFIRM_BODY}
+          confirmLabel={OPEN_CONFIRM_LABEL}
+          confirmVariant="primary"
+          icon="Users"
+          busy={p.busy}
+          onConfirm={() => p.onConfirmOpen?.()}
+          onCancel={() => p.onCancelOpen?.()}
+        />
+      ) : null}
     </section>
   );
 }
@@ -190,100 +218,110 @@ function Body(p: CodeRightViewProps) {
         </Button>
       </div>
 
-      {nobodyWrites(s) ? (
-        <EmptyState icon="Users" message={EMPTY_LIST} hint={EMPTY_LIST_HINT} className="p-4" />
-      ) : (
-        <ul aria-label="Who can write code" className="flex flex-col divide-y divide-border rounded-lg border border-border">
-          {showsAdminsDefault(s) ? (
-            <li key="admins-default" className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-              <span className="flex min-w-0 items-center gap-2">
-                <Icon name="ShieldCheck" className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-                <span className="min-w-0">
-                  <span className="block break-words text-sm text-foreground">{ADMINS_DEFAULT_LABEL}</span>
-                  <span className="block text-xs text-muted-foreground">{ADMINS_DEFAULT_HINT}</span>
-                </span>
+      {openToEveryone(s) ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
+            <span className="flex min-w-0 items-center gap-2">
+              <Icon name="Users" className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="min-w-0">
+                <span className="block break-words text-sm text-foreground">{OPEN_LABEL}</span>
+                <span className="block text-xs text-muted-foreground">{OPEN_HINT}</span>
               </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className={TOUCH}
-                icon="X"
-                aria-label={`Remove ${ADMINS_DEFAULT_LABEL}`}
-                disabled={p.busy}
-                onClick={p.onRemoveAdmins}
-              >
-                Remove
-              </Button>
-            </li>
-          ) : null}
-          {s.writers.map((w) => {
-            const who = writerLabel(w);
-            return (
-              <li key={w} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                <span className="flex min-w-0 items-center gap-2">
-                  <Icon name={who.kind === "group" ? "Users" : "User"} className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="min-w-0">
-                    <span className="block break-words text-sm text-foreground">{who.name}</span>
-                    <span className="block text-xs text-muted-foreground">{who.kind === "group" ? "Group" : "Person"}</span>
-                  </span>
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className={TOUCH}
-                  icon="X"
-                  aria-label={`Remove ${w}`}
-                  disabled={p.busy}
-                  onClick={() => p.onRemove(w)}
-                >
-                  Remove
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
-      {adminsRestorable(s) ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="min-w-0 break-words text-xs text-muted-foreground">{ADMINS_OFF_LINE}</p>
-          <Button type="button" variant="secondary" size="sm" className={TOUCH} icon="Undo2"
-            disabled={p.busy} onClick={p.onRestoreAdmins}>
-            {ADMINS_RESTORE}
-          </Button>
+            </span>
+            <Button
+              id={RESTRICT_ID}
+              type="button"
+              variant="secondary"
+              size="sm"
+              className={TOUCH}
+              icon="Lock"
+              disabled={p.busy}
+              onClick={p.onRestrict}
+            >
+              {RESTRICT_LABEL}
+            </Button>
+          </div>
+          {keptListLine(s) ? <p className="break-words text-xs text-muted-foreground">{keptListLine(s)}</p> : null}
         </div>
-      ) : null}
+      ) : (
+        <>
+          {nobodyWrites(s) ? (
+            <EmptyState
+              icon="Users"
+              message={canOpenAgain(s) ? EMPTY_RESTRICTED : EMPTY_LIST}
+              hint={canOpenAgain(s) ? EMPTY_RESTRICTED_HINT : EMPTY_LIST_HINT}
+              className="p-4"
+            />
+          ) : (
+            <ul aria-label="Who can write code" className="flex flex-col divide-y divide-border rounded-lg border border-border">
+              {s.writers.map((w) => {
+                const who = writerLabel(w);
+                return (
+                  <li key={w} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Icon name={who.kind === "group" ? "Users" : "User"} className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="min-w-0">
+                        <span className="block break-words text-sm text-foreground">{who.name}</span>
+                        <span className="block text-xs text-muted-foreground">{who.kind === "group" ? "Group" : "Person"}</span>
+                      </span>
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className={TOUCH}
+                      icon="X"
+                      aria-label={`Remove ${w}`}
+                      disabled={p.busy}
+                      onClick={() => p.onRemove(w)}
+                    >
+                      Remove
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
 
-      <div className="flex flex-col gap-1">
-        <label htmlFor={FIELD_ID} className="text-xs text-muted-foreground">Add a person or a group</label>
-        <SearchPicker
-          id={FIELD_ID}
-          label="People and groups"
-          placeholder={PICK_PLACEHOLDER}
-          search={p.search}
-          // A new list asks again, so a writer that was just added leaves the hits.
-          searchKey={s.writers.join(",")}
-          searchEmpty
-          // The focus comes back after each save. Only a key, a click or Down opens the list.
-          openOnFocus={false}
-          value={null}
-          onChange={(hit) => { if (hit && !p.busy) p.onPick(hit.id); }}
-          disabled={p.busy}
-          invalid={Boolean(p.fieldError)}
-          describedBy={[p.fieldError ? FIELD_ERROR_ID : "", p.searchFailed ? SEARCH_NOTE_ID : ""].filter(Boolean).join(" ") || undefined}
-          // The danger border and the danger focus ring (`globals.css`).
-          refused={Boolean(p.fieldError)}
-          className={TOUCH}
-        />
-        {p.fieldError ? (
-          <p id={FIELD_ERROR_ID} role="alert" className="break-words text-xs text-destructive">{p.fieldError}</p>
-        ) : null}
-        {p.searchFailed ? (
-          <p id={SEARCH_NOTE_ID} role="status" className="break-words text-xs text-muted-foreground">{SEARCH_FAILED_HINT}</p>
-        ) : null}
-      </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={FIELD_ID} className="text-xs text-muted-foreground">Add a person or a group</label>
+            <SearchPicker
+              id={FIELD_ID}
+              label="People and groups"
+              placeholder={PICK_PLACEHOLDER}
+              search={p.search}
+              // A new list asks again, so a writer that was just added leaves the hits.
+              searchKey={s.writers.join(",")}
+              searchEmpty
+              // The focus comes back after each save. Only a key, a click or Down opens the list.
+              openOnFocus={false}
+              value={null}
+              onChange={(hit) => { if (hit && !p.busy) p.onPick(hit.id); }}
+              disabled={p.busy}
+              invalid={Boolean(p.fieldError)}
+              describedBy={[p.fieldError ? FIELD_ERROR_ID : "", p.searchFailed ? SEARCH_NOTE_ID : ""].filter(Boolean).join(" ") || undefined}
+              // The danger border and the danger focus ring (`globals.css`).
+              refused={Boolean(p.fieldError)}
+              className={TOUCH}
+            />
+            {p.fieldError ? (
+              <p id={FIELD_ERROR_ID} role="alert" className="break-words text-xs text-destructive">{p.fieldError}</p>
+            ) : null}
+            {p.searchFailed ? (
+              <p id={SEARCH_NOTE_ID} role="status" className="break-words text-xs text-muted-foreground">{SEARCH_FAILED_HINT}</p>
+            ) : null}
+          </div>
+            {canOpenAgain(s) ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="min-w-0 break-words text-xs text-muted-foreground">{RESTRICTED_LINE}</p>
+                <Button type="button" variant="secondary" size="sm" className={TOUCH} icon="Users"
+                  disabled={p.busy} onClick={p.onOpenAll}>
+                  {OPEN_AGAIN_LABEL}
+                </Button>
+              </div>
+            ) : null}
+        </>
+      )}
 
       {p.failure ? <p role="alert" className="break-words text-xs text-destructive">{p.failure}</p> : null}
       {p.notice ? <p role="status" className="text-xs text-muted-foreground">{p.notice}</p> : null}
@@ -301,24 +339,18 @@ export default function CodeRightCard() {
   const [notice, setNotice] = useState<string | null>(null);
   const [seq, setSeq] = useState(0);
   const [searchFailed, setSearchFailed] = useState(false);
-  const toast = useToast();
-  const undoApi = useUndo();
+  // The dialog that asks before code opens to every Studio member (D258).
+  const [asking, setAsking] = useState(false);
   // A second Enter or click before the first call ends must not send twice (M3).
   const running = useRef(false);
-  // The newest setting from the server, for an Undo that runs after more renders
-  // (its If-Match). Each answer that shows a list writes it, never the render.
-  const latest = useRef<CodeSetting | null>(null);
   // Where the focus goes when the call or the read ends. Null: leave it.
-  const focusWant = useRef<"field" | "toggle" | null>(null);
+  const focusWant = useRef<"field" | "toggle" | "restrict" | null>(null);
 
   useEffect(() => {
     let live = true;
     void readCodeSetting().then((r) => {
       if (!live) return;
-      if (r.ok) {
-        latest.current = r.data;
-        setLoad({ kind: "ready", setting: r.data });
-      }
+      if (r.ok) setLoad({ kind: "ready", setting: r.data });
       else if (leavesNoControls(r.status)) setLoad({ kind: "refused", words: r.words });
       else setLoad({ kind: "error", words: r.words });
     });
@@ -331,7 +363,12 @@ export default function CodeRightCard() {
     if (!want || busy || load.kind === "loading") return;
     focusWant.current = null;
     if (load.kind === "error") focusById(RETRY_ID);
-    else if (load.kind === "ready") focusById(want === "toggle" ? TOGGLE_ID : FIELD_ID);
+    else if (load.kind === "ready") {
+      // A target that this state does not draw falls back to the switch, which each state draws.
+      const id = want === "toggle" ? TOGGLE_ID : want === "restrict" ? RESTRICT_ID : FIELD_ID;
+      if (document.getElementById(id)) focusById(id);
+      else focusById(TOGGLE_ID);
+    }
   }, [busy, load]);
 
   const setting = load.kind === "ready" ? load.setting : null;
@@ -340,7 +377,7 @@ export default function CodeRightCard() {
    * Run one call, then show the server answer. Answers true when it worked.
    * `focus` is the control that gets the focus when the call ends.
    */
-  async function run(call: () => Promise<CodeReply>, focus: "field" | "toggle"): Promise<boolean> {
+  async function run(call: () => Promise<CodeReply>, focus: "field" | "toggle" | "restrict"): Promise<boolean> {
     if (running.current) return false;
     running.current = true;
     focusWant.current = focus;
@@ -352,7 +389,6 @@ export default function CodeRightCard() {
     running.current = false;
     setBusy(false);
     if (r.ok) {
-      latest.current = r.data;
       setLoad({ kind: "ready", setting: r.data });
       // The switch line says the new state itself, so a switch needs no "Saved.".
       if (r.data.changed === false) setNotice("Nothing changed. The server held that already.");
@@ -365,7 +401,6 @@ export default function CodeRightCard() {
     }
     // A 412 brings the list that the server holds now. It replaces the old one.
     if (r.current) {
-      latest.current = r.current;
       setLoad({ kind: "ready", setting: r.current });
     }
     if (r.status === 422) setFieldError(r.words);
@@ -386,41 +421,17 @@ export default function CodeRightCard() {
     void run(() => saveCodeWriters(listAfterAdd(setting.writers, check.writer), setting), "field");
   }
 
-  /** Set the admins row with the newest setting. Throws when the call failed, for the undo stack. */
-  async function setAdmins(on: boolean): Promise<void> {
-    const now = latest.current;
-    if (!now) throw new Error("The list is not loaded. Reload the page.");
-    const ok = await run(() => saveCodeWriters([...now.writers], now, { adminsDefault: on }), "field");
-    if (!ok) throw new Error("The change was not saved. Try again.");
+  /** Restrict code to the list. It narrows access, so it runs at once. */
+  function restrict() {
+    if (!setting) return;
+    void run(() => saveCodeWriters([...setting.writers], setting, { restricted: true }), "field");
   }
 
-  function removeAdmins() {
+  /** Open code to each member who can use AI Studio, after the dialog. */
+  function openAll() {
+    setAsking(false);
     if (!setting) return;
-    void run(() => saveCodeWriters([...setting.writers], setting, { adminsDefault: false }), "field").then((ok) => {
-      if (!ok) return;
-      // A reversible act runs at once and offers Undo (M5), in the toast and with Ctrl+Z.
-      const entry: UndoEntry = {
-        label: "removed Admins (default)",
-        undo: () => setAdmins(true),
-        redo: () => setAdmins(false),
-      };
-      undoApi.record(entry);
-      toast.show({
-        key: "studio:code-admins",
-        variant: "success",
-        title: ADMINS_REMOVED,
-        action: {
-          label: "Undo",
-          onClick: () =>
-            void undoApi.undoEntry(entry).catch((e: Error) => toast.show({ variant: "error", title: String(e.message) })),
-        },
-      });
-    });
-  }
-
-  function restoreAdmins() {
-    if (!setting) return;
-    void run(() => saveCodeWriters([...setting.writers], setting, { adminsDefault: true }), "field");
+    void run(() => saveCodeWriters([...setting.writers], setting, { restricted: false }), "restrict");
   }
 
   // The hits of one query. A failed read keeps the typed row, and the card says the search failed.
@@ -458,8 +469,11 @@ export default function CodeRightCard() {
       notice={notice}
       onPick={add}
       onRemove={remove}
-      onRemoveAdmins={removeAdmins}
-      onRestoreAdmins={restoreAdmins}
+      onRestrict={restrict}
+      onOpenAll={() => setAsking(true)}
+      asking={asking}
+      onConfirmOpen={openAll}
+      onCancelOpen={() => setAsking(false)}
       onToggle={toggle}
       onRetry={() => {
         focusWant.current = "field";

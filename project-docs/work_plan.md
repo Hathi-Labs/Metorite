@@ -6025,7 +6025,7 @@ AI Studio."                                               (chat, 2026-11-08)
 3. **A sandbox per organization and per person (choice 3).**
    - No org shares a run with another org. Metorite stores a package layer once only when its hash is the same. The layer counts against the cap of each org that uses it.
    - Each org owns its secrets, connectors, credits and caps. An admin stops all code of the org with one switch.
-   - Writing code is off by default. An admin turns it on for a group (a `group:<slug>` grant, D12). Every Studio member still builds with blocks.
+   - Writing code is off by default. An admin turns it on for a group (a `group:<slug>` grant, D12). Every Studio member still builds with blocks. **Amended by D258 (2026-12-07):** for an org on `STUDIO_CODE_OPEN_ORGS`, each holder of `feature:studio` writes code until an admin restricts it.
    - A holder of `studio:publish` approves each version and each package list.
    - Code reads and writes with the rights of the viewer, never of the author.
    - A restricted field never enters a sandbox, unless a reviewer approves it.
@@ -7150,6 +7150,26 @@ The owner did not tick the options on the task. The agent metorite-78 read the w
 The binding rules stay. They are D12, D15, D235.4 (a model proposes, a person certifies), D236.2 and D247 with its measurement. No person gets a score, and a finding's entity is never a person. This decision flips no flag and opens no owner gate.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D257 entries merge. `tests/unit/test_cohesion_map.py` checks the new map row. The fences of each row of `company_model.md` §9 are advisory until their slices build them. **Re-check this number at merge.**
+
+### D258 — Each member who can use AI Studio may write code, and an admin may restrict code to named people (DECIDED, owner, 2026-12-07)
+
+Owner words in chat, 17:05 UTC, relayed by metorite-78 on 2026-12-07. Task 5540. Owning spec: **`specs/ai_studio_rows/J7.md`** (J7-OPEN). Board: **WS-STU**.
+
+```text
+"I don't want any unnecessary limitations, just to prevent people from building
+small applications for their own workflows that connect with the rest of
+Metorite, depending on their access control level."
+```
+
+**It amends D202 item 3, the line "Writing code is off by default". It reopens no other decision.**
+
+1. **The default.** Each member who holds `feature:studio` may write code. No list is needed.
+2. **The restriction is optional.** An admin turns it on in Studio settings, then names people and groups (D12 grants). While it is off, the settings page says "Everyone who can use AI Studio".
+3. **An org with a list keeps it.** An org whose stored list names a person or a group stays restricted. A save that removes the last name never opens the org.
+4. **What stays.** The pause switch of the org stops all code. A private draft stays private. The sharing and approval rules do not change: tasks 5543 and 5550 own them. A second holder of `studio:publish` still approves a version before another member runs it.
+5. **Dark first.** `STUDIO_CODE_OPEN_ORGS` holds the new default, and it is empty by default. Empty means the rule of D202 item 3. The flip is the gate `enforcement-flip`. The admins default of task 5540 (`STUDIO_CODE_ADMINS_ORGS`, never set) is withdrawn.
+
+Fence: `tests/unit/test_studio_code_right.py` (the D258 section) and `tests/unit/test_studio_code_right_r8.py` (R8). `tests/unit/test_studio_code_approval_r8.py::test_r8_an_open_org_still_needs_a_second_holder_to_approve` holds item 4. `tests/unit/test_decision_ids.py` fails when two D258 entries merge. **Re-check this number at merge.**
 
 ## 4. Single-owner registry (who owns duplicated work)
 

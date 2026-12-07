@@ -24,8 +24,13 @@ import {
   checkWriter,
   failureWords,
   groupHint,
+  canOpenAgain,
+  introLine,
+  INTRO_LIST,
+  INTRO_OPEN,
+  keptListLine,
   nobodyWrites,
-  showsAdminsDefault,
+  openToEveryone,
   writerHits,
   ifMatchOf,
   lastChangeLine,
@@ -247,7 +252,7 @@ describe("the lines of the card", () => {
 });
 
 
-// ── Task 5540: the people-and-group picker and the admins row ─────────────────
+// ── Task 5540: the people-and-group picker, and everyone or named people (D258) ──
 
 describe("the hits of the picker", () => {
   const person = (subject: string, displayName = "") => ({ subject, displayName, kind: "person" as const });
@@ -298,22 +303,55 @@ describe("the hits of the picker", () => {
   });
 });
 
-describe("the admins row", () => {
-  it("reads admins_default only as a boolean, and never makes one up", () => {
+describe("everyone, or named people (D258)", () => {
+  it("reads restricted only as a boolean, and never makes one up", () => {
     const base = { writers: [], paused: false };
-    expect(readSetting({ ...base, admins_default: true })?.admins_default).toBe(true);
-    expect(readSetting({ ...base, admins_default: false })?.admins_default).toBe(false);
-    expect(readSetting(base)).not.toHaveProperty("admins_default");
-    expect(readSetting({ ...base, admins_default: "yes" })).not.toHaveProperty("admins_default");
+    expect(readSetting({ ...base, restricted: true })?.restricted).toBe(true);
+    expect(readSetting({ ...base, restricted: false })?.restricted).toBe(false);
+    expect(readSetting(base)).not.toHaveProperty("restricted");
+    expect(readSetting({ ...base, restricted: "yes" })).not.toHaveProperty("restricted");
+    // The key of the withdrawn admins default is not read.
+    expect(readSetting({ ...base, admins_default: true })).not.toHaveProperty("admins_default");
   });
 
-  it("draws the row only for true, and the empty state only with no writer and no row", () => {
-    expect(showsAdminsDefault({ admins_default: true })).toBe(true);
-    expect(showsAdminsDefault({ admins_default: false })).toBe(false);
-    expect(showsAdminsDefault({})).toBe(false);
+  it("opens to everyone only for restricted false, and offers Allow everyone only for true", () => {
+    expect(openToEveryone({ restricted: false })).toBe(true);
+    expect(openToEveryone({ restricted: true })).toBe(false);
+    expect(openToEveryone({})).toBe(false);
+    expect(canOpenAgain({ restricted: true })).toBe(true);
+    expect(canOpenAgain({ restricted: false })).toBe(false);
+    expect(canOpenAgain({})).toBe(false);
+  });
+
+  it("nobody writes only when the list decides and it is empty", () => {
     expect(nobodyWrites({ writers: [] })).toBe(true);
-    expect(nobodyWrites({ writers: [], admins_default: false })).toBe(true);
-    expect(nobodyWrites({ writers: [], admins_default: true })).toBe(false);
+    expect(nobodyWrites({ writers: [], restricted: true })).toBe(true);
+    expect(nobodyWrites({ writers: [], restricted: false })).toBe(false);
     expect(nobodyWrites({ writers: ["a@x.io"] })).toBe(false);
+  });
+
+  it("the intro and the switch line are true in each state", () => {
+    const at = { paused: false, paused_at: null, paused_by: null };
+    expect(introLine(null)).toBe(INTRO_LIST);
+    expect(introLine({})).toBe(INTRO_LIST);
+    expect(introLine({ restricted: true })).toBe(INTRO_LIST);
+    expect(introLine({ restricted: false })).toBe(INTRO_OPEN);
+    expect(switchLine({ ...at, writers: [], restricted: false })).toBe("Code is on for everyone who can use AI Studio.");
+    expect(switchLine({ ...at, writers: ["a@x.io"], restricted: false })).toBe("Code is on for everyone who can use AI Studio.");
+    expect(switchLine({ ...at, writers: ["a@x.io"], restricted: true })).toBe("Code is on for the people below.");
+    expect(switchLine({ ...at, writers: ["a@x.io"] })).toBe("Code is on for the people below.");
+    for (const restricted of [true, undefined]) {
+      expect(switchLine({ ...at, writers: [], restricted })).toBe("Code is off for every member, because the list is empty.");
+    }
+    expect(switchLine({ paused: true, paused_at: null, paused_by: "b@x.io", writers: [], restricted: false }))
+      .toMatch(/^Code is paused since/);
+  });
+
+  it("names a kept list only in the open state", () => {
+    expect(keptListLine({ writers: ["a@x.io"], restricted: false })).toContain("1 named person or group");
+    expect(keptListLine({ writers: ["a@x.io", "b@x.io"], restricted: false })).toContain("2 named people and groups");
+    expect(keptListLine({ writers: [], restricted: false })).toBeNull();
+    expect(keptListLine({ writers: ["a@x.io"], restricted: true })).toBeNull();
+    expect(keptListLine({ writers: ["a@x.io"] })).toBeNull();
   });
 });
