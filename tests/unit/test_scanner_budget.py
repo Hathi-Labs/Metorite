@@ -89,7 +89,6 @@ OVER_BUDGET: dict[str, str] = {
     # Over the budget in the refresh of 2026-12-01 (CIV-4e-1).
     "tests/unit/test_aroh_sql_test_script.py": "task 4495, new in the refresh of 2026-12-01, 41 s",
     "tests/unit/test_fold_keeps_frames_whole.py": "task 4495, new in the refresh of 2026-12-01, 43 s",
-    "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-01, 42 s",
     "tests/unit/test_no_direct_ai_vendor_calls_web.py": "task 4495, new in the refresh of 2026-12-01, 39 s",
     "tests/unit/test_person_asks_r8.py": "task 4495, new in the refresh of 2026-12-01, 37 s",
     "tests/unit/test_task_refs_text_links.py": "task 4495, new in the refresh of 2026-12-01, 31 s",
@@ -98,6 +97,9 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_background_ai_member.py": "task 4495, new in the refresh of 2026-12-04, 64 s",
     "tests/unit/test_router_schema_budget.py": "task 4495, new in the refresh of 2026-12-04, 67 s",
     "tests/unit/test_run_member_address.py": "task 4495, new in the refresh of 2026-12-04, 60 s",
+    # Over the budget in the refresh of 2026-12-07 (CIV-4e-1).
+    "tests/unit/test_brand_backend.py": "task 4495, new in the refresh of 2026-12-07, 52 s",
+    "tests/unit/test_r8_shared_base_replay.py": "task 4495, new in the refresh of 2026-12-07, 59 s",
 }
 
 
