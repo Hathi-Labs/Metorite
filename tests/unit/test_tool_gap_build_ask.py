@@ -327,6 +327,45 @@ async def test_no_ask_or_no_build_tool_keeps_the_rank(monkeypatch, typed, build)
     assert hook.calls == 0 and world.records == [] and finder.build_asked is False
 
 
+async def test_a_sure_none_pick_of_an_ask_shows_the_card(monkeypatch) -> None:
+    """Fix round 2 (reviewer 1): inline flag on, a typed ask, and a sure
+    ``none`` pick before the rank give the card sentence, never SAY_BUILD."""
+    world = fk.install(monkeypatch, picks={"answer": ("none", 0.95),
+                                           "category": ("other", 0.95)})
+    _inline_on(monkeypatch)
+    record, hook = _record(), _Hook()
+    finder = _finder(record, hook, tgp.make_build_ask())
+    answer = await _find(finder, record, ASK_2, _live())
+    assert answer == f"{tp.FIND_NONE}\n\n{tgp.SAY_BUILD_CARD.format(gap_id=GAP)}"
+    assert world.records[0]["outcome"] == "no_match" and finder.gap_spent is True
+    assert world.logs.events(tgp.BUILD_ASK_EVENT)[0]["reason"] == "typed"
+
+
+@pytest.mark.parametrize("pick", ["compose", f"pkg:{'1' * 8}-2222-4333-8444-555555555555"])
+async def test_reuse_or_compose_then_an_empty_rank_runs_the_hook_again(
+        monkeypatch, pick) -> None:
+    """Fix round 2 (reviewer 2): the early hook gave no gap id, so a later
+    search whose rank is empty runs the hook as before."""
+    app = "11111111-2222-4333-8444-555555555555"
+    world = fk.install(monkeypatch, hits=[fk.hit(app)],
+                       rows=[fk.knowledge_row("qr", "Turn a web address into a QR code")],
+                       picks={"answer": (pick, 0.95), "category": ("other", 0.95)})
+    record, hook = _record(), _Hook()
+    finder = _finder(record, hook, tgp.make_build_ask())
+    first = await _find(finder, record, ASK_2, _live())
+    assert GAP not in first and finder.build_asked is True and finder.gap_spent is False
+    context = FunctionInvocationContext(function=finder.tool,
+                                        arguments={"query": "zzqx unknown words"},
+                                        tools=_live())
+
+    async def call_next() -> None:
+        raise AssertionError("the middleware took the call")
+
+    with fk.in_run(**{tp.PACK_RUN_KEY: RUN_KEY, tp.PACKS_KEY: record}), member_typed(ASK_2):
+        await finder.process(context, call_next)
+    assert hook.calls == 2 and len(world.records) == 2
+
+
 async def test_no_classifier_the_old_rank_path_runs(monkeypatch) -> None:
     """No decide engine: the typed ask runs no hook before the rank (fix
     round 1, reviewer 1)."""

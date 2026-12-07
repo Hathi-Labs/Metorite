@@ -3556,12 +3556,15 @@ reserved at agent registration.
     `compute_run.MISSING_PACKAGE`.
   - `FindTools` runs the hook BEFORE its rank, once in a run, when the
     typed ask says yes and the decide engine is on. So loosely related tools
-    cannot hide the gap. After that call, the hook never runs again in the
-    run. With no sentence, the rank runs as before. The `compute` reason acts
-    only after an empty rank.
+    cannot hide the gap. With no sentence, the rank runs as before. The
+    `compute` reason acts only after an empty rank.
+  - When that early call gives a gap id, a timeout or a fault, a later empty
+    rank gives `FIND_NONE` and runs no second hook call.
+  - When it gives another sentence or none, a later empty rank runs the hook
+    as before.
   - With no decide engine, nothing changes.
-  - A `no_match` that the ask made always shows the card. It is never an
-    inline build.
+  - Each `no_match` of a typed ask shows the card, from an `unsure` pick or a
+    sure `none` pick. It is never an inline build.
   - With `build_tool` in the request and no inline build, the `no_match`
     sentence is `SAY_BUILD_CARD`. It names `build_tool` and the card. Each
     `no_match` sentence ends with `SAY_PLAIN`: the member never reads an id,

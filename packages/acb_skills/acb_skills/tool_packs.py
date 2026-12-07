@@ -7009,6 +7009,10 @@ SchemaMeasure = Callable[[Sequence[Any]], int]
 #: gateway code.
 GapHook = Callable[[str, Sequence[Any]], Awaitable[str | None]]
 
+#: Task 5530: a gap id in a sentence of the gap hook. Only the ``no_match``
+#: sentence holds one (``agent_sandbox.md`` §12.4 decision 12).
+_GAP_ID = re.compile(r"\bgap_id\b[^\n]*?\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-")
+
 #: The longest wait for the gap hook, in seconds. Past it the answer is
 #: :data:`FIND_NONE` alone.
 FIND_GAP_TIMEOUT_S = 8.0
@@ -7245,7 +7249,8 @@ class FindTools(FunctionMiddleware):
     Task 5530 (§12.4 decision 12): with *build_ask* set too, ONE search of the
     run whose *build_ask* says yes runs the hook BEFORE step 3. A sentence
     answers the search, and no tool joins. No sentence gives step 3 as before.
-    After that call, the hook never runs again in the run.
+    When that call gave a gap id, a timeout or a fault, the hook never runs
+    again in the run. Else a later empty rank runs it as before.
     """
 
     def __init__(
@@ -7265,10 +7270,14 @@ class FindTools(FunctionMiddleware):
         #: for the live list, ONE search of the run asks the gap hook BEFORE
         #: the rank. None: the rank of today.
         self._build_ask = build_ask
-        #: True after one search of the run took the build-ask path. Then
-        #: the gap hook never runs again in this run (fix round 1): no second
-        #: model call and no second gap row, also after a timeout.
+        #: True after one search of the run took the build-ask path.
         self.build_asked = False
+        #: True when the early hook of the build-ask path gave a gap id, a
+        #: timeout or a fault. Then the hook never runs again in this run: no
+        #: second gap row and no second model call (fix round 2).
+        self.gap_spent = False
+        #: True when the last hook call ended in a timeout or a fault.
+        self._gap_failed = False
         self.tool = find_tool(candidates.packs)
         self._lock = run_lock(record)
         self._index = tool_search.build_index(dict(candidates.descriptions))
@@ -7448,6 +7457,7 @@ class FindTools(FunctionMiddleware):
             # asked for a new tool, so loosely related tools must not hide
             # the gap. No sentence: the rank of today.
             told = await self._gap_sentence(query, live)
+            self.gap_spent = self._gap_failed or bool(told and _GAP_ID.search(told))
             if told is not None:
                 _log.info("tool_packs.find_build_ask", searches=self.searches)
                 return f"{self._none_text()}\n\n{told}"
@@ -7482,7 +7492,7 @@ class FindTools(FunctionMiddleware):
         then the sentence of the gap hook when it gives one. A cancel of the
         run passes through. Each other fault gives :data:`FIND_NONE`."""
         none = self._none_text()
-        if self.build_asked:
+        if self.gap_spent:
             return none
         told = await self._gap_sentence(query, live)
         return none if told is None else f"{none}\n\n{told}"
@@ -7508,6 +7518,7 @@ class FindTools(FunctionMiddleware):
         """The sentence of the gap hook, or None. A cancel of the run passes
         through. Each other fault, a timeout and an empty answer give None."""
         hook = self._on_gap
+        self._gap_failed = False
         if hook is None:
             return None
         try:
@@ -7516,6 +7527,7 @@ class FindTools(FunctionMiddleware):
             raise
         except Exception as exc:  # TimeoutError too: the search answers as before
             _log.warning("tool_packs.find_gap_failed", error=type(exc).__name__)
+            self._gap_failed = True
             return None
         if not isinstance(told, str) or not told.strip():
             return None

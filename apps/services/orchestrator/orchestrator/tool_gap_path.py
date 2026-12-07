@@ -621,8 +621,10 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
     # compute_run of this run that missed a package, turns ONLY an unsure
     # pick into no_match. A sure pick of the engine stays.
     # With no decide engine, nothing changes (fix round 1).
+    # Fix round 2: a sure none pick with the ask is "asked" too, so every
+    # no_match of an ask goes to the card.
     asked = (member_build_ask(org, run, live)
-             if decision.outcome == "unsure" and decide_tools_on() else None)
+             if decision.outcome in ("unsure", "no_match") and decide_tools_on() else None)
     if asked:
         decision = Decision("none", "no_match")
     candidates = candidates_of(decision, hits, tools, rows)
