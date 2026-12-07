@@ -57,13 +57,14 @@ function CodeBlock({ file }: { file: StudioFileChange }) {
       {lines.length > 0 && (
         <div data-studio-code="" className="max-h-80 overflow-auto px-2.5 py-1.5 font-mono text-[11px] leading-snug">
           {shown.map((l, i) => (
-            <div key={i} className="flex gap-2 min-w-0">
+            <div
+              key={i}
+              className={`flex gap-2 min-w-0 ${l.sign === "+" ? "bg-success/15" : l.sign === "-" ? "bg-destructive/15" : ""}`}
+            >
               <span aria-hidden className="w-7 shrink-0 select-none text-right tabular-nums text-term-muted">{i + 1}</span>
               <span
                 data-line-sign={l.sign}
-                className={`min-w-0 whitespace-pre-wrap break-all ${
-                  l.sign === "+" ? "text-success" : l.sign === "-" ? "text-destructive" : "text-term-fg"
-                }`}
+                className="min-w-0 whitespace-pre-wrap break-all text-term-fg"
               >
                 {l.sign === " " ? "" : `${l.sign} `}{l.text}
               </span>
