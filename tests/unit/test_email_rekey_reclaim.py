@@ -121,6 +121,7 @@ _INBOUND = "apps/services/email_ingestion/email_ingestion/inbound.py"
 #: fence must find each one, so a scan that reads nothing cannot pass.
 _KNOWN_UPDATE_CALLS = {
     (_SCHED, "_upsert_isolated", "upsert_message"),  # task 5395: reclaim is a required keyword there
+    (_SCHED, "upsert", "upsert_message"),  # task 5528: the batch write of _write_kept
     (_SCHED, "_run_import", "_write_messages"),
     (_SCHED, "_sync_cycle", "_write_messages"),
     (_CORE, "_upsert_message", "upsert_message"),
