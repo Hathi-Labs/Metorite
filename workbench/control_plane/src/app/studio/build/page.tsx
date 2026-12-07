@@ -26,11 +26,10 @@
  * the LIVE app, then sends the stored draft with its hash. The bar is in the IDE and not in the dock,
  * because the dock is the shell's one seam (D89).
  *
- * ONE-1a (dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE`): the one IDE. The Explorer is on the left, and
- * Ctrl+B or the rail button folds it, kept per member. The middle has an App tab (the Preview), a
- * Files tab when the member clicks the Files branch, and one tab for each open file (the Files editor).
- * Data, Views, Pages and Code leave. A Problems line shows only when a problem exists, and it opens
- * the panel. `oneIdeLayout.ts` holds each rule. Flag off, the page is as before.
+ * ONE-1a (dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE`): the one IDE. STU-CF-R2 (task 5548) gives it its
+ * shape, which `components/OneShell.tsx` draws: Run, Tests, History and Share in the bar, the files
+ * on the left, the running app as the first tab, a status strip, and the shell's dock. This page holds
+ * the draft, the editor and the saves, and hands them to the shell. Flag off, the page is as before.
  *
  * ONE-4 (flag on only): a click on an object, a view or a declared page opens it as a form tab, with
  * the switch "Visual | Code" (`FileFormTab.tsx`). Visual is the form of the old Data, Views or Pages
@@ -61,7 +60,7 @@ import { autoFoldEnabled } from "@/lib/sidebarFold";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { useViewMode } from "@/components/ViewModeProvider";
-import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, setAssistantMode, useAssistantBuild, useAssistantFacts, useSheetFull } from "@/lib/shell/assistant";
+import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, useAssistantBuild, useAssistantFacts } from "@/lib/shell/assistant";
 import { sendHeldBrief } from "@/lib/studio/buildHandoff";
 import { buildOutline, type OutlineTab } from "@/lib/studio/buildOutline";
 import { connectPanel, connectionsKey, getConnections, phoneProblemsCount, type ConnectionRow } from "@/lib/studio/connect";
@@ -79,7 +78,7 @@ import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
-import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, followSheet, formSide, initialTabs, keepFiles, keepForms, openFile, openFilesView, openForm, phoneAppTabs, phonePick, phoneStart, PHONE_VIEWS, problemsLineShown, problemsLineText, readFilesOpen, setFormSide, setPhoneView, showTab, tabFile, tabForm, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
+import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, formSide, initialTabs, JSON_TAB, keepFiles, keepForms, openFile, openFilesView, openForm, openJson, readFilesOpen, setFormSide, showTab, tabFile, tabForm, writeFilesOpen, type PhoneView } from "@/lib/studio/oneIdeLayout";
 import { partKey, partKeys, partOfKey, type FormPart } from "@/lib/studio/fileForms";
 import { heldPart } from "@/lib/studio/draftEditor";
 import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
@@ -94,6 +93,7 @@ import EditBar from "./components/EditBar";
 import FileFormTab from "./components/FileFormTab";
 import FilesTab from "./components/FilesTab";
 import Explorer from "./components/Explorer";
+import OneShell from "./components/OneShell";
 import PagesTab from "./components/PagesTab";
 import PreviewTab from "./components/PreviewTab";
 import PublishDialog from "./components/PublishDialog";
@@ -115,13 +115,21 @@ const FILES_ON = process.env.NEXT_PUBLIC_STUDIO_FILES === "1";
 // G8c: the Files tab shows only while the Files branch does: the draft holds files, or the member may write them.
 const FILES_TAB = { id: "files", label: "Files", icon: "FileCode" };
 // ONE-1a: the one IDE is dark behind a build-time flag, default off (D145, D218). The owner approves the flip.
-// It shows file tabs only while the Files branch shows, so with NEXT_PUBLIC_STUDIO_FILES off the middle holds the App alone.
+// It shows files only while the Files branch shows, so with NEXT_PUBLIC_STUDIO_FILES off the pane holds app.json and Settings.
 const ONE_IDE = process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1";
 const PHONE_TABS = [
   { id: "explorer", label: "Explorer", icon: "ListTree" },
   { id: "editor", label: "Editor", icon: "PanelsTopLeft" },
   { id: "problems", label: "Problems", icon: "CircleAlert" },
 ];
+
+/** ONE-6: the outside kit as a download, from the "…" menu of the one IDE. */
+function saveOutsideKit() {
+  const a = document.createElement("a");
+  a.href = OUTSIDE_KIT_HREF;
+  a.download = outsideKitFileName();
+  a.click();
+}
 
 /** The page frame. The title is the name of the app, and a page with no app yet is "Studio IDE". */
 function Frame({ children, title, subtitle, actions, rail }: {
@@ -181,17 +189,16 @@ function Ide({ pkg }: { pkg: string }) {
     setSeenPick(picked);
     setIdeTabs((s) => followSelected(s, seenPick, picked, filePaths));
   }
+  // STU-CF-R2: the one IDE on this screen. A phone needs the shell sheet for Mira, so with the shell chat
+  // off a phone gets the page as before.
+  const onePhone = ONE_IDE && isMobile && shellChatOn();
+  const one = onePhone || (ONE_IDE && !isMobile);
   // The tab of the Files branch leaves with the branch (a cleared draft of a member with no code right).
-  const tab = ONE_IDE ? (ideForm !== null ? "form" : ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") : tabPick === "files" && !files.branch ? "preview" : tabPick;
+  const tab = one ? (ideForm !== null ? "form" : ideTabs.active === JSON_TAB ? "code" : ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") : tabPick === "files" && !files.branch ? "preview" : tabPick;
   const reportPending = useCallback((d: 1 | -1) => setPendingText((n) => Math.max(0, n + d)), []);
   const [phoneTab, setPhoneTab] = useState<string>("editor");
-  // ONE-1b: the phone switch, Chat or App. Chat is the shell sheet, so the IDE mounts no panel for it.
-  // The flag-on phone page needs the shell sheet, so with the shell chat off the flag-off page shows.
-  const onePhone = ONE_IDE && isMobile && shellChatOn();
-  const sheetShown = useSheetFull();
-  const [phone, setPhone] = useState(() => phoneStart(assistantState()));
-  const nextPhone = onePhone ? followSheet(phone, sheetShown) : phone;
-  if (nextPhone !== phone) setPhone(nextPhone);
+  // STU-CF-R2: the phone view of the one IDE, App or Files. Mira is the shell's sheet.
+  const [phoneView, setPhoneView] = useState<PhoneView>("app");
   const [explorerOpen, setExplorerOpen] = useState(true);
   // ONE-1a: the fold of the member, read from the browser until the member presses the key or the rail.
   const [filesPick, setFilesPick] = useState<boolean | null>(null);
@@ -242,7 +249,7 @@ function Ide({ pkg }: { pkg: string }) {
     if (window.innerWidth >= DOCK_MIN_VIEWPORT && !assistantState().open) openAssistant();
   }, []);
 
-  // ONE-1b: on a phone the Chat view opens first. The shell's full sheet is the chat, as in the Workshop.
+  // ONE-1b: on a phone Mira opens first. The shell's full sheet is the chat, as in the Workshop.
   useEffect(() => {
     // A sheet that the member dropped to the strip stays on the strip: nothing raises it without a tap.
     if (onePhone && !assistantState().open) openAssistant({ mode: "full" });
@@ -321,14 +328,16 @@ function Ide({ pkg }: { pkg: string }) {
 
   const setObject = (name: string) => router.replace(buildHref(pkg, name));
   const pick = (p: { object: string | null; tab: OutlineTab | null; reveal?: Reveal; page?: string; file?: string; part?: FormPart }) => {
-    if (ONE_IDE) {
-      // A file opens its tab. The Files branch opens the Files tab, so a draft with no files gets Add file.
-      // ONE-4: an object, a view or a declared page opens its form tab. Each other part shows in the App.
+    if (one) {
+      // A file opens its tab. "Add file" opens the Files tab, so a draft with no files gets its first one.
+      // ONE-4: an object, a view or a declared page opens its form tab. app.json, an action, a workflow and
+      // the skill open the JSON. Each other part shows in the App.
       if (p.file) { files.select(p.file); setIdeTabs((s) => openFile(s, p.file as string)); }
       else if (p.tab === "files") { files.select(null); setIdeTabs(openFilesView); }
       else if (p.part) { const part = p.part; setIdeTabs((s) => openForm(s, part)); }
+      else if (p.tab === "code") { setIdeTabs(openJson); if (p.reveal) setReveal({ ...p.reveal, seq: (reveal?.seq ?? 0) + 1 }); }
       else { if (p.object) setObject(p.object); setIdeTabs((s) => showTab(s, APP_TAB)); }
-      if (isMobile) { setPhoneTab("editor"); setPhone(phonePick); }
+      if (isMobile) setPhoneView("app");
       return;
     }
     if (p.file) files.select(p.file);
@@ -365,13 +374,10 @@ function Ide({ pkg }: { pkg: string }) {
     </>
   );
 
-  const explorer = (
-    <>
-      <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />
-      {ONE_IDE ? <RevisionsPanel pkg={pkg} draft={draft} filesBasedOn={filesBasedOnFor(files.state.loaded)} dirty={editor.dirty || files.dirty}
-        onRestored={(next) => applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload })} /> : null}
-    </>
-  );
+  const explorer = <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} />;
+  const versions = ONE_IDE ? <RevisionsPanel pkg={pkg} draft={draft} filesBasedOn={filesBasedOnFor(files.state.loaded)} dirty={editor.dirty || files.dirty}
+    onRestored={(next) => applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload })}
+    bare undoStep offLine="Versions are not on for your workspace yet. The newest change has its Undo above." /> : null;
   const stale = (
     <>
       {watch.stale ? <p role="status" className="border-b border-border px-3 py-1 text-xs text-muted-foreground">{watch.stale}</p> : null}
@@ -388,13 +394,13 @@ function Ide({ pkg }: { pkg: string }) {
     <p role="status" className="border-b border-border px-3 py-1 text-xs text-warning">
       {heldForm
         ? `The code of ${heldForm.name} holds a text that the draft cannot take. Fix it there, or press Revert, before you edit here.`
-        : "The Code tab holds JSON that does not parse. Fix it there, or press Revert, before you edit here."}
+        : `${one ? "app.json" : "The Code tab"} holds JSON that does not parse. Fix it there, or press Revert, before you edit here.`}
     </p>
   ) : null;
   const body = (
     <PendingTextContext.Provider value={reportPending}>
     <div className="min-h-0 flex-1 overflow-y-auto">
-      {tab === "preview" ? <PreviewTab manifest={manifest} hash={hash} pkg={pkg} object={object} onObject={setObject} live={!!draft && !editor.dirty} /> : null}
+      {tab === "preview" && !one ? <PreviewTab manifest={manifest} hash={hash} pkg={pkg} object={object} onObject={setObject} live={!!draft && !editor.dirty} /> : null}
       {tab === "data" ? <DataTab manifest={manifest} object={object} onObject={setObject} onChange={editor.edit} live={liveRows} locked={locked} /> : null}
       {tab === "views" ? <ViewsTab manifest={manifest} onChange={editor.edit} locked={locked} /> : null}
       {APP_FRAME && tab === "pages" ? <PagesTab manifest={manifest} onChange={editor.edit} locked={locked} focusPage={focusPage} /> : null}
@@ -407,32 +413,25 @@ function Ide({ pkg }: { pkg: string }) {
           saving={editor.state.saving || change.undoing} live={liveRows}
           onObject={(name) => setIdeTabs((s) => openForm(s, { kind: "object", name }))} />
       ) : null}
-      {tab === "files" && files.branch ? <FilesTab draft={files} languageOf={ONE_IDE ? monacoLanguage : undefined} /> : null}
+      {tab === "files" && files.branch ? <FilesTab draft={files} languageOf={ONE_IDE ? monacoLanguage : undefined} compact={one} /> : null}
       {tab === "code" ? <CodeTab manifest={manifest} text={editor.codeText} editorKey={editor.codeKey} readOnly={editor.state.saving || change.undoing} fault={editor.state.fault} reveal={reveal}
         onText={editor.typeCode} onSave={editor.save} /> : null}
     </div>
     </PendingTextContext.Provider>
   );
+  const changeBar = (
+    <ChangeBar landed={change.landed} dirty={editor.dirty} saving={editor.state.saving} fault={editor.state.fault !== null}
+      undoing={change.undoing} note={change.note} liveBlock={change.liveBlock} onUndo={change.undo} onReload={editor.reload} />
+  );
+  const editBar = (
+    <EditBar state={editor.state} dirty={editor.dirty} newer={editor.newer} onSave={editor.save} onRevert={editor.revert} onReload={editor.reload} hideJson={tab === "code"}
+      changes={editor.changes} editText={editor.editText} />
+  );
   const editorPane = (
     <>
-      <ChangeBar landed={change.landed} dirty={editor.dirty} saving={editor.state.saving} fault={editor.state.fault !== null}
-        undoing={change.undoing} note={change.note} liveBlock={change.liveBlock} onUndo={change.undo} onReload={editor.reload} />
-      {ONE_IDE ? (
-        <div className="flex items-end gap-1 pr-2">
-          <Tabs tabs={tabList(ideTabs)} activeTab={ideTabs.active} variant="underline" chrome="inline" className="min-w-0 flex-1 px-2 pt-1"
-            onTabChange={(id) => { const f = tabFile(id); if (f !== null || id === FILES_VIEW) files.select(f); setIdeTabs((s) => showTab(s, id)); }} />
-          {ideTabs.active !== APP_TAB ? (
-            <Button variant="ghost" size="icon-xs" icon="X" aria-label={`Close ${ideForm?.name ?? ideFile ?? "Files"}`} title={`Close ${ideForm?.name ?? ideFile ?? "Files"}`}
-              onClick={() => { const id = ideTabs.active; setIdeTabs((s) => closeTab(s, id)); }} />
-          ) : null}
-        </div>
-      ) : (
-        <Tabs tabs={files.branch ? [...TABS.slice(0, -1), FILES_TAB, ...TABS.slice(-1)] : TABS} activeTab={tab} onTabChange={setTab} variant="underline" chrome="inline" className="px-2 pt-1" />
-      )}
-      {tab === "files" ? null : (
-        <EditBar state={editor.state} dirty={editor.dirty} newer={editor.newer} onSave={editor.save} onRevert={editor.revert} onReload={editor.reload} hideJson={tab === "code"}
-          changes={editor.changes} editText={editor.editText} />
-      )}
+      {changeBar}
+      <Tabs tabs={files.branch ? [...TABS.slice(0, -1), FILES_TAB, ...TABS.slice(-1)] : TABS} activeTab={tab} onTabChange={setTab} variant="underline" chrome="inline" className="px-2 pt-1" />
+      {tab === "files" ? null : editBar}
       {stale}
       {lockedLine}
       {body}
@@ -448,49 +447,43 @@ function Ide({ pkg }: { pkg: string }) {
       onProblems={(ps) => { setPublishProblems(ps); setProblemsOpen(true); setPhoneProblemsOpen(true); }} onReload={editor.reload} />
   );
 
-  // ONE-1a: one line when a problem or a missing connection exists, or the connections read failed.
-  // The line opens the panel, and the panel closes back to the line. Flag off, the panel always shows.
+  // The problems, the missing connections and a failed read of the connections, as one count.
   const problemCount = (phoneProblemsCount(problems.length, conns.data) ?? 0) + (panel.failure ? 1 : 0);
-  const panelShown = !ONE_IDE || (problemsLineShown(problemCount) && problemsOpen);
-  const oneLine = !ONE_IDE || !problemsLineShown(problemCount) || problemsOpen ? null : (
-    <div className="border-t border-border px-2 py-1" data-problems-line>
-      <Button variant="ghost" size="sm" icon="CircleAlert" aria-expanded={false} onClick={() => setProblemsOpen(true)}>
-        {problemsLineText(problemCount)}
-      </Button>
-    </div>
-  );
 
   const problemsPanel = (
     <ProblemsPanel problems={problems} open={phoneProblemsOpen} onToggle={() => setPhoneProblemsOpen((o) => !o)} fill
       connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} />
   );
 
-  if (onePhone) {
-    // ONE-1b: Chat opens the shell sheet and mounts no panel. App drops the sheet to the strip.
-    const count = phoneProblemsCount(problems.length, conns.data);
-    const sub = phoneAppTabs(PHONE_TABS.map((t) => (t.id === "problems" && count !== undefined ? { ...t, count } : t)), problemCount);
-    const subActive = sub.some((t) => t.id === phoneTab) ? phoneTab : "editor";
-    const onView = (id: string) => {
-      setPhone((s) => setPhoneView(s, id));
-      if (id === "chat") openAssistant({ mode: "full" });
-      else if (assistantState().open) setAssistantMode("peek");
-    };
+  if (one) {
+    // The edit bar shows on a form and on app.json. On the App it shows only with something to do.
+    const bars = (
+      <>
+        {tab === "files" || (tab === "preview" && !editor.dirty && !editor.newer && !editor.state.notice) ? null : editBar}
+        {stale}
+        {lockedLine}
+      </>
+    );
     return (
-      <Frame title={draft.name} actions={actions}>
-        <Tabs tabs={PHONE_VIEWS} activeTab={phone.view} onTabChange={onView} variant="segmented" chrome="inline" className="p-2" />
-        {phone.view === "app" ? (
-          <>
-            <Tabs tabs={sub} activeTab={subActive} onTabChange={setPhoneTab} variant="underline" chrome="inline" className="px-2" />
-            <div className="flex min-h-0 flex-1 flex-col">
-              {subActive === "explorer" ? <div className="min-h-0 flex-1 overflow-y-auto">{explorer}</div> : null}
-              {subActive === "editor" ? editorPane : null}
-              {subActive === "problems" ? problemsPanel : null}
-            </div>
-          </>
-        ) : null}
-        {dialog}
-        {checker}
-      </Frame>
+      <OneShell pkg={pkg} draft={draft} manifest={manifest} hash={hash} live={!editor.dirty} frame={APP_FRAME}
+        object={object} onObject={setObject} files={files} tabs={ideTabs}
+        onTab={(id) => { const f = tabFile(id); if (f !== null || id === FILES_VIEW) files.select(f); setIdeTabs((s) => showTab(s, id)); }}
+        onCloseTab={(id) => setIdeTabs((s) => closeTab(s, id))} onPick={pick}
+        onAddFile={() => pick({ object: null, tab: "files" })} editor={body} bars={bars}
+        panel={{ problems, connections: panel.lines, missing: panel.missing, failure: panel.failure, onRetry: refreshConns, retrying }}
+        problemCount={problemCount} problemsOpen={problemsOpen} onProblemsOpen={setProblemsOpen}
+        change={changeBar} changed={change.landed !== null} versions={versions}
+        publishBlock={block} onPublish={() => { setPublishProblems([]); setPublishOpen(true); }}
+        onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}
+        menu={[
+          { label: "Open app", icon: "ExternalLink", onSelect: () => router.push(previewHref(pkg, object ?? undefined)) },
+          { label: OUTSIDE_KIT_LABEL, icon: "Download", onSelect: saveOutsideKit },
+          { label: "Delete app", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },
+        ]}
+        menuBusy={remove.reading}
+        rail={{ open: filesOpen, onToggle: toggleFiles, noun: `the files (${foldKey})` }}
+        phone={onePhone} view={phoneView} onView={setPhoneView}
+        dialogs={<>{dialog}{remove.dialog}{checker}</>} />
     );
   }
 
@@ -515,22 +508,17 @@ function Ide({ pkg }: { pkg: string }) {
 
   return (
     <Frame title={draft.name} actions={actions}
-      rail={ONE_IDE
-        ? { open: filesOpen, onToggle: toggleFiles, noun: `the explorer (${foldKey})` }
-        : { open: explorerOpen, onToggle: () => setExplorerOpen((o) => !o), noun: "the explorer" }}>
+      rail={{ open: explorerOpen, onToggle: () => setExplorerOpen((o) => !o), noun: "the explorer" }}>
       <div className="flex min-h-0 min-w-0 flex-1">
-        {(ONE_IDE ? filesOpen : explorerOpen) ? (
-          <aside aria-label="Explorer" className={`${ONE_IDE ? "w-80" : "w-60"} shrink-0 overflow-y-auto border-r border-border bg-card/40`}>
+        {explorerOpen ? (
+          <aside aria-label="Explorer" className="w-60 shrink-0 overflow-y-auto border-r border-border bg-card/40">
             {explorer}
           </aside>
         ) : null}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {editorPane}
-          {oneLine}
-          {panelShown ? (
-            <ProblemsPanel problems={problems} open={problemsOpen} onToggle={() => setProblemsOpen((o) => !o)}
-              connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} />
-          ) : null}
+          <ProblemsPanel problems={problems} open={problemsOpen} onToggle={() => setProblemsOpen((o) => !o)}
+            connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} />
         </div>
       </div>
       {dialog}

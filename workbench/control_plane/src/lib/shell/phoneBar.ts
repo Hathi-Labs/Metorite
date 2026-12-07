@@ -76,6 +76,11 @@ export interface RegisteredBar {
   exact?: boolean;
   /** A matcher for a pattern that a prefix cannot say. It beats every prefix. */
   match?: (pathname: string) => boolean;
+  /**
+   * The name of the Ask tab on this page, when the assistant has a name there (STU-CF-R2: "Mira" in
+   * the Studio IDE). It shows only while the entry draws a tab of its own. 12 characters at most.
+   */
+  askLabel?: string;
   entry: PhoneBarEntry;
 }
 
@@ -190,6 +195,23 @@ export const PHONE_BARS: RegisteredBar[] = [
         { id: "studio-modules", event: "studio-modules", label: "Modules", icon: "Boxes", kind: "place", feature: "workflows" },
         { id: "studio-new", event: "studio-new", label: "New app", icon: "Plus", kind: "act", accent: true, feature: "build.apps" },
       ],
+    },
+  },
+  {
+    // STU-CF-R2: the Studio IDE has App and Files, and the Ask tab reads "Mira". Off with the one IDE
+    // flag, so the page as before keeps the plain bar.
+    app: "Studio IDE",
+    path: "/studio/build",
+    exact: true,
+    askLabel: "Mira",
+    entry: {
+      tabs: () =>
+        process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1"
+          ? [
+              { id: "studio-ide-app", event: "studio-ide-app", label: "App", icon: "Play", kind: "place" },
+              { id: "studio-ide-files", event: "studio-ide-files", label: "Files", icon: "FolderTree", kind: "place" },
+            ]
+          : [],
     },
   },
   {

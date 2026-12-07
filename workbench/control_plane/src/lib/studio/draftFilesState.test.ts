@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import { FILES_CHANGED, MODULE_READ_ONLY_LINE, type LoadedFiles } from "./draftFiles";
 import {
-  FILES_START, addStep, clearStep, deleteStep, editLocked, isDirty, loadFailedStep, loadedStep, moduleNotice, readOnlyNotice, renameStep,
+  FILES_START, addStep, clearStep, deleteStep, editLocked, isDirty, loadFailedStep, loadedStep, moduleNotice, readOnlyNotice, refreshedStep, renameStep,
   revertStep, savedStep, savingStep, selectStep, shownFiles, typeStep, type FilesState,
 } from "./draftFilesState";
 
@@ -188,5 +188,17 @@ describe("a module is read only (CE-3a)", () => {
     expect(next.edit).toBeNull();
     expect(shownFiles(next)).toEqual({ "a.ts": "A", ...MOD });
     expect(isDirty(next)).toBe(false);
+  });
+});
+
+describe("a quiet re-read (STU-CF-R2)", () => {
+  it("takes the new files only when the hash moved and no edit is open", () => {
+    const s = ready();
+    expect(refreshedStep(s, L())).toBe(s);
+    const next = refreshedStep(s, L({ sha: "sha-moved", files: { "screens/New.tsx": "x" } }));
+    expect(next.loaded?.files).toEqual({ "screens/New.tsx": "x" });
+    const edited = addStep(s, "mine.ts");
+    expect(isDirty(edited)).toBe(true);
+    expect(refreshedStep(edited, L({ sha: "sha-moved" }))).toBe(edited);
   });
 });

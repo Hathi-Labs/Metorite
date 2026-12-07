@@ -16,6 +16,7 @@ import { useState } from "react";
 
 import CodeEditor from "@/components/CodeEditor";
 import UnsavedMark from "@/components/UnsavedMark";
+import CardMenu from "@/components/studio/CardMenu";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
@@ -28,9 +29,10 @@ type Ask = "delete" | "clear" | "revert" | null;
 
 /**
  * `languageOf` gives the Monaco language of a file (ONE-1a, flag on only). Absent, each file is
- * TypeScript, as before.
+ * TypeScript, as before. `compact` (STU-CF-R2) is the one-row head of the one IDE: the path, Save,
+ * and each other file action in one menu.
  */
-export default function FilesTab({ draft, languageOf }: { draft: DraftFiles; languageOf?: (path: string) => string }) {
+export default function FilesTab({ draft, languageOf, compact = false }: { draft: DraftFiles; languageOf?: (path: string) => string; compact?: boolean }) {
   const { state, files, dirty, readOnly, locked, notice } = draft;
   const { selected, saving, rev } = state;
   const [form, setForm] = useState<Form>(null);
@@ -48,8 +50,28 @@ export default function FilesTab({ draft, languageOf }: { draft: DraftFiles; lan
     if (ok) setForm(null);
   };
 
+  // The compact menu lists only the actions that can run now.
+  const named = !locked && selected !== null && moduleLine === null;
+  const menu = [
+    ...(locked ? [] : [{ label: "Add file", icon: "FilePlus", onSelect: () => setForm({ kind: "add", value: "" }) }]),
+    ...(named ? [
+      { label: "Rename", icon: "Pencil", onSelect: () => setForm({ kind: "rename", value: selected ?? "" }) },
+      { label: "Delete", icon: "Trash2", onSelect: () => setAsk("delete"), danger: true },
+    ] : []),
+    ...(!dirty || saving ? [] : [{ label: "Revert", icon: "Undo2", onSelect: () => setAsk("revert") }]),
+    ...(saving || (clearable === 0 && !dirty) ? [] : [{ label: "Clear all", icon: "Eraser", onSelect: () => setAsk("clear"), danger: true }]),
+  ];
+
   return (
     <div className="flex h-full min-h-64 flex-col" data-files-tab>
+      {compact ? (
+        <div className="flex items-center gap-2 border-b border-border px-3 py-1">
+          <p className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" data-file-path>{selected ?? "Files"}</p>
+          {dirty ? <UnsavedMark label /> : null}
+          {dirty ? <Button size="sm" icon="Save" loading={saving} disabled={locked} onClick={draft.save} title="Save (Ctrl+S or Cmd+S in the editor)">Save</Button> : null}
+          {menu.length ? <CardMenu name={selected ?? "the files"} items={menu} /> : null}
+        </div>
+      ) : (
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
         {dirty ? <UnsavedMark label /> : <span className="text-xs text-muted-foreground">No unsaved changes</span>}
         <span className="flex-1" />
@@ -61,6 +83,7 @@ export default function FilesTab({ draft, languageOf }: { draft: DraftFiles; lan
         <Button size="sm" variant="secondary" icon="Undo2" disabled={!dirty || saving} onClick={() => setAsk("revert")}>Revert</Button>
         <Button size="sm" icon="Save" loading={saving} disabled={!dirty || locked} onClick={draft.save} title="Save (Ctrl+S or Cmd+S in the editor)">Save</Button>
       </div>
+      )}
       {readOnly ? (
         <p role="status" data-files-readonly className="border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
           The files are read only. {readOnly}
@@ -82,7 +105,7 @@ export default function FilesTab({ draft, languageOf }: { draft: DraftFiles; lan
       ) : null}
       {selected !== null && text !== null ? (
         <>
-          <p className="truncate border-b border-border px-3 py-1 font-mono text-xs text-muted-foreground" data-file-path>{selected}</p>
+          {compact ? null : <p className="truncate border-b border-border px-3 py-1 font-mono text-xs text-muted-foreground" data-file-path>{selected}</p>}
           {moduleLine ? (
             <p role="status" data-files-module className="border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
               {moduleLine}
