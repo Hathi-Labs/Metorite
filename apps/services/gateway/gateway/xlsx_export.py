@@ -216,6 +216,19 @@ def _codes(rows: Sequence[dict[str, Any]], key: str) -> set[str]:
     return {str(r.get(key)).strip().upper() for r in rows if not _blank(r.get(key))}
 
 
+def _one_code(rows: Sequence[dict[str, Any]], key: str) -> str:
+    """The one currency code of *rows*, or ``""`` (task 5523).
+
+    It is ``""`` when the rows name more than one code, and also when some
+    rows name a code and others name none. A blank code is unknown, so the
+    file does not call the mix by the code of the other rows.
+    """
+    codes = _codes(rows, key)
+    if len(codes) != 1 or any(_blank(r.get(key)) for r in rows):
+        return ""
+    return next(iter(codes))
+
+
 def counted(n: int, noun: tuple[str, str]) -> str:
     """``1 contact`` or ``4 contacts``."""
     return f"{n} {noun[0] if n == 1 else noun[1]}"
@@ -689,13 +702,21 @@ def shape(plan: SheetPlan, table: Table) -> _Shaped:
     types: list[str] = []
     currencies: list[str] = []
     money_key = currency_key(table)
-    for column, key in picked:
-        kind = column.type or table.types.get(key) or infer_type(
-            [r.get(key) for r in rows])
+    #: The summed columns whose type the writer guessed (task 5523). A
+    #: ``stored`` or ``rows`` money field such as ``total`` infers as a number,
+    #: so its total gets the same currency check as a ``currency`` column.
+    guessed: set[int] = set()
+    for i, (column, key) in enumerate(picked):
+        kind = column.type or table.types.get(key)
+        if not kind:
+            kind = infer_type([r.get(key) for r in rows])
+            guessed.add(i)
         code = column.currency
-        if kind == "currency" and not code:
-            codes = _codes(rows, money_key)
-            code = next(iter(codes)) if len(codes) == 1 else ""
+        if kind == "currency" and money_key and _codes(rows, money_key):
+            # The rows win over a code that the spec names: a sheet of USD
+            # and INR rows never shows as INR (task 5523).
+            found = _one_code(rows, money_key)
+            code = found if not code or code.strip().upper() == found else ""
         types.append(kind)
         currencies.append(code if _CURRENCY.match(code or "") else "")
     headers = [column.header or labels[key] for column, key in picked]
@@ -737,10 +758,12 @@ def shape(plan: SheetPlan, table: Table) -> _Shaped:
         line: list[Any] = [None] * len(picked)
         for i in summed:
             key = picked[i][1]
-            if types[i] == "currency" and not picked[i][0].currency \
+            if (types[i] == "currency" or i in guessed) \
                     and len(_codes(part, money_key)) > 1:
-                # No one sum over more than one currency. Group by the
-                # currency column for one total in each.
+                # No one sum over more than one currency, for a currency
+                # column and for a number column of a guessed type (task
+                # 5523). Group by the currency column for one total in each.
+                # A column "type" of the spec keeps a sum of counts.
                 line[i] = MIXED_CURRENCIES
                 continue
             values = [r[key] for r in part

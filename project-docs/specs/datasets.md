@@ -493,6 +493,18 @@ dataset store adds a compiler for the shape, and no new grammar.
   by the currency column gives one total for each currency. This is the rule
   of the API path (§11.2 row 4). The `stored` source gets the same fix,
   because it uses the same writer.
+- **The rows win over a guess (task 5523).** Three rules close the gaps of
+  the shared writer. A fence in `test_xlsx_export.py` holds each one.
+  - A column whose spec names a `currency` still gets the check. Its format
+    shows the code only when the rows agree with it.
+  - A number column with no type from the spec or the source is a guess. Its
+    total over more than one currency writes `mixed currencies` too, because
+    a `stored` money field such as `total` infers as a number. A column
+    `type` in the spec keeps a sum of counts.
+  - A blank code is unknown. Rows with no code beside INR rows keep the sum,
+    and the column shows no INR format.
+  - Each currency field of a built-in template must be in `CURRENCY_KEYS`.
+    An org template that names another field is not covered yet.
 - **The `csv` format.** It takes one sheet whose source is a dataset, with
   `columns` and `where`. It writes the set page by page through the one CSV
   writer (`csv_export.csv_lines`), so one page of rows is in memory at a time.
