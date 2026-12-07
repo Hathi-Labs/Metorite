@@ -8256,10 +8256,12 @@ async def _inject_api_connections(
 
     DATA-2c (``datasets.md`` §6.2): ``orchestrator.data_tools.attach`` runs
     last, in a step of its own, with the same org, member and folded check.
-    It also needs ``DATASETS_ORGS``. Its names do not join the returned set,
-    so no spawn job names ``data_query`` before DATA-3b. DATA-2b: it attaches
-    ``data_fetch`` only when ``api_read`` attached in this step, and puts it
-    in the same gate.
+    It also needs ``DATASETS_ORGS``. DATA-2b: it attaches ``data_fetch`` only
+    when ``api_read`` attached in this step, and puts it in the same gate.
+    DATA-3b-1 (task 5416): ``data_query`` joins the returned set only when it
+    attached AND ``SUBAGENT_DATA_TOOLS_ORGS`` holds the org
+    (``data_tools.child_query_on``). Then a spawn job may name it. The name
+    ``data_fetch`` never joins the set, so no job names it.
     Fences: ``tests/unit/test_api_chat_tools.py``,
     ``tests/unit/test_mirror_chat_tools.py``,
     ``tests/unit/test_data_query_compile.py``."""
@@ -8297,8 +8299,10 @@ async def _inject_api_connections(
     try:
         from orchestrator import data_tools
 
-        await data_tools.attach(agent, org=org, member=member, has=has,
-                                fetch="api_read" in names)
+        got = await data_tools.attach(agent, org=org, member=member, has=has,
+                                      fetch="api_read" in names)
+        if data_tools.QUERY_TOOL in got and data_tools.child_query_on(org):
+            names |= {data_tools.QUERY_TOOL}
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("data.attach_failed", error=type(exc).__name__)
     return names
@@ -8384,20 +8388,28 @@ async def _inject_job_api_tools(
     The class gate stays at the call: ``api_read`` runs the read route, and
     the route reads the template and refuses an op that is not class A
     (``routes.api_connections.read_for``). An op that the catalog adds later
-    is refused there too. No mirror tool attaches here."""
+    is refused there too. No mirror tool attaches here.
+
+    DATA-3b-1 (task 5416, ``datasets.md`` §9): a job that names
+    ``data_query`` gets it from ``data_tools.attach`` with ``fetch=False``,
+    with the same three values of the same gate. It also needs
+    ``DATASETS_ORGS`` (the attach reads it) and ``SUBAGENT_DATA_TOOLS_ORGS``
+    (``data_tools.child_query_on``). A worker that holds a mail pack gets no
+    data tool, as the chat run. ``data_fetch`` never attaches here."""
     held = frozenset(str(n) for n in (run_tools or ()))
     try:
         from acb_skills.subagent_contract import INTERNAL_AGENTS, bound_job
 
-        from orchestrator import api_tools
+        from orchestrator import api_tools, data_tools
     except ImportError:
         return held
     if str(agent_name or "") not in INTERNAL_AGENTS:
         return held
     job = bound_job()
-    wanted = (frozenset(api_tools.TOOL_NAMES) & frozenset(job.tools) if job is not None
-              else frozenset())
-    if not wanted:
+    named = frozenset(job.tools) if job is not None else frozenset()
+    wanted = frozenset(api_tools.TOOL_NAMES) & named
+    query = data_tools.QUERY_TOOL in named
+    if not wanted and not query:
         return held
     for agent in agents:
         gate = _api_run_gate(agent, agent_name, organization_id=organization_id,
@@ -8406,12 +8418,21 @@ async def _inject_job_api_tools(
         if gate is None:
             continue
         org, member, has = gate
-        try:
-            got = await api_tools.attach(agent, org=org, member=member, has=has)
-        except Exception as exc:  # the class only: a DB message can echo a value
-            _log.warning("api.attach_failed", error=type(exc).__name__)
-            continue
-        held |= frozenset(got) & wanted
+        if wanted:
+            try:
+                got = await api_tools.attach(agent, org=org, member=member, has=has)
+            except Exception as exc:  # the class only: a DB message can echo a value
+                _log.warning("api.attach_failed", error=type(exc).__name__)
+                got = []
+            held |= frozenset(got) & wanted
+        if query and not _holds_untrusted_pack(agent) and data_tools.child_query_on(org):
+            try:
+                got = await data_tools.attach(agent, org=org, member=member, has=has,
+                                              fetch=False)
+            except Exception as exc:  # the class only: a DB message can echo a value
+                _log.warning("data.attach_failed", error=type(exc).__name__)
+                got = []
+            held |= frozenset(got) & {data_tools.QUERY_TOOL}
     return held
 
 

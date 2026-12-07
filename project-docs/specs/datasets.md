@@ -10,6 +10,9 @@ DATA-2c (task 5410) is the query and the chat tool `data_query`. DATA-2d
 (task 5411) is the `age` bucket of the query (§6.2). DATA-2e
 (task 5412) is the file: `make_document` reads a dataset source (§7).
 
+DATA-3b-1 (task 5416) is built, dark behind `SUBAGENT_DATA_TOOLS_ORGS`. A
+spawn job may name `data_query`, and no child holds `data_fetch` (§9).
+
 DATA-2f (task 5413) is built for the texts: the "too large" texts and the spill
 of `api_read` name `data_fetch` in a run that holds it. The measurement moved
 to task 5532.
@@ -92,7 +95,7 @@ Books. The chat failed for four reasons. Each one is a fact of the code.
 |---|---|---|
 | 1 | Each answer of an op is at most 64 KiB, and a cut answer is refused. A large Total Tools invoice fills it at 5 to 15 rows | `gateway/connections/api/template.py:180` `MAX_ANSWER_CAP`, `gateway/outbound_guard.py:90` `MAX_ANSWER_BYTES` |
 | 2 | The gateway total adds the field that the template marks, `total`. The amount still owed is `balance` | `routes/api_connections.py:378` `_total`, the `Total.field` of the template |
-| 3 | A sub-agent cannot call an API tool. The job check asks the risk registry, and `api_tools` sets `__tool_risk__` but never calls `annotate()`. So `api_read` reads as "not read-only". The child build also attaches no API tool | `acb_skills/subagent_contract.py:251` `annotated_read_only`, `orchestrator/api_tools.py:300`. `orchestrator/executor.py:4077` `_run_sub_agent_streaming` calls no `_inject_api_connections` (its only calls are at lines 6715 and 8672) |
+| 3 | On 2026-12-06, a sub-agent could not call an API tool. The job check asked the risk registry, and `api_read` had no entry. The child build attached no API tool. **Fixed** by API-10c-S (task 5435): the registry marks the three API tools read-only, and the spawn worker attaches them as the parent's member | `acb_skills/subagent_contract.py:268` `annotated_read_only`, `acb_skills/tool_annotations.py:257` to `:259`, `orchestrator/_tool_injection.py:8366` `_inject_job_api_tools` |
 | 4 | The model paged through the list itself, 49 rows a call, and each page went into its context | `api_tools.py` `api_read`, one op a call |
 
 Task 5396 (API-10c-P, another lane) fixes the case itself. It adds a
@@ -670,21 +673,42 @@ handle as its input, and it never fetches (rule 4 and rule 5 of
 
 ## 9. Sub-agents (DATA-3b)
 
-A sub-agent of `spawn_subagents` gets the API read tools and the data tools,
+A sub-agent of `spawn_subagents` gets the API read tools and `data_query`,
 under the grant of its parent:
 
-- The tools `api_find_operations`, `api_describe_operation`, `api_read`,
-  `data_fetch` and `data_query` get a risk note of `read_only` in the registry
-  (`tool_annotations`). A fetch writes only the member's own dataset, and it
-  changes nothing at the source.
-- The child build (`executor._run_sub_agent_streaming`) attaches the API tools
-  with the folded access of the parent run, through `_inject_api_connections`.
-  The gate (`_maf_mcp.McpPermissionGate`) runs in the child too.
-- The job check (`subagent_contract._refusal`) counts the API tools of the
-  parent as tools of the parent.
-- The parent fetches once. The children query the same dataset by slices. A
-  child that fetches spends the same limiter and the same daily budget as the
-  parent.
+- **Built by API-10c-S (task 5435).** The registry (`tool_annotations`) marks
+  `api_find_operations`, `api_describe_operation` and `api_read` read-only.
+  `_inject_api_connections` gives the names that attached, and the executor
+  adds them to `run_tools`. So the job check (`subagent_contract._refusal`)
+  counts them as tools of the parent. The spawn worker attaches them through
+  `_tool_injection._inject_job_api_tools`, with the one gate `_api_run_gate`.
+  `api_connections.md` §4.0 holds the row.
+- **Built by DATA-3b-1 (task 5416), dark.** The registry marks `data_query`
+  read-only, with `open_world` False. When `SUBAGENT_DATA_TOOLS_ORGS` holds
+  the org, `_inject_api_connections` adds `data_query` to the returned names,
+  if it attached. A job that names it gets it from `data_tools.attach` with
+  `fetch=False`, with the org, the member and the folded check of the same
+  gate. A worker that holds a mail pack gets no data tool. The reader of the
+  flag is `gateway.datasets.store.subagent_data_tools_allowed`.
+- **Not built: `data_fetch` in a child (DATA-3b-2, task 5562).** It has no
+  registry entry, and its name never joins `run_tools`. So a job that names
+  it gets "this chat has no tool". The parent fetches once, and the children
+  query the same dataset by slices.
+
+DATA-3b-2 has three open questions. The spec must answer each one before an
+agent builds it:
+
+1. **The mail mark.** The spawn runs the worker with no thread, so the
+   worker's session is its own run id. `store._holds_mail` reads the mark of
+   that session, and a new batch session reads as clear. Which mark does a
+   child fetch read? The test: "a child of a mail-holding parent gets the
+   mail refusal".
+2. **The API gate.** `data_fetch` joins the gate of `api_read` as one more
+   `ApiTool`. A job that names only `data_fetch` attaches no API tool today.
+   How does such a job get the gate?
+3. **The risk note.** If the registry marks `data_fetch` read-only, each
+   reader of `read_only` changes, the card gate first. `data_fetch` writes
+   the member's own dataset. Which readers must still see it as a write?
 
 ---
 
@@ -752,7 +776,7 @@ reason, or name the slice of §17 that removes them.
 | 4 | Mixed currency is a 422 | `api_connections.py:409` | Platform | 5396. `data_query` groups by currency |
 | 5 | 10 calls a member and 60 an org each minute | `gw/connections/mcp_tools.py:1094` | Platform | 5396. The fetch spends its own namespace (§4.1) |
 | 6 | 3 refused answers stop a tool for the turn | `orch/watchdog.py:99` | Model | 5396. Stays |
-| 7 | `api_read` is not read-only for a sub-agent | `sk/subagent_contract.py:251`, `orch/api_tools.py:300` | Model | 5396. DATA-3b adds the data tools |
+| 7 | `api_read` is not read-only for a sub-agent | `sk/subagent_contract.py:268`, `orch/api_tools.py:303` | Model | Fixed by 5435. DATA-3b-1 adds `data_query`. DATA-3b-2 plans `data_fetch` |
 | 8 | 5 jobs, 2 spawns, 4 rounds, 120 s | `sk/subagent_contract.py:107` to `:119` | Model | Stays. Children query one dataset (§9) |
 | 9 | `compute_run`: 50 an org, 20 a member, 8 refs, 2 MiB, 8 KiB out | `sk/compute_run.py:49` to `:67` | Platform | DATA-4a: a `dset_` input with its own cap. The daily count stays for code |
 | 10 | `query_insights` 1 to 50 rows, no offset | `em/agents.py:2864`, `gw/routes/email/automation/insights.py:63` | Model | DATA-7a: an offset and totals in SQL |
@@ -965,7 +989,8 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-2f | 2 | **Built for the texts (task 5413), dark.** The words of the tools: the "too large" refusal of `api_read` and the spill line of a list name `data_fetch`. The D247.3 measurement moved to task 5532 | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. ~~The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first~~ Moved to task 5532 | DATA-2b | 5413 |
 | DATA-2g | 2 | **Built (task 5414), dark.** A `make_document` report table binds a `data_query` result, and the server draws its rows (audit row 16, §7a) | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_document_dataset_tables.py` (new), `test_document_dataset_tables_r8.py` (new, R8), `test_wac_documents.py`, `test_genui_report_refusal.py`, `test_data_query_compile.py`, `test_data_query_limit.py`, `test_tool_schema_diet.py` | `make_document` format `report` only (§7a). A table of 200 rows from a query shows each row. The model sends the query, never a row. R8: a handle of org B, of another member, of a revoked grant, of a room member without the grant and of an expired set gives "not found". The flag off gives the off text. One table spends one `data_query` count | DATA-2c | 5414 |
 | DATA-3a | 3 | Column types from the projection of any template, and the meaning ref from the meaning model | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended) | A second template gets typed columns. A column with a model field carries its ref, and no meaning text | DATA-2b, SEM-12 | 5415 |
-| DATA-3b | 3 | Sub-agents hold `data_fetch` and `data_query`, and the child build attaches the API tools with the parent's folded access. The risk note of `api_read` (audit row 7) is the work of 5396 | HIGH (permission) | AGENT-SAFE | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_api_connections_r8.py` (extended) | A job that names `data_query` runs. A child of org A cannot read a set of org B. A child cannot hold a tool that its parent does not hold | DATA-2b, DATA-2c | 5416 |
+| DATA-3b-1 | 3 | **Built (task 5416), dark.** A spawn job may name `data_query`. The worker attaches it with the parent's org, member and folded check, through `_api_run_gate`. The flag gates the parse and the worker attach. No child holds `data_fetch`. The API tools of a child are API-10c-S (task 5435), with no flag of their own | HIGH (permission) | AGENT-SAFE. The flip is OWNER-ONLY (`work_plan.md` §6 D4) | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_spawn_api_tools.py` (extended), `test_spawn_api_tools_r8.py` (extended, R8) | A job that names `data_query` returns the totals of a set of the parent's member. The flag off, or a parent without the tool, gives "this chat has no tool". A job that names `data_fetch` is refused. A worker of org A with a handle of org B, or without the grant, gets "not found" | DATA-2c, 5435 | 5416 |
+| DATA-3b-2 | 3 | A child holds `data_fetch`. First the spec answers the three open questions of §9: the mail mark, the API gate and the risk note | HIGH (permission, egress) | AGENT-SAFE, after the spec answers §9 | `SUBAGENT_DATA_TOOLS_ORGS` | `test_spawn_api_tools.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A job that names `data_fetch` makes a set of the parent's member. A child of a mail-holding parent gets the mail refusal. A child fetch spends the parent's limiter and daily budget | DATA-3b-1, DATA-2b | 5562 |
 | DATA-3c | 3 | The Salesforce mirror tool takes the `sum` and `average` measures of the one grammar (audit row 28) | HIGH (SQL) | AGENT-SAFE | `SALESFORCE_MIRROR_ORGS` (existing) | `test_mirror_chat_tools.py` (extended) | The sum of `Amount` by stage equals the fixture sum. A member sees no sum over a row that the member cannot read | MIR-4 | 5417 |
 | DATA-4a | 4 | `compute_run` takes a `dset_` input as a CSV file, with its own measured input cap | HIGH (sandbox, tenant data) | AGENT-SAFE | `COMPUTE_RUN_ORGS` and `DATASETS_ORGS` | `test_compute_run.py` (extended) | A run reads a 1,000-row set as CSV. A handle of another member gives "not found". An input over the cap is refused before a container starts | DATA-2a, 5399 | 5418 |
 | DATA-4b | 4 | AR aging as a saved skill: a chain of `data_fetch`, `data_query` and `make_document` | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | advisory until the save path of D224 rung 1 names its test | A new chat runs "AR aging" as one saved call and gets the same totals and file as rung 2 | DATA-2b to DATA-2e | 5419 |
@@ -1006,7 +1031,7 @@ Two parts are not built in DATA-2b:
 
 - The `usage_event` of each fetch at price 0 (§13). A later slice writes it,
   with the one of each query.
-- A sub-agent holds no dataset tool. DATA-3b gives it both tools.
+- A sub-agent holds no `data_fetch`. DATA-3b-2 (task 5562) plans it.
 
 **Built.** DATA-2c (task 5410), dark behind `DATASETS_ORGS`:
 
@@ -1076,8 +1101,9 @@ timeout 900 uv run pytest -q -rs tests/unit/test_document_dataset_tables_r8.py
 timeout 900 uv run pytest -q -rs tests/unit/test_data_query_r8.py
 # DATA-3a
 timeout 600 uv run pytest -q tests/unit/test_data_fetch.py
-# DATA-3b
-timeout 900 uv run pytest -q tests/unit/test_subagent_contract.py tests/unit/test_api_connections_r8.py
+# DATA-3b-1
+timeout 900 uv run pytest -q tests/unit/test_subagent_contract.py tests/unit/test_spawn_api_tools.py tests/unit/test_spawn_subagents.py tests/unit/test_flag_registry.py tests/unit/test_flag_doc_sorted.py tests/unit/test_integrations_env_hardening.py
+timeout 900 uv run pytest -q -rs tests/unit/test_spawn_api_tools_r8.py
 # DATA-3c
 timeout 600 uv run pytest -q tests/unit/test_mirror_chat_tools.py
 # DATA-4a

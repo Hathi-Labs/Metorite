@@ -1544,6 +1544,16 @@ reads `absent` and sends no SQL. Its one reader is
 `STUDIO_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
 
+`SUBAGENT_DATA_TOOLS_ORGS` lets a spawn job of each listed org name
+`data_query` (`datasets.md` §9, DATA-3b-1). The worker attaches the tool
+with the parent's org, member and folded check. `*` lists every org, and
+the default is empty. Empty means that no job names a data tool.
+
+The flag also needs `DATASETS_ORGS` and `SPAWN_SUBAGENTS_ORGS`. No value opens
+`data_fetch` to a sub-agent. Its one reader is
+`gateway.datasets.store.subagent_data_tools_allowed`. A reload applies a
+change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `TASK_VECTORS_ORGS` turns on the task vectors of each listed org
 (`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task
 enqueues one `task.embed` job. The job keeps one vector of each open Bug or

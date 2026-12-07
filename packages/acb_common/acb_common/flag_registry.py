@@ -2244,6 +2244,22 @@ class FlagRegistry(BaseSettings):
     # preview. Spec: ai_studio_rows/E9c.md.
     studio_timer_bell_orgs: str = ""
 
+    # ── The data tools of a sub-agent (WS-DATA DATA-3b-1, task 5416) ────────
+    #
+    # `subagent_data_tools_orgs` lists the organization ids, or `*` for each
+    # one, whose spawn job may name `data_query`. Empty means off, the default.
+    # The worker then attaches `data_query` with the parent's org, member and
+    # folded check. It also needs DATASETS_ORGS and SPAWN_SUBAGENTS_ORGS. No
+    # value opens `data_fetch` to a sub-agent. The one reader is
+    # `gateway.datasets.store.subagent_data_tools_allowed`, and a SIGHUP reload
+    # applies a change (`docs/flag_reload.md`).
+    #
+    # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6
+    # D4). It moves which tools a sub-agent holds.
+    # Fences: tests/unit/test_spawn_api_tools.py,
+    # tests/unit/test_spawn_api_tools_r8.py.
+    subagent_data_tools_orgs: str = ""
+
     # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
     #
     # TASK_VECTORS_ORGS: a comma list of organization ids, or `*` for each one.
@@ -2589,6 +2605,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
+    subagent_data_tools_orgs
     team_channels_orgs
     teams_orgs
     today_rule_orgs
