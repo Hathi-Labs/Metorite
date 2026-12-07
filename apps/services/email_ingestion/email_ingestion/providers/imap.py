@@ -273,6 +273,24 @@ class _PinnedSMTP_SSL(smtplib.SMTP_SSL):  # noqa: N801 - mirrors smtplib
 SMTP_TOTAL_S = 60.0
 
 
+def _body_part(body_text: str, body_html: str | None) -> Any:
+    """The body of an SMTP mail or an IMAP draft (task 5536).
+
+    With HTML it is ``multipart/alternative``: the text part first, then the
+    HTML part, as RFC 2046 orders them and as Gmail builds them. With no HTML
+    it is one ``text/plain`` part. Before task 5536 a mail with HTML sent its
+    TEXT under ``text/html`` and dropped the HTML. Fence:
+    ``tests/unit/test_imap_multipart_body.py``."""
+    if not body_html:
+        return MIMEText(body_text, "plain", "utf-8")
+    from email.mime.multipart import MIMEMultipart  # noqa: PLC0415
+
+    alt = MIMEMultipart("alternative")
+    alt.attach(MIMEText(body_text, "plain", "utf-8"))
+    alt.attach(MIMEText(body_html, "html", "utf-8"))
+    return alt
+
+
 class IMAPProvider(BaseEmailProvider):
     """IMAP + SMTP email provider for generic email accounts."""
 
@@ -664,7 +682,7 @@ class IMAPProvider(BaseEmailProvider):
             from email.mime.base import MIMEBase  # noqa: PLC0415
             from email.mime.multipart import MIMEMultipart  # noqa: PLC0415
             msg = MIMEMultipart()
-            msg.attach(MIMEText(body_text, "plain" if not body_html else "html"))
+            msg.attach(_body_part(body_text, body_html))
             for att in attachments:
                 if att.get("calendar_method"):
                     # CE-19b: an iTIP part names its type and method.
@@ -680,7 +698,7 @@ class IMAPProvider(BaseEmailProvider):
                 )
                 msg.attach(part)
         else:
-            msg = MIMEText(body_text, "plain" if not body_html else "html")
+            msg = _body_part(body_text, body_html)
         msg["From"] = smtp_username
         msg["To"] = ", ".join(to)
         msg["Subject"] = subject
@@ -749,7 +767,7 @@ class IMAPProvider(BaseEmailProvider):
         username = self.credentials.get(
             "imap_username", self.credentials.get("smtp_username", "")
         )
-        msg = MIMEText(body_text, "plain" if not body_html else "html")
+        msg = _body_part(body_text, body_html)
         msg["From"] = username
         msg["To"] = ", ".join(to)
         if cc:

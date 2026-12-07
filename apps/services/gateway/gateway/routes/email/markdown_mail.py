@@ -359,44 +359,137 @@ def _blocks_html(nodes: Any, depth: int = 0) -> str:
     return "".join(out)
 
 
+# ── The plain-text writer (task 5536) ───────────────────────────────────────
+
+#: The bullet of a list item in the text part. It is a character, not a mark.
+_BULLET = "•"
+#: The indent of each nested level, and of a code block, in the text part.
+_INDENT = "   "
+
+
+def _plain_inline(node: Any) -> str:
+    """The text of an inline node with no Markdown marks. Marks that the HTML
+    keeps as typed (``2*3*4``, ``__init__``) stay as typed here too, so the
+    two parts read the same. A link reads ``words (address)``, as in the
+    HTML. An image is its alt text."""
+    out: list[str] = []
+    for child in node.children:
+        kind = child.type
+        if kind == "text":
+            out.append(child.content)
+        elif kind in ("softbreak", "hardbreak"):
+            out.append("\n")
+        elif kind in ("strong", "em", "s"):
+            inner = _plain_inline(child)
+            # Strikethrough keeps its marks: ``~~$500~~ $400`` must not read
+            # as both prices.
+            keep = _literal_marks(child) or kind == "s"
+            out.append(f"{child.markup}{inner}{child.markup}" if keep else inner)
+        elif kind == "code_inline":
+            out.append(child.content)
+        elif kind == "link" and child.markup == "autolink":
+            # ``Jane <jane@x.test>`` reads the same in a plain mail.
+            out.append(f"<{_inline_text(child)}>")
+        elif kind == "link":
+            out.append(_link_text(child))
+        elif kind == "image":
+            out.append(_inline_text(child))
+        else:
+            out.append(child.content or "")
+    return "".join(out)
+
+
+def _blocks_text(nodes: Any) -> list[str]:
+    """The text part of block nodes, one string for each block."""
+    out: list[str] = []
+    for node in nodes:
+        kind = node.type
+        if kind in ("paragraph", "heading"):
+            out.append("".join(_plain_inline(c) for c in node.children))
+        elif kind == "inline":
+            out.append(_plain_inline(node))
+        elif kind in ("bullet_list", "ordered_list"):
+            start = int(node.attrs.get("start") or 1)
+            items: list[str] = []
+            for i, item in enumerate(node.children):
+                marker = f"{_BULLET} " if kind == "bullet_list" else f"{start + i}. "
+                body = "\n".join(_blocks_text(item.children))
+                items.append(marker + body.replace("\n", "\n" + _INDENT))
+            out.append("\n".join(items))
+        elif kind == "blockquote":
+            body = "\n\n".join(_blocks_text(node.children))
+            out.append("\n".join(f"> {line}" if line else ">" for line in body.split("\n")))
+        elif kind == "fence":
+            lines = node.content.rstrip("\n").split("\n")
+            out.append("\n".join(_INDENT + line for line in lines))
+        elif kind == "hr":
+            out.append("-" * 24)
+        elif kind == "table":
+            rows = [" | ".join("".join(_plain_inline(c) for c in cell.children).strip()
+                               for cell in row.children)
+                    for section in node.children for row in section.children]
+            out.append("\n".join(rows))
+        else:
+            out.append(node.content or "")
+    return out
+
+
+def _plain_text(root: Any) -> str:
+    """The text part of a body with real structure: its words with no
+    Markdown marks (owner ask, task 5536). A list item starts with a bullet
+    or its number, and a quote line with ``>``, as in a plain mail."""
+    return "\n\n".join(b for b in _blocks_text(root.children) if b.strip())
+
+
 # ── The converter ───────────────────────────────────────────────────────────
+
+def _convert_parts(text: str) -> tuple[str, str | None]:
+    """The text part and the HTML part of ``text``. A body that gets no HTML
+    keeps its text as written. A body with HTML gets a text part with no
+    Markdown marks (task 5536)."""
+    tokens = _parser().parse(text)
+    if _too_deep(tokens) or _table_drops_cells(tokens, text):
+        return text, None  # the parser can drop content of this body
+    root = _tree(tokens)
+    if not _has_structure(root):
+        return text, None
+    return _plain_text(root), _sanitize(_blocks_html(root.children))
+
 
 def _convert(text: str) -> str | None:
     """The HTML part of ``text``, or None when it gets no HTML."""
-    tokens = _parser().parse(text)
-    if _too_deep(tokens) or _table_drops_cells(tokens, text):
-        return None  # the parser can drop content of this body
-    root = _tree(tokens)
-    if not _has_structure(root):
-        return None
-    return _sanitize(_blocks_html(root.children))
+    return _convert_parts(text)[1]
 
 
 def mail_bodies(source: str) -> MailBodies:
     """The text part and the HTML part of a mail whose body is Markdown.
 
-    The text part is the body as written, less the bidi controls. The HTML
-    part is None for a body with no real structure, a body nested as deep as
-    the parser's limit, and a fault of the converter.
+    A body with no real structure keeps its text as written, less the bidi
+    controls, and gets no HTML. A body with real structure gets HTML and a
+    text part with no Markdown marks (task 5536). A body nested as deep as
+    the parser's limit, and a fault of the converter, give the text as
+    written and no HTML.
     """
     text = _BIDI.sub("", source or "")
     try:
-        html = _convert(text)
+        text_part, html = _convert_parts(text)
     except Exception as exc:  # a fault sends the text, never a 500
         _log.warning("email.markdown_failed", error=type(exc).__name__)
-        html = None
-    return MailBodies(text, html)
+        text_part, html = text, None
+    return MailBodies(text_part, html)
 
 
 def mail_text(source: str) -> str:
     """Only the text part of :func:`mail_bodies`. A held chat sends this text
-    with no HTML (task 3605)."""
+    with no HTML (task 3605), and since task 5536 it carries no marks."""
     return mail_bodies(source).text
 
 
 def draft_text(source: str) -> tuple[str, bool]:
     """The text that a draft holds for a Markdown body, and True when the
-    body had formatting that the draft does not show. A draft holds text
-    only (task 3605), so it keeps the text part of :func:`mail_bodies`."""
-    parts = mail_bodies(source)
-    return parts.text, parts.html is not None
+    body had formatting that the draft does not show. A draft holds the
+    Markdown as written (task 3605), so the member can edit its formatting
+    again. Task 5536 leaves drafts as they were: a follow-up slice gives a
+    draft its HTML part."""
+    text = _BIDI.sub("", source or "")
+    return text, mail_bodies(source).html is not None
