@@ -347,6 +347,14 @@ owner to confirm this reading.
   each org, and one session never binds a second org. Fences:
   `test_db_engine_seam.py` and the sweep case of `test_datasets_r8.py` (the
   sweep of org A deletes no row of org B).
+- **Its own loop, for now (task 5437).** The sweep runs its own 15-minute
+  loop, started in `main.py`. The jobs worker says that `seed_hooks` is the
+  one recurring seam. But a seed hook runs only while `JOB_QUEUE` is on, and
+  that flag is off by default. On the seam, no expired set would be deleted.
+  So the sweep keeps its loop, as `package_host/expiry_loop.py` does. When
+  `JOB_QUEUE` is on in every environment, the sweep moves onto `seed_hooks`,
+  and its loop and its `main.py` start go. The `jobs/worker.py` doc names
+  this exception.
 - **Member purge.** `purge_member_rows` deletes the sets of the member. Its
   fence `test_admin_member_purge.py` gains the case.
 - **Org purge.** The cascade on `organization_id` and
