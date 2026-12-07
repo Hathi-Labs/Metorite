@@ -2245,6 +2245,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_task_vectors_r8.py.
     task_vectors_orgs: str = ""
 
+    # ── Team channel policies (WS-47 FO-43b, task 5512) ─────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the three routes of
+    # `routes/admin/team_channel_policy.py` answer 404 before any other check.
+    # The flag gates the routes only. The gate of a group write reads a stored
+    # policy whatever the flag says, so a flag change never frees a bound
+    # group. The one reader is `gateway.team_channels.flags.team_channels_allowed`,
+    # and it takes the org of the session. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). Only the owner approves the flip (D-CHT-6), and
+    # it is gate `enforcement-flip`. Spec: `whatsapp_assistant_channel.md`
+    # §19.3 FO-43b. Fences: tests/unit/test_team_channel_policy_r8.py,
+    # tests/unit/test_flag_reload.py.
+    team_channels_orgs: str = ""
+
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -2561,6 +2576,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
+    team_channels_orgs
     teams_orgs
     today_rule_orgs
     tool_search_orgs

@@ -1538,6 +1538,17 @@ Its one reader is
 change, and the flip stays OWNER-GATE (`enforcement-flip`). The job also
 needs `JOB_QUEUE`.
 
+`TEAM_CHANNELS_ORGS` opens the three admin routes of the policy of a team
+channel (`whatsapp_assistant_channel.md` §19.3, FO-43b). Off,
+`GET`, `PUT` and `DELETE` on `/admin/team-channels/{channel_id}/policy`
+answer 404 before any other check. `*` lists every org, and the default is
+empty. The flag gates the routes only. The gate of a group write reads a
+stored policy whatever the flag says.
+
+Its one reader is `gateway.team_channels.flags.team_channels_allowed`. Each
+request asks it, so a reload applies at once. The flip waits for the owner,
+and it stays OWNER-GATE (`enforcement-flip`).
+
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
 stays OWNER-GATE (`enforcement-flip`).

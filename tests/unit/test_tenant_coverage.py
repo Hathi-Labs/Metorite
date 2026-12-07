@@ -576,6 +576,22 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_team_channel_policy_table_is_tenant_scoped() -> None:
+    """FO-43b (task 5512, ``whatsapp_assistant_channel.md`` §19.3, migration
+    649). A policy binds a channel of one organization to one of its groups,
+    and it decides what the bot posts there. It may not be exempt, and the
+    committed policy phase must carry it (R5)."""
+    table = "team_channel_policies"
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_crm_consents_table_is_tenant_scoped() -> None:
     """CRM-FORMS S4 (task 1439, ``crm_conversational.md`` S4 build notes,
     migration 622). A consent row holds what an outside person agreed to,
