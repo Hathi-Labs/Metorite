@@ -22408,9 +22408,13 @@ text part and the HTML part of the mail.
     (`<https://x.test>`) is this case.
   - This binds every chat, by construction. The words of a link, and the text beside it, do
     not change the clickable text. A long address, such as a file in a drive, shows whole.
-- **The text part rule.** The text part is the Markdown as written, and it never loses a
-  character. Only the bidi controls U+202A to U+202E and U+2066 to U+2069 go, from both
-  parts. A held run and a draft send or hold this same text.
+- **The text part rule** (changed by task 5536, owner 2026-12-07). A body with no real
+  structure keeps its text as written, and it never loses a character. A body with real
+  structure gets a text part with no Markdown marks. A list item starts with a bullet or its
+  number. A link shows its words and its address. A strikethrough keeps its `~~` marks, so a
+  struck word never reads as kept. Only the bidi controls U+202A to U+202E and U+2066 to
+  U+2069 go, from both parts. A held run sends this text part. A draft holds the Markdown
+  as written (task 5537 gives a draft its HTML).
 - **The HTML rule.** A body gets HTML only when it holds real structure. A block structure is
   a heading, a list, a table, a quote, a code block or a rule. An inline structure is inline
   code, a `[words](address)` link, or bold, italics or strikethrough with its marks at word
@@ -22457,7 +22461,13 @@ text part and the HTML part of the mail.
 
 - A capture of a sent mail in Gmail and in Outlook web. It needs a real mailbox, and outbound
   mail is off on the dev stack. A golden test holds the HTML of a fixed sample instead.
-- A formatted preview on the card, and a toolbar. Epic 2640 owns both.
+- ~~A formatted preview on the card, and a toolbar.~~ Task 5536 adds both. The card opens
+  on the mail as `POST /email/markdown/preview` draws it, with the send converter. "Edit
+  text" opens a toolbar (bold, italic, list, numbered list, link) and the text box. The
+  toolbar adds marks to the text, and it never writes the whole body again. A held card
+  previews the text part.
+- Task 5536 fixed the IMAP and SMTP send and draft: a mail with HTML goes as
+  `multipart/alternative`. Before, the text went under `text/html` and the HTML was lost.
 - A draft that keeps its formatting. A draft holds text only until the composer holds HTML.
   The composer shows no note about it. Only the answer of the tool says it.
 - The tool text of `edit_draft` and of `draft_reply` does not change. `draft_reply` has no

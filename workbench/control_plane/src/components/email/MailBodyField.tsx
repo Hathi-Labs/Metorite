@@ -40,6 +40,13 @@ export interface MailPreview {
   html: string | null;
 }
 
+/**
+ * True after the member opens "Edit text", until "Done editing". The next
+ * card of the page then opens on the text box too: a redraft, or a change of
+ * tab, keeps the member where they were.
+ */
+let editingPreferred = false;
+
 /** The wait after the last key before the preview asks again. */
 const PREVIEW_WAIT_MS = 250;
 
@@ -52,7 +59,10 @@ export async function fetchMailPreview(body: string, held: boolean): Promise<Mai
   });
   if (!res.ok) throw new Error(`preview ${res.status}`);
   const out = (await res.json()) as Partial<MailPreview>;
-  return { text: String(out.text ?? ""), html: typeof out.html === "string" ? out.html : null };
+  return {
+    text: typeof out.text === "string" ? out.text : body,
+    html: typeof out.html === "string" ? out.html : null,
+  };
 }
 
 /**
@@ -127,7 +137,7 @@ export default function MailBodyField({
   label: string;
 }) {
   // An empty body has nothing to show, so the card opens on the text box.
-  const [editing, setEditing] = useState(() => !value.trim());
+  const [editing, setEditing] = useState(() => editingPreferred || !value.trim());
   const box = useRef<HTMLTextAreaElement>(null);
   const pending = useRef<BodyEdit | null>(null);
   const { preview, failed } = useMailPreview(value, held);
@@ -224,7 +234,10 @@ export default function MailBodyField({
         </p>
       )}
       <Button variant="text" size="sm" icon={editing ? "Check" : "Pencil"} disabled={disabled}
-        onClick={() => setEditing((on) => !on)} data-mail-edit="">
+        onClick={() => {
+          editingPreferred = !editing;
+          setEditing(!editing);
+        }} data-mail-edit="">
         {editing ? "Done editing" : "Edit text"}
       </Button>
     </div>
