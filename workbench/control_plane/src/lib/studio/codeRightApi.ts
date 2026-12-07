@@ -71,16 +71,23 @@ export function readCodeSetting(): Promise<CodeReply> {
 /**
  * Replace the list. `seen` is the last read: its `updated_at` goes out as
  * `If-Match`, so a stale page cannot put back a writer that another admin
- * removed.
+ * removed. Task 5540: `adminsDefault` keeps (true) or removes (false) the row
+ * "Admins (default)". The body holds it only when the caller gives it, so an
+ * org off `STUDIO_CODE_ADMINS_ORGS` gets the body of today.
  */
-export function saveCodeWriters(writers: string[], seen: CodeSetting | null): Promise<CodeReply> {
+export function saveCodeWriters(
+  writers: string[],
+  seen: CodeSetting | null,
+  opts: { adminsDefault?: boolean } = {},
+): Promise<CodeReply> {
   const token = ifMatchOf(seen);
+  const body = typeof opts.adminsDefault === "boolean" ? { writers, admins_default: opts.adminsDefault } : { writers };
   return send(
     () =>
       fetch(PATH, {
         method: "PUT",
         headers: { "Content-Type": "application/json", ...(token ? { "If-Match": token } : {}) },
-        body: JSON.stringify({ writers }),
+        body: JSON.stringify(body),
       }),
     "write",
   );

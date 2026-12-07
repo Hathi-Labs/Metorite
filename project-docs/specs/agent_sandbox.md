@@ -3,7 +3,9 @@
 <!-- ste-tier: strict -->
 
 - **Status:** ACTIVE, 2026-10-27. Task 5530 (2026-12-07) adds §12.4 decision
-  12: a member's typed build ask gives a gap id. The box side of `aroh-sandbox-1` is scripted
+  12: a member's typed build ask gives a gap id. Task 5539 (2026-12-07) changes
+  §12.4 decision 6: the host adds the hashes of the lock. It is built on branch
+  `sbx-p3`, and it is not merged. The box side of `aroh-sandbox-1` is scripted
   in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). Task 5399
   (2026-12-06) adds `prove_compute.sh`, the box proof of a `compute` run
   (§4.6). PR 3929 merged as `d4a096fefe`. Nobody has run it on the box yet,
@@ -808,7 +810,7 @@ row is rebuilt.
 |---|---|---|---|
 | The four shell tools | `packages/acb_skills/acb_skills/manifest.py:72`, `SHELL_TOOLS` | `code_task`, `run_script`, `install_dependency` and `run_command`. An agent that holds one is tier T2 (`manifest.py:289`) | Live |
 | The D85 withhold | `orchestrator/_tool_injection.py:235`, `_withheld_shell_tools` | A shared agent loses all four tools unless the broker covers it. The log line is `executor.shell_tools_withheld` (`:2128`). Since D129 a personal agent loses them too. Only the root `metorite` agent keeps them | Live (D85, D129) |
-| The no-egress rule | `_tool_injection.py:2619`, `_apply_no_egress`, and `acb_skills/egress.py` | A covered run, and each run under it, holds only tools that say `open_world=False`. The log line is `executor.egress_tools_withheld`. `egress.mark_untrusted_session` marks a session that read untrusted content | Live (H-236) |
+| The no-egress rule | `_tool_injection.py:2619`, `_apply_no_egress`, and `acb_skills/egress.py` | A covered run, and each run under it, holds only tools that say `open_world=False`. The log line is `executor.egress_tools_withheld`. `egress.mark_untrusted_session` marks a session that read untrusted content. PERM-1b (task 5527, dark behind `PERM_READ_GRANT_ORGS`): a member's run that outside content holds keeps its platform reads. A covered run keeps its whole hold, and writes do not change (`agent_architecture.md` §12.2 item 35) | Live (H-236) |
 | `run_script` on the host | `acb_skills/code_tools.py:204` | `subprocess.run` in the gateway's process tree, with the network and the agent's declared credentials. Its docstring says "process-level hygiene, not a container sandbox" | Live for the root `metorite` agent only (D129) |
 | The sandbox broker | `apps/services/orchestrator/orchestrator/sandbox_broker.py` (2330 lines) | The one module that runs `docker`. One container per organization, agent and thread. `--network none`, a read-only root, no capabilities, a non-root uid, CPU, memory and process limits, an image pinned by digest. The registry is in memory, in the gateway process | Built, dark (WS-43c) |
 | The scope setting | `acb_common/settings.py:1040`, `maf_coding_scope` | A comma list of `<target>:<org>`. Targets in code: `code_task`, `app_builder` and `projects`. Empty turns every target off | Built. The default is empty |
@@ -3146,6 +3148,12 @@ merge commit names the Opus diff-reviewer review of the store digest.
 - ✅ SBX-4b2 (task 4049) is merged dark (2026-11-28, PR 2972, `c53cf6fde`).
   Done-when 28 to 36 and 36a to 36g pass. The owner preview of rung 6b is
   task 4230, and its P3 follow-ups are task 4222.
+- 🔨 Task 5539 (SBX-6f-P3, 2026-12-07) is built on branch `sbx-p3`, and it is
+  not merged. It changes decisions 5 and 6: the host adds the hashes of the
+  lock. A build round applies the licence and age rules at the resolve. A
+  failed round names a plain reason. The card of a marked chat names the
+  install from PyPI only when the call can install, and it keeps the mail
+  warning. Fence: `tests/unit/test_user_tool_lock_resolve.py`.
 
 **Depends on.**
 
@@ -3352,7 +3360,8 @@ the safe opener and follows no link. It refuses a package when:
 - `write_scopes` is not empty,
 - `smoke.json` holds no `input` that is valid under `input_schema`,
 - `SKILL.md` has no `name` and `description` front matter,
-- a lock line is not `<name>==<version>` with a `--hash=sha256:<64 hex>`,
+- a lock line is not `<name>==<version>`, with no, one or more
+  `--hash=sha256:<64 hex>` options (task 5539),
 - the lock has more than 20 lines.
 
 An empty lock is valid: the tool then uses the image packages only. Each
@@ -3360,7 +3369,70 @@ refusal has one fixed code, and the model hears that code only.
 
 **6. The install.** The step engine runs pip, never the model. The command is
 `pip install --require-hashes --only-binary :all: --no-deps --target
-/workspace/.run/site -r /workspace/.run/pkg/requirements.lock`.
+/workspace/.run/site -r /workspace/.run/install.lock`.
+
+**The host adds the hashes (task 5539, 2026-12-07).** A model in a sandbox
+with no network cannot know the SHA-256 of a wheel. So it left the lock
+empty, or it wrote a hash that it made up. Proof 3 on production showed the
+first case: no grant, no install, and a smoke run that failed on `import`.
+
+- The model writes one `<name>==<version>` line for each package, and one
+  for each indirect package, because of `--no-deps`.
+- Before the grant, the host reads the lock of the checked copy, never
+  `pkg/` again. It asks the JSON API of PyPI for each pin, through
+  `user_tool_pkgcheck.resolve_lock`. That module is the ONE PyPI client,
+  with its limits, its hosts and its stub in the tests.
+- The host keeps each `bdist_wheel` file of that exact release that is not
+  yanked. It writes the SHA-256 of each one as a `--hash=sha256:` option of
+  the line. pip then takes the wheel that fits the platform. The lock that
+  pip reads stays fully hashed.
+- **A hash of the model.** A line with a hash stays valid. The host keeps
+  that hash only when PyPI lists it as such a wheel of the release. Any
+  other hash refuses the round with `lock_resolve_hash_unknown`.
+- **Fail closed.** These fail the round: a yanked release, a release with no
+  wheel, and a release with more than 200 wheels. A bad name, a name twice
+  and each fault of PyPI fail it too. The code is `lock_resolve_<reason>`, with no grant and no pip.
+  The build model reads a fixed hint, and the chat reads a plain reason.
+- **The rules of a build round (fix round 2).** A build round applies two
+  rules of the persist check at the resolve, on the same JSON answer of
+  PyPI, before the grant. `resolve_lock(rules=True)` does this.
+  - The licence rule is `_check_licence`, the one rule of the persist check.
+    A release outside the list fails the round with
+    `lock_resolve_licence_outside` or `lock_resolve_licence_missing`. The
+    list stays MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC and MPL-2.0.
+    The build model reads the package name and that list, so it can choose
+    another package. The chat reads a fixed reason with no package name.
+    Proof 3 showed the need: `qrcode` (a proprietary classifier) and
+    `pillow` (`MIT-CMU`) passed a full install and smoke run, and then the
+    persist refused them.
+  - The age rule keeps only the wheels that are at least 14 days old. A
+    release with no such wheel fails the round with `lock_resolve_young`.
+    So the stored set passes the persist check, and a new package never
+    runs in the smoke step.
+  - The five files with the resolved lock must pass the files check of the
+    store (`packages_store.check_files`, 256 KiB). A package that fits only
+    with the model's pins fails the round with
+    `lock_resolve_files_too_large`, before the install.
+  - `_LOCK_RULE` names the allowed licences and the age rule. It tells the
+    model to prefer a pure-Python package with few dependencies.
+- **The path.** The host writes `<tool-data>/install.lock` through the safe
+  opener under `host_files`. It writes it after the grant, because the grant
+  restarts the container and so ends each process of the session. A later
+  session command revokes the grant first. `pkg/` keeps its five files, and
+  the clean of the next round deletes `install.lock`.
+- **The stored tool.** The checked copy keeps the lock that pip read
+  (`CheckedCopy.installed_lock`). The persist and the Studio merge store it
+  as `requirements.lock` (`files_to_keep`). The package check of the host
+  reads each hash of each line, so each wheel must pass the age rule. The
+  persist check does not change.
+- **A stored run** confirms each stored hash with PyPI again, and installs
+  that same set. It applies no licence rule and no age rule at the resolve
+  (`rules=False`). So a stored tool keeps working when PyPI adds a wheel to
+  the release later, because the run never takes that wheel.
+- The resolved lock holds at most 64 KiB, so a version fits the 256 KiB of
+  `app_versions.files`. A larger lock fails with `lock_resolve_too_large`.
+- An inline build (§12.8 decision 4) still refuses a lock with any line, and
+  it never resolves.
 
 - `--no-deps` makes the lock hold each indirect package too (§19.5 of
   `ai_studio.md`).

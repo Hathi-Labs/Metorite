@@ -1703,6 +1703,9 @@ class FlagRegistry(BaseSettings):
     # `acb_skills.permission_policy.read_grant_on`, on the run's org. A SIGHUP
     # reload applies a change. A flip is gate `enforcement-flip`, after the
     # preview of D218. Spec: agent_architecture.md §12.2 WS-8c item 34.
+    # PERM-1b (item 35): a platform read runs with no card too, and a member's
+    # no_egress run that outside content holds keeps its platform reads. A
+    # covered run keeps its whole hold. Fence: test_perm_read_grant_wide.py.
     # Fence: tests/unit/test_perm_read_grant.py.
     perm_read_grant_orgs: str = ""
 
@@ -2021,6 +2024,16 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip in production is the
     # gate `enforcement-flip`. Spec: ai_studio.md section 14 TOF-1a, TOF-1b.
     studio_chat_tools_orgs: str = ""
+
+    # Task 5540: STUDIO_CODE_ADMINS_ORGS lists the org ids where an owner or an
+    # admin of the org writes code in Studio by default, also with an empty
+    # list of writers. The list read shows "Admins (default)", and an admin
+    # may remove it. `*` opens every org. Empty opens none, and the code right
+    # is as before. Reader: `gateway.routes.studio.flags.code_admins_allowed`,
+    # which also needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/J7.md.
+    studio_code_admins_orgs: str = ""
 
     # STU-CE-4a (task 5044): STUDIO_CODE_APPROVAL_ORGS lists the org ids where
     # the owner may ask, and another holder of studio:publish may approve, a

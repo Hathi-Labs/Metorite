@@ -47,6 +47,18 @@ QUERY_SECONDS = 5
 #: The most rows of a list answer (§11.2: 20 rows).
 MAX_LIST_ROWS = 20
 
+#: The most rows of a table that binds a dataset query (DATA-2g, §7a). Only
+#: the table caller of ``documents.make_document`` passes it to
+#: ``query.run_query`` as ``list_cap``. The chat tool keeps
+#: :data:`MAX_LIST_ROWS`.
+MAX_TABLE_ROWS = 200
+
+#: The most columns of a bound table (§7a): the column cap of a report table.
+MAX_TABLE_COLUMNS = 6
+
+#: A cell or a header of a bound table is cut at this many characters (§7a).
+MAX_TABLE_CELL_CHARS = 200
+
 #: The most groups of an aggregate answer (§6.3). The one grammar owns the
 #: number, so this is the same name for the same value, never a copy.
 MAX_GROUPS = _GRAMMAR_MAX_GROUPS
@@ -117,6 +129,9 @@ __all__ = [
     "MAX_LIVE_SETS_PER_MEMBER",
     "MAX_ROWS_PER_READ",
     "MAX_ROWS_PER_SET",
+    "MAX_TABLE_CELL_CHARS",
+    "MAX_TABLE_COLUMNS",
+    "MAX_TABLE_ROWS",
     "QUERY_MEMBER_PER_MINUTE",
     "QUERY_NAMESPACE",
     "QUERY_ORG_PER_MINUTE",

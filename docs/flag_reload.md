@@ -1124,6 +1124,11 @@ of each granted server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
+PERM-1b (item 35) extends the flag across the app. A platform read runs with no
+card after the chat read outside content. A member's `no_egress` run that such
+content holds keeps its platform reads. A covered run keeps its whole hold, and
+each write and send keeps the card.
+
 Its one reader is `acb_skills.permission_policy.read_grant_on`. The MCP gate,
 the injection and the answer of a held tool ask it at each call, on the run's
 org. A reload applies a change. The flip is `enforcement-flip`, after the owner
@@ -1292,6 +1297,18 @@ turn. For a listed org, the skill brings the code pack of each such tool that
 the run base does not hold.
 
 A row runs nothing itself. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_CODE_ADMINS_ORGS` gives code in Studio to the admins of an org by
+default (`ai_studio_rows/J7.md`, task 5540). For each listed org, an owner or
+an admin of the org may write code, also with an empty list. The list in
+Studio settings shows "Admins (default)", and an admin may remove it. `*`
+lists every org, and the default is empty. Empty means the code right is as
+before.
+
+The one reader of `STUDIO_CODE_ADMINS_ORGS` is
+`gateway.routes.studio.flags.code_admins_allowed`, and each gate call asks it.
+It also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CODE_APPROVAL_ORGS` opens the approval of a version of modules
