@@ -361,8 +361,8 @@ describe("/studio/build", () => {
     const list = layout.slice(layout.indexOf("export function tabList("), layout.indexOf("/** The Problems line shows"));
     expect(list).not.toMatch(/"(?:Data|Views|Pages|Code)"/);
     expect(list).toContain('label: "App"');
-    // Flag on, the tab that the body draws is the Preview or the Files editor, and nothing else.
-    expect(page).toContain('const tab = ONE_IDE ? (ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") :');
+    // Flag on, the tab that the body draws is the Preview, a form tab (ONE-4) or the Files editor, and nothing else.
+    expect(page).toContain('const tab = ONE_IDE ? (ideForm !== null ? "form" : ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") :');
   });
   it("folds the Explorer by the one key hook and keeps the fold per member (ONE-1a)", () => {
     expect(page).toContain("useIdeFoldKey(ONE_IDE && !isMobile, toggleFiles)");

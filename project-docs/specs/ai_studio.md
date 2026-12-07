@@ -523,7 +523,9 @@ The owner asked for this on 2026-11-14 (task 3146). A Studio app opens in the sa
 
 On a phone, the chat and the app are two full-screen views. The chat is the shell sheet (owner shape, 2026-12-05, ONE-1b).
 
-The code stays one click away. A click on a file opens it as an editor tab beside the app tab. The app tab is always first, and it never closes. The Data, Views, Pages and Code tabs go. A data, page or workflow file opens as a form, with a switch to its code (ONE-4).
+The code stays one click away. A click on a file opens it as an editor tab beside the app tab. The app tab is always first, and it never closes.
+
+The Data, Views, Pages and Code tabs go. An object, a view or a page opens as a form tab, with the switch "Visual | Code" (ONE-4). A TSX file opens in code only. A workflow has no form yet, so it shows in the app.
 
 ```text
 ┌ Studio › Metorite Train ──────────────────── Draft · Publish ┐
@@ -567,7 +569,13 @@ A rule of the `studio` pack tells Mira to edit the package that the facts name. 
 
 **Direct edits (G3c).** One bar above the editor holds the mark "Unsaved changes", Save and Revert. The open tab draws the edit. The facts of the dock keep the stored draft.
 
-Until ONE-4 lands, the edits below live in the Data, Views and Pages tabs. ONE-4 moves them into the form of each file, and it reuses `DataTab.tsx`, `ViewsTab.tsx` and `PagesTab.tsx` of `app/studio/build/components/`. The rules of each edit stay.
+With the flag of the one IDE off, the edits below live in the Data, Views and Pages tabs. With it on, ONE-4 puts them in a form tab of each part (`FileFormTab.tsx`). The tab reuses `DataTab.tsx`, `ViewsTab.tsx` and `PagesTab.tsx` of `app/studio/build/components/`. The rules of each edit stay.
+
+**The code side of a form (ONE-4).** The Code side shows the JSON of that one part of the draft: the object, the view or the page. It does not show the folder text of ONE-3, because only the server split makes that text, and the IDE holds no copy. A code edit puts the part back with `replaceItem` of `draftEdit.ts`. It goes through the same editor state and the same save as a form edit. `lib/studio/fileForms.ts` holds these rules.
+
+The editor holds three texts as a fault of the part. These are a text that does not parse, a text that is not one object, and a text that changes the name. Other parts use the name, so it stays. The Code side shows the held text and its line each time it opens. The forms lock, and the Code side of each other part is read only. The save refuses the text with its sentence, and Revert drops it.
+
+The form of a page shows that one page. It does not move the page or change the rail.
 
 The Data tab adds, labels and deletes an object. It adds, labels, retypes and deletes a field. It changes the required flag and the options of a select field. It offers only the types that need no more than a label.
 
@@ -888,7 +896,7 @@ The owner chose One Studio on 2026-12-05 (D255). §6.3 holds the IDE, and §6.5 
 | ONE-1 | 5273 | The IDE with three panes (§6.3). It lifts the Workshop parts into shared components, and it folds in task 4795 (STU-IDE-UX) | STANDARD, UI | ONE-0 | `src/app/studio/build/idePanes.test.ts` (new): the fold, the editor tabs, and Problems only with a problem. `src/lib/shell/seams.test.ts`: no `AgentChat` |
 | ONE-2 | 5274 | The middle pane is the real app frame on sample rows, with a desktop and phone switch | STANDARD, UI | ONE-0 | `src/app/studio/build/previewFrame.test.ts` (new): `StudioAppFrame` draws the draft, and the door refuses each write. `StudioAppFrame.test.ts` |
 | ONE-3 | 5275 | 🔨 BUILT, dark behind `STUDIO_FOLDER_ORGS` (2026-12-05). The draft as a folder: the one join and split on the server (§6.5) | HIGH, it writes a draft | ONE-0 | `tests/unit/test_studio_folder.py` (new): the round trip keeps `manifest_hash`, and a test fails when a second join exists. `tests/unit/test_studio_folder_r8.py` (new, R8): a folder save writes one revision in the org of the member. `tests/unit/test_studio_file_path_cases.py` |
-| ONE-4 | 5276 | Edit visually. A data, page or workflow file opens as a form, with a switch to its code. It reuses `DataTab`, `ViewsTab` and `PagesTab` | STANDARD, UI | ONE-1, ONE-3 | `src/app/studio/build/fileForms.test.ts` (new): each form and its code switch give the same file text |
+| ONE-4 | 5276 | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_ONE_IDE` (2026-12-05). The captures are open. Edit visually. An object, a view or a page opens as a form tab, with the switch "Visual \| Code". It reuses `DataTab`, `ViewsTab` and `PagesTab`. A TSX file opens in code only. A workflow form is not built | STANDARD, UI | ONE-1, ONE-3 | `src/app/studio/build/fileForms.test.ts` (new): each form and its code switch give the same file text |
 | ONE-5 | 5277 | 🔨 BUILT (2026-12-05, dark behind `STUDIO_FOLDER_ORGS` and the scope `studio:write`). The MCP tools `studio_pull`, `studio_check` and `studio_push`. They never publish | HIGH, an outside write | ONE-3 | `tests/unit/test_mcp_edge_studio_folder.py` (new): no tool publishes, and a stale hash writes nothing. `tests/unit/test_mcp_edge_studio_folder_r8.py` (new, R8): a push makes one revision and no version, and org A cannot push to org B. `tests/unit/test_mcp_edge_coverage.py` |
 | ONE-6 | 5278 | 🔨 BUILT (2026-12-05). The outside kit: `AGENTS.md`, `CLAUDE.md` and the Antigravity rules, the file schemas, the types of the UI kit and a mock door. `read_playbook` serves it as the topic `studio-app`, and a "Build outside Studio" download gives it (`GET /agent-kit/studio/app.zip`, behind the gate of Studio). The acceptance run of Claude Code waits for `studio_check` (ONE-5, Demo B) | STANDARD | ONE-0 | `tests/unit/test_studio_outside_kit.py`: the kit schemas equal the live schema of `studio_describe`, and `AGENTS.md` names the guardrails of §19.10. `src/lib/studio/outsideKit/kitFiles.test.ts`: the made types equal a fresh build |
 | ONE-7 | 5279 | The local commands `check` and `preview` (§6.5) | STANDARD | ONE-5, ONE-6 | `tests/unit/test_studio_cli_no_copy.py` (new): the CLI holds no copy of the validator or the join, and it calls the server |
