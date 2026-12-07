@@ -133,7 +133,8 @@ describe("a repeat answer (HRD-16)", () => {
     const chat = readFileSync(join(here, "../components/AgentChat.tsx"), "utf8");
     expect(chat).not.toMatch(/outcome\s*[!=]==\s*"drop"/);
     expect(chat.match(/resendsAnswer\(outcome\)/g)?.length).toBe(4);
-    expect(chat).toContain('code: "answered_once"');
+    // Task 5553: the notice passes by the box. It is no message of the thread.
+    expect(chat).toContain("ANSWERED_ONCE_TEXT");
   });
 });
 
@@ -197,7 +198,7 @@ describe("a repeat answer by the same member (task 4036)", () => {
     const chat = readFileSync(join(here, "../components/AgentChat.tsx"), "utf8");
     expect(chat).not.toMatch(/outcome === "answered"\) \{ giveBack/);
     expect(chat.match(/answeredGivesBack\(/g)?.length).toBe(2);
-    expect(chat).toContain('"answered_by_you"');
+    expect(chat).toContain('answeredBy === "you" ? ANSWERED_BY_YOU_TEXT');
   });
 });
 
