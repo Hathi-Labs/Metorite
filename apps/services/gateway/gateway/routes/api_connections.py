@@ -151,11 +151,14 @@ NOT_FOUND = "Not Found"
 #: The most ops that one find answers. A find with no words lists each op, so
 #: the chat can see each op of a template. So this is above the op count of
 #: each T1 template, and above ``template.MAX_ORG_OPS`` (50) of an org
-#: template. The Zoho Books template has 37 ops after the purchase reads of
-#: API-10c-3 (task 5391). A find of 60 ops is near 12 KiB.
+#: template. The Zoho Books template has 57 ops after the ledger and settings
+#: reads of API-10c-4 (task 5392), so 60 left room for 3. API-10c-4 raised it
+#: to 80. ``template.MAX_ORG_OPS`` stays at most this value. A find with no
+#: words of the 57 ops is near 8.5 KiB, near 2,200 tokens, and the fence
+#: holds it under 16 KiB.
 #: Fence: ``test_api_zoho_books_projection.py``
 #: (``test_a_find_with_no_words_lists_each_op_of_each_template``).
-MAX_FIND = 60
+MAX_FIND = 80
 #: The most argument keys of one call.
 MAX_ARGS = api_egress.MAX_ARGS
 
@@ -1053,6 +1056,20 @@ async def _spend_fetch_page(found: _Found) -> None:
         raise
 
 
+def _mail_row(found: _Found) -> bool:
+    """True when the plain API host of the row has a mail label (§4.4 point
+    2, task 5517). It reads no secret and sends no request, so it runs
+    before the set and before any spend. A host for each customer
+    (``host_suffix``) puts a label that the customer chose in the host, such
+    as ``inbox.acme.example``. Such a label counts as mail (fail closed).
+    :func:`fetch_for` checks the host of the sealed blob again after
+    :func:`_ready`."""
+    from gateway.crm_sources.zoho.auth import META_API_DOMAIN
+
+    domain = (found.row.provider_meta or {}).get(META_API_DOMAIN)
+    return isinstance(domain, str) and mail_host(domain)
+
+
 async def fetch_for(user: Caller, name: str,
                     body_of: Callable[[], Awaitable[CallIn]], *,
                     open_set: Callable[[FetchSource], Awaitable[None]],
@@ -1068,7 +1085,9 @@ async def fetch_for(user: Caller, name: str,
        class A and visible, with paging and a projection (:data:`NO_FETCH`).
     2. The mail class (``template.mail_source``): an op with the mark
        ``mail``, or a connection of a mail provider, is 403
-       :data:`MAIL_SOURCE`, before the set and before any request.
+       :data:`MAIL_SOURCE`, before the set and before any request. So is
+       a row whose plain API host has a mail label (:func:`_mail_row`,
+       task 5517): the check runs before the set and before any spend.
     3. :func:`_check_args` of page 1.
     4. *open_set*: the dataset side makes the empty set (the flag, the run
        that holds mail, the quotas and the grant of the store). A refusal
@@ -1099,7 +1118,7 @@ async def fetch_for(user: Caller, name: str,
             raise _refused(422, "bad_body")
         if op.paging is None or op.projection is None:
             raise _refused(422, NO_FETCH)
-        if mail_source(found.template, op):
+        if mail_source(found.template, op) or _mail_row(found):
             raise _refused(403, MAIL_SOURCE)
         args = {**dict(body.args), op.paging.page_key: "1",
                 op.paging.size_key: str(op.paging.size)}
@@ -1114,7 +1133,7 @@ async def fetch_for(user: Caller, name: str,
             raise
         await _spend_fetch_page(found)
         ready = await _ready(found, op)
-        if mail_host(ready.host):
+        if mail_host(ready.host):  # the host of the sealed blob: the backstop
             raise _refused(403, MAIL_SOURCE)
         items = op.projection.items
         seconds = max(0.0, min(float(walk_seconds), float(max_seconds), float(WALK_SECONDS)))

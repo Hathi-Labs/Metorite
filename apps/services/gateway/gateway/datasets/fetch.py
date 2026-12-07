@@ -21,8 +21,9 @@ argument. The store compares it with the bound context again.
 it again. The route refuses a source of the mail class (point 2).
 
 **Small appends.** Each page is one append, so the org advisory lock of the
-store lasts for one page of at most 200 rows (``bounds.ROWS_PER_STATEMENT``
-bounds one statement).
+store lasts for one page. The page size bounds the rows of an append:
+``template.MAX_PAGE_SIZE``, 200 rows. ``bounds.ROWS_PER_STATEMENT`` (5,000) is
+the larger bound of one statement of the store.
 
 **The end.** A short page ends the walk, and the set reads ``ready``. A bound
 of the walk (rows, bytes, time, the limiter, the budget, a 429 of the API) or
@@ -41,6 +42,7 @@ Fences: ``tests/unit/test_data_fetch.py`` and
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -175,7 +177,8 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
                     *, walk_seconds: float,
                     body_of: Callable[[Any, Any], Any] | None = None) -> Outcome:
     """Fetch the class A list op *op* of the API connection *connection* into
-    a new dataset of the caller (§4.1). It never raises.
+    a new dataset of the caller (§4.1). It never raises, except that a
+    cancel marks the set ``failed`` and goes on (task 5517).
 
     With ``DATASETS_ORGS`` off it refuses with ``off`` and sends nothing.
     *body_of* is ``routes.chat_body`` (a test can pass its own): the model of
@@ -234,6 +237,15 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
         await _fail(caller, made)
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         return Outcome(None, None, str(detail.get("code") or exc.status_code), http=exc)
+    except asyncio.CancelledError:
+        # The member stopped the run, or the tool watchdog cancelled the
+        # walk (task 5517). The set must not stay ``fetching``, because it
+        # then holds a live slot and its org bytes until the sweep. The
+        # shield lets the write finish, and the cancel goes on.
+        _log.warning("datasets.fetch_cancelled")
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(_fail(caller, made))
+        raise
     except Exception as exc:  # the class only: a text can hold a value
         _log.warning("datasets.fetch_failed", error=type(exc).__name__)
         await _fail(caller, made)

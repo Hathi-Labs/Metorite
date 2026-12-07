@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { FIELD_TYPE_LIST } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
-import { SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, makeDraftDoor, sampleRowsFor } from "./sampleRows";
+import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_LABEL, PREVIEW_KEPT, SAMPLE_REFUSAL, listedObject, liveLine, makeDraftDoor, sampleRowsFor } from "./sampleRows";
 
 const all: FieldSpec[] = FIELD_TYPE_LIST.map((type) => ({
   key: `f_${type}`, type, ...(type === "select" || type === "multiSelect" ? { options: ["Open", "Done"] } : {}),
@@ -151,5 +151,12 @@ describe("makeDraftDoor preview store (G4b)", () => {
   it("uses no browser storage", () => {
     const src = readFileSync(new URL("./sampleRows.ts", import.meta.url), "utf8");
     expect(src).not.toMatch(/localStorage|sessionStorage|indexedDB/);
+  });
+});
+
+describe("the live line of the app pane (STU-I11b)", () => {
+  it("names the server and says that nothing is sent, beside the sample line", () => {
+    expect(liveLine("github")).toBe("Live data from github. Nothing is sent.");
+    expect(FRAME_SAMPLE_LABEL).toBe("Sample data. Nothing is saved.");
   });
 });

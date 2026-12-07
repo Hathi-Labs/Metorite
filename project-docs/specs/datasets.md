@@ -195,6 +195,18 @@ Mail never becomes a dataset. Two checks hold it:
    mail. So a Gmail or Outlook MCP tool and a
    mail-like API op never pass.
 
+   The API fetch checks the plain API host of the row before it makes the
+   set or spends the limiter (task 5517). A label of a mail word in that
+   host is refused. That includes a label that the customer chose for a
+   `host_suffix` template, such as `inbox.acme.example` (fail closed). After
+   the credential loads, the fetch checks the sealed host again.
+
+   The host rule is a denylist (`MAIL_WORDS`, `MAIL_PROVIDER_HOSTS`). It
+   does not know a transactional mail API such as `api.mailgun.net`. Today
+   only a reviewed catalog template can fetch, because an org template has
+   no paging and no projection. Review the rule again before an org template
+   gets paging or a projection.
+
 The store writer `gateway/datasets/store.py` joins the structural fence
 `test_each_memory_writer_asks_the_predicate` in
 `test_mail_copies_in_chat_stores.py`. Mail stays in the spill (in-process, 30
