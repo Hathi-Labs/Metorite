@@ -28,7 +28,11 @@ e. The :data:`LIVE_LIMIT` live tools that share the most stems with the need.
 f. One ``decide_tools.ask_typed`` call with two items (the answer and the
    category), only when ``decide_tools.typed_choices_on()`` is true. No
    session is open while it runs.
-g. The map of §12.1 decision 3 (:func:`decide_outcome`).
+g. The map of §12.1 decision 3 (:func:`decide_outcome`). Task 5530 (§12.4
+   decision 12): an ``unsure`` pick becomes ``no_match`` when
+   :func:`member_build_ask` names a reason, the member's typed build ask or
+   a ``compute_run`` of the run that missed a package. ``FindTools`` also
+   runs the hook before its first rank of such a run (:func:`make_build_ask`).
 h. ONE ``tenant_session()`` for ``studio/tool_gaps.record_gap``. A chat that
    the bound tenant cannot see gives no row and None.
 i. The log line :data:`GAP_EVENT`, with no need text.
@@ -118,17 +122,50 @@ SAY_RUN = ("A saved tool of this member may do this ({ref}). Call run_tool with 
            "answer holds the input_schema of the tool. Do not build a new tool.")
 SAY_COMPOSE = ("AI Studio actions can do this with no new tool: {ids}. Offer the member a "
                "Studio skill or workflow of these actions.")
-SAY_NO_MATCH = ("No tool, saved app or AI Studio action does this. Tell the member that no "
-                "tool does this yet. The gap id of this need is {gap_id}.")
+#: Task 5530: the words of the member, after each ``no_match`` sentence. A
+#: member never reads an id, a code or the name of a tool.
+SAY_PLAIN = ("Never show the gap_id or any other id to the member, and do not send the member "
+             "to another agent for this.")
+#: The ``no_match`` sentence when ``build_tool`` is not in the request.
+SAY_NO_MATCH = ("No tool, saved app or AI Studio action does this. Tell the member in plain "
+                "words that no tool does this yet. The gap_id of this need is {gap_id}. "
+                + SAY_PLAIN)
 #: SBX-20b (§12.8 decision 1): the ``no_match`` sentence of an inline build.
+#: Task 5530: an inline build uses the packages of the image only, so a need
+#: of a PyPI package sets ``pypi`` and goes to the card.
 SAY_BUILD = ("No tool, saved app or AI Studio action does this yet. Call build_tool now with "
              "gap_id {gap_id}, the read scopes that the need takes, a brief of what the tool "
-             "must do, and the inputs of this request. Do not ask the member first.")
+             "must do, and the inputs of this request. Do not ask the member first. If the "
+             "tool needs a Python package from PyPI, also set pypi to true. " + SAY_PLAIN)
+#: Task 5530 (§12.4 decision 12): the ``no_match`` sentence when
+#: ``build_tool`` is in the request and the build goes to the card.
+SAY_BUILD_CARD = ("No tool, saved app or AI Studio action does this yet. Call build_tool now "
+                  "with gap_id {gap_id}, the read scopes that the need takes, a brief of what "
+                  "the tool must do, and the inputs of this request. The member approves the "
+                  "build on a card, and then the build may install packages from PyPI. "
+                  + SAY_PLAIN)
 SAY_UNSURE = "Some tools may do this: {ids}. Try one first, or ask the member."
 SAY_UNSURE_EMPTY = "No clear match was found. Ask the member what the tool must do."
 
 #: A live tool name that may go into the question and the row.
 _TOOL_NAME = re.compile(r"[a-z0-9_]{1,80}")
+
+#: Task 5530 (§12.4 decision 12): the log line when a member's build ask
+#: turns an ``unsure`` pick into ``no_match``. No need text.
+BUILD_ASK_EVENT = "sandbox.tool.gap_build_ask"
+#: The words that may stand between the verb and "tool" in a build ask.
+_ASK_FILL = (r"(?:me|us|a|an|the|that|this|one|new|reusable|small|simple|custom|python|"
+             r"own|my|our|quick|little|proper)")
+#: A build ask: "build a new reusable tool", "make me a QR tool". At most
+#: four fill words, then at most one other word, then "tool" or "tools".
+_BUILD_ASK = re.compile(
+    rf"\b(build|make|create|develop)\s+((?:{_ASK_FILL}\s+){{0,4}})(?:[\w-]{{1,24}}\s+)?tools?\b",
+    re.IGNORECASE)
+#: A "make" or "create" ask needs one of these fill words, so "make the tool
+#: call" is no ask. A "build" ask needs none.
+_ASK_FRESH = frozenset({"a", "an", "new", "reusable", "custom", "me", "us", "own"})
+#: A negation just before the verb: "do not build a tool".
+_ASK_NEGATED = re.compile(r"(?:\bnot|n't|\bnever|\bno need to)\s+(?:\w+\s+)?$", re.IGNORECASE)
 
 GapHook = Callable[[str, Sequence[Any]], Awaitable[str | None]]
 
@@ -313,14 +350,17 @@ def candidates_of(
 
 
 def sentence(decision: Decision, candidates: Sequence[str], rows: Sequence[str], *,
-             gap_id: str, runnable: bool = False, build: bool = False) -> str:
+             gap_id: str, runnable: bool = False, build: bool = False,
+             card: bool = False) -> str:
     """The fixed sentence of the outcome, filled with ids only. Only the
     ``no_match`` sentence holds *gap_id*, the id of the row. A *gap_id* that
     is not a UUID raises ``ValueError`` there, so no other text gets in.
     *runnable* says that the picked package is a stored tool of the member
     (:func:`runnable_tool`), and then the reuse sentence names ``run_tool``.
     *build* says that an inline build is open (:func:`inline_build_open`),
-    and then the ``no_match`` sentence is :data:`SAY_BUILD`."""
+    and then the ``no_match`` sentence is :data:`SAY_BUILD`. Task 5530: *card*
+    says that ``build_tool`` is in the request with no inline build, and then
+    the ``no_match`` sentence is :data:`SAY_BUILD_CARD`."""
     if decision.outcome == "existing":
         return SAY_EXISTING.format(name=decision.name)
     if decision.outcome == "reuse":
@@ -329,7 +369,8 @@ def sentence(decision: Decision, candidates: Sequence[str], rows: Sequence[str],
     if decision.outcome == "compose":
         return SAY_COMPOSE.format(ids=", ".join(rows[:CANDIDATES_MAX]))
     if decision.outcome == "no_match":
-        return (SAY_BUILD if build else SAY_NO_MATCH).format(gap_id=str(uuid.UUID(gap_id)))
+        say = SAY_BUILD if build else SAY_BUILD_CARD if card else SAY_NO_MATCH
+        return say.format(gap_id=str(uuid.UUID(gap_id)))
     if candidates:
         return SAY_UNSURE.format(ids=", ".join(candidates))
     return SAY_UNSURE_EMPTY
@@ -392,6 +433,72 @@ def inline_build_open(org: str, live: Sequence[Any]) -> bool:
         return inline_on(org)
     except Exception:  # fail closed
         return False
+
+
+def explicit_build_ask(text: object) -> bool:
+    """True when *text* asks to build a new tool (task 5530, §12.4 decision
+    12). Pure. The caller passes the member's TYPED words of the turn only
+    (``assistant_profile.typed_words``), never a tool result or a query."""
+    words = " ".join(str(text or "").split())
+    for match in _BUILD_ASK.finditer(words):
+        verb = match.group(1).lower()
+        fill = {w.lower() for w in match.group(2).split()}
+        if verb != "build" and not fill & _ASK_FRESH:
+            continue
+        if _ASK_NEGATED.search(words[max(0, match.start() - 30):match.start()]):
+            continue
+        return True
+    return False
+
+
+def member_build_ask(org: str, run: str, live: Sequence[Any]) -> str | None:
+    """Why this run asks for a new tool, or None (task 5530). ``typed``: the
+    member's typed words of this turn hold a build ask
+    (:func:`explicit_build_ask`). ``compute``: a ``compute_run`` of this run
+    failed for a missing package. Both need ``build_tool`` in the request
+    (:func:`build_tool_in`), so an org without the four switches sees no
+    change. *org* and *run* come from the run binding (R5). A fault reads as
+    None."""
+    if not build_tool_in(live):
+        return None
+    try:
+        from acb_common.assistant_profile import typed_words
+
+        if explicit_build_ask(typed_words()):
+            return "typed"
+    except Exception:  # fail closed
+        pass
+    try:
+        from acb_skills.compute_run import missed_package
+
+        if missed_package(org, run):
+            return "compute"
+    except Exception:  # fail closed
+        pass
+    return None
+
+
+def build_ask_open(live: Sequence[Any]) -> bool:
+    """True when :func:`member_build_ask` names a reason for the run on this
+    frame. ``FindTools`` calls it before its first rank of a run, so an ask
+    reaches the gap hook even when the rank finds loosely related tools."""
+    from acb_common.db import current_tenant
+    from acb_skills.write_artifact import artifact_context
+
+    try:
+        org = str(current_tenant() or "").strip().lower()
+        run = str((artifact_context() or {}).get("run_id") or "").strip()
+        return bool(org and run and member_build_ask(org, run, live))
+    except Exception:  # fail closed
+        return False
+
+
+def make_build_ask() -> Callable[[Sequence[Any]], bool] | None:
+    """The build-ask check of ``FindTools`` for one run, or None with
+    ``user_tool_find_enabled`` off, as :func:`make_gap_hook`."""
+    if not find_enabled():
+        return None
+    return build_ask_open
 
 
 def inline_quiet_names(org: str) -> frozenset[str]:
@@ -471,6 +578,12 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
     # g. The map of decision 3.
     decision = decide_outcome(pick, packages=[h.app_id for h in hits], tools=tools,
                               composable=bool(rows))
+    # Task 5530 (§12.4 decision 12): a member who asked for a new tool, or a
+    # compute_run of this run that missed a package, turns ONLY an unsure
+    # pick into no_match. A sure pick of the engine stays.
+    asked = member_build_ask(org, run, live) if decision.outcome == "unsure" else None
+    if asked:
+        decision = Decision("none", "no_match")
     candidates = candidates_of(decision, hits, tools, rows)
     # h. The record, in its own session.
     async with tenant_session() as db:
@@ -488,8 +601,13 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
     # SBX-20b: a no_match pick names build_tool only when it is in the
     # request and the inline flag names the bound tenant.
     build = decision.outcome == "no_match" and inline_build_open(org, live)
+    # Task 5530: build_tool in the request with no inline build: the card.
+    card = decision.outcome == "no_match" and not build and build_tool_in(live)
     # i. The log line: no need text.
     _log.info(GAP_EVENT, org=org, member=member, run=run, category=category,
               answer=decision.answer, outcome=decision.outcome)
+    if asked:
+        _log.info(BUILD_ASK_EVENT, org=org, run=run, reason=asked)
     # j. The fixed sentence. Only the no_match sentence holds the gap id.
-    return sentence(decision, candidates, rows, gap_id=gap_id, runnable=runnable, build=build)
+    return sentence(decision, candidates, rows, gap_id=gap_id, runnable=runnable, build=build,
+                    card=card)

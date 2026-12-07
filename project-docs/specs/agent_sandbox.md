@@ -3542,6 +3542,27 @@ reserved at agent registration.
 - **The answer of the no-match path.** `tool_gap_path.sentence` (main) adds
   the gap id to the `no_match` sentence, so the model can pass it. SBX-1a
   returned no gap id (§6.1).
+- **The member's build ask (task 5530, 2026-12-07).** Two asks on production
+  got no gap id, so `build_tool` never ran. These rules apply only when
+  `build_tool` is in the request, so an org without the four switches sees
+  no change.
+  - The gap hook turns an `unsure` pick into `no_match` when the member's
+    typed words of the turn ask to build a tool. Only
+    `assistant_profile.typed_words` counts. The query, a tool result and
+    `member_message` never count. A sure pick of the engine stays.
+  - A `compute_run` of the same run that failed for a missing module counts
+    too. Its answer gets the fixed line `compute_run.MISSING_PACKAGE`.
+  - `FindTools` runs the hook BEFORE its rank, once in a run, when the same
+    check says yes. So loosely related tools cannot hide the gap. With no
+    sentence, the rank runs as before.
+  - With `build_tool` in the request and no inline build, the `no_match`
+    sentence is `SAY_BUILD_CARD`. It names `build_tool` and the card. Each
+    `no_match` sentence ends with `SAY_PLAIN`: the member never reads an id,
+    and the model sends the member to no other agent.
+  - An inline build uses the packages of the image only. A call with `pypi`
+    true always shows the card, which grants the PyPI hosts.
+  - Fence: `tests/unit/test_tool_gap_build_ask.py`, and
+    `test_user_tool_inline_build.py::test_a_pypi_build_shows_the_card_with_the_flag_on`.
 
 **13. The build session (SBX-4b2).** It runs on `coding_harness_agent`
 (`code_session.py:365`, main), the one harness of CA-14, with the profile
@@ -5761,7 +5782,8 @@ defaults of §0d.
 (SBX-F27) unless a file is named.
 
 6. Flag off: nothing changes (`test_flag_off_changes_nothing`). The SBX-F8 cases
-   of `test_tool_gap_detection.py` still pass.
+   of `test_tool_gap_detection.py` still pass. Task 5530 changed the text of
+   `SAY_NO_MATCH`, and added `SAY_BUILD_CARD` for the flag off (§12.4 decision 12).
 7. `test_inline_build_shows_no_card`.
 8. `test_a_marked_session_shows_the_build_card`.
 9. `test_inline_refuses_a_package_lock`.

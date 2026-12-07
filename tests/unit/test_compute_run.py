@@ -388,6 +388,31 @@ class TestTheOutput:
         assert out["ok"] is False and out["timed_out"] is True
         assert cr.STOPPED not in out["stderr"]
 
+    async def test_a_missing_package_gives_the_next_step_and_marks_the_run(
+            self, box, monkeypatch) -> None:
+        # Task 5530: the fixed line goes outside the frame, and the run mark
+        # lets the gap path of find_tools give a gap.
+        from acb_skills.write_artifact import bind_artifact_context
+
+        monkeypatch.setattr(cr, "_MISSING_RUNS", {})
+        bind_artifact_context(session_id=THREAD, member=MEMBER, run_id="run-5530")
+        box["result"] = _Result(exit_code=1, stdout="", stderr=(
+            "Traceback (most recent call last):\nModuleNotFoundError: No module named 'qrcode'"))
+        out = await cr.compute_run("import qrcode", [])
+        assert out["ok"] is False and out["next"] == cr.MISSING_PACKAGE
+        assert cr.MISSING_PACKAGE not in out["stderr"]
+        assert cr.missed_package(ORG, "run-5530") is True
+        assert cr.missed_package(ORG, "run-other") is False
+
+    async def test_another_failure_gives_no_next_step(self, box, monkeypatch) -> None:
+        from acb_skills.write_artifact import bind_artifact_context
+
+        monkeypatch.setattr(cr, "_MISSING_RUNS", {})
+        bind_artifact_context(session_id=THREAD, member=MEMBER, run_id="run-5530")
+        box["result"] = _Result(exit_code=1, stdout="", stderr="ZeroDivisionError")
+        out = await cr.compute_run("1/0", [])
+        assert "next" not in out and cr.missed_package(ORG, "run-5530") is False
+
     async def test_a_run_stopped_with_no_exit_code_says_so_in_the_frame(self, box) -> None:
         # Task 5399: a kill at the memory limit gives rc 137, and the broker
         # gives exit_code None with no timeout. The slot stays spent.

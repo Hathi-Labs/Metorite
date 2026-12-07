@@ -69,9 +69,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ENGINE = REPO_ROOT / "packages/acb_skills/acb_skills/user_tool_build.py"
 #: A second gap of the same run (done-when 15).
 GAP2 = "00000000-0000-4000-8000-00000000020b"
-#: The text of ``SAY_NO_MATCH`` before SBX-20b, byte for byte.
-OLD_SAY_NO_MATCH = ("No tool, saved app or AI Studio action does this. Tell the member that "
-                    "no tool does this yet. The gap id of this need is {gap_id}.")
+#: The text of ``SAY_NO_MATCH``, byte for byte. Task 5530 changed it: the
+#: member reads plain words, and never an id (§12.4 decision 12).
+OLD_SAY_NO_MATCH = ("No tool, saved app or AI Studio action does this. Tell the member in plain "
+                    "words that no tool does this yet. The gap_id of this need is {gap_id}. "
+                    "Never show the gap_id or any other id to the member, and do not send the "
+                    "member to another agent for this.")
 
 
 def _image_package(**over: Any) -> dict[str, bytes]:
@@ -217,7 +220,9 @@ async def test_the_no_match_sentence_names_build_tool_only_inline(
     with fk.in_run():
         told = await tgp.gap_hook(fk.NEED, live)
     gap = str(world.record_result)
-    say = tgp.SAY_BUILD if case == "on" else tgp.SAY_NO_MATCH
+    # Task 5530: build_tool in the request with no inline build names the card.
+    say = (tgp.SAY_BUILD if case == "on" else tgp.SAY_BUILD_CARD
+           if case in ("off", "other_org") else tgp.SAY_NO_MATCH)
     assert told == say.format(gap_id=gap), (case, told)
     assert world.records[0]["outcome"] == "no_match"
     assert fk.NEED not in told
@@ -277,6 +282,22 @@ async def test_a_marked_session_shows_the_build_card(inline: Any) -> None:
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     [card] = w.cards
     assert w.ute.CARD_MARKED in card["context"]
+    assert told.startswith("The tool of the gap"), told
+    assert w.builds[0].image_only is False
+    assert ("grant", w.ute.INSTALL_HOSTS) in w.broker.calls
+
+
+async def test_a_pypi_build_shows_the_card_with_the_flag_on(inline: Any) -> None:
+    """Task 5530 (§12.4 decision 12). An inline build uses the image packages
+    only, so a call with ``pypi`` true shows the card and takes its lock and
+    the install hosts, with the flag on and no mark.
+
+    Mutation: drop ``pypi is not True`` from the inline rule -> red."""
+    w = inline
+    w.files = package_files()
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS, pypi=True)
+    [card] = w.cards
+    assert w.ute.CARD_PYPI in card["context"]
     assert told.startswith("The tool of the gap"), told
     assert w.builds[0].image_only is False
     assert ("grant", w.ute.INSTALL_HOSTS) in w.broker.calls
@@ -765,14 +786,19 @@ def _inline_rule_findings(fn: ast.AsyncFunctionDef) -> list[str]:
                for t in n.targets if isinstance(t, ast.Name)}
     rule = assigns.get("inline")
     ok = (isinstance(rule, ast.BoolOp) and isinstance(rule.op, ast.And)
-          and len(rule.values) == 2
+          and len(rule.values) == 3
           and isinstance(rule.values[0], ast.Call)
           and getattr(rule.values[0].func, "id", "") == "inline_on"
           and isinstance(rule.values[1], ast.UnaryOp)
           and isinstance(rule.values[1].op, ast.Not)
-          and getattr(rule.values[1].operand, "id", "") == "marked")
+          and getattr(rule.values[1].operand, "id", "") == "marked"
+          # Task 5530: a PyPI need always shows the card.
+          and isinstance(rule.values[2], ast.Compare)
+          and getattr(rule.values[2].left, "id", "") == "pypi"
+          and [type(o) for o in rule.values[2].ops] == [ast.IsNot]
+          and getattr(rule.values[2].comparators[0], "value", None) is True)
     if not ok:
-        found.append("inline is not `inline_on(...) and not marked`")
+        found.append("inline is not `inline_on(...) and not marked and pypi is not True`")
     if _mark_reads(assigns.get("marked")) != {"session_is_marked", "run_read_outside_text"}:
         found.append("marked is not `egress.run_read_outside_text() or "
                      "await egress.session_is_marked()`")

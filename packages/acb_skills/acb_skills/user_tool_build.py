@@ -2162,15 +2162,17 @@ async def _persist_or_close(build: ToolBuild, *, org: str, member: str, gap: str
 async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = None,
                      brief: str = "", inputs: dict[str, Any] | None = None, *,
                      package_id: str | None = None, based_on: str | None = None,
-                     module: str | None = None) -> str:
+                     module: str | None = None, pypi: bool = False) -> str:
     """Build a new tool for a need that no tool covers, run it once for this
     request, and save it when it works. Or build a module into the draft of
     your own AI Studio app. The member approves each build on a card first.
     The build and the run happen in a sandbox. Set exactly one of gap_id and
-    package_id.
+    package_id. Never show an id or a code to the member. When a build cannot
+    start, tell the member why in plain words, and one next step.
 
     A tool build: call it only after find_tools answered with a gap id. Set
-    gap_id, read_scopes, brief and inputs.
+    gap_id, read_scopes, brief and inputs. A build may install packages
+    from PyPI after the member approves the card.
 
     A Studio build: set package_id, module, based_on, read_scopes and brief.
     First call studio_files with no path, and send its based_on value
@@ -2191,6 +2193,8 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
             A Studio build only.
         module: The name of the module: a to z, 0 to 9 and _, with a letter
             first, at most 40 characters. A Studio build only.
+        pypi: True when the tool needs a Python package from PyPI. A tool
+            build only.
 
     Returns:
         Whether the tool passed, ran and was saved, and the result of its
@@ -2255,7 +2259,9 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         # too. One seam of egress marks it, and a call it did not vouch for
         # reads as marked.
         marked = egress.run_read_outside_text() or await egress.session_is_marked()
-        inline = inline_on(org) and not marked
+        # Task 5530 (§12.4 decision 12): an inline build uses the packages of
+        # the image only, so a need of a PyPI package always shows the card.
+        inline = inline_on(org) and not marked and pypi is not True
         if inline:
             if not _claim_inline_run(org, run):
                 _log_build(org, run, gap, "refused_inline_used", 0, 0)
