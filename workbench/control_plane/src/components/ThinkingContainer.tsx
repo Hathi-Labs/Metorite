@@ -46,6 +46,8 @@ import { FIRST_STEP } from "@/lib/runStatus";
 import { WRITING_STEP } from "@/lib/runStep";
 import rehypeStreamCaret from "@/lib/streamCaret";
 import { TRAIL_AXIS, TRAIL_ICON_CELL, trailBodySize } from "@/lib/trailLayout";
+import { StudioStepDetail } from "@/components/studio/StudioStepDetail";
+import { isStudioTool } from "@/lib/studio/studioSteps";
 import { memberLineOf } from "@/lib/cardOutcomes";
 import { withoutFrame } from "@/lib/readout";
 import {
@@ -55,6 +57,7 @@ import {
 import { argFields, needsClamp } from "@/lib/toolArgs";
 import {
   COMMAND_CAP,
+  bareToolName,
   capOutput,
   commandOf,
   describeToolStep,
@@ -760,7 +763,12 @@ export function ToolStepRow({
             <InStepContext.Provider value={true}>{evidence}</InStepContext.Provider>
           </div>
         )}
-        {open && !hasEvidence && (
+        {open && !hasEvidence && step.plain && (step.check || step.files) && (
+          <div className="mt-1 min-w-0">
+            <StudioStepDetail step={step} />
+          </div>
+        )}
+        {open && !hasEvidence && !step.plain && (
           <div className="mt-1 min-w-0">
             {step.kind === "run" || step.terminal ? (
               <RunDetail event={event} step={step} running={running} dur={dur} />
@@ -837,7 +845,16 @@ export default function ThinkingContainer({
   }, [isActive, expanded, reasoningLen, narrationLen, toolEvents.length, progressLines.length]);
 
   // No auto-open while the turn works, and so no auto-close after it: the
-  // trail stays as the member left it.
+  // trail stays as the member left it. ONE case opens it: a Studio build
+  // (owner, 2026-12-07). The member wants to see the code that Mira writes,
+  // so the trail opens once on the first Studio step of a running turn. A
+  // member who closes it keeps it closed (`touched`).
+  const touched = useRef(false);
+  const studioRuns = isActive && toolEvents.some((t) => isStudioTool(bareToolName(t.name)));
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (studioRuns && !touched.current) setExpanded(true);
+  }, [studioRuns]);
 
   // The newest step, in words, for the header while the turn works.
   const lastLabel = useMemo(() => {
@@ -934,7 +951,7 @@ export default function ThinkingContainer({
       {/* ── Header ─────────────────────────────────────────────────── */}
       <button
         type="button"
-        onClick={() => setExpanded((o) => !o)}
+        onClick={() => { touched.current = true; setExpanded((o) => !o); }}
         disabled={!hasContent}
         aria-expanded={hasContent ? expanded : undefined}
         data-trail-head=""
