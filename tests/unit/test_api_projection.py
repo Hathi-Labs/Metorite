@@ -610,8 +610,11 @@ async def test_the_filter_keys_reach_the_zoho_request(monkeypatch) -> None:
         assert _query(wire.sent[-1].url)["filter_by"] == value
 
 
+# API-10c-2 takes ``search_text`` and ``due_date`` on the invoices, so the
+# unknown keys are ``item_name`` and ``created_date``: keys of invoices.yml
+# that the template does not take (a change on purpose).
 @pytest.mark.parametrize("args", [
-    {"search_text": "acme"}, {"due_date": "2026-01-01"}, {"filter_by": "Status.OverDue"},
+    {"item_name": "acme"}, {"created_date": "2026-01-01"}, {"filter_by": "Status.OverDue"},
     {"filter_by": "status_everything"}, {"due_date_before": "2026/09/07"},
     {"response_option": "1"},
 ])
