@@ -1,0 +1,153 @@
+/**
+ * The curated libraries and the CSS of a screen's own classes (STU-CF-R1, task 5547).
+ *
+ * Mutations, each turns a named case red:
+ *   - drop `SCREEN_VENDOR_SPECS.includes` from `resolveScreenImport` -> "a listed library resolves".
+ *   - allow every bare import -> "an unlisted library is refused, and the sentence names the list".
+ *   - drop the `needs` walk of `vendorLoadOrder` -> "the vendor list holds each library after the ones it needs".
+ *   - change a `version` of the list -> "each version of the list is the pin in package.json".
+ *   - build the Tailwind input with the default palette -> "a colour class reads a token, never a raw colour".
+ *   - register a library into a frozen table -> "a library file registers into the frame table".
+ */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+import * as esbuild from "esbuild";
+import { compile } from "tailwindcss";
+import { describe, expect, it } from "vitest";
+
+import { buildScreenVendors, screenTailwindInput } from "./frameBuild";
+import {
+  SCREEN_VENDOR_IMPORTS,
+  SCREEN_VENDOR_SPECS,
+  compileWithEsbuild,
+  loadScreenVendors,
+  resolveScreenImport,
+  tailwindCandidates,
+  vendorLoadOrder,
+  type ScreenFiles,
+} from "./screenCompile";
+
+const ROOT = path.resolve(__dirname, "../../..");
+const PKG = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as { devDependencies: Record<string, string> };
+const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
+const screen = (index: string): ScreenFiles => ({ "index.tsx": index });
+const OK = "export default function S() { return null; }\n";
+
+describe("the curated libraries", () => {
+  it("lists the 13 libraries of the slice, and each version is the pin in package.json", () => {
+    expect(SCREEN_VENDOR_SPECS).toEqual([
+      "recharts", "date-fns", "zod", "react-hook-form", "@tanstack/react-table", "papaparse", "xlsx", "three",
+      "@react-three/fiber", "@react-three/drei", "mathjs", "@dnd-kit/core", "@dnd-kit/sortable",
+    ]);
+    for (const v of SCREEN_VENDOR_IMPORTS) expect(PKG.devDependencies[v.spec], v.spec).toBe(v.version);
+  });
+
+  it("a listed library resolves", () => {
+    for (const spec of SCREEN_VENDOR_SPECS) expect(resolveScreenImport(spec, "index.tsx", {}), spec).toEqual({ kind: "vendor", spec });
+  });
+
+  it("an unlisted library is refused, and the sentence names the list", async () => {
+    const why = resolveScreenImport("lodash", "index.tsx", {});
+    expect(why.kind).toBe("refused");
+    if (why.kind === "refused") {
+      expect(why.why).toMatch(/may not import "lodash"/);
+      for (const spec of SCREEN_VENDOR_SPECS) expect(why.why).toContain(spec);
+    }
+    // A subpath is not on the list.
+    expect(resolveScreenImport("three/examples/jsm/controls/OrbitControls.js", "index.tsx", {}).kind).toBe("refused");
+    expect(resolveScreenImport("recharts/lib/x", "index.tsx", {}).kind).toBe("refused");
+    const r = await compileWithEsbuild(node, screen('import _ from "lodash";\n' + OK));
+    expect(r.ok).toBe(false);
+  });
+
+  it("the compile result lists the libraries that the screen imports", async () => {
+    const r = await compileWithEsbuild(
+      node,
+      screen('import { BarChart } from "recharts";\nimport { format } from "date-fns";\nimport { Canvas } from "@react-three/fiber";\nvoid [BarChart, format, Canvas];\n' + OK),
+    );
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    if (!r.ok) return;
+    // The fiber file needs three, so three comes first.
+    expect(r.vendors).toEqual(["recharts", "date-fns", "three", "@react-three/fiber"]);
+    expect(r.js).toContain('__ccScreen.modules["recharts"]');
+    // A screen with no library lists none.
+    const plain = await compileWithEsbuild(node, screen(OK));
+    expect(plain.ok && plain.vendors).toEqual([]);
+  });
+
+  it("the vendor list holds each library after the ones it needs", () => {
+    expect(vendorLoadOrder(["@react-three/drei"])).toEqual(["three", "@react-three/fiber", "@react-three/drei"]);
+    expect(vendorLoadOrder(["@dnd-kit/sortable", "@dnd-kit/core"])).toEqual(["@dnd-kit/core", "@dnd-kit/sortable"]);
+    expect(vendorLoadOrder(["nope"])).toEqual([]);
+  });
+
+  it("the loader reads each file once, in order, and checks the checksum", async () => {
+    const crypto = await import("node:crypto");
+    const files: Record<string, string> = { "a.js": "var a=1;", "b.js": "var b=2;" };
+    const sha = (t: string) => crypto.createHash("sha256").update(t).digest("hex");
+    const manifest = { vendors: { recharts: { file: "a.js", version: "1", sha256: sha(files["a.js"]), bytes: 8 }, zod: { file: "b.js", version: "1", sha256: "0".repeat(64), bytes: 8 } } };
+    const calls: string[] = [];
+    const fake = (async (url: string) => {
+      calls.push(url);
+      const name = url.split("/vendor/")[1].split("?")[0];
+      return name === "manifest.json" ? new Response(JSON.stringify(manifest)) : new Response(files[name]);
+    }) as unknown as typeof fetch;
+    expect(await loadScreenVendors(["recharts"], fake)).toEqual(["var a=1;"]);
+    expect(calls.every((c) => c.startsWith("/studio/screen/vendor/"))).toBe(true);
+    await expect(loadScreenVendors(["zod"], fake)).rejects.toThrow(/checksum/);
+  });
+
+  it("a library file registers into the frame table, and reads React from the frame", async () => {
+    const built = await buildScreenVendors(ROOT, ["papaparse", "date-fns"]);
+    expect(built.map((b) => b.spec)).toEqual(["date-fns", "papaparse"]);
+    const modules: Record<string, unknown> = {};
+    const box: Record<string, unknown> = { process: undefined };
+    box.globalThis = box;
+    box.__ccScreen = { modules, register: (s: string, m: unknown) => { modules[s] = m; } };
+    for (const b of built) {
+      expect(b.js).not.toMatch(/\brequire\(/);
+      vm.runInNewContext(b.js, box);
+    }
+    expect(typeof (modules.papaparse as { parse: unknown }).parse).toBe("function");
+    expect(typeof (modules["date-fns"] as { format: unknown }).format).toBe("function");
+    // A screen that imports a default export of a CommonJS library gets it.
+    const r = await compileWithEsbuild(node, screen('import Papa from "papaparse";\nglobalThis.out = Papa.parse("a,b\\n1,2").data;\n' + OK));
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      vm.runInNewContext(r.js.replace(/globalThis\.__ccScreen\.mount\([^)]*\);?/, ""), box);
+      expect(box.out).toEqual([["a", "b"], ["1", "2"]]);
+    }
+  }, 120_000);
+});
+
+describe("the CSS of a screen's own classes", () => {
+  const themeCss = screenTailwindInput(ROOT);
+  const tw = { api: { compile: (css: string, o?: Record<string, unknown>) => compile(css, o as never) } as never, themeCss };
+
+  it("takes the candidates from the quoted text of the source", () => {
+    const c = tailwindCandidates({ "index.tsx": 'const a = <div className="grid grid-cols-3 gap-4 text-muted-foreground" />;\nconst b = `p-2 ${x} md:flex`;' });
+    for (const k of ["grid", "grid-cols-3", "gap-4", "text-muted-foreground", "p-2", "md:flex"]) expect(c).toContain(k);
+    expect(c).not.toContain("${x}");
+  });
+
+  it("builds the CSS of the classes of a screen", async () => {
+    const r = await compileWithEsbuild(node, screen('export default function S() { return <div className="grid grid-cols-3 gap-4 text-muted-foreground bg-card" />; }\n'), "index.tsx", tw);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    if (!r.ok) return;
+    expect(r.css).toMatch(/\.grid-cols-3\s*{[^}]*repeat\(3/);
+    expect(r.css).toMatch(/\.gap-4\s*{/);
+    expect(r.css).toMatch(/\.text-muted-foreground\s*{[^}]*var\(--muted-foreground\)/);
+    expect(r.css).toMatch(/\.bg-card\s*{[^}]*var\(--card\)/);
+  });
+
+  it("a colour class reads a token, never a raw colour", async () => {
+    const r = await compileWithEsbuild(node, screen('export default function S() { return <div className="bg-red-500 text-white border-blue-300 bg-primary" />; }\n'), "index.tsx", tw);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.css).not.toMatch(/\.bg-red-500|\.text-white|\.border-blue-300/);
+    expect(r.css).not.toMatch(/oklch\(|#[0-9a-f]{3,8}\b|rgb\(/i);
+    expect(r.css).toMatch(/\.bg-primary/);
+  });
+});

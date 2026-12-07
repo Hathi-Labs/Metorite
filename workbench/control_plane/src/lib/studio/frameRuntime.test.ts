@@ -424,7 +424,7 @@ describe("the runtime asset of a screen (L1a D3)", () => {
     vm.runInNewContext(js, box);
     const rt = box.__ccScreen as { react: string; modules: Record<string, unknown>; mount: unknown };
     expect(rt.react).toBe(PKG.dependencies.react);
-    expect(Object.keys(rt.modules).sort()).toEqual(["@cc/ui/blocks", "react", "react-dom/client", "react/jsx-runtime"]);
+    expect(Object.keys(rt.modules).sort()).toEqual(["@cc/ui/blocks", "react", "react-dom", "react-dom/client", "react/jsx-runtime"]);
     expect(typeof rt.mount).toBe("function");
   }, 120_000);
 

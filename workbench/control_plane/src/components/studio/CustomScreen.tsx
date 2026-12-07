@@ -299,8 +299,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
         setState({ phase: "failed", error });
         return;
       }
-      const css = result.css ? `${runtime.css}
-${result.css}` : runtime.css;
+      const css = result.css ? `${runtime.css}\n${result.css}` : runtime.css;
       const html = buildScreenSdk({ slug: screenId, nonce }) + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       setState({ phase: "ready", html, icons: screenIconNames(files) });
     })();

@@ -255,10 +255,14 @@ export async function buildScreenCompileWorker(root: string = ROOT): Promise<str
 
 // ─── the curated libraries and the CSS of a screen's own classes (STU-CF-R1, task 5547) ───
 
-/** The blocks of `source` that open with `opener`, with their braces matched. */
+/** The blocks of `source` that open with `opener` at the start of a line, with their braces matched. A comment that names the opener is no block. */
 function cssBlocks(source: string, opener: string): string[] {
   const out: string[] = [];
-  let at = source.indexOf(opener);
+  const next = (from: number): number => {
+    const m = new RegExp(`^${opener}\\s*\\{`, "m").exec(source.slice(from));
+    return m ? from + m.index : -1;
+  };
+  let at = next(0);
   while (at !== -1) {
     let depth = 0;
     let end = at;
@@ -270,7 +274,7 @@ function cssBlocks(source: string, opener: string): string[] {
       }
     }
     out.push(source.slice(at, end));
-    at = source.indexOf(opener, end);
+    at = next(end);
   }
   return out;
 }
@@ -310,10 +314,10 @@ export interface ScreenVendorBuild {
  * `__ccScreen.modules[spec]`. React and the libraries that it `needs` come from that table too,
  * so the frame has one React and one `three`.
  */
-export async function buildScreenVendors(root: string = ROOT): Promise<ScreenVendorBuild[]> {
+export async function buildScreenVendors(root: string = ROOT, only?: readonly string[]): Promise<ScreenVendorBuild[]> {
   const fromFrame = (spec: string) => `module.exports = globalThis.${SCREEN_RUNTIME_GLOBAL}.modules[${JSON.stringify(spec)}];\n`;
   return Promise.all(
-    SCREEN_VENDOR_IMPORTS.map(async (v) => {
+    SCREEN_VENDOR_IMPORTS.filter((v) => !only || only.includes(v.spec)).map(async (v) => {
       const shared = new Set([...FRAME_SHARED, ...SCREEN_VENDOR_IMPORTS.filter((o) => o.spec !== v.spec).map((o) => o.spec)]);
       const result = await build({
         absWorkingDir: root,
