@@ -1007,8 +1007,9 @@ describe("the live preview door (STU-I11b)", () => {
       run: vi.fn(async () => ({ ok: false, message: "This is a sample. Nothing is saved." })),
     };
     const onLive = vi.fn();
-    const door = createLivePreviewDoor({ packageId, actions: LIVE_ACTIONS, base, onLive, fetchImpl: f.impl });
-    return { ...f, base, onLive, door };
+    const onNotLive = vi.fn();
+    const door = createLivePreviewDoor({ packageId, actions: LIVE_ACTIONS, base, onLive, onNotLive, fetchImpl: f.impl });
+    return { ...f, base, onLive, onNotLive, door };
   }
 
   it("posts a declared mcp read with preview=1, and gives one row and the line", async () => {
@@ -1104,6 +1105,33 @@ describe("the live preview door (STU-I11b)", () => {
     expect(err).toBeInstanceOf(DoorReadError);
     expect((err as DoorReadError).message).toBe(ACTION_FAILED);
     expect((err as DoorReadError).status).toBe(0);
+  });
+
+  it("a 200 whose live_from server is not the server of the source gives no row and no line (I11b-1)", async () => {
+    const { door, onLive } = make(200, { ...LIVE, live_from: { server: "slack", fetched_at: "x" } });
+    expect(await door.read({ action: "mcp:github.list_issues" })).toEqual([]);
+    expect(onLive).not.toHaveBeenCalled();
+  });
+
+  it("a failed read and an empty read of a declared mcp read call onNotLive (I11b-1)", async () => {
+    const m502 = make(502, { detail: { code: "mcp_tool_error" } });
+    await m502.door.read({ action: "mcp:github.list_issues" }).catch(() => {});
+    expect(m502.onNotLive).toHaveBeenCalledTimes(1);
+    expect(m502.onNotLive).toHaveBeenCalledWith("github");
+    const m403 = make(403, { detail: { code: "source_not_open", message: "x" } });
+    expect(await m403.door.read({ action: "mcp:github.list_issues" })).toEqual([]);
+    expect(m403.onNotLive).toHaveBeenCalledTimes(1);
+    expect(m403.onNotLive).toHaveBeenCalledWith("github");
+    const ok = make();
+    await ok.door.read({ action: "mcp:github.list_issues" });
+    expect(ok.onNotLive).not.toHaveBeenCalled();
+  });
+
+  it("a read that does not go to the network does not call onNotLive (I11b-1)", async () => {
+    const { door, onNotLive, spy } = make();
+    for (const action of ["object:visit.list", "mcp:gitlab.list_issues", "mcp:github.list_prs", "issues"]) await door.read({ action });
+    expect(spy).not.toHaveBeenCalled();
+    expect(onNotLive).not.toHaveBeenCalled();
   });
 
   it("the source of the door holds preview=1 and no PUT, PATCH or DELETE", () => {

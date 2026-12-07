@@ -544,6 +544,11 @@ export interface LivePreviewDoorOptions {
   base: StudioDataDoor;
   /** Called once for each read that the gateway answers with `live_from`, with the server key. */
   onLive: (server: string) => void;
+  /**
+   * Called once for each read that went to the network and gave no live answer: an empty read or a
+   * thrown one, with the server of the source. A read that never went to the network does not call it.
+   */
+  onNotLive?: (server: string) => void;
   /** For a test. Default: the global `fetch`. */
   fetchImpl?: typeof fetch;
 }
@@ -583,35 +588,50 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
       const action = source?.action;
       const id = open && typeof action === "string" && MCP_READ.test(action) ? ids.get(action) : undefined;
       if (!id) return base.read(source);
-      let status: number;
-      let body: unknown;
-      let wait: string | null;
+      // `MCP_READ` holds the shape, so the server is the part between `mcp:` and the first dot.
+      const server = (action as string).slice(4).split(".")[0];
       try {
-        const res = await fetchImpl(actionUrl(opts.packageId, id) + "?preview=1", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(source.args ?? {}),
-        });
-        status = res.status;
-        body = await res.json().catch(() => ({}));
-        wait = res.headers?.get?.("Retry-After") ?? null;
-      } catch {
-        throw new DoorReadError(ACTION_FAILED, 0);
+        const rows = await liveRead(source, id);
+        if (rows.length === 0) opts.onNotLive?.(server);
+        return rows;
+      } catch (e) {
+        opts.onNotLive?.(server);
+        throw e;
       }
-      if (status >= 200 && status < 300) {
-        const from = isObject(body) && isObject(body.live_from) ? body.live_from.server : undefined;
-        if (!isObject(body) || typeof from !== "string") return [];
-        opts.onLive(from);
-        return [{ result: body.result, truncated: body.truncated === true }];
-      }
-      if (status === 403 && detailOf(body).code === "source_not_open") return [];
-      throw new DoorReadError(mapAnswer(status, body, wait).message ?? ACTION_FAILED, status);
     },
 
     run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
       return base.run(action, args, runOpts);
     },
   };
+
+  async function liveRead(source: StudioSource, id: string): Promise<Row[]> {
+    let status: number;
+    let body: unknown;
+    let wait: string | null;
+    try {
+      const res = await fetchImpl(actionUrl(opts.packageId, id) + "?preview=1", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(source.args ?? {}),
+      });
+      status = res.status;
+      body = await res.json().catch(() => ({}));
+      wait = res.headers?.get?.("Retry-After") ?? null;
+    } catch {
+      throw new DoorReadError(ACTION_FAILED, 0);
+    }
+    if (status >= 200 && status < 300) {
+      const from = isObject(body) && isObject(body.live_from) ? body.live_from.server : undefined;
+      if (!isObject(body) || typeof from !== "string") return [];
+      // The gateway resolves the stored draft. A server that is not the server of the source is no answer.
+      if (from !== (source.action as string).slice(4).split(".")[0]) return [];
+      opts.onLive(from);
+      return [{ result: body.result, truncated: body.truncated === true }];
+    }
+    if (status === 403 && detailOf(body).code === "source_not_open") return [];
+    throw new DoorReadError(mapAnswer(status, body, wait).message ?? ACTION_FAILED, status);
+  }
 }
 
 /**
