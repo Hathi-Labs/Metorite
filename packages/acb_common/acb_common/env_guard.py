@@ -476,6 +476,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 T-1: TEAMS_ORGS opens the team scope of Projects for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "TEAMS_ORGS",
+    # WS-47 FO-43b (task 5512): TEAM_CHANNELS_ORGS opens the policy API of a
+    # team channel for an org. A policy decides what the bot posts in a group,
+    # so only the owner writes it (D-CHT-6).
+    "TEAM_CHANNELS_ORGS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
