@@ -1,6 +1,8 @@
 # WhatsApp assistant channel — a member chats with Metorite from their own WhatsApp
 
-**CH-TEAM (§19) is specified, and nothing is built (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
+**CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. CH-TEAM-1b waits on a spec edit. The other CH-TEAM slices are not built.
+
+**§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
 **Status:** H-391 built on the branch `email-whatsapp-confirm`, not merged
 (2026-10-24, owner directive). The email writes of the chat work from
@@ -2204,7 +2206,9 @@ with no text does not park.
 
 > `front_office_apps.md` §2.7 holds the rules and their tests. FO-43 rewrites this section, and it brings §19.2 fact 6 up to date.
 
-**Status: SPEC, nothing built.** The owner chose this theme on 2026-11-08 on task 2348: "Plan 4 and 2 first, then 6 and 8". It is theme 2 of the coverage check of the user stories under task 2258. Metorite: epic task 2431 in the WhatsApp project. Verified against code on 2026-11-09 at `main` `0c5118d4c`.
+**Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). The rest is SPEC.** Migration 647 holds `team_channels` and `team_channel_participants`. `gateway/team_channels/` resolves a channel and computes its audience. The fence is `tests/unit/test_team_channel_audience.py`. CH-TEAM-1b waits on a spec edit.
+
+The owner chose this theme on 2026-11-08 on task 2348: "Plan 4 and 2 first, then 6 and 8". It is theme 2 of the coverage check of the user stories under task 2258. Metorite: epic task 2431 in the WhatsApp project. Verified against code on 2026-11-09 at `main` `0c5118d4c`.
 
 **Stories.** 1761 is a daily standup that Metorite posts to the team channel. 1749 is Metorite as a contributor in WhatsApp, email and Slack.
 
@@ -2300,7 +2304,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 
 | Id | Task | What | Tier | Gate | Depends on | Fence |
 |---|---|---|---|---|---|---|
-| **CH-TEAM-1** | 2442 | The team channel and the audience check | HIGH | AGENT-SAFE. No overlap with `wa_chats`, the member links or the O6 point `channels` (see the row) | Nothing | `tests/unit/test_team_channel_audience.py` (planned) |
+| **CH-TEAM-1** | 2442 | The team channel and the audience check | HIGH | AGENT-SAFE. No overlap with `wa_chats`, the member links or the O6 point `channels` (see the row) | Nothing | `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a built, 2026-12-04. CH-TEAM-1b planned) |
 | **CH-TEAM-2** | 2443 | Post to a team channel: the step `channel.post` | HIGH | AGENT-SAFE build. **OWNER-GATE** for the first live send of each adapter to real people (CLAUDE.md §3a rule 3) | CH-TEAM-1. The email adapter needs a sending mailbox (task 733 for a shared one) | `tests/unit/test_workflow_channel_post.py` (planned) |
 | **CH-TEAM-3** | 2444 | The daily standup and other group digests | STANDARD | AGENT-SAFE. Unblocked by the answer to Q-CHT-5 (2026-11-08) | CH-TEAM-2, the team pulse T1 (built), Q-CHT-5 | `tests/unit/test_team_digest.py` (planned) |
 | **CH-TEAM-4** | 2445 | Mira in a WhatsApp group | HIGH | Unblocked by the answers to Q-CHT-2 (both halves) and Q-CHT-1 (half B), 2026-11-08. AGENT-SAFE to build. **OWNER-GATE** for the OBA, the live number (WAC-0) and a live group | CH-TEAM-1, WAC-8. Half B: CH-TEAM-2 | `tests/unit/test_wac_group_tag.py` (planned) |
@@ -2311,6 +2315,15 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **FO-43c** | 5513 | The run-time guards: rules 3a, 3b, 4 and 7 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. Rule 4: C9 (FO-8, task 1417). | Four files (planned), named in the FO-43c block. |
 
 #### CH-TEAM-1. The team channel and the audience check (task 2442)
+
+**Status: CH-TEAM-1a BUILT (2026-12-04). CH-TEAM-1b waits on a spec edit.**
+
+- Migration 647 adds `team_channels` and `team_channel_participants`. Each table has FORCE RLS. One provider id binds one org only.
+- `gateway/team_channels/` resolves a channel in the bound org. It adds and removes participants, and each change raises `participants_version`.
+- `channel_audience` maps each participant to an active member at read time. One outsider pauses the channel, and the allowed set is then empty.
+- CH-TEAM-1a adds no route, no flag and no provider call. So nothing reaches it yet, and it needs no flag.
+- The fence is `tests/unit/test_team_channel_audience.py` (R8 and hermetic).
+- Two gaps stay open. A `wa_user_id` participant maps to no member, because `whatsapp_member_links` has no user id column. So that participant is an outsider, and the channel pauses. The kind CHECK also allows `teams`, for FO-71 and `front_office_apps.md` §2.7 rule 1.
 
 **Gate.** AGENT-SAFE. **HIGH tier**: privacy, identity and a migration. R5 and R6 bind. The migration takes the next free number at build time (R1).
 
@@ -2435,8 +2448,8 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 
 | Column | Type | Rule |
 |---|---|---|
-| `organization_id` | `uuid NOT NULL`, default the bound tenant | `REFERENCES organization (id) ON DELETE CASCADE`, as in migration 645. |
-| `channel_id` | `uuid NOT NULL` | `(organization_id, channel_id)` references `team_channels (organization_id, id)` `ON DELETE CASCADE`. The target is the unique index `team_channels_org_id_key` of migration 645. So a policy names a channel of its own org only. |
+| `organization_id` | `uuid NOT NULL`, default the bound tenant | `REFERENCES organization (id) ON DELETE CASCADE`, as in migration 647. |
+| `channel_id` | `uuid NOT NULL` | `(organization_id, channel_id)` references `team_channels (organization_id, id)` `ON DELETE CASCADE`. The target is the unique index `team_channels_org_id_key` of migration 647. So a policy names a channel of its own org only. |
 | `group_subject` | `text NOT NULL` | `CHECK (group_subject LIKE 'group:_%')`. The API stores the folded form that `normalize_grant_subject` gives. |
 | `scope` | `jsonb NOT NULL DEFAULT '{}'` | `CHECK (jsonb_typeof(scope) = 'object')`. The API checks the keys. |
 | `actions` | `text[] NOT NULL DEFAULT '{}'` | No CHECK of the values. The closed list is in code (A2). |
@@ -2444,8 +2457,8 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 | `created_at`, `updated_at` | `timestamptz NOT NULL DEFAULT now()` | |
 
 - The primary key is `(organization_id, channel_id)`.
-- FORCE ROW LEVEL SECURITY, on the pattern of migration 645.
-- It passes `tests/unit/test_tenant_coverage.py` (R5) and `tests/unit/test_org_purge_tenant.py`, as migration 645 does.
+- FORCE ROW LEVEL SECURITY, on the pattern of migration 647.
+- It passes `tests/unit/test_tenant_coverage.py` (R5) and `tests/unit/test_org_purge_tenant.py`, as migration 647 does.
 
 **The `scope` keys (A1).** A save sends one JSON object with at most these four keys.
 

@@ -2030,3 +2030,17 @@ DROP POLICY IF EXISTS studio_code_favourites_tenant_isolation ON studio_code_fav
 CREATE POLICY studio_code_favourites_tenant_isolation ON studio_code_favourites
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channels ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channels FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channels_tenant_isolation ON team_channels;
+CREATE POLICY team_channels_tenant_isolation ON team_channels
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_participants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_participants FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_participants_tenant_isolation ON team_channel_participants;
+CREATE POLICY team_channel_participants_tenant_isolation ON team_channel_participants
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

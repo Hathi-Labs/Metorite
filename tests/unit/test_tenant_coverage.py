@@ -560,6 +560,22 @@ def test_the_crm_forms_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+@pytest.mark.parametrize("table", ["team_channels", "team_channel_participants"])
+def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
+    """CH-TEAM-1a (task 2442, ``whatsapp_assistant_channel.md`` §19.3,
+    migration 647). A team channel and its participants hold the data of one
+    organization, and a participant holds a phone or an address. Neither may
+    be exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_crm_consents_table_is_tenant_scoped() -> None:
     """CRM-FORMS S4 (task 1439, ``crm_conversational.md`` S4 build notes,
     migration 622). A consent row holds what an outside person agreed to,
