@@ -791,7 +791,8 @@ uv run pytest tests/unit/test_wac_*.py -q   # not test_whatsapp_assistant_*, whi
 uv run pytest tests/unit/test_tenant_coverage.py tests/unit/test_index_completeness.py tests/unit/test_handoff_queue.py -q
 uv run pytest tests/unit/test_whatsapp_webhook*.py -q                 # the WS-20 path stays green
 uv run pytest tests/unit/test_team_channel_*.py -q                    # CH-TEAM and FO-43 (§19.3)
-uv run ruff check apps/services/gateway/gateway/team_channels tests/unit/test_team_channel_*.py
+uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_integration_access_rules.py tests/unit/test_integration_access_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_org_purge_tenant.py tests/unit/test_flag_registry.py -q   # FO-43b, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/admin/team_channel_policy.py apps/services/gateway/gateway/routes/admin/_common.py tests/unit/test_team_channel_*.py
 node .claude/hooks/ste-lint.mjs project-docs/specs/whatsapp_assistant_channel.md
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run   # the My Profile section
 ```
@@ -2259,6 +2260,8 @@ The Opus audit of task 4448 (2026-12-04, GO-NARROWED) proposed these decisions. 
 - **Projects.** The rows that this `Visibility` admits: `unrestricted=False`, `email=""`, `groups=("group:<slug>",)` and the channel's org. `Visibility` is in `apps/services/gateway/gateway/routes/projects/core.py`. `unrestricted` is always false, so `data:org:read` of one member never widens the group.
 - **CRM.** The group reads the CRM only when the CRM access setting of the org admits the group. That is `everyone`, or `groups` with the slug in `access_groups`. The rule is the one that `require_crm_access` applies (`apps/services/gateway/gateway/routes/crm/access.py`). The default, `admins`, admits no group.
 
+**The helper.** One function gives this read: `bound_group_read` in `gateway/team_channels/group_read.py`. FO-43b builds it and uses it at save. CH-TEAM-1b reuses it in `channel_read_scope`. No second copy of the read exists.
+
 ### 19.2 What Meta allows in a group (read on 2026-11-09)
 
 These facts come from Meta's Groups API pages. Each quote was read again on 2026-11-09 for the spec audit, and each one is confirmed. The sources are at the end of this section.
@@ -2308,7 +2311,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-5** | 2446 | Metorite's own number and Mira's email address | HIGH | Unblocked by the answer to Q-CHT-4 (2026-11-08). AGENT-SAFE build. **Do not dispatch before PR 1999 merges.** **OWNER-GATE** for the OBA and a live address | CH-TEAM-1, task 733 (SM-3 to SM-9), `ai_studio.md` O17 (task 2421), Q-CHT-4 | `tests/unit/test_mira_inbound_address.py` (planned) |
 | **CH-TEAM-6** | 2447 | Slack, later | HIGH | Unblocked by the answer to Q-CHT-6 (2026-11-08). AGENT-SAFE build. **OWNER-GATE** for the Slack app and its secrets | CH-TEAM-1, CH-TEAM-2, Q-CHT-6 | `tests/unit/test_slack_connector.py` (planned) |
 | **CH-TEAM-1b** | 5124 | The read rule `channel_read_scope`, the named tool list and the send check. | HIGH. | AGENT-SAFE. Do not dispatch before FO-43b merges (D-CHT-1). | CH-TEAM-1a (branch `ch-team-1`, task 2442), FO-43b. | `tests/unit/test_team_channel_audience.py` and `tests/unit/test_team_channel_read_scope_r8.py` (planned). |
-| **FO-43b** | 5512 | The policy store `team_channel_policies` and its admin API. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (branch `ch-team-1`, task 2442). | `tests/unit/test_team_channel_policy_r8.py` (planned). |
+| **FO-43b** | 5512 | The policy store `team_channel_policies`, its admin API, the helper `bound_group_read` and the channel case of `assert_group_rule_gate`. Rules 1 and 2 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (branch `ch-team-1`, task 2442). | `tests/unit/test_team_channel_policy_r8.py` (planned). |
 | **FO-43c** | 5513 | The run-time guards: rules 3a, 3b, 4 and 7 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. Rule 4: C9 (FO-8, task 1417). | Four files (planned), named in the FO-43c block. |
 
 #### CH-TEAM-1. The team channel and the audience check (task 2442)
@@ -2408,7 +2411,7 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 
 **Build.** In `apps/services/gateway/gateway/team_channels/`, beside the CH-TEAM-1a modules:
 
-- `channel_read_scope`, the one read rule of this section. It reads the policy row of FO-43b and the read of the bound group (§19.1b). It never calls `resolve_session_access` (D-CHT-2).
+- `channel_read_scope`, the one read rule of this section. It reads the policy row of FO-43b and the read of the bound group (§19.1b). It gets that read from `bound_group_read` of FO-43b, and it keeps no copy. It never calls `resolve_session_access` (D-CHT-2).
 - `CHANNEL_RUN_TOOLS` and the filter for each row of each listed tool, with the count rule of D-CHT-4.
 - The send check of typed references (D-CHT-3), with the `participants_version` compare.
 - The adapter registry, with no real adapter.
@@ -2425,34 +2428,129 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 
 **Gate.** AGENT-SAFE. **HIGH tier**: a migration, privacy and an admin write. R1, R5 and R6 bind. The migration takes the next free number at build time (R1).
 
-**The table.** `team_channel_policies`, one row for each channel, keyed `(organization_id, channel_id)`. `channel_id` names a row of `team_channels` (migration 645 on branch `ch-team-1`). It is tenant-scoped, with FORCE ROW LEVEL SECURITY at the `get_db()` seam, and it passes `tests/unit/test_tenant_coverage.py` (R5).
+**Status: SPEC, nothing built.** An Opus audit gave FO-43b NO-GO on 2026-12-06. This block answers its eight findings. A second audit confirms GO before dispatch.
 
-- `group_subject`: the bound group. `normalize_grant_subject` (`packages/acb_auth/acb_auth/permissions.py`) checks it, and only the `group:<slug>` form passes. The API refuses `org` and an email.
-- `scope`: jsonb. It holds the projects, the apps, the record kinds and a list of allowed fields.
-- `actions`: the actions that the members of the channel may ask for.
+**Decided by the FO-43b audit (2026-12-06).** Each choice is the smallest one that fails closed. FO-43c and CH-TEAM-1b extend each one with no migration that renames a column (R6). The owner may change any line.
 
-**The admin API.** An admin reads and saves the policy of one channel of the admin's own org. The org comes from the session, never from the request (R5). The save permission is `admin:access:manage`, a working default that the audit may change.
+- **A1. `scope` is one jsonb object with four keys** (below). The empty object `{}` reads nothing.
+- **A2. `actions` is a `text[]`, and its closed list in code is empty.** FO-43b refuses each value with a 422. FO-43c adds names to the list in code, with no migration.
+- **A3. One helper gives the read of the bound group**: `bound_group_read` in `gateway/team_channels/group_read.py`. FO-43b uses it for limit (a) at save. CH-TEAM-1b reuses it in `channel_read_scope`.
+- **A4. Read, save and unbind each need `admin:access:manage`.** The routes are dark behind `TEAM_CHANNELS_ORGS`, as the routes of `routes/admin/integration_access.py` are dark behind `INTEGRATION_ACCESS_ORGS`.
+- **A5. A bound group gets the guard of a group that an integration rule names.** The one gate, `assert_group_rule_gate`, gets the channel case. A lock on the `org_group` row stops a race between a save and a delete or a member write.
+- **A6. One owner of each rule.** FO-43b owns rules 1 and 2 of `front_office_apps.md` §2.7: limit (a) at save, and the store. CH-TEAM-1b owns rule 3 and `channel_read_scope`.
+- **A7. A save that names a `group:<slug>` that is not in the org gets 422.**
+- **A8. `fields` names CRM kinds only.** A task of a named project posts what `list_tasks` prints today. A later slice may add a Projects key to `fields`, with no migration.
+- **A9. A CRM field name is a core field only.** A name is legal when it is a field of the record model of the kind (`Entity.model` in `apps/services/gateway/gateway/routes/crm/core.py`), and it is not a field of `MirrorFields` (`custom`, `ext_*`) or a projected field such as `organization_name`. A custom field stays out until a later slice adds it.
+- **A10. The helper takes no org argument.** It reads the org from the bound session. Item 22j of `apps/services/gateway/AGENTS.md` (branch `ch-team-1`) says that the `team_channels` package takes no org from an argument (R5).
+- **A11. The save locks the group row `FOR NO KEY UPDATE`, not `FOR SHARE`.** A member write takes `FOR SHARE`, and two `FOR SHARE` locks do not wait for each other. So a save with `FOR SHARE` cannot stop a member write that starts at the same time.
 
-- **Limit (a).** The API refuses a save that names a project, an app or a record kind outside the read of the bound group (§19.1b).
-- **The delete guard.** `assert_group_rule_gate` (`apps/services/gateway/gateway/routes/admin/_common.py`) refuses the delete of a group that an `active` channel binds, with a 409. Today it checks only the rules of who can use an integration, so FO-43b adds the channel case to it. FO-43b adds no second gate.
+**The table.** `team_channel_policies`, one row for each channel.
 
-**Non-goals.** No UI, no run-time read, no live send and no flag flip (D-CHT-6).
+| Column | Type | Rule |
+|---|---|---|
+| `organization_id` | `uuid NOT NULL`, default the bound tenant | `REFERENCES organization (id) ON DELETE CASCADE`, as in migration 645. |
+| `channel_id` | `uuid NOT NULL` | `(organization_id, channel_id)` references `team_channels (organization_id, id)` `ON DELETE CASCADE`. The target is the unique index `team_channels_org_id_key` of migration 645. So a policy names a channel of its own org only. |
+| `group_subject` | `text NOT NULL` | `CHECK (group_subject LIKE 'group:_%')`. The API stores the folded form that `normalize_grant_subject` gives. |
+| `scope` | `jsonb NOT NULL DEFAULT '{}'` | `CHECK (jsonb_typeof(scope) = 'object')`. The API checks the keys. |
+| `actions` | `text[] NOT NULL DEFAULT '{}'` | No CHECK of the values. The closed list is in code (A2). |
+| `updated_by` | `text NOT NULL` | The email of the admin, from the session. |
+| `created_at`, `updated_at` | `timestamptz NOT NULL DEFAULT now()` | |
 
-**Done when.**
+- The primary key is `(organization_id, channel_id)`.
+- FORCE ROW LEVEL SECURITY, on the pattern of migration 645.
+- It passes `tests/unit/test_tenant_coverage.py` (R5) and `tests/unit/test_org_purge_tenant.py`, as migration 645 does.
 
-1. An admin saves a policy for a channel of the admin's own org. One row holds it, keyed `(organization_id, channel_id)`.
+**The `scope` keys (A1).** A save sends one JSON object with at most these four keys.
+
+| Key | Value | Rule |
+|---|---|---|
+| `apps` | A list from the closed set `["projects", "crm"]`. | |
+| `projects` | A list of project uuids. | Legal only when `apps` holds `projects`. An empty list means no project, never all projects. |
+| `crm_kinds` | A list from the closed set `["leads", "deals", "contacts", "organizations"]`. | These are the keys of `ENTITIES` in `routes/crm/core.py`. They are also the names that the `entity` argument of `crm_get_record` takes. Legal only when `apps` holds `crm`. A mirrored module is not a kind in FO-43b. |
+| `fields` | An object from a kind to a list of field names. | Each key is a kind in `crm_kinds`. Each name is a core field of the kind (A9). A kind that `fields` does not name posts only its id and its title. |
+
+- **The title of a kind.** `Entity` has no title field, so FO-43b writes one map, `TITLE_FIELDS`, in `gateway/team_channels/policy.py`. A lead has `lead_name`. A deal and an organization have `name`. A contact has `first_name` and `last_name`. CH-TEAM-1b reads the map, and it keeps no copy.
+- **A 422.** The API refuses each of these with a 422:
+  - an unknown key, or a value of the wrong type
+  - an unknown app, kind or field
+  - a key that `apps` does not allow
+  - a project uuid that is not in the org
+  - a list of more than 200 items
+
+**The read of the bound group (A3, A10).** `gateway/team_channels/group_read.py` holds the one helper:
+
+```python
+@dataclass(frozen=True)
+class GroupRead:
+    group_subject: str
+    visibility: Visibility  # routes/projects/core.py
+    crm: bool
+
+async def bound_group_read(db, group_subject: str) -> GroupRead | None
+```
+
+- It reads the org from the bound session. It returns `None` when the org has no `org_group` row with the slug.
+- `visibility` is `Visibility(unrestricted=False, email="", groups=(group_subject,), organization_id=<the bound org>)`. `visibility.project_clause()` gives the projects that the group can read.
+- `crm` comes from `read_settings` of `routes/crm/access.py`. The mode `admins`, or no settings row, gives false. `everyone` gives true. `groups` gives true only when `access_groups` holds `group_subject`. `access_groups` holds whole `group:<slug>` subjects.
+- It reads no member. So `data:org:read` of one member never widens the read of the group. It never calls `resolve_session_access` or `resolve_visibility` (D-CHT-2).
+- **The import is legal.** A gateway module outside `routes/` imports from `routes/` today, for example `capacity.py`, `my_day_loop.py` and `github_sync.py`. `routes/crm/access.py` and `routes/projects/core.py` are leaves, so the import makes no cycle.
+
+**The admin API (A4).** A new file, `apps/services/gateway/gateway/routes/admin/team_channel_policy.py`. Its routes go on the shared `router` of `routes/admin/_common.py`, with the prefix `/admin`. `routes/admin/__init__.py` imports the file.
+
+| Route | What it does |
+|---|---|
+| `GET /admin/team-channels/{channel_id}/policy` | It returns the policy row. A channel with no row gets `{"policy": null}`. |
+| `PUT /admin/team-channels/{channel_id}/policy` | It saves the whole policy: `group_subject`, `scope` and `actions`. An unknown key of the body gets 422. |
+| `DELETE /admin/team-channels/{channel_id}/policy` | It removes the row (the unbind). The channel then reads nothing (D-CHT-1). |
+
+- Each route needs `admin:access:manage` (`packages/acb_auth/acb_auth/permissions.py`).
+- Each route first answers 404 while `TEAM_CHANNELS_ORGS` does not hold the org of the session. FO-43b adds the flag, default empty, so off. Its one reader is `team_channels_allowed` in `gateway/team_channels/flags.py`. It reads the flag as `integration_access_allowed` does, and a fault reads as off.
+- The org comes from the session (`get_org_id`), never from the request (R5). Each route runs in `_tenant_session()`.
+- A `channel_id` that is not a uuid gets 404. So does a channel of another org, and an `archived` channel.
+- Each save and each unbind writes `record_admin_change`.
+
+**The save, in order.**
+
+1. Check the body. `normalize_grant_subject` runs, and then only the `group:<slug>` form passes. Then check the `scope` keys and `actions`. A failure gets 422.
+2. Lock the `org_group` row of the slug in the session org, `FOR NO KEY UPDATE` (A11). No row gets 422 (A7).
+3. Call `bound_group_read`. Each project of `scope.projects` must pass `visibility.project_clause()`. A project that is not in the org fails there too. `crm` in `apps`, or a kind in `crm_kinds`, needs `crm` true. A failure gets a 422 that names the part (limit (a)).
+4. Write the row with one upsert on `(organization_id, channel_id)`.
+
+**The gate (A5).** `assert_group_rule_gate` (`apps/services/gateway/gateway/routes/admin/_common.py`) has three callers in `routes/admin/groups.py`: the group delete, the member add and the member remove. Today it reads the integration rules with `FOR SHARE` on the org row. It gives 409 for a delete and 403 for a member write without `admin:access:manage`. FO-43b keeps that case first, with no change. Then it adds the channel case:
+
+1. Lock the `org_group` row: `FOR UPDATE` for a delete, `FOR SHARE` for a member write.
+2. After the lock, read whether a policy row binds `group:<slug>` on an `active` channel. A save that committed while the gate waited is then visible.
+3. A delete gets 409, with the title of the channel. A member add or remove gets 403 unless the admin holds `admin:access:manage`. This is the rule of the integration case.
+4. A failed read gets 503, as in the integration case.
+
+The gate imports the read inside the function, as it imports `rules_name_group`. The org row lock stays first, as `ORG_RULE_LOCKS` asks. The save locks no org row, so the locks make no cycle. FO-43b adds no second gate.
+
+**Non-goals.** No UI, no run-time read, no live send and no flag flip (D-CHT-6). No archive route for a channel.
+
+**Done when.** The fence of items 1 to 14 is `tests/unit/test_team_channel_policy_r8.py` (planned), R8, with a second org.
+
+1. An admin saves a policy for an `active` channel of the admin's own org. One row holds it, keyed `(organization_id, channel_id)`. `GET` returns it, and `DELETE` removes it.
 2. The API refuses a `group_subject` of `org`, of an email or of `group:` with no slug, with a 422.
-3. The API refuses a save that names a project that the bound group cannot read. A save that names a project that the group can read passes.
-4. The API refuses a save that names a CRM record kind while the CRM access setting is `admins`. It passes when the setting is `groups` and lists the slug.
-5. A member of the bound group who holds `data:org:read` does not change the answer of done-when 3.
-6. A caller with no `admin:access:manage` gets a 403.
-7. An admin of a second org reads no policy of the first org and saves none (R8).
-8. The delete of a group that an `active` channel binds gets a 409. After an admin archives the channel, the delete passes.
-9. `tests/unit/test_tenant_coverage.py` passes with the new table.
+3. The API refuses a save that names a `group:<slug>` that is not in the org, with a 422 (A7).
+4. The API refuses with a 422 each case of the `scope` 422 list. The save of `{}` passes.
+5. The API refuses a save with any value in `actions`, with a 422 (A2).
+6. The API refuses a save that names a project that the bound group cannot read. A save that names a project that the group can read passes.
+7. The API refuses a save that names a CRM record kind while the CRM access setting is `admins`. It passes when the setting is `groups` and lists the subject.
+8. A member of the bound group who holds `data:org:read` does not change the answer of item 6.
+9. A caller with no `admin:access:manage` gets a 403 on each of the three routes.
+10. An admin of a second org reads, saves and removes no policy of the first org. A channel of the first org gets 404 for that admin (R8).
+11. An `archived` channel gets 404. An org that `TEAM_CHANNELS_ORGS` does not hold gets 404 before any other check.
+12. The delete of an empty group that an `active` channel binds gets a 409, and the detail names the channel. The group has no members, because `delete_group` refuses a group with members first. The test then sets `state = 'archived'` on the channel in SQL, because no archive route exists yet. After that, the delete passes.
+13. A member add or remove on a bound group gets a 403 without `admin:access:manage`. With it, the write passes.
+14. A save that holds the group lock makes a group delete wait. After the save commits, the delete gets a 409.
+15. The 409 and the 403 of the integration-rule case do not change. Fence: `tests/unit/test_integration_access_r8.py` and `tests/unit/test_integration_access_rules.py` stay green.
+16. `tests/unit/test_tenant_coverage.py` passes with the new table.
+17. The API refuses `fields: {"deals": ["custom"]}` with a 422 (A9).
+18. `team_channels_orgs` is in `flag_registry.py` at its sorted place. Fence: `tests/unit/test_flag_registry.py`.
 
-**Fence.** `tests/unit/test_team_channel_policy_r8.py` (planned), R8, with a second org. It is the file that rules 1 to 3 of `front_office_apps.md` §2.7 name.
+**Fence.** `tests/unit/test_team_channel_policy_r8.py` (planned), R8, with a second org. It is the file that rules 1 and 2 of `front_office_apps.md` §2.7 name.
 
-**Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_tenant_coverage.py -q` and the `ruff` line.
+**Verification.** §8, with the FO-43b line and the `ruff` line. Run `bash scripts/dev_db.sh` first, else the R8 tests SKIP.
 
 #### FO-43c. The run-time guards (task 5513)
 

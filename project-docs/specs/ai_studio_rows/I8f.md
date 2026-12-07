@@ -14,6 +14,8 @@ Gate: AGENT-SAFE. After I8a, IN-8 and I1d. Dark behind `MCP_OAUTH_ENABLED`, read
 
 **⏸ PARKED (owner, 2026-12-06, answer 80c86f47 on task 3219).** A second Opus audit of this row returned NO-GO. Studio has no way in to this flow today. Since I9b-1, every `org` need of a draft reads `org_approval` with `met` False (`routes/studio/connections.py:227-239`). Every `mcp:` need is an `org` need (`studio_manifest.py:2243-2252`). So `connect.ts:147-148` draws an ask line with no Connect, and Done-when check 2 cannot pass. I1d does not change the line of a draft.
 
+**Since I9c-2 (2026-12-06, task 5477).** I9c-2 gives the owner of a draft a met line. With `STUDIO_LIVE_PREVIEW_ORGS` on and the grant `integrations:use:mcp-<server>`, a connected org row of `mcp:<server>` reads `met` True. An unmet line still offers no Connect, so this row is not unparked. I8f still needs its own audit.
+
 The row waits until Studio has a way in. That needs its own HIGH row: a draft's `org` need offers Connect to a member who may connect, which changes the I9b-1 rule. The owner did not choose that row now.
 
 **The fixes of the second audit, for the day the row starts.** They replace D1, D3 and D4 below.

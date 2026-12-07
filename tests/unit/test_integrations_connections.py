@@ -469,6 +469,22 @@ def _templates() -> tuple[Any, Any, Any]:
     return ZOHO_BOOKS, with_write, SALESFORCE
 
 
+def _missing_of(template: Any, granted: tuple[str, ...]) -> dict[str, list[dict[str, str]]]:
+    """The ``missing`` that *granted* gives, derived from the ops of the
+    template. API-10c-2 (task 5219) added ops of more scopes, so the cases
+    derive it here and pin no op list (a change on purpose)."""
+    from gateway.connections.api import connect
+
+    need = {connect.op_scope(template, op): op for op in template.operations}
+    scopes = sorted(s for s in need if s not in granted)
+    return {
+        "scopes": [{"id": s, "title": connect.ZOHO_BOOKS_SCOPE_TITLES[s]} for s in scopes],
+        "operations": sorted(
+            ({"id": op.name, "title": op.title} for op in template.operations
+             if connect.op_scope(template, op) in scopes), key=lambda o: o["id"]),
+    }
+
+
 def _meta(template: Any, **extra: str) -> dict[str, str]:
     from gateway.connections.api import connect
 
@@ -530,12 +546,9 @@ def test_one_case_for_each_state_and_reason(
     assert set(found.reasons) <= set(connect.REASONS)
     assert "new_operations" not in found.reasons, "FLOW-2 owns new_operations"
     if state == "more_access":
-        assert found.missing() == {
-            "scopes": [{"id": _ZB_CONTACTS, "title": "Contacts"}],
-            "operations": [{"id": "list_contacts",
-                            "title": "List the contacts: the customers and the vendors, "
-                                     "one page at a time."}],
-        }
+        expected = _missing_of(_templates()[0], _TWO)
+        assert {"id": _ZB_CONTACTS, "title": "Contacts"} in expected["scopes"]
+        assert found.missing() == expected
     else:
         assert found.missing() == _EMPTY
 
@@ -548,13 +561,19 @@ def test_two_of_fifteen_scopes_names_each_missing_scope_of_the_template() -> Non
 
     zb, _, _ = _templates()
     found = _attention("connected", zb, meta=_meta(zb),
-                       scopes=("ZohoBooks.estimates.READ", "ZohoBooks.bills.READ"))
+                       scopes=("ZohoBooks.estimates.READ", "ZohoBooks.banking.READ"))
     assert found.attention == "more_access"
-    assert [s["id"] for s in found.missing()["scopes"]] == sorted(
-        {_ZB_CONTACTS, _ZB_INVOICES, _ZB_SETTINGS})
-    assert {s["title"] for s in found.missing()["scopes"]} == {"Contacts", "Invoices", "Settings"}
+    # API-10c-2 (task 5219): the sales ops need more scopes, so the list
+    # derives from the template (a change on purpose).
+    # API-10c-3 (task 5391): the bill ops need the bills scope, so the scope
+    # that no op needs is now the banking scope (a change on purpose).
+    need = {connect.op_scope(zb, op) for op in zb.operations}
+    assert [s["id"] for s in found.missing()["scopes"]] == sorted(need - {"ZohoBooks.estimates.READ"})
+    assert {_ZB_CONTACTS, _ZB_INVOICES, _ZB_SETTINGS} <= need
+    assert "ZohoBooks.banking.READ" not in need, "a scope that no op needs is never missing"
     ops = [o["id"] for o in found.missing()["operations"]]
-    assert ops == sorted(op.name for op in zb.operations)
+    assert ops == sorted(op.name for op in zb.operations
+                         if connect.op_scope(zb, op) != "ZohoBooks.estimates.READ")
     assert all(s["id"] in connect.ZOHO_BOOKS_SCOPES for s in found.missing()["scopes"])
 
 
@@ -667,7 +686,7 @@ async def test_the_list_carries_the_state_and_never_finishing(monkeypatch) -> No
     by_id = {r.id.rsplit(":", 1)[1]: r for r in rows}
     assert (by_id["full"].attention, by_id["full"].reasons) == ("none", [])
     assert (by_id["two"].attention, by_id["two"].reasons) == ("more_access", ["missing_scope"])
-    assert by_id["two"].missing["scopes"] == [{"id": _ZB_CONTACTS, "title": "Contacts"}]
+    assert by_id["two"].missing["scopes"] == _missing_of(_templates()[0], _TWO)["scopes"]
     assert by_id["two"].status == "needs_reconnect", "status stays as it was (R6)"
     assert (by_id["gone"].attention, by_id["gone"].reasons) == ("disconnected", ["disconnected"])
     assert (by_id["dead"].attention, by_id["dead"].reasons) == ("reconnect", ["token_refused"])

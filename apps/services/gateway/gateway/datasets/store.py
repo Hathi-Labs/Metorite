@@ -22,7 +22,9 @@ sweep, the member purge and the disconnect delete do not read the flag.
 before it writes, under the org of the caller. A run that holds mail, a run
 with an unknown mark and a run with no chat session get
 :data:`MAIL_REFUSED`. The writer joins the structural fence
-``test_each_memory_writer_asks_the_predicate``.
+``test_each_memory_writer_asks_the_predicate``. DATA-2b: the predicate reads
+the bound artifact context itself, and :func:`bound_run` is the one maker of
+a :class:`RunRef`. A ref that does not name the bound session counts as mail.
 
 **The read check (§5.3).** Each read checks four things on the server: the
 org (RLS), the member is the maker, the member still holds the grant of the
@@ -142,12 +144,38 @@ class RunRef:
     """The run that asks for a set, from the run binding of the server.
 
     ``thread_id`` is the chat session that holds the egress mark of §4.4.
+    Make it with :func:`bound_run` only. That function reads the bound
+    artifact context of the run, so no tool argument reaches a field
+    (DATA-2a review, P2-2). :func:`_holds_mail` also compares it with the
+    bound context, so a ref that another caller made gets the mail refusal.
+    Fence: ``tests/unit/test_data_fetch.py``.
     """
 
     agent_name: str | None
     thread_id: str | None
     run_id: str | None = None
-    batch_thread: bool = False
+
+
+def bound_run() -> RunRef | None:
+    """THE maker of a :class:`RunRef`: the agent, the session and the run of
+    the artifact context that the executor bound for the run on this frame.
+
+    It takes no argument, so no tool argument and no request field can set a
+    field. None when no run is bound, and the store then refuses with the
+    mail refusal (an unknown mark counts as mail)."""
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        ctx = artifact_context() or {}
+    except Exception:
+        return None
+    session = str(ctx.get("session_id") or "").strip()
+    if not session:
+        return None
+    agent = ctx.get("agent_name")
+    run = ctx.get("run_id")
+    return RunRef(agent_name=str(agent) if agent else None, thread_id=session,
+                  run_id=str(run) if run else None)
 
 
 @dataclass(frozen=True)
@@ -432,22 +460,35 @@ async def _source_consent(
 async def _holds_mail(org: str, member: str, run: RunRef | None) -> bool:
     """True when the run can hold mail (§4.4), under the org of the caller.
 
-    A run with no chat session has no mark to read, so it counts as unknown,
-    and unknown counts as mail. A bound tenant of another org fails closed.
+    DATA-2b (the DATA-2a review, P2-2): ``egress.run_holds_mail`` reads the
+    bound artifact context of the run itself (``ctx=None``), so the session,
+    its mark and the batch flag come from the executor and never from *run*.
+    *run* must name the bound session and the bound agent, or the run counts
+    as mail. A frame with no bound session has no mark to read, so it counts
+    as unknown, and unknown counts as mail. A bound tenant of another org
+    fails closed. *member* is the caller's member, and the mark is per
+    session, so a member of a shared room reads the same mark.
     """
     from acb_common.db import bind_tenant, current_tenant, release_tenant
     from acb_skills import egress
+    from acb_skills.write_artifact import artifact_context
 
-    if run is None or not str(run.thread_id or "").strip():
+    del member  # the mark is per session (``egress._session_of``)
+    try:
+        ctx = artifact_context() or {}
+    except Exception:
+        return True
+    session = str(ctx.get("session_id") or "").strip()
+    if run is None or not session or str(run.thread_id or "").strip() != session:
+        return True
+    if str(run.agent_name or "") != str(ctx.get("agent_name") or ""):
         return True
     bound = current_tenant()
     if bound and str(bound) != org:
         return True
-    ctx = {"session_id": str(run.thread_id), "member": member,
-           "batch_thread": bool(run.batch_thread)}
     token = None if bound else bind_tenant(org)
     try:
-        return await egress.run_holds_mail(run.agent_name, ctx)
+        return await egress.run_holds_mail(run.agent_name, None)
     finally:
         release_tenant(token)
 
@@ -767,6 +808,7 @@ __all__ = [
     "RunRef",
     "SweepResult",
     "append_rows",
+    "bound_run",
     "create_data_set",
     "datasets_allowed",
     "delete_for_connection",

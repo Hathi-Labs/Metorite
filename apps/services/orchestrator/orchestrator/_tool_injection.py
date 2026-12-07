@@ -7820,7 +7820,9 @@ async def _inject_api_connections(
     DATA-2c (``datasets.md`` §6.2): ``orchestrator.data_tools.attach`` runs
     last, in a step of its own, with the same org, member and folded check.
     It also needs ``DATASETS_ORGS``. Its names do not join the returned set,
-    so no spawn job names ``data_query`` before DATA-3b.
+    so no spawn job names ``data_query`` before DATA-3b. DATA-2b: it attaches
+    ``data_fetch`` only when ``api_read`` attached in this step, and puts it
+    in the same gate.
     Fences: ``tests/unit/test_api_chat_tools.py``,
     ``tests/unit/test_mirror_chat_tools.py``,
     ``tests/unit/test_data_query_compile.py``."""
@@ -7853,7 +7855,8 @@ async def _inject_api_connections(
     try:
         from orchestrator import data_tools
 
-        await data_tools.attach(agent, org=org, member=member, has=has)
+        await data_tools.attach(agent, org=org, member=member, has=has,
+                                fetch="api_read" in names)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("data.attach_failed", error=type(exc).__name__)
     return names

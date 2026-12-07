@@ -37,10 +37,13 @@ Mutations, each red here: drop ``member_email = :member`` from the read
 Drop the call of ``_drop_data_sets`` in ``connections.store.disconnect``
 (case 7). Drop the purge call of ``members.purge_member_rows`` (case 3).
 Drop the ``_holds_mail`` check (case 4). Drop the quota check (case 5).
+DATA-2b: make ``_holds_mail`` read the ref's own session and not the bound
+context (case 4, the ref of another session).
 """
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from pathlib import Path
 from typing import Any
@@ -94,6 +97,20 @@ def _run(thread: str | None = None, agent: str = "orchestrator") -> Any:
 
     return RunRef(agent_name=agent, thread_id=thread or f"t-{uuid.uuid4().hex[:12]}",
                   run_id=f"r-{uuid.uuid4().hex[:8]}")
+
+
+@contextlib.contextmanager
+def _bound(run: Any, *, session: str | None = None) -> Any:
+    """The artifact context that the executor binds for *run* (DATA-2b: the
+    store reads the bound context, never the ref alone). *session* binds
+    another session than the ref names."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    with artifact_context_scope():
+        if run is not None:
+            bind_artifact_context(session_id=session or run.thread_id,
+                                  agent_name=run.agent_name, run_id=run.run_id)
+        yield
 
 
 def _dsn(ns: Any) -> str:
@@ -151,10 +168,12 @@ async def _new_set(ns: Any, caller: _Caller, cid: str | None = None, **kw: Any) 
     from gateway.datasets import store
 
     kind = "api" if cid else "file"
-    return await _in(ns, store.create_data_set, caller, kw.pop("run", None) or _run(),
-                     source_kind=kind, connection_id=cid, op="list_invoices",
-                     args={"status": "unpaid"}, columns=[{"name": "total", "type": "money"}],
-                     **kw)
+    run = kw.pop("run", None) or _run()
+    with _bound(run, session=kw.pop("session", None)):
+        return await _in(ns, store.create_data_set, caller, run,
+                         source_kind=kind, connection_id=cid, op="list_invoices",
+                         args={"status": "unpaid"},
+                         columns=[{"name": "total", "type": "money"}], **kw)
 
 
 async def _fill(ns: Any, caller: _Caller, handle: str, n: int, *, finish: bool = True) -> Any:
@@ -357,6 +376,17 @@ async def test_4_a_run_that_holds_mail_gets_the_refusal(db) -> None:
             await _new_set(db, alice, run=run)
         assert err.value.reason == "mail"
         assert err.value.text == store.MAIL_REFUSED
+    # DATA-2b (the DATA-2a review, P2-2): a ref that names a clear session
+    # while the run is bound to the marked one is refused. The store reads the
+    # bound context, so a ref from a tool argument cannot pass.
+    with pytest.raises(store.DataSetRefused) as err:
+        await _new_set(db, alice, run=_run(), session=marked)
+    assert err.value.reason == "mail"
+    # A ref with no bound context at all is refused too.
+    with pytest.raises(store.DataSetRefused) as err:
+        await _in(db, store.create_data_set, alice, _run(), source_kind="file",
+                  connection_id=None, op=None)
+    assert err.value.reason == "mail"
     assert _sets_of(db, db.org_a) == 0
     # A clear session of the same member writes.
     await _new_set(db, alice)

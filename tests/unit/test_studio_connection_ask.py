@@ -408,11 +408,16 @@ def test_the_ask_and_the_read_use_one_rule_of_met() -> None:
     fn = next(n for n in ast.walk(tree)
               if isinstance(n, ast.FunctionDef) and n.name == "_need_met")
     assert "_need_reason(" in ast.unparse(fn)
+    # I9c-2 (D10): an unmet line and the ask read ``_owner_line_connect``, the
+    # one wrapper of ``_can_connect`` that keeps Connect off for the owner set.
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.FunctionDef) and n.name == "_owner_line_connect")
+    assert "_can_connect(" in ast.unparse(fn)
     for name, rule_name in (("_check_member", "_need_met("), ("connection_rows", "_need_reason(")):
         fn = next(n for n in ast.walk(tree)
                   if isinstance(n, ast.FunctionDef) and n.name == name)
         assert rule_name in ast.unparse(fn), name
-        assert "_can_connect(" in ast.unparse(fn), name
+        assert "_owner_line_connect(" in ast.unparse(fn), name
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
              and ast.unparse(n.func) == "console.may_connect"]
     fn = next(n for n in ast.walk(tree)
