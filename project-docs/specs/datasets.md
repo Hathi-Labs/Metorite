@@ -813,12 +813,17 @@ Two parts are not built in DATA-2b:
 The three numbers of a query (5 seconds, 50 groups, 20 rows) live in
 `gateway/datasets/bounds.py`, with the other numbers of §11.2.
 
-Two parts are not built in DATA-2c:
+Task 5508 adds the limit of 60 queries a minute for a member (§11.2).
+`run_query` spends one count of the one limiter (`mcp_tools._spend`) after
+the cheap checks and before any session. The counters use the `data_query`
+namespace of `tenant_redis`, with a cap of 600 for the org. Over the limit,
+the tool gives a fixed text with the wait. A Redis fault refuses the query.
 
-- The limit of 60 queries a minute for a member (§11.2, the `data_query`
-  namespace of `tenant_redis`). Task 5508 builds it. It must merge before
-  the `DATASETS_ORGS` flip.
-- The `usage_event` of each query at price 0 (§13). A later slice writes it.
+The numbers live in `bounds.py`. The fences are `test_data_query_limit.py`
+and test 8 of `test_data_query_r8.py`.
+
+DATA-2c does not build the `usage_event` of each query at price 0 (§13). A
+later slice writes it.
 
 **Rung 1 needs no DATA code.** Task 5396 builds it. DATA-1a proves it on
 production. The DATA store starts at rung 2, and DATA-2b moves the walk of

@@ -63,7 +63,14 @@ from acb_common.studio_query import (
 )
 
 from gateway.datasets import store
-from gateway.datasets.bounds import MAX_GROUPS, MAX_LIST_ROWS, QUERY_SECONDS
+from gateway.datasets.bounds import (
+    MAX_GROUPS,
+    MAX_LIST_ROWS,
+    QUERY_MEMBER_PER_MINUTE,
+    QUERY_NAMESPACE,
+    QUERY_ORG_PER_MINUTE,
+    QUERY_SECONDS,
+)
 
 _log = get_logger("gateway.datasets.query")
 
@@ -81,6 +88,13 @@ BAD_QUERY_TEXT = ("A query is an object with filter, group_by, measures, sort an
                   "and no other key.")
 #: The text of a query that failed for a reason that is not the query's.
 FAILED_TEXT = "The query failed. Say so, and do not guess its data."
+#: The text of a query over the limit of a minute (§12, task 5508).
+#: ``{seconds}`` is the wait.
+LIMITED_TEXT = ("Too many dataset queries this minute. Wait {seconds} seconds, then "
+                "ask again.")
+#: The text of a query when the limiter does not answer. The query fails
+#: closed (§12: a Redis fault refuses the call).
+LIMITER_DOWN_TEXT = "The query limit cannot be checked now. Try again soon."
 
 #: The keys of a query (§6.2).
 QUERY_KEYS: tuple[str, ...] = ("filter", "group_by", "measures", "sort", "limit")
@@ -460,6 +474,35 @@ class Outcome:
     code: str
 
 
+async def _spend(caller: store.Caller) -> Outcome | None:
+    """One count of the query limiter of the caller (§12, task 5508), or the
+    refusal. It runs after the cheap checks and before any database session.
+
+    The counters are the one limiter of ``mcp_tools._spend``: a fixed window
+    of a minute in ``tenant_redis``, in the namespace
+    :data:`bounds.QUERY_NAMESPACE`, with one counter for the member and one for
+    the org. The org and the member come from *caller*, which the chat builds
+    from the run binding only. A limiter that does not answer refuses the
+    query (fail closed). Fence: ``tests/unit/test_data_query_limit.py``."""
+    from gateway.connections import mcp_tools
+
+    org = str(getattr(caller, "organization_id", "") or "")
+    member = str(getattr(caller, "email", "") or "").strip().lower()
+    if not org or not member:  # no member to count: the one "not found"
+        return Outcome(None, store.NOT_FOUND, "not_found")
+    try:
+        await mcp_tools._spend(org, member, namespace=QUERY_NAMESPACE,
+                               member_cap=QUERY_MEMBER_PER_MINUTE,
+                               org_cap=QUERY_ORG_PER_MINUTE)
+    except mcp_tools.LiveLimited as exc:
+        wait = max(1, int(exc.retry_after or 1))
+        return Outcome(None, LIMITED_TEXT.format(seconds=wait), "rate_limit")
+    except Exception as exc:  # ListFailed, or any fault: fail closed
+        _log.warning("datasets.query_limiter_unavailable", error=type(exc).__name__)
+        return Outcome(None, LIMITER_DOWN_TEXT, "limiter_unavailable")
+    return None
+
+
 async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
     """Run *query* over the set *handle* of the caller (§6.2).
 
@@ -475,6 +518,12 @@ async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
         return Outcome(None, store.NOT_FOUND, "not_found")
     try:
         q = _checked_query(query)
+    except QueryError as exc:
+        return Outcome(None, exc.message, exc.code)
+    refused = await _spend(caller)
+    if refused is not None:
+        return refused
+    try:
         got = await store.query_set(caller, handle, lambda found: compile_query(found.columns, q),
                                     timeout_ms=QUERY_SECONDS * 1000)
     except QueryError as exc:
@@ -499,6 +548,8 @@ __all__ = [
     "BAD_QUERY_TEXT",
     "FAILED_TEXT",
     "GRAMMAR_TYPES",
+    "LIMITED_TEXT",
+    "LIMITER_DOWN_TEXT",
     "MAX_GROUPS",
     "MAX_LIST_ROWS",
     "QUERY_KEYS",
