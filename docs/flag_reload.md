@@ -1299,18 +1299,6 @@ the run base does not hold.
 A row runs nothing itself. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
-`STUDIO_CODE_ADMINS_ORGS` gives code in Studio to the admins of an org by
-default (`ai_studio_rows/J7.md`, task 5540). For each listed org, an owner or
-an admin of the org may write code, also with an empty list. The list in
-Studio settings shows "Admins (default)", and an admin may remove it. `*`
-lists every org, and the default is empty. Empty means the code right is as
-before.
-
-The one reader of `STUDIO_CODE_ADMINS_ORGS` is
-`gateway.routes.studio.flags.code_admins_allowed`, and each gate call asks it.
-It also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
-OWNER-GATE (`enforcement-flip`).
-
 `STUDIO_CODE_APPROVAL_ORGS` opens the approval of a version of modules
 (`ai_studio_rows/CE-4.md`, CE-4a). For each listed org, the owner may ask for
 the approval of a version whose files are all module files. Another holder of
@@ -1323,6 +1311,18 @@ modules keeps the 409 of today. Its one reader is
 `gateway.routes.studio.flags.code_approval_allowed`, and each request asks it.
 The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_CODE_OPEN_ORGS` opens code in Studio to each member of an org who
+can use AI Studio (`ai_studio_rows/J7.md`, task 5540, D258). For each listed
+org, each member who holds `feature:studio` may write code, until an admin
+restricts code to named people in Studio settings. The pause switch still
+stops all code. `*` lists every org, and the default is empty. Empty means the
+code right is as before: the list decides, and an empty list is nobody.
+
+The one reader of `STUDIO_CODE_OPEN_ORGS` is
+`gateway.routes.studio.flags.code_open_allowed`, and each gate call asks it.
+It also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CODE_SCREENS_ORGS` opens the custom screens of a viewer
 (`ai_studio_rows/L1.md`, L1b). For each listed org, a viewer reads the screen

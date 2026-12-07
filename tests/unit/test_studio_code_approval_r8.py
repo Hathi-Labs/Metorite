@@ -30,6 +30,8 @@ c. With the flag off, a version of modules keeps the 409.
 d. A missing or wrong ``files_sha256`` gives 409, and nothing changes.
 e. A tool version still approves with no hash.
 f. A self-approval gives 403. Another org gives 404.
+g. Task 5540 (D258). An org on ``STUDIO_CODE_OPEN_ORGS`` with no
+   restriction keeps each of these rules for a member on no list.
 """
 
 from __future__ import annotations
@@ -363,6 +365,59 @@ def test_r8_a_self_approval_is_403_and_another_org_is_404(world, flag_on) -> Non
     assert isinstance(other, HTTPException) and other.status_code == 404, other
     assert after == before
     assert _versions(world, pid)[0][3] == "pending"
+
+
+# ── Task 5540, D258: an open org keeps the approval ────────────────────────
+
+
+def test_r8_an_open_org_still_needs_a_second_holder_to_approve(
+        world, app_engine, flag_on, monkeypatch) -> None:  # noqa: F811
+    """``STUDIO_CODE_OPEN_ORGS`` on for org A, and no code setting, so the org
+    is not restricted. ``out`` is on no list and writes code. Another member
+    still never writes the package, the owner never approves the version,
+    and another member runs nothing before an approval. Non-vacuity: with the
+    flag off, ``out`` writes no code at all."""
+    from fastapi import Response
+
+    _assert_non_priv(app_engine)
+    out = _user("out", world.a, publish_right=True)
+    bob = _user("bob", world.a, publish_right=True)
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM org_settings WHERE key = 'studio_code' "
+                       "AND organization_id = CAST(:o AS uuid)"), {"o": world.a})
+
+    async def go() -> Any:
+        got: dict[str, Any] = {}
+        monkeypatch.setattr(get_settings(), "studio_code_open_orgs", "")
+        closed = await _create(out)
+        got["closed"] = await _put(out, closed, APP)
+        monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a)
+        pid = await _modules_package(world, out)
+        got["pid"] = pid
+        got["bob_put"] = await _put(bob, pid, APP)
+        got["asked"] = await _ask(out, pid)
+        got["self"] = await _approve(out, pid, {"files_sha256": _sha(MODULES)})
+        consent = await _call(out, packages.install_consent, package_id=pid, scope="org")
+        got["install"] = await _call(
+            out, packages.install_package, package_id=pid, response=Response(),
+            request=_Request({"scope": "org", "consent_hash": consent["consent_hash"]}))
+        async with tenant_session(world.a) as db:
+            got["bob_runs"] = await store.runnable_tool_files(db, bob.email, pid)
+        return got
+
+    got = _run(world, go)
+    assert _is_http(got["closed"], 403, "code_off"), got["closed"]
+    pid = got["pid"]
+    assert isinstance(got["bob_put"], HTTPException) and got["bob_put"].status_code == 404
+    assert not isinstance(got["asked"], HTTPException), got["asked"].detail
+    assert got["asked"]["review_status"] == "pending"
+    assert _is_http(got["self"], 403, "forbidden"), got["self"]
+    assert got["self"].detail["message"] == store.SELF_APPROVAL
+    assert not isinstance(got["install"], HTTPException), got["install"].detail
+    assert got["install"]["install"] is None
+    assert got["bob_runs"] is None or got["bob_runs"].files is None
+    assert _versions(world, pid)[0][3] == "pending"
+    assert [r for r in _counts(world, pid)[2] if r[0] != "private"] == []
 
 
 # ── L1b D3. A version of screen and module files (task 4877) ───────────────

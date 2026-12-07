@@ -50,10 +50,10 @@ describe("the code setting client", () => {
     await saveCodeWriters(["a@x.io"], SETTING);
     expect(Object.keys(JSON.parse(String(f.mock.calls[0][1]?.body)))).toEqual(["writers"]);
   });
-  it("sends admins_default only when the caller gives it (task 5540)", async () => {
+  it("sends restricted only when the caller gives it (task 5540, D258)", async () => {
     const f = answer(200, SETTING);
-    await saveCodeWriters(["a@x.io"], SETTING, { adminsDefault: false });
-    expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toEqual({ writers: ["a@x.io"], admins_default: false });
+    await saveCodeWriters(["a@x.io"], SETTING, { restricted: false });
+    expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toEqual({ writers: ["a@x.io"], restricted: false });
     expect(headers(f)["If-Match"]).toBe("2026-12-01T10:00:00.5+00:00");
   });
   it("pauses and resumes by POST, with no body", async () => {

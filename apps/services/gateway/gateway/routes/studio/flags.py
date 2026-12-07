@@ -137,12 +137,12 @@ With the org off the list, each of the three answers 404.
 :func:`revisions_allowed` is its one reader, and it also needs
 ``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``.
 
-``STUDIO_CODE_ADMINS_ORGS`` (task 5540, ``ai_studio_rows/J7.md``) has the
-same grammar and the same default. For each listed org, an owner or an admin
-of the org may write code by default, also with an empty list. The list read
-shows the row "Admins (default)", and an admin may remove it. With the org
-off the list, the code right is as before. :func:`code_admins_allowed` is its
-one reader, and it also needs ``STUDIO_ORGS``. A flip in production is the gate
+``STUDIO_CODE_OPEN_ORGS`` (task 5540, D258, ``ai_studio_rows/J7.md``) has the
+same grammar and the same default. For each listed org, each member who holds
+``feature:studio`` may write code, until an admin restricts code to named
+people. With the org off the list, the code right is as before: the list
+decides, and an empty list is nobody. :func:`code_open_allowed` is its one
+reader, and it also needs ``STUDIO_ORGS``. A flip in production is the gate
 ``enforcement-flip``.
 
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
@@ -330,14 +330,14 @@ def revisions_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
-def code_admins_allowed(organization_id: str | None) -> bool:
-    """True when ``STUDIO_CODE_ADMINS_ORGS`` holds the org, or holds ``*``,
-    and ``STUDIO_ORGS`` holds it too (task 5540). Default OFF. The one reader
-    of the setting. The org comes from the session, never from request input
-    (R5)."""
+def code_open_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CODE_OPEN_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (task 5540, D258). Default OFF. The one
+    reader of the setting. The org comes from the session, never from request
+    input (R5)."""
     if not organization_id or not studio_allowed(organization_id):
         return False
-    listed = _parse_orgs(str(getattr(get_settings(), "studio_code_admins_orgs", "") or ""))
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_code_open_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

@@ -71,17 +71,18 @@ export function readCodeSetting(): Promise<CodeReply> {
 /**
  * Replace the list. `seen` is the last read: its `updated_at` goes out as
  * `If-Match`, so a stale page cannot put back a writer that another admin
- * removed. Task 5540: `adminsDefault` keeps (true) or removes (false) the row
- * "Admins (default)". The body holds it only when the caller gives it, so an
- * org off `STUDIO_CODE_ADMINS_ORGS` gets the body of today.
+ * removed. Task 5540, D258: `restricted` restricts code to the list (true) or
+ * opens it to each member who can use AI Studio (false). The body holds it
+ * only when the caller gives it, so an org off `STUDIO_CODE_OPEN_ORGS` gets the
+ * body of today. A save without it keeps the value that the server holds.
  */
 export function saveCodeWriters(
   writers: string[],
   seen: CodeSetting | null,
-  opts: { adminsDefault?: boolean } = {},
+  opts: { restricted?: boolean } = {},
 ): Promise<CodeReply> {
   const token = ifMatchOf(seen);
-  const body = typeof opts.adminsDefault === "boolean" ? { writers, admins_default: opts.adminsDefault } : { writers };
+  const body = typeof opts.restricted === "boolean" ? { writers, restricted: opts.restricted } : { writers };
   return send(
     () =>
       fetch(PATH, {
