@@ -36,7 +36,9 @@ grammar, one group and at most :data:`MAX_MEASURES` measures. The store
 (``objects_store.aggregate_records``) builds the SQL. A group and each measure
 read a hot field only, and another field gives ``query_not_indexed``. A group
 takes each type of the op table except money, because a money value has a
-currency. A date or a datetime groups by day or by month in UTC. A sum takes a
+currency. A date or a datetime groups by day or by month in UTC. The dataset
+store passes a bucket list that adds ``age``, with edges in days (DATA-2d).
+The default list refuses ``age``, so the Studio store does too. A sum takes a
 number or a money field, and an average takes a number field. The store keeps
 the :data:`MAX_GROUPS` groups with the most records, and the rest fold into
 one group, ``other``.
@@ -516,8 +518,20 @@ MAX_MEASURES = 4
 #: The measures. ``count`` counts the records, and it reads no field.
 MEASURE_OPS: tuple[str, ...] = ("count", "sum", "average")
 #: The buckets of a date or a datetime group, in UTC. A group that names no
-#: bucket takes ``day``.
+#: bucket takes ``day``. Each store passes its own bucket list to
+#: :func:`parse_aggregate` and :func:`aggregate_input_schema`, and this pair
+#: is the default. The Studio store and the CRM take the default.
 BUCKETS: tuple[str, ...] = ("day", "month")
+#: The bucket of the age of a date in days (DATA-2d, ``datasets.md`` §6.2).
+#: Only a store that adds it to its bucket list takes it: the dataset store.
+#: It needs ``edges``.
+AGE_BUCKET = "age"
+#: The most edges of one ``age`` group. With 8 edges, an age group has at
+#: most 10 groups: ``not due``, one for each edge, ``over <last>``, and
+#: ``no date``.
+MAX_AGE_EDGES = 8
+#: The largest edge of an ``age`` group, in days: about 100 years.
+MAX_AGE_DAYS = 36_500
 #: The types that a group takes: each type of the op table except money. A
 #: money value has a currency, so it is not a key. A person (C8a) is not a key
 #: either: a count for each member would show the records of a row rule.
@@ -529,7 +543,7 @@ MEASURE_TYPES: Mapping[str, frozenset[str]] = {
 }
 _MEASURE_TAKES = {"sum": "a number or a money field", "average": "a number field"}
 _TIME_TYPES = frozenset({"date", "datetime"})
-_GROUP_KEYS = frozenset({"field", "bucket"})
+_GROUP_KEYS = frozenset({"field", "bucket", "edges"})
 _MEASURE_KEYS = frozenset({"op", "field"})
 _COUNT = {"op": "count"}
 
@@ -537,10 +551,13 @@ _COUNT = {"op": "count"}
 @dataclass(frozen=True)
 class GroupBy:
     """The group of an aggregate: one hot field. ``bucket`` is ``day`` or
-    ``month`` for a date or a datetime field, and None for each other type."""
+    ``month`` for a date or a datetime field, and None for each other type.
+    A store whose bucket list holds :data:`AGE_BUCKET` also takes ``age``,
+    and then ``edges`` holds the rising edges in days."""
 
     field: FieldSpec
     bucket: str | None = None
+    edges: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -584,16 +601,49 @@ class Aggregate:
         return tuple(sorted(keys))
 
 
-def _check_group_shape(group_by: Any) -> Mapping[str, Any] | None:
+def _or_words(buckets: Sequence[str]) -> str:
+    """The bucket names as words: ``"day" or "month"``."""
+    names = [f'"{b}"' for b in buckets]
+    return names[0] if len(names) == 1 else f'{", ".join(names[:-1])} or {names[-1]}'
+
+
+def _check_edges(key: str, edges: Any) -> tuple[int, ...]:
+    """The edges of an ``age`` group: 1 to :data:`MAX_AGE_EDGES` whole days
+    from 1 to :data:`MAX_AGE_DAYS`, each larger than the one before it."""
+    shape = (f"Field `{key}`: the bucket `age` needs edges: 1 to {MAX_AGE_EDGES} whole "
+             f"days from 1 to {MAX_AGE_DAYS}, rising, such as [30, 60, 90].")
+    if not _is_list(edges) or not edges:
+        raise QueryError(VALUE_INVALID, shape, key)
+    if len(edges) > MAX_AGE_EDGES:
+        raise QueryError(TOO_BIG, f"Field `{key}`: the bucket `age` takes at most "
+                                  f"{MAX_AGE_EDGES} edges.", key)
+    out: list[int] = []
+    for edge in edges:
+        if isinstance(edge, bool) or not isinstance(edge, int) \
+                or not 1 <= edge <= MAX_AGE_DAYS or (out and edge <= out[-1]):
+            raise QueryError(VALUE_INVALID, shape, key)
+        out.append(edge)
+    return tuple(out)
+
+
+def _check_group_shape(group_by: Any,
+                       buckets: Sequence[str] = BUCKETS) -> Mapping[str, Any] | None:
     if group_by is None:
         return None
     if not isinstance(group_by, Mapping) or "field" not in group_by \
             or not set(group_by) <= _GROUP_KEYS:
         raise QueryError(
-            VALUE_INVALID, 'A group is an object: {"field": <key>, "bucket": "day" or "month"}.')
-    if group_by.get("bucket") is not None and group_by["bucket"] not in BUCKETS:
-        key = _named(group_by["field"])
-        raise QueryError(VALUE_INVALID, f'Field `{key}`: the group `bucket` is "day" or "month".', key)
+            VALUE_INVALID,
+            f'A group is an object: {{"field": <key>, "bucket": {_or_words(buckets)}}}.')
+    bucket = group_by.get("bucket")
+    key = _named(group_by["field"])
+    if bucket is not None and bucket not in buckets:
+        raise QueryError(VALUE_INVALID,
+                         f"Field `{key}`: the group `bucket` is {_or_words(buckets)}.", key)
+    if bucket == AGE_BUCKET:
+        _check_edges(key, group_by.get("edges"))
+    elif "edges" in group_by:
+        raise QueryError(VALUE_INVALID, f"Field `{key}`: only the bucket `age` takes edges.", key)
     return group_by
 
 
@@ -624,15 +674,18 @@ def _check_measures_shape(measures: Any) -> list[Mapping[str, Any]]:
     return list(measures)
 
 
-def check_aggregate_shape(filter: Any, group_by: Any = None, measures: Any = None) -> tuple[
+def check_aggregate_shape(filter: Any, group_by: Any = None, measures: Any = None, *,
+                          buckets: Sequence[str] = BUCKETS) -> tuple[
         list[Mapping[str, Any]], Mapping[str, Any] | None, list[Mapping[str, Any]]]:
     """The conditions, the group and the measures of an aggregate, after a
-    check of the shape only. No measures means one ``count``.
+    check of the shape only. No measures means one ``count``. *buckets* is
+    the bucket list of the store, and :data:`BUCKETS` is the default.
 
     It needs no fields, so a route can run it before it opens a session.
     :func:`parse_aggregate` runs it first too. Raises :class:`QueryError`.
     """
-    return check_shape(filter), _check_group_shape(group_by), _check_measures_shape(measures)
+    return (check_shape(filter), _check_group_shape(group_by, buckets),
+            _check_measures_shape(measures))
 
 
 def _group(by_key: Mapping[str, FieldSpec], raw: Mapping[str, Any] | None) -> GroupBy | None:
@@ -648,6 +701,8 @@ def _group(by_key: Mapping[str, FieldSpec], raw: Mapping[str, Any] | None) -> Gr
             field.key)
     bucket = raw.get("bucket")
     if field.type in _TIME_TYPES:
+        if bucket == AGE_BUCKET:  # the shape check took the edges
+            return GroupBy(field, bucket, _check_edges(field.key, raw.get("edges")))
         return GroupBy(field, bucket or "day")
     if bucket is not None:
         raise QueryError(VALUE_INVALID, f"Field `{field.key}` is a {field.type} field. Only a date or a "
@@ -671,18 +726,21 @@ def _measure(by_key: Mapping[str, FieldSpec], raw: Mapping[str, Any]) -> Measure
 
 
 def parse_aggregate(fields: Sequence[FieldSpec], filter: Any, group_by: Any = None,
-                    measures: Any = None) -> Aggregate:
+                    measures: Any = None, *, buckets: Sequence[str] = BUCKETS) -> Aggregate:
     """The :class:`Aggregate` of *filter*, *group_by* and *measures*, against
     the *fields* of one object.
 
     *filter* has the grammar of :func:`parse_query`. *group_by* is None or
     ``{"field": <key>, "bucket": "day" | "month"}``. *measures* is a list of
     ``{"op": "count"}`` and ``{"op": "sum" | "average", "field": <key>}``, and
-    None means one count. Raises :class:`QueryError` on the first problem. The
-    ``hot_or_small`` rule and the currency of a money sum need a read, so the
-    store applies them.
+    None means one count. *buckets* is the bucket list of the store. The
+    default :data:`BUCKETS` refuses ``age``. A list that holds
+    :data:`AGE_BUCKET` takes ``{"field": <date key>, "bucket": "age",
+    "edges": [30, 60, 90]}``. Raises :class:`QueryError` on the first
+    problem. The ``hot_or_small`` rule and the currency of a money sum need a
+    read, so the store applies them.
     """
-    items, group, wanted = check_aggregate_shape(filter, group_by, measures)
+    items, group, wanted = check_aggregate_shape(filter, group_by, measures, buckets=buckets)
     conditions = parse_query(fields, items).conditions
     by_key = {f.key: f for f in fields}
     return Aggregate(conditions, _group(by_key, group), tuple(_measure(by_key, m) for m in wanted))
@@ -767,7 +825,22 @@ _AGGREGATE_INPUT_SCHEMA: dict[str, Any] = {
 }
 
 
-def aggregate_input_schema() -> dict[str, Any]:
+def aggregate_input_schema(buckets: Sequence[str] = BUCKETS) -> dict[str, Any]:
     """The JSON Schema of the input of an aggregate (C2b): filter, group_by
-    and measures. The action door reads it for object:<name>.aggregate (D4b). A new copy on each call."""
-    return copy.deepcopy(_AGGREGATE_INPUT_SCHEMA)
+    and measures. The action door reads it for object:<name>.aggregate (D4b). A new copy on each call.
+
+    *buckets* is the bucket list of the store. The default gives the schema
+    of the Studio store. A list that holds :data:`AGE_BUCKET` adds ``edges``
+    to the group (DATA-2d)."""
+    schema = copy.deepcopy(_AGGREGATE_INPUT_SCHEMA)
+    if tuple(buckets) == BUCKETS:
+        return schema
+    group = schema["properties"]["group_by"]["anyOf"][0]["properties"]
+    group["bucket"] = {"enum": list(buckets)}
+    if AGE_BUCKET in buckets:
+        group["edges"] = {
+            "type": "array", "minItems": 1, "maxItems": MAX_AGE_EDGES,
+            "items": {"type": "integer", "minimum": 1, "maximum": MAX_AGE_DAYS},
+            "description": "With bucket age only: the rising edges in days, such as [30, 60, 90].",
+        }
+    return schema

@@ -571,3 +571,144 @@ async def test_8_the_61st_query_of_a_member_in_a_minute_is_refused(db, monkeypat
     other = await _ask(db, bob, handle, ask)
     assert other.code == "not_found"  # Bob has no grant to Alice's set, but he got a read
     assert opened, "the query of another member did not reach the store"
+
+
+# ── 9. The `age` bucket (DATA-2d, task 5411) ────────────────────────────────
+
+_AGE_EDGES = [30, 60, 90]
+_AGED_COLUMNS = [*COLUMNS, {"name": "paid_at", "type": "datetime"}]
+
+
+async def _rows_set(ns: Any, caller: _Caller, rows: list[dict[str, Any]],
+                    columns: list[dict[str, Any]]) -> str:
+    from gateway.datasets import store
+
+    conn = await _connect(ns, str(caller.organization_id))
+    run = store.RunRef(agent_name="orchestrator", thread_id=f"t-{uuid.uuid4().hex[:12]}")
+    with _bound(run):
+        made = await _in(ns, store.create_data_set, caller, run, source_kind="api",
+                         connection_id=conn.id, op="list_invoices", args={}, columns=columns)
+    await _in(ns, store.append_rows, caller, made.handle, rows)
+    await _in(ns, store.finish_set, caller, made.handle, "ready", stopped_by=None)
+    return made.handle
+
+
+def _age_label(age: int | None) -> str:
+    if age is None:
+        return "no date"
+    if age <= 0:
+        return "not due"
+    low = 1
+    for edge in _AGE_EDGES:
+        if age <= edge:
+            return f"{low}-{edge}"
+        low = edge + 1
+    return f"over {_AGE_EDGES[-1]}"
+
+
+async def test_9_age_groups_the_rows_by_the_edges_in_utc(db) -> None:
+    """``datasets.md`` §6.2. An org with no CRM zone reads its days in UTC.
+    Ages 0, 1, 30, 31, 90 and 91, a future date, and three rows with no
+    date. An age of 90 is in ``61-90``. A future date is ``not due``. A null,
+    a missing key and a text that is not a date are ``no date``. Mutations:
+    ``<`` in place of ``<=`` at an edge -> 30 and 90 move up -> red. Group
+    the null with ``not due`` -> red. Order by the first measure -> red."""
+    from datetime import UTC, datetime
+
+    alice = _Caller(db.org_a, "alice@dq.test")
+    today = datetime.now(UTC).date()
+    ages = [0, 1, 30, 31, 90, 91, -5]
+    rows: list[dict[str, Any]] = [
+        {"invoice_number": f"A{age}", "balance": 1000 + age,
+         "due_date": (today - timedelta(days=age)).isoformat()} for age in ages]
+    rows += [{"invoice_number": "N1", "balance": 7, "due_date": None},
+             {"invoice_number": "N2", "balance": 8},
+             {"invoice_number": "N3", "balance": 9, "due_date": "soon"}]
+    handle = await _rows_set(db, alice, rows, COLUMNS)
+    out = await _ask(db, alice, handle, {
+        "group_by": {"field": "due_date", "bucket": "age", "edges": _AGE_EDGES},
+        "measures": [{"op": "sum", "field": "balance"}, {"op": "count"}]})
+    assert out.refusal is None, out.refusal
+    got = [(g["key"], g["count"], Decimal(g["sum(balance)"])) for g in out.body["groups"]]
+    assert got == [
+        ("not due", 2, Decimal(1000 + 995)),
+        ("1-30", 2, Decimal(1001 + 1030)),
+        ("31-60", 1, Decimal(1031)),
+        ("61-90", 1, Decimal(1090)),
+        ("over 90", 1, Decimal(1091)),
+        ("no date", 3, Decimal(24)),
+    ]
+    assert out.body["group_by"] == "due_date" and out.body["other"] is None
+    assert out.body["matched"] == out.body["totals"]["count"] == len(rows)
+
+
+@pytest.mark.parametrize("zone", ["Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC"])
+async def test_9_age_reads_the_days_in_the_org_zone(db, monkeypatch, zone: str) -> None:
+    """The zone is the one of ``field_sql.crm_zone``. The query day and the
+    day of a datetime are in that zone. A date is its own day. The model of
+    each row is Python's ``zoneinfo``, and the rows sit on both sides of the
+    date line, so the zone of +14 gives other groups than UTC (checked
+    first). Mutation: read the query day in UTC -> the +14 and -11 cases go
+    red."""
+    from datetime import UTC, datetime
+    from datetime import time as clock
+    from zoneinfo import ZoneInfo
+
+    from gateway.routes.crm import field_sql
+
+    asked: list[str] = []
+
+    async def _zone(_db: Any, org: Any) -> str:
+        asked.append(str(org))
+        return zone
+
+    monkeypatch.setattr(field_sql, "crm_zone", _zone)
+    alice = _Caller(db.org_a, "alice@dq.test")
+    now = datetime.now(UTC)
+    day = now.date()
+    instants = [datetime.combine(day - timedelta(days=k), clock(h, 30), tzinfo=UTC)
+                for k in (-1, 0, 1, 30, 31, 60, 61, 90, 91) for h in (0, 23)]
+    rows = [{"invoice_number": f"T{i}", "balance": 1, "paid_at": at.isoformat()}
+            for i, at in enumerate(instants)]
+    rows.append({"invoice_number": "T-none", "balance": 1, "paid_at": None})
+
+    def _model(name: str) -> dict[str, int]:
+        here = ZoneInfo(name)
+        today = now.astimezone(here).date()
+        counts: dict[str, int] = defaultdict(int)
+        for at in instants:
+            counts[_age_label((today - at.astimezone(here).date()).days)] += 1
+        counts["no date"] += 1
+        return dict(counts)
+
+    assert _model("Pacific/Kiritimati") != _model("UTC"), "the rows do not test the zone"
+    handle = await _rows_set(db, alice, rows, _AGED_COLUMNS)
+    out = await _ask(db, alice, handle, {
+        "group_by": {"field": "paid_at", "bucket": "age", "edges": _AGE_EDGES}})
+    assert out.refusal is None, out.refusal
+    assert asked == [db.org_a], "the store did not read the zone of the org once"
+    assert {g["key"]: g["count"] for g in out.body["groups"]} == _model(zone)
+
+    # A date column is its own day: only the query day moves with the zone.
+    dated = [{"invoice_number": f"D{k}", "due_date": (day - timedelta(days=k)).isoformat()}
+             for k in (0, 30, 31)]
+    handle = await _rows_set(db, alice, dated, COLUMNS)
+    out = await _ask(db, alice, handle, {
+        "group_by": {"field": "due_date", "bucket": "age", "edges": _AGE_EDGES}})
+    today = now.astimezone(ZoneInfo(zone)).date()
+    want: dict[str, int] = defaultdict(int)
+    for k in (0, 30, 31):
+        want[_age_label((today - (day - timedelta(days=k))).days)] += 1
+    assert {g["key"]: g["count"] for g in out.body["groups"]} == dict(want)
+
+
+async def test_9_the_real_zone_of_an_org_with_no_crm_is_utc(db) -> None:
+    """No patch: ``field_sql.crm_zone`` runs in the READ ONLY session of the
+    query, and an org with no CRM mirror reads UTC."""
+    from gateway.datasets import store
+    from gateway.routes.crm import field_sql
+
+    got = await _in_session(db, db.org_a, field_sql.crm_zone, db.org_a)
+    assert got == "UTC"
+    zone = await _in_session(db, db.org_a, store._org_zone, db.org_a)
+    assert zone == "UTC"

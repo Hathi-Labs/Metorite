@@ -684,6 +684,27 @@ async def read_rows(
     return [dict(_json(r[0], {})) for r in rows]
 
 
+class _OrgZone:
+    """The type of :data:`ORG_ZONE`."""
+
+    def __repr__(self) -> str:
+        return "ORG_ZONE"
+
+
+#: The marker of the zone of the org in the parameters of a compiled query
+#: (DATA-2d, §6.2). :func:`query_set` puts the zone that
+#: ``field_sql.crm_zone`` reads, or UTC, in its place, in the session of the
+#: statement. A query with no marker reads no zone.
+ORG_ZONE: Any = _OrgZone()
+
+
+async def _org_zone(db: Any, org: str) -> str:
+    """The zone of the days of *org*: the one of ``field_sql.crm_zone``."""
+    from gateway.routes.crm import field_sql
+
+    return await field_sql.crm_zone(db, org)
+
+
 class CompiledQuery(Protocol):
     """One statement that ``datasets/query.py`` compiled. ``sql`` reads the
     rows of the set as :data:`QUERY_SOURCE` only, and ``params`` holds every
@@ -711,7 +732,8 @@ async def query_set(
 
     The order, in ONE ``tenant_session(org)``: READ ONLY, the LOCAL
     ``statement_timeout`` of *timeout_ms*, the read check, then
-    ``build(set)``, then the statement. *build* compiles the query against
+    ``build(set)``, the zone of the org when the query holds
+    :data:`ORG_ZONE`, then the statement. *build* compiles the query against
     the columns of the set, and its :class:`QueryError` passes up. A
     statement that the timeout cancels raises :class:`DataSetQueryTimeout`.
     Returns the set, the compiled query and the result rows.
@@ -730,9 +752,12 @@ async def query_set(
             compiled = build(found)
             if QUERY_SOURCE_PARAM in compiled.params:
                 raise DataSetRefused("bad_input", BAD_INPUT_TEXT)
+            params = dict(compiled.params)
+            if any(v is ORG_ZONE for v in params.values()):
+                zone = await _org_zone(db, org)
+                params = {k: zone if v is ORG_ZONE else v for k, v in params.items()}
             sql = f"WITH {QUERY_SOURCE} AS ({_QUERY_SOURCE_SQL}) {compiled.sql}"
-            result = await db.execute(
-                text(sql), {**compiled.params, QUERY_SOURCE_PARAM: handle})
+            result = await db.execute(text(sql), {**params, QUERY_SOURCE_PARAM: handle})
             rows = [dict(r) for r in result.mappings().all()]
     except DBAPIError as exc:
         if _cancelled(exc):
@@ -866,6 +891,7 @@ __all__ = [
     "NOT_FOUND",
     "OFF_TEXT",
     "ORG_FULL_TEXT",
+    "ORG_ZONE",
     "QUERY_SOURCE",
     "QUERY_SOURCE_PARAM",
     "READABLE_STATES",

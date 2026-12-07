@@ -311,18 +311,21 @@ def fetch_refusal_text(outcome: Any) -> str:
 
 def _input_schema() -> dict[str, Any]:
     """The input schema: the shapes of the one grammar, from
-    ``studio_query.list_input_schema`` and ``aggregate_input_schema``. No copy
-    of a shape lives here."""
+    ``studio_query.list_input_schema`` and ``aggregate_input_schema``, with
+    the bucket list of the dataset store (``query.BUCKETS``, which adds
+    ``age``). No copy of a shape lives here."""
     from acb_common import studio_query
     from gateway.datasets import query as dq
 
     listed = studio_query.list_input_schema()["properties"]
-    agg = studio_query.aggregate_input_schema()["properties"]
+    agg = studio_query.aggregate_input_schema(dq.BUCKETS)["properties"]
     query = {
         "type": "object",
         "additionalProperties": False,
         "description": ("With group_by or measures: totals over every matched row, the "
-                        "groups in the order of the first measure. Else: matched rows."),
+                        "groups in the order of the first measure. Else: matched rows. "
+                        "bucket age groups a date by days past it, edges such as "
+                        "[30, 60, 90], in age order."),
         "properties": {
             "filter": listed["filter"],
             "group_by": agg["group_by"],
