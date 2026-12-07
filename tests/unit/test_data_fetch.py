@@ -45,6 +45,9 @@ its test. Each row names a mutation and the test that it breaks.
 | F12 | ``attach`` adds ``data_fetch`` with no gate | ``test_7_data_fetch_attaches_only_beside_a_gated_api_read`` |
 | F13 | ``api_egress.fetch`` keeps the answer cap with a wire cap | ``test_1_the_wire_cap_takes_a_page_over_the_answer_cap`` |
 | F14 | a Redis fault of the limiter lets the fetch go | ``test_2_a_redis_fault_refuses_the_fetch_and_sends_nothing`` |
+| F15 | ``columns_of`` ignores ``Projection.types`` (DATA-3a) | ``test_8_list_bills_types_each_projected_field`` |
+| F16 | ``columns_of`` drops the summary rule of an untyped field | ``test_8_an_op_with_no_types_keeps_the_summary_rule`` |
+| F17 | ``columns_of`` reads the summary rule before the declared type | ``test_8_a_declared_type_wins_over_the_summary_rule`` |
 """
 
 from __future__ import annotations
@@ -739,3 +742,121 @@ async def test_5517_a_mail_label_in_the_row_host_is_refused_before_the_set_and_t
     out = await _fetch()
     assert out.http is not None and out.http.detail == {"code": routes.MAIL_SOURCE}
     assert sets.sets == {} and wire.sent == [] and raw.data == {}
+
+
+# ── 8. DATA-3a: the column types of the projection (task 5415) ──────────────
+
+#: The types that ``list_bills`` gives each of its 13 projected fields.
+_BILL_KINDS = {
+    "bill_id": "text", "bill_number": "text", "reference_number": "text",
+    "vendor_id": "text", "vendor_name": "text", "date": "date", "due_date": "date",
+    "status": "text", "total": "money", "balance": "money", "currency_code": "text",
+    "branch_name": "text", "location_name": "text",
+}
+
+
+def _bill(i: int) -> dict[str, Any]:
+    """One raw Zoho bill. Zoho sends each date as ``YYYY-MM-DD`` text."""
+    return {"bill_id": str(7000 + i), "bill_number": f"BILL-{i:04d}",
+            "reference_number": f"R{i}", "vendor_id": str(300 + i % 3),
+            "vendor_name": f"Vendor {i % 3}", "date": "2026-08-01",
+            "due_date": f"2026-{1 + i % 9:02d}-20", "status": "overdue",
+            "total": 250.5 + i, "balance": 10.25 * (i % 4), "currency_code": "INR",
+            "branch_name": "Pune", "location_name": None, "custom_fields": [{"x": 1}]}
+
+
+def _bill_page(rows: list[dict[str, Any]]) -> outbound_guard.Answer:
+    body = {"code": 0, "message": "success", "bills": rows,
+            "page_context": {"has_more_page": False}}
+    return outbound_guard.Answer(status_code=200, body=json.dumps(body).encode())
+
+
+def test_8_list_bills_types_each_projected_field() -> None:
+    """Done when of DATA-3a: ``list_bills`` gets a typed column for each
+    projected field (§6.1). Mutation: ``columns_of`` ignores
+    ``Projection.types`` -> ``date`` reads ``text`` -> red."""
+    op = ZOHO_BOOKS.op("list_bills")
+    assert [c["name"] for c in df.columns_of(op)] == list(op.projection.fields)
+    assert {c["name"]: c["type"] for c in df.columns_of(op)} == _BILL_KINDS
+
+
+def test_8_an_op_with_no_types_keeps_the_summary_rule() -> None:
+    """A projection with no ``types`` gets the types of DATA-2b: the summary
+    and the total fields are money, the age date is a date, and each other
+    field is text. Mutation: the fallback drops the summary rule -> red."""
+    op = ZOHO_BOOKS.op(_OP)
+    plain = replace(op, projection=replace(op.projection, types=()))
+    kinds = {c["name"]: c["type"] for c in df.columns_of(plain)}
+    assert kinds["balance"] == kinds["total"] == "money"
+    assert kinds["due_date"] == "date"
+    assert {n for n, k in kinds.items() if k == "text"} == (
+        set(op.projection.fields) - {"balance", "total", "due_date"})
+    # A declared type wins over the rule, and the rest still falls back.
+    one = replace(op, projection=replace(op.projection, types=(("date", "date"),)))
+    kinds = {c["name"]: c["type"] for c in df.columns_of(one)}
+    assert kinds["date"] == "date" and kinds["balance"] == "money"
+    assert kinds["customer_name"] == "text"
+
+
+def test_8_a_declared_type_wins_over_the_summary_rule() -> None:
+    """``balance`` is a summary field, so the rule gives ``money``. A declared
+    ``number`` on it wins. Mutation: the rule first -> ``money`` -> red."""
+    op = ZOHO_BOOKS.op("list_bills")
+    assert "balance" in op.summary.fields
+    typed = replace(op, projection=replace(op.projection, types=(("balance", "number"),)))
+    kinds = {c["name"]: c["type"] for c in df.columns_of(typed)}
+    assert kinds["balance"] == "number" and kinds["total"] == "money"
+
+
+def test_8_a_bcy_field_beside_a_currency_code_has_no_currency_label() -> None:
+    """The file of a set labels a ``currency`` column with the code of each
+    row (``xlsx_export``). ``bcy_total`` of a sales order is in the base
+    currency, and the row keeps ``currency_code``, so its writer type is
+    ``number`` and it gets no label. ``total`` stays a currency column."""
+    from types import SimpleNamespace
+
+    from acb_skills import spreadsheets
+
+    op = ZOHO_BOOKS.op("list_sales_orders")
+    found = SimpleNamespace(columns=df.columns_of(op))
+    fields, types = spreadsheets._dataset_fields(found)
+    assert spreadsheets._dataset_currency(fields) == "currency_code"
+    assert types["bcy_total"] == "number" and types["total"] == "currency"
+
+
+async def test_8_a_fetch_of_list_bills_lands_typed_columns(monkeypatch) -> None:
+    """The set and the answer hold the types. The answer keeps its shape:
+    ``columns`` is ``{name: type}``."""
+    bills = [_bill(i) for i in range(12)]
+    sets, wire, _raw = _world(monkeypatch, [_bill_page(bills)])
+    out = await _fetch(op="list_bills")
+    assert out.body is not None, (out.refusal, out.code, out.http)
+    (handle,) = sets.sets
+    assert {c["name"]: c["type"] for c in sets.sets[handle]["columns"]} == _BILL_KINDS
+    assert out.body["columns"] == _BILL_KINDS
+    assert len(sets.sets[handle]["rows"]) == 12 and len(wire.sent) == 1
+
+
+def test_8_a_typed_date_column_compiles_as_a_date_in_data_query() -> None:
+    """A Zoho date is text in the row. With the type ``date``, a filter and a
+    sort on it read the source date cast, so ``2026-08-01`` compares as a day
+    and not as text. Without the type, the same filter is refused."""
+    from datetime import UTC, datetime
+
+    from acb_common import jsonb_casts
+    from acb_common.studio_query import QueryError
+    from gateway.datasets import query as dq
+
+    op = ZOHO_BOOKS.op("list_bills")
+    compiled = dq.compile_query(df.columns_of(op), {
+        "filter": [{"field": "date", "op": "lt", "value": "2026-09-01"}],
+        "sort": {"field": "due_date"}})
+    names = {v: k for k, v in compiled.params.items() if v in ("date", "due_date")}
+    for field in ("date", "due_date"):
+        key = f"CAST(:{names[field]} AS text)"
+        assert jsonb_casts.date_of("d.row", key, source=True) in compiled.sql, field
+    assert datetime(2026, 9, 1, tzinfo=UTC) in compiled.params.values()
+    plain = replace(op, projection=replace(op.projection, types=()))
+    with pytest.raises(QueryError):
+        dq.compile_query(df.columns_of(plain), {
+            "filter": [{"field": "date", "op": "lt", "value": "2026-09-01"}]})
