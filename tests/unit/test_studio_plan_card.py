@@ -33,7 +33,7 @@ def test_sections_are_words() -> None:
     assert plan["icon"] == "Calculator"
     assert plan["screens"] == [{"name": "Home", "line": "Shows All estimates"}]
     assert plan["data"][0] == {"name": "Estimate", "fields": ["Weight (number)", "Customer name"], "more": 0}
-    assert plan["actions"] == ["Estimate aggregate", "Send the quote"]
+    assert plan["actions"] == ["Read estimates", "Send the quote"]
     assert plan["connections"] == ["Gmail"]
     assert plan["audience"] == "The print shop"
     assert "browser" in plan["runtime"]
@@ -96,3 +96,18 @@ def test_the_card_event_carries_the_plan(monkeypatch: Any) -> None:
     src = inspect.getsource(st.studio_plan)
     assert "plan=plan" in src and "plan_card_data(" in src
     assert asyncio.iscoroutinefunction(fake)
+
+
+def test_record_actions_of_one_object_fold_into_one_line() -> None:
+    """Owner capture 2026-12-07: the card listed "Purchase request get", "... runs",
+    "... history" and their siblings, one row each. They fold into one line now, and
+    a named action keeps its own row. Mutation: drop the fold -> red."""
+    from acb_skills.studio_plan_card import _actions
+
+    manifest = {"actions": [
+        {"id": f"pr_{op}", "uses": f"object:purchase_request.{op}"}
+        for op in ("aggregate", "history", "runs", "list", "get", "create", "update", "delete")
+    ] + [{"id": "approve", "title": "Approve", "uses": "logic:approve"}]}
+    lines, _more = _actions(manifest)
+    assert lines[0] == "Add, change, delete and list purchase requests"
+    assert lines[1:] == ["Approve"]

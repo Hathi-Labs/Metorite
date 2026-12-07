@@ -1442,10 +1442,11 @@ _STUDIO_VIEWS_WORDS = (
 #: task 4902, ``ai_studio_rows/G16.md``). The three tools that it names are
 #: the tools of this pack.
 _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_save and studio_check_screen, the tools that read, change and check the TS and TSX files of a Studio draft. Use them yourself.
-- CODE FIRST. Use code for its own layout, input, a calculation, a chart, a file
-  or 3D. Declare the objects and actions in the manifest. Write the screen in
-  screens/<name>/index.tsx. Add a view {"id": "main", "block": "code", "screen":
-  "<name>"}. A plain list or form stays a manifest-only app.
+- CODE FIRST. Every app screen is code: a board, a table, a form, a dashboard,
+  a calculator. Declare the objects and actions in the manifest. Write each
+  screen in screens/<name>/index.tsx on the kit, and add a view {"id": "main",
+  "block": "code", "screen": "<name>"}. Use ready-made views only when the member
+  asks for a quick start.
 - ORDER. 1 Keep the interview first: group 2 to 4 questions on one card, each
   with a recommended option. 2 Draft the manifest with the objects and the code
   view, then save it: the draft gets its package id. 3 Show the plan card once,

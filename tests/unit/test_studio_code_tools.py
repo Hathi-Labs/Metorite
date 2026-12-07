@@ -372,7 +372,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert len(tp.PACKS["studio-code"].rules.split()) <= 900, "the rules keep to 900 words (800 plus the KIT2 part names)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
-    assert "A plain list or form stays a manifest-only app." in rules
+    assert "Every app screen is code" in rules and "manifest-only" not in rules
     assert 'door.read({action: "object:<o>.list"})' in rules
     assert 'door.run("object:<o>.create", row)' in rules
     # The house pattern, and no ceiling (owner, 2026-12-07).

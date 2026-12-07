@@ -130,9 +130,43 @@ def _connections(manifest: dict[str, Any]) -> tuple[list[str], int]:
     return _capped(out, MAX_CONNECTIONS)
 
 
+#: The record verbs of an object action, in the words of the card.
+_RECORD_VERBS = {"create": "add", "update": "change", "delete": "delete", "list": "list",
+                 "get": "", "aggregate": "", "history": "", "runs": "", "tree": "list"}
+
+
 def _actions(manifest: dict[str, Any]) -> tuple[list[str], int]:
-    out = [_named(a, "title", "id") for a in manifest.get("actions") or []]
-    return _capped([a for a in out if a], MAX_ACTIONS)
+    """Each action in words. The record actions of one object (``object:<o>.<op>``)
+    fold into ONE line, such as "Add, change, delete and list purchase requests",
+    so the card never lists "Purchase request get" and its siblings."""
+    verbs: dict[str, list[str]] = {}
+    out: list[str] = []
+    for a in manifest.get("actions") or []:
+        uses = a.get("uses") if isinstance(a, dict) else None
+        m = re.fullmatch(r"object:([a-z][a-z0-9_]*)\.([a-z_]+)", uses) if isinstance(uses, str) else None
+        if m and m.group(2) in _RECORD_VERBS and not (a.get("title") or "").strip():
+            if m.group(1) not in verbs:
+                verbs[m.group(1)] = []
+                out.append("\x00" + m.group(1))
+            verb = _RECORD_VERBS[m.group(2)]
+            if verb and verb not in verbs[m.group(1)]:
+                verbs[m.group(1)].append(verb)
+            continue
+        named = _named(a, "title", "id")
+        if named:
+            out.append(named)
+    lines: list[str] = []
+    for item in out:
+        if item.startswith("\x00"):
+            obj = item[1:]
+            vs = [v for v in ("add", "change", "delete", "list") if v in verbs[obj]] or ["read"]
+            vs += [v for v in verbs[obj] if v not in vs]
+            said = vs[0] if len(vs) == 1 else ", ".join(vs[:-1]) + " and " + vs[-1]
+            noun = readable(obj).lower()
+            lines.append((said[0].upper() + said[1:]) + " " + (noun if noun.endswith("s") else noun + "s"))
+        else:
+            lines.append(item)
+    return _capped(lines, MAX_ACTIONS)
 
 
 def _pieces(pieces: Any) -> tuple[list[dict[str, str]], list[str]]:
