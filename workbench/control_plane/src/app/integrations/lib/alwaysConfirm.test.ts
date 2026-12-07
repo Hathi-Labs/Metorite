@@ -128,8 +128,7 @@ describe("the switch in the Add form", () => {
     expect(ALWAYS_CONFIRM_LABEL).toBe("Always ask before any tool runs");
     expect(ALWAYS_CONFIRM_HELP).toBe(
       "With this off, the Metorite chat runs each tool of this server without asking. " +
-        "With this on, each tool waits for a member to approve it. " +
-        "Turn this on to take back the grant that lets the chat read this server with no approval.",
+        "With this on, each tool waits for a member to approve it.",
     );
     expect(html).toContain(ALWAYS_CONFIRM_HELP);
     expect(html).not.toMatch(/checked=""/);
