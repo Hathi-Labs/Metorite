@@ -1978,6 +1978,17 @@ if _HAS_MAF:
                         return
                     if not (user_id and _mem_conv_in):
                         return
+                    # Task 4732: a thread that holds a forwarded WhatsApp
+                    # turn never goes to Mem0 (fail closed, no flag).
+                    from gateway.routes.whatsapp_channel.bot_run import (
+                        forward_blocks_memory,
+                    )
+                    if await forward_blocks_memory(_organization_id, _thread_id):
+                        _log.info(
+                            "copilot_chat.run_end_memory_extraction_skipped_forward",
+                            thread_id=(_thread_id or "")[:12],
+                        )
+                        return
                     try:
                         from acb_memory import (
                             add_episode,
