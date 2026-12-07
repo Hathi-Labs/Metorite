@@ -420,6 +420,9 @@ The grammar needs typed fields. A dataset gets them in this order:
   ages, rising, and then `no date`. The first measure does not set the
   order. A group with no row is not in the answer. Each edge and each label
   is a bound parameter.
+- **The limit of `age` (DATA-2d).** An `age` query shows every age group. Its
+  limit is at least the count of edges plus 3, so no age group goes into
+  `other`. So overdue rows never mix with rows that have no date.
 - `semantic_model.md` §5.1 owns the grammar and holds the rule.
 
 **Why this grammar, and no other (D205, D-SEM-3).** Three query shapes exist

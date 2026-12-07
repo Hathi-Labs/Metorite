@@ -966,3 +966,18 @@ def test_the_input_schema_of_a_bucket_list() -> None:
     assert aged["edges"]["items"] == {"type": "integer", "minimum": 1, "maximum": sq.MAX_AGE_DAYS}
     assert "edges" not in sq.aggregate_input_schema()["properties"]["group_by"]["anyOf"][0][
         "properties"], "the age schema changed the shared copy"
+
+
+def test_edges_with_no_age_get_the_plain_group_text_in_a_store_with_no_age() -> None:
+    """Fix round P3: a Studio or door caller cannot use ``age``, so its
+    refusal of ``edges`` does not name ``age``. Mutation: give the age text
+    for each list -> red."""
+    group = {"field": "day", "edges": [30]}
+    with pytest.raises(QueryError) as plain:
+        sq.check_aggregate_shape(None, group)
+    assert plain.value.code == "query_value_invalid"
+    assert plain.value.message.startswith("A group is an object")
+    assert "age" not in plain.value.message
+    with pytest.raises(QueryError) as aged:
+        sq.check_aggregate_shape(None, group, buckets=_AGE)
+    assert aged.value.message == "Field `day`: only the bucket `age` takes edges."

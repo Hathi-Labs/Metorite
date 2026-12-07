@@ -660,16 +660,44 @@ def test_8_the_age_groups_come_in_age_order_and_no_date_last() -> None:
     assert "ELSE 4 END) AS o" in compiled.sql
 
 
-def test_8_an_age_answer_keeps_the_order_of_the_statement() -> None:
+def test_8_an_age_answer_keeps_the_order_and_never_folds_an_age_group() -> None:
+    """Fix round P3: a limit under the count of age groups folds nothing into
+    ``other``, so overdue rows and rows with no date never mix. Mutation:
+    drop the ``max`` of the age limit in ``build`` -> red."""
     query = {"group_by": _AGE, "measures": [{"op": "count"}], "limit": 3}
     compiled = dq.compile_query(COLUMNS, query)
+    assert compiled.limit == len(_AGE_LABELS) == 6
     rows = [{"total": 1, "g": None, "n": 10}] + [
         {"total": 0, "g": label, "n": n} for label, n in
         (("not due", 1), ("1-30", 4), ("61-90", 2), ("over 90", 2), ("no date", 1))]
     body = dq.answer(_set(), compiled, rows, query)
-    assert [g["key"] for g in body["groups"]] == ["not due", "1-30", "61-90"]
-    assert body["other"] == {"rows": 3, "count": 3}
-    assert body["query"]["group_by"] == _AGE
+    assert [g["key"] for g in body["groups"]] == [
+        "not due", "1-30", "61-90", "over 90", "no date"]
+    assert body["other"] is None
+    assert body["query"]["group_by"] == _AGE and body["query"]["limit"] == 6
+    # A limit over the count of the groups stays, and a value group keeps its limit.
+    assert dq.compile_query(COLUMNS, {"group_by": _AGE, "limit": 9}).limit == 9
+    assert dq.compile_query(COLUMNS, {"group_by": {"field": "customer_name"},
+                                      "limit": 3}).limit == 3
+
+
+def test_8_the_sort_refusal_names_the_age_order_too() -> None:
+    """Fix round P3: the model reads this text, so it is true for an age group.
+    Mutation: the old text with the first measure only -> red."""
+    for group in (_AGE, {"field": "customer_name"}):
+        with pytest.raises(QueryError) as err:
+            dq.compile_query(COLUMNS, {"group_by": group, "sort": {"field": "balance"}})
+        assert err.value.message == dq.AGGREGATE_SORT_TEXT
+    assert "first measure" in dq.AGGREGATE_SORT_TEXT and "age order" in dq.AGGREGATE_SORT_TEXT
+
+
+def test_8_age_takes_a_filter_and_an_average() -> None:
+    compiled = dq.compile_query(COLUMNS, {
+        "filter": [{"field": "branch_name", "op": "eq", "value": "Pune"}],
+        "group_by": _AGE, "measures": [{"op": "average", "field": "balance"}]})
+    assert "avg(" not in compiled.sql.split("ORDER BY")[1], "the age order, not the mean"
+    assert "Pune" in compiled.params.values() and "Pune" not in compiled.sql
+    assert set(re.findall(r"(?<![:\w]):(\w+)", compiled.sql)) == set(compiled.params)
 
 
 def test_8_a_hostile_key_with_age_changes_no_sql_text() -> None:
@@ -683,7 +711,6 @@ def test_8_a_hostile_key_with_age_changes_no_sql_text() -> None:
 
 def test_8_the_tool_schema_offers_age_with_its_edges() -> None:
     from acb_common.studio_query import MAX_AGE_DAYS, MAX_AGE_EDGES
-
     from orchestrator import data_tools
 
     query = data_tools._input_schema()["properties"]["query"]

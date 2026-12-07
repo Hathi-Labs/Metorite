@@ -643,6 +643,10 @@ def _check_group_shape(group_by: Any,
     if bucket == AGE_BUCKET:
         _check_edges(key, group_by.get("edges"))
     elif "edges" in group_by:
+        if AGE_BUCKET not in buckets:  # this store has no age, so no edges
+            raise QueryError(
+                VALUE_INVALID,
+                f'A group is an object: {{"field": <key>, "bucket": {_or_words(buckets)}}}.')
         raise QueryError(VALUE_INVALID, f"Field `{key}`: only the bucket `age` takes edges.", key)
     return group_by
 

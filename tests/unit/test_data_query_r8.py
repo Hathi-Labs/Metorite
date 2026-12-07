@@ -712,3 +712,33 @@ async def test_9_the_real_zone_of_an_org_with_no_crm_is_utc(db) -> None:
     assert got == "UTC"
     zone = await _in_session(db, db.org_a, store._org_zone, db.org_a)
     assert zone == "UTC"
+
+
+async def test_10_a_small_limit_shows_every_age_group_with_a_filter_and_an_average(db) -> None:
+    """Fix round P3. ``limit`` 3 on six age groups folds nothing into
+    ``other``: overdue rows and rows with no date stay apart. The filter keeps
+    one branch, and the average of each group matches the fixture. Mutation:
+    drop the ``max`` of the age limit in ``query.build`` -> ``61-90``,
+    ``over 90`` and ``no date`` fold into ``other`` -> red."""
+    from datetime import UTC, datetime
+
+    alice = _Caller(db.org_a, "alice@dq.test")
+    today = datetime.now(UTC).date()
+    rows: list[dict[str, Any]] = []
+    for branch in ("Pune", "Delhi"):
+        for age, balance in ((-3, 10), (5, 20), (45, 30), (75, 40), (80, 50), (120, 60)):
+            rows.append({"invoice_number": f"{branch}{age}", "branch_name": branch,
+                         "balance": balance, "due_date": (today - timedelta(days=age)).isoformat()})
+        rows.append({"invoice_number": f"{branch}-none", "branch_name": branch, "balance": 70})
+    handle = await _rows_set(db, alice, rows, COLUMNS)
+    out = await _ask(db, alice, handle, {
+        "filter": [{"field": "branch_name", "op": "eq", "value": "Pune"}],
+        "group_by": {"field": "due_date", "bucket": "age", "edges": _AGE_EDGES},
+        "measures": [{"op": "average", "field": "balance"}, {"op": "count"}], "limit": 3})
+    assert out.refusal is None, out.refusal
+    got = [(g["key"], g["count"], Decimal(g["average(balance)"])) for g in out.body["groups"]]
+    assert got == [("not due", 1, Decimal(10)), ("1-30", 1, Decimal(20)), ("31-60", 1, Decimal(30)),
+                   ("61-90", 2, Decimal(45)), ("over 90", 1, Decimal(60)),
+                   ("no date", 1, Decimal(70))]
+    assert out.body["other"] is None and out.body["matched"] == 7
+    assert out.body["query"]["limit"] == 6

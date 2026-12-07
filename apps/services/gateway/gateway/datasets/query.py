@@ -54,7 +54,8 @@ day in the zone. The groups are ``not due`` (0 or less), ``1-30``,
 is not a date). An edge is the last day of its group, so 90 is in ``61-90``.
 The groups come in that order, ages rising and then ``no date``, and not in
 the order of the first measure. A group with no row is not in the answer.
-Each edge and each label is a bound parameter.
+An ``age`` query shows every age group: its limit is at least the count of
+edges plus 3, so no age group folds into ``other``. Each edge and each label is a bound parameter.
 """
 
 from __future__ import annotations
@@ -121,6 +122,9 @@ BUCKETS: tuple[str, ...] = (*studio_query.BUCKETS, AGE_BUCKET)
 NOT_DUE = "not due"
 #: The group of a row with no date, or with a value that is not a date.
 NO_DATE = "no date"
+#: The refusal of a ``sort`` on an aggregate. The model reads it.
+AGGREGATE_SORT_TEXT = ("A query with group_by or measures takes no sort. The groups come "
+                       "in the order of the first measure, or in age order for the bucket age.")
 
 #: The type of the grammar of each column type of a set (§6.1). A type that
 #: is not here reads as text.
@@ -394,11 +398,14 @@ def build(fields: Sequence[FieldSpec], query: Any) -> Compiled:
     binds = _Binds()
     if q.get("group_by") is not None or q.get("measures") is not None:
         if q.get("sort") is not None:
-            raise QueryError(VALUE_INVALID, "A query with group_by or measures takes no sort. "
-                                            "Its groups come in the order of the first measure.")
+            raise QueryError(VALUE_INVALID, AGGREGATE_SORT_TEXT)
         agg = studio_query.parse_aggregate(fields, q.get("filter"), q.get("group_by"),
                                            q.get("measures"), buckets=BUCKETS)
         limit = _limit(q.get("limit"), MAX_GROUPS)
+        if agg.group is not None and agg.group.bucket == AGE_BUCKET:
+            # Every age group shows, and none folds into ``other``. A fold
+            # would put overdue rows and rows with no date in one group.
+            limit = max(limit, len(agg.group.edges) + 3)
         sql, slots = _compile_aggregate(agg, limit, binds)
         return Compiled(sql=sql, params=binds.params, kind="aggregate", limit=limit,
                         measures=agg.measures, slots=slots,
@@ -620,6 +627,7 @@ async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
 
 
 __all__ = [
+    "AGGREGATE_SORT_TEXT",
     "BAD_QUERY_TEXT",
     "BUCKETS",
     "FAILED_TEXT",
