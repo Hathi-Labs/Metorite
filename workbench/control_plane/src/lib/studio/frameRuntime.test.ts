@@ -272,8 +272,8 @@ describe("the frame stylesheet (L4 pin 3)", () => {
     // From the closure: StudioStat writes `bg-card` and `rounded-xl`.
     expect(css).toMatch(/\.bg-card\s*\{/);
     expect(css).toMatch(/\.rounded-xl\s*\{/);
-    // Not from the closure: the month grid of Calendar.
-    expect(css).not.toMatch(/\.grid-cols-7\s*\{/);
+    // Not from the closure: a class that no part of the kit writes.
+    expect(css).not.toMatch(/\.grid-cols-11\s*\{/);
     // app-tokens.ts is the only writer of --cc-*.
     expect(css).not.toMatch(/(^|[\s;{])--cc-[a-z0-9-]+\s*:/);
     // Each colour token of the app that the CSS reads is an alias of a --cc-* value.
