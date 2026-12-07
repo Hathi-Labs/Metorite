@@ -4458,7 +4458,8 @@ async def test_the_run_capability_comes_from_tool_json(stored_tool: Any, path: s
                                       result=data('{"pages": 2}'))
     elif path == "fail":
         assert told == ute.RUN_FAILED.format(version=1, package=STORED_PKG,
-                                             why="run_exit_code"), told
+                                             why="run_exit_code",
+                                             reason=ute.plain_reason("run_exit_code", run=True)), told
 
 
 @pytest.mark.parametrize("backend", _BACKENDS, indirect=True)
@@ -5072,7 +5073,8 @@ async def test_the_watcher_ends_with_the_run(
             assert told.startswith("Version 1 of the package"), told
         else:
             assert told == ute.RUN_FAILED.format(version=1, package=STORED_PKG,
-                                                 why=ute.SANDBOX_FAILED), told
+                                                 why=ute.SANDBOX_FAILED,
+                                                 reason=ute.plain_reason(ute.SANDBOX_FAILED, run=True)), told
     assert beside == [True], "the watcher runs beside the run command"
     assert len(seen.tasks) == 1 and seen.tasks[0].done(), "the watcher task leaked"
     how = "stopped" if path == "ok" else "cancelled"

@@ -242,6 +242,10 @@ async def test_a_failed_smoke_run_writes_nothing(studio: Any) -> None:
     told = await _studio_call(w)
     assert told.startswith(f"The build of the module {MODULE} failed after 1 smoke round"), told
     assert ute.EXIT_CODE in told and w.merges == []
+    # Task 5563: the plain reason of the code, and no output of the sandbox.
+    assert told == ute.STUDIO_FAILED.format(module=MODULE, rounds=1, why=ute.EXIT_CODE,
+                                            reason=ute.plain_reason(ute.EXIT_CODE)), told
+    assert "boom" not in told
 
     async def silent(build: Any) -> None:
         write_package(build.tool_data / "pkg", package_files())
@@ -250,6 +254,7 @@ async def test_a_failed_smoke_run_writes_nothing(studio: Any) -> None:
     w.answers = [True]
     told = await _studio_call(w)
     assert ute.NO_PASS in told and w.merges == []
+    assert ute.plain_reason(ute.NO_PASS) in told
 
 
 @pytest.mark.parametrize("gate", ["pkgcheck", "marked", "mark_error", "member"])

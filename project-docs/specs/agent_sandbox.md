@@ -5,7 +5,8 @@
 - **Status:** ACTIVE, 2026-10-27. Task 5530 (2026-12-07) adds §12.4 decision
   12: a member's typed build ask gives a gap id. Task 5539 (2026-12-07) changes
   §12.4 decision 6: the host adds the hashes of the lock. It is built on branch
-  `sbx-p3`, and it is not merged. The box side of `aroh-sandbox-1` is scripted
+  `sbx-p3`, and it is not merged. Task 5563 (2026-12-07) adds the OSV rule to
+  a build round. It is built on branch `sbx-p4`, and it is not merged. The box side of `aroh-sandbox-1` is scripted
   in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). Task 5399
   (2026-12-06) adds `prove_compute.sh`, the box proof of a `compute` run
   (§4.6). PR 3929 merged as `d4a096fefe`. Nobody has run it on the box yet,
@@ -3154,6 +3155,10 @@ merge commit names the Opus diff-reviewer review of the store digest.
   failed round names a plain reason. The card of a marked chat names the
   install from PyPI only when the call can install, and it keeps the mail
   warning. Fence: `tests/unit/test_user_tool_lock_resolve.py`.
+- 🔨 Task 5563 (SBX-6f-P4, 2026-12-07) is built on branch `sbx-p4`, and it is
+  not merged. A build round asks OSV at the resolve, before the grant.
+  `STUDIO_FAILED` and `RUN_FAILED` name a plain reason, as `FAILED` does.
+  Fence: `tests/unit/test_user_tool_lock_resolve.py`.
 
 **Depends on.**
 
@@ -3393,9 +3398,10 @@ first case: no grant, no install, and a smoke run that failed on `import`.
   wheel, and a release with more than 200 wheels. A bad name, a name twice
   and each fault of PyPI fail it too. The code is `lock_resolve_<reason>`, with no grant and no pip.
   The build model reads a fixed hint, and the chat reads a plain reason.
-- **The rules of a build round (fix round 2).** A build round applies two
-  rules of the persist check at the resolve, on the same JSON answer of
-  PyPI, before the grant. `resolve_lock(rules=True)` does this.
+- **The rules of a build round (fix round 2).** A build round applies the
+  licence and age rules of the persist check at the resolve, before the
+  grant. They read the same JSON answer of PyPI. Task 5563 adds the OSV rule.
+  `resolve_lock(rules=True)` does this.
   - The licence rule is `_check_licence`, the one rule of the persist check.
     A release outside the list fails the round with
     `lock_resolve_licence_outside` or `lock_resolve_licence_missing`. The
@@ -3409,6 +3415,16 @@ first case: no grant, no install, and a smoke run that failed on `import`.
     release with no such wheel fails the round with `lock_resolve_young`.
     So the stored set passes the persist check, and a new package never
     runs in the smoke step.
+  - **The OSV rule (task 5563).** After the age rule, each line asks OSV
+    through `_check_osv`, the one OSV call of the persist check. It uses
+    the same client, limits and deadline, and the normalised name.
+    `api.osv.dev` is a gateway egress host already (SBX-G8). An advisory
+    refuses the round with `lock_resolve_advisory_high`,
+    `lock_resolve_advisory_no_severity` or `lock_resolve_advisory_unscored`.
+    Each other OSV refusal fails the round with `lock_resolve_osv_fault`.
+    The build model reads the package name and a fixed hint. The chat reads
+    a fixed reason with no package name. So an advisory never waits for a
+    full install and smoke run. A stored run asks no OSV.
   - The five files with the resolved lock must pass the files check of the
     store (`packages_store.check_files`, 256 KiB). A package that fits only
     with the model's pins fails the round with
