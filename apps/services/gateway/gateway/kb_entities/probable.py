@@ -20,10 +20,10 @@ the network or a database, and the same input gives the same output.
 
 **The name.** Each name becomes its words through ``acb_common.name_match``
 (the one matcher, HRD-18a), one token of the text at a time. A token with
-a letter that does not fold to ``a`` to ``z``, such as "Łukasz", gives no
-word. Two words are equal when ``name_match.word_score`` gives 1.0 in
-either direction, so a fold variant and an initial are equal. Two words
-are near at ``name_match.NEAR_SCORE``.
+a letter that does not fold to ``a`` to ``z``, such as "Łukasz", gives a
+placeholder that equals no word. Two words are equal when
+``name_match.word_score`` gives 1.0 in either direction, so a fold variant
+and an initial are equal. Two words are near at ``name_match.NEAR_SCORE``.
 
 * ``full``: two words or more on each side, every word on each side equal
   to a word of the other side, and one equal pair of two letters or more.
@@ -138,18 +138,31 @@ def _folds(ch: str) -> bool:
     return bool(name_match.words(ch))
 
 
+#: The first character of a placeholder word. No fold gives it.
+_HOLE = "\x00"
+
+
+def _is_hole(word: str) -> bool:
+    return word.startswith(_HOLE)
+
+
 def _tokens(text: str | None) -> Words:
     """The words of *text*, titles kept. The company of a candidate splits
     by the same rule, so its run can cut the name (KG-22a-2).
 
     A token is a run of letters and digits, each with its combining marks,
-    so an NFD "Müller" is one token. A token gives one word when each of its
-    letters folds to ``a`` to ``z`` or ``0`` to ``9``. Otherwise it gives no
-    word. ``name_match.words`` splits a token at a letter with no fold (the
-    dotless i, ø, ł, đ, æ, œ), and keeps the pieces: "Łukasz" gives
-    ``ukasz``, and a Turkish "Isik" with dotless i gives ``is`` and ``k``.
-    Those pieces are false initials and false names, so the token gives no
-    word.
+    so an NFD "Müller" is one token. A token gives its one word when each of
+    its letters folds to ``a`` to ``z`` or ``0`` to ``9``. Otherwise it gives
+    a placeholder: :data:`_HOLE` and the token in lower case. As a name word,
+    a placeholder equals no word and no placeholder (:func:`_score`). Only
+    the company run compares it as text, so the same company still cuts
+    the name.
+
+    ``name_match.words`` splits a token at a letter with no fold (the dotless
+    i, ø, ł, đ, æ, œ), and keeps the pieces: "Łukasz" gives ``ukasz``. Those
+    pieces are false initials. The placeholder makes no initial, and it
+    keeps its place in the name. So "Jan Michał Kowalski" never reads as
+    the whole name "Jan Kowalski".
     """
     out: list[str] = []
     token: list[str] = []
@@ -157,11 +170,14 @@ def _tokens(text: str | None) -> Words:
         if ch.isalnum() or (token and unicodedata.category(ch).startswith("M")):
             token.append(ch)
             continue
-        if token and all(unicodedata.category(c).startswith("M") or _folds(c)
-                         for c in token):
+        if token:
             got = name_match.words("".join(token))
-            if len(got) == 1:
+            if len(got) == 1 and all(unicodedata.category(c).startswith("M") or _folds(c)
+                                     for c in token):
                 out.extend(got)
+            else:
+                raw = unicodedata.normalize("NFC", "".join(token)).casefold()
+                out.append(_HOLE + raw)
         token = []
     return tuple(out)
 
@@ -178,6 +194,8 @@ def _is_role(words: Words) -> bool:
 
 
 def _score(a: str, b: str) -> float:
+    if _is_hole(a) or _is_hole(b):
+        return 0.0
     return max(name_match.word_score(a, b), name_match.word_score(b, a))
 
 

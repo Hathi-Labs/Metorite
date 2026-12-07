@@ -339,16 +339,17 @@ def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
     cands = [probable.Candidate("a", "person", "Selim Ren Kaya"),
              probable.Candidate("b", "person", "Isik Kaya")]
     assert probable.score_set("Søren Kaya", "", cands)[0] is None
-    assert probable._words("\u0131ş\u0131k Kaya") == ("kaya",)
-    assert probable._words("Søren Kaya") == ("kaya",)
+    hole = probable._is_hole
+    assert [hole(w) for w in probable._words("\u0131ş\u0131k Kaya")] == [True, False]
+    assert probable._words("Søren Kaya") == ("\x00søren", "kaya")
     # A token of two letters that folds to one letter gives no initial.
-    assert probable._words("\u0131d Kaya") == ("kaya",)
+    assert probable._words("\u0131d Kaya") == ("\x00\u0131d", "kaya")
     assert probable.score_set("\u0131d Kaya", "", [
         probable.Candidate("a", "person", "D Kaya"),
         probable.Candidate("b", "person", "Isik Kaya")])[0] is None
     # The company splits by the same rule, so its run still cuts the name.
     holding = probable.Candidate("a", "contact", "Ali Kaya", "\u0131ş\u0131k Holding")
-    assert probable._company_words(holding) == ("holding",)
+    assert probable._company_words(holding) == ("\x00\u0131ş\u0131k", "holding")
     assert probable.score_set("Ali Kaya \u0131ş\u0131k Holding", "", [
         holding, probable.Candidate("b", "person", "Veli Kaya")])[0] == "a"
     # A first letter with no fold left a cut word that equals an initial.
@@ -361,13 +362,28 @@ def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
         got = probable.score_set(shown, "", [probable.Candidate("a", "person", wrong),
                                              probable.Candidate("b", "person", right)])
         assert got[0] != "a", (shown, got)
-        assert len(probable._words(shown)) == 1, shown
+        assert [hole(w) for w in probable._words(shown)] == [True, False], shown
     # A split whose first piece has two letters: the whole token goes.
     from acb_common import name_match
 
     assert name_match.words("I\u015f\u0131k") == ["is", "k"]
-    assert probable._words("I\u015f\u0131k Kaya") == ("kaya",)
-    assert probable._words("Łukasz Nowak") == ("nowak",)
+    assert probable._words("I\u015f\u0131k Kaya") == ("\x00i\u015f\u0131k", "kaya")
+    assert probable._words("Łukasz Nowak") == ("\x00łukasz", "nowak")
+    # The placeholder keeps its place: the rest is not the whole name. At
+    # 9111dbb5a2 "Jan Michał Kowalski" read as FULL against "Jan Kowalski".
+    jan = probable.score_set("Jan Michał Kowalski", "", [
+        probable.Candidate("a", "person", "Jan Kowalski"),
+        probable.Candidate("b", "person", "Michał Kowalski")])
+    assert jan[0] is None and jan[1]["a"] < probable.PICK_THRESHOLD
+    assert probable.name_level(probable._words("Jan Michał Kowalski"),
+                               probable._words("Jan Kowalski")) == probable.NAME_FIRST
+    # Two placeholders never match: "Paweł Nowak" against itself is only
+    # ``first``, so it gives no pick, and never a wrong one.
+    pawel = probable._words("Paweł Nowak")
+    assert probable.name_level(pawel, pawel) == probable.NAME_FIRST
+    assert probable.score_set("Paweł Nowak", "", [
+        probable.Candidate("a", "person", "Paweł Nowak"),
+        probable.Candidate("b", "person", "Piotr Nowak")])[0] is None
     # NFD text (macOS, vCard): each mark stays on its letter, so no mark
     # splits a token into a false initial.
     def nfd(x: str) -> str:
@@ -376,7 +392,7 @@ def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
     assert probable._words(nfd("Müller")) == ("muller",)
     assert probable._words(nfd("José García")) == ("jose", "garcia")
     assert probable._words(nfd("Nguyễn Văn An")) == ("nguyen", "van", "an")
-    assert probable._words(nfd("\u0131ş\u0131k Kaya")) == ("kaya",)
+    assert probable._words(nfd("\u0131ş\u0131k Kaya")) == probable._words("\u0131ş\u0131k Kaya")
     # A mark with no NFC form stays on its letter: one letter, one initial.
     assert probable._words("J\u0301 Kaya") == ("j", "kaya")
     # A mark that NFC cannot join (U+0332) stays on its letter too.
