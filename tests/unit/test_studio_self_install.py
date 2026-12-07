@@ -343,6 +343,30 @@ def test_an_account_with_a_code_setting_off_names_the_setting(
     assert db.writes() == []
 
 
+def test_modules_and_agents_md_with_screens_off_name_a_true_cause() -> None:
+    """Fix round P2 (L1b-2 D9): a version of module files and ``AGENTS.md``
+    with Studio code approval on and Studio code screens off. Which versions
+    pass does not change: it waits. Each text names ``AGENTS.md`` as a file
+    that needs Studio code screens, and never says that the version holds
+    screen files only."""
+    paths = [*MODULE_PATHS, "AGENTS.md"]
+    assert store._review_waits(paths, True, False)
+    assert not store._review_waits(paths, True, True), "both flags still open it"
+    db = _FilesDb(state="approved", paths=paths, sha=SHA, source="self")
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _account(db, SHA, code_approval=True, code_screens=False)
+    said = str(exc.value)
+    assert said == store.ACCOUNT_CODE_SCREENS_OFF
+    assert "screen files or AGENTS.md" in said and "Studio code screens" in said
+    assert not said.startswith("This version holds screen files,")
+    waits = store.SCREEN_REVIEW_WAITS
+    assert "screens or AGENTS.md needs Studio code approval and Studio code screens" in waits
+    pending = _FilesDb(state="auto", paths=paths, sha=SHA)
+    with pytest.raises(store.ApprovalConflict) as asked:
+        _self(pending, sha=SHA, code_approval=True, code_screens=False)
+    assert str(asked.value) == waits and pending.writes() == []
+
+
 def test_an_account_of_the_mira_shape_needs_no_outside_refusal() -> None:
     """L1b-2 D9: a helper file beside ``screens/App.tsx`` is a screen file,
     so the account of a self-approved Mira-shape version passes with the

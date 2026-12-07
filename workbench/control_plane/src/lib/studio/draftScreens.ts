@@ -30,6 +30,7 @@
  */
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import type { CheckSendResult, LoadResult, LoadedFiles } from "./draftFiles";
+import { isSourceFile } from "./filePaths";
 import type { ScreenCompileOutcome, ScreenFiles } from "./screenCompile";
 import { SOURCE_FACT_ERRORS } from "./screenErrors";
 
@@ -50,16 +51,15 @@ export function isUnderModules(path: string): boolean {
   return path.split("/")[0].toLowerCase() === "modules";
 }
 
-/** The end of a file that a screen compiles: `.ts` or `.tsx`, with a name before it. */
-const SOURCE_FILE = /[^/]\.tsx?$/;
-
 /**
- * True for a file that a screen compiles (L1b-2 D9): a `.ts` or `.tsx` file outside
- * `modules/`. `AGENTS.md` and a module file are not. The gateway twin is
- * `packages_store.is_screen_source`, which also holds the segment rules of a path.
+ * True for a file that a screen compiles (L1b-2 D9): a source file of `isSourceFile`
+ * (`filePaths.ts`, each path rule of a draft file) with no segment that starts with `.`. The
+ * compiler refuses such a segment (`PATH_RE` of `screenCompile.ts`), and one such file would fail
+ * the whole map. So such a file is approved and hashed, and it never runs. The gateway twin is
+ * `packages_store.is_screen_source`, and `tests/fixtures/studio_screen_source_cases.json` pins both.
  */
-export function isScreenSource(path: string): boolean {
-  return SOURCE_FILE.test(path) && !isUnderModules(path);
+export function isScreenSource(path: unknown): boolean {
+  return isSourceFile(path) && !(path as string).split("/").some((part) => part.startsWith("."));
 }
 
 /** The screen files of a draft, sorted. */

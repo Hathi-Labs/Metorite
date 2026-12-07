@@ -1280,7 +1280,7 @@ async def get_screen_files(
 
     The answer is ``{"files": {...}, "files_sha256": "<hex>"}``: the paths of
     ``store.is_screen_source`` only (L1b-2 D9: each ``.ts`` and ``.tsx`` file
-    outside ``modules/``), and the stored hash of the version. The hash covers
+    outside ``modules/`` with no segment that starts with ``.``), and the stored hash of the version. The hash covers
     each file of the version, so the approver read each file of the answer. The checks, in order: the two flags, then the install of the
     caller, then the org pause (a fault of its read is a pause too), then the
     approval, then a screen file. Each miss is the one 404 body. The org is the

@@ -258,11 +258,12 @@ A version with any other file keeps :data:`SCREEN_REVIEW_WAITS`.
 **Approve and read a screen (L1b, task 4877).** ``ai_studio_rows/L1.md``,
 section L1b, decisions D3 and D4. With *code_approval* and *code_screens*
 both True, the approve also takes a version whose files are each a module
-file, :data:`AGENTS_FILE` or a screen file (:func:`is_screen_source`, L1b-2
+file, :data:`AGENTS_FILE` or a source file (:func:`is_source_file`, L1b-2
 D9: each ``.ts`` or ``.tsx`` file outside ``modules/``), under the same CE-4a
 hash rule. The route reads ``STUDIO_CODE_SCREENS_ORGS``.
-:func:`approved_screen_files` is the viewer read: the screen files and the
-stored hash of ONE approved version, with no owner filter.
+:func:`approved_screen_files` is the viewer read: the screen files
+(:func:`is_screen_source`) and the stored hash of ONE approved version, with
+no owner filter.
 
 **The approval at each scope (SBX-6c, ``agent_sandbox.md`` §12.7 decisions
 7 and 11).** :func:`lock_for_install` also reads the review state of the
@@ -1828,38 +1829,43 @@ def only_module_files(paths: object) -> bool:
     return len(listed) > 0 and all(is_module_path(p) for p in listed)
 
 
-def is_screen_source(path: object) -> bool:
-    """True when *path* is a file that a screen compiles (L1b-2 D9): it ends
-    in ``.tsx`` or ``.ts`` with a name before it, and its first folder is not
-    ``modules`` in any case. ``screens/<Name>.tsx`` is a screen, and each
-    other such file is part of its compile map, as in G16 decision B. The
-    old shape ``screens/<name>/index.tsx`` is such a file too. The path keeps
-    the caps of :func:`check_file_paths`: at most
-    :data:`MAX_FILE_PATH_CHARS` characters and :data:`MAX_FILE_PATH_DEPTH`
-    segments, and each segment passes its segment rule. The ONE predicate of
-    a screen file: the approve and the viewer read both read it.
-    ``workbench/.../studio/draftScreens.ts`` ``isScreenSource`` is its
-    client twin."""
-    if not isinstance(path, str) or not path or len(path) > MAX_FILE_PATH_CHARS:
-        return False
-    if any(ch in path for ch in "\\:") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
-        return False
-    parts = path.split("/")
-    if len(parts) > MAX_FILE_PATH_DEPTH or parts[0].lower() == MODULES_DIR:
+def is_source_file(path: object) -> bool:
+    """True when *path* alone passes each path rule of :func:`check_file_paths`
+    (:func:`_check_one_path`), and it is a ``.ts`` or ``.tsx`` file outside
+    ``modules/`` in any case (L1b-2 D9). A module file and :data:`AGENTS_FILE`
+    are not. The approve takes such a file (:func:`only_code_files`), so the
+    approver reads it and the hash covers it. ``isSourceFile`` of
+    ``workbench/.../studio/filePaths.ts`` is its client twin, and
+    ``tests/fixtures/studio_screen_source_cases.json`` pins both."""
+    if not isinstance(path, str):
         return False
     try:
-        for segment in parts:
-            _check_path_segment(segment)
+        _check_one_path(path)
     except PackageStoreError:
         return False
-    last = parts[-1]
-    return any(last.endswith(e) and len(last) > len(e) for e in FILE_EXTENSIONS)
+    return path.split("/")[0].lower() != MODULES_DIR and path != AGENTS_FILE
+
+
+def is_screen_source(path: object) -> bool:
+    """True when *path* is a file that a screen compiles (L1b-2 D9): an
+    :func:`is_source_file` with no segment that starts with ``.``. The
+    compiler of the browser refuses such a segment (``PATH_RE`` of
+    ``screenCompile.ts``), and one such file would fail the whole map. So a
+    file such as ``lib/.helpers.ts`` is approved and hashed, and it never
+    runs: no viewer read and no compile map holds it. ``screens/<Name>.tsx``
+    is a screen, and each other such file is part of its compile map, as in
+    G16 decision B. The old shape ``screens/<name>/index.tsx`` is such a file
+    too. The viewer read reads it. ``isScreenSource`` of
+    ``workbench/.../studio/draftScreens.ts`` is its client twin, and
+    ``tests/fixtures/studio_screen_source_cases.json`` pins both."""
+    return is_source_file(path) and not any(
+        part.startswith(".") for part in str(path).split("/"))
 
 
 def only_code_files(paths: object, *, screens: bool) -> bool:
     """True when *paths* hold one file or more, and each path is a module
     file, or, when *screens* is exactly True, :data:`AGENTS_FILE` or a
-    screen file (:func:`is_screen_source`, L1b-2 D9). With *screens* False
+    source file (:func:`is_source_file`, L1b-2 D9). With *screens* False
     it is :func:`only_module_files`, which takes no :data:`AGENTS_FILE`
     (CE-4a decision 1)."""
     if screens is not True:
@@ -1871,7 +1877,7 @@ def only_code_files(paths: object, *, screens: bool) -> bool:
     except TypeError:
         return False
     return len(listed) > 0 and all(
-        is_module_path(p) or p == AGENTS_FILE or is_screen_source(p) for p in listed)
+        is_module_path(p) or p == AGENTS_FILE or is_source_file(p) for p in listed)
 
 
 def check_file_paths(files: object) -> None:
@@ -1911,26 +1917,8 @@ def check_file_paths(files: object) -> None:
     folded_files: set[str] = set()
     folders: dict[str, str] = {}  # the case-folded folder prefix -> the prefix as sent
     for path in files:
-        if not isinstance(path, str) or not path:
-            raise _bad_path("Each path must be text that is not empty.")
-        if len(path) > MAX_FILE_PATH_CHARS:
-            raise _bad_path(f"A path is longer than {MAX_FILE_PATH_CHARS} characters.")
-        if path.startswith("/"):
-            raise _bad_path("A path is relative. Remove the first /.")
-        if any(ch in path for ch in "\\:") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
-            raise _bad_path("A path holds a \\, a : or a control character. Use / only.")
+        _check_one_path(path)
         segments = path.split("/")
-        if len(segments) > MAX_FILE_PATH_DEPTH:
-            raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
-        if segments[0].lower() == MODULES_DIR and not is_module_path(path):
-            raise _bad_path(MODULE_PATH_TEXT)
-        for segment in segments:
-            _check_path_segment(segment)
-        name = segments[-1]
-        ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
-        if ((ext is None or len(name) == len(ext)) and not is_module_path(path)
-                and path != AGENTS_FILE):
-            raise _bad_path("Each file is a .ts or a .tsx file with a name.")
         key = path.lower()  # ASCII only after the segment rule
         if key in folded_files:
             raise _bad_path("Two paths differ only in case. Rename one of them.")
@@ -1942,6 +1930,34 @@ def check_file_paths(files: object) -> None:
                 raise _bad_path("Two folders differ only in case. Rename one of them.")
     if folded_files & folders.keys():
         raise _bad_path("A file and a folder have the same name. Rename one of them.")
+
+
+def _check_one_path(path: object) -> None:
+    """The rules of :func:`check_file_paths` that read one path alone, in
+    their order. Raises :class:`PackageStoreError` with the first refusal.
+    The rules that compare two paths stay in :func:`check_file_paths`.
+    :func:`is_source_file` reads it too, so the approve and the draft save
+    keep one rule (L1b-2 D9)."""
+    if not isinstance(path, str) or not path:
+        raise _bad_path("Each path must be text that is not empty.")
+    if len(path) > MAX_FILE_PATH_CHARS:
+        raise _bad_path(f"A path is longer than {MAX_FILE_PATH_CHARS} characters.")
+    if path.startswith("/"):
+        raise _bad_path("A path is relative. Remove the first /.")
+    if any(ch in path for ch in "\\:") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        raise _bad_path("A path holds a \\, a : or a control character. Use / only.")
+    segments = path.split("/")
+    if len(segments) > MAX_FILE_PATH_DEPTH:
+        raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
+    if segments[0].lower() == MODULES_DIR and not is_module_path(path):
+        raise _bad_path(MODULE_PATH_TEXT)
+    for segment in segments:
+        _check_path_segment(segment)
+    name = segments[-1]
+    ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
+    if ((ext is None or len(name) == len(ext)) and not is_module_path(path)
+            and path != AGENTS_FILE):
+        raise _bad_path("Each file is a .ts or a .tsx file with a name.")
 
 
 def _files_size(files: Mapping[Any, Any]) -> int | None:
@@ -2866,7 +2882,8 @@ SELF_APPROVAL = ("The member who published this version, or the owner of the pac
 SCREEN_REVIEW_WAITS = branded(
     "This version holds code files, so it needs an approval before other people get it. "
     "A version of modules needs Studio code approval on for your organization. A version "
-    "with screens needs Studio code approval and Studio code screens on. Each file must be "
+    "with screens or AGENTS.md needs Studio code approval and Studio code screens on. Each "
+    "file must be "
     "a module file in modules/<name>/, AGENTS.md, or a .ts or .tsx file outside modules/. "
     "Ask for the approval, or move the other files and publish again. Nothing was written.")
 
@@ -2890,10 +2907,10 @@ ACCOUNT_CODE_APPROVAL_OFF = branded(
     "Metorite support. Else publish a version with no code files, then approve its account. "
     "Nothing was written.")
 ACCOUNT_CODE_SCREENS_OFF = branded(
-    "This version holds screen files, and Studio code screens is not on for your "
-    "organization. So no org account can be approved for it. To use screens, ask Metorite "
-    "support. Else publish a version with no screen files, then approve its account. "
-    "Nothing was written.")
+    "This version holds screen files or AGENTS.md, and each of them needs Studio code "
+    "screens. Studio code screens is not on for your organization. So no org account can be "
+    "approved for it. To use screens, ask Metorite support. Else publish a version with no "
+    "screen files and no AGENTS.md, then approve its account. Nothing was written.")
 ACCOUNT_CODE_OUTSIDE = (
     "This version holds a file that is not a module file in modules/<name>/, AGENTS.md, or "
     "a .ts or .tsx file outside modules/. So no org account can be approved for it. Remove "
@@ -3202,7 +3219,7 @@ async def approve_version(db: Any, approver: str, package_id: str, version: int,
     written. Each other version ignores *files_sha256*.
 
     L1b D3: with *code_screens* True too, a version whose files are each a
-    module file, ``AGENTS.md`` or a screen file (:func:`is_screen_source`,
+    module file, ``AGENTS.md`` or a source file (:func:`is_source_file`,
     L1b-2 D9) follows the same rule."""
     a = _member(approver)
     pid = _package_id(package_id)
@@ -3534,8 +3551,8 @@ class ScreenFiles:
     """The screen files of one approved version (L1b D4).
 
     ``files`` holds each path of :func:`is_screen_source` (L1b-2 D9): each
-    ``.ts`` and ``.tsx`` file outside ``modules/``, and never a module file
-    or ``AGENTS.md``. ``files_sha256`` is the stored hash of the version, the
+    ``.ts`` and ``.tsx`` file outside ``modules/`` with no segment that
+    starts with ``.``, and never a module file or ``AGENTS.md``. ``files_sha256`` is the stored hash of the version, the
     hash that the approver read. It covers each file of the version, so each
     file of ``files`` is a file that the approver read."""
 

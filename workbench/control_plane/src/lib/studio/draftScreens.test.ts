@@ -8,6 +8,7 @@
  * Mutations, each turns a named case red:
  *   - keep a file under modules/ in `compileMap` -> "no module file enters a compile map".
  *   - keep AGENTS.md in `compileMap` -> "AGENTS.md of the folder stays out, so the draft still compiles" (L1b-2 D9).
+ *   - drop the dot rule of `isScreenSource` -> "a dot file stays out, so the rest of the draft still compiles".
  *   - drop the modules hint of `resolveScreenImport` -> "a screen that imports a module file".
  *   - return `state` unchanged in `checksForRead` -> "a read with a new hash drops each old result".
  *   - drop the hash check of `keepCheck` -> "a result of another read is dropped".
@@ -34,7 +35,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CHECK_ERROR_CHARS, DRAFT_POLL_MS, MAX_CHECK_BODY_BYTES, MAX_CHECK_ERRORS, NO_CHECKS, checkBody, checkBodyBytes, checksForRead,
-  cleanCheckLine, compileMap, draftScreenPaths, isScreenSource, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
+  cleanCheckLine, compileMap, draftScreenPaths, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
   startDraftPoll, CHECK_RESEND_MS, NO_SENDS, answerCheck, dueChecks, offerCheck, retryWait, type CheckBody, type CheckLedger,
 } from "./draftScreens";
 import { COMPILER_VERSION, codeError, compileWithEsbuild, type ScreenCompileOutcome } from "./screenCompile";
@@ -81,13 +82,11 @@ describe("no module file enters a compile map", () => {
     expect(r.ok, JSON.stringify(r)).toBe(true);
   });
 
-  it("isScreenSource takes each .ts and .tsx file outside modules/, as the gateway twin does", () => {
-    for (const p of ["screens/App.tsx", "lib/helpers.ts", "Main.tsx", "screens/kiosk/index.tsx"]) {
-      expect(isScreenSource(p), p).toBe(true);
-    }
-    for (const p of ["AGENTS.md", "modules/count/main.py", "modules/a/x.ts", "Modules/a/x.ts", "screens/.tsx", "a.js", "a.css"]) {
-      expect(isScreenSource(p), p).toBe(false);
-    }
+  it("a dot file stays out, so the rest of the draft still compiles (L1b-2 D9 reading 7)", async () => {
+    const map = compileMap({ ...DRAFT, "lib/.helpers.ts": "export const x = 1;\n", ".hidden/A.tsx": OK });
+    expect(Object.keys(map).some((p) => p.split("/").some((s) => s.startsWith(".")))).toBe(false);
+    const r = await compileWithEsbuild(node, map, "screens/Visits.tsx");
+    expect(r.ok, JSON.stringify(r)).toBe(true);
   });
 
   it("compiles a screen with its own file as the entry", async () => {
