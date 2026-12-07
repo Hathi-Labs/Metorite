@@ -21,9 +21,17 @@
  * does not hold is one more hit, so it can still be added. `checkWriter`
  * still checks each pick before the call.
  *
+ * When the read of the directory fails, the typed row still shows, and a line
+ * under the field says that a whole email or `group:<slug>` can be typed.
+ * The focus that comes back after a save does not open the list
+ * (`openOnFocus` false), so the list never covers "Saved.".
+ *
  * An org on `STUDIO_CODE_ADMINS_ORGS` (dark, task 5540) gets the row "Admins
  * (default)" first in the list. Its Remove sends the list with
- * `admins_default: false`.
+ * `admins_default: false`. A remove is reversible, so it runs at once and
+ * offers Undo (DESIGN_SYSTEM M5): the shared toast, and the one undo stack
+ * (`useUndo`), so Ctrl+Z undoes it too. While the row is removed, the card
+ * shows a button that puts it back.
  *
  * Focus: a control is off while a call runs, so the browser drops the focus.
  * After each call the card puts it back. Add and Remove put it on the add
@@ -47,7 +55,10 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { useToast } from "@/components/ui/Toast";
+import { useUndo } from "@/components/UndoProvider";
 import { fetchDirectory } from "@/lib/rooms";
+import type { UndoEntry } from "@/lib/undo";
 import {
   pauseCode,
   readCodeSetting,
@@ -58,6 +69,11 @@ import {
 import {
   ADMINS_DEFAULT_HINT,
   ADMINS_DEFAULT_LABEL,
+  ADMINS_OFF_LINE,
+  ADMINS_REMOVED,
+  ADMINS_RESTORE,
+  SEARCH_FAILED_HINT,
+  adminsRestorable,
   EMPTY_LIST,
   EMPTY_LIST_HINT,
   PICK_PLACEHOLDER,
@@ -88,6 +104,8 @@ export interface CodeRightViewProps {
   busy: boolean;
   /** The search of the add field: the hits of one query. */
   search: (query: string) => Promise<SearchHit[]>;
+  /** The last read of the directory failed. */
+  searchFailed?: boolean;
   /** The words under the add field. */
   fieldError: string | null;
   /** The words of a failed call that is not about the field. */
@@ -99,6 +117,8 @@ export interface CodeRightViewProps {
   onRemove: (writer: string) => void;
   /** Remove the row "Admins (default)". */
   onRemoveAdmins: () => void;
+  /** Put the row "Admins (default)" back. */
+  onRestoreAdmins: () => void;
   onToggle: () => void;
   onRetry: () => void;
 }
@@ -107,6 +127,7 @@ export interface CodeRightViewProps {
 const PANEL = "rounded-xl border border-border bg-card overflow-hidden shrink-0";
 const FIELD_ID = "code-right-writer";
 const FIELD_ERROR_ID = "code-right-writer-error";
+const SEARCH_NOTE_ID = "code-right-search-note";
 const TOGGLE_ID = "code-right-toggle";
 const RETRY_ID = "code-right-retry";
 /** The touch target of each control on a phone (44 px at the default density). */
@@ -225,6 +246,16 @@ function Body(p: CodeRightViewProps) {
         </ul>
       )}
 
+      {adminsRestorable(s) ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 break-words text-xs text-muted-foreground">{ADMINS_OFF_LINE}</p>
+          <Button type="button" variant="secondary" size="sm" className={TOUCH} icon="Undo2"
+            disabled={p.busy} onClick={p.onRestoreAdmins}>
+            {ADMINS_RESTORE}
+          </Button>
+        </div>
+      ) : null}
+
       <div className="flex flex-col gap-1">
         <label htmlFor={FIELD_ID} className="text-xs text-muted-foreground">Add a person or a group</label>
         <SearchPicker
@@ -235,17 +266,22 @@ function Body(p: CodeRightViewProps) {
           // A new list asks again, so a writer that was just added leaves the hits.
           searchKey={s.writers.join(",")}
           searchEmpty
+          // The focus comes back after each save. Only a key, a click or Down opens the list.
+          openOnFocus={false}
           value={null}
           onChange={(hit) => { if (hit && !p.busy) p.onPick(hit.id); }}
           disabled={p.busy}
           invalid={Boolean(p.fieldError)}
-          describedBy={p.fieldError ? FIELD_ERROR_ID : undefined}
+          describedBy={[p.fieldError ? FIELD_ERROR_ID : "", p.searchFailed ? SEARCH_NOTE_ID : ""].filter(Boolean).join(" ") || undefined}
           // The danger border and the danger focus ring (`globals.css`).
           refused={Boolean(p.fieldError)}
           className={TOUCH}
         />
         {p.fieldError ? (
           <p id={FIELD_ERROR_ID} role="alert" className="break-words text-xs text-destructive">{p.fieldError}</p>
+        ) : null}
+        {p.searchFailed ? (
+          <p id={SEARCH_NOTE_ID} role="status" className="break-words text-xs text-muted-foreground">{SEARCH_FAILED_HINT}</p>
         ) : null}
       </div>
 
@@ -264,8 +300,14 @@ export default function CodeRightCard() {
   const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [seq, setSeq] = useState(0);
+  const [searchFailed, setSearchFailed] = useState(false);
+  const toast = useToast();
+  const undoApi = useUndo();
   // A second Enter or click before the first call ends must not send twice (M3).
   const running = useRef(false);
+  // The newest setting from the server, for an Undo that runs after more renders
+  // (its If-Match). Each answer that shows a list writes it, never the render.
+  const latest = useRef<CodeSetting | null>(null);
   // Where the focus goes when the call or the read ends. Null: leave it.
   const focusWant = useRef<"field" | "toggle" | null>(null);
 
@@ -273,7 +315,10 @@ export default function CodeRightCard() {
     let live = true;
     void readCodeSetting().then((r) => {
       if (!live) return;
-      if (r.ok) setLoad({ kind: "ready", setting: r.data });
+      if (r.ok) {
+        latest.current = r.data;
+        setLoad({ kind: "ready", setting: r.data });
+      }
       else if (leavesNoControls(r.status)) setLoad({ kind: "refused", words: r.words });
       else setLoad({ kind: "error", words: r.words });
     });
@@ -307,6 +352,7 @@ export default function CodeRightCard() {
     running.current = false;
     setBusy(false);
     if (r.ok) {
+      latest.current = r.data;
       setLoad({ kind: "ready", setting: r.data });
       // The switch line says the new state itself, so a switch needs no "Saved.".
       if (r.data.changed === false) setNotice("Nothing changed. The server held that already.");
@@ -318,7 +364,10 @@ export default function CodeRightCard() {
       return false;
     }
     // A 412 brings the list that the server holds now. It replaces the old one.
-    if (r.current) setLoad({ kind: "ready", setting: r.current });
+    if (r.current) {
+      latest.current = r.current;
+      setLoad({ kind: "ready", setting: r.current });
+    }
     if (r.status === 422) setFieldError(r.words);
     else setFailure(r.words);
     return false;
@@ -337,14 +386,56 @@ export default function CodeRightCard() {
     void run(() => saveCodeWriters(listAfterAdd(setting.writers, check.writer), setting), "field");
   }
 
-  function removeAdmins() {
-    if (!setting) return;
-    void run(() => saveCodeWriters([...setting.writers], setting, { adminsDefault: false }), "field");
+  /** Set the admins row with the newest setting. Throws when the call failed, for the undo stack. */
+  async function setAdmins(on: boolean): Promise<void> {
+    const now = latest.current;
+    if (!now) throw new Error("The list is not loaded. Reload the page.");
+    const ok = await run(() => saveCodeWriters([...now.writers], now, { adminsDefault: on }), "field");
+    if (!ok) throw new Error("The change was not saved. Try again.");
   }
 
-  // The hits of one query. A failed read throws, and the picker shows its own words.
+  function removeAdmins() {
+    if (!setting) return;
+    void run(() => saveCodeWriters([...setting.writers], setting, { adminsDefault: false }), "field").then((ok) => {
+      if (!ok) return;
+      // A reversible act runs at once and offers Undo (M5), in the toast and with Ctrl+Z.
+      const entry: UndoEntry = {
+        label: "removed Admins (default)",
+        undo: () => setAdmins(true),
+        redo: () => setAdmins(false),
+      };
+      undoApi.record(entry);
+      toast.show({
+        key: "studio:code-admins",
+        variant: "success",
+        title: ADMINS_REMOVED,
+        action: {
+          label: "Undo",
+          onClick: () =>
+            void undoApi.undoEntry(entry).catch((e: Error) => toast.show({ variant: "error", title: String(e.message) })),
+        },
+      });
+    });
+  }
+
+  function restoreAdmins() {
+    if (!setting) return;
+    void run(() => saveCodeWriters([...setting.writers], setting, { adminsDefault: true }), "field");
+  }
+
+  // The hits of one query. A failed read keeps the typed row, and the card says the search failed.
   const writers = setting?.writers ?? [];
-  const search = (query: string) => fetchDirectory(query).then((entries) => writerHits(entries, query, writers));
+  const search = (query: string) =>
+    fetchDirectory(query).then(
+      (entries) => {
+        setSearchFailed(false);
+        return writerHits(entries, query, writers);
+      },
+      () => {
+        setSearchFailed(true);
+        return writerHits([], query, writers);
+      },
+    );
 
   function remove(writer: string) {
     if (!setting) return;
@@ -361,12 +452,14 @@ export default function CodeRightCard() {
       load={load}
       busy={busy}
       search={search}
+      searchFailed={searchFailed}
       fieldError={fieldError}
       failure={failure}
       notice={notice}
       onPick={add}
       onRemove={remove}
       onRemoveAdmins={removeAdmins}
+      onRestoreAdmins={restoreAdmins}
       onToggle={toggle}
       onRetry={() => {
         focusWant.current = "field";

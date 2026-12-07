@@ -678,6 +678,38 @@ async def test_without_the_offer_the_apply_is_layer_a_only(store, orchestrator) 
     assert orchestrator[0] is original and _provider(original) is None
 
 
+@pytest.mark.parametrize("offer_loader", [True, False])
+async def test_layer_a_puts_the_note_of_an_empty_build_in_the_persona(
+    offer_loader: bool, store, orchestrator, monkeypatch,
+) -> None:
+    """Task 5540. A chosen pack whose build is empty with a note (the code
+    right dropped its tools) puts the note in the persona of a run that the
+    apply changes. An apply that returns None changes nothing, also not the
+    persona. Mutation: delete the ``_keep_empty_note`` call, or the
+    ``_with_empty_notes`` step -> the first case is red. Mutation: write the
+    note before an exit with None -> the second case is red."""
+    real = ti._pack_tools
+
+    async def build(slug: str, ctx: Any, **kw: Any) -> Any:
+        if slug == "email":
+            return ti.PackBuild(slug=slug, owner=EA, held=False, tools=(),
+                                empty_note=tp.STUDIO_CODE_OFF_NOTE)
+        return await real(slug, ctx, **kw)
+
+    monkeypatch.setattr(ti, "_pack_tools", build)
+    original = orchestrator[0]
+    persona = original.default_options["instructions"]
+    applied = await _apply(orchestrator, "check my inbox", offer_loader=offer_loader)
+    if offer_loader:
+        assert applied is not None and applied.builds == ()
+        text = orchestrator[0].default_options["instructions"]
+        assert text.count(tp.STUDIO_CODE_OFF_WORDS) == 1, text[-600:]
+    else:
+        assert applied is None
+        assert orchestrator[0] is original
+        assert original.default_options["instructions"] == persona
+
+
 async def test_a_run_that_holds_each_allowed_pack_gets_no_loader(store, orchestrator) -> None:
     """Nothing is left to offer, so the run gets no load tool. Mutation:
     offer the loader with an empty catalog → red."""

@@ -54,11 +54,29 @@ vi.mock("react", async (importOriginal) => {
   return { ...actual, default: { ...actual, useState, useRef, useEffect }, useState, useRef, useEffect };
 });
 
+// The shared toast and the one undo stack read a React context. The card runs
+// outside a render here, so the test hands in stubs and keeps what they get.
+const shown: { title: string; action?: { label: string; onClick: () => void } }[] = [];
+const recorded: { label: string; undo: () => Promise<void> | void; redo: () => Promise<void> | void }[] = [];
+vi.mock("@/components/ui/Toast", () => ({
+  useToast: () => ({ show: (spec: (typeof shown)[number]) => { shown.push(spec); return "t"; } }),
+}));
+vi.mock("@/components/UndoProvider", () => ({
+  useUndo: () => ({
+    record: (e: (typeof recorded)[number]) => { recorded.push(e); },
+    undoEntry: async (e: (typeof recorded)[number]) => { await e.undo(); },
+  }),
+}));
+
 const { default: CodeRightCard, CodeRightView } = await import("./CodeRightCard");
 type Props = import("./CodeRightCard").CodeRightViewProps;
 type Load = import("./CodeRightCard").CodeRightLoad;
 import {
   ADMINS_DEFAULT_LABEL,
+  ADMINS_OFF_LINE,
+  ADMINS_REMOVED,
+  ADMINS_RESTORE,
+  SEARCH_FAILED_HINT,
   EMPTY_LIST,
   NO_RIGHT,
   NOT_AVAILABLE,
@@ -74,7 +92,8 @@ const noop = () => {};
 const view = (over: Partial<Props> = {}): string =>
   renderToStaticMarkup(createElement(CodeRightView, {
     load: { kind: "ready", setting: SETTING }, busy: false, search: async () => [], fieldError: null, failure: null,
-    notice: null, onPick: noop, onRemove: noop, onRemoveAdmins: noop, onToggle: noop, onRetry: noop, ...over,
+    notice: null, onPick: noop, onRemove: noop, onRemoveAdmins: noop, onRestoreAdmins: noop, onToggle: noop,
+    onRetry: noop, ...over,
   }));
 const asLoad = (setting: CodeSetting): Load => ({ kind: "ready", setting });
 
@@ -126,6 +145,19 @@ describe("the card draws each state", () => {
     expect(html).not.toContain(ADMINS_DEFAULT_LABEL);
     // An org off the flag sends no admins_default, and a removed default is the same.
     expect(view({ load: asLoad({ ...SETTING, writers: [], admins_default: false }) })).toContain(EMPTY_LIST);
+  });
+  it("says when the search failed, and links the words to the field", () => {
+    const html = view({ searchFailed: true });
+    expect(html).toContain(SEARCH_FAILED_HINT.replace("<", "&lt;").replace(">", "&gt;"));
+    expect(html).toMatch(/<input[^>]*aria-describedby="code-right-search-note"/);
+    expect(view()).not.toContain("The search of people and groups failed");
+  });
+  it("offers to put the admins row back while it is removed, and only then", () => {
+    const html = view({ load: asLoad({ ...SETTING, admins_default: false }) });
+    expect(html).toContain(ADMINS_OFF_LINE);
+    expect(html).toMatch(new RegExp(`<button[^>]*max-sm:min-h-11[^>]*>(?:(?!</button>)[\\s\\S])*${ADMINS_RESTORE.replace(/[()]/g, "\\$&")}`));
+    expect(view()).not.toContain(ADMINS_RESTORE);
+    expect(view({ load: asLoad({ ...SETTING, admins_default: true }) })).not.toContain(ADMINS_RESTORE);
   });
   it("draws the admins row first, with its own Remove, and no empty state", () => {
     const html = view({ load: asLoad({ ...SETTING, writers: [], admins_default: true }) });
@@ -259,6 +291,8 @@ function commit(): Props {
 beforeEach(() => {
   stubServer();
   focused = [];
+  shown.length = 0;
+  recorded.length = 0;
   vi.stubGlobal("document", { getElementById: (id: string) => ({ focus: () => focused.push(id) }) });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -435,6 +469,52 @@ describe("the card, with its calls", () => {
     p = render();
     expect(p.load.kind === "ready" && p.load.setting.admins_default).toBe(false);
   });
+  it("a remove of the admins row offers Undo, and Undo puts it back with the newest If-Match", async () => {
+    let p = await mount({ status: 200, body: { ...SETTING, admins_default: true } });
+    p.onRemoveAdmins();
+    pending.shift()!.resolve(200, { ...SETTING, admins_default: false, updated_at: "2026-12-01T15:00:00+00:00", changed: true });
+    await tick();
+    p = render();
+    expect(shown).toHaveLength(1);
+    expect(shown[0].title).toBe(ADMINS_REMOVED);
+    expect(shown[0].action?.label).toBe("Undo");
+    expect(recorded.map((e) => e.label)).toEqual(["removed Admins (default)"]);
+    shown[0].action!.onClick();
+    await tick();
+    expect(calls).toHaveLength(3);
+    expect(JSON.parse(String(calls[2].init?.body))).toEqual({ writers: ["ada@x.io", "group:design"], admins_default: true });
+    expect((calls[2].init?.headers as Record<string, string>)["If-Match"]).toBe("2026-12-01T15:00:00+00:00");
+    pending.shift()!.resolve(200, { ...SETTING, admins_default: true, changed: true });
+    await tick();
+    p = render();
+    expect(p.load.kind === "ready" && p.load.setting.admins_default).toBe(true);
+  });
+  it("a failed remove offers no Undo", async () => {
+    const p = await mount({ status: 200, body: { ...SETTING, admins_default: true } });
+    p.onRemoveAdmins();
+    pending.shift()!.resolve(503, {});
+    await tick();
+    expect(shown).toEqual([]);
+    expect(recorded).toEqual([]);
+  });
+  it("the button of a removed row puts it back", async () => {
+    const p = await mount({ status: 200, body: { ...SETTING, admins_default: false } });
+    p.onRestoreAdmins();
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: ["ada@x.io", "group:design"], admins_default: true });
+  });
+  it("a failed read of the directory keeps the typed row and says the search failed", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    const asked = p.search("new@x.io");
+    pending.shift()!.resolve(403, { detail: "Forbidden" });
+    expect(await asked).toEqual([{ id: "new@x.io", name: "new@x.io", hint: "Add this email address" }]);
+    p = render();
+    expect(p.searchFailed).toBe(true);
+    // The next read that works clears the words.
+    const again = p.search("bo");
+    pending.shift()!.resolve(200, { people: [{ subject: "bo@x.io", displayName: "Bo", kind: "person" }], groups: [] });
+    await again;
+    expect(render().searchFailed).toBe(false);
+  });
   it("the search reads the one directory and drops each writer on the list", async () => {
     const p = await mount({ status: 200, body: SETTING });
     const asked = p.search("ad");
@@ -600,6 +680,11 @@ describe("the sources", () => {
     expect(card).toContain('@/components/ui/Button');
     // Task 5540: the add field is the ONE search picker, not a second one.
     expect(card).toContain('@/components/ui/SearchPicker');
+    // The focus that comes back after a save never opens the list by itself.
+    expect(card).toContain("openOnFocus={false}");
+    // Undo goes through the one stack and the one toast.
+    expect(card).toContain('@/components/UndoProvider');
+    expect(card).toContain('@/components/ui/Toast');
     expect(card).toContain("fetchDirectory");
     expect(card).not.toMatch(/<button\b/);
     expect(card).not.toMatch(/<input\b/);

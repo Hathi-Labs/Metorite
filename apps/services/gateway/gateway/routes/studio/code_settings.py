@@ -168,7 +168,8 @@ def _writers(raw: bytes, *, admins_open: bool = False) -> tuple[list[str], bool 
         body = _WritersBody.model_validate(json.loads(raw))
     except (ValueError, RecursionError, ValidationError):
         raise _refused(422, BAD_BODY, BAD_BODY_TEXT) from None
-    if body.admins_default is not None and not admins_open:
+    # The key counts whatever its value, so a null is 422 too, as before the flag.
+    if "admins_default" in body.model_fields_set and not admins_open:
         raise _refused(422, BAD_BODY, BAD_BODY_TEXT)
     out: list[str] = []
     for subject in body.writers:

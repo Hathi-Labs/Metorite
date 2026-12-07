@@ -178,6 +178,13 @@ describe("the box", () => {
     expect(input(draw())).not.toContain("data-refused");
   });
 
+  it("opens the list on a focus unless the caller says no, and a key or a click still opens it", () => {
+    const src = readFileSync(new URL("./SearchPicker.tsx", import.meta.url), "utf-8");
+    expect(src).toContain("openOnFocus = true,");
+    expect(src).toMatch(/onFocus=\{\(\) => \{\s+setEditing\(true\);\s+if \(openOnFocus\) setOpen\(true\);/);
+    expect(src).toMatch(/onClick=\{\(\) => \{\s+setEditing\(true\);\s+setOpen\(true\);/);
+  });
+
   it("shows the name of a held value, and a note while the list is closed", () => {
     const html = draw({ value: HITS[1], note: "Contacts at Acme come first." });
     expect(html).toContain('value="Bosch"');

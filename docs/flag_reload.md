@@ -1294,6 +1294,18 @@ the run base does not hold.
 A row runs nothing itself. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CODE_ADMINS_ORGS` gives code in Studio to the admins of an org by
+default (`ai_studio_rows/J7.md`, task 5540). For each listed org, an owner or
+an admin of the org may write code, also with an empty list. The list in
+Studio settings shows "Admins (default)", and an admin may remove it. `*`
+lists every org, and the default is empty. Empty means the code right is as
+before.
+
+The one reader of `STUDIO_CODE_ADMINS_ORGS` is
+`gateway.routes.studio.flags.code_admins_allowed`, and each gate call asks it.
+It also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CODE_APPROVAL_ORGS` opens the approval of a version of modules
 (`ai_studio_rows/CE-4.md`, CE-4a). For each listed org, the owner may ask for
 the approval of a version whose files are all module files. Another holder of
@@ -1450,18 +1462,6 @@ The one reader of `STUDIO_PRESS_ORGS` is
 `gateway.routes.studio.flags.press_allowed`, and each request asks it. The door
 also needs `STUDIO_ORGS`, and a workflow run also needs
 `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
-OWNER-GATE (`enforcement-flip`).
-
-`STUDIO_CODE_ADMINS_ORGS` gives code in Studio to the admins of an org by
-default (`ai_studio_rows/J7.md`, task 5540). For each listed org, an owner or
-an admin of the org may write code, also with an empty list. The list in
-Studio settings shows "Admins (default)", and an admin may remove it. `*`
-lists every org, and the default is empty. Empty means the code right is as
-before.
-
-The one reader of `STUDIO_CODE_ADMINS_ORGS` is
-`gateway.routes.studio.flags.code_admins_allowed`, and each gate call asks it.
-It also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_REVISIONS_ORGS` opens the save history of a Studio draft

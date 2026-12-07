@@ -1446,8 +1446,9 @@ def test_the_routes_send_admins_default_only_with_the_flag(
     admins_flag("")
     r = api.client.get("/studio/settings/code")
     assert r.status_code == 200 and "admins_default" not in r.json()
-    r = _put(api, {"writers": [], "admins_default": False})
-    assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_body"
+    for value in (False, True, None):
+        r = _put(api, {"writers": [], "admins_default": value})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_body", value
     admins_flag(ORG)
     r = api.client.get("/studio/settings/code")
     assert r.json()["admins_default"] is True

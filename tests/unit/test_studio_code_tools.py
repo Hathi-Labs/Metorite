@@ -465,7 +465,9 @@ def test_the_code_off_words_hold_the_settings_link_and_no_internal_word() -> Non
     link. Mutation: drop the link, or say "tool" or "code right" -> red."""
     words = tp.STUDIO_CODE_OFF_WORDS
     assert "[Studio settings](/studio/settings)" in words
-    assert "Who can write code" in words and "Code is off in this workspace" in words
+    assert "Who can write code" in words and "code is not turned on for you" in words
+    # True for each reason of the drop: it never claims code is off for everyone.
+    assert "code is off" not in words.lower()
     assert "an admin" in words.lower()
     low = words.lower()
     assert [w for w in _INTERNAL_WORDS if w in low] == []
@@ -502,21 +504,20 @@ async def test_an_empty_code_build_carries_the_code_off_note(
     assert ti._CODE_OFF_DROPPED.get() is None, "the mark never leaks out of a build"
 
 
-def test_the_note_of_an_empty_build_goes_into_the_prompt() -> None:
+def test_the_note_of_an_empty_build_is_kept_once() -> None:
     """Task 5540, layer (a). Once only, and never for a build with tools."""
-    agent = SimpleNamespace(default_options={"instructions": "persona"})
+    notes: list[str] = []
     empty = ti.PackBuild(slug="studio-code", owner=STUDIO, held=False, tools=(),
                          empty_note=tp.STUDIO_CODE_OFF_NOTE)
-    ti._note_empty_build(agent, empty)
-    ti._note_empty_build(agent, empty)
-    text = agent.default_options["instructions"]
-    assert text.count(tp.STUDIO_CODE_OFF_WORDS) == 1 and text.startswith("persona")
-    other = SimpleNamespace(default_options={"instructions": "persona"})
-    ti._note_empty_build(other, ti.PackBuild(slug="studio-code", owner=STUDIO, held=False,
-                                             tools=(object(),),
-                                             empty_note=tp.STUDIO_CODE_OFF_NOTE))
-    ti._note_empty_build(other, None)
-    assert other.default_options["instructions"] == "persona"
+    ti._keep_empty_note(notes, empty)
+    ti._keep_empty_note(notes, empty)
+    ti._keep_empty_note(notes, ti.PackBuild(slug="studio-code", owner=STUDIO, held=False,
+                                            tools=(object(),), empty_note="x"))
+    ti._keep_empty_note(notes, None)
+    assert notes == [tp.STUDIO_CODE_OFF_NOTE]
+    text = ti._with_empty_notes("persona\n", notes)
+    assert text.startswith("persona") and text.count(tp.STUDIO_CODE_OFF_WORDS) == 1
+    assert ti._with_empty_notes("persona", []) == "persona"
 
 
 async def test_a_network_fault_no_org_or_no_run_key_drop_both_tools(

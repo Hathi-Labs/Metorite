@@ -4744,13 +4744,23 @@ async def _code_right_writable(run_ctx: Any) -> bool:
     return writable
 
 
-def _note_empty_build(agent: Any, build: PackBuild | None) -> None:
-    """Task 5540. Add the note of an empty build to the prompt of *agent*
-    (:attr:`PackBuild.empty_note`). The turn asked for the pack, so the model
-    gets the reason and the next step in words, and not a silent gap. A build
-    with tools, or with no note, adds nothing."""
-    if build is not None and not build.tools and build.empty_note:
-        _append_instructions(agent, build.empty_note, build.empty_note[:60])
+def _keep_empty_note(notes: list[str], build: PackBuild | None) -> None:
+    """Task 5540. Keep the note of an empty build (:attr:`PackBuild.empty_note`)
+    in *notes*, once. A build with tools, or with no note, adds nothing. The
+    apply changes no agent here: :func:`_with_empty_notes` adds the notes to
+    the persona only on the path that sets the persona, so each exit with
+    None still changes nothing."""
+    if build is not None and not build.tools and build.empty_note and build.empty_note not in notes:
+        notes.append(build.empty_note)
+
+
+def _with_empty_notes(persona: str, notes: Sequence[str]) -> str:
+    """Task 5540. *persona* with each note of an empty build at its end. The
+    turn asked for the pack, so the model gets the reason and the next step in
+    words, and not a silent gap. No note gives *persona* unchanged."""
+    if not notes:
+        return persona
+    return persona.rstrip("\n") + "\n\n" + "\n\n".join(notes) + "\n"
 
 
 #: Task 5540. None outside a build of :func:`_pack_tools`. In a build, the
@@ -5908,12 +5918,13 @@ async def _apply_tool_packs(
                  _APP_VIEWER_KEY: app_viewer}
     holds = {_tool_name(t) for t in pool}
     builds: list[PackBuild] = []
+    empty_notes: list[str] = []
     for slug in choice.slugs:
         build = await _pack_tools(slug, build_ctx, holds=holds)
         # G2: the guarded build, then its read tools only. A pack with no read
         # tool is skipped.
         build = _read_only_build(build) if read_only else build
-        _note_empty_build(agent, build)
+        _keep_empty_note(empty_notes, build)
         if build is None or not build.tools:
             continue
         builds.append(build)
@@ -6016,7 +6027,7 @@ async def _apply_tool_packs(
     # A base of always-on tools at the cap leaves no room, and then neither
     # tool goes in, so the request never holds more than the cap.
     _BUILD_ROOM.set(bool(user_tools) and planned_tools <= cap)
-    opts["instructions"] = persona
+    opts["instructions"] = _with_empty_notes(persona, empty_notes)
     _log_retired(record, pool)
     pool[:] = [tool_swaps.get(id(t), t) for t in pool if _delegates_to(t) not in replaced]
     pool.extend(added)

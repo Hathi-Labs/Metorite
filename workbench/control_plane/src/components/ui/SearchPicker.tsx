@@ -17,6 +17,9 @@
  * empty box asks nothing. When a value is held and `clearable` is set, the list ends with one
  * "Clear" row.
  *
+ * With `openOnFocus` false, a focus alone does not open the list. A key, a click or Down opens it.
+ * A caller that puts the focus back after a save uses it, so the list does not cover the answer.
+ *
  * A hit may carry a `hint`, a muted second line under its name, such as the email of a person
  * (task 5540, the people-and-group picker of "Who can write code"). A hit with no hint draws as
  * before.
@@ -178,6 +181,8 @@ export interface SearchPickerProps {
   refused?: boolean;
   /** More classes of the box, such as a touch height. */
   className?: string;
+  /** A focus opens the list. False: only a key, a click or Down opens it. */
+  openOnFocus?: boolean;
 }
 
 export default function SearchPicker({
@@ -203,6 +208,7 @@ export default function SearchPicker({
   id,
   refused = false,
   className,
+  openOnFocus = true,
 }: SearchPickerProps) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -291,7 +297,7 @@ export default function SearchPicker({
           value={editing ? query : (value?.name ?? "")}
           onFocus={() => {
             setEditing(true);
-            setOpen(true);
+            if (openOnFocus) setOpen(true);
           }}
           onBlur={() => {
             setOpen(false);

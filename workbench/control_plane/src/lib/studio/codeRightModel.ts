@@ -245,12 +245,20 @@ export function groupHint(entry: Pick<DirectoryEntry, "memberCount">): string {
  * The hits of one search: the people and the groups of the directory that are
  * not on the list yet, at most `MAX_HITS`. A person shows the name and the
  * email. A group shows the name and its count. The id is the writer that the
- * server stores: the email in lower case, or `group:<slug>`. When the typed
- * text is a whole email or `group:<slug>` that no hit holds, one more hit adds
- * it, so a person that the directory does not list can still be added.
+ * server stores: the email in lower case, or `group:<slug>`.
+ *
+ * The people come first and the groups after them. Groups keep at least half
+ * of the places when the directory has that many, so many people never hide
+ * every group. A place that one kind does not use goes to the other kind.
+ *
+ * When the typed text is a whole email or `group:<slug>` that no hit holds,
+ * one more hit adds it. So a person that the directory does not list can
+ * still be added, also when the read of the directory failed (`entries` is
+ * then empty).
  */
 export function writerHits(entries: readonly DirectoryEntry[], query: string, current: readonly string[]): SearchHit[] {
-  const hits: SearchHit[] = [];
+  const people: SearchHit[] = [];
+  const groups: SearchHit[] = [];
   const seen = new Set(current);
   for (const e of entries) {
     const id = (e.subject ?? "").trim().toLowerCase();
@@ -258,9 +266,12 @@ export function writerHits(entries: readonly DirectoryEntry[], query: string, cu
     if (e.kind !== "person" && e.kind !== "group") continue;
     seen.add(id);
     const name = (e.displayName ?? "").trim() || writerLabel(id).name;
-    hits.push({ id, name, hint: e.kind === "group" ? groupHint(e) : id });
-    if (hits.length >= MAX_HITS) break;
+    if (e.kind === "group") groups.push({ id, name, hint: groupHint(e) });
+    else people.push({ id, name, hint: id });
   }
+  const groupPlaces = Math.min(groups.length, Math.max(MAX_HITS - people.length, Math.floor(MAX_HITS / 2)));
+  const peoplePlaces = Math.min(people.length, MAX_HITS - groupPlaces);
+  const hits = [...people.slice(0, peoplePlaces), ...groups.slice(0, groupPlaces)];
   const typed = checkWriter(query, current);
   if (typed.ok && !seen.has(typed.writer)) {
     const group = typed.writer.startsWith("group:");
@@ -269,10 +280,24 @@ export function writerHits(entries: readonly DirectoryEntry[], query: string, cu
   return hits;
 }
 
+/** The line under the add field when the read of the directory failed. */
+export const SEARCH_FAILED_HINT =
+  "The search of people and groups failed. Type a whole email address or group:<slug>, then pick it.";
+
 // ── The row "Admins (default)" (task 5540) ──────────────────────────────────
 
 export const ADMINS_DEFAULT_LABEL = "Admins (default)";
 export const ADMINS_DEFAULT_HINT = "Each owner and admin of the organization";
+/** The words of the toast after a remove of the admins row. */
+export const ADMINS_REMOVED = "Admins (default) removed. Admins write code only when the list names them.";
+/** The line and the button that put the row back while the flag is on. */
+export const ADMINS_OFF_LINE = "Admins of the organization do not write code by default.";
+export const ADMINS_RESTORE = "Add Admins (default) back";
+
+/** True when the org may get the admins row back: the flag is on, and an admin removed it. */
+export function adminsRestorable(s: Pick<CodeSetting, "admins_default">): boolean {
+  return s.admins_default === false;
+}
 
 /** True when the card draws the row "Admins (default)". */
 export function showsAdminsDefault(s: Pick<CodeSetting, "admins_default">): boolean {

@@ -281,6 +281,17 @@ describe("the hits of the picker", () => {
     expect(writerHits([], "new@x.io", ["new@x.io"])).toEqual([]);
   });
 
+  it("keeps the groups reachable when many people match", () => {
+    const people = (n: number) => Array.from({ length: n }, (_, i) => person(`p${i}@x.io`));
+    const groups = (n: number) => Array.from({ length: n }, (_, i) => group(`g${i}`, 2));
+    const kinds = (hits: { id: string }[]) => [hits.filter((h) => !h.id.startsWith("group:")).length,
+      hits.filter((h) => h.id.startsWith("group:")).length];
+    expect(kinds(writerHits([...people(24), ...groups(3)], "", []))).toEqual([17, 3]);
+    expect(kinds(writerHits([...people(30), ...groups(30)], "", []))).toEqual([10, 10]);
+    expect(kinds(writerHits([...people(2), ...groups(30)], "", []))).toEqual([2, 18]);
+    expect(kinds(writerHits(groups(5), "", []))).toEqual([0, 5]);
+  });
+
   it("shows at most MAX_HITS hits of the directory", () => {
     const many = Array.from({ length: 50 }, (_, i) => person(`p${i}@x.io`));
     expect(writerHits(many, "", [])).toHaveLength(MAX_HITS);
