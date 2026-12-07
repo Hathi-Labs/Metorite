@@ -175,6 +175,33 @@ def test_currencies_that_differ_are_never_added() -> None:
     assert _grid(book.worksheets[0])[-1][1] == "mixed currencies"
 
 
+def test_a_currency_named_as_currency_code_is_never_added_either() -> None:
+    """The rows of a stored Zoho Books answer name the currency
+    ``currency_code`` (``Total.currency``), not ``currency``. A total and a
+    group subtotal over two of them write no sum, and a group within one
+    currency keeps its sum (DATA-2e review P2). Mutation: read ``currency``
+    only -> the total reads 8400 -> red."""
+    table = xe.Table(
+        fields=_fields("branch", "amount", "currency_code"),
+        rows=[{"branch": "Pune", "amount": 100, "currency_code": "USD"},
+              {"branch": "Pune", "amount": 8300, "currency_code": "INR"},
+              {"branch": "Delhi", "amount": 50, "currency_code": "inr"}])
+    assert xe.currency_key(table) == "currency_code"
+    plan = xe.parse_spec({"sheets": [{"name": "S", "source": {"type": "stored"},
+                                      "columns": ["branch", {"field": "amount",
+                                                             "type": "currency"}],
+                                      "group_by": "branch", "totals": True}]})[0]
+    bold = [values for values, b in xe.shape(plan, table).lines if b]
+    assert [line[1] for line in bold] == [50, xe.MIXED_CURRENCIES, xe.MIXED_CURRENCIES]
+    # The key on the table wins over a guess, and "currency" still comes first.
+    both = xe.Table(fields=_fields("amount", "currency", "currency_code"),
+                    rows=[{"amount": 1, "currency": "INR", "currency_code": "USD"}])
+    assert xe.currency_key(both) == "currency"
+    assert xe.currency_key(xe.Table(fields=both.fields, rows=both.rows,
+                                    currency_key="currency_code")) == "currency_code"
+    assert xe.currency_key(xe.Table(fields=_fields("amount"), rows=[{"amount": 1}])) == ""
+
+
 def test_the_cap_refuses_the_whole_file() -> None:
     table = xe.Table(fields=_fields("n"), rows=[{"n": i} for i in range(xe.MAX_EXPORT_ROWS + 1)])
     with pytest.raises(xe.SpreadsheetError, match="10001 rows match"):

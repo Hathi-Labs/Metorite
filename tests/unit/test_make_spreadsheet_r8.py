@@ -589,3 +589,64 @@ async def test_data2e_a_partial_set_says_partial_in_the_file(
     sheet = load_workbook(io.BytesIO(files[0].read_bytes())).worksheets[0]
     last = [c.value for c in list(sheet.iter_rows())[-1]]
     assert str(last[0]).startswith('Partial: the fetch of this dataset stopped at its bound "time"')
+
+
+async def test_data2e_a_total_over_two_currencies_and_the_bytes_of_a_real_set(
+    db, tmp_path, monkeypatch,  # noqa: F811 — a fixture
+) -> None:
+    """A real set of Zoho rows names its currency ``currency_code``. Its total
+    and a group subtotal over USD and INR write no sum, and a group within one
+    currency keeps its sum (review P2). Then the bytes that the store wrote
+    reach the size check before any read (review P3)."""
+    from gateway import xlsx_export as xe
+    from gateway.datasets import store
+
+    alice = _Caller(db.org_a, "alice@dq.test")
+    conn = await _connect(db, db.org_a)
+    run = store.RunRef(agent_name="orchestrator", thread_id=f"t-{uuid.uuid4().hex[:12]}")
+    columns = [{"name": "invoice_number", "type": "text"},
+               {"name": "branch_name", "type": "select"},
+               {"name": "balance", "type": "money"},
+               {"name": "currency_code", "type": "text"}]
+    rows = [{"invoice_number": "INV-1", "branch_name": "Pune", "balance": 100,
+             "currency_code": "USD"},
+            {"invoice_number": "INV-2", "branch_name": "Pune", "balance": 8300,
+             "currency_code": "INR"},
+            {"invoice_number": "INV-3", "branch_name": "Delhi", "balance": "50.00",
+             "currency_code": "INR"},
+            {"invoice_number": "INV-4", "branch_name": "Delhi", "balance": 25,
+             "currency_code": "INR"}]
+    with _bound(run):
+        made = await _in(db, store.create_data_set, alice, run, source_kind="api",
+                         connection_id=conn.id, op="list_invoices", args={},
+                         columns=columns)
+    await _in(db, store.append_rows, alice, made.handle, rows)
+    await _in(db, store.finish_set, alice, made.handle, "ready", stopped_by=None)
+
+    out, files = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                                  member="alice@dq.test", has=_yes, handle=made.handle,
+                                  group_by="branch_name", totals=True)
+    assert out["ok"] is True and out["rows"] == 4, out
+    sheet = load_workbook(io.BytesIO(files[0].read_bytes())).worksheets[0]
+    lines = [[c.value for c in row] for row in sheet.iter_rows()]
+    totals = [line for line in lines if isinstance(line[0], str) and ":" in line[0]]
+    assert [line[2] for line in totals] == [75, xe.MIXED_CURRENCIES, xe.MIXED_CURRENCIES], lines
+    assert 8400 not in [v for line in lines for v in line]
+    _no_rows_in(out)
+
+    # The bytes of the set, as the store counted them, refuse a file before a read.
+    found = await _in(db, store.read_set, alice, made.handle)
+    assert found.bytes > 0
+    monkeypatch.setattr(xe, "MAX_DATASET_BYTES", found.bytes - 1)
+    read: list[int] = []
+    real = store.read_rows
+
+    async def counted(*a: Any, **k: Any) -> Any:
+        read.append(1)
+        return await real(*a, **k)
+
+    monkeypatch.setattr(store, "read_rows", counted)
+    out, files = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                                  member="alice@dq.test", has=_yes, handle=made.handle)
+    assert out["ok"] is False and f"{found.bytes:,} bytes" in out["error"], out
+    assert read == [] and files == []

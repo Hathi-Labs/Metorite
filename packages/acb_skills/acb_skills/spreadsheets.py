@@ -95,13 +95,20 @@ def _source_open(kind: str) -> bool:
     return any(run_holds_tool(name) for name in SOURCE_READS[kind])
 
 
+#: The suffixes of a file that this module writes. :func:`filename_of` drops one.
+_FILE_SUFFIXES = (".xlsx", ".csv")
+
+
 def filename_of(title: str, given: str = "", suffix: str = ".xlsx") -> str:
     """A safe file name with *suffix* from *given*, else from *title*."""
     from acb_skills.documents import _FILENAME_UNSAFE
 
     stem = (given or title or "Export").strip()
-    if stem.lower().endswith(suffix):
-        stem = stem[:-len(suffix)]
+    # "x.xlsx" asked as CSV gives "x.csv", never "x.xlsx.csv".
+    for known in (suffix, *_FILE_SUFFIXES):
+        if stem.lower().endswith(known):
+            stem = stem[:-len(known)]
+            break
     stem = _FILENAME_UNSAFE.sub(" ", stem)
     stem = " ".join(stem.split())[:FILENAME_MAX].strip(" .") or "Export"
     return f"{stem}{suffix}"
@@ -123,6 +130,11 @@ DATASET_TOO_BIG = (
     "the datasets of this file hold {rows:,} rows of {columns} columns in all, and an "
     "Excel file from a dataset holds at most {cap:,} rows and {cells:,} cells. "
     'Make it with "format": "csv", which holds every row of one dataset.')
+#: The refusal of dataset sheets over the bytes of one Excel file (§11.2).
+DATASET_BYTES_TOO_BIG = (
+    "the datasets of this file hold {size:,} bytes in all, and an Excel file from "
+    "datasets reads at most {cap:,} bytes. Make each dataset its own file with "
+    '"format": "csv", which holds every row of one dataset.')
 #: The line that a file of a cut set shows after its rows (§7).
 PARTIAL_FILE_NOTE = (
     "Partial: the fetch of this dataset stopped at its bound \"{bound}\", so the "
@@ -446,18 +458,26 @@ async def _dataset_meta(caller: Any, plan: Any) -> _Dataset:
     if found is None:
         raise ValueError(store.NOT_FOUND)
     names = [c.get("name") for c in found.columns if isinstance(c, dict)]
-    return _Dataset(handle=str(handle), found=found, width=max(1, len(names)))
+    # A set with no columns takes the columns of its rows, and a sheet shows
+    # at most MAX_COLUMNS of them. So the size check counts that many, before
+    # the read, and never a width of 1.
+    return _Dataset(handle=str(handle), found=found, width=len(names) or xe.MAX_COLUMNS)
 
 
-def _dataset_size(sets: list[_Dataset], cap: int, cells: int) -> tuple[int, int]:
-    """The rows and the cells of *sets*, or ValueError over *cap* or *cells*.
-
-    The check runs before any row is read, so a refused file reads nothing."""
+def _dataset_size(sets: list[_Dataset], cap: int, cells: int | None = None,
+                  size: int | None = None) -> tuple[int, int]:
+    """The rows and the cells of *sets*, or ValueError over *cap*, *cells* or
+    *size* (the bytes of every sheet, a repeated set counted again). None
+    checks nothing. The check runs before any row is read, so a refused file
+    reads nothing."""
     rows = sum(s.found.row_count for s in sets)
     used = sum(s.found.row_count * s.width for s in sets)
-    if rows > cap or used > cells:
+    if rows > cap or (cells is not None and used > cells):
         raise ValueError(DATASET_TOO_BIG.format(
-            rows=rows, columns=max(s.width for s in sets), cap=cap, cells=cells))
+            rows=rows, columns=max(s.width for s in sets), cap=cap, cells=cells or used))
+    held = sum(max(0, int(s.found.bytes or 0)) for s in sets)
+    if size is not None and held > size:
+        raise ValueError(DATASET_BYTES_TOO_BIG.format(size=held, cap=size))
     return rows, used
 
 
@@ -525,7 +545,20 @@ async def _dataset_table(caller: Any, one: _Dataset) -> Any:
             keys.update(dict.fromkeys(map(str, row)))
         fields = [xe.Field(k, k) for k in keys]
     return xe.Table(fields=fields, rows=_dataset_rows(rows, {f.key for f in fields}),
-                    types=types, note=_note(found))
+                    types=types, note=_note(found),
+                    currency_key=_dataset_currency(fields))
+
+
+def _dataset_currency(fields: list[Any]) -> str:
+    """The column of a set that names the currency of each row, or ``""``.
+
+    A fetch keeps the projected fields of the op, and each Zoho Books op names
+    ``currency_code`` as the currency of its total (``Total.currency``). So
+    the first of ``xlsx_export.CURRENCY_KEYS`` that the set holds is it."""
+    from gateway import xlsx_export as xe
+
+    keys = {f.key for f in fields}
+    return next((k for k in xe.CURRENCY_KEYS if k in keys), "")
 
 
 def _partial(plans: list[Any], sets: list[_Dataset]) -> list[dict[str, Any]]:
@@ -562,7 +595,8 @@ async def _build_dataset(spec: dict[str, Any]) -> tuple[
     caller = _dataset_caller()
     with _read_faults():
         sets = [await _dataset_meta(caller, p) for p in plans]
-        rows, cells = _dataset_size(sets, xe.MAX_DATASET_ROWS, xe.MAX_DATASET_CELLS)
+        rows, cells = _dataset_size(sets, xe.MAX_DATASET_ROWS, xe.MAX_DATASET_CELLS,
+                                    xe.MAX_DATASET_BYTES)
         large = xe.large_size(rows, cells)
         async with xe.held_slot(large) as held:
             tables = [await _dataset_table(caller, one) for one in sets]
@@ -602,8 +636,9 @@ async def _build_csv(spec: dict[str, Any]) -> tuple[
     caller = _dataset_caller()
     with _read_faults():
         one = await _dataset_meta(caller, plan)
-    cap = bounds.MAX_ROWS_PER_SET
-    rows, cells = _dataset_size([one], cap, cap * xe.MAX_COLUMNS)
+    # The bound of a set only. The file streams one page at a time, so no
+    # cell or byte bound of a whole file holds here (§11.2).
+    rows, cells = _dataset_size([one], bounds.MAX_ROWS_PER_SET)
     found = one.found
     fields, types = _dataset_fields(found)
     if not fields:

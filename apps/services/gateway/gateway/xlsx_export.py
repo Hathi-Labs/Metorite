@@ -79,6 +79,16 @@ MAX_DATASET_ROWS = 100_000
 #: ``dataset`` source (DATA-2e). Above either bound the file is refused whole,
 #: and the refusal offers a CSV file, which streams the set.
 MAX_DATASET_CELLS = 1_200_000
+#: The most bytes (``DataSet.bytes``, the JSON of each row) that one file from
+#: ``dataset`` sources reads, summed over its sheets. Each sheet counts, also
+#: when two sheets name one set (DATA-2e). Peak RSS grows with the bytes, not
+#: only with the rows: 100,000 rows of 381 bytes (38 MB) = 383 MB, and of
+#: 1,001 bytes (100 MB) = 441 MB, so about 0.94 MB of RSS for each MB more.
+#: The bound is the 100 MB of one full set (``bounds.MAX_BYTES_PER_SET``), the
+#: measured worst case, 71 MB inside the 512 MB budget. With no such bound, ten
+#: sheets of one set of 10,000 rows of 10 KB pass the row and cell bounds and
+#: read about 1 GB. Fence: ``tests/unit/test_make_spreadsheet.py``.
+MAX_DATASET_BYTES = 100 * 1000 * 1000
 #: The most large builds that run at once in one process (CAPS-4). A third
 #: one is refused at once and never waits, so the process holds at most two
 #: builds of the memory budget. The gateway runs ONE uvicorn process (no
@@ -177,6 +187,33 @@ class Table:
     #: One line that the sheet shows after its last row, in bold (DATA-2e: a
     #: dataset that a fetch bound cut says ``partial`` in the file).
     note: str = ""
+    #: The key of a row that names its currency, as a three letter code. With
+    #: none, the writer takes the first of :data:`CURRENCY_KEYS` that a row
+    #: holds. A total over rows of more than one currency is no sum.
+    currency_key: str = ""
+
+
+#: The keys that name the currency of a row, in order: ``currency`` (the CRM)
+#: and ``currency_code`` (Zoho Books, ``Total.currency`` of its templates).
+CURRENCY_KEYS = ("currency", "currency_code")
+#: The cell of a total over more than one currency. The API path gives no
+#: one total over more than one currency either (``template.Total``).
+MIXED_CURRENCIES = "mixed currencies"
+
+
+def currency_key(table: Table) -> str:
+    """The key that names the currency of each row of *table*, or ``""``."""
+    if table.currency_key:
+        return table.currency_key
+    return next((k for k in CURRENCY_KEYS
+                 if any(not _blank(r.get(k)) for r in table.rows)), "")
+
+
+def _codes(rows: Sequence[dict[str, Any]], key: str) -> set[str]:
+    """The currency codes that *rows* name under *key*."""
+    if not key:
+        return set()
+    return {str(r.get(key)).strip().upper() for r in rows if not _blank(r.get(key))}
 
 
 def counted(n: int, noun: tuple[str, str]) -> str:
@@ -651,13 +688,13 @@ def shape(plan: SheetPlan, table: Table) -> _Shaped:
 
     types: list[str] = []
     currencies: list[str] = []
+    money_key = currency_key(table)
     for column, key in picked:
         kind = column.type or table.types.get(key) or infer_type(
             [r.get(key) for r in rows])
         code = column.currency
         if kind == "currency" and not code:
-            codes = {str(r.get("currency") or "").upper() for r in rows
-                     if not _blank(r.get("currency"))}
+            codes = _codes(rows, money_key)
             code = next(iter(codes)) if len(codes) == 1 else ""
         types.append(kind)
         currencies.append(code if _CURRENCY.match(code or "") else "")
@@ -700,12 +737,12 @@ def shape(plan: SheetPlan, table: Table) -> _Shaped:
         line: list[Any] = [None] * len(picked)
         for i in summed:
             key = picked[i][1]
-            if types[i] == "currency" and not picked[i][0].currency:
-                codes = {str(r.get("currency") or "").upper() for r in part
-                         if not _blank(r.get("currency"))}
-                if len(codes) > 1:
-                    line[i] = "mixed currencies"
-                    continue
+            if types[i] == "currency" and not picked[i][0].currency \
+                    and len(_codes(part, money_key)) > 1:
+                # No one sum over more than one currency. Group by the
+                # currency column for one total in each.
+                line[i] = MIXED_CURRENCIES
+                continue
             values = [r[key] for r in part
                       if isinstance(r[key], (int, float, Decimal))
                       and not isinstance(r[key], bool)]
@@ -905,6 +942,8 @@ __all__ = [
     "LARGE_EXPORT_CELLS",
     "LARGE_EXPORT_ROWS",
     "MAX_BUSY_EXPORTS",
+    "CURRENCY_KEYS",
+    "MAX_DATASET_BYTES",
     "MAX_DATASET_CELLS",
     "MAX_DATASET_ROWS",
     "MAX_EXPORT_CELLS",
@@ -917,6 +956,7 @@ __all__ = [
     "Condition",
     "Field",
     "HeldSlot",
+    "MIXED_CURRENCIES",
     "SheetPlan",
     "SpreadsheetError",
     "Table",
@@ -926,6 +966,7 @@ __all__ = [
     "held_slot",
     "infer_type",
     "is_large",
+    "currency_key",
     "large_size",
     "list_workbook",
     "parse_query_spec",

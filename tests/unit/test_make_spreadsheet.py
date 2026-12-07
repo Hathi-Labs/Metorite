@@ -227,12 +227,12 @@ _SECRET = "cell-value-that-must-not-reach-the-model"
 
 
 def _dset(handle: str, rows: list[dict[str, Any]], *, columns: list[dict[str, Any]],
-          state: str = "ready", stopped_by: str | None = None) -> Any:
+          state: str = "ready", stopped_by: str | None = None, size: int = 0) -> Any:
     from gateway.datasets import store
 
     return store.DataSet(
         handle=handle, source_kind="api", connection_id=None, op="list_invoices", args={},
-        columns=columns, row_count=len(rows), bytes=0, state=state, stopped_by=stopped_by,
+        columns=columns, row_count=len(rows), bytes=size, state=state, stopped_by=stopped_by,
         created_at=None, expires_at=None)
 
 
@@ -413,6 +413,128 @@ async def test_data2e_a_set_over_the_cap_is_refused_whole_and_offers_csv(dset) -
     assert dset.pages == []
 
 
+_MONEY = [{"name": "invoice", "type": "text"}, {"name": "branch", "type": "select"},
+          {"name": "balance", "type": "money"}, {"name": "currency_code", "type": "text"}]
+
+
+def _money(*rows: tuple[str, int, str]) -> list[dict[str, Any]]:
+    return [{"invoice": f"INV-{i}", "branch": b, "balance": v, "currency_code": c}
+            for i, (b, v, c) in enumerate(rows)]
+
+
+async def test_data2e_a_total_over_two_currencies_writes_no_sum(dset) -> None:
+    """A USD row of 100 and an INR row of 8300 give no total of 8400 (review
+    P2, the rule of ``template.Total``). Within one currency the total is
+    written. Mutation: read the currency of a row from ``currency`` only ->
+    "Total: 2 records | 8400" -> red."""
+    from gateway import xlsx_export as xe
+
+    await _attach(dset)
+    mixed = dset.add(_money(("Pune", 100, "USD"), ("Pune", 8300, "INR")), columns=_MONEY)
+    out = await _make(_ds(mixed, totals=True))
+    assert out["ok"] is True, out
+    last = _sheet(_files(dset, ".xlsx")[-1])[-1]
+    assert last[2] == xe.MIXED_CURRENCIES and 8400 not in last, last
+    one = dset.add(_money(("Pune", 100, "INR"), ("Pune", 8300, "INR")), columns=_MONEY)
+    out = await _make({**_ds(one, totals=True), "filename": "one"})
+    assert out["ok"] is True, out
+    (path,) = [f for f in _files(dset, ".xlsx") if f.name == "one.xlsx"]
+    assert _sheet(path)[-1][2] == 8400
+
+
+async def test_data2e_a_group_total_over_two_currencies_writes_no_sum(dset) -> None:
+    """A group subtotal follows the same rule. A group by the currency column
+    gives one total for each currency. Mutation: drop the check in the group
+    line -> the Pune subtotal sums 8400 -> red."""
+    from acb_skills import spreadsheets as sp
+    from gateway import xlsx_export as xe
+
+    await _attach(dset)
+    handle = dset.add(_money(("Pune", 100, "USD"), ("Pune", 8300, "INR"),
+                             ("Delhi", 50, "INR"), ("Delhi", 25, "INR")), columns=_MONEY)
+    caller = sp._dataset_caller()
+
+    async def lines(**shape: Any) -> list[list[Any]]:
+        plan = xe.parse_spec(_ds(handle, **shape))[0]
+        table = await sp._dataset_table(caller, await sp._dataset_meta(caller, plan))
+        assert table.currency_key == "currency_code"
+        return [values for values, bold in xe.shape(plan, table).lines if bold]
+
+    by_branch = await lines(group_by="branch", totals=True)
+    # Delhi (INR only), Pune (USD and INR), then the total of the sheet.
+    assert [line[2] for line in by_branch] == [75, xe.MIXED_CURRENCIES, xe.MIXED_CURRENCIES], \
+        by_branch
+    by_code = await lines(group_by="currency_code", totals=["balance"])
+    sums = {line[0].split(":")[0]: line[2] for line in by_code[:-1]}
+    assert sums == {"INR": 8375, "USD": 100}, by_code
+    assert by_code[-1][2] == xe.MIXED_CURRENCIES
+
+
+async def test_data2e_the_bytes_of_every_sheet_count_before_any_read(dset) -> None:
+    """Ten sheets of one set of 10 MB pass the row and cell bounds, and read
+    100 MB more than one file may. Each sheet counts, also a repeated set.
+    Mutation: count each set once -> the file is built -> red."""
+    from gateway import xlsx_export as xe
+
+    await _attach(dset)
+    big = xe.MAX_DATASET_BYTES // 10 + 1
+    handle = dset.add(_invoices(10), size=big)
+    spec = {"title": "Ten", "sheets": [
+        {"name": f"S{i}", "source": {"type": "dataset", "dataset": handle}}
+        for i in range(10)]}
+    out = await _make(spec)
+    assert out["ok"] is False and '"format": "csv"' in out["error"], out
+    assert f"{big * 10:,} bytes" in out["error"] and "Nothing was exported" in out["error"]
+    assert dset.pages == [] and _files(dset, ".xlsx") == []
+    spec["sheets"] = spec["sheets"][:9]
+    out = await _make(spec)
+    assert out["ok"] is True, out
+
+
+async def test_data2e_a_set_with_no_columns_counts_the_widest_sheet_before_the_read(dset) -> None:
+    """A set that names no columns takes the columns of its rows, and a sheet
+    shows at most MAX_COLUMNS. The size check counts that many, so a wide
+    set is refused before any read. Mutation: a width of 1 -> pages read ->
+    red."""
+    from gateway import xlsx_export as xe
+
+    await _attach(dset)
+    rows = xe.MAX_DATASET_CELLS // xe.MAX_COLUMNS + 1
+    handle = dset.add([{}] * rows, columns=[])
+    out = await _make(_ds(handle))
+    assert out["ok"] is False and '"format": "csv"' in out["error"], out
+    assert dset.pages == []
+    small = dset.add(_invoices(3), columns=[])
+    out = await _make(_ds(small))
+    assert out["ok"] is True and out["rows"] == 3, out
+
+
+def test_data2e_a_csv_checks_the_rows_of_a_set_only() -> None:
+    """A CSV streams one page at a time, so it has no cell or byte bound of a
+    whole file. The rows of a set stay bound."""
+    from types import SimpleNamespace
+
+    from acb_skills import spreadsheets as sp
+    from gateway.datasets import bounds
+
+    wide = sp._Dataset("dset_x", SimpleNamespace(row_count=bounds.MAX_ROWS_PER_SET,
+                                                 bytes=10**12), 10_000)
+    assert sp._dataset_size([wide], bounds.MAX_ROWS_PER_SET)[0] == bounds.MAX_ROWS_PER_SET
+    over = sp._Dataset("dset_x", SimpleNamespace(row_count=bounds.MAX_ROWS_PER_SET + 1,
+                                                 bytes=0), 1)
+    with pytest.raises(ValueError):
+        sp._dataset_size([over], bounds.MAX_ROWS_PER_SET)
+
+
+def test_data2e_a_csv_name_drops_a_known_suffix() -> None:
+    from acb_skills.spreadsheets import filename_of
+
+    assert filename_of("t", "x.xlsx", ".csv") == "x.csv"
+    assert filename_of("t", "x.csv", ".xlsx") == "x.xlsx"
+    assert filename_of("t", "x.CSV", ".csv") == "x.csv"
+    assert filename_of("Q3 report", "", ".csv") == "Q3 report.csv"
+
+
 def test_data2e_the_dataset_cap_is_below_the_stored_cap_and_measured() -> None:
     """The cap of a dataset file is the measured one (§11.2), and the comment
     records the measure. Mutation: reuse the stored cap -> red."""
@@ -422,6 +544,9 @@ def test_data2e_the_dataset_cap_is_below_the_stored_cap_and_measured() -> None:
 
     assert xe.MAX_DATASET_ROWS == 100_000 < xe.MAX_STORED_ROWS
     assert xe.MAX_DATASET_CELLS == 1_200_000 < xe.MAX_EXPORT_CELLS
+    from gateway.datasets import bounds
+
+    assert xe.MAX_DATASET_BYTES == bounds.MAX_BYTES_PER_SET == 100_000_000
     source = Path(xe.__file__).read_text(encoding="utf-8")
     assert "Measured on 2026-12-07" in source and "441 MB" in source
 
