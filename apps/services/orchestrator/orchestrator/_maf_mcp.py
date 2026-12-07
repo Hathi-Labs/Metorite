@@ -2443,11 +2443,18 @@ def _text_of(value: Any) -> str:
         return str(value)
 
 
-def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = "") -> str:
+def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = "",
+                 spill_hint: str = "") -> str:
     """*text* in one block of *frame*, with *note* before it.
 
-    Two lines of Metorite's own text go after the END line, in this order:
+    Three lines of Metorite's own text go after the END line, in this order:
 
+    * The hint line of the spill (DATA-2f). *spill_hint* is the line that the
+      spill of THIS call wrote before its footer (``recording_spill``). It
+      leaves the block only when the footer leaves, and only when the line
+      just above the footer is exactly *spill_hint*. A line that only looks
+      like a hint stays inside, and so does each line with no recorded hint.
+      A hint that fails ``tool_result_spill.is_spill_hint`` never leaves.
     * The spill footer (task 3849). *spill_ref* is the ref that the spill of
       THIS call wrote (``tool_result_spill.recording_spill``). Only a last
       line that is exactly the footer of that ref leaves the block
@@ -2460,7 +2467,11 @@ def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = 
       that shape carries no other text.
 
     No other line leaves the block."""
-    from acb_skills.tool_result_spill import is_spill_footer, strip_compute_marker
+    from acb_skills.tool_result_spill import (
+        is_spill_footer,
+        is_spill_hint,
+        strip_compute_marker,
+    )
 
     body = strip_compute_marker(text)
     marker = text.rstrip().rpartition("\n")[2].strip() if body != text else ""
@@ -2470,12 +2481,18 @@ def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = 
         if sep and is_spill_footer(last, spill_ref):
             body = head
             after.append(last)
+            if spill_hint and is_spill_hint(spill_hint):
+                above, sep, line = head.rpartition("\n")
+                if sep and line == spill_hint:
+                    body = above
+                    after.insert(0, line)
     if marker:
         after.append(marker)
     return "\n".join([f"{note}\n{frame.wrap(label, body)}", *after])
 
 
-def _framed(result: Any, what: str, label: str, spill_ref: str = "") -> Any:
+def _framed(result: Any, what: str, label: str, spill_ref: str = "",
+            spill_hint: str = "") -> Any:
     from acb_skills.untrusted import UntrustedFrame
     from agent_framework import Content
 
@@ -2484,7 +2501,7 @@ def _framed(result: Any, what: str, label: str, spill_ref: str = "") -> Any:
     frame = UntrustedFrame.new()
     note = frame.note(what)
     if isinstance(result, str):
-        return _framed_text(frame, note, label, result, spill_ref)
+        return _framed_text(frame, note, label, result, spill_ref, spill_hint)
     if isinstance(result, Content):
         if result.type == "function_approval_request":
             return result  # MAF passes it through to the approval flow
@@ -2514,7 +2531,7 @@ def _framed(result: Any, what: str, label: str, spill_ref: str = "") -> Any:
 
 
 def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
-                     tool: str = "", spill_ref: str = "") -> Any:
+                     tool: str = "", spill_ref: str = "", spill_hint: str = "") -> Any:
     """*result*, the answer of an MCP server, in ONE frame of
     ``acb_skills.untrusted`` (task 1444).
 
@@ -2528,12 +2545,14 @@ def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
 
     *spill_ref* is the ref that the spill of this call wrote, or empty. Only
     the exact footer of that ref leaves the block of a string answer
-    (:func:`_framed_text`, task 3849).
+    (:func:`_framed_text`, task 3849). *spill_hint* is the hint line that
+    the spill wrote for that ref, or empty (DATA-2f). It leaves only with
+    the footer, and only from the line just above it.
 
     A fault gives :data:`RESULT_UNFRAMED_TEXT` for *tool*, never the raw
     answer."""
     try:
-        return _framed(result, what, label, spill_ref)
+        return _framed(result, what, label, spill_ref, spill_hint)
     except Exception as exc:  # the class only: no text of the answer
         _log.warning("mcp.result_frame_failed", tool=tool, error=type(exc).__name__)
         return RESULT_UNFRAMED_TEXT.format(tool=tool or "the tool")
@@ -2578,8 +2597,8 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
     An inner step that answers for the tool (a held chat, the turn budget)
     writes Metorite's text and calls no server, so its text stays outside
     the frame. The spill runs inside the gate. ``recording_spill`` keeps
-    the ref that it wrote in THIS call, so only that footer leaves the
-    block (task 3849).
+    the ref that it wrote in THIS call, and its hint line, so only that
+    footer and that hint leave the block (task 3849, DATA-2f).
 
     *link* is True for a tool of a ``link`` row. Then an answer of the
     program also marks the session (:func:`_mark_link_answer`, LNK-3c)."""
@@ -2593,9 +2612,10 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
     finally:
         _SERVER_ANSWERED.reset(token)
     if flag[0]:
+        ref, hint = spilled[-1] if spilled else ("", "")
         context.result = frame_mcp_result(
             getattr(context, "result", None), what, label=label, tool=tool,
-            spill_ref=spilled[-1] if spilled else "")
+            spill_ref=ref, spill_hint=hint)
         if link:
             await _mark_link_answer(context, tool)
 

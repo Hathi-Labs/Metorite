@@ -122,10 +122,10 @@ NO_SPILL_TOO_LARGE_TEXT = ("The answer is too large for this chat. Ask for a sum
 DATA_FETCH_HINT = ("For the whole list, call data_fetch. It stores every row, and data_query "
                    "and make_document answer from it.")
 #: The head of a plain ``api_read`` answer (no total, no summary): its
-#: ``status`` and ``data`` keys follow ``connection`` and ``op``. The gate
-#: frames the answer first, so the spill finds it after the frame lines
-#: (:data:`_PLAIN_WINDOW` chars).
-_PLAIN_WINDOW = 4000
+#: ``status`` and ``data`` keys follow ``connection`` and ``op``. The spill
+#: runs inside the gate on the raw answer, so the head is at offset 0. A
+#: check uses ``match``, never ``search``, so a key deep in the API's own
+#: ``data`` never counts.
 _PLAIN_ANSWER = re.compile(r'\{"connection": "[^"]*", "op": "[^"]*", "status": [^,]*, "data": ')
 #: The most characters of an ``api_read`` answer when ``TOOL_RESULT_SPILL`` is
 #: not ``on`` (API-10c-P, owner task 5428). With the spill on, an answer up
@@ -222,10 +222,35 @@ def _with_fetch_hint(text: str) -> str:
     return f"{text} {DATA_FETCH_HINT}" if _holds_fetch() else text
 
 
+def _is_list_answer(text: str) -> bool:
+    """True when *text* is a plain ``api_read`` answer of a list (DATA-2f).
+
+    The head must match at offset 0 (:data:`_PLAIN_ANSWER`), and the whole
+    text must be the JSON of one object. Its ``data`` is a list, or an
+    object with a list value at its top level (the raw page, such as
+    ``{"invoices": [...]}``), or with a table of ``columns`` and ``rows``
+    there (a projection, ``call.table``). A single record, such as the
+    ``{"invoice": {...}}`` of ``get_invoice``, holds no list at that level."""
+    if not _PLAIN_ANSWER.match(text):
+        return False
+    try:
+        data = json.loads(text).get("data")
+    except (ValueError, AttributeError, RecursionError):
+        return False
+    if isinstance(data, list):
+        return True
+    if not isinstance(data, dict):
+        return False
+    return any(isinstance(v, list) or (
+        isinstance(v, dict) and isinstance(v.get("columns"), list)
+        and isinstance(v.get("rows"), list)) for v in data.values())
+
+
 def spill_hint(text: str) -> str:
-    """The line before the spill footer of a plain ``api_read`` answer, or ""
-    (DATA-2f). The spill calls it as ``__spill_hint__`` of ``api_read``."""
-    return DATA_FETCH_HINT if _PLAIN_ANSWER.search(text[:_PLAIN_WINDOW]) and _holds_fetch() else ""
+    """The line before the spill footer of a plain ``api_read`` answer of a
+    list, or "" (DATA-2f). The spill calls it as ``__spill_hint__`` of
+    ``api_read``."""
+    return DATA_FETCH_HINT if _is_list_answer(text) and _holds_fetch() else ""
 
 
 def _bad_summary_text(extra: Mapping[str, Any]) -> str:
@@ -359,7 +384,7 @@ def fit_answer(text: str, *, spill: bool) -> str:
     at the attach). The global mode alone is not enough: the spill attaches
     only to an agent that holds ``read_tool_result``."""
     if len(text) > NO_SPILL_ANSWER_CHARS and not spill:
-        return (_with_fetch_hint(NO_SPILL_TOO_LARGE_TEXT) if _PLAIN_ANSWER.match(text)
+        return (_with_fetch_hint(NO_SPILL_TOO_LARGE_TEXT) if _is_list_answer(text)
                 else NO_SPILL_TOO_LARGE_TEXT)
     return text
 
@@ -476,12 +501,16 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
             walk_seconds=walk_seconds()))
         if refused is not None:
             return refused
-        # The gateway answered with the API's data: the gate frames it.
-        _maf_mcp._note_server_answer()
         if rows is not None and isinstance(summary, dict):
             words = f"{summary.get('field', '')} by {summary.get('by', '')}"
             out = {**out, "file": await _save_file(connection, str(op), words, rows, out)}
-        return fit_answer(json.dumps(out, ensure_ascii=False, default=str), spill=binding.spill)
+        text = json.dumps(out, ensure_ascii=False, default=str)
+        fitted = fit_answer(text, spill=binding.spill)
+        if fitted is text:
+            # The answer holds the API's data: the gate frames it. The fixed
+            # too-large text is Metorite's own, so the gate leaves it bare.
+            _maf_mcp._note_server_answer()
+        return fitted
 
     # The risk note of each tool rides on its function (``egress._risk_of``).
     for fn in (api_find_operations, api_describe_operation, api_read):

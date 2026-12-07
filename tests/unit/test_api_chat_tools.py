@@ -946,11 +946,24 @@ async def test_the_chat_tool_passes_the_walk_time_of_its_tool_limit(world, monke
 # |---|---|---|
 # | D1 | ``holds_fetch`` ignores ``Binding.fetch`` (flag only) | ``test_data2f_a_run_without_the_tool_keeps_each_text_as_it_was`` |
 # | D2 | ``holds_fetch`` ignores the flag | ``test_data2f_a_flag_that_turns_off_keeps_each_text_as_it_was`` |
-# | D3 | ``preview`` joins the hint into the footer line | ``test_data2f_the_spilled_answer_names_data_fetch_and_keeps_its_footer`` |
+# | D3 | ``preview`` joins the hint into the footer line | ``test_data2f_the_spilled_list_answer_names_data_fetch_after_the_end_line`` |
 # | D4 | ``spill_hint`` skips the plain-answer check | ``test_data2f_a_summary_answer_gets_no_hint`` |
 # | D5 | ``refusal_text`` skips the hint | ``test_data2f_the_too_large_texts_name_data_fetch_only_when_held`` |
+# | D6 | ``_framed_text`` lifts no hint line | ``test_data2f_the_spilled_list_answer_names_data_fetch_after_the_end_line`` |
+# | D7 | ``api_read`` notes the answer before ``fit_answer`` | ``test_data2f_the_too_large_text_through_the_gate_is_outside_any_block`` |
+# | D8 | ``_is_list_answer`` uses ``search`` in place of ``match`` | ``test_data2f_a_nested_head_in_the_data_gets_no_hint`` |
+# | D9 | ``_is_list_answer`` skips the list check | ``test_data2f_a_single_record_gets_no_hint`` |
 
-_BIG_NOTES = json.dumps({"code": 0, "invoice": {"invoice_id": "1", "notes": "n" * 5000}}).encode()
+_BIG_NOTES = json.dumps({"code": 0, "invoice": {"invoice_id": "1", "notes": "n" * 5000,
+                                                "line_items": [{"name": "a"}] * 3}}).encode()
+#: A raw page of 40 invoices. The projection of ``list_invoices`` turns it
+#: into a table of columns and rows under ``invoices``.
+_INVOICE_PAGE = json.dumps({
+    "code": 0, "message": "success",
+    "invoices": [{"invoice_id": str(i), "invoice_number": f"INV-{i:05d}",
+                  "customer_name": "c" * 40, "status": "overdue", "total": 100.0,
+                  "balance": 50.0, "due_date": "2026-01-01"} for i in range(40)],
+    "page_context": {"page": 1, "per_page": 200, "has_more_page": False}}).encode()
 
 
 def _data_flag(monkeypatch: pytest.MonkeyPatch, value: str = "*") -> None:
@@ -965,17 +978,38 @@ async def _data_run(world, monkeypatch, *, flag: str = "*") -> Any:
     return await _attach()
 
 
-async def _spilled(agent: Any, text: str, monkeypatch) -> str:
+async def _spilled(agent: Any, monkeypatch, *, text: str | None = None,
+                   **arguments: Any) -> str:
+    """One call of ``api_read`` through the gate of *agent*, then the spill,
+    as MAF orders them: the gate is the outer one, so it frames the preview
+    that the spill writes (``test_mcp_result_untrusted_frame.py``,
+    ``_spilled_through_the_gate``). With *text*, the call gives that text as
+    the gateway's answer, and does not reach the wire."""
     from acb_skills import tool_result_spill as spill
+    from agent_framework._middleware import FunctionMiddlewarePipeline
 
     monkeypatch.setattr(spill, "_owner_key", lambda: ("org", "m@x.test", "thread"))
-    ctx = SimpleNamespace(function=_tools(agent)[api_tools.READ_TOOL], arguments={}, result=text)
+    fn = _tools(agent)[api_tools.READ_TOOL]
+    ctx = SimpleNamespace(function=fn, arguments=dict(arguments), result=None)
 
-    async def _noop() -> None:
-        return None
+    async def _run(_context: Any) -> Any:
+        if text is None:
+            return await fn.func(**arguments)
+        _maf_mcp._note_server_answer()
+        return text
 
-    await spill.SpillToolResults("on", 1000, 500).process(ctx, _noop)
-    return str(ctx.result)
+    gates = _gates(agent)
+    assert len(gates) == 1, gates
+    pipeline = FunctionMiddlewarePipeline(gates[0], spill.SpillToolResults("on", 1000, 500))
+    result = await asyncio.wait_for(pipeline.execute(ctx, _run), timeout=10)
+    return str(result)
+
+
+def _end_line(text: str) -> str:
+    """The END line of the one ``MCP RESULT`` block of *text*."""
+    ends = [line for line in text.split("\n") if line.startswith("<<<END MCP RESULT ")]
+    assert len(ends) == 1, text[-600:]
+    return ends[0]
 
 
 async def test_data2f_the_too_large_texts_name_data_fetch_only_when_held(
@@ -988,8 +1022,8 @@ async def test_data2f_the_too_large_texts_name_data_fetch_only_when_held(
     await _data_run(world, monkeypatch)
     assert api_tools.refusal_text(exc) == f"{off} {api_tools.DATA_FETCH_HINT}"
     assert "data_fetch" in api_tools.DATA_FETCH_HINT
-    plain = ('{"connection": "zoho_books", "op": "list_invoices", "status": 200, "data": '
-             + "x" * api_tools.NO_SPILL_ANSWER_CHARS + "}")
+    plain = ('{"connection": "zoho_books", "op": "list_invoices", "status": 200, "data": ["'
+             + "x" * api_tools.NO_SPILL_ANSWER_CHARS + '"]}')
     assert api_tools.fit_answer(plain, spill=False) == (
         f"{api_tools.NO_SPILL_TOO_LARGE_TEXT} {api_tools.DATA_FETCH_HINT}")
     # A summary answer is no list to fetch: the text stays.
@@ -1012,8 +1046,8 @@ async def test_data2f_a_run_without_the_tool_keeps_each_text_as_it_was(
     assert data_tools.holds_fetch() is False
     exc = HTTPException(422, {"code": "answer_too_large", "page_argument": "page"})
     assert api_tools.refusal_text(exc) == api_tools.TOO_LARGE_TEXT.format(page=" with page")
-    plain = ('{"connection": "c", "op": "o", "status": 200, "data": '
-             + "x" * api_tools.NO_SPILL_ANSWER_CHARS + "}")
+    plain = ('{"connection": "c", "op": "o", "status": 200, "data": ["'
+             + "x" * api_tools.NO_SPILL_ANSWER_CHARS + '"]}')
     assert api_tools.fit_answer(plain, spill=False) == api_tools.NO_SPILL_TOO_LARGE_TEXT
     assert api_tools.spill_hint(plain) == ""
     # The texts of today, byte for byte.
@@ -1045,36 +1079,101 @@ async def test_data2f_with_the_flag_off_nothing_attaches_and_the_texts_stay(
     assert api_tools.spill_hint('{"connection": "c", "op": "o", "status": 200, "data": 1}') == ""
 
 
-async def test_data2f_the_spilled_answer_names_data_fetch_and_keeps_its_footer(
+async def test_data2f_the_spilled_list_answer_names_data_fetch_after_the_end_line(
         world, monkeypatch) -> None:
+    """The real ``list_invoices`` call, through the gate and the spill. The
+    hint and the footer follow the END line, so no line of Metorite sits in
+    the block of the API's text."""
     from acb_skills.tool_result_spill import is_spill_footer
 
     agent = await _data_run(world, monkeypatch)
     assert "data_fetch" in _tool_names(agent)
-    world.wire.answer = outbound_guard.Answer(status_code=200, body=_BIG_NOTES)
-    ctx = await _call(agent, api_tools.READ_TOOL, connection="zoho_books", op="get_invoice",
-                      args={"invoice_id": "1"})
-    answer = str(ctx.result)
-    spilled = await _spilled(agent, answer, monkeypatch)
-    lines = spilled.splitlines()
+    world.wire.answer = outbound_guard.Answer(status_code=200, body=_INVOICE_PAGE)
+    spilled = await _spilled(agent, monkeypatch, connection="zoho_books", op="list_invoices",
+                             args={})
+    lines = spilled.split("\n")
+    assert lines[-3] == _end_line(spilled), "the hint is not just after the END line"
     assert lines[-2] == api_tools.DATA_FETCH_HINT
-    assert api_tools.DATA_FETCH_HINT not in lines[-1]
     ref = lines[-1].split()[2].rstrip(":")
     assert is_spill_footer(lines[-1], ref)
+    assert spilled.count(api_tools.DATA_FETCH_HINT) == 1
+
+
+async def test_data2f_a_single_record_gets_no_hint(world, monkeypatch) -> None:
+    """``get_invoice`` with large notes spills, but one record is no list to
+    fetch: the line before the footer is the END line."""
+    agent = await _data_run(world, monkeypatch)
+    world.wire.answer = outbound_guard.Answer(status_code=200, body=_BIG_NOTES)
+    spilled = await _spilled(agent, monkeypatch, connection="zoho_books", op="get_invoice",
+                             args={"invoice_id": "1"})
+    assert "data_fetch" not in spilled
+    lines = spilled.split("\n")
+    assert lines[-2] == _end_line(spilled)
+    assert lines[-1].startswith("[Stored result")
+    one = '{"connection": "c", "op": "o", "status": 200, "data": {"invoice": {"lines": []}}}'
+    assert api_tools.spill_hint(one) == ""
+    big = ('{"connection": "c", "op": "o", "status": 200, "data": {"invoice": {"notes": "'
+           + "n" * api_tools.NO_SPILL_ANSWER_CHARS + '"}}}')
+    assert api_tools.fit_answer(big, spill=False) == api_tools.NO_SPILL_TOO_LARGE_TEXT
+    # Each list shape gets the hint: a list, a raw page and a projection.
+    for data in ("[1]", '{"invoices": []}', '{"invoices": {"columns": [], "rows": []}}'):
+        assert api_tools.spill_hint(
+            '{"connection": "c", "op": "o", "status": 200, "data": ' + data + "}"
+        ) == api_tools.DATA_FETCH_HINT, data
+
+
+async def test_data2f_a_nested_head_in_the_data_gets_no_hint(world, monkeypatch) -> None:
+    """The head of a plain answer must stand at offset 0. A copy of it deep
+    in the API's own data is no plain answer, so the API cannot ask for the
+    hint."""
+    await _data_run(world, monkeypatch)
+    inner = '{"connection": "c", "op": "o", "status": 200, "data": [1, 2]}'
+    text = '{"connection": "c", "op": "o", "sums": {"x": ' + inner + '}, "data": [1]}'
+    assert api_tools.spill_hint(text) == ""
+    big = text[:-1] + ', "pad": "' + "p" * api_tools.NO_SPILL_ANSWER_CHARS + '"}'
+    assert api_tools.fit_answer(big, spill=False) == api_tools.NO_SPILL_TOO_LARGE_TEXT
+
+
+async def test_data2f_the_hint_is_one_line_that_the_spill_takes(world, monkeypatch) -> None:
+    from acb_skills.tool_result_spill import is_spill_hint
+
+    assert "\n" not in api_tools.DATA_FETCH_HINT and "\r" not in api_tools.DATA_FETCH_HINT
+    assert is_spill_hint(api_tools.DATA_FETCH_HINT)
+
+
+async def test_data2f_the_too_large_text_through_the_gate_is_outside_any_block(
+        world, monkeypatch) -> None:
+    """With no spill for the agent, a list answer over 64 KiB gives the fixed
+    text. It is Metorite's text, so the gate frames none of it, with the tool
+    held or not."""
+    from gateway.routes import api_connections as routes
+
+    async def _big(user: Any, name: str, body_of: Any, **kw: Any) -> dict[str, Any]:
+        return {"connection": name, "op": "list_invoices", "status": 200,
+                "data": {"invoices": [{"n": "x" * 100}] * 1000}}
+
+    for flag, want in (("*", f"{api_tools.NO_SPILL_TOO_LARGE_TEXT} {api_tools.DATA_FETCH_HINT}"),
+                       ("", api_tools.NO_SPILL_TOO_LARGE_TEXT)):
+        agent = await _data_run(world, monkeypatch, flag=flag)
+        monkeypatch.setattr(routes, "read_for", _big)
+        ctx = await _call(agent, api_tools.READ_TOOL, connection="zoho_books",
+                          op="list_invoices", args={})
+        assert ctx.result == want, ctx.result
+        assert "MCP RESULT" not in ctx.result
 
 
 async def test_data2f_a_summary_answer_gets_no_hint(world, monkeypatch) -> None:
     agent = await _data_run(world, monkeypatch)
     text = '{"connection": "zoho_books", "op": "list_invoices", "sums": [' + "1," * 2000 + "1]}"
-    spilled = await _spilled(agent, text, monkeypatch)
+    spilled = await _spilled(agent, monkeypatch, text=text)
     assert api_tools.DATA_FETCH_HINT not in spilled
-    assert spilled.splitlines()[-1].startswith("[Stored result")
+    assert spilled.split("\n")[-2] == _end_line(spilled)
 
 
 async def test_data2f_a_run_without_the_tool_spills_with_no_hint(world, monkeypatch) -> None:
     agent = await _data_run(world, monkeypatch, flag="")
-    world.wire.answer = outbound_guard.Answer(status_code=200, body=_BIG_NOTES)
-    ctx = await _call(agent, api_tools.READ_TOOL, connection="zoho_books", op="get_invoice",
-                      args={"invoice_id": "1"})
-    spilled = await _spilled(agent, str(ctx.result), monkeypatch)
+    world.wire.answer = outbound_guard.Answer(status_code=200, body=_INVOICE_PAGE)
+    spilled = await _spilled(agent, monkeypatch, connection="zoho_books", op="list_invoices",
+                             args={})
     assert "data_fetch" not in spilled
+    assert spilled.split("\n")[-2] == _end_line(spilled)
