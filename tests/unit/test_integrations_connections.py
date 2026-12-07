@@ -557,9 +557,18 @@ def test_two_of_fifteen_scopes_names_each_missing_scope_of_the_template() -> Non
     """Two of the 15 granted: ``missing`` names each scope that an op of the
     template needs and the row lacks, with its title, and each op of those
     scopes, sorted by id. A scope that no op needs is never ``missing``."""
+    import dataclasses
+
     from gateway.connections.api import connect
 
-    zb, _, _ = _templates()
+    full, _, _ = _templates()
+    # API-10c-4 (task 5392): the bank ops need the banking scope, and each of
+    # the 15 scopes now has an op. So the case takes the template with no
+    # banking op, and the banking scope is the scope that no op needs (a
+    # change on purpose: the case took the whole template).
+    zb = dataclasses.replace(full, operations=tuple(
+        op for op in full.operations if connect.op_scope(full, op) != "ZohoBooks.banking.READ"))
+    assert len(zb.operations) < len(full.operations)
     found = _attention("connected", zb, meta=_meta(zb),
                        scopes=("ZohoBooks.estimates.READ", "ZohoBooks.banking.READ"))
     assert found.attention == "more_access"
