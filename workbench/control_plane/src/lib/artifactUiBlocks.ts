@@ -29,10 +29,9 @@ export { default as StudioBoard } from "@/components/studio/StudioBoard";
 export type { StudioBoardProps } from "@/components/studio/StudioBoard";
 export type { FieldSpec } from "@/lib/studio/fieldCheck";
 // STU-CF-R1 (task 5547): the shadcn/ui parts of the studio kit, built on the own parts and tokens of
-// the app. `Tabs` is one name for the data-driven bar and for the compositional parts.
-export { Tabs, TabsContent, TabsList, TabsTrigger } from "@/lib/studio/kit/tabs";
+// the app. They come after the blocks of the app, and `lib/studio/kit/partNames.ts` names them.
+export { TabsContent, TabsList, TabsTrigger } from "@/lib/studio/kit/tabs";
 export type { TabsContentProps, TabsListProps, TabsRootProps, TabsTriggerProps } from "@/lib/studio/kit/tabs";
-export type { TabDef, TabsProps } from "@/components/Tabs";
 export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/lib/studio/kit/card";
 export { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/lib/studio/kit/table";
 export { DataTable } from "@/lib/studio/kit/dataTable";
@@ -53,6 +52,9 @@ export {
 } from "@/lib/studio/kit/parts";
 export { AppShell, EmptyState, FileDrop, PageHeader, StatTile } from "@/lib/studio/kit/app";
 export type { AppNavItem, AppShellProps, FileDropProps } from "@/lib/studio/kit/app";
+// `Tabs` is one name for the data-driven bar and for the compositional parts (STU-CF-R1).
+export { Tabs } from "@/lib/studio/kit/tabs";
+export type { TabDef, TabsProps } from "@/components/Tabs";
 export { default as Button } from "@/components/ui/Button";
 export type { ButtonProps, ButtonSize, ButtonVariant } from "@/components/ui/Button";
 export { Input, Textarea } from "@/components/ui/Input";

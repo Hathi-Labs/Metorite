@@ -10,7 +10,7 @@
  *       </DropdownMenuContent>
  *     </DropdownMenu>
  */
-import { createContext, isValidElement, useCallback, useContext, useEffect, useId, useState } from "react";
+import { createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 
 import AnchoredPanel from "@/components/ui/AnchoredPanel";
@@ -54,7 +54,9 @@ export function DropdownMenu({ open, defaultOpen = false, onOpenChange, children
       if (shouldDismiss(event.target as Element | null, domClickWalk(anchor))) setOpen(false);
     };
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      anchor?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -113,6 +115,19 @@ function move(e: KeyboardEvent<HTMLDivElement>) {
   items[to].focus();
 }
 
+/** The list of items. It takes the focus on its first item when it mounts, and it runs the arrow keys itself. */
+function MenuList({ children }: { children?: ReactNode }): ReactElement {
+  const list = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    list.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus({ preventScroll: true });
+  }, []);
+  return (
+    <div ref={list} role="menu" onKeyDown={move}>
+      {children}
+    </div>
+  );
+}
+
 export function DropdownMenuContent({ align = "start", className, children }: DropdownMenuContentProps): ReactElement {
   const { open, anchor, id } = useMenu("DropdownMenuContent");
   return (
@@ -121,11 +136,10 @@ export function DropdownMenuContent({ align = "start", className, children }: Dr
       open={open}
       align={align}
       maxHeight={320}
-      containFocus
       className={cx("min-w-40 p-1", className)}
-      panelProps={{ id, role: "menu", onKeyDown: move }}
+      panelProps={{ id }}
     >
-      {children}
+      <MenuList>{children}</MenuList>
     </AnchoredPanel>
   );
 }
