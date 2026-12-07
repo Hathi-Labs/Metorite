@@ -687,8 +687,9 @@ ZOHO_BOOKS = Template(
             path="/books/v3/salesorders",
             cls="A",
             title=(
-                "List the sales orders. Filter by status, customer_id, one word of the customer"
-                " name or the order number, the date or the shipment date, or search_text."
+                "List the sales orders: the orders that customers placed with us. Filter by"
+                " status, customer_id, one word of the customer name or the order number, the"
+                " date or the shipment date, or search_text."
             ),
             query=(
                 ("page", _PAGE),
@@ -848,8 +849,9 @@ ZOHO_BOOKS = Template(
             path="/books/v3/customerpayments",
             cls="A",
             title=(
-                "List the payments that customers made. Filter by customer_id, one word of the"
-                " customer name, the payment date, or search_text."
+                "List the payments that customers made, to see whether a customer paid. Filter"
+                " by customer_id, one word of the customer name, the payment date, or"
+                " search_text."
             ),
             query=(
                 ("page", _PAGE),
@@ -1001,8 +1003,9 @@ ZOHO_BOOKS = Template(
             path="/books/v3/purchaseorders",
             cls="A",
             title=(
-                "List the purchase orders. Filter by status, vendor_id, one word of the vendor"
-                " name, the order number or the reference, the date, or search_text."
+                "List the purchase orders: the orders that we placed with vendors. Filter by"
+                " status, vendor_id, one word of the vendor name, the order number or the"
+                " reference, the date, or search_text."
             ),
             query=(
                 ("page", _PAGE),
