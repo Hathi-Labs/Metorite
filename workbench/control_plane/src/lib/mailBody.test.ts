@@ -4,6 +4,7 @@ import {
   insertLink,
   linkAddress,
   sendsTextOnly,
+  shownFor,
   toggleInline,
   toggleList,
 } from "./mailBody";
@@ -69,8 +70,42 @@ describe("links", () => {
 describe("sendsTextOnly", () => {
   it("is true for a held new mail and a held reply, false for an open card", () => {
     expect(sendsTextOnly({ maxBody: 3000 }, 20_000)).toBe(true);
-    expect(sendsTextOnly({ classes: {} }, 20_000)).toBe(true);
+    expect(sendsTextOnly({ held: true }, 20_000)).toBe(true);
+    // A reply card with classes is an open card when it is not held: its act
+    // sends HTML (verify of task 5536, P1).
+    expect(sendsTextOnly({ classes: {} } as { maxBody?: number }, 20_000)).toBe(false);
     expect(sendsTextOnly({ maxBody: 20_000 }, 20_000)).toBe(false);
     expect(sendsTextOnly({}, 20_000)).toBe(false);
+  });
+});
+
+describe("shownFor (review of task 5536, P1)", () => {
+  const p = { body: "**a**", text: "a", html: "<strong>a</strong>" };
+  it("never shows an older preview after a failed ask", () => {
+    // The member changed the text, and the ask for it failed: Send sends
+    // the new text, so the box shows it as written.
+    expect(shownFor("**b**", p, true)).toEqual({ kind: "as-written" });
+  });
+  it("marks a preview of an older body as stale", () => {
+    expect(shownFor("**b**", p, false)).toEqual({ kind: "html", stale: true });
+    expect(shownFor("**a**", p, false)).toEqual({ kind: "html", stale: false });
+  });
+  it("waits for the first preview", () => {
+    expect(shownFor("**a**", null, false)).toEqual({ kind: "loading" });
+    expect(shownFor("a", { body: "a", text: "a", html: null }, false)).toEqual({ kind: "text", stale: false });
+  });
+});
+
+describe("the held flag of a card form (task 5536)", () => {
+  it("is read only when the server set it true", async () => {
+    const { replyFromEvent } = await import("./replyCard");
+    const base = {
+      message_id: "m-1", mailbox: "Work", subject: "Re: x", body: "Hi", notices: [], note: "",
+      original: { from: "k@c.test", subject: "x", received: "", excerpt: "" },
+      recipients: { reply: { to: ["k@c.test"], cc: [] }, reply_all: { to: ["k@c.test"], cc: [] } },
+    };
+    expect(replyFromEvent({ ...base, held: true })!.held).toBe(true);
+    expect(replyFromEvent({ ...base, held: "yes" })!.held).toBeUndefined();
+    expect(replyFromEvent(base)!.held).toBeUndefined();
   });
 });

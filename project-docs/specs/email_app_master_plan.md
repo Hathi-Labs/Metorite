@@ -1,5 +1,9 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-07, the chat mail card shows the formatted mail, and a send carries a text part with no marks (task 5536).** Built on branch `rsa-5536-mail-format`, not merged. No flag. The text part of a body with real structure has no Markdown marks, and a held run sends it. IMAP and SMTP send a mail with HTML as `multipart/alternative`.
+
+> **Task 5536, the card.** `POST /email/markdown/preview` draws the card preview with the send converter. The card opens on the preview, and "Edit text" opens a toolbar and the text box. A card form carries `held` for a held run. Drafts keep the Markdown (task 5537). Fences: `tests/unit/test_email_markdown_mail.py`, `test_imap_multipart_body.py`, `test_email_markdown_preview.py`, `src/lib/mailBody.test.ts`.
+
 > **Dated 2026-12-07, the health check covers the Zoho Books dataset store (DIG-6c, task 5480, §24.2d).** Built on branch `dig6c-books-5480`, not merged. Dark behind `ZOHO_BOOKS_HEALTH_ORGS` (off). The `zoho_books` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Its rows are the fetched rows of DATA-2a (task 5408). Books has five classes, each `log`, and no migration. The five reads live in `gateway/datasets/store.py`, the one module that names the dataset tables. Fence: `tests/unit/test_zoho_books_health_r8.py` (R8). `PENDING` of the coverage fence is now empty.
 
 > **Dated 2026-12-06, the health check covers the Salesforce store (DIG-6d, task 5257, §24.2c).** Built on branch `dig6c-books`, not merged. Dark behind `SALESFORCE_HEALTH_ORGS` (off). The `salesforce` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Salesforce has five classes, each `log`, and no migration. Fence: `tests/unit/test_salesforce_health_r8.py` (R8). Zoho Books keeps no rows today, so it stays in the `PENDING` list of the coverage fence until DATA-2a (task 5398).

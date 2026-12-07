@@ -131,11 +131,46 @@ export const STYLE_THAT_LOADS = /url\s*\(|expression\s*\(|@import|image-set\s*\(
 
 /**
  * Whether the card of this form sends text alone: a held card (a `no_egress`
- * run). The server sends a held new mail as text (`held_card._act_new`), and
- * it caps it at 3,000 characters, below the open cap. A held reply card has
- * the class of each address (`classes`).
+ * run). The agent and the gateway set `held` on the form of a held card
+ * (task 5536). A held new mail also has the held cap of 3,000 characters,
+ * below the open cap, so a form of an older gateway still reads as held.
+ *
+ * ⚠️ `classes` is NOT a sign of a held card. A reply card carries `classes`
+ * whenever `EMAIL_HELD_CARD_SEND` is on, or when it adds a Cc or a Bcc
+ * (`reply_card.py`), and its act sends HTML (verify of task 5536, P1).
  */
-export function sendsTextOnly(form: { maxBody?: number; classes?: object }, openMax: number): boolean {
-  if (form.classes !== undefined) return true;
+export function sendsTextOnly(form: { held?: true; maxBody?: number }, openMax: number): boolean {
+  if (form.held === true) return true;
   return typeof form.maxBody === "number" && form.maxBody < openMax;
+}
+
+// ── What the card shows ─────────────────────────────────────────────────────
+
+/** A preview of the gateway, and the body that it was made for. */
+export interface PreviewOf {
+  body: string;
+  text: string;
+  html: string | null;
+}
+
+/**
+ * What the box "The email as it goes out" shows (review of task 5536, P1).
+ *
+ * - `as-written`: the last ask failed. The box shows the body as the member
+ *   wrote it, never an older preview, because Send sends this body.
+ * - `loading`: no preview yet. The box shows the body as written, muted, so
+ *   the card never hides the text that Send sends.
+ * - `html` or `text`: the preview. `stale` is true while the body changed
+ *   after it, and the card dims it and says that it updates.
+ */
+export type Shown =
+  | { kind: "as-written" }
+  | { kind: "loading" }
+  | { kind: "html" | "text"; stale: boolean };
+
+export function shownFor(value: string, preview: PreviewOf | null, failed: boolean): Shown {
+  if (failed) return { kind: "as-written" };
+  if (!preview) return { kind: "loading" };
+  const stale = preview.body !== value;
+  return { kind: preview.html ? "html" : "text", stale };
 }

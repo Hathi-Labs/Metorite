@@ -4,10 +4,14 @@ The email assistant writes the body of a mail in Markdown (owner ask,
 2026-11-17: headings, lists, bold, italics). :func:`mail_bodies` is the ONE
 converter. It gives the plain text part and the HTML part of the mail.
 
-* **The text part is the Markdown as written.** It never loses a character.
-  Only the bidi controls go (:data:`_BIDI`), because they can turn the text
-  that a reader sees around. The text part is also what a held chat sends
-  and what a draft holds.
+* **The text part has no Markdown marks** (task 5536, owner 2026-12-07). A
+  body with real structure gets a text part that :func:`_plain_text` writes:
+  a list item starts with a bullet or its number, a link shows its words and
+  its address, and a strikethrough keeps its ``~~``. A body with no real
+  structure keeps its text as written, and it never loses a character. Only
+  the bidi controls go (:data:`_BIDI`), because they can turn the text that a
+  reader sees around. A held chat sends this text part. A draft holds the
+  Markdown as written (:func:`draft_text`, task 5537 gives it HTML).
 * **HTML only for real structure.** A heading, a list, a table, a quote, a
   code block, a rule, inline code, an explicit ``[words](address)`` link, or
   bold, italics or strikethrough with its marks at word edges. A body with none of these
@@ -98,7 +102,8 @@ _ROW_PREFIX = re.compile(r"^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t
 
 class MailBodies(NamedTuple):
     """The two parts of a mail. ``html`` is ``None`` for a body that gets no
-    HTML. ``text`` is the body as written, less the bidi controls."""
+    HTML. ``text`` is the text part: with no Markdown marks for a body with
+    HTML, else the body as written, less the bidi controls."""
 
     text: str
     html: str | None

@@ -18,29 +18,29 @@ USER = SimpleNamespace(email="jane@acme.test")
 BODY = "Hi Kim,\n\n**Done today**\n\n- **Rates** for May\n- [Terms](https://e.test/t)"
 
 
-async def test_the_preview_is_the_send_converter() -> None:
+def test_the_preview_is_the_send_converter() -> None:
     """Mutation: render the HTML in the route by other rules → red."""
-    out = await mp.preview_markdown(mp.MarkdownPreviewRequest(body=BODY), USER)
+    out = mp.preview_markdown(mp.MarkdownPreviewRequest(body=BODY), USER)
     parts = mm.mail_bodies(BODY)
     assert out == {"text": parts.text, "html": parts.html}
     assert out["html"] is not None and "<strong>Done today</strong>" in out["html"]
     assert "**" not in out["text"] and "- " not in out["text"]
 
 
-async def test_a_held_card_previews_the_text_part_only() -> None:
+def test_a_held_card_previews_the_text_part_only() -> None:
     """A held send goes as text alone. Mutation: drop ``held`` → red."""
-    out = await mp.preview_markdown(mp.MarkdownPreviewRequest(body=BODY, held=True), USER)
+    out = mp.preview_markdown(mp.MarkdownPreviewRequest(body=BODY, held=True), USER)
     assert out == {"text": mm.mail_text(BODY), "html": None}
 
 
-async def test_a_plain_body_previews_as_written_with_no_html() -> None:
-    out = await mp.preview_markdown(mp.MarkdownPreviewRequest(body="2*3*4 and __init__"), USER)
+def test_a_plain_body_previews_as_written_with_no_html() -> None:
+    out = mp.preview_markdown(mp.MarkdownPreviewRequest(body="2*3*4 and __init__"), USER)
     assert out == {"text": "2*3*4 and __init__", "html": None}
 
 
-async def test_a_script_or_an_image_never_reaches_the_preview() -> None:
+def test_a_script_or_an_image_never_reaches_the_preview() -> None:
     body = "- <script>alert(1)</script>\n- ![x](https://e.test/t.gif)\n- [a](javascript:alert(1))"
-    out = await mp.preview_markdown(mp.MarkdownPreviewRequest(body=body), USER)
+    out = mp.preview_markdown(mp.MarkdownPreviewRequest(body=body), USER)
     assert out["html"] is not None
     for bad in ("<script", "<img", 'href="javascript', "e.test/t.gif"):
         assert bad not in out["html"]
@@ -65,3 +65,11 @@ def test_the_preview_is_a_gated_member_route_that_writes_nothing() -> None:
     source = Path(mp.__file__).read_text(encoding="utf-8")
     for word in ("execute(", "_tenant_session", "get_db", "INSERT", "UPDATE"):
         assert word not in source, word
+
+
+def test_the_route_runs_in_the_thread_pool() -> None:
+    """Review of task 5536, P2: a 40,000-character body takes about 0.7 s.
+    Mutation: make the route ``async def`` again → red."""
+    import inspect
+
+    assert not inspect.iscoroutinefunction(mp.preview_markdown)

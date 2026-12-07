@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from email_ingestion.providers.imap import IMAPProvider
+
 from tests.unit.test_imap_bcc_envelope import _imap, _send, _server
 
 TEXT = "Hi Kim,\n\n• Rates for May\n• Terms"

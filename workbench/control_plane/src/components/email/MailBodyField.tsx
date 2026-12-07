@@ -22,7 +22,7 @@ import DOMPurify from "dompurify";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
-import { Textarea } from "@/components/ui/Input";
+import { Input, Textarea } from "@/components/ui/Input";
 import {
   LINK_SCHEMES,
   PREVIEW_TAGS,
@@ -31,7 +31,9 @@ import {
   linkAddress,
   toggleInline,
   toggleList,
+  shownFor,
   type BodyEdit,
+  type PreviewOf,
 } from "@/lib/mailBody";
 
 /** The two parts of the mail, as the gateway answers them. */
@@ -84,30 +86,44 @@ export function previewHtml(html: string): string {
 }
 
 /** The preview of `body`, asked again a short time after each edit. */
-function useMailPreview(body: string, held: boolean): { preview: MailPreview | null; failed: boolean } {
-  const [preview, setPreview] = useState<MailPreview | null>(null);
+function useMailPreview(body: string, held: boolean): { preview: PreviewOf | null; failed: boolean } {
+  const [preview, setPreview] = useState<PreviewOf | null>(null);
   const [failed, setFailed] = useState(false);
+  const asked = useRef(false);
   useEffect(() => {
     let live = true;
+    // The first ask goes at once. Each later ask waits for a pause in typing.
+    const wait = asked.current ? PREVIEW_WAIT_MS : 0;
+    asked.current = true;
     const timer = setTimeout(() => {
       fetchMailPreview(body, held)
         .then((p) => {
           if (!live) return;
-          setPreview(p);
+          setPreview({ body, ...p });
           setFailed(false);
         })
         .catch(() => {
           if (live) setFailed(true);
         });
-    }, preview === null ? 0 : PREVIEW_WAIT_MS);
+    }, wait);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-    // The first preview asks at once. `preview` is read only for that wait.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [body, held]);
   return { preview, failed };
+}
+
+/**
+ * A click on a link of the preview opens it in a new tab, so the chat and
+ * its waiting card stay where they are.
+ */
+function openLinkApart(e: React.MouseEvent<HTMLElement>) {
+  const a = (e.target as HTMLElement).closest("a");
+  if (!a) return;
+  e.preventDefault();
+  const href = a.getAttribute("href") ?? "";
+  if (LINK_SCHEMES.test(href)) window.open(href, "_blank", "noopener,noreferrer");
 }
 
 /** The look of the preview: the tags of the converter, in the app's type. */
@@ -169,30 +185,62 @@ export default function MailBodyField({
     [value, onChange, disabled, maxLength],
   );
 
-  const addLink = () =>
-    apply((t, s, e) => {
-      const raw = window.prompt("Link address (https://…, or an email address)");
-      if (raw === null) return null;
-      const address = linkAddress(raw);
-      if (!address) {
-        window.alert("A mail link needs an https, mailto or tel address.");
-        return null;
-      }
-      return insertLink(t, s, e, address);
-    });
+  // The Link button opens a field in the card, never a browser dialog. The
+  // selection of the text box is kept for the link.
+  const [link, setLink] = useState<{ start: number; end: number } | null>(null);
+  const [address, setAddress] = useState("");
+  const [linkError, setLinkError] = useState("");
+  const openLink = () => {
+    const el = box.current;
+    if (!el || disabled) return;
+    setLink({ start: el.selectionStart, end: el.selectionEnd });
+    setAddress("");
+    setLinkError("");
+  };
+  const addLink = () => {
+    if (!link) return;
+    const href = linkAddress(address);
+    if (!href) {
+      setLinkError("A link in an email needs an https address, an email address or a tel number.");
+      return;
+    }
+    const out = insertLink(value, link.start, link.end, href);
+    if (out.text.length > maxLength) {
+      setLinkError("The link does not fit in the text limit of this email.");
+      return;
+    }
+    pending.current = out;
+    onChange(out.text);
+    setLink(null);
+  };
 
-  const shown =
-    preview?.html ? (
+  const state = shownFor(value, preview, failed);
+  const asText = (text: string, kind: string) => (
+    <p className="min-w-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground" data-mail-preview={kind}>
+      {text}
+    </p>
+  );
+  let shown: React.ReactNode;
+  if (state.kind === "as-written") shown = asText(value, "as-written");
+  else if (state.kind === "loading")
+    // The text as written, muted, until the first preview comes: the card
+    // never hides the text that Send sends, not even for a moment.
+    shown = (
+      <p className="min-w-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground" data-mail-preview="loading">
+        {value}
+      </p>
+    );
+  else if (state.kind === "html" && preview?.html)
+    shown = (
       <div
         className={PREVIEW_CLASS}
         data-mail-preview="html"
+        onClick={openLinkApart}
         dangerouslySetInnerHTML={{ __html: previewHtml(preview.html) }}
       />
-    ) : (
-      <p className="min-w-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground" data-mail-preview="text">
-        {preview ? preview.text : value}
-      </p>
     );
+  else shown = asText(preview?.text ?? value, "text");
+  const stale = (state.kind === "html" || state.kind === "text") && state.stale;
 
   return (
     <div className="space-y-1.5" data-mail-body="" data-max-length={maxLength} data-mail-held={held ? "" : undefined}>
@@ -208,8 +256,35 @@ export default function MailBodyField({
             <Button variant="ghost" size="icon-xs" icon="ListOrdered" aria-label="Numbered list" title="Numbered list" disabled={disabled}
               onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleList(t, s, e, "number"))} />
             <Button variant="ghost" size="icon-xs" icon="Link2" aria-label="Link" title="Link" disabled={disabled}
-              onMouseDown={(e) => e.preventDefault()} onClick={addLink} />
+              onMouseDown={(e) => e.preventDefault()} onClick={openLink} />
           </div>
+          {link && (
+            <div className="space-y-1" data-mail-link="">
+              <div className="flex items-center gap-1.5">
+                <Input
+                  inputSize="sm"
+                  aria-label="Link address"
+                  placeholder="https://… or name@company.com"
+                  value={address}
+                  autoFocus
+                  onChange={(e) => setAddress(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addLink();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setLink(null);
+                    }
+                  }}
+                  className="min-w-0 flex-1"
+                />
+                <Button size="sm" variant="secondary" onClick={addLink}>Add link</Button>
+                <Button size="sm" variant="text" onClick={() => setLink(null)}>Cancel</Button>
+              </div>
+              {linkError && <p className="text-[11px] text-destructive" role="alert">{linkError}</p>}
+            </div>
+          )}
           <Textarea
             ref={box}
             aria-label={label}
@@ -225,11 +300,21 @@ export default function MailBodyField({
           </p>
         </>
       )}
-      <div className="rounded-md border border-border px-2.5 py-2" aria-label="The email as it goes out" data-mail-shown="">
+      <div
+        className={`rounded-md border border-border px-2.5 py-2 transition-opacity ${stale ? "opacity-60" : ""}`}
+        aria-label="The email as it goes out"
+        aria-busy={stale || state.kind === "loading"}
+        data-mail-shown={state.kind}
+      >
         {shown}
       </div>
-      {failed && (
-        <p className="text-[10px] text-muted-foreground" data-mail-preview-failed="">
+      {stale && (
+        <p className="text-[10px] text-muted-foreground" data-mail-preview-stale="" role="status">
+          Updating the formatted view…
+        </p>
+      )}
+      {state.kind === "as-written" && (
+        <p className="text-[10px] text-muted-foreground" data-mail-preview-failed="" role="status">
           The formatted view did not load. The text shows as you wrote it.
         </p>
       )}

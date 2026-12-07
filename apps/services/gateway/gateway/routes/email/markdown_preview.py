@@ -42,12 +42,16 @@ class MarkdownPreviewRequest(BaseModel):
 
 
 @router.post("/markdown/preview")
-async def preview_markdown(
+def preview_markdown(
     req: MarkdownPreviewRequest,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The text part and the HTML part that a send of ``body`` makes. The
-    HTML is null for a body with no real structure, and for a held card."""
+    HTML is null for a body with no real structure, and for a held card.
+
+    A plain ``def``: FastAPI runs it in its thread pool. The converter takes
+    up to about 0.7 s for a 40,000-character table, and the card asks again
+    after each pause in typing, so it must not hold the event loop."""
     parts = mail_bodies(req.body)
     return {"text": parts.text, "html": None if req.held else parts.html}
 
