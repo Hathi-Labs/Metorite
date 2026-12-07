@@ -2044,3 +2044,10 @@ DROP POLICY IF EXISTS team_channel_participants_tenant_isolation ON team_channel
 CREATE POLICY team_channel_participants_tenant_isolation ON team_channel_participants
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_policies FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_policies_tenant_isolation ON team_channel_policies;
+CREATE POLICY team_channel_policies_tenant_isolation ON team_channel_policies
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

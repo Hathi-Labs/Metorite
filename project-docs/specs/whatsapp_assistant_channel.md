@@ -2311,7 +2311,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-5** | 2446 | Metorite's own number and Mira's email address | HIGH | Unblocked by the answer to Q-CHT-4 (2026-11-08). AGENT-SAFE build. **Do not dispatch before PR 1999 merges.** **OWNER-GATE** for the OBA and a live address | CH-TEAM-1, task 733 (SM-3 to SM-9), `ai_studio.md` O17 (task 2421), Q-CHT-4 | `tests/unit/test_mira_inbound_address.py` (planned) |
 | **CH-TEAM-6** | 2447 | Slack, later | HIGH | Unblocked by the answer to Q-CHT-6 (2026-11-08). AGENT-SAFE build. **OWNER-GATE** for the Slack app and its secrets | CH-TEAM-1, CH-TEAM-2, Q-CHT-6 | `tests/unit/test_slack_connector.py` (planned) |
 | **CH-TEAM-1b** | 5124 | The read rule `channel_read_scope`, the named tool list and the send check. | HIGH. | AGENT-SAFE. Do not dispatch before FO-43b merges (D-CHT-1). | CH-TEAM-1a (branch `ch-team-1`, task 2442), FO-43b. | `tests/unit/test_team_channel_audience.py` and `tests/unit/test_team_channel_read_scope_r8.py` (planned). |
-| **FO-43b** | 5512 | The policy store `team_channel_policies`, its admin API, the helper `bound_group_read` and the channel case of `assert_group_rule_gate`. Rules 1 and 2 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (branch `ch-team-1`, task 2442). | `tests/unit/test_team_channel_policy_r8.py` (planned). |
+| **FO-43b** | 5512 | The policy store `team_channel_policies`, its admin API, the helper `bound_group_read` and the channel case of `assert_group_rule_gate`. Rules 1 and 2 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (branch `ch-team-1`, task 2442). | `tests/unit/test_team_channel_policy_r8.py` (built 2026-12-07, dark). |
 | **FO-43c** | 5513 | The run-time guards: rules 3a, 3b, 4 and 7 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. Rule 4: C9 (FO-8, task 1417). | Four files (planned), named in the FO-43c block. |
 
 #### CH-TEAM-1. The team channel and the audience check (task 2442)
@@ -2428,7 +2428,7 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 
 **Gate.** AGENT-SAFE. **HIGH tier**: a migration, privacy and an admin write. R1, R5 and R6 bind. The migration takes the next free number at build time (R1).
 
-**Status: SPEC, nothing built.** An Opus audit gave FO-43b NO-GO on 2026-12-06. This block answers its eight findings. A second audit confirms GO before dispatch.
+**Status: BUILT (2026-12-07, task 5512, migration 647), dark behind TEAM_CHANNELS_ORGS.** An Opus audit gave FO-43b NO-GO on 2026-12-06. This block answers its eight findings. The second audit gave GO-NARROWED on 2026-12-06.
 
 **Decided by the FO-43b audit (2026-12-06).** Each choice is the smallest one that fails closed. FO-43c and CH-TEAM-1b extend each one with no migration that renames a column (R6). The owner may change any line.
 
@@ -2527,7 +2527,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 
 **Non-goals.** No UI, no run-time read, no live send and no flag flip (D-CHT-6). No archive route for a channel.
 
-**Done when.** The fence of items 1 to 14 is `tests/unit/test_team_channel_policy_r8.py` (planned), R8, with a second org.
+**Done when.** The fence of items 1 to 14 is `tests/unit/test_team_channel_policy_r8.py`, R8, with a second org.
 
 1. An admin saves a policy for an `active` channel of the admin's own org. One row holds it, keyed `(organization_id, channel_id)`. `GET` returns it, and `DELETE` removes it.
 2. The API refuses a `group_subject` of `org`, of an email or of `group:` with no slug, with a 422.
@@ -2548,7 +2548,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 17. The API refuses `fields: {"deals": ["custom"]}` with a 422 (A9).
 18. `team_channels_orgs` is in `flag_registry.py` at its sorted place. Fence: `tests/unit/test_flag_registry.py`.
 
-**Fence.** `tests/unit/test_team_channel_policy_r8.py` (planned), R8, with a second org. It is the file that rules 1 and 2 of `front_office_apps.md` §2.7 name.
+**Fence.** `tests/unit/test_team_channel_policy_r8.py`, R8, with a second org. It is the file that rules 1 and 2 of `front_office_apps.md` §2.7 name.
 
 **Verification.** §8, with the FO-43b line and the `ruff` line. Run `bash scripts/dev_db.sh` first, else the R8 tests SKIP.
 
