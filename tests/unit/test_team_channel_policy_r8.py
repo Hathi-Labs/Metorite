@@ -23,22 +23,24 @@ Done-when 15 is the green run of ``test_integration_access_r8.py`` and
 ``test_tenant_coverage.py``. Done-when 18 is ``test_flag_registry.py``.
 
 Mutation table (R7). Each row names a mutation and a test that it breaks.
+The column "Run" says if the build ran the mutation on 2026-12-07.
 
-| # | Mutation | Test that fails |
-|---|---|---|
-| M1 | The migration and phase 4 drop FORCE and the policy | ``test_the_table_holds_force_rls_with_a_two_sided_policy``, ``test_dw10_an_admin_of_org_b_reaches_no_policy_of_org_a`` |
-| M2 | The policy FK names ``channel_id`` only, not the org | ``test_a_policy_of_another_orgs_channel_is_refused`` |
-| M3 | ``check_group_subject`` lets ``org`` or an email pass | ``test_dw2_a_subject_that_is_not_a_group_is_refused`` |
-| M4 | ``save_policy`` skips the lock of the group row | ``test_dw14_a_save_that_holds_the_group_lock_makes_a_delete_wait``, ``test_dw14_a_save_that_holds_the_group_lock_makes_a_member_write_wait`` |
-| M4b | ``save_policy`` locks with ``member`` (FOR SHARE), not ``save`` (A11) | ``test_dw14_a_save_that_holds_the_group_lock_makes_a_member_write_wait`` |
-| M5 | ``_check_limit_a`` skips the project check | ``test_dw6_a_project_that_the_group_cannot_read_is_refused`` |
-| M6 | ``bound_group_read`` builds ``Visibility(unrestricted=True)`` | ``test_dw8_data_org_read_of_a_member_does_not_widen_the_group`` |
-| M7 | ``_crm_admits`` reads ``groups`` as ``everyone`` | ``test_dw7_a_crm_kind_needs_the_crm_access_of_the_group`` |
-| M8 | ``_active_channel`` accepts an ``archived`` channel | ``test_dw11_an_archived_channel_and_an_org_off_the_flag_get_404`` |
-| M9 | The gate drops the channel case | ``test_dw12_*``, ``test_dw13_*``, ``test_dw14_*`` |
-| M10 | ``_READ_SQL`` drops ``organization_id = <bound org>`` (RLS still hides it, so the org predicate is defence in depth) | none: RLS alone keeps it out. Recorded here so no one reads the gap as a test |
-| M11 | ``crm_core_fields`` keeps the fields of ``MirrorFields`` | ``test_dw17_a_custom_field_is_refused`` |
-| M12 | ``ACTIONS`` gains a name | ``test_dw5_any_action_is_refused`` |
+| # | Mutation | Test that fails | Run |
+|---|---|---|---|
+| M1 | The migration and phase 4 drop FORCE and the policy | ``test_the_table_holds_force_rls_with_a_two_sided_policy``, ``test_a_policy_of_another_orgs_channel_is_refused`` | no |
+| M2 | The policy FK names ``channel_id`` only, not the org | ``test_a_policy_of_another_orgs_channel_is_refused`` | no |
+| M3 | ``check_group_subject`` lets ``org`` or an email pass | ``test_a_subject_that_is_not_a_group_fails_the_check[org]`` and ``[a@x.test]``. The API still gives 422, because the lock finds no group | yes |
+| M4 | ``save_policy`` skips the lock of the group row | ``test_dw14_a_save_that_holds_the_group_lock_makes_a_delete_wait``, ``test_dw14_a_save_that_holds_the_group_lock_makes_a_member_write_wait`` | yes |
+| M4b | ``save_policy`` locks with ``member`` (FOR SHARE), not ``save`` (A11) | ``test_dw14_a_save_that_holds_the_group_lock_makes_a_member_write_wait`` | yes |
+| M5 | ``_check_limit_a`` skips the project check | ``test_dw6_a_project_that_the_group_cannot_read_is_refused``, ``test_dw8_data_org_read_of_a_member_does_not_widen_the_group`` | yes |
+| M6 | ``bound_group_read`` builds ``Visibility(unrestricted=True)`` | ``test_dw8_data_org_read_of_a_member_does_not_widen_the_group``, ``test_dw6_a_project_that_the_group_cannot_read_is_refused`` | yes |
+| M7 | ``_crm_admits`` reads ``groups`` as ``everyone`` | ``test_dw7_a_crm_kind_needs_the_crm_access_of_the_group`` | yes |
+| M8 | ``_active_channel`` accepts an ``archived`` channel | ``test_dw11_an_archived_channel_and_an_org_off_the_flag_get_404`` | yes |
+| M8b | The PUT skips ``_active_channel``, so a channel of org A is no 404 for org B | ``test_dw10_an_admin_of_org_b_reaches_no_policy_of_org_a`` | yes |
+| M9 | The gate drops the channel case | ``test_dw12_*``, ``test_dw13_*``, both ``test_dw14_*`` | yes |
+| M10 | ``_READ_SQL`` drops ``organization_id = <bound org>`` (RLS still hides it, so the org predicate is defence in depth) | none: RLS alone keeps it out. Recorded here so no one reads the gap as a test | no |
+| M11 | ``crm_core_fields`` keeps the fields of ``MirrorFields`` | ``test_dw17_a_custom_field_is_refused``, ``test_dw17_a_save_with_a_custom_field_is_refused`` | yes |
+| M12 | ``ACTIONS`` gains a name | ``test_dw5_any_action_is_refused``, ``test_dw5_a_save_with_an_action_is_refused`` | yes |
 
 Run (real Postgres)::
 
