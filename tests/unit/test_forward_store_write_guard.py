@@ -17,6 +17,10 @@ Task 5516: the ``/copilot/chat`` route keeps no store write at all, with no
 condition. Its drain task binds ``_tool_injection.bind_store_write_hold``, so
 each run that it delegates to gives ``RUN_STORE_WRITE_REFUSED``. That covers
 mail that enters in the middle of the run, which no check before the run sees.
+
+Task 5519: the run end of ``/copilot/chat`` (``_persist_cb``) writes no Mem0
+memory and no Graphiti episode, with no condition. A delegated mail agent
+marks its own session, so the mail check of the copilot thread reads clear.
 """
 from __future__ import annotations
 
@@ -38,6 +42,15 @@ from acb_skills.write_artifact import (
     artifact_context_scope,
     bind_artifact_context,
 )
+
+# The run-end harness of the mail suite: the route world, the fake Redis and
+# the writer spies. The fixtures are used by name, so the import is needed.
+from tests.unit.test_mail_copies_in_chat_stores import (  # noqa: F401
+    _complete,
+    _stream_run,
+    writes,
+)
+from tests.unit.test_run_cap import fake_redis, route_world  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG = "11111111-1111-1111-1111-111111111111"
@@ -414,3 +427,139 @@ def test_a_cached_answer_serves_only_its_own_run(world) -> None:
     out = _call(world.gated, org=ORG, run_ctx=_web_run("wa-thread-2", run_id="run-b"), fact=FORWARD)
     assert out == REFUSED
     assert len(world.mem0) == 1
+
+
+# ── Task 5519: the run end of /copilot/chat writes no store ───────────────
+#
+# A delegated mail agent runs under a session of its own, and the mark lands
+# there. So the run end's mail check on the copilot thread reads clear, while
+# the folded answer quotes the mail. Task 5519 removes the run-end Mem0
+# extraction and the Graphiti episode from ``_persist_cb``, with no condition.
+
+MAIN = ROOT / "apps/services/gateway/gateway/main.py"
+WRITERS = ("add_memories_background", "add_episode")
+
+
+def _persist_cb_node() -> Any:
+    import ast
+
+    route, _gen = _route_and_generator()
+    return next(n for n in ast.walk(route) if isinstance(n, ast.AsyncFunctionDef)
+                and n.name == "_persist_cb")
+
+
+def _real_persist_cb(**closure: Any) -> Any:
+    """The real body of ``_persist_cb``, compiled from ``main.py``. *closure*
+    gives the names that the route's closure gives it."""
+    import ast
+
+    module = ast.Module(body=[_persist_cb_node()], type_ignores=[])
+    ns: dict[str, Any] = dict(closure)
+    exec(compile(module, str(MAIN), "exec"), ns)  # our own source, compiled from main.py
+    return ns["_persist_cb"]
+
+
+def test_the_copilot_run_end_saves_no_memory_after_a_delegated_mail_read(monkeypatch) -> None:
+    """Done-when 1. The orchestrator delegated to the mail agent, which marked
+    its own session. The mail check of the copilot thread reads clear, and the
+    fold quotes the mail. The run end calls no Mem0 add and no episode."""
+    import acb_memory
+    from gateway.routes.whatsapp_channel import bot_run
+
+    from tests.unit._egress_mark_store import clear_marks
+
+    thread, child = "copilot-thread-5519", "email-assistant:run-5519"
+    calls: dict[str, list[Any]] = {"mem0": [], "episode": [], "asked": [], "fold": []}
+
+    async def _mem0(*a: Any, **k: Any) -> None:
+        calls["mem0"].append((a, k))
+
+    async def _episode(*a: Any, **k: Any) -> None:
+        calls["episode"].append((a, k))
+
+    async def _no_forward(_org: Any, _thread: Any) -> bool:
+        return False
+
+    real_holds_mail = egress.run_holds_mail
+
+    async def _holds_mail(agent: Any, ctx: Any) -> bool:
+        out = await real_holds_mail(agent, ctx)
+        calls["asked"].append((agent, dict(ctx), out))
+        return out
+
+    async def _fold(*a: Any, **k: Any) -> dict[str, Any]:
+        calls["fold"].append(k.get("holds_mail"))
+        return {"content": f"Your mail says: {MAIL}"}
+
+    monkeypatch.setattr(acb_memory, "add_memories_background", _mem0)
+    monkeypatch.setattr(acb_memory, "add_episode", _episode)
+    monkeypatch.setattr(bot_run, "forward_blocks_memory", _no_forward)
+    monkeypatch.setattr(egress, "run_holds_mail", _holds_mail)
+    cb = _real_persist_cb(
+        _thread_id=thread, assistant_message_id="asst-5519", user_id=MEMBER,
+        _resolved_model="", model="", _organization_id=ORG,
+        persist_final_assistant_message=_fold, _log=ti._log,
+        # The names that the extraction before task 5519 read. A mutation that
+        # puts it back finds them, so the asserts below catch it.
+        _mem_conv_in=[{"role": "user", "content": "Read my last mail."}],
+        _mem_last_user="Read my last mail.",
+    )
+
+    async def _go() -> None:
+        token = bind_tenant(ORG)
+        try:
+            with artifact_context_scope():  # the delegated mail run
+                bind_artifact_context(session_id=child, agent_name="email-assistant",
+                                      run_id="run-5519", member=MEMBER)
+                assert await egress.mark_untrusted_answer() is True
+            clear_marks()  # the run end reads the store as another process
+            ti.bind_store_write_hold()  # the drain task of the route set it
+            await cb()
+        finally:
+            release_tenant(token)
+
+    asyncio.run(_go())
+    assert calls["asked"] == [("orchestrator", {"session_id": thread, "member": MEMBER}, False)], \
+        "non-vacuity: the mail check of the copilot thread reads clear"
+    assert calls["fold"] == [False], "the fold still runs"
+    assert calls["mem0"] == [], "no Mem0 add"
+    assert calls["episode"] == [], "no Graphiti episode"
+
+
+def test_the_agent_run_end_still_saves_in_a_clean_thread(monkeypatch, route_world, writes) -> None:  # noqa: F811
+    """Done-when control. The run end of ``/agent/run/stream`` in a clean
+    thread still writes each store once. Task 5519 changes ``main.py`` only."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    async def _no_forward(_org: Any, _thread: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(bot_run, "forward_blocks_memory", _no_forward)
+    hook = _stream_run(monkeypatch, route_world, writes, "orchestrator", "clean-5519")
+    assert writes.none(), "nothing at the run start"
+    _complete(hook)
+    assert len(writes.mem0) == 1 and len(writes.episodes) == 1
+    assert writes.folds == [False]
+
+
+def test_the_copilot_route_names_no_store_writer() -> None:
+    """Done-when 3. No name in ``copilot_chat`` calls a Mem0 or a Graphiti
+    writer, and ``_persist_cb`` logs the skip as its last statement, under
+    no condition."""
+    import ast
+
+    route, _gen = _route_and_generator()
+    names = {getattr(n, "id", None) or getattr(n, "attr", None)
+             for n in ast.walk(route) if isinstance(n, (ast.Name, ast.Attribute))}
+    names |= {a.name for n in ast.walk(route) if isinstance(n, ast.ImportFrom)
+              for a in n.names}  # an aliased import names the writer here
+    named = sorted(names & {*WRITERS, "add_memories", "add_scoped_memories",
+                            "build_extraction_conversation"})
+    assert named == [], f"the copilot route names a store writer: {named}"
+    cb = _persist_cb_node()
+    last = cb.body[-1]
+    assert isinstance(last, ast.Expr) and isinstance(last.value, ast.Call)
+    assert [a.value for a in last.value.args if isinstance(a, ast.Constant)] == [
+        "copilot_chat.run_end_memory_skipped_store_hold"]
+    assert not any(isinstance(n, ast.Return) for n in ast.walk(cb)), \
+        "no early return can skip the log"
