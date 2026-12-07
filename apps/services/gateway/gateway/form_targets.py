@@ -84,6 +84,24 @@ class TargetField:
     #: The target needs a value here: publish refuses a form with no
     #: required form field mapped to it (422 ``required_unmapped``).
     required: bool = False
+    #: The picklist of the CRM field: each text that names an option → the
+    #: value that the record stores, or None for a text that names two options.
+    #: A ``choices`` of None means no picklist, so a form choice is not checked
+    #: (FX-6). Not part of :meth:`out`.
+    choices: Mapping[str, str | None] | None = None
+
+    def ambiguous(self, answer: Any) -> bool:
+        """*answer* names two options of the picklist."""
+        return (self.choices is not None and isinstance(answer, str)
+                and answer in self.choices and self.choices[answer] is None)
+
+    def stored(self, answer: Any) -> Any:
+        """*answer* as the record stores it. An answer that names no option
+        stays as it is, and the record write refuses it. An ambiguous answer
+        is None, so no record takes the wrong option."""
+        if self.choices is None or not isinstance(answer, str):
+            return answer
+        return self.choices.get(answer, answer)
 
     def out(self) -> dict[str, Any]:
         """The shape of ``GET /crm/forms/targets``."""

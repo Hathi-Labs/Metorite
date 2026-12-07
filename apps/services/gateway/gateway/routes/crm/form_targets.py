@@ -18,6 +18,11 @@ A contact needs a first name, so ``contact.first_name`` is required.
 :data:`CUSTOM_TYPES` takes the form types beside it. A multi-select and a
 lookup take no form field, so they are not in the list.
 
+**The picklist** (FX-6, CRM-M10-UX-1d). A custom field of the type
+``select`` carries the ``choices`` of its active options
+(``field_studio.option_choices``). No fixed column of a target has a
+picklist, so ``industry`` and ``lead_source`` take any text.
+
 S2 registers ``fields`` and ``dedupe_keys``. S3 (task 4937) gives ``lead``
 its ``create`` (``routes/crm/form_lead.py``). S7 (task 4940) gives ``deal``
 its ``create`` (``routes/crm/form_deal.py``). ``FormTarget`` is frozen, so
@@ -47,6 +52,7 @@ from typing import Any
 
 from gateway import form_targets
 from gateway.form_targets import FormTarget, TargetField
+from gateway.routes.crm.field_studio import CustomField, option_choices
 from gateway.routes.crm.form_deal import create_deal_from_form
 from gateway.routes.crm.form_lead import create_lead
 from sqlalchemy import text
@@ -106,11 +112,11 @@ CUSTOM_TYPES: dict[str, tuple[str, ...]] = {
 #: each read names its entity (the Salesforce fence).
 _DEFS_SQL: dict[str, str] = {
     "lead": (
-        "SELECT key, label, type, required, is_system FROM crm_field_defs "
+        "SELECT key, label, type, options, required, is_system FROM crm_field_defs "
         "WHERE entity = 'lead' AND retired_at IS NULL ORDER BY position, key"
     ),
     "deal": (
-        "SELECT key, label, type, required, is_system FROM crm_field_defs "
+        "SELECT key, label, type, options, required, is_system FROM crm_field_defs "
         "WHERE entity = 'deal' AND retired_at IS NULL ORDER BY position, key"
     ),
 }
@@ -156,6 +162,8 @@ def _fields(fixed: Sequence[tuple[str, str, tuple[str, ...], bool]],
         out.append(TargetField(
             field_key=f"{custom_prefix}{r.key}", label=str(r.label or r.key),
             types=types, required=bool(getattr(r, "required", False)),
+            choices=(option_choices(CustomField.from_row(r).options)
+                     if r.type == "select" else None),
         ))
     return out
 
