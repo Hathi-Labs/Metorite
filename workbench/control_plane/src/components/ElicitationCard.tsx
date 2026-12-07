@@ -227,6 +227,10 @@ export default function ElicitationCard({
       icon={declined ? DECLINED_ICON : isAnswered ? ANSWERED_ICON : QUESTION_ICON}
       header="own"
       pending={!closed}
+      // Task 5535: an answered or declined card folds at once to its title
+      // row ("Answered" and the choices, rule 1a of `lib/cardRollup.ts`).
+      // The chevron opens it again.
+      answered={closed}
       summary={declined ? declinedNote : (answered || undefined)}
     >
       <section

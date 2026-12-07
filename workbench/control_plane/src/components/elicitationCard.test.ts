@@ -25,6 +25,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
+import { rollupOpen } from "@/lib/cardRollup";
 import { DECLINED_NOTE, DECLINED_TITLE } from "@/lib/declineAnswer";
 import ElicitationCard, {
   ANSWERED_TITLE,
@@ -295,5 +296,31 @@ describe("ElicitationCard: the default line and the note are plain text", () => 
   it("draws the declined note with no nested element", () => {
     const body = inner(render({ questions: CARD, declined: true, onDecline: () => {} }), "data-rollup-aside");
     expect(body).toBe("Metorite uses Keep them open for now.");
+  });
+});
+
+describe("ElicitationCard: an answered card folds to one line (task 5535)", () => {
+  // The fold needs the body measured, which a server render cannot do. So the
+  // test holds the two parts: the card hands `answered` to the roll-up, and
+  // the roll-up shuts an answered card even when it is the newest one.
+  it("the card hands `answered` to the roll-up for an answered or declined card", () => {
+    expect(src).toMatch(/answered=\{closed\}/);
+    expect(src).toMatch(/const closed = isAnswered \|\| declined;/);
+  });
+
+  it("rule 1a shuts an answered card, even the newest one, unless opened by hand", () => {
+    expect(rollupOpen({ pending: false, answered: true, newest: true, long: false })).toBe(false);
+    expect(rollupOpen({ pending: false, answered: true, newest: true, long: false, held: true })).toBe(false);
+    expect(rollupOpen({ pending: false, answered: true, newest: true, long: false, manual: "open" })).toBe(true);
+    // While it waits, it stays open.
+    expect(rollupOpen({ pending: true, answered: false, newest: false, long: true })).toBe(true);
+  });
+
+  it("an answered card reads \"Answered\" with the choices on its title row", () => {
+    const done = render({ answered: "#23 with #22?: Archive both #22 and #23" });
+    expect(done).toContain(`>${ANSWERED_TITLE}<`);
+    expect(element(done, "data-rollup-aside")).toContain("truncate");
+    // The title keeps its words: the choices cut first (owner: "Answe…").
+    expect(element(done, "data-rollup-title")).toContain("shrink-0");
   });
 });
