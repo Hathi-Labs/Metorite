@@ -47,6 +47,9 @@ Decision policy (see specs/permissions_sandbox_b6.md for the table):
     connection, after an untrusted answer, in    (no card). PERM-1, task 5527,
     a member's run                               dark behind ``PERM_READ_GRANT_ORGS``
                                                  (:func:`_granted_read`)
+  * a platform READ (its annotation says read  → APPROVE with ``tool_read_granted``
+    only), after an untrusted answer, in a       (no card). PERM-1b, the same flag
+    member's run                                 (:func:`_granted_platform_read`)
   * network                                   → APPROVE (open_world is normal),
                                                  logged for exfil visibility
   * unknown / unclassifiable                   → APPROVE + WARN (fail-open-loud;
@@ -205,6 +208,11 @@ MCP_READ_GRANTED = "mcp_read_granted"
 #: ``orchestrator._maf_mcp`` reads this ONE set.
 MCP_NO_CARD_CODES = frozenset({MCP_READ_ONLY, MCP_READ_ONLY_KEY, MCP_MEMBER_RUN,
                                MCP_READ_GRANTED})
+#: PERM-1b (task 5527, dark behind ``PERM_READ_GRANT_ORGS``): the code of a
+#: PLATFORM read after an untrusted answer, in a member's run. Step 3a of
+#: :func:`decide` gives it in place of :data:`UNTRUSTED_ANSWER_CONFIRM`, and
+#: the tool runs with no card (:func:`_granted_platform_read`).
+TOOL_READ_GRANTED = "tool_read_granted"
 #: The MCP hint names of the ``annotations`` of one tool (MCP 2025-03-26).
 #: The ONE copy (STU-B1b-1). ``orchestrator._maf_mcp`` reads it for the gate,
 #: and ``gateway/studio/mcp_actions.py`` reads it for the action catalog.
@@ -314,6 +322,36 @@ def _granted_read(request: Any, url: Any) -> bool:
     return not mcp_needs_confirmation(_field(request, "mcp_annotations"))
 
 
+def _granted_platform_read(request: Any, tool_name: str, url: Any) -> bool:
+    """True when step 3a lets a platform tool through as :data:`TOOL_READ_GRANTED`.
+
+    PERM-1b (task 5527). The owner, 2026-12-07: "Those kinds of restrictions
+    should not be there across the app." Each of these must hold, and only a
+    real ``True`` counts for a fact:
+
+    * ``perm_read_grant``: the flag names the run's org. ``_permission_gate``
+      sets it last, from the bound tenant, so no tool argument writes it;
+    * ``perm_member_present``: a verified member started the run, a person
+      watches it, and it is no WhatsApp run (``egress.member_watches_run``).
+      The gate sets it last too;
+    * ``perm_platform_read``: the gate read the tool OBJECT with
+      ``egress.is_platform_read``. The object is the platform's own, and its
+      annotation says ``read_only`` and not ``destructive``. The gate sets it
+      last too. A bare name never decides, so a tool of an agent's repo that
+      borrows a platform name still asks the card;
+    * no ``mcp_tool`` and no URL: an MCP read has its own rule
+      (:func:`_granted_read`), and a request with a URL keeps the card.
+
+    A write, a send, a store write and a tool with no annotation still ask
+    the card. The accepted risk: outside text can steer the arguments of a
+    read, such as the query of ``web_search`` or the address of ``fetch_page``."""
+    if _field(request, "perm_read_grant") is not True or url or not tool_name:
+        return False
+    if _field(request, "mcp_tool") or _field(request, "perm_member_present") is not True:
+        return False
+    return _field(request, "perm_platform_read") is True
+
+
 # ── Pure decision function (unit-testable, no SDK types) ─────────────────────
 
 
@@ -404,9 +442,14 @@ def decide(request: Any) -> tuple[bool, str, str]:
     #     a tool with no hints (each asks the card), then the read. A non-MCP
     #     egress tool and a run with no member keep this step as it was
     #     (:func:`_granted_read`). With the flag off, nothing changes.
+    #     PERM-1b (task 5527, the same flag): a platform tool whose own
+    #     annotation says it only reads runs with no card (TOOL_READ_GRANTED),
+    #     in a member's run (:func:`_granted_platform_read`).
     if _field(request, "after_untrusted_answer") and _reaches_out(request, tool_name, url):
         if _granted_read(request, url):
             return True, MCP_READ_GRANTED, tool_name or "(mcp tool)"
+        if _granted_platform_read(request, tool_name, url):
+            return True, TOOL_READ_GRANTED, tool_name
         return True, UNTRUSTED_ANSWER_CONFIRM, tool_name or str(url or "")[:200]
 
     # 3b. A tool of an MCP server (WS-8c, H-299) → its own rule, BEFORE the
@@ -1038,6 +1081,43 @@ def _egress_withheld_result() -> Any:
     )
 
 
+def _copilot_read_passes(request: Any, tools: Any, held: bool) -> bool:
+    """PERM-1b (task 5527): True when the Copilot guard lets a READ through.
+
+    Only a ``custom-tool`` request names a tool that the guard can resolve
+    in the session's own list, so only it can prove a read. Each tool of that
+    name must be a platform read (``egress.is_platform_read``, which reads the
+    tool object, so a borrowed name fails). Then the flag decides:
+
+    * in a ``no_egress`` run (*held*), ``egress.held_reads_open``: outside
+      content holds the run, no covered run holds it, and a member watches;
+    * after an untrusted answer only, ``read_grant_on`` and
+      ``egress.member_watches_run``.
+
+    Each other kind (a URL fetch, an MCP call, a shell) cannot prove a read,
+    so it keeps its refusal. A fault reads False."""
+    try:
+        if str(_field(request, "kind") or "").strip().lower() != "custom-tool":
+            return False
+        from acb_skills.egress import (
+            held_reads_open,
+            is_platform_read,
+            member_watches_run,
+            tool_name,
+        )
+
+        name = str(_field(request, "tool_name") or "")
+        held_tools = list(tools() if callable(tools) else [])
+        match = [t for t in held_tools if tool_name(t) == name]
+        if not match or not all(is_platform_read(t) for t in match):
+            return False
+        if held:
+            return held_reads_open() is True
+        return read_grant_on() is True and member_watches_run() is True
+    except Exception:  # fail closed: the refusal of before
+        return False
+
+
 def guard_shared_agent_shell(handler: Any, *, tools: Any = None) -> Any:
     """*handler*, with the D85 shell refusal and the H-236 egress refusal in front.
 
@@ -1052,7 +1132,8 @@ def guard_shared_agent_shell(handler: Any, *, tools: Any = None) -> Any:
     Production runs ``enforce`` (the box's ``.env`` sets no mode, read on
     2026-10-03). The guard still ignores the mode, so a later switch to
     ``audit`` or ``approve_all`` cannot waive an owner decision. Wrapping
-    twice is a no-op.
+    twice is a no-op. PERM-1b (task 5527): with ``PERM_READ_GRANT_ORGS`` on, a
+    platform read of the session's own list passes (:func:`_copilot_read_passes`).
     """
     if getattr(handler, "__cc_d85_guard__", False):
         return handler
@@ -1064,7 +1145,8 @@ def guard_shared_agent_shell(handler: Any, *, tools: Any = None) -> Any:
         # WS-17 EM-G11d round 2: a run that read an untrusted agent's answer
         # cannot show a card from this sync handler, so its egress is refused.
         held = no_egress_for_this_run()
-        if (held or read_untrusted_answer()) and is_egress_request(request, tools):
+        if ((held or read_untrusted_answer()) and is_egress_request(request, tools)
+                and not _copilot_read_passes(request, tools, held)):
             _log.info(
                 "permission.decision",
                 mode=_mode(),

@@ -530,6 +530,44 @@ def _is_egress(tool: Any) -> bool:
     return name in HOST_NETWORK_TOOLS or is_egress_tool(tool)
 
 
+def _held_reads_open(agent_name: str | None) -> bool:
+    """PERM-1b (task 5527): True when the ``no_egress`` run of *agent_name* on
+    this frame keeps its platform reads (``egress.held_reads_open``).
+
+    A run whose own agent is covered (:func:`_run_covered`) never keeps them,
+    as a run under a covered run never does. H-236 holds such a run for the
+    member data of a sandboxed turn, and the owner's words of 2026-12-07 speak
+    of the holds that follow outside content. A fault reads False."""
+    try:
+        from acb_skills.egress import held_reads_open
+
+        if not held_reads_open():
+            return False
+        return not (bool(agent_name) and _run_covered(str(agent_name)))
+    except Exception as exc:  # the class only
+        _log.warning("executor.held_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
+def _kept_read(tool: Any, reads_open: bool) -> bool:
+    """PERM-1b: True when *reads_open* is True and *tool* is a platform read
+    (``egress.is_platform_read``). A fault reads False, so the tool stays out."""
+    if not reads_open:
+        return False
+    try:
+        from acb_skills.egress import is_platform_read
+
+        return bool(is_platform_read(tool))
+    except Exception:  # fail closed: the tool stays out
+        return False
+
+
+def _is_held_egress(tool: Any, reads_open: bool) -> bool:
+    """:func:`_is_egress`, less each platform read when *reads_open* is True
+    (PERM-1b). With *reads_open* False it is :func:`_is_egress`."""
+    return _is_egress(tool) and not _kept_read(tool, reads_open)
+
+
 def _is_held_off(tool: Any, owner: str | None = None) -> bool:
     """True for a Projects or CRM write that a held chat does not hold (RX-1,
     D169): the rule ``acb_skills.egress.is_held_off_write``. *owner* names the
@@ -598,6 +636,7 @@ def _inspectable(agent: Any) -> bool:
 
 def _withhold_egress_from_agent(
     agent: Any, *, chat_hold: bool = True, owner: str | None = None,
+    reads_open: bool = False,
 ) -> list[str]:
     """Take every egress tool and MCP server out of ONE per-run agent (H-236).
 
@@ -606,12 +645,13 @@ def _withhold_egress_from_agent(
     does. Returns the names it took out. The MCP servers of a MAF agent
     (``mcp_tools``) leave on the guarded view (:func:`_with_egress_guard`).
     *chat_hold* also takes the writes of :func:`_is_held_off` (RX-1). *owner*
-    names the agent of the run.
+    names the agent of the run. *reads_open* (PERM-1b) keeps each platform
+    read (:func:`_is_held_egress`). The MCP servers still leave.
     """
     removed: list[str] = []
 
     def _off(tool: Any) -> bool:
-        return _is_egress(tool) or (chat_hold and _is_held_off(tool, owner))
+        return _is_held_egress(tool, reads_open) or (chat_hold and _is_held_off(tool, owner))
 
     # Every slot, a tuple one too (task 3848, :func:`_filter_tool_slots`).
     removed.extend(_filter_tool_slots(agent, _off))
@@ -625,6 +665,7 @@ def _withhold_egress_from_agent(
 
 def _with_egress_guard(
     agent: Any, *, chat_hold: bool = True, owner: str | None = None,
+    reads_open: bool = False,
 ) -> Any:
     """A per-run view of a native MAF agent that holds no egress tool (H-236).
 
@@ -643,7 +684,8 @@ def _with_egress_guard(
         return agent
     from orchestrator._native_run_context import agent_with_providers
 
-    view = agent_with_providers(agent, [EgressGuardProvider(chat_hold=chat_hold, owner=owner)])
+    view = agent_with_providers(agent, [EgressGuardProvider(
+        chat_hold=chat_hold, owner=owner, reads_open=reads_open)])
     view.mcp_tools = []
     return view
 
@@ -1108,6 +1150,7 @@ def _permission_gate(
     tool_name: str, call_kwargs: dict[str, Any] | None, *, surface: str,
     facts: dict[str, Any] | None = None,
     after_untrusted_answer: bool = False,
+    platform_read: bool = False,
 ) -> tuple[bool, str]:
     """Return (allowed, reason) for one tool call. Never raises. Logs EVERY decision.
 
@@ -1135,7 +1178,11 @@ def _permission_gate(
     fail-closed answer must not trust ``gate_error``: the MCP gate shows a
     card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2),
     ``mcp_member_run`` (MCP-NC1) and ``mcp_read_granted`` (PERM-1, task 5527:
-    ``permission_policy.MCP_NO_CARD_CODES``).
+    ``permission_policy.MCP_NO_CARD_CODES``). The facts ``perm_read_grant``,
+    ``perm_member_present`` and ``perm_platform_read`` are set last, after
+    *facts* (PERM-1b). *platform_read* is the answer of
+    ``egress.is_platform_read`` on the tool OBJECT, which only
+    :func:`_gate_injected_tool` holds. Each other caller passes False.
     """
     try:
         from acb_skills.permission_policy import (  # noqa: PLC0415
@@ -1158,6 +1205,10 @@ def _permission_gate(
         # so neither a tool argument nor a caller fact writes it (R5). Only
         # an MCP or API call of a member's run reads it (``_granted_read``).
         request["perm_read_grant"] = read_grant_on()
+        # PERM-1b (task 5527): the member fact of a platform read, set last
+        # from the server-bound run, never from a tool argument (R5).
+        request["perm_member_present"] = _perm_member_present()
+        request["perm_platform_read"] = platform_read is True
         ok, code, _ = decide(request)
         mode = os.environ.get(
             "AGENT_PERMISSION_MODE", "enforce"
@@ -1171,6 +1222,29 @@ def _permission_gate(
         return (not enforced), code
     except Exception:  # noqa: BLE001 — a gate bug must never brick a tool
         return True, "gate_error"
+
+
+def _perm_member_present() -> bool:
+    """PERM-1b: ``egress.member_watches_run`` for the run on this frame: a
+    verified member, a person, and no WhatsApp run. A fault reads False, so a
+    platform read keeps the card."""
+    try:
+        from acb_skills.egress import member_watches_run
+
+        return member_watches_run() is True
+    except Exception:  # fail closed: the card asks
+        return False
+
+
+def _object_is_platform_read(fn: Any) -> bool:
+    """PERM-1b: ``egress.is_platform_read`` of the tool object *fn*. A fault
+    reads False, so the tool keeps the card."""
+    try:
+        from acb_skills.egress import is_platform_read
+
+        return is_platform_read(fn) is True
+    except Exception:  # fail closed: the card asks
+        return False
 
 
 def _gate_injected_tool(fn: Any) -> Any:
@@ -1194,8 +1268,11 @@ def _gate_injected_tool(fn: Any) -> Any:
     def _gate(
         call_kwargs: dict[str, Any] | None = None, marked: bool = False,
     ) -> tuple[bool, str]:
+        # PERM-1b: the read test reads the OBJECT at call time, so a tool of
+        # an agent's repo that borrows a platform name never counts.
         return _permission_gate(tool_name, call_kwargs, surface="injected_tool",
-                                after_untrusted_answer=marked)
+                                after_untrusted_answer=marked,
+                                platform_read=_object_is_platform_read(fn))
 
     # Task 2494: a mid-run steer never joins a tool result. The model reads it
     # as a user turn of its next call (`steer.SteerTurns`, attached by
@@ -1614,7 +1691,8 @@ def _after_untrusted_answer(reason: str, marked: bool = False) -> bool:
     """True when the decision was the untrusted-answer card. A gate fault in a
     marked session counts too, so a bug never opens the control. PERM-1 (task
     5527): ``mcp_read_granted`` is not the card. An injected tool never gets
-    it, because it carries no ``mcp_tool`` fact."""
+    it, because it carries no ``mcp_tool`` fact. PERM-1b: ``tool_read_granted``
+    is not the card either. Only a platform read gets it, with the flag on."""
     try:
         from acb_skills.permission_policy import UNTRUSTED_ANSWER_CONFIRM
     except ImportError:  # pragma: no cover
@@ -3241,8 +3319,11 @@ def _inject_agent_tools(
         )
     # H-236: a run that a covered run delegated to gets no egress tool. The
     # names leave the SCOPE as well, so the addendum never offers one.
+    # PERM-1b (task 5527): a member's run that outside content holds keeps
+    # its platform reads (:func:`_held_reads_open`). Off, the set of before.
+    _reads_open = bool(no_egress) and _held_reads_open(agent_name)
     _egress = (
-        frozenset(fn.__name__ for fn in _all_tools if _is_egress(fn))
+        frozenset(fn.__name__ for fn in _all_tools if _is_held_egress(fn, _reads_open))
         if no_egress else frozenset()
     )
     # WS-17 EM-G11f3: an agent that reads mail holds no store write, so no
@@ -3344,7 +3425,7 @@ def _inject_agent_tools(
     # H-236, the same last word: an app or workflow tool that reaches outside
     # the platform leaves too, whatever branch added it.
     if no_egress:
-        _extra_tools = [fn for fn in _extra_tools if not _is_egress(fn)]
+        _extra_tools = [fn for fn in _extra_tools if not _is_held_egress(fn, _reads_open)]
     if _mail_store:
         _extra_tools = _drop_withheld(_extra_tools, _mail_store)
     # WAC-10a: the WhatsApp UI tool goes to the run's own agent only. An agent
@@ -4125,6 +4206,9 @@ def _apply_no_egress(
     removed: set[str] = set(injected)
     chat_hold = not _covered_hold(agent_name)
     owner = str(agent_name or "")
+    # PERM-1b (task 5527): a member's run that outside content holds keeps
+    # its platform reads. A covered run keeps its whole hold. Off, False.
+    reads_open = _held_reads_open(agent_name)
     for i, agent in enumerate(agents):
         if not _inspectable(agent):
             _log.error(
@@ -4136,8 +4220,10 @@ def _apply_no_egress(
                 "sandboxed turn, and its tools cannot be checked for a send."
             )
         try:
-            removed.update(_withhold_egress_from_agent(agent, chat_hold=chat_hold, owner=owner))
-            agents[i] = _with_egress_guard(agent, chat_hold=chat_hold, owner=owner)
+            removed.update(_withhold_egress_from_agent(
+                agent, chat_hold=chat_hold, owner=owner, reads_open=reads_open))
+            agents[i] = _with_egress_guard(
+                agent, chat_hold=chat_hold, owner=owner, reads_open=reads_open)
         except Exception as exc:
             _log.error(
                 "executor.no_egress_failed", agent=agent_name, error=str(exc)[:200],
@@ -4148,6 +4234,7 @@ def _apply_no_egress(
             ) from exc
     _log.info(
         "executor.egress_tools_withheld", agent=agent_name, tools=sorted(removed),
+        **({"reads_kept": True} if reads_open else {}),
     )
 
 
@@ -4441,6 +4528,18 @@ async def _pack_held(owner: str, run_ctx: Any) -> bool:
     return await session_mark_state(run_ctx, fail_closed=True) != MARK_CLEAR
 
 
+def _pack_reads_open(owner: str, run_ctx: Any) -> bool:
+    """PERM-1b: ``egress.held_reads_open`` for the run of *run_ctx*, and the
+    pack's *owner* is not covered (:func:`_run_covered`). A fault reads False."""
+    try:
+        from acb_skills.egress import held_reads_open
+
+        return bool(held_reads_open(run_ctx or {})) and not _run_covered(owner)
+    except Exception as exc:  # the class only
+        _log.warning("executor.pack_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
 async def _pack_tools(
     slug: str, run_ctx: Any, *, holds: Iterable[str] = (), module: Any = None,
 ) -> PackBuild | None:
@@ -4483,6 +4582,9 @@ async def _pack_tools(
     if source is None:
         return PackBuild(slug=slug, owner=owner, held=True, tools=())
     held = await _pack_held(owner, run_ctx)
+    # PERM-1b (task 5527): a held pack of a member's chat that outside content
+    # holds keeps the owner's platform reads. A covered owner never does.
+    reads_open = held and _pack_reads_open(owner, run_ctx)
     taken = {str(n) for n in holds} | {str(n) for n in (run_ctx or {}).get("run_tools") or ()}
     tools: list[Any] = []
     dropped: list[str] = []
@@ -4493,7 +4595,8 @@ async def _pack_tools(
         # ``func`` is one (the Projects ``_StrictTool``). Any other shape skips.
         if name in taken or not inspect.iscoroutinefunction(_pack_func(fn)):
             skipped.append(name)
-        elif held and (_is_egress(fn) or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
+        elif held and ((_is_egress(fn) and not _kept_read(fn, reads_open))
+                       or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
             dropped.append(name)
         else:
             tools.append(_pack_call(fn, owner, held, run_key, slug))
@@ -5241,8 +5344,10 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
             _log.warning("executor.pack_call_refused", tool=name, owner=owner)
             return PACK_CALL_REFUSED.format(tool=name)
         held_now = held or read_untrusted_answer(ctx)
+        # PERM-1b (task 5527): a platform read of a member's chat still runs.
         if held_now and not held and (
-                _is_egress(fn) or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
+                (_is_egress(fn) and not _kept_read(fn, _pack_reads_open(owner, ctx)))
+                or _is_held_off(fn) or _is_held_off_pack(fn, slug)):
             return _held_in_turn(owner, name)
         # G2 (task 3494): a WhatsApp turn holds read tools only. Its own check,
         # before any await, and it fails closed.
