@@ -1933,16 +1933,6 @@ if _HAS_MAF:
             if _thread_id and assistant_message_id:
                 from gateway.chat_fold import persist_final_assistant_message
 
-                # Snapshot the input conversation for run-boundary memory
-                # extraction (P1-9) — captured here so the callback below has it
-                # even if the HTTP request scope is gone by run end.
-                _mem_conv_in = [
-                    {"role": m.get("role", "user"),
-                     "content": m.get("content", "")}
-                    for m in (messages or []) if m.get("content")
-                ]
-                _mem_last_user = last_user_msg
-
                 async def _persist_cb() -> None:  # type: ignore[misc]
                     # WS-17 EM-G11f3 (W3): ONE answer of the mail predicate,
                     # asked before the fold, with the run's session and member.
@@ -1955,7 +1945,7 @@ if _HAS_MAF:
                         )
                     except Exception:  # fail closed: the run holds mail
                         _holds_mail = True
-                    folded = await persist_final_assistant_message(
+                    await persist_final_assistant_message(
                         _thread_id, assistant_message_id,
                         user_id=user_id, agent_name="orchestrator",
                         run_id=assistant_message_id,  # run-unique per turn
@@ -1964,65 +1954,18 @@ if _HAS_MAF:
                         organization_id=_organization_id,
                         holds_mail=_holds_mail,
                     )
-                    # Memory extraction at the SAME run boundary (P1-9): fires on
-                    # finish/error/cancel/reconnect via run_detached's finally,
-                    # so a turn completed after a browser-gone still contributes
-                    # to Mem0 — and it now includes the FOLDED ANSWER (the old
-                    # background_tasks path saw only the input messages and never
-                    # the assistant turn). route.ts no longer extracts for this
-                    # orchestrator path. Best-effort. A run that holds mail
-                    # writes to neither store (section 12.3.13.9.1, item 3).
-                    if _holds_mail:
-                        _log.info(
-                            "copilot_chat.run_end_memory_extraction_skipped_mail",
-                            thread_id=_thread_id[:12],
-                        )
-                        return
-                    if not (user_id and _mem_conv_in):
-                        return
-                    # Task 4732: a thread that holds a forwarded WhatsApp
-                    # turn never goes to Mem0 (fail closed, no flag).
-                    from gateway.routes.whatsapp_channel.bot_run import (
-                        forward_blocks_memory,
+                    # Task 5519 (WB-45): the run end writes no Mem0 memory and
+                    # no Graphiti episode, with no condition. A delegated mail
+                    # agent marks its own session, not this thread, so the mail
+                    # check above can read clear while the answer quotes mail.
+                    # The store-write hold of 5516 covers the tools only. No
+                    # surface of the product calls this route. Fence:
+                    # tests/unit/test_forward_store_write_guard.py.
+                    _log.info(
+                        "copilot_chat.run_end_memory_skipped_store_hold",
+                        thread_id=(_thread_id or "")[:12],
+                        holds_mail=_holds_mail,
                     )
-                    if await forward_blocks_memory(_organization_id, _thread_id):
-                        _log.info(
-                            "copilot_chat.run_end_memory_extraction_skipped_forward",
-                            thread_id=(_thread_id or "")[:12],
-                        )
-                        return
-                    try:
-                        from acb_memory import (
-                            add_episode,
-                            add_memories_background,
-                        )
-
-                        from gateway.chat_fold import (
-                            build_extraction_conversation,
-                        )
-                        # _mem_conv_in already includes the current user turn
-                        # (it's the full messages array), so pass message="".
-                        conv = build_extraction_conversation(
-                            _mem_conv_in, "", folded,
-                        )
-                        if not conv:
-                            return
-                        await add_memories_background(user_id, conv)
-                        if _mem_last_user:
-                            await add_episode(
-                                name=f"chat:{user_id[:20]}",
-                                content=_mem_last_user[:500],
-                                source_description="copilot_chat",
-                                # KG-9: the episode's group is its org.
-                                organization_id=_organization_id,
-                            )
-                    except ImportError:
-                        pass
-                    except Exception:
-                        _log.warning(
-                            "copilot_chat.run_end_memory_extraction_failed",
-                            thread_id=_thread_id[:12],
-                        )
 
             # ── Observability (E2): orchestrator lifecycle ───────────────────
             # The default chat runs the MAF agent directly (protocol_runner.run),
