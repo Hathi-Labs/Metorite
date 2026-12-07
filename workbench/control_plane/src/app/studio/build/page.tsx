@@ -51,6 +51,8 @@ import CardMenu from "@/components/studio/CardMenu";
 import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import RevisionsPanel from "@/components/studio/RevisionsPanel";
+import DraftScreenChecker from "@/components/studio/DraftScreenChecker";
+import { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Tabs from "@/components/Tabs";
@@ -432,6 +434,9 @@ function Ide({ pkg }: { pkg: string }) {
     </>
   );
 
+  // STU-CF-R2: the author check of the draft screens. It draws nothing that the member sees. It compiles each
+  // saved screen, runs it, and PUTs the result to `/files/check`, so Mira gets an answer with no click.
+  const checker = CODE_SCREENS_ON ? <DraftScreenChecker pkg={pkg} /> : null;
   const dialog = (
     <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash}
       liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={watch.refresh}
@@ -479,6 +484,7 @@ function Ide({ pkg }: { pkg: string }) {
           </>
         ) : null}
         {dialog}
+        {checker}
       </Frame>
     );
   }
@@ -496,6 +502,7 @@ function Ide({ pkg }: { pkg: string }) {
           {phoneTab === "problems" ? problemsPanel : null}
         </div>
         {dialog}
+        {checker}
         {remove.dialog}
       </Frame>
     );
@@ -522,6 +529,7 @@ function Ide({ pkg }: { pkg: string }) {
         </div>
       </div>
       {dialog}
+      {checker}
       {remove.dialog}
     </Frame>
   );
