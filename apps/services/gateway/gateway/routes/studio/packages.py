@@ -2467,7 +2467,8 @@ def _acting_agent(user: UserContext) -> bool:
 
 async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallTarget,
                     version: store.PackageVersion, *, seen_version: int | None = None,
-                    files_sha256: str | None = None) -> dict[str, Any] | None:
+                    files_sha256: str | None = None,
+                    can_publish: bool = False) -> dict[str, Any] | None:
     """The gate of an org install (J2b-1, path A), in the session of the
     install and after the row lock. None when the install may go on.
 
@@ -2480,6 +2481,7 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     STU-CF-1a: while ``STUDIO_SELF_INSTALL_ORGS`` holds the org, the owner
     approves the version here (``store.self_approve_for_org``), with
     *seen_version* and *files_sha256* of the body, and the install goes on.
+    *can_publish* is the one read of ``studio:publish`` that the install made.
     An agent, a run or a sandbox call is 403, and nothing is written. A tool
     version takes no self move, so the call asks for the approval as above."""
     if target.paused:
@@ -2496,7 +2498,7 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
             try:
                 moved = await store.self_approve_for_org(
                     db, user.email, pid, version.version,
-                    can_publish=user.has_permission(SHARE_RIGHT), seen_version=seen_version,
+                    can_publish=can_publish, seen_version=seen_version,
                     files_sha256=files_sha256, code_approval=code_approval,
                     code_screens=code_screens)
             except store.SelfApproveClosed:
@@ -2610,7 +2612,9 @@ async def install_package(
         agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, sent)
         if kind == "org":
             asked = await _org_gate(db, user, pid, target, version, seen_version=approved,
-                                    files_sha256=files_sha)
+                                    files_sha256=files_sha,
+                                    # STU-CF-1a: the one read of the right, above, held.
+                                    can_publish=True)
             if asked is not None:
                 response.status_code = 202
                 return asked
