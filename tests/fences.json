@@ -672,6 +672,7 @@
       "tests/unit/test_task_edit_card_r8.py",
       "tests/unit/test_task_routes_per_org_r8.py",
       "tests/unit/test_task_vectors_r8.py",
+      "tests/unit/test_team_channel_audience.py",
       "tests/unit/test_team_channel_readback_r8.py",
       "tests/unit/test_team_scope_isolation_r8.py",
       "tests/unit/test_teams_read_model_r8.py",
