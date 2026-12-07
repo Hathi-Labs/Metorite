@@ -6911,7 +6911,9 @@ QUERY_MAX = 200
 
 _FIND_DESCRIPTION = (
     "Find single tools that this chat does not hold yet. Use it when the "
-    "member asks for work that the tools that you hold cannot do. Pass a short "
+    "member asks for work that the tools that you hold cannot do. For a tool or "
+    "script that your tools cannot make, call this once, then do what its "
+    "answer says. Pass a short "
     "query that says what the tool must do. The best tools join from your next "
     "step, and the answer gives their names and the rules of their pack. You "
     "can find tools of these packs:\n{catalog}"
