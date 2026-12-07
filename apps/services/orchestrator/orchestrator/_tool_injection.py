@@ -7602,6 +7602,8 @@ def _make_finder(applied: PackApply, candidates: Any) -> Any:
         candidates=candidates, run_key=applied.run_key, record=applied.record,
         build=_build_pack_for_load, measure=_maf_mcp.schema_tokens,
         on_gap=tool_gap_path.make_gap_hook(),
+        # Task 5530: a member's build ask reaches the hook before the rank.
+        build_ask=tool_gap_path.make_build_ask(),
     )
 
 

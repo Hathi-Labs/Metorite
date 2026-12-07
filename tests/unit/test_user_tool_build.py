@@ -1367,7 +1367,9 @@ INJECTION = "apps/services/orchestrator/orchestrator/_tool_injection.py"
 #: SBX-20b (§12.8 decision 1): the no-match path reads the one flag reader
 #: of the inline build, and nothing else of the engine.
 GAP_PATH = "apps/services/orchestrator/orchestrator/tool_gap_path.py"
-_GAP_PATH_NAMES = frozenset({"inline_on"})
+#: Task 5530 fix round 3: ``mark_asked_gap`` only records a gap of a build
+#: ask, so that build_tool shows the card. It starts nothing.
+_GAP_PATH_NAMES = frozenset({"inline_on", "mark_asked_gap"})
 
 
 def _engine_imports(tree: Any) -> set[str]:

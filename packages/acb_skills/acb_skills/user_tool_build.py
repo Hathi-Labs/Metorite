@@ -1830,6 +1830,45 @@ def inline_on(org: str | None) -> bool:
         return False
 
 
+#: Task 5530 (§12.4 decision 12): the gaps that a member's build ask made, by
+#: (org, run, gap id). ``orchestrator.tool_gap_path`` adds each one from the
+#: run binding, never from request input. A build of such a gap always shows
+#: the card. The oldest key goes at :data:`ASKED_GAPS_MAX` keys.
+_ASKED_GAPS: dict[tuple[str, str, str], None] = {}
+ASKED_GAPS_MAX = 4096
+
+
+def _gap_key(org: object, run: object, gap: object) -> tuple[str, str, str]:
+    import uuid as _uuid
+
+    return (str(org or "").strip().lower(), str(run or "").strip(),
+            str(_uuid.UUID(str(gap))))
+
+
+def mark_asked_gap(org: str, run: str, gap: str) -> None:
+    """Record that the build ask of *run* made the gap *gap* (task 5530).
+    A bad id records nothing."""
+    try:
+        key = _gap_key(org, run, gap)
+    except (TypeError, ValueError):
+        return
+    if not key[0] or not key[1]:
+        return
+    _ASKED_GAPS.pop(key, None)
+    while len(_ASKED_GAPS) >= ASKED_GAPS_MAX:
+        _ASKED_GAPS.pop(next(iter(_ASKED_GAPS)))
+    _ASKED_GAPS[key] = None
+
+
+def asked_gap(org: str, run: str, gap: str) -> bool:
+    """True when a build ask of *run* in *org* made *gap*. A fault reads as
+    True, so the build shows the card (fail closed)."""
+    try:
+        return _gap_key(org, run, gap) in _ASKED_GAPS
+    except Exception:  # fail closed: the card
+        return True
+
+
 def _claim_inline_run(org: str, run: str) -> bool:
     """Take the one inline build of the run (decision 8). False when the run
     took it already. The check and the add have no await between them."""
@@ -2162,15 +2201,17 @@ async def _persist_or_close(build: ToolBuild, *, org: str, member: str, gap: str
 async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = None,
                      brief: str = "", inputs: dict[str, Any] | None = None, *,
                      package_id: str | None = None, based_on: str | None = None,
-                     module: str | None = None) -> str:
+                     module: str | None = None, pypi: bool = False) -> str:
     """Build a new tool for a need that no tool covers, run it once for this
     request, and save it when it works. Or build a module into the draft of
     your own AI Studio app. The member approves each build on a card first.
     The build and the run happen in a sandbox. Set exactly one of gap_id and
-    package_id.
+    package_id. Never show an id or a code to the member. When a build cannot
+    start, tell the member why in plain words, and one next step.
 
     A tool build: call it only after find_tools answered with a gap id. Set
-    gap_id, read_scopes, brief and inputs.
+    gap_id, read_scopes, brief and inputs. A build may install packages
+    from PyPI after the member approves the card.
 
     A Studio build: set package_id, module, based_on, read_scopes and brief.
     First call studio_files with no path, and send its based_on value
@@ -2191,6 +2232,8 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
             A Studio build only.
         module: The name of the module: a to z, 0 to 9 and _, with a letter
             first, at most 40 characters. A Studio build only.
+        pypi: True when the tool needs a Python package from PyPI. A tool
+            build only.
 
     Returns:
         Whether the tool passed, ran and was saved, and the result of its
@@ -2255,7 +2298,11 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         # too. One seam of egress marks it, and a call it did not vouch for
         # reads as marked.
         marked = egress.run_read_outside_text() or await egress.session_is_marked()
-        inline = inline_on(org) and not marked
+        # Task 5530 (§12.4 decision 12): an inline build uses the packages of
+        # the image only, so a need of a PyPI package always shows the card.
+        # A gap that a member's build ask made always shows the card too.
+        inline = (inline_on(org) and not marked and not pypi
+                  and not asked_gap(org, run, gap))
         if inline:
             if not _claim_inline_run(org, run):
                 _log_build(org, run, gap, "refused_inline_used", 0, 0)
