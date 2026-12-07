@@ -1,7 +1,7 @@
 # Agent Architecture — how agents are declared, stored, and run
 
 **Status:** Active · **Date:** 2026-08-03 · verified against code on 2026-08-03 · **Owner:** vjvarada
-**Updated:** 2026-12-07. §12.2 WS-8c item 34 (PERM-1, task 5527, owner directive) adds one grant at connection. A read of a granted MCP server or API connection runs with no card in a member's chat, also after the chat read mail. Item 34 is BUILT dark behind `PERM_READ_GRANT_ORGS`, and the flip waits for the owner's preview. 2026-11-17: §12.2 WS-8c item 33 (MCP-NC1, task 3603, owner directive) amends H-299. A run that a verified member started in Metorite calls an MCP tool with no card. A run with no member, and a WhatsApp run, still refuse a tool that does not say read-only. A new server has "always confirm" off, and a re-register keeps the stored switch. Item 33 is BUILT on branch `mt-7b0b9e6d-mcp-cards-off`, and it waits for the verifier and the merge. 2026-11-04: §12.2 WS-8c adds the admin's read-only key for each MCP server (MCP-C2, item 32, owner request). Item 32 is built on branch `mcp-c2-read-only-key`, and it waits for the verifier and the merge. 2026-10-12: §12.2 WS-8c adds the admin's "always confirm" switch for each MCP server (H-300, item 31). It also adds on-demand MCP tools (items 22 to 30), merged in #922. Earlier the same day, it added the MCP confirmation card (H-299, items 13 to 17) and its hardening (items 18 to 21). 2026-10-11: §12.2 WS-8c is re-scoped: MAF agents get an MCP client behind `MAF_MCP_ORGS`, and the production flip is gate `enforcement-flip`. On 2026-10-03, `apis-config` moved to native MAF, and `task-manager` stays on the Copilot path until H-215 (§11.3.1).
+**Updated:** 2026-12-07. §12.2 WS-8c item 35 (PERM-1b, task 5527, owner directive of about 08:20 UTC) extends item 34 across the app. A platform read runs with no card after outside content, and a member's `no_egress` run that outside content holds keeps its platform reads. A covered run (H-236) keeps its whole hold, and each write and send keeps the card. Item 35 is BUILT dark behind `PERM_READ_GRANT_ORGS`. Earlier on 2026-12-07: §12.2 WS-8c item 34 (PERM-1, task 5527, owner directive) adds one grant at connection. A read of a granted MCP server or API connection runs with no card in a member's chat, also after the chat read mail. Item 34 is BUILT dark behind `PERM_READ_GRANT_ORGS`, and the flip waits for the owner's preview. 2026-11-17: §12.2 WS-8c item 33 (MCP-NC1, task 3603, owner directive) amends H-299. A run that a verified member started in Metorite calls an MCP tool with no card. A run with no member, and a WhatsApp run, still refuse a tool that does not say read-only. A new server has "always confirm" off, and a re-register keeps the stored switch. Item 33 is BUILT on branch `mt-7b0b9e6d-mcp-cards-off`, and it waits for the verifier and the merge. 2026-11-04: §12.2 WS-8c adds the admin's read-only key for each MCP server (MCP-C2, item 32, owner request). Item 32 is built on branch `mcp-c2-read-only-key`, and it waits for the verifier and the merge. 2026-10-12: §12.2 WS-8c adds the admin's "always confirm" switch for each MCP server (H-300, item 31). It also adds on-demand MCP tools (items 22 to 30), merged in #922. Earlier the same day, it added the MCP confirmation card (H-299, items 13 to 17) and its hardening (items 18 to 21). 2026-10-11: §12.2 WS-8c is re-scoped: MAF agents get an MCP client behind `MAF_MCP_ORGS`, and the production flip is gate `enforcement-flip`. On 2026-10-03, `apis-config` moved to native MAF, and `task-manager` stays on the Copilot path until H-215 (§11.3.1).
 **Supersedes:** the distributed-repo framing in the 2026-07-26 first draft of this file.
 
 > **Read §12.1 before writing any code against this spec.** Roughly 60% of what §12 calls
@@ -1390,6 +1390,55 @@ directly do the reads."
       `test_maf_mcp_injection.py`, `test_unknown_tool_withheld.py`, `test_unknown_tool_answer.py`,
       `test_server_brief.py`, `test_no_new_chat_copy.py`, `test_read_tool_paging.py`,
       `test_connected_systems_block.py`, `test_flag_reload.py` and `test_flag_registry.py`.
+
+**Reads across the app (PERM-1b, owner directive 2026-12-07, about 08:20 UTC).** Metorite
+task 5527. D-number: requested in the PR. The owner's words sit in a block that the linter
+does not read:
+
+```text
+"I want you to remove all of those guardrails that we have when it comes down to, say,
+restrictions on accessing MCP and reading data while, say, email is on, things like that.
+Those kinds of restrictions should not be there across the app."
+```
+
+35. **A read runs after outside content, in each place of the app.** It amends H-236, step 3a
+    of EM-G11d, OA-7b and item 34. It is BUILT dark behind the same flag,
+    `PERM_READ_GRANT_ORGS`. With the flag off, each rule of before holds, byte for byte. A
+    write and a send keep the card or the hold. The work does not change any write.
+    - **A platform read.** A platform tool whose annotation says `read_only` and not
+      `destructive` (`egress.is_platform_read`). The test reads the tool object, so a tool of
+      another repo that borrows a platform name is no read. An MCP tool, a store write and a
+      tool with no annotation are never a platform read. `web_search`, `fetch_page`,
+      `github_search` and `github_repo_search` are platform reads.
+    - **The executor tool gate.** Step 3a of `decide()` gives a platform read the new code
+      `TOOL_READ_GRANTED` (`"tool_read_granted"`), and the tool runs with no card.
+      `_permission_gate` sets the facts `perm_read_grant` and `perm_member_present` last,
+      from the bound run, so no tool argument writes them (R5). A run that no person
+      watches, a batch run and a request with a URL keep the card.
+    - **A `no_egress` run that outside content holds.** It keeps its platform reads, and each
+      write and send stays withheld (`egress.held_reads_open`). The run binding must name a
+      member, a person must watch the run, and the hold must come from outside content
+      (`egress.hold_is_for_mail`). `_apply_no_egress`, the injected set, the middleware of
+      `EgressGuardProvider` and the drop of a held pack apply the one rule. The MCP servers
+      of such a run still leave, so its reads are the platform reads. The note of the run
+      adds `EGRESS_HOLD_PLATFORM_READS_NOTE`.
+    - **A covered run (H-236) does not change.** A covered run, and each run under it, keeps
+      its whole hold, the reads too. H-236 holds such a run for the member data of a
+      sandboxed turn, and not for outside content. A platform read with `open_world=True`
+      can send that data out in its arguments. So the owner's words do not reach that hold.
+    - **The Copilot guard.** A `custom-tool` request names a tool of the session's own list,
+      so the guard can prove a read. With the flag on, such a read passes. Each other kind
+      of request keeps its refusal, because the guard cannot tell a read there.
+    - **What stays.** The two older-mail writes of the email agent (`_older_mail_held`) stay
+      held. The forward guard of WB-45 (`_store_write_refusal`, `STORE_WRITES`) is a write
+      guard, and it stays.
+    - **Accepted risk.** Outside content can steer the arguments of a read to a granted
+      server or to a platform read. The query of `web_search` and the address of
+      `fetch_page` can carry text of the chat out. The owner accepts this risk for reads.
+      Writes and sends keep the card.
+    - **Fences.** `test_perm_read_grant_wide.py` (new), `test_perm_read_grant.py`,
+      `test_delegation_no_egress.py`, `test_pack_guards.py` and
+      `test_forward_store_write_guard.py`.
 
 **The pinned client.** `outbound_guard.mcp_client(url)` runs `check_url`. Then it sends each
 request to the address that the check resolved, with the host name as SNI. It allows `https` on

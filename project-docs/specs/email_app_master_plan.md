@@ -15536,6 +15536,12 @@ shows once more. That is safe. Fences: `tests/unit/test_email_background_writes.
 | Detect | A scanner reads each mail text before a model call, and flags an injection | EM-G11e, dark |
 | Prove | An eval set of injection mails runs in CI over the drafter, the assistant and the classifier | EM-G11d |
 
+**PERM-1b amends the card after an untrusted answer (task 5527, 2026-12-07).** The owner
+said: "Those kinds of restrictions should not be there across the app." With
+`PERM_READ_GRANT_ORGS` on, a READ runs with no card after the chat read mail. A write and a
+send keep the card. `agent_architecture.md` §12.2 item 35 owns the rule. D-number: requested in
+the PR. With the flag off, EM-G11d is as before.
+
 **EM-G11d scope (PR-G5).**
 
 1. **One helper.** `frame_untrusted(kind, text) -> (framed, note)` goes in
