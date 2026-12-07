@@ -480,7 +480,7 @@ function Ide({ pkg }: { pkg: string }) {
         menuBusy={remove.reading}
         rail={{ open: filesOpen, onToggle: toggleFiles, noun: `the files (${foldKey})` }}
         phone={onePhone} view={phoneView} onView={setPhoneView}
-        dialogs={<>{dialog}{checker}{remove.dialog}</>} />
+        dialogs={<>{dialog}{remove.dialog}{checker}</>} />
     );
   }
 

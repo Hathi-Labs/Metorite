@@ -1304,7 +1304,11 @@ _STUDIO_APPROVAL_RULES = """STUDIO APPROVAL TOOLS. You hold the approval tools o
 _STUDIO_APPROVAL_WORDS = (
     "org approval", "org approvals", "organization approval", "organisation approval",
     "approval for the org", "approval for the organization", "approval for the organisation",
-    "pending approval", "pending approvals", "studio approval", "studio approvals",
+    # Task 5548: "pending approval" alone is a business stage ("a purchase request
+    # pending approval"). It loaded this pack on a Studio build and pushed the
+    # code pack out of the cap, so only the app-version forms stay.
+    "app pending approval", "apps pending approval", "versions pending approval",
+    "studio approval", "studio approvals",
     "approve version", "reject version", "approve the version", "reject the version",
     # PAR-9b (task 4816): the install for the org or a group.
     "install for the org", "install for the organization", "install for the organisation",
@@ -4452,19 +4456,28 @@ def _main_order_victim(
     return rest[-1] if rest else ""
 
 
+#: Task 5548 (owner, 2026-12-07): the packs that a surface needs to do its job.
+#: On a Studio build the code pack writes the app, so the cap moves each other
+#: new pack out first. A business word in the request ("email the approver")
+#: must not push it out. Fence: ``tests/unit/test_studio_code_tools.py``.
+SURFACE_KEEPS: frozenset[str] = frozenset({"studio-code"})
+
+
 def _new_pack_victim(order: Sequence[str], layers: Mapping[str, str], words: str) -> str:
     """The new pack (not sticky) of *order* that the cap moves out first.
 
     Task 1573: the open app is only a hint. A pack that came in by the
     surface alone leaves before a pack that the member's words asked for.
     Else the last pack that replaces its owner's specialist leaves, so the
-    specialist covers its tools. Else the last pack leaves."""
-    hinted = [slug for slug in order if layers.get(slug) == "surface"
+    specialist covers its tools. Else the last pack leaves. A pack of
+    :data:`SURFACE_KEEPS` leaves only when no other pack can (task 5548)."""
+    pool = [slug for slug in order if slug not in SURFACE_KEEPS] or list(order)
+    hinted = [slug for slug in pool if layers.get(slug) == "surface"
               and matched_layer(slug, words) is None]
-    replacing = [slug for slug in order if _replaces_specialist(slug)]
-    if hinted and len(hinted) < len(order):
+    replacing = [slug for slug in pool if _replaces_specialist(slug)]
+    if hinted and len(hinted) < len(pool):
         return hinted[-1]
-    return replacing[-1] if replacing and len(order) > 1 else order[-1]
+    return replacing[-1] if replacing and len(pool) > 1 else pool[-1]
 
 
 def _g1_victim(

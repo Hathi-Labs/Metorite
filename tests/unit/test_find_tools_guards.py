@@ -92,9 +92,14 @@ STUDIO_DIR = "apps/agents/agent-studio-builder"
 #: The Studio packs that a ``TOOL_PACKS`` line with ``studio`` turns on: the
 #: core and each pack that follows it (``studio-more``), in the order of
 #: ``PACKS``. ``studio-workflows`` is not one: it follows nothing.
-STUDIO_ON = tuple(slug for slug in tp.PACKS if slug in tp.with_followers({"studio"}))
+#: STU-CF-R2: ``studio-code`` follows the core too, but it holds tools only for a member with the code
+#: right (``_drop_studio_code_unless_writable``, which fails closed here). So the candidates of this
+#: file are the core and ``studio-more``. ``SEARCHED`` adds the code pack that ``search_packs`` names.
+CODE = "studio-code"
+SEARCHED = tuple(slug for slug in tp.PACKS if slug in tp.with_followers({"studio"}))
+STUDIO_ON = tuple(slug for slug in SEARCHED if slug != CODE)
 #: The follow pack of the core.
-MORE = next(slug for slug in STUDIO_ON if slug != "studio")
+MORE = next(slug for slug in STUDIO_ON if slug != "studio")  # ``studio-more``
 CORE_TOOLS = tuple(sf.SKILL_FAMILIES["studio"]["tools"])
 MORE_TOOLS = tuple(sf.SKILL_FAMILIES[MORE]["tools"])
 #: Each tool of the Studio packs that production turns on.
@@ -771,14 +776,14 @@ def test_studio_workflows_is_no_candidate_under_the_production_list(flag) -> Non
     owner and on ``packs_on``, and needs no change for it. Mutation:
     ``search_packs`` always adds ``studio-workflows`` → red."""
     on = flag(PRODUCTION)
-    assert set(STUDIO_ON) <= on and WORKFLOWS not in on
-    assert tp.search_packs(on, (), owners=tp.PACK_ONLY_OWNERS) == STUDIO_ON
-    assert tp.search_packs(on, ("studio",), owners=tp.PACK_ONLY_OWNERS) == (MORE,)
-    assert tp.search_packs(on, STUDIO_ON, owners=tp.PACK_ONLY_OWNERS) == ()
+    assert set(SEARCHED) <= on and WORKFLOWS not in on
+    assert tp.search_packs(on, (), owners=tp.PACK_ONLY_OWNERS) == SEARCHED
+    assert tp.search_packs(on, ("studio",), owners=tp.PACK_ONLY_OWNERS) == (MORE, CODE)
+    assert tp.search_packs(on, SEARCHED, owners=tp.PACK_ONLY_OWNERS) == ()
     named = flag(PRODUCTION + "," + WORKFLOWS)
     assert WORKFLOWS in named
-    assert tp.search_packs(named, (), owners=tp.PACK_ONLY_OWNERS) == (*STUDIO_ON, WORKFLOWS)
-    assert tp.search_packs(named, STUDIO_ON, owners=tp.PACK_ONLY_OWNERS) == (WORKFLOWS,)
+    assert tp.search_packs(named, (), owners=tp.PACK_ONLY_OWNERS) == tuple(slug for slug in tp.PACKS if slug in {*SEARCHED, WORKFLOWS})
+    assert tp.search_packs(named, SEARCHED, owners=tp.PACK_ONLY_OWNERS) == (WORKFLOWS,)
 
 
 async def test_studio_workflows_tools_are_candidates_only_where_the_list_names_it(
@@ -1494,3 +1499,34 @@ async def test_a_load_and_a_search_in_one_model_step_both_answer(store, studio) 
     assert len(second) == len(set(second)) and set(CORE_TOOLS) <= set(second)
     first = _tool_names(model.bodies[0])
     assert first.index(tp.FIND_TOOL) < first.index(tp.LOAD_TOOL), "find_tools joins first"
+
+
+async def test_the_code_pack_is_a_candidate_only_for_a_member_with_the_code_right(
+    store, studio, monkeypatch,
+) -> None:
+    """STU-CF-R2. ``studio-code`` follows the core, so ``search_packs`` names it. Its tools reach the
+    candidates only when the code right holds (``_drop_studio_code_unless_writable``, which fails
+    closed). Mutation: skip the drop for the code pack -> a member with no right gets the tools -> red."""
+    from acb_skills.studio_tools import STUDIO_CODE_NAMES
+
+    record = _record()
+    live = _dummies(40)
+    allow = frozenset(SEARCHED)
+    assert CODE in tp.search_packs(allow, (), owners=tp.PACK_ONLY_OWNERS)
+    for writable in (False, True):
+        async def right(_ctx: Any = None, _w: bool = writable) -> bool:
+            return _w
+
+        monkeypatch.setattr(ti, "_code_right_writable", right)
+        builds: dict[str, Any] = {}
+        with _in_run(record):
+            for slug in SEARCHED:
+                builds[slug] = await ti._build_pack_for_load(
+                    slug, {**_run_ctx(), tp.PACK_RUN_KEY: RUN_KEY}, frozenset(_names(live)))
+        found = tp.find_candidates(allow, (), _names(live), owners=tp.PACK_ONLY_OWNERS, builds=builds)
+        offered = set(found.tools) & STUDIO_CODE_NAMES
+        if writable:
+            assert offered == STUDIO_CODE_NAMES and CODE in found.packs
+        else:
+            assert offered == set() and CODE not in found.packs
+            assert f"- {CODE}:" not in tp.find_tool(found.packs).description

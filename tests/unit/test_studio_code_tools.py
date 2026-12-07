@@ -1233,3 +1233,17 @@ async def test_a_member_without_the_code_right_gets_no_check_tool(
     assert await _names(builder, "run-check") == ()
     builder.gw.mine = (200, {"writable": True, "code": None})
     assert await _names(builder, "run-check-2") == CODE_NAMES
+
+
+def test_the_cap_keeps_the_code_pack_on_a_studio_build() -> None:
+    """Task 5548, the local proof of 2026-12-07: a purchase-requests request with a
+    "pending approval" stage loaded studio-approvals by its words, and the cap of 3
+    moved studio-code out, so Mira built ready-made views. Mutation: drop
+    SURFACE_KEEPS from ``_new_pack_victim`` -> red."""
+    import acb_skills.tool_packs as tp
+
+    order = ["studio", "studio-more", "studio-code", "email"]
+    layers = {"studio": "surface", "studio-more": "surface", "studio-code": "surface", "email": "words"}
+    assert tp._new_pack_victim(order, layers, "email the approver") != "studio-code"
+    assert tp.matched_layer("studio-approvals",
+                            "each request has a stage: draft, pending approval, approved") is None
