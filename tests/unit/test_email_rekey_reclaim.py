@@ -120,7 +120,7 @@ _INBOUND = "apps/services/email_ingestion/email_ingestion/inbound.py"
 #: The update-path calls of today: (file, enclosing function, callee). The
 #: fence must find each one, so a scan that reads nothing cannot pass.
 _KNOWN_UPDATE_CALLS = {
-    (_SCHED, "_write_messages", "upsert_message"),
+    (_SCHED, "_upsert_isolated", "upsert_message"),  # task 5395: reclaim is a required keyword there
     (_SCHED, "_run_import", "_write_messages"),
     (_SCHED, "_sync_cycle", "_write_messages"),
     (_CORE, "_upsert_message", "upsert_message"),

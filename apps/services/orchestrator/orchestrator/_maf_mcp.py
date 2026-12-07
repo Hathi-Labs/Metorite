@@ -245,11 +245,13 @@ CLOSE_TOTAL_S = 5.0
 #: Seconds that :func:`_stop_owner` waits for the MAF task to end after its
 #: cancel. A task that ends later is left to end on its own.
 STOP_WAIT_S = 0.5
-#: The most ``tools/list`` pages that one server may send in one load.
-MAX_TOOL_PAGES = 10
-#: The most tools that one server may expose. A server past it is left out,
-#: because hundreds of tools crowd the model and each one is egress.
-MAX_TOOLS = 128
+#: The most ``tools/list`` pages that one server may send in one load. It
+#: stays above :data:`MAX_TOOLS` at 10 tools a page (CAPS-2).
+MAX_TOOL_PAGES = 100
+#: The most tools that one server may expose. A server past it is left out
+#: and logged. A server above :data:`DIRECT_TOOLS_MAX` shows the three MAF
+#: loaders only, so a large server does not crowd the model (CAPS-2).
+MAX_TOOLS = 1000
 #: A server with this many tools or fewer may show its full schemas (WS-8c
 #: item 23). A server with more shows the three MAF loaders only.
 DIRECT_TOOLS_MAX = 12
@@ -257,8 +259,8 @@ DIRECT_TOOLS_MAX = 12
 SERVER_SCHEMA_TOKENS = 1500
 #: The most MCP schema tokens that all servers of one run may cost (item 24).
 RUN_SCHEMA_TOKENS = 4000
-#: The most servers that one run attaches, in name order (item 28).
-MAX_SERVERS = 8
+#: The most servers that one run attaches, in name order (item 28, CAPS-2).
+MAX_SERVERS = 20
 #: The longest line of one tool in the index (item 25).
 INDEX_LINE_CHARS = 80
 #: The action of each MAF loader, in the order that MAF builds them.
@@ -696,7 +698,8 @@ class McpListTooLong(Exception):
 
 def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
                     on_first_page: Callable[[], None] | None = None,
-                    on_fault: Callable[[], None] | None = None) -> None:
+                    on_fault: Callable[[], None] | None = None,
+                    count: dict[str, int] | None = None) -> None:
     """Cap the ``tools/list`` paging of ONE MCP session.
 
     MAF follows ``nextCursor`` with no end, so a server that always sends a
@@ -709,11 +712,16 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
     of each listed tool from it (H-299), because MAF drops them.
 
     *on_first_page* runs at the page with no cursor (a new load). *on_fault*
-    runs when *record* raises (S4 follow-up, task 5214)."""
+    runs when *record* raises (S4 follow-up, task 5214).
+
+    *count* (CAPS-2) is the page and tool count of the load, kept where the
+    caller can read it. A connect that runs out of time logs it, so the log
+    says how far the list got."""
     real = getattr(session, "list_tools", None)
     if real is None or getattr(real, "__ws8c_capped__", False):
         return
-    count = {"pages": 0, "tools": 0}
+    if count is None:
+        count = {"pages": 0, "tools": 0}
 
     async def _capped(*args: Any, **kwargs: Any) -> Any:
         params = kwargs.get("params", args[0] if args else None)
@@ -972,15 +980,31 @@ def tool_meta(tool: Any, remote_name: str) -> ToolMeta | None:
     return meta.get(remote_name) if isinstance(meta, dict) else None
 
 
+#: CAPS-2: the most tools whose hints the one attach line names. The counts
+#: cover every tool.
+HINT_LOG_TOOLS = 50
+
+
 def _log_tool_hints(tool: Any) -> None:
-    """Log the hints of each tool of one attached server (H-299).
+    """Log the hints of one attached server in ONE line (H-299, CAPS-2).
 
     The hints are the server's claim, and a hostile server can mark a
-    destructive tool read-only. This line lets an admin audit what it said."""
+    destructive tool read-only. This line lets an admin audit what it said.
+    It counts every tool, and names the hints of the first
+    :data:`HINT_LOG_TOOLS` tools in name order, so a server of 1,000 tools
+    writes one line and not 1,000. A later change of a hint logs
+    ``mcp.tool_annotations_changed`` for that tool."""
     meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
-    for remote, info in sorted(meta.items())[:MAX_TOOLS]:
-        _log.info("mcp.tool_annotations", server=getattr(tool, "name", ""),
-                  tool=str(remote)[:100], hints=info.hints)
+    items = sorted(meta.items())
+    hints = [info.hints or {} for _remote, info in items]
+    _log.info(
+        "mcp.tool_annotations", server=getattr(tool, "name", ""), tools=len(items),
+        read_only=sum(1 for h in hints if h.get("readOnlyHint") is True),
+        destructive=sum(1 for h in hints if h.get("destructiveHint") is True),
+        no_hints=sum(1 for _r, info in items if not info.hints),
+        named={str(remote)[:100]: info.hints for remote, info in items[:HINT_LOG_TOOLS]},
+        named_left=max(0, len(items) - HINT_LOG_TOOLS),
+    )
 
 
 # ── The live check of a skill tool (B1b-6 S4) ───────────────────────────────
@@ -997,6 +1021,8 @@ _SEEN_PINNED_KEY = "_b1b6_seen_pinned"
 _LOAD_FAULT_KEY = "_b1b6_load_fault"
 #: The key of MAF that holds the remote name of a function of a server.
 _REMOTE_NAME_KEY = "_mcp_remote_name"
+#: CAPS-2: the page and tool count of the newest ``tools/list`` load.
+_LIST_COUNT_KEY = "_caps2_list_count"
 
 
 @dataclass(frozen=True)
@@ -1097,7 +1123,8 @@ def _cap_tool_session(tool: Any, session: Any, meta: dict[str, ToolMeta],
     _cap_list_tools(session, functools.partial(
         _record_tool_list, meta, server=str(getattr(tool, "name", "") or ""),
         pins=pins_of, seen_pinned=seen_pinned),
-        on_first_page=_first_page, on_fault=_fault)
+        on_first_page=_first_page, on_fault=_fault,
+        count=tool.__dict__.setdefault(_LIST_COUNT_KEY, {"pages": 0, "tools": 0}))
 
 
 def _arm_skill_pins(tool: Any, pins: Mapping[str, SkillPin] | None) -> None:
@@ -1391,8 +1418,13 @@ def _run_scoped_tool_class() -> type:
                     await _close_one(self, self._httpx_client, client_first=True)
                     raise
                 # CSY-14: a cancel from inside the server is a connect fault.
+                # CAPS-2: the pages and tools that the list loaded before the
+                # fault, so a large list that ran out of time reads plainly.
+                listed = self.__dict__.get(_LIST_COUNT_KEY) or {}
                 _log.warning("mcp.unreachable", name=self.name, host=_host(self.url),
-                             reason=_reason(exc))
+                             reason=_reason(exc), pages=listed.get("pages", 0),
+                             tools_listed=listed.get("tools", 0),
+                             budget_s=CONNECT_BUDGET_S)
                 _record_mcp_failure(exc, str(self.name))  # TOF-2d, C6
                 await _close_one(self, self._httpx_client, client_first=True)
             return self
@@ -1528,7 +1560,8 @@ def _refused_status(codes: list[int]) -> int | None:
 
 
 def _note_unreachable(name: str, host: str, exc: BaseException, codes: list[int],
-                      failures: dict[str, str] | None) -> None:
+                      failures: dict[str, str] | None,
+                      listed: Mapping[str, int] | None = None) -> None:
     """Log ``mcp.unreachable`` for a connect that failed, and set its CSY-5 reason.
 
     The reason is :func:`_reason`. When that is only a class name, and an
@@ -1536,12 +1569,18 @@ def _note_unreachable(name: str, host: str, exc: BaseException, codes: list[int]
     and a guard refusal keep their own reason. A 401 or 403 is a sign-in that
     the server refused, such as a key server that now wants an OAuth consent.
     Its CSY-5 reason is ``reconnect``, so the chat says that an admin must
-    reconnect it, and not that it did not answer."""
+    reconnect it, and not that it did not answer.
+
+    *listed* (CAPS-2) is the page and tool count of the list load. The line
+    holds it, so a large list that ran out of time reads plainly."""
     reason = _reason(exc)
     status = _refused_status(codes) or _http_status(exc)
     if status and reason.isidentifier() and reason[:1].isupper():
         reason = f"http_{status}"
-    _log.warning("mcp.unreachable", name=name, host=host, reason=reason)
+    listed = listed or {}
+    _log.warning("mcp.unreachable", name=name, host=host, reason=reason,
+                 pages=listed.get("pages", 0), tools_listed=listed.get("tools", 0),
+                 budget_s=CONNECT_BUDGET_S)
     if failures is not None:
         failures[name] = "reconnect" if status in (401, 403) else "unreachable"
 
@@ -1697,7 +1736,8 @@ async def _take_connect(
             if on_unauthorized is not None:
                 await _report_unauthorized(on_unauthorized, server)
             return False
-        _note_unreachable(server.name, c.host, exc, codes, failures)
+        _note_unreachable(server.name, c.host, exc, codes, failures,
+                          getattr(tool, "__dict__", {}).get(_LIST_COUNT_KEY))
         _record_mcp_failure(exc, server.name)  # TOF-2d, C6
         await _close_one(tool, client, client_first=True)
         if (on_needs_signin is not None and not server.oauth and not server.headers

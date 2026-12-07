@@ -207,13 +207,19 @@ async def test_the_share_stops_the_org_read_and_the_members_keep_the_budget(monk
     assert len(wire.sent) == 1
     (budget,) = _budget_keys(raw, api_egress.BUDGET_NAMESPACE)
     assert int(raw.data[budget]) == 1  # the refused read spent no budget call
-    # A member's chat read still has the rest of the budget.
-    for _ in range(3):
+    # A member's chat read still has its share of the budget. API-10c-P: the
+    # members never pass the budget less the reserve of the org read (3, and
+    # the org read took 1), and one member spends at most half the day (2).
+    # The connection counter counts first, and a refused call gives its count
+    # back, so the counter stays at 3.
+    for _ in range(2):
         r = await f.call(f.user(), "POST", READ, body=f.read())
         assert r.status_code == 200, r.text
-    r = await f.call(f.user(), "POST", READ, body=f.read())
-    assert (r.status_code, r.json()["detail"]["code"]) == (429, "daily_budget")
-    assert len(wire.sent) == 4
+    for who in (f.user(), f.user(email="admin2@api3.test")):
+        r = await f.call(who, "POST", READ, body=f.read())
+        assert (r.status_code, r.json()["detail"]["code"]) == (429, "daily_budget")
+    assert int(raw.data[budget]) == 3
+    assert len(wire.sent) == 3
 
 
 @pytest.mark.parametrize("where", ["limiter", "budget"])
@@ -321,3 +327,49 @@ def test_nothing_calls_org_read_yet() -> None:
         if "org_read" in source and _org_read_users(source):
             callers.append(path.relative_to(root.parent).as_posix())
     assert sorted(set(callers)) == ORG_READ_CALLERS
+
+
+# ── API-10c-P fix round 2: the org window of the API namespace ──────────────
+
+
+async def test_the_org_read_takes_the_org_window_of_300(monkeypatch) -> None:
+    """Fix round 2 (verify N17): the org read spends from the org key of the
+    namespace ``api-call``, whose cap is 300 (owner task 5428). With 60 calls
+    of the minute gone, the cap of the Studio (60) would refuse it."""
+    from acb_common import tenant_redis
+    from gateway.connections import mcp_tools
+
+    _, wire, raw = _world(monkeypatch)
+    with tenant_redis.organization_scope(f.ORG_A):
+        for _ in range(mcp_tools.ORG_CALLS_PER_WINDOW):
+            await mcp_tools._spend_org(f.ORG_A, namespace=api_egress.API_NAMESPACE,
+                                       org_cap=api_egress.API_ORG_CALLS_PER_MINUTE)
+    await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    assert len(wire.sent) == 1
+    (org_key,) = [k for k in raw.data if f":{api_egress.API_NAMESPACE}:rate:org:" in k]
+    assert int(raw.data[org_key]) == mcp_tools.ORG_CALLS_PER_WINDOW + 1
+    assert api_egress.API_ORG_CALLS_PER_MINUTE == 300
+
+
+async def test_refused_member_calls_never_shrink_the_reserve_of_the_org_read(
+        monkeypatch) -> None:
+    """Fix round 2 (P2): a refused call gives its count back. Members who
+    hit the cap many times leave the connection counter at the cap of the
+    members, so the org read keeps its quarter of the day."""
+    rows, wire, raw = _world(monkeypatch)
+    small = replace(ZOHO_BOOKS, limits=replace(ZOHO_BOOKS.limits, per_day=16))
+    f.use_template(monkeypatch, small)
+    rows.put(f.ORG_A, f.credential(template=small))
+    # A budget of 8: the members take 6, one member 4, the org read keeps 2.
+    assert (api_egress.members_budget(small), api_egress.member_budget(small)) == (6, 4)
+    for member in ("one@api3.test", "two@api3.test"):
+        for _ in range(9):  # 4 or 2 go, the rest are refused
+            await f.call(f.user(email=member), "POST", READ, body=f.read())
+    (budget,) = _budget_keys(raw, api_egress.BUDGET_NAMESPACE)
+    assert int(raw.data[budget]) == 6 == len(wire.sent)
+    members = [int(v) for k, v in raw.data.items()
+               if f":{api_egress.MEMBER_BUDGET_NAMESPACE}:" in k]
+    assert sorted(members) == [2, 4]  # the refused calls gave their counts back
+    for _ in range(2):  # the reserve of the org read is whole
+        await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    assert int(raw.data[budget]) == 8 and len(wire.sent) == 8

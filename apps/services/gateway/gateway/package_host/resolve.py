@@ -101,7 +101,7 @@ from typing import Any, NamedTuple
 
 from acb_common.app_manifests.shell_manifest import SystemContribution, load_contributes
 from acb_common.db import current_tenant
-from acb_common.studio_flags import connection_gate_on
+from acb_common.studio_flags import connection_gate_on, live_preview_on
 from acb_common.studio_manifest import connection_item, connection_scopes
 from sqlalchemy import text
 
@@ -326,8 +326,19 @@ def _scope_reason(scopes: tuple[str, ...] | None,
     return None
 
 
+def _owner_rows(group: Mapping[str, Any] | frozenset[str],
+                name: str) -> tuple[frozenset[str], ...]:
+    """The scope set of each org row of *name* in *group* that has an id
+    (WS-STU I9c). A plain set of names holds no id, so it gives no row."""
+    if not isinstance(group, Mapping):
+        return ()
+    return tuple(frozenset(row.scopes) for row in group.get(name, ())
+                 if getattr(row, "id", None))
+
+
 def need_reason(name: str, whose: str, scopes: tuple[str, ...] | None, met: Met,
-                org_approved: Pins | bool = False) -> str | None:
+                org_approved: Pins | bool = False, *,
+                preview_owner: frozenset[str] = frozenset()) -> str | None:
     """Why one connection need is unmet, or None when it is met (WS-STU I9b-1,
     the account by I9b-2).
 
@@ -347,8 +358,22 @@ def need_reason(name: str, whose: str, scopes: tuple[str, ...] | None, met: Met,
     of the need (a subset test, case-sensitive, exact strings). A need with
     no scopes is met by any row, a need WITH scopes is never met by a row
     whose scopes are empty, and a ``scopes`` of a wrong shape (None) is never
-    met. Pure."""
+    met.
+
+    WS-STU I9c, the one exception (owner decision of 2026-12-06): an ``org``
+    need whose *name* is in *preview_owner*, starts with ``mcp:``, and whose
+    *org_approved* is False counts each connected org row of *name* that has
+    an id. No such row gives ``missing``. Else the scope test decides.
+    :func:`preview_owner_names` is the one builder of *preview_owner*, for
+    the owner's preview of the owner's own draft only. The ``member`` branch
+    never reads it. Pure."""
     if whose != "member":
+        if (name in preview_owner and name.startswith("mcp:")
+                and org_approved is False):
+            owner_rows = _owner_rows(met.org, name)
+            if not owner_rows:
+                return REASON_MISSING
+            return _scope_reason(scopes, owner_rows)
         pin = org_approved.get(name) if isinstance(org_approved, Mapping) else None
         if pin is None:
             return REASON_ORG_APPROVAL
@@ -362,7 +387,8 @@ def need_reason(name: str, whose: str, scopes: tuple[str, ...] | None, met: Met,
     return _scope_reason(scopes, rows)
 
 
-def first_unmet_need(manifest: Any, met: Met, org_approved: Pins | bool = False,
+def first_unmet_need(manifest: Any, met: Met, org_approved: Pins | bool = False, *,
+                     preview_owner: frozenset[str] = frozenset(),
                      ) -> tuple[str | None, str | None, str] | None:
     """The first connection need of *manifest* that is not met, as
     ``(provider, as, reason)``, or None when each is met (WS-STU I9b-1).
@@ -371,7 +397,8 @@ def first_unmet_need(manifest: Any, met: Met, org_approved: Pins | bool = False,
     ``member`` need is met only by a member row of the viewer, never by an org
     row. An ``org`` need is met only by the org row that *org_approved* pins
     (:func:`org_approval`, I9b-2). A ``connections`` value of a wrong shape
-    gives ``(None, None, "missing")``: it fails closed with no name. Pure."""
+    gives ``(None, None, "missing")``: it fails closed with no name.
+    *preview_owner* goes to :func:`need_reason` (WS-STU I9c). Pure."""
     items = manifest.get("connections", []) if isinstance(manifest, Mapping) else []
     if not isinstance(items, list):
         return None, None, REASON_MISSING
@@ -380,18 +407,53 @@ def first_unmet_need(manifest: Any, met: Met, org_approved: Pins | bool = False,
         if item is None:
             return None, None, REASON_MISSING
         name, whose = item
-        reason = need_reason(name, whose, connection_scopes(raw), met, org_approved)
+        reason = need_reason(name, whose, connection_scopes(raw), met, org_approved,
+                             preview_owner=preview_owner)
         if reason is not None:
             return name, whose, reason
     return None
 
 
-def first_unmet_connection(manifest: Any, met: Met, org_approved: Pins | bool = False,
+def first_unmet_connection(manifest: Any, met: Met, org_approved: Pins | bool = False, *,
+                           preview_owner: frozenset[str] = frozenset(),
                            ) -> tuple[str | None, str | None] | None:
     """:func:`first_unmet_need` without the reason: ``(provider, as)``, or None
     (WS-STU I9a). Kept for the callers that need no reason."""
-    found = first_unmet_need(manifest, met, org_approved)
+    found = first_unmet_need(manifest, met, org_approved, preview_owner=preview_owner)
     return None if found is None else (found[0], found[1])
+
+
+def preview_owner_names(org: str | None, manifest: Any, may_use: Any) -> frozenset[str]:
+    """The ``preview_owner`` argument of :func:`need_reason` (WS-STU I9c): each
+    ``mcp:<server>`` need of *manifest* with ``as`` = ``org`` whose grant
+    ``integrations:use:mcp-<server>`` *may_use* allows
+    (``mcp_tools.member_may_use``, the one grant seam).
+
+    It is empty while ``STUDIO_LIVE_PREVIEW_ORGS`` does not hold *org*
+    (``studio_flags.live_preview_on``), and when *may_use* is not callable.
+    *org* is the org of the session, never request input (R5). *may_use* is
+    the ``has_permission`` of the session member. Two modules call it, each
+    for the owner's own draft only: the preview in
+    ``routes/studio/invoke.py`` (I9c-1), and the connections read and ask in
+    ``routes/studio/connections.py`` (I9c-2). Fence:
+    ``tests/unit/test_studio_preview_owner.py``."""
+    if not callable(may_use) or not live_preview_on(org):
+        return frozenset()
+    items = manifest.get("connections", []) if isinstance(manifest, Mapping) else []
+    if not isinstance(items, list):
+        return frozenset()
+    from gateway.connections import mcp_tools
+
+    out: set[str] = set()
+    for raw in items:
+        item = connection_item(raw)
+        if item is None:
+            continue
+        name, whose = item
+        if whose == "org" and name.startswith("mcp:") and mcp_tools.member_may_use(
+                may_use, name[len("mcp:"):]):
+            out.add(name)
+    return frozenset(out)
 
 
 def connections_met(manifest: Any, met: Met, org_approved: Pins | bool = False) -> bool:

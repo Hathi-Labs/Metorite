@@ -122,6 +122,7 @@ from orchestrator._tool_injection import (
     _narrow_to_held,
     _close_mcp_tools,
     _inject_api_connections,
+    _inject_job_api_tools,
     _inject_mcp_servers,
     NoEgressRefused,
     _run_covered,
@@ -3900,11 +3901,46 @@ class AgentRunError(Exception):
         self.mutation_pr = mutation_pr
 
 
-# The longest sub-agent answer that goes back to the orchestrator whole. The
-# orchestrator relays a drafted email or document as it is, so 8000 cut real
-# drafts. Override with SUB_AGENT_MAX_RESULT_CHARS.
-# Fence: tests/unit/test_sub_agent_result_cap.py.
+# The longest sub-agent answer that goes back to the orchestrator whole when
+# the spill does not keep it. The orchestrator relays a drafted email or
+# document as it is, so 8000 cut real drafts. CAPS-2: an answer above the spill
+# size (TOOL_RESULT_SPILL_CHARS) is kept as a stored result under the PARENT's
+# key, and only its preview goes back (`_sub_agent_answer`). The cut binds when
+# the spill is not `on`, the parent cannot read a handle, or the store refuses
+# the text. It stays 24000, because call_agents_parallel and spawn_subagents
+# join up to 10 answers in one tool result. Override with
+# SUB_AGENT_MAX_RESULT_CHARS. Fence: tests/unit/test_sub_agent_result_cap.py.
 _SUB_AGENT_RESULT_CHARS_DEFAULT = 24000
+
+
+def _sub_agent_answer(raw: str, agent_name: str, parent_owner: Any, cap: int) -> str:
+    """The text of a sub-agent answer that goes back to the parent (CAPS-2).
+
+    An answer above the spill size goes to the one spill store under
+    *parent_owner*, the key that ``tool_result_spill.owner_key`` read on the
+    PARENT's frame before the sub-run. The parent gets the preview and the
+    footer, and reads the rest with ``read_tool_result``. *parent_owner* is
+    ``None`` when the parent has no key or does not hold ``read_tool_result``,
+    because a handle that the parent cannot read is a dead end. When the spill
+    keeps nothing, an answer above *cap* is cut, head and tail kept.
+    """
+    from acb_common.settings import tool_result_preview_chars, tool_result_spill_chars
+    from acb_skills.tool_result_spill import spill_result
+
+    if parent_owner is not None and len(raw) > tool_result_spill_chars():
+        spilled = spill_result(raw, f"agent:{agent_name}", tool_result_preview_chars(),
+                               owner=parent_owner)
+        if spilled is not None:
+            return spilled[0]
+    if len(raw) > cap:
+        _log.debug(
+            "executor.sub_agent_result_truncated",
+            agent=agent_name,
+            original=len(raw),
+            capped=cap,
+        )
+        return _cap_sub_agent_result(raw, cap)
+    return raw
 
 
 def _cap_sub_agent_result(text: str, cap: int) -> str:
@@ -4163,6 +4199,15 @@ async def _run_sub_agent_streaming(
     # or when its own agent is covered. Decided once, from the parent's
     # binding, and bound at once, so no later path reads the parent's frame.
     _parent_ctx_sub = artifact_context()
+    # CAPS-2: the PARENT's spill key (org, member, thread), read on the
+    # parent's frame. A long answer of this sub-run is kept under it, so the
+    # parent reads the ref and no other owner does. A parent that does not
+    # hold the page reader gets no handle, only the cut answer.
+    from acb_skills.tool_result_spill import READ_TOOL as _SPILL_READ_TOOL
+    from acb_skills.tool_result_spill import owner_key as _spill_owner_key
+    from acb_skills.write_artifact import run_holds_tool as _run_holds_tool
+    _parent_spill_owner = (
+        _spill_owner_key() if _run_holds_tool(_SPILL_READ_TOOL) else None)
     _sub_no_egress = _run_no_egress(agent_name, _parent_ctx_sub)
     # RX-1 (D169): a covered run keeps H-236 as it was, down the whole chain.
     _sub_cover = _covered_chain(agent_name, _parent_ctx_sub)
@@ -4608,15 +4653,9 @@ async def _run_sub_agent_streaming(
             raw_result = "\n".join(text_parts)
             if not raw_result:
                 return f"({agent_name!r} returned an empty response)"
-            if len(raw_result) > _MAX_SUB_RESULT_CHARS:
-                _log.debug(
-                    "executor.sub_agent_result_truncated",
-                    agent=agent_name,
-                    original=len(raw_result),
-                    capped=_MAX_SUB_RESULT_CHARS,
-                )
-                return _cap_sub_agent_result(raw_result, _MAX_SUB_RESULT_CHARS)
-            return raw_result
+            return _sub_agent_answer(
+                raw_result, agent_name, _parent_spill_owner, _MAX_SUB_RESULT_CHARS,
+            )
 
     except Exception as exc:
         await _emit_sub_event({
@@ -6534,6 +6573,20 @@ class _BatchMcp:
     opened: list[Any] = dataclasses.field(default_factory=list)
 
 
+@dataclasses.dataclass(frozen=True)
+class _JobApi:
+    """What the API tools of a spawn worker need (API-10c-S, task 5435).
+
+    :func:`_run_agent_inner` makes it for a delegated run only, from the run
+    boundary: *organization_id* is the parent's org (server side, R11), and
+    *is_authorized* is the run's one access lookup, which reads the parent's
+    member and folds the parent's chat (MCP-C3)."""
+
+    organization_id: str | None
+    is_authorized: Any
+    batch_thread: bool
+
+
 @dataclasses.dataclass
 class _BatchPacks:
     """What the read packs of a WhatsApp turn need (G2, task 3494).
@@ -6641,6 +6694,7 @@ async def _assemble_batch_agents(
     mcp: _BatchMcp | None = None,
     packs: _BatchPacks | None = None,
     step: bool = False,
+    job_api: _JobApi | None = None,
 ) -> tuple[list[Any], Any, frozenset[str]]:
     """Build and arm the agents of a batch run.
 
@@ -6668,6 +6722,10 @@ async def _assemble_batch_agents(
     tool name (:func:`_unknown_tool_view`). *step* is the mode of that
     answer. The view comes after each seam of the injection and before the
     MCP servers, in the order of the stream path.
+
+    *job_api* (API-10c-S, task 5435) gives a delegated run the API tools that
+    its spawn job names (:func:`_inject_job_api_tools`). Only the worker of
+    a job that names one gets them.
     """
     agents = loaded.build_agents()
     # Honour .github/agents/<name>.agent.md (instructions override).
@@ -6712,12 +6770,24 @@ async def _assemble_batch_agents(
             )
             # API-4: the shared API tools, with the same org and grant check.
             # A holder exists only for a run that is not a batch thread.
-            await _inject_api_connections(
+            # API-10c-S: the names that attached join `run_tools`.
+            run_tools = frozenset(run_tools) | await _inject_api_connections(
                 _a, agent_name,
                 organization_id=mcp.organization_id,
                 is_authorized=mcp.is_authorized,
                 no_egress=no_egress,
             )
+    if job_api is not None and not no_egress:
+        # API-10c-S (task 5435): a spawn worker whose job names an API tool
+        # gets it through the one gate of the API tools, as its parent's
+        # member, in its parent's org. A retry passes none, so it only narrows.
+        run_tools = await _inject_job_api_tools(
+            agents, agent_name, run_tools,
+            organization_id=job_api.organization_id,
+            is_authorized=job_api.is_authorized,
+            batch_thread=job_api.batch_thread,
+            no_egress=no_egress,
+        )
     return agents, md_spec, frozenset(run_tools)
 
 
@@ -7184,6 +7254,12 @@ async def _run_agent_inner(
                 mcp=_batch_mcp,
                 packs=_batch_packs,  # G2: None unless the flag names the org
                 step=_answer_step,  # HRD-1b
+                # API-10c-S: a delegated run, so a spawn worker may get the
+                # API tools that its job names. Other agents get none.
+                job_api=(_JobApi(organization_id=organization_id,
+                                 is_authorized=_authorizer,
+                                 batch_thread=_batch_thread)
+                         if _parent_ctx.get("run_id") else None),
             )
             # The retry narrows to what this attempt holds (never a union).
             _anneal_inputs = dataclasses.replace(
@@ -8656,6 +8732,7 @@ async def run_agent_stream(
             from orchestrator._tool_injection import skill_mcp_pins
 
             _skill_pins = skill_mcp_pins(_pack_apply)
+            _api_names: frozenset[str] = frozenset()
             for _a in agents if not _stream_no_egress else []:
                 await _inject_mcp_servers(
                     _a, agent_name,
@@ -8669,13 +8746,16 @@ async def run_agent_stream(
                 # API-4 (api_connections.md §2.4): the shared API tools, with
                 # the same org and grant check. It needs a verified member, and
                 # it attaches nothing in a batch run.
-                await _inject_api_connections(
+                _api_names |= await _inject_api_connections(
                     _a, agent_name,
                     organization_id=organization_id,
                     is_authorized=_authorizer,
                     batch_thread=_batch_thread,
                     no_egress=_stream_no_egress,
                 )
+            # API-10c-S (task 5435): the API tools that attached join
+            # `run_tools`, so a spawn job may name them (`parse_jobs`).
+            _run_tools = frozenset(_run_tools) | _api_names
             if _pack_apply is not None and agents:
                 # TOF-5a-1: a skill whose MCP server did not attach is a log
                 # line. TOF-5a-2 closes the gap.

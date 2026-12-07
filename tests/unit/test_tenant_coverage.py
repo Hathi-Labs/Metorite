@@ -1294,3 +1294,35 @@ def test_the_mail_suppression_tables_are_tenant_scoped(table: str) -> None:
         encoding="utf-8",
     )
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_crm_form_mails_table_is_tenant_scoped() -> None:
+    """CRM-FORMS S13b (task 5349, ``crm_conversational.md`` S13 build notes,
+    migration 644). A queue row holds the address of an outside person and
+    the mailbox that mails them. It may never be exempt, and the committed
+    policy phase must carry it (R5). Mutation: remove the table from
+    ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "crm_form_mails" in gen.discover_tables()
+    assert "crm_form_mails" not in gen.EXEMPT
+    assert "crm_form_mails" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE crm_form_mails FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["data_sets", "data_set_rows"])
+def test_the_dataset_tables_are_tenant_scoped(table: str) -> None:
+    """WS-DATA DATA-2a (task 5408, ``datasets.md`` §5.2, migration 646). A
+    dataset holds rows that one member fetched from a source of the org.
+    Neither table may be exempt, and the committed policy phase must carry
+    each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies

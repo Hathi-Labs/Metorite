@@ -229,6 +229,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
 | WS-SND | **Sound cues**: a few tasteful sounds for an email sent or arrived, the agent needs me, new in My Day, and a reminder (D210) | 🟢 active · M2 | `workbench/control_plane/DESIGN_SYSTEM.md` §4c and `specs/proactive_reach.md` §8.4, planned (SND-0, task 2864) | Metorite: epic 2862 (My Day), SND-P to SND-7 = tasks 2863 to 2872 · flag `NEXT_PUBLIC_SOUND_CUES`, default OFF |
 | WS-FO | **Front office apps** (D241) | 🟢 active · M2 | `specs/front_office_apps.md` | epic 4425 · task 4414 |
+| WS-DATA | **Datasets**: rows never pass through the model. The platform fetches every page of a connection into a short-lived dataset, queries it with the one grammar, and writes the file (owner ask, 2026-12-06) | 🟢 active · M1 | `specs/datasets.md` · `specs/api_connections.md` §2.15 · `specs/one_assistant_context.md` §7.2 | Metorite: epic 5398 (DATA-0). The slices are its subtasks, with one `Demo` task for each rung · builds on 5396 (API-10c-P) and 5399 (SBX-PROD-6a′) · flag `DATASETS_ORGS`, default empty · next DATA-1a, DATA-2a |
 
 ### 2.2 Earlier rows (WS-0 to WS-67)
 
@@ -7012,9 +7013,9 @@ the chat surface."
 - **D239.2.** The named person is the whole answer set, plus the stand-ins. D239.2 added that person to the set.
 - **D183.6.** The app lead who is not named does not answer.
 - **D186.10 (SW-75).** A policy never answers an addressed question.
-- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. Q24g of the spec asks the owner how D243.5 goes on. The recommendation is a second named person, `also_for`. SW-121f builds it, and it amends D239.1. The flag does not flip before that answer.
+- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. The owner answered Q24g of the spec with a second named person, `also_for` (answer `8e5baab5`). SW-121f builds it, and it amends D239.1. The flag does not flip before SW-121f lands.
 
-**Not decided here.** Q24a to Q24h of `agent_coordination.md` §5.13.8 stay open. Each has a recommendation.
+**Q24a to Q24h: decided, 2026-12-04.** The owner chose "Approve the spec with every recommended answer" on task 4821 (answer `8e5baab5`). Each point of `agent_coordination.md` §5.13.8 holds its recommendation as the answer. One orchestrator reading narrows Q24c (2026-12-06, task 5444). A flag flip, a production act, money or identity stays with the giver, also for a stand-in. §5.13.8 "The answers to Q24a to Q24h" holds it, and the owner sees it again at the head of SW-121a.
 
 This decision flips no flag. The rule ships dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`, and the flip is an owner act (D218 step 4).
 
@@ -7144,7 +7145,7 @@ The owner did not tick the options on the task. The agent metorite-78 read the w
 4. **O-4, the question budget.** A session that the member starts holds at most 8 questions. Outside a session, a model question counts inside the daily budget of D-PZ-13. That budget is 1 a day, with a 14-day wait after a dismiss. Model questions also get a cap of 2 a week. This amends D-PZ-13 in two ways: the session and the weekly cap. A setup-coach question keeps D-PZ-13 as it is.
 5. **O-5, one owning spec and no new block.** `specs/company_model.md` owns the new parts. The model is the company level of the block "Data meaning". The cohesion-map row of company terms and rules splits. A rule about how records relate goes to the company model. Terms and prose rules stay in org memory.
 6. **O-6, the name and the place.** Customers see "Company model", with the page title "How <company> works", in AI Studio. Every member reads it. The admin and the holders change it.
-7. **O-7, the order.** ONT-1 takes the place of CI rung 3 in the D235 order. CI rungs 1, 2 and 4 go first. Tasks 4164, 4165 and 4167 block ONT-1a (task 5312). ONT-1 absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of CI rung 3 and its demo (task 4166) stay. This amends D235.5.
+7. **O-7, the order.** ONT-1 takes the place of CI rung 3 in the D235 order. CI rungs 1, 2 and 4 go first. Tasks 4164, 4165 and 4167 block ONT-1a (task 5312). ONT-1 absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of CI rung 3 and its demo (task 4166) stay. This amends D235.5. **Amended 2026-12-06 (owner answer on task 5304):** CI rung 4 (task 4167) no longer blocks ONT-1a. ONT-1a is pure code, and it reads neither open slice of rung 4. MEM-12 (task 4194) blocks ONT-2b (task 5320) instead. PZ-56 (task 4190) blocks no ONT slice. CI rungs 1 and 2 still block ONT-1a.
 
 The binding rules stay. They are D12, D15, D235.4 (a model proposes, a person certifies), D236.2 and D247 with its measurement. No person gets a score, and a finding's entity is never a person. This decision flips no flag and opens no owner gate.
 
@@ -7173,6 +7174,7 @@ Fence: `tests/unit/test_decision_ids.py` fails when two D257 entries merge. `tes
 | **Child-process env seam, systemd unit hardening, off-box backup credential** (the env of every child process of the gateway, the systemd drop-ins of the units, the root-owned copies of the root units, the compose port binds, the write-only off-box credential and its retention) | **WS-49 — `specs/box_hardening.md`** (minted 2026-10-08) | `maf_coding_engine.md` WS43-G1 (a pointer to BH-3 only) · `backup_and_restore.md` §4.2 (a pointer to BH-4 only) |
 | **Native MAF session persistence** — a MAF `AgentSession` kept per organization, thread and agent, so a turn sees the tool calls and results of the turns before it | **WS-43 — `specs/maf_coding_engine.md` §15.9** (D84, slices WS-43t1 and WS-43t2) | `agent_architecture.md` §11.3.1 and HANDOFF H-215 point here and add nothing |
 | Context discipline / prompt budget | **WS-23** — `skills_registry.md` + `skills_scope_out.md` | multi_agent_orchestration Ph1 (struck 2026-08-03: 1.1 shipped, 1.2 moot, 1.3 delivered here) |
+| **Large data from a connection**: the fetch of every page, the dataset at rest, its query and its file | **WS-DATA — `specs/datasets.md`** | `api_connections.md` §2.15 (the API side of the fetch) · `one_assistant_context.md` §7.2 (the tools) · `agent_sandbox.md` §0c (the compute input) · `semantic_model.md` §5.1 (the grammar) |
 | Collaborative multi-agent chat (Shape C) | **WS-10** — shipped as multiplayer rooms (`docs/multiplayer/README.md`); the floor-control residue is OWNER-GATE | multi_agent_orchestration Ph5.2/§5.6 (struck 2026-08-03) |
 | Calendar / Focus OS | **WS-21** — `calendar_focus_os.md` §5 canonical for `gtd_time_blocks`, §9 canonical for all F2/F3 acceptance; `calendar_timeboxing.md` §13 canonical for P4 external sync | The family has **four** docs, not two: `calendar_ai_review.md` and `calendar_ux_review.md` are **unregistered sub-docs**. `calendar_ai_review.md` is cited by three shipped migration headers (92 / 97 / 100) but by no board row and no spec index entry — *(focus_os §9.13 lists the third as 98; the file that cites it is 100)*. `calendar_ux_review.md` is the **sole** home of the block-reminders/notifications item (focus_os §9.13). **Horizons / Top-5 outcomes is DISPUTED between WS-21 (§4.7) and WS-18 — assigned here, to WS-21**; it is still DO-NOT-DISPATCH until it has acceptance (`calendar_focus_os.md` §9.10). |
 | Chat HITL model | **generative_ui_2.md §2** (shipped) | chat_ux §12.3 (superseded) |
@@ -7428,8 +7430,7 @@ and one thing that cannot be written until a second person exists.
 > get 403 `answer_addressee_only`. It acts only where `AGENT_QUESTIONS_ORGS` also
 > names the org. It changes who may answer, so the flip is an owner act. To build
 > SW-121 to SW-121f is AGENT-SAFE, and each slice ships dark. The flip waits for
-> SW-121e and the owner answer to Q24g. It also waits for SW-121f when that answer
-> is (d). The owner approves the flip after a preview (D218 step 4).
+> SW-121e and SW-121f, because the owner answered Q24g with (d). The owner approves the flip after a preview (D218 step 4).
 > `specs/agent_coordination.md` §5.13.8 is the authority. No plan-guard rule
 > names this flag, so this text is the only fence.
 >

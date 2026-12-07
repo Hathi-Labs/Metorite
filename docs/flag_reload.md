@@ -99,6 +99,17 @@ needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_PERSON_REVIEW_ORGS` lets a member record a review verdict for each org
+(`software_factory.md` §5.3, SF-10c). A signed-in member sends the record to
+`POST /projects/agent-runs/{run_id}/jobs`, under an open run of that member.
+`*` lists every org, and the default is empty. Empty means a person's call
+answers the one 404 before any read. The agent arm does not read it.
+
+The route also needs `AGENT_MAP_ORGS`. Its one reader is
+`gateway.routes.projects.agent_summary.agent_person_review_allowed`, and only
+the gateway reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AGENT_QUESTIONS_ORGS` changes who may answer an agent's question
 (`external_agent_access.md` §12.8). A reload changes how the flip applies, and
 it does not change who may flip it. The flip stays OWNER-GATE
@@ -203,6 +214,17 @@ every answer, prompt and tool list stays as before PZ-54. The offer also
 needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
 `acb_common.assistant_profile.concerns_for`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
+
+`CALENDAR_HEALTH_ORGS` turns on the hourly health check of the Calendar store
+(`email_app_master_plan.md` §24.2b, DIG-6b, task 5257). For each listed org,
+the one job of `MAIL_HEALTH_ORGS` also reads the rows that the calendar sync
+wrote, for five classes of broken row. `*` lists every org, and the default is
+empty. Empty reads no calendar row. Each Calendar class is `log`, so it files
+no task until a canary reads it zero.
+
+Its readers are `gateway.mail_health.calendar_health_orgs` and
+`gateway.mail_health.calendar_org_enabled`. The seed and each job ask them, so
+a reload applies at the next hour. A flip is `enforcement-flip`.
 
 `CALENDAR_INVITES_ORGS` turns on invites from a connected inbox
 (`calendar_events_reminders.md` §8.4, CE-16 and CE-17). For each listed org, a
@@ -984,6 +1006,34 @@ Its one reader is
 `gateway.routes.integrations_connections.mcp_test_state_allowed`. A reload
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`MCP_URL_MASK_ONLY_ORGS` keeps only the mask of an MCP server URL in
+`provider_meta.url` (`integrations_console.md` §3.4, INT-SEC-1 release 2, task
+5356). It acts only for an org that `MCP_URL_SEALED_ORGS` also lists. For such
+an org, each writer of the URL writes the mask, `url_sealed: true` and a
+random `url_ref`. The move of an old `mcp_servers` row also clears the URL of
+that row. `*` lists every org, and the default is empty. Empty writes what
+release 1 wrote.
+
+The flag alone changes only the rows that a writer saves. A row that nobody
+saves keeps its full URL in the meta until the strip runs. Do these steps in
+this order for each org:
+
+1. Turn on `MCP_URL_SEALED_ORGS` for the org.
+2. Run `scripts/mcp_seal_urls.py --org <id> --apply`. It seals the URL of each row in its blob.
+3. Turn on `MCP_URL_MASK_ONLY_ORGS` for the org.
+4. Run `scripts/mcp_seal_urls.py --org <id> --strip --apply`. It writes the mask-only meta.
+
+Each run without `--apply` is a dry run that only counts. The strip changes
+only a row whose blob seals the URL. It counts the others as `not_sealed`.
+It seals the full OAuth `resource` of a row in the blob, and keeps only its
+mask in the meta. It clears the URL of the old `mcp_servers` row too. After
+step 4, a row with `not_sealed` or `unreadable` still holds its URL in clear
+until an admin saves it again.
+
+Its one reader is `gateway.connections.mcp.mcp_url_mask_only_listed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`), and so does
+each run of the script on production.
+
 `MCP_URL_SEALED_ORGS` seals the full URL of an MCP server in the encrypted
 blob of its row (`integrations_console.md` §3.4, INT-SEC-1 release 1, task
 4722). For a listed org, each writer of the URL seals it beside the headers or
@@ -1100,6 +1150,17 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
+
+`SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
+store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed
+org, the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Salesforce
+mirror and its run lock, for five classes of broken row. `*` lists every org,
+and the default is empty. Empty reads no Salesforce row. Each Salesforce class
+is `log`, so it files no task until a canary reads it zero.
+
+Its readers are `gateway.mail_health.salesforce_health_orgs` and
+`gateway.mail_health.salesforce_org_enabled`. The seed and each job ask them,
+so a reload applies at the next hour. A flip is `enforcement-flip`.
 
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
@@ -1324,6 +1385,17 @@ stays `source_not_open`. Its one reader is
 `acb_common.studio_flags.live_preview_on`, and each call asks it. The door
 also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+WS-STU I9c-1 (`ai_studio_rows/I9c.md`) reads the same flag. In a listed org,
+the owner's preview of an own draft also counts a connected org row of
+`mcp:<server>` as met. It needs the grant
+`integrations:use:mcp-<server>`. That applies at the door check and at the
+live read. Off, each such need of a draft stays `org_approval`.
+
+WS-STU I9c-2 applies the same rule to the Studio connections read and ask
+(`routes/studio/connections.py`). The owner's line of such a need reads `met`
+and `ok`, and an ask of it answers `already_met`. The rule never offers
+Connect on an unmet line (D10).
 
 `STUDIO_LOGIC_ORGS` opens the logic module of the Studio action door
 (`ai_studio.md` §14 B4a). For each listed org, a `logic:<name>` action of a

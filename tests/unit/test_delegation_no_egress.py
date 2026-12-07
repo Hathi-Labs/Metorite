@@ -157,6 +157,10 @@ EXPECTED_OPEN_WORLD = frozenset({
     # crm-assistant, P-3i (task 3959): the rename says open_world as each CRM
     # write does.
     "crm_rename_records",
+    # crm-assistant, CRM-M10 S10b (task 5352): the seven writes of the web forms
+    # say open_world as each CRM write does. A publish opens a public door.
+    "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+    "crm_close_form", "crm_new_form_link", "crm_delete_form",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })

@@ -1178,7 +1178,7 @@ def _gate_injected_tool(fn: Any) -> Any:
     .wraps) so the SDK/MAF tool registration is unchanged.
     """
     import functools  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     tool_name = getattr(fn, "__name__", "tool")
 
@@ -1550,7 +1550,7 @@ def _gate_own_maf_tools(tools: list[Any]) -> int:
     ):
         return 0
     import copy  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     wrapped = 0
     for i, tool in enumerate(tools):
@@ -3298,6 +3298,7 @@ def _inject_agent_tools(
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
                         # Wrap as FunctionTool so _prepare_tools() picks it up.
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
                         wrapped = _norm([fn])[0] if _norm is not None else fn
                         agent._tools.append(wrapped)
 
@@ -3385,8 +3386,13 @@ def _inject_agent_tools(
                 # join the list (they are gated above already). The same B6
                 # gate that the Copilot branch gives its own tools.
                 _gate_own_maf_tools(_do["tools"])
+                # Task 5510: MAF wraps a plain callable from its raw
+                # ``__doc__`` at run time, so each injected callable gets a
+                # clean ``__doc__``. The own list stays as the agent built it:
+                # the shell-tool fences match its entries by identity.
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
+                        _clean_doc(fn)
                         _do["tools"].append(fn)
                 # Give native MAF agents the LIVE agent registry so they can
                 # discover and delegate to ALL registered specialists via
@@ -3514,6 +3520,7 @@ def _inject_agent_tools(
                 }
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
                         wrapped = _norm_legacy([fn])[0] if _norm_legacy is not None else fn
                         existing.append(wrapped)
                 opts.tools = existing
@@ -3565,7 +3572,7 @@ def _inject_agent_tools(
     # HRD-13: the orchestrator's run gets the claim check, in shadow. It reads
     # the whole run at its end and changes nothing. Off for the org, nothing.
     _apply_claim_check(agents, agent_name)
-    # HRD-5: after 3 empty or refused answers from one read tool in a turn, its
+    # HRD-5: after 6 empty or refused answers from one read tool in a turn, its
     # next call gets a stop line. Dark behind TOOL_TURN_BUDGET_ORGS. It runs
     # before the notice, so a stopped call starts no timer.
     _apply_tool_turn_budget(agents)
@@ -3578,18 +3585,28 @@ def _inject_agent_tools(
     return _with_source_reads(_run_tool_names, agents)
 
 
+#: CAPS-2: the page reader of a stored result, when the agents hold it as an
+#: OWN tool (the orchestrator, with ``TOOL_RESULT_SPILL`` ``on``). The executor
+#: asks ``run_holds_tool`` for it on the parent's frame, and keeps a long
+#: sub-agent answer behind a handle only for a parent that can read it.
+_SPILL_READER = "read_tool_result"
+
+
 def _with_source_reads(names: frozenset[str], agents: list[Any]) -> frozenset[str]:
     """*names* plus each read tool of ``spreadsheets.SOURCE_READS`` that the
     agents hold, their OWN tools too (DOC-6, Opus review). So
     ``make_document`` format "spreadsheet" reads an app in bulk only where the
     run already holds a read of that app. Fence:
-    ``tests/unit/test_make_spreadsheet.py``."""
+    ``tests/unit/test_make_spreadsheet.py``. CAPS-2 adds
+    :data:`_SPILL_READER` the same way (``test_sub_agent_result_cap.py``)."""
+    held = _held_tool_names(agents)
+    names = names | (held & {_SPILL_READER})
     try:
         from acb_skills.spreadsheets import SOURCE_READS
     except ImportError:
         return names
     reads = frozenset().union(*SOURCE_READS.values())
-    return names | (_held_tool_names(agents) & reads)
+    return names | (held & reads)
 
 
 def _apply_resume_call_id(agents: list[Any]) -> None:
@@ -3884,6 +3901,25 @@ def _apply_keep_for_compute(agents: list[Any], agent_name: str | None) -> None:
         _log.info("executor.keep_for_compute_on", agent=agent_name)
 
 
+def spill_covers(agent: Any) -> bool:
+    """True when ``TOOL_RESULT_SPILL`` spills the large results of *agent*:
+    the mode is ``on`` and the agent holds ``read_tool_result``. It is THE
+    rule of :func:`_apply_tool_result_spill`. ``api_tools.attach`` reads it
+    too (API-10c-P), so an agent that the spill does not cover never gets an
+    ``api_read`` answer over 64 KiB. A fault reads as False (fail closed)."""
+    try:
+        from acb_common.settings import tool_result_spill_mode
+        from acb_skills.tool_result_spill import READ_TOOL
+
+        if tool_result_spill_mode() != "on":
+            return False
+        held = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
+        return READ_TOOL in held
+    except Exception as exc:  # the class only
+        _log.warning("executor.spill_check_failed", error=type(exc).__name__)
+        return False
+
+
 def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     """The preview-and-handle view of a large tool result on ONE run (CTX-1).
 
@@ -3905,7 +3941,7 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     if mode == "off":
         return
     try:
-        from acb_skills.tool_result_spill import READ_TOOL, ToolResultSpillProvider
+        from acb_skills.tool_result_spill import ToolResultSpillProvider
         from agent_framework import Agent
     except ImportError as exc:
         _log.warning("executor.tool_result_spill_unavailable", error=str(exc)[:200])
@@ -3915,10 +3951,8 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     for i, agent in enumerate(agents):
         if not isinstance(agent, Agent):
             continue
-        if mode == "on":
-            held = {_tool_name(t) for _label, pool in _own_tool_pools(agent) for t in pool}
-            if READ_TOOL not in held:
-                continue
+        if mode == "on" and not spill_covers(agent):
+            continue
         agents[i] = agent_with_providers(agent, [ToolResultSpillProvider(
             mode, tool_result_spill_chars(), tool_result_preview_chars())])
         _log.info("executor.tool_result_spill_on", agent=agent_name, mode=mode)
@@ -5226,6 +5260,29 @@ class PackApply:
         return out
 
 
+def _clean_descriptions(tools: Iterable[Any]) -> list[Any]:
+    """*tools*, each MAF description cleaned the same way on Python 3.12 and
+    3.13 (task 5510). ``tool_packs.clean_descriptions`` owns the rule. Every
+    ``normalize_tools`` call of this module goes through it."""
+    from acb_skills.tool_packs import clean_descriptions
+
+    return clean_descriptions(list(tools))
+
+
+def _clean_doc(fn: Any) -> None:
+    """Give the injected callable *fn* the clean ``__doc__`` (task 5510).
+    With the gate on, *fn* is the fresh gate wrapper of this injection. In
+    ``approve_all`` mode it is the shared function, and every agent then gets
+    the clean text: the change is whitespace only, and the same each time. A
+    callable whose ``__doc__`` cannot be set keeps it."""
+    import inspect
+
+    doc = getattr(fn, "__doc__", None)
+    if isinstance(doc, str) and doc and inspect.cleandoc(doc) != doc:
+        with contextlib.suppress(AttributeError, TypeError):
+            fn.__doc__ = inspect.cleandoc(doc)
+
+
 def _as_agent_tools(tools: list[Any]) -> list[Any]:
     """*tools* in the shape of the agent's own list: a MAF ``FunctionTool``
     for each, as ``Agent.__init__`` makes them. The ``func`` of each is the
@@ -5236,7 +5293,7 @@ def _as_agent_tools(tools: list[Any]) -> list[Any]:
         from agent_framework._tools import normalize_tools
     except ImportError:  # pragma: no cover - MAF ships with the platform
         return list(tools)
-    return list(normalize_tools(list(tools)))
+    return _clean_descriptions(normalize_tools(list(tools)))
 
 
 def _delegates_to(tool: Any) -> str | None:
@@ -7725,7 +7782,7 @@ async def _inject_api_connections(
     is_authorized: Any = None,
     batch_thread: bool = False,
     no_egress: bool = False,
-) -> None:
+) -> frozenset[str]:
     """Give *agent* the shared API tools of the run's org (API-4,
     ``api_connections.md`` §2.4). It runs right after :func:`_inject_mcp_servers`
     at both call sites, with the same org and grant check.
@@ -7750,13 +7807,25 @@ async def _inject_api_connections(
     grant of the routes, adds the tools, installs the gate and writes the
     brief lines. A fault never blocks the run.
 
+    API-10c-S (task 5435): it gives the names of the API tools that attached,
+    and the executor adds them to ``run_tools``. So a ``spawn_subagents`` job
+    may name ``api_read``. :func:`_api_run_gate` holds the checks above.
+
     MIR-4 (``crm_connectors.md`` §7.4): ``orchestrator.mirror_tools.attach``
     runs after it, as a step of its own. So a fault or a refusal of the API
     step, such as a changed Salesforce template, never blocks the mirror
     tools. That step also needs ``SALESFORCE_MIRROR_ORGS``, and refuses a run
     that refuses cards (a WhatsApp run).
+
+    DATA-2c (``datasets.md`` §6.2): ``orchestrator.data_tools.attach`` runs
+    last, in a step of its own, with the same org, member and folded check.
+    It also needs ``DATASETS_ORGS``. Its names do not join the returned set,
+    so no spawn job names ``data_query`` before DATA-3b. DATA-2b: it attaches
+    ``data_fetch`` only when ``api_read`` attached in this step, and puts it
+    in the same gate.
     Fences: ``tests/unit/test_api_chat_tools.py``,
-    ``tests/unit/test_mirror_chat_tools.py``."""
+    ``tests/unit/test_mirror_chat_tools.py``,
+    ``tests/unit/test_data_query_compile.py``."""
     try:
         from acb_skills import server_brief
 
@@ -7764,51 +7833,144 @@ async def _inject_api_connections(
         server_brief.set_mirror_attached([])  # and no mirror line (MIR-4)
     except Exception as exc:  # the class only
         _log.warning("api.briefs_unavailable", error=type(exc).__name__)
+    gate = _api_run_gate(agent, agent_name, organization_id=organization_id,
+                         is_authorized=is_authorized, batch_thread=batch_thread,
+                         no_egress=no_egress)
+    if gate is None:
+        return frozenset()
+    org, member, has = gate
+    names: frozenset[str] = frozenset()
+    try:
+        from orchestrator import api_tools
+
+        names = frozenset(await api_tools.attach(agent, org=org, member=member, has=has))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("api.attach_failed", error=type(exc).__name__)
+    try:
+        from orchestrator import mirror_tools
+
+        await mirror_tools.attach(agent, org=org, member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mirror.attach_failed", error=type(exc).__name__)
+    try:
+        from orchestrator import data_tools
+
+        await data_tools.attach(agent, org=org, member=member, has=has,
+                                fetch="api_read" in names)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("data.attach_failed", error=type(exc).__name__)
+    return names
+
+
+def _api_run_gate(
+    agent: Any,
+    agent_name: str,
+    *,
+    organization_id: str | None,
+    is_authorized: Any,
+    batch_thread: bool,
+    no_egress: bool,
+) -> tuple[str, str, Any] | None:
+    """THE gate of the API tools of one run: ``(org, member, has)``, or None.
+
+    API-10c-S (task 5435). The chat run (:func:`_inject_api_connections`) and
+    the spawn worker (:func:`_inject_job_api_tools`) both ask it, so the two
+    runs have one gate. Each value comes from the server: *organization_id*
+    is the run's stamp or the run binding, the member is the verified member
+    of the run binding, and *has* is the folded check of *is_authorized*. No
+    model argument and no channel text sets one. The list of checks is in
+    :func:`_inject_api_connections`. A fault reads as None."""
     if no_egress or batch_thread or is_authorized is None:
-        return
+        return None
     has = getattr(is_authorized, RUN_PERMISSION_ATTR, None)
     if not callable(has):
-        return
+        return None
     if agent_name in UNTRUSTED_INPUT_AGENTS:
         _log.info("api.untrusted_input_agent_skipped", agent=agent_name)
-        return
+        return None
     if _holds_untrusted_pack(agent):
         _log.info("api.untrusted_pack_skipped", agent=agent_name)
-        return
+        return None
     org = organization_id or _run_org_or_none()
     if not org:
-        return
-    member = ""
+        return None
     try:
         from orchestrator import _maf_mcp, api_tools
 
         if not api_tools.flags_on(str(org)):
-            return
+            return None
         if not _maf_mcp.connected_systems_org_allowed(str(org)):
             # The "Connected systems" block is the only text that names a
             # connection, and it shows only for an org of CONNECTED_SYSTEMS_ORGS
             # (``executor._connected_systems_block``). With no block the model
             # cannot name a connection, so no tool attaches.
             _log.info("api.no_brief_block", agent=agent_name)
-            return
+            return None
         if not _maf_mcp.is_native_maf_agent(agent) or not _maf_mcp._person_present():
-            return
+            return None
         from orchestrator.executor import _verified_run_member
 
         member = _verified_run_member()
-        if not member:
-            return
-        await api_tools.attach(agent, org=str(org), member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
-        if not member:
-            return
-    try:
-        from orchestrator import mirror_tools
+        return None
+    return (str(org), member, has) if member else None
 
-        await mirror_tools.attach(agent, org=str(org), member=member, has=has)
-    except Exception as exc:  # the class only: a DB message can echo a value
-        _log.warning("mirror.attach_failed", error=type(exc).__name__)
+
+async def _inject_job_api_tools(
+    agents: list[Any],
+    agent_name: str,
+    run_tools: Any,
+    *,
+    organization_id: str | None,
+    is_authorized: Any,
+    batch_thread: bool,
+    no_egress: bool,
+) -> frozenset[str]:
+    """API-10c-S (task 5435): the API tools of a spawn worker whose job names
+    one. Gives *run_tools* with the names that attached.
+
+    ``subagent_contract.parse_jobs`` lets a job name an API tool only when the
+    parent run holds it, so the parent passed :func:`_api_run_gate`. The
+    worker asks that same gate again, with its own run values: the parent's
+    org, the parent's verified member (the run binding of a delegated run)
+    and the check folded on the parent's chat. So the worker never holds an
+    API tool that its parent lacks. A flag that turned off, or a member who
+    left, gives none. The job and its tools are server state
+    (``subagent_contract.bound_job``), never model input.
+
+    The class gate stays at the call: ``api_read`` runs the read route, and
+    the route reads the template and refuses an op that is not class A
+    (``routes.api_connections.read_for``). An op that the catalog adds later
+    is refused there too. No mirror tool attaches here."""
+    held = frozenset(str(n) for n in (run_tools or ()))
+    try:
+        from acb_skills.subagent_contract import INTERNAL_AGENTS, bound_job
+
+        from orchestrator import api_tools
+    except ImportError:
+        return held
+    if str(agent_name or "") not in INTERNAL_AGENTS:
+        return held
+    job = bound_job()
+    wanted = (frozenset(api_tools.TOOL_NAMES) & frozenset(job.tools) if job is not None
+              else frozenset())
+    if not wanted:
+        return held
+    for agent in agents:
+        gate = _api_run_gate(agent, agent_name, organization_id=organization_id,
+                             is_authorized=is_authorized, batch_thread=batch_thread,
+                             no_egress=no_egress)
+        if gate is None:
+            continue
+        org, member, has = gate
+        try:
+            got = await api_tools.attach(agent, org=org, member=member, has=has)
+        except Exception as exc:  # the class only: a DB message can echo a value
+            _log.warning("api.attach_failed", error=type(exc).__name__)
+            continue
+        held |= frozenset(got) & wanted
+    return held
 
 
 async def _note_withheld_servers(

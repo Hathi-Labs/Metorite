@@ -589,6 +589,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.email_send_later_loop_skipped", error=str(exc))
 
+    # Start the thank-you mail job of the web forms (routes/crm/form_mail_job.py;
+    # spec crm_conversational.md "S13c build notes" N1). It starts with no
+    # condition. Each tick checks CRM_FORMS_MAIL_ORGS first, so with the flag
+    # empty it reads nothing and sends nothing. Fence: test_crm_thank_you_send.py.
+    try:
+        from gateway.routes.crm.form_mail_job import start_form_mail_loop
+        _log.info("gateway.crm_form_mail_loop", started=await start_form_mail_loop())
+    except Exception as exc:
+        _log.warning("gateway.crm_form_mail_loop_skipped", error=str(exc))
+
     # Start the reminder loop (gateway/reminders/loop.py; spec
     # calendar_events_reminders.md §5.4, WS-66 RM-2). Every 60 s it fires the
     # reminders that are due, checks back, and reschedules. Dark by default:
@@ -752,6 +762,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _log.info("gateway.agent_run_sweep", started=agent_run_sweep_started)
     except Exception as exc:
         _log.warning("gateway.agent_run_sweep_skipped", error=str(exc))
+
+    # Start the sweep of expired datasets (gateway/datasets/sweep.py; spec
+    # datasets.md §5.4, WS-DATA DATA-2a). Every 15 minutes it deletes the
+    # expired and failed sets of each org. It reads no flag, so a set never
+    # outlives its life. With no set, a tick costs one indexed read an org.
+    try:
+        from gateway.datasets.sweep import start_dataset_sweep
+        _log.info("gateway.dataset_sweep", started=await start_dataset_sweep())
+    except Exception as exc:
+        _log.warning("gateway.dataset_sweep_skipped", error=type(exc).__name__)
 
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
@@ -932,6 +952,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # Stop the thank-you mail job and wait for a tick in progress.
+    try:
+        from gateway.routes.crm.form_mail_job import stop_form_mail_loop
+        await stop_form_mail_loop()
+    except Exception:
+        pass
+
     # Stop the reminder loop and wait for a tick in progress.
     try:
         from gateway.reminders.loop import stop_reminder_loop
@@ -972,6 +999,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.agent_run_sweep import stop_agent_run_sweep
         await stop_agent_run_sweep()
+    except Exception:
+        pass
+
+    # Stop the sweep of expired datasets and wait for a tick in progress.
+    try:
+        from gateway.datasets.sweep import stop_dataset_sweep
+        await stop_dataset_sweep()
     except Exception:
         pass
 

@@ -449,6 +449,20 @@ CREATE POLICY customer_tenant_isolation ON customer
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE data_set_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE data_set_rows FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS data_set_rows_tenant_isolation ON data_set_rows;
+CREATE POLICY data_set_rows_tenant_isolation ON data_set_rows
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE data_sets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE data_sets FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS data_sets_tenant_isolation ON data_sets;
+CREATE POLICY data_sets_tenant_isolation ON data_sets
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE deal ENABLE ROW LEVEL SECURITY;
 ALTER TABLE deal FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS deal_tenant_isolation ON deal;
@@ -1111,6 +1125,13 @@ ALTER TABLE crm_consents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_consents FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_consents_tenant_isolation ON crm_consents;
 CREATE POLICY crm_consents_tenant_isolation ON crm_consents
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_form_mails ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_form_mails FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_form_mails_tenant_isolation ON crm_form_mails;
+CREATE POLICY crm_form_mails_tenant_isolation ON crm_form_mails
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 

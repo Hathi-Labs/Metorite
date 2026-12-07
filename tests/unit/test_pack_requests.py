@@ -68,7 +68,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "delete_rule": ("delete my email rule for invoices",),
     "forget_pattern": ("forget the learned email rule pattern",),
     "generate_writing_style": ("learn my writing style from my sent emails",),
-    "get_rules_and_settings": ("show my email rules",),
+    "get_rules_and_settings": ("show the estimate of mail to import older mail in my mailbox",
+                               "show my email rules",),
     "install_default_rules": ("install the default email rules",),
     "learn_rule_pattern": ("learn an email rule from this",),
     "list_knowledge": ("list the email knowledge you saved",),
@@ -82,7 +83,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "set_sender_status": ("mark this sender as a newsletter in my inbox",),
     "test_rule_match": ("test if this email rule matches the email",),
     "unsubscribe_sender": ("unsubscribe me from this sender",),
-    "update_account": ("rename my mailbox account to Sales mail",),
+    # HIST-3b (task 5383): the extend and Stop of the mail history are modes of update_account.
+    "update_account": ("rename my mailbox account to Sales mail",
+                       "import older mail for the last 6 months into my mailbox",
+                       "stop the import of older mail",
+                       "extend my mail history to 12 months"),
     "update_assistant_settings": ("turn on auto-drafting of replies",),
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
@@ -765,3 +770,11 @@ PEOPLE_NOT_ASKED = (
 def test_a_turn_about_other_access_does_not_load_people(words: str) -> None:
     """Mutation: put the bare "my access" back in ``_PEOPLE_WORDS`` -> red."""
     assert "people" not in _chosen(words), words
+
+
+def test_a_plain_read_of_mail_history_does_not_add_email_setup() -> None:
+    """HIST-3b (task 5383): "my email history with Anita" is a read of mail. It
+    loads no setup pack. Mutation: add "email history" to the words of
+    ``email-setup`` -> red."""
+    assert "email-setup" not in _chosen("show my email history with Anita")
+    assert "email-setup" in _chosen("extend the mail history of my mailbox")

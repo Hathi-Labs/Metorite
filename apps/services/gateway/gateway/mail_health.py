@@ -1,18 +1,18 @@
 """The hourly health check of each synced store (DIG-2, task 5253, D254).
 
 Spec: ``project-docs/specs/email_app_master_plan.md`` §24.2, §24.3 and §24.9.
-Fences: ``tests/unit/test_mail_health_r8.py`` and ``test_crm_health_r8.py``
-(R8), ``tests/unit/test_data_health_coverage.py``.
+Fences: ``tests/unit/test_mail_health_r8.py``, ``test_crm_health_r8.py`` and
+``test_calendar_health_r8.py`` (R8), ``tests/unit/test_data_health_coverage.py``.
 
 **The stores (DIG-6, task 5257).** :data:`STORES` holds one :class:`Store`
 for each synced store: its key, its flag, its subject read and its classes.
-Mail is the first entry. CRM is the second. The ONE job, the ONE seed hook and
-the ONE task writer below serve each store. A store adds an entry, never a
+Mail is the first entry. CRM is the second. Calendar is the third. Salesforce is the fourth. The ONE
+job, the ONE seed hook and the ONE task writer below serve each store. A store adds an entry, never a
 second job.
 
 **The writer.** :func:`seed` is a hook of ``worker.seed_hooks``. For an org in
-the flag of any store (``MAIL_HEALTH_ORGS``, ``CRM_HEALTH_ORGS``) it enqueues
-one :data:`KIND` job for each UTC hour. The queue dedupes a key only while its
+the flag of any store (``MAIL_HEALTH_ORGS``, ``CRM_HEALTH_ORGS``,
+``CALENDAR_HEALTH_ORGS``, ``SALESFORCE_HEALTH_ORGS``) it enqueues one :data:`KIND` job for each UTC hour. The queue dedupes a key only while its
 job is live, so the seed asks
 ``queue.seen_key`` first, as ``connections/profile_job.seed_week`` does. It
 starts no loop and no scheduler.
@@ -73,6 +73,8 @@ POLICY = (
 )
 MAIL = "mail"
 CRM = "crm"
+CALENDAR = "calendar"
+SALESFORCE = "salesforce"
 ACTOR = "system:mail_health"
 SOURCE = "mail_health"
 #: The most mailboxes one run reads (§24.3 step 2).
@@ -149,6 +151,28 @@ def crm_org_enabled(org: object) -> bool:
     return _listed(crm_health_orgs(), org)
 
 
+def calendar_health_orgs() -> frozenset[str]:
+    """The org ids of ``CALENDAR_HEALTH_ORGS``, as :func:`health_orgs` reads its
+    flag. The ONE reader of the Calendar flag. Empty is off, the default."""
+    return _orgs("calendar_health_orgs")
+
+
+def calendar_org_enabled(org: object) -> bool:
+    """True when ``CALENDAR_HEALTH_ORGS`` lists *org*, or holds ``*``."""
+    return _listed(calendar_health_orgs(), org)
+
+
+def salesforce_health_orgs() -> frozenset[str]:
+    """The org ids of ``SALESFORCE_HEALTH_ORGS``, as :func:`health_orgs` reads
+    its flag. The ONE reader of the Salesforce flag. Empty is off, the default."""
+    return _orgs("salesforce_health_orgs")
+
+
+def salesforce_org_enabled(org: object) -> bool:
+    """True when ``SALESFORCE_HEALTH_ORGS`` lists *org*, or holds ``*``."""
+    return _listed(salesforce_health_orgs(), org)
+
+
 @dataclass(frozen=True)
 class Target:
     """The operator org and project that take the tasks."""
@@ -221,6 +245,10 @@ class _Ctx:
     #: None when the folder read failed. The classes that need it then skip.
     folders: list[tuple[str, str, int]] | None
     store: str = MAIL
+    #: The org of the scan. Only the Calendar store reads it.
+    org: str = ""
+    #: The connection of each subject id. Only the Calendar store fills it.
+    subjects: dict[str, Any] = field(default_factory=dict)
 
     def draft_pairs(self) -> tuple[list[str], list[str]]:
         """The (account, folder) pairs whose folder maps to ``drafts``."""
@@ -474,6 +502,191 @@ async def _crm_context(_db: Any, _org: str) -> _Ctx:
     return _Ctx(ids=[EXT_SOURCE], providers={EXT_SOURCE: EXT_SOURCE}, folders=None, store=CRM)
 
 
+# ── The Calendar store (DIG-6b, task 5257, §24.2b) ──────────────────────────
+
+#: The rows that the calendar sync wrote: ``kind = 'external'`` (``writer.py``).
+#: A member-made row (``kind = 'event'``) and a mailed invite never count.
+#: The subject is the connection, so ``:ids`` holds connection ids.
+_CAL_SYNCED = "kind = 'external' AND connection_id = ANY(CAST(:ids AS uuid[]))"
+#: The form of a provider event id. Google sends letters, digits and ``_``
+#: (an instance adds ``_<start>``). Graph sends URL-safe base64.
+CAL_ID_FORMS: dict[str, str] = {"google": "^[A-Za-z0-9_-]+$", "outlook": "^[A-Za-z0-9_=+/-]+$"}
+#: A start before this date is a sentinel (Graph sends year 1 for a missing
+#: time), and it sorts first.
+CAL_MIN_DATE = "1971-01-01"
+#: A connection that reads ``connected`` and has not synced for this long
+#: stopped early. The loop runs each minute (``scheduler.INTERVAL_SECONDS``).
+CAL_STALL_SECONDS = 3600
+
+
+def _cal_agg(where: str) -> str:
+    return ("SELECT connection_id::text AS account_id, count(*) AS n, "
+            f"(array_agg(id ORDER BY id))[1:{SAMPLES}] AS sample FROM calendar_entries "
+            f"WHERE {_CAL_SYNCED} AND ({where}) GROUP BY connection_id")
+
+
+#: A row with the fallback title of ``provider.clean_title`` and no other value.
+_CAL_EMPTY_SQL = _cal_agg(
+    "title = :untitled AND coalesce(notes, '') = '' AND coalesce(location, '') = '' "
+    "AND coalesce(conference_url, '') = ''")
+#: The date of a row is never NULL (CHECK ``calendar_entries_time``), so the
+#: class reads a sentinel date instead.
+_CAL_NO_DATE_SQL = _cal_agg(
+    f"starts_at < '{CAL_MIN_DATE}' OR start_date < '{CAL_MIN_DATE}'")
+_CAL_BAD_ID_SQL = _cal_agg(" OR ".join(
+    f"(source = '{src}' AND external_id !~ '{form}')" for src, form in CAL_ID_FORMS.items()))
+#: One provider event in two rows of one connection: the unique key of
+#: ``calendar_entries_external_uq`` holds the event id, so a match is a second
+#: id for one iCalendar UID and one instance.
+_CAL_DUP_SQL = (
+    "SELECT connection_id::text AS account_id, count(*) AS n, "
+    f"(array_agg(id ORDER BY id))[1:{SAMPLES}] AS sample FROM ("
+    "SELECT connection_id, id, count(*) OVER (PARTITION BY connection_id, ical_uid, "
+    "coalesce(recurrence_id, ''), coalesce(original_start::text, original_start_date::text, '')) "
+    f"AS k FROM calendar_entries WHERE {_CAL_SYNCED} AND ical_uid IS NOT NULL) d "
+    "WHERE k > 1 GROUP BY connection_id")
+#: A connection with no good sync for :data:`CAL_STALL_SECONDS`.
+#: ``last_sync_at`` is set by ``store.mark_synced`` after each good write. The
+#: rows come from ``connections/store.list_all``, because only the store may
+#: name the connections table (``test_crm_connection_scan.py``).
+
+
+#: The rule of each Calendar class, in the words of a task.
+CAL_RULES: dict[str, str] = {
+    "empty_row": "No synced event is empty in each field that describes it.",
+    "duplicate": "One provider event has one row for each connection.",
+    "bad_id_form": "The event id has the form of its provider.",
+    "no_date": "Each synced event starts after 1970.",
+    "run_stalled": "A connected calendar has a good sync of the last hour.",
+}
+#: Each Calendar class stays ``log`` until a canary reads it zero (§24.2).
+CAL_SEVERITY: dict[str, str] = {k: LOG for k in CAL_RULES}
+
+
+def _cal_extra() -> dict[str, Any]:
+    from gateway.calendar_sync.provider import UNTITLED
+
+    return {"untitled": UNTITLED}
+
+
+async def _cal_stalled(_db: Any, ctx: _Ctx) -> list[Finding]:
+    """A connection that the sync never takes reads stale on purpose and
+    counts for nothing: an org whose sync flag is off, or a member outside
+    ``CALENDAR_SYNC_MEMBERS`` (``scheduler.is_due`` skips both)."""
+    from gateway.calendar_sync import flags
+
+    if not flags.read_allowed(ctx.org):
+        return []
+    cutoff = datetime.now(UTC).timestamp() - CAL_STALL_SECONDS
+    found: list[Finding] = []
+    for cid in ctx.ids:
+        conn = ctx.subjects.get(cid)
+        if conn is None or conn.status != "connected":
+            continue
+        if not flags.read_allowed(ctx.org, conn.member_email):
+            continue
+        seen = conn.last_sync_at or conn.created_at
+        if seen is not None and seen.timestamp() < cutoff:
+            found.append(Finding(cid, ctx.providers.get(cid, ""), "run_stalled", 1,
+                                 [cid], CALENDAR))
+    return found
+
+
+CAL_CHECKS: tuple[tuple[str, Read], ...] = (
+    ("empty_row", lambda db, ctx: _agg(db, ctx, "empty_row", _CAL_EMPTY_SQL, _cal_extra())),
+    ("duplicate", lambda db, ctx: _agg(db, ctx, "duplicate", _CAL_DUP_SQL)),
+    ("bad_id_form", lambda db, ctx: _agg(db, ctx, "bad_id_form", _CAL_BAD_ID_SQL)),
+    ("no_date", lambda db, ctx: _agg(db, ctx, "no_date", _CAL_NO_DATE_SQL)),
+    ("run_stalled", _cal_stalled),
+)
+
+async def _calendar_context(db: Any, org: str) -> _Ctx:
+    """The subject of Calendar is one member connection of the calendar app.
+    Its label is ``google`` or ``outlook``. The rows come from the one store
+    of the connections table, in id order, at most :data:`MAX_MAILBOXES`."""
+    from gateway.calendar_sync.connections import SOURCES
+    from gateway.connections import store
+
+    rows = sorted((c for c in await store.list_all(db, org)
+                   if c.owning_app == "calendar" and c.scope_kind == "member"
+                   and c.provider in SOURCES), key=lambda c: c.id)[:MAX_MAILBOXES]
+    return _Ctx(ids=[c.id for c in rows], providers={c.id: SOURCES[c.provider] for c in rows},
+                folders=None, store=CALENDAR, org=org, subjects={c.id: c for c in rows})
+
+
+# ── The Salesforce store (DIG-6d, task 5257, §24.2c) ────────────────────────
+
+#: The rows that the mirror wrote (``crm_sync/salesforce_mirror.py``). The Zoho
+#: store reads ``ext_source = 'zoho'`` only, so no row counts in two stores.
+#: The source is a literal, so the mirror fence (``test_salesforce_mirror_fence``)
+#: sees a named read of the copy, and its ``SALESFORCE_READS`` entry gives the reason.
+_SF_ROWS = "FROM crm_module_records WHERE ext_source = 'salesforce'"
+#: A Salesforce record id: 15 or 18 letters and digits (``salesforce/soql.RECORD_ID``).
+SF_ID_FORM = "^([A-Za-z0-9]{15}|[A-Za-z0-9]{18})$"
+
+
+def _sf_agg(where: str) -> str:
+    return ("SELECT ext_source AS account_id, count(*) AS n, "
+            f"(array_agg(id ORDER BY id))[1:{SAMPLES}] AS sample {_SF_ROWS} "
+            f"AND ({where}) GROUP BY ext_source")
+
+
+_SF_EMPTY_SQL = _sf_agg("coalesce(name, '') = '' AND fields = '{}'::jsonb")
+_SF_NO_DATE_SQL = _sf_agg("ext_modified_at IS NULL")
+_SF_BAD_ID_SQL = _sf_agg(f"ext_id !~ '{SF_ID_FORM}'")
+#: One record in two rows. The unique index holds module and id, so a match is
+#: the same record under two modules, or in its 15 and its 18 character form.
+_SF_DUP_SQL = (
+    "SELECT ext_source AS account_id, count(*) AS n, "
+    f"(array_agg(id ORDER BY id))[1:{SAMPLES}] AS sample FROM ("
+    "SELECT ext_source, id, count(*) OVER (PARTITION BY ext_source, left(ext_id, 15)) AS k "
+    f"{_SF_ROWS}) d WHERE k > 1 GROUP BY ext_source")
+#: A lock that names a run (``run_id`` not null) with a stale heartbeat. A
+#: finished run writes ``run_id`` null, so it never counts. The heartbeat is
+#: ISO text, and a text that does not read as a time counts as stale.
+_SF_RUN_SQL = (
+    "SELECT (CAST(:ids AS text[]))[1] AS account_id, count(*) AS n, "
+    "(array_agg(module ORDER BY module))[1:1] AS sample FROM crm_sync_cursors "
+    "WHERE module = :lock AND coalesce(cursor_state->>'run_id', '') <> '' "
+    "AND CASE WHEN cursor_state->>'heartbeat' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' "
+    "THEN (cursor_state->>'heartbeat')::timestamptz ELSE '-infinity'::timestamptz END "
+    "< now() - make_interval(secs => :secs) "
+    "HAVING count(*) > 0"
+)
+
+#: The rule of each Salesforce class, in the words of a task.
+SF_RULES: dict[str, str] = {
+    "empty_row": "No copied record is empty in its name and its fields.",
+    "duplicate": "One Salesforce record has one row in the copy.",
+    "bad_id_form": "The record id has 15 or 18 letters and digits.",
+    "no_date": "Each copied record has the change time of Salesforce.",
+    "run_stalled": "A run that holds the lock has a heartbeat of the last 15 minutes.",
+}
+#: Each Salesforce class stays ``log`` until a canary reads it zero (§24.2).
+SF_SEVERITY: dict[str, str] = {k: LOG for k in SF_RULES}
+
+
+def _sf_run_extra() -> dict[str, Any]:
+    from gateway.crm_sync import salesforce_mirror as sm
+
+    return {"lock": sm.LOCK_KEY, "secs": int(sm.STALE_AFTER.total_seconds())}
+
+
+SF_CHECKS: tuple[tuple[str, Read], ...] = (
+    ("empty_row", lambda db, ctx: _agg(db, ctx, "empty_row", _SF_EMPTY_SQL)),
+    ("duplicate", lambda db, ctx: _agg(db, ctx, "duplicate", _SF_DUP_SQL)),
+    ("bad_id_form", lambda db, ctx: _agg(db, ctx, "bad_id_form", _SF_BAD_ID_SQL)),
+    ("no_date", lambda db, ctx: _agg(db, ctx, "no_date", _SF_NO_DATE_SQL)),
+    ("run_stalled", lambda db, ctx: _agg(db, ctx, "run_stalled", _SF_RUN_SQL, _sf_run_extra())),
+)
+
+
+async def _salesforce_context(_db: Any, _org: str) -> _Ctx:
+    """The subject of Salesforce is the source of the mirror. It needs no read."""
+    return _Ctx(ids=[SALESFORCE], providers={SALESFORCE: SALESFORCE}, folders=None,
+                store=SALESFORCE)
+
+
 # ── The registry of stores ──────────────────────────────────────────────────
 
 
@@ -501,6 +714,13 @@ STORES: dict[str, Store] = {
                 lambda: CHECKS, lambda: RULES, lambda k, p: severity(k, p)),
     CRM: Store(CRM, "CRM", "source", lambda org: crm_org_enabled(org), _crm_context,
                lambda: CRM_CHECKS, lambda: CRM_RULES, lambda k, _p: CRM_SEVERITY.get(k, LOG)),
+    CALENDAR: Store(CALENDAR, "Calendar", "connection", lambda org: calendar_org_enabled(org),
+                    _calendar_context, lambda: CAL_CHECKS, lambda: CAL_RULES,
+                    lambda k, _p: CAL_SEVERITY.get(k, LOG)),
+    SALESFORCE: Store(SALESFORCE, "Salesforce", "source",
+                      lambda org: salesforce_org_enabled(org), _salesforce_context,
+                      lambda: SF_CHECKS, lambda: SF_RULES,
+                      lambda k, _p: SF_SEVERITY.get(k, LOG)),
 }
 
 

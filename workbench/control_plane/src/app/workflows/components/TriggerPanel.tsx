@@ -24,6 +24,8 @@ import {
   eventSourceOptions,
   filterOf,
   isCrm,
+  isWhatsapp,
+  WHATSAPP_CHANNEL_MESSAGE,
   isStudio,
   patchAt,
   removeAt,
@@ -60,6 +62,7 @@ export default function TriggerPanel({
   error,
   phone = false,
   crmForms,
+  whatsappEvents = false,
 }: {
   triggers: TriggerSpec[];
   /** Absolute gateway URL from the server; "" when the origin is unset. */
@@ -81,6 +84,12 @@ export default function TriggerPanel({
    * read, such as the 404 of an org with no CRM, reads as false.
    */
   crmForms?: boolean;
+  /**
+   * WB-46a follow-up (task 5515): true when the catalog serves the topic
+   * `whatsapp` / `channel.message`, which only an org on
+   * `WHATSAPP_CHANNEL_EVENTS_ORGS` gets. Left out, the source is not offered.
+   */
+  whatsappEvents?: boolean;
 }) {
   const webhook = useMemo(
     () => triggers.find((t) => t.kind === "webhook"),
@@ -294,6 +303,7 @@ export default function TriggerPanel({
             const source = sourceOf(row);
             const studio = isStudio(row);
             const crm = isCrm(row);
+            const whatsapp = isWhatsapp(row);
             const filter = filterOf(row);
             return (
               <div
@@ -333,10 +343,16 @@ export default function TriggerPanel({
                   label="Event source"
                   value={source}
                   defaultValue="zoho"
-                  options={eventSourceOptions(source, formsOnNow)}
+                  options={eventSourceOptions(source, formsOnNow, whatsappEvents)}
                   onChange={(v) => onChange(setSource(triggers, index, v))}
                 />
-                {crm ? (
+                {whatsapp ? (
+                  <p className="text-[10px] text-muted-foreground">
+                    Starts the workflow when a WhatsApp message reaches a
+                    number of this org (<code>{WHATSAPP_CHANNEL_MESSAGE}</code>).
+                    The message arrives as <code>{"{{trigger.*}}"}</code>.
+                  </p>
+                ) : crm ? (
                   <>
                     <SelectButton
                       label="CRM event"
