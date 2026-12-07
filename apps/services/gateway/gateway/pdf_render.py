@@ -952,6 +952,9 @@ def _report(w: _Writer, layout: dict[str, Any]) -> None:
             place(f"<p>{_inline(para)}</p>", 7)
         for bullet in section.get("bullets", []):
             place(f"<ul><li>{_inline(bullet)}</li></ul>", 2)
+        if section.get("table") is not None:
+            # DATA-2g: the rows of a dataset, in the paged text writer.
+            page, y = _report_table(w, page, y, bottom, section["table"])
         visual = section.get("visual")
         if visual:
             vw, vh = w.visual_size(visual)
@@ -1091,15 +1094,20 @@ def _record_clean(layout: dict[str, Any]) -> dict[str, Any]:
 
 
 class _RecordCanvas:
-    """A4 pages, a cursor and literal text. The text writer reads no markup."""
+    """A4 pages, a cursor and literal text. The text writer reads no markup.
+
+    A record starts on a new page. A table of a report (DATA-2g) starts on
+    the *page* of the report at *y*, and keeps the *bottom* of the report."""
 
     SIZE, LEAD, MARGIN = 9.0, 12.0, 54.0
 
-    def __init__(self, w: _Writer) -> None:
+    def __init__(self, w: _Writer, *, page: Any = None, y: float | None = None,
+                 bottom: float | None = None, noun: str = "The record") -> None:
         self.w, self.m = w, w.pymupdf
         paper = self.m.paper_rect("a4")
         self.width, self.height = paper.width, paper.height
-        self.bottom = self.height - self.MARGIN
+        self.bottom = self.height - self.MARGIN if bottom is None else bottom
+        self.noun = noun
         regular, bold = (_GEIST / _GEIST_FACES[0][0], _GEIST / _GEIST_FACES[1][0])
         if regular.is_file() and bold.is_file():
             self.fonts = {False: self.m.Font(fontfile=str(regular)),
@@ -1109,7 +1117,10 @@ class _RecordCanvas:
         self.writers: dict[tuple[bool, str], Any] = {}
         self.page: Any = None
         self.y = 0.0
-        self.new_page()
+        if page is None:
+            self.new_page()
+        else:
+            self.page, self.y = page, float(y if y is not None else self.MARGIN)
 
     def flush(self) -> None:
         for (_bold, colour), tw in self.writers.items():
@@ -1120,7 +1131,7 @@ class _RecordCanvas:
         if self.page is not None:
             self.flush()
         if self.w.doc.page_count >= MAX_DOCUMENT_PAGES:
-            raise PdfRenderError(f"The record runs past {MAX_DOCUMENT_PAGES} pages.", status=413)
+            raise PdfRenderError(f"{self.noun} runs past {MAX_DOCUMENT_PAGES} pages.", status=413)
         self.page = self.w.doc.new_page(width=self.width, height=self.height)
         self.y = self.MARGIN
 
@@ -1205,6 +1216,65 @@ def _record_table(cv: _RecordCanvas, c: dict[str, str], columns: list[str],
         cv.y += 3
         cv.page.draw_line((m, cv.y), (width - m, cv.y), color=_rgb(c["stripe"]), width=0.4)
         cv.y += 2
+
+
+#: The keys of a table part of a report section (DATA-2g).
+_TABLE_KEYS = frozenset({"title", "columns", "rows", "notes"})
+#: The most lines under a table: "N of M rows", "Partial" and "No row".
+_MAX_TABLE_NOTES = 4
+
+
+def _table_clean(raw: Any) -> dict[str, Any]:
+    """Check a table part of a report as :func:`_record_clean` checks a
+    record: the shape, the caps of ``datasets/bounds.py``, and each text
+    through :func:`_record_text` (DATA-2g, ``datasets.md`` §7a)."""
+    from gateway.datasets.bounds import MAX_TABLE_CELL_CHARS, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS
+
+    if not isinstance(raw, dict) or set(raw) - _TABLE_KEYS:
+        raise PdfRenderError("A table of the report has a key that is not allowed.")
+    columns, rows, notes = raw.get("columns"), raw.get("rows", []), raw.get("notes", [])
+    if not isinstance(columns, list) or not isinstance(rows, list) or not isinstance(notes, list):
+        raise PdfRenderError("The columns, the rows and the notes of a table must be lists.")
+    if not 1 <= len(columns) <= MAX_TABLE_COLUMNS:
+        raise PdfRenderError(f"A table has 1 to {MAX_TABLE_COLUMNS} columns.", status=413)
+    if len(rows) > MAX_TABLE_ROWS:
+        raise PdfRenderError(f"A table has at most {MAX_TABLE_ROWS} rows.", status=413)
+    if len(notes) > _MAX_TABLE_NOTES:
+        raise PdfRenderError("A table has too many notes.", status=413)
+    heads = [_record_text(c, "A column", MAX_TABLE_CELL_CHARS) for c in columns]
+    body = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(heads):
+            raise PdfRenderError("Each row must be a list with one cell for each column.")
+        body.append([_record_text(c, "A cell", MAX_TABLE_CELL_CHARS) for c in row])
+    return {"title": _record_text(raw.get("title") or "", "The title of a table",
+                                  MAX_RECORD_LABEL_CHARS),
+            "columns": heads, "rows": body,
+            "notes": [_record_text(n, "A note", MAX_RECORD_LABEL_CHARS) for n in notes]}
+
+
+def _report_table(w: _Writer, page: Any, y: float, bottom: float,
+                  raw: Any) -> tuple[Any, float]:
+    """Draw one table part of a report from *y* on *page*, with the record
+    writer, and return the page and the cursor after it. The header repeats
+    on each page."""
+    t = _table_clean(raw)
+    cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The report")
+    c, m, inner = w.c, cv.MARGIN, cv.width - 2 * cv.MARGIN
+    for line in cv.wrap(t["title"], inner, bold=True, size=11) if t["title"] else []:
+        if cv.y + 14 > cv.bottom:
+            cv.new_page()
+        cv.y += 14
+        cv.text(m, cv.y, line, c["fg"], bold=True, size=11)
+    _record_table(cv, c, t["columns"], t["rows"])
+    for note in t["notes"]:
+        for line in cv.wrap(note, inner):
+            if cv.y + cv.LEAD > cv.bottom:
+                cv.new_page()
+            cv.y += cv.LEAD
+            cv.text(m, cv.y, line, c["muted"])
+    cv.flush()
+    return cv.page, cv.y + 14
 
 
 def _record_to_pdf(layout: dict[str, Any]) -> bytes:
