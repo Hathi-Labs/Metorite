@@ -420,6 +420,8 @@ async def compute_run(
 ) -> dict[str, Any] | str:
     """Run Python 3 on tool results that this chat already holds. Use it for a
     calculation, a join, a sort or a chart over many rows. Never retype rows.
+    Call it at once, with no plan, when the member asks for a script or a
+    calculation on them.
 
     A tool result that ends with a line "[tr_xxxxxxxx usable as input of
     compute_run]" is stored. Pass its ref in inputs. The code reads each one
