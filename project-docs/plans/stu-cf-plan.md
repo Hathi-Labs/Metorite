@@ -196,12 +196,12 @@ taken at merge.
 | Wall | File:line | Change |
 |---|---|---|
 | W3 self-approval | `GW/studio/packages_store.py:2757` (`SELF_APPROVAL`), `:2961-2962` (in `approve_version`), `:3035-3036` (account approve) | CF-1a: allow publisher = approver when the target is the publisher's own org only. Keep the refusal for a wider share |
-| W2 screen review | `packages_store.py:2765` (`SCREEN_REVIEW_WAITS`), `:2849-2858` (`_review_waits`), `:2862-2874` (`_check_code_approve`), `:2915` (`request_org_approval`), and `GW/routes/studio/packages.py:2490-2496, 3281` | CF-1a: finish L1b so a screen-only version opens under the two flags. Read `holds_screen_files` and `only_code_files` first |
+| W2 screen review | `packages_store.py:2765` (`SCREEN_REVIEW_WAITS`), `:2849-2858` (`_review_waits`), `:2862-2874` (`_check_code_approve`), `:2881` (`request_org_approval`, the refusal at `:2915`), and `GW/routes/studio/packages.py:2490-2496, 3281` | CF-1a: finish L1b so a screen-only version opens under the two flags. Read `holds_screen_files` and `only_code_files` first |
 | W2 flags | `packages/acb_common/acb_common/flag_registry.py:2034` (`studio_code_approval_orgs`), `:2047` (`studio_code_screens_orgs`), with the readers in `GW/routes/studio/flags.py:381` | CF-1e: the owner flip for HathiLabs |
 | W1 code right | `GW/studio/code_right.py:312-350` (`code_refusal`), `:131` (the empty default), and `GW/routes/studio/code_settings.py:231` (PUT) | CF-1b (task 5540) |
 | W1 tool filter | `ORCH/_tool_injection.py:4679-4686` (the filter chain), `:4693-4732` (`_code_right_writable`), `:4735-4753` (`_drop_studio_code_unless_writable`), and `ST:10687` (`code_right_writable`) | No change. It opens when the writers list holds the member |
 | W1 code tools | `ST:11300-11302` (`STUDIO_CODE_TOOLS`, `STUDIO_CODE_NAMES`) and the pack `studio-code` | CF-1c: the build skill names when to use them |
-| W4 client gates | `CP/app/studio/build/page.tsx:112, 117`, `CP/components/studio/CodeScreenCell.tsx:34-37` and `CP/components/studio/PreviewTab.tsx:32` | CF-1d: read each gate from the org flag read |
+| W4 client gates | `CP/app/studio/build/page.tsx:112, 117`, `CP/components/studio/CodeScreenCell.tsx:34-37` and `CP/app/studio/build/components/PreviewTab.tsx:32` | CF-1d: read each gate from the org flag read |
 
 ---
 
