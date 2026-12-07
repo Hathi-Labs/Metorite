@@ -407,11 +407,13 @@ def _typed(**names: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
 #: ``total_hours``) stay text. A value that does not fit its type reads as
 #: null in a query, and never fails it.
 #:
-#: ``money`` goes only on a field of a row that keeps a currency field of
-#: ``xlsx_export.CURRENCY_KEYS``, or on a ``bcy_*`` field in the base
-#: currency. A sum of a money column then never adds two currencies in
-#: silence. So these fields stay text, as the totals of "The totals" above
-#: refuse them: ``amount`` and ``balance`` of a payment (no currency field),
+#: A ``money`` column keeps a currency field of ``xlsx_export.CURRENCY_KEYS``
+#: in its row, so a query can group by currency, and the file total refuses
+#: a mix. A base-currency (``bcy_*``) field is money only where the row has
+#: no currency field. Otherwise it is a number, because the file labels each
+#: money column with the currency of the row, and a ``bcy_*`` value is not
+#: in that currency. These fields stay text, as the totals of "The totals"
+#: above refuse them: ``amount`` and ``balance`` of a payment (no currency field),
 #: ``total`` of a journal (``currency_id`` only), ``total`` of a recurring
 #: expense (one cycle each), ``amount`` of a bank transaction (debits and
 #: credits together), ``current_balance`` of an account (no currency field)
@@ -420,7 +422,7 @@ _INVOICE_TYPES = _typed(date=("date", "due_date"), money=("total", "balance"))
 _ESTIMATE_TYPES = _typed(date=("date", "expiry_date", "accepted_date", "declined_date"),
                          money=("total",))
 _SALES_ORDER_TYPES = _typed(date=("date", "shipment_date"),
-                            money=("sub_total", "total", "bcy_total"))
+                            money=("sub_total", "total"), number=("bcy_total",))
 _SALES_RECEIPT_TYPES = _typed(date=("date",), money=("sub_total", "tax_total", "total"))
 _RECURRING_INVOICE_TYPES = _typed(
     date=("start_date", "end_date", "last_sent_date", "next_invoice_date"))
@@ -429,7 +431,7 @@ _CUSTOMER_PAYMENT_TYPES = _typed(date=("date",), money=("bcy_amount",))
 _RETAINER_INVOICE_TYPES = _typed(date=("date", "last_payment_date"),
                                  money=("total", "balance"))
 _CONTACT_PERSON_TYPES = _typed(email=("email",), checkbox=("is_primary_contact",))
-_EXPENSE_TYPES = _typed(date=("date",), money=("total", "bcy_total"),
+_EXPENSE_TYPES = _typed(date=("date",), money=("total",), number=("bcy_total",),
                         checkbox=("is_billable",))
 _RECURRING_EXPENSE_TYPES = _typed(date=("last_created_date", "next_expense_date"),
                                   checkbox=("is_billable",))
@@ -438,8 +440,8 @@ _BILL_TYPES = _typed(date=("date", "due_date"), money=("total", "balance"))
 _RECURRING_BILL_TYPES = _typed(date=("start_date", "end_date"))
 _VENDOR_CREDIT_TYPES = _typed(date=("date",), money=("total", "balance"))
 _VENDOR_PAYMENT_TYPES = _typed(date=("date",), money=("bcy_amount", "bcy_balance"))
-_BANK_ACCOUNT_TYPES = _typed(money=("balance", "bank_balance", "bcy_balance"),
-                             number=("uncategorized_transactions",),
+_BANK_ACCOUNT_TYPES = _typed(money=("balance", "bank_balance"),
+                             number=("bcy_balance", "uncategorized_transactions"),
                              checkbox=("is_active", "is_primary_account"))
 _BANK_TRANSACTION_TYPES = _typed(date=("date",))
 _ACCOUNT_TYPES = _typed(checkbox=("is_active", "is_system_account"))

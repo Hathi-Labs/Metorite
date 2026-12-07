@@ -42,6 +42,8 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | P28 | ``_ops_digest`` hashes the projection or its types | ``test_the_column_types_leave_the_approved_hash_as_it_was`` |
 | P29 | ``COLUMN_TYPES`` and ``GRAMMAR_TYPES`` drift apart | ``test_the_column_types_are_the_types_of_the_query_grammar`` |
 | P30 | ``money`` goes back on ``amount`` of the customer payments | ``test_a_money_column_keeps_a_currency_field_or_is_base_currency`` |
+| P31 | ``money`` goes back on ``bcy_total`` of the sales orders | ``test_a_money_column_keeps_a_currency_field_or_is_base_currency`` |
+| P32 | ``money`` goes on ``amount`` of the bank transactions | ``test_a_money_column_keeps_a_currency_field_or_is_base_currency`` |
 """
 
 from __future__ import annotations
@@ -746,10 +748,18 @@ def test_the_column_types_leave_the_approved_hash_as_it_was() -> None:
     assert connect.ops_hash(ZOHO_BOOKS) == connect.ops_hash(untyped)
 
 
+#: Fields that stay untyped on purpose, though their row keeps
+#: ``currency_code``. A sum of them misleads: a bank transaction amount adds
+#: debits and credits, and a recurring expense total adds cycles.
+UNTYPED_MONEY = (("list_bank_transactions", "amount"), ("list_recurring_expenses", "total"))
+
+
 def test_a_money_column_keeps_a_currency_field_or_is_base_currency() -> None:
-    """A ``money`` column of a set keeps a currency field of the row, or it
-    is a ``bcy_*`` field in the base currency. Else a sum adds two currencies
-    and the mixed-currency guard of the file never sees it (DATA-3a review).
+    """A ``money`` column that is not ``bcy_*`` needs a currency field of
+    ``xlsx_export.CURRENCY_KEYS`` in its row, so a query can group by
+    currency and the file total refuses a mix. A ``bcy_*`` money column is
+    allowed only where the row keeps no currency field, because the file
+    labels a money column with the currency of the row (DATA-3a review).
     The test reads the columns that the fetch writes, so the summary rule is
     in it too."""
     from gateway import xlsx_export
@@ -760,10 +770,18 @@ def test_a_money_column_keeps_a_currency_field_or_is_base_currency() -> None:
         if op.projection is None:
             continue
         has_currency = bool(set(xlsx_export.CURRENCY_KEYS) & set(op.projection.fields))
-        bad.extend(f"{op.name}.{c['name']}" for c in columns_of(op)
-                   if c["type"] == "money" and not has_currency
-                   and not c["name"].startswith("bcy_"))
+        for column in columns_of(op):
+            if column["type"] != "money":
+                continue
+            base = column["name"].startswith("bcy_")
+            if base == has_currency:
+                bad.append(f"{op.name}.{column['name']}")
     assert bad == []
+    for name, field in UNTYPED_MONEY:
+        op = ZOHO_BOOKS.op(name)
+        assert field in op.projection.fields
+        assert field not in dict(op.projection.types), f"{name}.{field}"
+        assert {c["name"]: c["type"] for c in columns_of(op)}[field] == "text"
 
 
 def test_the_projection_keeps_the_fields_of_the_total() -> None:

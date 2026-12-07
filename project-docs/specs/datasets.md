@@ -1019,9 +1019,9 @@ until DATA-5a adds its grant check.
 ops type their dates, flags and money fields. `fetch.columns_of` reads a declared type first.
 `ops_hash(ZOHO_BOOKS)` does not change.
 
-A `money` field keeps a currency field of `xlsx_export.CURRENCY_KEYS` in its
-row, or it is a `bcy_*` field in the base currency. So a sum never adds two
-currencies. The fences of DATA-3a are `test_data_fetch.py` and
+A money column keeps a currency field in its row, so a query can group by
+currency, and the file total refuses a mix. A base-currency (`bcy_*`) field
+is money only where the row has no currency field. Otherwise it is a number. The fences of DATA-3a are `test_data_fetch.py` and
 `test_api_projection.py`.
 
 Two parts are not built in DATA-2b:

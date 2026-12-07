@@ -808,6 +808,22 @@ def test_8_a_declared_type_wins_over_the_summary_rule() -> None:
     assert kinds["balance"] == "number" and kinds["total"] == "money"
 
 
+def test_8_a_bcy_field_beside_a_currency_code_has_no_currency_label() -> None:
+    """The file of a set labels a ``currency`` column with the code of each
+    row (``xlsx_export``). ``bcy_total`` of a sales order is in the base
+    currency, and the row keeps ``currency_code``, so its writer type is
+    ``number`` and it gets no label. ``total`` stays a currency column."""
+    from types import SimpleNamespace
+
+    from acb_skills import spreadsheets
+
+    op = ZOHO_BOOKS.op("list_sales_orders")
+    found = SimpleNamespace(columns=df.columns_of(op))
+    fields, types = spreadsheets._dataset_fields(found)
+    assert spreadsheets._dataset_currency(fields) == "currency_code"
+    assert types["bcy_total"] == "number" and types["total"] == "currency"
+
+
 async def test_8_a_fetch_of_list_bills_lands_typed_columns(monkeypatch) -> None:
     """The set and the answer hold the types. The answer keeps its shape:
     ``columns`` is ``{name: type}``."""
