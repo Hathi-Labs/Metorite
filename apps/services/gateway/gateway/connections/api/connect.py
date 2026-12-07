@@ -123,6 +123,19 @@ ZOHO_BOOKS_SCOPE_OF_MODULE: dict[str, str] = {
     "creditnotes": "ZohoBooks.creditnotes.READ",  # credit-notes.yml
     "customerpayments": "ZohoBooks.customerpayments.READ",  # customer-payments.yml
     "retainerinvoices": "ZohoBooks.invoices.READ",  # retainer-invoices.yml
+    # API-10c-3 (task 5391): the purchase reads, from the same files. The
+    # recurring expenses take the expenses scope, and the recurring bills the
+    # bills scope. Zoho names the vendor credits ``debitnotes`` in its scope.
+    # recurring-bills.yml reads one profile on ``/recurring_bills/{id}``, so
+    # that module maps to the bills scope too.
+    "expenses": "ZohoBooks.expenses.READ",  # expenses.yml
+    "recurringexpenses": "ZohoBooks.expenses.READ",  # recurring-expenses.yml
+    "purchaseorders": "ZohoBooks.purchaseorders.READ",  # purchase-order.yml
+    "bills": "ZohoBooks.bills.READ",  # bills.yml
+    "recurringbills": "ZohoBooks.bills.READ",  # recurring-bills.yml
+    "recurring_bills": "ZohoBooks.bills.READ",  # recurring-bills.yml, the read of one
+    "vendorcredits": "ZohoBooks.debitnotes.READ",  # vendor-credits.yml
+    "vendorpayments": "ZohoBooks.vendorpayments.READ",  # vendor-payments.yml
 }
 
 #: The name of each scope of :data:`ZOHO_BOOKS_SCOPES` for a person: the

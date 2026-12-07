@@ -551,8 +551,10 @@ async def test_a_chat_tool_of_org_a_never_reaches_a_connection_of_org_b(ns, monk
 _FLOW1_PERMS = ["feature:integrations", "admin:members:read", "integrations:manage",
                 "integrations:use:*"]
 
-#: Two of the 15 Books scopes, and neither is a scope of an op.
-_TWO_OF_FIFTEEN = ("ZohoBooks.estimates.READ", "ZohoBooks.bills.READ")
+#: Two of the 15 Books scopes. The estimates scope is a scope of an op, and
+#: the banking scope is not. API-10c-3 (task 5391) gave the bills scope its
+#: ops, so the second scope is now the banking scope (a change on purpose).
+_TWO_OF_FIFTEEN = ("ZohoBooks.estimates.READ", "ZohoBooks.banking.READ")
 
 
 async def _flow1_call(ns: Any, who: Any, path: str) -> httpx.Response:
