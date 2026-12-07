@@ -97,6 +97,22 @@ STANDING_RULE = (
     "say that something does not exist, or that you cannot find it, try each system "
     "whose description covers the topic. Name the system that gave each fact.")
 )
+#: Task 5533: the rule of an API connection, such as Zoho Books. It comes after
+#: :data:`STANDING_RULE`, and only when an API connection line is in the block
+#: (a brief whose name starts with :data:`API_BRIEF_PREFIX`). The records of
+#: such a system are its own, so mail is evidence beside them, never the
+#: source. A pinned text. Fence: ``tests/unit/test_server_brief.py``.
+RECORDS_RULE = (
+    "An API connection below holds the records that its description names, such as "
+    "orders, invoices, payments, bills, stock, customers and vendors. For a question "
+    "about those records, read that connection with api_read first, with the filters of "
+    "the question (a customer or vendor name, a status, a date range). Use mail only as "
+    "evidence beside it. If you did not read a system that covers the question, name it "
+    "in the answer."
+)
+#: Task 5533: the name prefix of an API connection brief
+#: (``orchestrator.api_tools.attach`` names each one ``api:<connection>``).
+API_BRIEF_PREFIX = "api:"
 
 
 def escape(text: object) -> str:
@@ -411,6 +427,8 @@ def block(briefs: Sequence[tuple[str, str]], notes: Sequence[tuple[str, str]] = 
     lines += [text for _name, text in sorted(notes, key=lambda b: b[0]) if text]
     if briefs:
         lines.append(STANDING_RULE)
+    if any(str(name).startswith(API_BRIEF_PREFIX) for name, _text in briefs):
+        lines.append(RECORDS_RULE)
     return "\n".join(lines)
 
 
