@@ -376,7 +376,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert 'door.read({action: "object:<o>.list"})' in rules
     assert 'door.run("object:<o>.create", row)' in rules
     # The house pattern, and no ceiling (owner, 2026-12-07).
-    for line in ("HOUSE PATTERN FIRST", "AppShell, the left sidebar", "A record opens in a side Sheet",
+    for line in ("HOUSE PATTERN FIRST", "AppShell, the left sidebar", "is a KanbanBoard. A record opens in a",
                  "NO CEILING", "The kit is where you start, not a limit",
                  "StudioTable, StudioBoard, StudioForm and StudioDetail stay"):
         assert line in rules, line
