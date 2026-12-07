@@ -1079,7 +1079,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - `audience.channel_audience` maps each participant to an active member of the channel's org at read time. It copies no link. A `wa_id` maps only through an `active` row of `whatsapp_member_links`.
    - ⚠️ One outsider pauses the channel, and so does the archived state. The read computes the pause, and no column stores it. Do not add a `member_email` column to a participant.
    - Fence: `test_team_channel_audience.py` (R8 and hermetic).
-   - FO-43b (migration 648): `policy.py` is the ONE writer of `team_channel_policies`. The routes of `routes/admin/team_channel_policy.py` hold no SQL, and they answer 404 while `TEAM_CHANNELS_ORGS` does not hold the org. `flags.team_channels_allowed` is the one reader of the flag.
+   - FO-43b (migration 649): `policy.py` is the ONE writer of `team_channel_policies`. The routes of `routes/admin/team_channel_policy.py` hold no SQL, and they answer 404 while `TEAM_CHANNELS_ORGS` does not hold the org. `flags.team_channels_allowed` is the one reader of the flag.
    - ⚠️ `group_read.bound_group_read` is the ONE read of a bound group. It reads no member, so `data:org:read` never widens it. CH-TEAM-1b reuses it, and keeps no copy.
    - A save locks the `org_group` row `FOR NO KEY UPDATE`. The channel case of `assert_group_rule_gate` locks the same row after the org row, then reads the policies. Fence: `test_team_channel_policy_r8.py` (R8 and hermetic).
 

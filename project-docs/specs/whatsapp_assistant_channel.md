@@ -2428,7 +2428,7 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 
 **Gate.** AGENT-SAFE. **HIGH tier**: a migration, privacy and an admin write. R1, R5 and R6 bind. The migration takes the next free number at build time (R1).
 
-**Status: BUILT (2026-12-07, task 5512, migration 648), dark behind TEAM_CHANNELS_ORGS.** An Opus audit gave FO-43b NO-GO on 2026-12-06. This block answers its eight findings. The second audit gave GO-NARROWED on 2026-12-06.
+**Status: BUILT (2026-12-07, task 5512, migration 649), dark behind TEAM_CHANNELS_ORGS.** An Opus audit gave FO-43b NO-GO on 2026-12-06. This block answers its eight findings. The second audit gave GO-NARROWED on 2026-12-06.
 
 **Decided by the FO-43b audit (2026-12-06).** Each choice is the smallest one that fails closed. FO-43c and CH-TEAM-1b extend each one with no migration that renames a column (R6). The owner may change any line.
 
