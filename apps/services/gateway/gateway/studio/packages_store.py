@@ -3237,6 +3237,23 @@ _APPROVED_SCREEN_SQL = (
 )
 
 
+#: STU-CF-R2 (task 5548), PRIVATE-OWNER RULE. The owner of a PRIVATE package reads
+#: the screen files of the live version of the package with no approval: private
+#: use needs no review (owner, task 5545 Q6). It is :data:`_APPROVED_SCREEN_SQL`
+#: with the approval test replaced by the two tests of the rule: the package is
+#: private, and its owner is the caller. A shared package never matches, so the
+#: approval of a viewer is untouched. The task 5543 org-install self-approval is
+#: another rule and does not use this text.
+_PRIVATE_OWNER_SCREEN_SQL = (
+    "SELECT v.files, v.files_sha256 "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL "
+    "AND a.id = CAST(:id AS uuid) AND v.version = :v "
+    "AND a.visibility = 'private' AND lower(a.owner_email) = :owner"
+)
+
+
 @dataclass(frozen=True)
 class ScreenFiles:
     """The screen files of one approved version (L1b D4).
@@ -3273,6 +3290,29 @@ async def approved_screen_files(db: Any, package_id: str, version: int) -> Scree
     pid = _package_id(package_id)
     v = _version_number(version)
     row = (await db.execute(text(_APPROVED_SCREEN_SQL), {"id": pid, "v": v})).first()
+    if row is None:
+        return None
+    files = _loaded(row[0])
+    if not isinstance(files, dict) or is_tool_version(files):
+        return None
+    shown = {k: t for k, t in files.items() if is_screen_path(k) and isinstance(t, str)}
+    if not shown:
+        return None
+    return ScreenFiles(files=shown, files_sha256=None if row[1] is None else str(row[1]))
+
+
+async def private_owner_screen_files(
+    db: Any, owner_email: str, package_id: str, version: int,
+) -> ScreenFiles | None:
+    """The screen files of *version* of a PRIVATE package that *owner_email* owns,
+    with no approval (STU-CF-R2, task 5548, :data:`_PRIVATE_OWNER_SCREEN_SQL`).
+
+    The caller passes the verified session address and the version of the
+    install that the owner sees, never request input. Answers None for a shared
+    package, for another member and for a version with no screen file."""
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    row = (await db.execute(text(_PRIVATE_OWNER_SCREEN_SQL), {"id": pid, "v": v, "owner": (owner_email or "").strip().lower()})).first()
     if row is None:
         return None
     files = _loaded(row[0])

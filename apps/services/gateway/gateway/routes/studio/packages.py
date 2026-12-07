@@ -1293,7 +1293,12 @@ async def get_screen_files(
         if await store.screen_paused(db):
             raise _screen_refused(SCREEN_PAUSED)
         if app.review_status != "approved":
-            raise _screen_refused(SCREEN_NOT_APPROVED)
+            # STU-CF-R2 (task 5548), PRIVATE-OWNER RULE: the owner of a PRIVATE package reads
+            # its own screens with no approval. Any other viewer waits on the approval.
+            mine = await store.private_owner_screen_files(db, user.email, app.id, app.version)
+            if mine is None:
+                raise _screen_refused(SCREEN_NOT_APPROVED)
+            return {"files": mine.files, "files_sha256": mine.files_sha256}
         found = await store.approved_screen_files(db, app.id, app.version)
     if found is None:
         raise _not_found()
