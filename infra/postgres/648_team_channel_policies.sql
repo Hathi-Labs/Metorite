@@ -19,11 +19,11 @@
 -- ── The rules the table holds ──────────────────────────────────────────────
 --
 --   * The tenant `organization_id` (ON DELETE CASCADE) and FORCE RLS on the
---     pattern of 645. The generated phase 4 carries the policy.
+--     pattern of 647. The generated phase 4 carries the policy.
 --   * A policy names its channel by `(organization_id, channel_id)`, so it
 --     can name a channel of its own org only. A foreign key check skips
---     RLS, and this key closes that gap (as in 645). The target is the
---     unique index `team_channels_org_id_key` of 645.
+--     RLS, and this key closes that gap (as in 647). The target is the
+--     unique index `team_channels_org_id_key` of 647.
 --   * One policy for each channel: the primary key is
 --     `(organization_id, channel_id)`.
 --   * `group_subject` is a whole `group:<slug>` subject in the folded form

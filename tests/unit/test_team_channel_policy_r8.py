@@ -135,7 +135,7 @@ def test_the_migration_scopes_the_table_to_the_tenant() -> None:
 
 def test_a_policy_names_its_channel_with_the_org() -> None:
     """The FK holds the org, so a policy can name a channel of its own org
-    only. A foreign key check skips RLS (as in 645)."""
+    only. A foreign key check skips RLS (as in 647)."""
     sql = _migration().read_text(encoding="utf-8")
     assert re.search(
         r"FOREIGN KEY \(organization_id, channel_id\)\s+"
