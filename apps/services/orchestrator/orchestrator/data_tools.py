@@ -1,12 +1,24 @@
-"""Datasets: the query tool of the chat (WS-DATA DATA-2c, task 5410).
+"""Datasets: the tools of the chat (WS-DATA DATA-2c, task 5410, and DATA-2b,
+task 5409).
 
-Spec: ``project-docs/specs/datasets.md`` §5.3, §6.2, §6.3, §11.2 and §12.
+Spec: ``project-docs/specs/datasets.md`` §4.1, §4.4, §5.3, §6.2, §6.3, §11.2
+and §12, and ``api_connections.md`` §2.15.
 
-ONE native tool, ``data_query(dataset, query)``, asks the one grammar over a
-dataset that the member fetched. The rows stay in the database. Only the
-small answer reaches the model. It makes no outbound call, so it carries no
-MCP marker, and its risk note says ``read_only`` and ``open_world=False``.
-DATA-2b adds ``data_fetch`` to this module.
+``data_query(dataset, query)`` asks the one grammar over a dataset that the
+member fetched. The rows stay in the database. Only the small answer reaches
+the model. It makes no outbound call, so it carries no MCP marker, and its
+risk note says ``read_only`` and ``open_world=False``.
+
+``data_fetch(connection, op, args)`` (DATA-2b) walks every page of a class A
+list op of an API connection into a new dataset, through
+``gateway/datasets/fetch.run_fetch`` and the one walk of
+``routes/api_connections.fetch_for``. It reaches outside, so it carries the
+MCP marker, and the gate of ``api_read`` guards it as one more
+``_maf_mcp.ApiTool``. It refuses to run outside a call that the gate allowed.
+It attaches only when ``api_read`` attached in the same run, so it never
+runs with no gate. Its run is ``store.bound_run()``, the bound artifact
+context, never an argument. The model gets the handle, the state, the row
+count, the columns and at most 5 preview rows, in one untrusted frame.
 
 **The attach.** ``_tool_injection._inject_api_connections`` applies the
 rules of API-4 (``_api_run_gate``), then calls :func:`attach` in its own
@@ -48,8 +60,9 @@ from acb_common.brand import branded
 _log = get_logger("orchestrator.data_tools")
 
 QUERY_TOOL = "data_query"
+FETCH_TOOL = "data_fetch"
 #: The tools of this module, in the order of the tool list.
-TOOL_NAMES = (QUERY_TOOL,)
+TOOL_NAMES = (QUERY_TOOL, FETCH_TOOL)
 
 #: The most bytes of one answer, in UTF-8.
 MAX_ANSWER_BYTES = 32 * 1024
@@ -70,6 +83,34 @@ _DESCRIPTION = branded(
     "every row of the set. Give filter, group_by and measures (count, sum, average) for "
     "totals, or filter, sort and limit for rows."
 )
+_FETCH_DESCRIPTION = branded(
+    "Read every page of a list operation of an API connection into a dataset that "
+    "Metorite keeps for 24 hours. You get a dataset handle, the row count, the columns "
+    "and a few rows. Then ask data_query for totals or rows. Send the arguments that "
+    "api_describe_operation gives, with no page arguments."
+)
+#: The risk note of ``data_fetch``: it reads an outside API, and keeps a
+#: private copy for the member. A second call makes a second set.
+_FETCH_RISK = {"read_only": True, "destructive": False, "idempotent": False,
+               "open_world": True}
+#: The MCP form of the hints of ``data_fetch`` for the gate: the hints of
+#: ``api_read`` (``api_tools.READ_HINTS``), so the gate decides the same way.
+_FETCH_REMOTE = "fetch"
+
+# ── The fixed texts of data_fetch ───────────────────────────────────────────
+
+FETCH_NOT_GATED_TEXT = branded("data_fetch did not run: Metorite could not check this call.")
+#: The refusal of a source of the mail class (§4.4 point 2).
+MAIL_SOURCE_TEXT = branded(
+    "This source holds email, and Metorite keeps no copy of email in a dataset. "
+    "Use the email tools to read it in place.")
+#: The refusal of an op that cannot fill a dataset.
+NO_FETCH_TEXT = ("This operation cannot fill a dataset: it has no pages or no kept fields. "
+                 "Use api_read.")
+#: The sentence of a partial set. The bound is a short code word.
+PARTIAL_NOTE = ("The fetch stopped at the bound {bound}. The dataset holds the rows read before "
+                "it. Say that the data is partial.")
+COMPLETE_NOTE = "The dataset holds every row of the list."
 
 
 # ── The binding of one run ──────────────────────────────────────────────────
@@ -167,7 +208,38 @@ def answer_text(body: Mapping[str, Any]) -> str:
         "The answer is too large to show. Ask for fewer groups or fewer rows.")
 
 
-# ── The tool ────────────────────────────────────────────────────────────────
+def fetch_answer_text(body: Mapping[str, Any]) -> str:
+    """The framed answer of one fetch. The body is at most
+    ``bounds.FETCH_ANSWER_BYTES`` already (``datasets/fetch.answer``), so only
+    the hidden characters go here, and no value grows."""
+    bound = body.get("stopped_by")
+    note = (PARTIAL_NOTE.format(bound=bound if isinstance(bound, str) and bound.isidentifier()
+                                else "a bound")
+            if body.get("state") == "partial" else COMPLETE_NOTE)
+    # The note is Metorite's own text, so it stays outside the frame.
+    return f"{_framed(_clean(dict(body)))}\n{note}"
+
+
+def fetch_refusal_text(outcome: Any) -> str:
+    """The fixed text of a fetch that gave no answer. A refusal of the route
+    gives the text of its code, through ``api_tools.refusal_text``. It never
+    passes on the text of an error, a host or an argument value."""
+    from gateway.datasets import fetch as df
+
+    from orchestrator import api_tools
+
+    if outcome.http is None:
+        return str(outcome.refusal or df.FAILED_TEXT)
+    detail = getattr(outcome.http, "detail", None)
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if code == "mail_source":
+        return MAIL_SOURCE_TEXT
+    if code == "no_fetch":
+        return NO_FETCH_TEXT
+    return api_tools.refusal_text(outcome.http)
+
+
+# ── The tools ───────────────────────────────────────────────────────────────
 
 def _input_schema() -> dict[str, Any]:
     """The input schema: the shapes of the one grammar, from
@@ -230,14 +302,97 @@ def build_tools(binding: Binding) -> tuple[Any]:
     return (tool,)
 
 
+_FETCH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "connection": {"type": "string", "description": (
+            "The name of the API connection, as the Connected systems block names it.")},
+        "op": {"type": "string", "description": "The list operation name."},
+        "args": {"type": "object", "description": "The filters of the operation."},
+    },
+    "required": ["connection", "op"],
+    "additionalProperties": False,
+}
+
+
+def build_fetch_tool(binding: Binding) -> Any:
+    """The ``data_fetch`` tool of one run, bound to *binding* (DATA-2b)."""
+    from agent_framework import FunctionTool
+
+    from orchestrator import _maf_mcp
+
+    async def data_fetch(connection: str, op: str, args: dict[str, Any] | None = None) -> str:
+        if not _maf_mcp.gate_allowed_this_call():
+            # Fail closed: only a call that the gate allowed may reach out.
+            _log.warning("data.fetch_not_gated")
+            return FETCH_NOT_GATED_TEXT
+        caller, refused = _caller(binding)
+        if caller is None:
+            _log.info("data.fetch", handle=None, rows=None, code="refused")
+            return str(refused)
+        from gateway.datasets import fetch as df
+        from gateway.datasets import store
+
+        from orchestrator import api_tools
+
+        if not api_tools.flags_on(binding.org):
+            _log.info("data.fetch", handle=None, rows=None, code="api_off")
+            return api_tools.NOT_FOUND_TEXT
+        # R5 and the DATA-2a review (P2-2): the run comes from the bound
+        # artifact context of the executor, never from an argument.
+        outcome = await df.run_fetch(caller, store.bound_run(), connection, op, args,
+                                     walk_seconds=api_tools.walk_seconds())
+        if outcome.body is None:
+            _log.info("data.fetch", handle=None, rows=None, code=outcome.code)
+            return fetch_refusal_text(outcome)
+        _log.info("data.fetch", handle=outcome.body.get("dataset"),
+                  rows=outcome.body.get("rows"), code=outcome.code)
+        return fetch_answer_text(outcome.body)
+
+    data_fetch.__tool_risk__ = dict(_FETCH_RISK)  # type: ignore[attr-defined]
+    return FunctionTool(
+        name=FETCH_TOOL, description=_FETCH_DESCRIPTION, func=data_fetch,
+        input_model=dict(_FETCH_SCHEMA),
+        # The MCP marker: the egress rules and the gate treat it as a tool
+        # that reaches outside (H-236, OA-7b). The gate finds it by identity.
+        additional_properties={"_mcp_is_tool": True, "_mcp_remote_name": _FETCH_REMOTE},
+    )
+
+
 # ── The attach of one run ───────────────────────────────────────────────────
 
 
-async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool]) -> list[str]:
-    """Give *agent* the query tool. The caller applied the rules of API-4
+def _gated_fetch(agent: Any, tools: list[Any], fetch: Any) -> bool:
+    """Put *fetch* in the one gate of *agent*, beside the API tools of THIS
+    run (the ``ApiTool`` of each tool that *tools* holds). False, and no
+    change, when the gate guards no API tool of this run."""
+    from orchestrator import _maf_mcp, api_tools
+
+    held = {id(t) for t in tools}
+    gated = [a for a in _maf_mcp._gate_api_tools(list(getattr(agent, "middleware", None) or []))
+             if id(a.function) in held]
+    if not gated:
+        return False
+    ops: dict[str, frozenset[str]] = {}
+    for api in gated:
+        for name, names in api.ops.items():
+            ops[name] = ops.get(name, frozenset()) | names
+    _maf_mcp.install_api_gate(agent, [*gated, _maf_mcp.ApiTool(
+        function=fetch, hints=dict(api_tools.READ_HINTS), description=_FETCH_DESCRIPTION,
+        ops=ops)], member_present=True)
+    return True
+
+
+async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool],
+                 fetch: bool = False) -> list[str]:
+    """Give *agent* the dataset tools. The caller applied the rules of API-4
     (``_api_run_gate``), so *org*, *member* and *has* are the run's own. This
     checks ``DATASETS_ORGS``. Nothing attaches when the agent holds a tool of
-    the same name. Returns the names that attached."""
+    either name. Returns the names that attached.
+
+    *fetch* is True when ``api_read`` attached in this run. Only then does
+    ``data_fetch`` attach, and the gate goes on BEFORE the tool, so no fault
+    leaves it with no gate."""
     from orchestrator import _maf_mcp
 
     if not flag_on(org) or not member or not callable(has):
@@ -249,22 +404,35 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
     opts = getattr(agent, "default_options", None)
     if not isinstance(opts, dict):
         return []
-    tools = build_tools(Binding(org=org, member=member, has=has))
+    binding = Binding(org=org, member=member, has=has)
+    tools = list(build_tools(binding))
+    if fetch:
+        fetch_tool = build_fetch_tool(binding)
+        if _gated_fetch(agent, list(opts.get("tools") or []), fetch_tool):
+            tools.append(fetch_tool)
     # A NEW dict and list, so an agent object that another run holds never
     # changes (a per-run view shares the dict of its agent).
     agent.default_options = {**opts, "tools": [*list(opts.get("tools") or []), *tools]}
-    _log.info("data.attached", tools=list(TOOL_NAMES))
-    return list(TOOL_NAMES)
+    names = [t.name for t in tools]
+    _log.info("data.attached", tools=names)
+    return names
 
 
 __all__ = [
+    "FETCH_NOT_GATED_TEXT",
+    "FETCH_TOOL",
+    "MAIL_SOURCE_TEXT",
     "MAX_ANSWER_BYTES",
     "MAX_VALUE_CHARS",
+    "NO_FETCH_TEXT",
     "QUERY_TOOL",
     "TOOL_NAMES",
     "Binding",
     "answer_text",
     "attach",
+    "build_fetch_tool",
     "build_tools",
+    "fetch_answer_text",
+    "fetch_refusal_text",
     "flag_on",
 ]

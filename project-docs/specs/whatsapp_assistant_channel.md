@@ -1,6 +1,6 @@
 # WhatsApp assistant channel — a member chats with Metorite from their own WhatsApp
 
-**CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 645 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. CH-TEAM-1b waits on a spec edit. The other CH-TEAM slices are not built.
+**CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. CH-TEAM-1b waits on a spec edit. The other CH-TEAM slices are not built.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -2206,7 +2206,7 @@ with no text does not park.
 
 > `front_office_apps.md` §2.7 holds the rules and their tests. FO-43 rewrites this section, and it brings §19.2 fact 6 up to date.
 
-**Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). The rest is SPEC.** Migration 645 holds `team_channels` and `team_channel_participants`. `gateway/team_channels/` resolves a channel and computes its audience. The fence is `tests/unit/test_team_channel_audience.py`. CH-TEAM-1b waits on a spec edit.
+**Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). The rest is SPEC.** Migration 647 holds `team_channels` and `team_channel_participants`. `gateway/team_channels/` resolves a channel and computes its audience. The fence is `tests/unit/test_team_channel_audience.py`. CH-TEAM-1b waits on a spec edit.
 
 The owner chose this theme on 2026-11-08 on task 2348: "Plan 4 and 2 first, then 6 and 8". It is theme 2 of the coverage check of the user stories under task 2258. Metorite: epic task 2431 in the WhatsApp project. Verified against code on 2026-11-09 at `main` `0c5118d4c`.
 
@@ -2318,7 +2318,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 
 **Status: CH-TEAM-1a BUILT (2026-12-04). CH-TEAM-1b waits on a spec edit.**
 
-- Migration 645 adds `team_channels` and `team_channel_participants`. Each table has FORCE RLS. One provider id binds one org only.
+- Migration 647 adds `team_channels` and `team_channel_participants`. Each table has FORCE RLS. One provider id binds one org only.
 - `gateway/team_channels/` resolves a channel in the bound org. It adds and removes participants, and each change raises `participants_version`.
 - `channel_audience` maps each participant to an active member at read time. One outsider pauses the channel, and the allowed set is then empty.
 - CH-TEAM-1a adds no route, no flag and no provider call. So nothing reaches it yet, and it needs no flag.
@@ -2448,8 +2448,8 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 
 | Column | Type | Rule |
 |---|---|---|
-| `organization_id` | `uuid NOT NULL`, default the bound tenant | `REFERENCES organization (id) ON DELETE CASCADE`, as in migration 645. |
-| `channel_id` | `uuid NOT NULL` | `(organization_id, channel_id)` references `team_channels (organization_id, id)` `ON DELETE CASCADE`. The target is the unique index `team_channels_org_id_key` of migration 645. So a policy names a channel of its own org only. |
+| `organization_id` | `uuid NOT NULL`, default the bound tenant | `REFERENCES organization (id) ON DELETE CASCADE`, as in migration 647. |
+| `channel_id` | `uuid NOT NULL` | `(organization_id, channel_id)` references `team_channels (organization_id, id)` `ON DELETE CASCADE`. The target is the unique index `team_channels_org_id_key` of migration 647. So a policy names a channel of its own org only. |
 | `group_subject` | `text NOT NULL` | `CHECK (group_subject LIKE 'group:_%')`. The API stores the folded form that `normalize_grant_subject` gives. |
 | `scope` | `jsonb NOT NULL DEFAULT '{}'` | `CHECK (jsonb_typeof(scope) = 'object')`. The API checks the keys. |
 | `actions` | `text[] NOT NULL DEFAULT '{}'` | No CHECK of the values. The closed list is in code (A2). |
@@ -2457,8 +2457,8 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 | `created_at`, `updated_at` | `timestamptz NOT NULL DEFAULT now()` | |
 
 - The primary key is `(organization_id, channel_id)`.
-- FORCE ROW LEVEL SECURITY, on the pattern of migration 645.
-- It passes `tests/unit/test_tenant_coverage.py` (R5) and `tests/unit/test_org_purge_tenant.py`, as migration 645 does.
+- FORCE ROW LEVEL SECURITY, on the pattern of migration 647.
+- It passes `tests/unit/test_tenant_coverage.py` (R5) and `tests/unit/test_org_purge_tenant.py`, as migration 647 does.
 
 **The `scope` keys (A1).** A save sends one JSON object with at most these four keys.
 

@@ -283,8 +283,42 @@ def test_each_op_has_its_scope() -> None:
         scope = connect.ZOHO_BOOKS_SCOPE_OF_MODULE.get(module)
         assert scope, f"{op.name}: no scope is named for the module {module!r}"
         assert scope in granted, f"{op.name}: {scope} is not asked for at the connect"
+        assert connect.op_scope(ZOHO_BOOKS, op) == scope, op.name
     assert connect.ORGANIZATIONS_PATH.startswith("/books/v3/organizations")
     assert connect.ZOHO_BOOKS_SCOPE_OF_MODULE["organizations"] in granted
+    # Each module of the map is a scope of the consent, so no entry can make
+    # an op that a connected org cannot run.
+    assert set(connect.ZOHO_BOOKS_SCOPE_OF_MODULE.values()) <= granted
+    # API-10c-2 (task 5219): the scope that Zoho's OpenAPI file names for the
+    # GET of each sales module. The receipts, the recurring invoices and the
+    # retainer invoices take the invoices scope.
+    assert {m: connect.ZOHO_BOOKS_SCOPE_OF_MODULE[m] for m in (
+        "estimates", "salesorders", "salesreceipts", "recurringinvoices", "creditnotes",
+        "customerpayments", "retainerinvoices")} == {
+        "estimates": "ZohoBooks.estimates.READ",
+        "salesorders": "ZohoBooks.salesorders.READ",
+        "salesreceipts": "ZohoBooks.invoices.READ",
+        "recurringinvoices": "ZohoBooks.invoices.READ",
+        "creditnotes": "ZohoBooks.creditnotes.READ",
+        "customerpayments": "ZohoBooks.customerpayments.READ",
+        "retainerinvoices": "ZohoBooks.invoices.READ",
+    }
+    # API-10c-3 (task 5391): the scope that Zoho's OpenAPI file names for the
+    # GET of each purchase module. Each one is of the 15, so no org connects
+    # again. The vendor credits take the debit note scope, and the read of one
+    # recurring bill is on ``recurring_bills`` (recurring-bills.yml).
+    assert {m: connect.ZOHO_BOOKS_SCOPE_OF_MODULE[m] for m in (
+        "expenses", "recurringexpenses", "purchaseorders", "bills", "recurringbills",
+        "recurring_bills", "vendorcredits", "vendorpayments")} == {
+        "expenses": "ZohoBooks.expenses.READ",
+        "recurringexpenses": "ZohoBooks.expenses.READ",
+        "purchaseorders": "ZohoBooks.purchaseorders.READ",
+        "bills": "ZohoBooks.bills.READ",
+        "recurringbills": "ZohoBooks.bills.READ",
+        "recurring_bills": "ZohoBooks.bills.READ",
+        "vendorcredits": "ZohoBooks.debitnotes.READ",
+        "vendorpayments": "ZohoBooks.vendorpayments.READ",
+    }
 
 
 def test_the_inventory_reads_are_class_a_and_keep_one_word() -> None:
@@ -1087,7 +1121,9 @@ async def test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it(
     assert res.status_code == 200, res.text
     body = res.json()
     assert (body["op"], body["class"]) == ("list_contacts", "A")
-    assert [a["name"] for a in body["arguments"]] == ["page", "per_page"]
+    # API-10c-2: the contacts take the closed filters of contacts.yml too.
+    assert [a["name"] for a in body["arguments"]] == [k for k, _ in ZOHO_BOOKS.op("list_contacts").query]
+    assert [a["name"] for a in body["arguments"]][:2] == ["page", "per_page"]
 
 
 # ── FLOW-1 (task 5240): the state on the status routes ──────────────────────
