@@ -1404,7 +1404,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-3 | A field has no CRM mapping | The choice "No CRM field (keep on the submission only)" | Stores the answer on the submission. It goes to no CRM field | `test_crm_public_form.py` | BUILT (UI). Server BUILT (S3) |
 | FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server BUILT (S2) |
 | FX-5 | A visitor types a bad phone, date or number | Under the field: "Enter a phone number with 10 digits." | Checks on the page and again on the server. 400 `invalid` with the field | `test_crm_public_form.py` | BUILT (S3) |
-| FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | Server BUILT (UX-1d): 422 `choice_not_in_list`. The editor words are a GAP |
+| FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | BUILT (UX-1d): 422 `choice_not_in_list`, and the editor shows the server message |
 | FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_public_form_r8.py` (server half) | Server half BUILT (S3): the post stores, the answer stays on the submission, and the outcome is `needs_fix`. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
 | FX-8 | A CRM field becomes required after publish | The same banner as FX-7 | Makes the lead with no value when the CRM allows it. Else stores and flags it | same file | GAP (CRM-M10-UX-1) |
 | FX-9 | The Deal stage or pipeline is deleted | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | Server half BUILT (S7, B4): the post stores, the deal starts in the start stage of the pipeline or of the default pipeline, and the outcome is `needs_fix`. S7 makes a deal, not a lead. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
@@ -1591,9 +1591,9 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 
 **A live form.** A list can change after the publish. No post runs the check, so the form keeps taking posts. A post with a choice that left the list makes a lead with no value there, with the outcome `needs_fix`. The next PATCH of the form needs the fix.
 
-**Left.** The editor needs words for `choice_not_in_list` in `formsErrors.ts`. `serverParity.test.ts` fails until they are there. The editor can show the server message, which names the choice.
+**The editor.** `formsErrorMessage` shows the server message for `choice_not_in_list`, because it names the choice. The words in `FORM_ERROR_WORDS` stand in for a refusal with no message.
 
-**Fence.** `tests/unit/test_crm_forms.py`, `tests/unit/test_crm_forms_r8.py` (R8, two orgs) and `tests/unit/test_crm_public_form_r8.py` (the post).
+**Fence.** `tests/unit/test_crm_forms.py`, `tests/unit/test_crm_forms_r8.py` (R8, two orgs), `tests/unit/test_crm_public_form_r8.py` (the post) and `formsApi.test.ts` (the editor words).
 
 ##### Decisions (metorite-78, 2026-12-02, task 4963)
 

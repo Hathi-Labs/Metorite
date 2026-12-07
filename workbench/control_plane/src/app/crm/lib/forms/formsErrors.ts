@@ -10,6 +10,7 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   form_closed: "This form is closed. A closed form cannot open again.",
   form_not_live: "This form is a draft. Publish it first.",
   duplicate_mapping: "Two fields save to the same CRM field. Change one of them.",
+  choice_not_in_list: "A dropdown choice is not in the list of its CRM field. Add it to the CRM field, or remove it from the form.",
   required_unmapped: "A required CRM field has no required form field. Add one, or mark the field Required. Then publish.",
   target_not_ready: "This kind of form cannot go live yet. It stays a draft.",
   mirror_mode_create: "Your CRM is synced from Zoho, so it takes no new form or change.",
@@ -51,6 +52,9 @@ function problemsOf(e: CrmError): string[] {
 
 export function formsErrorMessage(e: unknown, fallback: string = TRY_AGAIN): string {
   if (!(e instanceof CrmError)) return fallback;
+  // FX-6: the server message names the choice. The map words stand in for a refusal with none.
+  const named = e.code === "choice_not_in_list" ? e.detail?.message : undefined;
+  if (typeof named === "string" && named) return named;
   const words = e.code ? FORM_ERROR_WORDS[e.code] : undefined;
   if (words) {
     const problems = e.code === "invalid_field_spec" ? problemsOf(e) : [];
