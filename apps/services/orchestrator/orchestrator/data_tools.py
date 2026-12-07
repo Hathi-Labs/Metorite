@@ -43,15 +43,26 @@ with the label ``TOOL DATA``, of at most :data:`MAX_ANSWER_BYTES`. A refusal
 is a fixed text. The ``data.query`` log line holds the handle, the kind, the
 count and the code only, never a value. Nothing here marks the session.
 
-Fences: ``tests/unit/test_data_query_compile.py`` and
-``tests/unit/test_data_query_r8.py`` (R8).
+**The file (DATA-2e, §7).** ``make_document`` reads a dataset source as the
+run's member. It never builds a caller from its arguments. :func:`attach`
+keeps the Binding of its run in :data:`_RUN_BINDINGS`, keyed by the run id of
+the run context. :func:`run_caller` gives it back only on a frame whose run
+context AND bound artifact context name that same run id. A delegated run
+mints its own run id, so it never reads the Binding of its parent. Then
+:func:`_caller` reads the flag and the run binding again, as each tool does.
+
+Fences: ``tests/unit/test_data_query_compile.py``,
+``tests/unit/test_data_query_r8.py`` (R8), ``tests/unit/test_make_spreadsheet.py``
+and ``tests/unit/test_make_spreadsheet_r8.py`` (R8).
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from acb_common import get_logger
@@ -125,6 +136,63 @@ class Binding:
     org: str
     member: str
     has: Callable[[str], bool] = field(repr=False)
+
+
+#: The Binding of each run that :func:`attach` served on this frame, by run
+#: id (DATA-2e). A NEW read-only mapping on each change, so a nested run never
+#: changes the mapping of its parent. :func:`run_caller` is the one reader.
+_RUN_BINDINGS: ContextVar[Mapping[str, Binding]] = ContextVar(
+    "acb_data_run_bindings", default=MappingProxyType({}))
+#: The most runs that one frame keeps. A run and its sub-runs use few.
+_MAX_RUN_BINDINGS = 32
+
+
+def _run_id() -> str:
+    """The run id of the run context on this frame (``bind_run_context``), or ``""``."""
+    try:
+        from acb_common import get_run_context
+
+        return str((get_run_context() or {}).get("run_id") or "")
+    except Exception:
+        return ""
+
+
+def _keep_binding(binding: Binding) -> None:
+    """Keep *binding* for the run on this frame. No run id keeps nothing."""
+    run = _run_id()
+    if not run:
+        return
+    kept = {k: v for k, v in _RUN_BINDINGS.get().items() if k != run}
+    while len(kept) >= _MAX_RUN_BINDINGS:
+        kept.pop(next(iter(kept)))
+    kept[run] = binding
+    _RUN_BINDINGS.set(MappingProxyType(kept))
+
+
+def run_caller() -> tuple[Any, str | None]:
+    """The ``ChatCaller`` of the run on this frame for a file of
+    ``make_document`` (DATA-2e), or None and the fixed refusal.
+
+    It takes no argument, so no tool argument names an org, a member or a
+    run. The run id of the run context and of the bound artifact context must
+    be the same, and :func:`attach` must have served that run. Then
+    :func:`_caller` reads the flag and the run binding again. A run that holds
+    no Binding gets ``off`` when the flag is off for its org, else "not found"."""
+    from gateway.datasets import store
+
+    from orchestrator import api_tools
+
+    run = _run_id()
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        bound = str((artifact_context() or {}).get("run_id") or "")
+    except Exception:
+        bound = ""
+    binding = _RUN_BINDINGS.get().get(run) if run and bound == run else None
+    if binding is None:
+        return None, store.OFF_TEXT if not flag_on(api_tools._bound_org()) else store.NOT_FOUND
+    return _caller(binding)
 
 
 def flag_on(org: str) -> bool:
@@ -413,6 +481,8 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
     # A NEW dict and list, so an agent object that another run holds never
     # changes (a per-run view shares the dict of its agent).
     agent.default_options = {**opts, "tools": [*list(opts.get("tools") or []), *tools]}
+    # DATA-2e: make_document reads a dataset source through this Binding.
+    _keep_binding(binding)
     names = [t.name for t in tools]
     _log.info("data.attached", tools=names)
     return names
@@ -435,4 +505,5 @@ __all__ = [
     "fetch_answer_text",
     "fetch_refusal_text",
     "flag_on",
+    "run_caller",
 ]
