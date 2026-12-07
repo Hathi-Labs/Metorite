@@ -4328,6 +4328,10 @@ class PackBuild:
     dropped: tuple[str, ...] = ()
     #: The names that the run already holds, so the pack left them out.
     skipped: tuple[str, ...] = ()
+    #: Task 5540. The note to the model when the build is empty for a reason
+    #: that the member can act on, else "". Only the code right sets it
+    #: (``tool_packs.STUDIO_CODE_OFF_NOTE``).
+    empty_note: str = ""
 
 
 def _pack_owner_module(owner: str) -> Any | None:
@@ -4494,13 +4498,21 @@ async def _pack_tools(
         else:
             tools.append(_pack_call(fn, owner, held, run_key, slug))
     prefilter = _PACK_OWNER_FILTERS.get(owner)
+    code_off = False
     if prefilter is not None and tools:
-        tools, dropped = await prefilter(tools, dropped, held=held,
-                                         **_owner_filter_facts(owner, run_ctx, taken))
+        # Task 5540: the code-right drop marks this flag in the same context.
+        mark = _CODE_OFF_DROPPED.set(False)
+        try:
+            tools, dropped = await prefilter(tools, dropped, held=held,
+                                             **_owner_filter_facts(owner, run_ctx, taken))
+            code_off = _CODE_OFF_DROPPED.get() is True
+        finally:
+            _CODE_OFF_DROPPED.reset(mark)
+    note = tool_packs.STUDIO_CODE_OFF_NOTE if code_off and not tools else ""
     _log.info("executor.pack_built", pack=slug, owner=owner, held=held,
               tools=len(tools), dropped=sorted(dropped), skipped=sorted(skipped))
     return PackBuild(slug=slug, owner=owner, held=held, tools=tuple(tools),
-                     dropped=tuple(dropped), skipped=tuple(skipped))
+                     dropped=tuple(dropped), skipped=tuple(skipped), empty_note=note)
 
 
 async def _drop_pack_mirror_writes(
@@ -4732,13 +4744,31 @@ async def _code_right_writable(run_ctx: Any) -> bool:
     return writable
 
 
+def _note_empty_build(agent: Any, build: PackBuild | None) -> None:
+    """Task 5540. Add the note of an empty build to the prompt of *agent*
+    (:attr:`PackBuild.empty_note`). The turn asked for the pack, so the model
+    gets the reason and the next step in words, and not a silent gap. A build
+    with tools, or with no note, adds nothing."""
+    if build is not None and not build.tools and build.empty_note:
+        _append_instructions(agent, build.empty_note, build.empty_note[:60])
+
+
+#: Task 5540. None outside a build of :func:`_pack_tools`. In a build, the
+#: code-right drop sets it to True, so the build knows that it is empty because
+#: the member may not write code, and not for another reason.
+_CODE_OFF_DROPPED: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "acb_studio_code_off_dropped", default=None)
+
+
 async def _drop_studio_code_unless_writable(
     tools: list[Any], dropped: list[str], *, run_ctx: Any = None,
 ) -> tuple[list[Any], list[str]]:
     """Take BOTH code tools out of a ``studio-code`` pack unless the member
     of the run may write code (WS-STU G16a, :func:`_code_right_writable`). A
     pack with no code tool reads nothing. The names are
-    ``acb_skills.studio_tools.STUDIO_CODE_NAMES``, the one list. Fence:
+    ``acb_skills.studio_tools.STUDIO_CODE_NAMES``, the one list. Task 5540: a
+    drop marks :data:`_CODE_OFF_DROPPED`, so the build carries the note that
+    names the way out (``tool_packs.STUDIO_CODE_OFF_NOTE``). Fence:
     ``tests/unit/test_studio_code_tools.py``."""
     from acb_skills.studio_tools import STUDIO_CODE_NAMES
 
@@ -4748,6 +4778,8 @@ async def _drop_studio_code_unless_writable(
         return tools, dropped
     kept = [t for t in tools if _tool_name(t) not in STUDIO_CODE_NAMES]
     gone = [_tool_name(t) for t in tools if _tool_name(t) in STUDIO_CODE_NAMES]
+    if _CODE_OFF_DROPPED.get() is not None:
+        _CODE_OFF_DROPPED.set(True)
     _log.info("executor.studio_code_tools_dropped", tools=sorted(gone), source="pack")
     return kept, [*dropped, *gone]
 
@@ -5881,6 +5913,7 @@ async def _apply_tool_packs(
         # G2: the guarded build, then its read tools only. A pack with no read
         # tool is skipped.
         build = _read_only_build(build) if read_only else build
+        _note_empty_build(agent, build)
         if build is None or not build.tools:
             continue
         builds.append(build)

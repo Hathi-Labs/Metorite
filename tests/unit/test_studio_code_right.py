@@ -103,12 +103,15 @@ class FakeDB:
     names the reads that raise: ``read``, ``groups``, ``org``."""
 
     def __init__(self, value: Any = None, groups: dict[str, list[str]] | None = None,
-                 org: str | None = ORG, fail: set[str] | None = None) -> None:
+                 org: str | None = ORG, fail: set[str] | None = None,
+                 admins: set[str] | None = None) -> None:
         self.row = None if value is None else SimpleNamespace(
             value=value, updated_by="seed@j7a.test", updated_at=_now())
         self.groups = groups or {}
         self.org = org
         self.fail = fail or set()
+        #: Task 5540. The active owners and admins of the org.
+        self.admins = admins or set()
         self.sql: list[str] = []
 
     @contextlib.asynccontextmanager
@@ -124,6 +127,10 @@ class FakeDB:
                 raise RuntimeError("groups read failed")
             return _Result(rows=[SimpleNamespace(subject=g)
                                  for g in self.groups.get(params["email"], [])])
+        if sql.startswith("SELECT 1 FROM app_user"):
+            if "admins" in self.fail:
+                raise RuntimeError("admin read failed")
+            return _Result(first=SimpleNamespace(x=1) if params["email"] in self.admins else None)
         if sql.startswith("SELECT NULLIF(current_setting"):
             if "org" in self.fail:
                 raise RuntimeError("org read failed")
@@ -1335,3 +1342,119 @@ def test_the_if_match_compare_is_of_instants_not_strings():
     assert not code_right._same_time((at + timedelta(microseconds=1)).isoformat(), at)
     assert not code_right._same_time(None, at)
     assert not code_right._same_time("not a time", at)
+
+
+# ── Task 5540: the admins write code by default (dark) ─────────────────────
+
+
+@pytest.fixture
+def admins_flag(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``STUDIO_ORGS`` and ``STUDIO_CODE_ADMINS_ORGS`` for the org of the test.
+    The test sets the second one again to turn the default off."""
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_code_admins_orgs", ORG)
+
+    def _set(value: str) -> None:
+        monkeypatch.setattr(get_settings(), "studio_code_admins_orgs", value)
+
+    return _set
+
+
+def test_the_flag_off_keeps_the_gate_as_before(
+        studio: dict[str, bool | None], admins_flag: Any) -> None:
+    """Flag off: an admin with an empty list is off, and the gate never
+    reads the roles. Mutation: drop the flag check in ``admins_default_on``
+    -> red."""
+    admins_flag("")
+    db = FakeDB(_doc([]), admins={ADMIN})
+    assert _gate(db, ADMIN) == "code_off"
+    assert not any(q.startswith("SELECT 1 FROM app_user") for q in db.sql)
+    db = FakeDB(_doc([ANA]), admins={ADMIN})
+    assert _gate(db, ADMIN) == "code_off"
+    assert _gate(db, ANA) is None
+
+
+def test_the_flag_on_lets_an_admin_write_code_with_an_empty_list(
+        studio: dict[str, bool | None], admins_flag: Any) -> None:
+    """Flag on: an owner or an admin passes, a member does not. Mutation:
+    drop the admin read -> red."""
+    db = FakeDB(_doc([]), admins={ADMIN})
+    assert _gate(db, ADMIN) is None
+    assert _gate(db, ANA) == "code_off"
+    # No row at all is the default too.
+    assert _gate(FakeDB(admins={ADMIN}), ADMIN) is None
+    # A listed member still passes beside the default.
+    assert _gate(FakeDB(_doc([ANA]), admins={ADMIN}), ANA) is None
+
+
+def test_the_admin_default_keeps_the_switch_and_the_feature_first(
+        studio: dict[str, bool | None], admins_flag: Any) -> None:
+    db = FakeDB(_doc([], paused=True), admins={ADMIN})
+    assert _gate(db, ADMIN) == "code_paused"
+    studio[ADMIN] = False
+    assert _gate(FakeDB(_doc([]), admins={ADMIN}), ADMIN) == "code_off"
+
+
+def test_a_removed_default_turns_the_admins_off(
+        studio: dict[str, bool | None], admins_flag: Any) -> None:
+    db = FakeDB({**_doc([]), "admins_removed": True}, admins={ADMIN})
+    assert _gate(db, ADMIN) == "code_off"
+
+
+def test_a_fault_of_the_admin_read_never_answers_none(
+        studio: dict[str, bool | None], admins_flag: Any) -> None:
+    db = FakeDB(_doc([]), admins={ADMIN}, fail={"admins"})
+    assert _gate(db, ADMIN) == "code_off"
+
+
+def test_the_admin_read_names_the_bound_org() -> None:
+    sql = code_right._ADMIN_SQL
+    assert f"u.organization_id = {code_right._BOUND_ORG}" in sql
+    assert f"r.organization_id = {code_right._BOUND_ORG}" in sql
+    assert "r.slug IN ('owner', 'admin')" in sql
+
+
+def test_the_removed_default_survives_each_write() -> None:
+    """A save of the list, a pause and a resume keep ``admins_removed``. A
+    value without the key keeps its bytes."""
+    db = FakeDB(_doc([ANA]))
+    _old, new = asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN,
+                                                    admins_default=False))
+    assert new.admins_removed and db.row.value["admins_removed"] is True
+    asyncio.run(code_right.pause_code(db, by=ADMIN))
+    assert db.row.value["admins_removed"] is True
+    asyncio.run(code_right.resume_code(db, by=ADMIN))
+    assert db.row.value["admins_removed"] is True
+    asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN))
+    assert db.row.value["admins_removed"] is True
+    asyncio.run(code_right.save_writers(db, writers=[ANA], by=ADMIN, admins_default=True))
+    assert "admins_removed" not in db.row.value
+    assert code_right.CodeSetting(writers=(ANA,)).doc() == {
+        "writers": [ANA], "paused_at": None, "paused_by": None}
+
+
+def test_a_stored_admins_removed_of_another_type_is_corrupt() -> None:
+    with pytest.raises(code_right.CodeSettingCorrupt):
+        code_right._parse(SimpleNamespace(value={**_doc([]), "admins_removed": "yes"},
+                                          updated_by=None, updated_at=None))
+
+
+def test_the_routes_send_admins_default_only_with_the_flag(
+        api: SimpleNamespace, admins_flag: Any) -> None:
+    """Flag off: no key in the answer, and a body with the key is 422. Flag
+    on: the answer holds it, and a PUT removes the default."""
+    admins_flag("")
+    r = api.client.get("/studio/settings/code")
+    assert r.status_code == 200 and "admins_default" not in r.json()
+    r = _put(api, {"writers": [], "admins_default": False})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_body"
+    admins_flag(ORG)
+    r = api.client.get("/studio/settings/code")
+    assert r.json()["admins_default"] is True
+    r = _put(api, {"writers": [ANA], "admins_default": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["admins_default"] is False and r.json()["writers"] == [ANA]
+    assert api.audits and api.audits[-1].payload["new"]["admins_removed"] is True
+    # A PUT with no key keeps the removed default.
+    r = _put(api, {"writers": [ANA, GUS]})
+    assert r.json()["admins_default"] is False

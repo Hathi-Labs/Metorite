@@ -94,6 +94,8 @@ __all__ = [
     "RETIRED_OWNERS",
     "RETIRED_RULES_SWAPS",
     "SEAMLESS_REQUEST_TOOLS",
+    "STUDIO_CODE_OFF_NOTE",
+    "STUDIO_CODE_OFF_WORDS",
     "SURFACE",
     "SURFACE_MAX",
     "Choice",
@@ -1476,6 +1478,25 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
   approves it. After a later save, plan again.
 - Never name a tool to the member. Say what it does in product words.
 """
+
+#: Task 5540. The words that Mira says to a member when the build of the
+#: ``studio-code`` pack is empty, because the member may not write code in this
+#: org (``_tool_injection._drop_studio_code_unless_writable``). They name the
+#: setting and give the link of the Studio settings page. They hold no internal
+#: word. Fence: ``tests/unit/test_studio_code_off_note.py``.
+STUDIO_CODE_OFF_WORDS = (
+    "Code is off in this workspace, so I cannot write the code of this screen. "
+    "An admin turns it on in [Studio settings](/studio/settings), under Who can write code."
+)
+
+#: Task 5540. The note to the model for the same case. Layer (a) adds it to the
+#: prompt, and a load of the pack answers it (``_PackLoad._admit_pack``).
+STUDIO_CODE_OFF_NOTE = (
+    "CODE IS OFF. Code is off for this member in this workspace. When the member "
+    "asks for code, say these words, with the link: \"" + STUDIO_CODE_OFF_WORDS + "\" "
+    "Then offer to build the screen with blocks. Never say that the code files are "
+    "not available with no next step."
+)
 
 #: The words of the ``studio-code`` pack (G16a). Each names the code of a
 #: custom screen or the code files of a Studio app. "custom app" and its files
@@ -6549,7 +6570,11 @@ class LoadSkillTools(FunctionMiddleware):
             slug, ctx, frozenset(tool_name(t) for t in live) | frozenset(names))
         tools = tuple(getattr(build, "tools", None) or ())
         if build is None or not tools:
-            return _refused(slug, "unavailable", _unavailable(run, slug))
+            # Task 5540: an empty build that knows its reason answers that
+            # reason (``PackBuild.empty_note``), so the member gets a next step.
+            note = str(getattr(build, "empty_note", "") or "")
+            return _refused(slug, "unavailable",
+                            f"Not loaded. {note}" if note else _unavailable(run, slug))
         # RX-1: the build awaited, so a tool of a spare pack may have started.
         # Task 1747: a build can finish with no suspension (a held pack returns
         # at once), and MAF starts each call of a step as its own task. So this

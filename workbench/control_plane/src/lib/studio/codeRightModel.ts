@@ -16,8 +16,18 @@
  * a status number. The server's own `message` shows only for a 412 and a 422,
  * because the server writes plain text there.
  *
+ * Task 5540: the add field is the shared `SearchPicker` over the one directory
+ * of the org (`fetchDirectory`, `/api/chat/directory`). `writerHits` turns the
+ * people and the groups of a search into hits, and keeps a typed email or
+ * `group:<slug>` that the directory does not hold. An org on
+ * `STUDIO_CODE_ADMINS_ORGS` gets `admins_default` in each answer, and the card
+ * then draws the row "Admins (default)".
+ *
  * Fence: `codeRightModel.test.ts`.
  */
+
+import type { SearchHit } from "@/components/ui/SearchPicker";
+import type { DirectoryEntry } from "@/lib/rooms";
 
 /** The most writers in the list: `MAX_WRITERS` in `gateway/studio/code_right.py`. */
 export const MAX_WRITERS = 200;
@@ -33,6 +43,12 @@ export interface CodeSetting {
   updated_by: string | null;
   updated_at: string | null;
   changed?: boolean;
+  /**
+   * Task 5540. Only for an org on `STUDIO_CODE_ADMINS_ORGS`: true while the
+   * owners and the admins write code by default, false after an admin removed
+   * that row. Absent for every other org.
+   */
+  admins_default?: boolean;
 }
 
 const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -54,6 +70,7 @@ export function readSetting(body: unknown): CodeSetting | null {
     updated_by: text(b.updated_by),
     updated_at: text(b.updated_at),
     ...(typeof b.changed === "boolean" ? { changed: b.changed } : {}),
+    ...(typeof b.admins_default === "boolean" ? { admins_default: b.admins_default } : {}),
   };
 }
 
@@ -207,6 +224,64 @@ export function whenText(iso: string | null | undefined): string {
   return d.toLocaleString("en-GB", {
     day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
   });
+}
+
+// ── The people-and-group picker (task 5540) ────────────────────────────────
+
+/** The most hits in the list under the add field. */
+export const MAX_HITS = 20;
+export const PICK_PLACEHOLDER = "Search people and groups, or type an email";
+export const ADD_EMAIL_HINT = "Add this email address";
+export const ADD_GROUP_HINT = "Add this group";
+
+/** The muted line of a group hit. */
+export function groupHint(entry: Pick<DirectoryEntry, "memberCount">): string {
+  const n = entry.memberCount;
+  if (typeof n !== "number") return "Group";
+  return `Group, ${n} ${n === 1 ? "member" : "members"}`;
+}
+
+/**
+ * The hits of one search: the people and the groups of the directory that are
+ * not on the list yet, at most `MAX_HITS`. A person shows the name and the
+ * email. A group shows the name and its count. The id is the writer that the
+ * server stores: the email in lower case, or `group:<slug>`. When the typed
+ * text is a whole email or `group:<slug>` that no hit holds, one more hit adds
+ * it, so a person that the directory does not list can still be added.
+ */
+export function writerHits(entries: readonly DirectoryEntry[], query: string, current: readonly string[]): SearchHit[] {
+  const hits: SearchHit[] = [];
+  const seen = new Set(current);
+  for (const e of entries) {
+    const id = (e.subject ?? "").trim().toLowerCase();
+    if (!id || seen.has(id)) continue;
+    if (e.kind !== "person" && e.kind !== "group") continue;
+    seen.add(id);
+    const name = (e.displayName ?? "").trim() || writerLabel(id).name;
+    hits.push({ id, name, hint: e.kind === "group" ? groupHint(e) : id });
+    if (hits.length >= MAX_HITS) break;
+  }
+  const typed = checkWriter(query, current);
+  if (typed.ok && !seen.has(typed.writer)) {
+    const group = typed.writer.startsWith("group:");
+    hits.push({ id: typed.writer, name: typed.writer, hint: group ? ADD_GROUP_HINT : ADD_EMAIL_HINT });
+  }
+  return hits;
+}
+
+// ── The row "Admins (default)" (task 5540) ──────────────────────────────────
+
+export const ADMINS_DEFAULT_LABEL = "Admins (default)";
+export const ADMINS_DEFAULT_HINT = "Each owner and admin of the organization";
+
+/** True when the card draws the row "Admins (default)". */
+export function showsAdminsDefault(s: Pick<CodeSetting, "admins_default">): boolean {
+  return s.admins_default === true;
+}
+
+/** True when nobody can write code: no writer, and no admins by default. */
+export function nobodyWrites(s: Pick<CodeSetting, "writers" | "admins_default">): boolean {
+  return s.writers.length === 0 && !showsAdminsDefault(s);
 }
 
 export const EMPTY_LIST = "Nobody can write code yet. Add a person or a group.";

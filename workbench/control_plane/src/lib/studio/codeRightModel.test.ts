@@ -8,6 +8,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ADD_EMAIL_HINT,
+  ADD_GROUP_HINT,
+  MAX_HITS,
   FULL_LIST,
   MAX_WRITERS,
   MAX_WRITER_CHARS,
@@ -20,6 +23,10 @@ import {
   TWIN_WRITER,
   checkWriter,
   failureWords,
+  groupHint,
+  nobodyWrites,
+  showsAdminsDefault,
+  writerHits,
   ifMatchOf,
   lastChangeLine,
   leavesNoControls,
@@ -236,5 +243,66 @@ describe("the lines of the card", () => {
   it("shows a group by its slug and a person by email", () => {
     expect(writerLabel("group:design")).toEqual({ kind: "group", name: "design" });
     expect(writerLabel("a@x.io")).toEqual({ kind: "person", name: "a@x.io" });
+  });
+});
+
+
+// ── Task 5540: the people-and-group picker and the admins row ─────────────────
+
+describe("the hits of the picker", () => {
+  const person = (subject: string, displayName = "") => ({ subject, displayName, kind: "person" as const });
+  const group = (slug: string, memberCount?: number) =>
+    ({ subject: `group:${slug}`, displayName: slug.toUpperCase(), kind: "group" as const, memberCount });
+
+  it("shows a person by name with the email, and a group by name with its count", () => {
+    expect(writerHits([person("Ana@X.io", "Ana"), group("design", 3)], "a", [])).toEqual([
+      { id: "ana@x.io", name: "Ana", hint: "ana@x.io" },
+      { id: "group:design", name: "DESIGN", hint: "Group, 3 members" },
+    ]);
+    expect(groupHint({ memberCount: 1 })).toBe("Group, 1 member");
+    expect(groupHint({})).toBe("Group");
+    // A person with no name shows the email as the name.
+    expect(writerHits([person("bo@x.io")], "", [])[0].name).toBe("bo@x.io");
+  });
+
+  it("drops each writer on the list and each twin", () => {
+    const hits = writerHits([person("ana@x.io"), person("ANA@x.io"), group("design"), person("bo@x.io")], "", ["ana@x.io", "group:design"]);
+    expect(hits.map((h) => h.id)).toEqual(["bo@x.io"]);
+  });
+
+  it("adds a typed email or group that the directory does not hold, once", () => {
+    expect(writerHits([], " New@X.io ", [])).toEqual([{ id: "new@x.io", name: "new@x.io", hint: ADD_EMAIL_HINT }]);
+    expect(writerHits([], "group:ops", [])).toEqual([{ id: "group:ops", name: "group:ops", hint: ADD_GROUP_HINT }]);
+    // The directory holds it: no second row.
+    expect(writerHits([person("new@x.io", "New")], "new@x.io", [])).toHaveLength(1);
+    // Not a writer, or on the list already: no typed row.
+    expect(writerHits([], "ne", [])).toEqual([]);
+    expect(writerHits([], "org", [])).toEqual([]);
+    expect(writerHits([], "new@x.io", ["new@x.io"])).toEqual([]);
+  });
+
+  it("shows at most MAX_HITS hits of the directory", () => {
+    const many = Array.from({ length: 50 }, (_, i) => person(`p${i}@x.io`));
+    expect(writerHits(many, "", [])).toHaveLength(MAX_HITS);
+  });
+});
+
+describe("the admins row", () => {
+  it("reads admins_default only as a boolean, and never makes one up", () => {
+    const base = { writers: [], paused: false };
+    expect(readSetting({ ...base, admins_default: true })?.admins_default).toBe(true);
+    expect(readSetting({ ...base, admins_default: false })?.admins_default).toBe(false);
+    expect(readSetting(base)).not.toHaveProperty("admins_default");
+    expect(readSetting({ ...base, admins_default: "yes" })).not.toHaveProperty("admins_default");
+  });
+
+  it("draws the row only for true, and the empty state only with no writer and no row", () => {
+    expect(showsAdminsDefault({ admins_default: true })).toBe(true);
+    expect(showsAdminsDefault({ admins_default: false })).toBe(false);
+    expect(showsAdminsDefault({})).toBe(false);
+    expect(nobodyWrites({ writers: [] })).toBe(true);
+    expect(nobodyWrites({ writers: [], admins_default: false })).toBe(true);
+    expect(nobodyWrites({ writers: [], admins_default: true })).toBe(false);
+    expect(nobodyWrites({ writers: ["a@x.io"] })).toBe(false);
   });
 });

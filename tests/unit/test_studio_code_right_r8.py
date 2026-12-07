@@ -644,3 +644,35 @@ def test_r8_put_with_the_read_time_or_no_header_writes(world) -> None:
     assert second["changed"] is True and second["updated_at"] != first["updated_at"]
     assert third["writers"] == [_email("out")]
     assert _stored(world, world.a)["writers"] == [_email("out")]
+
+
+# ── Task 5540: the admins write code by default (dark) ─────────────────────
+
+
+def test_r8_the_flag_gives_code_to_the_admin_and_a_removal_takes_it(
+        world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_ADMIN_SQL`` on the real role tables, as the app role. Flag off: as
+    before. Flag on: the admin of org A passes with an empty list, a member
+    does not, and org B never sees the admin of org A. A PUT that removes the
+    default takes the right away again."""
+    monkeypatch.setattr(get_settings(), "studio_code_admins_orgs", "")
+    assert _run(world, lambda: _gate(world.a, "admin")) == "code_off"
+    monkeypatch.setattr(get_settings(), "studio_code_admins_orgs", "*")
+
+    async def go() -> Any:
+        before = await _answers(world)
+        read = await _route("get_code_setting", _admin(world.a))
+        other = await _gate(world.b, member=_email("admin"))
+        put = await _route("put_code_writers", _admin(world.a),
+                           {"writers": [], "admins_default": False})
+        return before, read, other, put, await _gate(world.a, "admin")
+
+    before, read, other, put, after = _run(world, go)
+    assert before["admin"] is None
+    assert {k: v for k, v in before.items() if k != "admin"} == {
+        k: "code_off" for k in PEOPLE if k != "admin"}
+    assert read["admins_default"] is True
+    assert other == "code_off"
+    assert put["admins_default"] is False
+    assert _stored(world, world.a)["admins_removed"] is True
+    assert after == "code_off"

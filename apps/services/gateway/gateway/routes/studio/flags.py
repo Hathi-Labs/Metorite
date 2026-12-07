@@ -137,6 +137,14 @@ With the org off the list, each of the three answers 404.
 :func:`revisions_allowed` is its one reader, and it also needs
 ``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``.
 
+``STUDIO_CODE_ADMINS_ORGS`` (task 5540, ``ai_studio_rows/J7.md``) has the
+same grammar and the same default. For each listed org, an owner or an admin
+of the org may write code by default, also with an empty list. The list read
+shows the row "Admins (default)", and an admin may remove it. With the org
+off the list, the code right is as before. :func:`code_admins_allowed` is its
+one reader, and it also needs ``STUDIO_ORGS``. A flip in production is the gate
+``enforcement-flip``.
+
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
 it answers None for an unset or a bad value. The runner then refuses with
@@ -319,6 +327,17 @@ def revisions_allowed(organization_id: str | None) -> bool:
     if not organization_id or not studio_allowed(organization_id):
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_revisions_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def code_admins_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CODE_ADMINS_ORGS`` holds the org, or holds ``*``,
+    and ``STUDIO_ORGS`` holds it too (task 5540). Default OFF. The one reader
+    of the setting. The org comes from the session, never from request input
+    (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_code_admins_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

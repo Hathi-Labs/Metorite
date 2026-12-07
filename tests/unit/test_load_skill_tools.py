@@ -481,6 +481,29 @@ async def test_an_add_tools_error_loads_nothing(error: type, store, monkeypatch)
     assert loader.record.holds() == () and len(live) == 40 and sticky.sticky == ()
 
 
+async def test_an_empty_build_with_a_note_answers_the_note(store) -> None:
+    """Task 5540. A build that is empty for a reason that the member can act
+    on (``PackBuild.empty_note``) answers that note, and not the plain "not
+    available". Mutation: drop the note branch of ``_admit_pack`` -> red."""
+    async def build(slug: str, _ctx: Any, _holds: Any) -> Any:
+        return ti.PackBuild(slug=slug, owner=EA, held=False, tools=(),
+                            empty_note=tp.STUDIO_CODE_OFF_NOTE)
+
+    loader = _loader(_record(), build=build)
+    with _in_run(loader):
+        answer, _ = await _call(loader, "email", _dummies(10))
+    assert answer == f"Not loaded. {tp.STUDIO_CODE_OFF_NOTE}"
+    assert tp.STUDIO_CODE_OFF_WORDS in answer
+
+    async def plain(slug: str, _ctx: Any, _holds: Any) -> Any:
+        return ti.PackBuild(slug=slug, owner=EA, held=False, tools=())
+
+    loader = _loader(_record(), build=plain)
+    with _in_run(loader):
+        answer, _ = await _call(loader, "email", _dummies(10))
+    assert answer == tp.LOAD_UNAVAILABLE.format(label="Email"), "non-vacuity: no note"
+
+
 async def test_a_load_with_no_live_list_builds_nothing(store, monkeypatch) -> None:
     """A call outside the function loop has no live list. Mutation: build
     before the check → a build with no list to put it in → red."""

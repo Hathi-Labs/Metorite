@@ -2022,6 +2022,16 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Spec: ai_studio.md section 14 TOF-1a, TOF-1b.
     studio_chat_tools_orgs: str = ""
 
+    # Task 5540: STUDIO_CODE_ADMINS_ORGS lists the org ids where an owner or an
+    # admin of the org writes code in Studio by default, also with an empty
+    # list of writers. The list read shows "Admins (default)", and an admin
+    # may remove it. `*` opens every org. Empty opens none, and the code right
+    # is as before. Reader: `gateway.routes.studio.flags.code_admins_allowed`,
+    # which also needs STUDIO_ORGS. A SIGHUP reload applies a change
+    # (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/J7.md.
+    studio_code_admins_orgs: str = ""
+
     # STU-CE-4a (task 5044): STUDIO_CODE_APPROVAL_ORGS lists the org ids where
     # the owner may ask, and another holder of studio:publish may approve, a
     # version whose files are all module files (`modules/<name>/<file>`). The

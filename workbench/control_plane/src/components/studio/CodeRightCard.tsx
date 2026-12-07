@@ -13,6 +13,18 @@
  * A 403 and a 404 leave words and no control. The gateway holds the real
  * checks, and this page only reads its answers.
  *
+ * The add field is the shared people-and-group picker (`components/ui/SearchPicker.tsx`,
+ * task 5540). The admin types, the list under the box shows the people and the
+ * groups of the org with a name and an email or a count, and a pick adds the
+ * writer at once. The search is `fetchDirectory`, the one client of
+ * `/api/chat/directory`. A typed email or `group:<slug>` that the directory
+ * does not hold is one more hit, so it can still be added. `checkWriter`
+ * still checks each pick before the call.
+ *
+ * An org on `STUDIO_CODE_ADMINS_ORGS` (dark, task 5540) gets the row "Admins
+ * (default)" first in the list. Its Remove sends the list with
+ * `admins_default: false`.
+ *
  * Focus: a control is off while a call runs, so the browser drops the focus.
  * After each call the card puts it back. Add and Remove put it on the add
  * field. Pause and Resume put it on the switch button. A read that failed puts
@@ -33,8 +45,9 @@ import { useEffect, useRef, useState } from "react";
 import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
-import { Input } from "@/components/ui/Input";
+import SearchPicker, { type SearchHit } from "@/components/ui/SearchPicker";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { fetchDirectory } from "@/lib/rooms";
 import {
   pauseCode,
   readCodeSetting,
@@ -43,15 +56,21 @@ import {
   type CodeReply,
 } from "@/lib/studio/codeRightApi";
 import {
+  ADMINS_DEFAULT_HINT,
+  ADMINS_DEFAULT_LABEL,
   EMPTY_LIST,
   EMPTY_LIST_HINT,
+  PICK_PLACEHOLDER,
   checkWriter,
   lastChangeLine,
   leavesNoControls,
   listAfterAdd,
   listAfterRemove,
+  nobodyWrites,
+  showsAdminsDefault,
   switchLabel,
   switchLine,
+  writerHits,
   writerLabel,
   type CodeSetting,
 } from "@/lib/studio/codeRightModel";
@@ -67,16 +86,19 @@ export interface CodeRightViewProps {
   load: CodeRightLoad;
   /** A call runs, so each button is off. */
   busy: boolean;
-  draft: string;
+  /** The search of the add field: the hits of one query. */
+  search: (query: string) => Promise<SearchHit[]>;
   /** The words under the add field. */
   fieldError: string | null;
   /** The words of a failed call that is not about the field. */
   failure: string | null;
   /** The words of a call that worked. */
   notice: string | null;
-  onDraft: (value: string) => void;
-  onAdd: () => void;
+  /** The admin picked a hit: its id is the writer to add. */
+  onPick: (writer: string) => void;
   onRemove: (writer: string) => void;
+  /** Remove the row "Admins (default)". */
+  onRemoveAdmins: () => void;
   onToggle: () => void;
   onRetry: () => void;
 }
@@ -147,10 +169,33 @@ function Body(p: CodeRightViewProps) {
         </Button>
       </div>
 
-      {s.writers.length === 0 ? (
+      {nobodyWrites(s) ? (
         <EmptyState icon="Users" message={EMPTY_LIST} hint={EMPTY_LIST_HINT} className="p-4" />
       ) : (
         <ul aria-label="Who can write code" className="flex flex-col divide-y divide-border rounded-lg border border-border">
+          {showsAdminsDefault(s) ? (
+            <li key="admins-default" className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+              <span className="flex min-w-0 items-center gap-2">
+                <Icon name="ShieldCheck" className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="min-w-0">
+                  <span className="block break-words text-sm text-foreground">{ADMINS_DEFAULT_LABEL}</span>
+                  <span className="block text-xs text-muted-foreground">{ADMINS_DEFAULT_HINT}</span>
+                </span>
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={TOUCH}
+                icon="X"
+                aria-label={`Remove ${ADMINS_DEFAULT_LABEL}`}
+                disabled={p.busy}
+                onClick={p.onRemoveAdmins}
+              >
+                Remove
+              </Button>
+            </li>
+          ) : null}
           {s.writers.map((w) => {
             const who = writerLabel(w);
             return (
@@ -180,34 +225,29 @@ function Body(p: CodeRightViewProps) {
         </ul>
       )}
 
-      <form
-        className="flex flex-col gap-1"
-        onSubmit={(e) => { e.preventDefault(); if (!p.busy) p.onAdd(); }}
-      >
+      <div className="flex flex-col gap-1">
         <label htmlFor={FIELD_ID} className="text-xs text-muted-foreground">Add a person or a group</label>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            id={FIELD_ID}
-            type="text"
-            value={p.draft}
-            onChange={(e) => p.onDraft(e.target.value)}
-            placeholder="Email or group:slug"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            disabled={p.busy}
-            aria-invalid={p.fieldError ? true : undefined}
-            aria-describedby={p.fieldError ? FIELD_ERROR_ID : undefined}
-            // The danger border and the danger focus ring (`globals.css`).
-            data-refused={p.fieldError ? "true" : undefined}
-            className={`min-w-0 flex-1 basis-56 ${TOUCH}`}
-          />
-          <Button type="submit" variant="primary" size="sm" className={TOUCH} icon="Plus" disabled={p.busy}>Add</Button>
-        </div>
+        <SearchPicker
+          id={FIELD_ID}
+          label="People and groups"
+          placeholder={PICK_PLACEHOLDER}
+          search={p.search}
+          // A new list asks again, so a writer that was just added leaves the hits.
+          searchKey={s.writers.join(",")}
+          searchEmpty
+          value={null}
+          onChange={(hit) => { if (hit && !p.busy) p.onPick(hit.id); }}
+          disabled={p.busy}
+          invalid={Boolean(p.fieldError)}
+          describedBy={p.fieldError ? FIELD_ERROR_ID : undefined}
+          // The danger border and the danger focus ring (`globals.css`).
+          refused={Boolean(p.fieldError)}
+          className={TOUCH}
+        />
         {p.fieldError ? (
           <p id={FIELD_ERROR_ID} role="alert" className="break-words text-xs text-destructive">{p.fieldError}</p>
         ) : null}
-      </form>
+      </div>
 
       {p.failure ? <p role="alert" className="break-words text-xs text-destructive">{p.failure}</p> : null}
       {p.notice ? <p role="status" className="text-xs text-muted-foreground">{p.notice}</p> : null}
@@ -220,7 +260,6 @@ function Body(p: CodeRightViewProps) {
 export default function CodeRightCard() {
   const [load, setLoad] = useState<CodeRightLoad>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -285,9 +324,9 @@ export default function CodeRightCard() {
     return false;
   }
 
-  function add() {
+  function add(picked: string) {
     if (!setting) return;
-    const check = checkWriter(draft, setting.writers);
+    const check = checkWriter(picked, setting.writers);
     if (!check.ok) {
       setNotice(null);
       setFailure(null);
@@ -295,10 +334,17 @@ export default function CodeRightCard() {
       focusById(FIELD_ID);
       return;
     }
-    void run(() => saveCodeWriters(listAfterAdd(setting.writers, check.writer), setting), "field").then((ok) => {
-      if (ok) setDraft("");
-    });
+    void run(() => saveCodeWriters(listAfterAdd(setting.writers, check.writer), setting), "field");
   }
+
+  function removeAdmins() {
+    if (!setting) return;
+    void run(() => saveCodeWriters([...setting.writers], setting, { adminsDefault: false }), "field");
+  }
+
+  // The hits of one query. A failed read throws, and the picker shows its own words.
+  const writers = setting?.writers ?? [];
+  const search = (query: string) => fetchDirectory(query).then((entries) => writerHits(entries, query, writers));
 
   function remove(writer: string) {
     if (!setting) return;
@@ -314,13 +360,13 @@ export default function CodeRightCard() {
     <CodeRightView
       load={load}
       busy={busy}
-      draft={draft}
+      search={search}
       fieldError={fieldError}
       failure={failure}
       notice={notice}
-      onDraft={(v) => { setDraft(v); setFieldError(null); setNotice(null); }}
-      onAdd={add}
+      onPick={add}
       onRemove={remove}
+      onRemoveAdmins={removeAdmins}
       onToggle={toggle}
       onRetry={() => {
         focusWant.current = "field";
