@@ -84,7 +84,7 @@ FETCH_PAGE_WIRE_CAP = 4 * 1024 * 1024
 FETCH_BUDGET_PART = 2
 
 #: The most bytes of the data of one ``data_fetch`` answer, in UTF-8 (§11.2:
-#: about 2 KB). The fixed note and the marks of the one frame are outside it.
+#: a hard 2 KiB). The fixed note and the marks of the one frame are outside it.
 FETCH_ANSWER_BYTES = 2 * 1024
 
 #: The most preview rows of one ``data_fetch`` answer (§11.2: 5 rows).

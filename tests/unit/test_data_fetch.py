@@ -607,7 +607,6 @@ async def test_7_the_tool_refuses_outside_the_gate(monkeypatch) -> None:
 async def test_7_inside_the_gate_the_caller_is_the_run_binding(monkeypatch) -> None:
     from acb_common import get_settings
     from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
-
     from orchestrator import _maf_mcp, data_tools
 
     seen: list[Any] = []
@@ -644,8 +643,8 @@ async def test_7_inside_the_gate_the_caller_is_the_run_binding(monkeypatch) -> N
 
 async def test_7_data_fetch_attaches_only_beside_a_gated_api_read(monkeypatch) -> None:
     from acb_common import get_settings
-
     from orchestrator import _maf_mcp, api_tools, data_tools
+
     from tests.unit._maf_mcp_fakes import native_agent
 
     monkeypatch.setattr(get_settings(), "datasets_orgs", "*", raising=False)
@@ -701,3 +700,40 @@ def test_7_a_refusal_of_the_route_names_no_value() -> None:
                                                   "message": "password=hunter2"})
     text = data_tools.fetch_refusal_text(df.Outcome(None, None, "upstream_error", http=exc))
     assert "hunter2" not in text and "500" in text
+
+
+# ── Task 5517: a cancel, and a mail label in the plain host of the row ──────
+
+
+async def test_5517_a_cancelled_fetch_marks_its_set_failed(monkeypatch) -> None:
+    """A member stops the run, or the tool watchdog cancels the walk. The set
+    must read ``failed``, so it frees its live slot and its org bytes, and
+    the cancel goes on. Mutation: no ``except asyncio.CancelledError`` in
+    ``run_fetch`` -> the set stays ``fetching`` -> red."""
+    import asyncio
+
+    sets, _wire, _raw = _world(monkeypatch, _pages(INVOICES))
+
+    async def _cancelled(caller: Any, handle: str, rows: Any) -> Any:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(store, "append_rows", _cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await _fetch()
+    assert len(sets.sets) == 1
+    assert [one["state"] for one in sets.sets.values()] == ["failed"]
+
+
+async def test_5517_a_mail_label_in_the_row_host_is_refused_before_the_set_and_the_spend(
+        monkeypatch) -> None:
+    """The plain API host of the row has a mail label, such as a host that
+    the customer chose for a ``host_suffix`` template. The fetch refuses with
+    ``mail_source`` before the set, before any limiter spend and before any
+    request. Mutation: no ``_mail_row`` in ``fetch_for`` -> a set and a spend
+    happen first -> red."""
+    sets, wire, raw = _world(monkeypatch, _pages(INVOICES))
+    rows = routes.tenant_session.__self__  # the Rows fake of ``f.hermetic``
+    rows.put(f.ORG_A, f.credential(api_domain="https://inbox.zohoapis.in"))
+    out = await _fetch()
+    assert out.http is not None and out.http.detail == {"code": routes.MAIL_SOURCE}
+    assert sets.sets == {} and wire.sent == [] and raw.data == {}

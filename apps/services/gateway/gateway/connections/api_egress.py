@@ -488,10 +488,9 @@ def _parse(body: bytes, op: Operation, exact: bool) -> Any:
 
 def _wire_cap_held(wire_cap: int) -> int:
     """*wire_cap*, when it is a whole number from 1 to the ceiling of the
-    guard. Else ``ValueError``: a bad cap is a fault of the code."""
-    if (isinstance(wire_cap, bool) or not isinstance(wire_cap, int)
-            or not 0 < wire_cap <= outbound_guard.MAX_ANSWER_CEILING):
-        raise ValueError("the wire cap is 1 to the ceiling of the guard")
+    guard. Else ``ValueError``: a bad cap is a fault of the code. The range
+    rule is the one rule of the guard, ``outbound_guard.check_caps``."""
+    outbound_guard.check_caps(wire_cap, None)
     return wire_cap
 
 
