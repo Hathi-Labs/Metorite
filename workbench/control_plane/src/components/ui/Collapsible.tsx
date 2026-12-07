@@ -296,9 +296,7 @@ export function CollapsibleCardHeader({
       ) : null}
       <span
         data-rollup-title=""
-        // The title is never cut by the words beside it (task 5535): a summary
-        // or an aside takes the space left, and cuts first.
-        className={`flex min-w-0 items-baseline gap-1 ${(shut && summary) || (aside && !shut) ? "max-w-[60%] shrink-0" : ""}`}
+        className={`flex min-w-0 items-baseline gap-1 ${shut && summary ? "max-w-[60%] shrink-0" : ""}`}
       >
         {/* The title cuts to one line, so its whole words are its tooltip
             (review of #1012). A rich title gives the plain label. */}
@@ -308,11 +306,7 @@ export function CollapsibleCardHeader({
         {counted ? <span className="shrink-0 font-normal tabular-nums text-muted-foreground">· {count}</span> : null}
       </span>
       {aside && !shut ? (
-        <span
-          data-rollup-aside=""
-          className="min-w-0 flex-1 truncate font-normal text-muted-foreground"
-          title={typeof aside === "string" ? aside : undefined}
-        >
+        <span data-rollup-aside="" className="min-w-0 font-normal text-muted-foreground">
           {aside}
         </span>
       ) : null}

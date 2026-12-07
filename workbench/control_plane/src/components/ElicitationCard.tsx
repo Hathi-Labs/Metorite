@@ -210,7 +210,9 @@ export default function ElicitationCard({
     ? DECLINED_TITLE
     : isAnswered ? ANSWERED_TITLE : (openTitle ?? questionsTitle(questions.length));
   const declinedNote = declinedNoteFor(questions.map(statedDefault));
-  const aside = declined ? declinedNote : answered ? plainTitle(answered) : undefined;
+  // Task 5535: an answered card names its choices in the folded summary
+  // only. Open, its body shows them, so no aside cuts the title ("Answe…").
+  const aside = declined ? declinedNote : undefined;
   const canDecline = !!onDecline && !closed;
   // Glass only (GL-4): a card that wants an answer is tinted, and a settled
   // card is a plain surface. Each has a solid icon tile in a system colour.

@@ -319,8 +319,10 @@ describe("ElicitationCard: an answered card folds to one line (task 5535)", () =
   it("an answered card reads \"Answered\" with the choices on its title row", () => {
     const done = render({ answered: "#23 with #22?: Archive both #22 and #23" });
     expect(done).toContain(`>${ANSWERED_TITLE}<`);
-    expect(element(done, "data-rollup-aside")).toContain("truncate");
-    // The title keeps its words: the choices cut first (owner: "Answe…").
-    expect(element(done, "data-rollup-title")).toContain("shrink-0");
+    // The title keeps its words (owner: "Answe…"): an open answered card
+    // draws no aside beside it. The folded summary names the choices.
+    expect(done).not.toContain("data-rollup-aside");
+    expect(src)
+      .toContain("summary={declined ? declinedNote : (answered || undefined)}");
   });
 });
