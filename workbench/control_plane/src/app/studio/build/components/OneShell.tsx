@@ -267,7 +267,7 @@ export default function OneShell(p: OneShellProps) {
       {p.bars}
       {/* The app stays mounted while a file is open, so its state is there on the way back. */}
       <div className={onApp ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-        <Stage pkg={pkg} manifest={p.manifest} hash={p.hash} live={p.live} object={p.object} onObject={p.onObject}
+        <Stage pkg={pkg} manifest={p.manifest} hash={p.hash} filesKey={files.state.loaded?.sha ?? null} live={p.live} object={p.object} onObject={p.onObject}
           page={page} screens={screens} screensOn={CODE_SCREENS_ON} device={phone ? "desktop" : device} runKey={runKey}
           selecting={selecting} onSelected={pickPart} onConsole={onConsole} />
       </div>

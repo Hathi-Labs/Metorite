@@ -33,6 +33,8 @@ export interface StageProps {
   manifest: unknown;
   /** The hash of the draft that shows. A new hash is a new door, so the sample rows read again. */
   hash: string;
+  /** The `sha` of the stored draft files. A code view of the frame reads its screen again when it changes. */
+  filesKey?: string | null;
   /** The app frame may read a declared MCP source (STU-I11b): true with no unsaved edit. */
   live: boolean;
   object: string | null;
@@ -130,7 +132,7 @@ export default function Stage(p: StageProps) {
       <div ref={content} className="h-full overflow-auto" onScroll={() => setBox(null)}>
         {p.page === null ? <Waiting /> : null}
         {p.page === APP_PAGE ? (
-          <PreviewTab key={p.runKey} manifest={p.manifest} hash={p.hash} pkg={p.pkg} object={p.object} onObject={p.onObject}
+          <PreviewTab key={p.runKey} manifest={p.manifest} hash={p.hash} filesKey={p.filesKey} pkg={p.pkg} object={p.object} onObject={p.onObject}
             live={p.live} device={p.device} />
         ) : null}
         {screen ? (
