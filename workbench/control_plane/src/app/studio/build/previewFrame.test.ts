@@ -91,7 +91,7 @@ vi.mock("@/components/studio/StudioPage", async (orig) => {
   };
 });
 /** STU-I11b. Each live door that the pane makes. Set `server`, and the door reports a live answer at once. */
-const liveDoors = vi.hoisted(() => ({ made: 0, notLive: 0, server: null as string | null }));
+const liveDoors = vi.hoisted(() => ({ made: 0, notLive: 0, servers: [] as string[], server: null as string | null }));
 vi.mock("@/lib/studio/realDoor", async (orig) => {
   const real = await orig<typeof import("@/lib/studio/realDoor")>();
   return {
@@ -99,7 +99,7 @@ vi.mock("@/lib/studio/realDoor", async (orig) => {
     createLivePreviewDoor: (opts: Parameters<typeof real.createLivePreviewDoor>[0]) => {
       liveDoors.made++;
       if (liveDoors.server) opts.onLive(liveDoors.server);
-      return real.createLivePreviewDoor({ ...opts, onNotLive: () => { liveDoors.notLive++; opts.onNotLive?.(); } });
+      return real.createLivePreviewDoor({ ...opts, onNotLive: opts.onNotLive ? (server) => { liveDoors.notLive++; liveDoors.servers.push(server); opts.onNotLive?.(server); } : undefined });
     },
   };
 });
@@ -187,6 +187,7 @@ beforeEach(() => {
   calls.length = 0;
   liveDoors.made = 0;
   liveDoors.notLive = 0;
+  liveDoors.servers = [];
   liveDoors.server = null;
   fileUrls.length = 0;
   records.length = 0;
@@ -453,8 +454,22 @@ describe("the live preview read of the app pane (STU-I11b)", () => {
     expect(liveDoors.notLive).toBe(1);
     // The pane clears its own key only.
     const cur = { key: "k1", server: "github" };
-    expect(clearLive(cur, "k1")).toBeNull();
-    expect(clearLive(cur, "k2")).toBe(cur);
+    expect(liveDoors.servers).toEqual(["github"]);
+    expect(clearLive(cur, "k1", "github")).toBeNull();
+    expect(clearLive(cur, "k2", "github")).toBe(cur);
+    expect(clearLive(cur, "k1", "slack")).toBe(cur);
+  });
+
+  it("a failed read of another server reports its own server, so the line of the first stays (I11b-1)", async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), method: (init?.method ?? "GET").toUpperCase() });
+      return new Response(JSON.stringify({ detail: { code: "mcp_tool_error" } }), { status: 502 });
+    });
+    draw(true, { ...LIVE_MANIFEST, actions: [...LIVE_MANIFEST.actions, { id: "chans", uses: "mcp:slack.list_channels" }] });
+    await paneDoor().read({ action: "mcp:slack.list_channels" }).catch(() => {});
+    expect(liveDoors.servers).toEqual(["slack"]);
+    const line = { key: `${PKG}:h1`, server: "github" };
+    expect(clearLive(line, line.key, liveDoors.servers[0])).toBe(line);
   });
 
   it("a live answer adds the line directly after the sample line, and only with live", () => {

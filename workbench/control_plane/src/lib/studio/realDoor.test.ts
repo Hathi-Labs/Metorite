@@ -1117,9 +1117,11 @@ describe("the live preview door (STU-I11b)", () => {
     const m502 = make(502, { detail: { code: "mcp_tool_error" } });
     await m502.door.read({ action: "mcp:github.list_issues" }).catch(() => {});
     expect(m502.onNotLive).toHaveBeenCalledTimes(1);
+    expect(m502.onNotLive).toHaveBeenCalledWith("github");
     const m403 = make(403, { detail: { code: "source_not_open", message: "x" } });
     expect(await m403.door.read({ action: "mcp:github.list_issues" })).toEqual([]);
     expect(m403.onNotLive).toHaveBeenCalledTimes(1);
+    expect(m403.onNotLive).toHaveBeenCalledWith("github");
     const ok = make();
     await ok.door.read({ action: "mcp:github.list_issues" });
     expect(ok.onNotLive).not.toHaveBeenCalled();
