@@ -61,6 +61,10 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     promoted,
 )
 
+# Task 5520: skip with no database, as the sibling R8 suites do. Without the
+# gate, the module-scoped ``promoted`` fixture parses an empty URL and errors.
+pytestmark = _DB_GATE
+
 _ROOT = Path(__file__).resolve().parents[2]
 _MIGRATION_MARK = "CREATE TABLE IF NOT EXISTS data_sets ("
 _TABLES = ("data_sets", "data_set_rows")
