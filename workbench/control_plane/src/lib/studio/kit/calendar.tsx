@@ -1,0 +1,131 @@
+/**
+ * CalendarMonth (STU-CF-R1, task 5547): a month grid of events, like the Calendar view of Projects.
+ * Today is marked with the accent. It uses plain `Date`: `date-fns` is a vendor library, and a kit
+ * part may not import one (see `kanban.tsx`). An event takes the hue of its `tone` by name.
+ */
+import type { ReactElement } from "react";
+
+import Button from "@/components/ui/Button";
+import { statusAccent } from "@/lib/statusAccent";
+
+import { dayParts, eventsOn, monthGrid, shiftMonth, toDay } from "./calendarModel";
+import type { CalendarEventData, DayNumber } from "./calendarModel";
+import { cx, useControllable } from "./cx";
+import "./utilities";
+
+export type { CalendarEventData } from "./calendarModel";
+
+export interface CalendarMonthProps {
+  events: CalendarEventData[];
+  /** The month now shown, as `{ year, month }` with a month from 0 to 11. Leave it out to let the part keep it. */
+  month?: { year: number; month: number };
+  /** The first month, for an uncontrolled part. Default: the month of today. */
+  defaultMonth?: { year: number; month: number };
+  onMonthChange?: (month: { year: number; month: number }) => void;
+  onEventClick?: (event: CalendarEventData) => void;
+  onDayClick?: (day: string) => void;
+  /** Mark another day as today, as "2026-12-07". Default: the clock. */
+  today?: string | Date;
+  /** The first day of the week. Default Monday (1). */
+  weekStartsOn?: 0 | 1;
+  /** Events that one day shows before "+N more". Default 3. */
+  maxPerDay?: number;
+  className?: string;
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+const text = (n: DayNumber): string => {
+  const p = dayParts(n);
+  return `${p.y}-${String(p.m + 1).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
+};
+
+export function CalendarMonth({
+  events, month, defaultMonth, onMonthChange, onEventClick, onDayClick, today, weekStartsOn = 1, maxPerDay = 3, className,
+}: CalendarMonthProps): ReactElement {
+  const now = today === undefined ? toDay(new Date()) : toDay(today);
+  const nowParts = dayParts(now);
+  const [shown, setShown] = useControllable<{ year: number; month: number }>(
+    month,
+    defaultMonth ?? { year: nowParts.y, month: nowParts.m },
+    onMonthChange,
+  );
+  const weeks = monthGrid(shown.year, shown.month, weekStartsOn);
+  const heads = Array.from({ length: 7 }, (_, i) => WEEKDAYS[(i + weekStartsOn) % 7]);
+  const go = (by: number) => setShown(shiftMonth(shown.year, shown.month, by));
+  return (
+    <div className={cx("flex flex-col gap-3", className)}>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-foreground" aria-live="polite">
+          {MONTHS[shown.month]} {shown.year}
+        </h2>
+        <div className="flex items-center gap-1">
+          <Button variant="secondary" size="sm" onClick={() => setShown({ year: nowParts.y, month: nowParts.m })}>
+            Today
+          </Button>
+          <Button variant="ghost" size="icon-sm" icon="ChevronLeft" aria-label="Previous month" onClick={() => go(-1)} />
+          <Button variant="ghost" size="icon-sm" icon="ChevronRight" aria-label="Next month" onClick={() => go(1)} />
+        </div>
+      </div>
+      <div className="overflow-hidden rounded-xl border border-border bg-card">
+        <div className="grid grid-cols-7 border-b border-border bg-muted/30">
+          {heads.map((h) => (
+            <div key={h} className="px-2 py-1.5 text-center text-[11px] font-medium uppercase text-muted-foreground">
+              {h}
+            </div>
+          ))}
+        </div>
+        {weeks.map((week, wi) => (
+          <div key={wi} className={cx("grid grid-cols-7", wi > 0 && "border-t border-border")}>
+            {week.map((cell, ci) => {
+              const p = dayParts(cell.day);
+              const list = eventsOn(events, cell.day);
+              const isToday = cell.day === now;
+              return (
+                <div
+                  key={cell.day}
+                  data-day={text(cell.day)}
+                  aria-current={isToday ? "date" : undefined}
+                  className={cx("min-h-20 min-w-0 p-1 sm:min-h-24 sm:p-1.5", ci > 0 && "border-l border-border", !cell.inMonth && "bg-muted/20")}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onDayClick?.(text(cell.day))}
+                    aria-label={`${MONTHS[p.m]} ${p.d}, ${p.y}${isToday ? ", today" : ""}`}
+                    className={cx(
+                      "tech-transition mb-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] tabular-nums",
+                      isToday ? "bg-primary font-semibold text-primary-foreground" : cell.inMonth ? "text-foreground hover:bg-secondary" : "text-muted-foreground hover:bg-secondary",
+                    )}
+                  >
+                    {p.d}
+                  </button>
+                  <div className="flex flex-col gap-0.5">
+                    {list.slice(0, maxPerDay).map((e) => {
+                      const accent = statusAccent({ color: e.tone, index: 1 });
+                      return (
+                        <button
+                          key={e.id}
+                          type="button"
+                          title={e.title}
+                          onClick={() => onEventClick?.(e)}
+                          className={cx("tech-transition block w-full truncate rounded px-1.5 py-0.5 text-left text-[11px] leading-4", accent.chip)}
+                        >
+                          {e.title}
+                        </button>
+                      );
+                    })}
+                    {list.length > maxPerDay ? (
+                      <span className="px-1 text-[11px] text-muted-foreground">+{list.length - maxPerDay} more</span>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
