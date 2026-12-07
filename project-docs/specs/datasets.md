@@ -14,6 +14,10 @@ DATA-2f (task 5413) is built for the texts: the "too large" texts and the spill
 of `api_read` name `data_fetch` in a run that holds it. The measurement moved
 to task 5532.
 
+DATA-3a (task 5415) is built for the types half, dark behind the same flag.
+`Projection.types` gives each projected Zoho Books field its column type
+(§6.1). The meaning ref moved to task 5560.
+
 No other slice is built. The spec holds the state of each slice in §17.
 
 **Tier: INFORMED.** It records a design and its reasons. The slice rows of §17
@@ -935,6 +939,13 @@ until DATA-5a adds its grant check.
   drops preview rows, then columns, and names what it shows.
 - Fences: `test_data_fetch.py` and `test_data_fetch_r8.py` (R8).
 
+**Built.** DATA-3a, the types half (task 5415), dark behind `DATASETS_ORGS`.
+`template.Projection.types` and its validator are built. Each projected
+Zoho Books op has its types. `fetch.columns_of` reads a declared type first.
+`ops_hash(ZOHO_BOOKS)` does not change.
+
+The fences of DATA-3a are `test_data_fetch.py` and `test_api_projection.py`.
+
 Two parts are not built in DATA-2b:
 
 - The `usage_event` of each fetch at price 0 (§13). A later slice writes it,
@@ -1006,7 +1017,7 @@ timeout 300 uv run pytest -q tests/unit/test_api_chat_tools.py
 # DATA-2g
 timeout 600 uv run pytest -q tests/unit/test_write_artifact_tables.py
 # DATA-3a
-timeout 600 uv run pytest -q tests/unit/test_data_fetch.py
+timeout 600 uv run pytest -q tests/unit/test_data_fetch.py tests/unit/test_api_projection.py
 # DATA-3b
 timeout 900 uv run pytest -q tests/unit/test_subagent_contract.py tests/unit/test_api_connections_r8.py
 # DATA-3c

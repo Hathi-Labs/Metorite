@@ -233,6 +233,15 @@ MAX_PAGE_SIZE = 200
 #: The most fields that a projection keeps.
 MAX_PROJECTION_FIELDS = 40
 
+#: The closed list of the column types that :attr:`Projection.types` may give
+#: a kept field (DATA-3a, ``datasets.md`` §6.1). It equals the keys of
+#: ``gateway.datasets.query.GRAMMAR_TYPES``. This module is pure and imports
+#: no dataset module, so it holds its own copy, and
+#: ``test_api_projection.py`` checks that the two lists agree.
+COLUMN_TYPES: tuple[str, ...] = (
+    "text", "email", "select", "number", "money", "date", "datetime", "checkbox", "boolean",
+)
+
 #: The largest raw answer that a projected op reads, before the projection.
 #: It is below ``outbound_guard.MAX_ANSWER_CEILING`` (8 MiB).
 #: ``test_api_projection.py`` checks that the two agree. Only an op with a
@@ -378,6 +387,12 @@ class Projection:
     projection keeps each field, as before (fail closed). An op opts in with
     one line, such as ``projection=Projection(items="invoices",
     fields=(...), raw_cap=2 * 1024 * 1024)``.
+
+    ``types`` gives a column type to a kept field, for the columns of a
+    dataset (DATA-3a, ``datasets.md`` §6.1). It is optional. A field with no
+    type falls back to the summary rule of ``datasets.fetch.columns_of``,
+    then to ``text``. A type changes no request and no answer of the API, so
+    it is not part of ``connect.ops_hash``.
     """
 
     #: The key of the answer that holds the list of rows.
@@ -393,6 +408,11 @@ class Projection:
     #: list, such as ``page_context``. Each other key of the answer goes, so
     #: a key that a later version of the API adds never reaches the chat.
     keep: tuple[str, ...] = ()
+    #: The column type of a kept field, as pairs ``(field, type)``, such as
+    #: ``(("date", "date"), ("total", "money"))``. Each field is a kept field,
+    #: named once, and each type is of :data:`COLUMN_TYPES`. Pairs, as in
+    #: ``choices``, keep the frozen row hashable.
+    types: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -877,6 +897,23 @@ def _check_projection(where: str, op: Operation) -> None:
         named = {op.total.field, *([op.total.currency] if op.total.currency else [])}
         if op.total.items != proj.items or not named <= set(proj.fields):
             raise TemplateError("projection", where, "the projection keeps the fields of the total")
+    _check_projection_types(where, proj)
+
+
+def _check_projection_types(where: str, proj: Projection) -> None:
+    """The column types of a projection (DATA-3a): each pair names a kept
+    field once, with a type of :data:`COLUMN_TYPES`."""
+    types = proj.types
+    if not isinstance(types, tuple) or not all(
+            isinstance(pair, tuple) and len(pair) == 2
+            and isinstance(pair[0], str) and isinstance(pair[1], str) for pair in types):
+        raise TemplateError("projection", where, "the types of a projection are pairs")
+    names = [name for name, _ in types]
+    if len(names) != len(set(names)) or not set(names) <= set(proj.fields):
+        raise TemplateError("projection", where,
+                            "a type names a field that the projection keeps, once")
+    if any(kind not in COLUMN_TYPES for _, kind in types):
+        raise TemplateError("projection", where, "a column type is of the closed list")
 
 
 def _check_summary(where: str, op: Operation) -> None:
@@ -1205,6 +1242,7 @@ def _check_size(op: Operation, args: Mapping[str, Any]) -> None:
 
 __all__ = [
     "CHOICE_VALUE",
+    "COLUMN_TYPES",
     "HOST_PARTITIONS",
     "HOST_SUFFIXES",
     "MAIL_PROVIDER_HOSTS",

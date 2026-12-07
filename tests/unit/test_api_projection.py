@@ -38,6 +38,9 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | P24 | the API namespace keeps the Studio limits, or the Studio takes 60 | ``test_the_api_limits_are_60_and_300_and_the_studio_keeps_10_and_60`` |
 | P25 | the walk passes the reserve of the org read | ``test_the_walk_stops_with_partial_before_the_budget_is_passed`` |
 | P26 | an answer past 64 KiB goes whole with the spill off | ``test_an_answer_past_64_kib_needs_the_spill`` |
+| P27 | the validator takes an unknown column type, or a type on a field it does not keep | ``test_the_grammar_refuses_a_bad_projection_summary_or_choice`` |
+| P28 | ``_ops_digest`` hashes the projection or its types | ``test_the_column_types_leave_the_approved_hash_as_it_was`` |
+| P29 | ``COLUMN_TYPES`` and ``GRAMMAR_TYPES`` drift apart | ``test_the_column_types_are_the_types_of_the_query_grammar`` |
 """
 
 from __future__ import annotations
@@ -59,6 +62,7 @@ from gateway import outbound_guard
 from gateway.connections import api_egress
 from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
+    COLUMN_TYPES,
     MAX_ANSWER_CAP,
     MAX_RAW_CAP,
     MAX_WALK_SECONDS,
@@ -703,9 +707,48 @@ def _clients() -> Any:
     ({"choices": (("kind", (("open", "Status.Open&x=1"),)),)}, "query_choice"),
     ({"choices": (("kind", (("open", "a.b.c"),)),)}, "query_choice"),
     ({"choices": (("kind", ()),)}, "query_choice"),
+    # DATA-3a: the column types of a projection.
+    ({"projection": Projection(items="rows", fields=("id", "amount", "due", "who"),
+                               types=(("amount", "money"), ("due", "date")))}, None),
+    ({"projection": Projection(items="rows", fields=("id", "amount", "due", "who"),
+                               types=(("amount", "currency"),))}, "projection"),
+    ({"projection": Projection(items="rows", fields=("id", "amount", "due", "who"),
+                               types=(("cost", "money"),))}, "projection"),
+    ({"projection": Projection(items="rows", fields=("id", "amount", "due", "who"),
+                               types=(("due", "date"), ("due", "text")))}, "projection"),
+    ({"projection": Projection(items="rows", fields=("id", "amount", "due", "who"),
+                               types=(("due",),))}, "projection"),
 ])
 def test_the_grammar_refuses_a_bad_projection_summary_or_choice(changes, rule) -> None:
     assert _rule(_list_op(**changes)) == rule
+
+
+def test_the_column_types_are_the_types_of_the_query_grammar() -> None:
+    """The closed list of ``Projection.types`` (DATA-3a) is the key list of
+    the dataset grammar. The template module is pure and holds its own copy,
+    so this test keeps the two lists equal."""
+    from gateway.datasets.query import GRAMMAR_TYPES
+
+    assert len(COLUMN_TYPES) == len(set(COLUMN_TYPES))
+    assert set(COLUMN_TYPES) == set(GRAMMAR_TYPES)
+
+
+#: ``ops_hash(ZOHO_BOOKS)`` before DATA-3a (origin/main at 66547cfb77). A
+#: column type changes no request, so a connected org needs no new approval.
+ZOHO_BOOKS_OPS_HASH = "sha256:04c3041623bcaf0cc8ae99cb8ea3335fb15c3cb4f5849c9be16a807cecd36a05"
+
+
+def test_the_column_types_leave_the_approved_hash_as_it_was() -> None:
+    """The types of DATA-3a are not part of ``connect.ops_hash``. A change
+    of a request field of an op still moves this pin, and then the change
+    needs the admin approval of §2.2 again."""
+    assert connect.ops_hash(ZOHO_BOOKS) == ZOHO_BOOKS_OPS_HASH
+    assert any(op.projection is not None and op.projection.types
+               for op in ZOHO_BOOKS.operations)
+    untyped = replace(ZOHO_BOOKS, operations=tuple(
+        replace(op, projection=replace(op.projection, types=()))
+        if op.projection is not None else op for op in ZOHO_BOOKS.operations))
+    assert connect.ops_hash(untyped) == ZOHO_BOOKS_OPS_HASH
 
 
 def test_the_projection_keeps_the_fields_of_the_total() -> None:
