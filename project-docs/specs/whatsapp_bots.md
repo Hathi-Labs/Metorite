@@ -1378,7 +1378,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 ## Changelog
 
-- 2026-12-06: two WB-45 follow-ups, with no flag. Task 4732: the three automatic Mem0 paths skip a thread that holds a forward. Task 5514: the executor tool gate and `/copilot/chat` refuse each store-write tool in such a thread, and a delegated run too. Fence: `test_forward_store_write_guard.py`.
+- 2026-12-06: two WB-45 follow-ups, with no flag. Task 4732: the three automatic Mem0 paths skip a thread that holds a forward. Task 5514: the executor tool gate and `/copilot/chat` refuse each store-write tool in such a thread, and a delegated run too. Task 5516: `/copilot/chat` and each run that it delegates to keep no store-write tool in any thread. Mail can enter in the middle of a run. Fence: `test_forward_store_write_guard.py`.
 - 2026-12-06: WB-46a is built dark (task 5116, no migration). It adds rule 5a, the delivery key of the event door and the flag `WHATSAPP_CHANNEL_EVENTS_ORGS`. The event door refuses an agent node for the source `whatsapp`, and the catalog serves the topic. The fence is `test_channel_events_r8.py`.
 - 2026-12-04: the WB-46 design (task 4560). An Opus audit returned NO-GO because the row had no design. §14.3 now holds eight decisions, and §14.2 cuts WB-46a (task 5116) from WB-46b. A second audit gave ten fixes. The start is rule 5a of the WB-5b table, a direct `dispatch_event` call with a delivery key, and it refuses a model node. A third audit cleared WB-46a after four fixes, and it lists the open points of WB-46b.
 - 2026-12-02: WB-1d-1 is built dark (task 4636, migration 601). §14.3 names the module and the constants, and §17 names the value of each [GAP].

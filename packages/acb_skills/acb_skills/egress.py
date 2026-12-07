@@ -117,6 +117,7 @@ __all__ = [
     "RUN_CLEAR_TOOLS",
     "RUN_MARK_MAX",
     "RUN_MARK_TTL_S",
+    "RUN_STORE_WRITE_REFUSED",
     "STORE_WRITES",
     "UNTRUSTED_INPUT_AGENTS",
     "ChatHoldProvider",
@@ -775,6 +776,15 @@ MAIL_STORE_WRITE_REFUSED = (
 FORWARD_STORE_WRITE_REFUSED = (
     branded("{tool} did not run. This chat holds a forwarded message, so Metorite "
     "keeps nothing from this chat in a memory store or a note. Answer with what you have.")
+)
+
+#: The answer of a :data:`STORE_WRITES` tool in a run that may write no hidden
+#: store at all (task 5516, WB-45). The ``/copilot/chat`` route binds this
+#: hold for its run and for each run that its run starts. Mail or a forward
+#: can enter that run at any step, so the route keeps no store write.
+RUN_STORE_WRITE_REFUSED = (
+    branded("{tool} did not run. Metorite keeps nothing from this chat in a memory "
+    "store or a note. Answer with what you have.")
 )
 
 
