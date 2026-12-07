@@ -261,7 +261,17 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
         setDeadJob(liveJob);
       }
     }, BEAT_CHECK_MS);
-    return () => clearInterval(timer);
+    // STU-CF-R2: a tab that shows again gives the frame a grace window to beat, because the browser throttled
+    // its timers while the tab was hidden.
+    const onVisible = () => {
+      const f = frameRef.current;
+      if (f && typeof document !== "undefined" && !document.hidden) watch.resume(f, Date.now());
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [liveJob, watch, slot]);
 
   useEffect(() => {
