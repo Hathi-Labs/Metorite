@@ -47,7 +47,8 @@ and rolls the transaction back.
    keeps its honest text, and before the values, so a stale page reloads
    before the visitor corrects a field.
 6. The values (:func:`check_values`): 400 ``{error:"invalid", fields}``.
-7. In one savepoint: the form row ``FOR UPDATE``, the daily cap (429
+7. In one savepoint: the form row ``FOR UPDATE``, the retry key (UX-1a,
+   below), the daily cap (429
    ``form_full``) and the limit of 60 stored posts a minute (429
    ``too_many``), both counted in UTC under the lock. Then the ``create`` of
    the target in its own savepoint, the submission row and its consent rows
@@ -64,12 +65,29 @@ and rolls the transaction back.
    It runs in its own savepoint and never raises, so the answer is the
    same. It writes nothing while the org is off ``CRM_FORMS_MAIL_ORGS`` or
    the mail block of the form is off.
-10. The event (S3b, task 5009): for the outcomes ``created``, ``linked`` and
+10. The retry key (UX-1a, task 5011): see "The retry key" below.
+11. The event (S3b, task 5009): for the outcomes ``created``, ``linked`` and
    ``needs_fix``, the thank-you carries a ``BackgroundTask`` of
    ``core_events.emit_form_submitted`` (:func:`with_event`). It runs after the
    door commits and releases the tenant, with the org of the door row. The
    payload holds ids, the target, the outcome and the checked tag, never an
    answer. A failed commit gives no event.
+
+**The retry key** (UX-1a, task 5011). The page makes one key ``idem`` on
+each page load, and each post of that page sends it. Only a value that
+matches :data:`IDEM_RE` counts. Any other value, and no value, is no key: the
+post works as before UX-1a and stores NULL, so an old cached page never
+fails. Under the form lock, before the counts, :data:`_IDEM_SQL` looks for
+the key of the door's org and of this form. A hit rolls the savepoint back
+and answers the thank-you of the form (:func:`_replay`): no submission row,
+no consent row, no mail row, no ``submissions_total`` bump, no event, and no
+count against the daily cap or the minute limit. The answers of the replay
+do not count, so the bytes never say what the first post did. The unique
+index ``crm_form_submissions_idem_uniq`` (migration 650) is the backstop: a
+clash on it at the INSERT is a replay too, never a 503 (:func:`_idem_clash`).
+The door counts the address before the surface runs, so a replay still
+counts against the address limit. A replay after the form closes gets the
+flat 404, as each post to a closed form does. No log line holds the key.
 
 **The consent rows** (S4, task 1439). Each stored submission gets one
 ``enquiry_notice`` row. A ``marketing_email`` row goes in only when
@@ -163,6 +181,10 @@ MINUTE_LIMIT = 60
 DUPLICATE_MINUTES = 10
 
 _KEY_RE = re.compile(r"\A[A-Za-z0-9_.-]{1,64}\Z")
+#: The shape of the retry key of a page (UX-1a). Any other value is no key.
+IDEM_RE = re.compile(r"\A[A-Za-z0-9_-]{22,64}\Z")
+#: The unique index that backs the key lookup (migration 650).
+IDEM_INDEX = "crm_form_submissions_idem_uniq"
 _EMAIL_RE = form_consent.EMAIL_RE
 _DATE_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _PHONE_CHARS = re.compile(r"\A\+?[0-9 ().-]{1,32}\Z")
@@ -544,10 +566,15 @@ _COUNTS_SQL = (
     "AND created_at >= now() - interval '1 day'"
 )
 _INSERT_SQL = (
-    "INSERT INTO crm_form_submissions (form_id, outcome, tag, utm, page_url, referrer, "
-    "answers, record_kind, record_id, address_hash) VALUES (CAST(:form AS uuid), :outcome, "
-    ":tag, CAST(:utm AS jsonb), :page_url, :referrer, CAST(:answers AS jsonb), :record_kind, "
-    "CAST(:record_id AS uuid), :address_hash) RETURNING id"
+    "INSERT INTO crm_form_submissions (form_id, idem_key, outcome, tag, utm, page_url, "
+    "referrer, answers, record_kind, record_id, address_hash) VALUES (CAST(:form AS uuid), "
+    ":idem, :outcome, :tag, CAST(:utm AS jsonb), :page_url, :referrer, "
+    "CAST(:answers AS jsonb), :record_kind, CAST(:record_id AS uuid), :address_hash) RETURNING id"
+)
+#: The retry key lookup (UX-1a): the door's org, this form, this key.
+_IDEM_SQL = (
+    "SELECT 1 FROM crm_form_submissions WHERE organization_id = CAST(:org AS uuid) "
+    "AND form_id = CAST(:f AS uuid) AND idem_key = :k LIMIT 1"
 )
 #: The one INSERT of ``crm_consents`` (S4). No code updates or deletes a row.
 _CONSENT_SQL = (
@@ -780,6 +807,41 @@ async def _consent_rows(db: Any, form: Any, submission_id: str, made: form_targe
         })
 
 
+def idem_key(raw: Any) -> str | None:
+    """The retry key of a post, or None for no key (UX-1a). A value of the
+    wrong shape is no key, and never an error."""
+    return raw if isinstance(raw, str) and IDEM_RE.match(raw) else None
+
+
+def _idem_clash(exc: BaseException) -> bool:
+    """True when *exc* is a clash on the unique index of the retry key.
+
+    Only the constraint name that the database sets counts: asyncpg puts it
+    on the error as ``constraint_name``, and psycopg puts it on ``diag``. No
+    text of an error counts, because SQLAlchemy's text holds the bound
+    values, and a visitor answer can hold the index name (FX-72)."""
+    seen: list[BaseException] = []
+    todo: list[Any] = [exc]
+    while todo:
+        err = todo.pop()
+        if not isinstance(err, BaseException) or any(err is e for e in seen):
+            continue
+        seen.append(err)
+        names = (getattr(err, "constraint_name", None),
+                 getattr(getattr(err, "diag", None), "constraint_name", None))
+        if IDEM_INDEX in names:
+            return True
+        todo.extend([getattr(err, "orig", None), err.__cause__, err.__context__])
+    return False
+
+
+def _replay(form: Any, fid: str) -> Response:
+    """The answer of a post whose key is stored: the thank-you of the form,
+    with no event. The log line holds no key and no answer."""
+    _log.info("crm.public_form.replayed", form_id=fid)
+    return _thanks(form)
+
+
 def _page(content: bytes, csp: str) -> Response:
     return HTMLResponse(content, status_code=200, headers={
         "Content-Security-Policy": csp,
@@ -795,12 +857,18 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
     target = form_targets.target_for(str(form.target))
     page_url, referrer, utm = _context(body.get("context"))
     tag = _tag(body.get("tag"), form)
+    idem = idem_key(body.get("idem"))
     outer = await db.begin_nested()
     try:
         locked = await load_form(db, req.door, lock=True)
         if locked is None or locked.status != "live" or _past(locked):
             await outer.rollback()
             return public_door.not_found(public_door.SUBMIT)
+        # UX-1a: a stored key is a replay. Under the lock, before the counts.
+        if idem is not None and (await db.execute(text(_IDEM_SQL), {
+                "org": org, "f": fid, "k": idem})).first() is not None:
+            await outer.rollback()
+            return _replay(form, fid)
         counts = (await db.execute(text(_COUNTS_SQL), {"f": fid})).first()
         if int(counts.today or 0) >= int(locked.daily_cap):
             await outer.rollback()
@@ -816,6 +884,7 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
             "utm": json.dumps(utm) if utm else None, "page_url": page_url, "referrer": referrer,
             "answers": _answers_json(answers), "record_kind": made.record_kind,
             "record_id": made.record_id, "address_hash": req.address[:128] or None,
+            "idem": idem,
         })).scalar_one()
         await _consent_rows(db, form, str(submission_id), made, fields, answers,
                             body.get("consent"), wording)
@@ -827,6 +896,8 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
     except Exception as exc:  # FX-72: never the thank-you without a stored row
         if outer.is_active:
             await outer.rollback()
+        if idem is not None and _idem_clash(exc):
+            return _replay(form, fid)  # UX-1a: the index backstop
         _log.warning("crm.public_form.store_failed", form_id=fid, error_class=type(exc).__name__)
         return _error(503, "unavailable")
     _log.info("crm.public_form.stored", form_id=fid, outcome=made.outcome, kind=made.record_kind)
@@ -909,6 +980,7 @@ register()
 __all__ = [
     "FIELD_TEXT",
     "FT_DOMAIN",
+    "IDEM_RE",
     "MINUTE_LIMIT",
     "SURFACE",
     "FormSurface",
@@ -916,6 +988,7 @@ __all__ = [
     "check_value",
     "check_values",
     "contact_line",
+    "idem_key",
     "issue_ft",
     "load_form",
     "register",
