@@ -30,9 +30,9 @@ from typing import Any
 
 import pytest
 from acb_common import get_settings
-
 from gateway.datasets import bounds, store
 from gateway.datasets import query as dq
+
 from tests.unit import _api_call_fakes as fakes
 
 _ORG = "11111111-2222-3333-4444-555555555555"
