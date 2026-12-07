@@ -20,9 +20,10 @@ the network or a database, and the same input gives the same output.
 
 **The name.** Each name becomes its words through ``acb_common.name_match``
 (the one matcher, HRD-18a), one token of the text at a time. A token that
-splits in two words, such as "ışık", gives no word. Two words are equal when
-``name_match.word_score`` gives 1.0 in either direction, so a fold variant
-and an initial are equal. Two words are near at ``name_match.NEAR_SCORE``.
+splits in two words, such as a name with a dotless i (U+0131), gives no
+word. Two words are equal when ``name_match.word_score`` gives 1.0 in
+either direction, so a fold variant and an initial are equal. Two words
+are near at ``name_match.NEAR_SCORE``.
 
 * ``full``: two words or more on each side, every word on each side equal
   to a word of the other side, and one equal pair of two letters or more.
@@ -135,18 +136,27 @@ def _words(text: str | None) -> Words:
     """The words of *text*, with no title.
 
     ``name_match.words`` folds each token to ``a`` to ``z`` and ``0`` to
-    ``9``, so a letter with no fold (ı, ø, ł, đ, æ, œ) splits a token in
-    two. "ışık" gives ``s`` and ``k``, and two false initials can make a
-    pick (KG-22a-2). So each token of the text counts alone: a token that
-    gives two words or more gives none. "J. R. Tolkien" and "O'Brien" keep
-    each word, because each of their tokens gives one word.
+    ``9``, so a letter with no fold (U+0131 the dotless i, ø, ł, đ, æ, œ)
+    splits a token in two. The Turkish "isik" with each i dotless gives
+    ``s`` and ``k``, and two false initials can make a pick (KG-22a-2). So
+    each token of the text counts alone: a token that gives two words or
+    more gives none. A word of one letter is an initial only when its token
+    is one letter, so a dotless i and a d give no ``d``. "J. R. Tolkien"
+    and "O'Brien" keep each word, because each of their tokens gives one
+    word.
     """
+    return tuple(w for w in _tokens(text) if w not in TITLES)
+
+
+def _tokens(text: str | None) -> Words:
+    """The words of *text* by the rule of :func:`_words`, titles kept. The
+    company of a candidate splits by it too, so its run can cut the name."""
     out: list[str] = []
     for token in _TOKEN.findall(str(text or "")):
         got = name_match.words(token)
-        if len(got) == 1:
+        if len(got) == 1 and (len(got[0]) > 1 or len(token) == 1):
             out.extend(got)
-    return tuple(w for w in out if w not in TITLES)
+    return tuple(out)
 
 
 def _usable(text: str | None, words: Words) -> bool:
@@ -212,7 +222,7 @@ def _run_at_edge(shown: Words, run: Words) -> Words | None:
 def _company_words(c: Candidate) -> Words:
     if c.kind != "contact":
         return ()
-    return tuple(name_match.words(c.company))
+    return _tokens(c.company)
 
 
 def _candidate_words(c: Candidate) -> Words | None:

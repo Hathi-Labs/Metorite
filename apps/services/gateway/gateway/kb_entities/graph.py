@@ -2098,6 +2098,10 @@ async def score_names(db: Any, org: str, *, deadline: float | None = None) -> Na
     ids: list[str] = []
     scores: list[float] = []
     for (_, key), (names, cands, n) in sorted(sets.items()):
+        # The loop holds the event loop, so the worker cannot cancel it.
+        # Past the deadline, it stops and writes nothing.
+        if deadline is not None and time.monotonic() > deadline:
+            return NameMatchResult(sets=result.sets, picks=result.picks, late=True)
         if not any(r.mine for r in cands.values()):
             continue
         result.sets += 1

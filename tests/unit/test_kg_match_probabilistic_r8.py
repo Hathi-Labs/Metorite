@@ -22,7 +22,10 @@ hand made. Orgs A and B hold the same addresses and the same names:
 6. after a confirm, the next run leaves the kept row and the sibling;
 7. a set with a kept row and a new candidate gives no pick;
 8. a tie gives no pick, and the review route answers ``suggestion`` for the
-   pick and null for the tie.
+   pick and null for the tie;
+9. KG-22a-2 (task 5384): a slow scorer times out alone, and the sweep
+   commits. A failed ``participant`` form stops the scorer. After an
+   unconfirm, the review shows no suggestion with the flag off.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """
@@ -451,3 +454,113 @@ async def test_the_review_answers_the_suggestion_and_null_for_a_tie(world) -> No
     assert mine[s["e3"]]["suggestion"] is None
     assert {c["score"] for c in mine[s["e2"]]["candidates"]} == {HALF}
     assert "Asha" not in json.dumps(got) and HOST not in json.dumps(got)
+
+
+# ── 9. KG-22a-2 (task 5384): a slow scorer fails alone ─────────────────────
+
+async def test_a_slow_scorer_times_out_alone_and_the_sweep_commits(world, monkeypatch) -> None:
+    """The read of the scorer sleeps past its budget. The LOCAL
+    ``statement_timeout`` stops it, its savepoint rolls back, and the rows of
+    the sweep commit. The session gets its old timeout back."""
+    import structlog
+    from gateway.kb_entities import graph
+
+    org, s = world.org_a, world.w["a"]
+    slow = graph._NAME_SETS_SQL.replace(
+        "FROM kb_links l ", "FROM kb_links l CROSS JOIN pg_sleep(3) AS z ", 1)
+    assert slow != graph._NAME_SETS_SQL
+    monkeypatch.setattr(graph, "_NAME_SETS_SQL", slow)
+    monkeypatch.setattr(graph, "NAME_MATCH_MAX_S", 1.0)
+    monkeypatch.setattr(graph, "NAME_MATCH_MIN_S", 0.1)
+
+    async def job(db: Any) -> str:
+        await graph.sweep_job(db, {})
+        return str((await db.execute(text("SELECT current_setting('statement_timeout')")))
+                   .scalar_one())
+
+    with structlog.testing.capture_logs() as logs:
+        after = await _in_tenant(world, org, job)
+    with world.admin_engine.connect() as c:
+        before = str(c.execute(text("SELECT current_setting('statement_timeout')")).scalar_one())
+    assert after == before
+    failed = [e for e in logs if e.get("event") == "graph.name_match.failed"]
+    assert len(failed) == 1 and failed[0]["error"] != "RuntimeError"
+    assert not [e for e in logs if e.get("event") == "graph.name_match.done"]
+    # The sweep committed each row, and the scorer wrote no pick.
+    rows = _rows(world, org)
+    assert len(rows) == 6
+    assert {(r["provenance"], r["confidence"]) for r in rows.values()} == {("AMBIGUOUS", HALF)}
+    # Non-vacuity: with the fast read, the same job writes the pick.
+    monkeypatch.setattr(graph, "_NAME_SETS_SQL", slow.replace(" CROSS JOIN pg_sleep(3) AS z", ""))
+    await _run(world, org)
+    assert _rows(world, org)[(s["e1"], s["asha"])]["confidence"] == _expected_pick()
+
+
+# ── 10. KG-22a-2: a failed participant form stops the scorer ────────────────
+
+async def test_a_failed_participant_form_stops_the_scorer(world, monkeypatch) -> None:
+    """One ``participant`` form fails in its savepoint. Its rows keep the
+    state of yesterday, and the scorer writes nothing on them."""
+    import structlog
+    from gateway.kb_entities import graph
+
+    org, s = world.org_a, world.w["a"]
+    await _run(world, org)
+    pick = _rows(world, org)[(s["e1"], s["asha"])]
+    assert pick["confidence"] == _expected_pick()
+    # The state of an old row that the scorer would raise to the pick.
+    with world.admin_engine.begin() as c:
+        c.execute(text("UPDATE kb_links SET confidence = 0.5 WHERE id = CAST(:i AS uuid)"),
+                  {"i": pick["id"]})
+    real = graph._write_edges
+
+    async def broken(db: Any, o: str, form: Any, extra: Any = None) -> int:
+        made = await real(db, o, form, extra)
+        if form.relation == "participant" and form.target_kind == "contact":
+            raise RuntimeError("boom")
+        return made
+
+    monkeypatch.setattr(graph, "_write_edges", broken)
+    with structlog.testing.capture_logs() as logs:
+        await _run(world, org)
+    assert [e["reason"] for e in logs if e.get("event") == "graph.name_match.skipped"] == [
+        "form_failed"]
+    assert not [e for e in logs if e.get("event") == "graph.name_match.done"]
+    assert _rows(world, org)[(s["e1"], s["asha"])]["confidence"] == HALF
+    # Non-vacuity: with the form whole again, the scorer writes the pick.
+    monkeypatch.setattr(graph, "_write_edges", real)
+    await _run(world, org)
+    assert _rows(world, org)[(s["e1"], s["asha"])]["confidence"] == _expected_pick()
+
+
+# ── 11. KG-22a-2: an unconfirm makes no suggestion with the flag off ───────
+
+async def test_after_an_unconfirm_the_flag_off_shows_no_suggestion(world, monkeypatch) -> None:
+    """A confirm that removes no sibling, then its unconfirm, leaves the row
+    at 1.0, and no scorer wrote it. With the scorer off for the org, the
+    review shows no suggestion."""
+    from acb_common import get_settings
+    from gateway.kb_entities import graph
+
+    org, s, admin = world.org_a, world.w["a"], world.w["manager_a"]
+    await _run(world, org)
+    pick = _rows(world, org)[(s["e1"], s["asha"])]
+    done = await _in_tenant(world, org, lambda db: graph.confirm_edge(
+        db, admin, pick["id"], siblings=()))
+    assert done is not None and done.changed == ()
+    back = await _in_tenant(world, org, lambda db: graph.unconfirm_edge(db, admin, pick["id"]))
+    assert back is not None and back.changed == ()
+    row = _rows(world, org)[(s["e1"], s["asha"])]
+    assert (row["provenance"], row["confidence"]) == ("AMBIGUOUS", 1.0)
+
+    async def suggestion() -> Any:
+        got = await _ok(world, admin, "GET", "/knowledge/graph/review")
+        mine = [x for x in got["sets"] if x["source"]["id"] == s["e1"]]
+        assert len(mine) == 1
+        return mine[0]["suggestion"]
+
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", "", raising=False)
+    assert await suggestion() is None
+    # Non-vacuity: with the scorer on, the same set shows the row.
+    monkeypatch.setattr(get_settings(), "graph_name_match_orgs", org, raising=False)
+    assert await suggestion() == pick["id"]

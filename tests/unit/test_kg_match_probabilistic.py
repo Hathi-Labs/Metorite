@@ -327,17 +327,28 @@ async def test_a_fault_of_the_scorer_never_stops_the_sweep(monkeypatch) -> None:
 # ── 6. KG-22a-2 (task 5384) ─────────────────────────────────────────────────
 
 def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
-    """ı and ø have no fold to a to z, so ``name_match.words`` splits "ışık"
-    into ``s`` and ``k``, and "Søren" into ``s`` and ``ren``. Those pieces
-    were initials of the wrong candidate, and made a pick at 0.9926."""
+    """The dotless i (U+0131) and ø have no fold to a to z, so
+    ``name_match.words`` splits the Turkish "isik" with each i dotless into
+    ``s`` and ``k``, and "Søren" into ``s`` and ``ren``. Those pieces were
+    initials of the wrong candidate, and made a pick at 0.9926."""
     cands = [probable.Candidate("a", "person", "Selim Kaya"),
              probable.Candidate("b", "person", "Isik Kaya")]
-    assert probable.score_set("ışık Kaya", "", cands)[0] is None
+    assert probable.score_set("\u0131ş\u0131k Kaya", "", cands)[0] is None
     cands = [probable.Candidate("a", "person", "Selim Ren Kaya"),
              probable.Candidate("b", "person", "Isik Kaya")]
     assert probable.score_set("Søren Kaya", "", cands)[0] is None
-    assert probable._words("ışık Kaya") == ("kaya",)
+    assert probable._words("\u0131ş\u0131k Kaya") == ("kaya",)
     assert probable._words("Søren Kaya") == ("kaya",)
+    # A token of two letters that folds to one letter gives no initial.
+    assert probable._words("\u0131d Kaya") == ("kaya",)
+    assert probable.score_set("\u0131d Kaya", "", [
+        probable.Candidate("a", "person", "D Kaya"),
+        probable.Candidate("b", "person", "Isik Kaya")])[0] is None
+    # The company splits by the same rule, so its run still cuts the name.
+    holding = probable.Candidate("a", "contact", "Ali Kaya", "\u0131ş\u0131k Holding")
+    assert probable._company_words(holding) == ("holding",)
+    assert probable.score_set("Ali Kaya \u0131ş\u0131k Holding", "", [
+        holding, probable.Candidate("b", "person", "Veli Kaya")])[0] == "a"
     # A token of one word keeps it, so these names do not change.
     assert probable._words("J. R. Tolkien") == ("j", "r", "tolkien")
     assert probable._words("O'Brien") == ("o", "brien")
