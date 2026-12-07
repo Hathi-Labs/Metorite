@@ -1325,14 +1325,14 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert "studio-views" not in alone.offered, who  # STU-AF10b-3: dark too
     assert ("studio-code" in alone.offered) is offered, who  # STU-CF-R2: it follows the core
     assert "studio-look" not in alone.offered, who  # WS-STU LOOK-4c-1: dark too
-    assert STUDIO not in alone.via_loader, "the dark pack keeps the owner unreached"
+    assert STUDIO not in alone.via_loader, "the follow packs keep the owner unreached"
     # A run that holds the core still offers studio-more (WS-67 TS-1b). Only a
     # member who holds Studio can hold the core, so only that row asks it.
     if offered:
         held = await ti._plan_pack_loader(
             object(), lit, ["studio"], builds=[], current=50, pool=[], persona="",
             bullets={}, agent_name="orchestrator", no_egress=False, is_authorized=None)
-        assert held.offered == ("studio-more",), who
+        assert held.offered == ("studio-more", "studio-code"), who
 
 
 @pytest.mark.parametrize("who,open_,features,requests,core,more", [
