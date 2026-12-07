@@ -33,6 +33,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5350 (CRM-FORMS slice S13c) is built (2026-12-06, in review, no migration, dark behind `CRM_FORMS_MAIL_ORGS`).** The job `routes/crm/form_mail_job.py` sends each queued thank-you mail from the private mailbox of the approver, through `routes/email/transport/send.py::send_plain_as_owner`. It sends nothing while the owner's flag is empty. See "S13c build notes".
 
+**Task 5011 (CRM-FORMS slice CRM-M10-UX-1a) is built (2026-12-07, in review, migration 650, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** For each page load, the page of a form sends one retry key, `idem`. A post whose key is already stored for its form gets the thank-you and writes nothing. So a retry never makes a second lead. See "UX-1a build notes" under CRM-M10. UX-1b, UX-1c and UX-1d keep the rest of UX-1.
+
 **Task 5009 (CRM-FORMS slice S3b) is built (2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS`).** A stored post that makes or links a record emits `crm.form.submitted` after the commit, on the one workflow bus. The Trigger panel offers "CRM forms" when the org takes forms. See "S3b build notes".
 
 The door gives one static HTML 404 page to a page read. The CRM agent fences the text of a form record, a note and a task (FX-62). Do not flip `CRM_FORMS_ORGS` for a real site before S4 and S5 merge.
@@ -1403,9 +1405,9 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server BUILT (S2) |
 | FX-5 | A visitor types a bad phone, date or number | Under the field: "Enter a phone number with 10 digits." | Checks on the page and again on the server. 400 `invalid` with the field | `test_crm_public_form.py` | BUILT (S3) |
 | FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-1) |
-| FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_forms_broken_mapping_r8.py` | GAP (CRM-M10-UX-1) |
+| FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_public_form_r8.py` (server half) | Server half BUILT (S3): the post stores, the answer stays on the submission, and the outcome is `needs_fix`. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
 | FX-8 | A CRM field becomes required after publish | The same banner as FX-7 | Makes the lead with no value when the CRM allows it. Else stores and flags it | same file | GAP (CRM-M10-UX-1) |
-| FX-9 | The Deal stage or pipeline is deleted | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | GAP (CRM-M10-UX-1) |
+| FX-9 | The Deal stage or pipeline is deleted | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | Server half BUILT (S7, B4): the post stores, the deal starts in the start stage of the pipeline or of the default pipeline, and the outcome is `needs_fix`. S7 makes a deal, not a lead. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
 
 **Owner rule**
 
@@ -1443,10 +1445,10 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-23 | A required field is empty | Under the field: "Enter your email." Focus moves to the first error | Checks on the page and on the server | `forms.test.tsx`, `test_crm_public_form.py` | BUILT (S3, server and page) |
 | FX-24 | A keyboard or screen reader visitor | Labels tied to inputs. Errors read out. A visible focus ring | Uses the shared inputs. No placeholder as a label | `test_crm_form_a11y.py` (axe on the hosted page) | GAP (CRM-M10-UX-6) |
 | FX-25 | A phone width of 320 px | One column. Buttons 44 px high. No sideways scroll | The hosted page has a viewport meta and fluid width | Browser test at 320 px | GAP (CRM-M10-UX-6) |
-| FX-26 | The network fails or is slow on send | "No connection. We keep your answers. Try again." The Send button shows "Sending" | Retries with one idempotency key. A retry never makes a second lead | `test_crm_public_form_idem_r8.py` | GAP (CRM-M10-UX-1) |
-| FX-27 | The visitor presses Send twice | Nothing extra | Disables the button. The idempotency key of FX-26 covers the rest | same file | GAP (CRM-M10-UX-1) |
+| FX-26 | The network fails or is slow on send | "No connection. We keep your answers. Try again." The Send button shows "Sending" | Retries with one idempotency key. A retry never makes a second lead | `test_crm_public_form_idem_r8.py` | BUILT (UX-1a). The page does not retry by itself. The visitor presses Send again, and the page sends the same key |
+| FX-27 | The visitor presses Send twice | Nothing extra | Disables the button. The idempotency key of FX-26 covers the rest | same file | BUILT (S3 disables the button, UX-1a adds the key) |
 | FX-28 | The visitor uses Back after sending | The thank-you shows again. The form does not refill | The page sets `no-store`. The thank-you state sits in the page | Browser test | GAP (CRM-M10-UX-6) |
-| FX-29 | A spam rule blocks a real person (fast fill or rate limit) | "We could not send this. Please try again in a minute, or write to {contact}." A honeypot hit gets a silent 200 | The fast fill gets an honest answer and writes nothing. `{contact}` is the org contact address | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
+| FX-29 | A spam rule blocks a real person (fast fill or rate limit) | "We could not send this. Please try again in a minute, or write to {contact}." A honeypot hit gets a silent 200 | The fast fill gets an honest answer and writes nothing. `{contact}` is the org contact address | `test_crm_public_form.py` | BUILT (S3 and S4). `{contact}` is the `privacy_contact` of the form. The page shows the same text for the 429 `rate_limited` of the door |
 | FX-35 | Right-to-left text (Arabic, Urdu) | The form and the labels mirror | Sets `dir="auto"` on inputs and `lang` on the page | Browser test | GAP (CRM-M10-UX-6) |
 | FX-36 | A very long answer | "Keep this under 2000 letters." A counter shows | 413 over 16 KiB. A field cap of 2000 letters | `test_public_door.py` | BUILT (S1). The field cap is BUILT (S3). The counter is a GAP |
 | FX-37 | A date field in another time zone | Nothing | Stores the date as typed (`YYYY-MM-DD`). It never converts a time zone | `test_crm_public_form.py` | BUILT (S3) |
@@ -1540,6 +1542,10 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | Slice | What it builds | Tier | Closes | Layer |
 |---|---|---|---|---|
 | CRM-M10-UX-1 (task 5011) | Server rules that keep a lead safe: submission-first write, retry with back-off, idempotency key, broken-mapping check, fallback owner, "closed" and "not available" page text, owner notices | HIGH (public door, tenancy, migration for `outcome` values and `is_test`) | FX-6 to FX-11, FX-17, FX-19 to FX-21, FX-26, FX-27, FX-37, FX-38, FX-57 | Gateway, with a small UI banner |
+| CRM-M10-UX-1a (task 5011) | The retry key: one key for each page load, and a replay that writes nothing (see UX-1a build notes) | HIGH (public door, migration 650) | FX-26, FX-27 | Gateway. BUILT 2026-12-07, in review, migration 650 |
+| CRM-M10-UX-1b (task 5557) | Store first and retry: the submission row goes in before the target write, and a job retries a failed write with back-off | HIGH (public door, a job, a migration for the outcome values) | FX-57 | Gateway |
+| CRM-M10-UX-1c (task 5558) | The owner notices and the fallback owner set at publish: the banners of FX-7 to FX-11 and the daily cap notice of FX-17 | HIGH (notices, owner rule) | FX-7 to FX-11 notices, FX-17 notice | Both |
+| CRM-M10-UX-1d (task 5559) | The picklist check at save: a dropdown value that the CRM list does not hold refuses the save | STANDARD | FX-6 | Gateway |
 | CRM-M10-UX-2 (task 5012) | Submissions tab, status for each row, counts for each source tag, removed-field display, who may see | STANDARD (UI over the route of S2) | FX-14, FX-52, Flow 3.2, 3.5 | UI |
 | CRM-M10-UX-3 (task 5013) | Templates, clone, test mode switch in the editor, "closes on" date, "changes go live" warning, copy-to-change-target | STANDARD | FX-13, FX-15, Flow 1.1, 1.7 (UI half), 1.10, 1.11 | UI |
 | CRM-M10-UX-4 (task 5014) | Test submit: a post flagged `is_test` that makes a lead tagged "Test" and no mail | HIGH (a write on the public door) | Flow 1.7 | Both |
@@ -1547,6 +1553,26 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | CRM-M10-UX-6 (task 5016) | Style panel (light, dark, auto, accent, corners, transparent, width), accessibility, 320 px, right-to-left, Back button | STANDARD | FX-24, FX-25, FX-28, FX-35, Flow 2.6 | Both (the hosted page is gateway) |
 | CRM-M10-UX-7 (task 5017) | Delete a submission, DPDP erasure of a person, form audit history | HIGH (personal data, deletes) | FX-53 to FX-55 | Both |
 | CRM-M10-UX-8 (task 5018) | Plan and suspended-org rules for forms, and the owner notice for a mail that waits | HIGH (plan, mail to real people) | FX-22, FX-47 notice | Gateway |
+
+#### UX-1a build notes (task 5011, 2026-12-07, after the Opus audit)
+
+**Scope.** UX-1a builds only the retry key of FX-26 and FX-27. Store first and retry is UX-1b. The notices and the fallback owner are UX-1c. The picklist check is UX-1d.
+
+**The page.** On each page load, the script of `form_page.py` makes one key with `crypto.getRandomValues`. The key is 24 url-safe letters. Each post of that page sends it as `idem`. A retry after a network failure sends the same key again. A page with no `crypto` sends no key.
+
+**The key.** Only a value that matches `^[A-Za-z0-9_-]{22,64}$` counts. Any other value, and no value, is no key. That post works as before and stores NULL in `idem_key`. So an old cached page never fails.
+
+**The replay.** `public_form._store` looks for the key under the `FOR UPDATE` lock of the form, before the counts. The lookup reads the org of the door row and the form only. A stored key gets the thank-you of the form and writes nothing. It writes no submission row, no consent row, no mail row, no `submissions_total` bump and no event. It does not count against the daily cap or the minute limit.
+
+**The same bytes.** A replay gets the thank-you of the form, also with other answers. So the answer never shows what the first post did, or who is a contact. The answers of a replay are not stored.
+
+**The backstop.** Migration 650 adds the nullable column `crm_form_submissions.idem_key`, a CHECK of its shape, and the partial unique index `crm_form_submissions_idem_uniq` on `(organization_id, form_id, idem_key)`. A clash on that index at the INSERT rolls the savepoint back and answers the thank-you, never 503. Another INSERT error is still 503 (FX-72).
+
+**Limits.** The door counts the address before the surface runs, so a replay still counts against the address limit. No log line holds the key or an answer.
+
+**Known.** A replay after the form closes, pauses or passes `closes_at` gets the flat 404, as each post to such a form does. The lookup runs after the state check, so the first post stays stored and the visitor sees "This form is not available."
+
+**Fence.** `tests/unit/test_crm_public_form_idem_r8.py` (R8, two orgs), `tests/unit/test_crm_public_form.py` (the key shape, the replay path, the backstop and the page script in node) and `tests/unit/test_crm_public_form_deal.py` (the replay of a deal form).
 
 ##### Decisions (metorite-78, 2026-12-02, task 4963)
 
