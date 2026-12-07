@@ -41,6 +41,8 @@ The column "Run" says if the build ran the mutation on 2026-12-07.
 | M10 | ``_READ_SQL`` drops ``organization_id = <bound org>`` (RLS still hides it, so the org predicate is defence in depth) | none: RLS alone keeps it out. Recorded here so no one reads the gap as a test | no |
 | M11 | ``crm_core_fields`` keeps the fields of ``MirrorFields`` | ``test_dw17_a_custom_field_is_refused``, ``test_dw17_a_save_with_a_custom_field_is_refused`` | yes |
 | M12 | ``ACTIONS`` gains a name | ``test_dw5_any_action_is_refused``, ``test_dw5_a_save_with_an_action_is_refused`` | yes |
+| V3 | ``_GROUP_ORG_SQL`` drops ``organization_id = <bound org>`` (``org_group`` has no RLS) | ``test_v3_the_group_read_names_the_bound_org_and_not_a_twin_of_org_b`` | yes |
+| V4 | ``_GROUP_LOCK_SQL`` drops ``organization_id = <bound org>`` (``org_group`` has no RLS) | ``test_v4_the_group_lock_takes_the_row_of_the_bound_org_only`` | yes |
 
 Run (real Postgres)::
 
@@ -666,6 +668,94 @@ async def test_dw3_a_group_that_is_not_in_the_org_is_refused(ns) -> None:
     assert _rows(ns, ns.a) == []
     # The positive control: the same body with a group of org A passes.
     assert (await _call(ns, "PUT", ns.ca, _body())).status_code == 200
+
+
+# ── R8: the org predicate of the two group reads (V3, V4) ─────────────────
+#
+# ``org_group`` has no row security. So in ``_GROUP_ORG_SQL`` and in
+# ``_GROUP_LOCK_SQL`` the predicate ``organization_id = <bound org>`` is the
+# only tenant guard. Org B inserts its twin row FIRST, so a ``.first()``
+# without the predicate reads B. A slug that only org B holds makes each
+# check deterministic, because it does not depend on the order of the rows.
+
+TWIN = f"twin{TAG}"
+ONLY_B = f"lonelyb{TAG}"
+
+
+@pytest.fixture
+def twins(ns):
+    """Org B holds ``TWIN`` first, then org A. Org B alone holds ``ONLY_B``.
+    The two orgs give the twin different grants and different CRM modes."""
+    w = ns
+    w.twin_b = _group(w.p, w.b, TWIN)
+    w.twin_a = _group(w.p, w.a, TWIN)
+    w.only_b = _group(w.p, w.b, ONLY_B)
+    w.pt_a = _project(w.p, w.a, f"group:{TWIN}")
+    w.pt_b = _project(w.p, w.b, f"group:{TWIN}")
+    _crm_access(w.p, w.a, "groups", (f"group:{TWIN}",))
+    _crm_access(w.p, w.b, "admins")
+    try:
+        yield w
+    finally:
+        for org in (w.a, w.b):
+            _admin_sql(w.p, org, "DELETE FROM pm_projects WHERE id = ANY(CAST(:ids AS uuid[]))",
+                       ids=[w.pt_a, w.pt_b])
+            _admin_sql(w.p, org, "DELETE FROM org_group WHERE organization_id = "
+                                 "CAST(:o AS uuid) AND slug = ANY(:s)", s=[TWIN, ONLY_B])
+
+
+def _nowait(w: Any, gid: str) -> bool:
+    """True when a second connection can take FOR UPDATE NOWAIT on the
+    ``org_group`` row *gid*. False when another transaction holds a lock."""
+    from sqlalchemy.exc import OperationalError
+
+    try:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("SELECT id FROM org_group WHERE id = CAST(:g AS uuid) "
+                           "FOR UPDATE NOWAIT"), {"g": gid})
+    except OperationalError as exc:
+        assert "lock" in str(exc).lower(), exc
+        return False
+    return True
+
+
+@_DB_GATE
+async def test_v3_the_group_read_names_the_bound_org_and_not_a_twin_of_org_b(twins) -> None:
+    """V3. The read of ``group:<twin>`` in org A gives the org, the projects
+    and the CRM mode of org A. A slug of org B alone gives None."""
+    from acb_common.db import tenant_session
+    from gateway.team_channels.group_read import bound_group_read
+
+    w = twins
+    async with tenant_engine_scope(w.dsn), tenant_session(w.a) as db:
+        assert await bound_group_read(db, f"group:{ONLY_B}") is None, (
+            "the read found a group of org B")
+        read = await bound_group_read(db, f"group:{TWIN}")
+        assert read is not None
+        vis = read.visibility
+        seen = set((await db.execute(text(
+            f"SELECT id::text FROM pm_projects WHERE {vis.project_clause('id')}"),
+            vis.params)).scalars().all())
+    assert vis.organization_id == w.a, "the read took the twin row of org B"
+    assert w.pt_a in seen and w.pt_b not in seen
+    assert read.crm is True, "the CRM mode of org A admits the twin"
+
+
+@_DB_GATE
+async def test_v4_the_group_lock_takes_the_row_of_the_bound_org_only(twins) -> None:
+    """V4. ``lock_group`` in org A locks the twin row of org A. The twin row
+    of org B stays free, and a slug of org B alone finds no group."""
+    from acb_common.db import tenant_session
+    from gateway.team_channels.policy import lock_group
+
+    w = twins
+    async with tenant_engine_scope(w.dsn), tenant_session(w.a) as db:
+        assert await lock_group(db, ONLY_B, lock="save") is False, (
+            "the lock found a group of org B")
+        assert _nowait(w, w.only_b), "the lock took the row of org B"
+        assert await lock_group(db, TWIN, lock="save") is True
+        assert not _nowait(w, w.twin_a), "the lock did not take the row of org A"
+        assert _nowait(w, w.twin_b), "the lock took the twin row of org B"
 
 
 def _api_scope_cases(ns: Any) -> dict[str, Any]:
