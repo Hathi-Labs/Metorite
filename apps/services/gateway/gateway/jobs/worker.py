@@ -69,9 +69,11 @@ itself, from its own switch, whether to seed, and opens its own session.
 **The exception (task 5437).** A hook runs only while ``JOB_QUEUE`` is on,
 and that flag is off by default. A cleanup that must run when the queue is
 off keeps its own loop, started in ``main.py``, until ``JOB_QUEUE`` is on in
-every environment. These loops are ``datasets/sweep.py`` (expired datasets),
-``package_host/expiry_loop.py`` and ``agent_run_sweep.py``. Then each one
-moves onto :data:`seed_hooks`, and its loop and its ``main.py`` start go.
+every environment. Examples are ``datasets/sweep.py`` (expired datasets),
+``package_host/expiry_loop.py`` and ``agent_run_sweep.py``. ``main.py``
+starts more loops of this kind, and ``gateway/AGENTS.md`` records some of
+them. A NEW recurring job uses :data:`seed_hooks`. When ``JOB_QUEUE`` is on
+everywhere, each old loop moves onto it, and its ``main.py`` start goes.
 
 **The time limit.** A handler runs for at most :data:`HANDLER_TIMEOUT`. Past
 it, the worker cancels the handler, and the attempt fails as an error does.
