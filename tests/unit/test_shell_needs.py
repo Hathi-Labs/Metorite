@@ -1986,11 +1986,12 @@ class TestTheFormBell:
 
     @staticmethod
     def _on(monkeypatch, rows: list, *, crm: str = "*", forms: str = "*",
-            refuse: int | None = None) -> dict:
+            refuse: int | None = None, notices: list | None = None) -> dict:
         """The settings, the access rule and the read as fakes. The answer
         records each call of the access rule and of the read."""
         from acb_common import get_settings
         from gateway.routes.crm import access, activities
+        from gateway.routes.crm import forms as crm_forms
 
         calls: dict = {"access": [], "read": []}
 
@@ -2003,6 +2004,11 @@ class TestTheFormBell:
             calls["read"].append((user.organization_id, user.email, limit))
             return list(rows)
 
+        async def my_form_notices(user, *, limit):
+            calls.setdefault("notices", []).append((user.organization_id, user.email, limit))
+            return list(notices or [])
+
+        monkeypatch.setattr(crm_forms, "my_form_notices", my_form_notices)
         settings = get_settings()
         monkeypatch.setattr(settings, "crm_enabled", bool(crm), raising=False)
         monkeypatch.setattr(settings, "crm_orgs", crm, raising=False)
@@ -2020,6 +2026,51 @@ class TestTheFormBell:
     @staticmethod
     def _mine(answer: dict) -> list[dict]:
         return [i for i in answer["items"] if i["kind"] == "form_record"]
+
+    @staticmethod
+    def _crm_admin() -> UserContext:
+        return UserContext(
+            email=ME, role=UserRole.EMPLOYEE, organization_id=ORG,
+            access=EffectiveAccess(role_granted=frozenset({"feature:crm", "admin:access:manage"})))
+
+    @staticmethod
+    def _notice(**over) -> dict:
+        return {"form_id": "f-1", "name": "Contact us", "day": "2026-12-07", "failed": 0,
+                "failed_at": None, "full_today": False, "last_at": NOW, **over}
+
+    def test_a_crm_admin_gets_the_form_notices(self, monkeypatch):
+        calls = self._on(monkeypatch, [self._row("lead", "l-1", NOW)], notices=[
+            self._notice(failed=1, failed_at=NOW - timedelta(hours=1)),
+            self._notice(form_id="f-2", name="Quote", failed=3, failed_at=NOW, full_today=True),
+        ])
+        answer = run(self._crm_admin())
+        assert calls["notices"] == [(ORG, ME, shell.PER_APP + 1)]
+        rows = {r["id"]: r for r in self._mine(answer)}
+        assert set(rows) == {"crm_forms:failed:f-1", "crm_forms:failed:f-2",
+                             "crm_forms:full:f-2:2026-12-07", "crm_forms:lead:l-1"}
+        one = rows["crm_forms:failed:f-1"]
+        assert (one["title"], one["detail"], one["href"], one["act"]) == (
+            "A form answer did not reach the CRM", "Contact us", "/crm?tab=forms&form=f-1", None)
+        assert rows["crm_forms:failed:f-2"]["title"] == "3 form answers did not reach the CRM"
+        assert rows["crm_forms:full:f-2:2026-12-07"]["title"] == "A form is full for today"
+        assert answer["totals"]["crm_forms"] == 4
+
+    def test_a_member_who_is_no_crm_admin_reads_no_notice(self, monkeypatch):
+        calls = self._on(monkeypatch, [], notices=[self._notice(failed=1, failed_at=NOW)])
+        answer = run(self._member())
+        assert self._mine(answer) == [] and "notices" not in calls
+
+    def test_new_records_never_push_a_notice_out(self, monkeypatch):
+        rows = [self._row("lead", f"l-{n:02d}", NOW - timedelta(minutes=n))
+                for n in range(shell.PER_APP + 1)]
+        self._on(monkeypatch, rows, notices=[
+            self._notice(failed=1, failed_at=NOW - timedelta(days=3))])
+        answer = run(self._crm_admin())
+        assert "crm_forms:failed:f-1" in [r["id"] for r in self._mine(answer)]
+        assert len(self._mine(answer)) == shell.PER_APP and "crm_forms" in answer["capped"]
+
+    def test_the_admin_grant_is_part_of_the_cache_key(self):
+        assert shell.REGISTRY["crm_forms"].hash_permission == "admin:access:manage"
 
     @pytest.mark.parametrize(("crm", "forms"), [("*", ""), ("", "*"), ("org-x", "*"),
                                                 ("*", "org-x")])
