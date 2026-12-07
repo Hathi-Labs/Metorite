@@ -332,7 +332,11 @@ def test_the_owner_tools_are_cached_until_the_owner_changes() -> None:
 
 def test_as_agent_tools_keeps_a_function_tool_as_it_is() -> None:
     """Mutation: ``_as_agent_tools`` rebuilds a ``FunctionTool`` from its
-    function -> the class and the strict model are lost -> red."""
+    function -> the class and the strict model are lost -> red. Task 5510:
+    on Python 3.12 the description has its indent, so the tool comes back as
+    a cleaned copy. The class, the function and the model stay the same."""
+    import inspect
+
     source = ti._pack_owner_module(PA)
     strict = ti._owner_pack_tools("projects", PA, source)[0]
 
@@ -340,7 +344,9 @@ def test_as_agent_tools_keeps_a_function_tool_as_it_is() -> None:
         return x
 
     out = ti._as_agent_tools([strict, plain])
-    assert out[0] is strict and type(out[0]).__name__ == "_StrictTool"
+    assert type(out[0]).__name__ == "_StrictTool"
+    assert out[0].func is strict.func and out[0].input_model is strict.input_model
+    assert out[0].description == inspect.cleandoc(strict.description)
     assert isinstance(out[1], FunctionTool) and out[1].name == "plain"
 
 

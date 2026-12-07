@@ -56,6 +56,7 @@ from tests.unit.test_compute_run import (  # noqa: F401
 )
 from tests.unit.test_user_tool_build import (  # noqa: F401
     ENGINE_MEMBER,
+    ENGINE_ORG,
     engine,
 )
 
@@ -212,9 +213,146 @@ class TestTheModeOff:
         assert isinstance(out, dict) and len(box["calls"]) == 1
 
     def test_an_unknown_mode_reads_as_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        for raw, want in (("on", "on"), (" ON ", "on"), ("yes", "off"), ("", "off")):
+        for raw, want in (("on", "on"), (" ON ", "on"), ("yes", "off"), ("", "off"),
+                          ("included", "included"), (" Included ", "included"),
+                          ("include", "off"), ("on,included", "off")):
             monkeypatch.setattr(get_settings(), "sandbox_meter_mode", raw)
             assert sm.meter_mode() == want
+        assert frozenset({"off", "on", "included"}) == sm.MODES
+
+
+class _Logs:
+    """A stand-in for the meter's logger. It keeps each line and its fields."""
+
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, str, dict[str, Any]]] = []
+
+    def _keep(self, level: str) -> Any:
+        return lambda event, **fields: self.lines.append((level, event, fields))
+
+    def __getattr__(self, level: str) -> Any:
+        return self._keep(level)
+
+    def named(self, event: str) -> list[dict[str, Any]]:
+        return [f for _lvl, e, f in self.lines if e == event]
+
+
+@pytest.fixture
+def no_console(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Mode ``included``, no sandbox key, and a Console client that fails on
+    each call. The list holds the name of each call that reached it."""
+    calls: list[str] = []
+    s = get_settings()
+    monkeypatch.setattr(s, "customer_console_url", "http://console.test")
+    monkeypatch.setattr(s, "customer_console_sandbox_key", "")
+    monkeypatch.setattr(s, "sandbox_meter_mode", "included")
+
+    def _boom(name: str) -> Any:
+        def _call(*_a: Any, **_k: Any) -> Any:
+            calls.append(name)
+            raise AssertionError(f"the mode included called {name}")
+        return _call
+
+    for name in ("_new_http_client", "sandbox_admit_on_console",
+                 "sandbox_record_on_console", "sandbox_meter_credential"):
+        monkeypatch.setattr(console_resolve, name, _boom(name))
+    monkeypatch.setattr(sm, "_bound_slug", _boom("_bound_slug"))
+    return calls
+
+
+class TestTheModeIncluded:
+    """Task 5511 (owner 2026-12-06): the sandbox is part of each subscription.
+    Only the AI usage goes to the Console. ``included`` runs each step, also
+    in production, with no Console call and no key."""
+
+    @pytest.mark.sandbox_meter_guard
+    async def test_included_in_production_runs_each_tool_step_with_no_console(
+            self, proven: Any, no_console: list[str],
+            monkeypatch: pytest.MonkeyPatch) -> None:
+        """Mutation: treat ``included`` as ``on`` -> a Console call -> red.
+        Mutation: treat it as ``off`` -> a refusal in production -> red."""
+        monkeypatch.setattr(get_settings(), "acb_env", "prod")
+        logs = _Logs()
+        monkeypatch.setattr(sm, "_log", logs)
+        assert sm.meter_mode() == "included"
+        await _build(proven)
+        await _stored(proven)
+        assert no_console == []
+        assert _acquires(proven) == 2
+        assert [r["phase"] for r in proven.stores.rows] == ["build", "run"]
+        assert all("credits" not in r for r in proven.stores.rows)
+        lines = logs.named("sandbox.meter.included")
+        assert [(f["kind"], f["outcome"]) for f in lines] == [("build", "ok"), ("run", "ok")]
+        assert all(f["org"] == ENGINE_ORG and isinstance(f["seconds"], int) for f in lines)
+        assert logs.named("sandbox.meter.refused") == []
+
+    @pytest.mark.sandbox_meter_guard
+    async def test_included_in_production_runs_compute_with_no_console(
+            self, box: Any, no_console: list[str],  # noqa: F811
+            monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(get_settings(), "acb_env", "prod")
+        logs = _Logs()
+        monkeypatch.setattr(sm, "_log", logs)
+        out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
+        assert isinstance(out, dict) and len(box["calls"]) == 1
+        assert no_console == []
+        lines = logs.named("sandbox.meter.included")
+        assert [(f["kind"], f["outcome"]) for f in lines] == [("compute", "ok")]
+
+    async def test_included_logs_one_line_on_a_fault_with_no_code(
+            self, no_console: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        """A fault in the step still writes the one line, with the seconds.
+        The line holds the org, the kind, the seconds and the outcome only."""
+        logs = _Logs()
+        monkeypatch.setattr(sm, "_log", logs)
+        with pytest.raises(RuntimeError):
+            async with sm.metered_step("compute", 10, org=ORG) as step:
+                assert step.metered is False
+
+                async def _work() -> None:
+                    raise RuntimeError("print('secret code')")
+
+                await step.run(_work())
+        assert no_console == []
+        lines = [(lvl, e, f) for lvl, e, f in logs.lines]
+        assert len(lines) == 1
+        level, event, fields = lines[0]
+        assert (level, event) == ("info", "sandbox.meter.included")
+        assert set(fields) == {"org", "kind", "seconds", "outcome"}
+        assert fields["outcome"] == "fault" and fields["kind"] == "compute"
+        assert fields["seconds"] >= 0 and "secret" not in json.dumps(fields)
+
+    async def test_included_logs_a_cancel(self, no_console: list[str],
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+        logs = _Logs()
+        monkeypatch.setattr(sm, "_log", logs)
+
+        async def _step() -> None:
+            async with sm.metered_step("run", 10, org=ORG) as step:
+                await step.run(asyncio.sleep(30))
+
+        task = asyncio.ensure_future(_step())
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert [f["outcome"] for f in logs.named("sandbox.meter.included")] == ["cancelled"]
+        assert no_console == []
+
+    @pytest.mark.sandbox_meter_guard
+    async def test_off_in_production_still_refuses_and_on_still_asks(
+            self, box: Any, no_console: list[str],  # noqa: F811
+            monkeypatch: pytest.MonkeyPatch) -> None:
+        """The two old modes keep their rules beside ``included``."""
+        monkeypatch.setattr(get_settings(), "acb_env", "prod")
+        monkeypatch.setattr(get_settings(), "sandbox_meter_mode", "off")
+        out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
+        assert out == sm.UNAVAILABLE_TEXT and box["calls"] == []
+        monkeypatch.setattr(get_settings(), "sandbox_meter_mode", "on")
+        with pytest.raises(AssertionError):
+            async with sm.metered_step("compute", 10, org=ORG):
+                pass
+        assert no_console, "mode on reaches the Console client"
 
 
 class TestTheRefusals:
