@@ -63,8 +63,15 @@ and each :data:`SEED_BUCKET` (15 minutes) of the UTC clock, so a consumer
 that needs a job every 15 minutes seeds it here, with a dedupe key of the
 bucket. A cache in memory holds the seeded bucket of each org and hook. A
 hook that raises is logged and tried again on the next tick. It is the one
-recurring seam: no consumer starts a second loop. The hook decides for
+recurring seam: no NEW consumer starts a second loop. The hook decides for
 itself, from its own switch, whether to seed, and opens its own session.
+
+**The exception (task 5437).** A hook runs only while ``JOB_QUEUE`` is on,
+and that flag is off by default. A cleanup that must run when the queue is
+off keeps its own loop, started in ``main.py``, until ``JOB_QUEUE`` is on in
+every environment. These loops are ``datasets/sweep.py`` (expired datasets),
+``package_host/expiry_loop.py`` and ``agent_run_sweep.py``. Then each one
+moves onto :data:`seed_hooks`, and its loop and its ``main.py`` start go.
 
 **The time limit.** A handler runs for at most :data:`HANDLER_TIMEOUT`. Past
 it, the worker cancels the handler, and the attempt fails as an error does.
