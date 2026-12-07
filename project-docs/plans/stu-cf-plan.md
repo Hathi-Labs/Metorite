@@ -184,6 +184,31 @@ and save an estimate.
 | CF-5c | Empty states and casing | "No saved estimates yet", not "No Saved estimates yet" | LOW | `blockState.ts:97, 101`, `GenerativeUINode.tsx:180` | none |
 | CF-5d | The layout fits the app | An app with one screen and no list shows no left rail and no "All …" view | STANDARD | `AppFrame.tsx`, `StudioAppFrame.tsx` | none |
 
+### Rung R3 — Apps reach company data as the viewer (task 5549)
+
+**Demo 1, "Sales pulse":** a screen shows the viewer's own CRM deals with
+stat tiles, a chart and a table. **Demo 2, "Approvals":** a screen updates
+20 rows in one batch, and no card opens.
+
+The owner approved the shape on task 5545 (Q1: the click is the consent. Q2:
+company data as the viewer). `ai_studio.md` §14 Group R3 holds the scope, the
+acceptance and the verify commands of each slice. The slices ship dark behind
+`STUDIO_SCREEN_SDK_ORGS`.
+
+| Slice | Title | Scope | Tier | Demo | Needs | Flags |
+|---|---|---|---|---|---|---|
+| R3-A1 | The screen reads its own data in pages | `cc.me()`, and `cc.data(o).list` with `{rows, total, atLeast, next}` and an opaque cursor, and `cc.data(o).get`. The bridge and the kit, plus one read of the viewer | STANDARD | part of both | DOC-1 | `STUDIO_SCREEN_SDK_ORGS` |
+| R3-B1 | `cc.records` reads as the viewer | Deals, companies, contacts and tasks with list and get, and calendar with list only. The screen allowlist is the `sandbox` rows, through the loopback of the door op | HIGH | Sales pulse | A1 | `STUDIO_SCREEN_SDK_ORGS` |
+| R3-A2 | The click is the consent | `create`, `update`, `remove` and `batch` on the app's own objects, with no card, after a click of the viewer. A batch holds at most 50 ops, all or none | HIGH | Approvals | A1 | `STUDIO_SCREEN_SDK_ORGS` |
+| R3-B2 | `cc.records` writes as the viewer | A CRM update, and a task create and update, through the `sandbox_write` rows | HIGH | edit a deal from a screen | B1, A2 | `STUDIO_SCREEN_SDK_ORGS` |
+| R3-C | `cc.ai.complete` | A metered model call on the org's credits, with a cap for each viewer | HIGH, money | an AI summary tile | A1 | `STUDIO_SCREEN_AI_ORGS` (owner only on production) |
+| R3-D | `cc.files` | Attach a PDF or an image to a `file` field of the app's own record | HIGH | attach a PDF | A2, the note of FO-10 | `STUDIO_SCREEN_SDK_ORGS` |
+| R3-E | The calendar rows | A calendar create waits on the class decision of MCP-P4 (WS-MCP) | owner of WS-MCP | none | MCP-P4 | none |
+
+Take A1 and B1 first, because they only read. A2 holds the change of the
+consent rule, so it comes second. The chat-tool actions stay with task 5550
+(R4). A later CF-3 slice takes select-to-edit in the preview.
+
 ### Follow-up docs slice
 
 **CF-0b (docs, LOW).** Write the STU-CF rows into `ai_studio.md` §14, and the

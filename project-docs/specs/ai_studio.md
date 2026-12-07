@@ -1704,6 +1704,51 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 | **O20** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/O20.md) |
 | **O21** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/O21.md) |
 
+### Group R3 — Apps reach company data as the viewer (task 5549)
+
+Epic: task 5541 (STU-CF). `plans/stu-cf-plan.md` Rung R3 holds the order and the demos. The owner approved the shape on task 5545 (Q1: the click is the consent. Q2: company data as the viewer). The rows below have no row files.
+
+**The choices of R3.** These bind each slice of the group.
+
+1. A batch holds at most 50 ops, all or none. That is `MAX_WRITES_PER_BATCH` of `studio_rules.py`. 51 to 200 ops get `too_many_writes`. A raise to 200 is its own measured slice, because it changes the lock time and the rule cost of the store.
+2. The cursor of `cc.data(o).list` is an opaque offset. The parent makes it: base64url of the offset and a hash of the filter and the sort. The parent refuses a cursor whose hash does not match the call. The page cap stays 100 and the offset cap stays 10,000. A keyset cursor past 10,000 rows is a later slice.
+3. Q1 has the user-activation guard. The SDK sends `act: true` only while the frame has a transient activation of the viewer. The parent runs a direct write only with that mark, and else it opens the card of L1c.
+4. R3 opens no write for an install viewer (J2a). A viewer keeps 403 `read_only` for each write.
+5. The screen allowlist is the `sandbox` (read) and `sandbox_write` (write) rows of the CRM and Projects manifests. R3 never sets `op=` on a CRM or Projects row, because `op=` opens the row to outside agents (MCP-P2a and AD-3 own that).
+6. A core read is a declared action of the package, with `uses: "core:<app>.<kind>.<verb>"` of class A. The catalog lists it only for an org on `STUDIO_SCREEN_SDK_ORGS`.
+7. The calendar is list only until the class decision of MCP-P4. No calendar create exists in R3.
+8. The chat-tool actions stay with task 5550 (R4). No `tool:` row becomes runnable in R3.
+9. Select-to-edit in the preview is not in R3. A later CF-3 slice takes it.
+
+**The flags of R3.** Each one ships empty, so each one is off.
+
+| Flag | What it opens | Who flips it |
+|---|---|---|
+| `STUDIO_SCREEN_SDK_ORGS` | `cc.me`, `cc.data`, `cc.records` and the direct writes of a screen. With the org off, each new method answers one fixed refusal, and `cc.door` acts as before R3 | `enforcement-flip`, after the owner approves the captures (D218) |
+| `STUDIO_SCREEN_AI_ORGS` | `cc.ai.complete` (R3-C) | The owner only on production, because it spends credits (CLAUDE.md §3a rule 3) |
+
+| Id | Status | Tier | Gate | Acceptance |
+|---|---|---|---|---|
+| **R3-A1** | open | STD | AGENT-SAFE | `cc.me()` answers `{name, email, role, org_name}` from the session of the parent, and no key holds an org id or a tenant id. `cc.data("x").list({where, order, limit, cursor})` answers `{rows, total, atLeast, next}`: 120 records with a limit of 50 give 3 pages and a total of 120, and the last `next` is null. A cursor of another filter gets `door_refused`. A limit of 101 becomes 100. `cc.data("x").get(id)` answers one row. With the org off, each new method answers the fixed refusal. Fences: `ccBridge.test.ts`, `kitFiles.test.ts` |
+| **R3-B1** | open | HIGH | AGENT-SAFE | `cc.records.deals`, `.companies`, `.contacts` and `.tasks` have `list` and `get`, and `cc.records.calendar` has `list` only. Each one is a declared class A action `core:<app>.<kind>.<verb>`, and the door maps it to one `sandbox` row. The door sends it through the loopback of `door_op.py` with the headers of the viewer, so the app's router and its row rules decide. R8: a private task that the viewer cannot see gives no list row and a 404 on a get. A deny of `feature:crm` gives the 403 of the CRM. No row of org B reaches org A, by id or in a list. With the flag off, nothing is read. Fences: `test_studio_screen_records_r8.py`, `test_studio_action_door.py`, `test_sandbox_routes_coverage.py`, `test_flag_reload.py` |
+| **R3-A2** | open | HIGH | AGENT-SAFE | With the flag on, a screen `update` in a click of the viewer writes at once, with no card, and writes one `app_audit` row with `surface: screen`. A write with no activation opens the card. A `batch` of 20 updates commits all or none. A refusal at op 7 writes nothing, and the answer names index 7. 51 ops get `too_many_writes`. An install viewer gets `read_only`. R8: extend `test_studio_action_door_r8.py` and `test_studio_batch_r8.py`. Fences: `test_studio_direct_proof.py` (the new path), `ccBridge.test.ts` |
+| **R3-B2** | open | HIGH | AGENT-SAFE | A task update by a member with no edit right on the project gets the 403 of Projects, and writes nothing. A CRM update of org A by a member of org B gets 404. The audit row holds `outcome: refused` |
+| **R3-C** | open | HIGH | OWNER-GATE (the flip) | The frame cannot name a model or a tier (422). A viewer past the monthly cap gets 429 before a model call. The run context holds the session member. A 402 of the Console reaches the screen as `door_refused`. R8: the cap counts only the rows of this org and this viewer |
+| **R3-D** | open | HIGH | AGENT-SAFE | An 11 MB file gets 413 before the full read. A `.exe` with the name `.png` gets 422 by its magic bytes. A member of org B cannot attach to a record of org A (404). The file row and the field update commit together. R8: extend `test_studio_record_files_r8.py` |
+| **R3-E** | open | — | waits on MCP-P4 | The class decision of a calendar create comes first (`external_agent_access.md` §19.1) |
+
+**The verify commands of R3.** Run them for each slice.
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run python scripts/affected_tests.py --run
+timeout 600 uv run pytest tests/unit/test_studio_action_door.py tests/unit/test_studio_screen_records_r8.py tests/unit/test_studio_door_op_r8.py tests/unit/test_sandbox_routes_coverage.py tests/unit/test_studio_route_gate.py tests/unit/test_flag_reload.py tests/unit/test_studio_outside_kit.py -q -rs
+uv run ruff check apps/services/gateway packages
+cd workbench/control_plane && npx tsc --noEmit && timeout 600 npx vitest run src/app/build/apps/lib/ccBridge.test.ts src/lib/studio/realDoor.test.ts src/lib/studio/outsideKit && node scripts/build-studio-kit.mjs --check
+```
+
+An R8 suite that skips is not a pass.
+
 ---
 
 ## 15. Stages and dependencies
@@ -2094,7 +2139,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 
 | Data | The route | State |
 |---|---|---|
-| **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app | Knowledge has a door. CRM and Email wait on MCP-P2a and P2b, People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
+| **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app. A screen reads the CRM, tasks and the calendar list with `core:<app>.<kind>.<verb>` through the screen allowlist, the `sandbox` rows (§14 R3-B1) | Knowledge has a door. A screen reads the CRM and tasks through the screen allowlist (R3-B1). The MCP door ops of the CRM and Email still wait on MCP-P2a and P2b, and People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
 | **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Not built |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |
@@ -2542,7 +2587,7 @@ An app is a package (WS-PKG, D147). It joins each system through the seam that t
 | The sidebar, ⌘K, the bell, Home and settings | The WS-PKG contribution points `nav`, `jobs`, `needs`, `cards` and `settings`, read from one run-time registry | PKG-6, PKG-8 |
 | Chat | Each action is a chat tool, and a form works in chat | F10, F3, F5 |
 | Search and the wider AI | One `Source` for Studio records, vectors in `studio_record_vectors`, aggregates for numbers | C5, C2b, O14 |
-| Other apps' data | A relation field stores an id. Reads and writes go through each app's door, as the viewer | MCP-P2a, MCP-P2b, MCP-P4, I4 |
+| Other apps' data | A relation field stores an id. Reads and writes go through each app's door, as the viewer. A screen reads the CRM and tasks through the screen allowlist, the `sandbox` rows, as the viewer. The MCP door ops still wait on MCP-P2a | R3-B1, R3-B2, MCP-P2a, MCP-P2b, MCP-P4, I4 |
 | Outside agents | A published app's actions join the D136 door | B3 |
 | Outside systems | A package names its connections. Credentials stay in `integration_connections` | I1, I2, B1b, O12 |
 | Audit, kill switch and cost | `app_audit`, a pause that stops actions within 10 s, credit caps and `usage_event` | J3, PKG-9 |
