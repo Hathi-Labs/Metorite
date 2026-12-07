@@ -35,6 +35,7 @@ import {
   CHECK_ERROR_CHARS, DRAFT_POLL_MS, MAX_CHECK_BODY_BYTES, MAX_CHECK_ERRORS, NO_CHECKS, checkBody, checkBodyBytes, checksForRead,
   cleanCheckLine, compileMap, draftScreenPaths, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
   startDraftPoll, CHECK_RESEND_MS, NO_SENDS, answerCheck, dueChecks, offerCheck, retryWait, type CheckBody, type CheckLedger,
+  MAX_RUNTIME_LINES, RUNTIME_SETTLE_MS, replaceCheck, screenSource, withRuntimeErrors,
 } from "./draftScreens";
 import { COMPILER_VERSION, codeError, compileWithEsbuild, type ScreenCompileOutcome } from "./screenCompile";
 
@@ -56,10 +57,90 @@ const outcome = (over: Partial<ScreenCompileOutcome> = {}): ScreenCompileOutcome
 });
 
 describe("the screens of a draft", () => {
-  it("are the files screens/<Name>.tsx, sorted, and nothing deeper or of another kind", () => {
+  it("are the files screens/<Name>.tsx, sorted, and nothing deeper or of another kind (the folder screen is below)", () => {
     expect(draftScreenPaths(DRAFT)).toEqual(["screens/Board.tsx", "screens/Visits.tsx"]);
     expect(draftScreenPaths({ "index.tsx": OK, "lib/a.tsx": OK })).toEqual([]);
     expect(screenName("screens/Visits.tsx")).toBe("Visits");
+  });
+});
+
+describe("the folder screen of a code view (STU-CF-R2)", () => {
+  const FOLDER = { ...DRAFT, "screens/calc/index.tsx": OK, "screens/calc/util.ts": "export const k = 1;", "screens/calc/deep/x.tsx": OK };
+
+  it("is screens/<name>/index.tsx beside the flat screen, and nothing else deeper", () => {
+    expect(draftScreenPaths(FOLDER)).toEqual(["screens/Board.tsx", "screens/Visits.tsx", "screens/calc/index.tsx"]);
+    expect(screenName("screens/calc/index.tsx")).toBe("calc");
+    expect(screenName("screens/my-screen/index.tsx")).toBe("my-screen");
+  });
+
+  it("compiles its own folder with the entry index.tsx, as the cell of the app does", () => {
+    const src = screenSource(FOLDER, "screens/calc/index.tsx");
+    expect(src.entry).toBe("index.tsx");
+    expect(Object.keys(src.files).sort()).toEqual(["deep/x.tsx", "index.tsx", "util.ts"]);
+    const flat = screenSource(FOLDER, "screens/Visits.tsx");
+    expect(flat.entry).toBe("screens/Visits.tsx");
+    expect(Object.keys(flat.files).some(isUnderModules)).toBe(false);
+  });
+
+  it("gives a check body for the path of the draft", () => {
+    const body = checkBody("screens/calc/index.tsx", "a".repeat(64), outcome({ entry: "screens/calc/index.tsx" }));
+    expect(body?.entry).toBe("screens/calc/index.tsx");
+    expect(checkBody("screens/calc/other.tsx", "a".repeat(64), outcome())).toBeNull();
+  });
+});
+
+describe("the runtime errors of the frame (STU-CF-R2)", () => {
+  const HASH = "b".repeat(64);
+  const okBody = (): CheckBody => checkBody("screens/calc/index.tsx", HASH, outcome({ entry: "screens/calc/index.tsx" })) as CheckBody;
+
+  it("make a screen that compiles not ok, with the six keys of the body", () => {
+    const body = withRuntimeErrors(okBody(), ["TypeError: x is undefined", "Unhandled rejection: boom"]);
+    expect(body.ok).toBe(false);
+    expect(Object.keys(body).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "runtime"]);
+    expect(body.errors).toEqual([
+      "screens/calc/index.tsx:1:1 runtime error: TypeError: x is undefined",
+      "screens/calc/index.tsx:1:1 runtime error: Unhandled rejection: boom",
+    ]);
+  });
+
+  it("leave a quiet frame as it is, and cap the lines and clean the text", () => {
+    const quiet = okBody();
+    expect(withRuntimeErrors(quiet, [])).toBe(quiet);
+    const many = withRuntimeErrors(quiet, Array.from({ length: 12 }, (_, i) => `e${i}`));
+    expect(many.errors).toHaveLength(MAX_RUNTIME_LINES);
+    const hidden = withRuntimeErrors(quiet, ["bad" + String.fromCharCode(0x202e) + "text" + String.fromCharCode(10) + "second line"]);
+    expect(hidden.errors[0]).toBe("screens/calc/index.tsx:1:1 runtime error: badtext second line");
+    expect(hidden.errors[0].length).toBeLessThanOrEqual(CHECK_ERROR_CHARS);
+  });
+
+  it("keep a compile error and add the lines of the frame after it", () => {
+    const failed = checkBody("screens/calc/index.tsx", HASH, outcome({ entry: "screens/calc/index.tsx", error: codeError("compile_failed", [{ file: "index.tsx", line: 2, column: 3, text: "No." }]) })) as CheckBody;
+    expect(withRuntimeErrors(failed, ["late"]).errors).toHaveLength(2);
+  });
+
+  it("replace a sent ok in the ledger, so the later error is the one that goes again", () => {
+    const ok = okBody();
+    const sent = offerCheck(NO_SENDS, ok).ledger;
+    const bad = withRuntimeErrors(ok, ["late"]);
+    expect(offerCheck(sent, bad).send).toBe(false);
+    const next = replaceCheck(sent, bad);
+    expect(next.get(sentKey(bad))).toMatchObject({ state: "pending", body: { ok: false } });
+  });
+
+  it("waits a short quiet window after the frame loads", () => {
+    expect(RUNTIME_SETTLE_MS).toBeGreaterThanOrEqual(1_000);
+    expect(RUNTIME_SETTLE_MS).toBeLessThanOrEqual(5_000);
+  });
+
+  it("lets the poll take its own period", () => {
+    const periods: number[] = [];
+    const stop = startDraftPoll({
+      read: () => undefined, busy: () => false, doc: { visibilityState: "visible" }, ms: 3_000,
+      setIntervalFn: (_fn, ms) => { periods.push(ms); return 0 as unknown as ReturnType<typeof setInterval>; },
+      clearIntervalFn: () => undefined,
+    });
+    stop();
+    expect(periods).toEqual([3_000]);
   });
 });
 
