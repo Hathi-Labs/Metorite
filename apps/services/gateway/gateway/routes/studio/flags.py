@@ -82,6 +82,14 @@ and module files then approves with ``STUDIO_CODE_APPROVAL_ORGS`` too.
 :func:`code_screens_allowed` is its one reader. A flip in production is the
 gate ``enforcement-flip``.
 
+``STUDIO_SELF_INSTALL_ORGS`` (STU-CF-1a) has the same grammar and the same
+default. It lets the owner of a package, with ``studio:publish``, approve
+their own version in the org install, with the version and the
+``files_sha256`` of the consent read. :func:`self_install_allowed` is its one
+reader. The route passes the answer to the store as a choice, and the store
+reads no flag. A code version still needs the two code flags. A flip in
+production is the gate ``enforcement-flip``.
+
 ``STUDIO_MODULE_ACTIONS_ORGS`` (CE-4b) has the same grammar and the same
 default. It opens ``GET /studio/actions?modules=true``: one row for each
 module of an approved version that reaches the member. With the org off the
@@ -388,6 +396,18 @@ def code_screens_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_code_screens_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def self_install_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SELF_INSTALL_ORGS`` holds the org, or holds ``*``
+    (STU-CF-1a). Default OFF. The one reader of the setting. With it on, the
+    owner of a package with ``studio:publish`` approves their own version in
+    the org install (``packages_store.self_approve_for_org``). The org comes
+    from the session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_self_install_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

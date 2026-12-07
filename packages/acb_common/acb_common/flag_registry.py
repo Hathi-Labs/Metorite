@@ -2191,6 +2191,19 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). Spec: ai_studio.md section 14 C5.
     studio_search_orgs: str = ""
 
+    # STU-CF-1a (task 5543): STUDIO_SELF_INSTALL_ORGS lists the org ids where
+    # the owner of a Studio package, with studio:publish, approves their own
+    # `auto` or `pending` version in the org install. The install must carry
+    # the version and the `files_sha256` of the consent read. A tool version
+    # takes no self move, and a code version still needs
+    # STUDIO_CODE_APPROVAL_ORGS and STUDIO_CODE_SCREENS_ORGS. An agent or a
+    # sandbox call is refused. `*` opens every org. Empty opens none, and the
+    # org install asks another holder for the approval, as before. Reader:
+    # `gateway.routes.studio.flags.self_install_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: package_host.md section 6.2, PKG-Q10.
+    studio_self_install_orgs: str = ""
+
     # TOF-1d: STUDIO_SKILL_OFFER_ORGS lists the org ids where the chat draws
     # the card "Save this as a skill?" after a finished turn (STU-F6a). `*`
     # opens every org. Empty opens none: the chat draws no card and reads no

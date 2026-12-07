@@ -138,7 +138,11 @@ def test_the_move_table_is_closed() -> None:
         "request": ("auto", "pending"),
         "approve": ("pending", "approved"),
         "reject": ("pending", "rejected"),
+        # STU-CF-1a: the self approval of the org install, and no other self move.
+        "self_auto": ("auto", "approved"),
+        "self_pending": ("pending", "approved"),
     }
+    assert dict(store.SELF_MOVES) == {"auto": "self_auto", "pending": "self_pending"}
 
 
 def test_a_request_moves_auto_to_pending() -> None:

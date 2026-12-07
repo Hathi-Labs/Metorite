@@ -110,6 +110,37 @@ class _World:
         self.installed: int | None = None
         self.manifests: dict[int, dict[str, Any]] = {}
         self.run_as: str | None = None
+        #: STU-CF-1a: the files hash of the live version, and the self move:
+        #: a version, a refusal to raise, or ``"closed"`` for a tool version.
+        self.files_sha: str | None = None
+        self.self_answer: Any = "approved"
+        self.self_calls: list[dict[str, Any]] = []
+
+
+def _self_fakes(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """STU-CF-1a: the files hash read of the consent, and the self move."""
+
+    async def version_files_sha256(db: Any, member: str, pid: str, version: int) -> Any:
+        w.calls.append(f"files_sha:{version}")
+        return w.files_sha
+
+    async def self_approve_for_org(db: Any, member: str, pid: str, version: int,
+                                   **kw: Any) -> Any:
+        w.calls.append(f"self:{version}")
+        w.self_calls.append({"member": member, "pid": pid, "version": version, **kw})
+        if w.self_answer == "closed":
+            raise store.SelfApproveClosed(pid)
+        if isinstance(w.self_answer, Exception):
+            raise w.self_answer
+        if w.self_answer is None:
+            return None
+        w.review = "approved"
+        return store.PackageVersion(
+            package_id=pid, version=version, manifest=None, bundle_sha256="0",
+            release_notes="", published_by=member, published_at=None, review_status="approved")
+
+    monkeypatch.setattr(store, "version_files_sha256", version_files_sha256)
+    monkeypatch.setattr(store, "self_approve_for_org", self_approve_for_org)
 
 
 @pytest.fixture
@@ -187,6 +218,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(store, "lock_for_install", lock_for_install)
     monkeypatch.setattr(store, "get_version", get_version)
     monkeypatch.setattr(store, "request_org_approval", request_org_approval)
+    _self_fakes(w, monkeypatch)
     monkeypatch.setattr(host_store, "group_exists", group_exists)
     monkeypatch.setattr(host_store, "install_at_scope", install_at_scope)
     monkeypatch.setattr(host_store, "read_run_as", read_run_as)
@@ -662,8 +694,18 @@ def test_the_consent_read_answers_the_consent_the_hash_and_the_run_as(world: _Wo
     assert r.json() == {
         "scope_kind": "org", "scope": "org", "version": 3, "installed_version": 2,
         "consent": consent(WIDER, run_as="sam@pkg8b.test"),
-        "consent_hash": consent_hash(WIDER), "widens": widens(LIVE, WIDER)}
+        "consent_hash": consent_hash(WIDER), "widens": widens(LIVE, WIDER),
+        "files_sha256": None}
     assert world.audits == []
+
+
+def test_the_consent_read_answers_the_files_hash_of_the_live_version(world: _World) -> None:
+    """STU-CF-1a: the owner reads the hash that the install sends back."""
+    world.files_sha = "c" * 64
+    r = _consent(PUBLISHER)
+    assert r.status_code == 200, r.text
+    assert r.json()["files_sha256"] == "c" * 64
+    assert "files_sha:3" in world.calls and world.audits == []
 
 
 def test_the_consent_read_of_a_first_install_has_no_widens(world: _World) -> None:
@@ -673,7 +715,8 @@ def test_the_consent_read_of_a_first_install_has_no_widens(world: _World) -> Non
     assert (got["installed_version"], got["widens"], got["consent"]["run_as"]) == (
         None, None, None)
     assert got["consent_hash"] == HASH
-    assert world.calls == ["owner", "group_exists:group:ops", "owner", "version:3", "at_scope"]
+    assert world.calls == ["owner", "group_exists:group:ops", "owner", "version:3",
+                           "files_sha:3", "at_scope"]
 
 
 @pytest.mark.parametrize("off", ["studio_orgs", "package_host_orgs"])

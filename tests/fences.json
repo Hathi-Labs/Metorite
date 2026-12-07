@@ -661,6 +661,7 @@
       "tests/unit/test_studio_scope_match_r8.py",
       "tests/unit/test_studio_screen_check_r8.py",
       "tests/unit/test_studio_search_r8.py",
+      "tests/unit/test_studio_self_install_r8.py",
       "tests/unit/test_studio_skill_runs_r8.py",
       "tests/unit/test_studio_skill_share_chat_r8.py",
       "tests/unit/test_studio_skill_share_r8.py",

@@ -1,0 +1,386 @@
+"""STU-CF-1a — the solo org install, with no database (hermetic).
+
+Owner decision on epic 5541, 2026-12-07: "yes go". Spec:
+``project-docs/specs/package_host.md`` §6.2 (PKG-Q10) and §13. Code:
+``gateway/studio/packages_store.py`` (``self_approve_for_org``, the moves
+``self_auto`` and ``self_pending`` of ``REVIEW_MOVES``) and the org branch of
+``POST /studio/packages/{id}/install`` (``routes/studio/packages.py``
+``_org_gate``). The flag is ``STUDIO_SELF_INSTALL_ORGS``
+(``routes/studio/flags.self_install_allowed``). The R8 twin is
+``tests/unit/test_studio_self_install_r8.py``.
+
+What this suite holds:
+
+a. The store: the owner moves an ``auto`` or ``pending`` version to
+   ``approved`` with the version and the stored ``files_sha256``, read under
+   the row lock. One audit row holds ``source: self`` and the hash.
+b. The store refuses a missing or another hash or version, a tool version, a
+   code version without the code flags, another member and no right. Each
+   writes nothing.
+c. ``approve_version`` and ``review_for_account`` still refuse the owner.
+d. The route: the flag off keeps the ask of today. The flag on approves, then
+   installs. An agent, a run and a sandbox call are 403, and nothing is
+   written. A tool version asks, as with the flag off.
+e. ``self_approve_for_org`` has one caller: ``_org_gate``.
+
+**R7.** M1: drop the hash compare in ``self_approve_for_org``. The tests
+"a missing hash" and "another hash" go red. M2: drop ``_acting_agent`` from
+``_org_gate``. The agent tests go red. M3: call the self move with the flag
+off. "the flag off asks as today" goes red.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import dataclasses
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_auth import UserContext, UserRole, build_access, get_current_user
+from acb_common import get_settings
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from gateway.routes.studio import actions, flags, packages
+from gateway.studio import packages_store as store
+
+from tests.unit.test_studio_package_approval import OWNER, PID, _FakeDb, _Result
+from tests.unit.test_studio_package_install import (  # noqa: F401 - the fixture
+    HASH,
+    ORG,
+    OWEN,
+    PUBLISHER,
+    _install,
+    _World,
+    world,
+)
+from tests.unit.test_studio_package_install import PID as INSTALL_PID
+
+ROOT = Path(__file__).resolve().parents[2]
+SHA = "b" * 64
+MODULE_PATHS = ["modules/count/SKILL.md", "modules/count/main.py"]
+SCREEN_PATHS = ["screens/kiosk/index.tsx"]
+TOOL_PATHS = ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json"]
+
+
+class _FilesDb(_FakeDb):
+    """The fake of the approval suite, with the file paths and the hash of
+    the version (``_REVIEW_FILE_PATHS_SQL``)."""
+
+    def __init__(self, *, paths: list[str] | None = None, sha: str | None = None,
+                 **kw: Any) -> None:
+        super().__init__(**kw)
+        self.paths, self.sha = paths, sha
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Result:
+        if str(stmt) == store._REVIEW_FILE_PATHS_SQL:
+            self.calls.append((str(stmt), dict(params or {})))
+            return _Result([(self.paths, self.sha)])
+        return await super().execute(stmt, params)
+
+
+def _self(db: _FakeDb, who: str = OWNER, *, seen: Any = 3, sha: Any = None, can: Any = True,
+          code_approval: bool = False, code_screens: bool = False) -> Any:
+    return asyncio.run(store.self_approve_for_org(
+        db, who, PID, 3, can_publish=can, seen_version=seen, files_sha256=sha,
+        code_approval=code_approval, code_screens=code_screens))
+
+
+def _audits(db: _FakeDb) -> list[dict[str, Any]]:
+    return [json.loads(p["detail"]) for sql, p in db.calls if sql == store._AUDIT_SQL]
+
+
+# ── a. The store moves the version of the owner ────────────────────────────
+
+
+def test_the_owner_moves_an_auto_version_with_no_files_to_approved() -> None:
+    db = _FilesDb(state="auto")
+    got = _self(db)
+    assert got is not None and got.review_status == "approved"
+    [(_sql, p)] = [c for c in db.calls if c[0] == store._REVIEW_MOVE_SQL]
+    assert (p["expected"], p["to"], p["v"]) == ("auto", "approved", 3)
+    assert _audits(db) == [{"op": store.REVIEW_OP, "review": "approved", "by": OWNER,
+                            "requested_by": OWNER, "source": "self", "files_sha256": None}]
+
+
+def test_the_owner_moves_a_pending_version_of_modules_with_the_hash() -> None:
+    db = _FilesDb(state="pending", paths=MODULE_PATHS, sha=SHA, requester="rita@x.test")
+    got = _self(db, sha=SHA, code_approval=True)
+    assert got is not None and got.review_status == "approved"
+    [(_sql, p)] = [c for c in db.calls if c[0] == store._REVIEW_MOVE_SQL]
+    assert (p["expected"], p["to"]) == ("pending", "approved")
+    [row] = _audits(db)
+    assert (row["source"], row["files_sha256"], row["requested_by"]) == (
+        "self", SHA, "rita@x.test")
+
+
+def test_the_hash_is_compared_after_the_row_lock() -> None:
+    db = _FilesDb(state="auto", paths=MODULE_PATHS, sha=SHA)
+    _self(db, sha=SHA, code_approval=True)
+    sqls = db.sqls()
+    assert sqls[0] == store._REVIEW_READ_SQL and store._REVIEW_READ_SQL.endswith("FOR UPDATE OF v")
+    assert sqls.index(store._REVIEW_READ_SQL) < sqls.index(store._REVIEW_FILE_PATHS_SQL)
+    assert sqls.index(store._REVIEW_FILE_PATHS_SQL) < sqls.index(store._REVIEW_MOVE_SQL)
+    assert [w[0] for w in db.writes()] == [store._REVIEW_MOVE_SQL, store._AUDIT_SQL]
+
+
+def test_an_approved_version_answers_as_it_is_and_writes_nothing() -> None:
+    db = _FilesDb(state="approved")
+    got = _self(db)
+    assert got is not None and got.review_status == "approved"
+    assert db.writes() == []
+
+
+# ── b. The refusals write nothing ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("sha", [None, "c" * 64, SHA.upper(), True])
+def test_a_missing_or_another_hash_is_a_conflict(sha: Any) -> None:
+    db = _FilesDb(state="auto", paths=MODULE_PATHS, sha=SHA)
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _self(db, sha=sha, code_approval=True)
+    assert str(exc.value) == store.SELF_NOT_READ and exc.value.current is None
+    assert db.writes() == []
+
+
+@pytest.mark.parametrize("seen", [None, 2, 4, True, "3", 3.0])
+def test_a_missing_or_another_version_is_a_conflict(seen: Any) -> None:
+    db = _FilesDb(state="auto")
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _self(db, seen=seen)
+    assert str(exc.value) == store.SELF_NOT_READ
+    assert db.writes() == []
+
+
+def test_a_hash_sent_for_a_version_with_no_files_is_a_conflict() -> None:
+    db = _FilesDb(state="auto")
+    with pytest.raises(store.ApprovalConflict):
+        _self(db, sha=SHA)
+    assert db.writes() == []
+
+
+def test_a_tool_version_takes_no_self_move() -> None:
+    db = _FilesDb(state="auto", paths=TOOL_PATHS, sha=SHA)
+    with pytest.raises(store.SelfApproveClosed):
+        _self(db, sha=SHA, code_approval=True, code_screens=True)
+    assert db.writes() == []
+
+
+@pytest.mark.parametrize(("paths", "code_approval", "code_screens"), [
+    (MODULE_PATHS, False, False),
+    (SCREEN_PATHS, False, False),
+    (SCREEN_PATHS, True, False),
+    (SCREEN_PATHS, False, True),
+    (["lib/util.ts"], True, True),
+])
+def test_a_code_version_needs_the_code_flags_of_an_approve(
+        paths: list[str], code_approval: bool, code_screens: bool) -> None:
+    db = _FilesDb(state="auto", paths=paths, sha=SHA)
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _self(db, sha=SHA, code_approval=code_approval, code_screens=code_screens)
+    assert str(exc.value) == store.SCREEN_REVIEW_WAITS and exc.value.current is None
+    assert db.writes() == []
+
+
+def test_a_screen_version_moves_with_both_code_flags() -> None:
+    db = _FilesDb(state="auto", paths=SCREEN_PATHS + MODULE_PATHS, sha=SHA)
+    got = _self(db, sha=SHA, code_approval=True, code_screens=True)
+    assert got is not None and got.review_status == "approved"
+
+
+def test_a_rejected_version_is_a_conflict_with_its_state() -> None:
+    db = _FilesDb(state="rejected")
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _self(db)
+    assert exc.value.current == "rejected"
+    assert db.writes() == []
+
+
+def test_another_member_and_an_unknown_version_answer_none() -> None:
+    assert _self(_FilesDb(state="auto"), who="abe@x.test") is None
+    assert _self(_FilesDb(state=None)) is None
+
+
+@pytest.mark.parametrize("can", [False, None, 1, "yes"])
+def test_no_right_refuses_before_any_statement(can: Any) -> None:
+    db = _FilesDb(state="auto")
+    with pytest.raises(store.ApprovalRefused):
+        _self(db, can=can)
+    assert db.calls == []
+
+
+# ── c. The approve of a second holder still refuses the owner ──────────────
+
+
+def test_approve_version_and_review_for_account_still_refuse_the_owner() -> None:
+    for call in (store.approve_version, store.review_for_account):
+        db = _FilesDb(state="pending", published_by="pat@x.test", owner=OWNER)
+        with pytest.raises(store.ApprovalRefused) as exc:
+            asyncio.run(call(db, OWNER, PID, 3, can_publish=True))
+        assert str(exc.value) == store.SELF_APPROVAL
+        assert db.writes() == []
+
+
+# ── d. The route ───────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def self_on(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:  # noqa: F811
+    monkeypatch.setattr(get_settings(), "studio_self_install_orgs", ORG)
+    world.review = "auto"
+    return world
+
+
+def test_the_flag_reader_is_off_by_default_and_reads_the_org(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "studio_self_install_orgs", "")
+    assert flags.self_install_allowed(ORG) is False
+    monkeypatch.setattr(get_settings(), "studio_self_install_orgs", ORG.upper())
+    assert flags.self_install_allowed(ORG) is True
+    assert flags.self_install_allowed(None) is False
+    monkeypatch.setattr(get_settings(), "studio_self_install_orgs", "*")
+    assert flags.self_install_allowed("any") is True
+
+
+def test_the_flag_off_asks_as_today(world: _World,  # noqa: F811
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "studio_self_install_orgs", "")
+    world.review = "auto"
+    r = _install(PUBLISHER, {"scope": "org", "version": 3, "files_sha256": SHA})
+    assert r.status_code == 202, r.text
+    assert world.calls[-1] == "ask:3" and world.self_calls == [] and world.audits == []
+
+
+def test_the_flag_on_approves_then_installs(self_on: _World) -> None:
+    r = _install(PUBLISHER, {"scope": "org", "version": 3, "files_sha256": SHA.upper()})
+    assert r.status_code == 201, r.text
+    assert self_on.calls == ["owner", "lock", "version:3", "at_scope", "self:3",
+                             "keep:org:org:3", "audit"]
+    [call] = self_on.self_calls
+    assert (call["member"], call["seen_version"], call["files_sha256"]) == (OWEN, 3, SHA)
+    assert call["can_publish"] is True
+    assert (call["code_approval"], call["code_screens"]) == (False, False)
+    assert self_on.audits[-1]["detail"]["op"] == "package.install"
+
+
+def test_the_route_passes_the_code_flags(self_on: _World,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "studio_code_approval_orgs", ORG)
+    monkeypatch.setattr(get_settings(), "studio_code_screens_orgs", "")
+    r = _install(PUBLISHER, {"scope": "org", "version": 3})
+    assert r.status_code == 201, r.text
+    [call] = self_on.self_calls
+    assert (call["code_approval"], call["code_screens"], call["files_sha256"]) == (
+        True, False, None)
+
+
+def test_a_store_conflict_is_409_and_installs_nothing(self_on: _World) -> None:
+    self_on.self_answer = store.ApprovalConflict(store.SELF_NOT_READ, None)
+    r = _install(PUBLISHER, {"scope": "org", "version": 3})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"code": packages.REVIEW_CONFLICT,
+                                  "message": store.SELF_NOT_READ, "review_status": None}
+    assert not any(c.startswith(("keep:", "ask:")) for c in self_on.calls)
+    assert self_on.audits == []
+
+
+def test_a_tool_version_asks_as_with_the_flag_off(self_on: _World) -> None:
+    self_on.self_answer = "closed"
+    r = _install(PUBLISHER, {"scope": "org", "version": 3})
+    assert r.status_code == 202, r.text
+    assert self_on.calls[-2:] == ["self:3", "ask:3"] and self_on.audits == []
+
+
+def test_no_version_of_the_member_is_404(self_on: _World) -> None:
+    self_on.self_answer = None
+    r = _install(PUBLISHER, {"scope": "org", "version": 3})
+    assert r.status_code == 404, r.text
+    assert self_on.audits == []
+
+
+def test_an_approved_or_paused_package_takes_no_self_move(self_on: _World) -> None:
+    self_on.review = "approved"
+    assert _install(PUBLISHER, {"scope": "org", "version": 3}).status_code == 201
+    self_on.review, self_on.paused = "auto", True
+    r = _install(PUBLISHER, {"scope": "org", "version": 3})
+    assert r.status_code == 423, r.text
+    assert self_on.self_calls == []
+
+
+def test_a_group_install_takes_no_self_move(self_on: _World) -> None:
+    r = _install(PUBLISHER, {"scope": "group:ops", "version": 3})
+    assert r.status_code == 201, r.text
+    assert self_on.self_calls == []
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "g" * 64, 7, ["x"], True])
+def test_a_bad_files_hash_is_422_and_locks_nothing(self_on: _World, bad: Any) -> None:
+    r = _install(PUBLISHER, {"scope": "org", "files_sha256": bad})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["errors"][0]["path"] == "$.files_sha256"
+    assert self_on.calls == ["owner"]
+
+
+def _as(user: UserContext, body: dict[str, Any]) -> Any:
+    app = FastAPI()
+    app.include_router(actions.router)
+    app.dependency_overrides[get_current_user] = lambda: user
+    return TestClient(app).post(f"/studio/packages/{INSTALL_PID}/install",
+                                json={"consent_hash": HASH, **body})
+
+
+_PERSON = UserContext(email=OWEN, role=UserRole.EMPLOYEE, organization_id=ORG,
+                      access=build_access(PUBLISHER))
+
+
+@pytest.mark.parametrize("user", [
+    dataclasses.replace(_PERSON, run_agent="agent-sales"),
+    dataclasses.replace(_PERSON, sandbox=SimpleNamespace(slug="t")),
+    dataclasses.replace(_PERSON, agent=SimpleNamespace(name="outside")),
+    dataclasses.replace(_PERSON, role=UserRole.AGENT),
+], ids=["run_agent", "sandbox", "agent", "is_agent"])
+def test_an_agent_a_run_or_a_sandbox_is_refused_and_nothing_is_written(
+        self_on: _World, user: UserContext) -> None:
+    r = _as(user, {"scope": "org", "version": 3})
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == {"code": packages.FORBIDDEN,
+                                  "message": packages.SELF_INSTALL_AGENT}
+    assert self_on.self_calls == [] and self_on.audits == []
+    assert not any(c.startswith(("keep:", "ask:", "self:")) for c in self_on.calls)
+
+
+def test_the_person_passes_the_agent_check() -> None:
+    assert packages._acting_agent(_PERSON) is False
+
+
+# ── e. One caller ──────────────────────────────────────────────────────────
+
+
+def test_the_self_move_has_one_caller_the_org_gate() -> None:
+    """No other route, store or chat tool calls the self move."""
+    callers: list[str] = []
+    for base in ("apps", "packages"):
+        for path in (ROOT / base).rglob("*.py"):
+            if "node_modules" in path.parts or ".venv" in path.parts:
+                continue
+            source = path.read_text(encoding="utf-8")
+            if "self_approve_for_org" not in source:
+                continue
+            for fn in ast.walk(ast.parse(source)):
+                if isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef) and any(
+                        isinstance(n, ast.Attribute) and n.attr == "self_approve_for_org"
+                        for n in ast.walk(fn)):
+                    callers.append(f"{path.relative_to(ROOT).as_posix()}::{fn.name}")
+    assert callers == ["apps/services/gateway/gateway/routes/studio/packages.py::_org_gate"]
+
+
+def test_the_r8_twin_is_in_the_must_run_list() -> None:
+    from tests.unit import _r8_lists as r8_lists
+
+    assert "tests/unit/test_studio_self_install_r8.py" in r8_lists.must_run()

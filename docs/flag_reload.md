@@ -1483,6 +1483,23 @@ Its one reader is `gateway.routes.studio.flags.search_allowed`, and each search
 asks it. The source also needs `STUDIO_ORGS`. A reload applies a change, and
 the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_SELF_INSTALL_ORGS` opens the solo org install of a Studio app
+(`package_host.md` §6.2, PKG-Q10, STU-CF-1a). For each listed org, the owner
+of a package who holds `studio:publish` can install their own `auto` or
+`pending` version for the whole org. The install must send the version and
+the `files_sha256` of the consent read. The version then becomes `approved`,
+with one `package.review` audit row that holds `source: self`.
+
+A tool version takes no self move. A code version still needs
+`STUDIO_CODE_APPROVAL_ORGS` and `STUDIO_CODE_SCREENS_ORGS`. An agent or a
+sandbox call gets 403.
+
+`*` lists every org, and the default is empty. Empty means that the org
+install asks another holder of `studio:publish` for the approval, as before.
+Its one reader is `gateway.routes.studio.flags.self_install_allowed`. The route
+also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a change,
+and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_SKILL_OFFER_ORGS` opens the card "Save this as a skill?" in the chat
 (`ai_studio.md` §14 TOF-1d). For each listed org, a finished turn that passes
 the rule of the offer draws the card, and Save makes a private draft skill. `*`

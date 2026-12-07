@@ -76,7 +76,8 @@ FULL manifest. Each other caller gets 403. A holder approves or rejects one
 version with ``POST .../approval/approve`` or ``.../reject``. The handler
 passes ``user.has_permission(SHARE_RIGHT)`` to the store, and the store
 refuses the rest (403). The publisher and the owner cannot approve (403,
-PKG-Q10). A version that nobody asked for (``auto``), another org and an id
+PKG-Q10). The one exception is the org install of STU-CF-1a (``_org_gate``,
+``STUDIO_SELF_INSTALL_ORGS``). A version that nobody asked for (``auto``), another org and an id
 that names nothing get 404, so a holder learns nothing of a private package.
 Another state is 409 ``review_conflict``. The store writes the audit row in
 the same transaction. The chat twins of these four routes are J2b-3a
@@ -688,6 +689,10 @@ APPROVAL_REQUIRED = "approval_required"
 NEEDS_APPROVAL = ("This app runs code, so another holder of studio:publish must approve its "
                   "live version first. Nothing was installed or shared. Ask for the approval, "
                   "then try again.")
+#: STU-CF-1a: the 403 of a self approval that an agent, a dispatched run or a
+#: sandbox call asks for. Only the person who owns the app approves it.
+SELF_INSTALL_AGENT = ("An agent or a run cannot approve this app for your organization, so "
+                      "nothing was installed. Open the app in Studio and install it yourself.")
 
 
 def _not_found() -> HTTPException:
@@ -2453,8 +2458,16 @@ async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subjec
     return agreed
 
 
+def _acting_agent(user: UserContext) -> bool:
+    """True when an agent, a dispatched run or a sandbox call acts, and not
+    the person (STU-CF-1a). The pattern of ``invoke._run_live``."""
+    return (user.agent is not None or user.sandbox is not None
+            or bool(user.run_agent) or getattr(user, "is_agent", False) is True)
+
+
 async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallTarget,
-                    version: store.PackageVersion) -> dict[str, Any] | None:
+                    version: store.PackageVersion, *, seen_version: int | None = None,
+                    files_sha256: str | None = None) -> dict[str, Any] | None:
     """The gate of an org install (J2b-1, path A), in the session of the
     install and after the row lock. None when the install may go on.
 
@@ -2462,17 +2475,41 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     even with an approval. A live version that is not ``approved`` makes the
     call ask for the approval (``store.request_org_approval``), and the
     answer is the 202 body: no install. A rejected live version, and a live
-    version that holds TS files (G8b decision 5), is 409 ``review_conflict``."""
+    version that holds TS files (G8b decision 5), is 409 ``review_conflict``.
+
+    STU-CF-1a: while ``STUDIO_SELF_INSTALL_ORGS`` holds the org, the owner
+    approves the version here (``store.self_approve_for_org``), with
+    *seen_version* and *files_sha256* of the body, and the install goes on.
+    An agent, a run or a sandbox call is 403, and nothing is written. A tool
+    version takes no self move, so the call asks for the approval as above."""
     if target.paused:
         raise HTTPException(status_code=PAUSED_STATUS, detail={
             "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
     if version.review_status == "approved":
         return None
+    code_approval = flags.code_approval_allowed(user.organization_id)
+    code_screens = flags.code_screens_allowed(user.organization_id)
+    if flags.self_install_allowed(user.organization_id):
+        if _acting_agent(user):
+            raise _forbidden(SELF_INSTALL_AGENT)
+        with _review_errors():
+            try:
+                moved = await store.self_approve_for_org(
+                    db, user.email, pid, version.version,
+                    can_publish=user.has_permission(SHARE_RIGHT), seen_version=seen_version,
+                    files_sha256=files_sha256, code_approval=code_approval,
+                    code_screens=code_screens)
+            except store.SelfApproveClosed:
+                moved = False
+        if moved is None:
+            raise _not_found()
+        if moved is not False:
+            _log.info("studio.packages.self_approved", package_id=pid, version=moved.version)
+            return None
     with _review_errors():
         asked = await store.request_org_approval(
             db, user.email, pid, version.version,
-            code_approval=flags.code_approval_allowed(user.organization_id),
-            code_screens=flags.code_screens_allowed(user.organization_id))
+            code_approval=code_approval, code_screens=code_screens)
     if asked is None:
         raise _not_found()
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
@@ -2488,9 +2525,8 @@ def _approval_gate(pid: str, target: store.InstallTarget) -> None:
     no install, no grant and no audit row. A declarative package passes.
 
     A live version with code files gets the text ``store.SCREEN_REVIEW_WAITS``.
-    It names the approval, and it says that a screen cannot be approved
-    before L1b. CE-4a opens only a version of modules, behind its flag. The code
-    stays :data:`APPROVAL_REQUIRED` (G8.md decision 1, fail closed)."""
+    It names the approval, the code flags and the folders of a code file.
+    The code stays :data:`APPROVAL_REQUIRED` (G8.md decision 1, fail closed)."""
     if not target.approval_required:
         return
     message = store.SCREEN_REVIEW_WAITS if target.live_screen else NEEDS_APPROVAL
@@ -2524,7 +2560,12 @@ async def install_package(
     J6b-1: the body holds ``consent_hash`` from ``GET .../install/consent``.
     A first install and a move that widens need it. A missing or another
     hash there is 409 ``consent_changed``, before the approval ask. A hash
-    that the body sends must be the hash of the live consent."""
+    that the body sends must be the hash of the live consent.
+
+    STU-CF-1a: the body also holds ``version`` and ``files_sha256`` from the
+    consent read. While ``STUDIO_SELF_INSTALL_ORGS`` holds the org, the owner
+    approves the live version with them in ``_org_gate``. A missing or
+    another value there is 409 ``review_conflict``, and nothing is written."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -2539,6 +2580,8 @@ async def install_package(
         raise _refused(user, exc) from None
     approved = _approved(body.get("version"))
     sent = _consent_sent(body.get("consent_hash"))
+    # STU-CF-1a: the files hash of the consent read, for a self approval.
+    files_sha = _files_sha_sent(body.get("files_sha256"))
     # D180.3: the share verb gates each install for other people. Fail closed.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_SHARE_RIGHT)
@@ -2566,7 +2609,8 @@ async def install_package(
         # for nothing and writes nothing.
         agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, sent)
         if kind == "org":
-            asked = await _org_gate(db, user, pid, target, version)
+            asked = await _org_gate(db, user, pid, target, version, seen_version=approved,
+                                    files_sha256=files_sha)
             if asked is not None:
                 response.status_code = 202
                 return asked
@@ -2609,7 +2653,9 @@ async def install_consent(
     ``version``, the ``installed_version``, the ``consent`` with the
     ``run_as`` member of the install, the ``consent_hash`` that the install
     takes, and ``widens``: what the live version adds to the installed one,
-    or null when the scope holds no install. A read: no audit row."""
+    or null when the scope holds no install. STU-CF-1a: ``files_sha256`` is
+    the hash of the files of the live version, or null for a version with no
+    files. The install sends it back. A read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -2637,6 +2683,7 @@ async def install_consent(
             version = await store.get_version(db, user.email, pid, found.live_version)
             if version is None or version.manifest is None:
                 raise _not_found()
+            files_sha = await store.version_files_sha256(db, user.email, pid, version.version)
         try:
             installed, lines = await _installed_consent(
                 db, user, pid, kind, subject, version.manifest)
@@ -2648,7 +2695,8 @@ async def install_consent(
     return {"scope_kind": kind, "scope": subject, "version": version.version,
             "installed_version": None if installed is None else installed.version,
             "consent": consent(version.manifest, run_as=member),
-            "consent_hash": consent_hash(version.manifest), "widens": lines}
+            "consent_hash": consent_hash(version.manifest), "widens": lines,
+            "files_sha256": files_sha}
 
 
 # ── The org and group uninstall (WS-PKG PKG-8e) ────────────────────────────

@@ -3,6 +3,8 @@
  * 409 loop (`installConsent.ts`).
  *
  * Mutation 1: send no `consent_hash` in the POST. "sends the hash of the answer on screen" turns red.
+ * Mutation 4 (STU-CF-1a): send no `version` or no `files_sha256`. "sends the version and the files
+ * hash of the answer on screen" turns red.
  * Mutation 2: drop the re-read on a 409. "reads the consent again on a 409" turns red.
  * Mutation 3: map the keys through a fixed list in `sectionsOf`. "draws a key that it does not know" turns red.
  */
@@ -40,6 +42,13 @@ describe("parseConsent", () => {
     expect(parseConsent(answer({ consent_hash: "" }))).toBeNull();
     expect(parseConsent(answer({ consent: [] }))).toBeNull();
     expect(parseConsent(answer({ widens: "x" }))).toBeNull();
+  });
+  it("reads the files hash of the live version, and null for none or a bad one", () => {
+    expect(typed({ files_sha256: "c".repeat(64) }).files_sha256).toBe("c".repeat(64));
+    expect(typed().files_sha256).toBeNull();
+    expect(typed({ files_sha256: null }).files_sha256).toBeNull();
+    expect(typed({ files_sha256: "C".repeat(64) }).files_sha256).toBeNull();
+    expect(typed({ files_sha256: 7 }).files_sha256).toBeNull();
   });
 });
 
@@ -108,21 +117,28 @@ describe("getConsent", () => {
 
 describe("installPackage", () => {
   const sent = (f: ReturnType<typeof vi.fn>) => JSON.parse((f.mock.calls[0][1] as RequestInit).body as string);
-  it("sends the scope and the hash", async () => {
+  const read = (over: Partial<ConsentAnswer> = {}) =>
+    ({ consent_hash: "h".repeat(64), version: 2, files_sha256: null, ...over });
+  it("sends the scope, the hash and the version", async () => {
     const f = vi.fn().mockResolvedValue(json(201, { install: { version: 2 }, created: true }));
-    const out = await installPackage("p", "org", "h".repeat(64), f as unknown as typeof fetch);
-    expect(sent(f)).toEqual({ scope: "org", consent_hash: "h".repeat(64) });
+    const out = await installPackage("p", "org", read(), f as unknown as typeof fetch);
+    expect(sent(f)).toEqual({ scope: "org", consent_hash: "h".repeat(64), version: 2 });
     expect(out).toEqual({ kind: "installed", created: true, version: 2 });
+  });
+  it("sends the files hash when the read names one", async () => {
+    const f = vi.fn().mockResolvedValue(json(201, { install: { version: 2 }, created: true }));
+    await installPackage("p", "org", read({ files_sha256: "f".repeat(64) }), f as unknown as typeof fetch);
+    expect(sent(f)).toEqual({ scope: "org", consent_hash: "h".repeat(64), version: 2, files_sha256: "f".repeat(64) });
   });
   it("reads a 202 as pending", async () => {
     const f = vi.fn().mockResolvedValue(json(202, { install: null, review_status: "pending" }));
-    expect((await installPackage("p", "org", "h", f as unknown as typeof fetch)).kind).toBe("pending");
+    expect((await installPackage("p", "org", read(), f as unknown as typeof fetch)).kind).toBe("pending");
   });
   it("reads a 409 consent_changed, and another 409 as an error", async () => {
     const changed = vi.fn().mockResolvedValue(json(409, { detail: { code: "consent_changed", message: "More.", widens: ["x"] } }));
-    expect(await installPackage("p", "org", "h", changed as unknown as typeof fetch)).toEqual({ kind: "changed", message: "More." });
+    expect(await installPackage("p", "org", read(), changed as unknown as typeof fetch)).toEqual({ kind: "changed", message: "More." });
     const other = vi.fn().mockResolvedValue(json(409, { detail: { code: "review_conflict", message: "No." } }));
-    expect(await installPackage("p", "org", "h", other as unknown as typeof fetch)).toEqual({ kind: "error", status: 409, message: "No." });
+    expect(await installPackage("p", "org", read(), other as unknown as typeof fetch)).toEqual({ kind: "error", status: 409, message: "No." });
   });
 });
 
@@ -143,9 +159,22 @@ describe("createInstallFlow", () => {
     const flow = make(f);
     await flow.load();
     await flow.install();
-    expect(bodies(f)).toEqual([{ scope: "org", consent_hash: "a".repeat(64) }]);
+    expect(bodies(f)).toEqual([{ scope: "org", consent_hash: "a".repeat(64), version: 2 }]);
     expect(flow.view().result).toEqual({ kind: "installed", version: 2 });
     expect(flow.view().answer?.installed_version).toBe(2);
+  });
+
+  it("sends the version and the files hash of the answer on screen", async () => {
+    const f = vi.fn()
+      .mockResolvedValueOnce(json(200, answer({ version: 3, files_sha256: "d".repeat(64) })))
+      .mockResolvedValueOnce(json(201, { install: { version: 3 }, created: true }))
+      .mockResolvedValueOnce(json(200, answer({ version: 3, installed_version: 3, widens: [] })));
+    const flow = make(f);
+    await flow.load();
+    await flow.install();
+    expect(bodies(f)).toEqual([
+      { scope: "org", consent_hash: "a".repeat(64), version: 3, files_sha256: "d".repeat(64) }]);
+    expect(flow.view().result).toEqual({ kind: "installed", version: 3 });
   });
 
   it("reads the consent again on a 409 and shows the new answer with a note", async () => {
