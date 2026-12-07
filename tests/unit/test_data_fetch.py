@@ -255,6 +255,8 @@ async def test_1_the_wire_cap_takes_a_page_over_the_answer_cap(monkeypatch) -> N
         api_egress._wire_cap_held(outbound_guard.MAX_ANSWER_CEILING + 1)
     with pytest.raises(ValueError):
         api_egress._wire_cap_held(True)
+    with pytest.raises(ValueError):
+        api_egress._wire_cap_held(None)  # type: ignore[arg-type]
 
     f.use_wire(monkeypatch, f.Wire(answer=_pages(INVOICES[:100], extra_empty=False)))
     read = await f.call(f.user(), "POST", "/connections/api/zoho_books/read",

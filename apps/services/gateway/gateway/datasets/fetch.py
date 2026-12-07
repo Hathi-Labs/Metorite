@@ -177,7 +177,8 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
                     *, walk_seconds: float,
                     body_of: Callable[[Any, Any], Any] | None = None) -> Outcome:
     """Fetch the class A list op *op* of the API connection *connection* into
-    a new dataset of the caller (§4.1). It never raises.
+    a new dataset of the caller (§4.1). It never raises, except that a
+    cancel marks the set ``failed`` and goes on (task 5517).
 
     With ``DATASETS_ORGS`` off it refuses with ``off`` and sends nothing.
     *body_of* is ``routes.chat_body`` (a test can pass its own): the model of
