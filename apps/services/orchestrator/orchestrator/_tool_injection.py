@@ -6029,7 +6029,10 @@ async def _apply_tool_packs(
         # G2: the guarded build, then its read tools only. A pack with no read
         # tool is skipped.
         build = _read_only_build(build) if read_only else build
-        _keep_empty_note(empty_notes, build)
+        # STU-CF-R2: ``studio-code`` has the surface of Studio, so it loads in each Studio turn. The
+        # note of the code-off drop shows only when the member or the loader asked for it.
+        if choice.layers.get(slug) != "surface":
+            _keep_empty_note(empty_notes, build)
         if build is None or not build.tools:
             continue
         builds.append(build)
