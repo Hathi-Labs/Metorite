@@ -1317,7 +1317,10 @@ def _gate_injected_tool(fn: Any) -> Any:
             if not allowed:
                 return f"[blocked by permission policy: {reason}]"
             if _after_untrusted_answer(reason, marked) and not _handoff_child_held(fn):
-                held = await _untrusted_answer_hold(tool_name, kwargs, args)
+                # Task 5539: a tool that states its reach (``build_tool``:
+                # the install from PyPI) names it on the card.
+                held = await _untrusted_answer_hold(
+                    tool_name, kwargs, args, reach=await _egress_reach(fn, kwargs))
                 if held is not None:
                     return held
             # WS-47 WAC-4: name the call for the WhatsApp card gate. A no-op
@@ -1404,8 +1407,27 @@ def _positional_refusal(tool_name: str, positional: tuple[Any, ...]) -> str | No
     return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
 
 
+async def _egress_reach(fn: Any, call_kwargs: dict[str, Any]) -> str | None:
+    """The ``__egress_reach__`` of *fn* for one call, or None (task 5539).
+
+    The attribute is a fixed text, or an async function of the call
+    arguments that answers a text or None (``run_tool``: the install only
+    when the stored lock has a line). A fault, and an answer that is not
+    text, give None, and the card then keeps its plain warning."""
+    reach = getattr(fn, "__egress_reach__", None)
+    if callable(reach):
+        try:
+            reach = await reach(dict(call_kwargs))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return None
+    return reach if isinstance(reach, str) and reach else None
+
+
 async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
-                                 positional: tuple[Any, ...] = ()) -> str | None:
+                                 positional: tuple[Any, ...] = (), *,
+                                 reach: Any = None) -> str | None:
     """Why an egress call after an untrusted answer does not run, or None.
 
     WS-47 WAC-P4: a WhatsApp run asks with its Confirm buttons where the web
@@ -1416,7 +1438,10 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
     Task 2126: a call that the card of its channel cannot show whole asks
     nothing and runs nothing. It answers
     ``egress.EGRESS_CALL_TOO_LONG_TEXT``, which holds no argument text. So
-    does a call with a positional argument (:func:`_positional_refusal`)."""
+    does a call with a positional argument (:func:`_positional_refusal`).
+
+    Task 5539: *reach* is the ``__egress_reach__`` text of the tool, or None.
+    A text puts the reach of the call on the card (:func:`_untrusted_answer_card`)."""
     refused = _positional_refusal(tool_name, positional)
     if refused is not None:
         return refused
@@ -1432,7 +1457,9 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
         _log.info("permission.untrusted_answer_refused", tool=tool_name,
                   outcome="view_too_long")
         return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
-    if await _untrusted_answer_card(tool_name, call_kwargs):
+    card = (functools.partial(_untrusted_answer_card, reach=reach)
+            if isinstance(reach, str) and reach else _untrusted_answer_card)
+    if await card(tool_name, call_kwargs):
         return None
     return UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name)
 
@@ -1722,7 +1749,8 @@ def _untrusted_answer_card_refusal() -> str | None:
     return refusal[1] if refusal is not None else None
 
 
-async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) -> bool:
+async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any], *,
+                                 reach: str | None = None) -> bool:
     """The member's card for one egress call after an untrusted answer. True
     only when the member approved it. A run that cannot show a card, and a
     fault, are a no at once (round 3).
@@ -1732,7 +1760,12 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) ->
     recipients, the subject and the attachments come first and whole. Task
     2126: the other arguments show whole too. A call that does not fit gets
     no card, and so a no. :func:`_untrusted_answer_hold` checks the fit
-    first, so the model reads why."""
+    first, so the model reads why.
+
+    Task 5539: *reach* is a fixed text of the tool that says why the call
+    reaches outside (``build_tool``: the install from PyPI). The card then
+    names that reach first, and then the same warning that a mail could ask
+    for this call. The rule of the card does not change."""
     refusal = _untrusted_answer_card_refusal()
     if refusal is not None:
         _log.info("permission.untrusted_answer_refused", tool=tool_name, outcome=refusal)
@@ -1746,10 +1779,14 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) ->
             _log.info("permission.untrusted_answer_refused", tool=tool_name,
                       outcome="view_too_long")
             return False
+        detail = ("This chat read an answer from the email assistant, which reads "
+                  "outside email. A mail could ask for this call.")
+        if reach:
+            # The reach comes first, and the warning of the mark stays whole.
+            detail = f"{reach} {detail}"
         answer = await request_confirmation(
             f"Run {tool_name}? It reaches outside {product_name()}",
-            "This chat read an answer from the email assistant, which reads "
-            "outside email. A mail could ask for this call.",
+            detail,
             view,
         )
         return answer is True
