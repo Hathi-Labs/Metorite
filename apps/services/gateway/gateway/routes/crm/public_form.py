@@ -814,7 +814,12 @@ def idem_key(raw: Any) -> str | None:
 
 
 def _idem_clash(exc: BaseException) -> bool:
-    """True when *exc* is a clash on the unique index of the retry key."""
+    """True when *exc* is a clash on the unique index of the retry key.
+
+    Only the constraint name that the database sets counts: asyncpg puts it
+    on the error as ``constraint_name``, and psycopg puts it on ``diag``. No
+    text of an error counts, because SQLAlchemy's text holds the bound
+    values, and a visitor answer can hold the index name (FX-72)."""
     seen: list[BaseException] = []
     todo: list[Any] = [exc]
     while todo:
@@ -822,7 +827,9 @@ def _idem_clash(exc: BaseException) -> bool:
         if not isinstance(err, BaseException) or any(err is e for e in seen):
             continue
         seen.append(err)
-        if getattr(err, "constraint_name", None) == IDEM_INDEX or IDEM_INDEX in str(err):
+        names = (getattr(err, "constraint_name", None),
+                 getattr(getattr(err, "diag", None), "constraint_name", None))
+        if IDEM_INDEX in names:
             return True
         todo.extend([getattr(err, "orig", None), err.__cause__, err.__context__])
     return False

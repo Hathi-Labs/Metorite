@@ -809,26 +809,29 @@ def test_no_key_works_as_before_and_stores_null(store, raw) -> None:
     assert db.params["insert"]["idem"] is None
 
 
+class _UniqueViolation(Exception):
+    """asyncpg's shape: the database's constraint name on the error."""
+    constraint_name = public_form.IDEM_INDEX
+
+
+class _PsycopgViolation(Exception):
+    """psycopg's shape: the constraint name on ``diag``."""
+    diag = SimpleNamespace(constraint_name=public_form.IDEM_INDEX)
+
+
 def test_a_clash_on_the_index_is_a_replay_never_a_503(store) -> None:
     """The backstop: the unique index wins a race that the lookup lost."""
+    from sqlalchemy.exc import IntegrityError
 
-    class UniqueViolation(Exception):
-        constraint_name = public_form.IDEM_INDEX
-
-    class DBError(Exception):
-        pass
-
-    for err in (UniqueViolation("duplicate key"),
-                DBError('duplicate key value violates unique constraint '
-                        f'"{public_form.IDEM_INDEX}"')):
+    wrapped = IntegrityError("INSERT INTO crm_form_submissions ...", {"idem": KEY},
+                             Exception("adapter"))
+    wrapped.orig.__cause__ = _UniqueViolation("duplicate key")
+    for err in (_UniqueViolation("duplicate key"), _PsycopgViolation("duplicate key"), wrapped):
         db = _StoreDb(insert_error=err)
         res = store.run(db, {"idem": KEY})
         assert (res.status_code, res.body) == (200, public_form._thanks(store.form).body)
         assert res.background is None
         assert db.log[-1] == "rollback" and "total" not in db.log
-    wrapped = DBError("wrapper")
-    wrapped.orig = UniqueViolation("inner")  # type: ignore[attr-defined]
-    assert public_form._idem_clash(wrapped)
 
 
 def test_another_insert_error_is_still_a_503(store) -> None:
@@ -836,8 +839,23 @@ def test_another_insert_error_is_still_a_503(store) -> None:
     res = store.run(db, {"idem": KEY})
     assert (res.status_code, json.loads(res.body)) == (503, {"error": "unavailable"})
     # A clash with no key of the post is not a replay either.
-    db = _StoreDb(insert_error=RuntimeError(public_form.IDEM_INDEX))
-    assert store.run(db, {}).status_code == 503
+    assert store.run(_StoreDb(insert_error=_UniqueViolation("x")), {}).status_code == 503
+
+
+def test_the_index_name_in_an_answer_is_never_a_clash(store) -> None:
+    """FX-72 regression: SQLAlchemy's error text holds the bound values. An
+    INSERT that fails for another reason, with the index name as an answer,
+    is 503 and never the thank-you."""
+    from sqlalchemy.exc import DataError
+
+    params = {"answers": json.dumps({"message": public_form.IDEM_INDEX}), "idem": KEY}
+    err = DataError("INSERT INTO crm_form_submissions ...", params,
+                    Exception(f'value too long: "{public_form.IDEM_INDEX}"'))
+    assert public_form.IDEM_INDEX in str(err), "the text holds the answer"
+    assert not public_form._idem_clash(err)
+    for raw in (err, RuntimeError(f'unique constraint "{public_form.IDEM_INDEX}"')):
+        res = store.run(_StoreDb(insert_error=raw), {"idem": KEY})
+        assert (res.status_code, json.loads(res.body)) == (503, {"error": "unavailable"})
 
 
 def test_the_store_never_logs_the_key(store, monkeypatch) -> None:
@@ -849,7 +867,7 @@ def test_the_store_never_logs_the_key(store, monkeypatch) -> None:
 
     monkeypatch.setattr(public_form, "_log", _Log())
     store.run(_StoreDb(seen=True), {"idem": KEY})
-    store.run(_StoreDb(insert_error=RuntimeError(public_form.IDEM_INDEX)), {"idem": KEY})
+    store.run(_StoreDb(insert_error=_UniqueViolation("x")), {"idem": KEY})
     store.run(_StoreDb(), {"idem": KEY})
     assert lines and KEY not in repr(lines) and "Asha" not in repr(lines)
     assert [e for e, _ in lines].count("crm.public_form.replayed") == 2

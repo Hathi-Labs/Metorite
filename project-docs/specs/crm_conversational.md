@@ -1572,6 +1572,11 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 
 **Known.** A replay after the form closes, pauses or passes `closes_at` gets the flat 404, as each post to such a form does. The lookup runs after the state check, so the first post stays stored and the visitor sees "This form is not available."
 
+**Accepted trades.** UX-1a accepts two trades.
+
+- **An edited resend keeps the first values.** The answer of a post can get lost after the server stored the post. Then the visitor can change the answers and press Send again with the same key. That post gets the thank-you, and the CRM keeps the values of the first post.
+- **A check before the lookup can refuse a replay.** The checks of the fill time, the consent version and the values run before the key lookup. So a replay of an old page can get 422 `reload`, for example after a change of the consent texts. The reload makes a new key. So a lost answer plus a change of the form can give a second submission.
+
 **Fence.** `tests/unit/test_crm_public_form_idem_r8.py` (R8, two orgs), `tests/unit/test_crm_public_form.py` (the key shape, the replay path, the backstop and the page script in node) and `tests/unit/test_crm_public_form_deal.py` (the replay of a deal form).
 
 ##### Decisions (metorite-78, 2026-12-02, task 4963)

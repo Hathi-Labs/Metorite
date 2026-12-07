@@ -290,6 +290,24 @@ class TestTheRace:
         assert third.status_code == 200
         assert _keys(ns, form["id"]) == [KEY, OTHER]
 
+    async def test_the_index_name_in_an_answer_is_still_a_503(self, ns, monkeypatch) -> None:  # noqa: F811
+        """FX-72 regression: the error text of SQLAlchemy holds the bound
+        values. A failed INSERT whose answer holds the index name is 503,
+        never the thank-you with no row."""
+        from gateway.routes.crm import public_form
+
+        a = ns.org_a
+        form = await _form(ns, a)
+        # The cast fails in Postgres, and both its text and the parameters
+        # of the error hold the answer.
+        broken = public_form._INSERT_SQL.replace(
+            "CAST(:answers AS jsonb)", "CAST(CAST(CAST(:answers AS text) AS int) AS text)::jsonb")
+        assert broken != public_form._INSERT_SQL
+        monkeypatch.setattr(public_form, "_INSERT_SQL", broken)
+        res = await _submit(ns, form, {**ASHA, "message": public_form.IDEM_INDEX}, idem=KEY)
+        assert (res.status_code, res.json()) == (503, {"error": "unavailable"})
+        assert _n(ns, "crm_form_submissions", a) == 0 and _n(ns, "crm_leads", a) == 0
+
 
 @_DB_GATE
 class TestTheSchema:
