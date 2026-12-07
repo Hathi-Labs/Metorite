@@ -56,8 +56,9 @@ import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import AskPin from "@/components/AskPin";
 import { scrollToEnd } from "@/lib/scrollWithin";
 import { HITL_TARGET, PIN_LEAD, pendingAsk, waitingTargets } from "@/lib/askPin";
-import { cardSlot, newestShown } from "@/lib/cardSlots";
+import { cardSlot, foldedCardDrawsTurn, newestShown } from "@/lib/cardSlots";
 import {
+  cardAnswerOf,
   genUiAnswersFromTurns,
   parseCardAnswerEnvelope,
   resendOutcomeOfSteer,
@@ -2647,7 +2648,9 @@ export default function AgentChat({
         // does, so it is never lost (2026-10-09). The message
         // carries the answer, so the card leaves.
         (outcome, _reason, answeredBy) => {
-          if (outcome === "ok") return;
+          // Task 5535 item 5: a late answer went as the next message of the
+          // thread. The card stays folded to "Answered", with no notice.
+          if (outcome === "ok" || outcome === "resent") return;
           setElicitation((prev) => (prev?.requestId === reqId ? null : prev));
           // A card redrawn from the log may be one the run already
           // took an answer for: a refusal then is no lost answer,
@@ -2675,7 +2678,8 @@ export default function AgentChat({
       { request_id: card.requestId, answer, was_freeform: wasFreeform },
       () => { setUserInput(card); giveBack?.(); },
       (outcome, _reason, answeredBy) => {
-        if (outcome === "ok") return;
+        // Task 5535 item 5: a late answer keeps the card folded, as above.
+        if (outcome === "ok" || outcome === "resent") return;
         setUserInput((prev) => (prev?.requestId === card.requestId ? null : prev));
         // HRD-16: "answered" sends nothing. Task 4036: the words go back
         // only when another member answered, so they never act twice.
@@ -2873,6 +2877,12 @@ export default function AgentChat({
   const elicitationSlot = cardSlot(elicitation && { waits: elicitationWaits, at: elicitation.at }, shownIds);
   const userInputSlot = cardSlot(userInput && { waits: userInputWaits, at: userInput.at }, shownIds);
   const confirmSlot = hasConfirmations ? lastShownId : undefined;
+  // Task 5535 item 5: the cards this chat draws folded. A late answer to one
+  // of them draws as the card, not as a second turn.
+  const foldedCardIds = [
+    elicitation && !elicitationWaits ? elicitation.requestId : undefined,
+    userInput && !userInputWaits ? userInput.requestId : undefined,
+  ];
 
   // ── The room layer ────────────────────────────────────────────────────
   // A conversation with nobody else in it costs one request and renders
@@ -3106,6 +3116,8 @@ export default function AgentChat({
                   packSwitchesOf(msg.customEvents).map((label, k) => (
                     <PackSwitchMark key={`psw-${msg.id}-${k}`} label={label} />
                   ))}
+                {/* Task 5535 item 5: the folded card stands for its late answer. */}
+                {!foldedCardDrawsTurn(msg.role === "user" ? cardAnswerOf(msg)?.requestId : undefined, foldedCardIds) &&
                 <MessageBubble message={msg} sessionId={sessionId} onChoice={handleChoice}
                   onHitlRespond={handleGenUiHitl}
                   onHitlDecline={handleGenUiDecline}
@@ -3124,7 +3136,7 @@ export default function AgentChat({
                   skillOfferOf={msg.role === "assistant"
                     ? { prompt: promptBefore(visibleMessages, i), solo: soloForOffer }
                     : undefined}
-                  onRetryMessage={prevUserMsg ? handleRetryMessage : undefined} />
+                  onRetryMessage={prevUserMsg ? handleRetryMessage : undefined} />}
                 {/* Mailbox switch — everything below this line is about a
                     different inbox, and the assistant's per-account
                     instructions changed with it. */}

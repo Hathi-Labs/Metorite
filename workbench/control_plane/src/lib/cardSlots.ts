@@ -46,3 +46,21 @@ export function cardSlot(card: SlotCard | null | undefined, shownIds: readonly s
   if (card.waits) return newest;
   return card.at && shownIds.includes(card.at) ? card.at : newest;
 }
+
+/**
+ * Task 5535 item 5 (owner, 2026-12-07): a late answer is not an error. When
+ * the run stopped waiting (it parked after `CHAT_ASK_PARK_SECONDS`), the
+ * answer goes as the next message of the same thread, and the card stays
+ * folded to "Answered". The member's turn then says the same thing as the
+ * folded card, so the chat draws the card and not the turn.
+ *
+ * True for a card-answer turn whose request id is a card that this chat
+ * still draws folded. After a reload the card state is gone, so the turn
+ * draws again: it is the record of the answer.
+ */
+export function foldedCardDrawsTurn(
+  turnRequestId: string | undefined,
+  foldedRequestIds: readonly (string | undefined)[],
+): boolean {
+  return !!turnRequestId && foldedRequestIds.includes(turnRequestId);
+}

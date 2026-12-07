@@ -4,7 +4,10 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { cardSlot, newestShown } from "@/lib/cardSlots";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { resendPlan } from "@/lib/cardAnswer";
+import { cardSlot, foldedCardDrawsTurn, newestShown } from "@/lib/cardSlots";
 
 describe("cardSlot (task 5535)", () => {
   it("no card has no slot", () => {
@@ -35,5 +38,25 @@ describe("cardSlot (task 5535)", () => {
     expect(cardSlot({ waits: false, at: "gone" }, ["m1", "m2"])).toBe("m2");
     expect(cardSlot({ waits: false }, ["m1", "m2"])).toBe("m2");
     expect(cardSlot({ waits: false, at: "gone" }, [])).toBeNull();
+  });
+});
+
+describe("a late answer (task 5535 item 5)", () => {
+  it("draws no banner: the resend plan carries no notice", () => {
+    expect(resendPlan("sent").notice).toBeNull();
+    expect(resendPlan("steered").notice).toBeNull();
+  });
+
+  it("keeps the card folded: a resent answer does not clear the question card", () => {
+    const chat = readFileSync(resolve(__dirname, "../components/AgentChat.tsx"), "utf8");
+    const keeps = chat.match(/if \(outcome === "ok" \|\| outcome === "resent"\) return;/g) ?? [];
+    expect(keeps.length).toBe(2);
+  });
+
+  it("continues the thread: the folded card stands for its answer turn, and the turn draws after a reload", () => {
+    expect(foldedCardDrawsTurn("r1", ["r1", undefined])).toBe(true);
+    expect(foldedCardDrawsTurn("r2", ["r1", undefined])).toBe(false);
+    expect(foldedCardDrawsTurn(undefined, ["r1"])).toBe(false);
+    expect(foldedCardDrawsTurn("r1", [])).toBe(false);
   });
 });
