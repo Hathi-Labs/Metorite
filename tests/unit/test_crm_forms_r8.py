@@ -47,8 +47,10 @@ router:
     is 422, the flag off is 404, and an empty forms base is 503.
 17. The picklist (FX-6, task 5559): a create or a PATCH with a choice that
     the CRM list has not is 422 ``choice_not_in_list``, and nothing changes.
-    A list that changes after the save refuses the publish, the resume and
-    the next PATCH. The list is the list of the caller's org only.
+    A text that names two options is 422 ``choice_ambiguous``. A list that
+    changes after the save refuses the publish, the resume and the next
+    PATCH, and pause and close still work. The list is the list of the
+    caller's org only.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -1002,6 +1004,30 @@ class TestThePicklist:
                           {"version": live["version"], "fields": _tier("Gold")})
         assert res.status_code == 200, res.text
         assert (await _call(ns, admin, "POST", f"/forms/{live['id']}/pause")).status_code == 200
+
+    async def test_a_text_that_names_two_options_refuses_the_save(self, ns) -> None:
+        _picklist(ns, ns.org_a, ("11-100", "11-50"), ("11-50", "11-50-2"),
+                  ("Gold", "gold"), ("Gold", "gold-2"))
+        for choice in ("11-50", "Gold"):
+            res = await _call(ns, _rep(ns.org_a), "POST", "/forms", _body(fields=_tier(choice)))
+            assert (res.status_code, _code(res)) == (422, "choice_ambiguous"), res.text
+            assert res.json()["detail"]["choices"] == [choice]
+        res = await _call(ns, _rep(ns.org_a), "POST", "/forms",
+                          _body(fields=_tier("11-100", "gold-2")))
+        assert res.status_code == 201, res.text
+
+    async def test_pause_and_close_still_work_with_a_broken_choice(self, ns) -> None:
+        """An admin must always be able to stop a form. Mutation: run
+        ``check_mappings`` in ``pause_form`` or ``close_form`` -> red."""
+        admin = _admin(ns.org_a)
+        _picklist(ns, ns.org_a, ("Gold", "gold"), ("Silver", "silver"))
+        gone = await _live(ns, ns.org_a, fields=_tier("Silver"))
+        twice = await _live(ns, ns.org_a, fields=_tier("Gold"))
+        _picklist(ns, ns.org_a, ("Gold", "gold"), ("Gold", "gold-2"))
+        for form in (gone, twice):
+            for act, status in (("pause", "paused"), ("close", "closed")):
+                res = await _call(ns, admin, "POST", f"/forms/{form['id']}/{act}")
+                assert (res.status_code, res.json().get("status")) == (200, status), res.text
 
     async def test_the_list_is_the_list_of_the_callers_org(self, ns) -> None:
         """R5, R8: one key in two orgs, with two lists."""

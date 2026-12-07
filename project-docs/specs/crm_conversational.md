@@ -1581,17 +1581,23 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 
 #### UX-1d build notes (task 5559, 2026-12-07)
 
-**The check.** `forms.check_mappings` refuses a dropdown choice that the picklist of its CRM field does not hold. The answer is 422 `choice_not_in_list`, with the words of FX-6 and the list `choices`. A create, a PATCH, a publish and a resume run it. So a PATCH of a live or paused form gets the same code (FX-13).
+**The check.** `forms.check_mappings` refuses a dropdown choice that the picklist of its CRM field does not hold. The answer is 422 `choice_not_in_list`, with the words of FX-6 and the list `choices`. A choice that names two options is 422 `choice_ambiguous`. A create, a PATCH, a publish and a resume run it. So a PATCH of a live or paused form gets the same code (FX-13).
 
 **In the list.** A choice names an active option by its `value` or by its `label`, with an exact match. A retired option is not in the list. The field studio makes the value `gold` for the label "Gold", so a check of the value only refuses each normal choice.
+
+**Two options.** A text can name two different active options: two options with one label, or the value of one option that is also the label of another. No record takes such a text. The admin renames an option in the CRM, or changes the form choice. A text that is the value and the label of one option is fine.
 
 **The post.** `public_form._create` gives the record the `value` of the option. The submission and the note keep the text that the visitor saw.
 
 **A picklist.** Only a custom field of the type `select` has a picklist. No fixed column of a lead or a deal form has one, so `industry` and `lead_source` take any text. A field with a Zoho source keeps its options after a cutover, so the check covers it. A Mirror org gets 409 `mirror_mode_create` before the check runs. No read reaches a Salesforce field.
 
-**A live form.** A list can change after the publish. No post runs the check, so the form keeps taking posts. A post with a choice that left the list makes a lead with no value there, with the outcome `needs_fix`. The next PATCH of the form needs the fix.
+**A live form.** A list can change after the publish. No post runs the check, so the form keeps taking posts. The next PATCH of the form needs the fix, and pause and close still work.
 
-**The editor.** `formsErrorMessage` shows the server message for `choice_not_in_list`, because it names the choice. The words in `FORM_ERROR_WORDS` stand in for a refusal with no message.
+- **A choice that left the list, new person.** The full write fails. The minimal lead keeps only the name, the email, the phone, the mobile and the `description`. The other answers stay in the `description` and in the submission. The outcome is `needs_fix`.
+- **A choice that left the list, a person who exists.** A lead form adds a note and a task, and the outcome is `linked`. A deal form makes the minimal deal, and the outcome is `needs_fix`.
+- **A choice that names two options.** The post does not write that answer, and it writes the other answers. The outcome of a new record is `needs_fix`.
+
+**The editor.** `formsErrorMessage` shows the server message for `choice_not_in_list` and `choice_ambiguous`, because it names the choice. The words in `FORM_ERROR_WORDS` stand in for a refusal with no message.
 
 **Fence.** `tests/unit/test_crm_forms.py`, `tests/unit/test_crm_forms_r8.py` (R8, two orgs), `tests/unit/test_crm_public_form_r8.py` (the post) and `formsApi.test.ts` (the editor words).
 

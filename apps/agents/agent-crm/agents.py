@@ -9380,6 +9380,9 @@ _FORM_CODE_WORDS: dict[str, str] = {
     "choice_not_in_list": (
         "A dropdown choice is not in the list of its CRM field. Add it to the "
         "CRM field, or remove it from the form."),
+    "choice_ambiguous": (
+        "A dropdown choice matches two options of its CRM field. Rename an "
+        "option in the CRM, or change the choice in the form."),
     "required_unmapped": (
         "A required CRM field has no required form field. Add one, or mark the "
         "field required. Then publish."),

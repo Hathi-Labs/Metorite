@@ -286,20 +286,23 @@ def _active_values(options: Any) -> set[str]:
     }
 
 
-def option_choices(options: Any) -> dict[str, str]:
+def option_choices(options: Any) -> dict[str, str | None]:
     """Each text that names an active option → the value that a record stores.
 
-    A text names an option by its ``value`` or by its ``label``, and a value
-    wins over a label. A web form uses it at a save and at a post (FX-6). A
+    A text names an option by its ``value`` or by its ``label``. A text that
+    names two different options maps to None, and no caller may write it. That
+    is two options with one label, or the value of one option that is also the
+    label of another. A web form uses it at a save and at a post (FX-6). A
     retired option is not in the list.
     """
-    out: dict[str, str] = {}
+    named: dict[str, set[str]] = {}
     for o in options or []:
-        if (isinstance(o, dict) and o.get("value") is not None and o.get("label")
-                and not o.get("retired")):
-            out.setdefault(str(o["label"]), str(o["value"]))
-    out.update({value: value for value in _active_values(options)})
-    return out
+        if isinstance(o, dict) and o.get("value") is not None and not o.get("retired"):
+            value = str(o["value"])
+            for word in (value, str(o.get("label") or "")):
+                if word:
+                    named.setdefault(word, set()).add(value)
+    return {word: min(values) if len(values) == 1 else None for word, values in named.items()}
 
 
 # ── One field, as the write path reads it ───────────────────────────────────

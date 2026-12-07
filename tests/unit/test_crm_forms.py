@@ -336,11 +336,48 @@ async def test_a_field_with_no_picklist_is_not_checked() -> None:
     assert by_key["custom.city"].choices is None and by_key["lead_source"].choices is None
 
 
-def test_a_value_wins_over_a_label() -> None:
+#: The two lists of the review: a renamed option whose value is the label of a
+#: new option, and two options with one label.
+_RENAMED = [{"label": "1-10", "value": "1-10"}, {"label": "11-100", "value": "11-50"},
+            {"label": "11-50", "value": "11-50-2"}]
+_TWINS = [{"label": "Gold", "value": "gold"}, {"label": "Gold", "value": "gold-2"}]
+
+
+@pytest.mark.parametrize(("options", "choice", "fine"), [
+    (_RENAMED, "11-50", {"1-10": "1-10", "11-100": "11-50", "11-50-2": "11-50-2"}),
+    (_TWINS, "Gold", {"gold": "gold", "gold-2": "gold-2"}),
+])
+async def test_a_text_that_names_two_options_is_refused(
+        options: list[dict[str, str]], choice: str, fine: dict[str, str]) -> None:
+    """Mutation: let a value or the first label win in ``option_choices`` -> red."""
+    from fastapi import HTTPException
     from gateway.routes.crm.field_studio import option_choices
 
-    assert option_choices([{"label": "b", "value": "a"}, {"label": "a", "value": "b"}]) \
-        == {"a": "a", "b": "b"}
+    assert option_choices(options) == {**fine, choice: None}
+    tier = TargetField("custom.tier", "Tier", ("select",), choices=option_choices(options))
+    assert tier.ambiguous(choice) and tier.stored(choice) is None
+    assert not any(tier.ambiguous(word) for word in fine)
+
+    async def _fields(_db: object) -> list[TargetField]:
+        return [tier]
+
+    target = FormTarget(target_id="lead", label="Lead", fields=_fields, dedupe_keys=())
+    with pytest.raises(HTTPException) as err:
+        await forms.check_mappings(None, target, [_choice_field("custom.tier", choice, *fine)])
+    assert err.value.detail == {
+        "code": "choice_ambiguous", "field": 0, "field_key": "custom.tier", "choices": [choice],
+        "message": f"Choice '{choice}' matches two options in the CRM list. "
+                   "Rename an option in the CRM, or change the form choice."}
+
+
+def test_one_option_by_its_value_and_its_label_is_not_ambiguous() -> None:
+    from gateway.routes.crm.field_studio import option_choices
+
+    assert option_choices([{"label": "Gold", "value": "Gold"}]) == {"Gold": "Gold"}
+    # A retired option takes no part, so its label and value are free.
+    assert option_choices([{"label": "Gold", "value": "gold"},
+                           {"label": "Gold", "value": "old", "retired": True}]) \
+        == {"Gold": "gold", "gold": "gold"}
     assert option_choices(None) == {}
 
 

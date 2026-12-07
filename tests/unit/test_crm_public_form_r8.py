@@ -629,6 +629,30 @@ class TestTheFailures:
                      "CAST(:o AS uuid) ORDER BY created_at DESC LIMIT 1", o=a)[0]
         assert row.outcome == "needs_fix"
 
+    async def test_a_choice_that_now_names_two_options_is_not_written(self, ns) -> None:
+        """FX-6. The option "11-50" is renamed and a new option takes its old
+        label. The live form still takes the post, and the lead takes neither
+        option. The other answers are written."""
+        a = ns.org_a
+        one = {"label": "11-50", "value": "11-50"}
+        _exec(ns, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, options) "
+                  "VALUES (CAST(:o AS uuid), 'lead', 'size', 'Size', 'select', CAST(:v AS jsonb))",
+              o=a, v=json.dumps([one]))
+        form = await _form(ns, a, fields=_fields(
+            {"key": "size", "label": "Size", "type": "select", "options": ["11-50"],
+             "maps_to": {"target_id": "lead", "field_key": "custom.size"}}))
+        _exec(ns, "UPDATE crm_field_defs SET options = CAST(:v AS jsonb) WHERE key = 'size' "
+                  "AND organization_id = CAST(:o AS uuid)", o=a,
+              v=json.dumps([{**one, "label": "11-100"}, {"label": "11-50", "value": "11-50-2"}]))
+        res = await _submit(ns, form, {"first_name": "Cy", "email": "cy@buyer.test",
+                                       "size": "11-50"})
+        assert res.status_code == 200, res.text
+        lead = _q(ns, "SELECT first_name, custom FROM crm_leads WHERE email = 'cy@buyer.test'")[0]
+        assert lead.first_name == "Cy" and "size" not in (lead.custom or {})
+        row = _q(ns, "SELECT outcome, answers FROM crm_form_submissions "
+                     "WHERE organization_id = CAST(:o AS uuid)", o=a)[0]
+        assert row.outcome == "needs_fix" and row.answers["size"] == "11-50"
+
     async def test_a_failed_full_write_makes_a_minimal_lead(self, ns, monkeypatch) -> None:
         """A statement error inside the full write aborts only its savepoint."""
         from gateway.routes.crm import form_lead

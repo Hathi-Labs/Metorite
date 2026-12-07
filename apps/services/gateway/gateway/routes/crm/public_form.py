@@ -939,8 +939,13 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             if maps.get("target_id") != target.target_id or maps.get("field_key") not in by_key:
                 broken = True
                 continue
-            # FX-6: a choice may name a picklist option by its label.
-            values[str(maps["field_key"])] = by_key[maps["field_key"]].stored(answers[key])
+            # FX-6: a choice may name a picklist option by its label. A choice
+            # that now names two options stays on the submission only.
+            target_field = by_key[maps["field_key"]]
+            if target_field.ambiguous(answers[key]):
+                broken = True
+                continue
+            values[str(maps["field_key"])] = target_field.stored(answers[key])
 
         async def recent(kind: str, record_id: str) -> bool:
             return (await db.execute(text(_RECENT_SQL), {
