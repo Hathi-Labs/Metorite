@@ -4,10 +4,12 @@
 principle in chat on 2026-12-06: rows never pass through the model. The owner
 questions of §15 stay open, and each one has a default.
 
-Three slices are built, dark behind `DATASETS_ORGS`. DATA-2a (task 5408, migration 646) is the
+Four slices are built, dark behind `DATASETS_ORGS`. DATA-2a (task 5408, migration 646) is the
 store. DATA-2b (task 5409) is the fetch and the chat tool `data_fetch`.
-DATA-2c (task 5410) is the query and the chat tool `data_query`. No other
-slice is built. The spec holds the state of each slice in §17.
+DATA-2c (task 5410) is the query and the chat tool `data_query`. DATA-2e
+(task 5412) is the file: `make_document` reads a dataset source (§7).
+
+No other slice is built. The spec holds the state of each slice in §17.
 
 **Tier: INFORMED.** It records a design and its reasons. The slice rows of §17
 tell agents what to build.
@@ -103,7 +105,7 @@ the fix of 5396 one system for every connection kind.
 | The spill | A result over 24,000 characters becomes a preview and a `tr_<8 hex>` handle. In-process, 30 minutes | `acb_skills/tool_result_spill.py` | Built. `TOOL_RESULT_SPILL=shadow` on production |
 | `compute_run` | Python in a sealed container over `tr_` refs. 50 runs an org and 20 a member each day | `acb_skills/compute_run.py`, `orchestrator/sandbox_broker.py` | Built dark. Task 5399 opens it |
 | The data engine | One fixed script in the sandbox image. It loads CSV and XLSX into `ds_<32 hex>` Parquet datasets in the container | `apps/services/orchestrator/sandbox/data_engine.py:97` | The engine is built. Its six tools (`maf_coding_engine.md` §7.10) are not |
-| The DOC-6 writer | The one XLSX writer. It reads rows on the server as the member. At most 10,000 rows, complete or refused | `gateway/xlsx_export.py:45`, `routes/crm/spreadsheet.py` | Built |
+| The DOC-6 writer | The one XLSX writer. It reads rows on the server as the member. The CRM and task routes take at most 10,000 rows (`MAX_EXPORT_ROWS`), complete or refused. A `stored` source takes 200,000 rows and is cut at the bound. The model types at most 5,000 inline rows (`MAX_INLINE_ROWS`). DATA-2e adds the `dataset` source (§7) | `gateway/xlsx_export.py:53`, `sk/spreadsheets.py:37`, `routes/crm/spreadsheet.py` | Built |
 | The one grammar | The filter, group and measure shape of Studio objects. The CRM aggregate takes it (SEM-1b) | `acb_common/studio_query.py` | Built. SEM-1b is dark |
 | The CRM mirror | A read-only copy of the CRM in Postgres, with an incremental cursor | `gateway/crm_sync/engine.py`, `crm_platform.md` §5.4 | Built. `CRM_MIRROR_ORGS=*` |
 | The meaning model | What each field of a connection means | `connections/semantic_model.py`, `semantic_model.md` | Built dark |
@@ -439,17 +441,61 @@ dataset store adds a compiler for the shape, and no new grammar.
 
 ## 7. Files out (DATA-2e)
 
-- `make_document` (format `spreadsheet` or `csv`) takes the source
-  `{"type": "dataset", "dataset": "dset_..."}`. The sheet shape stays the DOC-6
-  shape: columns, filter, sort, groups and a totals row (`xlsx_export.py`).
-- A new route reads the rows on the server as the member, through the read
-  check of §5.3. It is complete or refused, as DOC-6 is.
-- The cap of an XLSX file from a dataset moves to the platform side. DATA-2e
-  measures the memory of the writer at 100,000 rows and sets the cap from the
-  measure. Above the cap, the chat offers a CSV file, to the CSV bound of
-  §11.2.
-- The file lands in the thread's outputs and in the artifact library (D162).
-  The model sees the name, the size and the row count.
+**Built (task 5412), dark behind `DATASETS_ORGS`.**
+
+- `make_document` takes the source `{"type": "dataset", "dataset": "dset_..."}`
+  in format `spreadsheet`, and in the new format `csv`. The sheet shape stays
+  the DOC-6 shape: columns, filter (`where`), sort, groups and a totals row
+  (`xlsx_export.py`). The spec takes no `query` key and no `limit`. A
+  grammar query on the source belongs to DATA-2g.
+- **The read has no route.** It runs on the local path of
+  `spreadsheets.make_file`, beside the `stored` source, in the gateway
+  process. The caller is the run's `Binding` of `orchestrator/data_tools.py`.
+  `data_tools.attach` keeps it by the run id of the run context.
+  `data_tools.run_caller` gives it back only when the bound artifact context
+  names the same run. A delegated run mints its own run id, so it never reads
+  the Binding of its parent. No value of the spec names an org, a member or a
+  run. A route would lose the folded room check of §5.3, so the read does not
+  use one.
+- **The order of the read.** `store.read_set` gives the metadata and the row
+  count. The size check runs next, and it reads no row. Then `store.read_rows`
+  reads the set in pages of `MAX_ROWS_PER_READ`, and each page runs the read
+  check of §5.3 again. A failed check gives "not found".
+- **Complete or refused.** A dataset source never cuts rows, as a `stored`
+  source does (`spreadsheets.py`, `_stored`). A set over the XLSX cap of
+  §11.2 is refused whole, and the refusal offers `"format": "csv"`. A set that
+  gives fewer rows than its count is refused.
+- **A partial set says so.** The last line of the sheet, or of the CSV file,
+  says `Partial` and names the bound of `stopped_by`. The tool answer holds
+  `partial` with the sheet and the bound, and the note tells the model to say
+  it. So a file is never quietly short.
+- **The column types.** The writer type of each column type of a set:
+
+  | Column type | Writer type |
+  |---|---|
+  | `money` | `currency` |
+  | `number` | `number` |
+  | `date`, `datetime` | the same |
+  | `text`, `select`, `email`, any other | `text` |
+
+  A `type` in the spec wins over the column type. A money column of mixed
+  currency writes no currency code. `spreadsheets.DATASET_TYPES` holds the map.
+- **The `csv` format.** It takes one sheet whose source is a dataset, with
+  `columns` and `where`. It writes the set page by page through the one CSV
+  writer (`csv_export.csv_lines`), so one page of rows is in memory at a time.
+  So it takes no `sort`, `group_by` or `totals`, and the file keeps the order
+  of the set. The bound is the bound of a set, `bounds.MAX_ROWS_PER_SET`
+  (200,000 rows), so a CSV file of a set is always complete. Each header
+  goes through `csv_cell` too, because a set names its own columns. The
+  docstring of `make_document` names the format and its one dataset sheet.
+- **The memory slot.** A large file takes a slot of the writer before the
+  read (`xlsx_export.held_slot`). So the read and the build are one build of
+  the memory budget.
+- The file lands in the thread's outputs and in the artifact library (D162),
+  through `documents.save_outputs`. The model sees the name, the row count,
+  the headers, the filters and the cap, and no cell. The quota of the chat
+  dir (2,048 MB) takes a CSV file of a whole set. A dir over its quota gives
+  its own refusal.
 
 ---
 
@@ -589,7 +635,7 @@ reason, or name the slice of §17 that removes them.
 | 12 | Mail sync window 180 days | `ing/import_window.py:73`, `cm/settings.py:1894` | Platform | Stays. The member's window choice is on in production |
 | 13 | Priority list 100, reply-zero 200, no offset | `em/agents.py:2955`, `:2300` | Model | DATA-7a: an offset and totals in SQL |
 | 14 | CRM tools: 50 rows, 8 totals, 20 reads | `sk/crm_tools.py:125`, `:445` | Model | Stays. The CRM is in Postgres, and its totals and its file are server-side |
-| 15 | Spreadsheet: 500 inline rows, query sources `crm` and `tasks` only, 10,000 rows | `sk/spreadsheets.py:27`, `gw/xlsx_export.py:45` | Platform | DATA-2e (source `dataset`), DATA-7b (source `mail`) |
+| 15 | Spreadsheet: 5,000 inline rows, 10,000 rows of a `crm` or `tasks` source, 200,000 rows of a `stored` source (cut at the bound) | `sk/spreadsheets.py:37`, `gw/xlsx_export.py:53` | Platform | DATA-2e built the source `dataset` (§7). DATA-7b adds the source `mail` |
 | 16 | Report and document tables, 6 columns by 20 rows | `sk/write_artifact.py:1450`, `sk/documents.py:294` | Model | DATA-2g: a table that binds a dataset query, drawn by the server |
 | 17 | One answer, 32,000 output tokens | `orch/executor.py:12916` | Model | Stays |
 | 18 | Sub-agent result, 24,000 characters | `orch/executor.py:3907` | Model | Stays |
@@ -617,6 +663,24 @@ reason, or name the slice of §17 that removes them.
 | Compute container | 1 CPU, 1 GB, tmpfs 192 MB, 128 MiB in at the broker (64 MiB in the tool), 3 MiB out | `orch/sandbox_broker.py:191` to `:202` | Platform | Stays. DATA-4a measures a dataset input inside it |
 | Data engine answer | 900,000 bytes, 100 to 500 rows | `apps/services/orchestrator/sandbox/data_engine.py:97` | Platform | Stays |
 
+**The measured cap of a dataset file (DATA-2e, 2026-12-07).** The measure is
+the peak RSS of one process. The process runs `read_set` and `read_rows`
+against a real Postgres, then the build, over 12 columns. The XLSX file sorts
+on one column. The budget of one build is 512 MB, and the writer runs two large builds at once.
+
+| File | Rows | Bytes of row JSON | Peak RSS |
+|---|---|---|---|
+| XLSX | 100,000 | 381 a row | 377 to 383 MB |
+| XLSX | 100,000 | 1,001 a row (100 MB, the bound of a set) | 441 MB |
+| One CSV file built whole, through the sheet shape | 200,000 | 381 a row | 708 MB |
+| CSV, streamed page by page | 200,000 | 381 a row | 183 MB |
+| CSV, streamed page by page | 200,000 | 501 a row (100 MB) | 231 MB |
+
+A dataset row is a dict decoded from jsonb, so it costs more than a `stored`
+row. The stored bounds (200,000 rows and 2,000,000 cells) do not hold for a
+dataset. So an XLSX file takes 100,000 rows and 1,200,000 cells, and a CSV
+file streams.
+
 **The root, from the audit.** Data passes through the model for API
 connections, spreadsheet files, report tables, MCP results, mail lists and
 attachments. `compute_run` was the only general server-side step. This spec
@@ -635,7 +699,7 @@ point here.
 | A query | 5 seconds, 60 a minute for a member, 50 groups, 20 rows |
 | The answer of `data_fetch` | At most 2 KiB of data in one frame, with at most 5 preview rows |
 | One dataset input of `compute_run` | 16 MiB proposed. DATA-4a measures it first |
-| An XLSX file from a dataset | The cap that DATA-2e measures. CSV to 200,000 rows |
+| An XLSX file from a dataset | 100,000 rows and 1,200,000 cells (`xlsx_export.MAX_DATASET_ROWS`, `MAX_DATASET_CELLS`), measured on 2026-12-07. A CSV file streams the set to 200,000 rows |
 
 ---
 
@@ -764,7 +828,7 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-2b | 2 | The fetch: the walk of 5396 writes to a dataset, with its own limiter, wire cap and bounds, and the chat tool `data_fetch`. It also builds the API half of the mail class (§4.4 point 2): the `mail` mark on a template op and the refusal of a mail-provider connection | HIGH (egress) | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (new), `test_data_fetch_r8.py` (new, R8), `test_api_call_egress.py`, `test_api_call_limits.py`, `test_tool_schema_diet.py` | A fixture of 1,000 invoices over 5 pages lands 1,000 rows. A bound gives `partial` with its name. A revoked grant gives "not found". The answer to the model is at most the size of §11.2. A template op marked `mail` and a mail-provider connection are refused | DATA-2a, 5396 | 5409 |
 | DATA-2c | 2 | The query: the dataset compiler of the one grammar, the shared jsonb casts, read-only, the time cap, groups and totals, and the chat tool `data_query` | HIGH (SQL) | AGENT-SAFE | `DATASETS_ORGS` | `test_data_query_compile.py` (new), `test_data_query_r8.py` (new), `test_studio_query_r8.py` | The sum of `balance` by customer equals the fixture sum. A hostile field name and a hostile value change no SQL text. A query of over 5 s ends with the fixed text. The Studio results do not change. In a room run, a room member without the grant sees "not found" | DATA-2a | 5410 |
 | DATA-2d | 2 | The `age` bucket for the dataset store only, a bucket list for each store, and the edges of §6.2 | STANDARD (shared seam) | AGENT-SAFE | none (a parser change, no caller until DATA-2c) | `test_studio_query.py` (extended), `test_crm_query_grammar.py` (extended) | The dataset list takes `age`. The Studio store and the CRM refuse it. An age of 90 is in `61-90`. A future date is `not due`. A null date is `no date` | — | 5411 |
-| DATA-2e | 2 | `make_document` reads a dataset source: XLSX through the DOC-6 writer with a measured cap, and CSV | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_xlsx_export.py` (extended), `test_make_spreadsheet_r8.py` (extended) | A file of 1,000 rows holds every row, and no row reaches the model. Another member's handle gives "not found". The measured cap is in §11.2 | DATA-2a, DATA-2c | 5412 |
+| DATA-2e | 2 | `make_document` reads a dataset source: XLSX through the DOC-6 writer with a measured cap, and CSV | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_xlsx_export.py` (extended), `test_make_spreadsheet.py` (extended), `test_make_spreadsheet_r8.py` (extended, R8) | A file of 1,000 rows holds every row, and no row reaches the model. Another member's handle gives "not found". The measured cap is in §11.2 | DATA-2a, DATA-2c | 5412 |
 | DATA-2f | 2 | The words of the tools, and the D247.3 measurement: the "too large" refusal of `api_read` and the spill footer of a list name `data_fetch` | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first | DATA-2b | 5413 |
 | DATA-2g | 2 | A report or document table binds a `data_query` result, and the server draws its rows (audit row 16) | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_write_artifact_tables.py` (new) | A table of 200 rows from a query shows each row. The model sends the query, never a row | DATA-2c | 5414 |
 | DATA-3a | 3 | Column types from the projection of any template, and the meaning ref from the meaning model | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended) | A second template gets typed columns. A column with a model field carries its ref, and no meaning text | DATA-2b, SEM-12 | 5415 |
@@ -862,7 +926,7 @@ timeout 900 uv run pytest -q tests/unit/test_data_query_compile.py tests/unit/te
 # DATA-2d
 timeout 300 uv run pytest -q tests/unit/test_studio_query.py tests/unit/test_crm_query_grammar.py
 # DATA-2e
-timeout 900 uv run pytest -q tests/unit/test_xlsx_export.py tests/unit/test_make_spreadsheet_r8.py
+timeout 900 uv run pytest -q tests/unit/test_xlsx_export.py tests/unit/test_make_spreadsheet.py tests/unit/test_make_spreadsheet_r8.py
 # DATA-2f
 timeout 300 uv run pytest -q tests/unit/test_api_chat_tools.py
 # DATA-2g

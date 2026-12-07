@@ -1069,6 +1069,8 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - `store.query_set` runs the statement. It sets READ ONLY and a LOCAL `statement_timeout` of 5 s, then runs the read check, then the compile. A timeout raises `DataSetQueryTimeout`, and the caller shows the fixed text of §14.
    - The caller's `has_permission` is the folded check of the run. So a room member without the grant makes the read "not found" (§5.3). The chat tool is `orchestrator/data_tools.py`.
    - Fences: `test_data_query_compile.py`, `test_data_query_r8.py` (R8), `test_studio_query_r8.py`.
+   - **The file (DATA-2e, task 5412, `datasets.md` §7).** `acb_skills/spreadsheets.py` reads a set for `make_document`. It calls `store.read_set`, then the size check, then `store.read_rows` page by page. It adds no route and no SQL. The caller comes from `orchestrator/data_tools.run_caller` only.
+   - `xlsx_export.MAX_DATASET_ROWS` and `MAX_DATASET_CELLS` hold the measured cap of an XLSX file from a set. Do not reuse the stored bounds for a set. `xlsx_export.held_slot` takes the slot of a large file before its read, and `run_in_slot(held=...)` takes it over. A CSV file streams the set through `csv_export.csv_lines`, and each header goes through `csv_cell`. Fences: `test_make_spreadsheet.py`, `test_make_spreadsheet_r8.py` (R8), `test_xlsx_export.py`.
 
 ## Work Guidance
 
