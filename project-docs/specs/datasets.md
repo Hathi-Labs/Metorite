@@ -361,11 +361,15 @@ owner to confirm this reading.
 
 The grammar needs typed fields. A dataset gets them in this order:
 
-1. **The projection of the op** (5396). Each projected field gets a type from
-   the template: text, number, money, date, datetime or select.
+1. **The projection of the op** (5396). `Projection.types` of the template
+   gives a type to a kept field (DATA-3a). The closed list is the keys of
+   `datasets/query.py` `GRAMMAR_TYPES`. A field with no type falls back to
+   the summary rule. A summary or total field is `money`. The age date is
+   `date`. Each other field is `text`.
 2. **The meaning model** of the connection, when it exists
    (`connection_semantic_models`, behind `CONNECTION_MODEL_ORGS`). A column
-   keeps a ref to its field there. The model gives the label, the synonyms
+   keeps a ref to its field there (task 5560 defines and builds the ref).
+   The model gives the label, the synonyms
    and the measure rules, such as "the amount owed is `balance`". The dataset
    copies no meaning (`building_blocks.md` §10.1).
 3. **Inference**, for an MCP tool or a file with no projection. The type rule
@@ -545,9 +549,12 @@ dataset store adds a compiler for the shape, and no new grammar.
   the headers, the filters and the cap, and no cell. The quota of the chat
   dir (2,048 MB) takes a CSV file of a whole set. A dir over its quota gives
   its own refusal.
-- **Not built here.** `columns_of` types each projected field that is not a
-  summary, total or age field as `text`. So a number column of that kind gets
-  no total, unless the spec gives the column a `type`.
+- **Not built here.** `columns_of` types a projected field with no
+  `Projection.types` entry and no summary rule as `text`. So a number column
+  of that kind gets no total, unless the spec gives the column a `type`.
+  Only the Zoho Books template can fill a set today. A second template needs
+  paging and a projection on its op first: `fetch_for` gives `NO_FETCH` for
+  each Salesforce op. Inference for an MCP tool or a file is DATA-5.
 
 ---
 
@@ -890,7 +897,7 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-2e | 2 | `make_document` reads a dataset source: XLSX through the DOC-6 writer with a measured cap, and CSV | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_xlsx_export.py` (extended), `test_make_spreadsheet.py` (extended), `test_make_spreadsheet_r8.py` (extended, R8) | A file of 1,000 rows holds every row, and no row reaches the model. Another member's handle gives "not found". The measured cap is in §11.2 | DATA-2a, DATA-2c | 5412 |
 | DATA-2f | 2 | **Built for the texts (task 5413), dark.** The words of the tools: the "too large" refusal of `api_read` and the spill line of a list name `data_fetch`. The D247.3 measurement moved to task 5532 | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. ~~The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first~~ Moved to task 5532 | DATA-2b | 5413 |
 | DATA-2g | 2 | A report or document table binds a `data_query` result, and the server draws its rows (audit row 16) | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_write_artifact_tables.py` (new) | A table of 200 rows from a query shows each row. The model sends the query, never a row | DATA-2c | 5414 |
-| DATA-3a | 3 | Column types from the projection of any template, and the meaning ref from the meaning model | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended) | A second template gets typed columns. A column with a model field carries its ref, and no meaning text | DATA-2b, SEM-12 | 5415 |
+| DATA-3a | 3 | Column types from the projection of any template (`Projection.types`). ~~The meaning ref from the meaning model~~ Moved to task 5560 | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended), `test_api_projection.py` (extended) | `list_bills` of the Zoho Books template gets a typed column for each projected field. `ops_hash` does not change. ~~A column with a model field carries its ref, and no meaning text~~ Moved to task 5560 | DATA-2b | 5415 |
 | DATA-3b | 3 | Sub-agents hold `data_fetch` and `data_query`, and the child build attaches the API tools with the parent's folded access. The risk note of `api_read` (audit row 7) is the work of 5396 | HIGH (permission) | AGENT-SAFE | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_api_connections_r8.py` (extended) | A job that names `data_query` runs. A child of org A cannot read a set of org B. A child cannot hold a tool that its parent does not hold | DATA-2b, DATA-2c | 5416 |
 | DATA-3c | 3 | The Salesforce mirror tool takes the `sum` and `average` measures of the one grammar (audit row 28) | HIGH (SQL) | AGENT-SAFE | `SALESFORCE_MIRROR_ORGS` (existing) | `test_mirror_chat_tools.py` (extended) | The sum of `Amount` by stage equals the fixture sum. A member sees no sum over a row that the member cannot read | MIR-4 | 5417 |
 | DATA-4a | 4 | `compute_run` takes a `dset_` input as a CSV file, with its own measured input cap | HIGH (sandbox, tenant data) | AGENT-SAFE | `COMPUTE_RUN_ORGS` and `DATASETS_ORGS` | `test_compute_run.py` (extended) | A run reads a 1,000-row set as CSV. A handle of another member gives "not found". An input over the cap is refused before a container starts | DATA-2a, 5399 | 5418 |
