@@ -22,7 +22,8 @@ import { describe, expect, it } from "vitest";
 
 import * as blocks from "@cc/ui/blocks";
 import * as AppIcon from "@/components/Icon";
-import * as AppTabs from "@/components/Tabs";
+import { Tabs as KitTabs } from "./kit/tabs";
+import { KIT_PART_NAMES } from "./kit/partNames";
 import * as AppBlockState from "@/components/studio/StudioBlockState";
 import * as AppDetail from "@/components/studio/StudioDetail";
 import * as AppForm from "@/components/studio/StudioForm";
@@ -119,7 +120,12 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     const own = new Set([ENTRY, FIXTURE].map((f) => f.replace(/\.tsx?$/, "")));
     const app = sourceFiles().filter((f) => !own.has(f.replace(/\.tsx?$/, "")) && !f.includes(`${path.sep}lib${path.sep}studio${path.sep}frame`));
     const imported = new Set(app.flatMap((f) => specifiers(f).map((s) => target(s, f)).filter((t): t is string => t !== null)));
-    const reexported = specifiers(ENTRY).map((s) => target(s, ENTRY));
+    // STU-CF-R1 (task 5547): the folder `lib/studio/kit/` holds the shadcn-named parts of the kit.
+    // They are built on parts of the app and only the entry imports them. `kit/kit.test.tsx` holds
+    // that each of them imports parts of the app and nothing else.
+    const reexported = specifiers(ENTRY)
+      .map((s) => target(s, ENTRY))
+      .filter((t) => t === null || !t.split(path.sep).join("/").includes("/lib/studio/kit/"));
     expect(reexported.length).toBeGreaterThan(0);
     for (const t of reexported) {
       expect(t, "a kit export must come from a file of the app").not.toBeNull();
@@ -134,17 +140,20 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.StudioForm).toBe(AppForm.default);
     expect(blocks.StudioTable).toBe(AppTable.default);
     expect(blocks.StudioBoard).toBe(AppBoard.default);
-    expect(blocks.Tabs).toBe(AppTabs.default);
+    expect(blocks.Tabs).toBe(KitTabs);
     expect(blocks.Button).toBe(AppButton.default);
     expect(blocks.Icon).toBe(AppIcon.default);
     expect(blocks.Input).toBe(AppInput.Input);
     expect(blocks.Textarea).toBe(AppInput.Textarea);
     expect(blocks.Checkbox).toBe(AppCheckbox.default);
     expect(blocks.useToast).toBe(AppToast.useToast);
-    expect(Object.keys(blocks).sort()).toEqual([
+    // The first 13 names are the app parts. The rest are the shadcn-named parts of
+    // `lib/studio/kit/` (STU-CF-R1), listed in `kit/kit.test.tsx`.
+    const own = [
       "Button", "Checkbox", "Icon", "Input", "StudioBlockState", "StudioBoard", "StudioDetail", "StudioForm",
       "StudioStat", "StudioTable", "Tabs", "Textarea", "useToast",
-    ]);
+    ];
+    expect(Object.keys(blocks).sort().filter((k) => !KIT_PART_NAMES.includes(k))).toEqual(own);
   });
 });
 

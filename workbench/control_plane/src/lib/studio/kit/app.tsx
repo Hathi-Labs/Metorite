@@ -1,0 +1,245 @@
+/**
+ * The app parts of the studio kit (STU-CF-R1): AppShell, PageHeader, StatTile, EmptyState and
+ * FileDrop. They give a small app its frame: a left list of pages, a header, number tiles, an
+ * empty page and a place to drop files. Each draws with the parts and tokens of the app.
+ */
+import { useRef, useState } from "react";
+import type { DragEvent, ReactElement, ReactNode } from "react";
+
+import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
+import RailRow from "@/components/ui/RailRow";
+
+import { cx, useControllable } from "./cx";
+import "./utilities";
+import { filesFrom } from "./fileDropModel";
+
+export interface AppNavItem {
+  id: string;
+  label: string;
+  /** The name of an icon. */
+  icon?: string;
+  /** A count or a word at the right of the row. */
+  meta?: ReactNode;
+}
+
+export interface AppShellProps {
+  /** The pages of the app, as a list at the left. */
+  nav: AppNavItem[];
+  /** The name of the app, above the list. */
+  title?: string;
+  /** Buttons at the right of the top bar. */
+  actions?: ReactNode;
+  /** The page now shown. Leave it out to let the shell keep it. */
+  active?: string;
+  onNavigate?: (id: string) => void;
+  /** The page. A function gets the id of the active page. */
+  children?: ReactNode | ((active: string) => ReactNode);
+  className?: string;
+}
+
+export function AppShell({ nav, title, actions, active, onNavigate, children, className }: AppShellProps): ReactElement {
+  const [current, setCurrent] = useControllable<string>(active, nav[0]?.id ?? "", onNavigate);
+  const page = nav.find((n) => n.id === current);
+  return (
+    <div className={cx("flex min-h-screen w-full flex-col bg-background text-foreground md:flex-row", className)}>
+      <nav aria-label={title ?? "Pages"} className="flex shrink-0 flex-col gap-1 border-b border-border bg-card/50 p-2 md:w-56 md:border-b-0 md:border-r">
+        {title ? <div className="truncate px-2 py-1.5 text-sm font-semibold text-foreground">{title}</div> : null}
+        <div className="flex gap-0.5 overflow-x-auto md:flex-col md:overflow-visible">
+          {nav.map((n) => (
+            <div key={n.id} className="shrink-0 md:shrink">
+              <RailRow
+                label={n.label}
+                icon={n.icon ? <Icon name={n.icon} size={14} /> : undefined}
+                meta={n.meta}
+                selected={n.id === current}
+                onSelect={() => setCurrent(n.id)}
+              />
+            </div>
+          ))}
+        </div>
+      </nav>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex min-h-12 items-center justify-between gap-2 border-b border-border px-4 py-2">
+          <span className="truncate text-sm font-medium text-foreground">{page?.label ?? title}</span>
+          <div className="flex shrink-0 items-center gap-2">{actions}</div>
+        </header>
+        <main className="min-w-0 flex-1 p-4 md:p-6">{typeof children === "function" ? children(current) : children}</main>
+      </div>
+    </div>
+  );
+}
+
+export interface PageHeaderProps {
+  title: string;
+  description?: string;
+  actions?: ReactNode;
+  className?: string;
+}
+
+export function PageHeader({ title, description, actions, className }: PageHeaderProps): ReactElement {
+  return (
+    <div className={cx("mb-4 flex flex-wrap items-start justify-between gap-3", className)}>
+      <div className="min-w-0">
+        <h1 className="text-xl font-semibold text-foreground">{title}</h1>
+        {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
+      </div>
+      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+    </div>
+  );
+}
+
+export interface KitStatTileProps {
+  label: string;
+  value: string | number;
+  /** A change: a number, or text such as "+12%". */
+  delta?: string | number;
+  /** The words after the change, such as "vs last week". */
+  deltaLabel?: string;
+  unit?: string;
+  /** The name of an icon. */
+  icon?: string;
+  /** False when a rise is bad, such as a cost. Default: a rise is good. */
+  good?: boolean;
+}
+
+/** The sign of a change: a number as it is, text such as "+12%" or "-3%" by its first mark. Null for none. */
+export function deltaSign(delta: string | number | undefined): 1 | -1 | 0 | null {
+  if (delta === undefined || delta === null || delta === "") return null;
+  const n = typeof delta === "number" ? delta : Number.parseFloat(String(delta).replace(/^[−▼]/, "-").replace(/^[▲+]/, ""));
+  if (!Number.isFinite(n) || n === 0) return 0;
+  return n > 0 ? 1 : -1;
+}
+
+export function StatTile({ label, value, delta, deltaLabel, unit, icon, good = true }: KitStatTileProps): ReactElement {
+  const sign = deltaSign(delta);
+  const tone = sign === 0 || sign === null ? "text-muted-foreground" : (sign > 0) === good ? "text-success" : "text-destructive";
+  const text = typeof delta === "number" ? String(Math.abs(delta)) : String(delta ?? "").replace(/^[+\-−▲▼\s]+/, "");
+  return (
+    <div className="min-w-0 rounded-xl border border-border bg-card p-3">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        {icon ? <Icon name={icon} size={13} /> : null}
+        <span className="truncate">{label}</span>
+      </div>
+      <div className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+        {value}
+        {unit ? <span className="ml-1 text-sm font-normal text-muted-foreground">{unit}</span> : null}
+      </div>
+      {sign !== null ? (
+        <div className={cx("mt-0.5 flex items-center gap-1 text-xs", tone)}>
+          {sign === 1 ? <Icon name="ArrowUp" size={12} /> : sign === -1 ? <Icon name="ArrowDown" size={12} /> : null}
+          <span>{text}</span>
+          {deltaLabel ? <span className="text-muted-foreground">{deltaLabel}</span> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export interface KitEmptyStateProps {
+  icon?: string;
+  title: string;
+  description?: string;
+  /** A button that fixes the cause. */
+  action?: ReactNode;
+  className?: string;
+}
+
+export function EmptyState({ icon = "Inbox", title, description, action, className }: KitEmptyStateProps): ReactElement {
+  return (
+    <div className={cx("flex flex-col items-center gap-2 rounded-xl border border-dashed border-border px-6 py-10 text-center", className)}>
+      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-secondary text-muted-foreground">
+        <Icon name={icon} size={18} />
+      </div>
+      <div className="text-sm font-medium text-foreground">{title}</div>
+      {description ? <p className="max-w-sm text-xs text-muted-foreground">{description}</p> : null}
+      {action ? <div className="mt-1">{action}</div> : null}
+    </div>
+  );
+}
+
+export interface FileDropProps {
+  /** The types that the box takes, as on an input: ".csv,image/*". */
+  accept?: string;
+  /** More than one file. On by default. */
+  multiple?: boolean;
+  /** The File objects that the member chose or dropped. Nothing is uploaded. */
+  onFiles: (files: File[]) => void;
+  label?: string;
+  description?: string;
+  disabled?: boolean;
+  className?: string;
+}
+
+export function FileDrop({
+  accept,
+  multiple = true,
+  onFiles,
+  label = "Drop files here",
+  description,
+  disabled,
+  className,
+}: FileDropProps): ReactElement {
+  const input = useRef<HTMLInputElement | null>(null);
+  const [over, setOver] = useState(false);
+  const [names, setNames] = useState<string[]>([]);
+
+  const take = (list: ArrayLike<File> | null | undefined) => {
+    const files = filesFrom(list, accept, multiple);
+    if (files.length === 0) return;
+    setNames(files.map((f) => f.name));
+    onFiles(files);
+  };
+  const stop = (e: DragEvent) => e.preventDefault();
+
+  return (
+    <div
+      onDragOver={(e) => {
+        stop(e);
+        if (!disabled) setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        stop(e);
+        setOver(false);
+        if (!disabled) take(e.dataTransfer.files);
+      }}
+      className={cx(
+        "flex flex-col items-center gap-2 rounded-xl border border-dashed px-6 py-8 text-center tech-transition",
+        over ? "border-primary bg-primary/5" : "border-border bg-card",
+        className,
+      )}
+    >
+      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-secondary text-muted-foreground">
+        <Icon name="Upload" size={18} />
+      </div>
+      <div className="text-sm font-medium text-foreground">{label}</div>
+      {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
+      <Button variant="secondary" size="sm" disabled={disabled} onClick={() => input.current?.click()}>
+        Choose {multiple ? "files" : "a file"}
+      </Button>
+      <input
+        ref={input}
+        type="file"
+        className="hidden"
+        accept={accept}
+        multiple={multiple}
+        disabled={disabled}
+        aria-label={label}
+        onChange={(e) => {
+          take(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      {names.length > 0 ? (
+        <ul className="mt-1 flex flex-col gap-0.5 text-xs text-muted-foreground">
+          {names.map((n, i) => (
+            <li key={`${n}-${i}`} className="truncate">
+              {n}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}

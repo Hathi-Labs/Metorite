@@ -1,0 +1,292 @@
+/**
+ * Fence of the studio kit (STU-CF-R1, task 5547): the parts of shadcn/ui in `@cc/ui/blocks`.
+ *
+ * The environment has no DOM, so a part draws to markup with `react-dom/server`, and each rule
+ * that a click would run is a pure function that this file reads. The clicks themselves run in the
+ * real frame in `e2e/studio-kit-parts.spec.ts`.
+ */
+import { readFileSync, readdirSync, existsSync } from "node:fs";
+import path from "node:path";
+
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import * as blocks from "@cc/ui/blocks";
+import { COLOUR_LITERAL } from "../frameRuntime";
+import { mergeInto } from "./cx";
+import { filterRows, nextSort, pageCount, pageSlice, sortRows } from "./dataTableModel";
+import { acceptsFile, filesFrom } from "./fileDropModel";
+import { KIT_PART_NAMES } from "./partNames";
+import { collectOptions, SelectContent, SelectGroup, SelectItem, SelectLabel } from "./select";
+import { deltaSign } from "./app";
+
+const {
+  Alert, AlertDescription, AlertTitle, AppShell, Badge, Card, CardContent, CardHeader, CardTitle, DataTable, Dialog, DialogContent,
+  DialogTitle, DialogTrigger, EmptyState, FileDrop, PageHeader, Progress, Select, SelectTrigger, SelectValue, StatTile, Tabs,
+  TabsContent, TabsList, TabsTrigger, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} = blocks;
+
+const DIR = __dirname;
+const SRC = path.resolve(DIR, "../../..");
+const kitFiles = readdirSync(DIR).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
+
+describe("the parts of the kit", () => {
+  it("exports each shadcn-style part, and the list of names equals the entry", () => {
+    for (const name of KIT_PART_NAMES) expect(typeof (blocks as Record<string, unknown>)[name], name).toBe("function");
+    expect(new Set(KIT_PART_NAMES).size).toBe(KIT_PART_NAMES.length);
+  });
+
+  it("keeps every export that the kit had before", () => {
+    for (const name of ["StudioStat", "StudioBlockState", "StudioDetail", "StudioForm", "StudioTable", "StudioBoard", "Button", "Input", "Textarea", "Checkbox", "Icon", "useToast", "Tabs"]) {
+      expect(typeof (blocks as Record<string, unknown>)[name], name).toBe("function");
+    }
+  });
+
+  it("writes no colour literal and no palette class, and imports parts of the app only", () => {
+    const palette = /\b(?:bg|text|border|ring|fill|stroke)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|white|black)(?:-\d+)?\b/;
+    for (const f of kitFiles) {
+      const text = readFileSync(path.join(DIR, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+      expect(text.match(COLOUR_LITERAL), `${f} writes a colour literal`).toBeNull();
+      expect(text.match(palette), `${f} writes a palette class`).toBeNull();
+      for (const m of text.matchAll(/from "([^"]+)"/g)) {
+        const spec = m[1];
+        expect(spec, `${f} imports ${spec}`).not.toMatch(/^(next|lucide-react|@base-ui)/);
+        if (spec.startsWith("@/")) {
+          const base = path.join(SRC, spec.slice(2));
+          const found = [".ts", ".tsx", "/index.ts", "/index.tsx"].some((e) => existsSync(base + e));
+          expect(found, `${f}: ${spec} is not a file of the app`).toBe(true);
+          expect(base.includes(`${path.sep}studio${path.sep}kit`), `${f} imports itself by the alias`).toBe(false);
+        }
+      }
+    }
+  });
+});
+
+describe("DataTable rules", () => {
+  const rows = [
+    { name: "Bora", n: 10 },
+    { name: "Asha", n: 2 },
+    { name: "Chen", n: 33 },
+    { name: "dev", n: null },
+  ];
+
+  it("sorts numbers by value and text by word, with a blank last either way, and keeps the order for a tie", () => {
+    expect(sortRows(rows, { key: "n", dir: "asc" }).map((r) => r.n)).toEqual([2, 10, 33, null]);
+    expect(sortRows(rows, { key: "n", dir: "desc" }).map((r) => r.n)).toEqual([33, 10, 2, null]);
+    expect(sortRows(rows, { key: "name", dir: "asc" }).map((r) => r.name)).toEqual(["Asha", "Bora", "Chen", "dev"]);
+    expect(sortRows(rows, null)).toEqual(rows);
+    expect(sortRows([{ k: 1, i: "a" }, { k: 1, i: "b" }], { key: "k", dir: "desc" }).map((r) => r.i)).toEqual(["a", "b"]);
+  });
+
+  it("cycles a header: ascending, descending, none", () => {
+    const a = nextSort(null, "n");
+    expect(a).toEqual({ key: "n", dir: "asc" });
+    const d = nextSort(a, "n");
+    expect(d).toEqual({ key: "n", dir: "desc" });
+    expect(nextSort(d, "n")).toBeNull();
+    expect(nextSort(d, "name")).toEqual({ key: "name", dir: "asc" });
+  });
+
+  it("filters by every word, in any column, with no case", () => {
+    expect(filterRows(rows, ["name"], "ch").map((r) => r.name)).toEqual(["Chen"]);
+    expect(filterRows(rows, ["name", "n"], "a 2").map((r) => r.name)).toEqual(["Asha"]);
+    expect(filterRows(rows, ["name"], "  ").length).toBe(4);
+    expect(filterRows(rows, ["name"], "zzz")).toEqual([]);
+  });
+
+  it("pages the rows, and a page past the end reads as the last page", () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ i }));
+    expect(pageCount(25, 10)).toBe(3);
+    expect(pageCount(0, 10)).toBe(1);
+    expect(pageSlice(many, 0, 10).length).toBe(10);
+    expect(pageSlice(many, 2, 10).map((r) => r.i)).toEqual([20, 21, 22, 23, 24]);
+    expect(pageSlice(many, 9, 10).length).toBe(5);
+  });
+
+  it("draws the first page, the pager and the filter box", () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ id: i, name: `Row ${i}` }));
+    const html = renderToStaticMarkup(
+      <DataTable columns={[{ key: "id", header: "No" }, { accessorKey: "name", header: "Name" }]} data={many} />,
+    );
+    expect((html.match(/<tr/g) ?? []).length).toBe(11);
+    expect(html).toContain("Page 1 of 3");
+    expect(html).toContain("1 to 10 of 25");
+    expect(html).toContain('aria-label="Filter rows"');
+    expect(html).toContain("Row 9");
+    expect(html).not.toContain("Row 10<");
+    expect(renderToStaticMarkup(<DataTable columns={[{ key: "a" }]} data={[]} emptyText="Nothing yet" />)).toContain("Nothing yet");
+  });
+});
+
+describe("FileDrop rules", () => {
+  const f = (name: string, type: string) => ({ name, type });
+  it("lets in the types that accept names, and every type when accept is empty", () => {
+    expect(acceptsFile(f("a.CSV", ""), ".csv,.xlsx")).toBe(true);
+    expect(acceptsFile(f("a.png", "image/png"), "image/*")).toBe(true);
+    expect(acceptsFile(f("a.pdf", "application/pdf"), "image/*,.csv")).toBe(false);
+    expect(acceptsFile(f("a.pdf", "application/pdf"), "application/pdf")).toBe(true);
+    expect(acceptsFile(f("a.pdf", "application/pdf"))).toBe(true);
+  });
+
+  it("gives the File objects of a list, filtered, and the first one when it takes one", () => {
+    const list = [f("a.csv", "text/csv"), f("b.png", "image/png"), f("c.csv", "text/csv")];
+    expect(filesFrom(list, ".csv").map((x) => x.name)).toEqual(["a.csv", "c.csv"]);
+    expect(filesFrom(list, ".csv", false).map((x) => x.name)).toEqual(["a.csv"]);
+    expect(filesFrom(null)).toEqual([]);
+  });
+
+  it("hides the native input behind a button, and shows the words of the app", () => {
+    const html = renderToStaticMarkup(<FileDrop accept=".csv" onFiles={() => {}} description="CSV only" />);
+    expect(html).toMatch(/<input[^>]*type="file"[^>]*class="hidden"|<input[^>]*class="hidden"[^>]*type="file"/);
+    expect(html).toContain("Choose files");
+    expect(html).toContain("CSV only");
+    expect(html).toContain('accept=".csv"');
+  });
+});
+
+describe("Select, Dialog and Tabs", () => {
+  it("reads the options of the Select parts, with groups and a disabled item", () => {
+    const options = collectOptions(
+      <SelectContent>
+        <SelectItem value="a">Alpha</SelectItem>
+        <SelectGroup>
+          <SelectLabel>More</SelectLabel>
+          <SelectItem value="b" disabled>
+            Beta
+          </SelectItem>
+        </SelectGroup>
+      </SelectContent>,
+    );
+    expect(options).toEqual([
+      { value: "a", label: "Alpha", disabled: undefined, group: undefined },
+      { value: "b", label: "Beta", disabled: true, group: "More" },
+    ]);
+  });
+
+  it("draws the label of the picked value, or the placeholder", () => {
+    const parts = (
+      <>
+        <SelectTrigger className="w-48">
+          <SelectValue placeholder="Pick a stage" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="open">Open</SelectItem>
+          <SelectItem value="won">Won</SelectItem>
+        </SelectContent>
+      </>
+    );
+    expect(renderToStaticMarkup(<Select value="won">{parts}</Select>)).toContain("Won");
+    expect(renderToStaticMarkup(<Select>{parts}</Select>)).toContain("Pick a stage");
+  });
+
+  it("opens a Dialog from its trigger, and the trigger says so", () => {
+    const body = (
+      <>
+        <DialogTrigger>Add</DialogTrigger>
+        <DialogContent>
+          <DialogTitle>Add a visit</DialogTitle>
+        </DialogContent>
+      </>
+    );
+    expect(renderToStaticMarkup(<Dialog>{body}</Dialog>)).toContain('aria-expanded="false"');
+    expect(renderToStaticMarkup(<Dialog open>{body}</Dialog>)).toContain('aria-expanded="true"');
+  });
+
+  it("gives its props to the child with asChild, the child handler first", () => {
+    const calls: string[] = [];
+    const child = <button onClick={() => calls.push("child")}>x</button>;
+    const merged = mergeInto(child, { onClick: () => calls.push("part"), "aria-expanded": true });
+    (merged.props as { onClick: () => void }).onClick();
+    expect(calls).toEqual(["child", "part"]);
+    expect(renderToStaticMarkup(merged)).toContain('aria-expanded="true"');
+  });
+
+  it("keeps the data-driven Tabs, and draws the compositional parts", () => {
+    const old = renderToStaticMarkup(<Tabs tabs={[{ id: "a", label: "Alpha" }, { id: "b", label: "Beta" }]} activeTab="b" onTabChange={() => {}} />);
+    expect(old).toContain("Alpha");
+    expect(old).toMatch(/aria-selected="true"[^>]*>(?:<[^>]+>)*Beta/);
+    const html = renderToStaticMarkup(
+      <Tabs defaultValue="b">
+        <TabsList>
+          <TabsTrigger value="a">Alpha</TabsTrigger>
+          <TabsTrigger value="b">Beta</TabsTrigger>
+        </TabsList>
+        <TabsContent value="a">Panel A</TabsContent>
+        <TabsContent value="b">Panel B</TabsContent>
+      </Tabs>,
+    );
+    expect(html).toContain("Panel B");
+    expect(html).not.toContain("Panel A");
+    expect(html).toContain('role="tablist"');
+  });
+});
+
+describe("the small parts", () => {
+  it("draws a Card, a Table and an Alert with the tokens of the app", () => {
+    const html = renderToStaticMarkup(
+      <>
+        <Card>
+          <CardHeader>
+            <CardTitle>Visits</CardTitle>
+          </CardHeader>
+          <CardContent>Body</CardContent>
+        </Card>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow>
+              <TableCell>Asha</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+        <Alert variant="destructive">
+          <AlertTitle>Failed</AlertTitle>
+          <AlertDescription>Try again</AlertDescription>
+        </Alert>
+      </>,
+    );
+    expect(html).toContain("bg-card");
+    expect(html).toContain("<th");
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("text-destructive");
+  });
+
+  it("gives each Badge variant its own tone", () => {
+    const out = (["default", "secondary", "outline", "destructive", "success", "warning"] as const).map((v) =>
+      renderToStaticMarkup(<Badge variant={v}>x</Badge>),
+    );
+    expect(new Set(out).size).toBe(6);
+    expect(out[3]).toContain("text-destructive");
+    expect(out[4]).toContain("text-success");
+    expect(out[5]).toContain("text-warning");
+  });
+
+  it("draws the app parts: a shell with a page list, a header, a tile and an empty state", () => {
+    const html = renderToStaticMarkup(
+      <AppShell title="Visits" nav={[{ id: "home", label: "Home", icon: "Home" }, { id: "files", label: "Files" }]} actions={<span>act</span>}>
+        {(active: string) => (
+          <>
+            <PageHeader title={`Page ${active}`} description="About" />
+            <StatTile label="Total" value={12} delta="+4%" deltaLabel="vs last week" />
+            <EmptyState title="No visits" description="Add one" />
+            <Progress value={40} />
+          </>
+        )}
+      </AppShell>,
+    );
+    expect(html).toContain("Page home");
+    expect(html).toContain("Files");
+    expect(html).toContain('aria-label="Visits"');
+    expect(html).toContain("vs last week");
+    expect(html).toContain("No visits");
+    expect(html).toContain('aria-valuenow="40"');
+  });
+
+  it("reads the sign of a change", () => {
+    expect([deltaSign(4), deltaSign("-3%"), deltaSign("+12%"), deltaSign(0), deltaSign(undefined)]).toEqual([1, -1, 1, 0, null]);
+  });
+});

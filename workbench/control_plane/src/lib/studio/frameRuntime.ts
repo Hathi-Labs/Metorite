@@ -82,6 +82,8 @@ export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
   "ChevronDown", "CheckCircle2", "AlertCircle", "X",
   "ExternalLink", "SquareCheck", "Square", "ImageOff", "Tag", "Bot",
   "Plus", "Search", "ChevronsUpDown",
+  // The studio kit (STU-CF-R1): the pager of `DataTable` and the box of `FileDrop`.
+  "ChevronLeft", "ChevronRight", "Upload",
   // The parent caps the icon map of a screen, so the names that the frame draws come first.
   "Table2", "ArrowRight",
   "Pencil", "ArrowRightLeft", "Play", "Info", "CornerDownRight",

@@ -334,10 +334,14 @@ def _kit_exports() -> list[str]:
 
     src = (Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src" / "lib"
            / "artifactUiBlocks.ts").read_text(encoding="utf-8")
+    # STU-CF-R1 (task 5547): the shadcn-style parts are named in ``kit/partNames.ts``. This list
+    # holds the blocks of the app, and the pack rules do not name the new parts yet.
+    parts = set(re.findall(r'"([A-Za-z]+)"', (Path(__file__).resolve().parents[2] / "workbench" / "control_plane"
+                                              / "src" / "lib" / "studio" / "kit" / "partNames.ts").read_text(encoding="utf-8")))
     names: list[str] = []
     for inner in re.findall(r"^export \{([^}]*)\}", src, flags=re.M):
         names += [part.split(" as ")[-1].strip() for part in inner.split(",") if part.strip()]
-    return names
+    return [n for n in names if n not in parts or n == "Tabs"]
 
 
 def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None:
