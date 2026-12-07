@@ -53,6 +53,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_skills.tool_result_spill import DATA_FETCH_HINT
 
 _log = get_logger("orchestrator.api_tools")
 
@@ -115,6 +116,17 @@ SUMS_PARTIAL = (" The sums below are partial: the walk stopped at {bound}. Say s
 #: The answer of ``api_read`` when it is larger than the chat takes whole.
 NO_SPILL_TOO_LARGE_TEXT = ("The answer is too large for this chat. Ask for a summary, a "
                            "smaller page or a narrower filter.")
+#: DATA-2f: ``DATA_FETCH_HINT``, the sentence that names ``data_fetch``, is a
+#: member of ``tool_result_spill.SPILL_HINTS``. It joins a too-large text, and
+#: it is the line before the spill footer of a list answer. Only a run that
+#: holds ``data_fetch`` (``data_tools.holds_fetch``) gets it, so with
+#: ``DATASETS_ORGS`` off every text stays as it was.
+#: The head of a plain ``api_read`` answer (no total, no summary): its
+#: ``status`` and ``data`` keys follow ``connection`` and ``op``. The spill
+#: runs inside the gate on the raw answer, so the head is at offset 0. A
+#: check uses ``match``, never ``search``, so a key deep in the API's own
+#: ``data`` never counts.
+_PLAIN_ANSWER = re.compile(r'\{"connection": "[^"]*", "op": "[^"]*", "status": [^,]*, "data": ')
 #: The most characters of an ``api_read`` answer when ``TOOL_RESULT_SPILL`` is
 #: not ``on`` (API-10c-P, owner task 5428). With the spill on, an answer up
 #: to the 1 MiB cap reaches the model as a preview and a handle
@@ -172,8 +184,8 @@ def refusal_text(exc: Any) -> str:
         return _FIXED_TEXTS[code]
     if code == "answer_too_large":
         page = extra.get("page_argument")
-        return TOO_LARGE_TEXT.format(
-            page=f" with {page}" if isinstance(page, str) and _KEY.fullmatch(page) else "")
+        return _with_fetch_hint(TOO_LARGE_TEXT.format(
+            page=f" with {page}" if isinstance(page, str) and _KEY.fullmatch(page) else ""))
     if code == "upstream_error":
         got = extra.get("status")
         return UPSTREAM_TEXT.format(status=f" (status {got})" if isinstance(got, int) else "")
@@ -193,6 +205,52 @@ _FIXED_TEXTS: Mapping[str, str] = {
     "no_summary": NO_SUMMARY_TEXT,
     "total_or_summary": TOTAL_OR_SUMMARY_TEXT,
 }
+
+
+def _holds_fetch() -> bool:
+    """True when this run holds ``data_fetch`` (DATA-2f). A fault gives False."""
+    try:
+        from orchestrator import data_tools
+
+        return data_tools.holds_fetch()
+    except Exception:
+        return False
+
+
+def _with_fetch_hint(text: str) -> str:
+    """*text*, and :data:`DATA_FETCH_HINT` when the run holds ``data_fetch``."""
+    return f"{text} {DATA_FETCH_HINT}" if _holds_fetch() else text
+
+
+def _is_list_answer(text: str) -> bool:
+    """True when *text* is a plain ``api_read`` answer of a list (DATA-2f).
+
+    The head must match at offset 0 (:data:`_PLAIN_ANSWER`), and the whole
+    text must be the JSON of one object. Its ``data`` is a list, or an
+    object with a list value at its top level (the raw page, such as
+    ``{"invoices": [...]}``), or with a table of ``columns`` and ``rows``
+    there (a projection, ``call.table``). A single record, such as the
+    ``{"invoice": {...}}`` of ``get_invoice``, holds no list at that level."""
+    if not _PLAIN_ANSWER.match(text):
+        return False
+    try:
+        data = json.loads(text).get("data")
+    except (ValueError, AttributeError, RecursionError):
+        return False
+    if isinstance(data, list):
+        return True
+    if not isinstance(data, dict):
+        return False
+    return any(isinstance(v, list) or (
+        isinstance(v, dict) and isinstance(v.get("columns"), list)
+        and isinstance(v.get("rows"), list)) for v in data.values())
+
+
+def spill_hint(text: str) -> str:
+    """The line before the spill footer of a plain ``api_read`` answer of a
+    list, or "" (DATA-2f). The spill calls it as ``__spill_hint__`` of
+    ``api_read``. A run that does not hold ``data_fetch`` parses nothing."""
+    return DATA_FETCH_HINT if _holds_fetch() and _is_list_answer(text) else ""
 
 
 def _bad_summary_text(extra: Mapping[str, Any]) -> str:
@@ -324,8 +382,11 @@ def fit_answer(text: str, *, spill: bool) -> str:
     :data:`NO_SPILL_ANSWER_CHARS` and the spill does not cover this run's
     agent (*spill* is ``Binding.spill``, from ``_tool_injection.spill_covers``
     at the attach). The global mode alone is not enough: the spill attaches
-    only to an agent that holds ``read_tool_result``."""
+    only to an agent that holds ``read_tool_result``. A run that does not
+    hold ``data_fetch`` parses nothing (DATA-2f)."""
     if len(text) > NO_SPILL_ANSWER_CHARS and not spill:
+        if _holds_fetch() and _is_list_answer(text):
+            return f"{NO_SPILL_TOO_LARGE_TEXT} {DATA_FETCH_HINT}"
         return NO_SPILL_TOO_LARGE_TEXT
     return text
 
@@ -442,16 +503,21 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
             walk_seconds=walk_seconds()))
         if refused is not None:
             return refused
-        # The gateway answered with the API's data: the gate frames it.
-        _maf_mcp._note_server_answer()
         if rows is not None and isinstance(summary, dict):
             words = f"{summary.get('field', '')} by {summary.get('by', '')}"
             out = {**out, "file": await _save_file(connection, str(op), words, rows, out)}
-        return fit_answer(json.dumps(out, ensure_ascii=False, default=str), spill=binding.spill)
+        text = json.dumps(out, ensure_ascii=False, default=str)
+        fitted = fit_answer(text, spill=binding.spill)
+        if fitted is text:
+            # The answer holds the API's data: the gate frames it. The fixed
+            # too-large text is Metorite's own, so the gate leaves it bare.
+            _maf_mcp._note_server_answer()
+        return fitted
 
     # The risk note of each tool rides on its function (``egress._risk_of``).
     for fn in (api_find_operations, api_describe_operation, api_read):
         fn.__tool_risk__ = _risk(fn.__name__)
+    api_read.__spill_hint__ = spill_hint  # DATA-2f
 
     find = FunctionTool(
         name=FIND_TOOL, description=_FIND_DESCRIPTION, func=api_find_operations,

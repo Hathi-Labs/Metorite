@@ -61,7 +61,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -136,6 +136,9 @@ class Binding:
     org: str
     member: str
     has: Callable[[str], bool] = field(repr=False)
+    #: True when ``data_fetch`` attached, gated, in this run (DATA-2f). The
+    #: texts of ``api_read`` name ``data_fetch`` only then.
+    fetch: bool = False
 
 
 #: The Binding of each run that :func:`attach` served on this frame, by run
@@ -167,6 +170,14 @@ def _keep_binding(binding: Binding) -> None:
         kept.pop(next(iter(kept)))
     kept[run] = binding
     _RUN_BINDINGS.set(MappingProxyType(kept))
+
+
+def holds_fetch() -> bool:
+    """True when the run on this frame holds ``data_fetch`` and ``DATASETS_ORGS``
+    still holds its org (DATA-2f). The texts of ``api_read`` read it, so a text
+    never names a tool that the run does not have."""
+    binding = _RUN_BINDINGS.get().get(_run_id())
+    return bool(binding is not None and binding.fetch and flag_on(binding.org))
 
 
 def run_caller() -> tuple[Any, str | None]:
@@ -481,6 +492,7 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
         fetch_tool = build_fetch_tool(binding)
         if _gated_fetch(agent, list(opts.get("tools") or []), fetch_tool):
             tools.append(fetch_tool)
+            binding = replace(binding, fetch=True)
     # A NEW dict and list, so an agent object that another run holds never
     # changes (a per-run view shares the dict of its agent).
     agent.default_options = {**opts, "tools": [*list(opts.get("tools") or []), *tools]}
@@ -508,5 +520,6 @@ __all__ = [
     "fetch_answer_text",
     "fetch_refusal_text",
     "flag_on",
+    "holds_fetch",
     "run_caller",
 ]

@@ -480,19 +480,22 @@ def is_spill_footer(line: str, ref: str) -> bool:
     return re.fullmatch(pattern, str(line or "")) is not None
 
 
-#: Task 3849: the refs that the spill wrote in ONE call. The MCP gate sets a
-#: new list for each call (:func:`recording_spill`). A list, so a copy of the
-#: context still writes the same one. Outside such a call it is None.
-_SPILLED_REFS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+#: Task 3849: the ``(ref, hint)`` pair of each preview that the spill wrote in
+#: ONE call. *hint* is the line before the footer, or "" (DATA-2f). The MCP
+#: gate sets a new list for each call (:func:`recording_spill`). A list, so a
+#: copy of the context still writes the same one. Outside such a call it is
+#: None.
+_SPILLED_REFS: contextvars.ContextVar[list[tuple[str, str]] | None] = contextvars.ContextVar(
     "_tool_result_spilled_refs", default=None)
 
 
 @contextlib.contextmanager
-def recording_spill() -> Iterator[list[str]]:
-    """A new list of the refs that :class:`SpillToolResults` writes inside
-    this block (task 3849). ``_maf_mcp._call_and_frame`` opens it around ONE
-    call, so the frame lifts out only the footer of that call's own ref."""
-    refs: list[str] = []
+def recording_spill() -> Iterator[list[tuple[str, str]]]:
+    """A new list of the ``(ref, hint)`` pairs that :class:`SpillToolResults`
+    writes inside this block (task 3849). ``_maf_mcp._call_and_frame`` opens
+    it around ONE call, so the frame lifts out only the footer of that call's
+    own ref, and the hint line that the spill wrote for it."""
+    refs: list[tuple[str, str]] = []
     token = _SPILLED_REFS.set(refs)
     try:
         yield refs
@@ -500,13 +503,57 @@ def recording_spill() -> Iterator[list[str]]:
         _SPILLED_REFS.reset(token)
 
 
-def _record_spill(ref: str) -> None:
+def _record_spill(ref: str, hint: str = "") -> None:
     refs = _SPILLED_REFS.get()
     if refs is not None:
-        refs.append(ref)
+        refs.append((ref, hint if is_spill_hint(hint) else ""))
 
 
-def preview(text: str, ref: str, limit: int) -> str:
+#: The most characters of a hint line (DATA-2f). A hint is a fixed sentence.
+SPILL_HINT_MAX = 300
+
+#: DATA-2f: the sentence that names ``data_fetch``. ``api_tools`` imports it,
+#: so acb_skills never imports the orchestrator.
+DATA_FETCH_HINT = ("For the whole list, call data_fetch. It stores every row, and data_query "
+                   "and make_document answer from it.")
+
+#: DATA-2f: the closed list of hint lines. A spill hint is a fixed Metorite
+#: text from ``SPILL_HINTS``. The frame lifts a hint out of the untrusted
+#: block, so a hook that gives any other text, also one that echoes the words
+#: of an API, gets no line, no record and no lift.
+SPILL_HINTS: frozenset[str] = frozenset({DATA_FETCH_HINT})
+
+
+def is_spill_hint(hint: str) -> bool:
+    """True when *hint* can stand as its own line before the footer
+    (DATA-2f). A spill hint is a fixed Metorite text from
+    :data:`SPILL_HINTS`. Each member is also a str of 1 to
+    :data:`SPILL_HINT_MAX` characters, with no line break, no space at either
+    end and no marker shape. The frame lifts a hint out of the block, so a
+    hint of another text is never written, recorded or lifted."""
+    return (isinstance(hint, str) and hint in SPILL_HINTS
+            and 0 < len(hint) <= SPILL_HINT_MAX
+            and hint == hint.strip() and len(hint.splitlines()) == 1
+            and "<<<" not in hint and ">>>" not in hint)
+
+
+def _spill_hint(function: Any, text: str) -> str:
+    """The extra line that a tool asks for before the footer of its preview.
+    A tool sets ``__spill_hint__`` on its function: it takes the text and
+    gives the line, or "". A fault, or a line that fails
+    :func:`is_spill_hint`, gives "" (DATA-2f)."""
+    for item in (function, getattr(function, "func", None)):
+        hook = getattr(item, "__spill_hint__", None)
+        if callable(hook):
+            try:
+                hint = hook(text)
+            except Exception:
+                return ""
+            return hint if is_spill_hint(hint) else ""
+    return ""
+
+
+def preview(text: str, ref: str, limit: int, hint: str = "") -> str:
     """The preview of *text*: its head, an END line for each open frame, and
     the footer. The head is the text exactly as it was. A marker of a label
     that is not in ``FRAME_LABELS`` opens no frame (task 3849).
@@ -523,6 +570,8 @@ def preview(text: str, ref: str, limit: int) -> str:
     body = "".join(parts)
     if not body.endswith("\n"):
         body += "\n"
+    if is_spill_hint(hint):  # its own line: the footer stays exact (``is_spill_footer``)
+        body += hint + "\n"
     return body + _footer(ref, len(text), text, end, stored)
 
 
@@ -606,8 +655,9 @@ class SpillToolResults(FunctionMiddleware):
             ref = _keep(owner, text, untrusted, name)
             if ref is None:  # larger than the byte cap: the result stays whole
                 return
-            context.result = preview(text, ref, self.preview_chars)
-            _record_spill(ref)
+            hint = _spill_hint(function, text)
+            context.result = preview(text, ref, self.preview_chars, hint)
+            _record_spill(ref, hint)
         except Exception as exc:  # a spill fault leaves the result whole
             _log.warning("tool_result.spill_failed", tool=name, error=type(exc).__name__)
 
@@ -784,10 +834,12 @@ TOOLS = (read_tool_result,)
 
 __all__ = [
     "COMPUTE_MARKER",
+    "DATA_FETCH_HINT",
     "EXEMPT_TOOLS",
     "NOT_FOUND",
     "READ_TOOL",
     "SOURCE_ID",
+    "SPILL_HINTS",
     "TOOLS",
     "KeepForCompute",
     "KeepForComputeProvider",
@@ -796,6 +848,7 @@ __all__ = [
     "ToolResultSpillProvider",
     "clear_store",
     "is_spill_footer",
+    "is_spill_hint",
     "owner_key",
     "peek",
     "peek_entry",
