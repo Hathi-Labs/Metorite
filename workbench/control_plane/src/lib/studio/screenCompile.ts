@@ -71,7 +71,7 @@ export interface ScreenVendor {
 export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
   { spec: "recharts", version: "3.11.3", needs: [] },
   { spec: "date-fns", version: "4.4.0", needs: [] },
-  { spec: "zod", version: "4.6.7", needs: [] },
+  { spec: "zod", version: "3.25.76", needs: [] },
   { spec: "react-hook-form", version: "7.93.0", needs: [] },
   { spec: "@tanstack/react-table", version: "9.3.1", needs: [] },
   { spec: "papaparse", version: "5.7.1", needs: [] },
