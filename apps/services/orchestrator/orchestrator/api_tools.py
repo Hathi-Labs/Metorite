@@ -53,6 +53,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_skills.tool_result_spill import DATA_FETCH_HINT
 
 _log = get_logger("orchestrator.api_tools")
 
@@ -115,12 +116,11 @@ SUMS_PARTIAL = (" The sums below are partial: the walk stopped at {bound}. Say s
 #: The answer of ``api_read`` when it is larger than the chat takes whole.
 NO_SPILL_TOO_LARGE_TEXT = ("The answer is too large for this chat. Ask for a summary, a "
                            "smaller page or a narrower filter.")
-#: DATA-2f: the sentence that names ``data_fetch``. It joins a too-large text,
-#: and it is the line before the spill footer of a list answer. Only a run that
+#: DATA-2f: ``DATA_FETCH_HINT``, the sentence that names ``data_fetch``, is a
+#: member of ``tool_result_spill.SPILL_HINTS``. It joins a too-large text, and
+#: it is the line before the spill footer of a list answer. Only a run that
 #: holds ``data_fetch`` (``data_tools.holds_fetch``) gets it, so with
 #: ``DATASETS_ORGS`` off every text stays as it was.
-DATA_FETCH_HINT = ("For the whole list, call data_fetch. It stores every row, and data_query "
-                   "and make_document answer from it.")
 #: The head of a plain ``api_read`` answer (no total, no summary): its
 #: ``status`` and ``data`` keys follow ``connection`` and ``op``. The spill
 #: runs inside the gate on the raw answer, so the head is at offset 0. A
@@ -249,8 +249,8 @@ def _is_list_answer(text: str) -> bool:
 def spill_hint(text: str) -> str:
     """The line before the spill footer of a plain ``api_read`` answer of a
     list, or "" (DATA-2f). The spill calls it as ``__spill_hint__`` of
-    ``api_read``."""
-    return DATA_FETCH_HINT if _is_list_answer(text) and _holds_fetch() else ""
+    ``api_read``. A run that does not hold ``data_fetch`` parses nothing."""
+    return DATA_FETCH_HINT if _holds_fetch() and _is_list_answer(text) else ""
 
 
 def _bad_summary_text(extra: Mapping[str, Any]) -> str:
@@ -382,10 +382,12 @@ def fit_answer(text: str, *, spill: bool) -> str:
     :data:`NO_SPILL_ANSWER_CHARS` and the spill does not cover this run's
     agent (*spill* is ``Binding.spill``, from ``_tool_injection.spill_covers``
     at the attach). The global mode alone is not enough: the spill attaches
-    only to an agent that holds ``read_tool_result``."""
+    only to an agent that holds ``read_tool_result``. A run that does not
+    hold ``data_fetch`` parses nothing (DATA-2f)."""
     if len(text) > NO_SPILL_ANSWER_CHARS and not spill:
-        return (_with_fetch_hint(NO_SPILL_TOO_LARGE_TEXT) if _is_list_answer(text)
-                else NO_SPILL_TOO_LARGE_TEXT)
+        if _holds_fetch() and _is_list_answer(text):
+            return f"{NO_SPILL_TOO_LARGE_TEXT} {DATA_FETCH_HINT}"
+        return NO_SPILL_TOO_LARGE_TEXT
     return text
 
 

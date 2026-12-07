@@ -953,6 +953,7 @@ async def test_the_chat_tool_passes_the_walk_time_of_its_tool_limit(world, monke
 # | D7 | ``api_read`` notes the answer before ``fit_answer`` | ``test_data2f_the_too_large_text_through_the_gate_is_outside_any_block`` |
 # | D8 | ``_is_list_answer`` uses ``search`` in place of ``match`` | ``test_data2f_a_nested_head_in_the_data_gets_no_hint`` |
 # | D9 | ``_is_list_answer`` skips the list check | ``test_data2f_a_single_record_gets_no_hint`` |
+# | D10 | ``spill_hint`` and ``fit_answer`` parse before ``_holds_fetch`` | ``test_data2f_a_run_without_the_tool_parses_nothing`` |
 
 _BIG_NOTES = json.dumps({"code": 0, "invoice": {"invoice_id": "1", "notes": "n" * 5000,
                                                 "line_items": [{"name": "a"}] * 3}}).encode()
@@ -1135,10 +1136,11 @@ async def test_data2f_a_nested_head_in_the_data_gets_no_hint(world, monkeypatch)
 
 
 async def test_data2f_the_hint_is_one_line_that_the_spill_takes(world, monkeypatch) -> None:
-    from acb_skills.tool_result_spill import is_spill_hint
+    from acb_skills.tool_result_spill import SPILL_HINTS, is_spill_hint
 
     assert "\n" not in api_tools.DATA_FETCH_HINT and "\r" not in api_tools.DATA_FETCH_HINT
     assert is_spill_hint(api_tools.DATA_FETCH_HINT)
+    assert api_tools.DATA_FETCH_HINT in SPILL_HINTS
 
 
 async def test_data2f_the_too_large_text_through_the_gate_is_outside_any_block(
@@ -1160,6 +1162,29 @@ async def test_data2f_the_too_large_text_through_the_gate_is_outside_any_block(
                           op="list_invoices", args={})
         assert ctx.result == want, ctx.result
         assert "MCP RESULT" not in ctx.result
+
+
+async def test_data2f_a_run_without_the_tool_parses_nothing(world, monkeypatch) -> None:
+    """With no ``data_fetch`` in the run, neither ``spill_hint`` nor
+    ``fit_answer`` parses the answer: ``_is_list_answer`` is never called."""
+    calls: list[int] = []
+    real = api_tools._is_list_answer
+
+    def _spy(text: str) -> bool:
+        calls.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(api_tools, "_is_list_answer", _spy)
+    plain = ('{"connection": "c", "op": "o", "status": 200, "data": ["'
+             + "x" * api_tools.NO_SPILL_ANSWER_CHARS + '"]}')
+    await _data_run(world, monkeypatch, flag="")
+    assert api_tools.spill_hint(plain) == ""
+    assert api_tools.fit_answer(plain, spill=False) == api_tools.NO_SPILL_TOO_LARGE_TEXT
+    assert calls == [], "a run with no data_fetch parsed the answer"
+    # Held: the same calls parse, so the spy can see a call.
+    await _data_run(world, monkeypatch)
+    assert api_tools.spill_hint(plain) == api_tools.DATA_FETCH_HINT
+    assert len(calls) == 1
 
 
 async def test_data2f_a_summary_answer_gets_no_hint(world, monkeypatch) -> None:

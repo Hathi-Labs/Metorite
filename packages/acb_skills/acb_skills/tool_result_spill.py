@@ -512,13 +512,27 @@ def _record_spill(ref: str, hint: str = "") -> None:
 #: The most characters of a hint line (DATA-2f). A hint is a fixed sentence.
 SPILL_HINT_MAX = 300
 
+#: DATA-2f: the sentence that names ``data_fetch``. ``api_tools`` imports it,
+#: so acb_skills never imports the orchestrator.
+DATA_FETCH_HINT = ("For the whole list, call data_fetch. It stores every row, and data_query "
+                   "and make_document answer from it.")
+
+#: DATA-2f: the closed list of hint lines. A spill hint is a fixed Metorite
+#: text from ``SPILL_HINTS``. The frame lifts a hint out of the untrusted
+#: block, so a hook that gives any other text, also one that echoes the words
+#: of an API, gets no line, no record and no lift.
+SPILL_HINTS: frozenset[str] = frozenset({DATA_FETCH_HINT})
+
 
 def is_spill_hint(hint: str) -> bool:
     """True when *hint* can stand as its own line before the footer
-    (DATA-2f): a str of 1 to :data:`SPILL_HINT_MAX` characters, with no line
-    break, no space at either end and no marker shape. The frame lifts a hint
-    out of the block, so a hint of another shape is never written."""
-    return (isinstance(hint, str) and 0 < len(hint) <= SPILL_HINT_MAX
+    (DATA-2f). A spill hint is a fixed Metorite text from
+    :data:`SPILL_HINTS`. Each member is also a str of 1 to
+    :data:`SPILL_HINT_MAX` characters, with no line break, no space at either
+    end and no marker shape. The frame lifts a hint out of the block, so a
+    hint of another text is never written, recorded or lifted."""
+    return (isinstance(hint, str) and hint in SPILL_HINTS
+            and 0 < len(hint) <= SPILL_HINT_MAX
             and hint == hint.strip() and len(hint.splitlines()) == 1
             and "<<<" not in hint and ">>>" not in hint)
 
@@ -820,10 +834,12 @@ TOOLS = (read_tool_result,)
 
 __all__ = [
     "COMPUTE_MARKER",
+    "DATA_FETCH_HINT",
     "EXEMPT_TOOLS",
     "NOT_FOUND",
     "READ_TOOL",
     "SOURCE_ID",
+    "SPILL_HINTS",
     "TOOLS",
     "KeepForCompute",
     "KeepForComputeProvider",
