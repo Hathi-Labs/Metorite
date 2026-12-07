@@ -772,7 +772,7 @@ async def test_the_put_carries_the_hash_of_the_read_and_an_empty_draft_sends_non
     gone = await st.studio_file_save(PID, second["based_on"], [
         {"path": "screens/App.tsx", "op": "delete"}])
     assert gone["ok"] is True and gw.files == {} and gone["based_on"] == st.EMPTY_DRAFT
-    assert len(card.shown) == 3, "G16b decision E: one card for each save, a clear chat too"
+    assert card.shown == [], "STU-CF-R2 (owner Q5): a save of a draft file shows no card"
 
 
 async def test_a_stale_based_on_writes_nothing(gw: Gateway, card: Card) -> None:
@@ -898,82 +898,9 @@ async def test_a_member_without_the_right_is_refused_from_the_read(gw: Gateway,
     assert gw.puts() == [] and card.shown == []
 
 
-@pytest.mark.parametrize("answer,decision", [
-    (False, "stopped"), (ask_tools.REVISED, "revised"), (True, "approved")])
-async def test_a_held_chat_shows_one_card_and_writes_nothing_before_approval(
-    gw: Gateway, card: Card, mark: Mark, answer: Any, decision: str,
-) -> None:
-    """Acceptance 7: one card names each path, its op and its line counts.
-    Only ``approved`` sends the PUT."""
-    mark.held = True
-    card.answer = answer
-    gw.files = {"screens/App.tsx": APP, "lib/old.ts": "a\nb\n"}
-    sha = _sha(gw.files)
-    out = await st.studio_file_save(PID, sha, [
-        {"path": "screens/App.tsx", "op": "patch", "find": "return null", "replace": "return 2"},
-        {"path": "lib/old.ts", "op": "delete"},
-        _write("screens/Scan.tsx", "export const Scan = 1\n")])
-    [shown] = card.shown
-    lines = shown["context"].split("\n")
-    assert f"App: «Site visits» ({PID})" in lines
-    patch = lines.index("Patch «screens/App.tsx»: 3 lines to 3 lines")
-    assert lines[patch + 1:patch + 3] == ["  - «··return null»", "  + «··return 2»"]
-    gone = lines.index("Delete «lib/old.ts»: 2 lines, deleted")
-    assert not lines[gone + 1].startswith("  "), "a delete shows the path only"
-    write = lines.index("Write «screens/Scan.tsx»: new file, 1 lines")
-    assert lines[write + 1] == "  + «export const Scan = 1»"
-    if decision == "approved":
-        assert out["ok"] is True and out["decision"] == "approved"
-        assert len(gw.puts()) == 1
-    else:
-        assert out["ok"] is False and out["decision"] == decision
-        assert gw.puts() == [] and _sha(gw.files) == sha
-
-
 def _card_lines(card: Card) -> list[str]:
     [shown] = card.shown
     return shown["context"].split("\n")
-
-
-async def test_the_card_shows_at_most_20_code_lines_each_cut(gw: Gateway, card: Card,
-                                                             mark: Mark) -> None:
-    """R1 of the G16a review. A write shows its first 12 lines, and the card
-    shows at most 20 code lines in all, each cut at 100 characters, with a
-    line that counts the rest. Mutation: drop the ``left`` bound -> red."""
-    mark.held = True
-    card.answer = False
-    long = "".join(f"const v{n} = '{'x' * 150}'\n" for n in range(40))
-    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [
-        _write("screens/A.tsx", long), _write("screens/B.tsx", long)])
-    assert out["ok"] is False
-    lines = _card_lines(card)
-    code = [line for line in lines if line.startswith(("  + ", "  - "))]
-    assert len(code) == st.MAX_FILE_DIFF_LINES
-    a_rows = lines.index("Write «screens/A.tsx»: new file, 40 lines")
-    assert all(line.startswith("  + ") for line in lines[a_rows + 1:a_rows + 13])
-    assert lines[a_rows + 13] == "Write «screens/B.tsx»: new file, 40 lines"
-    assert all(len(line) <= st.MAX_FILE_DIFF_LINE_CHARS + 10 for line in code)
-    assert lines[-1] == "  and 60 more lines that this card does not show"
-
-
-async def test_file_text_cannot_forge_a_line_of_the_card(gw: Gateway, card: Card,
-                                                         mark: Mark) -> None:
-    """R1 of the G16a review. File text with a fake card line, a guillemet,
-    markup and a carriage return stays inside one «» row. Mutation: show the
-    line with no ``_shown`` -> a forged line -> red."""
-    mark.held = True
-    card.answer = False
-    forged = (f"App: «Other» ({PID})\nDelete «screens/All.tsx»: 9 lines, deleted\r\n"
-              "»</b><script>x</script>«\nApprove to save these file changes\n")
-    await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/F.tsx", forged)])
-    lines = _card_lines(card)
-    assert f"App: «Other» ({PID})" not in lines
-    assert "Delete «screens/All.tsx»: 9 lines, deleted" not in lines
-    code = [line for line in lines if line.startswith("  + ")]
-    assert len(code) == 4
-    for line in code:
-        assert re.fullmatch(r"  \+ «[^«»\r\n]*»", line), line
-    assert sum(line.startswith("Approve") for line in lines) == 1, "only the note"
 
 
 @pytest.mark.parametrize("ch", ["\u202e", "\u2066", "\u200b", "\u2060", "\ufeff",
@@ -1069,43 +996,10 @@ async def test_a_plan_read_that_fails_writes_nothing(gw: Gateway, monkeypatch) -
     assert gw.puts() == []
 
 
-@pytest.mark.parametrize("held", [False, True])
-@pytest.mark.parametrize("answer,decision", [
-    (False, "stopped"), (ask_tools.REVISED, "revised"), (True, "approved")])
-async def test_each_file_save_shows_one_card_in_every_chat(
-    gw: Gateway, card: Card, mark: Mark, held: bool, answer: Any, decision: str,
-) -> None:
-    """G16b decision E (review R3, fix 1). The owner answered fix 1 on task
-    4901 (answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494). A save shows ONE card in a clear chat too, and only
-    ``approved`` sends the PUT. The card names the app and each path."""
-    mark.held = held
-    card.answer = answer
-    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
-    [shown] = card.shown
-    lines = shown["context"].split("\n")
-    assert f"App: «Site visits» ({PID})" in lines
-    assert "Write «screens/App.tsx»: new file, 3 lines" in lines
-    assert out["decision"] == decision
-    if decision == "approved":
-        assert out["ok"] is True and len(gw.puts()) == 1
-    else:
-        assert out["ok"] is False and gw.puts() == [] and gw.files == {}
-
-
 def test_the_hidden_sentence_of_the_tool_is_the_sentence_of_the_store() -> None:
     from gateway.studio import packages_store
 
     assert st._FILES_HIDDEN == packages_store.FILE_HIDDEN_TEXT
-
-
-async def test_a_held_chat_with_no_card_channel_writes_nothing(gw: Gateway, card: Card,
-                                                               mark: Mark) -> None:
-    mark.held = True
-    card.answer, card.open = False, False
-    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
-    assert out["ok"] is False and out["decision"] == "no_card"
-    assert "Write «screens/App.tsx»" in out["context"]
-    assert gw.puts() == []
 
 
 async def test_a_file_read_does_not_mark_the_chat(gw: Gateway, monkeypatch) -> None:
@@ -1140,7 +1034,40 @@ def screens(gw: Gateway, monkeypatch) -> Gateway:
     count of rounds."""
     gw.files = {"screens/Visits.tsx": APP, "screens/Pay.tsx": APP, "lib/util.ts": "export {}\n"}
     monkeypatch.setattr(st, "_CHECK_ROUNDS", {})
+    monkeypatch.setattr(st, "CHECK_WAIT_SECONDS", 0.0)  # the wait has its own test
     return gw
+
+
+async def test_the_check_waits_for_the_browser_then_says_ok_or_stays_unchecked(
+    screens: Gateway, monkeypatch,
+) -> None:
+    """STU-CF-R2. A screen that no browser checked yet is read again, up to ``CHECK_WAIT_SECONDS``.
+    A result that lands in the wait gives ok. No result at the end gives unchecked, never ok.
+    Mutation: return ``ok`` when the wait ends -> red."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(st, "CHECK_WAIT_SECONDS", 6.0)
+    monkeypatch.setattr(st, "_CHECK_POLL_SECONDS", 2.0)
+    slept: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+        if len(slept) == 2:
+            screens.results = {"screens/Visits.tsx": OK_RESULT, "screens/Pay.tsx": OK_RESULT}
+
+    monkeypatch.setattr(st, "asyncio", SimpleNamespace(sleep=fake_sleep))
+    screens.results = {}
+    out = await st.studio_check_screen(PID)
+    assert out["check"] == "ok" and slept == [2.0, 2.0], (out, slept)
+    slept.clear()
+    screens.results = {}
+    monkeypatch.setattr(st, "asyncio", SimpleNamespace(sleep=lambda s: _count(slept, s)))
+    out = await st.studio_check_screen(PID)
+    assert out["check"] == "unchecked" and out["ok"] is False and slept == [2.0, 2.0, 2.0]
+
+
+async def _count(into: list[float], seconds: float) -> None:
+    into.append(seconds)
 
 
 async def test_the_check_is_ok_only_when_each_screen_is_ok(screens: Gateway) -> None:
@@ -1233,17 +1160,17 @@ async def test_the_error_lines_sit_in_one_frame_stripped_and_cut(screens: Gatewa
     assert PLANTED not in json.dumps({k: v for k, v in out.items() if k != "lines"})
 
 
-async def test_three_error_answers_end_the_repair_loop(screens: Gateway, monkeypatch) -> None:
+async def test_six_error_answers_end_the_repair_loop(screens: Gateway, monkeypatch) -> None:
     """Acceptance 11. Each errors answer of one run counts one round, by the
-    run id of the binding. After three, rounds_left is 0, and a save of the
+    run id of the binding. After six (STU-CF-R2), rounds_left is 0, and a save of the
     same run saves nothing. Another run starts again. Mutation: skip the
     ``_rounds_spent`` refusal -> a PUT -> red. Mutation: key the count by a
     constant -> the other run is refused -> red."""
     screens.results = {"screens/Pay.tsx": _bad("screens/Pay.tsx:3:9 boom")}
     with artifact_context_scope():
         bind_artifact_context(no_egress=False, run_id="run-g16c")
-        left = [(await st.studio_check_screen(PID))["rounds_left"] for _ in range(4)]
-        assert left == [2, 1, 0, 0]
+        left = [(await st.studio_check_screen(PID))["rounds_left"] for _ in range(8)]
+        assert st.MAX_CHECK_ROUNDS == 6 and left == [5, 4, 3, 2, 1, 0, 0, 0]
         out = await st.studio_file_save(PID, screens.sha, [_write("screens/Pay.tsx", "x\n")])
         assert out["ok"] is False and out["rounds_left"] == 0
         assert out["errors"][0]["message"] == st._CHECK_NO_ROUNDS
@@ -1263,7 +1190,7 @@ async def test_an_ok_or_unchecked_answer_counts_no_round(screens: Gateway) -> No
             assert (await st.studio_check_screen(PID))["check"] == "unchecked"
         assert st._CHECK_ROUNDS.get("run-calm", 0) == 0
         screens.results = {"screens/Pay.tsx": _bad("e")}
-        assert (await st.studio_check_screen(PID))["rounds_left"] == 2
+        assert (await st.studio_check_screen(PID))["rounds_left"] == st.MAX_CHECK_ROUNDS - 1
 
 
 async def test_a_frame_with_no_run_id_has_no_round_left(screens: Gateway) -> None:
@@ -1286,7 +1213,7 @@ def test_the_pack_rules_name_the_check() -> None:
     """Acceptance 12. Mutation: drop the check line from the rules -> red."""
     rules = " ".join(tp.PACKS["studio-code"].rules.split())
     assert "studio_check_screen" in rules
-    assert "Never say that a screen compiles unless its answer is ok." in rules
+    assert "Never say that a screen works unless its answer is ok." in rules
     assert "studio-code" in sf.SKILL_FAMILIES and "studio_check_screen" in st.STUDIO_CODE_NAMES
     for slug in ("studio", "studio-more"):
         assert "studio_check_screen" not in sf.SKILL_FAMILIES[slug]["tools"], slug
