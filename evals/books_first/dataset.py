@@ -43,18 +43,18 @@ class Case:
 
 CASES: tuple[Case, ...] = (
     # The sales orders of one customer, in one month (the words of task 5533).
-    Case("S1", "what orders we got for Lutz this month", ("list_sales_orders",),
-         CUSTOMER, "Lutz", dates=True),
-    Case("S2", "show sales orders for Lutz in December", ("list_sales_orders",),
-         CUSTOMER, "Lutz", dates=True, month="2026-12"),
+    Case("S1", "what orders we got for Brightwell this month", ("list_sales_orders",),
+         CUSTOMER, "Brightwell", dates=True),
+    Case("S2", "show sales orders for Brightwell in December", ("list_sales_orders",),
+         CUSTOMER, "Brightwell", dates=True, month="2026-12"),
     # The purchase orders that we placed with one vendor.
     Case("P1", "which orders did we place with Acme Tools", ("list_purchase_orders",),
          VENDOR, "Acme"),
     Case("P2", "list our purchase orders to Acme Tools", ("list_purchase_orders",),
          VENDOR, "Acme"),
     # Did one customer pay: the payments, or the invoices with their balance.
-    Case("Y1", "has Lutz paid", ("list_customer_payments", "list_invoices"),
-         CUSTOMER, "Lutz"),
-    Case("Y2", "did Lutz pay us yet?", ("list_customer_payments", "list_invoices"),
-         CUSTOMER, "Lutz"),
+    Case("Y1", "has Brightwell paid", ("list_customer_payments", "list_invoices"),
+         CUSTOMER, "Brightwell"),
+    Case("Y2", "did Brightwell pay us yet?", ("list_customer_payments", "list_invoices"),
+         CUSTOMER, "Brightwell"),
 )

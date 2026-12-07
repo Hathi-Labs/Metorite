@@ -50,7 +50,7 @@ EMAIL_AGENT = "email-assistant"
 _HAND_OFF = frozenset({"call_agent", "call_agent_background", "delegate_to_agent"})
 #: A sales order of the stand-in answer. It is data, as the real answer is.
 STAND_IN_ROWS = [{
-    "salesorder_number": "SO-00042", "customer_name": "Lutz Werkzeuge", "date": "2026-12-02",
+    "salesorder_number": "SO-00042", "customer_name": "Brightwell Supplies", "date": "2026-12-02",
     "status": "confirmed", "total": 1840.0, "currency_code": "EUR",
 }]
 #: The date keys of a range, each in the order of preference.

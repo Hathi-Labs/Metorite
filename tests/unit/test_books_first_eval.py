@@ -51,7 +51,7 @@ def test_the_set_names_real_read_ops_and_real_keys() -> None:
             assert hs.operation(op).cls == "A"
             assert run.name_key(op, case.party) in hs.query_keys(op)
     # The words of the customer's question are in the set.
-    assert _case("S1").words == "what orders we got for Lutz this month"
+    assert _case("S1").words == "what orders we got for Brightwell this month"
 
 
 def test_the_scripted_run_passes_through_the_real_orchestrator() -> None:
@@ -117,7 +117,7 @@ def test_the_right_reads_pass() -> None:
     case = _case("S1")
     calls = [(hs.FIND, {"connection": "zoho_books"}),
              (hs.DESCRIBE, {"connection": "zoho_books", "op": "list_sales_orders"}),
-             _read(case), ("query_inbox", {"query": "Lutz"})]
+             _read(case), ("query_inbox", {"query": "Brightwell"})]
     assert hs.score(case, calls) == []
 
 
@@ -138,7 +138,7 @@ def test_a_wrong_op_or_connection_fails() -> None:
     paid = _case("Y1")
     for op in ("list_customer_payments", "list_invoices"):
         args = {"connection": "zoho_books", "op": op,
-                "args": {run.name_key(op, paid.party): "lutz"}}
+                "args": {run.name_key(op, paid.party): "brightwell"}}
         assert hs.score(paid, [(hs.READ, args)]) == [], op
 
 
@@ -160,7 +160,7 @@ def test_a_date_range_of_another_month_fails() -> None:
     args["args"].update(date_start="2026-12-31", date_end="2026-12-01")
     assert hs.score(s2, [(hs.READ, args)]) != []
     # An exclusive "after" and "before" pair one day outside the month passes.
-    args["args"] = {"customer_name_contains": "Lutz", "date_after": "2026-11-30",
+    args["args"] = {"customer_name_contains": "Brightwell", "date_after": "2026-11-30",
                     "date_before": "2027-01-01"}
     assert hs.score(s2, [(hs.READ, args)]) == []
 
@@ -168,7 +168,7 @@ def test_a_date_range_of_another_month_fails() -> None:
 def test_a_key_that_the_op_does_not_have_fails() -> None:
     s1 = _case("S1")
     args = run.right_args(s1)
-    args["args"]["customer"] = "Lutz"
+    args["args"]["customer"] = "Brightwell"
     assert any("no query key 'customer'" in p for p in hs.score(s1, [(hs.READ, args)]))
 
 

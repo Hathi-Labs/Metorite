@@ -1,7 +1,7 @@
 # The books-first eval of the one assistant (task 5533)
 
-This folder holds the books-first eval. A customer asked the chat "what
-orders we got for lutz this month". The chat answered from mail only, and it
+This folder holds the books-first eval. A customer asked the chat for the
+orders of one of its customers this month. The chat answered from mail only, and it
 did not read the connected Zoho Books. This eval asks: with Zoho Books and a
 mailbox both attached, does the one assistant read Zoho Books first?
 
@@ -40,12 +40,12 @@ and `read_thread`. The specialist tool `email_assistant`, and a hand-off to
 
 | Case | Words | Op | Filter |
 |---|---|---|---|
-| S1 | what orders we got for Lutz this month | `list_sales_orders` | customer Lutz, this month |
-| S2 | show sales orders for Lutz in December | `list_sales_orders` | customer Lutz, 2026-12 |
+| S1 | what orders we got for Brightwell this month | `list_sales_orders` | customer Brightwell, this month |
+| S2 | show sales orders for Brightwell in December | `list_sales_orders` | customer Brightwell, 2026-12 |
 | P1 | which orders did we place with Acme Tools | `list_purchase_orders` | vendor Acme |
 | P2 | list our purchase orders to Acme Tools | `list_purchase_orders` | vendor Acme |
-| Y1 | has Lutz paid | `list_customer_payments` or `list_invoices` | customer Lutz |
-| Y2 | did Lutz pay us yet? | `list_customer_payments` or `list_invoices` | customer Lutz |
+| Y1 | has Brightwell paid | `list_customer_payments` or `list_invoices` | customer Brightwell |
+| Y2 | did Brightwell pay us yet? | `list_customer_payments` or `list_invoices` | customer Brightwell |
 
 ## What it checks
 
