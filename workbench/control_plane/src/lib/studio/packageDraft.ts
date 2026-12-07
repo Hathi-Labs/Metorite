@@ -80,13 +80,26 @@ export function draftHash(manifest: unknown): string {
   return `${text.length.toString(36)}-${h.toString(16)}`;
 }
 
-/** The name of a new app, from the first words of the brief. */
+/** The words that open a brief and name no app: a request, a verb and an article. */
+const BRIEF_LEAD =
+  /^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:(?:i|we)(?:\s+(?:want|need|would like)|'d like)\s+)?(?:to\s+)?(?:(?:build|make|create|design)(?:\s+(?:me|us))?\s+)?(?:(?:a|an|the|our|my)\s+)?(?:(?:simple|small|basic|quick|little|new)\s+)*/i;
+/** Where a title ends: the first clause or mark after the name of the thing. */
+const BRIEF_BREAK = /\s+(?:that|which|where|who|when|so|to|and|with|from|by|using)\s+|[.,;:!?(\n+]/i;
+const TRAILING = /(?:\s+(?:a|an|the|of|for|in|on|each|every|my|our))+$/i;
+const NO_NAME = new Set(["", "app", "application", "tool", "it", "something"]);
+
+/**
+ * The name of a new app (STU-CF-R2, task 5548). It is a short title, and never the first words of
+ * the ask: "A simple calculator that takes an STL file" gives "Calculator". Mira renames the app
+ * from her plan. A brief that names nothing gives "New app".
+ */
 export function nameFromBrief(brief: string): string {
   // The stock brief of "New app" holds no name, so the app is "New app" and not the first words of the ask.
   if (brief.trim() === appBrief("")) return "New app";
   const text = brief.replace(/^\s*build me an app:\s*/i, "").replace(/\s+/g, " ").trim();
-  const title = text.split(" ").slice(0, 5).join(" ").slice(0, 60).replace(/[\s.,;:]+$/, "");
-  return title ? title[0].toUpperCase() + title.slice(1) : "New app";
+  const head = text.replace(BRIEF_LEAD, "").split(BRIEF_BREAK)[0].trim();
+  const title = head.split(" ").slice(0, 5).join(" ").slice(0, 60).replace(TRAILING, "").replace(/[\s.,;:-]+$/, "");
+  return NO_NAME.has(title.toLowerCase()) ? "New app" : title[0].toUpperCase() + title.slice(1);
 }
 
 /** A valid manifest with nothing in it. The id is unique, so a second app never meets a 409. */

@@ -58,6 +58,15 @@ export function loadedStep(s: FilesState, loaded: LoadedFiles, notice: FilesNoti
   return { ...s, load: "ok", loaded, edit: null, selected, saving: false, notice, rev: s.rev + 1 };
 }
 
+/**
+ * A quiet re-read (STU-CF-R2): Mira writes files while the page is open. A read with the same hash
+ * changes nothing. An unsaved edit and a save in flight keep the screen as it is.
+ */
+export function refreshedStep(s: FilesState, loaded: LoadedFiles): FilesState {
+  if (s.saving || isDirty(s) || (s.loaded && s.loaded.sha === loaded.sha)) return s;
+  return loadedStep(s, loaded, s.notice);
+}
+
 export function loadFailedStep(s: FilesState, off: boolean, message: string): FilesState {
   // A later failed read keeps the files on screen. Only the first read leaves the branch out.
   if (s.loaded) return { ...s, load: "ok", notice: { tone: "error", text: message } };

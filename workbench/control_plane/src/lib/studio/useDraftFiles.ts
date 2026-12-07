@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { filesBranchShown, loadFiles, saveFiles, type FilesMap } from "./draftFiles";
 import {
-  FILES_START, addStep, clearStep, deleteStep, isDirty, loadFailedStep, loadedStep, readOnlyNotice, refusalOf,
+  FILES_START, addStep, clearStep, deleteStep, isDirty, loadFailedStep, loadedStep, readOnlyNotice, refreshedStep, refusalOf,
   renameStep, revertStep, savedStep, savingStep, selectStep, shownFiles, typeStep, type FilesNotice, type FilesState,
 } from "./draftFilesState";
 import { useLeaveGuard } from "./useLeaveGuard";
@@ -37,6 +37,8 @@ export interface DraftFiles {
   /** Clear every file and save the empty map. Works without the code right. */
   clear: () => void;
   reload: () => void;
+  /** STU-CF-R2: read again in silence. It gives the stored files, or null when the read failed. */
+  refresh: () => Promise<FilesMap | null>;
 }
 
 /**
@@ -60,6 +62,14 @@ export function useDraftFiles(pkg: string, enabled: boolean): DraftFiles {
   }, [pkg, step]);
 
   useEffect(() => { if (enabled) void read(null); }, [enabled, read]);
+
+  const refresh = useCallback(async () => {
+    if (!enabled) return null;
+    const r = await loadFiles(pkg);
+    if (!alive.current || r.kind !== "ok") return null;
+    step((s) => refreshedStep(s, r.loaded));
+    return r.loaded.files;
+  }, [enabled, pkg, step]);
 
   const commit = useCallback(async () => {
     const s = ref.current;
@@ -98,5 +108,6 @@ export function useDraftFiles(pkg: string, enabled: boolean): DraftFiles {
     revert: () => step(revertStep),
     clear: () => { step(clearStep); void commit(); },
     reload: () => { void read(null); },
-  }), [enabled, state, dirty, step, commit, read]);
+    refresh,
+  }), [enabled, state, dirty, step, commit, read, refresh]);
 }

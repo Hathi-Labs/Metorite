@@ -120,8 +120,12 @@ describe("createDraftPackage", () => {
 });
 
 describe("the new manifest", () => {
-  it("takes a name from the first words of the brief", () => {
-    expect(nameFromBrief("Build me an app: a board that shows every printer service history today")).toBe("A board that shows every");
+  it("takes a short title from the brief, and never the first words of the ask (STU-CF-R2)", () => {
+    expect(nameFromBrief("Build me an app: a board that shows every printer service history today")).toBe("Board");
+    expect(nameFromBrief("Build me an app: A simple calculator that takes an STL file")).toBe("Calculator");
+    expect(nameFromBrief("Build me an app: track loans")).toBe("Track loans");
+    expect(nameFromBrief("Build me an app: Printer service log for the workshop")).toBe("Printer service log");
+    expect(nameFromBrief("Build me an app: an app that does it")).toBe("New app");
     expect(nameFromBrief(appBrief(""))).toBe("New app");
     expect(nameFromBrief("   ")).toBe("New app");
   });

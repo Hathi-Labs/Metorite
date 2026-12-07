@@ -5,7 +5,14 @@
  * tree is the same for a small app and a large one. A branch with nothing in it shows a
  * muted "None yet" child, so a member sees what a complex app can hold. The function is
  * pure and never throws: a manifest that is not an object gives an empty tree and a hint.
+ *
+ * STU-CF-R2 (task 5548): the one IDE does not draw that tree. Its left pane draws the draft
+ * FILES first (`fileOutline`), and the manifest model folds into ONE "Settings" node
+ * (`settingsNode`). Settings holds only the branches that have a part, so it never shows a
+ * "None yet" row.
  */
+import { buildFileTree, type FileTreeDir } from "@/lib/code/fileTree";
+
 import type { Reveal } from "./codeReveal";
 import type { FormPart } from "./fileForms";
 import type { StudioManifest } from "./manifest";
@@ -24,7 +31,8 @@ export interface OutlineOptions {
 }
 
 export type OutlineKind =
-  | "app" | "branch" | "object" | "field" | "view" | "action" | "rule" | "workflow" | "skill" | "code" | "page" | "rail" | "file" | "none";
+  | "app" | "branch" | "object" | "field" | "view" | "action" | "rule" | "workflow" | "skill" | "code" | "page" | "rail" | "file" | "none"
+  | "folder" | "settings";
 
 /** The centre tab that a click on a node shows. */
 export type OutlineTab = "preview" | "data" | "views" | "pages" | "code" | "files";
@@ -147,11 +155,8 @@ function frameBranches(manifest: unknown): OutlineNode[] {
   ];
 }
 
-export function buildOutline(manifest: unknown, opts: OutlineOptions = {}): Outline {
-  if (!isObject(manifest)) return { root: null, hint: EMPTY_HINT };
-  const m = manifest as Partial<Record<keyof StudioManifest, unknown>> & Record<string, unknown>;
-  const name = text(m.name) || text(m.id) || "Untitled app";
-
+/** The branches of the manifest model, in order. The Files branch is not one of them. */
+function modelBranches(m: Record<string, unknown>, opts: OutlineOptions): OutlineNode[] {
   const objects = list(m.objects).map((o, i): OutlineNode => {
     const key = text(o.name) || `object ${i + 1}`;
     // ONE-4: an object with no name is in no form, so its fields open no form either.
@@ -181,23 +186,61 @@ export function buildOutline(manifest: unknown, opts: OutlineOptions = {}): Outl
     ? [{ id: "skill:main", kind: "skill", label: text(m.skill.description) || "Skill", tab: "code", reveal: { section: "skill", needle: '"skill"' } }]
     : [];
 
-  return {
-    hint: null,
-    root: {
-      id: "app", kind: "app", label: name, tab: "preview",
-      children: [
-        branch("data", "Data", "data", objects),
-        branch("views", "Views", "views", views),
-        ...(opts.frame ? frameBranches(m) : []),
-        branch("actions", "Actions", "code", actions),
-        branch("rules", "Rules", "data", ruleNodes(m)),
-        ...(opts.files ? [filesBranch(opts.files.paths)] : []),
-        branch("workflows", "Workflows", "code", workflows),
-        branch("skill", "Skill", "code", skill),
-        branch("code", "Code blocks", "code", codeNodes(m)),
-      ],
-    },
-  };
+  return [
+    branch("data", "Data", "data", objects),
+    branch("views", "Views", "views", views),
+    ...(opts.frame ? frameBranches(m) : []),
+    branch("actions", "Actions", "code", actions),
+    branch("rules", "Rules", "data", ruleNodes(m)),
+    ...(opts.files ? [filesBranch(opts.files.paths)] : []),
+    branch("workflows", "Workflows", "code", workflows),
+    branch("skill", "Skill", "code", skill),
+    branch("code", "Code blocks", "code", codeNodes(m)),
+  ];
+}
+
+export function buildOutline(manifest: unknown, opts: OutlineOptions = {}): Outline {
+  if (!isObject(manifest)) return { root: null, hint: EMPTY_HINT };
+  const m = manifest as Partial<Record<keyof StudioManifest, unknown>> & Record<string, unknown>;
+  const name = text(m.name) || text(m.id) || "Untitled app";
+  return { hint: null, root: { id: "app", kind: "app", label: name, tab: "preview", children: modelBranches(m, opts) } };
+}
+
+/**
+ * STU-CF-R2: the one "Settings" node of the one IDE. It holds each branch of the manifest model
+ * that has a part. The built-in pages and the default rail are not parts of the draft, so Pages
+ * and Rail show only when the draft declares them. Null when no branch has a part.
+ */
+export function settingsNode(manifest: unknown, opts: Pick<OutlineOptions, "frame"> = {}): OutlineNode | null {
+  if (!isObject(manifest)) return null;
+  const declared = (id: string) => (id === "branch:pages" ? list(manifest.pages).length > 0 : id === "branch:rail" ? list(manifest.nav).length > 0 : true);
+  const children = modelBranches(manifest, { frame: opts.frame })
+    .filter((b) => declared(b.id) && !b.children?.every((c) => c.kind === "none"));
+  return children.length ? { id: "settings", kind: "settings", label: "Settings", children } : null;
+}
+
+/** The order of the folders of an app, as the app reads. Each other folder follows by name. */
+const FOLDER_ORDER = ["screens", "components", "lib", "data", "server", "workflows", "modules", "tests"];
+const rank = (name: string): number => {
+  const i = FOLDER_ORDER.indexOf(name);
+  return i === -1 ? FOLDER_ORDER.length : i;
+};
+const byName = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * STU-CF-R2: the draft files as a real folder tree (`buildFileTree`). Folders come first, in the
+ * order of an app. The files of a level follow, by name. A file node carries its full path.
+ */
+export function fileOutline(paths: readonly string[]): OutlineNode[] {
+  const walk = (dir: FileTreeDir, prefix: string): OutlineNode[] => [
+    ...[...dir.dirs.keys()].sort((a, b) => rank(a) - rank(b) || byName(a, b)).map((name): OutlineNode => ({
+      id: `dir:${prefix}${name}`, kind: "folder", label: name, children: walk(dir.dirs.get(name)!, `${prefix}${name}/`),
+    })),
+    ...[...dir.files].sort((a, b) => byName(a.path, b.path)).map((f): OutlineNode => ({
+      id: `file:${f.path}`, kind: "file", label: f.path.slice(prefix.length), file: f.path, tab: "files",
+    })),
+  ];
+  return walk(buildFileTree(paths.map((path) => ({ path }))), "");
 }
 
 /** Every id of a node that has children, so the page can open the tree. */

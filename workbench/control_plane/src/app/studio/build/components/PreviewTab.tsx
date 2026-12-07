@@ -41,6 +41,8 @@ export interface PreviewTabProps {
   onObject?: (name: string) => void;
   /** STU-I11b. True while the working copy has no unsaved edit. Only the app frame reads it. */
   live?: boolean;
+  /** STU-CF-R2: the switch of the one IDE. Absent, each preview draws its own. */
+  device?: "desktop" | "phone";
 }
 
 function Drawn({ o }: { o: DraftObject }) {
@@ -73,14 +75,15 @@ function Drawn({ o }: { o: DraftObject }) {
 }
 
 export default function PreviewTab(props: PreviewTabProps) {
-  if (IDE_APP) return <AppPreview manifest={props.manifest} hash={props.hash} pkg={props.pkg} live={props.live === true} />;
+  if (IDE_APP) return <AppPreview manifest={props.manifest} hash={props.hash} pkg={props.pkg} live={props.live === true} device={props.device} />;
   return <ObjectPreview {...props} />;
 }
 
 /** The Table and Board of each object (G3a). The tab as it was before ONE-2. */
-function ObjectPreview({ manifest, hash, pkg, object = null, onObject = () => {} }: PreviewTabProps) {
+function ObjectPreview({ manifest, hash, pkg, object = null, onObject = () => {}, device }: PreviewTabProps) {
   const objects = useMemo(() => draftObjects(manifest), [manifest]);
-  const [phone, setPhone] = useState(false);
+  const [own, setPhone] = useState(false);
+  const phone = device ? device === "phone" : own;
   const door = useMemo(
     () => makeDraftDoor(`${pkg}:${hash}`, Object.fromEntries(objects.map((o) => [o.name, o.fields]))),
     [pkg, hash, objects],
@@ -99,10 +102,12 @@ function ObjectPreview({ manifest, hash, pkg, object = null, onObject = () => {}
       <div className="flex flex-wrap items-center gap-2">
         <SelectButton label="Object" value={picked.name} widthClass="w-48"
           options={objects.map((o) => ({ value: o.name, label: o.label ?? o.name }))} onChange={onObject} />
-        <Button type="button" variant="secondary" size="sm" icon="Smartphone" selected={phone} aria-pressed={phone}
-          onClick={() => setPhone((p) => !p)}>
-          Phone width
-        </Button>
+        {device ? null : (
+          <Button type="button" variant="secondary" size="sm" icon="Smartphone" selected={phone} aria-pressed={phone}
+            onClick={() => setPhone((p) => !p)}>
+            Phone width
+          </Button>
+        )}
         <span role="status" className="text-xs text-muted-foreground">{SAMPLE_LABEL}</span>
       </div>
       <div data-preview-frame={phone ? "phone" : "wide"} className="mx-auto flex w-full min-w-0 flex-col gap-3"
