@@ -1492,6 +1492,17 @@ each request asks it. It also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`, and
 the screen needs `NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_SCREEN_SDK_ORGS` opens the screen SDK of a Studio app
+(`ai_studio.md` §14 Group R3, task 5549). For each listed org, a custom screen
+reads `cc.me`, `cc.data` and `cc.records`. A `core:<app>.<kind>.<verb>` action
+reads the CRM, tasks or the calendar list as the viewer, through a `sandbox`
+row. `*` lists every org, and the default is empty. Empty means the catalog
+lists no `core:` row, the door refuses each `core:` action, and
+`GET /studio/screen/me` answers 404. Its one reader is
+`gateway.routes.studio.flags.screen_sdk_allowed`, and each request asks it. It
+also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the

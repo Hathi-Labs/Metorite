@@ -57,6 +57,12 @@ The schemas come from the live manifest schema of Studio, the one that the tool 
 4. A write (`object:<name>.create`, `.update` or `.delete`) waits for the viewer to approve it. Send the record in `data`: `run("object:visit.create", {data: {...}})`, `run("object:visit.update", {id, data: {...}})` and `run("object:visit.delete", {id})`.
 5. Put no token, key, password or database address in any file.
 6. For a local preview and for unit tests, use `mock/door.ts` with the rows in `samples/`. The mock door answers in memory only.
+7. Where the org has the screen SDK on, a screen also reads with these calls. Elsewhere each one answers "This screen cannot read that here yet.", so show an empty state.
+   - `cc.me()` gives `{name, email, role, org_name}` of the viewer. Never send or show an org id.
+   - `cc.data("visit").list({where, order, limit, cursor})` gives `{rows, total, atLeast, next}`. A page holds at most 100 rows. Send `next` back as `cursor` with the same `where` and `order`.
+   - `cc.data("visit").get(id)` gives one record, or null.
+   - `cc.records.deals`, `.companies`, `.contacts` and `.tasks` each have `list(args)` and `get(id)`. `cc.records.calendar` has `list({from, to})` only.
+8. A `cc.records` read needs a declared action with `uses: core:<app>.<kind>.<verb>`, such as `{"id": "deals", "uses": "core:crm.deals.list"}`. It reads as the viewer, so a viewer sees only the records that the viewer can see. A screen cannot write to a core record.
 
 ## The guardrails
 

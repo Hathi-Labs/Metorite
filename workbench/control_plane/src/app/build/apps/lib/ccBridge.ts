@@ -58,7 +58,7 @@ import { useEffect, useRef } from "react";
 
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
-import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { type Row, type ScreenSdkHost, type ScreenViewer, type StudioDataDoor, type StudioSource, rowsMeta } from "@/lib/studio/dataDoor";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 
@@ -386,6 +386,12 @@ export function buildAppSrcDoc(
  * `ask=1` and draws a card (D4), so the frame cannot name a `request_id`, a view or
  * a query key. A `door.run` waits for at most `runSeconds` (300 s plus two calls), and
  * each other call for `call_seconds` (D5, audit H3, fix round P2).
+ *
+ * STU-CF-R3 A1 and B1: `window.cc` also holds `me()`, `data(object)` with `list` and `get`, and
+ * `records` with `deals`, `companies`, `contacts` and `tasks` (`list` and `get`) and `calendar`
+ * (`list` only). Each one posts its method and its plain args on the same nonce channel, and the
+ * frame names no identity, no org, no action id and no offset. The parent answers each one as the
+ * viewer, and with `STUDIO_SCREEN_SDK_ORGS` off it answers one fixed refusal ({@link SDK_OFF_REASON}).
  */
 const SCREEN_SDK = `
 <script>
@@ -493,10 +499,30 @@ const SCREEN_SDK = `
       if (!href || href.charAt(0) === "#") return;
       call("nav.open", [href]).catch(function () {});
     }, true);
+    function reader(kind, withGet) {
+      var r = { list: function (args) { return call("records.list", args === undefined ? [kind] : [kind, args]); } };
+      if (withGet) r.get = function (id) { return call("records.get", [kind, id]); };
+      return Object.freeze(r);
+    }
     window.cc = Object.freeze({
       door: Object.freeze({
         read: function (source) { return call("door.read", [source]); },
         run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }
+      }),
+      me: function () { return call("me", []); },
+      data: function (object) {
+        var name = String(object);
+        return Object.freeze({
+          list: function (query) { return call("data.list", query === undefined ? [name] : [name, query]); },
+          get: function (id) { return call("data.get", [name, id]); }
+        });
+      },
+      records: Object.freeze({
+        deals: reader("deals", true),
+        companies: reader("companies", true),
+        contacts: reader("contacts", true),
+        tasks: reader("tasks", true),
+        calendar: reader("calendar", false)
       })
     });
   })();
@@ -801,9 +827,108 @@ export type ScreenAskHandler = (action: string, args: Record<string, unknown>, g
 /** STU-L1c D6a. The reason of a `door.run` in a host with no ask handler. */
 export const NO_ASK_REASON = "This screen cannot ask for a change here.";
 
+/** STU-CF-R3. The one refusal of `cc.me`, `cc.data` and `cc.records` while the screen SDK is off. */
+export const SDK_OFF_REASON = "This screen cannot read that here yet.";
+/** STU-CF-R3 A1. The refusal of a cursor that another list made. */
+export const CURSOR_REASON = "That cursor belongs to another list. Start the list again with no cursor.";
+/** STU-CF-R3 A1. The most rows of one page of `cc.data(o).list`, as `PAGE_MAX` of `acb_common/paging.py`. */
+export const PAGE_MAX = 100;
+/** STU-CF-R3 A1. The default page, as `DEFAULT_LIMIT` of `studio_query.py`. */
+export const PAGE_DEFAULT = 25;
+/** STU-CF-R3 A1. The last offset that a page may start at, as `MAX_OFFSET` of `studio_query.py`. */
+export const MAX_OFFSET = 10_000;
+
+/** STU-CF-R3 B1. The app of each kind of `cc.records`, and the path key of its `get`. */
+export const RECORD_KINDS: Readonly<Record<string, { app: string; idKey: string | null }>> = Object.freeze({
+  deals: { app: "crm", idKey: "record_id" },
+  companies: { app: "crm", idKey: "record_id" },
+  contacts: { app: "crm", idKey: "record_id" },
+  tasks: { app: "projects", idKey: "task_id" },
+  // The calendar has a list only. A calendar create waits on the class decision of MCP-P4.
+  calendar: { app: "projects", idKey: null },
+});
+
+const OBJECT_NAME = /^[a-z][a-z0-9_]{0,47}$/;
+const LIST_KEYS = new Set(["where", "order", "limit", "cursor"]);
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
+
+/** JSON with sorted keys, so two equal values give one text. */
+export function canonJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonJson(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value === undefined ? null : value);
+}
+
+/** FNV-1a of `text`, as 8 hex digits. A check, not a secret: an offset is no secret. */
+function fnv(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+const b64url = (text: string): string => btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64url = (text: string): string => atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+
+/**
+ * STU-CF-R3 A1. The opaque cursor of one list: base64url of `{o, h}`. `o` is the offset of the next
+ * page. `h` is a hash of the key of the dispatcher, the object, the filter and the sort. So a cursor
+ * works only for the same list of the same frame.
+ */
+export function makeCursor(key: string, object: string, where: unknown, order: unknown, offset: number): string {
+  return b64url(JSON.stringify({ o: offset, h: fnv(`${key}\u0000${object}\u0000${canonJson({ where, order })}`) }));
+}
+
+/** STU-CF-R3 A1. The offset of `cursor`, or a `door_refused` when another list made it. */
+export function readCursor(key: string, object: string, where: unknown, order: unknown, cursor: unknown): number {
+  if (typeof cursor !== "string" || cursor.length > 200) throw new BridgeCallError("door_refused", CURSOR_REASON);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(unb64url(cursor));
+  } catch {
+    throw new BridgeCallError("door_refused", CURSOR_REASON);
+  }
+  const p = parsed as { o?: unknown; h?: unknown } | null;
+  const offset = p?.o;
+  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0 || offset > MAX_OFFSET) {
+    throw new BridgeCallError("door_refused", CURSOR_REASON);
+  }
+  const want = fnv(`${key}\u0000${object}\u0000${canonJson({ where, order })}`);
+  if (p?.h !== want) throw new BridgeCallError("door_refused", CURSOR_REASON);
+  return offset;
+}
+
+/** A random key for the cursors of one dispatcher. */
+function cursorKey(): string {
+  const bytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** STU-CF-R3 A1. One page of `cc.data(o).list`, as the frame reads it. */
+export interface ScreenPage {
+  rows: Row[];
+  total: number | null;
+  atLeast: number | null;
+  next: string | null;
+}
+
 export interface ScreenDispatcherOptions {
   /** The door of the viewer: `createRealDoor` on a page of an app, `makeSampleDoor` in a preview. */
   door: StudioDataDoor;
+  /**
+   * STU-CF-R3 A1 and B1. The host of `cc.me`, `cc.data` and `cc.records`: the `sdk` of the real door.
+   * With none, or with a host whose `me` answers null (the org is off), each of those gets
+   * `door_refused` with {@link SDK_OFF_REASON}, and nothing is read.
+   */
+  sdk?: ScreenSdkHost;
   /**
    * STU-L1c D6a. The ask handler of the cell. With none, `door.run` gets `door_refused` and opens no
    * request. Only `CodeScreenCell` passes one.
@@ -826,7 +951,11 @@ export type ScreenDispatcher = BridgeDispatcher & {
 
 /**
  * The dispatcher of one screen frame (L1a D4). The methods table holds
- * `door.read`, `door.run` (STU-L1c D2) and `nav.open` only. A `door.run` goes to
+ * `door.read`, `door.run` (STU-L1c D2) and `nav.open`, and the reads of STU-CF-R3:
+ * `me`, `data.list`, `data.get`, `records.list` and `records.get`. Each of those reads
+ * the viewer from `sdk` first, and gets {@link SDK_OFF_REASON} with no host or with the
+ * org off. `me` reads no arg of the frame. A cursor of `data.list` is made here, and a
+ * cursor of another list is refused. A `door.run` goes to
  * the ask handler of the cell, never to `door.run` of the door, so no screen write
  * is direct. One ask runs at a time, at most `asks_per_mount` run for the frame, and
  * each waits at most `runSeconds` (D5). The ask handler holds the 300 s wait itself. `dispose` aborts an open ask, and the
@@ -853,7 +982,109 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   // STU-L1c D5. One open ask at a time, and at most `asks_per_mount` for this frame.
   let asking = false;
   let asks = 0;
+  // STU-CF-R3 A1. The key of the cursors of this frame.
+  const key = cursorKey();
+  /** The viewer of the session, or the fixed refusal while the screen SDK is off. */
+  const viewer = async (): Promise<ScreenViewer> => {
+    const host = opts.sdk;
+    let found: ScreenViewer | null = null;
+    try {
+      found = host ? await host.me() : null;
+    } catch (err) {
+      throw doorRefusal(err);
+    }
+    if (!found) throw new BridgeCallError("door_refused", SDK_OFF_REASON);
+    return found;
+  };
+  /** One read of the door in the read queue, with its refusal. */
+  const queued = (source: StudioSource, gone: AbortSignal): Promise<Row[]> => reads.run(async () => {
+    try {
+      return await opts.door.read(source);
+    } catch (err) {
+      throw doorRefusal(err);
+    }
+  }, gone);
+  const sized = <T,>(out: T, gone: AbortSignal): T => {
+    if (gone.aborted) throw gone.reason;
+    if (jsonBytes(out) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
+    return out;
+  };
+  const objectName = (raw: unknown): string => {
+    if (typeof raw !== "string" || !OBJECT_NAME.test(raw)) throw new BridgeCallError("door_refused", "Name an object of this app.");
+    return raw;
+  };
+  const coreRead = async (kind: unknown, verb: "list" | "get", args: Record<string, unknown>, gone: AbortSignal) => {
+    const k = typeof kind === "string" && Object.hasOwn(RECORD_KINDS, kind) ? RECORD_KINDS[kind] : undefined;
+    if (!k || (verb === "get" && !k.idKey)) throw new BridgeCallError("door_refused", "A screen has no such read.");
+    await viewer();
+    const host = opts.sdk as ScreenSdkHost;
+    const out = await reads.run(async () => {
+      try {
+        return await host.core(`core:${k.app}.${kind as string}.${verb}`, args);
+      } catch (err) {
+        throw doorRefusal(err);
+      }
+    }, gone);
+    return sized({ result: out.result, truncated: out.truncated }, gone);
+  };
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
+    // STU-CF-R3 A1. The frame names nothing: the answer is the session viewer, and no arg is read.
+    "me": async (_args, gone) => {
+      const v = await viewer();
+      return sized({ name: v.name, email: v.email, role: v.role, org_name: v.org_name }, gone);
+    },
+    // STU-CF-R3 A1. One page of an object of the app, with its total and an opaque cursor.
+    "data.list": async (args, gone) => {
+      const object = objectName(args[0]);
+      const raw = args[1] === undefined ? {} : args[1];
+      if (!isPlainObject(raw) || Object.keys(raw).some((k) => !LIST_KEYS.has(k)) || args.length > 2) {
+        throw new BridgeCallError("door_refused", "A list takes where, order, limit and cursor only.");
+      }
+      const { where, order, limit, cursor } = raw;
+      if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1)) {
+        throw new BridgeCallError("door_refused", "The limit of a list is a whole number of 1 or more.");
+      }
+      await viewer();
+      const size = Math.min(limit === undefined ? PAGE_DEFAULT : (limit as number), PAGE_MAX);
+      const offset = cursor === undefined || cursor === null ? 0 : readCursor(key, object, where, order, cursor);
+      const body: Record<string, unknown> = { limit: size, offset };
+      if (where !== undefined) body.filter = where;
+      if (order !== undefined) body.sort = order;
+      const rows = await queued({ action: `object:${object}.list`, args: body }, gone);
+      const meta = rowsMeta(rows);
+      const total = typeof meta?.total === "number" ? meta.total : null;
+      const atLeast = typeof meta?.atLeast === "number" ? meta.atLeast : null;
+      const end = offset + rows.length;
+      const more = total !== null ? end < total : rows.length >= size;
+      const next = more && rows.length > 0 && end <= MAX_OFFSET ? makeCursor(key, object, where, order, end) : null;
+      return sized({ rows: rows.map((r) => ({ ...r })), total, atLeast, next } satisfies ScreenPage, gone);
+    },
+    // STU-CF-R3 A1. One record of an object of the app, or null.
+    "data.get": async (args, gone) => {
+      const object = objectName(args[0]);
+      const id = args[1];
+      if (typeof id !== "string" || !id || id.length > 64 || args.length > 2) {
+        throw new BridgeCallError("door_refused", "A get names the id of one record.");
+      }
+      await viewer();
+      const rows = await queued({ action: `object:${object}.get`, args: { id } }, gone);
+      return sized(rows[0] ? { ...rows[0] } : null, gone);
+    },
+    // STU-CF-R3 B1. A list of a core app as the viewer. The args are the query of the app's route.
+    "records.list": async (args, gone) => {
+      const raw = args[1] === undefined ? {} : args[1];
+      if (!isPlainObject(raw) || args.length > 2) throw new BridgeCallError("door_refused", "The args of a read are an object.");
+      return coreRead(args[0], "list", raw, gone);
+    },
+    // STU-CF-R3 B1. One record of a core app as the viewer, by its id.
+    "records.get": async (args, gone) => {
+      const id = args[1];
+      if (typeof id !== "string" || !id || id.length > 64 || args.length > 2) {
+        throw new BridgeCallError("door_refused", "A get names the id of one record.");
+      }
+      const k = typeof args[0] === "string" && Object.hasOwn(RECORD_KINDS, args[0]) ? RECORD_KINDS[args[0]] : undefined;
+      return coreRead(args[0], "get", k?.idKey ? { [k.idKey]: id } : {}, gone);
+    },
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
       return reads.run(async () => {

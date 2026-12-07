@@ -43,7 +43,8 @@
  */
 import { WAITING_SENTENCE } from "./doorWords";
 import {
-  type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
+  type ActionResult, type AskAnswer, type CoreAnswer, type DoorAnswer, type Row, type RunOptions, type ScreenSdkHost,
+  type ScreenViewer, type StudioDataDoor, type StudioSource,
   withMeta, withRecordMeta,
 } from "./dataDoor";
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
@@ -73,6 +74,14 @@ const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete|rend
  * class A door op, which runs with no proof and no card.
  */
 const ASK_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete)$/;
+/**
+ * STU-CF-R3 B1. A read of a core app as the viewer: `core:<app>.<kind>.<verb>`, as `_USES_RE` of
+ * `acb_common/studio_manifest.py` reads it. The gateway serves only the reads of
+ * `app_manifests.SCREEN_OPS`, each one a `sandbox` row, and only for an org on `STUDIO_SCREEN_SDK_ORGS`.
+ */
+const CORE_USES = /^core:[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,31}$/;
+/** STU-CF-R3 A1. The read of the viewer of a screen, through the BFF. Its 404 means the SDK is off. */
+export const SCREEN_ME_URL = "/api/studio/screen/me";
 /** STU-L1c D3. The canonical text of a request id (a UUID). */
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A declared action id (A2). */
@@ -146,7 +155,28 @@ export function verbMap(actions: readonly DeclaredAction[] | undefined): Record<
  * network, and the blocks offer no edit.
  */
 export function readActions(actions: readonly DeclaredAction[] | undefined): DeclaredAction[] {
-  return (actions ?? []).filter((a) => !!a && typeof a.uses === "string" && READ_SOURCE.test(a.uses));
+  // STU-CF-R3 B1: a core read is class A, and the app's own route decides as the viewer.
+  return (actions ?? []).filter((a) => !!a && typeof a.uses === "string"
+    && (READ_SOURCE.test(a.uses) || CORE_USES.test(a.uses)));
+}
+
+/** STU-CF-R3 B1. The declared action id of each core read. The first action for a `uses` wins. */
+export function coreMap(actions: readonly DeclaredAction[] | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const a of actions ?? []) {
+    if (!a || typeof a.id !== "string" || typeof a.uses !== "string") continue;
+    if (a.set !== undefined && a.set !== null) continue;
+    if (!ACTION_ID.test(a.id) || !CORE_USES.test(a.uses)) continue;
+    if (!(a.uses in out)) out[a.uses] = a.id;
+  }
+  return out;
+}
+
+/** STU-CF-R3 A1. The viewer of an answer of `/screen/me`: the four keys, as text, and no other key. */
+export function viewerOf(body: unknown): ScreenViewer | null {
+  if (!isObject(body) || typeof body.email !== "string" || !body.email) return null;
+  const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+  return { name: text(body.name) ?? body.email, email: body.email, role: text(body.role), org_name: text(body.org_name) };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -397,6 +427,7 @@ export class DoorReadError extends Error {
 export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
   if (!PACKAGE_ID.test(opts.packageId)) throw new Error("A package id is a uuid.");
   const verbs = verbMap(opts.actions);
+  const cores = coreMap(opts.actions);
   const declared = new Set((opts.actions ?? []).map((a) => a?.id).filter((x): x is string => typeof x === "string"));
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
 
@@ -417,8 +448,41 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     return { status: res.status, body: parsed, wait: res.headers?.get?.("Retry-After") ?? null };
   }
 
+  // STU-CF-R3 A1. One read of the viewer for each door. An answer, or the 404 of an org that is off,
+  // stays. A failed read does not, so the next call tries again.
+  let viewer: Promise<ScreenViewer | null> | null = null;
+  const sdk: ScreenSdkHost = {
+    me() {
+      viewer ??= (async () => {
+        const res = await fetchImpl(SCREEN_ME_URL, { method: "GET" });
+        if (res.status === 404) return null;
+        const body: unknown = await res.json().catch(() => ({}));
+        const found = res.status === 200 ? viewerOf(body) : null;
+        if (!found) throw new DoorReadError(mapAnswer(res.status, body, null).message ?? ACTION_FAILED, res.status);
+        return found;
+      })();
+      const now = viewer;
+      now.catch(() => { if (viewer === now) viewer = null; });
+      return now;
+    },
+    // STU-CF-R3 B1. A core read is a declared action of class A. The gateway maps it to one `sandbox`
+    // row and runs that route as the viewer, so the app's own rules decide.
+    async core(uses: string, args: Record<string, unknown>): Promise<CoreAnswer> {
+      if (!CORE_USES.test(uses)) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
+      const id = cores[uses];
+      if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
+      const out = await post(id, args);
+      if (out.status < 200 || out.status >= 300) {
+        throw new DoorReadError(mapAnswer(out.status, out.body, out.wait).message ?? ACTION_FAILED, out.status);
+      }
+      const b = isObject(out.body) ? out.body : {};
+      return { result: b.result ?? null, truncated: b.truncated === true };
+    },
+  };
+
   return {
     scope: `${opts.packageId}:live`,
+    sdk,
 
     async read(source: StudioSource): Promise<Row[]> {
       // THE READ GUARD. No other source reaches the network (see the file header).

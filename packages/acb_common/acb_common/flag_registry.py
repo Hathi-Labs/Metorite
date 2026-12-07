@@ -2196,6 +2196,18 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio_rows/B6c-3.md.
     studio_run_as_consent_orgs: str = ""
 
+    # STU-CF-R3 (task 5549): STUDIO_SCREEN_SDK_ORGS lists the org ids where a
+    # custom screen of a Studio app reaches data past `cc.door`: `cc.me`,
+    # `cc.data` and `cc.records`. A `core:<app>.<kind>.<verb>` action reads
+    # the CRM, tasks or the calendar list as the viewer, through a `sandbox`
+    # row of the app manifests. `*` opens every org. Empty opens none: the
+    # catalog lists no `core:` row, the door refuses each `core:` action, and
+    # `GET /studio/screen/me` answers 404. Reader:
+    # `gateway.routes.studio.flags.screen_sdk_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio.md section 14 Group R3.
+    studio_screen_sdk_orgs: str = ""
+
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
     # member owns or has installed. `*` opens every org. Empty opens none, and

@@ -151,7 +151,8 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   // Mutation: draw the card inside CustomScreen or its frame -> the second half fails.
   it("takes an optional ask handler, and only CodeScreenCell passes one (STU-L1c D6a)", () => {
     expect(SCREEN).toMatch(/const ask: ScreenAskHandler \| undefined = canAsk/);
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate: \(href\) => navRef\.current\(href\), ask \}\)/);
+    // STU-CF-R3 A1: the host of `cc.me`, `cc.data` and `cc.records` rides on the door.
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate: \(href\) => navRef\.current\(href\), ask, sdk: door\.sdk \}\)/);
     expect(SCREEN).not.toMatch(/AppRequestCard|decideRequest|readRequest/);
     const preview = read("app/studio/screen-preview/page.tsx");
     expect(preview).toMatch(/<CustomScreen\b/);

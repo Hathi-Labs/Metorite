@@ -4,12 +4,15 @@ import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "@/lib/studio/codeErrors";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
-import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { type Row, type ScreenSdkHost, type StudioDataDoor, type StudioSource, withMeta } from "@/lib/studio/dataDoor";
 import { DoorReadError } from "@/lib/studio/realDoor";
 
 import {
   APP_METHOD_NAMES,
   BridgeCallError,
+  CURSOR_REASON,
+  SDK_OFF_REASON,
+  makeCursor,
   NO_ASK_REASON,
   SCREEN_CALL_LIMITS,
   runSeconds,
@@ -257,10 +260,15 @@ function runScreenSdk(nonce = "n-screen") {
 }
 
 describe("the screen SDK (L1a D4, D5)", () => {
-  it("has door only, with no nav method and no App Runtime method (L1b D7)", () => {
+  it("has door and the reads of STU-CF-R3, with no nav method and no App Runtime method (L1b D7)", () => {
     const { win, sdk } = runScreenSdk();
     const cc = win.cc as Record<string, Record<string, unknown>>;
-    expect(Object.keys(cc)).toEqual(["door"]);
+    expect(Object.keys(cc)).toEqual(["door", "me", "data", "records"]);
+    const records = cc.records as Record<string, Record<string, unknown>>;
+    expect(Object.keys(records)).toEqual(["deals", "companies", "contacts", "tasks", "calendar"]);
+    // The calendar has a list only: no calendar create, and no get (STU-CF-R3 choice 7).
+    expect(Object.keys(records.calendar)).toEqual(["list"]);
+    expect(Object.keys(records.deals)).toEqual(["list", "get"]);
     // STU-L1c D2: `door.read` and `door.run`, and no other method.
     expect(Object.keys(cc.door)).toEqual(["read", "run"]);
     expect(cc.nav).toBeUndefined();
@@ -877,5 +885,153 @@ describe("door.run of the screen dispatcher (STU-L1c)", () => {
     expect(await codeOf(p)).toBe("runtime_busy");
     expect(await codeOf(d(RUN()))).toBe("runtime_busy");
     expect(calls).toHaveLength(1);
+  });
+});
+
+
+// STU-CF-R3 A1 and B1 (task 5549, `ai_studio.md` §14 Group R3). Mutations, each turns a named case red:
+//   - `me` answers the identity that the frame sent -> "never takes an identity from the frame".
+//   - skip the hash check of `readCursor` -> "refuses a cursor of another filter".
+//   - drop the `viewer()` check of a method -> "with no host, each new method gets the fixed refusal".
+describe("the screen SDK reads (STU-CF-R3)", () => {
+  const VIEWER = { name: "Ana", email: "ana@acme.test", role: "employee", org_name: "Acme" };
+  const host = (me: ScreenSdkHost["me"] = async () => VIEWER, core?: ScreenSdkHost["core"]): ScreenSdkHost => ({
+    me, core: core ?? (async () => ({ result: { rows: [] }, truncated: false })),
+  });
+  /** A door over 120 records, with the total of the store on each page. */
+  const pagedDoor = (seen: StudioSource[] = []): StudioDataDoor => quickDoor(async (source) => {
+    seen.push(source);
+    const args = (source.args ?? {}) as { limit: number; offset: number };
+    if (source.action.endsWith(".get")) return [{ id: String((source.args as { id: string }).id), title: "One" }];
+    const rows = Array.from({ length: 120 }, (_, i) => ({ id: `r${i}` })).slice(args.offset, args.offset + args.limit);
+    return withMeta(rows, { total: 120 });
+  });
+
+  it("me answers the session viewer with four keys and no id", async () => {
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, sdk: host() });
+    const me = await d({ method: "me", args: [] }) as Record<string, unknown>;
+    expect(me).toEqual(VIEWER);
+    expect(Object.keys(me).filter((k) => /id$/i.test(k))).toEqual([]);
+  });
+
+  it("never takes an identity from the frame", async () => {
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, sdk: host() });
+    const forged = { name: "Boss", email: "boss@acme.test", role: "owner", org_name: "Other", organization_id: "x" };
+    expect(await d({ method: "me", args: [forged] })).toEqual(VIEWER);
+  });
+
+  it("with no host, each new method gets the fixed refusal and reads nothing", async () => {
+    let reads = 0;
+    const d = screenDispatcher({ door: quickDoor(async () => { reads += 1; return []; }), navigate: () => undefined });
+    const off = screenDispatcher({ door: quickDoor(async () => { reads += 1; return []; }), navigate: () => undefined, sdk: host(async () => null) });
+    for (const x of [d, off]) {
+      for (const call of [
+        { method: "me", args: [] }, { method: "data.list", args: ["visit"] }, { method: "data.get", args: ["visit", "v1"] },
+        { method: "records.list", args: ["deals"] }, { method: "records.get", args: ["tasks", "t1"] },
+      ]) {
+        await expect(x(call)).rejects.toMatchObject({ code: "door_refused", reason: SDK_OFF_REASON });
+      }
+    }
+    expect(reads).toBe(0);
+    // `cc.door` acts as before.
+    expect(await d(READ)).toEqual([]);
+  });
+
+  it("pages a list of 120 records with a limit of 50 in 3 pages with a total of 120", async () => {
+    const seen: StudioSource[] = [];
+    const d = screenDispatcher({ door: pagedDoor(seen), navigate: () => undefined, sdk: host() });
+    type Page = { rows: Row[]; total: number | null; atLeast: number | null; next: string | null };
+    const where = [{ field: "status", op: "eq", value: "Open" }];
+    const order = { field: "title", dir: "asc" };
+    const pages: Page[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await d({ method: "data.list", args: ["visit", { where, order, limit: 50, ...(cursor ? { cursor } : {}) }] }) as Page;
+      pages.push(page);
+      cursor = page.next;
+    } while (cursor && pages.length < 5);
+    expect(pages.map((p) => p.rows.length)).toEqual([50, 50, 20]);
+    expect(pages.map((p) => p.total)).toEqual([120, 120, 120]);
+    expect(pages[2].next).toBeNull();
+    expect(new Set(pages.flatMap((p) => p.rows.map((r) => r.id))).size).toBe(120);
+    expect(seen.map((s) => s.args)).toEqual([0, 50, 100].map((offset) => ({ limit: 50, offset, filter: where, sort: order })));
+    // The cursor is opaque: it names no offset as a plain number.
+    expect(pages[0].next).not.toMatch(/^[0-9]+$/);
+  });
+
+  it("refuses a cursor of another filter", async () => {
+    const d = screenDispatcher({ door: pagedDoor(), navigate: () => undefined, sdk: host() });
+    const first = await d({ method: "data.list", args: ["visit", { where: [{ field: "a", op: "eq", value: 1 }], limit: 50 }] }) as { next: string };
+    await expect(d({ method: "data.list", args: ["visit", { where: [{ field: "a", op: "eq", value: 2 }], cursor: first.next }] }))
+      .rejects.toMatchObject({ code: "door_refused", reason: CURSOR_REASON });
+    await expect(d({ method: "data.list", args: ["other", { where: [{ field: "a", op: "eq", value: 1 }], cursor: first.next }] }))
+      .rejects.toMatchObject({ code: "door_refused", reason: CURSOR_REASON });
+    // A cursor that names its own offset, made with another key, is refused too.
+    const forged = makeCursor("guess", "visit", [{ field: "a", op: "eq", value: 1 }], undefined, 9000);
+    await expect(d({ method: "data.list", args: ["visit", { where: [{ field: "a", op: "eq", value: 1 }], cursor: forged }] }))
+      .rejects.toMatchObject({ code: "door_refused", reason: CURSOR_REASON });
+    await expect(d({ method: "data.list", args: ["visit", { cursor: "not-a-cursor" }] }))
+      .rejects.toMatchObject({ code: "door_refused" });
+  });
+
+  it("cuts a limit of 101 to 100, and refuses a key that is not of a list", async () => {
+    const seen: StudioSource[] = [];
+    const d = screenDispatcher({ door: pagedDoor(seen), navigate: () => undefined, sdk: host() });
+    const page = await d({ method: "data.list", args: ["visit", { limit: 101 }] }) as { rows: Row[]; next: string };
+    expect(page.rows).toHaveLength(100);
+    expect(seen[0].args).toEqual({ limit: 100, offset: 0 });
+    await expect(d({ method: "data.list", args: ["visit", { offset: 10 }] })).rejects.toMatchObject({ code: "door_refused" });
+    await expect(d({ method: "data.list", args: ["Visit!"] })).rejects.toMatchObject({ code: "door_refused" });
+  });
+
+  it("gets one record of an object, or null", async () => {
+    const d = screenDispatcher({ door: pagedDoor(), navigate: () => undefined, sdk: host() });
+    expect(await d({ method: "data.get", args: ["visit", "v1"] })).toEqual({ id: "v1", title: "One" });
+    const none = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, sdk: host() });
+    expect(await none({ method: "data.get", args: ["visit", "v1"] })).toBeNull();
+  });
+
+  it("reads a core record as the viewer through the host, and names the path key of a get", async () => {
+    const calls: [string, Record<string, unknown>][] = [];
+    const core: ScreenSdkHost["core"] = async (uses, args) => { calls.push([uses, args]); return { result: { rows: [{ id: "d1" }] }, truncated: false }; };
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, sdk: host(undefined, core) });
+    expect(await d({ method: "records.list", args: ["deals", { owner: "me" }] })).toEqual({ result: { rows: [{ id: "d1" }] }, truncated: false });
+    await d({ method: "records.get", args: ["companies", "c1"] });
+    await d({ method: "records.get", args: ["tasks", "t1"] });
+    await d({ method: "records.list", args: ["calendar", { from: "2026-12-01", to: "2026-12-31" }] });
+    expect(calls).toEqual([
+      ["core:crm.deals.list", { owner: "me" }],
+      ["core:crm.companies.get", { record_id: "c1" }],
+      ["core:projects.tasks.get", { task_id: "t1" }],
+      ["core:projects.calendar.list", { from: "2026-12-01", to: "2026-12-31" }],
+    ]);
+  });
+
+  it("has no calendar get and no other kind", async () => {
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, sdk: host() });
+    await expect(d({ method: "records.get", args: ["calendar", "e1"] })).rejects.toMatchObject({ code: "door_refused" });
+    await expect(d({ method: "records.list", args: ["leads"] })).rejects.toMatchObject({ code: "door_refused" });
+    await expect(d({ method: "records.list", args: ["__proto__"] })).rejects.toMatchObject({ code: "door_refused" });
+  });
+
+  it("the frame posts the new methods on the nonce channel", async () => {
+    const { win, posted } = runScreenSdk("n-r3");
+    const cc = win.cc as {
+      me(): Promise<unknown>;
+      data(o: string): { list(q?: unknown): Promise<unknown>; get(id: string): Promise<unknown> };
+      records: { deals: { list(a?: unknown): Promise<unknown>; get(id: string): Promise<unknown> } };
+    };
+    void cc.me();
+    void cc.data("visit").list({ limit: 5 });
+    void cc.data("visit").get("v1");
+    void cc.records.deals.list({ owner: "me" });
+    void cc.records.deals.get("d1");
+    expect(posted.map((m) => [m.method, m.args, m.nonce])).toEqual([
+      ["me", [], "n-r3"],
+      ["data.list", ["visit", { limit: 5 }], "n-r3"],
+      ["data.get", ["visit", "v1"], "n-r3"],
+      ["records.list", ["deals", { owner: "me" }], "n-r3"],
+      ["records.get", ["deals", "d1"], "n-r3"],
+    ]);
   });
 });

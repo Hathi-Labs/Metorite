@@ -215,7 +215,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
           return handler ? handler(action, args, gone) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
         }
       : undefined;
-    const d = screenDispatcher({ door, navigate: (href) => navRef.current(href), ask });
+    const d = screenDispatcher({ door, navigate: (href) => navRef.current(href), ask, sdk: door.sdk });
     slot.set(d);
     return () => {
       d.dispose();

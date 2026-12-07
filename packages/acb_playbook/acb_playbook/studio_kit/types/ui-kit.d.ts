@@ -239,6 +239,11 @@ export type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "t
 
 export type CheckboxSize = "sm" | "md";
 
+export interface CoreAnswer {
+    result: unknown;
+    truncated: boolean;
+}
+
 export declare function DataTable(props: DataTableProps): ReactElement;
 
 export interface DataTableColumn {
@@ -671,6 +676,18 @@ export interface RunOptions {
     view?: string;
 }
 
+export interface ScreenSdkHost {
+    me(): Promise<ScreenViewer | null>;
+    core(uses: string, args: Record<string, unknown>): Promise<CoreAnswer>;
+}
+
+export interface ScreenViewer {
+    name: string;
+    email: string;
+    role: string | null;
+    org_name: string | null;
+}
+
 export declare function Select(props: SelectProps): ReactElement;
 
 export declare function SelectContent(props: SelectContentProps): ReactElement;
@@ -795,6 +812,7 @@ export interface StudioDataDoor {
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
     spend?(action: string, requestId: string): Promise<DoorAnswer>;
+    sdk?: ScreenSdkHost;
 }
 
 export declare function StudioDetail(props: StudioDetailProps): React.ReactElement | null;

@@ -9,6 +9,11 @@ It opens the door op of the action door: a class A ``<app>.<op>`` action of a
 package runs the op of that app as the caller. :func:`door_ops_allowed` is
 its one reader. A flip in production is the gate ``enforcement-flip``.
 
+``STUDIO_SCREEN_SDK_ORGS`` (STU-CF-R3, task 5549) has the same grammar and the
+same default. It opens ``cc.me``, ``cc.data`` and ``cc.records`` of a custom
+screen, and the ``core:`` reads of the action door. :func:`screen_sdk_allowed`
+is its one reader. A flip in production is the gate ``enforcement-flip``.
+
 ``STUDIO_SEARCH_ORGS`` (C5a) has the same grammar and the same default. It
 opens the ``studio`` source of company search. :func:`search_allowed` is its
 one reader.
@@ -440,4 +445,14 @@ def search_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_search_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def screen_sdk_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_SCREEN_SDK_ORGS`` holds the org, or holds ``*``
+    (STU-CF-R3). Default OFF. The one reader of the setting. The org comes
+    from the session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_screen_sdk_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed

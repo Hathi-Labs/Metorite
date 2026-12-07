@@ -212,6 +212,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/mcp/{server}/tools/{tool}/approve"),
     # SBX-1a, the gap view of an approver (agent_sandbox.md §9.2).
     ("GET", "/studio/tool-gaps"),
+    # STU-CF-R3 A1, the viewer of a custom screen (ai_studio.md §14 Group R3).
+    ("GET", "/studio/screen/me"),
     # WS-STU J7a, the admin routes of the code right.
     ("GET", "/studio/settings/code"),
     ("PUT", "/studio/settings/code"),

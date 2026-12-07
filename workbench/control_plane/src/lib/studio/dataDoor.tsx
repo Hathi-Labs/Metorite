@@ -178,6 +178,36 @@ export interface StudioDataDoor {
    * gateway runs the stored write once. Only the parent calls it, with an id from its own ask.
    */
   spend?(action: string, requestId: string): Promise<DoorAnswer>;
+  /**
+   * STU-CF-R3 A1 and B1. The host of the screen SDK: `cc.me`, `cc.data` and `cc.records`. Only the
+   * real door has one. With none, each of those methods of a screen gets one fixed refusal.
+   */
+  sdk?: ScreenSdkHost;
+}
+
+/** STU-CF-R3 A1. Who views a screen. It holds no org id, no tenant id and no user id. */
+export interface ScreenViewer {
+  name: string;
+  email: string;
+  role: string | null;
+  org_name: string | null;
+}
+
+/** STU-CF-R3 B1. The answer of one core read: the JSON of the app, cut to 50 rows and 256 KiB. */
+export interface CoreAnswer {
+  result: unknown;
+  truncated: boolean;
+}
+
+/**
+ * STU-CF-R3 A1 and B1. What the parent of a screen frame reads for the new methods of `window.cc`.
+ * The session of the viewer decides each answer, and no value comes from the frame.
+ */
+export interface ScreenSdkHost {
+  /** The viewer of the session, or null when `STUDIO_SCREEN_SDK_ORGS` leaves the org out. */
+  me(): Promise<ScreenViewer | null>;
+  /** One read of a core app as the viewer. `uses` is `core:<app>.<kind>.<verb>`. */
+  core(uses: string, args: Record<string, unknown>): Promise<CoreAnswer>;
 }
 
 /**

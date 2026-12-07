@@ -23,6 +23,15 @@
  *
  * A write changes the rows in memory only. The mock checks no field type, and the real door does.
  *
+ * `installMockDoor` also puts the reads of the screen SDK on `window.cc`, from the same rows:
+ *
+ *     await cc.me()                                     // the sample viewer, or `opts.viewer`
+ *     await cc.data("visit").list({ limit: 10 })        // {rows, total, atLeast, next}
+ *     await cc.data("visit").get("v1")                  // one row, or null
+ *     await cc.records.deals.list()                     // {result: {rows}, truncated}, from `opts.records`
+ *
+ * The mock applies no `where` and no `order`. The real door does, as the viewer.
+ *
  * This file imports nothing, so the copy in the kit runs alone.
  * Fence: `mockDoor.test.ts` beside it.
  */
@@ -101,12 +110,70 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>): Moc
   };
 }
 
-/** Put a mock door on `window.cc` (or on *target*), and give it back. */
+/** The viewer of the mock: the answer of `cc.me()`. */
+export interface MockViewer {
+  name: string;
+  email: string;
+  role: string | null;
+  org_name: string | null;
+}
+
+/** The sample viewer of `cc.me()`. */
+export const MOCK_VIEWER: MockViewer = { name: "Sample viewer", email: "viewer@example.com", role: "employee", org_name: "Sample company" };
+
+/** The kinds of `cc.records`, and whether each one has a `get`. */
+const RECORD_KINDS: Record<string, boolean> = { deals: true, companies: true, contacts: true, tasks: true, calendar: false };
+
+export interface MockSdkOptions {
+  /** The answer of `cc.me()`. Default: {@link MOCK_VIEWER}. */
+  viewer?: MockViewer;
+  /** The rows of `cc.records`, by kind, such as `{deals: [...]}`. */
+  records?: Record<string, readonly MockRow[]>;
+}
+
+/** A page of `cc.data(o).list`. The cursor of the mock is the offset as text. */
+function mockPage(rows: readonly MockRow[], query: Record<string, unknown> | undefined) {
+  const limit = Math.min(typeof query?.limit === "number" && query.limit >= 1 ? Math.floor(query.limit) : 25, 100);
+  const offset = typeof query?.cursor === "string" && /^[0-9]{1,5}$/.test(query.cursor) ? Number(query.cursor) : 0;
+  const page = rows.slice(offset, offset + limit).map(copy);
+  const end = offset + page.length;
+  return { rows: page, total: rows.length, atLeast: null, next: end < rows.length ? String(end) : null };
+}
+
+/** The reads of the screen SDK over the rows of *door* and *opts*. */
+function mockSdk(door: MockDoor, opts: MockSdkOptions) {
+  const records: Record<string, unknown> = {};
+  for (const [kind, withGet] of Object.entries(RECORD_KINDS)) {
+    const rows = () => (opts.records?.[kind] ?? []).map(copy);
+    records[kind] = {
+      list: async () => ({ result: { rows: rows() }, truncated: false }),
+      ...(withGet ? {
+        get: async (id: string) => {
+          const found = rows().find((r) => r.id === id);
+          if (!found) throw new Error(GONE);
+          return { result: found, truncated: false };
+        },
+      } : {}),
+    };
+  }
+  return {
+    me: async (): Promise<MockViewer> => ({ ...(opts.viewer ?? MOCK_VIEWER) }),
+    data: (object: string) => ({
+      list: async (query?: Record<string, unknown>) =>
+        mockPage(await door.read({ action: `object:${object}.list` }), query),
+      get: async (id: string) => (await door.read({ action: `object:${object}.get`, args: { id } }))[0] ?? null,
+    }),
+    records,
+  };
+}
+
+/** Put a mock door and the reads of the screen SDK on `window.cc` (or on *target*), and give the door back. */
 export function installMockDoor(
   samples: Record<string, readonly MockRow[]>,
   target: { cc?: unknown } = globalThis as { cc?: unknown },
+  opts: MockSdkOptions = {},
 ): MockDoor {
   const door = createMockDoor(samples);
-  target.cc = { door };
+  target.cc = { door, ...mockSdk(door, opts) };
   return door;
 }

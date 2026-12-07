@@ -74,7 +74,30 @@ describe("the mock door", () => {
   it("installs itself on window.cc", async () => {
     const target: { cc?: unknown } = {};
     const door = installMockDoor({ visit: VISITS }, target);
-    expect(target.cc).toEqual({ door });
+    const cc = target.cc as Record<string, unknown>;
+    expect(cc.door).toBe(door);
+    expect(Object.keys(cc).sort()).toEqual(["data", "door", "me", "records"]);
+  });
+
+  it("answers the reads of the screen SDK from the rows (STU-CF-R3)", async () => {
+    const target: { cc?: unknown } = {};
+    installMockDoor({ visit: VISITS }, target, { records: { deals: [{ id: "d1", name: "Turbine" }] } });
+    type Sdk = {
+      me(): Promise<Record<string, unknown>>;
+      data(o: string): { list(q?: object): Promise<{ rows: unknown[]; total: number; next: string | null }>; get(id: string): Promise<unknown> };
+      records: Record<string, { list(): Promise<{ result: { rows: unknown[] } }>; get?(id: string): Promise<{ result: unknown }> }>;
+    };
+    const cc = target.cc as Sdk;
+    expect(Object.keys(await cc.me()).sort()).toEqual(["email", "name", "org_name", "role"]);
+    const first = await cc.data("visit").list({ limit: 1 });
+    expect(first.rows).toHaveLength(1);
+    expect(first.total).toBe(VISITS.length);
+    const second = await cc.data("visit").list({ limit: 1, cursor: first.next });
+    expect(second.rows[0]).not.toEqual(first.rows[0]);
+    expect(await cc.data("visit").get("nope")).toBeNull();
+    expect((await cc.records.deals.list()).result.rows).toEqual([{ id: "d1", name: "Turbine" }]);
+    expect((await cc.records.deals.get!("d1")).result).toEqual({ id: "d1", name: "Turbine" });
+    expect(cc.records.calendar.get).toBeUndefined();
   });
 
   it("imports nothing, so the copy in the kit runs alone", async () => {

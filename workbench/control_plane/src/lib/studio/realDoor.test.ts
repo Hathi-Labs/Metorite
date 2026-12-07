@@ -1144,3 +1144,52 @@ describe("the live preview door (STU-I11b)", () => {
     expect(body.match(/fetchImpl\(/g)).toHaveLength(1);
   });
 });
+
+// STU-CF-R3 A1 and B1 (task 5549). The host of the screen SDK on the real door.
+// Mutation: give `viewerOf` each key of the answer -> "the viewer holds four keys and no id" turns red.
+// Mutation: let `core` post an id that the manifest does not declare -> "a core read posts only" turns red.
+describe("the screen SDK host (STU-CF-R3)", () => {
+  const CORE_ACTIONS = [...ACTIONS, { id: "deals", uses: "core:crm.deals.list" }, { id: "task", uses: "core:projects.tasks.get" }];
+
+  it("the viewer holds four keys and no id, from the session read", async () => {
+    const { impl, calls } = fakeFetch(200, { name: "Ana", email: "ana@acme.test", role: "employee", org_name: "Acme", organization_id: "o1", user_id: "u1" });
+    const door = createRealDoor({ packageId: PKG, actions: CORE_ACTIONS, fetchImpl: impl });
+    expect(await door.sdk?.me()).toEqual({ name: "Ana", email: "ana@acme.test", role: "employee", org_name: "Acme" });
+    expect(await door.sdk?.me()).toEqual({ name: "Ana", email: "ana@acme.test", role: "employee", org_name: "Acme" });
+    expect(calls.map((c) => c.url)).toEqual(["/api/studio/screen/me"]);
+  });
+
+  it("a 404 of the session read means the screen SDK is off", async () => {
+    const { impl } = fakeFetch(404, { detail: "Not found" });
+    const door = createRealDoor({ packageId: PKG, actions: CORE_ACTIONS, fetchImpl: impl });
+    expect(await door.sdk?.me()).toBeNull();
+  });
+
+  it("a failed session read throws, and the next call reads again", async () => {
+    const { impl, calls } = fakeFetch(503, { detail: "busy" });
+    const door = createRealDoor({ packageId: PKG, actions: CORE_ACTIONS, fetchImpl: impl });
+    await expect(door.sdk?.me()).rejects.toBeInstanceOf(DoorReadError);
+    await expect(door.sdk?.me()).rejects.toBeInstanceOf(DoorReadError);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("a core read posts only to the declared action of its uses", async () => {
+    const { impl, calls } = fakeFetch(200, { result: { rows: [{ id: "d1" }] }, truncated: false });
+    const door = createRealDoor({ packageId: PKG, actions: CORE_ACTIONS, fetchImpl: impl });
+    expect(await door.sdk?.core("core:crm.deals.list", { owner: "me" })).toEqual({ result: { rows: [{ id: "d1" }] }, truncated: false });
+    expect(calls).toEqual([{ url: `/api/studio/apps/${PKG}/actions/deals`, body: { owner: "me" } }]);
+    await expect(door.sdk?.core("core:crm.contacts.list", {})).rejects.toMatchObject({ message: NOT_DECLARED_SENTENCE });
+    await expect(door.sdk?.core("object:visit.create", {})).rejects.toMatchObject({ message: NOT_OPEN_SENTENCE });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a refusal of a core read keeps its status", async () => {
+    const { impl } = fakeFetch(403, { detail: { code: "not_in_catalog", message: "no" } });
+    const door = createRealDoor({ packageId: PKG, actions: CORE_ACTIONS, fetchImpl: impl });
+    await expect(door.sdk?.core("core:projects.tasks.get", { task_id: "t1" })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("a viewer keeps the core reads, and no write", () => {
+    expect(readActions(CORE_ACTIONS).map((a) => a.id)).toEqual(["find", "peek", "tally", "deals", "task"]);
+  });
+});

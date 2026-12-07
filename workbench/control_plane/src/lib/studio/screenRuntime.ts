@@ -30,10 +30,61 @@ import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 
+/** STU-CF-R3 A1. Who views the screen. No key holds an org id or a tenant id. */
+interface ScreenViewer {
+  name: string;
+  email: string;
+  role: string | null;
+  org_name: string | null;
+}
+
+/** STU-CF-R3 A1. The query of `cc.data(object).list`. `cursor` is the `next` of the page before. */
+interface ScreenListQuery {
+  where?: { field: string; op: string; value?: unknown }[];
+  order?: { field: string; dir?: "asc" | "desc" } | null;
+  limit?: number;
+  cursor?: string | null;
+}
+
+/** STU-CF-R3 A1. One page of a list. `next` is null on the last page. */
+interface ScreenPage {
+  rows: Record<string, unknown>[];
+  total: number | null;
+  atLeast: number | null;
+  next: string | null;
+}
+
+/** STU-CF-R3 A1. The records of one object of the app. */
+interface ScreenObject {
+  list(query?: ScreenListQuery): Promise<ScreenPage>;
+  get(id: string): Promise<Record<string, unknown> | null>;
+}
+
+/** STU-CF-R3 B1. The answer of one core read: the JSON of the app, cut to 50 rows. */
+interface ScreenCoreAnswer {
+  result: unknown;
+  truncated: boolean;
+}
+
+/** STU-CF-R3 B1. The reads of one kind of core record, as the viewer. */
+interface ScreenCoreReader {
+  list(args?: Record<string, unknown>): Promise<ScreenCoreAnswer>;
+  get(id: string): Promise<ScreenCoreAnswer>;
+}
+
 interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
     run(action: string, args?: Record<string, unknown>): Promise<unknown>;
+  };
+  me(): Promise<ScreenViewer>;
+  data(object: string): ScreenObject;
+  records: {
+    deals: ScreenCoreReader;
+    companies: ScreenCoreReader;
+    contacts: ScreenCoreReader;
+    tasks: ScreenCoreReader;
+    calendar: { list(args?: Record<string, unknown>): Promise<ScreenCoreAnswer> };
   };
 }
 
