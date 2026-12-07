@@ -416,11 +416,14 @@ def stub_pypi(monkeypatch: pytest.MonkeyPatch) -> Any:
     (``_PkgWorld``, the stub of the package check tests). The real resolve
     runs, on a client of ``httpx.MockTransport``. Each call of the resolve
     goes into ``world.resolves``. A release that the world does not name
-    answers ``_pkg_pypi()``: one old wheel with the hash ``GOOD_HASH``."""
+    answers ``_pkg_pypi()``: one old wheel with the hash ``GOOD_HASH``,
+    under the MIT licence. Each keyword of the caller (``rules``, ``now``)
+    reaches the real resolve, and ``world.kwargs`` holds them."""
     from acb_skills import user_tool_pkgcheck as pc
 
     world = _PkgWorld()
     world.resolves = []
+    world.kwargs = []
     real = pc.resolve_lock
 
     # The class of the module of httpx itself: a test may swap ``httpx.AsyncClient``
@@ -428,10 +431,12 @@ def stub_pypi(monkeypatch: pytest.MonkeyPatch) -> Any:
     import httpx
     from httpx._client import AsyncClient
 
-    async def resolve(lines: Any, **_kw: Any) -> Any:
+    async def resolve(lines: Any, **kw: Any) -> Any:
         world.resolves.append(list(lines))
+        world.kwargs.append(dict(kw))
+        kw.pop("client", None)
         async with AsyncClient(transport=httpx.MockTransport(world.handler)) as client:
-            return await real(lines, client=client)
+            return await real(lines, client=client, **kw)
 
     monkeypatch.setattr(pc, "resolve_lock", resolve)
     return world
@@ -807,7 +812,8 @@ async def test_the_install_alone_ends_by_the_build_deadline(engine: Any) -> None
         write_package(engine.tool_data / "pkg", package_files())
         package = ute.check_package(engine.tool_data / "pkg", {"crm:read"})
         build.deadline = _time.monotonic() + 0.3
-        failed = await build._install(package, package_files()["requirements.lock"].decode())
+        failed = await build._install(package, package_files()["requirements.lock"].decode(),
+                                      build=True)
         await build._revoke(False)
     assert failed is not None and (failed.outcome, failed.error_class) == (
         "timeout", ute.INSTALL_TIMEOUT)
@@ -1278,6 +1284,8 @@ def test_each_step_writes_one_run_row(runs_world: Any, monkeypatch: pytest.Monke
     _keep_real_door_faults()
     monkeypatch.setattr(sandbox_door_faults, "door_faults", no_faults)
     world = runs_world
+    # Task 5539: the resolve of the lock asks a stub of PyPI, never the network.
+    stub_pypi(monkeypatch)
     chat = _chat(world, world.a, ANA)
     gap = str(uuid.uuid4())
 

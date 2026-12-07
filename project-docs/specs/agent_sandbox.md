@@ -3150,8 +3150,10 @@ merge commit names the Opus diff-reviewer review of the store digest.
   task 4230, and its P3 follow-ups are task 4222.
 - 🔨 Task 5539 (SBX-6f-P3, 2026-12-07) is built on branch `sbx-p3`, and it is
   not merged. It changes decisions 5 and 6: the host adds the hashes of the
-  lock. A failed round names a plain reason. The card of a marked chat names
-  the install from PyPI. Fence: `tests/unit/test_user_tool_lock_resolve.py`.
+  lock. A build round applies the licence and age rules at the resolve. A
+  failed round names a plain reason. The card of a marked chat names the
+  install from PyPI only when the call can install, and it keeps the mail
+  warning. Fence: `tests/unit/test_user_tool_lock_resolve.py`.
 
 **Depends on.**
 
@@ -3391,6 +3393,28 @@ first case: no grant, no install, and a smoke run that failed on `import`.
   wheel, and a release with more than 200 wheels. A bad name, a name twice
   and each fault of PyPI fail it too. The code is `lock_resolve_<reason>`, with no grant and no pip.
   The build model reads a fixed hint, and the chat reads a plain reason.
+- **The rules of a build round (fix round 2).** A build round applies two
+  rules of the persist check at the resolve, on the same JSON answer of
+  PyPI, before the grant. `resolve_lock(rules=True)` does this.
+  - The licence rule is `_check_licence`, the one rule of the persist check.
+    A release outside the list fails the round with
+    `lock_resolve_licence_outside` or `lock_resolve_licence_missing`. The
+    list stays MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC and MPL-2.0.
+    The build model reads the package name and that list, so it can choose
+    another package. The chat reads a fixed reason with no package name.
+    Proof 3 showed the need: `qrcode` (a proprietary classifier) and
+    `pillow` (`MIT-CMU`) passed a full install and smoke run, and then the
+    persist refused them.
+  - The age rule keeps only the wheels that are at least 14 days old. A
+    release with no such wheel fails the round with `lock_resolve_young`.
+    So the stored set passes the persist check, and a new package never
+    runs in the smoke step.
+  - The five files with the resolved lock must pass the files check of the
+    store (`packages_store.check_files`, 256 KiB). A package that fits only
+    with the model's pins fails the round with
+    `lock_resolve_files_too_large`, before the install.
+  - `_LOCK_RULE` names the allowed licences and the age rule. It tells the
+    model to prefer a pure-Python package with few dependencies.
 - **The path.** The host writes `<tool-data>/install.lock` through the safe
   opener under `host_files`. It writes it after the grant, because the grant
   restarts the container and so ends each process of the session. A later
@@ -3399,8 +3423,12 @@ first case: no grant, no install, and a smoke run that failed on `import`.
 - **The stored tool.** The checked copy keeps the lock that pip read
   (`CheckedCopy.installed_lock`). The persist and the Studio merge store it
   as `requirements.lock` (`files_to_keep`). The package check of the host
-  reads each hash of each line, so each wheel must pass the age rule. A stored run
-  confirms each stored hash with PyPI again, and installs that same set.
+  reads each hash of each line, so each wheel must pass the age rule. The
+  persist check does not change.
+- **A stored run** confirms each stored hash with PyPI again, and installs
+  that same set. It applies no licence rule and no age rule at the resolve
+  (`rules=False`). So a stored tool keeps working when PyPI adds a wheel to
+  the release later, because the run never takes that wheel.
 - The resolved lock holds at most 64 KiB, so a version fits the 256 KiB of
   `app_versions.files`. A larger lock fails with `lock_resolve_too_large`.
 - An inline build (§12.8 decision 4) still refuses a lock with any line, and

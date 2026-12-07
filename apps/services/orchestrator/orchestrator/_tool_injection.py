@@ -1243,7 +1243,7 @@ def _gate_injected_tool(fn: Any) -> Any:
                 # Task 5539: a tool that states its reach (``build_tool``:
                 # the install from PyPI) names it on the card.
                 held = await _untrusted_answer_hold(
-                    tool_name, kwargs, args, reach=getattr(fn, "__egress_reach__", None))
+                    tool_name, kwargs, args, reach=await _egress_reach(fn, kwargs))
                 if held is not None:
                     return held
             # WS-47 WAC-4: name the call for the WhatsApp card gate. A no-op
@@ -1328,6 +1328,24 @@ def _positional_refusal(tool_name: str, positional: tuple[Any, ...]) -> str | No
     _log.info("permission.untrusted_answer_refused", tool=tool_name,
               outcome="positional_arguments")
     return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
+
+
+async def _egress_reach(fn: Any, call_kwargs: dict[str, Any]) -> str | None:
+    """The ``__egress_reach__`` of *fn* for one call, or None (task 5539).
+
+    The attribute is a fixed text, or an async function of the call
+    arguments that answers a text or None (``run_tool``: the install only
+    when the stored lock has a line). A fault, and an answer that is not
+    text, give None, and the card then keeps its plain warning."""
+    reach = getattr(fn, "__egress_reach__", None)
+    if callable(reach):
+        try:
+            reach = await reach(dict(call_kwargs))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return None
+    return reach if isinstance(reach, str) and reach else None
 
 
 async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
@@ -1668,7 +1686,8 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any], *,
 
     Task 5539: *reach* is a fixed text of the tool that says why the call
     reaches outside (``build_tool``: the install from PyPI). The card then
-    names that reach first. The rule of the card does not change."""
+    names that reach first, and then the same warning that a mail could ask
+    for this call. The rule of the card does not change."""
     refusal = _untrusted_answer_card_refusal()
     if refusal is not None:
         _log.info("permission.untrusted_answer_refused", tool=tool_name, outcome=refusal)
@@ -1685,8 +1704,8 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any], *,
         detail = ("This chat read an answer from the email assistant, which reads "
                   "outside email. A mail could ask for this call.")
         if reach:
-            detail = (f"{reach} This chat read an answer from the email assistant before, "
-                      f"so {product_name()} asks you first.")
+            # The reach comes first, and the warning of the mark stays whole.
+            detail = f"{reach} {detail}"
         answer = await request_confirmation(
             f"Run {tool_name}? It reaches outside {product_name()}",
             detail,

@@ -965,10 +965,12 @@ async def test_an_inline_build_with_a_lock_fails_and_grants_no_pypi(inline: Any)
     # The default text is the text of main, byte for byte. A literal hash pins it,
     # so a change of the wording fails here and not silently (review P3). Task
     # 5539 changed the lock rule: the model writes pins, and the host adds hashes.
+    # Its fix round 2 added the allowed licences, the age rule and the advice to
+    # prefer a pure-Python package.
     import hashlib
 
     assert hashlib.sha256(w.ute._session_instructions().encode()).hexdigest() == (
-        "a60b4fc12004f7f193c9318e9dd16c4d40e1c2ac892b7c04e92a3585dfd133a0")
+        "7cdc0d1639b58eaf018e728091d9cc90be2beaa77c1d5bb6964504d54e203dbf")
     assert "{lock_rule}" not in w.ute._session_instructions()
 
 

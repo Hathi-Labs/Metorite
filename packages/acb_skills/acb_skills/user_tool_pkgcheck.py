@@ -191,6 +191,9 @@ def normalise_name(name: str) -> str:
 #: ``MPL-2.0``. A ``+``, a ``WITH`` exception or a ``LicenseRef-`` refuses.
 _ALLOWED_SPDX = frozenset({"mit", "apache-2.0", "isc", "mpl-2.0"})
 _BSD_SPDX = re.compile(r"bsd-[23]-clause")
+#: Task 5539: the allowed list as the build model reads it. The rule is
+#: :func:`_check_licence`, and this text only names it.
+ALLOWED_LICENCES_TEXT = "MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC or MPL-2.0"
 
 #: The ``License ::`` classifiers of the allowed list. Any other one refuses.
 _ALLOWED_CLASSIFIERS = frozenset({
@@ -724,26 +727,53 @@ def _wheel_hashes(data: Any) -> list[str]:
     return sorted(found)
 
 
+def _old_enough(urls: Any, now: datetime, sha256: str) -> bool:
+    """True when the file of *sha256* passes the age rule of
+    :func:`_check_age`. Only :data:`YOUNG` gives False. Each other refusal
+    of that rule raises, so a bad field still fails closed."""
+    try:
+        _check_age(urls, now, sha256)
+    except _Refused as refused:
+        if refused.reason == YOUNG:
+            return False
+        raise
+    return True
+
+
 async def _resolve_one(client: httpx.AsyncClient, gate: asyncio.Semaphore, line: LockLine,
-                       done: dict[str, LockLine | str]) -> None:
+                       done: dict[str, LockLine | str], now: datetime | None) -> None:
     """Resolve one line into *done*, as a :class:`LockLine` or a reason code.
-    The key is the normalised name."""
+    The key is the normalised name. With *now* (the rules of a build round),
+    the release must pass :func:`_check_licence`, and the line keeps only
+    the wheels that pass the age rule at *now*."""
     key = normalise_name(line.name)
     async with gate:
         try:
             data = await _call(client, "GET", PYPI_HOST,
                                f"https://{PYPI_HOST}/pypi/{line.name}/{line.version}/json")
             wheels = _wheel_hashes(data)
+            if now is not None:
+                # The same licence rule as the persist check, on the same
+                # JSON answer, so a build never installs a package that the
+                # persist refuses for its licence.
+                _check_licence(data["info"])
             if line.hashes:
                 # A hash of the line must be a wheel of this release that
                 # PyPI lists. The line keeps its own hashes only.
                 if any(h not in wheels for h in line.hashes):
                     raise _Refused(HASH_UNKNOWN)
-                done[key] = LockLine(line.name, line.version, tuple(dict.fromkeys(line.hashes)))
-                return
-            if len(wheels) > MAX_WHEELS:
-                raise _Refused(TOO_MANY_WHEELS)
-            done[key] = LockLine(line.name, line.version, tuple(wheels))
+                kept = tuple(dict.fromkeys(line.hashes))
+            else:
+                if len(wheels) > MAX_WHEELS:
+                    raise _Refused(TOO_MANY_WHEELS)
+                kept = tuple(wheels)
+            if now is not None:
+                # The age rule of the persist check. A young wheel stays out
+                # of the lock, so the stored set passes that check.
+                kept = tuple(h for h in kept if _old_enough(data["urls"], now, h))
+                if not kept:
+                    raise _Refused(YOUNG)
+            done[key] = LockLine(line.name, line.version, kept)
         except _Refused as refused:
             done[key] = refused.reason
         except Exception as exc:
@@ -760,7 +790,9 @@ def _resolve_refused(reason: str, package: str) -> Resolved:
 
 
 async def resolve_lock(lines: Sequence[LockLine], *,
-                       client: httpx.AsyncClient | None = None) -> Resolved:
+                       client: httpx.AsyncClient | None = None,
+                       rules: bool = False,
+                       now: datetime | None = None) -> Resolved:
     """Give each line of *lines* the SHA-256 of each wheel of its release on
     PyPI (task 5539). The install of a user tool calls it before the grant.
 
@@ -773,9 +805,20 @@ async def resolve_lock(lines: Sequence[LockLine], *,
     a release with no wheel, a release with more than :data:`MAX_WHEELS`
     wheels and each fault refuse.
 
+    *rules* is true for a build round. Then each release must also pass the
+    licence rule of :func:`check_lock` (:data:`LICENCE_OUTSIDE`,
+    :data:`LICENCE_MISSING`), and each line keeps only the wheels that pass
+    its age rule. A line with no such wheel refuses :data:`YOUNG`. A stored
+    run passes False, so a wheel that PyPI adds later changes nothing.
+    *now* is the clock of the age rule, in UTC by default. A *now* with no
+    time zone raises ``ValueError`` before any call.
+
     Returns :class:`Resolved` with the lines in the order of the lock, or
     the refusal of the first line in that order.
     """
+    if now is not None and now.utcoffset() is None:
+        raise ValueError("resolve_lock needs a now with a time zone")
+    clock = (now if now is not None else datetime.now(UTC)) if rules else None
     seen: set[str] = set()
     checked: list[LockLine] = []
     for line in lines:
@@ -801,7 +844,7 @@ async def resolve_lock(lines: Sequence[LockLine], *,
         async with asyncio.timeout(CHECK_TIMEOUT_S):
             async with asyncio.TaskGroup() as group:
                 for line in checked:
-                    group.create_task(_resolve_one(http, gate, line, done))
+                    group.create_task(_resolve_one(http, gate, line, done, clock))
     except TimeoutError:
         late = next((ln.name for ln in checked if normalise_name(ln.name) not in done),
                     checked[0].name)

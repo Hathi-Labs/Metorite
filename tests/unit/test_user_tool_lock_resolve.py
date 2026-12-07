@@ -250,7 +250,7 @@ async def test_the_inline_install_never_resolves(engine: Any) -> None:  # noqa: 
     async with ute.start_build({"crm:read"}, image_only=True) as build:
         write_package(engine.tool_data / "pkg", package_files(lock=PIN_LOCK))
         checked = ute.check_package(engine.tool_data / "pkg", {"crm:read"})
-        failed = await build._install(checked, PIN_LOCK)
+        failed = await build._install(checked, PIN_LOCK, build=True)
         await build._revoke(False)
     assert failed is not None and failed.error_class == ute.LOCK_NOT_EMPTY
     assert engine.pypi.resolves == []
@@ -550,11 +550,13 @@ async def test_a_bad_read_scopes_says_what_is_missing_and_what_to_send(
 
 async def test_a_marked_chat_card_names_the_pypi_install(monkeypatch: pytest.MonkeyPatch) -> None:
     """In a marked chat, the card of a ``build_tool`` call says that the
-    call installs from PyPI (pypi.org and files.pythonhosted.org). A tool
-    with no reach keeps the old text. The hold itself does not change: a no
+    call may install from PyPI (pypi.org and files.pythonhosted.org), and
+    it keeps the warning that a mail could ask for this call. A tool with
+    no reach keeps the old text. The hold itself does not change: a no
     still refuses the call.
 
-    Mutation: drop the ``__egress_reach__`` pass of the gate -> red."""
+    Mutations: drop the ``__egress_reach__`` pass of the gate, or drop the
+    mail warning from a card with a reach -> red."""
     from acb_skills import ask_tools
     from acb_skills import user_tool_build as ute
     from acb_skills.permission_policy import UNTRUSTED_ANSWER_CONFIRM
@@ -572,7 +574,7 @@ async def test_a_marked_chat_card_names_the_pypi_install(monkeypatch: pytest.Mon
 
     for fn in (build_tool, fetch_page):
         fn.__tool_risk__ = ute._risk()  # type: ignore[attr-defined]
-    build_tool.__egress_reach__ = ute.PYPI_REACH  # type: ignore[attr-defined]
+    build_tool.__egress_reach__ = ute.BUILD_REACH  # type: ignore[attr-defined]
     cards: list[tuple[str, str]] = []
 
     async def confirm(title: str, detail: str = "", context: str = "", **_kw: Any) -> bool:
@@ -597,11 +599,13 @@ async def test_a_marked_chat_card_names_the_pypi_install(monkeypatch: pytest.Mon
     assert other == ti.UNTRUSTED_ANSWER_REFUSED.format(tool="fetch_page")
     assert ran == []
     (_t1, detail), (_t2, plain) = cards
-    assert detail.startswith(ute.PYPI_REACH)
+    assert detail.startswith(ute.BUILD_REACH)
     assert "pypi.org and files.pythonhosted.org" in detail
+    assert detail.endswith(plain), (detail, plain)
     assert "PyPI" not in plain and "A mail could ask for this call." in plain
     assert "pypi.org and files.pythonhosted.org" in ute.CARD_PYPI
-    assert getattr(ute.run_tool, "__egress_reach__", None) == ute.PYPI_REACH
+    assert getattr(ute.build_tool, "__egress_reach__", None) == ute.BUILD_REACH
+    assert getattr(ute.run_tool, "__egress_reach__", None) is ute._run_tool_reach
 
 
 # ── no route to another agent (criterion 5) ────────────────────────────────
@@ -616,3 +620,292 @@ def test_each_answer_that_ends_a_build_sends_the_member_nowhere() -> None:
     for text in (ute.FAILED, ute.NOT_STARTED, ute.DECLINED):
         assert text.endswith(ute.NO_OTHER_AGENT), text
     assert "another agent" in ute.NO_OTHER_AGENT
+
+
+# ── fix round 2: the reach of run_tool (criterion 4) ───────────────────────
+
+
+def _stored_copy(lock: str) -> Any:
+    from acb_skills import user_tool_build as ute
+
+    raw = package_files(lock=lock)
+    return ute.CheckedCopy(package=ute._check_files(raw, {"crm:read"}), files=_texts(raw),
+                           sha256="")
+
+
+@pytest.mark.parametrize(("lock", "found", "want"), [
+    ("", None, None),
+    (PIN_LOCK, None, "pypi"),
+    (PIN_LOCK, "pkg_not_found", None),
+    (PIN_LOCK, "boom", None),
+])
+async def test_the_reach_of_run_tool_follows_the_stored_lock(
+        monkeypatch: pytest.MonkeyPatch, lock: str, found: str | None, want: str | None) -> None:
+    """``run_tool`` names the install from PyPI only when the stored lock of
+    the package has a line. An empty lock, a refusal and a fault give no
+    reach, so the card keeps its plain warning.
+
+    Mutation: give PYPI_REACH for each stored tool -> red."""
+    from acb_skills import user_tool_build as ute
+
+    async def stored(org: str, member: str, pid: str) -> Any:
+        if found == "boom":
+            raise RuntimeError("db down")
+        if found is not None:
+            return None, None, found
+        return _stored_copy(lock), 1, None
+
+    monkeypatch.setattr(ute, "_chat_turn", lambda: ("org-a", "ana@example.com", "t", "r"))
+    monkeypatch.setattr(ute, "_stored_tool", stored)
+    got = await ute._run_tool_reach({"package_id": "pkg:" + "1" * 32, "inputs": {}})
+    assert got == (ute.PYPI_REACH if want == "pypi" else None)
+    assert await ute._run_tool_reach({"package_id": "not a pkg id"}) is None
+    monkeypatch.setattr(ute, "_chat_turn", lambda: None)
+    assert await ute._run_tool_reach({"package_id": "pkg:" + "1" * 32}) is None
+
+
+async def test_a_marked_chat_card_of_an_empty_lock_run_says_no_pypi(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a marked chat, the card of ``run_tool`` for a stored tool with an
+    empty lock does not say that the call installs from PyPI. With a lock it
+    does, and both keep the mail warning. A reach function that raises gives
+    the plain card.
+
+    Mutation: read ``__egress_reach__`` as a text only -> red."""
+    from acb_skills import ask_tools
+    from acb_skills import user_tool_build as ute
+    from acb_skills.permission_policy import UNTRUSTED_ANSWER_CONFIRM
+    from orchestrator import _tool_injection as ti
+
+    locks = ["", PIN_LOCK]
+
+    async def stored(org: str, member: str, pid: str) -> Any:
+        return _stored_copy(locks.pop(0)), 1, None
+
+    async def run_tool(package_id: str = "", inputs: Any = None) -> str:
+        return "ran"
+
+    async def broken(_kwargs: Any) -> str:
+        raise RuntimeError("no store")
+
+    async def other_tool(package_id: str = "") -> str:
+        return "ran"
+
+    run_tool.__tool_risk__ = ute._risk()  # type: ignore[attr-defined]
+    run_tool.__egress_reach__ = ute._run_tool_reach  # type: ignore[attr-defined]
+    other_tool.__tool_risk__ = ute._risk()  # type: ignore[attr-defined]
+    other_tool.__egress_reach__ = broken  # type: ignore[attr-defined]
+    cards: list[str] = []
+
+    async def confirm(title: str, detail: str = "", context: str = "", **_kw: Any) -> bool:
+        cards.append(detail)
+        return False
+
+    async def marked(*_a: Any, **_k: Any) -> str:
+        return ti.MARK_MARKED
+
+    async def no_refusal(_tool: str) -> None:
+        return None
+
+    monkeypatch.setattr(ute, "_chat_turn", lambda: ("org-a", "ana@example.com", "t", "r"))
+    monkeypatch.setattr(ute, "_stored_tool", stored)
+    monkeypatch.setattr(ask_tools, "request_confirmation", confirm)
+    monkeypatch.setattr(ti, "_untrusted_answer_card_refusal", lambda: None)
+    monkeypatch.setattr(ti, "_permission_gate",
+                        lambda *_a, **_k: (True, UNTRUSTED_ANSWER_CONFIRM))
+    monkeypatch.setattr(ti, "session_mark_state", marked)
+    monkeypatch.setattr(ti, "_store_write_refusal", no_refusal)
+    gated = ti._gate_injected_tool(run_tool)
+    pid = "pkg:" + "1" * 32
+    for _ in range(2):
+        told = await gated(package_id=pid, inputs={})
+        assert told == ti.UNTRUSTED_ANSWER_REFUSED.format(tool="run_tool")
+    await ti._gate_injected_tool(other_tool)(package_id=pid)
+    empty, locked, faulted = cards
+    assert "PyPI" not in empty and "A mail could ask for this call." in empty
+    assert locked.startswith(ute.PYPI_REACH) and locked.endswith(empty)
+    assert faulted == empty
+
+
+# ── fix round 2: the licence and the age rules of a build round ────────────
+
+
+def _old_and_young(old: tuple[str, ...], young: tuple[str, ...]) -> dict[str, Any]:
+    """A release with *old* wheels and *young* wheels of one day ago."""
+    from datetime import UTC, datetime, timedelta
+
+    body = _release(wheels=old, sdist=False, yanked_wheel=False)
+    stamp = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    body["urls"] += [{"upload_time_iso_8601": stamp, "packagetype": "bdist_wheel",
+                      "digests": {"sha256": sha}} for sha in young]
+    return body
+
+
+@pytest.mark.parametrize(("info", "reason"), [
+    ({"license_expression": "GPL-3.0-only"}, "licence_outside"),
+    # The qrcode case: no expression, and a classifier outside the list.
+    ({"license_expression": None,
+      "classifiers": ["License :: Other/Proprietary License"]}, "licence_outside"),
+    # The pillow case: an SPDX id that is not on the list.
+    ({"license_expression": "MIT-CMU"}, "licence_outside"),
+    ({"license_expression": None, "classifiers": []}, "licence_missing"),
+])
+async def test_a_build_round_refuses_a_licence_before_the_grant(
+        chat: Any, info: dict[str, Any], reason: str) -> None:  # noqa: F811
+    """A build round applies the licence rule of the persist check at the
+    resolve, on the same JSON of PyPI, before the grant. No pip runs. The
+    build model reads the package name and the allowed licences. The chat
+    reads a fixed reason with no package name and no output.
+
+    Mutation: skip ``_check_licence`` when ``rules`` is true -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    w = chat
+    ute = w.ute
+    body = _release()
+    body["info"].update(info)
+    if info.get("license_expression") is None:
+        body["info"].pop("license_expression", None)
+    w.engine.pypi.pypi["/pypi/qrcodefix/7.4.2/json"] = body
+    replies: list[str] = []
+
+    async def script(build: Any) -> None:
+        passing(w.broker)
+        write_package(build.tool_data / "pkg", package_files(lock="qrcodefix==7.4.2\n"))
+        replies.append(await ute._session_smoke(build, asyncio.Event()))
+
+    w.script = script
+    told = await ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert _grants(w.engine) == [] and _pip_execs(w.engine) == []
+    assert w.engine.pypi.kwargs[-1].get("rules") is True
+    [reply] = replies
+    assert f"smoke_test failed: lock_resolve_{reason}" in reply
+    assert "qrcodefix" in reply
+    assert pc.ALLOWED_LICENCES_TEXT in reply
+    plain = ute.plain_reason(ute.LOCK_RESOLVE + reason)
+    assert plain in told and "qrcodefix" not in told
+    assert "licence" in plain
+
+
+def test_the_lock_rule_names_the_licences_and_prefers_pure_python() -> None:
+    """The build model reads the allowed licences, the age rule and the
+    advice to prefer a pure-Python package with few dependencies. The list
+    of the text is the one of ``user_tool_pkgcheck``.
+
+    Mutation: drop the licences from ``_LOCK_RULE`` -> red."""
+    from acb_skills import user_tool_build as ute
+    from acb_skills import user_tool_pkgcheck as pc
+
+    text = ute._session_instructions()
+    assert pc.ALLOWED_LICENCES_TEXT in text
+    for name in ("MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "MPL-2.0"):
+        assert name in pc.ALLOWED_LICENCES_TEXT
+        low = name.lower()
+        assert low in pc._ALLOWED_SPDX or pc._BSD_SPDX.fullmatch(low)
+    assert "pure-Python package with few dependencies" in text
+    assert "at least 14 days old" in text
+
+
+async def test_a_build_round_keeps_only_the_old_wheels(engine: Any) -> None:  # noqa: F811
+    """A build round keeps only the wheels that pass the age rule, so the
+    stored set passes the persist check. Mutation: keep each wheel -> red."""
+    engine.pypi.pypi[RELEASE] = _old_and_young((WHEEL_A,), (WHEEL_B,))
+    seen = _seen_lock(engine)
+    build, result = await _one_round(engine, PIN_LOCK)
+    assert result.passed, result
+    assert seen == [_hashed(WHEEL_A)]
+    assert build._installed == _hashed(WHEEL_A)
+
+
+async def test_a_build_round_refuses_a_release_with_no_old_wheel(engine: Any) -> None:  # noqa: F811
+    """A release with only young wheels refuses before the grant, so a new
+    package never runs in the smoke step. Mutation: let an empty set pass
+    -> red."""
+    ute = engine.ute
+    engine.pypi.pypi[RELEASE] = _old_and_young((), (WHEEL_A, WHEEL_B))
+    seen = _seen_lock(engine)
+    _build, result = await _one_round(engine, PIN_LOCK)
+    assert (result.outcome, result.error_class) == ("refused", ute.LOCK_RESOLVE + "young")
+    assert seen == [] and _grants(engine) == []
+    assert "14 days" in ute.plain_reason(result.error_class)
+    assert "older version" in ute._session_hint(result.error_class)
+
+
+async def test_a_stored_run_keeps_its_hashes_with_no_build_rules(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """A stored run keeps the rules of today: no licence rule and no age
+    rule at the resolve, so a wheel or a licence text that PyPI changes
+    later does not break it. It installs the stored hashes only.
+
+    Mutation: pass ``rules=True`` from a stored run -> red."""
+    from tests.unit.test_user_tool_build import _store_fake
+
+    w = stored_tool
+    body = _old_and_young((WHEEL_A,), ("5" * 64,))
+    body["info"]["license_expression"] = "GPL-3.0-only"
+    w.engine.pypi.pypi[RELEASE] = body
+    stored = dict(_texts(package_files()), **{"requirements.lock": _hashed(WHEEL_A)})
+    _store_fake(monkeypatch, w, stored)
+    seen = _seen_lock(w.engine)
+    told = await w.ute.run_tool(f"pkg:{w.stored.package_id}", INPUTS)
+    assert told.startswith("Version 1 of the package"), told
+    assert seen == [_hashed(WHEEL_A)]
+    assert w.engine.pypi.kwargs[-1].get("rules") is False
+
+
+async def test_resolve_lock_rules_on_a_given_hash() -> None:
+    """With the rules on, a given hash of a young wheel refuses ``young``,
+    and a hash that is not a wheel still refuses ``hash_unknown``. With the
+    rules off, the young hash passes. Mutation: check the age of the kept
+    hashes only when the line has no hash -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    world.pypi[RELEASE] = _old_and_young((WHEEL_A,), (WHEEL_B,))
+
+    async def go(hashes: tuple[str, ...], rules: bool) -> Any:
+        async with world.client() as client:
+            return await pc.resolve_lock([pc.LockLine("mtrfixture", "1.0.0", hashes)],
+                                         client=client, rules=rules)
+
+    assert (await go((WHEEL_B,), True)).reason == pc.YOUNG
+    assert (await go((SDIST,), True)).reason == pc.HASH_UNKNOWN
+    assert (await go((WHEEL_B,), False)).ok
+    got = await go((WHEEL_A, WHEEL_B), True)
+    assert got.ok and got.lines[0].hashes == (WHEEL_A,)
+    with pytest.raises(ValueError):
+        await pc.resolve_lock([], rules=True, now=_PKG_NOW.replace(tzinfo=None))
+
+
+# ── fix round 2: the files cap at the resolve (item 5) ─────────────────────
+
+
+async def test_a_build_round_refuses_files_that_the_store_cannot_keep(engine: Any) -> None:  # noqa: F811
+    """A package that fits the store with the model's pins, and not with the
+    resolved hashes, refuses at the resolve, before the grant. So no full
+    install and smoke run ends in a refused persist.
+
+    Mutation: drop the files check of ``_resolve`` -> red."""
+    import json
+
+    from gateway.studio.packages_store import MAX_FILES_BYTES
+
+    ute = engine.ute
+    engine.pypi.pypi[RELEASE] = _release()
+    hashed = _hashed(WHEEL_A, WHEEL_B)
+    base = _texts(package_files(lock=PIN_LOCK))
+
+    def size(files: dict[str, str]) -> int:
+        return len(json.dumps(files, ensure_ascii=False).encode("utf-8"))
+
+    room = MAX_FILES_BYTES - size({**base, "requirements.lock": hashed})
+    main = base["main.py"] + "#" + "x" * (room + 4) + "\n"
+    assert size({**base, "main.py": main}) <= MAX_FILES_BYTES
+    assert size({**base, "main.py": main, "requirements.lock": hashed}) > MAX_FILES_BYTES
+    seen = _seen_lock(engine)
+    async with ute.start_build({"crm:read"}) as build:
+        write_package(engine.tool_data / "pkg", package_files(lock=PIN_LOCK, main_py=main))
+        result = await build.run_smoke()
+    assert (result.outcome, result.error_class) == ("refused", ute.LOCK_RESOLVE_FILES_TOO_LARGE)
+    assert seen == [] and _grants(engine) == []
+    assert "256 KiB" in ute._session_hint(result.error_class)
