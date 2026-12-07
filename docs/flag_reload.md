@@ -1392,6 +1392,11 @@ the owner's preview of an own draft also counts a connected org row of
 `integrations:use:mcp-<server>`. That applies at the door check and at the
 live read. Off, each such need of a draft stays `org_approval`.
 
+WS-STU I9c-2 applies the same rule to the Studio connections read and ask
+(`routes/studio/connections.py`). The owner's line of such a need reads `met`
+and `ok`, and an ask of it answers `already_met`. The rule never offers
+Connect on an unmet line (D10).
+
 `STUDIO_LOGIC_ORGS` opens the logic module of the Studio action door
 (`ai_studio.md` §14 B4a). For each listed org, a `logic:<name>` action of a
 package runs a first-party module of the gateway. `*` lists every org, and the
