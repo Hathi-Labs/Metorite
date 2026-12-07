@@ -1448,9 +1448,8 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
   stays a manifest-only app.
 - ORDER. 1 Keep the interview first: group 2 to 4 questions on one card, each
   with a recommended option. 2 Draft the manifest with the objects, and the code
-  view. 3 Call studio_plan once with package_id and one piece {need, source
-  "custom", kind "screen", gap}. After the answers, show the plan card once, then
-  build. 4 Save the screen with studio_file_save. 5 Call studio_check_screen. Fix
+  view. 3 Show the plan card once, with the package id and one piece {need, source
+  "custom", kind "screen", gap}. After the answers, build. 4 Save the screen with studio_file_save. 5 Call studio_check_screen. Fix
   each error with a patch, and check again. Say done only when the answer is ok.
 - ASK, NEVER GUESS. While you build, when a step needs a product choice that the
   plan did not settle (a field, a rule, who sees what, a calculation), ask it on
