@@ -87,6 +87,8 @@ export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
   // The parent caps the icon map of a screen, so the names that the frame draws come first.
   "Table2", "ArrowRight",
   "Pencil", "ArrowRightLeft", "Play", "Info", "CornerDownRight",
+  // The app patterns of the kit (STU-CF-R1 KIT2): the view tabs, the sort menu, the steps and the feed.
+  "ArrowUpDown", "Calendar", "Check", "Circle", "Columns3",
 ]);
 
 const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;

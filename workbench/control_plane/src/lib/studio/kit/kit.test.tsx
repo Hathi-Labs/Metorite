@@ -19,6 +19,9 @@ import { acceptsFile, filesFrom } from "./fileDropModel";
 import { KIT_PART_NAMES } from "./partNames";
 import { collectOptions, SelectContent, SelectGroup, SelectItem, SelectLabel } from "./select";
 import { deltaSign } from "./app";
+import { eventsOn, monthGrid, shiftMonth, toDay } from "./calendarModel";
+import { niceScale } from "./chartModel";
+import { columnIds, holdKey, indexAt } from "./kanbanModel";
 
 const {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Card, CardContent, CardHeader, CardTitle, DataTable, Dialog, DialogContent,
@@ -53,7 +56,7 @@ describe("the parts of the kit", () => {
         expect(spec, `${f} imports ${spec}`).not.toMatch(/^(next|lucide-react|@base-ui)/);
         if (spec.startsWith("@/")) {
           const base = path.join(SRC, spec.slice(2));
-          const found = [".ts", ".tsx", "/index.ts", "/index.tsx"].some((e) => existsSync(base + e));
+          const found = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].some((e) => existsSync(base + e));
           expect(found, `${f}: ${spec} is not a file of the app`).toBe(true);
           expect(base.includes(`${path.sep}studio${path.sep}kit`), `${f} imports itself by the alias`).toBe(false);
         }
@@ -288,5 +291,117 @@ describe("the small parts", () => {
 
   it("reads the sign of a change", () => {
     expect([deltaSign(4), deltaSign("-3%"), deltaSign("+12%"), deltaSign(0), deltaSign(undefined)]).toEqual([1, -1, 1, 0, null]);
+  });
+});
+
+describe("the app patterns of the kit (KIT2)", () => {
+  const { KanbanBoard, CalendarMonth, BarChartCard, LineChartCard, AreaChartCard, DonutChartCard, Timeline, Stepper, ViewSwitcher, FilterBar, chartTheme } = blocks;
+  const cols = ["todo", "doing", "done"];
+
+  it("moves a card with the keyboard: lift, arrows, drop, cancel", () => {
+    const size = (c: string) => ({ todo: 1, doing: 2, done: 0 })[c] ?? 0;
+    const card = { id: "a", col: "todo", index: 1 };
+    const lift = holdKey(null, " ", card, cols, size);
+    expect(lift.hold).toEqual({ id: "a", from: "todo", col: "todo", index: 1 });
+    const right = holdKey(lift.hold, "ArrowRight", card, cols, size);
+    expect(right.hold).toMatchObject({ col: "doing", index: 1 });
+    const far = holdKey(holdKey(right.hold, "ArrowRight", card, cols, size).hold, "ArrowRight", card, cols, size);
+    expect(far.hold).toMatchObject({ col: "done", index: 0 });
+    expect(holdKey(far.hold, "ArrowRight", card, cols, size).hold).toMatchObject({ col: "done" });
+    expect(holdKey(right.hold, "ArrowDown", card, cols, size).hold).toMatchObject({ index: 2 });
+    expect(holdKey(right.hold, "ArrowDown", card, cols, size).hold).toMatchObject({ index: 2 });
+    expect(holdKey(holdKey(right.hold, "ArrowDown", card, cols, size).hold, "ArrowDown", card, cols, size).hold).toMatchObject({ index: 2 });
+    expect(holdKey(right.hold, " ", card, cols, size).drop).toEqual({ id: "a", to: "doing", index: 1 });
+    expect(holdKey(right.hold, "Enter", card, cols, size).drop).toEqual({ id: "a", to: "doing", index: 1 });
+    expect(holdKey(right.hold, "Escape", card, cols, size)).toMatchObject({ cancelled: true, hold: null });
+    // Back where it began: no drop.
+    expect(holdKey(lift.hold, " ", card, cols, size).drop).toBeUndefined();
+    expect(holdKey(null, "ArrowRight", card, cols, size).handled).toBe(false);
+  });
+
+  it("finds the place of a pointer among the cards of a column", () => {
+    expect([indexAt(5, [10, 30, 50]), indexAt(35, [10, 30, 50]), indexAt(99, [10, 30, 50]), indexAt(1, [])]).toEqual([0, 2, 3, 0]);
+    expect(columnIds(["a", "b", "c"], ["x", "y", "x"], "x", "a")).toEqual(["c"]);
+  });
+
+  it("draws a board with a header, a count and a default card in each lane", () => {
+    const items = [
+      { id: 1, title: "Valves", stage: "todo", chips: ["Urgent"], assignee: "Asha Rao" },
+      { id: 2, title: "Pumps", stage: "todo" },
+      { id: 3, title: "Seals", stage: "done" },
+    ];
+    const html = renderToStaticMarkup(
+      <KanbanBoard
+        columns={[{ id: "todo", title: "To do", tone: "blue" }, { id: "doing", title: "Doing", tone: "amber" }, { id: "done", title: "Done", tone: "green" }]}
+        items={items}
+        columnOf={(i) => i.stage}
+        onMove={() => {}}
+      />,
+    );
+    for (const w of ["To do", "Doing", "Done", "Valves", "Pumps", "Seals", "Urgent", "AR", "No cards"]) expect(html, w).toContain(w);
+    expect(html).toContain("bg-info");
+    expect(html).toContain("bg-warning");
+    expect(html).toContain("bg-success");
+  });
+
+  it("builds the weeks of a month and finds the events of a day", () => {
+    const grid = monthGrid(2026, 11, 1);
+    expect(grid.length).toBe(5);
+    expect(grid[0][0].day).toBe(20261130);
+    expect(grid[0][1]).toEqual({ day: 20261201, inMonth: true });
+    expect(grid.every((w) => w.length === 7)).toBe(true);
+    expect(monthGrid(2026, 11, 0)[0][0].day).toBe(20261129);
+    expect(shiftMonth(2026, 11, 1)).toEqual({ year: 2027, month: 0 });
+    expect(shiftMonth(2026, 0, -1)).toEqual({ year: 2025, month: 11 });
+    expect(toDay("2026-12-24T10:00:00Z")).toBe(20261224);
+    const ev = [{ id: 1, title: "A", start: "2026-12-02", end: "2026-12-04" }, { id: 2, title: "B", start: "2026-12-03" }];
+    expect(eventsOn(ev, 20261203).map((e) => e.id)).toEqual([1, 2]);
+    expect(eventsOn(ev, 20261205)).toEqual([]);
+  });
+
+  it("shows the right month, marks today and lists the events", () => {
+    const html = renderToStaticMarkup(
+      <CalendarMonth today="2026-12-07" events={[{ id: 1, title: "Steel delivery", start: "2026-12-10", tone: "green" }]} />,
+    );
+    expect(html).toContain("December 2026");
+    expect(html).toContain('aria-current="date"');
+    expect(html).toContain('data-day="2026-12-07"');
+    expect(html).toContain("Steel delivery");
+    expect(html).toContain("bg-primary");
+    const next = renderToStaticMarkup(<CalendarMonth today="2026-12-07" defaultMonth={{ year: 2027, month: 0 }} events={[]} />);
+    expect(next).toContain("January 2027");
+  });
+
+  it("draws each chart card with its title, a legend and the number format of the app", () => {
+    const data = [{ month: "Jan", spend: 120000, budget: 150000 }, { month: "Feb", spend: 2500000, budget: 3000000 }];
+    for (const Chart of [BarChartCard, LineChartCard, AreaChartCard]) {
+      const html = renderToStaticMarkup(<Chart title="Spend" xKey="month" data={data} />);
+      expect(html).toContain("Spend");
+      expect(html).toContain("var(--primary)");
+      expect(html).toContain("var(--warning)");
+      expect(html).toContain("spend");
+    }
+    const bar = renderToStaticMarkup(<BarChartCard title="Spend" xKey="month" data={data} />);
+    expect(bar).toMatch(/\d (L|Cr)/);
+    const donut = renderToStaticMarkup(<DonutChartCard title="By vendor" data={[{ name: "Acme", value: 300000 }, { name: "Bolt", value: 100000 }]} />);
+    expect(donut).toContain("Acme");
+    expect(donut).toContain("75%");
+    expect(donut).toContain("4 L");
+    expect(chartTheme().series[0]).toBe("var(--primary)");
+    expect(chartTheme("international").format(1_500_000)).toBe("1.5M");
+    expect(niceScale(87, 4)).toEqual({ max: 100, ticks: [0, 25, 50, 75, 100] });
+  });
+
+  it("draws a timeline, a stepper, a view bar and a filter bar", () => {
+    expect(renderToStaticMarkup(<Timeline items={[{ id: 1, who: "Asha", what: "approved the request", when: "2 hours ago", icon: "Check" }]} />)).toContain("approved the request");
+    const steps = renderToStaticMarkup(<Stepper steps={[{ id: "a", label: "Details" }, { id: "b", label: "Review" }]} current="b" />);
+    expect(steps).toContain('aria-current="step"');
+    expect(renderToStaticMarkup(<ViewSwitcher actions={<span>NEW</span>} />)).toContain("Calendar");
+    const bar = renderToStaticMarkup(
+      <FilterBar search="" onSearchChange={() => {}} filters={[{ id: "mine", label: "Mine", active: true }]} sort={{ options: [{ id: "due", label: "Due date" }], value: "due", onChange: () => {} }} actions={<span>NEW</span>} />,
+    );
+    expect(bar).toContain('aria-pressed="true"');
+    expect(bar).toContain("Sort: Due date");
+    expect(bar).toContain("NEW");
   });
 });
