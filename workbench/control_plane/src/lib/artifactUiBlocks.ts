@@ -28,8 +28,31 @@ export type { StudioTableProps } from "@/components/studio/StudioTable";
 export { default as StudioBoard } from "@/components/studio/StudioBoard";
 export type { StudioBoardProps } from "@/components/studio/StudioBoard";
 export type { FieldSpec } from "@/lib/studio/fieldCheck";
-export { default as Tabs } from "@/components/Tabs";
+// STU-CF-R1 (task 5547): the shadcn/ui parts of the studio kit, built on the own parts and tokens of
+// the app. `Tabs` is one name for the data-driven bar and for the compositional parts.
+export { Tabs, TabsContent, TabsList, TabsTrigger } from "@/lib/studio/kit/tabs";
+export type { TabsContentProps, TabsListProps, TabsRootProps, TabsTriggerProps } from "@/lib/studio/kit/tabs";
 export type { TabDef, TabsProps } from "@/components/Tabs";
+export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/lib/studio/kit/card";
+export { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/lib/studio/kit/table";
+export { DataTable } from "@/lib/studio/kit/dataTable";
+export type { DataTableColumn, DataTableProps } from "@/lib/studio/kit/dataTable";
+export {
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
+  Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger,
+} from "@/lib/studio/kit/dialog";
+export type { DialogProps, DialogContentProps, SheetContentProps } from "@/lib/studio/kit/dialog";
+export { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/lib/studio/kit/select";
+export type { SelectProps, SelectItemProps } from "@/lib/studio/kit/select";
+export {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
+} from "@/lib/studio/kit/menu";
+export {
+  Alert, AlertDescription, AlertTitle, Avatar, AvatarFallback, AvatarImage, Badge, Label, Progress, Separator, Skeleton, Switch,
+} from "@/lib/studio/kit/parts";
+export { AppShell, EmptyState, FileDrop, PageHeader, StatTile } from "@/lib/studio/kit/app";
+export type { AppNavItem, AppShellProps, FileDropProps } from "@/lib/studio/kit/app";
 export { default as Button } from "@/components/ui/Button";
 export type { ButtonProps, ButtonSize, ButtonVariant } from "@/components/ui/Button";
 export { Input, Textarea } from "@/components/ui/Input";
