@@ -369,7 +369,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     libs = _vendor_specs()
     assert len(libs) == 13 and "three" in libs and "recharts" in libs, libs
     assert [lib for lib in libs if lib not in rules] == []
-    assert len(tp.PACKS["studio-code"].rules.split()) <= 800, "the rules keep to 800 words"
+    assert len(tp.PACKS["studio-code"].rules.split()) <= 900, "the rules keep to 900 words (800 plus the KIT2 part names)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
     assert "A plain list or form stays a manifest-only app." in rules

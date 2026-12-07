@@ -1481,12 +1481,16 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuLabel, DropdownMenuSeparator, Tooltip, TooltipTrigger,
   TooltipContent, TooltipProvider, AppShell, PageHeader, StatTile, EmptyState,
-  FileDrop.
+  FileDrop, KanbanBoard, RecordPanel, ViewSwitcher, FilterBar, CalendarMonth,
+  BarChartCard, LineChartCard, AreaChartCard, DonutChartCard, chartTheme,
+  Timeline, Stepper.
 - HOUSE PATTERN FIRST. A multi-page app uses AppShell, the left sidebar of pages.
-  Work that moves through stages is columns of Card (dnd-kit), until a board part
-  exists. A record opens in a side Sheet. KPIs are StatTile. Lists are DataTable
-  with a search. Charts use recharts with token colours. Empty states use
-  EmptyState. StudioTable, StudioBoard, StudioForm and StudioDetail stay for quick
+  Work that moves through stages is a KanbanBoard. A record opens in a
+  RecordPanel. Table, Board and Calendar views switch with ViewSwitcher and
+  FilterBar. KPIs are StatTile. Lists are DataTable with a search. Charts are
+  BarChartCard, LineChartCard, AreaChartCard or DonutChartCard; for another
+  chart, import recharts and take colours from chartTheme(). Dates use
+  CalendarMonth. Empty states use EmptyState. StudioTable, StudioBoard, StudioForm and StudioDetail stay for quick
   data views.
 - NO CEILING. The kit is where you start, not a limit. When the app needs
   something that the kit lacks, write any layout or component yourself.
