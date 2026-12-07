@@ -51,6 +51,32 @@ MAX_LIST_ROWS = 20
 #: number, so this is the same name for the same value, never a copy.
 MAX_GROUPS = _GRAMMAR_MAX_GROUPS
 
+# ── The fetch (DATA-2b, §4.1 and §11.2) ─────────────────────────────────────
+
+#: The most rows of one fetch (§11.2, "A fetch"). It is the bound of a set, so
+#: the walk stops before the page that the set cannot hold.
+FETCH_MAX_ROWS = MAX_ROWS_PER_SET
+
+#: The longest fetch, in seconds (§11.2, "A fetch": 120 seconds). The chat
+#: tool can only make it shorter.
+FETCH_SECONDS = 120
+
+#: The wire cap of one fetched page, in raw bytes (§11.2: 4 MiB). The fetch
+#: asks the guard for this cap through ``max_bytes``. The 64 KiB cap of the
+#: model-facing answer of ``api_read`` does not change.
+FETCH_PAGE_WIRE_CAP = 4 * 1024 * 1024
+
+#: The share of the daily budget of a connection that the fetches of one day
+#: may spend: ``budget // FETCH_BUDGET_PART`` (§11.2: half of the budget).
+FETCH_BUDGET_PART = 2
+
+#: The most bytes of the data of one ``data_fetch`` answer, in UTF-8 (§11.2:
+#: about 2 KB). The fixed note and the marks of the one frame are outside it.
+FETCH_ANSWER_BYTES = 2 * 1024
+
+#: The most preview rows of one ``data_fetch`` answer (§11.2: 5 rows).
+FETCH_PREVIEW_ROWS = 5
+
 
 def set_life() -> timedelta:
     """The life of a set, from ``DATASET_TTL_HOURS`` (§5.4). A value below 1
@@ -65,6 +91,12 @@ def set_life() -> timedelta:
 
 
 __all__ = [
+    "FETCH_ANSWER_BYTES",
+    "FETCH_BUDGET_PART",
+    "FETCH_MAX_ROWS",
+    "FETCH_PAGE_WIRE_CAP",
+    "FETCH_PREVIEW_ROWS",
+    "FETCH_SECONDS",
     "MAX_BYTES_PER_ORG",
     "MAX_BYTES_PER_SET",
     "MAX_GROUPS",

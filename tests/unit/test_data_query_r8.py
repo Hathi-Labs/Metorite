@@ -39,6 +39,7 @@ the actor's own check in place of the folded one (case 5).
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 import uuid
@@ -213,15 +214,27 @@ async def _connect(ns: Any, org: str) -> Any:
         provider_meta={"grant": "use"}, connected_by="admin@dq.test")
 
 
+@contextlib.contextmanager
+def _bound(run: Any) -> Any:
+    """The artifact context that the executor binds for *run*. DATA-2b: the
+    store reads the bound context to ask the mail predicate."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    with artifact_context_scope():
+        bind_artifact_context(session_id=run.thread_id, agent_name=run.agent_name)
+        yield
+
+
 async def _invoices_set(ns: Any, caller: _Caller, *, state: str = "ready") -> str:
     """A set of the 1,000 invoices of the fixture, made by the one writer."""
     from gateway.datasets import store
 
     conn = await _connect(ns, str(caller.organization_id))
     run = store.RunRef(agent_name="orchestrator", thread_id=f"t-{uuid.uuid4().hex[:12]}")
-    made = await _in(ns, store.create_data_set, caller, run, source_kind="api",
-                     connection_id=conn.id, op="list_invoices", args={"status": "unpaid"},
-                     columns=COLUMNS)
+    with _bound(run):
+        made = await _in(ns, store.create_data_set, caller, run, source_kind="api",
+                         connection_id=conn.id, op="list_invoices", args={"status": "unpaid"},
+                         columns=COLUMNS)
     got = await _in(ns, store.append_rows, caller, made.handle, INVOICES)
     assert got.written == len(INVOICES)
     await _in(ns, store.finish_set, caller, made.handle, state,
@@ -298,9 +311,10 @@ async def test_1_an_average_of_numbers_past_28_digits_is_exact_and_does_not_rais
     alice = _Caller(db.org_a, "alice@dq.test")
     conn = await _connect(db, db.org_a)
     run = store.RunRef(agent_name="orchestrator", thread_id=f"t-{uuid.uuid4().hex[:12]}")
-    made = await _in(db, store.create_data_set, alice, run, source_kind="api",
-                     connection_id=conn.id, op="list_invoices", args={"status": "unpaid"},
-                     columns=COLUMNS)
+    with _bound(run):
+        made = await _in(db, store.create_data_set, alice, run, source_kind="api",
+                         connection_id=conn.id, op="list_invoices", args={"status": "unpaid"},
+                         columns=COLUMNS)
     big = str(10**29)  # 30 digits, the most of a plain number text, so the mean needs past 28
     rows = [{"invoice_number": f"INV-{i}", "customer_name": "A", "branch_name": "Pune",
              "due_date": "2026-01-01", "balance": big} for i in range(3)]

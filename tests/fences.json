@@ -429,6 +429,7 @@
       "tests/unit/test_customer_console_stt_assemblyai.py",
       "tests/unit/test_customer_console_tasks.py",
       "tests/unit/test_customer_console_try_voice.py",
+      "tests/unit/test_data_fetch_r8.py",
       "tests/unit/test_data_query_r8.py",
       "tests/unit/test_datasets_r8.py",
       "tests/unit/test_definer_lookups_r8.py",
