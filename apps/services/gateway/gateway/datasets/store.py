@@ -44,6 +44,13 @@ first, in the same transaction. The compile runs after the check, so a set
 that the caller cannot read gives None and never a grammar error. The
 caller's permission check is the folded access of its run, so a room run
 reads with the intersection of its members (§5.3).
+
+**The health read (DIG-6c, task 5480).** :data:`HEALTH_SQL` holds the five
+reads of the hourly health check (``gateway/mail_health.py``, the store
+``zoho_books``, ``email_app_master_plan.md`` §24.2d). They live here because
+only this module names the two tables. ``mail_health`` runs them in its own
+``tenant_session``, so RLS binds each one. Each read counts rows and never
+changes one.
 """
 
 from __future__ import annotations
@@ -785,11 +792,76 @@ async def sweep_org(org: str, *, max_sets: int = 100) -> SweepResult:
     return result
 
 
+# ── The health read (DIG-6c, task 5480) ─────────────────────────────────────
+
+#: A set that still reads ``fetching`` this many minutes after it was made
+#: is a stalled fetch. A fetch ends in ``bounds.FETCH_SECONDS`` (120 s), and a
+#: cancel ends the set ``failed`` (task 5517), so only a dead process leaves one.
+HEALTH_STALL_MINUTES = 15
+
+#: The most sample ids of one finding, in the log only.
+_HEALTH_SAMPLES = 5
+
+#: The rows of the sets of the subject connections (``:ids``), with the id key
+#: and the date key of the op of each set (``:ops``, ``:idks``, ``:dks``: three
+#: arrays of one length, an empty key for none). A set of an op with no entry
+#: gets empty keys.
+_HEALTH_ROWS = (
+    "FROM data_set_rows r JOIN data_sets s ON s.organization_id = r.organization_id "
+    "AND s.id = r.data_set_id "
+    "LEFT JOIN unnest(CAST(:ops AS text[]), CAST(:idks AS text[]), CAST(:dks AS text[])) "
+    "AS k(op, idk, dk) ON k.op = s.op "
+    "WHERE s.connection_id = ANY(CAST(:ids AS uuid[]))"
+)
+#: A row with no field that holds a value.
+_HEALTH_EMPTY = (
+    "NOT EXISTS (SELECT 1 FROM jsonb_each_text(r.row) e WHERE coalesce(e.value, '') <> '')"
+)
+
+
+def _health_agg(where: str) -> str:
+    return ("SELECT CAST(s.connection_id AS text) AS account_id, count(*) AS n, "
+            f"(array_agg(s.id || ':' || r.ord ORDER BY s.id, r.ord))[1:{_HEALTH_SAMPLES}] "
+            f"AS sample {_HEALTH_ROWS} AND ({where}) GROUP BY s.connection_id")
+
+
+#: The five reads, by class. An empty row counts as ``empty_row`` only, so one
+#: broken row is never three findings.
+HEALTH_SQL: dict[str, str] = {
+    "empty_row": _health_agg(_HEALTH_EMPTY),
+    # One record twice in ONE set. Two sets of one op hold the same records by
+    # design, so a match across sets is no fault.
+    "duplicate": (
+        "SELECT CAST(connection_id AS text) AS account_id, count(*) AS n, "
+        f"(array_agg(ref ORDER BY ref))[1:{_HEALTH_SAMPLES}] AS sample FROM ("
+        "SELECT s.connection_id, s.id || ':' || r.ord AS ref, count(*) OVER "
+        "(PARTITION BY s.id, r.row->>k.idk) AS c "
+        f"{_HEALTH_ROWS} AND coalesce(k.idk, '') <> '' "
+        "AND coalesce(r.row->>k.idk, '') <> '') d WHERE c > 1 GROUP BY connection_id"
+    ),
+    "bad_id_form": _health_agg(
+        f"coalesce(k.idk, '') <> '' AND NOT {_HEALTH_EMPTY} "
+        "AND coalesce(r.row->>k.idk, '') !~ :id_form"),
+    "no_date": _health_agg(
+        f"coalesce(k.dk, '') <> '' AND NOT {_HEALTH_EMPTY} "
+        "AND coalesce(r.row->>k.dk, '') = ''"),
+    "fetch_stalled": (
+        "SELECT CAST(s.connection_id AS text) AS account_id, count(*) AS n, "
+        f"(array_agg(s.id ORDER BY s.id))[1:{_HEALTH_SAMPLES}] AS sample FROM data_sets s "
+        "WHERE s.connection_id = ANY(CAST(:ids AS uuid[])) AND s.state = 'fetching' "
+        "AND s.created_at < now() - make_interval(mins => :stall) "
+        "GROUP BY s.connection_id"
+    ),
+}
+
+
 __all__ = [
     "BAD_INPUT_TEXT",
     "CLOSED_TEXT",
     "END_STATES",
     "HANDLE_PREFIX",
+    "HEALTH_SQL",
+    "HEALTH_STALL_MINUTES",
     "MAIL_REFUSED",
     "NOT_FOUND",
     "OFF_TEXT",

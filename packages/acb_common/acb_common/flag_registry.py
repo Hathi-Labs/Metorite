@@ -2406,6 +2406,24 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_wa_event_pipeline_r8.py.
     whatsapp_bots_orgs: str = ""
 
+    # ── WhatsApp: a message starts a workflow (WS-WB WB-46a, whatsapp_bots.md
+    # §14.3 WB-46) ──
+    #
+    # WHATSAPP_CHANNEL_EVENTS_ORGS: a comma list of organization ids, or `*`.
+    # Empty is off, the default. Off, the hand-over consumer makes no
+    # `dispatch_event` call, and the workflow catalog serves no
+    # `channel.message` topic, byte for byte as before. On, rule 5a of
+    # `routes/whatsapp/org_handover.py` starts each published workflow of
+    # the org with the event trigger `whatsapp` / `channel.message`, with
+    # four ids and no text. A run also needs the org on WHATSAPP_BOTS_ORGS
+    # and on WORKFLOW_UNATTENDED_ORGS. The one reader is
+    # `gateway.routes.whatsapp.org_events.channel_events_enabled`. A SIGHUP
+    # reload applies a change (`gateway/flag_reload.py`). The flip is
+    # owner-only, and only the owner flips it: the input of an outside person
+    # starts a workflow of the org (`work_plan.md` §6 D4). Fence:
+    # tests/unit/test_channel_events_r8.py.
+    whatsapp_channel_events_orgs: str = ""
+
     # ── WhatsApp: a forward is not an order (WS-WB WB-45, whatsapp_bots.md
     # §14.3) ──
     #
@@ -2463,6 +2481,18 @@ class FlagRegistry(BaseSettings):
     # send mail or WhatsApp and spend credits, so a flip is the owner's. Fence:
     # tests/unit/test_workflows_unattended_flag.py.
     workflow_unattended_orgs: str = ""
+
+    # `zoho_books_health_orgs` (DIG-6c, task 5480, email_app_master_plan.md
+    # §24.2d) lists the organization ids whose Zoho Books dataset rows the
+    # hourly health check reads, with a comma between ids, or `*`. Empty: off,
+    # the default. Off, the job reads no dataset row. The job is the one DIG-2
+    # job of `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.zoho_books_health_orgs`. A SIGHUP reload applies a
+    # change. Each Books class is `log` until a canary reads it zero, so it
+    # files no task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_zoho_books_health_r8.py,
+    # tests/unit/test_data_health_coverage.py.
+    zoho_books_health_orgs: str = ""
 
 
 #: Task 4086. The flags whose flip stays the owner's in every window
@@ -2540,6 +2570,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     whatsapp_bots_orgs
+    whatsapp_channel_events_orgs
     whatsapp_forward_guard_orgs
     whatsapp_group_readback_orgs
     workflow_unattended_orgs

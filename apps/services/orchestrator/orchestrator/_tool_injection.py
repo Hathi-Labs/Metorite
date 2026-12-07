@@ -372,9 +372,11 @@ def _run_covered(agent_name: str, organization_id: str | None = None) -> bool:
 #: ``tests/unit/test_untrusted_frame.py``.
 try:
     from acb_skills.egress import (
+        FORWARD_STORE_WRITE_REFUSED,
         MAIL_STORE_WRITE_REFUSED,
         MARK_CLEAR,
         MARK_MARKED,
+        RUN_STORE_WRITE_REFUSED,
         STORE_WRITES,
         UNTRUSTED_INPUT_AGENTS,
         is_delegation_tool,
@@ -390,6 +392,8 @@ except ImportError:  # pragma: no cover - acb_skills ships with the platform
         "save_memory", "save_episode", "save_agent_memory", "save_org_memory", "save_note",
     })
     MAIL_STORE_WRITE_REFUSED = "{tool} did not run."
+    FORWARD_STORE_WRITE_REFUSED = "{tool} did not run."
+    RUN_STORE_WRITE_REFUSED = "{tool} did not run."
 
     async def run_holds_mail(agent_name: Any = None, ctx: Any = None) -> bool:
         """Fail closed: with no reader, each run holds mail."""
@@ -1212,9 +1216,12 @@ def _gate_injected_tool(fn: Any) -> Any:
             # the fixed refusal at once. It asks no card, because a hidden
             # store is not a copy that the member can see or delete. An
             # UNKNOWN mark counts as mail (``run_holds_mail`` fails closed).
-            if tool_name in STORE_WRITES and await _run_holds_mail_here():
-                _log.info("permission.mail_store_write_refused", tool=tool_name)
-                return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+            # Task 5514 (WB-45): a forward in the run's chat refuses it too.
+            # Task 5516: so does a run that the store-write hold marks
+            # (:func:`_store_write_refusal`).
+            refused = await _store_write_refusal(tool_name)
+            if refused is not None:
+                return refused
             # WS-17 EM-G11f3 round 2: the mail agent's own run reads no mark
             # (:func:`_run_reads_mail_itself`). The executor marks the calling
             # session BEFORE the sub-run starts, so without this its own
@@ -1413,6 +1420,144 @@ async def _run_holds_mail_here() -> bool:
 
         agent = str((artifact_context() or {}).get("agent_name") or "")
         return await run_holds_mail(agent)
+    except Exception:  # fail closed
+        return True
+
+
+async def _store_write_refusal(tool_name: str) -> str | None:
+    """The fixed answer of a :data:`STORE_WRITES` call that must not run, or
+    None. The tool gate gives it at once, and asks no card.
+
+    First a run that :data:`_STORE_WRITE_HOLD` marks (task 5516). It reads
+    nothing. Then mail (WS-17 EM-G11f3). Then a forwarded WhatsApp message in
+    the run's chat (task 5514, WB-45): a forward is another person's words,
+    and the model can copy it into memory as the member's own. No flag."""
+    if tool_name not in STORE_WRITES:
+        return None
+    if _STORE_WRITE_HOLD.get():
+        _log.info("permission.held_run_store_write_refused", tool=tool_name)
+        return RUN_STORE_WRITE_REFUSED.format(tool=tool_name)
+    if await _run_holds_mail_here():
+        _log.info("permission.mail_store_write_refused", tool=tool_name)
+        return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+    if await _run_thread_holds_forward():
+        _log.info("permission.forward_store_write_refused", tool=tool_name)
+        return FORWARD_STORE_WRITE_REFUSED.format(tool=tool_name)
+    return None
+
+
+def _held_tool_name(tool: Any) -> str:
+    """The name that the model calls *tool* by: a ``FunctionTool``'s name, or
+    the function's own name."""
+    return str(getattr(tool, "name", None)
+               or getattr(getattr(tool, "func", tool), "__name__", "") or "")
+
+
+#: True when the run on this frame may write no hidden store at all (task
+#: 5516, WB-45). :func:`bind_store_write_hold` sets it in the drain task of
+#: the ``/copilot/chat`` route. Each task that the run starts copies it, so a
+#: delegated run inherits it, though it binds a session of its own. The
+#: executor never sets it, so its runs keep the mail and forward checks.
+_STORE_WRITE_HOLD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "acb_run_store_write_hold", default=False,
+)
+
+
+def bind_store_write_hold() -> None:
+    """Mark the run on this frame, and each run that it starts, as a run that
+    writes no hidden store. Call it in the frame that runs the agent, not in
+    the handler. Fence: ``tests/unit/test_forward_store_write_guard.py``."""
+    _STORE_WRITE_HOLD.set(True)
+
+
+def withhold_store_writes(agent: Any) -> frozenset[str]:
+    """Remove each :data:`STORE_WRITES` tool from *agent*, with no condition
+    (task 5516, WB-45). Returns the names that it removed.
+
+    For the ``/copilot/chat`` route of ``gateway/main.py``. That route builds
+    the orchestrator agent itself, so :func:`_gate_injected_tool` never wraps
+    its tools. Mail can enter its run in the middle of the run, through a
+    delegated mail agent, and a forward can sit in its thread. A check before
+    the run cannot see the first, so the route keeps no store write at all.
+    The caller also calls :func:`bind_store_write_hold` in its drain task, so
+    a run that this agent delegates to is refused too. No surface of the
+    product calls the route now (``agent/chat/route.ts`` sends the
+    orchestrator to ``/agent/run/stream``). An agent whose tools it cannot
+    read raises, so the route fails closed and runs no agent.
+    """
+    opts = getattr(agent, "default_options", None)
+    tools = opts.get("tools") if isinstance(opts, dict) else None
+    if tools is None and isinstance(opts, dict):
+        return frozenset()
+    if not isinstance(tools, list):
+        raise TypeError("the agent's tools are not a list, so no store write is removed")
+    removed = frozenset(_held_tool_name(t) for t in tools) & STORE_WRITES
+    tools[:] = [t for t in tools if _held_tool_name(t) not in STORE_WRITES]
+    _log.info("permission.store_writes_withheld", tools=sorted(removed))
+    return removed
+
+
+#: The "no forward" answers of :func:`_run_thread_holds_forward`, by run. The
+#: key is the run id, the org and the chats, all from the run's binding.
+#: Bounded: a full map is cleared. A cleared entry only costs one more read.
+_RUN_FORWARD_ANSWERS: dict[tuple[str, str, tuple[str, ...]], bool] = {}
+_RUN_FORWARD_ANSWERS_MAX = 1024
+
+
+def _run_forward_threads() -> tuple[str, ...]:
+    """The chats that a run on this frame can hold text from.
+
+    The run's own session, and the chat that asked a delegated run
+    (``deliver_to``). Both come from the run's bound artifact context, never
+    from a tool argument or a request field (R5)."""
+    from acb_skills.write_artifact import DELIVER_TO, artifact_context
+
+    ctx = artifact_context() or {}
+    target = ctx.get(DELIVER_TO)
+    found: list[str] = []
+    for raw in (ctx.get("session_id"),
+                target.get("session_id") if isinstance(target, Mapping) else None):
+        sid = str(raw or "").strip()
+        if sid and sid not in found:
+            found.append(sid)
+    return tuple(found)
+
+
+async def _run_thread_holds_forward() -> bool:
+    """True when the chat of the run on this frame holds a forward (task 5514).
+
+    The one check is ``gateway...bot_run.forward_blocks_memory``, which the
+    three automatic Mem0 paths ask too (task 4732). The org is the run's
+    bound tenant (:func:`_run_org`). The chats come from
+    :func:`_run_forward_threads`. A "no forward" answer is kept for the run,
+    so each store write does not read the database again. A True answer is
+    not kept, because a fault reads True too, and the next call reads again.
+    A fault reads True, so the gate fails closed. Fence:
+    ``tests/unit/test_forward_store_write_guard.py``.
+    """
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        threads = _run_forward_threads()
+        if not threads:
+            return False
+        org = str(_run_org() or "")
+        run_id = str((artifact_context() or {}).get("run_id") or "")
+        key = (run_id, org, threads)
+        if run_id and key in _RUN_FORWARD_ANSWERS:
+            return _RUN_FORWARD_ANSWERS[key]
+        from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+        held = False
+        for sid in threads:
+            if await forward_blocks_memory(org or None, sid):
+                held = True
+                break
+        if run_id and not held:
+            if len(_RUN_FORWARD_ANSWERS) >= _RUN_FORWARD_ANSWERS_MAX:
+                _RUN_FORWARD_ANSWERS.clear()
+            _RUN_FORWARD_ANSWERS[key] = held
+        return held
     except Exception:  # fail closed
         return True
 

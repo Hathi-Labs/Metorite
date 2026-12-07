@@ -274,6 +274,9 @@ _READERS = {
     "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
+    "WHATSAPP_CHANNEL_EVENTS_ORGS": (
+        "gateway.routes.whatsapp.org_events", "channel_events_enabled",
+    ),
     "WHATSAPP_FORWARD_GUARD_ORGS": (
         "gateway.routes.whatsapp_channel.flags", "forward_guard_on",
     ),

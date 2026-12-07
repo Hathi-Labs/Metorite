@@ -94,6 +94,7 @@ __all__ = [
     "EGRESS_HOLD_NOTE_PACK_OTHER",
     "EGRESS_HOLD_NOTE_SANDBOX",
     "EGRESS_WITHHELD_ANSWER",
+    "FORWARD_STORE_WRITE_REFUSED",
     "HELD_CARD_SEND_TOOLS",
     "HELD_CARD_WRITE_TOOLS",
     "HELD_CLASS_C_TOOLS",
@@ -116,6 +117,7 @@ __all__ = [
     "RUN_CLEAR_TOOLS",
     "RUN_MARK_MAX",
     "RUN_MARK_TTL_S",
+    "RUN_STORE_WRITE_REFUSED",
     "STORE_WRITES",
     "UNTRUSTED_INPUT_AGENTS",
     "ChatHoldProvider",
@@ -765,6 +767,24 @@ async def run_holds_mail(
 MAIL_STORE_WRITE_REFUSED = (
     branded("{tool} did not run. This chat holds text from email, and Metorite keeps "
     "no copy of email in a memory store or a note. Answer with what you have.")
+)
+
+#: The answer of a :data:`STORE_WRITES` tool in a run whose chat holds a
+#: message that the member forwarded on WhatsApp (task 5514, WB-45). The tool
+#: gate gives it at once and asks no card. A forward is another person's
+#: words, so no hidden store keeps a copy of it as the member's own.
+FORWARD_STORE_WRITE_REFUSED = (
+    branded("{tool} did not run. This chat holds a forwarded message, so Metorite "
+    "keeps nothing from this chat in a memory store or a note. Answer with what you have.")
+)
+
+#: The answer of a :data:`STORE_WRITES` tool in a run that may write no hidden
+#: store at all (task 5516, WB-45). The ``/copilot/chat`` route binds this
+#: hold for its run and for each run that its run starts. Mail or a forward
+#: can enter that run at any step, so the route keeps no store write.
+RUN_STORE_WRITE_REFUSED = (
+    branded("{tool} did not run. Metorite keeps nothing from this chat in a memory "
+    "store or a note. Answer with what you have.")
 )
 
 

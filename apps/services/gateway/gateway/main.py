@@ -1882,9 +1882,30 @@ if _HAS_MAF:
             except Exception:
                 pass
 
+            # The thread of this run. The control plane always sends it.
+            _thread_id: str = (
+                input_data.get("thread_id") or input_data.get("threadId") or ""
+            )
+
+            # Task 5516 (WB-45): this route builds the agent itself, so the
+            # executor's tool gate never sees it. Mail can enter the run
+            # through a delegated agent, and a forward can sit in the thread.
+            # So no tool of this run writes a memory store or a note, with no
+            # condition. The generator below binds the hold, so a delegated
+            # run is refused too. No surface of the product calls this route.
+            from orchestrator._tool_injection import (
+                bind_store_write_hold,
+                withhold_store_writes,
+            )
+
+            withhold_store_writes(agent)
+
             protocol_runner = _AgentFrameworkAgent(agent=agent)
 
             async def event_generator():
+                # Task 5516: each run that this one starts copies the hold.
+                # It binds before the runner starts the agent.
+                bind_store_write_hold()
                 encoder = _EventEncoder()
                 # Expose the run's tier so delegated specialists inherit it. Set
                 # HERE (inside the streaming generator) so the tools' ContextVar
@@ -1918,9 +1939,7 @@ if _HAS_MAF:
             # Redis subscriber: client disconnects don't kill the run, and the
             # reconnect endpoint can replay missed events.  thread_id comes from
             # the AG-UI request body (the control plane always sends it).
-            _thread_id: str = (
-                input_data.get("thread_id") or input_data.get("threadId") or ""
-            )
+            # ``_thread_id`` is read above, before the agent's tools are set.
 
             # Authoritative persistence at run end (core_loop_unification
             # Phase 1/2): fold the run's Redis event log into the same row
@@ -1977,6 +1996,17 @@ if _HAS_MAF:
                         )
                         return
                     if not (user_id and _mem_conv_in):
+                        return
+                    # Task 4732: a thread that holds a forwarded WhatsApp
+                    # turn never goes to Mem0 (fail closed, no flag).
+                    from gateway.routes.whatsapp_channel.bot_run import (
+                        forward_blocks_memory,
+                    )
+                    if await forward_blocks_memory(_organization_id, _thread_id):
+                        _log.info(
+                            "copilot_chat.run_end_memory_extraction_skipped_forward",
+                            thread_id=(_thread_id or "")[:12],
+                        )
                         return
                     try:
                         from acb_memory import (

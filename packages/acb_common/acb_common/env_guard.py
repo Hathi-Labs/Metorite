@@ -824,6 +824,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # DIG-6d: the hourly health check of the Salesforce store. A tenant that
     # set it could start the read for every org.
     "SALESFORCE_HEALTH_ORGS",
+    # DIG-6c: the hourly health check of the Zoho Books dataset store. A
+    # tenant that set it could start the read for every org.
+    "ZOHO_BOOKS_HEALTH_ORGS",
     # WS-CAL CE-19: an answer from Metorite sends a reply to a real person. A
     # tenant that set it could send replies for every org.
     "CALENDAR_RSVP_ORGS",

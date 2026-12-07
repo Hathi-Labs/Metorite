@@ -21,22 +21,32 @@ from __future__ import annotations
 from typing import Any
 
 # H4 and H-328 part (c): the org of an event is the tenant that the EMITTER
-# bound. `dispatch_event` reads `current_tenant()` ONCE at entry. A member
-# request binds it (`projects/core.py` emit, `studio/preview.py`
-# `emit_record_event`), so the org is a trusted fact of the request. The other
-# emitters (`routes/agent.py` `receive_webhook`, the Zoho and Gmail receivers
-# and `ingestion/consumer.py`) bind no tenant, so they start nothing, as
-# before. With no tenant, or with an org that is not on
+# bound. `dispatch_event` reads `current_tenant()` ONCE at entry. Two kinds of
+# emitter bind it, so the org is a trusted fact:
+#
+# * A member request (`projects/core.py` emit, `studio/preview.py`
+#   `emit_record_event`) binds the org of the session.
+# * WB-46a: the WhatsApp hand-over consumer (`routes/whatsapp/org_handover.py`,
+#   rule 5a) binds each org of `WHATSAPP_BOTS_ORGS` from the org list, as a
+#   job binds from its own record. It never takes the org from the message.
+#   It calls the door with no session open, and with the source `whatsapp`.
+#
+# The other emitters (`routes/agent.py` `receive_webhook`, the Zoho and Gmail
+# receivers and `ingestion/consumer.py`) bind no tenant, so they start
+# nothing, as before. With no tenant, or with an org that is not on
 # `WORKFLOW_UNATTENDED_ORGS`, the door logs one line and starts nothing.
 # ⚠️ Never take the org from the payload: it is request input (R5, R11). Never
 # loop over each org: an event of org A would then start B's workflow.
 from acb_common.db import current_tenant
 from gateway.routes.workflows import unattended
+from gateway.routes.workflows.catalog import CHANNEL_SOURCE
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb
 from gateway.routes.workflows.service import (
+    DuplicateDelivery,
     RunRejected,
     _change_link,
     _member_blind_write_nodes,
+    _model_nodes,
     _record_link,
     load_version_serialized,
     start_run,
@@ -164,14 +174,21 @@ def _checked_link(link: tuple[Any, ...] | None) -> tuple[str, str, int | None] |
         return None
 
 
-async def _event_match(db: Any, row: Any, org: str) -> tuple[Any, dict[str, Any], Any] | None:
+async def _event_match(
+    db: Any, row: Any, org: str, source: str = "",
+) -> tuple[Any, dict[str, Any], Any] | None:
     """``(row, version, facts of the pause)`` of one candidate whose author may
     hear the event, read in the session *db* of the door, or None.
 
     A workflow with no version starts nothing. A task node writes
     ``pm_tasks`` with no member check, and an event names no member to check,
     so the door refuses it. WS-STU I10b: the facts of the pause come from the
-    same session (``publish.pause_facts``)."""
+    same session (``publish.pause_facts``).
+
+    WB-46a (``whatsapp_bots.md`` §14.3 WB-46 decision 7): for the source
+    ``whatsapp`` the door also refuses a version with an agent node. A
+    contact outside the org starts that run, and no member pays for it. The
+    door logs the refusal with the workflow id only, and starts no run."""
     from gateway.routes.workflows import publish  # late: publish imports service
 
     serialized = await load_version_serialized(
@@ -182,6 +199,12 @@ async def _event_match(db: Any, row: Any, org: str) -> tuple[Any, dict[str, Any]
     if _member_blind_write_nodes(serialized):
         _log.warning(
             "workflows.event_run_refused_task_node",
+            workflow_id=str(row.workflow_id),
+        )
+        return None
+    if source == CHANNEL_SOURCE and _model_nodes(serialized):
+        _log.warning(
+            "workflows.event_run_refused_model_node",
             workflow_id=str(row.workflow_id),
         )
         return None
@@ -207,14 +230,66 @@ async def _event_paused(org: str, workflow_id: str, facts: Any) -> bool:
     return True
 
 
+_EVENT_WORKFLOWS_SQL = """SELECT t.config, w.id AS workflow_id, w.name,
+                                  w.owner_email, w.latest_version, w.variables
+                             FROM workflow_triggers t
+                             JOIN workflows w ON w.id = t.workflow_id
+                            WHERE t.kind = 'event' AND t.enabled
+                              AND w.status = 'published'
+                              AND w.latest_version IS NOT NULL"""
+
+
+def _candidates(
+    rows: Any, source: str, event_type: str, payload: dict[str, Any],
+) -> list[Any]:
+    """The rows whose trigger matches the event, one for each workflow. One
+    event starts one run of a workflow, even when two of its triggers match
+    (STU-E3). Pure."""
+    candidates: list[Any] = []
+    listed: set[str] = set()
+    for row in rows:
+        config = parse_jsonb(row.config, {}) or {}
+        if not event_trigger_matches(config, source, event_type, payload):
+            continue
+        if str(row.workflow_id) in listed:
+            continue
+        listed.add(str(row.workflow_id))
+        candidates.append(row)
+    return candidates
+
+
+async def has_event_workflow(
+    db: Any, source: str, event_type: str, payload: dict[str, Any] | None = None,
+) -> bool:
+    """True when the org that *db* is bound to has at least one published
+    workflow with an enabled event trigger that matches the event (WB-46a,
+    the fourth fact of rule 5a). It reads in the caller's bound session, and
+    RLS keeps the read in that org. It uses the matcher of the door
+    (:func:`event_trigger_matches`), so the two never differ."""
+    rows = (await db.execute(text(_EVENT_WORKFLOWS_SQL))).fetchall()
+    return any(
+        event_trigger_matches(parse_jsonb(r.config, {}) or {}, source, event_type, payload)
+        for r in rows
+    )
+
+
 async def dispatch_event(
-    source: str, event_type: str, payload: dict[str, Any]
+    source: str, event_type: str, payload: dict[str, Any], *,
+    delivery_key: str | None = None,
 ) -> list[dict[str, str]]:
     """Start a run for every published workflow of the bound org that is bound
     to this event.
 
     Best-effort and never raises — event delivery must not break the webhook
     receivers that call it. Returns ``[{workflow_id, run_id}, …]``.
+
+    WB-46a: *delivery_key* goes to ``start_run`` for each match. A second
+    call with the same key starts no second run of a workflow:
+    ``start_run`` raises :class:`DuplicateDelivery`, and the door catches it
+    for each match. Such a match is in the result with the id of the first
+    run and ``duplicate`` ``"true"``, so the caller counts it as a start. One
+    duplicate never stops the other matches. ``None``, the default, keeps the
+    door as it was.
 
     STU-D22c-1: a run of a Studio record event names its record. The link
     comes only from ``preview.take_record_link``, which the door's emit set,
@@ -247,31 +322,8 @@ async def dispatch_event(
         # One short session reads the candidate rows and closes. It never
         # holds a second connection (STU-E3 pool fix).
         async with _tenant_session(org) as db:
-            rows = (
-                await db.execute(
-                    text(
-                        """SELECT t.config, w.id AS workflow_id, w.name,
-                                  w.owner_email, w.latest_version, w.variables
-                             FROM workflow_triggers t
-                             JOIN workflows w ON w.id = t.workflow_id
-                            WHERE t.kind = 'event' AND t.enabled
-                              AND w.status = 'published'
-                              AND w.latest_version IS NOT NULL"""
-                    ),
-                )
-            ).fetchall()
-        # One event starts one run of a workflow, even when two of its
-        # triggers match (STU-E3).
-        candidates: list[Any] = []
-        listed: set[str] = set()
-        for row in rows:
-            config = parse_jsonb(row.config, {}) or {}
-            if not event_trigger_matches(config, source, event_type, payload):
-                continue
-            if str(row.workflow_id) in listed:
-                continue
-            listed.add(str(row.workflow_id))
-            candidates.append(row)
+            rows = (await db.execute(text(_EVENT_WORKFLOWS_SQL))).fetchall()
+        candidates = _candidates(rows, source, event_type, payload)
         # The access of each DISTINCT author, asked once and outside any
         # session: the resolver opens a session of its own.
         studio_held: dict[str, bool] = {}
@@ -284,7 +336,7 @@ async def dispatch_event(
                 for row in candidates:
                     if not await _author_may_hear(db, row, source, payload, org, studio_held):
                         continue
-                    match = await _event_match(db, row, org)
+                    match = await _event_match(db, row, org, source)
                     if match is not None:
                         matches.append(match)
         # The session is closed before `start_run`: the run opens its own.
@@ -309,8 +361,14 @@ async def dispatch_event(
                     package_id=None if link is None else link[0],
                     record_id=None if link is None else link[1],
                     change_id=None if link is None else link[2],
+                    delivery_key=delivery_key,
                 )
                 started.append({"workflow_id": str(row.workflow_id), "run_id": run_id})
+            except DuplicateDelivery as dup:
+                # A replay of the same delivery: the first run stands.
+                _log.info("workflows.event_run_duplicate", workflow_id=str(row.workflow_id))
+                started.append({"workflow_id": str(row.workflow_id), "run_id": dup.run_id,
+                                "duplicate": "true"})
             except RunRejected as exc:
                 _log.warning(
                     "workflows.event_run_rejected",

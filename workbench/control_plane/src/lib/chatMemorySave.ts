@@ -21,8 +21,18 @@
  * turn of the default agent, with the user messages that it answered. A turn
  * that names no agent is left out, because nothing says who answered it.
  *
- * Spec: `project-docs/specs/maf_coding_engine.md` §16.3.
- * Fence: `src/lib/chatMemorySave.test.ts`.
+ * ⚠️ **A forwarded message is never the member's own words** (task 4732,
+ * WB-45). A WhatsApp thread can hold a message that the member forwarded from
+ * someone else. Its row carries the `forwarded` event, and the WhatsApp run
+ * frames it as foreign text. The save drops each exchange that holds such a
+ * row: the forward and the reply to it. It also sends the thread id, so the
+ * gateway skips the whole save when the thread holds a forward
+ * (`gateway/routes/memory.py::add_memories`). A client check alone is not a
+ * fence, so the server check is the one of record.
+ *
+ * Spec: `project-docs/specs/maf_coding_engine.md` §16.3,
+ * `project-docs/specs/whatsapp_bots.md` §14.3.
+ * Fences: `src/lib/chatMemorySave.test.ts`, `tests/unit/test_memory_forward_guard.py`.
  */
 import type { ChatMessage } from "@/lib/chatStore";
 
@@ -42,7 +52,15 @@ export function isDefaultAgent(name: string | null | undefined): boolean {
   return DEFAULT_AGENT_NAMES.has(String(name ?? "").toLowerCase().trim());
 }
 
-type Turn = Pick<ChatMessage, "role" | "content" | "authorKind" | "authorEmail">;
+type Turn = Pick<ChatMessage, "role" | "content" | "authorKind" | "authorEmail" | "customEvents">;
+
+/** The event that marks a forwarded WhatsApp turn (WB-45, `handoff.FOREIGN_TURNS`). */
+export const FORWARDED_EVENT = "forwarded";
+
+/** True when *m* is a forwarded message, not the member's own words. */
+export function isForwarded(m: Pick<Turn, "customEvents">): boolean {
+  return Array.isArray(m.customEvents) && m.customEvents.some((e) => e?.name === FORWARDED_EVENT);
+}
 
 /** True when the assistant turn *m* names the default agent as its author. */
 function byDefaultAgent(m: Turn): boolean {
@@ -52,7 +70,8 @@ function byDefaultAgent(m: Turn): boolean {
 /**
  * The messages of *messages* that the default agent took part in: each of
  * its assistant turns, and the user messages since the previous assistant
- * turn. Empty messages and system messages never count.
+ * turn. Empty messages and system messages never count. An exchange that
+ * holds a forwarded message never counts, its reply included (task 4732).
  */
 export function defaultAgentTurns(
   messages: readonly Turn[],
@@ -65,7 +84,7 @@ export function defaultAgentTurns(
       continue;
     }
     if (m.role !== "assistant") continue;
-    if (byDefaultAgent(m)) {
+    if (byDefaultAgent(m) && !asked.some(isForwarded)) {
       for (const turn of [...asked, m]) {
         if (turn.content.trim()) {
           out.push({ role: turn.role as "user" | "assistant", content: turn.content });
@@ -80,6 +99,9 @@ export function defaultAgentTurns(
 type SaveOptions = {
   /** The signed-in member. With none, the chat saves nothing. */
   memoryUserId: string | null | undefined;
+  /** The chat's thread. The gateway checks it for a forward. With none, the
+   *  chat saves nothing, because the server cannot check it (task 4732). */
+  threadId: string | null | undefined;
   messages: readonly Turn[];
   fetchImpl?: typeof fetch;
 };
@@ -90,10 +112,11 @@ type SaveOptions = {
  */
 export function saveConversationOnUnmount({
   memoryUserId,
+  threadId,
   messages,
   fetchImpl = fetch,
 }: SaveOptions): boolean {
-  if (!memoryUserId) return false;
+  if (!memoryUserId || !threadId) return false;
   const payload = defaultAgentTurns(messages);
   if (payload.length === 0) return false;
   try {
@@ -102,7 +125,7 @@ export function saveConversationOnUnmount({
       headers: { "Content-Type": "application/json" },
       // No userId: the scope is the signed-in member, resolved server-side.
       // Sending one here would be a claim the route no longer accepts.
-      body: JSON.stringify({ messages: payload }),
+      body: JSON.stringify({ messages: payload, threadId }),
       keepalive: true,
     }).catch(() => {});
   } catch {
