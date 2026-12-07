@@ -2449,6 +2449,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_workflows_unattended_flag.py.
     workflow_unattended_orgs: str = ""
 
+    # `zoho_books_health_orgs` (DIG-6c, task 5480, email_app_master_plan.md
+    # §24.2d) lists the organization ids whose Zoho Books dataset rows the
+    # hourly health check reads, with a comma between ids, or `*`. Empty: off,
+    # the default. Off, the job reads no dataset row. The job is the one DIG-2
+    # job of `gateway.mail_health`, and the one reader is
+    # `gateway.mail_health.zoho_books_health_orgs`. A SIGHUP reload applies a
+    # change. Each Books class is `log` until a canary reads it zero, so it
+    # files no task. A flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_zoho_books_health_r8.py,
+    # tests/unit/test_data_health_coverage.py.
+    zoho_books_health_orgs: str = ""
+
 
 #: Task 4086. The flags whose flip stays the owner's in every window
 #: (CLAUDE.md §3a rule 3): a flip moves money or credits, reaches a real person

@@ -1632,6 +1632,17 @@ reader is `gateway.routes.workflows.core.author_gate_on`, and each request
 asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`ZOHO_BOOKS_HEALTH_ORGS` turns on the hourly health check of the Zoho Books
+dataset store (`email_app_master_plan.md` §24.2d, DIG-6c, task 5480). For
+each listed org, the one job of `MAIL_HEALTH_ORGS` also reads the fetched rows
+of each Books connection, for five classes of broken row. `*` lists every
+org, and the default is empty. Empty reads no dataset row. Each Books class is
+`log`, so it files no task until a canary reads it zero.
+
+Its readers are `gateway.mail_health.zoho_books_health_orgs` and
+`gateway.mail_health.zoho_books_org_enabled`. The seed and each job ask them,
+so a reload applies at the next hour. A flip is `enforcement-flip`.
+
 A reload does NOT apply any other key. The log names each one under
 `restart`. That includes:
 
