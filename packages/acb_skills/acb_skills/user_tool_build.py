@@ -1830,6 +1830,45 @@ def inline_on(org: str | None) -> bool:
         return False
 
 
+#: Task 5530 (§12.4 decision 12): the gaps that a member's build ask made, by
+#: (org, run, gap id). ``orchestrator.tool_gap_path`` adds each one from the
+#: run binding, never from request input. A build of such a gap always shows
+#: the card. The oldest key goes at :data:`ASKED_GAPS_MAX` keys.
+_ASKED_GAPS: dict[tuple[str, str, str], None] = {}
+ASKED_GAPS_MAX = 4096
+
+
+def _gap_key(org: object, run: object, gap: object) -> tuple[str, str, str]:
+    import uuid as _uuid
+
+    return (str(org or "").strip().lower(), str(run or "").strip(),
+            str(_uuid.UUID(str(gap))))
+
+
+def mark_asked_gap(org: str, run: str, gap: str) -> None:
+    """Record that the build ask of *run* made the gap *gap* (task 5530).
+    A bad id records nothing."""
+    try:
+        key = _gap_key(org, run, gap)
+    except (TypeError, ValueError):
+        return
+    if not key[0] or not key[1]:
+        return
+    _ASKED_GAPS.pop(key, None)
+    while len(_ASKED_GAPS) >= ASKED_GAPS_MAX:
+        _ASKED_GAPS.pop(next(iter(_ASKED_GAPS)))
+    _ASKED_GAPS[key] = None
+
+
+def asked_gap(org: str, run: str, gap: str) -> bool:
+    """True when a build ask of *run* in *org* made *gap*. A fault reads as
+    True, so the build shows the card (fail closed)."""
+    try:
+        return _gap_key(org, run, gap) in _ASKED_GAPS
+    except Exception:  # fail closed: the card
+        return True
+
+
 def _claim_inline_run(org: str, run: str) -> bool:
     """Take the one inline build of the run (decision 8). False when the run
     took it already. The check and the add have no await between them."""
@@ -2261,7 +2300,9 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         marked = egress.run_read_outside_text() or await egress.session_is_marked()
         # Task 5530 (§12.4 decision 12): an inline build uses the packages of
         # the image only, so a need of a PyPI package always shows the card.
-        inline = inline_on(org) and not marked and not pypi
+        # A gap that a member's build ask made always shows the card too.
+        inline = (inline_on(org) and not marked and not pypi
+                  and not asked_gap(org, run, gap))
         if inline:
             if not _claim_inline_run(org, run):
                 _log_build(org, run, gap, "refused_inline_used", 0, 0)

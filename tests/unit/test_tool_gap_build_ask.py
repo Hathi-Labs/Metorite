@@ -450,3 +450,22 @@ def test_the_model_texts_hold_no_internal_route_and_say_pypi_is_open() -> None:
     assert "PyPI" in tp._FIND_DESCRIPTION and "PyPI" in (ute.build_tool.__doc__ or "")
     assert "do not give up" in " ".join((cr.compute_run.__doc__ or "").split())
     assert "Never show an id" in " ".join((ute.build_tool.__doc__ or "").split())
+
+
+async def test_an_asked_gap_is_marked_for_the_card_and_a_plain_one_is_not(monkeypatch) -> None:
+    """Fix round 3: the hook marks the gap of an ask from the run binding, so
+    build_tool shows the card. A sure none with no ask marks nothing."""
+    from acb_skills import user_tool_build as ute
+
+    monkeypatch.setattr(ute, "_ASKED_GAPS", {})
+    fk.install(monkeypatch, picks=dict(UNSURE_PICKS))
+    with fk.in_run(), member_typed(ASK_1):
+        await tgp.gap_hook(QUERY, _live())
+    assert ute.asked_gap(fk.ORG, fk.RUN, GAP) is True
+    assert ute.asked_gap(fk.ORG, "run-other", GAP) is False
+
+    monkeypatch.setattr(ute, "_ASKED_GAPS", {})
+    fk.install(monkeypatch, picks={"answer": ("none", 0.95), "category": ("other", 0.95)})
+    with fk.in_run(), member_typed(ORDINARY):
+        await tgp.gap_hook(QUERY, _live())
+    assert ute._ASKED_GAPS == {}

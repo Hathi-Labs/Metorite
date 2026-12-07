@@ -305,6 +305,49 @@ async def test_a_pypi_build_shows_the_card_with_the_flag_on(inline: Any) -> None
     assert ("grant", w.ute.INSTALL_HOSTS) in w.broker.calls
 
 
+async def test_a_gap_of_a_build_ask_shows_the_card(inline: Any,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 5530 fix round 3. Flag on, no mark, no pypi: a gap that the
+    member's build ask made still shows the card.
+
+    Mutation: drop ``not asked_gap(...)`` from the inline rule -> red."""
+    w = inline
+    monkeypatch.setattr(w.ute, "_ASKED_GAPS", {})
+    w.ute.mark_asked_gap(ENGINE_ORG, CHAT_RUN, GAP)
+    w.files = package_files()
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    [card] = w.cards
+    assert w.ute.CARD_PYPI in card["context"]
+    assert told.startswith("The tool of the gap"), told
+    assert w.builds[0].image_only is False
+
+
+@pytest.mark.parametrize("other", ["run", "org", "gap"])
+async def test_an_asked_gap_of_another_run_or_org_does_not_count(
+        inline: Any, monkeypatch: pytest.MonkeyPatch, other: str) -> None:
+    """Task 5530 fix round 3. The record of another run, org or gap leaves
+    the inline build of today."""
+    w = inline
+    monkeypatch.setattr(w.ute, "_ASKED_GAPS", {})
+    org, run, gap = ENGINE_ORG, CHAT_RUN, GAP
+    if other == "run":
+        run = "run-other"
+    elif other == "org":
+        org = "0b0b0b0b-0000-4000-8000-0000000000dd"
+    else:
+        gap = GAP2
+    w.ute.mark_asked_gap(org, run, gap)
+    assert w.ute.asked_gap(ENGINE_ORG, CHAT_RUN, GAP) is False
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert w.cards == [] and w.builds[0].image_only is True, told
+
+
+def test_a_fault_of_the_asked_read_means_the_card() -> None:
+    from acb_skills import user_tool_build as ute
+
+    assert ute.asked_gap("org", "run", "not-a-uuid") is True
+
+
 # ── SBX-20c: the run that read outside text (owner call O4) ─────────────────
 # Repair round 2: ONE seam marks the run, fail closed. Each tool call of a
 # native run marks the run unless the tool is on ``egress.RUN_CLEAR_TOOLS``
@@ -788,7 +831,7 @@ def _inline_rule_findings(fn: ast.AsyncFunctionDef) -> list[str]:
                for t in n.targets if isinstance(t, ast.Name)}
     rule = assigns.get("inline")
     ok = (isinstance(rule, ast.BoolOp) and isinstance(rule.op, ast.And)
-          and len(rule.values) == 3
+          and len(rule.values) == 4
           and isinstance(rule.values[0], ast.Call)
           and getattr(rule.values[0].func, "id", "") == "inline_on"
           and isinstance(rule.values[1], ast.UnaryOp)
@@ -797,9 +840,15 @@ def _inline_rule_findings(fn: ast.AsyncFunctionDef) -> list[str]:
           # Task 5530: a PyPI need always shows the card.
           and isinstance(rule.values[2], ast.UnaryOp)
           and isinstance(rule.values[2].op, ast.Not)
-          and getattr(rule.values[2].operand, "id", "") == "pypi")
+          and getattr(rule.values[2].operand, "id", "") == "pypi"
+          # Task 5530 fix round 3: a gap of a build ask always shows the card.
+          and isinstance(rule.values[3], ast.UnaryOp)
+          and isinstance(rule.values[3].op, ast.Not)
+          and isinstance(rule.values[3].operand, ast.Call)
+          and getattr(rule.values[3].operand.func, "id", "") == "asked_gap")
     if not ok:
-        found.append("inline is not `inline_on(...) and not marked and not pypi`")
+        found.append("inline is not `inline_on(...) and not marked and not pypi "
+                     "and not asked_gap(...)`")
     if _mark_reads(assigns.get("marked")) != {"session_is_marked", "run_read_outside_text"}:
         found.append("marked is not `egress.run_read_outside_text() or "
                      "await egress.session_is_marked()`")

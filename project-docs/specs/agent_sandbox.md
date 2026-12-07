@@ -3565,6 +3565,9 @@ reserved at agent registration.
   - With no decide engine, nothing changes.
   - Each `no_match` of a typed ask shows the card, from an `unsure` pick or a
     sure `none` pick. It is never an inline build.
+  - The hook records each such gap by org, run and gap id, from the run
+    binding (`user_tool_build.mark_asked_gap`). `build_tool` reads the record
+    and then shows the card. A fault of the read also shows the card.
   - With `build_tool` in the request and no inline build, the `no_match`
     sentence is `SAY_BUILD_CARD`. It names `build_tool` and the card. Each
     `no_match` sentence ends with `SAY_PLAIN`: the member never reads an id,

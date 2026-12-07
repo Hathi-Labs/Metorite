@@ -636,6 +636,11 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
             app_id=decision.app_id)
     if gap_id is None:
         return None
+    if asked and decision.outcome == "no_match":
+        # Fix round 3: build_tool shows the card for this gap, never inline.
+        from acb_skills.user_tool_build import mark_asked_gap
+
+        mark_asked_gap(org, run, gap_id)
     # SBX-5b4: after the row commits, a reuse pick reads whether the package
     # is a stored tool of the member, and only when run_tool is in the request.
     runnable = False
