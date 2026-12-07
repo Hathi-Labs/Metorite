@@ -111,7 +111,8 @@ class _World:
         self.manifests: dict[int, dict[str, Any]] = {}
         self.run_as: str | None = None
         #: STU-CF-1a: the files hash of the live version, and the self move:
-        #: a version, a refusal to raise, or ``"closed"`` for a tool version.
+        #: a version, a refusal to raise, ``"closed"`` for a tool version, or
+        #: ``"kept"`` for a version that was approved already under the lock.
         self.files_sha: str | None = None
         self.self_answer: Any = "approved"
         self.self_calls: list[dict[str, Any]] = []
@@ -135,9 +136,10 @@ def _self_fakes(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
         if w.self_answer is None:
             return None
         w.review = "approved"
-        return store.PackageVersion(
+        return store.SelfApproval(version=store.PackageVersion(
             package_id=pid, version=version, manifest=None, bundle_sha256="0",
-            release_notes="", published_by=member, published_at=None, review_status="approved")
+            release_notes="", published_by=member, published_at=None,
+            review_status="approved"), moved=w.self_answer != "kept")
 
     monkeypatch.setattr(store, "version_files_sha256", version_files_sha256)
     monkeypatch.setattr(store, "self_approve_for_org", self_approve_for_org)

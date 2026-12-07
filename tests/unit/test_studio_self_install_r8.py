@@ -34,18 +34,23 @@ is not a pass. ``tests/fences.json`` names this file in ``must_run``.
 4. ``approve_version`` and ``review_for_account`` still refuse the owner.
 5. A tool version takes no self move: the install asks (202).
 6. The flag off keeps the ask of today. A code version needs the code flags.
-7. Review P2-3: while the newest decision of another holder on the package
-   is a reject, a publish of the same draft and a self install ask (202), and
-   nothing is approved. After another holder approves a later version, the
-   self install works again.
+7. Review P2-3 and round 2: let R be the highest version that another
+   holder rejected. While no other holder approved a version above R, a
+   publish of the same draft and a self install ask (202), and nothing is
+   approved. An approve of an OLDER version, and a new approval of the
+   account of an older version, do not lift R. An approve of a later version
+   does. A reject that holds its locks makes the self install wait, then ask.
 8. Review P2-2: a second holder reads the files of a self-approved version,
    and the approval of its org account needs their ``files_sha256``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
+import threading
+import time
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -536,3 +541,157 @@ def test_r8_the_files_of_an_approve_by_another_holder_stay_hidden(
 
     got = _run(world, go)
     assert isinstance(got, HTTPException) and got.status_code == 404, got
+
+
+# ── Review round 2: the guard compares version numbers ────────────────────
+
+
+async def _connect_account(org: str, provider: str, by: str) -> dict[str, Any]:
+    """A connected org row of *provider*, through the REAL writer. The body of
+    ``.../approval/account`` that names it."""
+    async with tenant_session(org) as db:
+        row = await connections_store.save_no_secret(
+            db, org, provider, "integrations", provider_meta={"r8": "cf1a"}, connected_by=by)
+        consent = (await db.execute(text(
+            "SELECT CAST(consent_id AS text) FROM integration_connections "
+            "WHERE id = CAST(:i AS uuid)"), {"i": row.id})).scalar_one()
+    return {"provider": provider, "connection_id": row.id, "consent_id": str(consent)}
+
+
+def _drop_account(world: Any, provider: str) -> None:  # noqa: F811
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM integration_connections WHERE provider = :p"),
+                  {"p": provider})
+
+
+def test_r8_an_approve_of_an_older_version_does_not_lift_a_reject(
+        world, self_on) -> None:  # noqa: F811
+    """Round 2, P1 case 1. v1 and v2 wait. Bob rejects v2, then the admin
+    approves v1. R is 2, and 1 is not above it. The owner publishes the
+    rejected draft as v3, and the self install asks."""
+    ana = _user("ana", world.a, publish_right=True)
+    bob = _user("bob", world.a, publish_right=True)
+    admin = _user("admin", world.a, publish_right=True)
+
+    async def go() -> Any:
+        pid = await _manifest_package(ana)
+        assert not isinstance(await _ask_v(ana, pid, 1), HTTPException)
+        assert not isinstance(await _publish(ana, pid), HTTPException)
+        assert not isinstance(await _ask_v(ana, pid, 2), HTTPException)
+        rejected = await _decide_v(bob, pid, 2, "reject")
+        assert not isinstance(rejected, HTTPException), rejected.detail
+        approved = await _decide_v(admin, pid, 1, "approve")
+        assert not isinstance(approved, HTTPException), approved.detail
+        assert not isinstance(await _publish(ana, pid), HTTPException)
+        return pid, await _read_and_install(ana, pid)
+
+    pid, (status, got) = _run(world, go)
+    assert status == 202, got
+    state = _state(world, pid)
+    assert state["states"] == [(1, "approved"), (2, "rejected"), (3, "pending")]
+    assert state["org"] == []
+    assert "self" not in [a.get("source") for a in state["audits"]]
+
+
+def test_r8_an_account_approval_of_an_older_version_does_not_lift_a_reject(
+        world, self_on) -> None:  # noqa: F811
+    """Round 2, P1 case 2. v1 is approved and live. Bob rejects v2. A routine
+    new approval of the org account of v1 writes ``review: approved`` for v1,
+    and 1 is not above R = 2. The self install of v3 asks."""
+    ana = _user("ana", world.a, publish_right=True)
+    bob = _user("bob", world.a, publish_right=True)
+    admin = _user("admin", world.a, publish_right=True)
+    provider = f"mcp:cf1a-{uuid.uuid4().hex[:8]}"
+
+    async def go() -> Any:
+        pid = await _manifest_package(ana)
+        assert not isinstance(await _ask_v(ana, pid, 1), HTTPException)
+        assert not isinstance(await _decide_v(bob, pid, 1, "approve"), HTTPException)
+        assert not isinstance(await _publish(ana, pid), HTTPException)
+        assert not isinstance(await _ask_v(ana, pid, 2), HTTPException)
+        assert not isinstance(await _decide_v(bob, pid, 2, "reject"), HTTPException)
+        body = await _connect_account(world.a, provider, admin.email)
+        account = await _call(admin, packages.approve_account_approval, package_id=pid,
+                              version="1", request=_Request(body))
+        assert not isinstance(account, HTTPException), account.detail
+        assert not isinstance(await _publish(ana, pid), HTTPException)
+        return pid, await _read_and_install(ana, pid)
+
+    try:
+        pid, (status, got) = _run(world, go)
+    finally:
+        _drop_account(world, provider)
+    assert status == 202, got
+    state = _state(world, pid)
+    assert state["states"] == [(1, "approved"), (2, "rejected"), (3, "pending")]
+    assert [a.get("account") is not None for a in state["audits"]
+            if a.get("review") == "approved" and a.get("by") == admin.email] == [True]
+    assert "self" not in [a.get("source") for a in state["audits"]]
+
+
+def test_r8_a_code_version_another_holder_approved_needs_no_hash_for_an_account(
+        world, code_on) -> None:  # noqa: F811
+    """Round 2. Only a version that ONLY its owner approved needs the hash.
+    Bob read the files and approved them with their hash, so the admin
+    approves the account with no hash."""
+    ana = _user("ana", world.a, publish_right=True)
+    bob = _user("bob", world.a, publish_right=True)
+    admin = _user("admin", world.a, publish_right=True)
+    provider = f"mcp:cf1a-{uuid.uuid4().hex[:8]}"
+
+    async def go() -> Any:
+        pid = await _modules_package(world, ana)
+        assert not isinstance(await _ask(ana, pid), HTTPException)
+        approved = await _approve(bob, pid, {"files_sha256": _sha(MODULES)})
+        assert not isinstance(approved, HTTPException), approved.detail
+        body = await _connect_account(world.a, provider, admin.email)
+        return pid, await _call(admin, packages.approve_account_approval, package_id=pid,
+                                version="1", request=_Request(body))
+
+    try:
+        pid, got = _run(world, go)
+    finally:
+        _drop_account(world, provider)
+    assert not isinstance(got, HTTPException), got.detail
+    assert got["review_status"] == "approved"
+    [row] = [a for a in _state(world, pid)["audits"] if a.get("account")]
+    assert "files_sha256" not in row
+
+
+def test_r8_a_reject_that_holds_its_locks_makes_the_self_install_wait(
+        world, self_on) -> None:  # noqa: F811
+    """Round 2. Bob rejects v1 in a transaction that stays open. The owner's
+    self install of v2 (another version row) waits on the package row, then
+    reads the reject and asks. Without the package row locks, the install
+    reads the guard before the commit and approves v2."""
+    ana = _user("ana", world.a, publish_right=True)
+    bob = _user("bob", world.a, publish_right=True)
+
+    async def setup() -> str:
+        pid = await _manifest_package(ana)
+        assert not isinstance(await _ask_v(ana, pid, 1), HTTPException)
+        assert not isinstance(await _publish(ana, pid), HTTPException)
+        return pid
+
+    pid = _run(world, setup)
+    held = threading.Event()
+
+    def rejecter() -> None:
+        async def go() -> None:
+            async with tenant_session(world.a) as db:
+                await store.reject_version(db, bob.email, pid, 1, can_publish=True)
+                held.set()
+                await asyncio.sleep(1.5)
+        _run(world, go)
+
+    t = threading.Thread(target=rejecter)
+    t.start()
+    assert held.wait(10)
+    started = time.monotonic()
+    status, got = _run(world, lambda: _read_and_install(ana, pid))
+    waited = time.monotonic() - started
+    t.join(10)
+    assert status == 202, got
+    assert waited > 0.5, "the install did not wait for the reject"
+    state = _state(world, pid)
+    assert state["states"] == [(1, "rejected"), (2, "pending")] and state["org"] == []

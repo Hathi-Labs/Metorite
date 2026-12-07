@@ -71,12 +71,12 @@ TOOL_PATHS = ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.js
 
 class _FilesDb(_FakeDb):
     """The fake of the approval suite, with the file paths and the hash of
-    the version (``_REVIEW_FILE_PATHS_SQL``), the newest decision of another
-    member (``_OTHER_DECISION_SQL``, review P2-3) and the source of the newest
-    review row (``_REVIEW_SOURCE_SQL``, review P2-2)."""
+    the version (``_REVIEW_FILE_PATHS_SQL``), the reject guard
+    (``_REJECT_GUARD_SQL``, review P2-3: *other* is its ``R`` or None) and the
+    source of the newest review row (``_REVIEW_SOURCE_SQL``, review P2-2)."""
 
     def __init__(self, *, paths: list[str] | None = None, sha: str | None = None,
-                 other: str | None = None, source: str | None = None, **kw: Any) -> None:
+                 other: int | None = None, source: str | None = None, **kw: Any) -> None:
         super().__init__(**kw)
         self.paths, self.sha, self.other, self.source = paths, sha, other, source
 
@@ -85,7 +85,7 @@ class _FilesDb(_FakeDb):
         if sql == store._REVIEW_FILE_PATHS_SQL:
             self.calls.append((sql, dict(params or {})))
             return _Result([(self.paths, self.sha)])
-        if sql == store._OTHER_DECISION_SQL:
+        if sql == store._REJECT_GUARD_SQL:
             self.calls.append((sql, dict(params or {})))
             return _Result([] if self.other is None else [(self.other,)])
         if sql == store._REVIEW_SOURCE_SQL:
@@ -111,7 +111,7 @@ def _audits(db: _FakeDb) -> list[dict[str, Any]]:
 def test_the_owner_moves_an_auto_version_with_no_files_to_approved() -> None:
     db = _FilesDb(state="auto")
     got = _self(db)
-    assert got is not None and got.review_status == "approved"
+    assert got is not None and got.version.review_status == "approved" and got.moved
     [(_sql, p)] = [c for c in db.calls if c[0] == store._REVIEW_MOVE_SQL]
     assert (p["expected"], p["to"], p["v"]) == ("auto", "approved", 3)
     assert _audits(db) == [{"op": store.REVIEW_OP, "review": "approved", "by": OWNER,
@@ -121,7 +121,7 @@ def test_the_owner_moves_an_auto_version_with_no_files_to_approved() -> None:
 def test_the_owner_moves_a_pending_version_of_modules_with_the_hash() -> None:
     db = _FilesDb(state="pending", paths=MODULE_PATHS, sha=SHA, requester="rita@x.test")
     got = _self(db, sha=SHA, code_approval=True)
-    assert got is not None and got.review_status == "approved"
+    assert got is not None and got.version.review_status == "approved" and got.moved
     [(_sql, p)] = [c for c in db.calls if c[0] == store._REVIEW_MOVE_SQL]
     assert (p["expected"], p["to"]) == ("pending", "approved")
     [row] = _audits(db)
@@ -133,7 +133,8 @@ def test_the_hash_is_compared_after_the_row_lock() -> None:
     db = _FilesDb(state="auto", paths=MODULE_PATHS, sha=SHA)
     _self(db, sha=SHA, code_approval=True)
     sqls = db.sqls()
-    assert sqls[0] == store._REVIEW_READ_SQL and store._REVIEW_READ_SQL.endswith("FOR UPDATE OF v")
+    assert sqls[:2] == [store._REVIEW_APP_SHARE_SQL, store._REVIEW_READ_SQL]
+    assert store._REVIEW_READ_SQL.endswith("FOR UPDATE OF v")
     assert sqls.index(store._REVIEW_READ_SQL) < sqls.index(store._REVIEW_FILE_PATHS_SQL)
     assert sqls.index(store._REVIEW_FILE_PATHS_SQL) < sqls.index(store._REVIEW_MOVE_SQL)
     assert [w[0] for w in db.writes()] == [store._REVIEW_MOVE_SQL, store._AUDIT_SQL]
@@ -142,7 +143,8 @@ def test_the_hash_is_compared_after_the_row_lock() -> None:
 def test_an_approved_version_answers_as_it_is_and_writes_nothing() -> None:
     db = _FilesDb(state="approved")
     got = _self(db)
-    assert got is not None and got.review_status == "approved"
+    assert got is not None and got.version.review_status == "approved"
+    assert got.moved is False, "no move in this call, so the route logs no self approval"
     assert db.writes() == []
 
 
@@ -200,7 +202,7 @@ def test_a_code_version_needs_the_code_flags_of_an_approve(
 def test_a_screen_version_moves_with_both_code_flags() -> None:
     db = _FilesDb(state="auto", paths=SCREEN_PATHS + MODULE_PATHS, sha=SHA)
     got = _self(db, sha=SHA, code_approval=True, code_screens=True)
-    assert got is not None and got.review_status == "approved"
+    assert got is not None and got.version.review_status == "approved" and got.moved
 
 
 def test_a_rejected_version_is_a_conflict_with_its_state() -> None:
@@ -228,26 +230,44 @@ def test_no_right_refuses_before_any_statement(can: Any) -> None:
 
 
 def test_a_reject_of_another_member_closes_the_self_move() -> None:
-    db = _FilesDb(state="auto", other="rejected")
+    db = _FilesDb(state="auto", other=2)
     with pytest.raises(store.SelfApproveClosed):
         _self(db)
     assert db.writes() == []
-    [(_sql, p)] = [c for c in db.calls if c[0] == store._OTHER_DECISION_SQL]
+    [(_sql, p)] = [c for c in db.calls if c[0] == store._REJECT_GUARD_SQL]
     assert (p["owner"], p["op"]) == (OWNER, store.REVIEW_OP)
     sqls = db.sqls()
-    assert sqls.index(store._REVIEW_READ_SQL) < sqls.index(store._OTHER_DECISION_SQL)
+    assert sqls.index(store._REVIEW_APP_SHARE_SQL) < sqls.index(store._REVIEW_READ_SQL)
+    assert sqls.index(store._REVIEW_READ_SQL) < sqls.index(store._REJECT_GUARD_SQL)
 
 
-def test_an_approve_of_another_member_keeps_the_self_move_open() -> None:
-    got = _self(_FilesDb(state="auto", other="approved"))
-    assert got is not None and got.review_status == "approved"
+def test_no_guard_row_keeps_the_self_move_open() -> None:
+    got = _self(_FilesDb(state="auto", other=None))
+    assert got is not None and got.moved
 
 
-def test_the_decision_read_names_no_version_and_skips_the_owner() -> None:
-    sql = store._OTHER_DECISION_SQL
-    assert "app_version" not in sql, "a reject of ANY version of the package counts"
-    assert "<> lower(btrim(:owner))" in sql and "ORDER BY id DESC LIMIT 1" in sql
-    assert "IN ('approved', 'rejected')" in sql
+def test_the_guard_compares_version_numbers() -> None:
+    """Review round 2, P1. ``R`` is the highest version that another member
+    rejected. Only an approve of another member of a version NUMBER above
+    ``R`` lifts it, and an account approval row counts under the same test.
+    No ``ORDER BY``: the newest row does not decide."""
+    sql = store._REJECT_GUARD_SQL
+    assert "max(app_version)" in sql and "a.app_version > r.v" in sql
+    assert "detail->>'review' = 'rejected'" in sql and "a.detail->>'review' = 'approved'" in sql
+    assert sql.count("<> lower(btrim(:owner))") == 2
+    assert "ORDER BY" not in sql
+
+
+def test_a_reject_locks_the_package_row_first() -> None:
+    """Review round 2. The reject and the self move take the package row in
+    modes that conflict, before the version row. ``FOR KEY SHARE`` of an FK
+    check conflicts with neither."""
+    db = _FilesDb(state="pending")
+    asyncio.run(store.reject_version(db, "abe@x.test", PID, 3, can_publish=True))
+    sqls = db.sqls()
+    assert sqls[:2] == [store._REVIEW_APP_LOCK_SQL, store._REVIEW_READ_SQL]
+    assert store._REVIEW_APP_LOCK_SQL.endswith("FOR NO KEY UPDATE")
+    assert store._REVIEW_APP_SHARE_SQL.endswith("FOR SHARE")
 
 
 # ── c. The approve of a second holder still refuses the owner ──────────────
@@ -288,7 +308,7 @@ def test_an_account_of_a_self_approved_code_version_passes_with_the_hash() -> No
     screens = _FilesDb(state="approved", paths=SCREEN_PATHS, sha=SHA, source="self")
     with pytest.raises(store.ApprovalConflict) as exc:
         _account(screens, SHA)
-    assert str(exc.value) == store.SCREEN_REVIEW_WAITS, "a screen needs both code flags"
+    assert str(exc.value) == store.ACCOUNT_CODE_SCREENS_OFF, "a screen needs both code flags"
     assert _account(screens, SHA, code_screens=True).files_sha256 == SHA
 
 
@@ -297,6 +317,24 @@ def test_an_account_of_a_version_another_holder_approved_needs_no_hash() -> None
     got = _account(db)
     assert got is not None and got.files_sha256 is None
     assert store._REVIEW_FILE_PATHS_SQL not in db.sqls()
+
+
+@pytest.mark.parametrize(("paths", "code_approval", "code_screens", "text"), [
+    (MODULE_PATHS, False, False, "ACCOUNT_CODE_APPROVAL_OFF"),
+    (SCREEN_PATHS, False, True, "ACCOUNT_CODE_APPROVAL_OFF"),
+    (SCREEN_PATHS, True, False, "ACCOUNT_CODE_SCREENS_OFF"),
+    (["lib/util.ts"], True, True, "ACCOUNT_CODE_OUTSIDE"),
+])
+def test_an_account_with_a_code_setting_off_names_the_setting(
+        paths: list[str], code_approval: bool, code_screens: bool, text: str) -> None:
+    """Review round 2. The version is approved, so the text never says that it
+    needs an approval before other people get it."""
+    db = _FilesDb(state="approved", paths=paths, sha=SHA, source="self")
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _account(db, SHA, code_approval=code_approval, code_screens=code_screens)
+    assert str(exc.value) == getattr(store, text) and exc.value.current == "approved"
+    assert "before other people" not in str(exc.value)
+    assert db.writes() == []
 
 
 def test_the_account_audit_row_names_the_hash_it_read() -> None:
@@ -374,6 +412,23 @@ def test_a_store_conflict_is_409_and_installs_nothing(self_on: _World) -> None:
                                   "message": store.SELF_NOT_READ, "review_status": None}
     assert not any(c.startswith(("keep:", "ask:")) for c in self_on.calls)
     assert self_on.audits == []
+
+
+def test_a_version_approved_under_the_lock_logs_no_self_approval(
+        self_on: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review round 2. The pre-read said ``auto``, but the store found the
+    version approved under its lock and made no move. The route installs and
+    logs no ``self_approved`` line. A real move logs it."""
+    seen: list[str] = []
+    monkeypatch.setattr(packages._log, "info", lambda event, **kw: seen.append(event))
+    self_on.self_answer = "kept"
+    assert _install(PUBLISHER, {"scope": "org", "version": 3}).status_code == 201
+    assert "studio.packages.self_approved" not in seen
+    assert "studio.packages.installed" in seen
+    seen.clear()
+    self_on.review, self_on.self_answer = "auto", "approved"
+    assert _install(PUBLISHER, {"scope": "org", "version": 3}).status_code in (200, 201)
+    assert "studio.packages.self_approved" in seen
 
 
 def test_a_tool_version_asks_as_with_the_flag_off(self_on: _World) -> None:

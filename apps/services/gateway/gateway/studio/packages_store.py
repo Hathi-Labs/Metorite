@@ -280,8 +280,8 @@ reads ``STUDIO_SELF_INSTALL_ORGS``. It is the ONE exemption from PKG-Q10:
 :func:`approve_version` and :func:`review_for_account` still refuse the
 owner and the publisher. A tool version takes no self move, and a version
 with code files needs the code flags of an approve by another holder. While
-the newest decision of another holder on the package is a reject, no self
-move runs (:func:`_other_rejected`). A version that only its owner approved
+a reject of another holder is not lifted by an approve of a higher version,
+no self move runs (:func:`_other_rejected`). A version that only its owner approved
 shows in :func:`tool_version_for_review`, and :func:`review_for_account`
 needs its ``files_sha256`` (:func:`_self_reviewed`).
 
@@ -711,17 +711,40 @@ _REVIEW_SOURCE_SQL = (
     "ORDER BY id DESC LIMIT 1"
 )
 
-#: STU-CF-1a (review P2-3). The newest approve or reject of ANY version of
-#: one package, by a member who is not the owner ``:owner``. An approval of an
-#: org account writes ``approved`` too, so it counts as an approve. The self
-#: approval of the owner never counts.
-_OTHER_DECISION_SQL = (
-    "SELECT detail->>'review' FROM app_audit "
+#: STU-CF-1a (review P2-3, round 2). The reject guard of the self approval.
+#: ``R`` is the highest version number that a member who is not the owner
+#: ``:owner`` rejected. The read gives ``R`` while no member who is not the
+#: owner approved a version NUMBER above ``R``. No row: no guard. An approval
+#: of an org account writes ``approved`` too, so it counts under the same
+#: version test. The self approval of the owner never counts. The caller
+#: holds the lock of :data:`_REVIEW_APP_SHARE_SQL`.
+_REJECT_GUARD_SQL = (
+    "SELECT r.v FROM (SELECT max(app_version) AS v FROM app_audit "
     f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:id AS uuid) "
-    "AND kind = 'action' AND detail->>'op' = :op "
-    "AND detail->>'review' IN ('approved', 'rejected') "
-    "AND lower(btrim(user_email)) <> lower(btrim(:owner)) "
-    "ORDER BY id DESC LIMIT 1"
+    "AND kind = 'action' AND detail->>'op' = :op AND detail->>'review' = 'rejected' "
+    "AND lower(btrim(user_email)) <> lower(btrim(:owner))) r "
+    "WHERE r.v IS NOT NULL AND NOT EXISTS (SELECT 1 FROM app_audit a "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.app_id = CAST(:id AS uuid) "
+    "AND a.kind = 'action' AND a.detail->>'op' = :op AND a.detail->>'review' = 'approved' "
+    "AND lower(btrim(a.user_email)) <> lower(btrim(:owner)) AND a.app_version > r.v)"
+)
+
+#: STU-CF-1a (review round 2). The self approval takes the package row
+#: ``FOR SHARE`` before its version row. :func:`reject_version` takes the same
+#: row ``FOR NO KEY UPDATE`` first. The two modes conflict, so a reject of
+#: ANOTHER version and a self approval never pass each other: the second one
+#: reads what the first one wrote. ``FOR KEY SHARE`` of an FK check does not
+#: conflict with either, so an approve, which holds its version row and then
+#: inserts its audit row, never waits on them.
+_REVIEW_APP_SHARE_SQL = (
+    "SELECT 1 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND id = CAST(:id AS uuid) FOR SHARE"
+)
+_REVIEW_APP_LOCK_SQL = (
+    "SELECT 1 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND id = CAST(:id AS uuid) FOR NO KEY UPDATE"
 )
 
 #: The most pending versions in one read of :func:`list_pending_versions`.
@@ -2843,6 +2866,21 @@ FILES_NOT_READ = (
     "Read the files of this version, then approve it with their files_sha256. "
     "The hash is missing or the files changed. Nothing was written.")
 
+#: STU-CF-1a (review round 2). The refusals of the approval of an org account
+#: for a version that only its owner approved, when a code setting is off.
+#: The version is approved already, so the text names the setting only.
+ACCOUNT_CODE_APPROVAL_OFF = (
+    "This version holds code files, and Studio code approval is off for your organization. "
+    "So no org account can be approved for it. Turn on Studio code approval, then approve "
+    "the account again. Nothing was written.")
+ACCOUNT_CODE_SCREENS_OFF = (
+    "This version holds screen files, and Studio code screens is off for your organization. "
+    "So no org account can be approved for it. Turn on Studio code screens, then approve "
+    "the account again. Nothing was written.")
+ACCOUNT_CODE_OUTSIDE = (
+    "This version holds a code file outside screens/<name>/ and modules/<name>/. So no org "
+    "account can be approved for it. Nothing was written.")
+
 #: STU-CF-1a. The refusal of a self approval whose body does not name the
 #: live version and its ``files_sha256``, as the consent read gives them.
 #: The route answers 409 ``review_conflict`` with it, and nothing is written.
@@ -2869,9 +2907,19 @@ class ApprovalRefused(Exception):
 
 class SelfApproveClosed(Exception):
     """STU-CF-1a: the version takes no self move. It is a tool version
-    (:func:`is_tool_version`), or the newest decision of another holder on
-    this package is a reject (:func:`_other_rejected`). Nothing was written.
+    (:func:`is_tool_version`), or the reject guard holds
+    (:func:`_other_rejected`). Nothing was written.
     The route asks for the approval of another holder, as with the flag off."""
+
+
+@dataclass(frozen=True)
+class SelfApproval:
+    """The answer of :func:`self_approve_for_org` (STU-CF-1a). ``moved`` is
+    True only when THIS call made the self move under the row lock. A version
+    that was ``approved`` already gives False, and nothing was written."""
+
+    version: PackageVersion
+    moved: bool
 
 
 @dataclass(frozen=True)
@@ -3007,7 +3055,7 @@ async def request_org_approval(db: Any, member: str, package_id: str, version: i
 async def self_approve_for_org(db: Any, member: str, package_id: str, version: int, *,
                                can_publish: bool, seen_version: int | None,
                                files_sha256: str | None, code_approval: bool = False,
-                               code_screens: bool = False) -> PackageVersion | None:
+                               code_screens: bool = False) -> SelfApproval | None:
     """The owner approves their own *version* for the org, in the org
     install only (STU-CF-1a, owner decision "yes go", 2026-12-07).
 
@@ -3018,14 +3066,15 @@ async def self_approve_for_org(db: Any, member: str, package_id: str, version: i
 
     *can_publish* must be exactly True (:class:`ApprovalRefused`, before any
     statement). Answers None when the bound org holds no such version of a
-    package of *member*. Under the row lock of :func:`_review_row`:
+    package of *member*. It locks the package row ``FOR SHARE``
+    (:data:`_REVIEW_APP_SHARE_SQL`), then the version row. Under the locks:
 
-    * An ``approved`` version answers as it is, and nothing is written.
+    * An ``approved`` version answers with ``moved`` False, and nothing is
+      written.
     * A ``rejected`` version raises :class:`ApprovalConflict` with its state.
-    * While the newest approve or reject of another member, on any version
-      of this package, is a reject (:func:`_other_rejected`), the call
-      raises :class:`SelfApproveClosed`: no self move. So the owner cannot
-      pass the reject of another holder by a publish of the same draft.
+    * While the reject guard holds (:func:`_other_rejected`), the call raises
+      :class:`SelfApproveClosed`: no self move. So the owner cannot pass the
+      reject of another holder by a publish of the same draft.
     * A tool version raises :class:`SelfApproveClosed`: no self move.
     * A version with code files follows the rule of an approve by another
       holder (:func:`_review_waits`): the same *code_approval* and
@@ -3036,16 +3085,18 @@ async def self_approve_for_org(db: Any, member: str, package_id: str, version: i
 
     The move is ``self_auto`` or ``self_pending`` of :data:`REVIEW_MOVES`,
     through :func:`_move_review`. Its one audit row holds ``source: self``
-    and the stored ``files_sha256``."""
+    and the stored ``files_sha256``. The answer then has ``moved`` True."""
     m = _member(member)
     pid = _package_id(package_id)
     v = _version_number(version)
     _right(can_publish)
+    await db.execute(text(_REVIEW_APP_SHARE_SQL), {"id": pid})
     current = await _review_row(db, pid, v)
     if current is None or not _same(current.owner_email, m):
         return None
     if current.review_status == "approved":
-        return await get_version(db, m, pid, v)
+        kept = await get_version(db, m, pid, v)
+        return None if kept is None else SelfApproval(version=kept, moved=False)
     move = SELF_MOVES.get(current.review_status)
     if move is None:
         raise ApprovalConflict(
@@ -3063,18 +3114,31 @@ async def self_approve_for_org(db: Any, member: str, package_id: str, version: i
     if type(seen_version) is not int or seen_version != v or files_sha256 != stored:
         raise ApprovalConflict(SELF_NOT_READ, None)
     requested_by = m if current.review_status == "auto" else await _requester(db, pid, current)
-    return await _move_review(db, m, pid, current, move, requested_by,
-                              extra={"source": "self", "files_sha256": stored})
+    moved = await _move_review(db, m, pid, current, move, requested_by,
+                               extra={"source": "self", "files_sha256": stored})
+    return SelfApproval(version=moved, moved=True)
 
 
 async def _other_rejected(db: Any, pid: str, owner: str) -> bool:
-    """True when the newest approve or reject of a member who is not *owner*,
-    on any version of the package, is a reject (STU-CF-1a, review P2-3). It
-    reads :data:`_OTHER_DECISION_SQL` in the transaction of the caller. In an
-    org with one holder, no such row exists, so the answer is False."""
-    row = (await db.execute(text(_OTHER_DECISION_SQL), {
+    """The reject guard (STU-CF-1a, review P2-3, round 2). True while a
+    member who is not *owner* rejected some version of the package, and no
+    member who is not *owner* approved a version number above the highest
+    such reject (:data:`_REJECT_GUARD_SQL`). It reads ``app_audit`` in the
+    transaction of the caller. In an org with one holder, no such reject
+    exists, so the answer is False."""
+    row = (await db.execute(text(_REJECT_GUARD_SQL), {
         "id": pid, "op": REVIEW_OP, "owner": owner})).first()
-    return row is not None and row[0] == "rejected"
+    return row is not None and row[0] is not None
+
+
+def _account_code_refusal(paths: object, code_approval: bool) -> str:
+    """The text of an account refusal for an approved code version that
+    :func:`_review_waits` holds (STU-CF-1a, review round 2)."""
+    if code_approval is not True:
+        return ACCOUNT_CODE_APPROVAL_OFF
+    if only_code_files(paths, screens=True):
+        return ACCOUNT_CODE_SCREENS_OFF
+    return ACCOUNT_CODE_OUTSIDE
 
 
 async def _self_reviewed(db: Any, pid: str, version: int) -> bool:
@@ -3142,11 +3206,16 @@ async def reject_version(db: Any, rejecter: str, package_id: str, version: int, 
 
     The rule of the right is the rule of :func:`approve_version`. Any holder of
     ``studio:publish`` can reject, the publisher and the owner too, because a
-    reject only narrows the share. A rejected version stays rejected."""
+    reject only narrows the share. A rejected version stays rejected.
+
+    STU-CF-1a: it locks the package row ``FOR NO KEY UPDATE`` first
+    (:data:`_REVIEW_APP_LOCK_SQL`), so it never passes a self approval of
+    another version, which holds that row ``FOR SHARE``."""
     r = _member(rejecter)
     pid = _package_id(package_id)
     v = _version_number(version)
     _right(can_publish)
+    await db.execute(text(_REVIEW_APP_LOCK_SQL), {"id": pid})
     current = await _review_row(db, pid, v)
     if current is None:
         return None
@@ -3225,11 +3294,13 @@ async def review_for_account(db: Any, approver: str, package_id: str, version: i
             _check_code_approve(found, current.review_status, code_approval, None)
     elif await _self_reviewed(db, pid, v):
         found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
-        if found is not None:
+        if found is not None and holds_screen_files(found[0]):
+            if _review_waits(found[0], code_approval, code_screens):
+                raise ApprovalConflict(
+                    _account_code_refusal(found[0], code_approval), current.review_status)
             _check_code_approve(found, current.review_status, code_approval, files_sha256,
                                 code_screens)
-            if holds_screen_files(found[0]):
-                checked = str(found[1])
+            checked = str(found[1])
     return AccountReview(package_id=pid, version=v, approver=who, row=current,
                          requested_by=await _requester(db, pid, current), files_sha256=checked)
 

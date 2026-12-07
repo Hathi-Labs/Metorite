@@ -491,7 +491,7 @@ import re
 import uuid
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
@@ -2467,12 +2467,22 @@ def _acting_agent(user: UserContext) -> bool:
             or bool(user.run_agent) or getattr(user, "is_agent", False) is True)
 
 
+class _OrgGate(NamedTuple):
+    """The answer of :func:`_org_gate`. *asked* is the 202 body, or None when
+    the install may go on. *self_moved* is True only when the store made the
+    self move of STU-CF-1a in this call (``SelfApproval.moved``)."""
+
+    asked: dict[str, Any] | None
+    self_moved: bool = False
+
+
 async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallTarget,
                     version: store.PackageVersion, *, seen_version: int | None = None,
                     files_sha256: str | None = None,
-                    can_publish: bool = False) -> dict[str, Any] | None:
+                    can_publish: bool = False) -> _OrgGate:
     """The gate of an org install (J2b-1, path A), in the session of the
-    install and after the row lock. None when the install may go on.
+    install and after the row lock. ``asked`` is None when the install may
+    go on.
 
     A paused package is 423 ``package_paused``, the code of the door of J3a,
     even with an approval. A live version that is not ``approved`` makes the
@@ -2485,13 +2495,13 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     *seen_version* and *files_sha256* of the body, and the install goes on.
     *can_publish* is the one read of ``studio:publish`` that the install made.
     An agent, a run or a sandbox call is 403, and nothing is written. A tool
-    version, and a package whose newest decision of another holder is a
-    reject, take no self move, so the call asks for the approval as above."""
+    version, and a package under the reject guard of the store, take no self
+    move, so the call asks for the approval as above."""
     if target.paused:
         raise HTTPException(status_code=PAUSED_STATUS, detail={
             "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
     if version.review_status == "approved":
-        return None
+        return _OrgGate(None)
     code_approval = flags.code_approval_allowed(user.organization_id)
     code_screens = flags.code_screens_allowed(user.organization_id)
     if flags.self_install_allowed(user.organization_id):
@@ -2509,8 +2519,9 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
         if moved is None:
             raise _not_found()
         if moved is not False:
-            # The route logs ``studio.packages.self_approved`` after the commit.
-            return None
+            # The route logs ``studio.packages.self_approved`` after the commit,
+            # and only when the store says that this call made the move.
+            return _OrgGate(None, self_moved=moved.moved is True)
     with _review_errors():
         asked = await store.request_org_approval(
             db, user.email, pid, version.version,
@@ -2518,8 +2529,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     if asked is None:
         raise _not_found()
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
-    return {"install": None, "created": False, "review_status": asked.review_status,
-            "version": asked.version}
+    return _OrgGate({"install": None, "created": False, "review_status": asked.review_status,
+                     "version": asked.version})
 
 
 def _approval_gate(pid: str, target: store.InstallTarget) -> None:
@@ -2613,17 +2624,17 @@ async def install_package(
         # J6b-1: the consent comes before the approval ask, so its 409 asks
         # for nothing and writes nothing.
         agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, sent)
-        # STU-CF-1a: an org install of a version that was not approved goes on
-        # only after a self approval in ``_org_gate``.
-        self_approved = kind == "org" and version.review_status != "approved"
+        # STU-CF-1a: True only when the store made the self move in this call.
+        self_approved = False
         if kind == "org":
-            asked = await _org_gate(db, user, pid, target, version, seen_version=approved,
-                                    files_sha256=files_sha,
-                                    # STU-CF-1a: the one read of the right, above, held.
-                                    can_publish=True)
-            if asked is not None:
+            gate = await _org_gate(db, user, pid, target, version, seen_version=approved,
+                                   files_sha256=files_sha,
+                                   # STU-CF-1a: the one read of the right, above, held.
+                                   can_publish=True)
+            if gate.asked is not None:
                 response.status_code = 202
-                return asked
+                return gate.asked
+            self_approved = gate.self_moved
         else:
             # SBX-6c: a code package goes to a group only at an approved version.
             _approval_gate(pid, target)
