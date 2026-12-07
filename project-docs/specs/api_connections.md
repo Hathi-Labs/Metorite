@@ -181,7 +181,7 @@ month?" The chat answers from Zoho Books and names the source.
 | 2 | The tile says `configured: true` when each field holds a value. Bug task 3766 | `routes/integrations.py` `_custom_status_row` |
 | 3 | Plugins store an OpenAPI document and generated tools. No code outside the route reads them | `routes/integrations.py` `install_plugin`, `_openapi_to_tool_defs` (line 2886) |
 | 4 | No chat or agent code reads the keys of Apollo, Google Maps, Instantly, Apify, Anymailfinder, Google Sheets or SMTP | `tests/unit/test_connector_chat_reach.py` names each as `gap` |
-| 5 | An org MCP server attaches as tools of a native run. The gate decides a card from the tool hints, "always confirm", the read-only key and the member fact (MCP-NC1) | `orchestrator/_maf_mcp.py` `attach_mcp_tools` and `_McpPermissionGate`. `acb_skills/permission_policy.py` `decide` |
+| 5 | An org MCP server attaches as tools of a native run. The gate decides a card from the tool hints, "always confirm", the read-only key and the member fact (MCP-NC1). PERM-1 (task 5527, dark behind `PERM_READ_GRANT_ORGS`) adds the fact of a granted read (§2.5) | `orchestrator/_maf_mcp.py` `attach_mcp_tools` and `_McpPermissionGate`. `acb_skills/permission_policy.py` `decide` |
 | 6 | The MCP client refuses a non-public address and an address local to the host. So a run cannot reach an MCP endpoint that the gateway serves on the same box | `gateway/outbound_guard.py` `check_mcp_url`, `check_url` |
 | 7 | `outbound_guard.request` pins the DNS answer, refuses a redirect, and caps an answer at 64 KiB and 10 s. It allows http on any port. `request_https` adds two rules: https only, on port 443 only. MIR-1a adds `max_bytes` and `total_s` for one call, up to 8 MiB and 150 seconds. `test_outbound_guard_cap.py` names each file that may pass them. | `outbound_guard.py` `MAX_ANSWER_BYTES`, `request`, `request_https` |
 | 8 | `integration_connections` seals a token or a header map with Fernet. One module names the sealed column | `connections/store.py`. `infra/postgres/245_integration_connections.sql` |
@@ -700,6 +700,19 @@ characters go. API-4 calls no `mark_untrusted_session`.
 largest unpaid invoices. Each `api_read` runs with no card (MCP-NC1: a verified
 member's run). The answers come as data. In a chat that read outside mail
 before, each read asks a card, as an MCP read does today.
+
+**PERM-1 amends the card of a marked chat (task 5527, owner directive
+2026-12-07).** It is dark behind `PERM_READ_GRANT_ORGS`. D-number: requested in
+the PR. The owner said: "I think we need to ease off on the number of
+permission grants that are needed and possibly do only a one-time permission
+grant at the beginning of the connection. For read-only access, I don't think
+we need to ask for that many permissions, and we can directly do the reads."
+With the flag on, an `api_read` of a connection and an op that the run's grant
+holds runs with no card in a member's chat, also after the mark. A run that
+holds the email pack gets the three API tools, and no mirror or data tool. The
+answer still gets the untrusted frame, and nothing marks the session.
+`agent_architecture.md` §12.2 WS-8c item 34 holds the rule and the accepted
+risk.
 
 **The open risk.** Text in an API answer, such as a note on an invoice, can try
 to steer another tool of the chat. That risk is the same as for an MCP answer

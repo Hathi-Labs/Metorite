@@ -1116,6 +1116,19 @@ the next tick. The owner must treat a change of this list as part of the
 expiry decision. `PACKAGE_EXPIRY_ENABLED` does not reload. Only a restart
 changes it.
 
+`PERM_READ_GRANT_ORGS` turns on one grant at connection (PERM-1, task 5527,
+`agent_architecture.md` §12.2 WS-8c item 34). For each listed org, a READ of a
+granted MCP server or API connection runs with no card in a member's chat, also
+after the chat read mail. A run that holds the email pack keeps the read tools
+of each granted server, and the answer names each call that did not run. "Always
+confirm" on a server revokes its grant. `*` lists every org, and the default is
+empty. Empty keeps each rule as it was.
+
+Its one reader is `acb_skills.permission_policy.read_grant_on`. The MCP gate,
+the injection and the answer of a held tool ask it at each call, on the run's
+org. A reload applies a change. The flip is `enforcement-flip`, after the owner
+approves the captures (D218).
+
 `PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
 §13.6a row WM-5). Its one reader is
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the

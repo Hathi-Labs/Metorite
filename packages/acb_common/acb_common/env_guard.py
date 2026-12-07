@@ -344,6 +344,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
     "MCP_MAIL_PRECEDENCE_ORGS",
+    # PERM-1 (task 5527): the orgs where a read of a granted MCP server or
+    # API connection runs with no card after the chat read mail. It moves a
+    # security rule, so only the operator writes it.
+    "PERM_READ_GRANT_ORGS",
     # IN-8e (integrations_console.md §3.6.12): the orgs whose admin may give
     # the org's own OAuth client for an MCP server. It opens a path for a
     # client secret, so only the owner writes it.

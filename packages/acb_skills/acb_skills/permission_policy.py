@@ -43,7 +43,11 @@ Decision policy (see specs/permissions_sandbox_b6.md for the table):
                                                  (no card) for every tool of a
                                                  server whose key an admin says
                                                  can only read (MCP-C2)
-  * network                                    → APPROVE (open_world is normal),
+  * a READ of a granted MCP server or API      → APPROVE with ``mcp_read_granted``
+    connection, after an untrusted answer, in    (no card). PERM-1, task 5527,
+    a member's run                               dark behind ``PERM_READ_GRANT_ORGS``
+                                                 (:func:`_granted_read`)
+  * network                                   → APPROVE (open_world is normal),
                                                  logged for exfil visibility
   * unknown / unclassifiable                   → APPROVE + WARN (fail-open-loud;
                                                  tighten from observed data)
@@ -191,6 +195,16 @@ MCP_ALWAYS_CONFIRM = "mcp_always_confirm"
 #: :data:`MCP_ALWAYS_CONFIRM` wins over it, and an untrusted answer (step 3a)
 #: still asks the card.
 MCP_READ_ONLY_KEY = "mcp_read_only_key"
+#: PERM-1 (task 5527, dark behind ``PERM_READ_GRANT_ORGS``): the code of a READ
+#: of a granted server or API connection, after an untrusted answer, in a
+#: member's run. Step 3a of :func:`decide` gives it in place of
+#: :data:`UNTRUSTED_ANSWER_CONFIRM`, and the tool runs with no card
+#: (:func:`_granted_read`).
+MCP_READ_GRANTED = "mcp_read_granted"
+#: The codes of an MCP or API call that runs with no card. The gate of
+#: ``orchestrator._maf_mcp`` reads this ONE set.
+MCP_NO_CARD_CODES = frozenset({MCP_READ_ONLY, MCP_READ_ONLY_KEY, MCP_MEMBER_RUN,
+                               MCP_READ_GRANTED})
 #: The MCP hint names of the ``annotations`` of one tool (MCP 2025-03-26).
 #: The ONE copy (STU-B1b-1). ``orchestrator._maf_mcp`` reads it for the gate,
 #: and ``gateway/studio/mcp_actions.py`` reads it for the action catalog.
@@ -217,6 +231,87 @@ def mcp_needs_confirmation(annotations: Any) -> bool:
     read_only = annotations.get("readOnlyHint") is True
     destructive = annotations.get("destructiveHint") is True
     return not (read_only and not destructive)
+
+
+# ── PERM-1: one grant at connection, and reads with no card (task 5527) ─────
+# Owner, 2026-12-07: "I think we need to ease off on the number of permission
+# grants that are needed and possibly do only a one-time permission grant at
+# the beginning of the connection. For read-only access, I don't think we
+# need to ask for that many permissions, and we can directly do the reads."
+#
+# A server or an API connection is GRANTED for reads when it is connected and
+# enabled for the org, the member's grant lets the member use it, and its
+# admin switch "always confirm" (H-300) is off. The gate knows the first two
+# from the attach, and passes the fact ``mcp_granted``. The switch is the
+# revoke. No column holds the grant. Spec: ``agent_architecture.md`` §12.2
+# WS-8c item 34. D-number: requested in the PR. The work is dark behind
+# ``PERM_READ_GRANT_ORGS``. Fence: tests/unit/test_perm_read_grant.py.
+
+
+def read_grant_on(org: object = None) -> bool:
+    """True when ``PERM_READ_GRANT_ORGS`` names organization *org*, or is ``*``.
+
+    THE reader of the flag (PERM-1, task 5527). A comma list of organization
+    ids, or ``*`` for each one. Empty, the default, is off. *org* None reads
+    the bound tenant of the run, and no request field reaches this function
+    (R5). It reads the settings at each call, so a reload applies a change
+    with no restart (``docs/flag_reload.md``). A fault, or a frame with no
+    tenant under a list of ids, reads as off."""
+    try:
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "perm_read_grant_orgs", "") or "")
+    except Exception:
+        return False
+    entries = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    if not entries:
+        return False
+    if "*" in entries:
+        return True
+    if org is None:
+        try:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        except Exception:
+            return False
+    return str(org or "").strip().lower() in entries
+
+
+def _granted_read(request: Any, url: Any) -> bool:
+    """True when step 3a lets this call through as :data:`MCP_READ_GRANTED`.
+
+    Each of these must hold, and only a real ``True`` counts for a fact:
+
+    * ``perm_read_grant``: the flag names the run's org. ``_permission_gate``
+      sets it last, from the bound tenant, so no tool argument writes it;
+    * ``mcp_tool``: a tool of an MCP server or an API tool. A non-MCP egress
+      tool and a request with a URL keep step 3a;
+    * ``mcp_member_present``: a member started and watches the run. With no
+      member (a WhatsApp run, a headless run) step 3a stays as it was;
+    * ``mcp_granted``: the gate found the server of the tool in this run, or
+      the API connection and the op of the call are in the run's grant;
+    * no ``mcp_always_confirm``: "always confirm" revokes the grant, so it
+      still asks the card;
+    * a READ: the admin's read-only key, or hints that say read-only and not
+      destructive (:func:`mcp_needs_confirmation`). A write, a send and a tool
+      with no hints still ask :data:`UNTRUSTED_ANSWER_CONFIRM`.
+
+    The hints are the server's own claim, and a hostile server can lie. That
+    is the accepted risk of PERM-1, and "always confirm" stays the switch that
+    takes it back."""
+    if _field(request, "perm_read_grant") is not True or url:
+        return False
+    if not _field(request, "mcp_tool"):
+        return False
+    if (_field(request, "mcp_member_present") is not True
+            or _field(request, "mcp_granted") is not True):
+        return False
+    if _field(request, "mcp_always_confirm"):
+        return False
+    if _field(request, "mcp_read_only_key") is True:
+        return True
+    return not mcp_needs_confirmation(_field(request, "mcp_annotations"))
 
 
 # ── Pure decision function (unit-testable, no SDK types) ─────────────────────
@@ -302,7 +397,16 @@ def decide(request: Any) -> tuple[bool, str, str]:
     #     stranger text (``acb_skills.egress.mark_untrusted_answer``). Each
     #     call that can reach outside now needs the member's card: an egress
     #     tool, an MCP tool, or a request with a URL.
+    #     PERM-1 (task 5527, dark behind PERM_READ_GRANT_ORGS): a READ of a
+    #     granted server or API connection, in a member's run, runs with no
+    #     card (MCP_READ_GRANTED). The order inside this step is the rule:
+    #     "always confirm" first (it asks the card), then a write, a send or
+    #     a tool with no hints (each asks the card), then the read. A non-MCP
+    #     egress tool and a run with no member keep this step as it was
+    #     (:func:`_granted_read`). With the flag off, nothing changes.
     if _field(request, "after_untrusted_answer") and _reaches_out(request, tool_name, url):
+        if _granted_read(request, url):
+            return True, MCP_READ_GRANTED, tool_name or "(mcp tool)"
         return True, UNTRUSTED_ANSWER_CONFIRM, tool_name or str(url or "")[:200]
 
     # 3b. A tool of an MCP server (WS-8c, H-299) → its own rule, BEFORE the
