@@ -544,6 +544,11 @@ export interface LivePreviewDoorOptions {
   base: StudioDataDoor;
   /** Called once for each read that the gateway answers with `live_from`, with the server key. */
   onLive: (server: string) => void;
+  /**
+   * Called once for each read that went to the network and gave no live answer: an empty read or a
+   * thrown one. A read that never went to the network does not call it.
+   */
+  onNotLive?: () => void;
   /** For a test. Default: the global `fetch`. */
   fetchImpl?: typeof fetch;
 }
@@ -583,6 +588,22 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
       const action = source?.action;
       const id = open && typeof action === "string" && MCP_READ.test(action) ? ids.get(action) : undefined;
       if (!id) return base.read(source);
+      try {
+        const rows = await liveRead(source, id);
+        if (rows.length === 0) opts.onNotLive?.();
+        return rows;
+      } catch (e) {
+        opts.onNotLive?.();
+        throw e;
+      }
+    },
+
+    run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
+      return base.run(action, args, runOpts);
+    },
+  };
+
+  async function liveRead(source: StudioSource, id: string): Promise<Row[]> {
       let status: number;
       let body: unknown;
       let wait: string | null;
@@ -601,17 +622,14 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
       if (status >= 200 && status < 300) {
         const from = isObject(body) && isObject(body.live_from) ? body.live_from.server : undefined;
         if (!isObject(body) || typeof from !== "string") return [];
+        // The gateway resolves the stored draft. A server that is not the server of the source is no answer.
+        if (from !== (source.action as string).slice(4).split(".")[0]) return [];
         opts.onLive(from);
         return [{ result: body.result, truncated: body.truncated === true }];
       }
       if (status === 403 && detailOf(body).code === "source_not_open") return [];
       throw new DoorReadError(mapAnswer(status, body, wait).message ?? ACTION_FAILED, status);
-    },
-
-    run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
-      return base.run(action, args, runOpts);
-    },
-  };
+  }
 }
 
 /**
