@@ -376,6 +376,7 @@ try:
         MAIL_STORE_WRITE_REFUSED,
         MARK_CLEAR,
         MARK_MARKED,
+        RUN_STORE_WRITE_REFUSED,
         STORE_WRITES,
         UNTRUSTED_INPUT_AGENTS,
         is_delegation_tool,
@@ -392,6 +393,7 @@ except ImportError:  # pragma: no cover - acb_skills ships with the platform
     })
     MAIL_STORE_WRITE_REFUSED = "{tool} did not run."
     FORWARD_STORE_WRITE_REFUSED = "{tool} did not run."
+    RUN_STORE_WRITE_REFUSED = "{tool} did not run."
 
     async def run_holds_mail(agent_name: Any = None, ctx: Any = None) -> bool:
         """Fail closed: with no reader, each run holds mail."""
@@ -1214,7 +1216,8 @@ def _gate_injected_tool(fn: Any) -> Any:
             # the fixed refusal at once. It asks no card, because a hidden
             # store is not a copy that the member can see or delete. An
             # UNKNOWN mark counts as mail (``run_holds_mail`` fails closed).
-            # Task 5514 (WB-45): a forward in the run's chat refuses it too
+            # Task 5514 (WB-45): a forward in the run's chat refuses it too.
+            # Task 5516: so does a run that the store-write hold marks
             # (:func:`_store_write_refusal`).
             refused = await _store_write_refusal(tool_name)
             if refused is not None:
@@ -1425,11 +1428,15 @@ async def _store_write_refusal(tool_name: str) -> str | None:
     """The fixed answer of a :data:`STORE_WRITES` call that must not run, or
     None. The tool gate gives it at once, and asks no card.
 
-    Mail first (WS-17 EM-G11f3). Then a forwarded WhatsApp message in the
-    run's chat (task 5514, WB-45): a forward is another person's words, and
-    the model can copy it into memory as the member's own. No flag."""
+    First a run that :data:`_STORE_WRITE_HOLD` marks (task 5516). It reads
+    nothing. Then mail (WS-17 EM-G11f3). Then a forwarded WhatsApp message in
+    the run's chat (task 5514, WB-45): a forward is another person's words,
+    and the model can copy it into memory as the member's own. No flag."""
     if tool_name not in STORE_WRITES:
         return None
+    if _STORE_WRITE_HOLD.get():
+        _log.info("permission.held_run_store_write_refused", tool=tool_name)
+        return RUN_STORE_WRITE_REFUSED.format(tool=tool_name)
     if await _run_holds_mail_here():
         _log.info("permission.mail_store_write_refused", tool=tool_name)
         return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
@@ -1446,52 +1453,48 @@ def _held_tool_name(tool: Any) -> str:
                or getattr(getattr(tool, "func", tool), "__name__", "") or "")
 
 
-#: True when the run on this frame started in a ``/copilot/chat`` thread that
-#: holds a forward (task 5514). :func:`bind_forward_hold` sets it inside the
-#: route's drain task. Each task that the run starts copies it, so a delegated
-#: run inherits it, though it binds a session of its own.
-_FORWARD_HOLD: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "acb_run_forward_hold", default=False,
+#: True when the run on this frame may write no hidden store at all (task
+#: 5516, WB-45). :func:`bind_store_write_hold` sets it in the drain task of
+#: the ``/copilot/chat`` route. Each task that the run starts copies it, so a
+#: delegated run inherits it, though it binds a session of its own. The
+#: executor never sets it, so its runs keep the mail and forward checks.
+_STORE_WRITE_HOLD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "acb_run_store_write_hold", default=False,
 )
 
 
-def bind_forward_hold(held: bool) -> None:
-    """Set :data:`_FORWARD_HOLD` for the run on this frame and each run that
-    it starts. Call it in the frame that runs the agent, not in the handler."""
-    _FORWARD_HOLD.set(bool(held))
+def bind_store_write_hold() -> None:
+    """Mark the run on this frame, and each run that it starts, as a run that
+    writes no hidden store. Call it in the frame that runs the agent, not in
+    the handler. Fence: ``tests/unit/test_forward_store_write_guard.py``."""
+    _STORE_WRITE_HOLD.set(True)
 
 
-async def withhold_forward_store_writes(
-    agent: Any, organization_id: str | None, thread_id: str | None,
-) -> bool:
-    """Remove each :data:`STORE_WRITES` tool from *agent* when its chat holds
-    a forwarded WhatsApp message (task 5514, WB-45). Returns True when the
-    chat holds one, or when the check fails.
+def withhold_store_writes(agent: Any) -> frozenset[str]:
+    """Remove each :data:`STORE_WRITES` tool from *agent*, with no condition
+    (task 5516, WB-45). Returns the names that it removed.
 
-    For a run that the executor does not bind, such as the ``/copilot/chat``
-    route of ``gateway/main.py``. That route builds the orchestrator agent
-    itself, so :func:`_gate_injected_tool` never wraps its tools. The caller
-    gives the org of the session user and the thread of the run, never a
-    request field. The caller gives the answer to :func:`bind_forward_hold`,
-    so a run that this agent delegates to is refused too. The check is
-    ``bot_run.forward_blocks_memory``. A fault reads as a forward (fail
-    closed). Fence: ``tests/unit/test_forward_store_write_guard.py``.
+    For the ``/copilot/chat`` route of ``gateway/main.py``. That route builds
+    the orchestrator agent itself, so :func:`_gate_injected_tool` never wraps
+    its tools. Mail can enter its run in the middle of the run, through a
+    delegated mail agent, and a forward can sit in its thread. A check before
+    the run cannot see the first, so the route keeps no store write at all.
+    The caller also calls :func:`bind_store_write_hold` in its drain task, so
+    a run that this agent delegates to is refused too. No surface of the
+    product calls the route now (``agent/chat/route.ts`` sends the
+    orchestrator to ``/agent/run/stream``). An agent whose tools it cannot
+    read raises, so the route fails closed and runs no agent.
     """
-    try:
-        from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
-
-        held = bool(await forward_blocks_memory(organization_id, thread_id))
-    except Exception:  # fail closed
-        held = True
-    if not held:
-        return False
     opts = getattr(agent, "default_options", None)
     tools = opts.get("tools") if isinstance(opts, dict) else None
-    if isinstance(tools, list):
-        removed = frozenset(_held_tool_name(t) for t in tools) & STORE_WRITES
-        tools[:] = [t for t in tools if _held_tool_name(t) not in STORE_WRITES]
-        _log.info("permission.forward_store_writes_withheld", tools=sorted(removed))
-    return True
+    if tools is None and isinstance(opts, dict):
+        return frozenset()
+    if not isinstance(tools, list):
+        raise TypeError("the agent's tools are not a list, so no store write is removed")
+    removed = frozenset(_held_tool_name(t) for t in tools) & STORE_WRITES
+    tools[:] = [t for t in tools if _held_tool_name(t) not in STORE_WRITES]
+    _log.info("permission.store_writes_withheld", tools=sorted(removed))
+    return removed
 
 
 #: The "no forward" answers of :func:`_run_thread_holds_forward`, by run. The
@@ -1526,15 +1529,12 @@ async def _run_thread_holds_forward() -> bool:
     The one check is ``gateway...bot_run.forward_blocks_memory``, which the
     three automatic Mem0 paths ask too (task 4732). The org is the run's
     bound tenant (:func:`_run_org`). The chats come from
-    :func:`_run_forward_threads`. A run that :data:`_FORWARD_HOLD` marks is
-    True with no read. A "no forward" answer is kept for the run,
+    :func:`_run_forward_threads`. A "no forward" answer is kept for the run,
     so each store write does not read the database again. A True answer is
     not kept, because a fault reads True too, and the next call reads again.
     A fault reads True, so the gate fails closed. Fence:
     ``tests/unit/test_forward_store_write_guard.py``.
     """
-    if _FORWARD_HOLD.get():  # a run started from a /copilot/chat forward thread
-        return True
     try:
         from acb_skills.write_artifact import artifact_context
 
