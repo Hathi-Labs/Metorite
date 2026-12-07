@@ -56,9 +56,12 @@
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
   SBX-7a (task 3806, §12.9) is built dark and merged (PR 3576). It adds
   Console migration 039 and the two doors of the sandbox meter. No key holds
-  `sandbox_meter`, and nobody set a price. SBX-7b is built dark on a branch,
-  not merged (2026-12-04, branch `sbx7b`). It puts `metered_step` at the
-  three call sites. The setting `sandbox_meter_mode` keeps it off.
+  `sandbox_meter`, and nobody set a price. SBX-7b is merged dark (PR 3615,
+  `97064485e1`). It puts `metered_step` at the three call sites. The setting
+  `sandbox_meter_mode` keeps it off. Task 5511 (2026-12-06, branch `sbx-7c`,
+  not merged) adds the mode `included`. The owner said that the sandbox is
+  part of each subscription, so that mode runs each step with no Console call
+  (§12.9 decision 9).
   Task 5399 is built dark and merged (2026-12-06, PR 3932, `231d284d48`). It
   sets the compute caps of the owner table of task 5428 (§12 row SBX-19,
   §4.6). `COMPUTE_RUN_ORGS` keeps it off. **The flip gate:** do not add an
@@ -574,7 +577,7 @@ reading.
 | SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2 not built (task 4567, B3 open). §12.6 holds the spec, the split and the done-when 1 to 42 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
 | SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is merged dark (PR 3502, `7767fe161a`). SBX-6d (task 4802) is built dark on a branch (2026-12-04). §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802). | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
-| SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b built dark on a branch, not merged (2026-12-04). SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
+| SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b merged dark (PR 3615). Task 5511 adds the mode `included` (2026-12-06, branch `sbx-7c`, not merged). SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
 | SBX-8 | Built, dark (PR 2625, 2026-11-19). The cost of gVisor is not measured | `RUNTIME_RUNSC` in `sandbox_broker.py` |
 | SBX-12 | Not built. §12.12 holds the spec, in SBX-12a (task 3427, needs SBX-5, merged, and merges after SBX-5c2), SBX-12b (task 4888, needs SBX-5c2) and SBX-12c (task 4889, needs SBX-6b) | Needs SBX-5 |
 | SBX-13 | Built, read only (task 3428, merged 2026-11-26, `0dc23db0f`). The image on a box is WS43-G2. The proof with the real door moves to SBX-4b (§12.3, §12.4) | `apps/services/orchestrator/sandbox/metorite_door.py`. `tests/unit/test_sandbox_door_client.py` (SBX-F22) |
@@ -5941,8 +5944,9 @@ the bound tenant. The failure row takes `current_tenant()`.
 ### 12.9 SBX-7 — the metering of sandbox time
 
 **Status:** SBX-7a is built dark and merged (PR 3576, task 3806). SBX-7b is
-built dark on a branch, not merged (2026-12-04, branch `sbx7b`). SBX-7c and
-SBX-7d are not built.
+merged dark (PR 3615, `97064485e1`). Task 5511 adds the mode `included`
+(2026-12-06, built on branch `sbx-7c`, not merged): decision 9 as the owner
+amended it. SBX-7c and SBX-7d are not built.
 
 The spec audit of 2026-12-01
 (Opus, task 3806) wrote this section. The owner confirmed decision 1 (the
@@ -6013,10 +6017,30 @@ and the owner inserts it. O-b: mint the production key with the capability
    checks the balance and the run ceiling always, with `decide_spend` and
    `decide_run_ceiling`, also while `CUSTOMER_CONSOLE_SPEND_GATE` is off. The
    path is new and dark, so no live customer loses service.
-9. **Dark and fail closed.** The setting `sandbox_meter_mode` is `off` or `on`,
-   default `off`. With `on`, no answer, no key and a 5xx refuse the step. In
-   production, `off` refuses every step, as `_compute_production_guard` does, so
-   production never runs an unmetered step.
+9. **Dark and fail closed.** The setting `sandbox_meter_mode` is `off`, `on`
+   or `included`, default `off`. Any other value reads as `off`. With `on`, no
+   answer, no key and a 5xx refuse the step. In production, `off` refuses every
+   step, as `_compute_production_guard` does.
+   **Amended by the owner on 2026-12-06 (task 5511):** "sandbox is part of
+   everyones subscription. only the AI usage is mirrored". So the third mode
+   `included` runs each step in every env. It calls no Console, does no admit
+   and no record, and needs no `customer_console_sandbox_key`. Each step writes
+   one log line `sandbox.meter.included`, with the org, the kind, the seconds
+   and the outcome, also on a fault or a cancel. The old rule "production
+   never runs an unmetered step" holds only for the modes `off` and `on`.
+   The local caps bind in `included`:
+   - `compute` keeps its daily caps in tenant Redis: 1,000 runs for each org
+     and 300 for each member (`compute_run.DAILY_ORG_CAP`,
+     `DAILY_MEMBER_CAP`). `COMPUTE_RUN_ORGS` and the box caps
+     `compute_max_per_org` and `compute_max_total` also bind.
+   - `build` and `run` have no daily cap. They stay dark behind their own
+     gates: `tools:<org>` in `MAF_CODING_SCOPE` (`tools_enabled`),
+     `user_tool_disabled_orgs` and `SANDBOX_EGRESS_ENABLED`. When open, the
+     concurrent caps bind: `user_tool_max_per_org` (1) and
+     `user_tool_max_total` (1), inside `sandbox_max_per_org` (2) and
+     `sandbox_max_total` (4). Each build has at most `MAX_ROUNDS` (3) smoke
+     rounds and `user_tool_step_seconds_build` (600 s). Each run has
+     `RUN_BUDGET_S` (900 s). An inline build happens once for each chat run.
 10. **One Console migration,** `039_sandbox_task.sql`, expand only, with
     `ON CONFLICT DO NOTHING`. It inserts the task `sandbox` (unit `seconds`) and
     the hidden tier `tier-sandbox`. It inserts no rate row, as `033_decide_task`
@@ -7423,6 +7447,11 @@ here, and each needs its own check before anyone acts on it.
   setting `sandbox_meter_mode` is `off` by default. Off outside dev, each
   step is refused. `user_tool_runs.credits` holds the bill. §12.9 records
   the points that the build decided. No tenant migration.
+- 2026-12-06: task 5511 built on branch `sbx-7c`. The owner amended §12.9
+  decision 9: "sandbox is part of everyones subscription. only the AI usage
+  is mirrored". The mode `included` runs each step in every env, with no
+  Console call and no key. It logs `sandbox.meter.included`. The local caps
+  bind. No migration and no flag flip.
 
 - 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
   A code package is a package whose live version holds `files`. Its group

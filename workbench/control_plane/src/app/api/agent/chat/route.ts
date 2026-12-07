@@ -1021,7 +1021,7 @@ export async function POST(req: NextRequest): Promise<Response> {
 
         if (!gatewayRes.ok) {
           const text = await gatewayRes.text().catch(() => `status ${gatewayRes.status}`);
-          controller.enqueue(sseEvent({ type: "error", content: `Gateway error: ${text}`, code: codeForStatus(gatewayRes.status) }));
+          controller.enqueue(sseEvent({ type: "error", content: `Gateway error: ${text}`, code: codeForGatewayRefusal(gatewayRes.status, text) }));
           controller.close();
           return;
         }

@@ -763,6 +763,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.agent_run_sweep_skipped", error=str(exc))
 
+    # Start the sweep of expired datasets (gateway/datasets/sweep.py; spec
+    # datasets.md §5.4, WS-DATA DATA-2a). Every 15 minutes it deletes the
+    # expired and failed sets of each org. It reads no flag, so a set never
+    # outlives its life. With no set, a tick costs one indexed read an org.
+    try:
+        from gateway.datasets.sweep import start_dataset_sweep
+        _log.info("gateway.dataset_sweep", started=await start_dataset_sweep())
+    except Exception as exc:
+        _log.warning("gateway.dataset_sweep_skipped", error=type(exc).__name__)
+
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
     # day it archives each due install, and it deletes each install that
@@ -989,6 +999,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.agent_run_sweep import stop_agent_run_sweep
         await stop_agent_run_sweep()
+    except Exception:
+        pass
+
+    # Stop the sweep of expired datasets and wait for a tick in progress.
+    try:
+        from gateway.datasets.sweep import stop_dataset_sweep
+        await stop_dataset_sweep()
     except Exception:
         pass
 

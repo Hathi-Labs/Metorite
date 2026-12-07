@@ -486,22 +486,39 @@ def _parse(body: bytes, op: Operation, exact: bool) -> Any:
     return call.project(data, op.projection) if op.projection is not None else data
 
 
+def _wire_cap_held(wire_cap: int) -> int:
+    """*wire_cap*, when it is a whole number from 1 to the ceiling of the
+    guard. Else ``ValueError``: a bad cap is a fault of the code. The range
+    rule is the one rule of the guard, ``outbound_guard.check_caps``. That
+    rule reads None as "keep the default", so None is refused here first."""
+    if wire_cap is None:
+        raise ValueError("the wire cap is 1 to the ceiling of the guard")
+    outbound_guard.check_caps(wire_cap, None)
+    return wire_cap
+
+
 async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
-                exact: bool = False) -> Any:
+                exact: bool = False, wire_cap: int | None = None) -> Any:
     """Steps 7 to 9 for one request. Returns the cleaned JSON.
 
     API-10c-P: for an op with a projection, the guard reads up to its raw
     cap, the gateway keeps only the projected fields of each row, and the
     size check measures the columns and rows form (``call.table``) that the
     chat gets. The return keeps each projected row as an object, so the
-    total, the summary and ``org_read`` read rows as before."""
+    total, the summary and ``org_read`` read rows as before.
+
+    DATA-2b (``datasets.md`` §4.1): *wire_cap* is the cap of a fetch into a
+    dataset. The guard reads up to it, and the size check holds it, because
+    the rows go to the dataset and not to the model. Each other step is the
+    same. No other caller passes it."""
     op, template = ready_call.op, ready_call.template
     try:
         url = connect.call_url(ready_call.host, template, op.name, args, ready_call.context)
     except BadCall as exc:
         raise Refused(422, "bad_argument", why=exc.why) from None
     headers = connect.auth_headers(template, ready_call.token)
-    raw_cap = raw_read_cap(op)
+    raw_cap = raw_read_cap(op) if wire_cap is None else _wire_cap_held(wire_cap)
+    answer_cap = op.answer_cap if wire_cap is None else raw_cap
     try:
         if raw_cap > outbound_guard.MAX_ANSWER_BYTES:
             answer = await _https(op.method, url, headers, max_bytes=raw_cap)
@@ -530,7 +547,7 @@ async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
     except call.AnswerRefused as exc:
         raise Refused(502, exc.code) from None
     measured = call.table(data, op.projection) if op.projection is not None else data
-    if call.size_of(measured) > op.answer_cap:
+    if call.size_of(measured) > answer_cap:
         raise too_large(op)
     return data
 

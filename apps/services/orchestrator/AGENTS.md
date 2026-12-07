@@ -319,6 +319,10 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - The three tools `mirror_find_objects`, `mirror_read_records` and `mirror_count_records` are native reads with no MCP marker. Each call reads the four flags, the run binding and the card check again. Then it calls `gateway/crm_sync/salesforce_mirror_read.py` in process, which reads the row and THE grant of the routes again.
    - `strip_hidden` cleans each answer, and the answer goes into ONE `TOOL DATA` frame of at most 32 KiB. An answer never holds no record while records remain. One record that does not fit gets its values cut by `SHRINK_STEPS`. Each answer has a `more` flag. An answer cleans and writes each record once and renders a fixed number of times (`mirror_tools._fit`), because it runs on the event loop. The note names Salesforce, the time of the copy and the deleted-record line. A refusal is a fixed text (`mirror_tools.refusal_text`). The `mirror.read` log line holds the tool, the object, the count and the code only. Nothing marks the session.
    - The brief line is the fixed `server_brief.MIRROR_LINE`, in its own slot (`set_mirror_attached`). Fences: `test_mirror_chat_tools.py`, `test_mirror_chat_r8.py` (R8).
+35. **The chat queries a dataset** (WS-DATA DATA-2c, task 5410, `datasets.md` §6.2). It ships dark behind `DATASETS_ORGS`, and it needs the gate of item 33 too.
+   - `_inject_api_connections` calls `data_tools.attach` after the mirror step, in a `try` of its own. Its names do not join `run_tools`, so no spawn job names `data_query` before DATA-3b.
+   - `data_query(dataset, query)` is a native read with no MCP marker. Each call reads the flag and the run binding again. With the flag off it refuses with `store.OFF_TEXT`. Its caller holds the folded `has_permission` of the run, never a check of its own.
+   - The answer goes into ONE `TOOL DATA` frame of at most 32 KiB, and `strip_hidden` cleans each value. The `data.query` log line holds the handle, the kind, the count and the code only. Fences: `test_data_query_compile.py`, `test_data_query_r8.py` (R8).
 
 ## Work Guidance
 

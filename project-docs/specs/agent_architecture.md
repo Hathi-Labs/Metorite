@@ -1091,11 +1091,12 @@ at `origin/main` `713dc84ac`, with MAF 1.19.0 (`uv.lock:375-376`).
     no tool of the run holds. A loaded tool is still an MCP function, and `_owner_of` finds it
     by identity in `_functions` (`_maf_mcp.py:890-905`). So its hints decide its card, as
     before, and the H-300 setting `always_confirm` applies to it.
-28. **Caps.** A run attaches 8 servers or fewer (`MAX_SERVERS = 8`), in name order.
-    `attach_mcp_tools` (`_maf_mcp.py:458`) leaves out the 9th server and each one after it. It
+28. **Caps.** A run attaches 20 servers or fewer (`MAX_SERVERS = 20`, CAPS-2, task 5429), in
+    name order. `attach_mcp_tools` leaves out the 21st server and each one after it. It
     logs `mcp.server_cap` with the names only. The cap counts the servers that attach. A server
     that is refused, unreachable or in a name clash takes no slot (review of #922). Each server
-    keeps the cap of 128 tools (`MAX_TOOLS`, `:308`).
+    keeps the cap of 1,000 tools (`MAX_TOOLS`) and 100 list pages (`MAX_TOOL_PAGES`). A
+    server above `DIRECT_TOOLS_MAX` (12) shows the three loaders only.
 29. **The clash check reads every tool.** `attach_mcp_tools` checks name clashes against
     `tool.functions` (`:516-517`). With progressive disclosure on, that list holds the loaders
     only. So the check reads `_functions` too, and a hidden tool that clashes leaves its server

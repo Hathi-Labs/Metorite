@@ -1182,7 +1182,7 @@ def _gate_injected_tool(fn: Any) -> Any:
     .wraps) so the SDK/MAF tool registration is unchanged.
     """
     import functools  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     tool_name = getattr(fn, "__name__", "tool")
 
@@ -1695,7 +1695,7 @@ def _gate_own_maf_tools(tools: list[Any]) -> int:
     ):
         return 0
     import copy  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     wrapped = 0
     for i, tool in enumerate(tools):
@@ -3443,6 +3443,7 @@ def _inject_agent_tools(
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
                         # Wrap as FunctionTool so _prepare_tools() picks it up.
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
                         wrapped = _norm([fn])[0] if _norm is not None else fn
                         agent._tools.append(wrapped)
 
@@ -3530,8 +3531,13 @@ def _inject_agent_tools(
                 # join the list (they are gated above already). The same B6
                 # gate that the Copilot branch gives its own tools.
                 _gate_own_maf_tools(_do["tools"])
+                # Task 5510: MAF wraps a plain callable from its raw
+                # ``__doc__`` at run time, so each injected callable gets a
+                # clean ``__doc__``. The own list stays as the agent built it:
+                # the shell-tool fences match its entries by identity.
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
+                        _clean_doc(fn)
                         _do["tools"].append(fn)
                 # Give native MAF agents the LIVE agent registry so they can
                 # discover and delegate to ALL registered specialists via
@@ -3659,6 +3665,7 @@ def _inject_agent_tools(
                 }
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
                         wrapped = _norm_legacy([fn])[0] if _norm_legacy is not None else fn
                         existing.append(wrapped)
                 opts.tools = existing
@@ -3710,7 +3717,7 @@ def _inject_agent_tools(
     # HRD-13: the orchestrator's run gets the claim check, in shadow. It reads
     # the whole run at its end and changes nothing. Off for the org, nothing.
     _apply_claim_check(agents, agent_name)
-    # HRD-5: after 3 empty or refused answers from one read tool in a turn, its
+    # HRD-5: after 6 empty or refused answers from one read tool in a turn, its
     # next call gets a stop line. Dark behind TOOL_TURN_BUDGET_ORGS. It runs
     # before the notice, so a stopped call starts no timer.
     _apply_tool_turn_budget(agents)
@@ -3723,18 +3730,28 @@ def _inject_agent_tools(
     return _with_source_reads(_run_tool_names, agents)
 
 
+#: CAPS-2: the page reader of a stored result, when the agents hold it as an
+#: OWN tool (the orchestrator, with ``TOOL_RESULT_SPILL`` ``on``). The executor
+#: asks ``run_holds_tool`` for it on the parent's frame, and keeps a long
+#: sub-agent answer behind a handle only for a parent that can read it.
+_SPILL_READER = "read_tool_result"
+
+
 def _with_source_reads(names: frozenset[str], agents: list[Any]) -> frozenset[str]:
     """*names* plus each read tool of ``spreadsheets.SOURCE_READS`` that the
     agents hold, their OWN tools too (DOC-6, Opus review). So
     ``make_document`` format "spreadsheet" reads an app in bulk only where the
     run already holds a read of that app. Fence:
-    ``tests/unit/test_make_spreadsheet.py``."""
+    ``tests/unit/test_make_spreadsheet.py``. CAPS-2 adds
+    :data:`_SPILL_READER` the same way (``test_sub_agent_result_cap.py``)."""
+    held = _held_tool_names(agents)
+    names = names | (held & {_SPILL_READER})
     try:
         from acb_skills.spreadsheets import SOURCE_READS
     except ImportError:
         return names
     reads = frozenset().union(*SOURCE_READS.values())
-    return names | (_held_tool_names(agents) & reads)
+    return names | (held & reads)
 
 
 def _apply_resume_call_id(agents: list[Any]) -> None:
@@ -5388,6 +5405,29 @@ class PackApply:
         return out
 
 
+def _clean_descriptions(tools: Iterable[Any]) -> list[Any]:
+    """*tools*, each MAF description cleaned the same way on Python 3.12 and
+    3.13 (task 5510). ``tool_packs.clean_descriptions`` owns the rule. Every
+    ``normalize_tools`` call of this module goes through it."""
+    from acb_skills.tool_packs import clean_descriptions
+
+    return clean_descriptions(list(tools))
+
+
+def _clean_doc(fn: Any) -> None:
+    """Give the injected callable *fn* the clean ``__doc__`` (task 5510).
+    With the gate on, *fn* is the fresh gate wrapper of this injection. In
+    ``approve_all`` mode it is the shared function, and every agent then gets
+    the clean text: the change is whitespace only, and the same each time. A
+    callable whose ``__doc__`` cannot be set keeps it."""
+    import inspect
+
+    doc = getattr(fn, "__doc__", None)
+    if isinstance(doc, str) and doc and inspect.cleandoc(doc) != doc:
+        with contextlib.suppress(AttributeError, TypeError):
+            fn.__doc__ = inspect.cleandoc(doc)
+
+
 def _as_agent_tools(tools: list[Any]) -> list[Any]:
     """*tools* in the shape of the agent's own list: a MAF ``FunctionTool``
     for each, as ``Agent.__init__`` makes them. The ``func`` of each is the
@@ -5398,7 +5438,7 @@ def _as_agent_tools(tools: list[Any]) -> list[Any]:
         from agent_framework._tools import normalize_tools
     except ImportError:  # pragma: no cover - MAF ships with the platform
         return list(tools)
-    return list(normalize_tools(list(tools)))
+    return _clean_descriptions(normalize_tools(list(tools)))
 
 
 def _delegates_to(tool: Any) -> str | None:
@@ -7921,8 +7961,16 @@ async def _inject_api_connections(
     step, such as a changed Salesforce template, never blocks the mirror
     tools. That step also needs ``SALESFORCE_MIRROR_ORGS``, and refuses a run
     that refuses cards (a WhatsApp run).
+
+    DATA-2c (``datasets.md`` §6.2): ``orchestrator.data_tools.attach`` runs
+    last, in a step of its own, with the same org, member and folded check.
+    It also needs ``DATASETS_ORGS``. Its names do not join the returned set,
+    so no spawn job names ``data_query`` before DATA-3b. DATA-2b: it attaches
+    ``data_fetch`` only when ``api_read`` attached in this step, and puts it
+    in the same gate.
     Fences: ``tests/unit/test_api_chat_tools.py``,
-    ``tests/unit/test_mirror_chat_tools.py``."""
+    ``tests/unit/test_mirror_chat_tools.py``,
+    ``tests/unit/test_data_query_compile.py``."""
     try:
         from acb_skills import server_brief
 
@@ -7949,6 +7997,13 @@ async def _inject_api_connections(
         await mirror_tools.attach(agent, org=org, member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("mirror.attach_failed", error=type(exc).__name__)
+    try:
+        from orchestrator import data_tools
+
+        await data_tools.attach(agent, org=org, member=member, has=has,
+                                fetch="api_read" in names)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("data.attach_failed", error=type(exc).__name__)
     return names
 
 
