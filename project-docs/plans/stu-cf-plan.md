@@ -46,6 +46,9 @@ The plan has five rungs:
 4. Measure Mira against Claude Code.
 5. Polish what generated apps show.
 
+§6 redesigns the shape of the IDE: the files on the left, the running app in
+the middle, and a build log with Mira on the right.
+
 ---
 
 ## 1. What made Command Center building good
@@ -238,3 +241,145 @@ taken at merge.
 | The progress UI | `ToolStepRow`, `RunDetail`, `describeToolStep` | A Studio-only progress view |
 | The assistant | the shell dock (D87 to D89) | A chat inside the Studio page |
 | The app frame | `StudioAppFrame.tsx` (D219) | A second frame for coded apps |
+
+---
+
+## 6. The IDE redesign
+
+**Owner, 2026-12-07 (comment on task 5542):** "I hoep the studio IDE shape is
+now planned to be resesigned?" Yes. This section is that redesign. It feeds
+rungs 2 and 3.
+
+### 6.1 Today's IDE, and its faults
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ ▣ A simple calculater that takes            [Publish] [Outside kit]          │  ← F3
+├──────────────────┬───────────────────────────────────────────┬───────────────┤
+│ ▾ App            │  Preview │ Data │ Views │ Pages │ Code     │ Mira (dock)   │
+│   ▸ Data         │ ┌───────────────────────────────────────┐ │               │
+│      None yet    │ │                                       │ │               │
+│   ▸ Views        │ │   This draft has no object yet.       │ │  ← F4         │  ← F2
+│      None yet    │ │                                       │ │               │
+│   ▸ Pages        │ └───────────────────────────────────────┘ │               │
+│      None yet    │                                           │               │
+│   ▸ Rail  ...    │                                           │               │
+│   ▸ Actions ...  │                                           │               │
+│   ▸ Rules ...    │  ← F1                                     │               │
+│   ▸ Workflows    │                                           │               │
+│   ▸ Skill        │                                           │               │
+│   ▸ Code blocks  │                                           │               │
+└──────────────────┴───────────────────────────────────────────┴───────────────┘
+```
+
+| Fault | What the member sees | Where |
+|---|---|---|
+| F1 | The left pane lists the manifest model: Data, Views, Pages, Rail, Actions, Rules, Workflows, Skill and Code blocks, each "None yet". It does not list the files of the app | `CP/lib/studio/buildOutline.ts:1-8` ("the app, then seven branches"), `:61` (`NONE_YET`), `:73` |
+| F2 | The middle says "This draft has no object yet." A coded app with screens and no object looks empty | `CP/app/studio/build/components/PreviewTab.tsx:92`, `DataTab.tsx:107` |
+| F3 | The header shows the raw prompt as the app name | `CP/app/studio/build/page.tsx:131` (`AppTopBar title`). The draft name holds the raw request (the owner's capture) |
+| F4 | The dock shows a chat, and no build log. A save of a file is one line with no diff, and a check shows no output | `CP/lib/toolSteps.ts:606` has no sentence for the Studio code tools |
+| F5 | There is no Run, Test or History in the header. Undo is a one-step change bar | `CP/app/studio/build/page.tsx:343-352` (Publish and the outside kit only) |
+| F6 | A new app opens on an empty manifest page. It does not open on a question or a plan | the owner's capture of `/studio/build` |
+
+### 6.2 The new shape
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│ 🧮 STL cost calculator  · Draft      [▶ Run] [✓ Test 3/3] [⟲ History] [Install ▾]     │
+├───────────────────┬──────────────────────────────────────────┬───────────────────────┤
+│ FILES          ⌃  │  ● App   │ Calculator.tsx │ volume.ts ×  │ Mira                  │
+│ ▾ screens         │ ┌──────────────────────────────────────┐ │ ┌───────────────────┐ │
+│   Calculator.tsx  │ │  STL cost calculator      [▭] [▯]    │ │ │ Plan              │ │
+│   History.tsx     │ │                                      │ │ │ 1 Upload screen ✓ │ │
+│ ▾ logic           │ │  ┌ Drop an STL file ─────────────┐   │ │ │ 2 Volume logic  ✓ │ │
+│   volume.ts       │ │  │        part.stl  (1.2 MB)      │   │ │ │ 3 Cost + save   … │ │
+│   cost.ts         │ │  └────────────────────────────────┘   │ │ └───────────────────┘ │
+│ ▾ data            │ │  Volume      48.3 cm³                 │ │ ✎ wrote logic/volume.ts│
+│   Estimate        │ │  Rate        ₹12 / cm³                │ │   +42 −0      [diff ▸] │
+│ ▾ tests           │ │  Cost        ₹580                     │ │ $ check screens        │
+│   calculator.json │ │              [Save estimate]          │ │ │ Calculator.tsx:31    │
+│                   │ └──────────────────────────────────────┘ │ │ │ 'mesh' is undefined  │
+│ ▸ Settings        │  Console (0)   Problems (0)               │ │ ✎ fixed Calculator.tsx │
+│                   │                                           │ $ test  3 passed       │
+│                   │                                           │ [ Ask Mira…         ⏎ ]│
+└───────────────────┴──────────────────────────────────────────┴───────────────────────┘
+```
+
+| Part | What it does | Reuse |
+|---|---|---|
+| **Top** | A clean name and an icon. Mira names the app from the plan and never from the raw prompt. Run reloads the preview. Test runs the scenarios and shows "3/3". History opens the checkpoints. Install opens the install card. The top shows no manifest word | `AppTopBar`. The Workshop header pattern (`APPS/[slug]/edit/page.tsx:1669-1720`, the checkpoint popover) |
+| **Left** | The real files of the app: screens, logic, data and tests. They show as a code tree that folds away. "Data" lists each object once, as a file-like node. The manifest model moves under one folded "Settings" node | `CP/lib/code/fileTree.ts` (`buildFileTree`), the Workshop tree render (`APPS/[slug]/edit/page.tsx:203-219`), and `buildOutline` with its Files branch (G8c) |
+| **Middle** | The running app is the first tab. A desktop and phone toggle sits in its corner. Each open file is a tab in Monaco. A Console and a Problems line sit below. An app with screens and no object is not "empty" | `CodeScreenCell.tsx`, `CustomScreen.tsx`, `CP/components/CodeEditor`, `FilesTab.tsx`, and the Workshop device toggle (`page.tsx:1788-1833`) |
+| **Right** | Mira in the shell dock, with a build log: the plan card, each file written (with a diff), each check and test run as a mini terminal, each error and each fix | `ToolStepRow`, `RunDetail`, `describeToolStep`, and the G2 plan card |
+| **History** | A list of checkpoints, one for each Mira turn and each save, with a label and a diff. Undo restores one step | `RevisionsPanel.tsx` (ONE-3), and the Workshop `CheckpointsPanel` pattern (`page.tsx:98-175`) |
+
+### 6.3 The phone
+
+```
+┌──────────────────────────┐      ┌──────────────────────────┐
+│ 🧮 STL cost calculator ⋯ │      │ 🧮 STL cost calculator ⋯ │
+├──────────────────────────┤      ├──────────────────────────┤
+│  Drop an STL file        │      │ Mira                     │
+│  part.stl (1.2 MB)       │      │ ✎ wrote logic/volume.ts  │
+│  Volume   48.3 cm³       │      │ $ test  3 passed         │
+│  Cost     ₹580           │      │                          │
+│  [Save estimate]         │      │ [ Ask Mira…           ⏎ ]│
+├──────────────────────────┤      ├──────────────────────────┤
+│  App   Files   Mira      │      │  App   Files   Mira      │
+└──────────────────────────┘      └──────────────────────────┘
+```
+
+The phone has three tabs: App, Files and Mira. The App tab opens first. The
+History and Install commands go in the `⋯` menu. This keeps the bottom tabs of
+`CP/app/studio/build/page.tsx:118-122` and adds no second chat.
+
+### 6.4 The first screen of a new app
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ ✦ New app                                                            │
+├──────────────────────────────────────────────────────────────────────┤
+│  You: a simple calculator that takes an STL file, measures its        │
+│       volume and gives a cost estimate                                │
+│                                                                      │
+│  Mira: Two questions first.                                          │
+│   1. Which unit is the file in?      (mm) (cm) (inch)                 │
+│   2. How do you price it?            (rate per cm³) (rate + setup fee)│
+│                                                                      │
+│  ┌ Plan: STL cost calculator ─────────────────────────────────────┐   │
+│  │ Screens  Calculator (upload, volume, cost), History            │   │
+│  │ Logic    volume.ts (signed tetrahedra), cost.ts                 │   │
+│  │ Data     Estimate (file name, volume, cost, date)               │   │
+│  │ Tests    3 scenarios                                            │   │
+│  │                                 [Change the plan]  [Build it ▶] │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+A new app never opens on an empty manifest page. Mira asks at most two
+questions. Then she shows the plan card, and "Build it" opens the IDE of §6.2
+with the build log running. The G2 interview and plan card already exist, and
+they are dark. This slice turns them into the start of the code-first build.
+
+### 6.5 The slices of the redesign
+
+These slices sit in rungs 2 and 3. Each one ships behind
+`NEXT_PUBLIC_STUDIO_ONE_IDE`, which CF-1d moves to the org flag read.
+
+| Slice | Rung | Title | Scope | Tier | Reuse |
+|---|---|---|---|---|---|
+| CF-6a | 2 | The left pane lists the files | A Files tree first: screens, logic, data and tests. Fold the manifest branches into one "Settings" node. Drop each "None yet" from the default view | STANDARD | `buildFileTree`, `buildOutline` |
+| CF-6b | 2 | The middle runs the app | The App tab draws the compiled screens with a desktop and phone toggle, and adds a Console and a Problems line. An app with screens and no object is not empty. Open files become tabs | STANDARD | `CodeScreenCell`, `CustomScreen`, `FilesTab`, `CodeEditor` |
+| CF-6c | 2 | A clean name and icon | Mira names the app from the plan. The top bar shows the name, an icon and Draft, and never the raw prompt | LOW | `AppTopBar`, `studio_save` |
+| CF-6d | 3 | The top commands | Run, Test (with a pass count), History and Install. Remove manifest words from the top | STANDARD | `RevisionsPanel`, CF-2c, the install card |
+| CF-6e | 3 | The build log in the dock | The plan card, each file written with a diff, each check and test as a terminal box, each error and fix. This is CF-3a, given its place in the dock | STANDARD | `ToolStepRow`, `RunDetail`, `describeToolStep` |
+| CF-6f | 2 | The first screen | At most two questions, the plan card, then Build it. No empty manifest page | STANDARD | G2 interview and plan card |
+| CF-6g | 3 | The phone | Three tabs: App, Files and Mira. The commands go in `⋯` | LOW | `page.tsx:118-122` |
+| CF-6h | 3 | Capture before and after | Run the visual-review rig on the old and the new IDE in light mode, at compact density, under a changed accent and at 390 px | LOW | `e2e/visual/harness.ts` |
+
+### 6.6 What the redesign must not do
+
+- It must not mount a chat in the page. Mira stays in the shell dock (D87 to D89).
+- It must not add a second file store. The files are the draft files of the package.
+- It must not add a second palette. Each new control comes from the design system (`workbench/control_plane/DESIGN_SYSTEM.md`).
+- It must not remove the manifest model. A manifest app still opens, and its branches sit under "Settings".
