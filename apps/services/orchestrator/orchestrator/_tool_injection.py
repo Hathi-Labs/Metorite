@@ -6031,7 +6031,7 @@ async def _apply_tool_packs(
         build = _read_only_build(build) if read_only else build
         # STU-CF-R2: ``studio-code`` has the surface of Studio, so it loads in each Studio turn. The
         # note of the code-off drop shows only when the member or the loader asked for it.
-        if choice.layers.get(slug) != "surface":
+        if choice.layers.get(slug) != "surface" or tool_packs.matched_layer(slug, turn.words) is not None:
             _keep_empty_note(empty_notes, build)
         if build is None or not build.tools:
             continue
