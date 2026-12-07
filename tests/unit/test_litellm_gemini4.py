@@ -104,3 +104,18 @@ def test_the_router_applies_the_fix_before_each_provider_call(
             router._litellm_call(model="vertex_ai/gemini-4-hydrogen", invocation="no_such_verb")
         )
     assert calls == [1]
+
+
+def test_apply_fails_open_when_litellm_moves_the_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review P3. A moved check costs one Gemini route, never every vendor."""
+
+    def _moved() -> str:
+        raise ImportError("litellm moved VertexGeminiConfig")
+
+    monkeypatch.setattr(litellm_gemini4, "_state", {})
+    monkeypatch.setattr(litellm_gemini4, "_widen", _moved)
+    assert litellm_gemini4.apply() == "unavailable"
+    # Once only: the next call does not try again, and does not raise.
+    assert litellm_gemini4.apply() == "unavailable"

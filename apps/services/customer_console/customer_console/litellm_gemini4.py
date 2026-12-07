@@ -23,6 +23,7 @@ Fence: ``tests/unit/test_litellm_gemini4.py``. It fails when the check, after
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from typing import Any, Literal
@@ -34,7 +35,9 @@ PROBE_MODEL = "gemini-4-hydrogen"
 #: ``gemini-1.5-pro`` do not match, because their major is 1 or 2.
 GEMINI_3_OR_NEWER = re.compile(r"gemini-(?:3|[4-9]|\d{2,})")
 
-Outcome = Literal["native", "patched", "already"]
+Outcome = Literal["native", "patched", "already", "unavailable"]
+
+_log = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _state: dict[str, Outcome] = {}
@@ -56,6 +59,11 @@ def apply() -> Outcome:
 
     Returns ``"native"`` when litellm already names :data:`PROBE_MODEL`,
     ``"patched"`` on the call that widens the check, and ``"already"`` after.
+
+    ⚠️ **It fails open** (review P3). The router calls it before every provider
+    call, for every vendor. If litellm moves the class or drops the check, it
+    logs one warning and returns ``"unavailable"`` from then on. Then only a
+    Gemini 4 tool turn fails, and the calls to the other vendors go on.
     """
     done = _state.get("outcome")
     if done is not None:
@@ -64,14 +72,21 @@ def apply() -> Outcome:
         done = _state.get("outcome")
         if done is not None:
             return "already" if done == "patched" else done
-        from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import (
-            VertexGeminiConfig,
-        )
+        try:
+            _state["outcome"] = _widen()
+        except Exception:  # fail open: one Gemini route, never every vendor
+            _log.warning("MOD-G4: litellm's Gemini 3 check was not widened", exc_info=True)
+            _state["outcome"] = "unavailable"
+        return _state["outcome"]
 
-        if VertexGeminiConfig._is_gemini_3_or_newer(PROBE_MODEL):
-            _state["outcome"] = "native"
-            return "native"
-        original = VertexGeminiConfig.__dict__["_is_gemini_3_or_newer"].__func__
-        VertexGeminiConfig._is_gemini_3_or_newer = widened(original)  # type: ignore[method-assign]
-        _state["outcome"] = "patched"
-        return "patched"
+
+def _widen() -> Outcome:
+    from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import (
+        VertexGeminiConfig,
+    )
+
+    if VertexGeminiConfig._is_gemini_3_or_newer(PROBE_MODEL):
+        return "native"
+    original = VertexGeminiConfig.__dict__["_is_gemini_3_or_newer"].__func__
+    VertexGeminiConfig._is_gemini_3_or_newer = widened(original)  # type: ignore[method-assign]
+    return "patched"
