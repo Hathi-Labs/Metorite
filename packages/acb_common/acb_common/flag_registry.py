@@ -1129,6 +1129,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_tax_id_term.py, tests/unit/test_crm_tax_id_term_r8.py.
     crm_tax_id_term_orgs: str = ""
 
+    # ── The dataset store (WS-DATA DATA-2a, task 5408, datasets.md §5) ──────
+    #
+    # `datasets_orgs` lists the organization ids whose runs may keep a
+    # dataset, in the grammar of `crm_orgs`, or `*`. Default empty means NO
+    # organization (fail closed): each write of the store refuses with `off`
+    # and opens no session, and each read returns nothing. The sweep, the
+    # member purge and the disconnect delete do not read it, so a set never
+    # outlives its life when the flag goes off. The one reader is
+    # `gateway.datasets.store.datasets_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The flip waits for the
+    # measurement of D247.3 (datasets.md §5.1), and it is gate
+    # `enforcement-flip`. Fences: tests/unit/test_datasets_store.py,
+    # tests/unit/test_datasets_r8.py.
+    datasets_orgs: str = ""
+
     # ── The per-feature `decide` modes (WS-17 EM-T5, CP-13e) ────────────────
     #
     # `decide_feature_modes` holds `feature=mode` pairs with a comma between
@@ -2265,7 +2280,7 @@ class FlagRegistry(BaseSettings):
     #
     # TOOL_TURN_BUDGET_ORGS: a comma list of organization ids, or `*`. Empty:
     # off, the default, and each run is as before. On, the next call to a read
-    # tool in a turn does not run after 3 empty or refused answers from that
+    # tool in a turn does not run after 6 empty or refused answers from that
     # tool. Its answer is "Stop. You tried: ..." and tells the chat to ask the
     # member one question. A write tool is never counted or stopped. The one
     # reader is `orchestrator.tool_turn_budget.tool_turn_budget_on`. A SIGHUP

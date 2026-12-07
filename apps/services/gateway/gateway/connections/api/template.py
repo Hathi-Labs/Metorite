@@ -22,6 +22,10 @@ of words (``choices``): the builder puts in the reviewed value of each word,
 so a value with a dot, such as ``Status.OverDue``, never comes from a caller.
 Each one is opt-in, and an op with none of them works as before.
 
+**The mail class (DATA-2b, ``datasets.md`` §4.4 point 2).** An op with the
+mark ``mail``, and each template of a mail provider (:func:`mail_source`),
+never fills a dataset. The fetch refuses it before any request.
+
 **Pure.** This module does no I/O and reads no setting, no environment and no
 credential. :func:`validate` is a pure function. It raises
 :class:`TemplateError`, and the error names the rule that failed.
@@ -474,6 +478,10 @@ class Operation:
     #: template, such as ``Status.OverDue``. Each word fits the shape of its
     #: key, so the closed grammar still holds each value that a caller sends.
     choices: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    #: True when the answer of the op holds mail (DATA-2b, ``datasets.md``
+    #: §4.4 point 2). Such an op never fills a dataset. The mark only
+    #: refuses, so it is not part of ``connect.ops_hash``.
+    mail: bool = False
 
     @functools.cached_property
     def route(self) -> Route:
@@ -523,6 +531,62 @@ class Template:
         if self.sign_in.query_key:
             keys.add(self.sign_in.query_key)
         return frozenset(keys)
+
+
+# ── The mail class (DATA-2b, ``datasets.md`` §4.4 point 2) ──────────────────
+
+#: The hosts of a mail provider. A template whose host is one of them is a
+#: mail-provider connection, and it never fills a dataset. Microsoft Graph
+#: also serves files and calendars, but a Graph connection can read Outlook
+#: mail, so the whole host counts as mail (fail closed).
+MAIL_PROVIDER_HOSTS: frozenset[str] = frozenset({
+    "gmail.googleapis.com", "mail.google.com", "graph.microsoft.com",
+    "outlook.office.com", "outlook.office365.com", "outlook.live.com",
+    "api.fastmail.com", "api.nylas.com",
+})
+
+#: A DNS label or a word of a template id that names a mail provider or a mail
+#: protocol, such as ``imap.example.com``, ``mail.zoho.com`` or the template
+#: id ``gmail_inbox``.
+MAIL_WORDS: frozenset[str] = frozenset({
+    "mail", "email", "gmail", "outlook", "imap", "pop", "pop3", "smtp", "jmap",
+    "webmail", "exchange", "inbox", "mailbox",
+})
+
+_MAIL_SPLIT = re.compile(r"[^a-z0-9]+")
+
+
+def _host_of(origin: str) -> str:
+    """The host of an origin such as ``https://mail.zoho.com``, in lower case."""
+    text = str(origin or "").strip().lower()
+    text = text.split("://", 1)[-1]
+    return text.split("/", 1)[0].split(":", 1)[0].rstrip(".")
+
+
+def mail_host(origin: str) -> bool:
+    """True when the host of *origin* belongs to a mail provider: a host of
+    :data:`MAIL_PROVIDER_HOSTS`, or a DNS label of :data:`MAIL_WORDS`."""
+    host = _host_of(origin)
+    if not host:
+        return False
+    return host in MAIL_PROVIDER_HOSTS or any(
+        label in MAIL_WORDS for label in host.split("."))
+
+
+def mail_source(template: Template, op: Operation | None = None) -> bool:
+    """True when *template*, or its op *op*, is of the mail class (§4.4).
+
+    The class holds each op with the mark ``mail``, and each template of a
+    mail provider: a host of the provider, or a word of :data:`MAIL_WORDS` in
+    its id. A source of this class never fills a dataset. It reads the
+    reviewed template only, never a value of the caller."""
+    if op is not None and op.mail:
+        return True
+    words = set(_MAIL_SPLIT.split(template.id.lower()))
+    if words & MAIL_WORDS:
+        return True
+    return any(mail_host(origin) for _region, origin in template.hosts) or (
+        bool(template.host_suffix) and mail_host(template.host_suffix.lstrip(".")))
 
 
 # ── The validator ───────────────────────────────────────────────────────────
@@ -1143,6 +1207,8 @@ __all__ = [
     "CHOICE_VALUE",
     "HOST_PARTITIONS",
     "HOST_SUFFIXES",
+    "MAIL_PROVIDER_HOSTS",
+    "MAIL_WORDS",
     "MAX_ANSWER_CAP",
     "MAX_CHOICES",
     "MAX_ORG_OPS",
@@ -1177,6 +1243,8 @@ __all__ = [
     "TemplateError",
     "Total",
     "build",
+    "mail_host",
+    "mail_source",
     "path_shape_is_closed",
     "preset_operation",
     "suffix_host",

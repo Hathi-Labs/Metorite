@@ -25,6 +25,7 @@ import {
   otherAccountRefusal,
   resendsAnswer,
   respondFailure,
+  respondFailureText,
   sendRespondInputResult,
 } from "./respondInput";
 
@@ -246,5 +247,21 @@ describe("the route", () => {
     const res = await POST(req as never);
     expect(res.status).toBe(200);
     expect(gateway).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Task 4731 (WB-45 follow-up): a late Approve in a thread that holds a
+// forwarded WhatsApp turn. The reason names the way out, not "Nothing waits".
+// Mutation: drop the forwarded line in respondFailureText, and this fails.
+describe("a late Approve in a forwarded thread (task 4731)", () => {
+  const body = JSON.stringify({ detail: { error: "forwarded_thread", message: "x", threadId: "t" } });
+
+  it("the reason says to start a new chat", () => {
+    expect(respondFailureText(409, body)).toMatch(/Start a new chat/);
+    expect(respondFailureText(409, JSON.stringify({ detail: "No pending question" }))).toMatch(/Nothing waits/);
+  });
+
+  it("the card still drops, so no click loops on it", () => {
+    expect(respondFailure(409, body)).toBe("drop");
   });
 });

@@ -2,8 +2,12 @@
 
 **Status: ACTIVE (2026-12-06, task 5398, DATA-0).** The owner agreed the
 principle in chat on 2026-12-06: rows never pass through the model. The owner
-questions of §15 stay open, and each one has a default. Nothing in this spec is
-built. The spec holds the state of each slice in §17.
+questions of §15 stay open, and each one has a default.
+
+Three slices are built, dark behind `DATASETS_ORGS`. DATA-2a (task 5408, migration 646) is the
+store. DATA-2b (task 5409) is the fetch and the chat tool `data_fetch`.
+DATA-2c (task 5410) is the query and the chat tool `data_query`. No other
+slice is built. The spec holds the state of each slice in §17.
 
 **Tier: INFORMED.** It records a design and its reasons. The slice rows of §17
 tell agents what to build.
@@ -191,6 +195,18 @@ Mail never becomes a dataset. Two checks hold it:
    mail. So a Gmail or Outlook MCP tool and a
    mail-like API op never pass.
 
+   The API fetch checks the plain API host of the row before it makes the
+   set or spends the limiter (task 5517). A label of a mail word in that
+   host is refused. That includes a label that the customer chose for a
+   `host_suffix` template, such as `inbox.acme.example` (fail closed). After
+   the credential loads, the fetch checks the sealed host again.
+
+   The host rule is a denylist (`MAIL_WORDS`, `MAIL_PROVIDER_HOSTS`). It
+   does not know a transactional mail API such as `api.mailgun.net`. Today
+   only a reviewed catalog template can fetch, because an org template has
+   no paging and no projection. Review the rule again before an org template
+   gets paging or a projection.
+
 The store writer `gateway/datasets/store.py` joins the structural fence
 `test_each_memory_writer_asks_the_predicate` in
 `test_mail_copies_in_chat_stores.py`. Mail stays in the spill (in-process, 30
@@ -229,9 +245,20 @@ Postgres also lets a later join run in one statement with the CRM mirror,
 which is in Postgres too (§10.2).
 
 **The jsonb casts.** DATA-2c lifts the value casts of `_q_data` (text,
-number, money, date, datetime and select) into one pure module. The Studio
-compiler and the dataset compiler both import it, and the Studio results do
-not change. Fence: `test_studio_query_r8.py` stays green.
+number, money, date, datetime and select) into one pure module,
+`acb_common/jsonb_casts.py`. The Studio compiler and the dataset compiler
+both import it, and the Studio results do not change. Fences:
+`test_studio_query_r8.py` stays green, and `test_data_query_compile.py`
+holds the Studio text byte for byte.
+
+The module has two forms of each cast. The code showed that the Studio forms
+cannot read a dataset row. A Studio value passed a write check, so the cast of
+a date such as `2026-02-30` fails the statement. A dataset row had no write
+check.
+
+So the dataset compiler uses the `source` form. A value that does not have
+the shape of its type reads as NULL, and never fails the query. The patterns
+follow the CRM guards of `routes/crm/field_sql.py`.
 
 **The measurement before `DATASETS_ORGS` flips (D247.3).** A dataset is a
 copy, so it stays only when it measures better. The measure is the aging
@@ -256,11 +283,14 @@ owner to confirm this reading.
 - `data_sets`: one row for each dataset. Its columns:
   - `id`, the handle, `organization_id` and `member_email`
   - `source_kind` (`api`, `mcp` or `file`), `connection_id`, `op` and `args` (jsonb)
+  - `connection_consent_id`: the `consent_id` of the connection at the fetch
+    (§5.3). Each connect writes a new consent id
   - `columns` (jsonb): the name, type, label and meaning ref of each column (§6.1)
   - `row_count`, `bytes`, `state` (`fetching`, `ready`, `partial` or `failed`) and `stopped_by`
   - `thread_id`, `run_id`, `created_at` and `expires_at`
 - `data_set_rows`: `organization_id`, `data_set_id` (a cascade on delete),
-  `ord` and `row` (jsonb). The key is `(data_set_id, ord)`.
+  `ord` and `row` (jsonb). The key is `(data_set_id, ord)`. The foreign key
+  is `(organization_id, data_set_id)`, because a foreign key check skips RLS.
 - Both tables are tenant-scoped with FORCE RLS. `organization_id` defaults to
   `app.tenant_id`, as `artifacts` does. One module, `gateway/datasets/store.py`,
   is the one writer. Every statement runs in a short `tenant_session(org)`,
@@ -280,6 +310,8 @@ owner to confirm this reading.
   is the maker. The member still holds the grant of the connection. The read
   finds the connection row by `connection_id` (`integration_connections.id`),
   never by its name, and then asks `routes/api_connections.py` `granted`. The
+  `consent_id` of the row must equal `connection_consent_id`, so a reconnect
+  under the same name reads none of the old sets. The
   dataset has not expired. Any failure gives one "not found" text.
 - **A dataset is private to its member** (D12). In a shared chat, the fetch
   uses the folded access of the run, which is the intersection of the access
@@ -341,10 +373,24 @@ The grammar needs typed fields. A dataset gets them in this order:
 - The dataset store keeps its own compiler and its own value rules, as Option
   A says each store does. It compiles to SQL over `row` with a cast for each
   type. The values go as bound parameters. The model writes no SQL
-  (D247.5(c)).
+  (D247.5(c)). Built in `gateway/datasets/query.py`.
+- **The value rules of a dataset (DATA-2c).** Each column type maps to one
+  type of the grammar. A `money` cell holds the plain number of the source, in
+  major units, as the 5396 summary reads it. It is not the Studio shape
+  `{"minor": n}`. A `select` and an `email` column read as text. A column
+  whose name is not a grammar key (`studio_fields.NAME_PATTERN`) is not a
+  field. A number cell is a JSON number, or a text of the plain shape
+  `1250.50`. Each other value that is present counts in `not_numbers`, and
+  the sum and the average leave it out.
+- The grammar defines the measures `count`, `sum` and `average`. A query
+  with `group_by` or `measures` takes no `sort`, because its groups come in
+  the order of the first measure, the largest first.
 - The statement runs in a read-only transaction with a 5-second statement
   timeout. A dataset is small and short-lived, so the compiler does not ask
-  for an index, unlike the hot-field rule of Studio.
+  for an index, unlike the hot-field rule of Studio. The read check of §5.3
+  runs first, in the same transaction, and the compile runs after it. So a
+  set that the caller cannot read gives "not found", and never a grammar
+  error. `store.query_set` is the one function that runs the statement.
 - DATA-2d adds the bucket `age` for the dataset store only. The shared
   `studio_query.BUCKETS` (`studio_query.py:520`) stays `day` and `month`.
   `parse_aggregate` and the input schema take a bucket list for each store,
@@ -375,14 +421,19 @@ dataset store adds a compiler for the shape, and no new grammar.
 
 - At most 50 groups (`studio_query.MAX_GROUPS`), the rest folded into
   `other`. The totals cover every matched row, not only the groups shown.
+  One statement gives the groups and the totals (`GROUPING SETS`).
 - The matched row count, the query as it ran, the dataset handle and the
   state of the set (`complete`, or `partial` with its bound).
 - A list query gives at most 20 rows. For more rows, the chat makes a file.
 - The answer is the evidence of the answer check (`acb_skills/answer_check.py`)
   and of the number check (`acb_common/number_check.py`).
-- The text of a template that is not T1 is framed as untrusted, as
-  `api_tools._answer` frames it. The source decides the frame, and the
-  dataset keeps the source's rule.
+- The values of a set come from an outside system. So the answer of
+  `data_query` goes into ONE untrusted `TOOL DATA` frame for each template,
+  T1 too. The code disproved the older text, which said that the source
+  decides the frame. The gate of `api_read` frames each answer of a live read
+  of any template (`_maf_mcp._note_server_answer`), so the dataset keeps that
+  rule. `strip_hidden` cleans each value, a text value is cut at 200
+  characters, and the answer is at most 32 KiB.
 
 ---
 
@@ -582,7 +633,7 @@ point here.
 | Live sets | 20 for a member, 1 GB of row JSON for an org |
 | The life of a set | 24 hours |
 | A query | 5 seconds, 60 a minute for a member, 50 groups, 20 rows |
-| The answer of `data_fetch` | About 2 KB, with 5 preview rows |
+| The answer of `data_fetch` | At most 2 KiB of data in one frame, with at most 5 preview rows |
 | One dataset input of `compute_run` | 16 MiB proposed. DATA-4a measures it first |
 | An XLSX file from a dataset | The cap that DATA-2e measures. CSV to 200,000 rows |
 
@@ -603,8 +654,8 @@ point here.
   host check, guard or scrub exists. The secret fields go before a row is
   written.
 - **Untrusted text.** A value from a source is data. The answer of a query
-  keeps the frame of its source. A value never becomes an instruction
-  (`building_blocks.md` §6.4).
+  goes into one `TOOL DATA` frame for each template, as §6.3 says. A value
+  never becomes an instruction (`building_blocks.md` §6.4).
 - **Logs.** A line holds the handle, counts, the state and the time. It holds
   no value, no argument value and no token (D247.4(f)).
 - **Mail.** No dataset from a mail run or a mail source (§4.4).
@@ -710,7 +761,7 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-0 | — | This spec, the INDEX row, the board row and the pointers in the owning specs | LOW | AGENT-SAFE | none | `test_index_completeness.py`, `test_doc_names_resolve.py`, `test_cohesion_map.py` | The three fences pass, and the spec-auditor says GO | — | 5398 |
 | DATA-1a | 1 | The production check of the Total Tools question, against the customer's own Zoho aging export, with captures on the task | LOW | OWNER-GATE: a live Total Tools chat, the customer's aging export, and the owner's flip of `API_CHAT_ORGS` | `API_CHAT_ORGS` (existing) | `test_books_aging_fixture.py` (new in this slice, over the recorded pages of 5396). The live half is the owner's check on the task | The fixture test proves the count and the balance in each age bucket. On production, the answer equals the export to the rupee, and the file holds every invoice | 5396 | 5407 |
 | DATA-2a | 2 | The store: the migration of `data_sets` and `data_set_rows`, FORCE RLS, the one writer, the sweep, the quotas, the member purge, the disconnect delete and the mail refusal. No caller | HIGH (migration, tenancy) | AGENT-SAFE | `DATASETS_ORGS` | `test_datasets_r8.py` (new), `test_tenancy_boundary.py`, `test_tenant_coverage.py`, `test_admin_member_purge.py`, `test_org_purge_tenant.py`, `test_db_engine_seam.py`, `test_mail_copies_in_chat_stores.py` | A second org reads 0 rows. A member purge leaves 0 rows of the member. A run that holds mail gets the refusal. Set 21 of one member is refused. The sweep of org A deletes no row of org B. A disconnect leaves 0 rows of its sets. A reconnect under the same name reads none of the old sets | DATA-0 | 5408 |
-| DATA-2b | 2 | The fetch: the walk of 5396 writes to a dataset, with its own limiter, wire cap and bounds, and the chat tool `data_fetch`. It also builds the API half of the mail class (§4.4 point 2): the `mail` mark on a template op and the refusal of a mail-provider connection | HIGH (egress) | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (new), `test_api_call_egress.py`, `test_api_call_limits.py`, `test_tool_schema_diet.py` | A fixture of 1,000 invoices over 5 pages lands 1,000 rows. A bound gives `partial` with its name. A revoked grant gives "not found". The answer to the model is at most the size of §11.2. A template op marked `mail` and a mail-provider connection are refused | DATA-2a, 5396 | 5409 |
+| DATA-2b | 2 | The fetch: the walk of 5396 writes to a dataset, with its own limiter, wire cap and bounds, and the chat tool `data_fetch`. It also builds the API half of the mail class (§4.4 point 2): the `mail` mark on a template op and the refusal of a mail-provider connection | HIGH (egress) | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (new), `test_data_fetch_r8.py` (new, R8), `test_api_call_egress.py`, `test_api_call_limits.py`, `test_tool_schema_diet.py` | A fixture of 1,000 invoices over 5 pages lands 1,000 rows. A bound gives `partial` with its name. A revoked grant gives "not found". The answer to the model is at most the size of §11.2. A template op marked `mail` and a mail-provider connection are refused | DATA-2a, 5396 | 5409 |
 | DATA-2c | 2 | The query: the dataset compiler of the one grammar, the shared jsonb casts, read-only, the time cap, groups and totals, and the chat tool `data_query` | HIGH (SQL) | AGENT-SAFE | `DATASETS_ORGS` | `test_data_query_compile.py` (new), `test_data_query_r8.py` (new), `test_studio_query_r8.py` | The sum of `balance` by customer equals the fixture sum. A hostile field name and a hostile value change no SQL text. A query of over 5 s ends with the fixed text. The Studio results do not change. In a room run, a room member without the grant sees "not found" | DATA-2a | 5410 |
 | DATA-2d | 2 | The `age` bucket for the dataset store only, a bucket list for each store, and the edges of §6.2 | STANDARD (shared seam) | AGENT-SAFE | none (a parser change, no caller until DATA-2c) | `test_studio_query.py` (extended), `test_crm_query_grammar.py` (extended) | The dataset list takes `age`. The Studio store and the CRM refuse it. An age of 90 is in `61-90`. A future date is `not due`. A null date is `no date` | — | 5411 |
 | DATA-2e | 2 | `make_document` reads a dataset source: XLSX through the DOC-6 writer with a measured cap, and CSV | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_xlsx_export.py` (extended), `test_make_spreadsheet_r8.py` (extended) | A file of 1,000 rows holds every row, and no row reaches the model. Another member's handle gives "not found". The measured cap is in §11.2 | DATA-2a, DATA-2c | 5412 |
@@ -728,6 +779,63 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-7b | 5 | The DOC-6 writer takes the source `mail`: a list of mail metadata of the member's own mailbox, read in place (audit row 15) | HIGH (mail) | OWNER-GATE: D-DATA-9 | `MAIL_EXPORT_ORGS` | `test_xlsx_export.py` (extended), `test_mail_copies_in_chat_stores.py` | A file of 2,000 threads holds no body. Another member's mailbox gives "not found" | DATA-7a, D-DATA-9 | 5424 |
 | DATA-6a | 6 | A kept dataset: no TTL, an incremental cursor, the background org read, the earn counts and the setup item | HIGH (a lasting copy) | OWNER-GATE: D-DATA-5 and the measurement of D247.3 | `KEPT_DATASETS_ORGS` | `test_kept_datasets_r8.py` (new) | A change at the source shows after one sync. A delete at the source removes the row. A member with no grant reads 0 rows | DATA-2b, API-10b | 5425 |
 | DATA-6b | 6 | Joins by a confirmed join of the meaning model, with the CRM side through its visibility read | HIGH (SQL, visibility) | AGENT-SAFE | `DATASET_JOINS_ORGS` | `test_data_query_join_r8.py` (new) | A join of invoices to deals gives the fixture totals. A deal that the member cannot open joins no row | DATA-2c, SEM-19 | 5426 |
+
+**Built.** DATA-2a (task 5408, migration 646): `gateway/datasets/store.py`,
+`bounds.py` and `sweep.py`, dark behind `DATASETS_ORGS`. The bounds are the
+ones of §11.2, and a set holds 200,000 rows. An `mcp` set gives "not found"
+until DATA-5a adds its grant check.
+
+**Built.** DATA-2b (task 5409), dark behind `DATASETS_ORGS`:
+
+- `routes/api_connections.fetch_for` walks the op with the one `_walk` of
+  task 5396, through `api_egress.fetch`. It asks the guard for the wire cap
+  of 4 MiB a page. It spends the limiter namespace `data_fetch` at the
+  template's own rate, and half of the daily budget (§11.2).
+- `gateway/datasets/fetch.py` makes the set, appends one page at a time and
+  ends the set `ready`, `partial` with its bound, or `failed`.
+- The mail class (§4.4 point 2): `template.mail_source` refuses an op with
+  the mark `mail` and a template of a mail provider, before any request.
+- `orchestrator/data_tools.py` is the chat tool `data_fetch`. It joins the
+  gate of `api_read` as one more `ApiTool`, and attaches only when
+  `api_read` attached in the same run.
+- The DATA-2a review (P2-2): `store.bound_run` is the one maker of a
+  `RunRef`, from the bound artifact context. The store asks
+  `egress.run_holds_mail(agent, None)`, so egress reads the context itself.
+- The wide-column edge of the DATA-2c review (P3): the answer of a wide set
+  drops preview rows, then columns, and names what it shows.
+- Fences: `test_data_fetch.py` and `test_data_fetch_r8.py` (R8).
+
+Two parts are not built in DATA-2b:
+
+- The `usage_event` of each fetch at price 0 (§13). A later slice writes it,
+  with the one of each query.
+- A sub-agent holds no dataset tool. DATA-3b gives it both tools.
+
+**Built.** DATA-2c (task 5410), dark behind `DATASETS_ORGS`:
+
+- `acb_common/jsonb_casts.py` holds the casts, and `_q_data` of the Studio
+  store imports them (§5.1).
+- `gateway/datasets/query.py` is the compiler, and `store.query_set` runs
+  its one statement (§6.2).
+- `orchestrator/data_tools.py` is the chat tool `data_query`. It attaches in
+  `_inject_api_connections` after the API gate, so its org, member and
+  folded check come from the run. A room run reads with the intersection of
+  its members (§5.3).
+
+The three numbers of a query (5 seconds, 50 groups, 20 rows) live in
+`gateway/datasets/bounds.py`, with the other numbers of §11.2.
+
+Task 5508 adds the limit of 60 queries a minute for a member (§11.2).
+`run_query` spends one count of the one limiter (`mcp_tools._spend`) after
+the cheap checks and before any session. The counters use the `data_query`
+namespace of `tenant_redis`, with a cap of 600 for the org. Over the limit,
+the tool gives a fixed text with the wait. A Redis fault refuses the query.
+
+The numbers live in `bounds.py`. The fences are `test_data_query_limit.py`
+and test 8 of `test_data_query_r8.py`.
+
+DATA-2c does not build the `usage_event` of each query at price 0 (§13). A
+later slice writes it.
 
 **Rung 1 needs no DATA code.** Task 5396 builds it. DATA-1a proves it on
 production. The DATA store starts at rung 2, and DATA-2b moves the walk of
@@ -748,7 +856,7 @@ timeout 300 uv run pytest -q tests/unit/test_books_aging_fixture.py
 # DATA-2a
 timeout 900 uv run pytest -q tests/unit/test_datasets_r8.py tests/unit/test_tenancy_boundary.py tests/unit/test_tenant_coverage.py tests/unit/test_admin_member_purge.py tests/unit/test_org_purge_tenant.py tests/unit/test_db_engine_seam.py tests/unit/test_mail_copies_in_chat_stores.py
 # DATA-2b
-timeout 600 uv run pytest -q tests/unit/test_data_fetch.py tests/unit/test_api_call_egress.py tests/unit/test_api_call_limits.py tests/unit/test_tool_schema_diet.py
+timeout 600 uv run pytest -q tests/unit/test_data_fetch.py tests/unit/test_data_fetch_r8.py tests/unit/test_api_call_egress.py tests/unit/test_api_call_limits.py tests/unit/test_tool_schema_diet.py
 # DATA-2c
 timeout 900 uv run pytest -q tests/unit/test_data_query_compile.py tests/unit/test_data_query_r8.py tests/unit/test_studio_query_r8.py
 # DATA-2d

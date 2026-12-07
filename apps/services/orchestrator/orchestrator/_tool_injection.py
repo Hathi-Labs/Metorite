@@ -372,6 +372,7 @@ def _run_covered(agent_name: str, organization_id: str | None = None) -> bool:
 #: ``tests/unit/test_untrusted_frame.py``.
 try:
     from acb_skills.egress import (
+        FORWARD_STORE_WRITE_REFUSED,
         MAIL_STORE_WRITE_REFUSED,
         MARK_CLEAR,
         MARK_MARKED,
@@ -390,6 +391,7 @@ except ImportError:  # pragma: no cover - acb_skills ships with the platform
         "save_memory", "save_episode", "save_agent_memory", "save_org_memory", "save_note",
     })
     MAIL_STORE_WRITE_REFUSED = "{tool} did not run."
+    FORWARD_STORE_WRITE_REFUSED = "{tool} did not run."
 
     async def run_holds_mail(agent_name: Any = None, ctx: Any = None) -> bool:
         """Fail closed: with no reader, each run holds mail."""
@@ -1178,7 +1180,7 @@ def _gate_injected_tool(fn: Any) -> Any:
     .wraps) so the SDK/MAF tool registration is unchanged.
     """
     import functools  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     tool_name = getattr(fn, "__name__", "tool")
 
@@ -1212,9 +1214,11 @@ def _gate_injected_tool(fn: Any) -> Any:
             # the fixed refusal at once. It asks no card, because a hidden
             # store is not a copy that the member can see or delete. An
             # UNKNOWN mark counts as mail (``run_holds_mail`` fails closed).
-            if tool_name in STORE_WRITES and await _run_holds_mail_here():
-                _log.info("permission.mail_store_write_refused", tool=tool_name)
-                return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+            # Task 5514 (WB-45): a forward in the run's chat refuses it too
+            # (:func:`_store_write_refusal`).
+            refused = await _store_write_refusal(tool_name)
+            if refused is not None:
+                return refused
             # WS-17 EM-G11f3 round 2: the mail agent's own run reads no mark
             # (:func:`_run_reads_mail_itself`). The executor marks the calling
             # session BEFORE the sub-run starts, so without this its own
@@ -1417,6 +1421,147 @@ async def _run_holds_mail_here() -> bool:
         return True
 
 
+async def _store_write_refusal(tool_name: str) -> str | None:
+    """The fixed answer of a :data:`STORE_WRITES` call that must not run, or
+    None. The tool gate gives it at once, and asks no card.
+
+    Mail first (WS-17 EM-G11f3). Then a forwarded WhatsApp message in the
+    run's chat (task 5514, WB-45): a forward is another person's words, and
+    the model can copy it into memory as the member's own. No flag."""
+    if tool_name not in STORE_WRITES:
+        return None
+    if await _run_holds_mail_here():
+        _log.info("permission.mail_store_write_refused", tool=tool_name)
+        return MAIL_STORE_WRITE_REFUSED.format(tool=tool_name)
+    if await _run_thread_holds_forward():
+        _log.info("permission.forward_store_write_refused", tool=tool_name)
+        return FORWARD_STORE_WRITE_REFUSED.format(tool=tool_name)
+    return None
+
+
+def _held_tool_name(tool: Any) -> str:
+    """The name that the model calls *tool* by: a ``FunctionTool``'s name, or
+    the function's own name."""
+    return str(getattr(tool, "name", None)
+               or getattr(getattr(tool, "func", tool), "__name__", "") or "")
+
+
+#: True when the run on this frame started in a ``/copilot/chat`` thread that
+#: holds a forward (task 5514). :func:`bind_forward_hold` sets it inside the
+#: route's drain task. Each task that the run starts copies it, so a delegated
+#: run inherits it, though it binds a session of its own.
+_FORWARD_HOLD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "acb_run_forward_hold", default=False,
+)
+
+
+def bind_forward_hold(held: bool) -> None:
+    """Set :data:`_FORWARD_HOLD` for the run on this frame and each run that
+    it starts. Call it in the frame that runs the agent, not in the handler."""
+    _FORWARD_HOLD.set(bool(held))
+
+
+async def withhold_forward_store_writes(
+    agent: Any, organization_id: str | None, thread_id: str | None,
+) -> bool:
+    """Remove each :data:`STORE_WRITES` tool from *agent* when its chat holds
+    a forwarded WhatsApp message (task 5514, WB-45). Returns True when the
+    chat holds one, or when the check fails.
+
+    For a run that the executor does not bind, such as the ``/copilot/chat``
+    route of ``gateway/main.py``. That route builds the orchestrator agent
+    itself, so :func:`_gate_injected_tool` never wraps its tools. The caller
+    gives the org of the session user and the thread of the run, never a
+    request field. The caller gives the answer to :func:`bind_forward_hold`,
+    so a run that this agent delegates to is refused too. The check is
+    ``bot_run.forward_blocks_memory``. A fault reads as a forward (fail
+    closed). Fence: ``tests/unit/test_forward_store_write_guard.py``.
+    """
+    try:
+        from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+        held = bool(await forward_blocks_memory(organization_id, thread_id))
+    except Exception:  # fail closed
+        held = True
+    if not held:
+        return False
+    opts = getattr(agent, "default_options", None)
+    tools = opts.get("tools") if isinstance(opts, dict) else None
+    if isinstance(tools, list):
+        removed = frozenset(_held_tool_name(t) for t in tools) & STORE_WRITES
+        tools[:] = [t for t in tools if _held_tool_name(t) not in STORE_WRITES]
+        _log.info("permission.forward_store_writes_withheld", tools=sorted(removed))
+    return True
+
+
+#: The "no forward" answers of :func:`_run_thread_holds_forward`, by run. The
+#: key is the run id, the org and the chats, all from the run's binding.
+#: Bounded: a full map is cleared. A cleared entry only costs one more read.
+_RUN_FORWARD_ANSWERS: dict[tuple[str, str, tuple[str, ...]], bool] = {}
+_RUN_FORWARD_ANSWERS_MAX = 1024
+
+
+def _run_forward_threads() -> tuple[str, ...]:
+    """The chats that a run on this frame can hold text from.
+
+    The run's own session, and the chat that asked a delegated run
+    (``deliver_to``). Both come from the run's bound artifact context, never
+    from a tool argument or a request field (R5)."""
+    from acb_skills.write_artifact import DELIVER_TO, artifact_context
+
+    ctx = artifact_context() or {}
+    target = ctx.get(DELIVER_TO)
+    found: list[str] = []
+    for raw in (ctx.get("session_id"),
+                target.get("session_id") if isinstance(target, Mapping) else None):
+        sid = str(raw or "").strip()
+        if sid and sid not in found:
+            found.append(sid)
+    return tuple(found)
+
+
+async def _run_thread_holds_forward() -> bool:
+    """True when the chat of the run on this frame holds a forward (task 5514).
+
+    The one check is ``gateway...bot_run.forward_blocks_memory``, which the
+    three automatic Mem0 paths ask too (task 4732). The org is the run's
+    bound tenant (:func:`_run_org`). The chats come from
+    :func:`_run_forward_threads`. A run that :data:`_FORWARD_HOLD` marks is
+    True with no read. A "no forward" answer is kept for the run,
+    so each store write does not read the database again. A True answer is
+    not kept, because a fault reads True too, and the next call reads again.
+    A fault reads True, so the gate fails closed. Fence:
+    ``tests/unit/test_forward_store_write_guard.py``.
+    """
+    if _FORWARD_HOLD.get():  # a run started from a /copilot/chat forward thread
+        return True
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        threads = _run_forward_threads()
+        if not threads:
+            return False
+        org = str(_run_org() or "")
+        run_id = str((artifact_context() or {}).get("run_id") or "")
+        key = (run_id, org, threads)
+        if run_id and key in _RUN_FORWARD_ANSWERS:
+            return _RUN_FORWARD_ANSWERS[key]
+        from gateway.routes.whatsapp_channel.bot_run import forward_blocks_memory
+
+        held = False
+        for sid in threads:
+            if await forward_blocks_memory(org or None, sid):
+                held = True
+                break
+        if run_id and not held:
+            if len(_RUN_FORWARD_ANSWERS) >= _RUN_FORWARD_ANSWERS_MAX:
+                _RUN_FORWARD_ANSWERS.clear()
+            _RUN_FORWARD_ANSWERS[key] = held
+        return held
+    except Exception:  # fail closed
+        return True
+
+
 #: The answer of an egress call that the member did not approve, in a run
 #: that read an untrusted agent's answer (WS-17 EM-G11d round 2).
 UNTRUSTED_ANSWER_REFUSED = (
@@ -1550,7 +1695,7 @@ def _gate_own_maf_tools(tools: list[Any]) -> int:
     ):
         return 0
     import copy  # noqa: PLC0415
-    import inspect  # noqa: PLC0415
+    import inspect
 
     wrapped = 0
     for i, tool in enumerate(tools):
@@ -3298,6 +3443,7 @@ def _inject_agent_tools(
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
                         # Wrap as FunctionTool so _prepare_tools() picks it up.
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
                         wrapped = _norm([fn])[0] if _norm is not None else fn
                         agent._tools.append(wrapped)
 
@@ -3385,8 +3531,13 @@ def _inject_agent_tools(
                 # join the list (they are gated above already). The same B6
                 # gate that the Copilot branch gives its own tools.
                 _gate_own_maf_tools(_do["tools"])
+                # Task 5510: MAF wraps a plain callable from its raw
+                # ``__doc__`` at run time, so each injected callable gets a
+                # clean ``__doc__``. The own list stays as the agent built it:
+                # the shell-tool fences match its entries by identity.
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
+                        _clean_doc(fn)
                         _do["tools"].append(fn)
                 # Give native MAF agents the LIVE agent registry so they can
                 # discover and delegate to ALL registered specialists via
@@ -3514,6 +3665,7 @@ def _inject_agent_tools(
                 }
                 for fn in _extra_tools:
                     if fn.__name__ not in existing_names:
+                        _clean_doc(fn)  # task 5510: MAF builds the description from __doc__
                         wrapped = _norm_legacy([fn])[0] if _norm_legacy is not None else fn
                         existing.append(wrapped)
                 opts.tools = existing
@@ -3565,7 +3717,7 @@ def _inject_agent_tools(
     # HRD-13: the orchestrator's run gets the claim check, in shadow. It reads
     # the whole run at its end and changes nothing. Off for the org, nothing.
     _apply_claim_check(agents, agent_name)
-    # HRD-5: after 3 empty or refused answers from one read tool in a turn, its
+    # HRD-5: after 6 empty or refused answers from one read tool in a turn, its
     # next call gets a stop line. Dark behind TOOL_TURN_BUDGET_ORGS. It runs
     # before the notice, so a stopped call starts no timer.
     _apply_tool_turn_budget(agents)
@@ -3578,18 +3730,28 @@ def _inject_agent_tools(
     return _with_source_reads(_run_tool_names, agents)
 
 
+#: CAPS-2: the page reader of a stored result, when the agents hold it as an
+#: OWN tool (the orchestrator, with ``TOOL_RESULT_SPILL`` ``on``). The executor
+#: asks ``run_holds_tool`` for it on the parent's frame, and keeps a long
+#: sub-agent answer behind a handle only for a parent that can read it.
+_SPILL_READER = "read_tool_result"
+
+
 def _with_source_reads(names: frozenset[str], agents: list[Any]) -> frozenset[str]:
     """*names* plus each read tool of ``spreadsheets.SOURCE_READS`` that the
     agents hold, their OWN tools too (DOC-6, Opus review). So
     ``make_document`` format "spreadsheet" reads an app in bulk only where the
     run already holds a read of that app. Fence:
-    ``tests/unit/test_make_spreadsheet.py``."""
+    ``tests/unit/test_make_spreadsheet.py``. CAPS-2 adds
+    :data:`_SPILL_READER` the same way (``test_sub_agent_result_cap.py``)."""
+    held = _held_tool_names(agents)
+    names = names | (held & {_SPILL_READER})
     try:
         from acb_skills.spreadsheets import SOURCE_READS
     except ImportError:
         return names
     reads = frozenset().union(*SOURCE_READS.values())
-    return names | (_held_tool_names(agents) & reads)
+    return names | (held & reads)
 
 
 def _apply_resume_call_id(agents: list[Any]) -> None:
@@ -5243,6 +5405,29 @@ class PackApply:
         return out
 
 
+def _clean_descriptions(tools: Iterable[Any]) -> list[Any]:
+    """*tools*, each MAF description cleaned the same way on Python 3.12 and
+    3.13 (task 5510). ``tool_packs.clean_descriptions`` owns the rule. Every
+    ``normalize_tools`` call of this module goes through it."""
+    from acb_skills.tool_packs import clean_descriptions
+
+    return clean_descriptions(list(tools))
+
+
+def _clean_doc(fn: Any) -> None:
+    """Give the injected callable *fn* the clean ``__doc__`` (task 5510).
+    With the gate on, *fn* is the fresh gate wrapper of this injection. In
+    ``approve_all`` mode it is the shared function, and every agent then gets
+    the clean text: the change is whitespace only, and the same each time. A
+    callable whose ``__doc__`` cannot be set keeps it."""
+    import inspect
+
+    doc = getattr(fn, "__doc__", None)
+    if isinstance(doc, str) and doc and inspect.cleandoc(doc) != doc:
+        with contextlib.suppress(AttributeError, TypeError):
+            fn.__doc__ = inspect.cleandoc(doc)
+
+
 def _as_agent_tools(tools: list[Any]) -> list[Any]:
     """*tools* in the shape of the agent's own list: a MAF ``FunctionTool``
     for each, as ``Agent.__init__`` makes them. The ``func`` of each is the
@@ -5253,7 +5438,7 @@ def _as_agent_tools(tools: list[Any]) -> list[Any]:
         from agent_framework._tools import normalize_tools
     except ImportError:  # pragma: no cover - MAF ships with the platform
         return list(tools)
-    return list(normalize_tools(list(tools)))
+    return _clean_descriptions(normalize_tools(list(tools)))
 
 
 def _delegates_to(tool: Any) -> str | None:
@@ -7776,8 +7961,16 @@ async def _inject_api_connections(
     step, such as a changed Salesforce template, never blocks the mirror
     tools. That step also needs ``SALESFORCE_MIRROR_ORGS``, and refuses a run
     that refuses cards (a WhatsApp run).
+
+    DATA-2c (``datasets.md`` §6.2): ``orchestrator.data_tools.attach`` runs
+    last, in a step of its own, with the same org, member and folded check.
+    It also needs ``DATASETS_ORGS``. Its names do not join the returned set,
+    so no spawn job names ``data_query`` before DATA-3b. DATA-2b: it attaches
+    ``data_fetch`` only when ``api_read`` attached in this step, and puts it
+    in the same gate.
     Fences: ``tests/unit/test_api_chat_tools.py``,
-    ``tests/unit/test_mirror_chat_tools.py``."""
+    ``tests/unit/test_mirror_chat_tools.py``,
+    ``tests/unit/test_data_query_compile.py``."""
     try:
         from acb_skills import server_brief
 
@@ -7804,6 +7997,13 @@ async def _inject_api_connections(
         await mirror_tools.attach(agent, org=org, member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("mirror.attach_failed", error=type(exc).__name__)
+    try:
+        from orchestrator import data_tools
+
+        await data_tools.attach(agent, org=org, member=member, has=has,
+                                fetch="api_read" in names)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("data.attach_failed", error=type(exc).__name__)
     return names
 
 

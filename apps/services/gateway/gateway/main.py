@@ -763,6 +763,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.agent_run_sweep_skipped", error=str(exc))
 
+    # Start the sweep of expired datasets (gateway/datasets/sweep.py; spec
+    # datasets.md §5.4, WS-DATA DATA-2a). Every 15 minutes it deletes the
+    # expired and failed sets of each org. It reads no flag, so a set never
+    # outlives its life. With no set, a tick costs one indexed read an org.
+    try:
+        from gateway.datasets.sweep import start_dataset_sweep
+        _log.info("gateway.dataset_sweep", started=await start_dataset_sweep())
+    except Exception as exc:
+        _log.warning("gateway.dataset_sweep_skipped", error=type(exc).__name__)
+
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
     # day it archives each due install, and it deletes each install that
@@ -989,6 +999,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.agent_run_sweep import stop_agent_run_sweep
         await stop_agent_run_sweep()
+    except Exception:
+        pass
+
+    # Stop the sweep of expired datasets and wait for a tick in progress.
+    try:
+        from gateway.datasets.sweep import stop_dataset_sweep
+        await stop_dataset_sweep()
     except Exception:
         pass
 
@@ -1865,6 +1882,25 @@ if _HAS_MAF:
             except Exception:
                 pass
 
+            # The thread of this run. The control plane always sends it.
+            _thread_id: str = (
+                input_data.get("thread_id") or input_data.get("threadId") or ""
+            )
+
+            # Task 5514 (WB-45): this route builds the agent itself, so the
+            # executor's tool gate never sees it. In a thread that holds a
+            # forwarded WhatsApp message, no tool writes a memory store or a
+            # note. The org is the session user's. A fault removes them too.
+            # The generator below binds the answer, so a delegated run is
+            # refused too.
+            from orchestrator._tool_injection import (
+                bind_forward_hold,
+                withhold_forward_store_writes,
+            )
+
+            _forward_held = await withhold_forward_store_writes(
+                agent, _organization_id, _thread_id)
+
             protocol_runner = _AgentFrameworkAgent(agent=agent)
 
             async def event_generator():
@@ -1878,6 +1914,8 @@ if _HAS_MAF:
                         _active_run_model.set(_resolved_model)
                 except Exception:
                     pass
+                # Task 5514: each run that this one starts copies the hold.
+                bind_forward_hold(_forward_held)
                 try:
                     async for event in protocol_runner.run(input_data):
                         yield encoder.encode(event)
@@ -1901,9 +1939,7 @@ if _HAS_MAF:
             # Redis subscriber: client disconnects don't kill the run, and the
             # reconnect endpoint can replay missed events.  thread_id comes from
             # the AG-UI request body (the control plane always sends it).
-            _thread_id: str = (
-                input_data.get("thread_id") or input_data.get("threadId") or ""
-            )
+            # ``_thread_id`` is read above, before the agent's tools are set.
 
             # Authoritative persistence at run end (core_loop_unification
             # Phase 1/2): fold the run's Redis event log into the same row
@@ -1960,6 +1996,17 @@ if _HAS_MAF:
                         )
                         return
                     if not (user_id and _mem_conv_in):
+                        return
+                    # Task 4732: a thread that holds a forwarded WhatsApp
+                    # turn never goes to Mem0 (fail closed, no flag).
+                    from gateway.routes.whatsapp_channel.bot_run import (
+                        forward_blocks_memory,
+                    )
+                    if await forward_blocks_memory(_organization_id, _thread_id):
+                        _log.info(
+                            "copilot_chat.run_end_memory_extraction_skipped_forward",
+                            thread_id=(_thread_id or "")[:12],
+                        )
                         return
                     try:
                         from acb_memory import (
