@@ -22,9 +22,9 @@ const STEPS = {
   two: card("b".repeat(32), "Save the files?", "It changes the code files of the draft. Nothing goes live."),
 };
 
-async function install(page: Page) {
+async function install(page: Page, planOnly = false) {
   await page.addInitScript(
-    ({ steps, first, second, final }) => {
+    ({ steps, first, second, final, planOnly }) => {
       window.localStorage.clear();
       const enc = new TextEncoder();
       const frame = (e: unknown) => enc.encode(`data: ${JSON.stringify(e)}\n\n`);
@@ -66,6 +66,16 @@ async function install(page: Page) {
                 controller.enqueue(frame({ type: "message_end", messageId: id }));
               };
               say("m-1", first);
+              if (planOnly) {
+                // A day plan is no write. Its card must still draw.
+                const call = { id: "t-1", name: "my_tasks_plan_day", args: {} };
+                controller.enqueue(frame({ type: "tool_start", ...call }));
+                controller.enqueue(frame({ type: "tool_end", ...call, success: true, result: "09:00 Write the release note" }));
+                say("m-9", final);
+                controller.enqueue(frame({ type: "done" }));
+                controller.close();
+                return;
+              }
               let wait = next();
               controller.enqueue(frame(steps.one));
               await wait;
@@ -83,7 +93,7 @@ async function install(page: Page) {
         return orig(input, init);
       };
     },
-    { steps: STEPS, first: FIRST, second: SECOND, final: FINAL },
+    { steps: STEPS, first: FIRST, second: SECOND, final: FINAL, planOnly },
   );
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
@@ -141,3 +151,10 @@ for (const width of [1280, 390]) {
     }
   });
 }
+
+test("a turn with a day plan and no write still draws the plan card", async ({ page }) => {
+  await install(page, true);
+  await startTurn(page, FIRST);
+  await expect(said(page, FINAL)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Day plan").first()).toBeVisible();
+});

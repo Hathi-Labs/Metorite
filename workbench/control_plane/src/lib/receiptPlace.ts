@@ -29,6 +29,13 @@ export function recordCutoff(cutoff: number | undefined, segments: number, live:
   return at;
 }
 
+/** How many segments reach the last one that holds words. */
+export function textCount(segments: readonly { text: string }[]): number {
+  let n = segments.length;
+  while (n > 0 && !segments[n - 1].text.trim()) n--;
+  return n;
+}
+
 /** The text segments of a turn that a record is placed among. A turn with
  *  text and no segment (an older row, a cached copy) is one segment. */
 export function textSegments(

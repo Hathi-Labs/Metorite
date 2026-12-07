@@ -974,9 +974,12 @@ export default function AgentChat({
   // that cannot take one. The words are back in the box when it shows.
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
   // A notice that only informs goes by itself (task 5553).
+  const passingRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const showPassingNotice = useCallback((text: string) => {
     setComposerNotice(text);
-    setTimeout(() => setComposerNotice((now) => (now === text ? null : now)), PASSING_NOTICE_MS);
+    clearTimeout(passingRef.current);
+    passingRef.current = setTimeout(
+      () => setComposerNotice((now) => (now === text ? null : now)), PASSING_NOTICE_MS);
   }, []);
 
   // A run is "active" while the ONE run state says it may still run
@@ -3207,7 +3210,8 @@ export default function AgentChat({
                     <MailboxMark key={`mbx-${msg.id}-${k}`} label={mk.label} />
                   ))}
                 {/* What became of each answered approval card (UXD-3). */}
-                {msg.role !== "assistant" && (
+                {/* A turn that draws no body (redacted) keeps its lines here. */}
+                {(msg.role !== "assistant" || msg.redacted) && (
                   <ConfirmationReceipts
                     receipts={receiptsByHome.get(msg.id) ?? []}
                     onUndo={undoReject}

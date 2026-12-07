@@ -28,7 +28,7 @@ import { crmEvidence } from "@/components/crm/CrmEvidence";
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import { collapsedReceipts, type ConfirmationReceipt } from "@/lib/confirmationQueue";
-import { recordCutoff, textSegments } from "@/lib/receiptPlace";
+import { recordCutoff, textCount, textSegments } from "@/lib/receiptPlace";
 import { genUiFlow, placementOf, genUiPlacement, genUiTitle, type FlowBlock } from "@/lib/chatPlacement";
 import { unfenced } from "@/lib/fencedText";
 import RollupCard from "@/components/RollupCard";
@@ -393,22 +393,29 @@ function MessageBubble({
   // (`lib/receiptPlace.ts`, spec §24.12).
   const cutoffs = genUiRaw.map((e) => e.segmentCutoff);
   const live = !!message.streaming;
-  const writes = dedupedToolEvents.filter(
+  // The card components below are ALWAYS mounted: a day plan, an email board
+  // and a delegated draft are not writes. `writes` only sets their place.
+  const writes = [...dedupedToolEvents, ...emailCardEvents].filter(
     (e) => placementOf(e.name) === "write" || e.status === "error");
   const hasRecords = writes.length > 0 || !!receipts?.length;
   const segs = hasRecords ? textSegments(message.segments, message.content) : (message.segments ?? []);
   const lines = receipts ?? [];
-  const stamps = writes.flatMap((e) => (typeof e.segmentCutoff === "number" ? [e.segmentCutoff] : []));
+  const stamps = writes.flatMap((e) => {
+    const stamp = (e as { segmentCutoff?: number }).segmentCutoff;
+    return typeof stamp === "number" ? [stamp] : [];
+  });
+  // A finished turn can end on an empty segment. It is no text.
+  const said = live ? segs.length : textCount(segs);
   const places = new Map<number, ConfirmationReceipt[]>();
   for (const r of lines) {
-    const at = recordCutoff(r.cutoff, segs.length, live);
+    const at = recordCutoff(r.cutoff, said, live);
     places.set(at, [...(places.get(at) ?? []), r]);
   }
   // One entry per place of the receipt lines, then one for the write cards.
   const records: { at: number; lines?: ConfirmationReceipt[] }[] = [
     ...[...places].map(([at, group]) => ({ at, lines: group })),
     ...(writes.length
-      ? [{ at: recordCutoff(stamps.length ? Math.max(...stamps) : undefined, segs.length, live) }]
+      ? [{ at: recordCutoff(stamps.length ? Math.max(...stamps) : undefined, said, live) }]
       : []),
   ];
   const flow = genUiFlow(segs, message.segments?.length ? cutoffs : cutoffs.map(() => undefined),
@@ -417,7 +424,7 @@ function MessageBubble({
   // ONE slot for the cards in both layouts, so a card keeps its place in
   // the tree when the turn's first text arrives after it, and never
   // remounts: its block is the first after the head in both (`cards-0`).
-  const blocks: FlowBlock[] = flow
+  const ordered: FlowBlock[] = flow
     ? (head ? flow.slice(1) : flow)
     : [
         ...(records.length ? [{ kind: "records" as const, indexes: records.map((_, i) => i) }] : []),
@@ -425,6 +432,10 @@ function MessageBubble({
           ? [{ kind: "cards" as const, indexes: genUiEvents.map((_, i) => i) }]
           : []),
       ];
+  // With no write in the turn, the card components keep their old place, last.
+  const blocks: FlowBlock[] = writes.length
+    ? ordered
+    : [...ordered, { kind: "records", indexes: [records.length] }];
   const lastTextIdx = flow ? flow.map((b) => b.kind).lastIndexOf("text") : -1;
 
   // The tiers that served this answer (WS-45 S3, D90 Q4), for every member.
@@ -911,7 +922,7 @@ function MessageBubble({
             // The key counts the blocks of its own kind, so a receipt that
             // arrives never renumbers a card or a text block.
             const nth = blocks.slice(0, k).filter((x) => x.kind === b.kind).length;
-            if (b.kind === "records") return b.indexes.map((i) => renderRecord(records[i]));
+            if (b.kind === "records") return b.indexes.map((i) => renderRecord(records[i] ?? {}));
             return b.kind === "cards" ? (
               <div key={`cards-${nth}`} className="mt-3 space-y-2">
                 {b.indexes.map((i) => renderGenUi(i))}

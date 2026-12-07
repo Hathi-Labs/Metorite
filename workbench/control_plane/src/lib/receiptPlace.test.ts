@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { genUiFlow } from "@/lib/chatPlacement";
 import { collapsedReceipts, confirmationReducer, EMPTY_CONFIRMATIONS, receiptText } from "@/lib/confirmationQueue";
-import { receiptHome, recordCutoff, textSegments } from "@/lib/receiptPlace";
+import { receiptHome, recordCutoff, textCount, textSegments } from "@/lib/receiptPlace";
 
 // Task 5553 (owner, 2026-12-07): receipts and a notice collected under the
 // finished answer.
@@ -27,6 +27,11 @@ describe("where a record draws among the text of a turn", () => {
     expect(recordCutoff(1, 1, true)).toBe(1);
     expect(recordCutoff(undefined, 2, true)).toBe(2);
     expect(recordCutoff(0, 0, false)).toBe(0);
+  });
+
+  it("does not count an empty last segment as the final text", () => {
+    expect(textCount([{ text: "Done." }, { text: "" }])).toBe(1);
+    expect(recordCutoff(1, textCount([{ text: "Done." }, { text: " " }]), false)).toBe(0);
   });
 
   it("reads a turn with text and no segment as one segment", () => {
