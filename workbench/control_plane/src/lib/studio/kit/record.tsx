@@ -108,7 +108,7 @@ export function RecordPanel({
         ) : (
           details
         )}
-        {footer ? <SheetFooter>{footer}</SheetFooter> : null}
+        {footer ? <SheetFooter className="mt-auto border-t border-border pt-3">{footer}</SheetFooter> : null}
       </SheetContent>
     </Sheet>
   );

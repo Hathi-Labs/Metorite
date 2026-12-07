@@ -153,7 +153,7 @@ export default function PurchaseRequests() {
               <BarChartCard title="Spend against budget" description="By month, in rupees" xKey="month" data={SPEND} series={[{ key: "spend", label: "Spend" }, { key: "budget", label: "Budget" }]} />
               <DonutChartCard title="Spend by vendor" description="Open requests" data={BY_VENDOR} totalLabel="Open spend" />
             </div>
-            <div className="grid gap-4 lg:grid-cols-2">
+            <div className="grid items-start gap-4 lg:grid-cols-2">
               <AreaChartCard title="Requests raised" description="By month" xKey="month" data={SPEND.map((s, i) => ({ month: s.month, requests: [14, 19, 16, 24, 28, 11][i] }))} />
               <CalendarMonth today="2026-12-07" defaultMonth={{ year: 2026, month: 11 }} events={rows.map((r) => ({ id: r.id, title: r.title, start: r.due, tone: stageOf(r.stage).tone }))} onEventClick={(e) => setOpenId(Number(e.id))} />
             </div>

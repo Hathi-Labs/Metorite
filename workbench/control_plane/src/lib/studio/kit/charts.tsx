@@ -17,7 +17,7 @@
  *
  * Colours are CSS variables of the app, as `var(--name)`. The browser reads them at paint, so a chart
  * follows the colour mode and the accent. The series ramp is the accent first, then the status
- * hues. The `--cat-*` ramp is not used, because the frame has no category hue (`frameRuntime.ts`).
+ * hues that stay apart from a blue accent, and then a neutral for "Others". The `--cat-*` ramp is not used, because the frame has no category hue (`frameRuntime.ts`).
  * Numbers use `numberFormat.mjs`: lakh and crore by default.
  */
 import { useEffect, useRef, useState } from "react";
@@ -50,7 +50,7 @@ export type NumberSystem = "indian" | "international";
 /** The colours and the number format of a chart. Read at render, so it follows the mode and the accent. */
 export function chartTheme(system: NumberSystem = "indian"): ChartTheme {
   return {
-    series: ["var(--primary)", "var(--info)", "var(--success)", "var(--warning)", "var(--violet)", "var(--destructive)"],
+    series: ["var(--primary)", "var(--warning)", "var(--violet)", "var(--success)", "var(--muted-foreground)", "var(--info)"],
     grid: "var(--border)",
     axis: "var(--muted-foreground)",
     text: "var(--foreground)",
@@ -108,7 +108,7 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 
 function Shell({ p, legend, children }: { p: ChartCardBase; legend?: ReactNode; children: ReactNode }): ReactElement {
   return (
-    <Card className={p.className}>
+    <Card className={cx("min-w-0", p.className)}>
       <CardHeader className="flex-row items-start justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-1">
           <CardTitle>{p.title}</CardTitle>
@@ -164,7 +164,7 @@ function Plot({ p, kind }: PlotProps): ReactElement {
   const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(iw / 56))));
   const barW = Math.min(28, (band * 0.7) / Math.max(1, series.length));
   return (
-    <div ref={ref} className="w-full">
+    <div ref={ref} className="w-full min-w-0 overflow-hidden">
       <svg width={width} height={h} role="img" aria-label={p.title}>
         {scale.ticks.map((t) => (
           <g key={t}>
@@ -268,7 +268,7 @@ export function DonutChartCard({ title, description, actions, data, totalLabel =
   const circ = 2 * Math.PI * r;
   let offset = 0;
   return (
-    <Card className={cx(className)}>
+    <Card className={cx("min-w-0", className)}>
       <CardHeader className="flex-row items-start justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-1">
           <CardTitle>{title}</CardTitle>

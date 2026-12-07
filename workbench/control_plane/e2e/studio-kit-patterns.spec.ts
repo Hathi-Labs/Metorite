@@ -52,7 +52,7 @@ let css = "";
 let icons: Record<string, string> = {};
 
 test.beforeAll(async () => {
-  css = await buildFrameCss(await kitClosure(ROOT), ROOT);
+  css = await buildFrameCss([...(await kitClosure(ROOT)), "src/lib/studio/purchaseRequestsFixture.tsx"], ROOT);
   js = (await buildFrameBundle(ENTRY, ROOT, ROOT, { iconShim: true })).js;
   const source = fs.readFileSync(path.join(ROOT, "src/lib/studio/purchaseRequestsFixture.tsx"), "utf8");
   icons = await iconMap(screenIconNames({ "index.tsx": source }));
@@ -87,6 +87,7 @@ async function problems(page: Page, errors: string[]): Promise<string[]> {
 
 async function shot(page: Page, name: string) {
   if (!SHOTS) return;
+  await page.waitForTimeout(450);
   fs.mkdirSync(SHOTS, { recursive: true });
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 }

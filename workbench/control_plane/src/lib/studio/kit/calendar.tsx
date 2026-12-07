@@ -55,7 +55,7 @@ export function CalendarMonth({
   const heads = Array.from({ length: 7 }, (_, i) => WEEKDAYS[(i + weekStartsOn) % 7]);
   const go = (by: number) => setShown(shiftMonth(shown.year, shown.month, by));
   return (
-    <div className={cx("flex flex-col gap-3", className)}>
+    <div className={cx("flex min-w-0 flex-col gap-3", className)}>
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground" aria-live="polite">
           {MONTHS[shown.month]} {shown.year}

@@ -378,7 +378,7 @@ describe("the app patterns of the kit (KIT2)", () => {
       const html = renderToStaticMarkup(<Chart title="Spend" xKey="month" data={data} />);
       expect(html).toContain("Spend");
       expect(html).toContain("var(--primary)");
-      expect(html).toContain("var(--info)");
+      expect(html).toContain("var(--warning)");
       expect(html).toContain("spend");
     }
     const bar = renderToStaticMarkup(<BarChartCard title="Spend" xKey="month" data={data} />);

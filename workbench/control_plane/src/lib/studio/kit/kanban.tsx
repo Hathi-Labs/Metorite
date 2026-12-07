@@ -15,7 +15,7 @@
  * or Enter drops it, and Escape puts it back. A live line says what happens.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from "react";
+import type { HTMLAttributes, KeyboardEvent, ReactElement, ReactNode } from "react";
 
 import { StageChip } from "@/components/board/StageChip";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
@@ -62,6 +62,8 @@ export interface KanbanBoardProps<T> {
   emptyLabel?: string;
   className?: string;
 }
+
+type PointerDown = Parameters<NonNullable<HTMLAttributes<HTMLDivElement>["onPointerDown"]>>[0];
 
 const TOUCH_HOLD_MS = 280;
 const START_PX = 5;
@@ -186,7 +188,7 @@ export function KanbanBoard<T>({
   };
 
   // The pointer drag. A window listener follows the pointer, so it works out of the card.
-  const startPointer = (e: ReactPointerEvent<HTMLDivElement>, id: string) => {
+  const startPointer = (e: PointerDown, id: string) => {
     if (e.button !== 0 || hold) return;
     const target = e.target as HTMLElement;
     if (target.closest("button, a, input, textarea, select, [data-no-drag]") && !target.matches("[role=button]")) return;
@@ -348,7 +350,7 @@ export function KanbanBoard<T>({
       {drag ? (
         <div
           aria-hidden
-          className="pointer-events-none fixed z-50 rotate-1 opacity-95 shadow-lg"
+          className="pointer-events-none fixed z-50 rotate-1 rounded-lg bg-background shadow-lg"
           style={{ left: drag.x - drag.dx, top: drag.y - drag.dy, width: drag.width }}
         >
           <TaskCardShell>
