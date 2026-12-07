@@ -91,7 +91,7 @@ vi.mock("@/components/studio/StudioPage", async (orig) => {
   };
 });
 /** STU-I11b. Each live door that the pane makes. Set `server`, and the door reports a live answer at once. */
-const liveDoors = vi.hoisted(() => ({ made: 0, server: null as string | null }));
+const liveDoors = vi.hoisted(() => ({ made: 0, notLive: 0, server: null as string | null }));
 vi.mock("@/lib/studio/realDoor", async (orig) => {
   const real = await orig<typeof import("@/lib/studio/realDoor")>();
   return {
@@ -99,7 +99,7 @@ vi.mock("@/lib/studio/realDoor", async (orig) => {
     createLivePreviewDoor: (opts: Parameters<typeof real.createLivePreviewDoor>[0]) => {
       liveDoors.made++;
       if (liveDoors.server) opts.onLive(liveDoors.server);
-      return real.createLivePreviewDoor(opts);
+      return real.createLivePreviewDoor({ ...opts, onNotLive: () => { liveDoors.notLive++; opts.onNotLive?.(); } });
     },
   };
 });
@@ -126,7 +126,7 @@ import { pickTarget, pickerOf } from "@/lib/studio/relationPick";
 import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_REFUSAL, liveLine, makeDraftDoor, makeRefusingDoor } from "@/lib/studio/sampleRows";
 
 import AppFrame from "../package-preview/AppFrame";
-import AppPreview from "./components/AppPreview";
+import AppPreview, { clearLive } from "./components/AppPreview";
 
 /** An element with one child, passed as the third argument and not as a prop. */
 const nest = (type: unknown, props: object, child: ReactNode) => createElement(type as never, props as never, child);
@@ -186,6 +186,7 @@ beforeEach(() => {
   boom.armed = false;
   calls.length = 0;
   liveDoors.made = 0;
+  liveDoors.notLive = 0;
   liveDoors.server = null;
   fileUrls.length = 0;
   records.length = 0;
@@ -427,6 +428,33 @@ describe("the live preview read of the app pane (STU-I11b)", () => {
     const door = paneDoor();
     expect(await door.read({ action: "mcp:github.list_issues" })).toEqual([]);
     onlyDraftReads();
+  });
+
+  it("the status node is in the markup with no live answer, and it is empty (I11b-1)", () => {
+    const html = draw(true);
+    expect(html).toContain(
+      `<span role="status" class="text-xs text-muted-foreground">${FRAME_SAMPLE_LABEL}</span>`
+      + `<span role="status" class="text-xs text-muted-foreground"></span>`,
+    );
+  });
+
+  it("the line clears after a failed live read, and stays for a non-network read (I11b-1)", async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), method: (init?.method ?? "GET").toUpperCase() });
+      return new Response(JSON.stringify({ detail: { code: "mcp_tool_error" } }), { status: 502 });
+    });
+    draw(true);
+    const door = paneDoor();
+    liveDoors.notLive = 0;
+    await door.read({ action: "object:job.list" });
+    await door.read({ action: "integration:zoho.push" });
+    expect(liveDoors.notLive).toBe(0);
+    await door.read({ action: "mcp:github.list_issues" }).catch(() => {});
+    expect(liveDoors.notLive).toBe(1);
+    // The pane clears its own key only.
+    const cur = { key: "k1", server: "github" };
+    expect(clearLive(cur, "k1")).toBeNull();
+    expect(clearLive(cur, "k2")).toBe(cur);
   });
 
   it("a live answer adds the line directly after the sample line, and only with live", () => {
