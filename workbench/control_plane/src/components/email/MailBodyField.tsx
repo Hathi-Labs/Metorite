@@ -197,6 +197,18 @@ export default function MailBodyField({
     setAddress("");
     setLinkError("");
   };
+  // Escape, Cancel and Add link give focus back to the text box, with the
+  // kept selection, so a keyboard member goes on where they were (review P2-c).
+  const closeLink = () => {
+    const kept = link;
+    setLink(null);
+    requestAnimationFrame(() => {
+      const el = box.current;
+      if (!el) return;
+      el.focus();
+      if (kept) el.setSelectionRange(kept.start, kept.end);
+    });
+  };
   const addLink = () => {
     if (!link) return;
     const href = linkAddress(address);
@@ -247,15 +259,15 @@ export default function MailBodyField({
       {editing && (
         <>
           <div className="flex flex-wrap items-center gap-0.5" role="toolbar" aria-label="Format the text">
-            <Button variant="ghost" size="icon-xs" icon="Bold" aria-label="Bold" title="Bold" disabled={disabled}
+            <Button variant="ghost" size="icon-xs" icon="Bold" aria-label="Bold" title="Bold" disabled={disabled || link !== null}
               onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleInline(t, s, e, "bold"))} />
-            <Button variant="ghost" size="icon-xs" icon="Italic" aria-label="Italic" title="Italic" disabled={disabled}
+            <Button variant="ghost" size="icon-xs" icon="Italic" aria-label="Italic" title="Italic" disabled={disabled || link !== null}
               onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleInline(t, s, e, "italic"))} />
-            <Button variant="ghost" size="icon-xs" icon="List" aria-label="Bulleted list" title="Bulleted list" disabled={disabled}
+            <Button variant="ghost" size="icon-xs" icon="List" aria-label="Bulleted list" title="Bulleted list" disabled={disabled || link !== null}
               onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleList(t, s, e, "bullet"))} />
-            <Button variant="ghost" size="icon-xs" icon="ListOrdered" aria-label="Numbered list" title="Numbered list" disabled={disabled}
+            <Button variant="ghost" size="icon-xs" icon="ListOrdered" aria-label="Numbered list" title="Numbered list" disabled={disabled || link !== null}
               onMouseDown={(e) => e.preventDefault()} onClick={() => apply((t, s, e) => toggleList(t, s, e, "number"))} />
-            <Button variant="ghost" size="icon-xs" icon="Link2" aria-label="Link" title="Link" disabled={disabled}
+            <Button variant="ghost" size="icon-xs" icon="Link2" aria-label="Link" title="Link" disabled={disabled || link !== null}
               onMouseDown={(e) => e.preventDefault()} onClick={openLink} />
           </div>
           {link && (
@@ -274,13 +286,13 @@ export default function MailBodyField({
                       addLink();
                     } else if (e.key === "Escape") {
                       e.preventDefault();
-                      setLink(null);
+                      closeLink();
                     }
                   }}
                   className="min-w-0 flex-1"
                 />
                 <Button size="sm" variant="secondary" onClick={addLink}>Add link</Button>
-                <Button size="sm" variant="text" onClick={() => setLink(null)}>Cancel</Button>
+                <Button size="sm" variant="text" onClick={closeLink}>Cancel</Button>
               </div>
               {linkError && <p className="text-[11px] text-destructive" role="alert">{linkError}</p>}
             </div>
@@ -293,6 +305,9 @@ export default function MailBodyField({
             maxLength={maxLength}
             onChange={(e) => onChange(e.target.value)}
             disabled={disabled}
+            // The link field keeps the selection by its offsets, so the text
+            // must not change while it is open (review P2-b).
+            readOnly={link !== null}
             className="w-full resize-none overflow-hidden font-mono text-xs"
           />
           <p className="text-[10px] text-muted-foreground">
@@ -308,11 +323,15 @@ export default function MailBodyField({
       >
         {shown}
       </div>
-      {stale && (
-        <p className="text-[10px] text-muted-foreground" data-mail-preview-stale="" role="status">
-          Updating the formatted view…
-        </p>
-      )}
+      {/* Always in the layout, and only seen while the view updates, so the
+          Send row never moves under the pointer (review P2-a). */}
+      <p
+        className={`text-[10px] text-muted-foreground ${stale ? "" : "invisible"}`}
+        data-mail-preview-stale={stale ? "" : undefined}
+        aria-hidden={!stale}
+      >
+        Updating the formatted view…
+      </p>
       {state.kind === "as-written" && (
         <p className="text-[10px] text-muted-foreground" data-mail-preview-failed="" role="status">
           The formatted view did not load. The text shows as you wrote it.

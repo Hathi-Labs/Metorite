@@ -385,6 +385,34 @@ test.describe("the reply card in the main chat", () => {
     expect(reply.cc).toEqual(["ops@contoso.test"]);
   });
 
+  test("the Link field keeps the selection, holds the text, and gives focus back (task 5536)", async ({ page }) => {
+    await ask(page);
+    const card = page.locator("[data-reply-card]");
+    const box = await cardText(card, "Reply text");
+    await box.fill("See the terms.");
+    await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(8, 13));
+    const linkButton = card.getByRole("button", { name: "Link", exact: true });
+    await linkButton.click();
+    const field = card.getByRole("textbox", { name: "Link address" });
+    await expect(field).toBeFocused();
+    // The text cannot change under the kept selection (review P2-b).
+    await expect(box).toHaveAttribute("readonly", "");
+    await expect(card.getByRole("button", { name: "Bold" })).toBeDisabled();
+    // Escape closes the field, and focus goes back to the text box with its
+    // selection (review P2-c).
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    await expect(box).toBeFocused();
+    expect(await box.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([8, 13]);
+    await expect(box).not.toHaveAttribute("readonly", "");
+    // Add link wraps the kept words, and focus comes back.
+    await linkButton.click();
+    await field.fill("example.com/terms");
+    await field.press("Enter");
+    await expect(box).toHaveValue("See the [terms](https://example.com/terms).");
+    await expect(box).toBeFocused();
+  });
+
   test("an empty body cannot be sent", async ({ page }) => {
     await ask(page);
     const card = page.locator("[data-reply-card]");
