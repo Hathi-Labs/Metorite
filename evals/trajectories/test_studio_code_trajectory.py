@@ -14,15 +14,14 @@ as the browser of the author does. Nothing here compiles.
 The cards, as the code asks them:
 
 * ``studio_plan`` shows one card.
-* ``studio_file_save`` shows one card for EACH save, in a clear chat too
-  (G16b decision E).
+* ``studio_file_save`` shows no card (STU-CF-R2, owner decision Q5). The plan card is the one approval.
 * ``studio_save`` (the manifest) shows a card only in a chat that read outside
   mail. No turn here calls it. ``test_studio_build_trajectory.py`` holds a
   clear-chat build with a manifest save.
 
 Fences (R7). Each mutation of the product code makes its test red:
 
-* The chain: show no card in ``_save_files``.
+* The chain: put a card back in ``_save_files`` -> the card counts below turn red.
 * The stale save: drop ``want != draft.based_on`` in ``_save_files``.
 * The loop: drop the ``_rounds_spent`` refusal of ``studio_file_save``.
 * No result: drop the ``if missing`` answer of ``studio_check_screen``.
@@ -120,6 +119,7 @@ def studio(gw: Gateway, card: Card, api: SimpleNamespace,  # noqa: F811
 
     It clears the plan record that ``gw`` seeds, so a save passes only after
     ``studio_plan`` of the turn."""
+    monkeypatch.setattr(st, "CHECK_WAIT_SECONDS", 0.0)  # STU-CF-R2: the wait has its own test
     app = _visit(MID, name="Site visits")
     monkeypatch.setattr(Gateway, "manifest", property(lambda _self: app))
     monkeypatch.setattr(st.httpx, "AsyncClient", lambda **_kw: _CatalogClient(gw))
@@ -185,8 +185,8 @@ async def test_a_plan_a_screen_an_error_a_patch_then_ok(
     assert LIST in shown[0]["context"], "the plan card names the files of the draft"
 
     first = await st.studio_file_save(PID, read["based_on"], _write(BROKEN))
-    assert first["ok"] and first["decision"] == "approved", first
-    assert len(shown) == 2 and SCAN in shown[1]["context"], "one card for the first save"
+    assert first["ok"] and "decision" not in first, first
+    assert len(shown) == 1, "no card for the first save"
 
     studio.browser(LIST)
     studio.browser(SCAN, ERROR)
@@ -195,11 +195,11 @@ async def test_a_plan_a_screen_an_error_a_patch_then_ok(
         bad = await st.studio_check_screen(PID)
     assert not bad["ok"] and bad["check"] == "errors" and bad["failed"] == [SCAN], bad
     assert _block(bad["lines"]) == ERROR, "the file and the line"
-    assert bad["rounds_left"] == 2, "one round of the loop is used"
+    assert bad["rounds_left"] == st.MAX_CHECK_ROUNDS - 1, "one round of the loop is used"
 
     fixed = await st.studio_file_save(PID, first["based_on"], _patch("= (", "= 1"))
     assert fixed["ok"], fixed
-    assert len(shown) == 3, "one card for the patch save too"
+    assert len(shown) == 1, "no card for the patch save either"
     assert fake.files[SCAN] == BROKEN.replace("= (", "= 1")
 
     stale = await st.studio_check_screen(PID)
@@ -208,7 +208,7 @@ async def test_a_plan_a_screen_an_error_a_patch_then_ok(
     studio.browser(SCAN)
     good = await st.studio_check_screen(PID)
     assert good["ok"] and good["check"] == "ok" and good["based_on"] == _sha(fake.files), good
-    assert len(fake.puts()) == 2 and len(shown) == 3, "a check writes nothing and shows no card"
+    assert len(fake.puts()) == 2 and len(shown) == 1, "a check writes nothing and shows no card"
 
 
 async def test_a_save_with_a_stale_based_on_writes_nothing(studio: SimpleNamespace) -> None:
@@ -225,7 +225,7 @@ async def test_a_save_with_a_stale_based_on_writes_nothing(studio: SimpleNamespa
     assert len(studio.card.shown) == 1, "the plan card only: no card asks for a stale save"
 
 
-async def test_three_error_answers_end_the_loop_of_the_run(studio: SimpleNamespace) -> None:
+async def test_six_error_answers_end_the_loop_of_the_run(studio: SimpleNamespace) -> None:
     fake = studio.gw
     await _approved_plan(studio)
     with artifact_context_scope():
@@ -233,18 +233,18 @@ async def test_three_error_answers_end_the_loop_of_the_run(studio: SimpleNamespa
         saved = await st.studio_file_save(PID, fake.sha, _write(BROKEN))
         assert saved["ok"], saved
         left = []
-        for turn in range(1, 4):
+        for turn in range(1, st.MAX_CHECK_ROUNDS + 1):
             studio.browser(SCAN, ERROR)
             answer = await st.studio_check_screen(PID)
             assert answer["check"] == "errors", answer
             left.append(answer["rounds_left"])
-            if turn == 3:
+            if turn == st.MAX_CHECK_ROUNDS:
                 break
             saved = await st.studio_file_save(
                 PID, saved["based_on"], [{"path": SCAN, "op": "write",
                                           "text": f"{BROKEN}// try {turn}\n"}])
             assert saved["ok"], saved
-        assert left == [2, 1, 0]
+        assert left == [5, 4, 3, 2, 1, 0]
         puts, cards, files = len(fake.puts()), len(studio.card.shown), dict(fake.files)
 
         refused = await st.studio_file_save(PID, saved["based_on"], _write(LIST_TEXT))
@@ -252,7 +252,7 @@ async def test_three_error_answers_end_the_loop_of_the_run(studio: SimpleNamespa
     assert not refused["ok"] and refused["rounds_left"] == 0, refused
     assert refused["errors"][0]["message"] == st._CHECK_NO_ROUNDS
     assert (len(fake.puts()), len(studio.card.shown), fake.files) == (puts, cards, files)
-    assert puts == 3 and cards == 4, "the plan card and one card for each of three saves"
+    assert puts == 6 and cards == 1, "the plan card only: no card for a save"
 
 
 async def test_a_screen_with_no_result_is_unchecked_never_ok(studio: SimpleNamespace) -> None:
