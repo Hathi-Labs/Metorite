@@ -143,6 +143,7 @@ from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
 
 from acb_skills.hidden_text import body_hidden_problem, find_hidden, hidden_problem, strip_hidden
 from acb_skills.memory_tools import run_member_address
+from acb_skills.studio_plan_card import plan_card_data
 from acb_skills.tool_annotations import annotate
 
 #: The most characters of one serialized manifest in a tool call (G1 cap).
@@ -1295,8 +1296,6 @@ async def studio_plan(manifest: dict[str, Any],
 
     # The run's own member may answer, and no other (PZ-32). The member is the
     # run's, never an input.
-    from acb_skills.studio_plan_card import plan_card_data
-
     # STU-CF-R2: the sections of the card, so the member never reads the « » marks or an id.
     plan = plan_card_data(doc, held=held, added=added, skipped=skipped, pieces=pieces,
                           audience=audience, files=lines, runtime=runtime_kind(doc))
