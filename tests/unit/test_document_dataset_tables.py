@@ -362,6 +362,9 @@ async def test_a_deck_make_report_whatsapp_and_the_cards_refuse_a_bound_table(tb
                      "tables": [{"dataset": handle}]}}},
                  {"type": "table", "props": {"dataset": handle}}):
         assert wa.genui_refusal({"root": node}) == f"ui: {wa.GENUI_DATASET_TEXT}", node
+    # A template name that is an object is no table name, and it does not raise.
+    odd = wa.genui_refusal({"root": {"type": "template", "props": {"name": {"x": 1}}}})
+    assert odd is not None and "no {'x': 1} template" in odd
     assert tbl.calls == [] and tbl.spent == []
     assert list(tbl.root.rglob("*.pdf")) == []
 

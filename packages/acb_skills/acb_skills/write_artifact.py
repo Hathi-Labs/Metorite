@@ -1467,7 +1467,8 @@ def _genui_props_refusal(kind: str, props: object, where: str) -> str | None:
     ):
         return f"{where}.props.source: source works on a Studio page only. Remove it."
     name = props.get("name") if kind == "template" and isinstance(props, dict) else kind
-    if name in _GENUI_TABLE_NODES and _names_dataset(props):
+    # A name that is a list or an object is unhashable: not a table name.
+    if isinstance(name, str) and name in _GENUI_TABLE_NODES and _names_dataset(props):
         return f"{where}: {GENUI_DATASET_TEXT}"
     return None
 
