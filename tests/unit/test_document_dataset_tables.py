@@ -24,9 +24,11 @@ Mutations, each red here (run on 2026-12-07):
 1. ``build`` with the default ``list_cap=bounds.MAX_TABLE_ROWS`` ->
    ``test_the_chat_tool_still_refuses_a_list_limit_of_21`` red.
 2. ``counts`` carries the rows of the table -> the marker test red.
+2b. The log line carries the first row -> the marker test red.
 3. ``run_caller`` builds a caller with no Binding -> the no-Binding test red.
 4. No refusal of a list over the cap with no limit -> the 201-row test red.
-5. No deck check in ``prepare``, or no check in ``make_report`` -> the
+5. No deck check in ``prepare``, no check in ``make_report``, no card check in
+   ``write_artifact``, or no refusal of an unbound table in ``prepare`` -> the
    out-of-scope test red.
 6. No ``_spend`` in ``run_query`` -> the limiter count test red.
 """

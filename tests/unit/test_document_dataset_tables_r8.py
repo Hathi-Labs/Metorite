@@ -22,9 +22,10 @@ phase-4 rehearsal (no superuser, no BYPASSRLS), with two organizations:
 Without the database the suite SKIPS, and the run reads green. A skip is not a
 pass.
 
-Mutations, each red here (run on 2026-12-07): a ``run_caller`` that gives a
-caller with no Binding (the flag-off case opens a session), and no ``_spend``
-in ``run_query`` (the count case).
+Mutation, red here (run on 2026-12-07): no ``_spend`` in ``run_query`` (the
+count case). The flag-off case has three guards: ``data_tools._caller``,
+``run_query`` and ``store.query_set``. A mutation of one guard alone stays
+green, by design.
 """
 
 from __future__ import annotations
