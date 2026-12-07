@@ -30,7 +30,18 @@ export interface FilesState {
   notice: FilesNotice | null;
   /** A new number mounts a new editor, so Undo cannot bring back text of an older copy. */
   rev: number;
+  /**
+   * Set when the stored files changed a file that the member edits: the newer files, and the new
+   * files of that read that joined the page. The save is then refused, and Revert shows `theirs`.
+   */
+  clash?: { theirs: LoadedFiles; joined: readonly string[] } | null;
 }
+
+export const CLASH_LINE =
+  "A file that you edit also changed in the draft. Save cannot keep both, so copy your text first. Revert shows the new files.";
+
+/** The warning of a clash, or null. */
+export const clashNotice = (s: FilesState): string | null => (s.clash ? CLASH_LINE : null);
 
 export const FILES_START: FilesState = { load: "loading", loaded: null, edit: null, selected: null, saving: false, notice: null, rev: 0 };
 
@@ -55,7 +66,7 @@ export const editLocked = (s: FilesState): boolean => s.saving || refusalOf(s) !
 /** The stored files arrived (first read, a reload, a 409). The edit is dropped. */
 export function loadedStep(s: FilesState, loaded: LoadedFiles, notice: FilesNotice | null = null): FilesState {
   const selected = s.selected && Object.prototype.hasOwnProperty.call(loaded.files, s.selected) ? s.selected : null;
-  return { ...s, load: "ok", loaded, edit: null, selected, saving: false, notice, rev: s.rev + 1 };
+  return { ...s, load: "ok", loaded, edit: null, selected, saving: false, notice, rev: s.rev + 1, clash: null };
 }
 
 /**
@@ -64,8 +75,26 @@ export function loadedStep(s: FilesState, loaded: LoadedFiles, notice: FilesNoti
  * With an unsaved edit, the edit stays and Mira's files join it ({@link joinedStep}).
  */
 export function refreshedStep(s: FilesState, loaded: LoadedFiles): FilesState {
-  if (s.saving || (s.loaded && s.loaded.sha === loaded.sha)) return s;
-  return isDirty(s) ? joinedStep(s, loaded) : loadedStep(s, loaded, s.notice);
+  if (s.saving || s.clash?.theirs.sha === loaded.sha) return s;
+  const clean = withoutJoined(s);
+  if (clean === s && s.loaded && s.loaded.sha === loaded.sha) return s;
+  return isDirty(clean) ? joinedStep(clean, loaded) : loadedStep(clean, loaded, s.notice);
+}
+
+/**
+ * Take back the files that joined during a clash, before a newer read is compared. The draft can
+ * return to its old content (an Undo, or a rename and back), and a joined file left in the working
+ * copy would then come back with the next save. A joined file that the member changed stays.
+ */
+function withoutJoined(s: FilesState): FilesState {
+  if (!s.clash || !s.loaded) return s;
+  const stored = { ...s.loaded.files };
+  const edit = s.edit ? { ...s.edit } : null;
+  for (const p of s.clash.joined) {
+    if (edit && edit[p] === stored[p]) delete edit[p];
+    delete stored[p];
+  }
+  return { ...s, loaded: { ...s.loaded, files: stored }, edit, clash: null };
 }
 
 const has = (m: FilesMap, p: string): boolean => Object.prototype.hasOwnProperty.call(m, p);
@@ -85,10 +114,12 @@ function joinedStep(s: FilesState, next: LoadedFiles): FilesState {
   const clash = mine.some((p) => !samePath(base, next.files, p) && !samePath(edit, next.files, p));
   let loaded: LoadedFiles;
   let work: Record<string, string>;
+  let held: FilesState["clash"] = null;
   if (clash) {
     const added = Object.fromEntries(paths.filter((p) => !has(base, p) && !has(edit, p)).map((p) => [p, next.files[p]]));
     loaded = { ...(s.loaded ?? next), files: { ...base, ...added } };
     work = { ...edit, ...added };
+    held = { theirs: next, joined: Object.keys(added) };
   } else {
     loaded = next;
     work = { ...next.files };
@@ -100,7 +131,7 @@ function joinedStep(s: FilesState, next: LoadedFiles): FilesState {
   const selected = s.selected !== null && has(work, s.selected) ? s.selected : null;
   // A new number mounts a new editor, so only a change of the open file may take its place and its Undo.
   const moved = selected !== null && edit[selected] !== work[selected];
-  return { ...s, load: "ok", loaded, edit: work, selected, rev: moved ? s.rev + 1 : s.rev };
+  return { ...s, load: "ok", loaded, edit: work, selected, rev: moved ? s.rev + 1 : s.rev, clash: held };
 }
 
 /** A read starts. Before the first answer the page says "loading", also on a retry. */
@@ -169,8 +200,9 @@ export function clearStep(s: FilesState): FilesState {
   return { ...s, edit: kept, selected, notice: null, rev: s.rev + 1 };
 }
 
-/** Drop the edit and show the stored files. */
+/** Drop the edit and show the stored files. In a clash, those are the newer files. */
 export function revertStep(s: FilesState): FilesState {
+  if (s.clash) return loadedStep(s, s.clash.theirs);
   const selected = s.selected && s.loaded && Object.prototype.hasOwnProperty.call(s.loaded.files, s.selected) ? s.selected : null;
   return { ...s, edit: null, selected, notice: null, rev: s.rev + 1 };
 }

@@ -80,9 +80,13 @@ export function draftHash(manifest: unknown): string {
   return `${text.length.toString(36)}-${h.toString(16)}`;
 }
 
-/** The words that open a brief and name no app: a request, a verb and an article. */
+/**
+ * The words that open a brief and name no app: a request, a verb and an article. The apostrophe is
+ * written as `\x27`. A bare one starts a false string for the vendor-call fence
+ * (`test_no_direct_ai_vendor_calls_web.py`), which then runs until its timeout.
+ */
 const BRIEF_LEAD =
-  /^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:(?:i|we)(?:\s+(?:want|need|would like)|'d like)\s+)?(?:to\s+)?(?:(?:build|make|create|design)(?:\s+(?:me|us))?\s+)?(?:(?:a|an|the|our|my)\s+)?(?:(?:simple|small|basic|quick|little|new)\s+)*/i;
+  /^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:(?:i|we)(?:\s+(?:want|need|would like)|\x27d like)\s+)?(?:to\s+)?(?:(?:build|make|create|design)(?:\s+(?:me|us))?\s+)?(?:(?:a|an|the|our|my)\s+)?(?:(?:simple|small|basic|quick|little|new)\s+)*/i;
 /** "A tool to ..." names its job and not itself, so the job is the title. */
 const BRIEF_GENERIC =
   /^(?:app|application|tool|system|program|something|thing)\s+(?:to|that|which|for|where)\s+(?:(?:can|will|lets?\s+(?:me|us)|helps?\s+(?:me|us))\s+)?/i;

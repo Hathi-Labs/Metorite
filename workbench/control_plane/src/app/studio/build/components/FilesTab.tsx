@@ -21,7 +21,7 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import { filesAsk, moduleEntries } from "@/lib/studio/draftFiles";
-import { moduleNotice } from "@/lib/studio/draftFilesState";
+import { clashNotice, moduleNotice } from "@/lib/studio/draftFilesState";
 import type { DraftFiles } from "@/lib/studio/useDraftFiles";
 
 type Form = { kind: "add" | "rename"; value: string } | null;
@@ -40,6 +40,7 @@ export default function FilesTab({ draft, languageOf, compact = false }: { draft
   const count = Object.keys(files).length;
   const clearable = count - Object.keys(moduleEntries(files)).length;
   const moduleLine = moduleNotice(state);
+  const clashLine = clashNotice(state);
   const text = selected !== null && Object.prototype.hasOwnProperty.call(files, selected) ? files[selected] : null;
   const words = ask ? filesAsk(ask, ask === "clear" ? clearable : count, selected) : null;
 
@@ -96,6 +97,11 @@ export default function FilesTab({ draft, languageOf, compact = false }: { draft
           <Button size="sm" type="submit" icon="Check">{form.kind === "add" ? "Add" : "Rename"}</Button>
           <Button size="sm" variant="secondary" type="button" onClick={() => setForm(null)}>Cancel</Button>
         </form>
+      ) : null}
+      {clashLine ? (
+        <p role="alert" data-files-clash className="border-b border-border bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
+          {clashLine}
+        </p>
       ) : null}
       {notice ? (
         <p role={notice.tone === "error" ? "alert" : "status"} data-files-notice

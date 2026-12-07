@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import { FILES_CHANGED, MODULE_READ_ONLY_LINE, type LoadedFiles } from "./draftFiles";
 import {
-  FILES_START, addStep, clearStep, deleteStep, editLocked, isDirty, loadFailedStep, loadedStep, moduleNotice, readOnlyNotice, refreshedStep, renameStep,
+  CLASH_LINE, FILES_START, addStep, clashNotice, clearStep, deleteStep, editLocked, isDirty, loadFailedStep, loadedStep, moduleNotice, readOnlyNotice, refreshedStep, renameStep,
   revertStep, savedStep, savingStep, selectStep, shownFiles, typeStep, type FilesState,
 } from "./draftFilesState";
 
@@ -219,6 +219,34 @@ describe("a quiet re-read (STU-CF-R2)", () => {
     // The old hash: the save is refused and says that the files changed. Her text is never overwritten.
     expect(next.loaded?.sha).toBe(L().sha);
     expect(next.loaded?.files[first]).toBe(stored[first]);
+  });
+
+  it("takes back a joined file when the draft returns to its old content, so the save adds nothing", () => {
+    const edited = typeStep(ready(), first, "mine");
+    const renamed = Object.fromEntries(Object.entries(stored).map(([k, v]) => [k === first ? "moved.ts" : k, v]));
+    const clashed = refreshedStep(edited, L({ sha: "sha-moved", files: renamed }));
+    expect(clashNotice(clashed)).toBe(CLASH_LINE);
+    expect(Object.keys(shownFiles(clashed))).toContain("moved.ts");
+    expect(refreshedStep(clashed, L({ sha: "sha-moved", files: renamed }))).toBe(clashed);
+    const back = refreshedStep(clashed, L());
+    expect(shownFiles(back)).toEqual({ ...stored, [first]: "mine" });
+    expect(clashNotice(back)).toBeNull();
+  });
+
+  it("revert in a clash shows the newer files and takes their hash", () => {
+    const edited = typeStep(ready(), first, "mine");
+    const clashed = refreshedStep(edited, L({ sha: "sha-moved", files: { ...stored, [first]: "hers" } }));
+    const reverted = revertStep(clashed);
+    expect(shownFiles(reverted)[first]).toBe("hers");
+    expect(reverted.loaded?.sha).toBe("sha-moved");
+    expect(clashNotice(reverted)).toBeNull();
+  });
+
+  it("keeps the text of the member in a joined file that they changed", () => {
+    const edited = typeStep(ready(), first, "mine");
+    const clashed = refreshedStep(edited, L({ sha: "sha-moved", files: { ...stored, [first]: "hers", "n.ts": "new" } }));
+    const typed = typeStep(clashed, "n.ts", "my words");
+    expect(shownFiles(refreshedStep(typed, L()))["n.ts"]).toBe("my words");
   });
 
   it("keeps a delete of the member, and changes nothing during a save", () => {
