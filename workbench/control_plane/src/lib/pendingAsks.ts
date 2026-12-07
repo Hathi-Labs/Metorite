@@ -102,10 +102,14 @@ export function cardsToSettle(
 export function cardsToRestore(
   asks: readonly PendingAsk[],
   shown: ReadonlySet<string> = new Set(),
+  /** Task 5535 item 7: also a card whose run still waits live. The chat
+   *  asks for this only when its status waits and no card shows, so the
+   *  live stream missed the card event. */
+  live = false,
 ): { name: string; value: Record<string, unknown> }[] {
   const out: { name: string; value: Record<string, unknown> }[] = [];
   for (const ask of asks) {
-    if (ask.answerBy !== "new_run") continue;
+    if (ask.answerBy !== "new_run" && !(live && ask.answerBy === "run")) continue;
     if (!RESTORED_EVENTS.has(ask.event)) continue;
     if (String(ask.payload.request_id ?? "") !== ask.requestId) continue;
     if (shown.has(ask.requestId)) continue;

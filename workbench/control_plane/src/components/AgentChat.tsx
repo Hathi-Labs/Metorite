@@ -119,7 +119,7 @@ import type { UndoEntry } from "@/lib/undo";
 import { cardsToRestore, cardsToSettle, fetchPendingAsksOrNull } from "@/lib/pendingAsks";
 import { refreshLiveRuns } from "@/lib/liveRuns";
 import { goesOnInParkedReply, receiptAnchorBeforeRun, waitingCardIds } from "@/lib/chatResume";
-import { planCardRedraw } from "@/lib/cardReplay";
+import { knownCardIds, missingWaitingCards, planCardRedraw, statusWaitsWithNoCard } from "@/lib/cardReplay";
 import { identity as boundIdentity } from "@/lib/dataCache";
 import { useChatOpen, useThreadNeedsInput } from "@/hooks/useActiveSessions";
 import { CONTINUE_TEXT, interruptedTurn } from "@/lib/chatRecovery";
@@ -2835,6 +2835,40 @@ export default function AgentChat({
   useEffect(() => {
     dispatchRun(sessionId, { type: "card", at: Date.now(), open: cardWaits, label: cardLabel });
   }, [sessionId, cardWaits, cardLabel]);
+
+  // Task 5535 item 7 (owner, 2026-12-07, a phone): the status read "Waiting
+  // for your answer", and no card showed until a reload. The status also
+  // comes from the server's run list, so a card event that the live stream
+  // missed leaves the two in disagreement. When the status waits and no card
+  // waits here, draw the cards that a reload draws: the waiting cards of the
+  // stream's card log, then the server's pending asks. A card that shows, or
+  // that the member answered here, never draws again (`knownCardIds`).
+  const noCardShows = statusWaitsWithNoCard(run.phase, cardWaits);
+  useEffect(() => {
+    if (!sessionId || !noCardShows) return;
+    let stale = false;
+    const forSession = sessionId;
+    const emit = (name: string, value: unknown) =>
+      hitlRef.current.onCustomEvent?.({ name, value, threadId: forSession });
+    const log = getCardLog(forSession);
+    const known = knownCardIds(log, [
+      ...confirmations.cards.map((c) => c.requestId),
+      elicitation?.requestId,
+      userInput?.requestId,
+    ]);
+    for (const c of missingWaitingCards(log, known)) {
+      redrawnRef.current.all.add(c.requestId);
+      redrawnRef.current.waiting.add(c.requestId);
+      known.add(c.requestId);
+      emit(c.name, c.value);
+    }
+    void fetchPendingAsksOrNull(forSession).then((asks) => {
+      if (stale || sessionIdRef.current !== forSession) return;
+      for (const card of cardsToRestore(asks ?? [], known, true)) emit(card.name, card.value);
+    });
+    return () => { stale = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the cards are read when the status and the chat disagree, not watched
+  }, [sessionId, noCardShows]);
 
   // The transcript's cards, for the roll-up (`lib/cardRollup.ts`): which one
   // is the newest, and which ones wait. Keyed on the targets' text, so the
