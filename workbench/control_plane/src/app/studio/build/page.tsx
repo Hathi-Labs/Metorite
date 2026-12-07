@@ -61,7 +61,7 @@ import { autoFoldEnabled } from "@/lib/sidebarFold";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { useViewMode } from "@/components/ViewModeProvider";
-import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, setAssistantMode, useAssistantFacts, useSheetFull } from "@/lib/shell/assistant";
+import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, setAssistantMode, useAssistantBuild, useAssistantFacts, useSheetFull } from "@/lib/shell/assistant";
 import { sendHeldBrief } from "@/lib/studio/buildHandoff";
 import { buildOutline, type OutlineTab } from "@/lib/studio/buildOutline";
 import { connectPanel, connectionsKey, getConnections, phoneProblemsCount, type ConnectionRow } from "@/lib/studio/connect";
@@ -284,6 +284,11 @@ function Ide({ pkg }: { pkg: string }) {
   const panel = useMemo(() => connectPanel(conns.data, conns.error, pkg), [conns.data, conns.error, pkg]);
   const retrying = conns.loading || conns.refreshing;
   // No facts when the app is gone (404): Mira must never save to a deleted app.
+  // STU-CF-R2: the dock is for THIS app while the page is open ("Building · name"), and it gives the
+  // regular chat back when the page leaves. It comes BEFORE the facts and the held brief: a held brief
+  // that asks for a fresh chat then makes the build thread, and no second one.
+  // It starts at once, before the draft loads, so the dock never shows the regular chat first.
+  useAssistantBuild(!watch.off ? { pkg, name: draft?.name ?? "" } : null);
   useAssistantFacts(
     draft && !watch.off ? ideFacts({ id: draft.id, name: draft.name }, draft.manifest, draft.manifestHash) : null,
   );

@@ -1,0 +1,220 @@
+"""The structured plan card of a Studio build (STU-CF-R2, task 5548).
+
+``studio_plan`` shows ONE card and waits. Its text (``plan_card_text``) is for the
+model and for a chat that cannot draw a card: it holds « » marks, ids and counts
+("Actions (6): «estimate_aggregate»"). A member must never read those (owner,
+2026-12-07: "The text in the card doesn't seem to be formatted properly"). So the
+card event also carries THIS payload, built from the same manifest, and the
+browser draws sections from it (``StudioPlanBody.tsx``). The text stays for old
+clients.
+
+Pure, and it never raises. It reads any value. Each text is one line, with no
+hidden character and no « » mark, and each list is capped, so the event stays
+small. A name that the manifest does not give in words (an action id, a page id)
+is made readable (``estimate_aggregate`` gives "Estimate aggregate"). That is a
+fallback, and a ``title`` or a ``label`` of the manifest always wins.
+
+The TypeScript twin of the READER is ``src/lib/studio/planCard.ts``. Fence:
+``tests/unit/test_studio_plan_card.py``.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from acb_skills.hidden_text import strip_hidden
+
+#: The caps of the payload. A plan above them still shows, with a "more" count.
+MAX_NAME_CHARS = 80
+MAX_LINE_CHARS = 200
+MAX_GAP_CHARS = 300
+MAX_SCREENS = 12
+MAX_OBJECTS = 12
+MAX_FIELDS = 14
+MAX_ACTIONS = 14
+MAX_CONNECTIONS = 10
+MAX_CUSTOM = 12
+MAX_READY = 12
+MAX_FILES = 20
+
+#: A field type in plain words. A type that is not here shows as its own name, readable.
+_TYPE_WORDS = {
+    "longText": "long text", "richText": "formatted text", "money": "amount", "datetime": "date and time",
+    "checkbox": "yes or no", "select": "choice", "multiSelect": "choices", "person": "person",
+    "relation": "link", "file": "file", "geo": "place", "autonumber": "number that counts up",
+    "number": "number", "date": "date", "url": "link", "email": "email", "phone": "phone",
+    "rating": "rating", "duration": "duration", "quantity": "quantity", "percent": "percent",
+}
+
+
+def _one(value: Any, limit: int = MAX_LINE_CHARS) -> str:
+    """One clean line: no hidden character, no « » mark, white space made one space, cut at *limit*."""
+    text = strip_hidden(str(value if value is not None else "")).replace("«", "").replace("»", "")
+    line = " ".join(text.split())
+    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+def readable(key: Any) -> str:
+    """``estimate_aggregate`` gives "Estimate aggregate". A text with a space or a capital stays."""
+    text = _one(key, MAX_NAME_CHARS)
+    if not text or " " in text or text != text.lower():
+        return text
+    words = text.replace("_", " ").replace("-", " ").strip()
+    return words[:1].upper() + words[1:]
+
+
+def _named(item: Any, *keys: str) -> str:
+    """The first of *keys* that *item* holds as a text, in words."""
+    if isinstance(item, dict):
+        for key in keys:
+            if isinstance(item.get(key), str) and item[key].strip():
+                return readable(item[key])
+    return ""
+
+
+def _capped(rows: list[Any], cap: int) -> tuple[list[Any], int]:
+    return rows[:cap], max(0, len(rows) - cap)
+
+
+def _screens(manifest: dict[str, Any]) -> tuple[list[dict[str, str]], int]:
+    pages = manifest.get("pages") if isinstance(manifest.get("pages"), list) else []
+    views = manifest.get("views") if isinstance(manifest.get("views"), list) else []
+    titles = {str(v.get("id")): _named(v, "title", "id") for v in views if isinstance(v, dict)}
+    rows: list[dict[str, str]] = []
+    if pages:
+        for page in pages:
+            if not isinstance(page, dict):
+                continue
+            cells = list(page.get("cells") or [])
+            for part in [*(page.get("tabs") or []), *(page.get("sections") or [])]:
+                if isinstance(part, dict):
+                    cells.extend(part.get("cells") or [])
+            shown = [titles.get(str(c.get("view")), "") for c in cells if isinstance(c, dict)]
+            shown = [s for s in dict.fromkeys(shown) if s]
+            line = f"Shows {', '.join(shown[:4])}" if shown else ""
+            rows.append({"name": _named(page, "title", "id") or "Screen", "line": _one(line)})
+    else:
+        for view in views:
+            if isinstance(view, dict):
+                kind = "Custom screen" if view.get("screen") else readable(view.get("block") or "")
+                rows.append({"name": _named(view, "title", "id") or "Screen", "line": _one(kind)})
+    shown_rows, more = _capped(rows, MAX_SCREENS)
+    return shown_rows, more
+
+
+def _data(manifest: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    rows: list[dict[str, Any]] = []
+    for obj in manifest.get("objects") or []:
+        if not isinstance(obj, dict):
+            continue
+        fields: list[str] = []
+        for f in obj.get("fields") or []:
+            if not isinstance(f, dict):
+                continue
+            name = _named(f, "label", "key")
+            kind = str(f.get("type") or "text")
+            word = _TYPE_WORDS.get(kind)
+            fields.append(f"{name} ({word})" if word else name)
+        shown, more = _capped([f for f in fields if f], MAX_FIELDS)
+        rows.append({"name": _named(obj, "label", "name") or "Table", "fields": shown, "more": more})
+    return _capped(rows, MAX_OBJECTS)
+
+
+def _connections(manifest: dict[str, Any]) -> tuple[list[str], int]:
+    out: list[str] = []
+    for c in manifest.get("connections") or []:
+        name = readable(c) if isinstance(c, str) else _named(c, "name")
+        if name:
+            out.append(name)
+    return _capped(out, MAX_CONNECTIONS)
+
+
+def _actions(manifest: dict[str, Any]) -> tuple[list[str], int]:
+    out = [_named(a, "title", "id") for a in manifest.get("actions") or []]
+    return _capped([a for a in out if a], MAX_ACTIONS)
+
+
+def _pieces(pieces: Any) -> tuple[list[dict[str, str]], list[str]]:
+    custom: list[dict[str, str]] = []
+    ready: list[str] = []
+    for p in pieces if isinstance(pieces, list) else []:
+        if not isinstance(p, dict):
+            continue
+        if p.get("source") == "prebuilt":
+            need = _one(p.get("need"), MAX_LINE_CHARS)
+            if need:
+                ready.append(need)
+        else:
+            custom.append({"kind": _one(p.get("kind"), 20) or "screen", "need": _one(p.get("need"), MAX_LINE_CHARS),
+                           "gap": _one(p.get("gap"), MAX_GAP_CHARS)})
+    return custom[:MAX_CUSTOM], ready[:MAX_READY]
+
+
+def _icon(manifest: dict[str, Any]) -> str | None:
+    for section in manifest.get("nav") or []:
+        for row in (section.get("rows") if isinstance(section, dict) else None) or []:
+            if isinstance(row, dict) and isinstance(row.get("icon"), str) and row["icon"].strip():
+                return _one(row["icon"], 40)
+    return None
+
+
+def _runtime(kind: str) -> str:
+    if kind in ("sandbox", "packages"):
+        return "It runs on the sandbox. That is not priced yet."
+    return "It runs in the browser. It costs nothing on the server."
+
+
+def _files(lines: list[str] | None) -> list[dict[str, Any]]:
+    """The rows of the Files section: its text lines are ``- «path»: N lines, M characters``."""
+    rows: list[dict[str, Any]] = []
+    for line in lines or []:
+        m = re.match(r"^- «(.+?)»: (\d+) lines?", line)
+        if m:
+            rows.append({"path": _one(m.group(1), 120), "lines": int(m.group(2))})
+    return rows[:MAX_FILES]
+
+
+def approve_line(held: bool) -> str:
+    """What Approve does, in one sentence, for the member."""
+    if held:
+        return ("Approve starts the build. This chat read outside mail, so a save and a publish each show one more "
+                "card. When the app is published, its tables are made in your organization.")
+    return ("Approve saves and publishes this app now, with no other card. Its tables are made in your "
+            "organization, and a publish cannot be undone yet.")
+
+
+def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, str]] | None = None,
+                   skipped: list[str] | None = None, pieces: Any = None, audience: Any = None,
+                   files: list[str] | None = None, runtime: str = "none") -> dict[str, Any]:
+    """The sections of the plan card, from the manifest that the member approves."""
+    doc = manifest if isinstance(manifest, dict) else {}
+    screens, screens_more = _screens(doc)
+    data, data_more = _data(doc)
+    actions, actions_more = _actions(doc)
+    connections, connections_more = _connections(doc)
+    custom, ready = _pieces(pieces)
+    notes: list[str] = []
+    if added:
+        names = list(dict.fromkeys(readable(a["uses"][len("object:"):].split(".")[0]) for a in added))
+        notes.append(f"Added the actions to create, change and delete a record for {', '.join(names[:5])}.")
+    if skipped:
+        notes.append(f"Record actions were NOT added for {', '.join(readable(s) for s in skipped[:5])}, "
+                     "because the app is too big. Split the app to get them.")
+    return {
+        "name": _named(doc, "name", "id") or "Your app",
+        "icon": _icon(doc),
+        "purpose": _one(doc.get("purpose"), MAX_LINE_CHARS) if isinstance(doc.get("purpose"), str) else "",
+        "screens": screens, "screens_more": screens_more,
+        "data": data, "data_more": data_more,
+        "actions": actions, "actions_more": actions_more,
+        "connections": connections, "connections_more": connections_more,
+        "audience": _one(audience, 120) if isinstance(audience, str) else "",
+        "custom": custom, "ready_made": ready,
+        "files": _files(files),
+        "notes": notes,
+        "runtime": _runtime(runtime),
+        "cost": "Build cost: not priced yet.",
+        "approve": approve_line(held),
+        "held": bool(held),
+    }
