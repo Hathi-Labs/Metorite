@@ -6,6 +6,8 @@
  * Mutation 4 (STU-CF-1a): send no `version` or no `files_sha256`. "sends the version and the files
  * hash of the answer on screen" turns red.
  * Mutation 2: drop the re-read on a 409. "reads the consent again on a 409" turns red.
+ * Mutation 5 (STU-CF-1a P2-1): read a 409 `version_changed` as an error. "reads the terms again on a
+ * 409 version_changed" turns red.
  * Mutation 3: map the keys through a fixed list in `sectionsOf`. "draws a key that it does not know" turns red.
  */
 import { describe, expect, it, vi } from "vitest";
@@ -137,6 +139,8 @@ describe("installPackage", () => {
   it("reads a 409 consent_changed, and another 409 as an error", async () => {
     const changed = vi.fn().mockResolvedValue(json(409, { detail: { code: "consent_changed", message: "More.", widens: ["x"] } }));
     expect(await installPackage("p", "org", read(), changed as unknown as typeof fetch)).toEqual({ kind: "changed", message: "More." });
+    const moved = vi.fn().mockResolvedValue(json(409, { detail: { code: "version_changed", message: "Moved.", live_version: 3 } }));
+    expect(await installPackage("p", "org", read(), moved as unknown as typeof fetch)).toEqual({ kind: "changed", message: "Moved." });
     const other = vi.fn().mockResolvedValue(json(409, { detail: { code: "review_conflict", message: "No." } }));
     expect(await installPackage("p", "org", read(), other as unknown as typeof fetch)).toEqual({ kind: "error", status: 409, message: "No." });
   });
@@ -195,6 +199,26 @@ describe("createInstallFlow", () => {
     await flow.install();
     expect(bodies(f).map((b) => b.consent_hash)).toEqual(["a".repeat(64), "b".repeat(64)]);
     expect(flow.view().changed).toBe(false);
+  });
+
+  it("reads the terms again on a 409 version_changed, and the next press installs what it shows", async () => {
+    const f = vi.fn()
+      .mockResolvedValueOnce(json(200, answer({ version: 2, files_sha256: "d".repeat(64) })))
+      .mockResolvedValueOnce(json(409, { detail: { code: "version_changed", message: "Moved.", live_version: 3 } }))
+      .mockResolvedValueOnce(json(200, answer({ version: 3, files_sha256: "e".repeat(64) })));
+    const flow = make(f);
+    await flow.load();
+    await flow.install();
+    expect(f).toHaveBeenCalledTimes(3);
+    expect(flow.view().changed).toBe(true);
+    expect(flow.view().problem).toBeNull();
+    expect(flow.view().answer?.version).toBe(3);
+    expect(flow.view().busy).toBe(false);
+    f.mockResolvedValueOnce(json(201, { install: { version: 3 }, created: true }))
+      .mockResolvedValueOnce(json(200, answer({ version: 3, installed_version: 3, widens: [] })));
+    await flow.install();
+    expect(bodies(f).map((b) => [b.version, b.files_sha256])).toEqual([[2, "d".repeat(64)], [3, "e".repeat(64)]]);
+    expect(flow.view().result).toEqual({ kind: "installed", version: 3 });
   });
 
   it("shows the wait of a 202 and installs nothing", async () => {

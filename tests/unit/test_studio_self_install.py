@@ -71,17 +71,26 @@ TOOL_PATHS = ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.js
 
 class _FilesDb(_FakeDb):
     """The fake of the approval suite, with the file paths and the hash of
-    the version (``_REVIEW_FILE_PATHS_SQL``)."""
+    the version (``_REVIEW_FILE_PATHS_SQL``), the newest decision of another
+    member (``_OTHER_DECISION_SQL``, review P2-3) and the source of the newest
+    review row (``_REVIEW_SOURCE_SQL``, review P2-2)."""
 
     def __init__(self, *, paths: list[str] | None = None, sha: str | None = None,
-                 **kw: Any) -> None:
+                 other: str | None = None, source: str | None = None, **kw: Any) -> None:
         super().__init__(**kw)
-        self.paths, self.sha = paths, sha
+        self.paths, self.sha, self.other, self.source = paths, sha, other, source
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Result:
-        if str(stmt) == store._REVIEW_FILE_PATHS_SQL:
-            self.calls.append((str(stmt), dict(params or {})))
+        sql = str(stmt)
+        if sql == store._REVIEW_FILE_PATHS_SQL:
+            self.calls.append((sql, dict(params or {})))
             return _Result([(self.paths, self.sha)])
+        if sql == store._OTHER_DECISION_SQL:
+            self.calls.append((sql, dict(params or {})))
+            return _Result([] if self.other is None else [(self.other,)])
+        if sql == store._REVIEW_SOURCE_SQL:
+            self.calls.append((sql, dict(params or {})))
+            return _Result([] if self.source is None else [(self.source,)])
         return await super().execute(stmt, params)
 
 
@@ -215,6 +224,32 @@ def test_no_right_refuses_before_any_statement(can: Any) -> None:
     assert db.calls == []
 
 
+# ── b2. A reject of another holder stops the self move (review P2-3) ────────
+
+
+def test_a_reject_of_another_member_closes_the_self_move() -> None:
+    db = _FilesDb(state="auto", other="rejected")
+    with pytest.raises(store.SelfApproveClosed):
+        _self(db)
+    assert db.writes() == []
+    [(_sql, p)] = [c for c in db.calls if c[0] == store._OTHER_DECISION_SQL]
+    assert (p["owner"], p["op"]) == (OWNER, store.REVIEW_OP)
+    sqls = db.sqls()
+    assert sqls.index(store._REVIEW_READ_SQL) < sqls.index(store._OTHER_DECISION_SQL)
+
+
+def test_an_approve_of_another_member_keeps_the_self_move_open() -> None:
+    got = _self(_FilesDb(state="auto", other="approved"))
+    assert got is not None and got.review_status == "approved"
+
+
+def test_the_decision_read_names_no_version_and_skips_the_owner() -> None:
+    sql = store._OTHER_DECISION_SQL
+    assert "app_version" not in sql, "a reject of ANY version of the package counts"
+    assert "<> lower(btrim(:owner))" in sql and "ORDER BY id DESC LIMIT 1" in sql
+    assert "IN ('approved', 'rejected')" in sql
+
+
 # ── c. The approve of a second holder still refuses the owner ──────────────
 
 
@@ -225,6 +260,57 @@ def test_approve_version_and_review_for_account_still_refuse_the_owner() -> None
             asyncio.run(call(db, OWNER, PID, 3, can_publish=True))
         assert str(exc.value) == store.SELF_APPROVAL
         assert db.writes() == []
+
+
+# ── c2. The org account of a self-approved version (review P2-2) ────────────
+
+
+def _account(db: _FakeDb, sha: Any = None, *, code_approval: bool = True,
+             code_screens: bool = False) -> Any:
+    return asyncio.run(store.review_for_account(
+        db, "abe@x.test", PID, 3, can_publish=True, code_approval=code_approval,
+        files_sha256=sha, code_screens=code_screens))
+
+
+@pytest.mark.parametrize("sha", [None, "c" * 64])
+def test_an_account_of_a_self_approved_code_version_needs_the_hash(sha: Any) -> None:
+    db = _FilesDb(state="approved", paths=MODULE_PATHS, sha=SHA, source="self")
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _account(db, sha)
+    assert str(exc.value) == store.FILES_NOT_READ
+    assert db.writes() == []
+
+
+def test_an_account_of_a_self_approved_code_version_passes_with_the_hash() -> None:
+    db = _FilesDb(state="approved", paths=MODULE_PATHS, sha=SHA, source="self")
+    got = _account(db, SHA)
+    assert got is not None and got.files_sha256 == SHA
+    screens = _FilesDb(state="approved", paths=SCREEN_PATHS, sha=SHA, source="self")
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _account(screens, SHA)
+    assert str(exc.value) == store.SCREEN_REVIEW_WAITS, "a screen needs both code flags"
+    assert _account(screens, SHA, code_screens=True).files_sha256 == SHA
+
+
+def test_an_account_of_a_version_another_holder_approved_needs_no_hash() -> None:
+    db = _FilesDb(state="approved", paths=MODULE_PATHS, sha=SHA, source=None)
+    got = _account(db)
+    assert got is not None and got.files_sha256 is None
+    assert store._REVIEW_FILE_PATHS_SQL not in db.sqls()
+
+
+def test_the_account_audit_row_names_the_hash_it_read() -> None:
+    db = _FilesDb(state="approved", paths=MODULE_PATHS, sha=SHA, source="self")
+    review = _account(db, SHA)
+    asyncio.run(store.record_account_review(db, review, {"provider": "p"}))
+    [row] = _audits(db)
+    assert (row["review"], row["files_sha256"]) == ("approved", SHA)
+
+
+def test_the_reviewer_read_serves_a_version_only_its_owner_approved() -> None:
+    sql = store._REVIEW_VERSION_SQL
+    assert "v.review_status = 'pending' OR (v.review_status = 'approved'" in sql
+    assert "ORDER BY r.id DESC LIMIT 1) = 'self'" in sql
 
 
 # ── d. The route ───────────────────────────────────────────────────────────
@@ -378,6 +464,27 @@ def test_the_self_move_has_one_caller_the_org_gate() -> None:
                         for n in ast.walk(fn)):
                     callers.append(f"{path.relative_to(ROOT).as_posix()}::{fn.name}")
     assert callers == ["apps/services/gateway/gateway/routes/studio/packages.py::_org_gate"]
+
+
+def test_the_self_approved_line_is_logged_after_the_commit() -> None:
+    """Review P3: ``_org_gate`` runs inside the session, so it logs no
+    ``self_approved`` line. ``install_package`` logs it after the
+    ``async with`` of the session ends, beside ``studio.packages.installed``."""
+    tree = ast.parse((ROOT / "apps/services/gateway/gateway/routes/studio/packages.py")
+                     .read_text(encoding="utf-8"))
+    fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)}
+
+    def logs(node: ast.AST) -> list[str]:
+        return [c.args[0].value for c in ast.walk(node) if isinstance(c, ast.Call)
+                and ast.unparse(c.func) == "_log.info" and c.args
+                and isinstance(c.args[0], ast.Constant)]
+
+    assert "studio.packages.self_approved" not in logs(fns["_org_gate"])
+    install = fns["install_package"]
+    [session] = [n for n in install.body if isinstance(n, ast.AsyncWith)]
+    assert "studio.packages.self_approved" not in logs(session)
+    after = install.body[install.body.index(session) + 1:]
+    assert "studio.packages.self_approved" in [x for n in after for x in logs(n)]
 
 
 def test_the_r8_twin_is_in_the_must_run_list() -> None:

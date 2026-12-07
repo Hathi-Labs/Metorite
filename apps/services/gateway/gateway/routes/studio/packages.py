@@ -686,9 +686,11 @@ NO_REVIEW_RIGHT = ("Only a holder of studio:publish reads the apps that wait for
 #: or a share with people of a code package whose live version is not
 #: approved. The answer names the live version and its state.
 APPROVAL_REQUIRED = "approval_required"
-NEEDS_APPROVAL = ("This app runs code, so another holder of studio:publish must approve its "
-                  "live version first. Nothing was installed or shared. Ask for the approval, "
-                  "then try again.")
+#: STU-CF-1a (review P3): true with the flag on too. There, the owner approves
+#: the live version in the org install, so the text names no approver.
+NEEDS_APPROVAL = ("This app runs code, so its live version needs an approval for your "
+                  "organization first. Nothing was installed or shared. Ask for the approval, "
+                  "or install the app for your organization, then try again.")
 #: STU-CF-1a: the 403 of a self approval that an agent, a dispatched run or a
 #: sandbox call asks for. Only the person who owns the app approves it.
 SELF_INSTALL_AGENT = ("An agent or a run cannot approve this app for your organization, so "
@@ -2483,7 +2485,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     *seen_version* and *files_sha256* of the body, and the install goes on.
     *can_publish* is the one read of ``studio:publish`` that the install made.
     An agent, a run or a sandbox call is 403, and nothing is written. A tool
-    version takes no self move, so the call asks for the approval as above."""
+    version, and a package whose newest decision of another holder is a
+    reject, take no self move, so the call asks for the approval as above."""
     if target.paused:
         raise HTTPException(status_code=PAUSED_STATUS, detail={
             "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
@@ -2506,7 +2509,7 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
         if moved is None:
             raise _not_found()
         if moved is not False:
-            _log.info("studio.packages.self_approved", package_id=pid, version=moved.version)
+            # The route logs ``studio.packages.self_approved`` after the commit.
             return None
     with _review_errors():
         asked = await store.request_org_approval(
@@ -2610,6 +2613,9 @@ async def install_package(
         # J6b-1: the consent comes before the approval ask, so its 409 asks
         # for nothing and writes nothing.
         agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, sent)
+        # STU-CF-1a: an org install of a version that was not approved goes on
+        # only after a self approval in ``_org_gate``.
+        self_approved = kind == "org" and version.review_status != "approved"
         if kind == "org":
             asked = await _org_gate(db, user, pid, target, version, seen_version=approved,
                                     files_sha256=files_sha,
@@ -2634,6 +2640,9 @@ async def install_package(
                     "version": kept.version, "created": made, "consent_hash": agreed})
     if not made:
         response.status_code = 200
+    if self_approved:
+        # After the commit, so the line never names a move that rolled back.
+        _log.info("studio.packages.self_approved", package_id=pid, version=kept.version)
     _log.info("studio.packages.installed", package_id=pid, scope_kind=kind,
               version=kept.version, created=made)
     return {"install": _install_out(kept), "created": made}
@@ -3403,7 +3412,9 @@ async def read_approval(
 ) -> dict[str, Any]:
     """The files, the ``tool.json`` scopes, the ``runtime.packages`` and the
     last 5 runs of one ``pending`` version of the bound org, for its approver
-    (SBX-6c, ``agent_sandbox.md`` §12.7 decision 11).
+    (SBX-6c, ``agent_sandbox.md`` §12.7 decision 11). STU-CF-1a: also of an
+    ``approved`` version that only its owner approved, so a second holder
+    reads its files before ``.../approval/account``.
 
     Only a holder of ``studio:publish`` reads it, and each other caller gets
     403 with no session. A version in another state, another org and an id
@@ -3507,12 +3518,19 @@ async def approve_account_approval(
     org and an id that names nothing get 404, as for the approve (review P3
     of J2b-1). A body that names no connected org row of the provider is
     422, and nothing is written. The handler reads the body after the
-    switches, before any session."""
+    switches, before any session.
+
+    STU-CF-1a (review P2-2): a version that only its owner approved, in the
+    org install, holds code that no second holder read. The body then also
+    carries ``files_sha256`` from ``GET /approvals/{id}/versions/{n}``, which
+    serves such a version. A missing or another hash is 409
+    ``review_conflict``, and nothing is written."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
         raise _not_found()
     body = _parse_json(await _raw_body(request, MAX_APPROVE_BODY_BYTES))
+    sent = _files_sha_sent(body.get("files_sha256"))
     pid = _package_id(package_id)
     v = _path_version(version)
     can = user.has_permission(SHARE_RIGHT)
@@ -3523,7 +3541,9 @@ async def approve_account_approval(
                     db, user.email, pid, v, org=str(user.organization_id),
                     provider=body.get("provider"), connection_id=body.get("connection_id"),
                     consent_id=body.get("consent_id"), can_publish=can,
-                    code_approval=flags.code_approval_allowed(user.organization_id))
+                    code_approval=flags.code_approval_allowed(user.organization_id),
+                    files_sha256=sent,
+                    code_screens=flags.code_screens_allowed(user.organization_id))
             except account_approvals.AccountChanged as exc:
                 raise HTTPException(status_code=409, detail={
                     "code": ACCOUNT_CHANGED, "message": str(exc)}) from None

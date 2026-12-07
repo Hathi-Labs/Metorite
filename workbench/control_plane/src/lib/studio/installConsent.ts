@@ -42,7 +42,10 @@ export type InstallResult =
   | { kind: "installed"; created: boolean; version: number | null }
   /** 202: the org install waits for a review. Nothing is installed. */
   | { kind: "pending" }
-  /** 409 `consent_changed`: the consent moved after the read. */
+  /**
+   * 409 `consent_changed`: the consent moved after the read. 409 `version_changed` (STU-CF-1a):
+   * a new version went live after the read. In both, the flow reads the terms again.
+   */
   | { kind: "changed"; message: string }
   | { kind: "error"; status: number; message: string };
 
@@ -109,6 +112,13 @@ export async function getConsent(pkg: string, scope: string, fetchImpl: typeof f
   }
 }
 
+/**
+ * The 409 codes that mean "the answer on screen is old". The install always sends the `version`
+ * of the read (STU-CF-1a), so a publish while the screen is open gives `version_changed`. Each
+ * code makes the flow read the terms again, so the next press installs what the screen shows.
+ */
+const RE_READ_CODES = new Set(["consent_changed", "version_changed"]);
+
 /** What the install sends back from the answer that the installer read. */
 export type InstallRead = Pick<ConsentAnswer, "consent_hash" | "version" | "files_sha256">;
 
@@ -139,7 +149,7 @@ export async function installPackage(
         version: install && typeof install.version === "number" ? install.version : null,
       };
     }
-    if (res.status === 409 && codeOf(body) === "consent_changed") {
+    if (res.status === 409 && RE_READ_CODES.has(codeOf(body) ?? "")) {
       return { kind: "changed", message: sentenceOf(body) ?? CHANGED_LINE };
     }
     return { kind: "error", status: res.status, message: sentenceOf(body) ?? INSTALL_FAILED_LINE };
@@ -303,9 +313,9 @@ export interface InstallFlow {
 
 /**
  * The flow of one screen. `install` sends the hash, the version and the files hash of the answer
- * that the screen shows. On a 409 `consent_changed` it reads the consent again, shows the new
- * answer with `changed` set, and sends nothing more. The installer then reads the new terms and
- * presses the button again.
+ * that the screen shows. On a 409 `consent_changed` or `version_changed` it reads the consent
+ * again, shows the new answer with `changed` set, and sends nothing more. The installer then reads
+ * the new terms and presses the button again.
  */
 export function createInstallFlow(
   pkg: string, scope: string,
