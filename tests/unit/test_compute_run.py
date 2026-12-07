@@ -753,6 +753,20 @@ def test_the_rules_say_files_go_into_out() -> None:
     assert "out/" in cr.compute_run.__doc__
 
 
+def test_the_tool_text_says_to_call_it_at_once() -> None:
+    """Task 5526: a script or a calculation over held results is one
+    ``compute_run`` call at once, with no plan before it. The model reads
+    the text that ``inspect.cleandoc`` gives (``_tool_injection._clean_doc``).
+    Mutation: drop the line -> red."""
+    import inspect
+
+    line = ("Call it at once, with no plan, when the member asks for a script "
+            "or a calculation on them.")
+    doc = " ".join(inspect.cleandoc(cr.compute_run.__doc__ or "").split())
+    assert line in doc
+    assert len(line.split()) < 20 and ";" not in line
+
+
 # ── the reach ────────────────────────────────────────────────────────────────
 
 class TestTheReach:

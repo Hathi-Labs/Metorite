@@ -2409,6 +2409,24 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_wa_event_pipeline_r8.py.
     whatsapp_bots_orgs: str = ""
 
+    # ── WhatsApp: a message starts a workflow (WS-WB WB-46a, whatsapp_bots.md
+    # §14.3 WB-46) ──
+    #
+    # WHATSAPP_CHANNEL_EVENTS_ORGS: a comma list of organization ids, or `*`.
+    # Empty is off, the default. Off, the hand-over consumer makes no
+    # `dispatch_event` call, and the workflow catalog serves no
+    # `channel.message` topic, byte for byte as before. On, rule 5a of
+    # `routes/whatsapp/org_handover.py` starts each published workflow of
+    # the org with the event trigger `whatsapp` / `channel.message`, with
+    # four ids and no text. A run also needs the org on WHATSAPP_BOTS_ORGS
+    # and on WORKFLOW_UNATTENDED_ORGS. The one reader is
+    # `gateway.routes.whatsapp.org_events.channel_events_enabled`. A SIGHUP
+    # reload applies a change (`gateway/flag_reload.py`). The flip is
+    # owner-only, and only the owner flips it: the input of an outside person
+    # starts a workflow of the org (`work_plan.md` §6 D4). Fence:
+    # tests/unit/test_channel_events_r8.py.
+    whatsapp_channel_events_orgs: str = ""
+
     # ── WhatsApp: a forward is not an order (WS-WB WB-45, whatsapp_bots.md
     # §14.3) ──
     #
@@ -2554,6 +2572,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     whatsapp_bots_orgs
+    whatsapp_channel_events_orgs
     whatsapp_forward_guard_orgs
     whatsapp_group_readback_orgs
     workflow_unattended_orgs
