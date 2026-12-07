@@ -896,7 +896,7 @@ _LINK_KEY = "_lnk3c_link"
 #: attach writes it.
 _READS_ONLY_KEY = "_perm1_reads_only"
 #: PERM-1: the local names that :func:`_hold_reads_only` held back.
-_READS_WITHHELD_KEY = "_perm1_withheld"
+_READS_WITHHELD_ATTR = "_perm1_withheld"
 
 
 def server_acts_as(tool: Any) -> tuple[str, str] | None:
@@ -1038,7 +1038,7 @@ def _hold_reads_only(tool: Any) -> None:
     with its read tools only (:func:`server_reads_only`). Each other function
     leaves ``_functions``, so the model, the index of the loader, the load
     loader and :class:`McpAutoload` never see it. Its local name goes into
-    :data:`_READS_WITHHELD_KEY`. A server with no flag does not change.
+    :data:`_READS_WITHHELD_ATTR`. A server with no flag does not change.
 
     The attach calls it after the connect, and ``RunScopedMCPTool`` calls it
     after each load of the list, also after a load that failed. The gate
@@ -1049,7 +1049,7 @@ def _hold_reads_only(tool: Any) -> None:
     functions = getattr(tool, "_functions", None)
     if not isinstance(functions, list):
         return
-    withheld: set[str] = tool.__dict__.setdefault(_READS_WITHHELD_KEY, set())
+    withheld: set[str] = tool.__dict__.setdefault(_READS_WITHHELD_ATTR, set())
     kept: list[Any] = []
     for fn in functions:
         remote = (getattr(fn, "additional_properties", None) or {}).get(_REMOTE_NAME_KEY)

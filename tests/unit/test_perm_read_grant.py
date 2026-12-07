@@ -521,7 +521,7 @@ async def test_f_a_mail_run_gets_the_read_tools_of_a_granted_server_only(
     books = by_name["books"]
     assert _maf_mcp.server_reads_only(books)
     assert [f.name for f in books._functions] == ["books_list_invoices"]
-    assert books.__dict__[_maf_mcp._READS_WITHHELD_KEY] == {
+    assert books.__dict__[_maf_mcp._READS_WITHHELD_ATTR] == {
         "books_create_invoice", "books_send_invoice"}
     assert _maf_mcp.mcp_index(books) == [
         {"name": "books_list_invoices", "description": "List invoices.", "read_only": True}]
