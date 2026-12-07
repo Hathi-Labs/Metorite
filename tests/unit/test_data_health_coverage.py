@@ -33,7 +33,8 @@ SYNCED: dict[str, tuple[str, ...]] = {
     "crm": ("gateway/gateway/crm_sync", "gateway/gateway/routes/crm/sync.py",
             "gateway/gateway/routes/crm/sync_zoho.py"),
     "calendar": ("gateway/gateway/calendar_sync",),
-    "zoho_books": ("gateway/gateway/connections/api/zoho_books.py",),
+    "zoho_books": ("gateway/gateway/connections/api/zoho_books.py",
+                   "gateway/gateway/datasets/fetch.py"),
     "salesforce": ("gateway/gateway/crm_sync/salesforce_mirror.py",
                    "gateway/gateway/crm_sync/salesforce_mirror_read.py",
                    "gateway/gateway/routes/integrations_salesforce_mirror.py"),
@@ -41,12 +42,7 @@ SYNCED: dict[str, tuple[str, ...]] = {
 
 #: A store that a later slice of task 5257 registers. Delete its line in the
 #: slice that adds it to ``STORES``.
-PENDING: dict[str, str] = {
-    "zoho_books": (
-        "task 5257: Zoho Books keeps no rows today. The chat reads its API live "
-        "(connections/api/zoho_books.py). It joins when DATA-2a (task 5398, "
-        "specs/datasets.md) stores fetched rows"),
-}
+PENDING: dict[str, str] = {}
 
 #: A module whose name holds ``sync`` or ``mirror`` and that fills no store of
 #: :data:`SYNCED`, with the reason.

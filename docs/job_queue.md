@@ -361,8 +361,9 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   serves each synced store of `mail_health.STORES`. The seed also runs for an
   org that `CRM_HEALTH_ORGS` names, and the job then reads the CRM invariants
   of §24.2a. `CALENDAR_HEALTH_ORGS` does the same for the Calendar invariants
-  of §24.2b, and `SALESFORCE_HEALTH_ORGS` for the Salesforce invariants of
-  §24.2c. A store adds an entry there, never a second kind or seed hook.
+  of §24.2b, `SALESFORCE_HEALTH_ORGS` for the Salesforce invariants of
+  §24.2c, and `ZOHO_BOOKS_HEALTH_ORGS` for the Zoho Books invariants of
+  §24.2d. A store adds an entry there, never a second kind or seed hook.
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 

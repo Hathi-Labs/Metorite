@@ -1,18 +1,21 @@
 """The hourly health check of each synced store (DIG-2, task 5253, D254).
 
 Spec: ``project-docs/specs/email_app_master_plan.md`` §24.2, §24.3 and §24.9.
-Fences: ``tests/unit/test_mail_health_r8.py``, ``test_crm_health_r8.py`` and
-``test_calendar_health_r8.py`` (R8), ``tests/unit/test_data_health_coverage.py``.
+Fences: ``tests/unit/test_mail_health_r8.py``, ``test_crm_health_r8.py``,
+``test_calendar_health_r8.py``, ``test_salesforce_health_r8.py`` and
+``test_zoho_books_health_r8.py`` (R8), ``tests/unit/test_data_health_coverage.py``.
 
 **The stores (DIG-6, task 5257).** :data:`STORES` holds one :class:`Store`
 for each synced store: its key, its flag, its subject read and its classes.
-Mail is the first entry. CRM is the second. Calendar is the third. Salesforce is the fourth. The ONE
+Mail is the first entry. CRM is the second. Calendar is the third. Salesforce is the fourth.
+Zoho Books is the fifth. The ONE
 job, the ONE seed hook and the ONE task writer below serve each store. A store adds an entry, never a
 second job.
 
 **The writer.** :func:`seed` is a hook of ``worker.seed_hooks``. For an org in
 the flag of any store (``MAIL_HEALTH_ORGS``, ``CRM_HEALTH_ORGS``,
-``CALENDAR_HEALTH_ORGS``, ``SALESFORCE_HEALTH_ORGS``) it enqueues one :data:`KIND` job for each UTC hour. The queue dedupes a key only while its
+``CALENDAR_HEALTH_ORGS``, ``SALESFORCE_HEALTH_ORGS``, ``ZOHO_BOOKS_HEALTH_ORGS``)
+it enqueues one :data:`KIND` job for each UTC hour. The queue dedupes a key only while its
 job is live, so the seed asks
 ``queue.seen_key`` first, as ``connections/profile_job.seed_week`` does. It
 starts no loop and no scheduler.
@@ -75,6 +78,7 @@ MAIL = "mail"
 CRM = "crm"
 CALENDAR = "calendar"
 SALESFORCE = "salesforce"
+ZOHO_BOOKS = "zoho_books"
 ACTOR = "system:mail_health"
 SOURCE = "mail_health"
 #: The most mailboxes one run reads (§24.3 step 2).
@@ -171,6 +175,17 @@ def salesforce_health_orgs() -> frozenset[str]:
 def salesforce_org_enabled(org: object) -> bool:
     """True when ``SALESFORCE_HEALTH_ORGS`` lists *org*, or holds ``*``."""
     return _listed(salesforce_health_orgs(), org)
+
+
+def zoho_books_health_orgs() -> frozenset[str]:
+    """The org ids of ``ZOHO_BOOKS_HEALTH_ORGS``, as :func:`health_orgs` reads
+    its own list."""
+    return _orgs("zoho_books_health_orgs")
+
+
+def zoho_books_org_enabled(org: object) -> bool:
+    """True when ``ZOHO_BOOKS_HEALTH_ORGS`` lists *org*, or holds ``*``."""
+    return _listed(zoho_books_health_orgs(), org)
 
 
 @dataclass(frozen=True)
@@ -687,6 +702,82 @@ async def _salesforce_context(_db: Any, _org: str) -> _Ctx:
                 store=SALESFORCE)
 
 
+# ── The Zoho Books store (DIG-6c, task 5480, §24.2d) ────────────────────────
+
+#: The provider of a Zoho Books connection (``routes/api_connections``).
+BOOKS_PROVIDER = "api:zoho_books"
+#: A Zoho Books record id: digits only (``connections/api/zoho_books.py``).
+BOOKS_ID_FORM = "^[0-9]+$"
+#: The id key of the two list ops that keep each field and have no projection.
+_BOOKS_FULL_ROW_IDS: dict[str, str] = {"list_contacts": "contact_id", "list_items": "item_id"}
+#: The date key of a list op, when its projection holds it.
+_BOOKS_DATE_KEY = "date"
+
+
+def books_keys() -> dict[str, tuple[str, str]]:
+    """The id key and the date key of each list op of the Books template, by op
+    name. The id key is the first field of the projection (each one ends in
+    ``_id``). The date key is ``date`` when the projection holds it, else empty.
+    The template is the one source, so a new op needs no line here."""
+    from gateway.connections.api import zoho_books
+
+    keys: dict[str, tuple[str, str]] = {}
+    for op in zoho_books.ZOHO_BOOKS.operations:
+        if op.paging is None:
+            continue
+        fields = op.projection.fields if op.projection is not None else ()
+        idk = fields[0] if fields and fields[0].endswith("_id") else _BOOKS_FULL_ROW_IDS.get(
+            op.name, "")
+        keys[op.name] = (idk, _BOOKS_DATE_KEY if _BOOKS_DATE_KEY in fields else "")
+    return keys
+
+
+#: The rule of each Zoho Books class, in the words of a task.
+BOOKS_RULES: dict[str, str] = {
+    "empty_row": "No fetched Books row is empty in each field.",
+    "duplicate": "One Books record has one row in one fetched set.",
+    "bad_id_form": "The record id of a Books row is digits only.",
+    "no_date": "A Books row of an op with a date field has its date.",
+    "fetch_stalled": "A fetch ends within 15 minutes, and no set stays fetching.",
+}
+#: Each Zoho Books class stays ``log`` until a canary reads it zero (§24.2).
+BOOKS_SEVERITY: dict[str, str] = {k: LOG for k in BOOKS_RULES}
+
+
+def _books_extra() -> dict[str, Any]:
+    from gateway.datasets import store
+
+    keys = books_keys()
+    ops = sorted(keys)
+    return {"ops": ops, "idks": [keys[o][0] for o in ops], "dks": [keys[o][1] for o in ops],
+            "id_form": BOOKS_ID_FORM, "stall": store.HEALTH_STALL_MINUTES}
+
+
+def _books_read(klass: str) -> Read:
+    async def read(db: Any, ctx: _Ctx) -> list[Finding]:
+        from gateway.datasets import store
+
+        return await _agg(db, ctx, klass, store.HEALTH_SQL[klass], _books_extra())
+
+    return read
+
+
+BOOKS_CHECKS: tuple[tuple[str, Read], ...] = tuple(
+    (klass, _books_read(klass)) for klass in BOOKS_RULES)
+
+
+async def _books_context(db: Any, org: str) -> _Ctx:
+    """The subject of Zoho Books is one org connection of the template
+    ``zoho_books``. Its label is ``zoho_books``. The rows come from the one
+    store of the connections table, in id order, at most :data:`MAX_MAILBOXES`."""
+    from gateway.connections import store
+
+    rows = sorted((c for c in await store.list_all(db, org) if c.provider == BOOKS_PROVIDER),
+                  key=lambda c: c.id)[:MAX_MAILBOXES]
+    return _Ctx(ids=[c.id for c in rows], providers={c.id: ZOHO_BOOKS for c in rows},
+                folders=None, store=ZOHO_BOOKS, org=org)
+
+
 # ── The registry of stores ──────────────────────────────────────────────────
 
 
@@ -721,6 +812,10 @@ STORES: dict[str, Store] = {
                       lambda org: salesforce_org_enabled(org), _salesforce_context,
                       lambda: SF_CHECKS, lambda: SF_RULES,
                       lambda k, _p: SF_SEVERITY.get(k, LOG)),
+    ZOHO_BOOKS: Store(ZOHO_BOOKS, "Zoho Books", "connection",
+                      lambda org: zoho_books_org_enabled(org), _books_context,
+                      lambda: BOOKS_CHECKS, lambda: BOOKS_RULES,
+                      lambda k, _p: BOOKS_SEVERITY.get(k, LOG)),
 }
 
 

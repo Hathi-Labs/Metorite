@@ -323,6 +323,7 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - `_inject_api_connections` calls `data_tools.attach` after the mirror step, in a `try` of its own. Its names do not join `run_tools`, so no spawn job names `data_query` before DATA-3b.
    - `data_query(dataset, query)` is a native read with no MCP marker. Each call reads the flag and the run binding again. With the flag off it refuses with `store.OFF_TEXT`. Its caller holds the folded `has_permission` of the run, never a check of its own.
    - The answer goes into ONE `TOOL DATA` frame of at most 32 KiB, and `strip_hidden` cleans each value. The `data.query` log line holds the handle, the kind, the count and the code only. Fences: `test_data_query_compile.py`, `test_data_query_r8.py` (R8).
+   - DATA-2e (task 5412): `attach` keeps the Binding of its run in `_RUN_BINDINGS`, by the run id of `get_run_context()`. `run_caller` is the one reader, and `make_document` reads a dataset source through it. It gives the Binding only when the bound artifact context names the same run id. So a delegated run never reads the Binding of its parent. Fences: `test_make_spreadsheet.py`, `test_make_spreadsheet_r8.py` (R8).
 
 ## Work Guidance
 
