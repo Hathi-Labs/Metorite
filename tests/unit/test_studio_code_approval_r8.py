@@ -25,13 +25,17 @@ is not a pass. ``tests/fences.json`` names this file in ``must_run``.
 a. With the flag on, a request and an approve of a version of modules move it
    to ``pending``, then to ``approved``. ``runnable_tool_files`` gives no files.
 b. A version with a screen file, alone or beside modules, keeps 409
-   ``SCREEN_REVIEW_WAITS``.
+   ``SCREEN_REVIEW_WAITS`` while ``STUDIO_CODE_SCREENS_ORGS`` is off.
 c. With the flag off, a version of modules keeps the 409.
 d. A missing or wrong ``files_sha256`` gives 409, and nothing changes.
 e. A tool version still approves with no hash.
 f. A self-approval gives 403. Another org gives 404.
 g. Task 5540 (D258). An org on ``STUDIO_CODE_OPEN_ORGS`` with no
    restriction keeps each of these rules for a member on no list.
+
+**L1b-2 D9 (task 5543).** With both code flags, a version of the Mira shape
+(``screens/App.tsx``, a helper file and ``AGENTS.md``) approves with its hash.
+A file that no screen compiles keeps the 409.
 """
 
 from __future__ import annotations
@@ -515,19 +519,79 @@ def test_r8_l1b_with_one_flag_off_a_screen_version_keeps_the_409(
     assert _versions(world, pid)[0][3] == "pending"
 
 
-@pytest.mark.parametrize("other", [
-    {"lib/util.ts": "export const two = 2\n"},
-    {"screens/App.tsx": "export default function App() { return null }\n"},
-])
-def test_r8_l1b_a_version_with_any_other_file_keeps_the_409(world, monkeypatch, other) -> None:  # noqa: F811
-    """D3: only module files and ``screens/<name>/<path>`` files open. A TS
-    file outside a screen folder keeps ``SCREEN_REVIEW_WAITS``, both flags on."""
+# ── L1b-2 D9. The Mira shape approves (task 5543) ──────────────────────────
+#
+# Mutation: put back the ``screens/<name>/`` rule of L1b D3 in
+# ``packages_store.is_screen_source`` -> the first case gets the 409.
+
+#: The shape that Mira and the IDE write (G16 B): ``screens/<Name>.tsx`` and
+#: helper files beside it, outside ``modules/``, and ``AGENTS.md`` of the folder.
+MIRA = {"screens/App.tsx": "import { two } from \"../lib/helpers\";\n"
+                           "export default function App() { return two }\n",
+        "lib/helpers.ts": "export const two = 2\n",
+        "AGENTS.md": "# Rules for a coding agent\n"}
+
+
+@pytest.mark.parametrize("extra", [{}, {"screens/kiosk/index.tsx": "export default () => null\n"}])
+def test_r8_l1b2_a_version_of_the_mira_shape_approves_with_both_flags(
+        world, app_engine, monkeypatch, extra) -> None:  # noqa: F811
+    """D9: each file is a module file, ``AGENTS.md`` or a ``.ts`` or ``.tsx``
+    file outside ``modules/``. The old shape beside it still approves."""
+    _assert_non_priv(app_engine)
+    _screen_flags(monkeypatch, world.a, world.a)
+    ana = _user("ana", world.a)
+    admin = _user("admin", world.a, publish_right=True)
+    files = {**MIRA, **extra}
+
+    async def go() -> Any:
+        pid = await _modules_package(world, ana, files)
+        asked = await _ask(ana, pid)
+        read = await _call(admin, packages.read_approval, package_id=pid, version="1")
+        approved = await _approve(admin, pid, {"files_sha256": read["files_sha256"]})
+        return pid, asked, read, approved
+
+    pid, asked, read, approved = _run(world, go)
+    for answer in (asked, read, approved):
+        assert not isinstance(answer, HTTPException), answer.detail
+    held = {**files, **MODULES}
+    assert read["files"] == held, "the approver reads each file of the version"
+    assert _versions(world, pid) == [(1, held, _sha(held), "approved")]
+
+
+@pytest.mark.parametrize("which", ["approval_off", "screens_off"])
+def test_r8_l1b2_the_mira_shape_keeps_the_409_with_one_flag_off(
+        world, monkeypatch, which) -> None:  # noqa: F811
+    _screen_flags(monkeypatch, *{"approval_off": ("", world.a),
+                                 "screens_off": (world.a, "")}[which])
+    ana = _user("ana", world.a)
+    admin = _user("admin", world.a, publish_right=True)
+
+    async def go() -> Any:
+        pid = await _files_package(ana, MIRA)
+        asked = await _ask(ana, pid)
+        _pend(world, pid)
+        approve = await _approve(admin, pid, {"files_sha256": _versions(world, pid)[0][2]})
+        return pid, asked, approve
+
+    pid, asked, approve = _run(world, go)
+    for answer in (asked, approve):
+        assert _is_http(answer, 409, "review_conflict"), answer
+        assert answer.detail["message"] == store.SCREEN_REVIEW_WAITS
+    assert _versions(world, pid)[0][3] == "pending"
+
+
+def test_r8_l1b2_a_version_with_a_file_that_no_screen_compiles_keeps_the_409(
+        world, monkeypatch) -> None:  # noqa: F811
+    """A draft save refuses such a file (G8a), so only a version with
+    explicit files can hold one. ``screens/App.js`` is not a ``.ts`` or a
+    ``.tsx`` file, so the version keeps ``SCREEN_REVIEW_WAITS``, both flags on."""
     _screen_flags(monkeypatch, world.a, world.a)
     ana = _user("ana", world.a)
     admin = _user("admin", world.a, publish_right=True)
 
     async def go() -> Any:
-        pid = await _files_package(ana, {**SCREEN, **other})
+        pid = await _create(ana)
+        await _store_publish(world.a, ana.email, pid, {**MIRA, "screens/App.js": "var a = 1;\n"})
         asked = await _ask(ana, pid)
         _pend(world, pid)
         approve = await _approve(admin, pid, {"files_sha256": _versions(world, pid)[0][2]})

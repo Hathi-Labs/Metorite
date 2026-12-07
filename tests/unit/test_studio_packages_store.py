@@ -1227,31 +1227,40 @@ def test_only_persist_tool_writes_files() -> None:
     assert "_persist" not in reached and "persist_tool" not in reached
 
 
-# ── L1b D3. The screen path and the review rule (task 4877) ────────────────
+# ── L1b D3 and L1b-2 D9. The screen path and the review rule ──────────────
+#
+# L1b-2 D9 (task 5543): a screen file is each ``.ts`` or ``.tsx`` file outside
+# ``modules/``. Mutation: put back the ``screens/<name>/`` rule of L1b D3 in
+# ``is_screen_source`` -> the Mira shape ``screens/App.tsx`` and its helper
+# file fail the first case.
 
 
 @pytest.mark.parametrize("path", [
+    "screens/App.tsx", "lib/helpers.ts", "screens/App/parts/Tile.tsx", "Main.tsx",
     "screens/kiosk/index.tsx", "screens/kiosk/parts/Tile.tsx", "screens/k_1-a/util.ts",
-    "screens/" + "k" * 48 + "/index.tsx",
+    "screens/" + "k" * 48 + "/index.tsx", "screens/Kiosk/index.tsx", "Screens/kiosk/index.tsx",
+    "a/" * 7 + "x.tsx",
 ])
-def test_l1b_is_screen_path_takes_a_file_of_a_screen_folder(path: str) -> None:
-    assert store.is_screen_path(path)
+def test_l1b_is_screen_source_takes_each_ts_file_outside_modules(path: str) -> None:
+    assert store.is_screen_source(path)
 
 
 @pytest.mark.parametrize("path", [
-    "screens/App.tsx", "screens/kiosk/.tsx", "screens/kiosk/index.js", "screens/Kiosk/index.tsx",
-    "screens/1kiosk/index.tsx", "screens/" + "k" * 49 + "/index.tsx", "Screens/kiosk/index.tsx",
+    "screens/kiosk/.tsx", "screens/kiosk/index.js", "screens/kiosk/kit.css", "AGENTS.md",
     "screens/kiosk/../x.tsx", "screens/kiosk//x.tsx", "screens/kiosk/a:b.tsx",
-    "screens/kiosk/con.tsx", "/screens/kiosk/index.tsx", "lib/util.ts",
-    "modules/count/main.py", "screens/kiosk/" + "a/" * 6 + "x.tsx",
-    "screens/kiosk/" + "a" * 200 + ".tsx", None, 7,
+    "screens/kiosk/a\\b.tsx", "screens/kiosk/con.tsx", "/screens/kiosk/index.tsx",
+    "modules/count/main.py", "modules/count/x.ts", "Modules/count/x.ts", "MODULES/x.tsx",
+    "a/" * 8 + "x.tsx", "screens/kiosk/" + "a" * 200 + ".tsx", "screens/-a.tsx",
+    "screens/a\x01.tsx", "", None, 7,
 ])
-def test_l1b_is_screen_path_refuses_each_other_path(path: Any) -> None:
-    assert not store.is_screen_path(path)
+def test_l1b_is_screen_source_refuses_each_other_path(path: Any) -> None:
+    assert not store.is_screen_source(path)
 
 
 _MOD = ["modules/count/SKILL.md", "modules/count/main.py"]
 _SCR = ["screens/kiosk/index.tsx"]
+#: The Mira shape (G16 B): one screen file and a helper file beside it.
+_MIRA = ["screens/App.tsx", "lib/helpers.ts"]
 
 
 @pytest.mark.parametrize("paths,approval,screens,waits", [
@@ -1262,8 +1271,15 @@ _SCR = ["screens/kiosk/index.tsx"]
     (_SCR, 1, True, True),
     (_SCR, True, 1, True),
     (_MOD, True, False, False),
-    ([*_SCR, "lib/util.ts"], True, True, True),
-    ([*_SCR, "screens/App.tsx"], True, True, True),
+    (_MIRA, True, True, False),
+    ([*_MIRA, *_MOD, "AGENTS.md"], True, True, False),
+    ([*_SCR, *_MIRA], True, True, False),
+    (_MIRA, True, False, True),
+    (_MIRA, False, True, True),
+    ([*_MOD, "AGENTS.md"], True, False, True),
+    ([*_MIRA, "screens/App.js"], True, True, True),
+    ([*_MIRA, "docs/AGENTS.md"], True, True, True),
+    ([*_MIRA, "modules/count/x.ts"], True, True, True),
 ])
 def test_l1b_review_waits_opens_a_screen_version_only_with_both_flags(
         paths: list[str], approval: Any, screens: Any, waits: bool) -> None:
