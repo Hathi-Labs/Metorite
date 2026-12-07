@@ -1953,7 +1953,7 @@ runs code.
 | Share a tool with named people, a group or the org (D187) | Its owner asks, and a holder of `studio:publish` approves one version | The approver reads the five files, the scopes, the package list and the last 5 runs |
 | Run an installed tool (D187) | Each member that the install reaches | That member's own access and cards. A shared tool shares code, never authority |
 | Add a repair version (D187) | A member whose run of an installed tool failed (§6.7, level b) | The rules of §6.7. The version runs for that member only |
-| Move the pin of an install (D187, §12.7 decision 8) | The owner of the package, who holds `studio:publish` | Only to an approved version, and another holder approves it (PKG-Q10) |
+| Move the pin of an install (D187, §12.7 decision 8) | The owner of the package, who holds `studio:publish` | Only to an approved version, and another holder approves it (PKG-Q10). One exception (STU-CF-1a, owner "yes go", 2026-12-07): in the org install the owner approves their own version that is not a tool, behind `STUDIO_SELF_INSTALL_ORGS` |
 | Disable a tool | Its owner, or a holder of `studio:publish` (D187) | Each install goes to `paused`. Running steps finish, and no new step starts |
 | Revoke a tool (§12.7 decision 9) | A holder of `studio:publish` (D187) | Each non-private install is removed (PKG-8e), and the package is paused. SBX-6 builds no archive writer. The no-match path of `find_tools` never returns it again (§12.1 decision 6) |
 
@@ -5625,6 +5625,13 @@ SBX-6 owns these rules:
    version. Another holder approves it (PKG-Q10). That is the two-person rule.
    A move back to an earlier version waits for a later slice. `rollback` makes
    a new version, and an install stays on its approved one.
+   **Amended 2026-12-07** (STU-CF-1a, owner "yes go" on epic 5541). The
+   two-person rule has one exception. In the org install, the owner approves
+   their own version, while `STUDIO_SELF_INSTALL_ORGS` holds the org. A tool
+   version keeps the rule. A code version needs the same code flags as an
+   approve by another holder. Then the group install and the share with
+   people pass too, because the version is `approved`. A share outside the
+   org still needs a second holder. `package_host.md` §6.2 holds the risk.
 9. **Disable and revoke.** Disable is the J3 pause route over
    `pause_package`. SBX-6 fences only that a paused package or install refuses
    a step. Revoke is the PKG-8e uninstall of each non-private install, plus the
@@ -7574,6 +7581,12 @@ here, and each needs its own check before anyone acts on it.
   pending version: the files, the scopes, the packages and the last 5 runs.
   An archived package shows nothing. The read shows each file of a version
   (G8.md decision 5). The refusal of an approve of a TS version stays.
+- 2026-12-07: STU-CF-1a (task 5543) built dark, with no migration. The 409
+  of SBX-6c above holds until a holder approves the live version. With
+  `STUDIO_SELF_INSTALL_ORGS` on, that holder can be the owner, in the org
+  install only (`package_host.md` §6.2). The owner decided it on epic 5541,
+  in the words "yes go". A version approved this way opens the group install
+  and the share with people inside the org. A tool version gets no self move.
 - 2026-12-02: SBX-21 spec (task 3982). §12.11 holds the full slice from the Opus
   audit of 2026-12-02. §12.8 follows the merged SBX-20b (PR 3415) and adds
   SBX-20c, the owner call O4 about outside content.

@@ -272,6 +272,27 @@ async def test_one_card_always_shows_and_the_post_carries_the_read(
         assert any(r.startswith(f"{label}: ") for r in rows), label
 
 
+async def test_the_post_carries_the_files_hash_of_the_read_and_the_card_shows_it(
+        world: _World) -> None:
+    """STU-CF-1a. The consent read names the hash of the files of the live
+    version. The card shows it, and the POST sends it back, so a self
+    approval of the org install binds the files of the read."""
+    world.gw.read["files_sha256"] = "c" * 64
+    out = await st.studio_install_package(PID, "org")
+    assert out["ok"] is True, out
+    assert world.gw.posts() == [{"scope": "org", "version": 2, "files_sha256": "c" * 64,
+                                 "consent_hash": world.gw.read["consent_hash"]}]
+    assert f"Files hash: {'c' * 64}" in _rows(world)
+
+
+async def test_a_read_with_no_files_hash_sends_none(world: _World) -> None:
+    world.gw.read["files_sha256"] = None
+    out = await st.studio_install_package(PID, "org")
+    assert out["ok"] is True, out
+    assert "files_sha256" not in world.gw.posts()[0]
+    assert not any(r.startswith("Files hash:") for r in _rows(world))
+
+
 async def test_a_move_shows_the_versions_and_what_the_live_version_adds(world: _World) -> None:
     gw = world.gw
     gw.read.update(scope="group:ops", scope_kind="group", installed_version=1,
@@ -380,6 +401,7 @@ async def test_a_network_fault_on_the_post_says_it_may_have_worked(world: _World
 @pytest.mark.parametrize("bad", [
     {"scope": "group:ops"}, {"consent_hash": "abc"}, {"version": "2"}, {"version": 0},
     {"widens": "Writes"}, {"installed_version": "1"}, {"consent": []},
+    {"files_sha256": "abc"}, {"files_sha256": 7}, {"files_sha256": "C" * 64},
 ])
 async def test_an_answer_of_another_shape_shows_no_card(world: _World, bad: dict[str, Any]) -> None:
     world.gw.read.update(bad)

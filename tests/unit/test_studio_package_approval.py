@@ -138,7 +138,11 @@ def test_the_move_table_is_closed() -> None:
         "request": ("auto", "pending"),
         "approve": ("pending", "approved"),
         "reject": ("pending", "rejected"),
+        # STU-CF-1a: the self approval of the org install, and no other self move.
+        "self_auto": ("auto", "approved"),
+        "self_pending": ("pending", "approved"),
     }
+    assert dict(store.SELF_MOVES) == {"auto": "self_auto", "pending": "self_pending"}
 
 
 def test_a_request_moves_auto_to_pending() -> None:
@@ -298,7 +302,9 @@ def test_each_move_reads_the_locked_row_before_the_update() -> None:
         db = _FakeDb(state=state)
         call(db)
         sqls = db.sqls()
-        assert sqls[0] == store._REVIEW_READ_SQL
+        # STU-CF-1a: a reject first locks the package row (``_REVIEW_APP_LOCK_SQL``).
+        first = [store._REVIEW_APP_LOCK_SQL] if call is _reject else []
+        assert sqls[:len(first) + 1] == [*first, store._REVIEW_READ_SQL]
         assert sqls.index(store._REVIEW_READ_SQL) < sqls.index(store._REVIEW_MOVE_SQL)
 
 
