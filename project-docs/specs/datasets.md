@@ -4,9 +4,10 @@
 principle in chat on 2026-12-06: rows never pass through the model. The owner
 questions of §15 stay open, and each one has a default.
 
-Four slices are built, dark behind `DATASETS_ORGS`. DATA-2a (task 5408, migration 646) is the
+Five slices are built, dark behind `DATASETS_ORGS`. DATA-2a (task 5408, migration 646) is the
 store. DATA-2b (task 5409) is the fetch and the chat tool `data_fetch`.
-DATA-2c (task 5410) is the query and the chat tool `data_query`. DATA-2e
+DATA-2c (task 5410) is the query and the chat tool `data_query`. DATA-2d
+(task 5411) is the `age` bucket of the query (§6.2). DATA-2e
 (task 5412) is the file: `make_document` reads a dataset source (§7).
 
 No other slice is built. The spec holds the state of each slice in §17.
@@ -393,17 +394,32 @@ The grammar needs typed fields. A dataset gets them in this order:
   runs first, in the same transaction, and the compile runs after it. So a
   set that the caller cannot read gives "not found", and never a grammar
   error. `store.query_set` is the one function that runs the statement.
-- DATA-2d adds the bucket `age` for the dataset store only. The shared
-  `studio_query.BUCKETS` (`studio_query.py:520`) stays `day` and `month`.
-  `parse_aggregate` and the input schema take a bucket list for each store,
-  with that pair as the default. So the Studio store and the CRM refuse `age`.
+- **Built: DATA-2d (task 5411).** DATA-2d adds the bucket `age` for the
+  dataset store only. The shared `studio_query.BUCKETS` stays `day` and
+  `month`. `parse_aggregate`, `check_aggregate_shape` and
+  `aggregate_input_schema` take a bucket list for each store, with that pair
+  as the default. `datasets/query.BUCKETS` adds `age`. So the Studio store
+  and the CRM refuse `age`, with the same error as any unknown bucket.
 - **The edges of `age`.** The query gives the edges in days, rising, such as
-  `[30, 60, 90]`. The age of a row is the day of the query minus its date, in
+  `{"field": "due_date", "bucket": "age", "edges": [30, 60, 90]}`. An edge is
+  a whole number from 1 to 36,500 (`MAX_AGE_DAYS`). A query takes 1 to 8
+  edges (`MAX_AGE_EDGES`). Only a `date` or a `datetime` field takes `age`.
+  The age of a row is the day of the query minus its date, in
   whole days. The days are in the zone of the org, or in UTC. The zone is the
   one that `field_sql.crm_zone` reads.
   The groups are then `not due` (an age of 0 or less, a date in the future
   too), `1-30`, `31-60`, `61-90` and `over 90`. An age of exactly 90 is in
   `61-90`. A row with no date goes to `no date`.
+- **The zone of `age` (DATA-2d).** The compiler binds the marker
+  `store.ORG_ZONE`. `store.query_set` reads the zone with `crm_zone` in the
+  same READ ONLY session, after the read check. An org with no CRM mirror
+  reads UTC. The query day is `now()` in that zone. A `datetime` value takes
+  its day in that zone too. A `date` value is its own day, and no zone moves
+  it.
+- **The group order of `age` (DATA-2d).** The groups come in the order of the
+  ages, rising, and then `no date`. The first measure does not set the
+  order. A group with no row is not in the answer. Each edge and each label
+  is a bound parameter.
 - `semantic_model.md` §5.1 owns the grammar and holds the rule.
 
 **Why this grammar, and no other (D205, D-SEM-3).** Three query shapes exist
@@ -921,6 +937,13 @@ Two parts are not built in DATA-2b:
   folded check come from the run. A room run reads with the intersection of
   its members (§5.3).
 
+**Built.** DATA-2d (task 5411): the `age` bucket of §6.2. The parser is
+`studio_query.py`, with a bucket list for each store. The compiler is
+`datasets/query.py`, and `store.query_set` reads the zone of the org. The
+`data_query` schema offers `age` and its edges. Fences: `test_studio_query.py`,
+`test_crm_query_grammar.py`, `test_data_query_compile.py` and test 9 of
+`test_data_query_r8.py` (R8).
+
 The three numbers of a query (5 seconds, 50 groups, 20 rows) live in
 `gateway/datasets/bounds.py`, with the other numbers of §11.2.
 
@@ -959,7 +982,8 @@ timeout 600 uv run pytest -q tests/unit/test_data_fetch.py tests/unit/test_data_
 # DATA-2c
 timeout 900 uv run pytest -q tests/unit/test_data_query_compile.py tests/unit/test_data_query_r8.py tests/unit/test_studio_query_r8.py
 # DATA-2d
-timeout 300 uv run pytest -q tests/unit/test_studio_query.py tests/unit/test_crm_query_grammar.py
+timeout 300 uv run pytest -q tests/unit/test_studio_query.py tests/unit/test_crm_query_grammar.py tests/unit/test_data_query_compile.py
+timeout 900 uv run pytest -q -rs tests/unit/test_data_query_r8.py
 # DATA-2e
 timeout 900 uv run pytest -q tests/unit/test_xlsx_export.py tests/unit/test_make_spreadsheet.py tests/unit/test_make_spreadsheet_r8.py
 # DATA-2f
