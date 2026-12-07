@@ -100,16 +100,19 @@ def decode_cursor(value: str | None, org: str) -> tuple[str, str] | None:
     return got[1], got[2]
 
 
-def set_dict(s: graph.ReviewSet) -> dict[str, Any]:
+def set_dict(s: graph.ReviewSet, *, scored: bool = False) -> dict[str, Any]:
     """One set as the route answers it: ids, codes and scores, never a name.
 
     ``suggestion`` is the edge id of the pick of KG-22a (``graph.suggestion_of``),
-    or null for "no clear match". ``score`` is the confidence of each row."""
+    or null for "no clear match". ``score`` is the confidence of each row.
+    *scored* is ``graph.name_match_allowed`` of the org. With the scorer
+    off, ``suggestion`` is null: an unconfirm can leave a row at 1.0 that
+    no scorer wrote (KG-22a-2)."""
     return {
         "source": {"kind": s.source_kind, "id": s.source_id},
         "relation": s.relation,
         "confidence": s.confidence,
-        "suggestion": graph.suggestion_of(s),
+        "suggestion": graph.suggestion_of(s) if scored else None,
         "candidates": [{"edge_id": c.id, "kind": c.target_kind, "id": c.target_id,
                         "kept": c.kept,
                         "score": round(float(c.confidence), graph.probable.SCORE_PLACES)}
@@ -162,7 +165,8 @@ async def review(
         if scanned >= graph.MAX_REVIEW_SCAN:
             break
     nxt = encode_cursor(cursor, org) if cursor is not None else None
-    return {"sets": [set_dict(s) for s in shown], "count": len(shown),
+    scored = graph.name_match_allowed(org)
+    return {"sets": [set_dict(s, scored=scored) for s in shown], "count": len(shown),
             "more": nxt is not None, "next": nxt}
 
 

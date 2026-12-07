@@ -97,9 +97,12 @@ from typing import Any
 #     skips an org that is not listed, and reads the token in
 #     `_tenant_session(org)`. The org is the org of the workflow row.
 #   * The event door (`triggers.dispatch_event`) reads `current_tenant()` once.
-#     Only a member request that emits an event binds one. With no tenant, or
-#     with an org that is not listed, it starts nothing. It never reads the
-#     org from the payload, and it never loops over each org.
+#     Two callers bind one: a member request that emits an event, and the
+#     WhatsApp hand-over consumer (WB-46a, rule 5a of
+#     `routes/whatsapp/org_handover.py`). The consumer binds each org of
+#     `WHATSAPP_BOTS_ORGS` from the org list, never from the message. With no
+#     tenant, or with an org that is not listed, the door starts nothing. It
+#     never reads the org from the payload, and it never loops over each org.
 #   * The manual door (`runs.run_workflow`) reads the row in the member's
 #     tenant and passes the org of that row. A person pressed Run, so it
 #     needs no list. A long wait refuses when the org is not listed, because
@@ -884,6 +887,26 @@ def _member_blind_write_nodes(serialized: dict[str, Any]) -> list[str]:
     ]
 
 
+#: The node types that call a model (WB-46a, ``whatsapp_bots.md`` §14.3 WB-46
+#: decision 7). A run that an outside contact starts has no member, so
+#: ``_workflow_billing_member`` would bill the owner of the workflow.
+_MODEL_NODE_TYPES = frozenset({"agent"})
+
+
+def _model_nodes(serialized: dict[str, Any]) -> list[str]:
+    """Ids of the nodes in *serialized* that call a model. Pure.
+
+    The event door refuses such a version for the source ``whatsapp``
+    (``triggers.dispatch_event``), so a contact outside the org starts no
+    model call on the credits of the workflow owner. A step that needs a
+    model waits for the ``run_as`` of WB-2."""
+    return [
+        str(block.get("id"))
+        for block in serialized.get("blocks") or []
+        if str(block.get("type") or "") in _MODEL_NODE_TYPES
+    ]
+
+
 def _require_org(organization_id: str | None) -> str:
     """The explicit org of an F13 entry point, or :class:`TenantUnbound`.
 
@@ -977,12 +1000,15 @@ async def start_run(
     timer scan (``scheduler.scan_due_timers``, STU-E9a) and the hook door
     (``hooks.workflow_hook``) pass the org of the workflow row, for a listed
     org only. The event door (``triggers.dispatch_event``) passes
-    the bound tenant of the emitter, for a listed org only. The manual door
+    the bound tenant of the emitter, for a listed org only. The emitter is a
+    member request, or the WhatsApp hand-over consumer, which binds the org
+    from its org list (WB-46a). The manual door
     (``runs.run_workflow``) passes the org of the row that the member read.
     Each caller refuses a node of :func:`_member_blind_write_nodes` first.
 
-    *delivery_key* is the delivery id of a webhook (H-328 part (c)), or the
-    breach of a timer (STU-E9a). A second start with the same key for the same
+    *delivery_key* is the delivery id of a webhook (H-328 part (c)), the
+    breach of a timer (STU-E9a), or ``wa_event:<ledger row id>`` of a
+    WhatsApp message (WB-46a, through ``triggers.dispatch_event``). A second start with the same key for the same
     workflow writes no row and starts no task. It raises
     :class:`DuplicateDelivery` with the id of the first run.
     ``None`` means no key, so the run is never a duplicate.
