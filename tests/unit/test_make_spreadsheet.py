@@ -578,3 +578,5 @@ def test_data2e_the_tool_words_name_the_dataset_source_and_csv() -> None:
     desc = " ".join(tool_json_schema(documents.make_document)["function"]["description"].split())
     assert '{"type": "dataset", "dataset": "dset_..."}' in desc
     assert '"format": "csv"' in desc and '"partial"' in desc
+    # The words say the measured cap, never the stored one.
+    assert "100,000 from a dataset" in desc

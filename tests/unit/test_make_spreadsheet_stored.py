@@ -232,7 +232,8 @@ def test_the_new_values_are_pinned() -> None:
     """R7. Mutation: change a value with no new review of its bound."""
     assert spreadsheets.MAX_INLINE_ROWS == 5_000
     assert spreadsheets.MAX_STORED_KEYS == 500
-    assert sorted(spreadsheets.LOCAL_KINDS) == ["rows", "stored"]
+    # DATA-2e (task 5412) adds the dataset source to the local path.
+    assert sorted(spreadsheets.LOCAL_KINDS) == ["dataset", "rows", "stored"]
 
 
 def test_the_schema_tells_the_model_about_the_stored_source() -> None:
@@ -240,7 +241,8 @@ def test_the_schema_tells_the_model_about_the_stored_source() -> None:
 
     desc = " ".join(tool_json_schema(documents.make_document)["function"]["description"].split())
     assert '{"type": "stored", "ref": "tr_...", "path"}' in desc
-    assert "5,000 rows you hold" in desc and "If \"cut\" comes back, say it." in desc
+    assert "5,000 rows you hold" in desc
+    assert 'If "cut" or "partial" comes back, say it.' in desc  # DATA-2e adds "partial"
 
 
 async def test_json_nested_too_deep_fails_plainly(run) -> None:

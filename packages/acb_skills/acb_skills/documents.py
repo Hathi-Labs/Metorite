@@ -284,8 +284,9 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
     answer. "path" picks a list, as "data.invoices") or {"type": "rows",
     "rows": [{key: value}]} (5,000 rows you hold). One file takes crm, or
     tasks, or dataset, or rows and stored sources. A file holds at most
-    200,000 rows from a stored result or a dataset, 10,000 CRM rows, 5,000
-    task rows. "format": "csv" with one dataset sheet holds a whole dataset.
+    200,000 rows from a stored result, 100,000 from a dataset, 10,000 CRM
+    rows, 5,000 task rows. "format": "csv" with one dataset sheet holds a
+    whole dataset.
     If "cut" or "partial" comes back, say it. columns:
     field names or {"field",
     "header", "type": text|number|integer|currency|date|datetime}. where:
