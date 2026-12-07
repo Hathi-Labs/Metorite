@@ -382,7 +382,7 @@ async def test_4_a_query_of_over_5_seconds_ends_with_the_fixed_text(db, monkeypa
     assert dq.QUERY_SECONDS == 5
     slow = dq.Compiled(sql="SELECT pg_sleep(6) AS total FROM dset_rows LIMIT 1",
                        params={}, kind="list", limit=1)
-    monkeypatch.setattr(dq, "compile_query", lambda _c, _q: slow)
+    monkeypatch.setattr(dq, "compile_query", lambda _c, _q, **_k: slow)
     started = time.monotonic()
     out = await _ask(db, alice, handle, {})
     took = time.monotonic() - started
@@ -533,7 +533,7 @@ async def test_7_the_read_only_transaction_refuses_a_write(db, monkeypatch) -> N
     assert str(getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)) == "25006"
     assert _count(db, rows, h=handle) == 1000
 
-    monkeypatch.setattr(dq, "compile_query", lambda _c, _q: write)
+    monkeypatch.setattr(dq, "compile_query", lambda _c, _q, **_k: write)
     out = await _ask(db, alice, handle, {})
     assert (out.refusal, out.code) == (dq.FAILED_TEXT, "failed")
     assert _count(db, rows, h=handle) == 1000
