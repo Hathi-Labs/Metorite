@@ -169,7 +169,6 @@ def test_a_package_without_each_file_is_refused(tmp_path: Path, missing: str) ->
 
 
 @pytest.mark.parametrize("line", [
-    "mtrfixture==1.0.0",
     "mtrfixture==1.0.0 --hash=md5:" + "a" * 32,
     "mtrfixture==1.0.0 --hash=sha256:" + "a" * 63,
     "mtrfixture>=1.0.0 --hash=sha256:" + "a" * 64,
@@ -178,9 +177,9 @@ def test_a_package_without_each_file_is_refused(tmp_path: Path, missing: str) ->
     "mtrfixture==1.0.0 --hash=sha256:" + "a" * 64 + " ; python_version>'3'",
 ])
 def test_a_lock_line_without_a_hash_is_refused(tmp_path: Path, line: str) -> None:
-    """Done-when 11: each lock line is ``<name>==<version>`` with one
-    ``--hash=sha256:``. No pip option passes. Mutation: loosen the line
-    rule -> red."""
+    """Done-when 11: each lock line is ``<name>==<version>`` with none, one
+    or more ``--hash=sha256:`` (task 5539). No pip option passes. Mutation:
+    loosen the line rule -> red."""
     from acb_skills import user_tool_build as ute
 
     pkg = write_package(tmp_path / "pkg", package_files(lock=line + "\n"))
@@ -402,12 +401,40 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setattr(user_tool_runs, "record_run", record_run)
     monkeypatch.setattr(common_db, "tenant_session", tenant_session)
     thread = str(uuid.uuid4())
+    # Task 5539: the resolve of the lock asks a stub of PyPI, never the network.
+    pypi = stub_pypi(monkeypatch)
     with bound_run(ENGINE_ORG, member=ENGINE_MEMBER, thread=thread):
         tool_data = sb.read_tool_binding().tool_data
         broker = FakeBroker(tool_data)
         monkeypatch.setattr(ute, "_broker", lambda: broker)
         yield SimpleNamespace(ute=ute, broker=broker, stores=stores, settings=s,
-                              tool_data=tool_data, thread=thread)
+                              tool_data=tool_data, thread=thread, pypi=pypi)
+
+
+def stub_pypi(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Task 5539: ``user_tool_pkgcheck.resolve_lock`` with a stub of PyPI
+    (``_PkgWorld``, the stub of the package check tests). The real resolve
+    runs, on a client of ``httpx.MockTransport``. Each call of the resolve
+    goes into ``world.resolves``. A release that the world does not name
+    answers ``_pkg_pypi()``: one old wheel with the hash ``GOOD_HASH``."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    world.resolves = []
+    real = pc.resolve_lock
+
+    # The class of the module of httpx itself: a test may swap ``httpx.AsyncClient``
+    # for a fake gateway (``test_user_tool_build_studio.py``).
+    import httpx
+    from httpx._client import AsyncClient
+
+    async def resolve(lines: Any, **_kw: Any) -> Any:
+        world.resolves.append(list(lines))
+        async with AsyncClient(transport=httpx.MockTransport(world.handler)) as client:
+            return await real(lines, client=client)
+
+    monkeypatch.setattr(pc, "resolve_lock", resolve)
+    return world
 
 
 def bound_run(*args: Any, **kw: Any) -> Any:
@@ -607,7 +634,9 @@ async def test_each_round_starts_clean(engine: Any) -> None:
         (engine.tool_data / "input.json").write_text("{}", encoding="utf-8")
         (engine.tool_data / "leaked-token.txt").write_text("msbx_old", encoding="utf-8")
         await build.run_smoke()
-    assert seen == {"site": False, "outputs": [], "input": False, "extra": []}
+    # Task 5539: the only other name at the install is the lock that the host
+    # wrote for pip, after the clean.
+    assert seen == {"site": False, "outputs": [], "input": False, "extra": [ute.INSTALL_LOCK]}
     assert (engine.tool_data / "outputs").is_dir(), "outputs/ stays: the container mounts it"
 
 
@@ -778,7 +807,7 @@ async def test_the_install_alone_ends_by_the_build_deadline(engine: Any) -> None
         write_package(engine.tool_data / "pkg", package_files())
         package = ute.check_package(engine.tool_data / "pkg", {"crm:read"})
         build.deadline = _time.monotonic() + 0.3
-        failed = await build._install(package)
+        failed = await build._install(package, package_files()["requirements.lock"].decode())
         await build._revoke(False)
     assert failed is not None and (failed.outcome, failed.error_class) == (
         "timeout", ute.INSTALL_TIMEOUT)
@@ -1647,7 +1676,7 @@ def test_the_install_command_is_fixed() -> None:
     assert ute.install_command() == (
         "pip install --require-hashes --only-binary :all: --no-deps "
         "--index-url https://pypi.org/simple --target /workspace/.run/site "
-        "-r /workspace/.run/pkg/requirements.lock"
+        "-r /workspace/.run/install.lock"
     )
     assert ute.INSTALL_HOSTS == ("pypi.org", "files.pythonhosted.org")
     assert ute.SMOKE_COMMAND == (
@@ -2233,8 +2262,11 @@ async def test_the_smoke_test_output_holds_no_secret(
     async with ute.start_build({"crm:read"}) as build:
         write_package(leaky.tool_data / "pkg", package_files())
         told = await ute._session_smoke(build, asyncio.Event())
-    state = f"smoke_test failed: {getattr(ute, error_class.upper())} (round 1 of {ute.MAX_ROUNDS})."
-    _assert_no_leak(_framed_once(told, state))
+    code = getattr(ute, error_class.upper())
+    state = f"smoke_test failed: {code} (round 1 of {ute.MAX_ROUNDS})."
+    # Task 5539: a fixed hint of the module follows the state, outside the frame.
+    hint = ute._session_hint(code)
+    _assert_no_leak(_framed_once(told, f"{state} {hint}" if hint else state))
 
 
 async def test_a_forged_marker_in_the_output_is_neutralised(
@@ -2617,6 +2649,11 @@ def build_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, image: str,
     base = "sbx15b2-base:" + image.removeprefix("sha256:")[:12]
     index = tmp_path / "index"
     sha = _stub_index(index)
+    # Task 5539: the resolve asks a stub of PyPI that names the stub wheel.
+    pypi = stub_pypi(monkeypatch)
+    release = _pkg_pypi()
+    release["urls"][0]["digests"]["sha256"] = sha
+    pypi.pypi[f"/pypi/{WHEEL_NAME}/{WHEEL_VERSION}/json"] = release
     port = _free_port()
     try:
         started = _docker(
@@ -3013,7 +3050,7 @@ def _pkg_pypi(*, uploads: list[str] | None = None, expression: str | None = "MIT
     if expression is not None:
         info["license_expression"] = expression
     times = [_PKG_OLD] if uploads is None else uploads
-    files = [{"upload_time_iso_8601": t,
+    files = [{"upload_time_iso_8601": t, "packagetype": "bdist_wheel",
               "digests": {"sha256": _PKG_SHA if i == 0 else f"{i:064x}"}}
              for i, t in enumerate(times)]
     return {"info": info, "urls": files}

@@ -153,11 +153,15 @@ PACKAGE_FILES: tuple[str, ...] = (
 PACKAGE_MAX_BYTES = 262_144
 #: The most lines of ``requirements.lock``.
 LOCK_MAX_LINES = 20
-#: One lock line: ``<name>==<version>`` and one SHA-256 hash.
+#: One lock line: ``<name>==<version>``, and none, one or more SHA-256
+#: hashes. Task 5539: the model writes the pin only, and the host adds the
+#: hash of each wheel before the install (:meth:`ToolBuild._resolve`). The
+#: old form with a hash stays valid. No other pip option passes.
 _LOCK_LINE = re.compile(
-    r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})==[A-Za-z0-9](?:[A-Za-z0-9.+!_-]{0,63})"
-    r"[ \t]+--hash=sha256:[0-9a-f]{64}"
+    r"([A-Za-z0-9](?:[A-Za-z0-9._-]{0,99}))==([A-Za-z0-9](?:[A-Za-z0-9.+!_-]{0,63}))"
+    r"((?:[ \t]+--hash=sha256:[0-9a-f]{64})*)"
 )
+_LOCK_HASH = re.compile(r"--hash=sha256:([0-9a-f]{64})")
 #: The front matter of ``SKILL.md``: a block of ``key: value`` lines.
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
@@ -178,6 +182,11 @@ LOCK_TOO_LONG = "package_lock_too_long"
 #: An inline build may use only the packages of the image (SBX-20b, §12.8
 #: decision 4). A lock with a line refuses, so no PyPI grant ever happens.
 LOCK_NOT_EMPTY = "package_lock_not_empty"
+#: Task 5539: the prefix of each code of the resolve of the lock. The rest
+#: is a reason code of ``user_tool_pkgcheck.resolve_lock``.
+LOCK_RESOLVE = "lock_resolve_"
+#: The resolved lock is larger than :data:`INSTALL_LOCK_MAX_BYTES`.
+LOCK_RESOLVE_TOO_LARGE = "lock_resolve_too_large"
 
 # ── The step (decisions 6 to 8) ─────────────────────────────────────────────
 
@@ -210,6 +219,14 @@ SITE_DIR = "site"
 OUTPUTS_DIR = "outputs"
 INPUT_FILE = "input.json"
 RESULT_FILE = "result.json"
+#: Task 5539: the lock that pip reads. The host writes it in ``<tool-data>``,
+#: outside ``pkg/``, after the resolve and the grant, through the safe
+#: opener. So ``pkg/`` keeps its five files, no file tool of the model
+#: reaches it, and the clean of the next round deletes it.
+INSTALL_LOCK = "install.lock"
+#: The most bytes of that lock. It goes into the stored files of a version,
+#: so it must leave room in the 256 KiB of ``app_versions.files``.
+INSTALL_LOCK_MAX_BYTES = 65_536
 _RUN = "/workspace/.run"
 #: The smoke command (decision 7, step 4).
 SMOKE_COMMAND = (
@@ -221,6 +238,12 @@ INSTALL_FAILED = "install_failed"
 INSTALL_TIMEOUT = "install_timeout"
 INSTALL_TOO_LARGE = "install_too_large"
 EXIT_CODE = "smoke_exit_code"
+#: Task 5539: the smoke command failed on a module that is not installed
+#: (``ModuleNotFoundError``). A run step reads it as ``run_missing_module``.
+MISSING_MODULE = "smoke_missing_module"
+#: The words of a module that is not installed, as ``compute_run`` reads
+#: them. An ``ImportError`` of a name inside a module is a bug of the code.
+_MISSING_MODULE_RE = re.compile(r"\bModuleNotFoundError\b|No module named")
 OUTPUT_SCHEMA = "smoke_output_schema"
 SMOKE_TIMEOUT = "smoke_timeout"
 SMOKE_KILLED = "smoke_killed"
@@ -359,6 +382,19 @@ class CheckedCopy:
     package: Package
     files: dict[str, str] = field(repr=False)
     sha256: str
+    #: Task 5539: the lock that pip installed in the round of this copy, with
+    #: the hashes that the host added. None when the lock is empty.
+    installed_lock: str | None = field(default=None, repr=False)
+
+    def files_to_keep(self) -> dict[str, str]:
+        """The files that a persist or a Studio merge stores: the five files
+        of the check, with :attr:`installed_lock` as ``requirements.lock``
+        when the install wrote one. So a later run installs the same hashed
+        set as the build (task 5539). :attr:`sha256` stays the hash of the
+        files of the check, which :meth:`ToolBuild.package_unchanged` reads."""
+        if self.installed_lock is None:
+            return dict(self.files)
+        return {**self.files, "requirements.lock": self.installed_lock}
 
 
 def files_sha256(files: dict[str, str]) -> str:
@@ -540,23 +576,46 @@ def _lock_lines(raw: bytes) -> int:
     return len(lines)
 
 
-def lock_pins(text: str) -> dict[str, tuple[str, str]] | None:
-    """The name, the version and the SHA-256 of each line of a checked
-    ``requirements.lock``, as name -> (version, sha256). None for a line that
-    fails :data:`_LOCK_LINE`, and for a name that is in the lock twice."""
-    pins: dict[str, tuple[str, str]] = {}
+def _lock_entries(text: str) -> list[tuple[str, str, tuple[str, ...]]] | None:
+    """The name, the version and the hashes of each line of a lock, in the
+    order of the lock. None for a line that fails :data:`_LOCK_LINE`."""
+    entries: list[tuple[str, str, tuple[str, ...]]] = []
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
             continue
-        if _LOCK_LINE.fullmatch(line) is None:
+        found = _LOCK_LINE.fullmatch(line)
+        if found is None:
             return None
-        spec, _sep, digest = line.partition("--hash=sha256:")
-        name, _eq, version = spec.strip().partition("==")
-        if name in pins:
+        entries.append((found.group(1), found.group(2),
+                        tuple(_LOCK_HASH.findall(found.group(3)))))
+    return entries
+
+
+def lock_hashes(text: str) -> dict[str, tuple[str, tuple[str, ...]]] | None:
+    """Each line of a stored ``requirements.lock``, as name -> (version,
+    hashes). None for a line that fails :data:`_LOCK_LINE`, a line with no
+    hash, and a name that is in the lock twice. A stored lock is the lock
+    that pip installed, so each line holds its hashes (task 5539)."""
+    entries = _lock_entries(text)
+    if entries is None:
+        return None
+    pins: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for name, version, hashes in entries:
+        if not hashes or name in pins:
             return None
-        pins[name] = (version, digest.strip())
+        pins[name] = (version, hashes)
     return pins
+
+
+def lock_pins(text: str) -> dict[str, tuple[str, str]] | None:
+    """The name, the version and the first SHA-256 of each line of a stored
+    ``requirements.lock``, as name -> (version, sha256). None where
+    :func:`lock_hashes` gives None."""
+    pins = lock_hashes(text)
+    if pins is None:
+        return None
+    return {name: (version, hashes[0]) for name, (version, hashes) in pins.items()}
 
 
 #: The longest name and purpose of the manifest of a stored tool (decision 18).
@@ -639,12 +698,14 @@ def install_command() -> str:
     """The install of decision 6. The engine runs it, never the model.
 
     ``--no-deps`` makes the lock hold each indirect package too.
-    ``--only-binary :all:`` runs no build code of a package.
+    ``--only-binary :all:`` runs no build code of a package. Task 5539: pip
+    reads :data:`INSTALL_LOCK`, the lock with the hashes that the host added,
+    and never ``pkg/requirements.lock``.
     """
     return (
         "pip install --require-hashes --only-binary :all: --no-deps "
         f"--index-url {INDEX_URL} --target {_RUN}/{SITE_DIR} "
-        f"-r {_RUN}/{PKG_DIR}/requirements.lock"
+        f"-r {_RUN}/{INSTALL_LOCK}"
     )
 
 
@@ -762,6 +823,8 @@ class ToolBuild:
     _held_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
     _round_copy: CheckedCopy | None = field(default=None, repr=False)
     _round_token: str | None = field(default=None, repr=False)
+    #: Task 5539: the lock that the last good install wrote, or None.
+    _installed: str | None = field(default=None, repr=False)
     #: One round at a time. MAF can run two tool calls at once, and a round
     #: keeps its copy and its token on this build until it ends.
     _round_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -897,10 +960,54 @@ class ToolBuild:
         self._round_copy = copy
         return copy.package
 
-    async def _install(self, package: Package) -> RoundResult | None:
-        """Grant 1 and the install (decision 6). ``None`` on success."""
+    async def _resolve(self, lock: str) -> str | RoundResult:
+        """The lock that pip reads, with the hashes that the host added, or
+        the failed round (task 5539). It asks PyPI from the host, before any
+        grant, through ``user_tool_pkgcheck.resolve_lock``. *lock* is the
+        text of the checked copy, never a new read of ``pkg/``. Each fault
+        fails closed with a code that starts with :data:`LOCK_RESOLVE`."""
+        from acb_skills import user_tool_pkgcheck as pc
+
+        entries = _lock_entries(lock)
+        if entries is None:
+            return RoundResult(False, "refused", LOCK_LINE)
+        try:
+            resolved = await pc.resolve_lock([pc.LockLine(*e) for e in entries])
+        except Exception as exc:
+            _log.warning("user_tool_build.lock_resolve_fault", error=type(exc).__name__)
+            return RoundResult(False, "failed", LOCK_RESOLVE + pc.INTERNAL)
+        if not resolved.ok:
+            reason = resolved.reason or pc.INTERNAL
+            # A rule of the lock refuses. A fault of PyPI or of the host fails.
+            rules = {pc.BAD_NAME, pc.BAD_VERSION, pc.BAD_HASH, pc.DUPLICATE_NAME, pc.YANKED,
+                     pc.NO_WHEEL, pc.HASH_UNKNOWN, pc.TOO_MANY_WHEELS}
+            outcome = "refused" if reason in rules else "failed"
+            # The name is of the lock that the model wrote. The session
+            # model reads it in the frame of the output (_session_reply).
+            return RoundResult(False, outcome, LOCK_RESOLVE + reason,
+                               output=f"The line of the package {resolved.package}.")
+        text = resolved.text()
+        if len(text.encode("utf-8")) > INSTALL_LOCK_MAX_BYTES:
+            return RoundResult(False, "refused", LOCK_RESOLVE_TOO_LARGE)
+        _log.info("user_tool_build.lock_resolved", org=self.org, lines=len(resolved.lines),
+                  hashes=sum(len(line.hashes) for line in resolved.lines))
+        return text
+
+    async def _write_install_lock(self, text: str) -> None:
+        """Write :data:`INSTALL_LOCK` through the safe opener (task 5539)."""
+        from acb_skills import safe_open
+
+        async with _broker().host_files(self.handle):
+            await asyncio.to_thread(safe_open.replace_bytes, self.tool_data, INSTALL_LOCK,
+                                    text.encode("utf-8"))
+
+    async def _install(self, package: Package, lock: str) -> RoundResult | None:
+        """The resolve, grant 1 and the install (decision 6, task 5539).
+        ``None`` on success, and then :attr:`_installed` holds the lock that
+        pip read. *lock* is ``requirements.lock`` of the checked copy."""
         from orchestrator import sandbox_broker as sb
 
+        self._installed = None
         if not package.lock_lines:
             return None  # an empty lock: the image packages only
         if self.image_only:
@@ -908,12 +1015,26 @@ class ToolBuild:
             # second stop keeps the PyPI grant off an inline build for good.
             return RoundResult(False, "refused", LOCK_NOT_EMPTY)
         broker = _broker()
+        if self.remaining() <= 0:
+            return RoundResult(False, "timeout", INSTALL_TIMEOUT)
+        try:
+            async with asyncio.timeout(max(self.remaining(), 0.0)):
+                resolved = await self._resolve(lock)
+        except TimeoutError:
+            return RoundResult(False, "timeout", INSTALL_TIMEOUT)
+        if isinstance(resolved, RoundResult):
+            return resolved
         limit = min(float(INSTALL_TIMEOUT_S), self.remaining())
         if limit <= 0:
             return RoundResult(False, "timeout", INSTALL_TIMEOUT)
         try:
             async with asyncio.timeout(min(limit + 30, max(self.remaining(), 0.0))):
                 await broker.grant_egress(self.handle, "user_tool_install", INSTALL_HOSTS)
+                # After the grant: its restart ended each process of the
+                # session, and a later session command revokes the grant
+                # first. So no command of the model with a network can
+                # change this file before pip reads it.
+                await self._write_install_lock(resolved)
                 ran = await broker.exec(self.handle, install_command(), limit)
         except TimeoutError:
             return RoundResult(False, "timeout", INSTALL_TIMEOUT)
@@ -927,6 +1048,7 @@ class ToolBuild:
                                output=ran.output)
         if await self._site_bytes() > SITE_MAX_BYTES:
             return RoundResult(False, "failed", INSTALL_TOO_LARGE, ran.exit_code)
+        self._installed = resolved
         return None
 
     async def _site_bytes(self) -> int:
@@ -1150,7 +1272,10 @@ class ToolBuild:
             return RoundResult(False, "failed", QUOTA, exit_code, reads, refusals,
                                output=output)
         if exit_code != 0:
-            return RoundResult(False, "failed", EXIT_CODE, exit_code, reads, refusals,
+            # Task 5539: a module that is not installed gets its own code, so
+            # the build model and the chat read a plain reason.
+            code = MISSING_MODULE if _MISSING_MODULE_RE.search(output) else EXIT_CODE
+            return RoundResult(False, "failed", code, exit_code, reads, refusals,
                                output=output)
         ok, value = await self._read_result()
         if not ok or not _valid(package.output_schema, value):
@@ -1180,14 +1305,20 @@ class ToolBuild:
             return RoundResult(False, "failed", SANDBOX_FAILED)
         except OSError:
             return RoundResult(False, "failed", SANDBOX_FAILED)
+        lock = self._round_copy.files["requirements.lock"] if self._round_copy else ""
         try:
-            failed = await self._install(package)
+            failed = await self._install(package, lock)
         except BaseException:
             await asyncio.shield(self._revoke(False))
             raise
         if failed is not None:
             await asyncio.shield(self._revoke(False))
             return failed
+        if self._round_copy is not None:
+            # Task 5539: the copy keeps the lock that pip read, so a persist
+            # stores the same hashed set.
+            self._round_copy = dataclasses.replace(self._round_copy,
+                                                   installed_lock=self._installed)
         # The grant of the smoke step replaces the grant of the install, and
         # its restart ends each process of the install and of the session.
         return await self._smoke(package)
@@ -1279,7 +1410,7 @@ class ToolBuild:
         except (sb.SandboxError, OSError):
             return RoundResult(False, "failed", SANDBOX_FAILED)
         try:
-            failed = await self._install(copy.package)
+            failed = await self._install(copy.package, copy.files["requirements.lock"])
         except BaseException:
             await asyncio.shield(self._revoke(False))
             raise
@@ -1724,7 +1855,13 @@ SESSION_OUTPUT_MAX = 8000
 SESSION_OUTPUT_LABEL = "SANDBOX OUTPUT"
 #: The fixed lines of the card (decision 12).
 CARD_TITLE = "Build a new tool for this need?"
-CARD_PYPI = "The build may download Python packages from PyPI."
+CARD_PYPI = ("The build may install Python packages from PyPI (pypi.org and "
+             "files.pythonhosted.org).")
+#: Task 5539: why a call of ``build_tool`` or ``run_tool`` reaches outside.
+#: ``_tool_injection`` puts it on the card that a marked chat asks
+#: (``__egress_reach__``), in place of a guess about the mark.
+PYPI_REACH = ("This call installs Python packages from PyPI (pypi.org and "
+              "files.pythonhosted.org) into a sandbox.")
 CARD_MARKED = "This request came after content from outside your organization."
 CARD_SANDBOX = (branded("Metorite builds and tests the tool in a sandbox, then runs it once for this "
                 "request. The test and the run can only read with the scopes above. A tool "
@@ -1750,14 +1887,72 @@ REFUSED_OFF = "build_tool refused: tool builds are not on for this chat. Nothing
 REFUSED_INPUT = "build_tool refused: {why}. Nothing started."
 REFUSED_GAP = ("build_tool refused: the gap {gap} cannot start a build ({why}). Call "
                "find_tools again for a new gap id. Nothing started.")
+#: Task 5539: the last sentence of each answer that ends a build. A build
+#: that failed is not a reason to send the member to another agent.
+NO_OTHER_AGENT = "Do not send the member to another agent for this."
 DECLINED = ("The member did not approve the build ({why}). The gap {gap} is closed. "
-            "Nothing started.")
-NOT_STARTED = "build_tool could not start the build ({why}). The gap {gap} stays open."
+            "Nothing started. " + NO_OTHER_AGENT)
+NOT_STARTED = ("build_tool could not start the build ({why}). The gap {gap} stays open. "
+               + NO_OTHER_AGENT)
+#: Task 5539: *reason* is :func:`plain_reason` of the code, fixed text only.
 FAILED = ("The build of the gap {gap} failed after {rounds} smoke round(s) ({why}). The "
-          "gap is closed. Tell the member that no tool was made.")
+          "reason: {reason} The gap is closed. Tell the member that no tool was made, "
+          "and give this reason in plain words. " + NO_OTHER_AGENT)
 SAVED = ("The tool of the gap {gap} passed its smoke test in round {rounds} and its first "
          "run. It is saved as version {version} of the package {package}. The result of "
          "the first run follows as data: {result}")
+
+#: The longest plain reason of a failed build.
+REASON_MAX = 200
+#: Task 5539: the plain reason of each code of a failed round, for the chat
+#: and the member. Fixed text only, so no output of the sandbox, and no data
+#: of the member, reaches the chat. A ``run_`` code reads as its ``smoke_``
+#: code (:func:`plain_reason`).
+_PLAIN_REASONS: dict[str, str] = {
+    MISSING_MODULE: "The tool needs a Python package that was not installed.",
+    INSTALL_FAILED: "The Python packages of the tool could not be installed from PyPI.",
+    INSTALL_TIMEOUT: "The install of the Python packages took too long.",
+    INSTALL_TOO_LARGE: "The Python packages of the tool are too large.",
+    LOCK_RESOLVE_TOO_LARGE: "The tool asks for too many Python packages.",
+    LOCK_LINE: "The list of Python packages of the tool is not valid.",
+    EXIT_CODE: "The tool stopped with an error in its test run.",
+    OUTPUT_SCHEMA: "The result of the tool did not have the form that it promised.",
+    SMOKE_TIMEOUT: "The test run of the tool took too long.",
+    SMOKE_KILLED: "The test run of the tool used too much memory.",
+    CALL_CAP: "The tool read too many records in its test run.",
+    QUOTA: "The tool wrote too much data in its test run.",
+    SCOPE_REFUSAL: "The tool tried to read data outside the scopes that the member approved.",
+    BUILD_BUDGET: "The build took too long.",
+    SANDBOX_FAILED: "The build could not run in its sandbox.",
+    ROUNDS_EXHAUSTED: "The tool failed each of its test runs.",
+}
+#: The plain reason of each code of the resolve (:data:`LOCK_RESOLVE`).
+_PLAIN_RESOLVE = ("PyPI did not confirm the Python packages of the tool, so nothing was "
+                  "installed.")
+_PLAIN_PACKAGE = "The files of the tool did not pass the package check."
+_PLAIN_PKGCHECK = ("A Python package of the tool did not pass the safety check of its age, "
+                   "its licence or its known security problems.")
+_PLAIN_DEFAULT = "The test run of the tool failed."
+
+
+def plain_reason(code: str | None) -> str:
+    """The plain reason of *code* for the chat (task 5539), at most
+    :data:`REASON_MAX` characters. It reads no output of the sandbox."""
+    code = str(code or "")
+    if code.startswith("run_"):
+        code = "smoke_" + code[len("run_"):]
+    if code in _PLAIN_REASONS:
+        text = _PLAIN_REASONS[code]
+    elif code.startswith(LOCK_RESOLVE):
+        text = _PLAIN_RESOLVE
+    elif code.startswith("package_"):
+        text = _PLAIN_PACKAGE
+    elif code.startswith("pkgcheck_"):
+        text = _PLAIN_PKGCHECK
+    else:
+        text = _PLAIN_DEFAULT
+    return text[:REASON_MAX]
+
 
 # ── The inline build (SBX-20b, §12.8 decisions 3, 6, 7, 8 and 9) ────────────
 #
@@ -2045,6 +2240,24 @@ def _clean_scopes(read_scopes: Any) -> tuple[str, ...] | None:
     return tuple(sorted(set(read_scopes)))
 
 
+def _scopes_why(read_scopes: Any) -> str:
+    """Why :func:`_clean_scopes` refused *read_scopes*, and what to send
+    (task 5539). It names the fault and the scopes of the door, and never
+    echoes a value of the call."""
+    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
+
+    if not isinstance(read_scopes, list | tuple) or not read_scopes:
+        fault = "read_scopes is missing or empty"
+    elif len(read_scopes) > SCOPES_MAX:
+        fault = f"read_scopes names more than {SCOPES_MAX} scopes"
+    else:
+        fault = "read_scopes names a scope that is not a read scope of the door"
+    known = ", ".join(sorted(SANDBOX_READ_SCOPES))
+    return (f"{fault}. Send read_scopes as a list of 1 to {SCOPES_MAX} scopes from this "
+            f"list: {known}. A tool that reads no data of this organization still sends "
+            "one scope of the list")
+
+
 def _log_build(org: str, run: str, gap: str, outcome: str, wall_ms: int, rounds: int) -> None:
     """The line of decision 15: ids, an outcome and two counts only."""
     _log.info(BUILD_EVENT, org=org, run=run, gap=gap, outcome=outcome, wall_ms=wall_ms,
@@ -2082,13 +2295,19 @@ async def _persist_refusal(build: ToolBuild, member: str) -> str | None:
 
 async def _package_refusal(copy: CheckedCopy) -> tuple[dict[str, tuple[str, str]], str | None]:
     """The lock of *copy* and the verdict of the host package check
-    (§12.6 decisions 7 and 19). A refusal persists nothing."""
+    (§12.6 decisions 7 and 19). A refusal persists nothing.
+
+    Task 5539: the lock is the one that the copy stores
+    (:meth:`CheckedCopy.files_to_keep`), the lock that pip read. The check
+    gets each hash of a line, and the age rule reads each one."""
     from acb_skills import user_tool_pkgcheck
 
-    pins = lock_pins(copy.files.get("requirements.lock", ""))
-    if pins is None:
+    text = copy.files_to_keep().get("requirements.lock", "")
+    hashed, pins = lock_hashes(text), lock_pins(text)
+    if hashed is None or pins is None:
         return {}, LOCK_UNREADABLE
-    lock = {name: user_tool_pkgcheck.Pin(version, sha) for name, (version, sha) in pins.items()}
+    lock = {name: user_tool_pkgcheck.Pin(version, hashes[0], hashes[1:])
+            for name, (version, hashes) in hashed.items()}
     try:
         verdict = await user_tool_pkgcheck.check_lock(lock)
     except Exception as exc:
@@ -2129,7 +2348,8 @@ async def _persist(build: ToolBuild, *, org: str, member: str, gap: str, need: s
     try:
         async with tenant_session(org) as db:
             _package, version = await packages_store.persist_tool(
-                db, member, gap_id=gap, manifest=manifest, files=copy.files, catalog=known)
+                db, member, gap_id=gap, manifest=manifest, files=copy.files_to_keep(),
+                catalog=known)
     except Exception as exc:
         _log.warning("user_tool_build.persist_failed", error=type(exc).__name__)
         return None, PERSIST_FAILED
@@ -2404,7 +2624,8 @@ async def _enter_chat_build(stack: contextlib.AsyncExitStack, start: Any,
         if inline:
             _inline_failure(SANDBOX_FAILED, member=member, run=run, thread=thread)
             return FAILED_INLINE
-        return FAILED.format(gap=gap, rounds=0, why=SANDBOX_FAILED)
+        return FAILED.format(gap=gap, rounds=0, why=SANDBOX_FAILED,
+                             reason=plain_reason(SANDBOX_FAILED))
 
 
 async def _build_run_persist(stack: contextlib.AsyncExitStack, build: ToolBuild,
@@ -2439,7 +2660,8 @@ async def _build_run_persist(stack: contextlib.AsyncExitStack, build: ToolBuild,
         # Decision 6: the rounds, the first run and a persist refusal.
         _inline_failure(error_class or NO_PASS, member=member, run=run, thread=thread)
         return FAILED_INLINE
-    return FAILED.format(gap=gap, rounds=rounds, why=error_class or NO_PASS)
+    return FAILED.format(gap=gap, rounds=rounds, why=error_class or NO_PASS,
+                         reason=plain_reason(error_class or NO_PASS))
 
 
 # ── The Studio form (CE-3b-1, CE-3.md "CE-3b-1 decisions") ──────────────────
@@ -2540,7 +2762,7 @@ def _studio_call_refusal(gap_id: Any, read_scopes: Any, brief: Any, package_id: 
         return REFUSED_INPUT.format(why="set exactly one of gap_id and package_id")
     scopes = _clean_scopes(read_scopes)
     if scopes is None:
-        return REFUSED_INPUT.format(why="read_scopes must name 1 to 8 read scopes of the door")
+        return REFUSED_INPUT.format(why=_scopes_why(read_scopes))
     if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_MAX:
         return REFUSED_INPUT.format(why=f"brief must hold 1 to {BRIEF_MAX} characters")
     pid = package_ref(package_id)
@@ -2774,7 +2996,7 @@ async def _studio_merge(target: _StudioTarget, build: ToolBuild, started: float)
     try:
         async with tenant_session(target.org) as db:
             written = await store.merge_module_files(
-                db, target.member, target.package_id, target.module, copy.files,
+                db, target.member, target.package_id, target.module, copy.files_to_keep(),
                 based_on=target.based_on, studio_held=held)
     except store.DraftChanged:
         answer, outcome = STUDIO_DRAFT_CHANGED, "draft_changed"
@@ -2805,8 +3027,7 @@ def _call_refusal(gap_id: Any, read_scopes: Any, brief: Any, inputs: Any,
     decision 12, until SBX-5c2)."""
     scopes = _clean_scopes(read_scopes)
     if scopes is None:
-        return None, None, REFUSED_INPUT.format(
-            why="read_scopes must name 1 to 8 read scopes of the door")
+        return None, None, REFUSED_INPUT.format(why=_scopes_why(read_scopes))
     if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_MAX:
         return None, None, REFUSED_INPUT.format(why=f"brief must hold 1 to {BRIEF_MAX} characters")
     # Decision 11: an object of at most 16 KiB, before the card and the acquire.
@@ -2832,6 +3053,8 @@ def tool_gaps_id(gap_id: Any) -> str | None:
 
 
 build_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]
+#: Task 5539: the reach of the call for the card of a marked chat.
+build_tool.__egress_reach__ = PYPI_REACH  # type: ignore[attr-defined]
 
 
 # ── The run of a stored tool (SBX-5b4, §12.6 decisions 4, 5, 14 and 15) ─────
@@ -3074,6 +3297,7 @@ def _cards_stopped_line(report: Any) -> str:
 
 
 run_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]
+run_tool.__egress_reach__ = PYPI_REACH  # type: ignore[attr-defined]
 
 
 # ── The run of a module (CE-4c-2, ``ai_studio_rows/CE-4.md``) ───────────────
@@ -3289,8 +3513,11 @@ package and call it again only when it failed. Stop when a smoke test passes.
 
 #: The rule of ``requirements.lock`` in the session text. One text with a
 #: parameter, not two texts (SBX-20b, §12.8 decision 4).
-_LOCK_RULE = ("one line for each package, `<name>==<version> --hash=sha256:<64 hex>`, at "
-              "most 20 lines. Leave it empty when the image packages are enough.")
+_LOCK_RULE = ("one line `<name>==<version>` for each package that main.py imports from "
+              "PyPI, and one for each package that those packages need, because pip "
+              "installs with no dependencies. At most 20 lines. Write no hash: before the "
+              "install, the host adds the hash of each wheel of that release from PyPI. "
+              "Leave it empty when the image packages are enough.")
 _LOCK_RULE_IMAGE_ONLY = ("leave it empty. This build may use only the packages that the image "
                          "holds, and the check refuses a lock with a line.")
 
@@ -3460,9 +3687,49 @@ async def _session_smoke(build: ToolBuild, done: asyncio.Event) -> str:
         return "smoke_test passed. The build is done. Stop now."
     if build.rounds >= MAX_ROUNDS or build.revoke_failed or build.restore_failed:
         done.set()
-    return _session_reply(
-        f"smoke_test failed: {result.error_class} (round {build.rounds} of {MAX_ROUNDS}).",
-        result.output, "smoke_test")
+    state = f"smoke_test failed: {result.error_class} (round {build.rounds} of {MAX_ROUNDS})."
+    hint = _session_hint(result.error_class)
+    return _session_reply(f"{state} {hint}" if hint else state, result.output, "smoke_test")
+
+
+#: Task 5539: what the build model can do after a failed round, by code. Each
+#: hint is fixed text of this module, so it stays outside the frame.
+_SESSION_HINTS: dict[str, str] = {
+    MISSING_MODULE: ("main.py imports a package that is not installed. Write one "
+                     "`name==version` line for it, and for each package that it needs, in "
+                     "requirements.lock. The host adds the hashes."),
+    INSTALL_FAILED: ("pip could not install the lock. Read its output below. Each package "
+                     "that a package needs must have its own `name==version` line."),
+    LOCK_LINE: "Write each line of requirements.lock as `name==version` only.",
+    LOCK_RESOLVE_TOO_LARGE: "The lock with its hashes is too large. Use fewer packages.",
+}
+#: The hints of the codes of the resolve, by the reason code of
+#: ``user_tool_pkgcheck``. A reason that is not here gets
+#: :data:`_HINT_PYPI_FAULT`.
+_RESOLVE_HINTS: dict[str, str] = {
+    "http_status": ("PyPI has no release of this name and version. Check the exact name "
+                    "and version."),
+    "yanked": "PyPI withdrew this release. Write another version.",
+    "no_wheel": "This release has no wheel on PyPI. Write a version that has a wheel.",
+    "too_many_wheels": "This release has too many wheels. Write another version.",
+    "hash_unknown": ("A hash on this line is not of a wheel of this release on PyPI. Write "
+                     "the line as `name==version` with no hash. The host adds the hashes."),
+    "bad_name": "The name on this line is not a valid package name.",
+    "bad_version": "The version on this line must start with a digit.",
+    "bad_hash": "A hash on this line is not valid. Write the line with no hash.",
+    "duplicate_name": "A package is in requirements.lock twice. Keep one line for it.",
+}
+_HINT_PYPI_FAULT = "PyPI did not answer, so nothing was installed. Try smoke_test again."
+
+
+def _session_hint(code: str | None) -> str | None:
+    """The hint of the build model for *code* (task 5539), or None."""
+    code = str(code or "")
+    if code in _SESSION_HINTS:
+        return _SESSION_HINTS[code]
+    if code.startswith(LOCK_RESOLVE):
+        return _RESOLVE_HINTS.get(code[len(LOCK_RESOLVE):], _HINT_PYPI_FAULT)
+    return None
 
 
 def _session_reply(state: str, output: Any, tool: str) -> str:

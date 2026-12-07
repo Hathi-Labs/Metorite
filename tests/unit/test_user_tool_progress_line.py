@@ -77,10 +77,11 @@ MAIN_RUN_TEXTS = {
     "RAN": "Version {version} of the package {package} ran. Its result follows as data: {result}",
 }
 #: The sha256 of the flag-off texts of ``build_tool`` on main, joined by "\n"
-#: in the order of :data:`MAIN_BUILD_NAMES`.
+#: in the order of :data:`MAIN_BUILD_NAMES`. Task 5539 changed DECLINED,
+#: NOT_STARTED and FAILED: a plain reason, and no route to another agent.
 MAIN_BUILD_NAMES = ("REFUSED_OFF", "REFUSED_INPUT", "REFUSED_GAP", "DECLINED", "NOT_STARTED",
                     "FAILED", "SAVED")
-MAIN_BUILD_SHA = "98efe06caf1a2f361580d67524a5671de0fd7eec58d6102e2b7ba76928393e24"
+MAIN_BUILD_SHA = "1ac4af55982aed6db32dc3bdb4106a406c573898a0ab0d8a3d5b1ccb6c75e32f"
 #: ``INLINE_USED`` on main. It named the tool, and done-when 5 must catch it.
 MAIN_INLINE_USED = ("build_tool refused: this request had its one new tool already. Answer the "
                     "parts of the request that you can. Then say plainly which part you could "
