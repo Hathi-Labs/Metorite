@@ -19,8 +19,8 @@ The last term is a "none of them" arm, so at most one candidate can reach
 the network or a database, and the same input gives the same output.
 
 **The name.** Each name becomes its words through ``acb_common.name_match``
-(the one matcher, HRD-18a), one token of the text at a time. A token that
-splits in two words, such as a name with a dotless i (U+0131), gives no
+(the one matcher, HRD-18a), one token of the text at a time. A token with
+a letter that does not fold to ``a`` to ``z``, such as "Łukasz", gives no
 word. Two words are equal when ``name_match.word_score`` gives 1.0 in
 either direction, so a fold variant and an initial are equal. Two words
 are near at ``name_match.NEAR_SCORE``.
@@ -53,7 +53,6 @@ It imports the standard library and ``acb_common.name_match`` only. Fence:
 from __future__ import annotations
 
 import math
-import re
 import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -129,39 +128,41 @@ class Candidate:
 Words = tuple[str, ...]
 
 
-#: One token of a name as the text spells it: Unicode letters and digits,
-#: each with its combining marks. ``\w`` takes no mark (Mn), so without the
-#: mark class an NFD "Müller" splits in "mu" and "ller" (KG-22a-2).
-_MARKS = "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
-_TOKEN = re.compile(rf"(?:[^\W_][{_MARKS}]*)+")
-
-
 def _words(text: str | None) -> Words:
-    """The words of *text*, with no title.
-
-    ``name_match.words`` folds each token to ``a`` to ``z`` and ``0`` to
-    ``9``, so a letter with no fold (U+0131 the dotless i, ø, ł, đ, æ, œ)
-    splits a token in two. The Turkish "isik" with each i dotless gives
-    ``s`` and ``k``, and two false initials can make a pick (KG-22a-2). So
-    each token of the text counts alone: a token that gives two words or
-    more gives none. A word of one letter is an initial only when its token
-    is one letter, so a dotless i and a d give no ``d``. "J. R. Tolkien"
-    and "O'Brien" keep each word, because each of their tokens gives one
-    word.
-    """
+    """The words of *text*, with no title. :func:`_tokens` gives them."""
     return tuple(w for w in _tokens(text) if w not in TITLES)
 
 
+def _folds(ch: str) -> bool:
+    """True when *ch* folds to ``a`` to ``z`` or ``0`` to ``9``."""
+    return bool(name_match.words(ch))
+
+
 def _tokens(text: str | None) -> Words:
-    """The words of *text* by the rule of :func:`_words`, titles kept. The
-    company of a candidate splits by it too, so its run can cut the name.
-    The text is NFC first, so an NFD name gives the words of its NFC form."""
+    """The words of *text*, titles kept. The company of a candidate splits
+    by the same rule, so its run can cut the name (KG-22a-2).
+
+    A token is a run of letters and digits, each with its combining marks,
+    so an NFD "Müller" is one token. A token gives one word when each of its
+    letters folds to ``a`` to ``z`` or ``0`` to ``9``. Otherwise it gives no
+    word. ``name_match.words`` splits a token at a letter with no fold (the
+    dotless i, ø, ł, đ, æ, œ), and keeps the pieces: "Łukasz" gives
+    ``ukasz``, and a Turkish "Isik" with dotless i gives ``is`` and ``k``.
+    Those pieces are false initials and false names, so the token gives no
+    word.
+    """
     out: list[str] = []
-    for token in _TOKEN.findall(unicodedata.normalize("NFC", str(text or ""))):
-        got = name_match.words(token)
-        letters = sum(not unicodedata.combining(ch) for ch in token)
-        if len(got) == 1 and (len(got[0]) > 1 or letters == 1):
-            out.extend(got)
+    token: list[str] = []
+    for ch in [*str(text or ""), " "]:
+        if ch.isalnum() or (token and unicodedata.category(ch).startswith("M")):
+            token.append(ch)
+            continue
+        if token and all(unicodedata.category(c).startswith("M") or _folds(c)
+                         for c in token):
+            got = name_match.words("".join(token))
+            if len(got) == 1:
+                out.extend(got)
+        token = []
     return tuple(out)
 
 

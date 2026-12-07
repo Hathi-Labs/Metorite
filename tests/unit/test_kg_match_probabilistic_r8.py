@@ -490,9 +490,35 @@ async def test_a_slow_scorer_times_out_alone_and_the_sweep_commits(world, monkey
     rows = _rows(world, org)
     assert len(rows) == 6
     assert {(r["provenance"], r["confidence"]) for r in rows.values()} == {("AMBIGUOUS", HALF)}
-    # Non-vacuity: with the fast read, the same job writes the pick.
+    # Non-vacuity: with the fast read, the same job writes the pick. After a
+    # SUCCESS too, the session holds its old timeout for ``queue.complete``.
     monkeypatch.setattr(graph, "_NAME_SETS_SQL", slow.replace(" CROSS JOIN pg_sleep(3) AS z", ""))
-    await _run(world, org)
+
+    async def timed_job(db: Any) -> tuple[str, str, list[str]]:
+        seen: list[str] = []
+        real = graph.score_names
+
+        async def spy(d: Any, o: str, **kw: Any) -> Any:
+            got = await real(d, o, **kw)
+            seen.append(str((await d.execute(text(
+                "SELECT current_setting('statement_timeout')"))).scalar_one()))
+            return got
+
+        monkeypatch.setattr(graph, "score_names", spy)
+        first = str((await db.execute(text("SELECT current_setting('statement_timeout')")))
+                    .scalar_one())
+        await graph.sweep_job(db, {})
+        last = str((await db.execute(text("SELECT current_setting('statement_timeout')")))
+                   .scalar_one())
+        return first, last, seen
+
+    with structlog.testing.capture_logs() as logs:
+        first, last, seen = await _in_tenant(world, org, timed_job)
+    done = [e for e in logs if e.get("event") == "graph.name_match.done"]
+    assert len(done) == 1 and done[0]["written"] == 1
+    # The scorer ran under its own LOCAL limit, and the job got the old one back.
+    assert len(seen) == 1 and seen[0] != first
+    assert last == first
     assert _rows(world, org)[(s["e1"], s["asha"])]["confidence"] == _expected_pick()
 
 

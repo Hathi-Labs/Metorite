@@ -188,7 +188,7 @@ def test_probable_imports_the_standard_library_and_the_name_matcher_only() -> No
         elif isinstance(node, ast.ImportFrom):
             found |= {f"{node.module}.{a.name}" if node.module == "acb_common" else
                       str(node.module) for a in node.names}
-    assert found == {"__future__", "math", "re", "unicodedata", "collections.abc",
+    assert found == {"__future__", "math", "unicodedata", "collections.abc",
                      "dataclasses",
                      "acb_common.name_match"}, found
     source = PROBABLE.read_text(encoding="utf-8")
@@ -351,8 +351,25 @@ def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
     assert probable._company_words(holding) == ("holding",)
     assert probable.score_set("Ali Kaya \u0131ş\u0131k Holding", "", [
         holding, probable.Candidate("b", "person", "Veli Kaya")])[0] == "a"
-    # NFD text (macOS, vCard) gives the words of its NFC form, and no
-    # combining mark splits a token into a false initial.
+    # A first letter with no fold left a cut word that equals an initial.
+    # Each of these picked the initial at 0.9926 (verifier, 2026-12-07).
+    for shown, wrong, right in (
+            ("Łukasz Nowak", "U. Nowak", "Piotr Nowak"),
+            ("Øyvind Hansen", "Y. Hansen", "Erik Hansen"),
+            ("Đức Nguyen", "U. Nguyen", "Lan Nguyen"),
+            ("\u0131dris Kaya", "D. Kaya", "Selim Kaya")):
+        got = probable.score_set(shown, "", [probable.Candidate("a", "person", wrong),
+                                             probable.Candidate("b", "person", right)])
+        assert got[0] != "a", (shown, got)
+        assert len(probable._words(shown)) == 1, shown
+    # A split whose first piece has two letters: the whole token goes.
+    from acb_common import name_match
+
+    assert name_match.words("I\u015f\u0131k") == ["is", "k"]
+    assert probable._words("I\u015f\u0131k Kaya") == ("kaya",)
+    assert probable._words("Łukasz Nowak") == ("nowak",)
+    # NFD text (macOS, vCard): each mark stays on its letter, so no mark
+    # splits a token into a false initial.
     def nfd(x: str) -> str:
         return unicodedata.normalize("NFD", x)
 
@@ -362,6 +379,8 @@ def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
     assert probable._words(nfd("\u0131ş\u0131k Kaya")) == ("kaya",)
     # A mark with no NFC form stays on its letter: one letter, one initial.
     assert probable._words("J\u0301 Kaya") == ("j", "kaya")
+    # A mark that NFC cannot join (U+0332) stays on its letter too.
+    assert probable._words("Ka\u0332ya") == ("kaya",)
     cafe = probable.Candidate("a", "contact", "Ana Ruiz", nfd("Café Müller"))
     assert probable._company_words(cafe) == ("cafe", "muller")
     assert probable.score_set(nfd("Ana Ruiz Café Müller"), "", [

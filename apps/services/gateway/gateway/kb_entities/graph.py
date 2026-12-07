@@ -2137,15 +2137,17 @@ async def _name_match_step(db: Any, org: str, budget_s: float) -> None:
     sweep. The log holds counts only.
 
     A timeout raises SQLSTATE 57014, and the savepoint rolls back, its
-    ``statement_timeout`` too. After a success the old timeout comes back:
-    a LOCAL setting of a released savepoint holds to the end of the job's
-    transaction, and ``queue.complete`` runs in it."""
+    ``statement_timeout`` too. After a success the old timeout comes back
+    inside the savepoint, because a LOCAL setting of a released savepoint
+    holds to the end of the job's transaction, and ``queue.complete`` runs
+    in it. A timeout of that restore also rolls back the savepoint only, and
+    the RELEASE runs under the old timeout."""
     deadline = time.monotonic() + budget_s
     try:
         old = str((await db.execute(text(_TIMEOUT_READ_SQL))).scalar_one())
         async with db.begin_nested():
             got = await score_names(db, org, deadline=deadline)
-        await db.execute(text(_TIMEOUT_SQL), {"ms": old})
+            await db.execute(text(_TIMEOUT_SQL), {"ms": old})
     except Exception as exc:  # the scorer must not stop the sweep
         _log.warning("graph.name_match.failed", error=type(exc).__name__)
         return
