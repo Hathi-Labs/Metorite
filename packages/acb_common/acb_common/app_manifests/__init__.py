@@ -194,6 +194,61 @@ def sandbox_write_scope(pair: tuple[str, str | None]) -> str | None:
     return _SANDBOX_WRITE_SCOPE_OF.get((method, template))
 
 
+# ── The screen door (STU-CF-R3 B1, ``ai_studio.md`` §14 Group R3) ────────────
+#
+# A custom screen of a Studio app reads the CRM, tasks and the calendar list as
+# the viewer, with a ``core:<app>.<kind>.<verb>`` action. The allowlist is the
+# rows that already set ``sandbox=True``: they mean "member code reaches this
+# core row as the member". No row gets an ``op``, so the MCP door serves none
+# of them (MCP-P2a and AD-3 own that). The table below names only the reads of
+# R3. A pair that is not a ``sandbox`` row stops the import, so no write and no
+# calendar create can join. Fence: ``tests/unit/test_sandbox_routes_coverage.py``.
+
+#: ``(app, kind, verb)`` of each core read of a screen, mapped to its
+#: ``(method, template)``. ``companies`` is the CRM kind ``organizations``.
+SCREEN_OPS: Mapping[tuple[str, str, str], tuple[str, str]] = {
+    ("crm", "deals", "list"): ("GET", "/crm/deals"),
+    ("crm", "deals", "get"): ("GET", "/crm/deals/{record_id}"),
+    ("crm", "companies", "list"): ("GET", "/crm/organizations"),
+    ("crm", "companies", "get"): ("GET", "/crm/organizations/{record_id}"),
+    ("crm", "contacts", "list"): ("GET", "/crm/contacts"),
+    ("crm", "contacts", "get"): ("GET", "/crm/contacts/{record_id}"),
+    ("projects", "tasks", "list"): ("GET", "/projects/tasks"),
+    ("projects", "tasks", "get"): ("GET", "/projects/tasks/{task_id}"),
+    ("projects", "calendar", "list"): ("GET", "/projects/calendar"),
+}
+
+
+def _screen_rows() -> Mapping[tuple[str, str, str], DoorOp]:
+    """The row of each entry of :data:`SCREEN_OPS`. Each pair must be a
+    ``sandbox`` read of its app, else the import stops."""
+    apps = {"crm": CRM, "projects": PROJECTS_DOOR}
+    out: dict[tuple[str, str, str], DoorOp] = {}
+    for key, pair in SCREEN_OPS.items():
+        one = apps.get(key[0])
+        row = next((r for r in one.routes if (r.method, r.path) == pair), None) if one else None
+        if row is None or not row.sandbox or pair not in SANDBOX_ROUTES:
+            raise ValueError(f"screen op {key}: {pair} is not a sandbox read")
+        out[key] = DoorOp(app=one, route=row)  # type: ignore[arg-type]
+    return out
+
+
+_SCREEN_ROWS: Mapping[tuple[str, str, str], DoorOp] = _screen_rows()
+
+
+def screen_ids() -> tuple[str, ...]:
+    """The ``uses`` of each core read of a screen, as the catalog lists them."""
+    return tuple(f"core:{a}.{k}.{v}" for a, k, v in SCREEN_OPS)
+
+
+def screen_op(app_id: object, kind: object, verb: object) -> DoorOp | None:
+    """The row of one core read of a screen, or ``None``. Its ``route`` is a
+    ``sandbox`` GET of class A, and its ``op`` is empty."""
+    if not all(isinstance(x, str) for x in (app_id, kind, verb)):
+        return None
+    return _SCREEN_ROWS.get((str(app_id), str(kind), str(verb)))
+
+
 __all__ = [
     "APPS",
     "APP_ID_PATTERN",
@@ -209,6 +264,7 @@ __all__ = [
     "SANDBOX_ROUTES",
     "SANDBOX_WRITE_ROUTES",
     "SANDBOX_WRITE_SCOPES",
+    "SCREEN_OPS",
     "TOOL_APPS",
     "UUID_PATTERN",
     "VERSION_ARG",
@@ -232,5 +288,7 @@ __all__ = [
     "sandbox_excluded",
     "sandbox_scope",
     "sandbox_write_scope",
+    "screen_ids",
+    "screen_op",
 ]
 

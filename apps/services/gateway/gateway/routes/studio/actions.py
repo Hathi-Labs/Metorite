@@ -52,6 +52,12 @@ registry holds only tools with ``integration=None``.
    door, the skill check, publish and the tool gap never see one. Nothing
    runs the row, and ``_USES_RE`` does not take ``module:``.
 
+9. ``core`` (STU-CF-R3 B1, ``ai_studio.md`` §14 Group R3): each read of a
+   core app that a custom screen may make as the viewer, as
+   ``core:<app>.<kind>.<verb>``, class A. ``app_manifests.screen_ids`` is the
+   one list, and each one is a ``sandbox`` row. A row shows only for an org on
+   ``STUDIO_SCREEN_SDK_ORGS``. The door runs it through ``door_op.py``.
+
 A manifest row takes ``input_schema`` from ``agent_apps.args_schema`` (AD-9).
 
 No row is class X. ``output_schema`` is null for every row until a later
@@ -89,7 +95,7 @@ from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
-from acb_common.app_manifests import door_ops, every_app
+from acb_common.app_manifests import door_ops, every_app, screen_ids
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
@@ -240,6 +246,25 @@ def _logic_rows() -> list[dict[str, Any]]:
         if flags.module_flag_allowed(module.flag, org)]
 
 
+def _core_rows() -> list[dict[str, Any]]:
+    """The core reads of a screen (STU-CF-R3 B1), for an org on
+    ``STUDIO_SCREEN_SDK_ORGS``. The org is the bound tenant. A dark org gives
+    no row. Each row is class A: the app's own route decides as the viewer."""
+    if not flags.screen_sdk_allowed(current_tenant()):
+        return []
+    return [{
+        "id": uses,
+        "title": "Read " + " ".join(uses.split(":", 1)[1].split(".")[1:]),
+        "source": "core",
+        "class": "A",
+        "input_schema": None,
+        "output_schema": None,
+        "connection": None,
+        "app": uses.split(":", 1)[1].split(".")[0],
+        "tool": None,
+    } for uses in screen_ids()]
+
+
 def _chat_tool_rows() -> list[dict[str, Any]]:
     """The chat tools of the packs (TOF-1a), for an org on ``STUDIO_CHAT_TOOLS_ORGS``.
     The org is the bound tenant. A dark org gives no row and loads no tool."""
@@ -322,7 +347,7 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None,
     mcp, stale = await _mcp_rows(may_use, servers, link_filter=link_filter)
     rows = CatalogRows([*_manifest_rows(), *_integration_rows(),
                         *await _workflow_rows(own_names_of),
-                        *_logic_rows(), *mcp, *_chat_tool_rows()])
+                        *_logic_rows(), *mcp, *_chat_tool_rows(), *_core_rows()])
     rows.stale = stale
     rows.servers = servers
     return rows
@@ -492,13 +517,13 @@ async def module_rows(member: str) -> dict[str, Any]:
 NAMES_OWN = "own"
 
 #: CE-4c-1: the sources whose titles stay under ``?names=own``. Code writes
-#: the titles of ``manifest``, ``integration``, ``logic`` and ``tool``.
+#: the titles of ``manifest``, ``integration``, ``logic``, ``tool`` and ``core``.
 #: ``package`` rows are of the member's own packages only
 #: (``list_package_actions`` binds ``owner_email``). ``workflow`` rows are
 #: decided in :func:`_workflow_rows`. Each other source (``mcp``,
 #: ``module`` and any later one) shows its id: it fails closed.
 _OWN_TITLE_SOURCES = frozenset(
-    {"manifest", "integration", "logic", "tool", "package", "workflow"})
+    {"manifest", "integration", "logic", "tool", "package", "workflow", "core"})
 
 
 def _own_titles(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:

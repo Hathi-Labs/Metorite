@@ -1,0 +1,102 @@
+"""STU-CF-R3 A1 and B1, the hermetic half (task 5549).
+
+Spec: ``project-docs/specs/ai_studio.md`` §14 Group R3. The R8 half is
+``test_studio_screen_records_r8.py``.
+
+* The grammar reads ``core:<app>.<kind>.<verb>`` as the source ``core``.
+* ``refusal_for`` opens a class A core read only with the switch, a viewer
+  too, and the door key is ``CORE_OP``.
+* The catalog lists the core reads only for an org on the switch.
+* ``GET /studio/screen/me`` answers four keys, and none names an id.
+"""
+from __future__ import annotations
+
+import pytest
+from acb_common import app_manifests, get_settings
+from acb_common.studio_manifest import parse_uses, validate_manifest
+from gateway.routes.studio import actions, flags, invoke, screen_sdk
+
+ORG = "11111111-1111-4111-8111-111111111111"
+
+
+def test_the_grammar_reads_a_core_read():
+    ref = parse_uses("core:crm.deals.list")
+    assert ref is not None
+    assert (ref.source, ref.app, ref.kind, ref.op, ref.object) == (
+        "core", "crm", "deals", "list", None)
+    for bad in ("core:crm.deals", "core:Crm.deals.list", "core:crm.deals.list\n",
+                "core:crm..list", "core:"):
+        assert parse_uses(bad) is None
+
+
+def test_a_manifest_with_a_core_read_validates_against_the_catalog():
+    manifest = {"studio": 1, "id": "pulse", "name": "Pulse", "purpose": "Read deals.",
+                "objects": [], "actions": [{"id": "deals", "uses": "core:crm.deals.list"}]}
+    assert validate_manifest(manifest, catalog={"core:crm.deals.list": "A"}) == []
+    errors = validate_manifest(manifest, catalog={})
+    assert errors and "not in the catalog" in errors[0].message
+
+
+def test_the_switch_has_one_reader_and_is_off_by_default(monkeypatch):
+    monkeypatch.setattr(get_settings(), "studio_screen_sdk_orgs", "")
+    assert not flags.screen_sdk_allowed(ORG)
+    monkeypatch.setattr(get_settings(), "studio_screen_sdk_orgs", f" {ORG.upper()} ")
+    assert flags.screen_sdk_allowed(ORG) and not flags.screen_sdk_allowed(None)
+    monkeypatch.setattr(get_settings(), "studio_screen_sdk_orgs", "*")
+    assert flags.screen_sdk_allowed(ORG)
+
+
+def test_a_core_read_opens_only_with_the_switch():
+    ref = parse_uses("core:projects.tasks.list")
+    assert invoke._key(ref) == invoke.CORE_OP
+    assert invoke.refusal_for(ref, "A") == invoke.SOURCE_NOT_OPEN
+    assert invoke.refusal_for(ref, "A", screen_sdk=True) is None
+    # A viewer reads too: the app's own route decides as the viewer.
+    assert invoke.refusal_for(ref, "A", viewer=True, screen_sdk=True) is None
+    # The door op switch does not open a core read.
+    assert invoke.refusal_for(ref, "A", door_ops=True) == invoke.SOURCE_NOT_OPEN
+    assert invoke.refusal_for(ref, None, screen_sdk=True) == invoke.NOT_IN_CATALOG
+    assert invoke.refusal_for(ref, "B", screen_sdk=True) == invoke.APPROVAL_REQUIRED
+
+
+def test_the_core_op_of_a_read_is_its_sandbox_row():
+    class _User:
+        agent = None
+
+    refusal, door = invoke._core_op_of(parse_uses("core:crm.companies.get"), _User())
+    assert refusal is None and door is not None
+    assert (door.route.method, door.route.path) == ("GET", "/crm/organizations/{record_id}")
+    refusal, door = invoke._core_op_of(parse_uses("core:projects.calendar.create"), _User())
+    assert (refusal, door) == (invoke.NOT_IN_CATALOG, None)
+
+    class _Agent:
+        agent = object()
+
+    refusal, door = invoke._core_op_of(parse_uses("core:crm.deals.list"), _Agent())
+    assert (refusal, door) == (invoke.OUTSIDE_AGENT, None)
+
+
+def test_the_catalog_lists_the_core_reads_only_for_an_org_on_the_switch(monkeypatch):
+    monkeypatch.setattr(actions, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(get_settings(), "studio_screen_sdk_orgs", "")
+    assert actions._core_rows() == []
+    monkeypatch.setattr(get_settings(), "studio_screen_sdk_orgs", ORG)
+    rows = actions._core_rows()
+    assert [r["id"] for r in rows] == list(app_manifests.screen_ids())
+    assert {r["class"] for r in rows} == {"A"} and {r["source"] for r in rows} == {"core"}
+    assert "core:projects.calendar.create" not in {r["id"] for r in rows}
+
+
+def test_the_me_answer_names_no_id():
+    assert screen_sdk.ME_KEYS == ("name", "email", "role", "org_name")
+    assert not [k for k in screen_sdk.ME_KEYS if "id" in k.split("_")]
+
+
+@pytest.mark.parametrize("email,agent", [("system:internal", None), ("ana@x.test", object())])
+def test_me_is_for_a_member_only(email, agent):
+    class _User:
+        pass
+
+    u = _User()
+    u.email, u.agent, u.is_agent = email, agent, False
+    assert not screen_sdk._member(u)

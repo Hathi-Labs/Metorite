@@ -220,6 +220,12 @@ MCP_SERVER_NAME = r"[a-z0-9][a-z0-9-]{0,48}[a-z0-9]"
 #: each character outside ASCII. A name is at most 64 characters, the cap of a
 #: model tool name. A tool whose name this refuses gives no catalog row.
 MCP_TOOL_NAME = r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}"
+#: STU-CF-R3 B1 (task 5549). One read of a core app by a custom screen, as the
+#: viewer: ``core:<app>.<kind>.<verb>``, such as ``core:crm.deals.list``. The
+#: grammar takes any name. ``app_manifests.screen_op`` holds the one table of
+#: the reads that exist, and the catalog lists them only for an org on
+#: ``STUDIO_SCREEN_SDK_ORGS``.
+CORE_PART = r"[a-z][a-z0-9_]{0,31}"
 
 # `fullmatch` everywhere: Python `$` also matches before a final newline.
 _USES_RE = re.compile(
@@ -228,6 +234,7 @@ _USES_RE = re.compile(
     rf"|workflow:(?P<wf>{UUID_PATTERN})"
     rf"|logic:(?P<logic>{LOGIC_NAME})"
     rf"|mcp:(?P<mcp_server>{MCP_SERVER_NAME})\.(?P<mcp_tool>{MCP_TOOL_NAME})"
+    rf"|core:(?P<core_app>{CORE_PART})\.(?P<core_kind>{CORE_PART})\.(?P<core_verb>{CORE_PART})"
     rf"|(?P<app>{APP_ID_PATTERN})\.(?P<appop>{OP_PATTERN}))"
 )
 
@@ -280,22 +287,25 @@ class UsesRef:
 
     ``source`` is ``object``, ``manifest`` (an ``<app>.<op>`` door op),
     ``integration``, ``workflow``, ``logic`` (STU-B4a) or ``mcp``
-    (STU-B1b-1), the source names of the B1 catalog. ``logic`` is a
+    (STU-B1b-1), or ``core`` (STU-CF-R3 B1), the source names of the B1 catalog. ``logic`` is a
     first-party logic module: ``logic`` holds its name. ``mcp`` is one tool of
     an MCP server of the org: ``server`` holds the registry key of the server,
     and ``tool`` holds the tool name.
     ``object`` and ``op`` are set for an ``object:`` value. ``app`` and
     ``op`` are set for a door op (STU-B2b-2b): ``op`` then holds the door op
     name of that app. An integration and a workflow set none of them.
+    ``core`` is a read of a core app as the viewer: ``app`` holds the app,
+    ``kind`` the kind of record, and ``op`` the verb.
     """
 
-    source: Literal["object", "manifest", "integration", "workflow", "logic", "mcp"]
+    source: Literal["object", "manifest", "integration", "workflow", "logic", "mcp", "core"]
     object: str | None = None
     op: str | None = None
     app: str | None = None
     logic: str | None = None
     server: str | None = None
     tool: str | None = None
+    kind: str | None = None
 
 
 def parse_uses(uses: object) -> UsesRef | None:
@@ -315,6 +325,9 @@ def parse_uses(uses: object) -> UsesRef | None:
         return UsesRef(source="logic", logic=m.group("logic"))
     if m.group("mcp_server"):
         return UsesRef(source="mcp", server=m.group("mcp_server"), tool=m.group("mcp_tool"))
+    if m.group("core_app"):
+        return UsesRef(source="core", app=m.group("core_app"), kind=m.group("core_kind"),
+                       op=m.group("core_verb"))
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
@@ -1188,8 +1201,8 @@ def _check_uses(
         return _err(
             path,
             "Not an action id. Use object:<name>.<op>, <app>.<op>, "
-            "integration:<action>, workflow:<uuid>, logic:<name> "
-            f"or mcp:<server>.<tool>.{_got(a.uses)}",
+            "integration:<action>, workflow:<uuid>, logic:<name>, "
+            f"mcp:<server>.<tool> or core:<app>.<kind>.<verb>.{_got(a.uses)}",
         )
     if m.group("obj"):
         if m.group("obj") not in objects:

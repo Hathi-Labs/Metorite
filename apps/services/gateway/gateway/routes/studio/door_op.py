@@ -12,7 +12,9 @@ Knowledge, ``require_knowledge_enabled``, ``feature:knowledge`` and
 second table of handlers (D136).
 
 **The one builder.** :func:`call_of` gives the body of the door call, the
-args, to ``app_manifests.build_call`` (AD-7). A ``BadCall`` raises
+args, to ``app_manifests.build_call`` (AD-7). A core read of a screen
+(STU-CF-R3 B1) is a ``sandbox`` row with no op, so it goes to
+``build_route_call``, the builder that ``build_call`` calls. A ``BadCall`` raises
 :class:`BadArgs` with the key name. Before the build, the row limit of the
 args is at most :data:`MAX_ROWS` (AD-12), and a paged op with no limit gets
 :data:`MAX_ROWS`. So the app reads no more rows than the door gives, and a
@@ -65,6 +67,7 @@ from typing import Any
 import httpx
 from acb_common import get_logger
 from acb_common.app_manifests import BadCall, Call, DoorOp, build_call
+from acb_common.app_manifests.base import build_route_call
 from fastapi import Request
 from fastapi.responses import Response
 
@@ -169,6 +172,10 @@ def call_of(door: DoorOp, raw: bytes) -> tuple[Call, bool]:
         raise BadArgs(None)
     args, lowered = _limited(door, args)
     try:
+        if not door.name:
+            # STU-CF-R3 B1: a core read of a screen is a ``sandbox`` row with no
+            # op. The one builder of a row, with the open query of the door.
+            return build_route_call(door.route, args, open_query=True), lowered
         return build_call(door.app, door.name, args), lowered
     except BadCall as exc:
         raise BadArgs(exc.name[:64]) from None

@@ -375,10 +375,11 @@ def test_the_direct_set_is_create_update_delete_only() -> None:
     assert {("object", "create"), ("object", "update"),
             ("object", "delete")} == invoke.DIRECT_EXECUTORS
     # STU-D4b adds the aggregate, STU-D18-2a the tree, B2b-2b the door op,
-    # C4a-2 the history and D22c-1 the runs, to the open set.
+    # C4a-2 the history and D22c-1 the runs, to the open set. STU-CF-R3 B1
+    # adds the core read of a screen, a read too.
     assert {("object", "get"), ("object", "list"), ("object", "aggregate"),
             ("object", "tree"), ("object", "history"), ("object", "runs"),
-            invoke.DOOR_OP} == invoke.OPEN_EXECUTORS
+            invoke.DOOR_OP, invoke.CORE_OP} == invoke.OPEN_EXECUTORS
     assert not invoke.DIRECT_EXECUTORS & invoke.OPEN_EXECUTORS
 
 

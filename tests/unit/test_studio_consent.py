@@ -271,6 +271,7 @@ def test_each_uses_source_has_a_case_that_is_not_unknown() -> None:
         "workflow": f"workflow:{WF}",
         "logic": "logic:stock_check",
         "mcp": "mcp:acme.find",
+        "core": "core:crm.deals.list",
     }
     assert set(cases) == USES_SOURCES == set(get_args(get_type_hints(UsesRef)["source"]))
     for source, uses in cases.items():

@@ -80,7 +80,7 @@ RUNTIME_ORDER = ("none", "browser", "sandbox", "packages")
 
 #: The ``UsesRef.source`` values that :func:`consent` sorts. The fence holds
 #: this equal to the ``Literal`` of ``studio_manifest.UsesRef``.
-USES_SOURCES = frozenset({"object", "manifest", "integration", "workflow", "logic", "mcp"})
+USES_SOURCES = frozenset({"object", "manifest", "integration", "workflow", "logic", "mcp", "core"})
 
 #: Why each field with the part ``none`` can never give the app more reach.
 #: The fence pins this exact list, so a field moves here only with a reason.
@@ -354,7 +354,9 @@ class _Sink:
             self.sends["logic"].add(ref.logic)
         elif ref.source == "mcp" and ref.server and ref.tool:
             self.sends["mcp_tools"].add(uses)
-        elif ref.source == "manifest" and ref.app and ref.op:
+        elif ref.source in ("manifest", "core") and ref.app and ref.op:
+            # STU-CF-R3 B1: a core read of a screen reads another app as the
+            # viewer, as a door op does, so it shows with the door ops.
             self.sends["door_ops"].add(uses)
         else:
             self.sends["unknown"].add(uses)

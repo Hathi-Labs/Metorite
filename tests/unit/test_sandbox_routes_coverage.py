@@ -372,3 +372,38 @@ def test_no_delete_and_no_class_x_row_is_a_write_row():
     assert {"crm:write", "projects:write"} == app_manifests.SANDBOX_WRITE_SCOPES
     assert app_manifests.sandbox_write_scope(("POST", None)) is None
     assert app_manifests.sandbox_write_scope(("GET", "/crm/leads")) is None
+
+
+# ── The screen door (STU-CF-R3 B1, ``ai_studio.md`` §14 Group R3) ─────────────
+
+#: The reads of R3, written by hand. A new screen op fails here until a person
+#: adds it, and so reviews it.
+SCREEN_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/crm/deals"), ("GET", "/crm/deals/{record_id}"),
+    ("GET", "/crm/organizations"), ("GET", "/crm/organizations/{record_id}"),
+    ("GET", "/crm/contacts"), ("GET", "/crm/contacts/{record_id}"),
+    ("GET", "/projects/tasks"), ("GET", "/projects/tasks/{task_id}"),
+    ("GET", "/projects/calendar"),
+})
+
+
+def test_each_screen_op_is_a_sandbox_read_and_no_write():
+    """The screen allowlist is the ``sandbox`` rows. No screen op is a
+    ``sandbox_write`` row, and none names a write verb or a calendar create."""
+    pairs = set(app_manifests.SCREEN_OPS.values())
+    assert pairs == SCREEN_PAIRS
+    assert pairs <= app_manifests.SANDBOX_ROUTES
+    assert not pairs & set(app_manifests.SANDBOX_WRITE_ROUTES)
+    assert {verb for _, _, verb in app_manifests.SCREEN_OPS} == {"list", "get"}
+    assert ("projects", "calendar", "list") in app_manifests.SCREEN_OPS
+    assert ("projects", "calendar", "create") not in app_manifests.SCREEN_OPS
+
+
+def test_no_screen_op_sets_a_door_op():
+    """A screen op never opens a row to outside agents (MCP-P2a and AD-3)."""
+    for key in app_manifests.SCREEN_OPS:
+        door = app_manifests.screen_op(*key)
+        assert door is not None
+        assert door.route.op == "" and door.route.sandbox and door.route.cls == "A"
+    assert app_manifests.screen_op("projects", "calendar", "create") is None
+    assert app_manifests.screen_op("crm", "deals", "update") is None

@@ -156,6 +156,18 @@ parent_id}``. Unlike the aggregate, a viewer of an install (J2a) reads a tree,
 with the values of the installed fields only, because the reader applies the
 row rules and the hidden keys.
 
+**A core read (STU-CF-R3 B1, ``ai_studio.md`` §14 Group R3).** A class A
+``core:<app>.<kind>.<verb>`` action of a custom screen reads the CRM, tasks or
+the calendar list as the caller, a viewer too. Its class comes from the
+catalog, which lists it only while ``STUDIO_SCREEN_SDK_ORGS`` holds the org,
+and ``refusal_for`` reads the same switch. ``app_manifests.screen_op`` maps it
+to one ``sandbox`` row, the screen allowlist, and that row has no ``op``.
+Then it takes each step of a door op above: the same checks, the same body
+rule, the second check with the same ``uses``, the loopback of
+``door_op.py`` with the caller's own headers, and the same audit row. So the
+app's router and its rules of who sees what decide. A read that the table does
+not hold, a calendar create too, gets ``not_in_catalog``.
+
 **Tenancy and the member (R5).** The org is the bound session
 (``_tenant_session()``), and the member is ``user.email``. No check reads an
 org, a member or a package from the path, the query or the body. A key such
@@ -501,6 +513,7 @@ __all__ = [
     "ASK_MARKER",
     "CONNECTION_STATUS",
     "CONNECTION_TEXT",
+    "CORE_OP",
     "DELEGATED_EXECUTORS",
     "DIRECT_EXECUTORS",
     "DOOR_OP",
@@ -545,14 +558,20 @@ _log = get_logger("gateway.studio.invoke")
 #: the org (``flags.door_ops_allowed``), and the executor is ``door_op.py``.
 DOOR_OP: tuple[str, str | None] = ("manifest", None)
 
+#: The key of a core read of a screen in :data:`OPEN_EXECUTORS` (STU-CF-R3
+#: B1): each class A ``core:<app>.<kind>.<verb>`` action. It runs only while
+#: ``STUDIO_SCREEN_SDK_ORGS`` holds the org (``flags.screen_sdk_allowed``),
+#: and its executor is the door op of ``door_op.py``, on a ``sandbox`` row.
+CORE_OP: tuple[str, str | None] = ("core", None)
+
 #: The executors that the door opens, as (source, op): the object ``get`` of
 #: B2a, the object ``list`` of B2b-1, the object ``aggregate`` of D4b, the
 #: object ``tree`` of D18-2a, the object ``history`` of C4a-2, the object
-#: ``runs`` of D22c-1, and the door op of B2b-2b.
+#: ``runs`` of D22c-1, the door op of B2b-2b, and the core read of STU-CF-R3 B1.
 OPEN_EXECUTORS: frozenset[tuple[str, str | None]] = frozenset(
     {("object", "get"), ("object", "list"), ("object", "aggregate"), ("object", "tree"),
      ("object", "history"), ("object", "runs"),
-     DOOR_OP})
+     DOOR_OP, CORE_OP})
 
 #: The mode of :func:`_run_executor` for a door op (B2b-2b).
 DOOR_OP_MODE = "door_op"
@@ -1152,16 +1171,19 @@ def _with_set(op: str, raw: bytes, out: _Outcome) -> bytes | None:
 
 
 def _key(ref: UsesRef) -> tuple[str, str | None]:
-    """The executor key of *ref*: :data:`DOOR_OP` for each door op, else the
-    source and the verb."""
-    return DOOR_OP if ref.source == "manifest" else (ref.source, ref.op)
+    """The executor key of *ref*: :data:`DOOR_OP` for each door op,
+    :data:`CORE_OP` for each core read (STU-CF-R3 B1), else the source and
+    the verb."""
+    if ref.source == "manifest":
+        return DOOR_OP
+    return CORE_OP if ref.source == "core" else (ref.source, ref.op)
 
 
 def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
                 delegated: bool = False, viewer: bool = False,
                 preview: bool = False, door_ops: bool = False,
                 logic: bool = False, live: bool = False,
-                documents: bool = False) -> str | None:
+                documents: bool = False, screen_sdk: bool = False) -> str | None:
     """The refusal code of an action of *ref* and class *cls*, or None when
     an executor runs it. *cls* is None when no source gives the action a
     class. A class B or C object action runs for a *direct* call when
@@ -1184,7 +1206,10 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     *documents*, the switch of ``STUDIO_DOCUMENTS_ORGS``. A viewer gets
     :data:`READ_ONLY`. Only a *direct* call runs it, and a *preview* gets a
     simulated answer. Each other call gets :data:`APPROVAL_REQUIRED`, and the
-    door builds no card."""
+    door builds no card.
+    A class A core read of a screen (STU-CF-R3 B1, ``core:``) runs only with
+    *screen_sdk*, the switch of ``STUDIO_SCREEN_SDK_ORGS``. A viewer runs it
+    too, because the app's own route decides as the viewer."""
     if cls is None:
         return NOT_IN_CATALOG
     if cls == "X":
@@ -1207,6 +1232,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
             return None
         return APPROVAL_REQUIRED
     if cls != "A" or _key(ref) not in OPEN_EXECUTORS or (_key(ref) == DOOR_OP and not door_ops):
+        return SOURCE_NOT_OPEN
+    if _key(ref) == CORE_OP and not screen_sdk:
         return SOURCE_NOT_OPEN
     return None
 
@@ -1239,6 +1266,27 @@ def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | N
         return NOT_IN_CATALOG, None
     path = door.route.path
     if (door.route.cls != "A" or door.route.method != "GET"
+            or path == door_op.STUDIO_PREFIX or path.startswith(door_op.STUDIO_PREFIX + "/")):
+        return SOURCE_NOT_OPEN, None
+    return None, door
+
+
+def _core_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | None]:
+    """The ``sandbox`` row of the class A core read *ref*, or its refusal
+    (STU-CF-R3 B1). It runs before the body read, as :func:`_door_op_of`.
+
+    A signed outside agent gets :data:`OUTSIDE_AGENT`: a core read is for a
+    screen of a member. A read that ``app_manifests.screen_op`` does not hold
+    gets :data:`NOT_IN_CATALOG`, so a calendar create never runs. A row that is
+    not a ``sandbox`` GET of class A, or a route under ``/studio``, gets
+    :data:`SOURCE_NOT_OPEN`."""
+    if user.agent is not None:
+        return OUTSIDE_AGENT, None
+    door = app_manifests.screen_op(ref.app, ref.kind, ref.op)
+    if door is None:
+        return NOT_IN_CATALOG, None
+    path = door.route.path
+    if (door.route.cls != "A" or door.route.method != "GET" or not door.route.sandbox
             or path == door_op.STUDIO_PREFIX or path.startswith(door_op.STUDIO_PREFIX + "/")):
         return SOURCE_NOT_OPEN, None
     return None, door
@@ -3455,7 +3503,7 @@ def _held_door_op(ref: UsesRef, out: _Outcome, uses: str | None, cls: str | None
     *cls*, which the catalog gave outside the session, holds again. A
     manifest that changed during the read to name another action gets
     ``source_not_open``, and nothing runs."""
-    if ref.source != "manifest" or out.uses != uses:
+    if ref.source not in ("manifest", "core") or out.uses != uses:
         out.refusal = SOURCE_NOT_OPEN
         return None
     out.cls = cls
@@ -4614,12 +4662,15 @@ async def invoke_action(
                 out.refusal = refusal_for(
                     ref, out.cls, viewer=out.viewer, preview=preview,
                     door_ops=flags.door_ops_allowed(user.organization_id),
-                    live=live_preview_on(user.organization_id))
-                if out.refusal is None and _key(ref) == DOOR_OP and out.cls == "A":
+                    live=live_preview_on(user.organization_id),
+                    screen_sdk=flags.screen_sdk_allowed(user.organization_id))
+                if out.refusal is None and _key(ref) in (DOOR_OP, CORE_OP) and out.cls == "A":
                     # B2b-2b: a class A door op runs as the caller, a viewer
                     # too. The app's own gates decide. A read in a preview is
-                    # a real read (G4).
-                    out.refusal, door = _door_op_of(ref, user)
+                    # a real read (G4). STU-CF-R3 B1: a core read of a screen
+                    # runs the same way, on its ``sandbox`` row.
+                    out.refusal, door = (_door_op_of(ref, user) if _key(ref) == DOOR_OP
+                                         else _core_op_of(ref, user))
                     if out.refusal is None and door_op.repeated(request.headers):
                         # Two values of one identity header name no single caller.
                         out.fail = _Fail("refused", BAD_INPUT, HTTPException(
