@@ -1133,12 +1133,13 @@ def _permission_gate(
     ``decide()`` applies its MCP rule. They are set after the argument
     mapping, so a tool argument cannot write them. A caller that needs a
     fail-closed answer must not trust ``gate_error``: the MCP gate shows a
-    card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2)
-    and ``mcp_member_run`` (MCP-NC1).
+    card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2),
+    ``mcp_member_run`` (MCP-NC1) and ``mcp_read_granted`` (PERM-1, task 5527:
+    ``permission_policy.MCP_NO_CARD_CODES``).
     """
     try:
         from acb_skills.permission_policy import (  # noqa: PLC0415
-            build_tool_call_context, decide,
+            build_tool_call_context, decide, read_grant_on,
         )
         request = build_tool_call_context(tool_name, call_kwargs or {})
         if facts:
@@ -1153,6 +1154,10 @@ def _permission_gate(
         request["after_untrusted_answer"] = (
             bool(after_untrusted_answer) or read_untrusted_answer()
         ) and not _run_reads_mail_itself()
+        # PERM-1 (task 5527): the flag fact, set last from the bound tenant,
+        # so neither a tool argument nor a caller fact writes it (R5). Only
+        # an MCP or API call of a member's run reads it (``_granted_read``).
+        request["perm_read_grant"] = read_grant_on()
         ok, code, _ = decide(request)
         mode = os.environ.get(
             "AGENT_PERMISSION_MODE", "enforce"
@@ -1607,7 +1612,9 @@ def _handoff_child_held(fn: Any) -> bool:
 
 def _after_untrusted_answer(reason: str, marked: bool = False) -> bool:
     """True when the decision was the untrusted-answer card. A gate fault in a
-    marked session counts too, so a bug never opens the control."""
+    marked session counts too, so a bug never opens the control. PERM-1 (task
+    5527): ``mcp_read_granted`` is not the card. An injected tool never gets
+    it, because it carries no ``mcp_tool`` fact."""
     try:
         from acb_skills.permission_policy import UNTRUSTED_ANSWER_CONFIRM
     except ImportError:  # pragma: no cover
@@ -7676,6 +7683,83 @@ def _holds_untrusted_pack(agent: Any) -> bool:
     return False
 
 
+def _mail_reads_open(agent: Any, organization_id: str | None, member_present: bool) -> bool:
+    """PERM-1 (task 5527): True when a run that holds the email pack keeps the
+    read tools of each granted MCP server (``agent_architecture.md`` §12.2
+    WS-8c item 34). Each of these must hold:
+
+    * ``PERM_READ_GRANT_ORGS`` names the org, which is *organization_id* (the
+      server's stamp) or the run binding, never the payload (R5);
+    * the agent is a native MAF agent, and ``MAF_MCP_ORGS`` names the org;
+    * a verified member started the run (*member_present*), a person watches
+      it, and it is not a run that refuses cards (a WhatsApp run).
+
+    An agent of ``UNTRUSTED_INPUT_AGENTS`` and a ``no_egress`` run never reach
+    here. A fault reads as False, so the run keeps OA-7b."""
+    try:
+        from acb_skills.permission_policy import read_grant_on
+
+        from orchestrator import _maf_mcp
+
+        org = organization_id or _run_org_or_none()
+        return bool(
+            member_present is True and org and read_grant_on(org)
+            and _maf_mcp.is_native_maf_agent(agent) and _maf_mcp.maf_mcp_org_allowed(org)
+            and _maf_mcp._person_present() and not _maf_mcp._refuses_cards())
+    except Exception as exc:  # the class only
+        _log.warning("mcp.mail_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
+def _no_read_servers(attached: Any, tools: Any) -> frozenset[str]:
+    """PERM-1 (task 5527): the names of the servers of a reads-only run that
+    attached with no read tool, such as a server whose one tool says that it
+    can change data, with no read-only key. The run reads nothing there, so the
+    chat names it as held (CSY-5 ``mail``), not as a system it can read. A
+    fault names none."""
+    try:
+        from orchestrator._maf_mcp import shown_remote_names
+
+        names = {str(n) for n in attached or []}
+        return frozenset(str(getattr(t, "name", "")) for t in tools or []
+                         if str(getattr(t, "name", "")) in names and not shown_remote_names(t))
+    except Exception as exc:  # the class only
+        _log.warning("mcp.no_read_servers_unavailable", error=type(exc).__name__)
+        return frozenset()
+
+
+def _split_reads_only(maf_servers: list[Any], reads_only: bool) -> tuple[list[Any], list[Any]]:
+    """PERM-1 (task 5527): ``(servers to attach, servers held whole)``.
+
+    With *reads_only* False, the servers are as they were, and none is held.
+    Else "always confirm" revokes the grant, so such a server stays out of a
+    run that holds the email pack, as before. Each other server attaches with
+    its read tools only (``McpServer.reads_only``)."""
+    if not reads_only:
+        return maf_servers, []
+    held = [srv for srv in maf_servers if srv.always_confirm]
+    kept = [dataclasses.replace(srv, reads_only=True)
+            for srv in maf_servers if not srv.always_confirm]
+    return kept, held
+
+
+def _api_mail_reads_open(organization_id: str | None) -> bool:
+    """PERM-1 (task 5527): True when a run that holds the email pack may get
+    the API tools, which only read. ``PERM_READ_GRANT_ORGS`` names the org of
+    the run, and the run does not refuse cards. :func:`_api_run_gate` checks
+    the member, the person and the rest. A fault reads as False."""
+    try:
+        from acb_skills.permission_policy import read_grant_on
+
+        from orchestrator import _maf_mcp
+
+        org = organization_id or _run_org_or_none()
+        return bool(org and read_grant_on(org) and not _maf_mcp._refuses_cards())
+    except Exception as exc:  # the class only
+        _log.warning("api.mail_reads_check_failed", error=type(exc).__name__)
+        return False
+
+
 def merge_mcp_servers(
     agent: Any, servers: dict[str, dict[str, Any]], *, override: bool,
 ) -> None:
@@ -7835,7 +7919,14 @@ async def _inject_mcp_servers(
         # a server, and no check here can prove that a server cannot fetch.
         _log.info("mcp.untrusted_input_agent_skipped", agent=agent_name)
         return
+    reads_only = False
     if _holds_untrusted_pack(agent):
+        # PERM-1 (task 5527, dark behind PERM_READ_GRANT_ORGS): a member's
+        # run keeps the READ tools of each granted server (:func:`_mail_reads_open`).
+        reads_only = _mail_reads_open(agent, organization_id, member_present)
+    if reads_only:
+        _log.info("mcp.untrusted_pack_reads_only", agent=agent_name)
+    elif _holds_untrusted_pack(agent):
         # WS-67 OA-7b (§4.2.3): a run that holds the email pack reads mail
         # in its own run, so it gets no server either. Packs load before
         # this step (OA-7c).
@@ -7871,7 +7962,8 @@ async def _inject_mcp_servers(
 
     servers = [srv for srv in stored if _keep_mcp_server(srv, agent_name)]
     if native:
-        maf_servers = _maf_servers(servers, is_authorized)
+        maf_servers, mail_held = _split_reads_only(
+            _maf_servers(servers, is_authorized), reads_only)
         attached: Any = []
         reasons: dict[str, str] = {}
         tools: Any = getattr(agent, "mcp_tools", None)
@@ -7903,7 +7995,19 @@ async def _inject_mcp_servers(
                   if str(p.name) not in held_names]
         for srv in parked:
             reasons.setdefault(str(srv.name), "reconnect")
-        if maf_servers or parked:
+        # PERM-1: a server that the run held whole gets the CSY-5 `mail` line.
+        # So does a server that attached with no read tool: it reads nothing.
+        no_reads = _no_read_servers(attached, tools) if reads_only else frozenset()
+        for name in sorted({*(str(srv.name) for srv in mail_held), *no_reads}):
+            reasons[name] = "mail"
+        attached = [n for n in attached or [] if str(n) not in no_reads]
+        if reads_only:
+            # HRD-1d with PERM-1: a call of a held tool says why. A server
+            # that attached keeps its reads, and the answer says so.
+            await _note_withheld_servers(
+                agent, agent_name, organization_id=str(org), is_authorized=is_authorized,
+                reads=frozenset(str(n) for n in attached), reads_open=True)
+        if maf_servers or parked or mail_held:
             models = await _mcp_models(str(org), servers, attached)
             _note_mcp_briefs([*servers, *parked], attached, tools, reasons, models)
             await _count_left_out(str(org), reasons)
@@ -7991,6 +8095,11 @@ async def _inject_api_connections(
         names = frozenset(await api_tools.attach(agent, org=org, member=member, has=has))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
+    if _holds_untrusted_pack(agent):
+        # PERM-1 (task 5527): a run that holds the email pack passed the gate
+        # only with PERM_READ_GRANT_ORGS on. It gets the three API tools,
+        # which only read, and no mirror or data tool, as before.
+        return names
     try:
         from orchestrator import mirror_tools
 
@@ -8033,7 +8142,7 @@ def _api_run_gate(
     if agent_name in UNTRUSTED_INPUT_AGENTS:
         _log.info("api.untrusted_input_agent_skipped", agent=agent_name)
         return None
-    if _holds_untrusted_pack(agent):
+    if _holds_untrusted_pack(agent) and not _api_mail_reads_open(organization_id):
         _log.info("api.untrusted_pack_skipped", agent=agent_name)
         return None
     org = organization_id or _run_org_or_none()
@@ -8120,6 +8229,7 @@ async def _inject_job_api_tools(
 
 async def _note_withheld_servers(
     agent: Any, agent_name: str, *, organization_id: str | None, is_authorized: Any,
+    reads: frozenset[str] = frozenset(), reads_open: bool = False,
 ) -> None:
     """HRD-1d (task 3719): tell the unknown-tool answer of this run which MCP
     servers the run held back, because it holds a pack that reads mail from
@@ -8137,7 +8247,14 @@ async def _note_withheld_servers(
     It reads only when the view holds a chat provider
     (``unknown_tool.reads_withheld``), so a step and a later agent of the run
     read nothing. Never raises. A fault leaves no value, and the answer stays
-    the answer of HRD-1c."""
+    the answer of HRD-1c.
+
+    PERM-1 (task 5527): *reads* names the servers that attached with their
+    read tools only. A call of another tool of such a server gets
+    ``unknown_tool.WITHHELD_MAIL_READS``. Each other row keeps
+    ``WITHHELD_MAIL``. Empty, the default, keeps the value of HRD-1d. With
+    *reads_open* True (the flag on, in a member's run), each other row gets
+    ``WITHHELD_MAIL_HELD``, which names no new chat."""
     try:
         from acb_skills import unknown_tool
 
@@ -8150,9 +8267,13 @@ async def _note_withheld_servers(
         # An empty list then changes nothing (``note_withheld`` keeps no value).
         rows = await _attachable_rows(agent, agent_name, org, is_authorized)
         names = [str(srv.name) for srv in rows]
+        held = [n for n in names if n not in reads]
+        read_prefixes = [_maf_mcp.tool_prefix(n) for n in names if n in reads]
         if unknown_tool.note_withheld(
-                agent, [_maf_mcp.tool_prefix(n) for n in names],
-                reason=unknown_tool.WITHHELD_MAIL_REASON):
+                agent, [_maf_mcp.tool_prefix(n) for n in held],
+                reason=(unknown_tool.WITHHELD_MAIL_HELD_REASON if reads_open
+                        else unknown_tool.WITHHELD_MAIL_REASON),
+                **({"reads": read_prefixes} if read_prefixes else {})):
             _log.info("mcp.withheld_noted", agent=agent_name, servers=len(names))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("mcp.withheld_unavailable", error=type(exc).__name__)
@@ -8308,16 +8429,28 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
         await _note_unanswered(org, [n for n, r in out.items() if r == "unreachable"])
         names = {str(n) for n in (attached or [])}
         from acb_skills.egress import session_is_marked
-        from acb_skills.permission_policy import MCP_READ_ONLY, MCP_READ_ONLY_KEY, decide
+        from acb_skills.permission_policy import (
+            MCP_READ_GRANTED,
+            MCP_READ_ONLY,
+            MCP_READ_ONLY_KEY,
+            decide,
+            read_grant_on,
+        )
 
         marked = bool(await session_is_marked())
+        # PERM-1 (task 5527): the same flag fact as the gate, so a granted
+        # read is never named ``asks_each_call``. Off, nothing changes.
+        grant_on = read_grant_on(org)
         by_name = {str(getattr(t, "name", "")): t for t in tools or []}
         for srv in maf_servers:
             if str(srv.name) not in names:
                 continue
-            meta = getattr(by_name.get(str(srv.name)), "__dict__", {}).get("_ws8c_tool_meta") or {}
+            tool = by_name.get(str(srv.name))
+            meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
             if not meta:
                 continue
+            # PERM-1: a server with reads only holds its read tools only.
+            shown = set(_maf_mcp.shown_remote_names(tool))
 
             def needs_card(hints: Any, after_mark: bool) -> bool:
                 _ok, code, _ = decide({
@@ -8326,10 +8459,11 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
                     # MCP-NC1: a member's run needs no card, so the same fact as the gate.
                     "mcp_member_present": bool(member_present),
                     "after_untrusted_answer": after_mark,
+                    "perm_read_grant": grant_on, "mcp_granted": True,
                 })
-                return code not in (MCP_READ_ONLY, MCP_READ_ONLY_KEY)
+                return code not in (MCP_READ_ONLY, MCP_READ_ONLY_KEY, MCP_READ_GRANTED)
 
-            hints = [getattr(m, "hints", None) for m in meta.values()]
+            hints = [getattr(m, "hints", None) for k, m in meta.items() if k in shown]
             if not member_present and all(needs_card(h, marked) for h in hints):
                 out[str(srv.name)] = "no_card"
             elif marked and any(needs_card(h, True) and not needs_card(h, False) for h in hints):
@@ -8407,9 +8541,16 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         names = {str(n) for n in (attached or [])}
         remote: dict[str, list[str]] = {}
         said: dict[str, str | None] = {}
+        from acb_skills.permission_policy import read_grant_on
+
+        from orchestrator._maf_mcp import shown_remote_names
+
+        # PERM-1: the reason texts of the flag. Off, the bytes of CSY-5.
+        granted = bool(reasons) and read_grant_on() is True
+
         for tool in tools or []:
-            meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
-            remote[str(getattr(tool, "name", ""))] = [str(k) for k in meta]
+            # PERM-1: a server with reads only names its read tools only.
+            remote[str(getattr(tool, "name", ""))] = shown_remote_names(tool)
             said[str(getattr(tool, "name", ""))] = server_instructions(tool)
         briefs = [
             (str(s.name), server_brief.server_brief(
@@ -8422,7 +8563,7 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         unanswered = (_UNANSWERED.get() or {}) if reasons else {}
         notes = [
             (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)],
-                                                   unanswered.get(str(s.name))))
+                                                   unanswered.get(str(s.name)), reads_granted=granted))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
         server_brief.set_attached(briefs, notes)

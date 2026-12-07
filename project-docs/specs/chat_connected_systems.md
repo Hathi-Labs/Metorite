@@ -140,6 +140,19 @@ Four causes, in order of weight:
 4. **A chat that read mail asks a card for each MCP call.** The chat keeps a
    mark after it reads mail (EM-G11d), for 400 days. In such a chat, each MCP
    call asks the member, also with the read-only key.
+   **PERM-1 amends this (task 5527, dark behind `PERM_READ_GRANT_ORGS`).**
+   Owner, 2026-12-07: "I think we need to ease off on the number of permission
+   grants that are needed and possibly do only a one-time permission grant at
+   the beginning of the connection. For read-only access, I don't think we
+   need to ask for that many permissions, and we can directly do the reads."
+   With the flag on, a read of a granted server runs with no card in a
+   member's chat, also after the mark. A run that holds the email pack keeps
+   the read tools of each granted server. A write, a send, a tool with no
+   hints and a server set to "always confirm" still ask the card. With the
+   flag on, the CSY-5 lines `mail` and `asks_each_call` name no new chat, and
+   they do not say that the reads of a granted system are off.
+   D-number: requested in the PR. `agent_architecture.md` §12.2 WS-8c item 34
+   holds the rule and the accepted risk.
 
 The plan, as a ladder (§8):
 
@@ -537,7 +550,10 @@ then call it". The chat needs that recipe.
   refuses, or that OA-7b held back, is not in the run, so its tools never
   load. A first-party tool name of the run never loads a server tool, so a
   server `crm` cannot take `crm_update_record` (review P2). A chat that read
-  mail still asks the card for each call (EM-G11d). A
+  mail still asks the card for each call (EM-G11d). PERM-1 (task 5527, dark
+  behind `PERM_READ_GRANT_ORGS`, `agent_architecture.md` §12.2 WS-8c item 34)
+  amends this for a read of a granted server, which then runs with no card.
+  The owner's words of 2026-12-07 sit in item 4 of §1. A
   run that withholds the loaders loads nothing. A name that no server of the
   run lists keeps the unknown-tool answer. The log line is
   `mcp.loader action=autoload`, with the server and the tool. Fence:

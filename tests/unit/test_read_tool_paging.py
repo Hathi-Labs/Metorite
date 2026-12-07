@@ -126,6 +126,9 @@ ALLOWED: dict[str, str] = {
         'Text, not rows: the cut shortens one string.',
     'packages/acb_skills/acb_skills/ask_tools.py::clip_words::t[:room]':
         'Text, not rows: the cut shortens one string.',
+    'packages/acb_skills/acb_skills/ask_tools.py::skipped_call_line::entries[:SKIP_LINE_MAX]':
+        "PERM-1 (task 5527): the 'Not run' line names five calls. It ends with "
+        "'N more', and no call runs.",
     'apps/agents/agent-email-assistant/agents.py::_card_files::items[:cap]':
         "A confirm card's file line. It ends with '+N more', and the files are the member's own.",
     'apps/agents/agent-email-assistant/agents.py::_card_targets::addrs[:cap]':
@@ -373,7 +376,7 @@ ALLOWED: dict[str, str] = {
 #: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
 #: with a last line that counts the rest (101).
 #: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
-ALLOWED_CEILING = 102
+ALLOWED_CEILING = 103  # PERM-1 (task 5527): the skipped-call line
 
 
 def _stringy(node: ast.AST) -> bool:

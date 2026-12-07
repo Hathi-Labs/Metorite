@@ -7842,15 +7842,25 @@ def _take_card_line() -> str:
     A chat message closed a write card that nobody answered. The server adds
     the line, not the model. Each finished run takes it BEFORE it saves the
     native session, so the stored session holds it too
-    (:func:`_finish_native_session`). Never raises."""
+    (:func:`_finish_native_session`). Never raises.
+
+    PERM-1 (task 5527): the line of the calls of a connected system that did
+    not run (``ask_tools.take_skipped_call_line``) comes after it, in the same
+    text. Only a run with ``PERM_READ_GRANT_ORGS`` on records such a call, so
+    with the flag off the line is the line of task 3130, byte for byte."""
     try:
-        from acb_skills.ask_tools import take_closed_card_line
+        from acb_skills.ask_tools import take_closed_card_line, take_skipped_call_line
     except ImportError:
         return ""
     try:
-        return take_closed_card_line()
+        card = take_closed_card_line()
     except Exception:  # a run never fails on its last line
-        return ""
+        card = ""
+    try:
+        skipped = take_skipped_call_line()
+    except Exception:  # a run never fails on its last line
+        skipped = ""
+    return "\n\n".join(p for p in (card, skipped) if p)
 
 
 def _closed_card_events(line: str, run_id: str = "") -> list[dict[str, Any]]:
