@@ -74,12 +74,36 @@
     "ZohoBooks.invoices.READ"
    ]
   },
+  "get_bank_account": {
+   "file": "bank-accounts.yml",
+   "path": "/bankaccounts/{account_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.banking.READ"
+   ]
+  },
+  "get_bank_transaction": {
+   "file": "bank-transactions.yml",
+   "path": "/banktransactions/{bank_transaction_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.banking.READ"
+   ]
+  },
   "get_bill": {
    "file": "bills.yml",
    "path": "/bills/{bill_id}",
    "query_keys": [],
    "scope": [
     "ZohoBooks.bills.READ"
+   ]
+  },
+  "get_chart_of_account": {
+   "file": "chart-of-accounts.yml",
+   "path": "/chartofaccounts/{account_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.accountants.READ"
    ]
   },
   "get_contact": {
@@ -90,9 +114,25 @@
     "ZohoBooks.contacts.READ"
    ]
   },
+  "get_contact_income_and_expense": {
+   "file": "contacts.yml",
+   "path": "/contacts/{contact_id}/incomeandexpense",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.contacts.READ"
+   ]
+  },
   "get_contact_person": {
    "file": "contact-persons.yml",
    "path": "/contacts/{contact_id}/contactpersons/{contact_person_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.contacts.READ"
+   ]
+  },
+  "get_contact_profit_and_loss": {
+   "file": "contacts.yml",
+   "path": "/contacts/{contact_id}/profitandloss",
    "query_keys": [],
    "scope": [
     "ZohoBooks.contacts.READ"
@@ -107,6 +147,14 @@
    ],
    "scope": [
     "ZohoBooks.creditnotes.READ"
+   ]
+  },
+  "get_currency": {
+   "file": "currency.yml",
+   "path": "/settings/currencies/{currency_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.settings.READ"
    ]
   },
   "get_customer_payment": {
@@ -147,6 +195,22 @@
    ],
    "scope": [
     "ZohoBooks.invoices.READ"
+   ]
+  },
+  "get_journal": {
+   "file": "journals.yml",
+   "path": "/journals/{journal_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.accountants.READ"
+   ]
+  },
+  "get_project": {
+   "file": "projects.yml",
+   "path": "/projects/{project_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.projects.READ"
    ]
   },
   "get_purchase_order": {
@@ -213,6 +277,30 @@
     "ZohoBooks.invoices.READ"
    ]
   },
+  "get_tax": {
+   "file": "taxes.yml",
+   "path": "/settings/taxes/{tax_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.settings.READ"
+   ]
+  },
+  "get_time_entry": {
+   "file": "time-entries.yml",
+   "path": "/projects/timeentries/{time_entry_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.projects.READ"
+   ]
+  },
+  "get_user": {
+   "file": "users.yml",
+   "path": "/users/{user_id}",
+   "query_keys": [],
+   "scope": [
+    "ZohoBooks.settings.READ"
+   ]
+  },
   "get_vendor_credit": {
    "file": "vendor-credits.yml",
    "path": "/vendorcredits/{vendor_credit_id}",
@@ -235,6 +323,106 @@
    ],
    "scope": [
     "ZohoBooks.vendorpayments.READ"
+   ]
+  },
+  "list_bank_accounts": {
+   "file": "bank-accounts.yml",
+   "filter_by_values": [
+    "Status.Active",
+    "Status.All",
+    "Status.Inactive"
+   ],
+   "item_fields": [
+    "account_code",
+    "account_id",
+    "account_name",
+    "account_number",
+    "account_type",
+    "balance",
+    "bank_balance",
+    "bank_name",
+    "bcy_balance",
+    "currency_code",
+    "currency_id",
+    "is_active",
+    "is_paypal_account",
+    "is_primary_account",
+    "routing_number",
+    "total_unprinted_checks",
+    "uncategorized_transactions"
+   ],
+   "list_key": "bankaccounts",
+   "list_type": "array",
+   "path": "/bankaccounts",
+   "query_keys": [
+    "filter_by",
+    "page",
+    "per_page",
+    "sort_column"
+   ],
+   "scope": [
+    "ZohoBooks.banking.READ"
+   ]
+  },
+  "list_bank_transactions": {
+   "file": "bank-transactions.yml",
+   "filter_by_values": [
+    "Status.All",
+    "Status.Categorized",
+    "Status.Excluded",
+    "Status.ManuallyAdded",
+    "Status.Matched",
+    "Status.Uncategorized"
+   ],
+   "item_fields": [
+    "account_id",
+    "account_name",
+    "account_type",
+    "amount",
+    "currency_code",
+    "currency_id",
+    "currency_symbol",
+    "customer_id",
+    "date",
+    "debit_or_credit",
+    "description",
+    "imported_transaction_id",
+    "is_offsetaccount_matched",
+    "is_paid_via_print_check",
+    "is_rule_exist",
+    "offset_account_name",
+    "payee",
+    "price_precision",
+    "reference_number",
+    "rule_details",
+    "source",
+    "status",
+    "transaction_id",
+    "transaction_type"
+   ],
+   "list_key": "banktransactions",
+   "list_type": "array",
+   "path": "/banktransactions",
+   "query_keys": [
+    "account_id",
+    "amount",
+    "amount_end",
+    "amount_start",
+    "date",
+    "date_end",
+    "date_start",
+    "filter_by",
+    "page",
+    "per_page",
+    "reference_number",
+    "search_text",
+    "sort_column",
+    "status",
+    "transaction_status",
+    "transaction_type"
+   ],
+   "scope": [
+    "ZohoBooks.banking.READ"
    ]
   },
   "list_bills": {
@@ -321,6 +509,68 @@
    ],
    "scope": [
     "ZohoBooks.bills.READ"
+   ]
+  },
+  "list_chart_of_accounts": {
+   "file": "chart-of-accounts.yml",
+   "filter_by_values": [
+    "AccountType.Active",
+    "AccountType.All",
+    "AccountType.Asset",
+    "AccountType.Equity",
+    "AccountType.Expense",
+    "AccountType.Inactive",
+    "AccountType.Income",
+    "AccountType.Liability"
+   ],
+   "item_fields": [
+    "account_code",
+    "account_id",
+    "account_name",
+    "account_type",
+    "can_show_in_ze",
+    "child_count",
+    "created_time",
+    "current_balance",
+    "depth",
+    "documents",
+    "has_attachment",
+    "is_active",
+    "is_child_present",
+    "is_involved_in_transaction",
+    "is_standalone_account",
+    "is_system_account",
+    "is_user_created",
+    "last_modified_time",
+    "parent_account_id",
+    "parent_account_name"
+   ],
+   "list_key": "chartofaccounts",
+   "list_type": "array",
+   "path": "/chartofaccounts",
+   "query_keys": [
+    "account_code",
+    "account_code_contains",
+    "account_code_ends_with",
+    "account_code_starts_with",
+    "account_id",
+    "account_id_equal",
+    "account_id_not_equal",
+    "account_name",
+    "account_name_contains",
+    "account_name_ends_with",
+    "account_name_starts_with",
+    "customview_id",
+    "filter_by",
+    "last_modified_time",
+    "page",
+    "per_page",
+    "search_text",
+    "showbalance",
+    "sort_column"
+   ],
+   "scope": [
+    "ZohoBooks.accountants.READ"
    ]
   },
   "list_contact_persons": {
@@ -466,6 +716,34 @@
    ],
    "scope": [
     "ZohoBooks.creditnotes.READ"
+   ]
+  },
+  "list_currencies": {
+   "file": "currency.yml",
+   "filter_by_values": [
+    "Currencies.ExcludeBaseCurrency"
+   ],
+   "item_fields": [
+    "currency_code",
+    "currency_format",
+    "currency_id",
+    "currency_name",
+    "currency_symbol",
+    "effective_date",
+    "exchange_rate",
+    "is_base_currency",
+    "price_precision"
+   ],
+   "list_key": "currencies",
+   "list_type": "array",
+   "path": "/settings/currencies",
+   "query_keys": [
+    "filter_by",
+    "page",
+    "per_page"
+   ],
+   "scope": [
+    "ZohoBooks.settings.READ"
    ]
   },
   "list_customer_payments": {
@@ -748,6 +1026,116 @@
    ],
    "scope": [
     "ZohoBooks.invoices.READ"
+   ]
+  },
+  "list_journals": {
+   "file": "journals.yml",
+   "filter_by_values": [
+    "JournalDate.All",
+    "JournalDate.ThisMonth",
+    "JournalDate.ThisQuarter",
+    "JournalDate.ThisWeek",
+    "JournalDate.ThisYear",
+    "JournalDate.Today"
+   ],
+   "item_fields": [
+    "bcy_total",
+    "currency_id",
+    "custom_field",
+    "entity_type",
+    "entry_number",
+    "journal_date",
+    "journal_id",
+    "journal_type",
+    "notes",
+    "reference_number",
+    "tags",
+    "total"
+   ],
+   "list_key": "journals",
+   "list_type": "array",
+   "path": "/journals",
+   "query_keys": [
+    "account_code",
+    "account_id",
+    "branch_ids",
+    "currency",
+    "customer_id",
+    "customview_id",
+    "date",
+    "date_after",
+    "date_before",
+    "date_end",
+    "date_start",
+    "entry_number",
+    "entry_number_contains",
+    "entry_number_startswith",
+    "filter_by",
+    "journal_entity_type",
+    "journal_ids",
+    "journal_type",
+    "last_modified_time",
+    "location_ids",
+    "notes",
+    "notes_contains",
+    "notes_startswith",
+    "page",
+    "per_page",
+    "period_closure_id",
+    "project_id",
+    "reference_number",
+    "reference_number_contains",
+    "reference_number_startswith",
+    "search_text",
+    "sort_column",
+    "status",
+    "tax_authority_id",
+    "tax_exemption_id",
+    "tax_id",
+    "total",
+    "total_greater_equals",
+    "total_greater_than",
+    "total_less_equals",
+    "total_less_than",
+    "vendor_id"
+   ],
+   "scope": [
+    "ZohoBooks.accountants.READ"
+   ]
+  },
+  "list_projects": {
+   "file": "projects.yml",
+   "filter_by_values": [
+    "Status.Active",
+    "Status.All",
+    "Status.Inactive"
+   ],
+   "item_fields": [
+    "billable_hours",
+    "billing_type",
+    "created_time",
+    "customer_id",
+    "customer_name",
+    "description",
+    "has_attachment",
+    "project_id",
+    "project_name",
+    "rate",
+    "status",
+    "total_hours"
+   ],
+   "list_key": "projects",
+   "list_type": "array",
+   "path": "/projects",
+   "query_keys": [
+    "customer_id",
+    "filter_by",
+    "page",
+    "per_page",
+    "sort_column"
+   ],
+   "scope": [
+    "ZohoBooks.projects.READ"
    ]
   },
   "list_purchase_orders": {
@@ -1226,6 +1614,131 @@
    ],
    "scope": [
     "ZohoBooks.invoices.READ"
+   ]
+  },
+  "list_taxes": {
+   "file": "taxes.yml",
+   "item_fields": [
+    "is_default_tax",
+    "is_editable",
+    "is_value_added",
+    "output_tax_account_name",
+    "purchase_tax_account_id",
+    "purchase_tax_account_name",
+    "tax_account_id",
+    "tax_authority_id",
+    "tax_authority_name",
+    "tax_factor",
+    "tax_id",
+    "tax_name",
+    "tax_percentage",
+    "tax_specific_type",
+    "tax_type"
+   ],
+   "list_key": "taxes",
+   "list_type": "array",
+   "path": "/settings/taxes",
+   "query_keys": [
+    "page",
+    "per_page"
+   ],
+   "scope": [
+    "ZohoBooks.settings.READ"
+   ]
+  },
+  "list_time_entries": {
+   "file": "time-entries.yml",
+   "filter_by_values": [
+    "Date.All",
+    "Date.CustomDate",
+    "Date.PreviousDay",
+    "Date.PreviousMonth",
+    "Date.PreviousQuarter",
+    "Date.PreviousWeek",
+    "Date.PreviousYear",
+    "Date.ThisMonth",
+    "Date.ThisQuarter",
+    "Date.ThisWeek",
+    "Date.ThisYear",
+    "Date.Today",
+    "Status.Invoiced",
+    "Status.Unbilled"
+   ],
+   "item_fields": [
+    "begin_time",
+    "billed_status",
+    "cost_amount",
+    "cost_rate",
+    "created_time",
+    "customer_id",
+    "customer_name",
+    "end_time",
+    "invoice_id",
+    "is_billable",
+    "is_current_user",
+    "log_date",
+    "log_time",
+    "notes",
+    "project_id",
+    "project_name",
+    "task_id",
+    "task_name",
+    "time_entry_id",
+    "timer_duration_in_minutes",
+    "timer_started_at",
+    "user_id",
+    "user_name"
+   ],
+   "list_key": "time_entries",
+   "list_type": "array",
+   "path": "/projects/timeentries",
+   "query_keys": [
+    "filter_by",
+    "from_date",
+    "page",
+    "per_page",
+    "project_id",
+    "sort_column",
+    "to_date",
+    "user_id"
+   ],
+   "scope": [
+    "ZohoBooks.projects.READ"
+   ]
+  },
+  "list_users": {
+   "file": "users.yml",
+   "filter_by_values": [
+    "Status.Active",
+    "Status.All",
+    "Status.Deleted",
+    "Status.Inactive",
+    "Status.Invited"
+   ],
+   "item_fields": [
+    "email",
+    "is_current_user",
+    "is_customer_segmented",
+    "is_vendor_segmented",
+    "name",
+    "photo_url",
+    "role_id",
+    "status",
+    "user_id",
+    "user_role",
+    "user_type"
+   ],
+   "list_key": "users",
+   "list_type": "array",
+   "path": "/users",
+   "query_keys": [
+    "filter_by",
+    "page",
+    "per_page",
+    "sort_column"
+   ],
+   "scope": [
+    "ZohoBooks.settings.READ"
    ]
   },
   "list_vendor_credits": {
