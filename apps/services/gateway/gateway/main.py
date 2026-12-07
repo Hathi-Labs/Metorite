@@ -1870,23 +1870,25 @@ if _HAS_MAF:
                 input_data.get("thread_id") or input_data.get("threadId") or ""
             )
 
-            # Task 5514 (WB-45): this route builds the agent itself, so the
-            # executor's tool gate never sees it. In a thread that holds a
-            # forwarded WhatsApp message, no tool writes a memory store or a
-            # note. The org is the session user's. A fault removes them too.
-            # The generator below binds the answer, so a delegated run is
-            # refused too.
+            # Task 5516 (WB-45): this route builds the agent itself, so the
+            # executor's tool gate never sees it. Mail can enter the run
+            # through a delegated agent, and a forward can sit in the thread.
+            # So no tool of this run writes a memory store or a note, with no
+            # condition. The generator below binds the hold, so a delegated
+            # run is refused too. No surface of the product calls this route.
             from orchestrator._tool_injection import (
-                bind_forward_hold,
-                withhold_forward_store_writes,
+                bind_store_write_hold,
+                withhold_store_writes,
             )
 
-            _forward_held = await withhold_forward_store_writes(
-                agent, _organization_id, _thread_id)
+            withhold_store_writes(agent)
 
             protocol_runner = _AgentFrameworkAgent(agent=agent)
 
             async def event_generator():
+                # Task 5516: each run that this one starts copies the hold.
+                # It binds before the runner starts the agent.
+                bind_store_write_hold()
                 encoder = _EventEncoder()
                 # Expose the run's tier so delegated specialists inherit it. Set
                 # HERE (inside the streaming generator) so the tools' ContextVar
@@ -1897,8 +1899,6 @@ if _HAS_MAF:
                         _active_run_model.set(_resolved_model)
                 except Exception:
                     pass
-                # Task 5514: each run that this one starts copies the hold.
-                bind_forward_hold(_forward_held)
                 try:
                     async for event in protocol_runner.run(input_data):
                         yield encoder.encode(event)
