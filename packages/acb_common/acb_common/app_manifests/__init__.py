@@ -219,6 +219,28 @@ SCREEN_OPS: Mapping[tuple[str, str, str], tuple[str, str]] = {
 }
 
 
+#: The query key of the page size of each core list of a screen that pages,
+#: by its ``(method, template)``. Each route reads ``page`` in units of this
+#: key, so the door sets it to at most 50 and a page skips no row. The calendar
+#: list has no page: it reads one window, and the door cuts it to 50 rows.
+#: Fence: ``tests/unit/test_studio_screen_sdk.py``.
+SCREEN_PAGE_KEYS: Mapping[tuple[str, str], str] = {
+    ("GET", "/crm/deals"): "page_size",
+    ("GET", "/crm/organizations"): "page_size",
+    ("GET", "/crm/contacts"): "page_size",
+    ("GET", "/projects/tasks"): "page_size",
+}
+
+if not set(SCREEN_PAGE_KEYS) <= set(SCREEN_OPS.values()):
+    raise ValueError("SCREEN_PAGE_KEYS names a pair that is not a screen op")
+
+
+def screen_page_key(door: DoorOp) -> str | None:
+    """The query key of the page size of the core read *door* of a screen, or
+    ``None`` for a read with no page."""
+    return SCREEN_PAGE_KEYS.get((door.route.method, door.route.path))
+
+
 def _screen_rows() -> Mapping[tuple[str, str, str], DoorOp]:
     """The row of each entry of :data:`SCREEN_OPS`. Each pair must be a
     ``sandbox`` read of its app, else the import stops."""
@@ -265,6 +287,7 @@ __all__ = [
     "SANDBOX_WRITE_ROUTES",
     "SANDBOX_WRITE_SCOPES",
     "SCREEN_OPS",
+    "SCREEN_PAGE_KEYS",
     "TOOL_APPS",
     "UUID_PATTERN",
     "VERSION_ARG",
@@ -290,5 +313,6 @@ __all__ = [
     "sandbox_write_scope",
     "screen_ids",
     "screen_op",
+    "screen_page_key",
 ]
 

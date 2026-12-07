@@ -238,7 +238,10 @@ export function ccTypes(prog = program()) {
   const body = b.text().replace(/^export interface ScreenSdk/m, "export interface ScreenSdk");
   return (
     `${HEADER("src/lib/studio/screenRuntime.ts")}` +
-    "// The window.cc of a custom screen. It is the only way out of the frame.\n\n" +
+    "// The window.cc of a custom screen. It is the only way out of the frame.\n" +
+    "// A list of cc.records gives at most 50 rows a page. The door sets page_size to 50 when a\n" +
+    "// list sends more or none, so count page in pages of 50. truncated is true when the door\n" +
+    "// cut rows: read the next page, or ask the calendar for a shorter window.\n\n" +
     body +
     "\ndeclare global {\n  interface Window {\n    cc: ScreenSdk;\n  }\n}\n"
   );

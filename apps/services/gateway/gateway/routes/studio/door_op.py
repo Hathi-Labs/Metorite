@@ -66,7 +66,7 @@ from typing import Any
 
 import httpx
 from acb_common import get_logger
-from acb_common.app_manifests import BadCall, Call, DoorOp, build_call
+from acb_common.app_manifests import BadCall, Call, DoorOp, build_call, screen_page_key
 from acb_common.app_manifests.base import build_route_call
 from fastapi import Request
 from fastapi.responses import Response
@@ -137,13 +137,26 @@ def _limited(door: DoorOp, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """*args* with the row limit at most :data:`MAX_ROWS` (AD-12), and True
     when the door lowered a limit of the caller. A paged op with no limit gets
     :data:`MAX_ROWS`, so its cursor points after the last row that the door
-    gives. A limit of another type goes on as it is, and the app refuses it."""
-    page = door.route.page
-    key = page.limit if page is not None else LIMIT_ARG
-    value = args.get(key)
+    gives. A limit of another type goes on as it is, and the app refuses it.
+
+    A core read of a screen (STU-CF-R3 B1) has no ``op`` and no ``Page``. Its
+    key is ``app_manifests.screen_page_key``, the page size of the route, and
+    a read with no page size gets :data:`MAX_ROWS` there too. The route counts
+    ``page`` in units of that size, so a page of 50 rows skips no row. A
+    screen read with no page key, the calendar window or a get, goes on as it
+    is."""
     out = dict(args)
+    page = door.route.page
+    if not door.name:
+        screen_key = screen_page_key(door)
+        if screen_key is None:
+            return out, False
+        key, paged = screen_key, True
+    else:
+        key, paged = (page.limit if page is not None else LIMIT_ARG), page is not None
+    value = args.get(key)
     if value is None:
-        if page is not None:
+        if paged:
             out[key] = MAX_ROWS
         return out, False
     if isinstance(value, int) and not isinstance(value, bool):

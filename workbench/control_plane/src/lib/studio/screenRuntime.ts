@@ -60,9 +60,15 @@ interface ScreenObject {
   get(id: string): Promise<Record<string, unknown> | null>;
 }
 
-/** STU-CF-R3 B1. The answer of one core read: the JSON of the app, cut to 50 rows. */
+/**
+ * STU-CF-R3 B1. The answer of one core read: the JSON of the app, cut to 50 rows.
+ * A list page holds at most 50 rows. The door sets `page_size` to 50 when a list sends more or none,
+ * so count `page` in pages of 50. `truncated` is true when the door cut rows: read the next page,
+ * or ask the calendar for a shorter window.
+ */
 interface ScreenCoreAnswer {
   result: unknown;
+  /** True when the door cut rows of this answer. A list then has more pages of 50 rows. */
   truncated: boolean;
 }
 

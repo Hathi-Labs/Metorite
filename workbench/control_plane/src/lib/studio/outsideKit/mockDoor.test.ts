@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
-import { createMockDoor, installMockDoor, MOCK_KEPT, MOCK_REFUSAL, type MockRow } from "./mockDoor";
+import { createMockDoor, installMockDoor, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
 const VISITS: MockRow[] = [
   { id: "v1", title: "Install the press", status: "Planned" },
@@ -92,8 +92,13 @@ describe("the mock door", () => {
     const first = await cc.data("visit").list({ limit: 1 });
     expect(first.rows).toHaveLength(1);
     expect(first.total).toBe(VISITS.length);
+    // The cursor is opaque, as the real one: never the offset as text.
+    expect(first.next).not.toBeNull();
+    expect(first.next).not.toMatch(/^[0-9]+$/);
     const second = await cc.data("visit").list({ limit: 1, cursor: first.next });
     expect(second.rows[0]).not.toEqual(first.rows[0]);
+    // A cursor that the mock did not make is refused, not read from the start.
+    await expect(cc.data("visit").list({ limit: 1, cursor: "1" })).rejects.toThrow(MOCK_CURSOR_REASON);
     expect(await cc.data("visit").get("nope")).toBeNull();
     expect((await cc.records.deals.list()).result.rows).toEqual([{ id: "d1", name: "Turbine" }]);
     expect((await cc.records.deals.get!("d1")).result).toEqual({ id: "d1", name: "Turbine" });

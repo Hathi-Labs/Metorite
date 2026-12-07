@@ -33,6 +33,10 @@ g. Each call writes one ``app_audit`` row with the ``uses``, the class and
    the status of the app, and no record data.
 h. ``GET /studio/screen/me`` answers the name, the email, the role and the org
    name of the session member, and no id.
+i. With 120 deals of the viewer, pages 1, 2 and 3 of ``page_size`` 100 give
+   each deal exactly once. The door sets ``page_size`` to 50, so the route
+   counts ``page`` in pages of 50 and skips no row. The deals sit in a third
+   org C, so the default page of the other tests stays small.
 
 **The mutations (R7).** Commit before each, and restore with git after. The
 results of 2026-12-07 are in the report of task 5549.
@@ -45,6 +49,9 @@ results of 2026-12-07 are in the report of task 5549.
 * M4. ``screen_op`` and ``screen_ids``: let ``calendar.create`` resolve to the
   list row. The calendar test goes red. ``screen_op`` alone is caught by
   ``test_studio_screen_sdk.py``, because the catalog still refuses it here.
+* M5. ``door_op._limited``: the old body, which read only the key ``limit``
+  for a screen read. The paging test of i goes red, and so do the page size
+  tests of ``test_studio_screen_sdk.py``.
 
 Run (one R8 suite at a time)::
 
@@ -91,6 +98,9 @@ OWNER = f"owner@{DOMAIN}"
 PEER = f"peer@{DOMAIN}"
 DENIED = f"denied@{DOMAIN}"
 STRANGER = f"stranger@{DOMAIN}"
+PAGER = f"pager@{DOMAIN}"
+#: The deals of the viewer in org C, for the paging test (i).
+MANY_DEALS = 120
 AUTHOR = f"author@{DOMAIN}"
 
 _APP_ROLE = "acb_app_stucfr3"
@@ -167,6 +177,18 @@ class _Seeder:
                     "position": position, "type": kind, "is_default": is_default,
                     "probability": probability})
 
+    def deals(self, count: int, owner: str) -> set[str]:
+        """*count* deals of *owner* in one statement, and their ids."""
+        with self.engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": self.org})
+            rows = c.execute(text(
+                "INSERT INTO crm_deals (organization_id, name, status_id, amount, currency, "
+                "owner_email) SELECT CAST(:o AS uuid), 'Gamma deal ' || g, (SELECT id FROM "
+                "crm_deal_statuses WHERE organization_id = CAST(:o AS uuid) ORDER BY position "
+                "LIMIT 1), 1000, 'INR', :w FROM generate_series(1, :n) AS g RETURNING id"),
+                {"o": self.org, "w": owner, "n": count}).all()
+        return {str(r[0]) for r in rows}
+
     def deal(self, name: str, owner: str) -> str:
         return str(self.one(
             "INSERT INTO crm_deals (organization_id, name, status_id, amount, currency, "
@@ -200,21 +222,25 @@ def world():
         c.execute(text(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {_APP_ROLE}"))
         c.execute(text(f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO {_APP_ROLE}"))
 
-    org_a, org_b = str(uuid.uuid4()), str(uuid.uuid4())
+    org_a, org_b, org_c = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     with eng.begin() as c:
-        for org, slug, name in ((org_a, "stucfr3a", "Acme Alpha"), (org_b, "stucfr3b", "Beta Co")):
+        for org, slug, name in ((org_a, "stucfr3a", "Acme Alpha"), (org_b, "stucfr3b", "Beta Co"),
+                                (org_c, "stucfr3c", "Gamma Co")):
             c.execute(text("INSERT INTO organization (id, slug, display_name) "
                            "VALUES (:id, :s, :n)"), {"id": org, "s": slug, "n": name})
-    a, b = _Seeder(eng, org_a), _Seeder(eng, org_b)
+    a, b, gamma = _Seeder(eng, org_a), _Seeder(eng, org_b), _Seeder(eng, org_c)
     reader = ["feature:studio", "feature:crm", "feature:projects"]
     a.member(OWNER, reader)
     a.member(PEER, reader)
     a.member(DENIED, reader, deny=("feature:crm",))
     b.member(STRANGER, reader)
+    gamma.member(PAGER, reader)
     a.crm()
     b.crm()
+    gamma.crm()
     w = SimpleNamespace(
-        admin=eng, a=org_a, b=org_b, dedicated=dedicated,
+        admin=eng, a=org_a, b=org_b, c=org_c, dedicated=dedicated,
+        many_deals=gamma.deals(MANY_DEALS, PAGER),
         deal_a=a.deal("Alpha turbine order", OWNER),
         deal_a2=a.deal("Alpha spares", PEER),
         deal_b=b.deal("Beta secret merger", STRANGER))
@@ -230,7 +256,7 @@ def world():
         async with tenant_engine_scope(w.app_dsn):
             for name, org, member in (("pkg", org_a, OWNER), ("pkg_peer", org_a, PEER),
                                       ("pkg_denied", org_a, DENIED),
-                                      ("pkg_b", org_b, STRANGER)):
+                                      ("pkg_b", org_b, STRANGER), ("pkg_c", org_c, PAGER)):
                 async with tenant_session(org) as db:
                     made = await packages_store.create_package(
                         db, member, MANIFEST, author=packages_store.NO_HISTORY)
@@ -408,6 +434,28 @@ class TestTheCoreReads:
             ("core:crm.deals.list", "A", "ran", 200),
             ("core:projects.tasks.get", "A", "refused", 404)]
         assert "Alpha" not in json.dumps(details) and "Private" not in json.dumps(details)
+
+
+class TestThePages:
+
+    async def test_pages_of_100_give_each_of_120_deals_exactly_once(self, live):
+        seen: list[str] = []
+        for page in (1, 2, 3):
+            r = await _door(live, PAGER, live.pkg_c, "deals", {"page_size": 100, "page": page})
+            assert r.status_code == 200, r.text
+            got = r.json()
+            rows = got["result"]["rows"]
+            assert got["result"]["total"] == MANY_DEALS
+            assert len(rows) <= door_op.MAX_ROWS
+            seen.extend(row["id"] for row in rows)
+        assert len(seen) == MANY_DEALS and set(seen) == live.many_deals
+
+    async def test_a_list_with_no_page_size_reads_50_rows(self, live):
+        r = await _door(live, PAGER, live.pkg_c, "deals")
+        assert r.status_code == 200, r.text
+        got = r.json()
+        assert len(got["result"]["rows"]) == door_op.MAX_ROWS
+        assert got["result"]["total"] == MANY_DEALS and got["truncated"] is False
 
 
 class TestTheFlagOff:

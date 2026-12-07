@@ -62,6 +62,7 @@ The schemas come from the live manifest schema of Studio, the one that the tool 
    - `cc.data("visit").list({where, order, limit, cursor})` gives `{rows, total, atLeast, next}`. A page holds at most 100 rows. Send `next` back as `cursor` with the same `where` and `order`.
    - `cc.data("visit").get(id)` gives one record, or null.
    - `cc.records.deals`, `.companies`, `.contacts` and `.tasks` each have `list(args)` and `get(id)`. `cc.records.calendar` has `list({from, to})` only.
+   - Each read gives `{result, truncated}`. A list page holds at most 50 rows, so the door sets `page_size` to 50 when you send more or none. Count `page` in pages of 50. `truncated` is true when the door cut rows. Then read the next page, or ask the calendar for a shorter window.
 8. A `cc.records` read needs a declared action with `uses: core:<app>.<kind>.<verb>`, such as `{"id": "deals", "uses": "core:crm.deals.list"}`. It reads as the viewer, so a viewer sees only the records that the viewer can see. A screen cannot write to a core record.
 
 ## The guardrails

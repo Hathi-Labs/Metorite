@@ -131,13 +131,36 @@ export interface MockSdkOptions {
   records?: Record<string, readonly MockRow[]>;
 }
 
-/** A page of `cc.data(o).list`. The cursor of the mock is the offset as text. */
+/** The refusal of a cursor that the mock did not make. */
+export const MOCK_CURSOR_REASON = "That cursor belongs to another list. Start the list again with no cursor.";
+
+/** The opaque cursor of the mock: base64url of `{o}`, where `o` is the offset of the next page. */
+function mockCursor(offset: number): string {
+  return btoa(JSON.stringify({ o: offset })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** The offset of *cursor*. A cursor that the mock did not make throws, as the real door refuses it. */
+function mockOffset(cursor: unknown): number {
+  if (cursor === undefined || cursor === null) return 0;
+  let parsed: unknown;
+  try {
+    if (typeof cursor !== "string" || cursor.length > 200) throw new Error();
+    parsed = JSON.parse(atob(cursor.replace(/-/g, "+").replace(/_/g, "/")));
+  } catch {
+    throw new Error(MOCK_CURSOR_REASON);
+  }
+  const o = (parsed as { o?: unknown } | null)?.o;
+  if (typeof o !== "number" || !Number.isInteger(o) || o < 0) throw new Error(MOCK_CURSOR_REASON);
+  return o;
+}
+
+/** A page of `cc.data(o).list`. The cursor of the mock is opaque, as the real one. */
 function mockPage(rows: readonly MockRow[], query: Record<string, unknown> | undefined) {
   const limit = Math.min(typeof query?.limit === "number" && query.limit >= 1 ? Math.floor(query.limit) : 25, 100);
-  const offset = typeof query?.cursor === "string" && /^[0-9]{1,5}$/.test(query.cursor) ? Number(query.cursor) : 0;
+  const offset = mockOffset(query?.cursor);
   const page = rows.slice(offset, offset + limit).map(copy);
   const end = offset + page.length;
-  return { rows: page, total: rows.length, atLeast: null, next: end < rows.length ? String(end) : null };
+  return { rows: page, total: rows.length, atLeast: null, next: end < rows.length ? mockCursor(end) : null };
 }
 
 /** The reads of the screen SDK over the rows of *door* and *opts*. */

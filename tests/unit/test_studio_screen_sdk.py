@@ -8,13 +8,17 @@ Spec: ``project-docs/specs/ai_studio.md`` §14 Group R3. The R8 half is
   too, and the door key is ``CORE_OP``.
 * The catalog lists the core reads only for an org on the switch.
 * ``GET /studio/screen/me`` answers four keys, and none names an id.
+* A core list that pages gets a ``page_size`` of at most 50, also with none,
+  so its ``page`` skips no row. The calendar window and a get go on as sent.
 """
 from __future__ import annotations
+
+import json
 
 import pytest
 from acb_common import app_manifests, get_settings
 from acb_common.studio_manifest import parse_uses, validate_manifest
-from gateway.routes.studio import actions, flags, invoke, screen_sdk
+from gateway.routes.studio import actions, door_op, flags, invoke, screen_sdk
 
 ORG = "11111111-1111-4111-8111-111111111111"
 
@@ -100,3 +104,51 @@ def test_me_is_for_a_member_only(email, agent):
     u = _User()
     u.email, u.agent, u.is_agent = email, agent, False
     assert not screen_sdk._member(u)
+
+
+#: Each core list of a screen that pages, with the largest page size that its
+#: route takes: 100 for the CRM (``crm/core.py`` MAX_PAGE_SIZE) and 500 for a
+#: compact task list (``projects/tasks.py`` COMPACT_MAX_PAGE_SIZE).
+PAGED_LISTS = [(("crm", "deals", "list"), 100), (("crm", "companies", "list"), 100),
+               (("crm", "contacts", "list"), 100), (("projects", "tasks", "list"), 500)]
+
+
+def _query(door, args):
+    call, lowered = door_op.call_of(door, json.dumps(args).encode())
+    return dict(call.query), lowered
+
+
+def test_each_paged_screen_list_names_its_page_size_key():
+    paged = {k for k, v in app_manifests.SCREEN_OPS.items()
+             if v in app_manifests.SCREEN_PAGE_KEYS}
+    assert paged == {k for k, _ in PAGED_LISTS}
+    assert set(app_manifests.SCREEN_PAGE_KEYS.values()) == {"page_size"}
+
+
+@pytest.mark.parametrize("key,most", PAGED_LISTS)
+def test_a_screen_list_reads_at_most_50_rows_a_page(key, most):
+    door = app_manifests.screen_op(*key)
+    assert door is not None and app_manifests.screen_page_key(door) == "page_size"
+    # The route's own ceiling is lowered to 50, and the page stays as sent.
+    assert _query(door, {"page_size": most, "page": 2}) == (
+        {"page_size": "50", "page": "2"}, True)
+    assert _query(door, {"page_size": str(most)}) == ({"page_size": "50"}, True)
+    # A read with no page size gets 50 too, so a later page counts in 50s.
+    assert _query(door, {}) == ({"page_size": "50"}, False)
+    assert _query(door, {"page": 3}) == ({"page": "3", "page_size": "50"}, False)
+    # A smaller page goes on as sent.
+    assert _query(door, {"page_size": 20}) == ({"page_size": "20"}, False)
+    # ``limit`` is not the key of these routes, so it changes nothing.
+    assert _query(door, {"limit": 500})[0]["page_size"] == "50"
+
+
+def test_the_calendar_window_and_a_get_go_on_as_sent():
+    calendar = app_manifests.screen_op("projects", "calendar", "list")
+    assert calendar is not None and app_manifests.screen_page_key(calendar) is None
+    args = {"from": "2026-12-01", "to": "2026-12-31"}
+    assert _query(calendar, args) == (args, False)
+    deal = app_manifests.screen_op("crm", "deals", "get")
+    assert deal is not None and app_manifests.screen_page_key(deal) is None
+    rid = "22222222-2222-4222-8222-222222222222"
+    call, lowered = door_op.call_of(deal, json.dumps({"record_id": rid}).encode())
+    assert (call.path, call.query, lowered) == (f"/crm/deals/{rid}", (), False)
