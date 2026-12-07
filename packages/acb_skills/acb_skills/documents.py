@@ -19,9 +19,10 @@ that ``gateway.pdf_render`` lays out in its child process (source kind
 
 **A table of a dataset (DATA-2g, ``datasets.md`` §7a).** A section of a
 report can hold ``{"kind": "table", "dataset", "query", "columns"}``.
-:func:`make_document` runs the query ONCE, as the run's Binding, before
-:func:`prepare`, and gives the clean rows to :func:`prepare` as *tables*. No
-spec value can stand in for them. The paged text writer of ``pdf_render``
+:func:`make_document` checks the shape of each one, then runs the whole of
+:func:`prepare` with a pending table in its place, so a spec error spends no
+count. Then it runs each query ONCE, as the run's Binding, and fills the
+pending table with the clean rows. No spec value can stand in for them. The paged text writer of ``pdf_render``
 draws the rows, and no cell reaches the tool answer or a log line. A deck,
 the WhatsApp path and ``make_report`` refuse such a visual with a fixed text.
 
@@ -100,6 +101,11 @@ PARTIAL_TABLE_TEXT = ('Partial: the fetch of this dataset stopped at its bound "
                       "so the table holds only the rows read before it.")
 #: The line under a table that no row matched.
 NO_ROWS_TEXT = "No row matched the query."
+#: The group cell of the row that folds the groups past the cap of an
+#: aggregate. Fixed text, so a real group named "other" stays distinct.
+OTHER_GROUPS_TEXT = "All other groups"
+#: The group cell of the rows with no value in the group column.
+NO_GROUP_TEXT = "(none)"
 
 
 class DocumentError(ValueError):
@@ -242,8 +248,8 @@ def prepare(data: Any, *, today: date | None = None,
 
     *tables* holds the table of each section whose visual binds a dataset,
     by the index of the section (DATA-2g). Only :func:`make_document` gives
-    it, after it ran each query. A bound visual with no table here is
-    refused, and so is a bound visual on a slide.
+    it, with a pending table that it fills after the reads. A bound visual
+    with no table here is refused, and so is a bound visual on a slide.
     """
     if not isinstance(data, dict):
         raise DocumentError('"data" must be an object')
@@ -407,12 +413,16 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
         return await make_csv({k: v for k, v in spec.items() if k != "format"})
     if current_run() is not None:
         return {"ok": False, "error": 'on WhatsApp, call whatsapp_ui kind "document"'}
-    tables: dict[int, dict[str, Any]] = {}
     counts: list[dict[str, Any]] = []
     try:
-        if fmt == "report":
-            tables, counts = await _bind_tables(spec)
-        layout = await asyncio.to_thread(prepare, spec, tables=tables)
+        # DATA-2g: every check that needs no read runs first, the whole of
+        # prepare included. A pending table stands in for each bound visual,
+        # and the reads fill it after. So a bad spec spends no count.
+        shapes = _bound_shapes(spec) if fmt == "report" else []
+        layout = await asyncio.to_thread(
+            prepare, spec, tables={shape.index: {} for shape in shapes})
+        if shapes:
+            counts = await _bind_tables(shapes, layout["sections"])
     except (ValueError, TypeError, OverflowError) as exc:
         return {"ok": False, "error": str(exc)}
     given = spec.get("filename") if isinstance(spec, dict) else None
@@ -452,18 +462,37 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
 class _Bound:
     """The checked shape of one bound visual, before its query runs."""
 
-    def __init__(self, where: str, handle: Any, query: Any, columns: list[str] | None,
+    def __init__(self, index: int, handle: Any, query: Any, columns: list[str] | None,
                  title: str) -> None:
-        self.where, self.handle, self.query = where, handle, query
+        self.index, self.where = index, f"sections[{index}]"
+        self.handle, self.query = handle, query
         self.columns, self.title = columns, title
 
 
-def _bound_shape(raw: dict[str, Any], where: str) -> _Bound:
-    """The checks of one bound visual that need no read. They all run before
-    the first query, so a bad spec spends no count of the limiter."""
+def _bound_shapes(spec: Any) -> list[_Bound]:
+    """The checked shape of each bound visual of a report, by its section.
+
+    These checks need no read. :func:`make_document` runs them, then the
+    whole of :func:`prepare`, before the first query. So a spec error spends
+    no count of the limiter and reads no row."""
+    sections = spec.get("sections") if isinstance(spec, dict) else None
+    if not isinstance(sections, list):
+        return []
+    return [_bound_shape(s["visual"], i) for i, s in enumerate(sections)
+            if isinstance(s, dict) and _bound(s.get("visual"), f"sections[{i}]")]
+
+
+def _aggregate_query(query: Any) -> bool:
+    """True for a query of the grammar with ``group_by`` or ``measures``."""
+    return isinstance(query, dict) and (
+        query.get("group_by") is not None or query.get("measures") is not None)
+
+
+def _bound_shape(raw: dict[str, Any], index: int) -> _Bound:
+    """The checks of one bound visual that need no read (see :func:`_bound_shapes`)."""
     from gateway.datasets.bounds import MAX_TABLE_COLUMNS
 
-    at = f"{where}.visual"
+    at = f"sections[{index}].visual"
     if str(raw.get("kind") or "").strip().lower() != "table":
         raise DocumentError(f'{at}: a visual with "dataset" is a table: "kind": "table"')
     unknown = sorted(str(k) for k in raw if k not in BOUND_KEYS)
@@ -480,7 +509,10 @@ def _bound_shape(raw: dict[str, Any], where: str) -> _Bound:
             raise DocumentError(
                 f'{at}: "columns" is a list of 1 to {MAX_TABLE_COLUMNS} column names')
         columns = [c.strip() for c in columns]
-    return _Bound(where, raw.get("dataset"), query, columns,
+    elif not _aggregate_query(query):
+        raise DocumentError(f'{at}: a table of rows needs "columns": 1 to '
+                            f"{MAX_TABLE_COLUMNS} column names of the dataset")
+    return _Bound(index, raw.get("dataset"), query, columns,
                   _text(raw, "title", TITLE_MAX, at))
 
 
@@ -519,40 +551,32 @@ def _aggregate_part(body: dict[str, Any], shape: _Bound,
                             f"this query. Use: {', '.join(names)}")
 
     def line(key: Any, values: dict[str, Any]) -> list[str]:
-        cells = {**values, **({group: key} if group else {})}
+        cells = {**values, **({group: NO_GROUP_TEXT if key is None else key} if group else {})}
         return [_cell(cells.get(c)) for c in columns]
 
     if not group:
         return [labels.get(c, c) for c in columns], [line(None, body.get("totals", {}))]
     rows = [line(g.get("key"), g) for g in body.get("groups", [])]
     if body.get("other"):
-        rows.append(line("other", body["other"]))
+        rows.append([OTHER_GROUPS_TEXT if c == group else _cell(body["other"].get(c))
+                     for c in columns])
     return [labels.get(c, c) for c in columns], rows
 
 
-async def _bind_tables(spec: Any) -> tuple[dict[int, dict[str, Any]], list[dict[str, Any]]]:
-    """Run the query of each bound table of a report ONCE (DATA-2g, §7a).
+async def _bind_tables(shapes: list[_Bound], sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Run the query of each bound table of a report ONCE (DATA-2g, §7a), and
+    put its table into the pending ``table`` of its section of the layout.
 
-    Returns the table of each section by its index, and the counts of each
-    table for the answer. The caller is the run's Binding
-    (``spreadsheets._dataset_caller``), never a value of the spec. Each table
-    spends one count of the ``data_query`` limiter, in ``run_query``. A
-    refusal raises :class:`DocumentError` with a fixed text, and no cell."""
-    if not isinstance(spec, dict) or not isinstance(spec.get("sections"), list):
-        return {}, []
-    _scan(spec, "data")
-    sections = spec["sections"]
-    bound = [(i, s["visual"]) for i, s in enumerate(sections)
-             if isinstance(s, dict) and _bound(s.get("visual"), f"sections[{i}]")]
-    if not bound:
-        return {}, []
-    # The caps of prepare, before any count is spent.
-    if len(sections) > MAX_SECTIONS:
-        raise DocumentError(f"a report holds at most {MAX_SECTIONS} sections. Merge or cut some")
-    if sum(1 for s in sections if isinstance(s, dict) and s.get("visual") is not None) \
-            > MAX_VISUALS:
-        raise DocumentError(f"a document holds at most {MAX_VISUALS} visuals")
-    shapes = [(i, _bound_shape(raw, f"sections[{i}]")) for i, raw in bound]
+    The caller runs :func:`_bound_shapes` and :func:`prepare` first. Two
+    checks need the read, so they run after it and spend the count by
+    design: a column that the set or the query does not have, and a list
+    that matches more rows than the table shows, with no ``limit``.
+
+    Returns the counts of each table for the answer. The caller is the run's
+    Binding (``spreadsheets._dataset_caller``), never a value of the spec.
+    Each table spends one count of the ``data_query`` limiter, in
+    ``run_query``. A refusal raises :class:`DocumentError` with a fixed
+    text, and no cell."""
 
     from acb_common import get_logger
     from gateway.datasets import bounds
@@ -566,10 +590,9 @@ async def _bind_tables(spec: Any) -> tuple[dict[int, dict[str, Any]], list[dict[
     except ValueError as exc:
         log.info("document.dataset_table", handle=None, rows=None, matched=None,
                  code="refused")
-        raise DocumentError(f"{shapes[0][1].where}.visual: {exc} Nothing was made.") from None
-    tables: dict[int, dict[str, Any]] = {}
+        raise DocumentError(f"{shapes[0].where}.visual: {exc} Nothing was made.") from None
     counts: list[dict[str, Any]] = []
-    for i, shape in shapes:
+    for shape in shapes:
         outcome = await dq.run_query(caller, shape.handle, shape.query,
                                      list_cap=bounds.MAX_TABLE_ROWS)
         if outcome.body is None:
@@ -583,11 +606,8 @@ async def _bind_tables(spec: Any) -> tuple[dict[int, dict[str, Any]], list[dict[
         if "totals" in body:
             columns, rows = _aggregate_part(body, shape, labels)
         else:
-            if not shape.columns:
-                raise DocumentError(
-                    f'{shape.where}.visual: a table of rows needs "columns": 1 to '
-                    f"{bounds.MAX_TABLE_COLUMNS} column names of the dataset")
-            missing = [c for c in shape.columns if c not in labels]
+            wanted = shape.columns or []  # _bound_shape asks a list for its columns
+            missing = [c for c in wanted if c not in labels]
             if missing:
                 raise DocumentError(f'{shape.where}.visual: "{missing[0][:64]}" is not a '
                                     "column of the dataset")
@@ -596,8 +616,8 @@ async def _bind_tables(spec: Any) -> tuple[dict[int, dict[str, Any]], list[dict[
             if matched > len(listed) and not limited:
                 raise DocumentError(f"{shape.where}.visual: " + TOO_MANY_ROWS_TEXT.format(
                     matched=matched, cap=bounds.MAX_TABLE_ROWS))
-            columns = [labels.get(c, c) for c in shape.columns]
-            rows = [[_cell(r.get(c)) for c in shape.columns] for r in listed]
+            columns = [labels.get(c, c) for c in wanted]
+            rows = [[_cell(r.get(c)) for c in wanted] for r in listed]
             if matched > len(listed):
                 notes.append(SHOWN_OF_TEXT.format(shown=len(listed), matched=matched))
         if not rows:
@@ -607,13 +627,14 @@ async def _bind_tables(spec: Any) -> tuple[dict[int, dict[str, Any]], list[dict[
             stop = body.get("stopped_by")
             notes.append(PARTIAL_TABLE_TEXT.format(
                 bound=stop if isinstance(stop, str) and stop.isidentifier() else "a bound"))
-        tables[i] = {"title": shape.title, "columns": [_cell(c) for c in columns],
-                     "rows": rows, "notes": notes}
-        counts.append({"section": i, "rows": len(rows), "matched": matched,
+        sections[shape.index]["table"] = {
+            "title": shape.title, "columns": [_cell(c) for c in columns],
+            "rows": rows, "notes": notes}
+        counts.append({"section": shape.index, "rows": len(rows), "matched": matched,
                        "partial": partial})
         log.info("document.dataset_table", handle=body.get("dataset"), rows=len(rows),
                  matched=matched, code=outcome.code)
-    return tables, counts
+    return counts
 
 
 def _member() -> str:

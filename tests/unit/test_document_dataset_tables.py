@@ -31,6 +31,13 @@ Mutations, each red here (run on 2026-12-07):
    ``write_artifact``, or no refusal of an unbound table in ``prepare`` -> the
    out-of-scope test red.
 6. No ``_spend`` in ``run_query`` -> the limiter count test red.
+7. The reads before the whole ``prepare``, or the check of the columns of a
+   list after the read -> the no-count test red (review P2-1).
+8. A search at any depth of the props of a card -> the legal card is refused,
+   and the out-of-scope test is red (review P2-2).
+9. The group keys in the refusal of an unknown column -> red (verifier P3-a).
+10. "other" or a bare null as the label of the folded row or of an empty
+    group -> the label test red.
 """
 
 from __future__ import annotations
@@ -285,6 +292,7 @@ async def test_a_list_table_needs_columns_of_the_set(tbl) -> None:
     handle = tbl.add(_rows(3))
     out = await documents.make_document(_report({"kind": "table", "dataset": handle}))
     assert out["ok"] is False and '"columns"' in out["error"], out
+    assert tbl.spent == [] and tbl.calls == [], "a list with no columns is refused before the read"
     out = await documents.make_document(_report(_bound(handle, columns=["nope"])))
     assert out == {"ok": False, "error": 'sections[0].visual: "nope" is not a column of '
                                          "the dataset"}
@@ -293,6 +301,62 @@ async def test_a_list_table_needs_columns_of_the_set(tbl) -> None:
 
 
 # ── The refusals ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("case", ["no title", "a bad chart beside it", "a list with no columns"])
+async def test_a_spec_error_that_needs_no_read_spends_no_count_and_reads_nothing(
+        tbl, case: str) -> None:
+    """Review P2-1: ``prepare`` runs whole before the first query. Mutation:
+    the reads before ``prepare`` -> red."""
+    await _attach(tbl)
+    handle = tbl.add(_rows(3))
+    spec = _report(_bound(handle))
+    if case == "no title":
+        del spec["title"]
+    elif case == "a bad chart beside it":
+        spec["sections"].append({"heading": "Chart", "visual": {
+            "kind": "chart", "type": "bar", "labels": ["a"], "values": ["not a number"]}})
+    else:
+        spec["sections"][0]["visual"] = {"kind": "table", "dataset": handle,
+                                         "query": {"limit": 5}}
+    out = await documents.make_document(spec)
+    assert out["ok"] is False, out
+    assert tbl.spent == [] and tbl.calls == [], (case, out)
+    assert list(tbl.root.rglob("*.pdf")) == []
+
+
+async def test_a_wrong_aggregate_column_names_no_group_value(tbl) -> None:
+    """Verifier P3-a: the refusal of an unknown column names the columns of
+    the query, never a value of a group. Mutation: the group keys in the
+    refusal -> red."""
+    await _attach(tbl)
+    handle = tbl.add(_rows(6))
+    out = await documents.make_document(_report({
+        "kind": "table", "dataset": handle, "columns": ["nope"],
+        "query": {"group_by": {"field": "customer"}, "measures": [{"op": "count"}]}}))
+    assert out["ok"] is False and '"nope" is not a column of this query' in out["error"], out
+    assert _MARK not in out["error"], out
+
+
+async def test_the_folded_row_and_an_empty_group_have_their_own_fixed_labels(tbl) -> None:
+    """Review P3: a real group named "other" stays apart from the folded row."""
+    await _attach(tbl)
+    branches = ["other"] * 5 + [None] * 4 + ["Pune"] * 3 + ["Delhi"] * 2 + ["Agra"]
+    rows = [{"invoice": f"INV-{i:05d}", "customer": "c", "branch": b, "balance": 1}
+            for i, b in enumerate(branches)]
+    handle = tbl.add(rows)
+    out = await documents.make_document(_report({
+        "kind": "table", "dataset": handle,
+        "query": {"group_by": {"field": "branch"}, "measures": [{"op": "count"}],
+                  "limit": 2}}))
+    assert out["ok"] is True and out["tables"][0]["rows"] == 3, out
+    (layout,) = tbl.layouts
+    table = json.loads(layout)["sections"][0]["table"]
+    assert [r[0] for r in table["rows"]] == ["other", documents.NO_GROUP_TEXT,
+                                             documents.OTHER_GROUPS_TEXT]
+    assert [r[1] for r in table["rows"]] == ["5", "4", "6"]
+    text = _pdf_text(tbl)
+    assert "All other groups" in text and "(none)" in text
 
 
 async def test_a_run_with_no_binding_gets_not_found_and_reads_nothing(tbl) -> None:
@@ -358,10 +422,25 @@ async def test_a_deck_make_report_whatsapp_and_the_cards_refuse_a_bound_table(tb
         {"heading": "H", "visual": _bound(handle)}]}) == (
         f"data.sections[0].visual: {wa.GENUI_DATASET_TEXT}")
     for node in ({"type": "template", "props": {"name": "dataGrid", "dataset": handle}},
+                 {"type": "template", "props": {"name": "dataGrid", "data": {
+                     "dataset": handle}}},
                  {"type": "template", "props": {"name": "reportCard", "data": {
                      "tables": [{"dataset": handle}]}}},
                  {"type": "table", "props": {"dataset": handle}}):
         assert wa.genui_refusal({"root": node}) == f"ui: {wa.GENUI_DATASET_TEXT}", node
+    # Review P2-2: a column named "dataset" in the rows of a card is data, not
+    # a binding, so the card passes. Mutation: a search at any depth -> red.
+    legal = ({"type": "table", "props": {
+                 "columns": [{"key": "dataset", "label": "Dataset"}],
+                 "rows": [{"dataset": "dset_ab12", "rows": 340}]}},
+             {"type": "template", "props": {"name": "dataGrid", "data": {
+                 "columns": ["dataset"], "rows": [{"cells": [{"dataset": "x"}]}]}}},
+             {"type": "template", "props": {"name": "reportCard", "data": {
+                 "title": "T", "tables": [{"title": "t", "columns": ["dataset"],
+                                           "rows": [{"cells": ["dset_ab12"]},
+                                                    {"dataset": "x"}]}]}}})
+    for node in legal:
+        assert wa.genui_refusal({"root": node}) is None, node
     # A template name that is an object is no table name, and it does not raise.
     odd = wa.genui_refusal({"root": {"type": "template", "props": {"name": {"x": 1}}}})
     assert odd is not None and "no {'x': 1} template" in odd

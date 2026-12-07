@@ -1448,8 +1448,6 @@ GENUI_REPORT_MAX_CHARS = 200_000
 #: binds a dataset. Only a ``make_document`` report draws its rows, in a PDF.
 GENUI_DATASET_TEXT = ('a card cannot hold a table of a dataset. Use make_document with '
                       '"format": "report", which draws the rows in a PDF.')
-#: The card kinds that draw a table, and so refuse a ``dataset`` key.
-_GENUI_TABLE_NODES = frozenset({"table", "dataGrid", "reportCard"})
 
 
 def _genui_props_refusal(kind: str, props: object, where: str) -> str | None:
@@ -1466,22 +1464,31 @@ def _genui_props_refusal(kind: str, props: object, where: str) -> str | None:
         and node_source["action"].strip()
     ):
         return f"{where}.props.source: source works on a Studio page only. Remove it."
-    name = props.get("name") if kind == "template" and isinstance(props, dict) else kind
-    # A name that is a list or an object is unhashable: not a table name.
-    if isinstance(name, str) and name in _GENUI_TABLE_NODES and _names_dataset(props):
+    if _genui_binds_dataset(kind, props):
         return f"{where}: {GENUI_DATASET_TEXT}"
     return None
 
 
-def _names_dataset(value: object, depth: int = 0) -> bool:
-    """True when *value* holds a ``dataset`` key at any depth, to the depth guard."""
-    if depth > _GENUI_MAX_DEPTH:
+def _genui_binds_dataset(kind: str, props: object) -> bool:
+    """True when a table card names a ``dataset`` where a binding would sit.
+
+    The check reads only the top level of the props of a ``table`` node, of
+    the ``dataGrid`` template and its ``data``, and of the ``reportCard``
+    template, its ``data`` and each of its ``data.tables``. It never reads
+    ``rows`` or ``cells``, so a row with a column named ``dataset`` passes."""
+    if not isinstance(props, dict):
         return False
-    if isinstance(value, dict):
-        return "dataset" in value or any(_names_dataset(v, depth + 1) for v in value.values())
-    if isinstance(value, list):
-        return any(_names_dataset(v, depth + 1) for v in value)
-    return False
+    if kind == "table":
+        return "dataset" in props
+    name = props.get("name") if kind == "template" else None
+    if name not in ("dataGrid", "reportCard"):  # a name that is not text never matches
+        return False
+    data = props.get("data")
+    holders: list[object] = [props, data]
+    tables = data.get("tables") if name == "reportCard" and isinstance(data, dict) else None
+    if isinstance(tables, list):
+        holders += tables
+    return any(isinstance(h, dict) and "dataset" in h for h in holders)
 
 
 def _report_too_long(obj: dict, at: str, caps: tuple[tuple[str, int], ...]) -> str | None:

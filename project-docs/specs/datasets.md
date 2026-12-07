@@ -567,9 +567,15 @@ table at 20 rows too (`write_artifact.genui_report_refusal`, `lib/report.ts`).
   `columns` are at most 6 names. A list query needs them, and each one must
   be a column of the set. An aggregate query can leave them out. Then the
   table shows the group and each measure.
-- **One run, at write time.** `make_document` resolves each bound table
-  before `documents.prepare`, with `query.run_query`. The caller is the run's
-  Binding (`data_tools.run_caller`), reached as `spreadsheets._dataset_caller`
+- **The checks come first.** `make_document` checks the shape of each bound
+  table, and a list table must name its `columns`. Then the whole of
+  `documents.prepare` runs, with a pending table for each bound visual. So a
+  spec error spends no count of the limiter and reads no row.
+- **One run, at write time.** Then `make_document` runs each query with
+  `query.run_query`, and it puts the rows into the pending table. Two checks
+  need the read, so they spend the count. One refuses a column that the set
+  or the query does not have. The other refuses a list over the cap with no
+  `limit`. The caller is the run's Binding (`data_tools.run_caller`), reached as `spreadsheets._dataset_caller`
   reaches it for a file of §7. A run with no Binding gets "not found", or the
   off text when the flag is off. The rows go into the PDF once. No stored
   query runs again, so a grant that an admin revokes later reads nothing
@@ -578,7 +584,9 @@ table at 20 rows too (`write_artifact.genui_report_refusal`, `lib/report.ts`).
   Its default stays `bounds.MAX_LIST_ROWS` (20). Only the table caller
   passes `bounds.MAX_TABLE_ROWS` (200). The chat tool `data_query` never
   passes it, so its schema and its answer still say 20. An aggregate keeps
-  `MAX_GROUPS` (50), and the groups past it fold into one `other` row.
+  `MAX_GROUPS` (50), and the groups past it fold into one row. That row says
+  "All other groups", and a group with no value says "(none)". So a real
+  group named `other` stays distinct.
 - **Complete or refused.** A list query with no `limit` that matches more
   rows than the table shows is refused. The refusal offers the format
   `spreadsheet` or `csv`. A list query with a `limit` of 200 or fewer shows
