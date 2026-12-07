@@ -190,7 +190,10 @@ def db(promoted, monkeypatch):  # noqa: F811 — a fixture
     """``DATASETS_ORGS=*``, and no set and no test connection before or after."""
     from acb_common import get_settings
 
+    from tests.unit import _api_call_fakes as fakes
+
     monkeypatch.setattr(get_settings(), "datasets_orgs", "*", raising=False)
+    fakes.use_redis(monkeypatch, fakes.FakeRedis())  # the query limiter (task 5508)
 
     def _clean() -> None:
         with promoted.admin_engine.begin() as c:
@@ -534,3 +537,37 @@ async def test_7_the_read_only_transaction_refuses_a_write(db, monkeypatch) -> N
     out = await _ask(db, alice, handle, {})
     assert (out.refusal, out.code) == (dq.FAILED_TEXT, "failed")
     assert _count(db, rows, h=handle) == 1000
+
+
+async def test_8_the_61st_query_of_a_member_in_a_minute_is_refused(db, monkeypatch) -> None:
+    """Task 5508 (§11.2, §12). A member gets 60 queries a minute. The 61st
+    gets the fixed limit text and opens no database session. Another member
+    of the same org still reads, so the limit counts each member alone.
+    Mutation: no ``_spend`` in ``run_query`` -> the 61st reads -> red. A
+    member key from the org only -> Bob is refused -> red."""
+    from gateway.datasets import bounds, store
+
+    alice = _Caller(db.org_a, "alice@dq.test")
+    bob = _Caller(db.org_a, "bob@dq.test")
+    handle = await _invoices_set(db, alice)
+    ask = {"measures": [{"op": "count"}]}
+    for _ in range(bounds.QUERY_MEMBER_PER_MINUTE):
+        out = await _ask(db, alice, handle, ask)
+        assert out.refusal is None, out.refusal
+
+    opened: list[str] = []
+    real = store.tenant_session
+
+    def _watch(org: str, *a: Any, **k: Any) -> Any:
+        opened.append(org)
+        return real(org, *a, **k)
+
+    monkeypatch.setattr(store, "tenant_session", _watch)
+    over = await _ask(db, alice, handle, ask)
+    assert over.code == "rate_limit" and over.body is None
+    assert over.refusal is not None and over.refusal.startswith("Too many dataset queries")
+    assert opened == [], "a refused query opened a session"
+
+    other = await _ask(db, bob, handle, ask)
+    assert other.code == "not_found"  # Bob has no grant to Alice's set, but he got a read
+    assert opened, "the query of another member did not reach the store"

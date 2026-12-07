@@ -51,6 +51,19 @@ MAX_LIST_ROWS = 20
 #: number, so this is the same name for the same value, never a copy.
 MAX_GROUPS = _GRAMMAR_MAX_GROUPS
 
+#: The limiter namespace of ``data_query`` in ``tenant_redis`` (§12, task
+#: 5508). It is not the namespace of the fetch or of an API call, so a query
+#: never spends from their counters.
+QUERY_NAMESPACE = "data_query"
+
+#: The most queries of one member in one minute (§11.2, task 5508). Each query
+#: can hold a pool connection for up to :data:`QUERY_SECONDS`.
+QUERY_MEMBER_PER_MINUTE = 60
+
+#: The most queries of one org in one minute (task 5508). It is 10 members at
+#: the member limit, so one member cannot use the whole org window.
+QUERY_ORG_PER_MINUTE = 600
+
 # ── The fetch (DATA-2b, §4.1 and §11.2) ─────────────────────────────────────
 
 #: The most rows of one fetch (§11.2, "A fetch"). It is the bound of a set, so
@@ -104,6 +117,9 @@ __all__ = [
     "MAX_LIVE_SETS_PER_MEMBER",
     "MAX_ROWS_PER_READ",
     "MAX_ROWS_PER_SET",
+    "QUERY_MEMBER_PER_MINUTE",
+    "QUERY_NAMESPACE",
+    "QUERY_ORG_PER_MINUTE",
     "QUERY_SECONDS",
     "ROWS_PER_STATEMENT",
     "SWEEP_BATCH_ROWS",

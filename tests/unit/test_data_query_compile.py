@@ -404,7 +404,10 @@ def test_6_an_average_and_a_fold_stay_exact_past_28_digits() -> None:
 
 @pytest.fixture
 def flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.unit import _api_call_fakes as fakes
+
     monkeypatch.setattr(get_settings(), "datasets_orgs", _ORG, raising=False)
+    fakes.use_redis(monkeypatch, fakes.FakeRedis())  # the query limiter (task 5508)
 
 
 def _bind(monkeypatch: pytest.MonkeyPatch, org: str = _ORG, member: str = "alice@data.test") -> None:
