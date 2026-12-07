@@ -517,7 +517,7 @@ _POLICY_TABLES = ("team_channels", "team_channel_policies")
 
 
 def _seed_team_channel_policy(conn, org: str) -> None:
-    """One channel with its policy (FO-43b, migration 647). The policy names
+    """One channel with its policy (FO-43b, migration 648). The policy names
     the channel by ``(organization_id, channel_id)``."""
     cid = str(conn.execute(text(
         "INSERT INTO team_channels (organization_id, kind, provider_id, title, "

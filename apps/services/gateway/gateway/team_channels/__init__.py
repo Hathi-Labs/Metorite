@@ -13,7 +13,7 @@ Each function runs in the caller's session. The caller opens it with
 ``acb_common.db.tenant_session``, so this package opens no connection (R5).
 It makes no provider call. CH-TEAM-1b adds the run rules.
 
-FO-43b (task 5512, migration 647) adds three modules. ``policy`` is the ONE
+FO-43b (task 5512, migration 648) adds three modules. ``policy`` is the ONE
 writer of ``team_channel_policies``, with the checks of a save.
 ``group_read.bound_group_read`` is the ONE read of a bound group.
 ``flags.team_channels_allowed`` is the one reader of ``TEAM_CHANNELS_ORGS``.

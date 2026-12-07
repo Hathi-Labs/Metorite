@@ -578,7 +578,7 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
 
 def test_the_team_channel_policy_table_is_tenant_scoped() -> None:
     """FO-43b (task 5512, ``whatsapp_assistant_channel.md`` §19.3, migration
-    647). A policy binds a channel of one organization to one of its groups,
+    648). A policy binds a channel of one organization to one of its groups,
     and it decides what the bot posts there. It may not be exempt, and the
     committed policy phase must carry it (R5)."""
     table = "team_channel_policies"

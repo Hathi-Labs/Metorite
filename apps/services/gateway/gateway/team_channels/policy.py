@@ -1,7 +1,7 @@
 """The policy of a team channel: its checks and its store (FO-43b, task 5512).
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 FO-43b, and
-``project-docs/specs/front_office_apps.md`` §2.7 rules 1 and 2. Migration 647
+``project-docs/specs/front_office_apps.md`` §2.7 rules 1 and 2. Migration 648
 (``team_channel_policies``).
 
 This module is the ONE writer of ``team_channel_policies``. The admin routes

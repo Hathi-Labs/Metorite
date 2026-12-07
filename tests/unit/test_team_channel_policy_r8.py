@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 FO-43b and
 §19.1b, and ``project-docs/specs/front_office_apps.md`` §2.7 rules 1 and 2.
 Code: ``gateway/team_channels/policy.py``, ``group_read.py``, ``flags.py``,
 ``routes/admin/team_channel_policy.py`` and the channel case of
-``routes/admin/_common.assert_group_rule_gate``. Migration 647, found by
+``routes/admin/_common.assert_group_rule_gate``. Migration 648, found by
 CONTENT and never by number (R1).
 
 Two halves.
