@@ -36,7 +36,12 @@ h. ``GET /studio/screen/me`` answers the name, the email, the role and the org
 i. With 120 deals of the viewer, pages 1, 2 and 3 of ``page_size`` 100 give
    each deal exactly once. The door sets ``page_size`` to 50, so the route
    counts ``page`` in pages of 50 and skips no row. The deals sit in a third
-   org C, so the default page of the other tests stays small.
+   org C, so the default page of the other tests stays small. A page size
+   that the route reads loosely, such as ``"+100"``, is the 422 of the door,
+   and no row comes back.
+j. ``GET /studio/screen/me`` takes no org and no member from the query or a
+   header. A query and headers that name org B still give the session member
+   and org A.
 
 **The mutations (R7).** Commit before each, and restore with git after. The
 results of 2026-12-07 are in the report of task 5549.
@@ -52,6 +57,11 @@ results of 2026-12-07 are in the report of task 5549.
 * M5. ``door_op._limited``: the old body, which read only the key ``limit``
   for a screen read. The paging test of i goes red, and so do the page size
   tests of ``test_studio_screen_sdk.py``.
+* M6. ``door_op._screen_page``: let text that does not match the digits pass
+  on unchanged. The ``"+100"`` test of i goes red, and so do the refusal
+  tests of ``test_studio_screen_sdk.py``.
+* M7. ``screen_sdk.screen_me``: take the org from ``?organization_id=``. The
+  test of j goes red.
 
 Run (one R8 suite at a time)::
 
@@ -458,6 +468,18 @@ class TestThePages:
         assert got["result"]["total"] == MANY_DEALS and got["truncated"] is False
 
 
+    @pytest.mark.parametrize("size", ["+100", " 100", "100.0", 100.5, True, 0, -1])
+    async def test_a_loose_page_size_is_refused_and_reads_no_row(self, live, size):
+        before = len(_audits(live, live.pkg_c))
+        r = await _door(live, PAGER, live.pkg_c, "deals", {"page_size": size, "page": 1})
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert (detail["code"], detail["field"]) == ("bad_args", "page_size")
+        assert "Gamma deal" not in r.text and "result" not in r.json()
+        rows = _audits(live, live.pkg_c)[before:]
+        assert [d.get("status") for _, _, d in rows] == [None]
+
+
 class TestTheFlagOff:
 
     async def test_with_the_flag_off_nothing_is_read(self, live, monkeypatch):
@@ -491,6 +513,23 @@ class TestTheFlagOff:
 
 
 class TestTheViewer:
+
+    async def test_me_takes_no_org_or_member_from_the_query_or_a_header(self, live):
+        from gateway.main import app as gateway_app
+
+        async def go() -> httpx.Response:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                         base_url="http://gateway.test") as client:
+                return await client.get(
+                    "/studio/screen/me",
+                    params={"organization_id": live.b, "org_id": live.b, "email": STRANGER},
+                    headers={"Authorization": f"Bearer {INTERNAL}", "X-User-Email": OWNER,
+                             "X-Organization-Id": live.b, "X-Tenant-Id": live.b})
+        r = await _in_scope(live, go)
+        assert r.status_code == 200, r.text
+        got = r.json()
+        assert (got["email"], got["org_name"]) == (OWNER, "Acme Alpha")
+        assert "Beta" not in r.text and STRANGER not in r.text
 
     async def test_me_names_the_session_member_and_no_id(self, live):
         r = await _send(live, OWNER, "GET", "/studio/screen/me")

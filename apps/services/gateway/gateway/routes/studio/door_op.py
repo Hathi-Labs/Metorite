@@ -144,14 +144,16 @@ def _limited(door: DoorOp, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     a read with no page size gets :data:`MAX_ROWS` there too. The route counts
     ``page`` in units of that size, so a page of 50 rows skips no row. A
     screen read with no page key, the calendar window or a get, goes on as it
-    is."""
+    is. A screen page size that is not a whole number of 1 or more, as an int
+    or as plain ASCII digits, raises :class:`BadArgs`: the route reads text
+    such as ``"+100"`` or ``"100.0"`` as 100, so the door fails closed."""
     out = dict(args)
     page = door.route.page
     if not door.name:
         screen_key = screen_page_key(door)
         if screen_key is None:
             return out, False
-        key, paged = screen_key, True
+        return _screen_page(screen_key, out)
     else:
         key, paged = (page.limit if page is not None else LIMIT_ARG), page is not None
     value = args.get(key)
@@ -166,6 +168,30 @@ def _limited(door: DoorOp, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     else:
         return out, False
     if wanted <= MAX_ROWS:
+        return out, False
+    out[key] = MAX_ROWS
+    return out, True
+
+
+def _screen_page(key: str, out: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """*out* with the screen page size *key* at most :data:`MAX_ROWS`, and
+    True when the door lowered it. No page size gets :data:`MAX_ROWS`. Only an
+    int that is not a bool, or text of plain ASCII digits, passes, and its
+    value must be 1 or more. Each other value raises :class:`BadArgs`."""
+    value = out.get(key)
+    if value is None:
+        out[key] = MAX_ROWS
+        return out, False
+    if isinstance(value, int) and not isinstance(value, bool):
+        wanted = value
+    elif isinstance(value, str) and _LIMIT_TEXT.fullmatch(value):
+        wanted = int(value)
+    else:
+        raise BadArgs(key)
+    if wanted < 1:
+        raise BadArgs(key)
+    if wanted <= MAX_ROWS:
+        out[key] = wanted
         return out, False
     out[key] = MAX_ROWS
     return out, True

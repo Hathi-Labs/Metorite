@@ -63,12 +63,13 @@ interface ScreenObject {
 /**
  * STU-CF-R3 B1. The answer of one core read: the JSON of the app, cut to 50 rows.
  * A list page holds at most 50 rows. The door sets `page_size` to 50 when a list sends more or none,
- * so count `page` in pages of 50. `truncated` is true when the door cut rows: read the next page,
- * or ask the calendar for a shorter window.
+ * so count `page` in pages of 50. More pages exist while `page * 50 < result.total`. Send `page_size`
+ * as a whole number: the door refuses other text. `truncated` only means that the door cut this
+ * answer. For the calendar, ask for a shorter window.
  */
 interface ScreenCoreAnswer {
   result: unknown;
-  /** True when the door cut rows of this answer. A list then has more pages of 50 rows. */
+  /** True only when the door cut this answer. It does not say that a list has more pages: read `result.total`. */
   truncated: boolean;
 }
 

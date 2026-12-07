@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
-import { createMockDoor, installMockDoor, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_REFUSAL, type MockRow } from "./mockDoor";
+import { createMockDoor, installMockDoor, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
 const VISITS: MockRow[] = [
   { id: "v1", title: "Install the press", status: "Planned" },
@@ -103,6 +103,26 @@ describe("the mock door", () => {
     expect((await cc.records.deals.list()).result.rows).toEqual([{ id: "d1", name: "Turbine" }]);
     expect((await cc.records.deals.get!("d1")).result).toEqual({ id: "d1", name: "Turbine" });
     expect(cc.records.calendar.get).toBeUndefined();
+  });
+
+  it("pages a cc.records list in pages of at most 50 rows, with its total (STU-CF-R3)", async () => {
+    const target: { cc?: unknown } = {};
+    const deals = Array.from({ length: 120 }, (_, i) => ({ id: `d${i + 1}` }));
+    installMockDoor({}, target, { records: { deals } });
+    type Page = { result: { rows: { id: string }[]; total: number }; truncated: boolean };
+    const list = (target.cc as { records: { deals: { list(a?: object): Promise<Page> } } }).records.deals.list;
+    const first = await list();
+    expect(first.result.rows).toHaveLength(MOCK_RECORDS_PAGE);
+    expect(first.result.total).toBe(120);
+    expect(first.truncated).toBe(false);
+    // A page size of 100 is cut to 50, so page 2 holds rows 51 to 100.
+    const second = await list({ page_size: 100, page: 2 });
+    expect(second.result.rows.map((r) => r.id)).toEqual(deals.slice(50, 100).map((d) => d.id));
+    expect(second.truncated).toBe(true);
+    const seen = new Set<string>();
+    for (const page of [1, 2, 3]) for (const r of (await list({ page_size: 100, page })).result.rows) seen.add(r.id);
+    expect(seen.size).toBe(120);
+    await expect(list({ page_size: "+100" })).rejects.toThrow(MOCK_PAGE_REASON);
   });
 
   it("imports nothing, so the copy in the kit runs alone", async () => {

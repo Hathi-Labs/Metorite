@@ -160,13 +160,44 @@ function mockPage(rows: readonly MockRow[], query: Record<string, unknown> | und
   return { rows: page, total: rows.length, atLeast: null, next: end < rows.length ? mockCursor(end) : null };
 }
 
+/** The most rows of one page of a `cc.records` list, as the real door gives. */
+export const MOCK_RECORDS_PAGE = 50;
+
+/** The refusal of a page size or a page that is not a whole number of 1 or more. */
+export const MOCK_PAGE_REASON = "Send page and page_size as whole numbers of 1 or more.";
+
+/** A whole number of 1 or more from *value*, as the door reads it, or *fallback* when it is absent. */
+function wholeArg(value: unknown, fallback: number): number {
+  if (value === undefined || value === null) return fallback;
+  const n = typeof value === "number" ? value : typeof value === "string" && /^[0-9]{1,9}$/.test(value) ? Number(value) : NaN;
+  if (!Number.isInteger(n) || n < 1) throw new Error(MOCK_PAGE_REASON);
+  return n;
+}
+
+/**
+ * One page of a `cc.records` list: `{rows, total}`, as the list of the app. The page size is at most
+ * {@link MOCK_RECORDS_PAGE}, and `page` counts in that size. `truncated` is true when the mock lowered
+ * the page size and the page is full. The calendar has no page: it cuts its rows to 50.
+ */
+function mockRecordsPage(kind: string, rows: MockRow[], args: Record<string, unknown> | undefined) {
+  if (kind === "calendar") {
+    const cut = rows.length > MOCK_RECORDS_PAGE;
+    return { result: { rows: rows.slice(0, MOCK_RECORDS_PAGE) }, truncated: cut };
+  }
+  const asked = wholeArg(args?.page_size, MOCK_RECORDS_PAGE);
+  const size = Math.min(asked, MOCK_RECORDS_PAGE);
+  const page = wholeArg(args?.page, 1);
+  const out = rows.slice((page - 1) * size, page * size);
+  return { result: { rows: out, total: rows.length }, truncated: asked > size && out.length === size };
+}
+
 /** The reads of the screen SDK over the rows of *door* and *opts*. */
 function mockSdk(door: MockDoor, opts: MockSdkOptions) {
   const records: Record<string, unknown> = {};
   for (const [kind, withGet] of Object.entries(RECORD_KINDS)) {
     const rows = () => (opts.records?.[kind] ?? []).map(copy);
     records[kind] = {
-      list: async () => ({ result: { rows: rows() }, truncated: false }),
+      list: async (args?: Record<string, unknown>) => mockRecordsPage(kind, rows(), args),
       ...(withGet ? {
         get: async (id: string) => {
           const found = rows().find((r) => r.id === id);

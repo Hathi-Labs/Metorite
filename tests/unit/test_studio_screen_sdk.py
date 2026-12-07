@@ -10,6 +10,8 @@ Spec: ``project-docs/specs/ai_studio.md`` §14 Group R3. The R8 half is
 * ``GET /studio/screen/me`` answers four keys, and none names an id.
 * A core list that pages gets a ``page_size`` of at most 50, also with none,
   so its ``page`` skips no row. The calendar window and a get go on as sent.
+* A page size that is not an int or plain ASCII digits, or is below 1, is
+  refused: the route reads ``"+100"`` as 100, so the door fails closed.
 """
 from __future__ import annotations
 
@@ -152,3 +154,25 @@ def test_the_calendar_window_and_a_get_go_on_as_sent():
     rid = "22222222-2222-4222-8222-222222222222"
     call, lowered = door_op.call_of(deal, json.dumps({"record_id": rid}).encode())
     assert (call.path, call.query, lowered) == (f"/crm/deals/{rid}", (), False)
+
+
+#: Each page size that the route reads as a number, or that is no page size,
+#: as raw JSON. The door refuses each one with the key name.
+BAD_PAGE_SIZES = ['"+100"', '" 100"', '"100 "', '"100.0"', "1e2", "100.0", "true", "-1",
+                  "0", '"0"', '""', '"\\u0661\\u0660\\u0660"', '"100\\n"', "[100]", '{"a": 1}']
+
+
+@pytest.mark.parametrize("key,_most", PAGED_LISTS)
+@pytest.mark.parametrize("raw", BAD_PAGE_SIZES)
+def test_a_page_size_that_the_route_reads_loosely_is_refused(key, _most, raw):
+    door = app_manifests.screen_op(*key)
+    with pytest.raises(door_op.BadArgs) as caught:
+        door_op.call_of(door, f'{{"page_size": {raw}, "page": 1}}'.encode())
+    assert caught.value.field == "page_size"
+
+
+@pytest.mark.parametrize("raw", ['"100"', "100"])
+def test_a_plain_page_size_of_100_is_lowered_to_50(raw):
+    door = app_manifests.screen_op("crm", "deals", "list")
+    call, lowered = door_op.call_of(door, f'{{"page_size": {raw}}}'.encode())
+    assert (dict(call.query), lowered) == ({"page_size": "50"}, True)
