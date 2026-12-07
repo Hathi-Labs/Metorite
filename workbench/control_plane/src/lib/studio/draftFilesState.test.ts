@@ -192,13 +192,41 @@ describe("a module is read only (CE-3a)", () => {
 });
 
 describe("a quiet re-read (STU-CF-R2)", () => {
-  it("takes the new files only when the hash moved and no edit is open", () => {
+  const stored = L().files;
+  const first = Object.keys(stored)[0];
+
+  it("takes the new files when the hash moved and no edit is open", () => {
     const s = ready();
     expect(refreshedStep(s, L())).toBe(s);
     const next = refreshedStep(s, L({ sha: "sha-moved", files: { "screens/New.tsx": "x" } }));
     expect(next.loaded?.files).toEqual({ "screens/New.tsx": "x" });
-    const edited = addStep(s, "mine.ts");
-    expect(isDirty(edited)).toBe(true);
-    expect(refreshedStep(edited, L({ sha: "sha-moved" }))).toBe(edited);
+  });
+
+  it("shows a new file of Mira while another file is unsaved, and keeps the edit", () => {
+    const edited = typeStep(ready(), first, "mine");
+    const next = refreshedStep(edited, L({ sha: "sha-moved", files: { ...stored, "screens/New.tsx": "hers" } }));
+    expect(shownFiles(next)).toEqual({ ...stored, [first]: "mine", "screens/New.tsx": "hers" });
+    expect(isDirty(next)).toBe(true);
+    // The edit sits on her files, so the save of the member keeps them.
+    expect(next.loaded?.sha).toBe("sha-moved");
+  });
+
+  it("merges nothing when both changed one file: only her new files come, and the old hash stays", () => {
+    const edited = typeStep(ready(), first, "mine");
+    const next = refreshedStep(edited, L({ sha: "sha-moved", files: { ...stored, [first]: "hers", "screens/New.tsx": "x" } }));
+    expect(shownFiles(next)[first]).toBe("mine");
+    expect(shownFiles(next)["screens/New.tsx"]).toBe("x");
+    // The old hash: the save is refused and says that the files changed. Her text is never overwritten.
+    expect(next.loaded?.sha).toBe(L().sha);
+    expect(next.loaded?.files[first]).toBe(stored[first]);
+  });
+
+  it("keeps a delete of the member, and changes nothing during a save", () => {
+    const gone = deleteStep(ready(), first);
+    const next = refreshedStep(gone, L({ sha: "sha-moved", files: { ...stored, "b.ts": "x" } }));
+    expect(Object.keys(shownFiles(next))).not.toContain(first);
+    expect(shownFiles(next)["b.ts"]).toBe("x");
+    const saving = savingStep(gone);
+    expect(refreshedStep(saving, L({ sha: "sha-moved" }))).toBe(saving);
   });
 });

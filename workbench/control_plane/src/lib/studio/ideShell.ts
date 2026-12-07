@@ -9,7 +9,7 @@
  * Each rule of those words is here, so `ideShell.test.ts` reads it with no DOM.
  */
 import { draftScreenPaths, screenName, screenSource } from "./draftScreens";
-import { nameFromBrief } from "./packageDraft";
+import { shortTitle } from "./packageDraft";
 import type { ScreenFiles } from "./screenCompile";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -37,7 +37,7 @@ export function cleanAppName(name: string, manifest: unknown): string {
   if (!shown) return "New app";
   const words = shown.split(" ").length;
   const chopped = words >= 4 && ask.length > shown.length && ask.toLowerCase().startsWith(shown.toLowerCase());
-  return chopped ? nameFromBrief(purpose) : shown;
+  return chopped ? shortTitle(purpose) : shown;
 }
 
 // ── The running app ──
@@ -95,6 +95,45 @@ export function stagePage(pages: readonly { id: string }[], picked: string | nul
 
 export const WAITING_LINE = "The app appears here as Mira builds it.";
 
+// ── The read of the files ──
+
+/** "none": the files are off for this app, so there is nothing to read. */
+export type FilesRead = "none" | "loading" | "failed" | "ready";
+
+export function filesRead(on: boolean, load: "loading" | "ok" | "off" | "failed"): FilesRead {
+  if (!on || load === "off") return "none";
+  return load === "ok" ? "ready" : load;
+}
+
+export const FILES_LOADING = "Loading the files…";
+export const FILES_FAILED = "The files did not load.";
+export const FILES_WAITING = "Files appear here as Mira writes them.";
+
+/** The line of the file tree. The new-app words show only after a good read of an empty draft. */
+export function treeLine(read: FilesRead, count: number): "loading" | "failed" | "waiting" | null {
+  if (read === "loading" || read === "failed") return read;
+  return read === "ready" && count === 0 ? "waiting" : null;
+}
+
+/**
+ * What the middle shows. A declared app draws with no file. Each other app waits for the files: it
+ * says "loading" or "failed", and never that Mira has not built it.
+ */
+export function stageState(read: FilesRead, page: string | null, manifest: unknown): "run" | "loading" | "failed" | "waiting" {
+  if ((read === "loading" || read === "failed") && !hasFrame(manifest)) return read;
+  return page === null ? "waiting" : "run";
+}
+
+// ── History ──
+
+/** The History sheet with versions off. It names the Undo above only when that Undo is there. */
+export const versionsOffLine = (hasUndo: boolean): string =>
+  `Versions are not on for your workspace yet.${hasUndo ? " The newest change has its Undo above." : ""}`;
+
+/** A new key reads the version count again: a save, a publish, a file change or a restore. */
+export const versionKey = (manifestHash: string | null, liveVersion: number | null, filesSha: string | null, restores: number): string =>
+  `${manifestHash ?? ""}:${liveVersion ?? ""}:${filesSha ?? ""}:${restores}`;
+
 // ── The strip under the app ──
 
 export interface CompileState {
@@ -122,6 +161,15 @@ export function consoleWords(errors: number): string {
   return errors === 1 ? "Console: 1 error" : `Console: ${errors} errors`;
 }
 
+/**
+ * The console line of the strip, or null. An error of the frame is always true. "Console clean" is a
+ * claim about a screen that ran, so it needs a good compile: after a failed one, or during one, the
+ * frame is old or absent and proves nothing.
+ */
+export function consoleLine(errors: number, compile: CompileState["phase"]): string | null {
+  return errors > 0 || compile === "ok" ? consoleWords(errors) : null;
+}
+
 export const problemsWords = (n: number): string => `Problems ${n}`;
 
 /**
@@ -140,6 +188,23 @@ export function turnMarks(before: Readonly<Record<string, string>>, after: Reado
   for (const [path, body] of Object.entries(after)) {
     if (!Object.prototype.hasOwnProperty.call(before, path)) out[path] = "new";
     else if (before[path] !== body) out[path] = "changed";
+  }
+  return out;
+}
+
+/**
+ * The base of the marks after a save of the member. Each file that the save changed takes the saved
+ * text in the base, so the member's own file has no mark. Mira's later change to it marks it again.
+ */
+export function afterOwnSave(
+  base: Readonly<Record<string, string>>, was: Readonly<Record<string, string>>, now: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const has = (m: Readonly<Record<string, string>>, p: string) => Object.prototype.hasOwnProperty.call(m, p);
+  const out: Record<string, string> = { ...base };
+  for (const path of new Set([...Object.keys(was), ...Object.keys(now)])) {
+    if (has(was, path) === has(now, path) && was[path] === now[path]) continue;
+    if (has(now, path)) out[path] = now[path];
+    else delete out[path];
   }
   return out;
 }

@@ -77,9 +77,11 @@ import { useDraftWatch } from "@/lib/studio/draftWatch";
 import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
-import { cleanAppName, isEmptyHint } from "@/lib/studio/ideShell";
+import { cleanAppName, isEmptyHint, versionsOffLine } from "@/lib/studio/ideShell";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
-import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, formSide, initialTabs, JSON_TAB, keepFiles, keepForms, openFile, openFilesView, openForm, openJson, readFilesOpen, setFormSide, showTab, tabFile, tabForm, writeFilesOpen, type PhoneView } from "@/lib/studio/oneIdeLayout";
+import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, formSide, initialTabs, JSON_TAB, keepFiles, keepForms, openFile, openFilesView, openForm, openJson, PHONE_APP_EVENT, PHONE_FILES_EVENT, readFilesOpen, setFormSide, showTab, tabFile, tabForm, writeFilesOpen, type PhoneView } from "@/lib/studio/oneIdeLayout";
+import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
+import { mayLeave } from "@/lib/studio/useLeaveGuard";
 import { partKey, partKeys, partOfKey, type FormPart } from "@/lib/studio/fileForms";
 import { heldPart } from "@/lib/studio/draftEditor";
 import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
@@ -142,8 +144,15 @@ function Frame({ children, title, subtitle, actions, rail }: {
       <AppTopBar title={title?.trim() || "Studio IDE"} subtitle={subtitle} icon="Boxes"
         back={{ href: "/studio", label: "Back to Studio" }} rail={rail} actions={actions} />
       {children}
+      {ONE_IDE ? <NoIdeTabs /> : null}
     </div>
   );
+}
+
+/** STU-CF-R2: this frame is not the one IDE, so App and Files of the phone bar have nothing to do. */
+function NoIdeTabs() {
+  usePhoneBar({ hide: [PHONE_APP_EVENT, PHONE_FILES_EVENT] });
+  return null;
 }
 
 function Off() {
@@ -170,6 +179,8 @@ function Ide({ pkg }: { pkg: string }) {
   const watch = useMemo(() => ({ ...rawWatch, adopt: (next: PackageDraft) => { markOwn("you", next.manifestHash); rawWatch.adopt(next); } }), [rawWatch, markOwn]);
   const { draft } = watch;
   const [publishOpen, setPublishOpen] = useState(false);
+  // STU-CF-R2: a restore reads the version count again.
+  const [restores, setRestores] = useState(0);
   const [publishProblems, setPublishProblems] = useState<Problem[]>([]);
   const [pendingText, setPendingText] = useState(0);
   const editor = useDraftEditor(pkg, watch, pendingText);
@@ -290,7 +301,7 @@ function Ide({ pkg }: { pkg: string }) {
   // regular chat back when the page leaves. It comes BEFORE the facts and the held brief: a held brief
   // that asks for a fresh chat then makes the build thread, and no second one.
   // It starts at once, before the draft loads, so the dock never shows the regular chat first.
-  useAssistantBuild(!watch.off ? { pkg, name: draft ? cleanAppName(draft.name, draft.manifest) : "" } : null);
+  useAssistantBuild(!watch.off ? { pkg, name: !draft ? "" : ONE_IDE ? cleanAppName(draft.name, draft.manifest) : draft.name } : null);
   useAssistantFacts(
     draft && !watch.off ? ideFacts({ id: draft.id, name: draft.name }, draft.manifest, draft.manifestHash) : null,
   );
@@ -371,10 +382,21 @@ function Ide({ pkg }: { pkg: string }) {
     </>
   );
 
-  const explorer = <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} />;
-  const versions = ONE_IDE ? <RevisionsPanel pkg={pkg} draft={draft} filesBasedOn={filesBasedOnFor(files.state.loaded)} dirty={editor.dirty || files.dirty}
-    onRestored={(next) => applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload })}
-    bare undoStep offLine="Versions are not on for your workspace yet. The newest change has its Undo above." /> : null;
+  const onRestored = (next: PackageDraft) => {
+    applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload });
+    setRestores((n) => n + 1);
+  };
+  // The page as before. With the one IDE flag on it is the phone with no shell chat, so the versions stay here.
+  const explorer = (
+    <>
+      <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />
+      {ONE_IDE ? <RevisionsPanel pkg={pkg} draft={draft} filesBasedOn={filesBasedOnFor(files.state.loaded)} dirty={editor.dirty || files.dirty}
+        onRestored={onRestored} /> : null}
+    </>
+  );
+  // STU-CF-R2: the versions of the History sheet of the one IDE.
+  const versions = one ? <RevisionsPanel pkg={pkg} draft={draft} filesBasedOn={filesBasedOnFor(files.state.loaded)} dirty={editor.dirty || files.dirty}
+    onRestored={onRestored} bare undoStep offLine={versionsOffLine(change.landed !== null)} /> : null;
   const stale = (
     <>
       {watch.stale ? <p role="status" className="border-b border-border px-3 py-1 text-xs text-muted-foreground">{watch.stale}</p> : null}
@@ -462,7 +484,7 @@ function Ide({ pkg }: { pkg: string }) {
       </>
     );
     return (
-      <OneShell pkg={pkg} draft={draft} manifest={manifest} hash={hash} live={!editor.dirty} frame={APP_FRAME}
+      <OneShell pkg={pkg} draft={draft} manifest={manifest} hash={hash} live={!editor.dirty} frame={APP_FRAME} filesOn={FILES_ON} restores={restores}
         object={object} onObject={setObject} files={files} tabs={ideTabs}
         onTab={(id) => { const f = tabFile(id); if (f !== null || id === FILES_VIEW) files.select(f); setIdeTabs((s) => showTab(s, id)); }}
         onCloseTab={(id) => setIdeTabs((s) => closeTab(s, id))} onPick={pick}
@@ -473,7 +495,8 @@ function Ide({ pkg }: { pkg: string }) {
         publishBlock={block} onPublish={() => { setPublishProblems([]); setPublishOpen(true); }}
         onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}
         menu={[
-          { label: "Open app", icon: "ExternalLink", onSelect: () => router.push(previewHref(pkg, object ?? undefined)) },
+          // A menu item is no link, so the leave guard cannot see it: the page asks first.
+          { label: "Open app", icon: "ExternalLink", onSelect: () => { if (mayLeave(editor.dirty || files.dirty)) router.push(previewHref(pkg, object ?? undefined)); } },
           { label: OUTSIDE_KIT_LABEL, icon: "Download", onSelect: saveOutsideKit },
           { label: "Delete app", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },
         ]}

@@ -8,9 +8,10 @@
  * Mutation 5 (STU-CF-R2): keep an empty branch in `settingsNode`. "never shows None yet" turns red.
  * Mutation 6 (STU-CF-R2): list the paths flat in `fileOutline`. "is a real folder tree" turns red.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { BRANCHES, EMPTY_HINT, NONE_YET, branchIds, buildOutline, fileOutline, settingsNode, type OutlineNode } from "./buildOutline";
+import { BRANCHES, EMPTY_HINT, NONE_YET, branchIds, buildOutline, fileOutline, settingsNode, type OutlineNode, rowOnlyOpens } from "./buildOutline";
 
 const manifest = {
   studio: 1, id: "train", name: "Metorite Train", purpose: "Track milestones",
@@ -182,5 +183,21 @@ describe("fileOutline (STU-CF-R2)", () => {
     expect(all.filter((n) => n.file).map((n) => n.file).sort()).toEqual([...paths].sort());
     expect(new Set(all.map((n) => n.id)).size).toBe(all.length);
     expect(fileOutline([])).toEqual([]);
+  });
+});
+
+// Verifier finding F7. Mutation: let a branch of the one IDE pick. "a Settings group only opens" turns red.
+describe("a row that only opens (STU-CF-R2)", () => {
+  it("a Settings group only opens in the one IDE, and a part still picks", () => {
+    for (const kind of ["folder", "settings", "branch"] as const) expect(rowOnlyOpens(kind, true)).toBe(true);
+    for (const kind of ["file", "object", "field", "action", "code", "view"] as const) expect(rowOnlyOpens(kind, true)).toBe(false);
+    // The tree as before: a branch opens its tab.
+    expect(rowOnlyOpens("branch", false)).toBe(false);
+  });
+
+  it("the Explorer asks this rule, and picks nothing for such a row", () => {
+    const explorer = readFileSync(new URL("../../app/studio/build/components/Explorer.tsx", import.meta.url), "utf8");
+    expect(explorer).toContain("const only = rowOnlyOpens(n.kind, nodes !== undefined);");
+    expect(explorer).toMatch(/if \(only\) return;\s+onPick\(/);
   });
 });

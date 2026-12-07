@@ -10,7 +10,7 @@ import { useState } from "react";
 import Icon from "@/components/Icon";
 import { RailRow } from "@/components/ui/RailRow";
 import type { Reveal } from "@/lib/studio/codeReveal";
-import type { Outline, OutlineKind, OutlineNode, OutlineTab } from "@/lib/studio/buildOutline";
+import { rowOnlyOpens, type Outline, type OutlineKind, type OutlineNode, type OutlineTab } from "@/lib/studio/buildOutline";
 import type { FormPart } from "@/lib/studio/fileForms";
 
 const ICONS: Record<OutlineKind, string> = {
@@ -36,9 +36,6 @@ export interface ExplorerProps {
   /** ONE-1a: each row carries its full name as a tooltip, so a cut name can still be read. */
   fullNames?: boolean;
 }
-
-/** A row that only opens and closes. A click on it picks nothing. */
-const ONLY_OPENS = new Set<OutlineKind>(["folder", "settings"]);
 
 export default function Explorer({ outline, selectedObject, selectedFile = null, onPick, fullNames = false, nodes, startClosed, marks }: ExplorerProps) {
   // A branch is open until the member closes it, so a new part shows without a click.
@@ -75,8 +72,9 @@ export default function Explorer({ outline, selectedObject, selectedFile = null,
           expand={kids?.length && !isNone ? { expanded: open, onToggle: () => toggle(n.id) } : undefined}
           buttonProps={fullNames ? { title: n.label, ...(isNone ? { disabled: true } : {}) } : isNone ? { disabled: true } : undefined}
           onSelect={isNone ? undefined : () => {
-            if (kids?.length && (n.kind === "branch" || n.kind === "app" || ONLY_OPENS.has(n.kind))) toggle(n.id);
-            if (ONLY_OPENS.has(n.kind)) return;
+            const only = rowOnlyOpens(n.kind, nodes !== undefined);
+            if (kids?.length && (only || n.kind === "branch" || n.kind === "app")) toggle(n.id);
+            if (only) return;
             onPick({ object: n.object ?? null, tab: n.tab ?? null, reveal: n.reveal, page: n.page, file: n.file, part: n.part });
           }}
         />

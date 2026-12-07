@@ -6,12 +6,16 @@
  * Mutation 3: need an object in `stagePages`. "an app with screens and no object is never empty" turns red.
  * Mutation 4: mark an unchanged file in `turnMarks`. "marks only what a turn added or changed" turns red.
  * Mutation 5: let `partOf` walk past `stop`. "stops at the stage" turns red.
+ * Mutation 6: give "Console clean" with a failed compile. "claims a clean console only" turns red (F9).
+ * Mutation 7: always name the Undo above. "names the Undo above only when it is there" turns red (F5).
+ * Mutation 8: drop a part of `versionKey`. "reads the version count again" turns red (F11).
  */
 import { describe, expect, it } from "vitest";
 
 import {
-  APP_PAGE, DRAFT_STATE, cleanAppName, compileWords, consoleWords, ideScreens, isEmptyHint, partOf, problemsWords, selectDraft,
-  stagePage, stagePages, stateLabel, turnMarks, type PartNode,
+  APP_PAGE, DRAFT_STATE, afterOwnSave, cleanAppName, compileWords, consoleLine, consoleWords, filesRead, ideScreens, isEmptyHint,
+  partOf, problemsWords, selectDraft, stagePage, stagePages, stageState, stateLabel, treeLine, turnMarks, versionKey,
+  versionsOffLine, type PartNode,
 } from "./ideShell";
 
 describe("the bar", () => {
@@ -97,6 +101,65 @@ describe("the marks of a turn", () => {
       "b.ts": "changed", "d.ts": "new",
     });
     expect(turnMarks({}, {})).toEqual({});
+  });
+});
+
+describe("the read of the files", () => {
+  it("says loading and failed, and the new-app words only after a good read", () => {
+    expect(filesRead(true, "loading")).toBe("loading");
+    expect(filesRead(true, "failed")).toBe("failed");
+    expect(filesRead(true, "ok")).toBe("ready");
+    expect(filesRead(true, "off")).toBe("none");
+    expect(filesRead(false, "loading")).toBe("none");
+    expect(treeLine("loading", 0)).toBe("loading");
+    expect(treeLine("failed", 0)).toBe("failed");
+    expect(treeLine("ready", 0)).toBe("waiting");
+    expect(treeLine("ready", 2)).toBeNull();
+    expect(treeLine("none", 0)).toBeNull();
+    expect(stageState("loading", null, {})).toBe("loading");
+    expect(stageState("failed", APP_PAGE, { objects: [{ name: "job" }] })).toBe("failed");
+    // A declared app draws with no file.
+    expect(stageState("failed", APP_PAGE, { views: [{ id: "all" }] })).toBe("run");
+    expect(stageState("ready", null, {})).toBe("waiting");
+    expect(stageState("ready", "Calculator", {})).toBe("run");
+  });
+});
+
+describe("History", () => {
+  it("names the Undo above only when it is there", () => {
+    expect(versionsOffLine(true)).toContain("has its Undo above");
+    expect(versionsOffLine(false)).toBe("Versions are not on for your workspace yet.");
+  });
+
+  it("reads the version count again after a save, a publish, a file change or a restore", () => {
+    const base = versionKey("m1", null, "f1", 0);
+    expect(versionKey("m2", null, "f1", 0)).not.toBe(base);
+    expect(versionKey("m1", 1, "f1", 0)).not.toBe(base);
+    expect(versionKey("m1", null, "f2", 0)).not.toBe(base);
+    expect(versionKey("m1", null, "f1", 1)).not.toBe(base);
+    expect(versionKey("m1", null, "f1", 0)).toBe(base);
+  });
+});
+
+describe("the console line", () => {
+  it("claims a clean console only for a screen that compiled", () => {
+    expect(consoleLine(0, "ok")).toBe("Console clean");
+    expect(consoleLine(0, "failed")).toBeNull();
+    expect(consoleLine(0, "compiling")).toBeNull();
+    expect(consoleLine(0, "off")).toBeNull();
+    // An error that the frame sent is true whatever the compile says.
+    expect(consoleLine(2, "failed")).toBe("Console: 2 errors");
+  });
+});
+
+describe("a save of the member", () => {
+  it("moves the base only for the files that the save changed", () => {
+    const base = { "a.ts": "1", "b.ts": "1", "gone.ts": "1" };
+    const was = { "a.ts": "mira", "b.ts": "1", "gone.ts": "1" };
+    const now = { "a.ts": "mira", "b.ts": "mine", "new.ts": "mine" };
+    const moved = afterOwnSave(base, was, now);
+    expect(moved).toEqual({ "a.ts": "1", "b.ts": "mine", "new.ts": "mine" });
+    expect(turnMarks(moved, now)).toEqual({ "a.ts": "changed" });
   });
 });
 

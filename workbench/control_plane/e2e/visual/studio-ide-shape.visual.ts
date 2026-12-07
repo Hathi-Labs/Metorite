@@ -14,9 +14,9 @@ import { stubApi } from "./harness";
  *     NEXT_PUBLIC_STUDIO_ONE_IDE=1 NEXT_PUBLIC_STUDIO_FILES=1 NEXT_PUBLIC_STUDIO_IDE_APP=1 \
  *     NEXT_PUBLIC_STUDIO_CODE_SCREENS=1 NEXT_PUBLIC_STUDIO_APP_FRAME=1 \
  *     NEXT_PUBLIC_SHELL_CHAT=1 NEXT_PUBLIC_SHELL_BAR=1 NEXT_PUBLIC_SHELL_NAV=1 \
- *     STU_SHOTS=/some/folder npx playwright test e2e/visual/studio-ide-shape.visual.ts --project=visual
+ *     UX_OUT=/some/folder npx playwright test e2e/visual/studio-ide-shape.visual.ts --project=visual
  */
-const OUT = process.env.STU_SHOTS ?? "ux-shots/studio-ide";
+const OUT = process.env.UX_OUT || "ux-shots/studio-ide";
 const PKG = "11111111-2222-3333-4444-555555555555";
 const NEW_PKG = "22222222-3333-4444-5555-666666666666";
 

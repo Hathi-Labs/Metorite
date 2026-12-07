@@ -245,6 +245,13 @@ export function fileOutline(paths: readonly string[]): OutlineNode[] {
   return walk(buildFileTree(paths.map((path) => ({ path }))), "");
 }
 
+/**
+ * A row that only opens and closes: a click on it picks nothing. In the one IDE (`oneIde`) a branch
+ * under Settings is one too, so to open "Data" or "Actions" never leaves the tree for another view.
+ */
+export const rowOnlyOpens = (kind: OutlineKind, oneIde: boolean): boolean =>
+  kind === "folder" || kind === "settings" || (oneIde && kind === "branch");
+
 /** Every id of a node that has children, so the page can open the tree. */
 export function branchIds(outline: Outline): string[] {
   const out: string[] = [];

@@ -60,11 +60,52 @@ export function loadedStep(s: FilesState, loaded: LoadedFiles, notice: FilesNoti
 
 /**
  * A quiet re-read (STU-CF-R2): Mira writes files while the page is open. A read with the same hash
- * changes nothing. An unsaved edit and a save in flight keep the screen as it is.
+ * changes nothing, and so does a read during a save. With no unsaved edit the read is the new truth.
+ * With an unsaved edit, the edit stays and Mira's files join it ({@link joinedStep}).
  */
 export function refreshedStep(s: FilesState, loaded: LoadedFiles): FilesState {
-  if (s.saving || isDirty(s) || (s.loaded && s.loaded.sha === loaded.sha)) return s;
-  return loadedStep(s, loaded, s.notice);
+  if (s.saving || (s.loaded && s.loaded.sha === loaded.sha)) return s;
+  return isDirty(s) ? joinedStep(s, loaded) : loadedStep(s, loaded, s.notice);
+}
+
+const has = (m: FilesMap, p: string): boolean => Object.prototype.hasOwnProperty.call(m, p);
+const samePath = (a: FilesMap, b: FilesMap, p: string): boolean => has(a, p) === has(b, p) && a[p] === b[p];
+
+/**
+ * A newer read meets an unsaved edit. When Mira did not touch a file that the member edits, her files
+ * come in and the edit sits on top of them, with the new hash. So her new file shows, and the save of
+ * the member keeps it. When both changed one file, nothing of the two is merged: only her NEW files
+ * come in and the old hash stays, so the save is refused and says that the files changed.
+ */
+function joinedStep(s: FilesState, next: LoadedFiles): FilesState {
+  const base = s.loaded?.files ?? {};
+  const edit = s.edit ?? {};
+  const paths = [...new Set([...Object.keys(base), ...Object.keys(edit), ...Object.keys(next.files)])];
+  const mine = paths.filter((p) => !samePath(base, edit, p));
+  const clash = mine.some((p) => !samePath(base, next.files, p) && !samePath(edit, next.files, p));
+  let loaded: LoadedFiles;
+  let work: Record<string, string>;
+  if (clash) {
+    const added = Object.fromEntries(paths.filter((p) => !has(base, p) && !has(edit, p)).map((p) => [p, next.files[p]]));
+    loaded = { ...(s.loaded ?? next), files: { ...base, ...added } };
+    work = { ...edit, ...added };
+  } else {
+    loaded = next;
+    work = { ...next.files };
+    for (const p of mine) {
+      if (has(edit, p)) work[p] = edit[p];
+      else delete work[p];
+    }
+  }
+  const selected = s.selected !== null && has(work, s.selected) ? s.selected : null;
+  // A new number mounts a new editor, so only a change of the open file may take its place and its Undo.
+  const moved = selected !== null && edit[selected] !== work[selected];
+  return { ...s, load: "ok", loaded, edit: work, selected, rev: moved ? s.rev + 1 : s.rev };
+}
+
+/** A read starts. Before the first answer the page says "loading", also on a retry. */
+export function readingStep(s: FilesState): FilesState {
+  return s.loaded ? s : { ...s, load: "loading", notice: null };
 }
 
 export function loadFailedStep(s: FilesState, off: boolean, message: string): FilesState {
