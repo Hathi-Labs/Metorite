@@ -257,6 +257,9 @@ async function install(page: Page, firstCards: StubCard[], newCards: StubCard[],
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
   await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
   await page.route("**/api/memory/**", (r) => r.fulfill({ json: [] }));
+  // Task 5536: the card asks the gateway for its formatted view. An empty
+  // answer draws the text as written, with no work on the dev server.
+  await page.route("**/api/email/markdown/preview", (r) => r.fulfill({ json: {} }));
 }
 
 async function openCard(page: Page, firstCards: StubCard[], newCards: StubCard[], options: StubOptions = {}) {
