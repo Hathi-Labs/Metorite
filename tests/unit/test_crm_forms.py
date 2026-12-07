@@ -16,7 +16,8 @@ This file pins the shapes that need no database:
   ``GET /crm/mode`` names ``forms`` beside ``pipeline_create``.
 * The checks of a save: the origin rule, the redirect rule, the field spec
   (``textarea`` as ``longText``, no ``placeholder`` and no ``maps_to``), the
-  mapping rules (FX-2) and the required rule of publish (FX-1).
+  mapping rules (FX-2), the picklist rule (FX-6) and the required rule of
+  publish (FX-1).
 * The registry of form targets: ``lead`` and ``deal`` are ready to publish
   (``deal`` since S7, task 4940), a second target of one id raises, and a bad
   id raises.
@@ -262,6 +263,85 @@ async def test_a_type_that_the_crm_field_does_not_take_is_refused() -> None:
         await forms.check_mappings(None, _TARGET, [
             _field(type="number", maps_to={"target_id": "lead", "field_key": "email"})])
     assert err.value.detail["code"] == "invalid_field_spec"
+
+
+#: Two active options and one retired option, as the field studio stores them.
+_TIERS = [{"label": "Gold", "value": "gold"}, {"label": "Silver plan", "value": "silver-plan"},
+          {"label": "Bronze", "value": "bronze", "retired": True}]
+
+
+class _Defs:
+    """A session that answers the field read with one picklist and one text field."""
+
+    def __init__(self) -> None:
+        from types import SimpleNamespace
+
+        self._rows = [
+            SimpleNamespace(key="tier", label="Tier", type="select", options=_TIERS,
+                            required=False, is_system=False),
+            SimpleNamespace(key="city", label="City", type="text", options=None,
+                            required=False, is_system=False),
+        ]
+
+    async def execute(self, _sql: object) -> object:
+        rows = self._rows
+
+        class _Result:
+            def fetchall(self) -> list[object]:
+                return rows
+
+        return _Result()
+
+
+def _choice_field(field_key: str, *options: str, target: str = "lead") -> forms.FormFieldIn:
+    return _field(key="tier", label="Tier", type="select", options=list(options),
+                  maps_to={"target_id": target, "field_key": field_key})
+
+
+@pytest.mark.parametrize(("target", "key"), [(crm_targets.LEAD, "custom.tier"),
+                                              (crm_targets.DEAL, "deal.custom.tier")])
+async def test_a_choice_that_the_crm_list_has_not_is_refused(target: FormTarget, key: str) -> None:
+    """FX-6. Mutation: drop the picklist check of ``check_mappings`` -> red.
+    A retired option is not in the list, and the match is exact."""
+    from fastapi import HTTPException
+
+    for bad in (["Platinum"], ["Bronze"], ["bronze"], ["GOLD"], ["Gold "]):
+        field = _choice_field(key, "Gold", *bad, target=target.target_id)
+        with pytest.raises(HTTPException) as err:
+            await forms.check_mappings(_Defs(), target, [field])
+        assert err.value.status_code == 422
+        assert err.value.detail == {
+            "code": "choice_not_in_list", "field": 0, "field_key": key, "choices": bad,
+            "message": f"Choice '{bad[0]}' is not in the CRM list. Add it or remove it."}
+
+
+async def test_a_choice_names_an_option_by_its_label_or_its_value() -> None:
+    good = _choice_field("custom.tier", "Gold", "silver-plan", "Silver plan", "gold")
+    by_key = await forms.check_mappings(_Defs(), crm_targets.LEAD, [good])
+    tier = by_key["custom.tier"]
+    assert [tier.stored(a) for a in good.options or []] == [
+        "gold", "silver-plan", "silver-plan", "gold"]
+    # An answer that names no option stays, so the record write refuses it.
+    assert tier.stored("Bronze") == "Bronze" and tier.stored(None) is None
+    assert "choices" not in tier.out()
+
+
+async def test_a_field_with_no_picklist_is_not_checked() -> None:
+    """A text custom field, a fixed column and a dropdown that saves nowhere."""
+    fields = [_choice_field("custom.city", "Pune", "Anywhere"),
+              _field(key="src", type="select", options=["Anything"],
+                     maps_to={"target_id": "lead", "field_key": "lead_source"}),
+              _field(key="free", type="select", options=["Whatever"], maps_to=None)]
+    by_key = await forms.check_mappings(_Defs(), crm_targets.LEAD, fields)
+    assert by_key["custom.city"].choices is None and by_key["lead_source"].choices is None
+
+
+def test_a_value_wins_over_a_label() -> None:
+    from gateway.routes.crm.field_studio import option_choices
+
+    assert option_choices([{"label": "b", "value": "a"}, {"label": "a", "value": "b"}]) \
+        == {"a": "a", "b": "b"}
+    assert option_choices(None) == {}
 
 
 async def test_a_required_crm_field_needs_a_required_form_field() -> None:

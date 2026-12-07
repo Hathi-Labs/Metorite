@@ -286,6 +286,22 @@ def _active_values(options: Any) -> set[str]:
     }
 
 
+def option_choices(options: Any) -> dict[str, str]:
+    """Each text that names an active option → the value that a record stores.
+
+    A text names an option by its ``value`` or by its ``label``, and a value
+    wins over a label. A web form uses it at a save and at a post (FX-6). A
+    retired option is not in the list.
+    """
+    out: dict[str, str] = {}
+    for o in options or []:
+        if (isinstance(o, dict) and o.get("value") is not None and o.get("label")
+                and not o.get("retired")):
+            out.setdefault(str(o["label"]), str(o["value"]))
+    out.update({value: value for value in _active_values(options)})
+    return out
+
+
 # ── One field, as the write path reads it ───────────────────────────────────
 
 
@@ -1412,6 +1428,7 @@ __all__ = [
     "key_problem",
     "load_custom_fields",
     "make_key",
+    "option_choices",
     "option_value",
     "validate_key",
 ]

@@ -60,7 +60,8 @@ each field spec (``studio_fields.validate_field_spec``, after the form keys
 and stage, and the owner members. ``textarea`` is stored as ``longText``.
 A refusal is 422 with a code: ``unknown_target``, ``bad_origin``,
 ``bad_redirect``, ``invalid_field_spec`` (with ``problems``),
-``unknown_field_key``, ``duplicate_mapping`` (FX-2), ``pipeline_not_found``,
+``unknown_field_key``, ``duplicate_mapping`` (FX-2), ``choice_not_in_list``
+(FX-6, with ``choices``), ``pipeline_not_found``,
 ``stage_not_in_pipeline``, ``owner_not_member`` or
 ``privacy_contact_required`` (a ``privacy_contact`` that is not an email
 address). Publish adds ``target_not_ready``, ``required_unmapped`` (FX-1)
@@ -93,6 +94,10 @@ admin who owns the mailbox approves. The ``Form`` answer carries
 of a live or paused form runs the checks of a publish too, so a change that
 publish would refuse is refused, with the same code, and nothing changes. A
 resume from paused runs the same checks.
+
+**A picklist that changes** (FX-6). A choice that leaves the CRM list after
+the save refuses the next PATCH, publish or resume. The live form keeps
+taking posts, because no post runs :func:`check_mappings`.
 
 **A delete** is soft. It sets ``deleted_at``, and the form leaves each list
 and read. The submissions stay (the key from a submission to its form keeps
@@ -516,8 +521,9 @@ def spec_problems(fields: list[FormFieldIn]) -> list[dict[str, Any]]:
 
 async def check_mappings(db: Any, target: form_targets.FormTarget,
                          fields: list[FormFieldIn]) -> dict[str, form_targets.TargetField]:
-    """Each mapping names a field of the target that takes the form type, and
-    no two fields map to one target field (FX-2). Returns the fields of the
+    """Each mapping names a field of the target that takes the form type, no
+    two fields map to one target field (FX-2), and each choice of a dropdown
+    that saves to a picklist is in that list (FX-6). Returns the fields of the
     target by key."""
     by_key = {f.field_key: f for f in await target.fields(db)}
     taken: dict[str, int] = {}
@@ -538,6 +544,12 @@ async def check_mappings(db: Any, target: form_targets.FormTarget,
             raise _refused("duplicate_mapping", f"Two fields save to {tf.label}. Pick one.",
                            field=index, field_key=key)
         taken[key] = index
+        if tf.choices is not None:
+            missing = [o for o in field.options or [] if o not in tf.choices]
+            if missing:
+                raise _refused("choice_not_in_list",
+                               f"Choice '{missing[0]}' is not in the CRM list. Add it or remove it.",
+                               field=index, field_key=key, choices=missing)
     return by_key
 
 

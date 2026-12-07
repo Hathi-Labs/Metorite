@@ -601,6 +601,34 @@ class TestTheFailures:
                   l=str(lead.id))[0]
         assert "Budget: 5 lakh" in task.body and "not for the task" not in task.body
 
+    async def test_a_choice_is_stored_as_the_option_value_and_a_gone_one_still_posts(self, ns) -> None:
+        """FX-6 (task 5559). A choice names an option by its label, and the lead
+        holds the value. When the option leaves the list, the live form still
+        takes the post: the lead is ``needs_fix`` and holds no such value."""
+        a = ns.org_a
+        _exec(ns, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, options) "
+                  "VALUES (CAST(:o AS uuid), 'lead', 'tier', 'Tier', 'select', CAST(:v AS jsonb))",
+              o=a, v=json.dumps([{"label": "Gold plan", "value": "gold-plan"}]))
+        form = await _form(ns, a, fields=_fields(
+            {"key": "tier", "label": "Tier", "type": "select", "options": ["Gold plan"],
+             "maps_to": {"target_id": "lead", "field_key": "custom.tier"}}))
+        res = await _submit(ns, form, {"first_name": "Ana", "email": "ana@buyer.test",
+                                       "tier": "Gold plan"})
+        assert res.status_code == 200, res.text
+        lead = _q(ns, "SELECT custom FROM crm_leads WHERE email = 'ana@buyer.test'")[0]
+        assert lead.custom["tier"] == "gold-plan"
+        _exec(ns, "UPDATE crm_field_defs SET options = CAST(:v AS jsonb) WHERE key = 'tier' "
+                  "AND organization_id = CAST(:o AS uuid)", o=a,
+              v=json.dumps([{"label": "Gold plan", "value": "gold-plan", "retired": True}]))
+        res = await _submit(ns, form, {"first_name": "Bo", "email": "bo@buyer.test",
+                                       "tier": "Gold plan"})
+        assert res.status_code == 200, res.text
+        lead = _q(ns, "SELECT custom FROM crm_leads WHERE email = 'bo@buyer.test'")[0]
+        assert "tier" not in (lead.custom or {})
+        row = _q(ns, "SELECT outcome FROM crm_form_submissions WHERE organization_id = "
+                     "CAST(:o AS uuid) ORDER BY created_at DESC LIMIT 1", o=a)[0]
+        assert row.outcome == "needs_fix"
+
     async def test_a_failed_full_write_makes_a_minimal_lead(self, ns, monkeypatch) -> None:
         """A statement error inside the full write aborts only its savepoint."""
         from gateway.routes.crm import form_lead

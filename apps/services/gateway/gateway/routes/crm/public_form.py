@@ -928,7 +928,7 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
         return form_targets.Made("failed")
     owner = _Owner(db, org, form)
     try:
-        by_key = {f.field_key for f in await target.fields(db)}
+        by_key = {f.field_key: f for f in await target.fields(db)}
         values: dict[str, Any] = {}
         broken = False
         for field in fields:
@@ -939,7 +939,8 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             if maps.get("target_id") != target.target_id or maps.get("field_key") not in by_key:
                 broken = True
                 continue
-            values[str(maps["field_key"])] = answers[key]
+            # FX-6: a choice may name a picklist option by its label.
+            values[str(maps["field_key"])] = by_key[maps["field_key"]].stored(answers[key])
 
         async def recent(kind: str, record_id: str) -> bool:
             return (await db.execute(text(_RECENT_SQL), {
