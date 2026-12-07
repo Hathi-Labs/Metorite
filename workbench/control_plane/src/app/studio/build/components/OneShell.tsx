@@ -235,7 +235,7 @@ export default function OneShell(p: OneShellProps) {
       {listening ? (
         <Button variant="ghost" size="sm" icon={entries.length ? "CircleAlert" : "CircleCheck"} aria-expanded={consoleOpen}
           onClick={() => setConsoleOpen((o) => !o)}>
-          <span className={entries.length ? "text-destructive" : undefined}>{consoleWords(entries.length)}</span>
+          <span className={entries.length ? "text-destructive" : "text-success"}>{consoleWords(entries.length)}</span>
         </Button>
       ) : null}
       <Button variant="ghost" size="sm" aria-expanded={p.problemsOpen && problemCount > 0} disabled={problemCount === 0 && !p.panel.failure}
@@ -271,7 +271,7 @@ export default function OneShell(p: OneShellProps) {
           page={page} screens={screens} screensOn={CODE_SCREENS_ON} device={phone ? "desktop" : device} runKey={runKey}
           selecting={selecting} onSelected={pickPart} onConsole={onConsole} />
       </div>
-      {onApp ? null : <div className="min-h-0 flex-1 overflow-y-auto">{p.editor}</div>}
+      {onApp ? null : <div className="flex min-h-0 flex-1 flex-col">{p.editor}</div>}
       {consoleOpen && listening ? (
         <div className="max-h-36 shrink-0 overflow-y-auto border-t border-border px-3 py-1.5 font-mono text-[11px]" data-console>
           {entries.length === 0 ? <p className="text-muted-foreground">The console is empty.</p> : entries.map((e, i) => (

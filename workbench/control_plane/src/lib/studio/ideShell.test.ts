@@ -10,7 +10,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  APP_PAGE, DRAFT_STATE, cleanAppName, compileWords, consoleWords, ideScreens, partOf, problemsWords, selectDraft,
+  APP_PAGE, DRAFT_STATE, cleanAppName, compileWords, consoleWords, ideScreens, isEmptyHint, partOf, problemsWords, selectDraft,
   stagePage, stagePages, stateLabel, turnMarks, type PartNode,
 } from "./ideShell";
 
@@ -38,6 +38,7 @@ describe("the running app", () => {
     "screens/rates/Row.tsx": "export default () => null",
     "lib/volume.ts": "export const v = 1",
     "modules/m/index.ts": "export const m = 1",
+    "AGENTS.md": "# notes",
   };
 
   it("reads both shapes of a screen, each with the map that compiles it", () => {
@@ -46,6 +47,7 @@ describe("the running app", () => {
     expect(screens[0].entry).toBe("screens/Calculator.tsx");
     expect(Object.keys(screens[0].files)).toContain("lib/volume.ts");
     expect(Object.keys(screens[0].files)).not.toContain("modules/m/index.ts");
+    expect(Object.keys(screens[0].files)).not.toContain("AGENTS.md");
     expect(screens[1].entry).toBe("index.tsx");
     expect(Object.keys(screens[1].files).sort()).toEqual(["Row.tsx", "index.tsx"]);
     expect(screens[1].path).toBe("screens/rates/index.tsx");
@@ -82,6 +84,10 @@ describe("the strip", () => {
     expect(consoleWords(1)).toBe("Console: 1 error");
     expect(consoleWords(4)).toBe("Console: 4 errors");
     expect(problemsWords(0)).toBe("Problems 0");
+    // An app with no object is no problem here, and each other warning stays one.
+    expect(isEmptyHint({ severity: "warning", path: "$.objects" })).toBe(true);
+    expect(isEmptyHint({ severity: "error", path: "$.objects" })).toBe(false);
+    expect(isEmptyHint({ severity: "warning", path: "$.views[0]" })).toBe(false);
   });
 });
 

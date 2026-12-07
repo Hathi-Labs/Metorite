@@ -75,6 +75,7 @@ import { useDraftWatch } from "@/lib/studio/draftWatch";
 import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
+import { isEmptyHint } from "@/lib/studio/ideShell";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
 import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, formSide, initialTabs, JSON_TAB, keepFiles, keepForms, openFile, openFilesView, openForm, openJson, readFilesOpen, setFormSide, showTab, tabFile, tabForm, writeFilesOpen, type PhoneView } from "@/lib/studio/oneIdeLayout";
 import { partKey, partKeys, partOfKey, type FormPart } from "@/lib/studio/fileForms";
@@ -247,12 +248,6 @@ function Ide({ pkg }: { pkg: string }) {
     if (window.innerWidth >= DOCK_MIN_VIEWPORT && !assistantState().open) openAssistant();
   }, []);
 
-  // ONE-1b: on a phone Mira opens first. The shell's full sheet is the chat, as in the Workshop.
-  useEffect(() => {
-    // A sheet that the member dropped to the strip stays on the strip: nothing raises it without a tap.
-    if (onePhone && !assistantState().open) openAssistant({ mode: "full" });
-  }, [onePhone]);
-
   // The tabs, the Explorer and the Problems draw what the member edits. The facts below keep the STORED draft.
   const manifest = editor.shown;
   const hash = useMemo(() => draftHash(manifest), [manifest]);
@@ -297,12 +292,14 @@ function Ide({ pkg }: { pkg: string }) {
   const draftId = draft && !watch.off ? draft.id : null;
   useEffect(() => {
     if (!draftId) return;
-    sendHeldBrief({
+    const sent = sendHeldBrief({
       pkg,
       facts: currentAssistantFacts(),
       send: (text) => openAssistant({ text, fresh: true }),
     });
-  }, [draftId, pkg]);
+    // STU-CF-R2: a phone opens on the App tab. "Build it" is the one case that raises Mira's sheet.
+    if (sent && onePhone) openAssistant({ mode: "full" });
+  }, [draftId, pkg, onePhone]);
 
   if (watch.off) return <Off />;
   if (!draft) {
@@ -460,8 +457,8 @@ function Ide({ pkg }: { pkg: string }) {
         onTab={(id) => { const f = tabFile(id); if (f !== null || id === FILES_VIEW) files.select(f); setIdeTabs((s) => showTab(s, id)); }}
         onCloseTab={(id) => setIdeTabs((s) => closeTab(s, id))} onPick={pick}
         onAddFile={() => pick({ object: null, tab: "files" })} editor={body} bars={bars}
-        panel={{ problems, connections: panel.lines, missing: panel.missing, failure: panel.failure, onRetry: refreshConns, retrying }}
-        problemCount={problemCount} problemsOpen={problemsOpen} onProblemsOpen={setProblemsOpen}
+        panel={{ problems: problems.filter((x) => !isEmptyHint(x)), connections: panel.lines, missing: panel.missing, failure: panel.failure, onRetry: refreshConns, retrying }}
+        problemCount={problemCount - problems.filter(isEmptyHint).length} problemsOpen={problemsOpen} onProblemsOpen={setProblemsOpen}
         change={changeBar} changed={change.landed !== null} versions={versions}
         publishBlock={block} onPublish={() => { setPublishProblems([]); setPublishOpen(true); }}
         onRun={() => { void files.refresh(); watch.refresh(); setIdeTabs((s) => showTab(s, APP_TAB)); }}

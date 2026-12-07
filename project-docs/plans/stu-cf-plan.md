@@ -366,6 +366,11 @@ they are dark. This slice turns them into the start of the code-first build.
 These slices sit in rungs 2 and 3. Each one ships behind
 `NEXT_PUBLIC_STUDIO_ONE_IDE`, which CF-1d moves to the org flag read.
 
+**Built on 2026-12-07 (task 5548, branch `stu-local-ide`):** CF-6a, CF-6b, CF-6d,
+CF-6g and CF-6h, and the name rule of CF-6c. The Test count of CF-6d is a pill
+that says "No tests yet". CF-6e and CF-6f are not built. `ai_studio.md` §6.3
+holds the shape.
+
 | Slice | Rung | Title | Scope | Tier | Reuse |
 |---|---|---|---|---|---|
 | CF-6a | 2 | The left pane lists the files | A Files tree first: screens, logic, data and tests. Fold the manifest branches into one "Settings" node. Drop each "None yet" from the default view | STANDARD | `buildFileTree`, `buildOutline` |

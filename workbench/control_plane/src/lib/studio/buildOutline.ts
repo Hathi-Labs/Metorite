@@ -215,7 +215,9 @@ export function settingsNode(manifest: unknown, opts: Pick<OutlineOptions, "fram
   if (!isObject(manifest)) return null;
   const declared = (id: string) => (id === "branch:pages" ? list(manifest.pages).length > 0 : id === "branch:rail" ? list(manifest.nav).length > 0 : true);
   const children = modelBranches(manifest, { frame: opts.frame })
-    .filter((b) => declared(b.id) && !b.children?.every((c) => c.kind === "none"));
+    .filter((b) => declared(b.id) && !b.children?.every((c) => c.kind === "none"))
+    // The pane is narrow. The long grant text of an action would cut the action name.
+    .map((b) => (b.id === "branch:actions" ? { ...b, children: b.children?.map((c) => ({ ...c, hint: undefined })) } : b));
   return children.length ? { id: "settings", kind: "settings", label: "Settings", children } : null;
 }
 

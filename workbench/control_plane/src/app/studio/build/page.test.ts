@@ -440,9 +440,11 @@ describe("/studio/build", () => {
     expect(shell).toContain("rail={phone ? undefined : p.rail}");
   });
 
-  // ── ONE-1b: Mira on a phone ──
-  it("opens Mira in the shell sheet on a phone and mounts no chat (ONE-1b)", () => {
-    expect(page).toContain('if (onePhone && !assistantState().open) openAssistant({ mode: "full" });');
+  // ── The phone: the App first ──
+  it("opens a phone on the App, raises Mira only for a sent brief, and mounts no chat", () => {
+    expect(page).toContain('if (sent && onePhone) openAssistant({ mode: "full" });');
+    expect(page.match(/openAssistant\(\{ mode: "full" \}\)/g)).toHaveLength(1);
+    expect(page).toContain('useState<PhoneView>("app")');
     expect(page).toContain("const problemsPanel = (");
     expect(page.match(/\? problemsPanel : null/g)).toHaveLength(1);
     expect(page.match(/<ProblemsPanel /g)).toHaveLength(2);

@@ -86,8 +86,9 @@ function ScreenRun({ screen, pkg, manifest, hash, device, runKey, screensOn, onC
     <div className="flex min-h-full flex-col items-center gap-2 p-4">
       <div data-part-label={screen.name} data-preview-frame={device}
         className={phone
-          ? "shrink-0 overflow-y-auto rounded-3xl border-4 border-border bg-card p-2 shadow-lg"
-          : "w-full max-w-3xl rounded-xl border border-border bg-card p-3 shadow-sm"}
+          // The frame of a screen paints the page background, so the card paints it too.
+          ? "shrink-0 overflow-y-auto rounded-3xl border-4 border-border bg-background p-2 shadow-lg"
+          : "w-full max-w-3xl rounded-xl border border-border bg-background p-3 shadow-sm"}
         style={phone ? { width: 390, maxWidth: "100%", height: 780 } : undefined}>
         {screensOn ? (
           <ScreenCellBoundary key={`${screen.name}:${runKey}`}>

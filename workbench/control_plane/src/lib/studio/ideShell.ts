@@ -53,6 +53,9 @@ export interface IdeScreen {
   path: string;
 }
 
+/** The files that a compile takes. A draft can hold `AGENTS.md`, which is no code. */
+const CODE_FILE = /\.(?:tsx|ts|jsx|js)$/;
+
 const FOLDER_SCREEN = new RegExp(`^${SCREENS_DIR}/([A-Za-z0-9_][A-Za-z0-9_-]*)/${SCREEN_ENTRY.replace(".", "\\.")}$`);
 
 /**
@@ -61,7 +64,7 @@ const FOLDER_SCREEN = new RegExp(`^${SCREENS_DIR}/([A-Za-z0-9_][A-Za-z0-9_-]*)/$
  */
 export function ideScreens(files: Readonly<Record<string, string>>): IdeScreen[] {
   const flat = draftScreenPaths(files);
-  const map = flat.length ? compileMap(files) : {};
+  const map = flat.length ? Object.freeze(Object.fromEntries(Object.entries(compileMap(files)).filter(([p]) => CODE_FILE.test(p)))) : {};
   const out: IdeScreen[] = flat.map((path) => ({ name: screenName(path), entry: path, files: map, path }));
   for (const path of Object.keys(files).sort()) {
     const hit = FOLDER_SCREEN.exec(path);
@@ -125,6 +128,12 @@ export function consoleWords(errors: number): string {
 
 export const problemsWords = (n: number): string => `Problems ${n}`;
 
+/**
+ * The warning "The app holds no object yet". In the one IDE it is not a problem: an app of screens
+ * needs no object, and a new app says on its stage that Mira has not built it yet.
+ */
+export const isEmptyHint = (p: { severity: string; path: string }): boolean => p.severity === "warning" && p.path === "$.objects";
+
 // ── The marks of a turn ──
 
 export type FileMark = "new" | "changed";
@@ -141,7 +150,7 @@ export function turnMarks(before: Readonly<Record<string, string>>, after: Reado
 
 // ── Select ──
 
-/** The least of an element that `partLabel` reads, so a test needs no DOM. */
+/** The least of an element that `partOf` reads, so a test needs no DOM. */
 export interface PartNode {
   tagName: string;
   textContent: string | null;
