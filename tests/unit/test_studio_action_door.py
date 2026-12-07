@@ -1334,8 +1334,8 @@ class TestTheTables:
     def test_the_refusal_text_names_each_open_verb(self):
         text = invoke.REFUSALS["source_not_open"]
         for source, verb in invoke.OPEN_EXECUTORS:
-            if (source, verb) == invoke.DOOR_OP:
-                # B2b-2b: the door op has no verb of its own.
+            if (source, verb) in (invoke.DOOR_OP, invoke.CORE_OP):
+                # B2b-2b and STU-CF-R3 B1: a door op and a core read have no verb of their own.
                 assert "a read of another app" in text
             else:
                 assert str(verb) in text
