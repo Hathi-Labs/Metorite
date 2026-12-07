@@ -44,6 +44,14 @@ export function screenUrl(pkg: string, access: PackageAccess): string {
   return access === "viewer" ? `/api/studio/packages/${id}/screen` : `/api/studio/packages/${id}/files`;
 }
 
+/**
+ * The cache key of one screen read. The `version` is the `sha` of the draft files in the IDE. A cell that
+ * mounted before Mira wrote the file read `missing`, so a new `sha` must read again (STU-CF-R2, task 5548).
+ */
+export function screenCacheKey(pkg: string, access: PackageAccess, name: string, version: string | null = null): string {
+  return `studio:screen:${access}:${pkg}:${name}:${version ?? ""}`;
+}
+
 /** The files under `screens/<name>/`, with that prefix stripped. A value that is not text never shows. */
 export function screenSubtree(files: unknown, name: string): Record<string, string> {
   const out: Record<string, string> = {};

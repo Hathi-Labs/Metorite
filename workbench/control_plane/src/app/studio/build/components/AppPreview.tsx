@@ -54,6 +54,8 @@ export interface AppPreviewProps {
   manifest: unknown;
   /** The draft hash. A new hash is a new door, so the sample rows read again. */
   hash: string;
+  /** The `sha` of the stored draft files. A code view reads its screen again when it changes. */
+  filesKey?: string | null;
   pkg: string;
   /**
    * STU-I11b. True only while the working copy is the stored draft (no unsaved edit). Then a
@@ -75,7 +77,7 @@ export function clearLive(cur: { key: string; server: string } | null, key: stri
   return cur?.key === key && cur.server === server ? null : cur;
 }
 
-export default function AppPreview({ manifest, hash, pkg, live = false, device: outer }: AppPreviewProps) {
+export default function AppPreview({ manifest, hash, filesKey = null, pkg, live = false, device: outer }: AppPreviewProps) {
   const [own, setDevice] = useState<PreviewDevice>("desktop");
   const device = outer ?? own;
   const detail = useMemo(() => draftDetail(pkg, manifest), [pkg, manifest]);
@@ -113,7 +115,7 @@ export default function AppPreview({ manifest, hash, pkg, live = false, device: 
           style={phone ? { width: PHONE_WIDTH, maxWidth: "100%", height: PHONE_HEIGHT, contain: "layout paint" } : undefined}>
           <ModalContainerContext.Provider value={phone ? phoneBox : null}>
             <ViewModeScope mobile={phone}>
-              <AppFrame draft pkg={pkg} detail={detail} door={door} controls={controls} onDeleted={NOTHING} />
+              <AppFrame draft filesKey={filesKey} pkg={pkg} detail={detail} door={door} controls={controls} onDeleted={NOTHING} />
             </ViewModeScope>
           </ModalContainerContext.Provider>
         </div>

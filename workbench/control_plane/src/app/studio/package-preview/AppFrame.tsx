@@ -112,6 +112,8 @@ export interface AppFrameProps {
   above?: React.ReactNode;
   /** ONE-2: the app pane of the Studio IDE. The DRAFT on sample rows, with no live part (see the header). */
   draft?: boolean;
+  /** The `sha` of the draft files (draft only). A `code` view reads its screen again when it changes. */
+  filesKey?: string | null;
 }
 
 /** ONE-2: a view of the draft that threw while the frame built it. Its cell's boundary draws the error. */
@@ -306,7 +308,7 @@ function HeaderCount({ object, label, door }: { object: string; label: string; d
 export const framedNow = (): boolean => window.top !== window;
 const noSubscribe = () => () => {};
 
-export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard, draft = false }: AppFrameProps) {
+export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDeleted, above: setupCard, draft = false, filesKey = null }: AppFrameProps) {
   const params = useSearchParams();
   const pageParam = params.get("page");
   const search = params.toString();
@@ -686,7 +688,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
         if (!CODE_SCREENS_ON) return null;
         return (
           <div className={PANEL} data-code-view={view!.id}>
-            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} />
+            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} version={draft ? filesKey : null} />
           </div>
         );
       case "recordPdf":

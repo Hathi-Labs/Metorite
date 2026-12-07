@@ -35,6 +35,8 @@ export interface PreviewTabProps {
   manifest: unknown;
   /** The draft hash. A new hash is a new door, so the sample rows read again. */
   hash: string;
+  /** The `sha` of the stored draft files, for the code views of the frame. */
+  filesKey?: string | null;
   pkg: string;
   /** The object of the Table and Board preview. The app frame (ONE-2) does not read it. */
   object?: string | null;
@@ -75,7 +77,7 @@ function Drawn({ o }: { o: DraftObject }) {
 }
 
 export default function PreviewTab(props: PreviewTabProps) {
-  if (IDE_APP) return <AppPreview manifest={props.manifest} hash={props.hash} pkg={props.pkg} live={props.live === true} device={props.device} />;
+  if (IDE_APP) return <AppPreview manifest={props.manifest} hash={props.hash} filesKey={props.filesKey} pkg={props.pkg} live={props.live === true} device={props.device} />;
   return <ObjectPreview {...props} />;
 }
 
