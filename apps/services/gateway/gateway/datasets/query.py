@@ -386,8 +386,13 @@ def _checked_query(query: Any) -> Mapping[str, Any]:
     return query
 
 
-def build(fields: Sequence[FieldSpec], query: Any) -> Compiled:
+def build(fields: Sequence[FieldSpec], query: Any, *, list_cap: int = MAX_LIST_ROWS) -> Compiled:
     """Parse *query* with the one grammar against *fields*, and compile it.
+
+    *list_cap* is the most rows of a list, and the default is
+    :data:`MAX_LIST_ROWS`. Only the bound table of ``documents.make_document``
+    passes ``bounds.MAX_TABLE_ROWS`` (DATA-2g, §7a). The chat tool never
+    passes it. An aggregate keeps :data:`MAX_GROUPS`.
 
     A query with ``group_by`` or ``measures`` is an aggregate
     (``parse_aggregate``, with the bucket list :data:`BUCKETS`). It takes no
@@ -411,14 +416,15 @@ def build(fields: Sequence[FieldSpec], query: Any) -> Compiled:
                         measures=agg.measures, slots=slots,
                         group=agg.group.field.key if agg.group is not None else None)
     parsed = studio_query.parse_query(fields, q.get("filter"), q.get("sort"))
-    limit = _limit(q.get("limit"), MAX_LIST_ROWS)
+    limit = _limit(q.get("limit"), list_cap)
     return Compiled(sql=_compile_list(parsed, limit, binds), params=binds.params, kind="list",
                     limit=limit, columns=tuple(f.key for f in fields))
 
 
-def compile_query(columns: Sequence[Any], query: Any) -> Compiled:
+def compile_query(columns: Sequence[Any], query: Any, *,
+                  list_cap: int = MAX_LIST_ROWS) -> Compiled:
     """:func:`build` against the columns of a set."""
-    return build(fields_of(columns), query)
+    return build(fields_of(columns), query, list_cap=list_cap)
 
 
 # ── The answer ──────────────────────────────────────────────────────────────
@@ -554,6 +560,10 @@ class Outcome:
     body: dict[str, Any] | None
     refusal: str | None
     code: str
+    #: The fields of the set, as ``(key, label)``, for the headers of a
+    #: bound table (DATA-2g, §7a). The chat tool does not read them, so its
+    #: answer does not change.
+    fields: tuple[tuple[str, str], ...] = ()
 
 
 async def _spend(caller: store.Caller) -> Outcome | None:
@@ -585,8 +595,12 @@ async def _spend(caller: store.Caller) -> Outcome | None:
     return None
 
 
-async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
+async def run_query(caller: store.Caller, handle: Any, query: Any, *,
+                    list_cap: int = MAX_LIST_ROWS) -> Outcome:
     """Run *query* over the set *handle* of the caller (§6.2).
+
+    *list_cap* is the most rows of a list (:func:`build`). Its default is
+    :data:`MAX_LIST_ROWS`, and only the bound table of DATA-2g passes more.
 
     The org, the member and the permission check come from *caller*, which
     the chat builds from the run binding only. With ``DATASETS_ORGS`` off, it
@@ -606,8 +620,9 @@ async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
     if refused is not None:
         return refused
     try:
-        got = await store.query_set(caller, handle, lambda found: compile_query(found.columns, q),
-                                    timeout_ms=QUERY_SECONDS * 1000)
+        got = await store.query_set(
+            caller, handle, lambda found: compile_query(found.columns, q, list_cap=list_cap),
+            timeout_ms=QUERY_SECONDS * 1000)
     except QueryError as exc:
         return Outcome(None, exc.message, exc.code)
     except store.DataSetQueryTimeout:
@@ -623,7 +638,8 @@ async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
     except Exception as exc:  # the class only: a row can echo a value
         _log.warning("datasets.query_answer_failed", error=type(exc).__name__)
         return Outcome(None, FAILED_TEXT, "failed")
-    return Outcome(body, None, "ok")
+    fields = tuple((f.key, f.label or f.key) for f in fields_of(found.columns))
+    return Outcome(body, None, "ok", fields=fields)
 
 
 __all__ = [

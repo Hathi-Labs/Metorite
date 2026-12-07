@@ -1406,17 +1406,10 @@ def genui_refusal(spec: dict) -> str | None:
                 f"{', '.join(sorted(GENUI_NODE_TYPES))}. For a hierarchy, use "
                 "a markdown node with a nested list."
             )
-        # `source` binds a node to a Studio page's data door (STU-D1). Chat
-        # has no door, so a binding would do nothing there. A string `source`
-        # is a harmless caption and passes.
-        node_props = node.get("props")
-        node_source = node_props.get("source") if isinstance(node_props, dict) else None
-        if (
-            isinstance(node_source, dict)
-            and isinstance(node_source.get("action"), str)
-            and node_source["action"].strip()
-        ):
-            return f"{where}.props.source: source works on a Studio page only. Remove it."
+        # A Studio `source` or a `dataset` on a table (DATA-2g) is refused.
+        found = _genui_props_refusal(kind, node.get("props"), where)
+        if found:
+            return found
         if kind == "template":
             props = node.get("props")
             name = props.get("name") if isinstance(props, dict) else None
@@ -1451,6 +1444,43 @@ GENUI_REPORT_MAX_TABLE_COLUMNS = 6
 GENUI_REPORT_MAX_TABLE_ROWS = 20
 #: The whole report as JSON, in characters. A card is not a document store.
 GENUI_REPORT_MAX_CHARS = 200_000
+#: DATA-2g (``datasets.md`` §7a): a card draws in the browser, so it never
+#: binds a dataset. Only a ``make_document`` report draws its rows, in a PDF.
+GENUI_DATASET_TEXT = ('a card cannot hold a table of a dataset. Use make_document with '
+                      '"format": "report", which draws the rows in a PDF.')
+#: The card kinds that draw a table, and so refuse a ``dataset`` key.
+_GENUI_TABLE_NODES = frozenset({"table", "dataGrid", "reportCard"})
+
+
+def _genui_props_refusal(kind: str, props: object, where: str) -> str | None:
+    """Why the props of one node bind data that chat cannot serve, or None.
+
+    `source` binds a node to a Studio page's data door (STU-D1). Chat has no
+    door, so a binding would do nothing there. A string `source` is a
+    harmless caption and passes. DATA-2g: a table node or a table template
+    that names a ``dataset`` is refused, because a card draws in the browser."""
+    node_source = props.get("source") if isinstance(props, dict) else None
+    if (
+        isinstance(node_source, dict)
+        and isinstance(node_source.get("action"), str)
+        and node_source["action"].strip()
+    ):
+        return f"{where}.props.source: source works on a Studio page only. Remove it."
+    name = props.get("name") if kind == "template" and isinstance(props, dict) else kind
+    if name in _GENUI_TABLE_NODES and _names_dataset(props):
+        return f"{where}: {GENUI_DATASET_TEXT}"
+    return None
+
+
+def _names_dataset(value: object, depth: int = 0) -> bool:
+    """True when *value* holds a ``dataset`` key at any depth, to the depth guard."""
+    if depth > _GENUI_MAX_DEPTH:
+        return False
+    if isinstance(value, dict):
+        return "dataset" in value or any(_names_dataset(v, depth + 1) for v in value.values())
+    if isinstance(value, list):
+        return any(_names_dataset(v, depth + 1) for v in value)
+    return False
 
 
 def _report_too_long(obj: dict, at: str, caps: tuple[tuple[str, int], ...]) -> str | None:
@@ -1497,6 +1527,8 @@ def _report_visual_refusal(visual: dict, kind: str, at: str) -> str | None:
     """
     from acb_skills import whatsapp_cards as cards
 
+    if "dataset" in visual:
+        return f"{at}.visual: {GENUI_DATASET_TEXT}"
     lists = {
         "table": (("columns", GENUI_REPORT_MAX_TABLE_COLUMNS, "columns"), ("rows", GENUI_REPORT_MAX_TABLE_ROWS, "rows")),
         "stats": (("tiles", cards.MAX_TILES, "tiles"),),
