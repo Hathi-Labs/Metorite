@@ -137,7 +137,7 @@ const open = async (page: Page, pkg: string) => {
   await page.locator("[data-one-ide]").waitFor({ timeout: 120_000 });
 };
 
-/** The member's own choice of light mode, so the screen frame takes it too. */
+/** The member's own choice of light mode. Set it before the first load: the system setting does not count. */
 const light = (page: Page) => page.addInitScript(() => localStorage.setItem("theme", "light"));
 
 test.describe("the Studio IDE shape", () => {
@@ -222,9 +222,15 @@ test.describe("the Studio IDE shape", () => {
     await open(page, NEW_PKG);
     await page.waitForTimeout(5_000);
     await shot(page, "new-dark-1440");
+  });
+
+  test("desktop light: the new-app start", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "light" });
+    await stub(page, { files: {}, sha: "f0" });
     await light(page);
     await open(page, NEW_PKG);
-    await page.waitForTimeout(3_000);
+    await page.waitForTimeout(4_000);
     await shot(page, "new-light-1440");
   });
 
