@@ -1703,6 +1703,9 @@ class FlagRegistry(BaseSettings):
     # `acb_skills.permission_policy.read_grant_on`, on the run's org. A SIGHUP
     # reload applies a change. A flip is gate `enforcement-flip`, after the
     # preview of D218. Spec: agent_architecture.md §12.2 WS-8c item 34.
+    # PERM-1b (item 35): a platform read runs with no card too, and a member's
+    # no_egress run that outside content holds keeps its platform reads. A
+    # covered run keeps its whole hold. Fence: test_perm_read_grant_wide.py.
     # Fence: tests/unit/test_perm_read_grant.py.
     perm_read_grant_orgs: str = ""
 

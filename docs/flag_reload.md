@@ -1124,6 +1124,11 @@ of each granted server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
+PERM-1b (item 35) extends the flag across the app. A platform read runs with no
+card after the chat read outside content. A member's `no_egress` run that such
+content holds keeps its platform reads. A covered run keeps its whole hold, and
+each write and send keeps the card.
+
 Its one reader is `acb_skills.permission_policy.read_grant_on`. The MCP gate,
 the injection and the answer of a held tool ask it at each call, on the run's
 org. A reload applies a change. The flip is `enforcement-flip`, after the owner

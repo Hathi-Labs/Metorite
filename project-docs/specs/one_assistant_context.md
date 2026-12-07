@@ -48,6 +48,8 @@ OA-9b and the OA-9a worker half are BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2
 
 OA-9b hardening is BUILT (2026-10-28, "As built, OA-9b hardening" in §4.5). It closes the seven faults of the Opus review. The flag flip stays OWNER-GATE.
 
+PERM-1b (task 5527, 2026-12-07, dark behind `PERM_READ_GRANT_ORGS`) amends the OA-7b hold. In a member's chat that read mail, a held pack keeps each platform read of its owner, and each write and send stays dropped. The owner said: "Those kinds of restrictions should not be there across the app." `agent_architecture.md` §12.2 item 35 owns the rule. D-number: requested in the PR.
+
 Task 2492 NARROWS the pack mark (2026-11-09, "Each call" in "As built, OA-7b"). Only a pack call whose answer can bring outside text marks the chat. A new `send_email` leaves the chat clear. `send_draft`, `schedule_send` and `manage_inbox` mark, because their answer can quote a draft or a mail. The map is `tool_packs.PACK_OUTSIDE_TEXT`, and the fence is `tests/unit/test_pack_outside_text.py`.
 
 Task 4053 is BUILT (2026-11-27). The map keys on the pair `(owner, tool)`, so two owners never share an entry. `tests/unit/test_pack_outside_text_digest.py` pins the source of each tool that does not always mark, and of the helpers that build its answer. An edit fails that test until a person classifies the tool again.
