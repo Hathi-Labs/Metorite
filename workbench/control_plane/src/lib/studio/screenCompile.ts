@@ -51,6 +51,58 @@ export const SCREEN_ALLOWED_IMPORTS: readonly string[] = Object.freeze([
   "@cc/ui/blocks",
 ]);
 
+/**
+ * The curated libraries that a screen may import (STU-CF-R1, task 5547). The ONE list, and the one
+ * place that names a version for each. `scripts/build-screen-runtime.mjs` writes one prebuilt file
+ * for each of them under `public/studio/screen/vendor/`, and `screenAssetBuild.test.ts` holds each
+ * `version` equal to the pin in `package.json`. A library file registers itself into the frame
+ * global and reads `react`, `react-dom` and `react/jsx-runtime` from the one React of the runtime.
+ * `needs` lists the libraries that it shares with, so that one copy of `three` serves the whole
+ * frame. A subpath such as `three/examples/...` is not on the list, and a screen may not import it.
+ */
+export interface ScreenVendor {
+  spec: string;
+  /** The version in `package.json`. */
+  version: string;
+  /** The libraries of this list that this one reads from the frame, not from its own file. */
+  needs: readonly string[];
+}
+
+export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
+  { spec: "recharts", version: "3.11.3", needs: [] },
+  { spec: "date-fns", version: "4.4.0", needs: [] },
+  { spec: "zod", version: "4.6.7", needs: [] },
+  { spec: "react-hook-form", version: "7.93.0", needs: [] },
+  { spec: "@tanstack/react-table", version: "9.3.1", needs: [] },
+  { spec: "papaparse", version: "5.7.1", needs: [] },
+  { spec: "xlsx", version: "0.18.5", needs: [] },
+  { spec: "three", version: "0.187.0", needs: [] },
+  { spec: "@react-three/fiber", version: "9.8.2", needs: ["three"] },
+  { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber"] },
+  { spec: "mathjs", version: "15.3.0", needs: [] },
+  { spec: "@dnd-kit/core", version: "6.3.1", needs: [] },
+  { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core"] },
+].map((v) => Object.freeze(v)));
+
+/** The specifiers of {@link SCREEN_VENDOR_IMPORTS}. */
+export const SCREEN_VENDOR_SPECS: readonly string[] = Object.freeze(SCREEN_VENDOR_IMPORTS.map((v) => v.spec));
+
+/**
+ * The libraries to load for `specs`, each one after the libraries that it needs. A spec that is
+ * not on the list is dropped.
+ */
+export function vendorLoadOrder(specs: Iterable<string>): string[] {
+  const out: string[] = [];
+  const visit = (spec: string) => {
+    const v = SCREEN_VENDOR_IMPORTS.find((x) => x.spec === spec);
+    if (!v || out.includes(spec)) return;
+    for (const n of v.needs) visit(n);
+    out.push(spec);
+  };
+  for (const s of [...specs].sort((a, b) => SCREEN_VENDOR_SPECS.indexOf(a) - SCREEN_VENDOR_SPECS.indexOf(b))) visit(s);
+  return out;
+}
+
 /** The compiler. Part of the cache key, so a new compiler never reads an old output. */
 export const COMPILER_VERSION = "esbuild-wasm@0.28.1";
 
@@ -75,7 +127,12 @@ export interface ScreenCodeError {
   problems?: CompileProblem[];
 }
 
-export type CompileResult = { ok: true; js: string } | { ok: false; error: ScreenCodeError };
+/**
+ * A compile that worked. `vendors` lists the curated libraries that the screen imports, each one
+ * after the libraries that it needs. `css` is the CSS of the classes that the screen writes
+ * (`screenTailwindCss`), empty when the compiler has no Tailwind.
+ */
+export type CompileResult = { ok: true; js: string; vendors: string[]; css: string } | { ok: false; error: ScreenCodeError };
 
 /**
  * What one compile of a code block gives its page (G16b-2): the entry, the
@@ -160,6 +217,7 @@ const EXTENSIONS = ["", ".tsx", ".ts", ".jsx", ".js", "/index.tsx", "/index.ts"]
 export type ScreenImport =
   | { kind: "file"; path: string }
   | { kind: "runtime"; spec: string }
+  | { kind: "vendor"; spec: string }
   | { kind: "refused"; why: string };
 
 export function resolveScreenImport(spec: string, importer: string, files: ScreenFiles): ScreenImport {
@@ -178,10 +236,13 @@ export function resolveScreenImport(spec: string, importer: string, files: Scree
     return { kind: "refused", why: `The file "${spec}" is not a file of this screen.` };
   }
   if (SCREEN_ALLOWED_IMPORTS.includes(spec)) return { kind: "runtime", spec };
+  if (SCREEN_VENDOR_SPECS.includes(spec)) return { kind: "vendor", spec };
   const hint = spec === "lucide-react" || spec.startsWith("lucide-react/") ? " Draw icons with Icon from @cc/ui/blocks." : "";
   return {
     kind: "refused",
-    why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks.${hint}`,
+    why:
+      `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, ` +
+      `or one of these libraries: ${SCREEN_VENDOR_SPECS.join(", ")}.${hint}`,
   };
 }
 
@@ -214,7 +275,7 @@ function loaderOf(p: string): "tsx" | "ts" | "jsx" | "js" {
  * The plugin of the compile. Every path resolves here, so esbuild never reads a
  * disk or a network. The four runtime imports become a read of the frame global.
  */
-export function screenImportPlugin(files: ScreenFiles, entry: string = SCREEN_ENTRY): Plugin {
+export function screenImportPlugin(files: ScreenFiles, entry: string = SCREEN_ENTRY, vendors: Set<string> = new Set()): Plugin {
   return {
     name: "cc-screen-imports",
     setup(b: PluginBuild) {
@@ -225,6 +286,10 @@ export function screenImportPlugin(files: ScreenFiles, entry: string = SCREEN_EN
         const to = resolveScreenImport(args.path, importer, files);
         if (to.kind === "file") return { path: to.path, namespace: FILE_NS };
         if (to.kind === "runtime") return { path: to.spec, namespace: RUNTIME_NS };
+        if (to.kind === "vendor") {
+          vendors.add(to.spec);
+          return { path: to.spec, namespace: RUNTIME_NS };
+        }
         return { errors: [{ text: to.why }] };
       });
       b.onLoad({ filter: /.*/, namespace: ENTRY_NS }, () => ({
@@ -247,6 +312,55 @@ export function screenImportPlugin(files: ScreenFiles, entry: string = SCREEN_EN
   };
 }
 
+// ─── the CSS of a screen's own classes (STU-CF-R1, task 5547) ───────────────
+
+/** What the compile needs of the `compile()` of the `tailwindcss` package. */
+export interface TailwindApi {
+  compile(css: string, options?: Record<string, unknown>): Promise<{ build(candidates: string[]): string }>;
+}
+
+/** The most class candidates that one screen gives the compiler. */
+export const TAILWIND_CANDIDATE_LIMIT = 4000;
+
+const QUOTED_RE = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
+const CANDIDATE_RE = /^[!-]?[A-Za-z0-9_@\[][^\s"'`<>{}\\;,$]*$/;
+
+/**
+ * The class candidates of a screen: each word of each quoted text. Most words are no class, and
+ * Tailwind ignores them. The scan is the one of `@tailwindcss/browser`, wider than a parse, so a
+ * class that a screen builds from a literal still gets its CSS. A class built from parts at run
+ * time is not seen.
+ */
+export function tailwindCandidates(files: ScreenFiles): string[] {
+  const out = new Set<string>();
+  for (const src of Object.values(files)) {
+    for (const m of src.matchAll(QUOTED_RE)) {
+      const text = m[1] ?? m[2] ?? m[3] ?? "";
+      for (const w of text.split(/\s+/)) {
+        if (w && w.length <= 120 && CANDIDATE_RE.test(w)) out.add(w);
+        if (out.size >= TAILWIND_CANDIDATE_LIMIT) return [...out];
+      }
+    }
+  }
+  return [...out];
+}
+
+/**
+ * The CSS for the classes of a screen, over `themeCss` (`screenTailwindInput` in `frameBuild.ts`).
+ * Each colour class reads a token of the app (`bg-card`, `text-muted-foreground`), and the frame
+ * stylesheet aliases each token to a `--cc-*` value. The input has no raw palette.
+ */
+export async function screenTailwindCss(tailwind: TailwindApi, themeCss: string, files: ScreenFiles): Promise<string> {
+  const candidates = tailwindCandidates(files);
+  if (!candidates.length) return "";
+  const compiler = await tailwind.compile(themeCss, {
+    loadStylesheet: async (id: string) => {
+      throw new Error(`The screen stylesheet reads no file (${id}).`);
+    },
+  });
+  return compiler.build(candidates);
+}
+
 /** What the compile needs of an esbuild API: node `esbuild` in a test, `esbuild-wasm` in the worker. */
 export interface EsbuildApi {
   build(options: Record<string, unknown>): Promise<{ outputFiles?: { text: string }[] }>;
@@ -267,9 +381,15 @@ function problemOf(m: Message, entry: string): CompileProblem {
  * Compile a screen to one IIFE that mounts its default export through the frame
  * global. The output imports nothing: the runtime gives React and the kit.
  */
-export async function compileWithEsbuild(esbuild: EsbuildApi, files: ScreenFiles, entry: string = SCREEN_ENTRY): Promise<CompileResult> {
+export async function compileWithEsbuild(
+  esbuild: EsbuildApi,
+  files: ScreenFiles,
+  entry: string = SCREEN_ENTRY,
+  tailwind?: { api: TailwindApi; themeCss: string },
+): Promise<CompileResult> {
   const refused = sourceRefusal(files, entry);
   if (refused) return { ok: false, error: refused };
+  const used = new Set<string>();
   try {
     const out = await esbuild.build({
       entryPoints: ["entry"],
@@ -287,9 +407,18 @@ export async function compileWithEsbuild(esbuild: EsbuildApi, files: ScreenFiles
       // Keep each import that has no `type` mark, so an unused import outside the
       // standard set is refused too, and is never left out without a word.
       tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
-      plugins: [screenImportPlugin(files, entry)],
+      plugins: [screenImportPlugin(files, entry, used)],
     });
-    return { ok: true, js: out.outputFiles?.[0]?.text ?? "" };
+    let css = "";
+    if (tailwind) {
+      try {
+        css = await screenTailwindCss(tailwind.api, tailwind.themeCss, files);
+      } catch {
+        // A screen with no CSS of its own still draws with the kit CSS.
+        css = "";
+      }
+    }
+    return { ok: true, js: out.outputFiles?.[0]?.text ?? "", vendors: vendorLoadOrder(used), css };
   } catch (err) {
     const errors = (err as Partial<BuildFailure> | null)?.errors;
     const problems = Array.isArray(errors) && errors.length
@@ -460,7 +589,7 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
         return;
       }
       const ans = a as WorkerAnswer | null;
-      if (ans && typeof ans.id === "number") settle(ans.id, ans.ok ? { ok: true, js: ans.js } : { ok: false, error: ans.error });
+      if (ans && typeof ans.id === "number") settle(ans.id, ans.ok ? { ok: true, js: ans.js, vendors: ans.vendors ?? [], css: ans.css ?? "" } : { ok: false, error: ans.error });
     };
     w.onerror = () => {
       if (w === worker) stopWorker({ ok: false, error: codeError("compiler_unavailable", problemAtEntry("The compiler did not start.")) });
@@ -552,4 +681,58 @@ export function loadScreenRuntime(fetchImpl: typeof fetch = (...a) => fetch(...a
   })();
   runtimeAsset.catch(() => { runtimeAsset = null; });
   return runtimeAsset;
+}
+
+// ─── the vendor files ───────────────────────────────────────────────────────
+
+/** What `vendor/manifest.json` holds for one library. */
+export interface ScreenVendorEntry {
+  file: string;
+  version: string;
+  sha256: string;
+  bytes: number;
+}
+export interface ScreenVendorManifest {
+  vendors: Record<string, ScreenVendorEntry>;
+}
+
+const vendorText = new Map<string, Promise<string>>();
+let vendorManifest: Promise<ScreenVendorManifest> | null = null;
+
+/**
+ * The script of each library, in the order given. The parent reads each file from its own origin
+ * (the frame has no network) and checks its SHA-256 against the manifest. A file is read once for
+ * each page. The caller inlines the text before the screen code, as it does the runtime.
+ */
+export async function loadScreenVendors(specs: readonly string[], fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<string[]> {
+  if (!specs.length) return [];
+  const get = async (path: string) => {
+    const res = await fetchImpl(`${SCREEN_ASSET_BASE}/vendor/${path}`, { credentials: "same-origin" });
+    if (!res.ok) throw new Error(`The screen library file ${path} is missing (HTTP ${res.status}). Run npm run build:screen.`);
+    return res.text();
+  };
+  vendorManifest ??= get("manifest.json").then((t) => JSON.parse(t) as ScreenVendorManifest);
+  vendorManifest.catch(() => { vendorManifest = null; });
+  const manifest = await vendorManifest;
+  return Promise.all(
+    specs.map((spec) => {
+      const entry = manifest.vendors[spec];
+      if (!entry) throw new Error(`The library "${spec}" is not in the vendor manifest.`);
+      let p = vendorText.get(spec + entry.sha256);
+      if (!p) {
+        p = (async () => {
+          const text = await get(`${entry.file}?v=${entry.sha256.slice(0, 16)}`);
+          if (globalThis.crypto?.subtle) {
+            const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+            const hex = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+            if (hex !== entry.sha256) throw new Error(`The library file for "${spec}" does not match its checksum.`);
+          }
+          return text;
+        })();
+        vendorText.set(spec + entry.sha256, p);
+        p.catch(() => vendorText.delete(spec + entry.sha256));
+      }
+      return p;
+    }),
+  );
 }

@@ -23,6 +23,7 @@
 import * as React from "react";
 import { Component, createElement, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import * as jsxRuntime from "react/jsx-runtime";
+import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
 
 import * as blocks from "@cc/ui/blocks";
@@ -119,14 +120,28 @@ function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
   );
 }
 
+/**
+ * The modules of the frame. The four imports of a screen, and `react-dom`, which the curated
+ * libraries read (STU-CF-R1). A library file adds itself with `register`, once for each name.
+ */
+const modules: Record<string, unknown> = {
+  react: React,
+  "react/jsx-runtime": jsxRuntime,
+  "react-dom": ReactDOM,
+  "react-dom/client": ReactDOMClient,
+  "@cc/ui/blocks": blocks,
+};
+
+/** A curated library file calls this to put its exports in `modules`. A name that is there stays. */
+function register(spec: string, exports: unknown): void {
+  if (Object.hasOwn(modules, spec)) throw new Error(`The frame already has the module ${spec}.`);
+  modules[spec] = exports;
+}
+
 const runtime = Object.freeze({
   react: React.version,
-  modules: Object.freeze({
-    react: React,
-    "react/jsx-runtime": jsxRuntime,
-    "react-dom/client": ReactDOMClient,
-    "@cc/ui/blocks": blocks,
-  }),
+  modules,
+  register,
   mount,
 });
 

@@ -27,6 +27,8 @@ import path from "node:path";
 
 import { build, type BuildOptions, type Plugin } from "esbuild";
 
+import { SCREEN_RUNTIME_GLOBAL, SCREEN_VENDOR_IMPORTS } from "./screenCompile";
+
 import {
   COLOUR_LITERAL,
   FRAME_COLOUR_ALIASES,
@@ -249,4 +251,101 @@ export async function buildScreenCompileWorker(root: string = ROOT): Promise<str
     external: ["esbuild"],
   });
   return result.outputFiles?.[0]?.text ?? "";
+}
+
+// ─── the curated libraries and the CSS of a screen's own classes (STU-CF-R1, task 5547) ───
+
+/** The blocks of `source` that open with `opener`, with their braces matched. */
+function cssBlocks(source: string, opener: string): string[] {
+  const out: string[] = [];
+  let at = source.indexOf(opener);
+  while (at !== -1) {
+    let depth = 0;
+    let end = at;
+    for (let i = source.indexOf("{", at); i < source.length; i++) {
+      if (source[i] === "{") depth++;
+      else if (source[i] === "}" && --depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+    out.push(source.slice(at, end));
+    at = source.indexOf(opener, end);
+  }
+  return out;
+}
+
+/**
+ * The input of the Tailwind compile of a screen. It holds the default theme of Tailwind, then it
+ * clears the colour palette, then it adds the `@theme inline` blocks of `globals.css`. So a colour
+ * class resolves to a token of the app (`bg-card`), which the frame stylesheet aliases to a `--cc-*`
+ * value, and `bg-red-500` makes no CSS. It has no preflight: the kit CSS has it.
+ */
+export function screenTailwindInput(root: string = ROOT): string {
+  const theme = readFileSync(path.join(root, "node_modules", "tailwindcss", "theme.css"), "utf8");
+  const globals = readFileSync(path.join(root, "src", "app", "globals.css"), "utf8");
+  const tokens = cssBlocks(globals, "@theme inline").join("\n");
+  if (!tokens) throw new Error("globals.css has no @theme inline block, so the screen CSS has no tokens.");
+  return [
+    "@layer theme, base, components, utilities;",
+    `@layer theme {\n${theme}\n}`,
+    "@theme { --color-*: initial; }",
+    tokens,
+    "@layer utilities { @tailwind utilities; }",
+  ].join("\n");
+}
+
+/** The runtime modules that a library file reads from the frame, and never bundles. */
+const FRAME_SHARED = ["react", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-dom/client"];
+
+export interface ScreenVendorBuild {
+  spec: string;
+  version: string;
+  js: string;
+  sha256: string;
+}
+
+/**
+ * One minified IIFE for each curated library. It registers the exports of the library into
+ * `__ccScreen.modules[spec]`. React and the libraries that it `needs` come from that table too,
+ * so the frame has one React and one `three`.
+ */
+export async function buildScreenVendors(root: string = ROOT): Promise<ScreenVendorBuild[]> {
+  const fromFrame = (spec: string) => `module.exports = globalThis.${SCREEN_RUNTIME_GLOBAL}.modules[${JSON.stringify(spec)}];\n`;
+  return Promise.all(
+    SCREEN_VENDOR_IMPORTS.map(async (v) => {
+      const shared = new Set([...FRAME_SHARED, ...SCREEN_VENDOR_IMPORTS.filter((o) => o.spec !== v.spec).map((o) => o.spec)]);
+      const result = await build({
+        absWorkingDir: root,
+        stdin: {
+          contents: `import * as m from ${JSON.stringify(v.spec)};\nglobalThis.${SCREEN_RUNTIME_GLOBAL}.register(${JSON.stringify(v.spec)}, m);\n`,
+          resolveDir: root,
+          sourcefile: "vendor-entry.js",
+          loader: "js",
+        },
+        bundle: true,
+        write: false,
+        format: "iife",
+        platform: "browser",
+        mainFields: ["browser", "module", "main"],
+        target: ["es2020"],
+        minify: true,
+        logLevel: "silent",
+        legalComments: "none",
+        define: { "process.env.NODE_ENV": '"production"' },
+        plugins: [
+          {
+            name: "cc-vendor-frame",
+            setup(b) {
+              // This library is not in `shared`, so its entry import reads the real package.
+              b.onResolve({ filter: /^[^./]/ }, (args) => (shared.has(args.path) ? { path: args.path, namespace: "cc-vendor-frame" } : null));
+              b.onLoad({ filter: /.*/, namespace: "cc-vendor-frame" }, (args) => ({ contents: fromFrame(args.path), loader: "js" }));
+            },
+          },
+        ],
+      });
+      const js = result.outputFiles?.[0]?.text ?? "";
+      return { spec: v.spec, version: v.version, js, sha256: createHash("sha256").update(js).digest("hex") };
+    }),
+  );
 }

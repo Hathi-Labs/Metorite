@@ -23,6 +23,7 @@ import {
   codeError,
   compileWithEsbuild,
   type EsbuildApi,
+  type TailwindApi,
   type WorkerAnswer,
   type WorkerReady,
   type WorkerRequest,
@@ -36,6 +37,23 @@ interface WorkerScope {
 const scope = self as unknown as WorkerScope;
 
 let compiler: Promise<EsbuildApi> | null = null;
+/** The Tailwind of the classes of a screen (STU-CF-R1): `compile()` of the package, over the theme asset. */
+let tailwind: Promise<{ api: TailwindApi; themeCss: string } | undefined> | null = null;
+
+function loadTailwind(): Promise<{ api: TailwindApi; themeCss: string } | undefined> {
+  tailwind ??= (async () => {
+    try {
+      const [mod, res] = await Promise.all([import("tailwindcss"), fetch(`${SCREEN_ASSET_BASE}/screen-tailwind.css`, { credentials: "same-origin" })]);
+      if (!res.ok) return undefined;
+      return { api: mod as unknown as TailwindApi, themeCss: await res.text() };
+    } catch {
+      // A screen with no CSS of its own still draws. The next job tries again.
+      tailwind = null;
+      return undefined;
+    }
+  })();
+  return tailwind;
+}
 let announced = false;
 
 function load(): Promise<EsbuildApi> {
@@ -68,7 +86,10 @@ scope.onmessage = (ev) => {
   // G16b-2: a draft screen names its entry. An old client names none and gets index.tsx.
   const entry = typeof req.entry === "string" && req.entry ? req.entry : SCREEN_ENTRY;
   load().then(
-    (esbuild) => compileWithEsbuild(esbuild, req.files, entry).then((r) => answer({ id: req.id, ...r })),
+    async (esbuild) => {
+      const tw = await loadTailwind();
+      return compileWithEsbuild(esbuild, req.files, entry, tw).then((r) => answer({ id: req.id, ...r }));
+    },
     (err: unknown) =>
       answer({
         id: req.id,

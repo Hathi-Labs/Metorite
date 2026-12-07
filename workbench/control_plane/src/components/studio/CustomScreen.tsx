@@ -287,7 +287,21 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
         setState({ phase: "failed", error: result.error });
         return;
       }
-      const html = buildScreenSdk({ slug: screenId, nonce }) + frameMarkup([runtime.js, result.js], runtime.css);
+      // STU-CF-R1: the curated libraries that the screen imports. The parent reads each file from the
+      // app origin (the frame has no network) and inlines it between the runtime and the screen code.
+      let vendorJs: string[];
+      try {
+        vendorJs = await mod.loadScreenVendors(result.vendors);
+      } catch (err) {
+        const text = err instanceof Error ? err.message : String(err);
+        const error = mod.codeError("compiler_unavailable", [{ file: entry, line: 1, column: 1, text }]);
+        tell(mod.COMPILER_VERSION, runtime.version, error);
+        setState({ phase: "failed", error });
+        return;
+      }
+      const css = result.css ? `${runtime.css}
+${result.css}` : runtime.css;
+      const html = buildScreenSdk({ slug: screenId, nonce }) + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       setState({ phase: "ready", html, icons: screenIconNames(files) });
     })();
     return () => {
