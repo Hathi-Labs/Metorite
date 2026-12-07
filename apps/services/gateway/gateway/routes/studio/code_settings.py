@@ -37,6 +37,14 @@ holder of ``feature:studio`` asks it for themself, and it answers the one gate
 Each write answers the stored ``updated_by`` and ``updated_at``, so a client
 can send that time as the next ``If-Match``.
 
+Task 5540, dark behind ``STUDIO_CODE_ADMINS_ORGS``
+(``flags.code_admins_allowed``). For a listed org, each answer also holds
+``admins_default``: True while the owners and the admins write code by
+default, False after an admin removed that row. ``PUT`` then takes an
+optional ``admins_default`` beside ``writers``. For an org off the list, the
+answer has no such key, and a body with it is 422, as each other unknown key
+is today.
+
 The list and the switch are two writes, so a pause never races an edit of
 the list. A write that changes the value writes ONE ``acb_audit`` line after
 the commit, with the admin, the old value and the new value. A write with no
@@ -94,6 +102,8 @@ class _WritersBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     writers: list[str] = Field(max_length=code_right.MAX_WRITERS)
+    #: Task 5540. Only for an org on ``STUDIO_CODE_ADMINS_ORGS``.
+    admins_default: bool | None = None
 
 
 def _refused(status: int, code: str, message: str) -> HTTPException:
@@ -110,7 +120,10 @@ def _admin_gate(user: UserContext) -> None:
         raise _refused(403, FORBIDDEN, NO_ADMIN_RIGHT)
 
 
-def _answer(setting: code_right.CodeSetting, *, changed: bool | None = None) -> dict[str, Any]:
+def _answer(setting: code_right.CodeSetting, *, changed: bool | None = None,
+            org: str | None = None) -> dict[str, Any]:
+    """The body of an answer. *org* is the org of the session (R5). For an org
+    on ``STUDIO_CODE_ADMINS_ORGS`` it adds ``admins_default`` (task 5540)."""
     out: dict[str, Any] = {
         "writers": list(setting.writers),
         "paused": setting.paused,
@@ -119,9 +132,17 @@ def _answer(setting: code_right.CodeSetting, *, changed: bool | None = None) -> 
         "updated_by": setting.updated_by,
         "updated_at": setting.updated_at,
     }
+    if org and flags.code_admins_allowed(org):
+        out["admins_default"] = not setting.admins_removed
     if changed is not None:
         out["changed"] = changed
     return out
+
+
+def _org(user: UserContext) -> str | None:
+    """The org of the session, as text, or None."""
+    org = getattr(user, "organization_id", None)
+    return str(org) if org else None
 
 
 async def _read_body(request: Request) -> bytes:
@@ -137,13 +158,19 @@ async def _read_body(request: Request) -> bytes:
     return b"".join(chunks)
 
 
-def _writers(raw: bytes) -> list[str]:
-    """The subjects of the body, each through the one D12 grammar. A body of
-    another shape, an empty subject, a bad email and ``org`` are 422."""
+def _writers(raw: bytes, *, admins_open: bool = False) -> tuple[list[str], bool | None]:
+    """The subjects of the body, each through the one D12 grammar, and the
+    ``admins_default`` of the body (task 5540). A body of another shape, an
+    empty subject, a bad email and ``org`` are 422. With *admins_open* False
+    (the org is off ``STUDIO_CODE_ADMINS_ORGS``), a body that sends
+    ``admins_default`` is 422 too, as before the flag."""
     try:
         body = _WritersBody.model_validate(json.loads(raw))
     except (ValueError, RecursionError, ValidationError):
         raise _refused(422, BAD_BODY, BAD_BODY_TEXT) from None
+    # The key counts whatever its value, so a null is 422 too, as before the flag.
+    if "admins_default" in body.model_fields_set and not admins_open:
+        raise _refused(422, BAD_BODY, BAD_BODY_TEXT)
     out: list[str] = []
     for subject in body.writers:
         if len(subject) > MAX_SUBJECT_CHARS:
@@ -156,7 +183,7 @@ def _writers(raw: bytes) -> list[str]:
             raise _refused(422, BAD_SUBJECT, "The code right names a group:<slug> or "
                                              "an email address, never org.")
         out.append(folded)
-    return out
+    return out, body.admins_default
 
 
 def _audit(user: UserContext, action: str, old: code_right.CodeSetting,
@@ -186,12 +213,13 @@ async def _store_write(user: UserContext, action: str, write: Any) -> dict[str, 
     except code_right.CodeSettingStale as exc:
         raise HTTPException(status_code=412, detail={
             "code": PRECONDITION_FAILED, "error": PRECONDITION_FAILED,
-            "message": PRECONDITION_FAILED_TEXT, "current": _answer(exc.current),
+            "message": PRECONDITION_FAILED_TEXT,
+            "current": _answer(exc.current, org=_org(user)),
         }) from None
     changed = new.doc() != old.doc()
     if changed:
         _audit(user, action, old, new)
-    return _answer(new, changed=changed)
+    return _answer(new, changed=changed, org=_org(user))
 
 
 @router.get("/settings/code")
@@ -205,7 +233,7 @@ async def get_code_setting(user: UserContext = Depends(get_current_user)) -> dic
     except Exception as exc:
         _log.warning("studio.code_settings.read_failed", error=type(exc).__name__)
         raise _refused(503, SETTING_UNREADABLE, SETTING_UNREADABLE_TEXT) from None
-    return _answer(setting)
+    return _answer(setting, org=_org(user))
 
 
 @router.get("/settings/code/mine")
@@ -238,10 +266,11 @@ async def put_code_writers(request: Request,
     _admin_gate(user)
     # A direct call (a test) gets the Header sentinel, so only a str counts.
     expected = parse_precondition(if_match) if isinstance(if_match, str) else None
-    writers = _writers(await _read_body(request))
+    writers, admins_default = _writers(
+        await _read_body(request), admins_open=flags.code_admins_allowed(_org(user)))
     return await _store_write(user, "studio.code_right.writers", lambda db: (
         code_right.save_writers(db, writers=writers, by=str(user.email or ""),
-                                if_match=expected)))
+                                if_match=expected, admins_default=admins_default)))
 
 
 @router.post("/settings/code/pause")
