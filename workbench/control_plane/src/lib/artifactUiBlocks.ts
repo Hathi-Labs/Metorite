@@ -52,6 +52,17 @@ export {
 } from "@/lib/studio/kit/parts";
 export { AppShell, EmptyState, FileDrop, PageHeader, StatTile } from "@/lib/studio/kit/app";
 export type { AppNavItem, AppShellProps, FileDropProps } from "@/lib/studio/kit/app";
+// Metorite app patterns (STU-CF-R1, KIT2): the board, the record panel, the view bar, the month, the charts and the feeds.
+export { KanbanBoard } from "@/lib/studio/kit/kanban";
+export type { KanbanBoardProps, KanbanCardData, KanbanColumnDef } from "@/lib/studio/kit/kanban";
+export { FilterBar, RecordPanel, ViewSwitcher } from "@/lib/studio/kit/record";
+export type { FilterBarProps, FilterChipDef, RecordField, RecordPanelProps, SortOption, ViewDef, ViewSwitcherProps } from "@/lib/studio/kit/record";
+export { CalendarMonth } from "@/lib/studio/kit/calendar";
+export type { CalendarEventData, CalendarMonthProps } from "@/lib/studio/kit/calendar";
+export { AreaChartCard, BarChartCard, DonutChartCard, LineChartCard, chartTheme } from "@/lib/studio/kit/charts";
+export type { ChartSeries, ChartTheme, DonutChartCardProps, NumberSystem, BarChartCardProps } from "@/lib/studio/kit/charts";
+export { Stepper, Timeline } from "@/lib/studio/kit/flow";
+export type { StepDef, StepperProps, TimelineItem, TimelineProps } from "@/lib/studio/kit/flow";
 // `Tabs` is one name for the data-driven bar and for the compositional parts (STU-CF-R1).
 export { Tabs } from "@/lib/studio/kit/tabs";
 export type { TabDef, TabsProps } from "@/components/Tabs";

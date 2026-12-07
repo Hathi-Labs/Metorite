@@ -8,10 +8,9 @@
  *
  * Each rule of those words is here, so `ideShell.test.ts` reads it with no DOM.
  */
-import { compileMap, draftScreenPaths, screenName } from "./draftScreens";
+import { draftScreenPaths, screenName, screenSource } from "./draftScreens";
 import { nameFromBrief } from "./packageDraft";
-import { SCREENS_DIR, screenSubtree } from "./screenFiles";
-import { SCREEN_ENTRY, type ScreenFiles } from "./screenCompile";
+import type { ScreenFiles } from "./screenCompile";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const count = (v: unknown): number => (Array.isArray(v) ? v.filter(isObject).length : 0);
@@ -56,21 +55,18 @@ export interface IdeScreen {
 /** The files that a compile takes. A draft can hold `AGENTS.md`, which is no code. */
 const CODE_FILE = /\.(?:tsx|ts|jsx|js)$/;
 
-const FOLDER_SCREEN = new RegExp(`^${SCREENS_DIR}/([A-Za-z0-9_][A-Za-z0-9_-]*)/${SCREEN_ENTRY.replace(".", "\\.")}$`);
-
 /**
- * The screens of the draft files, by name. Both shapes count: `screens/<Name>.tsx` (the author
- * compile, G16b-2) and `screens/<name>/index.tsx` (the `code` view, L1b).
+ * The screens of the draft files, by name, in both shapes (`draftScreens.ts` owns the shapes and
+ * the compile map of each). Of two screens with one name, the first one stays.
  */
 export function ideScreens(files: Readonly<Record<string, string>>): IdeScreen[] {
-  const flat = draftScreenPaths(files);
-  const map = flat.length ? Object.freeze(Object.fromEntries(Object.entries(compileMap(files)).filter(([p]) => CODE_FILE.test(p)))) : {};
-  const out: IdeScreen[] = flat.map((path) => ({ name: screenName(path), entry: path, files: map, path }));
-  for (const path of Object.keys(files).sort()) {
-    const hit = FOLDER_SCREEN.exec(path);
-    if (hit && !out.some((s) => s.name === hit[1])) {
-      out.push({ name: hit[1], entry: SCREEN_ENTRY, files: Object.freeze(screenSubtree(files, hit[1])), path });
-    }
+  const out: IdeScreen[] = [];
+  for (const path of draftScreenPaths(files)) {
+    const name = screenName(path);
+    if (out.some((s) => s.name === name)) continue;
+    const source = screenSource(files, path);
+    const code = Object.fromEntries(Object.entries(source.files).filter(([p]) => CODE_FILE.test(p)));
+    out.push({ name, entry: source.entry, files: Object.freeze(code), path });
   }
   return out;
 }

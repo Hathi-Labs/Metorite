@@ -28,10 +28,14 @@ import type { ScreenCompileOutcome, ScreenFiles } from "./screenCompile";
 import { SOURCE_FACT_ERRORS } from "./screenErrors";
 
 /** The path shape of a screen, in the words of the page. */
-export const SCREEN_PATH_SHAPE = "screens/<Name>.tsx";
+export const SCREEN_PATH_SHAPE = "screens/<name>/index.tsx";
 
-/** A screen file: one name of letters, digits, `_` or `-`, directly under `screens/`. */
-const SCREEN_PATH = /^screens\/[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx$/;
+/**
+ * A screen file. STU-CF-R2: two shapes, as `SCREEN_PATH` of `screen_checks.py`. The folder screen
+ * `screens/<name>/index.tsx` is the one that a `code` view names. The flat screen `screens/<Name>.tsx`
+ * is the screen of G16b-2. A name is letters, digits, `_` or `-`.
+ */
+const SCREEN_PATH = /^screens\/(?:[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx|[A-Za-z0-9_][A-Za-z0-9_-]*\/index\.tsx)$/;
 
 /** The most errors that one result holds. */
 export const MAX_CHECK_ERRORS = 20;
@@ -51,9 +55,23 @@ export function draftScreenPaths(files: Readonly<Record<string, string>>): strin
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** The name of a screen: `screens/Visits.tsx` gives `Visits`. */
+/** The name of a screen: `screens/Visits.tsx` and `screens/Visits/index.tsx` give `Visits`. */
 export function screenName(path: string): string {
-  return path.replace(/^screens\//, "").replace(/\.tsx$/, "");
+  return path.replace(/^screens\//, "").replace(/\/index\.tsx$/, "").replace(/\.tsx$/, "");
+}
+
+/**
+ * The files and the entry of one compile. A folder screen compiles its own folder with the entry `index.tsx`,
+ * as `CodeScreenCell` does (`screenFiles.ts`), so the check holds the bundle that the member sees. A flat
+ * screen compiles the map of the draft (`compileMap`).
+ */
+export function screenSource(files: Readonly<Record<string, string>>, entry: string): { files: ScreenFiles; entry: string } {
+  const folder = entry.match(/^screens\/([^/]+)\/index\.tsx$/);
+  if (!folder) return { files: compileMap(files), entry };
+  const prefix = `screens/${folder[1]}/`;
+  const out: Record<string, string> = {};
+  for (const [p, t] of Object.entries(files)) if (p.startsWith(prefix)) out[p.slice(prefix.length)] = t;
+  return { files: Object.freeze(out), entry: "index.tsx" };
 }
 
 /** The compile map of a draft: each file outside `modules/`. One map serves each screen of the draft. */
@@ -329,6 +347,34 @@ export function dueChecks(ledger: CheckLedger, sha: string, now: number): { ledg
   return { ledger: due.length || next.size !== ledger.size ? next : ledger, due };
 }
 
+/** STU-CF-R2: how long the frame of a screen runs, after its load, before the page calls the screen `ok`. */
+export const RUNTIME_SETTLE_MS = 2_500;
+
+/** The most runtime error lines in one result. */
+export const MAX_RUNTIME_LINES = 5;
+
+/**
+ * The body of a result that also holds the runtime errors of the frame (STU-CF-R2). A screen that throws,
+ * rejects a promise or logs `console.error` is not `ok`. The lines keep the six keys of the body, and each line
+ * loses its hidden characters and is cut. No line: the body stays as it is.
+ */
+export function withRuntimeErrors(body: CheckBody, messages: readonly string[]): CheckBody {
+  const lines = messages
+    .map((m) => cleanCheckLine(`${body.entry}:1:1 runtime error: ${m.replace(/\s+/g, " ").trim()}`))
+    .filter((l) => l.trim() !== "")
+    .slice(0, MAX_RUNTIME_LINES);
+  if (!lines.length) return body;
+  const errors = [...body.errors, ...lines].slice(0, MAX_CHECK_ERRORS);
+  return { ...body, ok: false, errors };
+}
+
+/** A new body for a key that the ledger holds: a runtime error that came after the first send. The send is pending. */
+export function replaceCheck(ledger: CheckLedger, body: CheckBody): CheckLedger {
+  const next = new Map(ledger);
+  next.set(sentKey(body), { body, state: "pending", at: 0, fails: 0 });
+  return next;
+}
+
 /** The browser parts of the poll, passed in so a test can drive the timer and the tab. */
 export interface DraftPollParts {
   /** Read the draft files again. */
@@ -340,6 +386,8 @@ export interface DraftPollParts {
   doc: { visibilityState: string };
   setIntervalFn: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
   clearIntervalFn: (handle: ReturnType<typeof setInterval>) => void;
+  /** The period in ms. Default: {@link DRAFT_POLL_MS}. The IDE reads faster while Mira builds. */
+  ms?: number;
 }
 
 /**
@@ -351,6 +399,6 @@ export function startDraftPoll(p: DraftPollParts): () => void {
     if (p.doc.visibilityState !== "visible") return;
     p.tick?.();
     if (!p.busy()) p.read();
-  }, DRAFT_POLL_MS);
+  }, p.ms ?? DRAFT_POLL_MS);
   return () => p.clearIntervalFn(timer);
 }

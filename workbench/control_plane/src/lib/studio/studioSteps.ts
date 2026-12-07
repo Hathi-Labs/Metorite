@@ -1,0 +1,329 @@
+/**
+ * studioSteps — the member words and the detail of each AI Studio tool step.
+ *
+ * The trail used to say "Used studio patch" and "Used studio save". The owner
+ * asked for what Claude Code and Copilot show: the file that was written, the
+ * lines, the check and its result (2026-12-07). `toolSteps.ts` calls this
+ * module for a `studio_*` tool, and it stays the ONE place where a tool name
+ * becomes a sentence.
+ *
+ * It only re-words data that the stream already carries. The ARGUMENTS come
+ * whole (`tool_args`), so the code of a file write is read from them. The
+ * RESULT is a JSON text that the stream can cut at 2,000 characters, so it is
+ * read with a tolerant parser and never trusted to be whole. No id and no raw
+ * tool name reaches the member: a `package_id` is never shown.
+ *
+ * Pure of React. Fence: `studioSteps.test.ts`.
+ */
+
+import type { StepKind, StepStatus } from "@/lib/toolSteps";
+import { withoutFrame } from "@/lib/readout";
+
+/** One file of a code save, for the row and the code block. */
+export interface StudioFileChange {
+  path: string;
+  op: "write" | "patch" | "delete";
+  /** Lines that the change adds. Null when the call does not say. */
+  added: number | null;
+  /** Lines that the change removes. Null when the call does not say. */
+  removed: number | null;
+  /** The new code of a write, as lines. Empty for a patch or a delete. */
+  code: string[];
+  /** A patch: the lines that it takes out, and the lines that it puts in. */
+  find: string[];
+  replace: string[];
+}
+
+/** The terminal box of a check of the screens. */
+export interface StudioCheckView {
+  /** The lines under `$ check`. */
+  lines: string[];
+  /** ok: each screen compiles. errors: the lines are problems. unchecked: no result yet. */
+  state: "ok" | "errors" | "unchecked";
+}
+
+/** What the Studio words add to a step. `toolSteps.ts` merges them in. */
+export interface StudioStep {
+  kind: StepKind;
+  label: string;
+  status?: StepStatus;
+  target?: string;
+  files?: StudioFileChange[];
+  check?: StudioCheckView;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === "object" && !Array.isArray(v);
+
+/** "a" for one, "b" for the rest: `plural(2, "page")` gives "2 pages". */
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** The result of a tool as an object, or null when the text is cut or is no JSON. */
+export function resultObject(result: string | undefined): Record<string, unknown> | null {
+  const text = (result ?? "").trim();
+  if (!text.startsWith("{")) return null;
+  try {
+    const raw: unknown = JSON.parse(text);
+    return isObject(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The `ok` flag of a result, read from a cut text too. Null when it says nothing. */
+export function resultOk(result: string | undefined): boolean | null {
+  const obj = resultObject(result);
+  if (obj && typeof obj.ok === "boolean") return obj.ok;
+  const m = /["']ok["']\s*:\s*(true|false)/i.exec((result ?? "").slice(0, 400));
+  return m ? m[1].toLowerCase() === "true" : null;
+}
+
+/** A word key of a result (`decision`, `check`), read from a cut text too. */
+function resultWord(result: string | undefined, key: string): string | null {
+  const obj = resultObject(result);
+  if (obj && typeof obj[key] === "string") return obj[key] as string;
+  const m = new RegExp(`["']${key}["']\\s*:\\s*["']([a-z_]+)["']`, "i").exec(result ?? "");
+  return m ? m[1] : null;
+}
+
+/** A string key of a cut result: the text up to the cut, with its escapes read. */
+function resultText(result: string | undefined, key: string): string | null {
+  const obj = resultObject(result);
+  if (obj && typeof obj[key] === "string") return obj[key] as string;
+  const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(result ?? "");
+  if (!m) return null;
+  let body = m[1];
+  // A cut can end in the middle of an escape. Drop a lone backslash.
+  if (/(^|[^\\])(\\\\)*\\$/.test(body)) body = body.slice(0, -1);
+  try {
+    return JSON.parse(`"${body}"`) as string;
+  } catch {
+    return body.replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+}
+
+/** The value as an object or list, when it is one or a JSON text of one. */
+function parsed(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  try {
+    return JSON.parse(v) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+/** The count of lines of a text. An empty text has none, and a last line break adds none. */
+export function lineCount(text: string): number {
+  return text === "" ? 0 : text.replace(/\r?\n$/, "").split(/\r?\n/).length;
+}
+
+const linesOf = (text: string): string[] => (text === "" ? [] : text.replace(/\r?\n$/, "").split(/\r?\n/));
+
+/** `screens/calculator/index.tsx` gives `index.tsx`. */
+function baseName(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+/** The changes of a code save, from its arguments. */
+export function fileChanges(args: Record<string, unknown> | undefined, result?: string): StudioFileChange[] {
+  const raw = parsed(args?.changes);
+  if (!Array.isArray(raw)) return [];
+  const rows = resultObject(result)?.changed;
+  const known = new Map<string, { before: number | null; after: number | null }>();
+  if (Array.isArray(rows)) {
+    for (const r of rows) {
+      if (!isObject(r) || typeof r.path !== "string") continue;
+      known.set(r.path, {
+        before: typeof r.lines_before === "number" ? r.lines_before : null,
+        after: typeof r.lines_after === "number" ? r.lines_after : null,
+      });
+    }
+  }
+  const out: StudioFileChange[] = [];
+  for (const item of raw) {
+    if (!isObject(item)) continue;
+    const path = str(item.path);
+    const op = item.op === "write" || item.op === "patch" || item.op === "delete" ? item.op : null;
+    if (!path || !op) continue;
+    const row = known.get(path);
+    if (op === "write") {
+      const text = typeof item.text === "string" ? item.text : "";
+      const code = linesOf(text);
+      // A path that the result lists with no earlier text is a new file.
+      const removed = row ? (row.before ?? 0) : null;
+      out.push({ path, op, added: code.length, removed, code, find: [], replace: [] });
+    } else if (op === "patch") {
+      const find = linesOf(typeof item.find === "string" ? item.find : "");
+      const replace = linesOf(typeof item.replace === "string" ? item.replace : "");
+      out.push({ path, op, added: replace.length, removed: find.length, code: [], find, replace });
+    } else {
+      out.push({ path, op, added: 0, removed: row?.before ?? null, code: [], find: [], replace: [] });
+    }
+  }
+  return out;
+}
+
+/** "+112 −0", or "+112" when the removed count is not known. */
+export function countsOf(files: readonly StudioFileChange[]): string {
+  const added = files.reduce((n, f) => n + (f.added ?? 0), 0);
+  const known = files.every((f) => f.removed !== null);
+  const removed = files.reduce((n, f) => n + (f.removed ?? 0), 0);
+  return known ? `+${added} −${removed}` : `+${added}`;
+}
+
+function saveStep(args: Record<string, unknown>, result: string | undefined, status: StepStatus): StudioStep {
+  const running = status === "running";
+  const files = fileChanges(args, running ? undefined : result);
+  const decision = resultWord(result, "decision");
+  if (!running && decision && decision !== "approved") {
+    return { kind: "edit", label: "Did not save the file changes", status: "done" };
+  }
+  if (!running && resultOk(result) === false) {
+    return { kind: "edit", label: "Could not save the file changes", status: "failed" };
+  }
+  if (files.length === 0) {
+    return { kind: "edit", label: running ? "Writing the files" : "Saved the files", status };
+  }
+  const counts = countsOf(files);
+  if (files.length === 1) {
+    const f = files[0];
+    const verb = f.op === "delete" ? ["Deleting", "Deleted"]
+      : f.op === "patch" ? ["Editing", "Edited"]
+      : f.removed ? ["Rewriting", "Rewrote"] : ["Writing", "Wrote"];
+    return {
+      kind: "edit",
+      label: `${verb[running ? 0 : 1]} ${baseName(f.path)} · ${counts}`,
+      target: f.path,
+      files,
+    };
+  }
+  return {
+    kind: "edit",
+    label: `${running ? "Changing" : "Changed"} ${files.length} files · ${counts}`,
+    files,
+  };
+}
+
+function checkStep(result: string | undefined, status: StepStatus): StudioStep {
+  if (status === "running") {
+    return { kind: "run", label: "Checking the screens", check: { lines: [], state: "unchecked" } };
+  }
+  const word = resultWord(result, "check");
+  if (word === "ok") {
+    return {
+      kind: "run",
+      label: "Checked the screens: no errors",
+      check: { lines: ["compiled, no errors"], state: "ok" },
+    };
+  }
+  if (word === "errors") {
+    const text = resultText(result, "lines");
+    const lines = text ? withoutFrame(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
+    const problems = lines.filter((l) => !/^and \d+ more lines?$/.test(l)).length;
+    return {
+      kind: "run",
+      label: problems > 0 ? `Checked the screens: ${plural(problems, "problem")}` : "Checked the screens: problems found",
+      check: { lines, state: "errors" },
+    };
+  }
+  const note = resultText(result, "note");
+  return {
+    kind: "run",
+    label: "Could not check the screens yet",
+    check: { lines: note ? [note] : ["Open the app in Studio to check the screens"], state: "unchecked" },
+  };
+}
+
+/** `estimate_items` gives "Estimate items". A name with a space or a capital stays as written. */
+function plainName(name: string): string {
+  if (/[\sA-Z]/.test(name)) return name;
+  const words = name.replace(/[_-]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : name;
+}
+
+/** The parts of an app manifest, in words: "Estimate (10 fields), 2 pages". */
+export function appSummary(raw: unknown): string | null {
+  const manifest = parsed(raw);
+  if (!isObject(manifest)) return null;
+  const parts: string[] = [];
+  const objects = Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : [];
+  if (objects.length === 1) {
+    const only = objects[0];
+    const fields = Array.isArray(only.fields) ? only.fields.length : 0;
+    const name = str(only.name) ?? str(manifest.name);
+    if (name) parts.push(`${plainName(name)} (${plural(fields, "field")})`);
+  } else if (objects.length > 1) {
+    const fields = objects.reduce((n, o) => n + (Array.isArray(o.fields) ? o.fields.length : 0), 0);
+    parts.push(`${plural(objects.length, "table")} (${plural(fields, "field")})`);
+  }
+  const pages = Array.isArray(manifest.pages) ? manifest.pages.length : 0;
+  if (pages > 0) parts.push(plural(pages, "page"));
+  if (parts.length === 0) {
+    const name = str(manifest.name);
+    return name ? plainName(name) : null;
+  }
+  return parts.join(", ");
+}
+
+/** The manifest that a save, a patch or a draft names: its arguments, else its result. */
+function manifestOf(args: Record<string, unknown>, result: string | undefined): unknown {
+  if (args.manifest !== undefined) return args.manifest;
+  return resultObject(result)?.manifest;
+}
+
+function appStep(args: Record<string, unknown>, result: string | undefined, status: StepStatus): StudioStep {
+  const running = status === "running";
+  const lead = running ? "Updating the app" : "Updated the app";
+  const ok = running ? null : resultOk(result);
+  if (ok === false) return { kind: "edit", label: "The app did not save", status: "failed" };
+  const summary = appSummary(manifestOf(args, result));
+  return { kind: "edit", label: summary ? `${lead}: ${summary}` : lead, status };
+}
+
+/** The `studio_*` steps whose words come from the arguments or the result. */
+export function describeStudioStep(
+  bare: string,
+  args: Record<string, unknown>,
+  result: string | undefined,
+  status: StepStatus,
+): StudioStep | null {
+  const running = status === "running";
+  switch (bare) {
+    case "studio_file_save":
+      return saveStep(args, result, status);
+    case "studio_check_screen":
+      return checkStep(result, status);
+    case "studio_files": {
+      const path = str(args.path);
+      if (path) return { kind: "read", label: `${running ? "Reading" : "Read"} ${baseName(path)}`, target: path };
+      const obj = resultObject(result);
+      const count = typeof obj?.count === "number" ? obj.count : null;
+      return {
+        kind: "read",
+        label: running ? "Reading the files" : count !== null ? `Read ${plural(count, "file")}` : "Read the files",
+      };
+    }
+    case "studio_save":
+    case "studio_patch":
+    case "studio_draft":
+      return appStep(args, result, status);
+    case "studio_interview":
+      return { kind: "think", label: running ? "Planning the questions" : "Planned the questions" };
+    case "studio_plan":
+      return { kind: "think", label: running ? "Showing the plan" : "Showed the plan" };
+    case "studio_describe":
+    case "studio_list_actions":
+      return { kind: "read", label: running ? "Looking up the Studio parts" : "Looked up the Studio parts" };
+    default:
+      return null;
+  }
+}
+
+/** True for a tool of the Studio packs. The trail keeps itself open for them while a build runs. */
+export function isStudioTool(bare: string): boolean {
+  return bare.startsWith("studio_");
+}

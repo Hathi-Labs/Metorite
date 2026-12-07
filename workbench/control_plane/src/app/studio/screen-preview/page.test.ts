@@ -113,7 +113,7 @@ describe("/studio/screen-preview?pkg= (G16b-2)", () => {
 
   it("a draft with no screens/*.tsx gives one sentence that names the path shape", () => {
     expect(draftPageState(OWNER, files({ "index.tsx": SCREEN, "modules/a/b.ts": "" }))).toEqual({ kind: "no_screens", message: NO_SCREEN_LINE });
-    expect(NO_SCREEN_LINE).toContain("screens/<Name>.tsx");
+    expect(NO_SCREEN_LINE).toContain("screens/<name>/index.tsx");
   });
 
   it("code_paused compiles nothing, and code_off compiles", () => {

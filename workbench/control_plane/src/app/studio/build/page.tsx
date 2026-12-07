@@ -50,6 +50,8 @@ import CardMenu from "@/components/studio/CardMenu";
 import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import RevisionsPanel from "@/components/studio/RevisionsPanel";
+import DraftScreenChecker from "@/components/studio/DraftScreenChecker";
+import { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Tabs from "@/components/Tabs";
@@ -58,7 +60,7 @@ import { autoFoldEnabled } from "@/lib/sidebarFold";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { useViewMode } from "@/components/ViewModeProvider";
-import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, useAssistantFacts } from "@/lib/shell/assistant";
+import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, useAssistantBuild, useAssistantFacts } from "@/lib/shell/assistant";
 import { sendHeldBrief } from "@/lib/studio/buildHandoff";
 import { buildOutline, type OutlineTab } from "@/lib/studio/buildOutline";
 import { connectPanel, connectionsKey, getConnections, phoneProblemsCount, type ConnectionRow } from "@/lib/studio/connect";
@@ -75,7 +77,7 @@ import { useDraftWatch } from "@/lib/studio/draftWatch";
 import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
-import { isEmptyHint } from "@/lib/studio/ideShell";
+import { cleanAppName, isEmptyHint } from "@/lib/studio/ideShell";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
 import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, formSide, initialTabs, JSON_TAB, keepFiles, keepForms, openFile, openFilesView, openForm, openJson, readFilesOpen, setFormSide, showTab, tabFile, tabForm, writeFilesOpen, type PhoneView } from "@/lib/studio/oneIdeLayout";
 import { partKey, partKeys, partOfKey, type FormPart } from "@/lib/studio/fileForms";
@@ -284,6 +286,11 @@ function Ide({ pkg }: { pkg: string }) {
   const panel = useMemo(() => connectPanel(conns.data, conns.error, pkg), [conns.data, conns.error, pkg]);
   const retrying = conns.loading || conns.refreshing;
   // No facts when the app is gone (404): Mira must never save to a deleted app.
+  // STU-CF-R2: the dock is for THIS app while the page is open ("Building · name"), and it gives the
+  // regular chat back when the page leaves. It comes BEFORE the facts and the held brief: a held brief
+  // that asks for a fresh chat then makes the build thread, and no second one.
+  // It starts at once, before the draft loads, so the dock never shows the regular chat first.
+  useAssistantBuild(!watch.off ? { pkg, name: draft ? cleanAppName(draft.name, draft.manifest) : "" } : null);
   useAssistantFacts(
     draft && !watch.off ? ideFacts({ id: draft.id, name: draft.name }, draft.manifest, draft.manifestHash) : null,
   );
@@ -428,6 +435,9 @@ function Ide({ pkg }: { pkg: string }) {
     </>
   );
 
+  // STU-CF-R2: the author check of the draft screens. It draws nothing that the member sees. It compiles each
+  // saved screen, runs it, and PUTs the result to `/files/check`, so Mira gets an answer with no click.
+  const checker = CODE_SCREENS_ON ? <DraftScreenChecker pkg={pkg} /> : null;
   const dialog = (
     <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash}
       liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={watch.refresh}
@@ -470,7 +480,7 @@ function Ide({ pkg }: { pkg: string }) {
         menuBusy={remove.reading}
         rail={{ open: filesOpen, onToggle: toggleFiles, noun: `the files (${foldKey})` }}
         phone={onePhone} view={phoneView} onView={setPhoneView}
-        dialogs={<>{dialog}{remove.dialog}</>} />
+        dialogs={<>{dialog}{checker}{remove.dialog}</>} />
     );
   }
 
@@ -487,6 +497,7 @@ function Ide({ pkg }: { pkg: string }) {
           {phoneTab === "problems" ? problemsPanel : null}
         </div>
         {dialog}
+        {checker}
         {remove.dialog}
       </Frame>
     );
@@ -508,6 +519,7 @@ function Ide({ pkg }: { pkg: string }) {
         </div>
       </div>
       {dialog}
+      {checker}
       {remove.dialog}
     </Frame>
   );

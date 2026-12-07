@@ -122,6 +122,12 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SCREEN).toContain("const now = Date.now();\n      watch.mount(f, now);");
   });
 
+  it("gives the frame a grace window when the tab shows again (STU-CF-R2)", () => {
+    expect(SCREEN).toContain('document.addEventListener("visibilitychange", onVisible)');
+    expect(SCREEN).toContain("watch.resume(f, Date.now())");
+    expect(SCREEN).toContain('document.removeEventListener("visibilitychange", onVisible)');
+  });
+
   it("kills a frame that stops its beat, and stops its queue (L1b D6)", () => {
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bonFrameBeat\b[^}]*\}\)/);
     expect(SCREEN).toContain("watch.beat(f, Date.now())");

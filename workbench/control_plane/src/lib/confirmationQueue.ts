@@ -34,6 +34,7 @@ import { ANSWERED_ONCE_TEXT } from "@/lib/respondInput";
 import { archiveUndoText, type ArchiveUndo, type ArchiveUndoState } from "@/lib/archiveUndo";
 import { CARD_OUTCOME_MEMBER_LINES } from "@/lib/cardOutcomes";
 import { unfenced } from "@/lib/fencedText";
+import { planFromEvent, type PlanCard } from "@/lib/studio/planCard";
 import { sharesTo, tickedOfSent, type PeopleBefore, type SentVersion } from "@/lib/redraftCard";
 import { DELETE_EARLIER_ANSWER, earlierFromEvent, isNewMail, isNewMailEdits, replyFromEvent, startTicks, type EarlierDraft, type NewMailEdits, type ReplyForm } from "@/lib/replyCard";
 import { classOf, kindOf, sendCanGo, type PersonClass, type SendRowKind } from "@/lib/sendCard";
@@ -131,6 +132,11 @@ export interface PendingConfirmation {
   rows?: ConfirmationRow[];
   /** The card's text fences member values in «marks» (`ask_tools` `fenced`). */
   fenced?: boolean;
+  /**
+   * STU-CF-R2: the sections of a Studio plan card (`lib/studio/planCard.ts`). The card draws them
+   * in place of `context`. A plan that cannot be read gives no `plan`, and the card is the card of before.
+   */
+  plan?: PlanCard;
   /**
    * EM-CR: the reply form of a reply card (`lib/replyCard.ts`). `null` is a
    * form the card could not read: it then offers Discard only.
@@ -640,6 +646,7 @@ export function cardFromEvent(value: unknown): PendingConfirmation | null {
     // ticked and Approve stays off. A plain APPROVE would be refused anyway.
     ...(v.rows !== undefined ? { rows: rowsFromEvent(v.rows) ?? [] } : {}),
     ...(v.fenced === true ? { fenced: true } : {}),
+    ...(planFromEvent(v.plan) ? { plan: planFromEvent(v.plan) } : {}),
     ...(v.reply !== undefined ? { reply: replyFromEvent(v.reply, requestId) } : {}),
     // EAC-2: a form the client cannot read is no form, and the card is the card of before.
     ...(taskEditOf(v.edit) ? { edit: taskEditOf(v.edit) } : {}),

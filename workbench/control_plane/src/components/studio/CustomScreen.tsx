@@ -87,6 +87,8 @@ export interface CustomScreenProps {
   onConsoleEvent?: (e: CcConsoleEvent) => void;
   /** The verdict of each compile. A compile of an older job never reports. */
   onResult?: (outcome: ScreenCompileOutcome) => void;
+  /** STU-CF-R2. The frame of the screen loaded its document once. The author check starts its quiet window here. */
+  onReady?: () => void;
   /**
    * STU-L1c D6a. The ask handler of the cell, for `cc.door.run`. With none, `door.run` gets
    * `door_refused` and opens no request. Only `CodeScreenCell` passes one.
@@ -173,7 +175,7 @@ function createDispatcherSlot() {
   };
 }
 
-export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onAsk }: CustomScreenProps) {
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onAsk }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, attempt }), [files, entry, screenId, nonce, attempt]);
@@ -224,8 +226,13 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     slot.dispose();
     setDeadJob(job);
   };
+  const readyRef = useRef(onReady);
+  useEffect(() => {
+    readyRef.current = onReady;
+  });
   const onFrameLoad = (frame: HTMLIFrameElement) => {
     if (watch.load(frame)) die();
+    else readyRef.current?.();
   };
   const onFrameLeft = () => {
     const f = frameRef.current;
@@ -254,7 +261,17 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
         setDeadJob(liveJob);
       }
     }, BEAT_CHECK_MS);
-    return () => clearInterval(timer);
+    // STU-CF-R2: a tab that shows again gives the frame a grace window to beat, because the browser throttled
+    // its timers while the tab was hidden.
+    const onVisible = () => {
+      const f = frameRef.current;
+      if (f && typeof document !== "undefined" && !document.hidden) watch.resume(f, Date.now());
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [liveJob, watch, slot]);
 
   useEffect(() => {

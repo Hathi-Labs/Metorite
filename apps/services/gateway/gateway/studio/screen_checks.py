@@ -49,7 +49,10 @@ CHECK_ERROR_CHARS = 300
 MAX_CHECK_BODY_BYTES = 16 * 1024
 #: The path of a screen: one name directly under ``screens/``. The same
 #: shape as ``SCREEN_PATH`` of ``workbench/.../studio/draftScreens.ts``.
-SCREEN_PATH = re.compile(r"screens/[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx", re.ASCII)
+#: STU-CF-R2: two shapes. ``screens/<Name>.tsx`` is the flat screen of G16b-2,
+#: and ``screens/<name>/index.tsx`` is the folder screen that a ``code`` view names.
+SCREEN_PATH = re.compile(
+    r"screens/(?:[A-Za-z0-9_][A-Za-z0-9_-]*\.tsx|[A-Za-z0-9_][A-Za-z0-9_-]*/index\.tsx)", re.ASCII)
 #: A short version token, such as ``esbuild-wasm@0.28.1``.
 VERSION_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}", re.ASCII)
 _HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
@@ -62,8 +65,8 @@ CHECK_HIDDEN_TEXT = ("A check result holds a character that no person sees, such
 CHECK_BODY_OVER_CAP = ("The check result is too large. Send at most 20 errors. Nothing was "
                        "stored.")
 #: The 422 of an entry that is not a screen of the current draft.
-CHECK_NOT_A_SCREEN = ("entry must be the path of a screen of the draft, screens/<Name>.tsx. "
-                      "Nothing was stored.")
+CHECK_NOT_A_SCREEN = ("entry must be the path of a screen of the draft, screens/<Name>.tsx or "
+                      "screens/<name>/index.tsx. Nothing was stored.")
 #: The 503 of a Redis fault. It names no key and no fault.
 CHECK_UNAVAILABLE = "The check results cannot be read or stored now. Try again."
 
@@ -101,7 +104,7 @@ class ScreenCheck:
 
 
 def is_screen_path(path: object) -> bool:
-    """True when *path* is ``screens/<Name>.tsx``."""
+    """True when *path* is ``screens/<Name>.tsx`` or ``screens/<name>/index.tsx``."""
     return isinstance(path, str) and SCREEN_PATH.fullmatch(path) is not None
 
 

@@ -94,6 +94,9 @@ import { IDLE_RUN, runViewText, type RunStatus } from "@/lib/runStatus";
 import type { ContinueOpened } from "@/lib/chatContinue";
 import {
   boundChatScope,
+  addBuildThread,
+  buildThreadIds,
+  buildThreadsOf,
   createSession,
   deleteSession,
   enrichSession,
@@ -180,6 +183,7 @@ import {
 import { surfaceOfPane } from "./surface";
 import { chatFilesHref, isPinned, mergeFileEntry, sessionTitle } from "./chatHistory";
 import { SessionPicker } from "./SessionPicker";
+import { buildTitle, pickBuildThread, visibleSessions } from "./buildThreads";
 import { ContinuedMark } from "./ContinuedMark";
 import { useDocumentLook } from "@/lib/theme/glassTokens";
 import { useOptionalSidebarFold } from "@/components/SidebarFold";
@@ -273,6 +277,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     if (st.freshSeq !== handledFresh.current) {
       handledFresh.current = st.freshSeq;
       const pick = makeFresh();
+      // STU-CF-R2: a new chat while the IDE builds an app is another build thread of that app.
+      if (st.build) addBuildThread(st.build.pkg, pick.activeId);
       setRestoredId(null);
       setNotice(null);
       setAssistantSession(pick.activeId);
@@ -283,10 +289,28 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
     let cancelled = false;
     const choose = () => {
       if (cancelled) return;
+      // STU-CF-R2: while the IDE builds an app, the dock shows ONE build thread of that app, the
+      // newest, with no age rule. The first open makes it. A regular chat is never chosen.
+      if (st.build) {
+        const mine = pickBuildThread(getSessions(), buildThreadsOf(st.build.pkg));
+        if (mine) {
+          setRestoredId(null);
+          setAssistantSession(mine.id);
+        } else {
+          const made = makeFresh();
+          addBuildThread(st.build.pkg, made.activeId);
+          setRestoredId(null);
+          setAssistantSession(made.activeId);
+        }
+        refresh();
+        return;
+      }
       // The newest of the member's own private chats with the one agent. A
       // room or an archived chat is never chosen for them (`barMayJoin`).
+      // A build thread of a Studio app is never chosen here (STU-CF-R2).
+      const buildIds = buildThreadIds();
       const last = getSessions()
-        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1)
+        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1 && !buildIds.has(s.id))
         .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
       if (last && barMayJoin(last, Date.now())) {
         setRestoredId(last.id);
@@ -306,7 +330,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
       fetchAndMergeSessionsFromDb().then(choose, choose).finally(() => clearTimeout(timer));
     }
     return () => { cancelled = true; };
-  }, [scope, open, st.sessionId, st.freshSeq, refresh]);
+  }, [scope, open, st.sessionId, st.freshSeq, st.build, refresh]);
 
   // Keep this page's own chat in the stored list (see `madeHere`). A save
   // from another tab can drop it at any time, so the storage event asks for
@@ -397,6 +421,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   useLayoutEffect(() => {
     const reminderId = st.reminder;
     if (!scope || !open || !reminderId || !activeIdForBrief || activeCount === undefined) return;
+    // A build thread opens with no reminder, no hello and no brief (STU-CF-R2).
+    if (st.build) return;
     if (handledFresh.current !== st.freshSeq) return;
     const id = activeIdForBrief;
     consumeReminder();
@@ -433,7 +459,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
         clearTimeout(timer);
         release();
       });
-  }, [scope, open, st.reminder, st.freshSeq, activeIdForBrief, activeCount, refresh]);
+  }, [scope, open, st.build, st.reminder, st.freshSeq, activeIdForBrief, activeCount, refresh]);
 
   // The hello (WS-BUD BUD-1, D177). The landing asked for a fresh chat AND
   // the hello, so the open waits until that chat exists: the two fresh counts
@@ -444,6 +470,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   // brief's: the brief never lands in the hello's chat.
   useLayoutEffect(() => {
     if (!scope || !open || !st.hello || !activeIdForBrief || activeCount === undefined) return;
+    if (st.build) return;
     if (handledFresh.current !== st.freshSeq) return;
     const id = activeIdForBrief;
     consumeHello();
@@ -491,7 +518,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
         setHelloPending(false);
         release();
       });
-  }, [scope, open, st.hello, st.freshSeq, activeIdForBrief, activeCount, refresh, keepMine]);
+  }, [scope, open, st.build, st.hello, st.freshSeq, activeIdForBrief, activeCount, refresh, keepMine]);
 
   // The brief as the first turn (CF-5). Asked once per page per day, and
   // only through the rule. The server decides whether a brief exists and
@@ -503,6 +530,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   // A chat that a reminder opens, or will open, gets no brief (RM-4).
   useLayoutEffect(() => {
     if (!scope || !open || !activeIdForBrief || activeCount === undefined) return;
+    if (st.build) return;
     if (st.reminder || opensReminder(activeIdForBrief)) return;
     // The hello takes the brief's place on its visit (BUD-1).
     if (st.hello || opensHello(activeIdForBrief)) return;
@@ -537,7 +565,7 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
         clearTimeout(timer);
         release();
       });
-  }, [scope, open, st.reminder, st.hello, activeIdForBrief, activeCount, surface.chatFirst, surface.phone, refresh]);
+  }, [scope, open, st.build, st.reminder, st.hello, activeIdForBrief, activeCount, surface.chatFirst, surface.phone, refresh]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // The reminder's context block (RM-4, §5.7 item 4). While its chat is on
@@ -580,8 +608,21 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
   const sendable =
     st.ask && decided?.seq === st.ask.seq && decided.sessionId === activeId ? st.ask : null;
 
+  // STU-CF-R2: the list that the picker shows. A build lists the threads of its app only, and the
+  // regular list holds no build thread.
+  const shownSessions = useMemo(
+    () => visibleSessions(sessions, st.build, {
+      of: st.build ? buildThreadsOf(st.build.pkg) : [],
+      all: buildThreadIds(),
+    }),
+    // `sessions` changes with each look at storage, and a new thread lands in the same write.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sessions, st.build],
+  );
+
   return {
-    sessions,
+    sessions: shownSessions,
+    build: st.build ?? null,
     active,
     activeId,
     /**
@@ -682,8 +723,8 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
 
 // ── The title ────────────────────────────────────────────────────────────────
 
-function ChatTitle({ session }: { session: ChatSession | null }) {
-  const title = session ? sessionTitle(session) : ASSISTANT_NAME;
+function ChatTitle({ session, build }: { session: ChatSession | null; build?: string | null }) {
+  const title = build ? buildTitle(build) : session ? sessionTitle(session) : ASSISTANT_NAME;
   return (
     <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground" title={title}>
       {title}
@@ -701,13 +742,16 @@ function ChatSwitcher({
   open,
   onToggle,
   className = "",
+  build,
 }: {
   session: ChatSession | null;
   open: boolean;
   onToggle: () => void;
   className?: string;
+  /** STU-CF-R2: the app that the dock builds. The header then reads "Building · name". */
+  build?: string | null;
 }) {
-  const title = session ? sessionTitle(session) : ASSISTANT_NAME;
+  const title = build ? buildTitle(build) : session ? sessionTitle(session) : ASSISTANT_NAME;
   return (
     <h2 className="min-w-0 flex-1">
       <Button
@@ -1333,16 +1377,16 @@ function AssistantSurface({ phone }: { phone: boolean }) {
           />
         ) : null}
         {columnForm ? (
-          <ChatTitle session={active} />
+          <ChatTitle session={active} build={chat.build?.name} />
         ) : (
-          <ChatSwitcher session={active} open={pickerShown} onToggle={() => setPickerOpen((o) => !o)} className={phoneTapTall} />
+          <ChatSwitcher session={active} build={chat.build?.name} open={pickerShown} onToggle={() => setPickerOpen((o) => !o)} className={phoneTapTall} />
         )}
         <Button
           variant="secondary"
           size={phone ? "icon-sm" : "sm"}
           icon="Plus"
-          aria-label="New chat"
-          title="Start a new chat"
+          aria-label={chat.build ? "New build chat" : "New chat"}
+          title={chat.build ? "Start another build chat for this app" : "Start a new chat"}
           data-chat-new=""
           className={phoneTap}
           onClick={() => {
