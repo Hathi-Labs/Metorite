@@ -1452,7 +1452,8 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_sa
   "block": "code", "screen": "<name>"}. Use ready-made views only when the member
   asks for a quick start.
 - ORDER. 1 Keep the interview first: group 2 to 4 questions on one card, each
-  with a recommended option. 2 Draft the manifest with the objects and the code
+  with a recommended option (set its recommended flag; never write
+  "(Recommended)" in a label). 2 Draft the manifest with the objects and the code
   view, then save it: the draft gets its package id. 3 Show the plan card once,
   with the package id and one piece {need, source "custom", kind "screen", gap}.
   A manifest change after it needs a new card. 4 Save
