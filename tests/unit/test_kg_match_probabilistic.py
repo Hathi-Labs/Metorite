@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import math
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -187,7 +188,8 @@ def test_probable_imports_the_standard_library_and_the_name_matcher_only() -> No
         elif isinstance(node, ast.ImportFrom):
             found |= {f"{node.module}.{a.name}" if node.module == "acb_common" else
                       str(node.module) for a in node.names}
-    assert found == {"__future__", "math", "re", "collections.abc", "dataclasses",
+    assert found == {"__future__", "math", "re", "unicodedata", "collections.abc",
+                     "dataclasses",
                      "acb_common.name_match"}, found
     source = PROBABLE.read_text(encoding="utf-8")
     assert "name_match.word_score" in source and "name_match.NEAR_SCORE" in source
@@ -349,6 +351,28 @@ def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
     assert probable._company_words(holding) == ("holding",)
     assert probable.score_set("Ali Kaya \u0131ş\u0131k Holding", "", [
         holding, probable.Candidate("b", "person", "Veli Kaya")])[0] == "a"
+    # NFD text (macOS, vCard) gives the words of its NFC form, and no
+    # combining mark splits a token into a false initial.
+    def nfd(x: str) -> str:
+        return unicodedata.normalize("NFD", x)
+
+    assert probable._words(nfd("Müller")) == ("muller",)
+    assert probable._words(nfd("José García")) == ("jose", "garcia")
+    assert probable._words(nfd("Nguyễn Văn An")) == ("nguyen", "van", "an")
+    assert probable._words(nfd("\u0131ş\u0131k Kaya")) == ("kaya",)
+    # A mark with no NFC form stays on its letter: one letter, one initial.
+    assert probable._words("J\u0301 Kaya") == ("j", "kaya")
+    cafe = probable.Candidate("a", "contact", "Ana Ruiz", nfd("Café Müller"))
+    assert probable._company_words(cafe) == ("cafe", "muller")
+    assert probable.score_set(nfd("Ana Ruiz Café Müller"), "", [
+        cafe, probable.Candidate("b", "person", "Eva Ruiz")])[0] == "a"
+    # No false initial: the NFD name picks its own record, not "A N Garcia".
+    assert probable.score_set(nfd("José García"), "", [
+        probable.Candidate("a", "person", "A N Garcia"),
+        probable.Candidate("b", "person", "Jose Garcia")])[0] == "b"
+    assert probable.score_set(nfd("Nguyễn Văn An"), "", [
+        probable.Candidate("a", "person", "N V Nguye Va An"),
+        probable.Candidate("b", "person", "Nguyen Van An")])[0] == "b"
     # A token of one word keeps it, so these names do not change.
     assert probable._words("J. R. Tolkien") == ("j", "r", "tolkien")
     assert probable._words("O'Brien") == ("o", "brien")

@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
@@ -128,8 +129,11 @@ class Candidate:
 Words = tuple[str, ...]
 
 
-#: One token of a name as the text spells it: Unicode letters and digits.
-_TOKEN = re.compile(r"[^\W_]+")
+#: One token of a name as the text spells it: Unicode letters and digits,
+#: each with its combining marks. ``\w`` takes no mark (Mn), so without the
+#: mark class an NFD "Müller" splits in "mu" and "ller" (KG-22a-2).
+_MARKS = "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
+_TOKEN = re.compile(rf"(?:[^\W_][{_MARKS}]*)+")
 
 
 def _words(text: str | None) -> Words:
@@ -150,11 +154,13 @@ def _words(text: str | None) -> Words:
 
 def _tokens(text: str | None) -> Words:
     """The words of *text* by the rule of :func:`_words`, titles kept. The
-    company of a candidate splits by it too, so its run can cut the name."""
+    company of a candidate splits by it too, so its run can cut the name.
+    The text is NFC first, so an NFD name gives the words of its NFC form."""
     out: list[str] = []
-    for token in _TOKEN.findall(str(text or "")):
+    for token in _TOKEN.findall(unicodedata.normalize("NFC", str(text or ""))):
         got = name_match.words(token)
-        if len(got) == 1 and (len(got[0]) > 1 or len(token) == 1):
+        letters = sum(not unicodedata.combining(ch) for ch in token)
+        if len(got) == 1 and (len(got[0]) > 1 or letters == 1):
             out.extend(got)
     return tuple(out)
 
