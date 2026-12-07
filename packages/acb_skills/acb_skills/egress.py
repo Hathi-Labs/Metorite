@@ -94,6 +94,7 @@ __all__ = [
     "EGRESS_HOLD_NOTE_PACK_OTHER",
     "EGRESS_HOLD_NOTE_SANDBOX",
     "EGRESS_WITHHELD_ANSWER",
+    "FORWARD_STORE_WRITE_REFUSED",
     "HELD_CARD_SEND_TOOLS",
     "HELD_CARD_WRITE_TOOLS",
     "HELD_CLASS_C_TOOLS",
@@ -116,6 +117,7 @@ __all__ = [
     "RUN_CLEAR_TOOLS",
     "RUN_MARK_MAX",
     "RUN_MARK_TTL_S",
+    "RUN_STORE_WRITE_REFUSED",
     "STORE_WRITES",
     "UNTRUSTED_INPUT_AGENTS",
     "ChatHoldProvider",
@@ -767,6 +769,24 @@ MAIL_STORE_WRITE_REFUSED = (
     "no copy of email in a memory store or a note. Answer with what you have.")
 )
 
+#: The answer of a :data:`STORE_WRITES` tool in a run whose chat holds a
+#: message that the member forwarded on WhatsApp (task 5514, WB-45). The tool
+#: gate gives it at once and asks no card. A forward is another person's
+#: words, so no hidden store keeps a copy of it as the member's own.
+FORWARD_STORE_WRITE_REFUSED = (
+    branded("{tool} did not run. This chat holds a forwarded message, so Metorite "
+    "keeps nothing from this chat in a memory store or a note. Answer with what you have.")
+)
+
+#: The answer of a :data:`STORE_WRITES` tool in a run that may write no hidden
+#: store at all (task 5516, WB-45). The ``/copilot/chat`` route binds this
+#: hold for its run and for each run that its run starts. Mail or a forward
+#: can enter that run at any step, so the route keeps no store write.
+RUN_STORE_WRITE_REFUSED = (
+    branded("{tool} did not run. Metorite keeps nothing from this chat in a memory "
+    "store or a note. Answer with what you have.")
+)
+
 
 def read_untrusted_answer(ctx: Mapping[str, Any] | None = None) -> bool:
     """The sync reader: True when this process saw the session of the run on
@@ -1362,6 +1382,29 @@ def _in_pack_call(ctx: Mapping[str, Any] | None = None) -> bool:
     return (bound or {}).get(PACK_CALL_KEY) is True
 
 
+#: PERM-1 (task 5527, dark behind ``PERM_READ_GRANT_ORGS``): the line that a
+#: held pack note of a member's chat gains while the flag is on. Each note says
+#: that each path out of Metorite is off. A read of a granted connected system
+#: now runs in that chat, so without this line the model told the member that
+#: the system was off, and to open a new chat (the owner, 2026-12-07).
+EGRESS_HOLD_READS_NOTE = (
+    "The read tools of a connected system that you hold still work in this "
+    "chat. Use them when the member asks for data from that system. A tool "
+    "that can change or send data through that system is not in this chat."
+)
+
+
+def _reads_granted() -> bool:
+    """PERM-1: ``PERM_READ_GRANT_ORGS`` for the bound tenant. A fault reads as
+    off, so the note keeps its bytes."""
+    try:
+        from acb_skills.permission_policy import read_grant_on
+
+        return read_grant_on() is True
+    except Exception:  # fail closed: the note of before
+        return False
+
+
 def egress_hold_note(ctx: Mapping[str, Any] | None = None) -> str:
     """The note at the top of a ``no_egress`` run, for this run's reason.
 
@@ -1375,14 +1418,23 @@ def egress_hold_note(ctx: Mapping[str, Any] | None = None) -> str:
 
     cards = held_card_send_enabled()
     if _in_pack_call(ctx):
-        if not _owner_reads_mail(ctx):
-            if held_card_writes_on():
-                return EGRESS_HOLD_NOTE_PACK_OTHER
-            if offer_continue():
-                return EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE
-            return EGRESS_HOLD_NOTE_PACK_NO_WRITES
-        return EGRESS_HOLD_NOTE_PACK_CARDS if cards else EGRESS_HOLD_NOTE_PACK
+        note = _pack_hold_note(ctx, cards)
+        # PERM-1: a held pack is a member's own chat, where the reads of a
+        # granted system now run. A ``no_egress`` run gets no server, so its
+        # note stays as it was.
+        return f"{note}\n{EGRESS_HOLD_READS_NOTE}" if _reads_granted() else note
     return EGRESS_HOLD_NOTE_MAIL_CARDS if cards else EGRESS_HOLD_NOTE_MAIL
+
+
+def _pack_hold_note(ctx: Mapping[str, Any] | None, cards: bool) -> str:
+    """The note of a held tool pack (:func:`egress_hold_note`)."""
+    if not _owner_reads_mail(ctx):
+        if held_card_writes_on():
+            return EGRESS_HOLD_NOTE_PACK_OTHER
+        if offer_continue():
+            return EGRESS_HOLD_NOTE_PACK_NO_WRITES_CONTINUE
+        return EGRESS_HOLD_NOTE_PACK_NO_WRITES
+    return EGRESS_HOLD_NOTE_PACK_CARDS if cards else EGRESS_HOLD_NOTE_PACK
 
 
 def _mcp_classes() -> tuple[type, ...]:
@@ -1780,6 +1832,7 @@ CARD_WRITE_KEY = "card_write"
 #: spends the Zoho API credits of the org, and no owner decision keeps
 #: ``crm_set_module_sync``. So a held chat drops both. Task 3959 (P-3i): no
 #: owner decision keeps ``crm_rename_records``, so a held chat drops it.
+#: Task 5352 (CRM-M10 S10b): no owner decision keeps the seven form writes, so a held chat drops all seven.
 #: ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.

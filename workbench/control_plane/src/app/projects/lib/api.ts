@@ -3635,6 +3635,19 @@ export const agentRunsApi = {
     ),
 
   /**
+   * Task 5284 ("Send to me"). The session member takes an open question that
+   * names nobody. The request has no body: the server reads the person from
+   * the session. 201 on the first send, 200 on a repeat. 409 when the
+   * question is not open or names a person now, 403 for a person outside the
+   * circle with no role owner, admin or manager, and 404 while the flag is off.
+   */
+  takeQuestion: (runId: string, questionId: string) =>
+    call<{ run: AgentRun; activity: AgentActivity; created: boolean }>(
+      `agent-runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/take`,
+      { method: "POST" },
+    ),
+
+  /**
    * SW-43. The run's member takes back an answer that no agent has read.
    * 404 while the gateway flag is off, 403 for any other caller, 409 when the
    * agent already has the answer. A retry with the same key writes once.

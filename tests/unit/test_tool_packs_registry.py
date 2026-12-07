@@ -623,12 +623,14 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # the digests (P-3f, task 3956), the five tools of the records (P-3g,
     # task 3957), the five tools of the Zoho connection and the sync (P-3h,
     # task 3958), and the five tools of the cutover, the settings and the
-    # record names (P-3i, task 3959).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 = 80. The owner
-    # chooses the pack of a tool, so those fifty-five are in no pack yet: with
-    # the 12 shared reads, 67 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
-    # + 8 + 7 + 5 + 5 + 5 = 67).
-    assert len(scope) == 80, "non-vacuity: the owner declares 80 tools"
+    # record names (P-3i, task 3959), the five reads of the web forms
+    # (CRM-M10 S10a, task 4943), and the seven writes of the web forms
+    # (CRM-M10 S10b, task 5352).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 = 92. The
+    # owner chooses the pack of a tool, so those are in no pack yet: with the
+    # 12 shared reads, 79 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
+    # + 8 + 7 + 5 + 5 + 5 + 5 + 7 = 79).
+    assert len(scope) == 92, "non-vacuity: the owner declares 92 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -658,7 +660,15 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     assert scope - set(family["tools"]) >= {
         "crm_cutover_preview", "crm_cutover_status", "crm_settings", "crm_record_counts",
         "crm_rename_records"}
-    assert len(scope - set(family["tools"])) == 67
+    # CRM-M10 S10a (task 4943): the five reads of the web forms are in no pack.
+    assert scope - set(family["tools"]) >= {
+        "crm_list_forms", "crm_form_targets", "crm_get_form", "crm_form_submissions",
+        "crm_form_embed"}
+    # CRM-M10 S10b (task 5352): the seven writes of the web forms are in no pack.
+    assert scope - set(family["tools"]) >= {
+        "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+        "crm_close_form", "crm_new_form_link", "crm_delete_form"}
+    assert len(scope - set(family["tools"])) == 79
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
@@ -1674,8 +1684,10 @@ def test_the_org_admin_pack_stays_dark_and_names_only_its_tools() -> None:
 
 # -- 10b. The people pack (P-5b-1, chat_parity.md section 6.4, task 3114) ------
 
-#: The four reads of the people pack, in the order of the family.
-PEOPLE_READS = ("people_directory", "people_me", "people_work", "reach_preview")
+#: The five reads of the people pack, in the order of the family. ACC-3c (task
+#: 5235) added the member's own access to each integration.
+PEOPLE_READS = ("people_directory", "people_me", "people_work", "reach_preview",
+                "people_my_integrations")
 #: The five self writes of P-5b-2 (task 3943), in the order of the family.
 PEOPLE_WRITES = ("update_my_profile", "set_my_skills", "set_my_credentials",
                  "add_my_absence", "remove_my_absence")
@@ -1772,7 +1784,7 @@ def test_no_people_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("people", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(PEOPLE_TOOLS) == 11
+    assert len(tools) == len(PEOPLE_TOOLS) == 12  # ACC-3c (task 5235) added one read
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))

@@ -320,7 +320,8 @@ describe("first sync shows progress (done-when 5)", () => {
 
   it("the page polls while pending, ticks on visibility, and stops on unmount", () => {
     expect(PAGE).toContain("const firstSyncPending = shouldPollFirstSync(accounts);");
-    expect(PAGE).toMatch(/if \(!firstSyncPending\) return;/);
+    // HIST-3 (task 5264): a run of older mail polls the same way.
+    expect(PAGE).toMatch(/if \(!firstSyncPending && !historyPending\) return;/);
     expect(PAGE).toMatch(/firstSyncTick\(\{[\s\S]*?hidden: \(\) => cancelled \|\| document\.hidden/);
     expect(PAGE).toContain("setInterval(tick, FIRST_SYNC_POLL_MS)");
     expect(PAGE).toContain('document.addEventListener("visibilitychange", onVisible)');

@@ -31,7 +31,33 @@ export const CRM_EVENT_TYPES: { value: string; label: string }[] = [
   { value: CRM_FORM_SUBMITTED, label: "Form submitted" },
 ];
 
-export const KNOWN_EVENT_SOURCES = [...EVENT_SOURCES.map((s) => s.value), CRM_SOURCE];
+/**
+ * WB-46a follow-up (task 5515): the event `channel.message` of a WhatsApp
+ * message. The gateway serves it in `event_topics` of the catalog only to an
+ * org on `WHATSAPP_CHANNEL_EVENTS_ORGS`. The picker offers it only while the
+ * catalog serves that topic, so it is not in `EVENT_SOURCES`. A stored
+ * `whatsapp` row always shows, and never as retired.
+ */
+export const WHATSAPP_SOURCE = "whatsapp";
+export const WHATSAPP_CHANNEL_MESSAGE = "channel.message";
+export const WHATSAPP_EVENT_SOURCE = { value: WHATSAPP_SOURCE, label: "WhatsApp" };
+
+export const KNOWN_EVENT_SOURCES = [
+  ...EVENT_SOURCES.map((s) => s.value),
+  CRM_SOURCE,
+  WHATSAPP_SOURCE,
+];
+
+/** True when the catalog topics hold the WhatsApp channel message. */
+export function catalogOffersWhatsapp(
+  topics: { source: string; event_type: string }[] | undefined,
+): boolean {
+  return Boolean(
+    topics?.some(
+      (t) => t.source === WHATSAPP_SOURCE && t.event_type === WHATSAPP_CHANNEL_MESSAGE,
+    ),
+  );
+}
 
 export const STUDIO_SOURCE = "studio";
 
@@ -43,13 +69,19 @@ export const STUDIO_SOURCE = "studio";
 export function eventSourceOptions(
   source: string,
   crmForms: boolean,
+  whatsapp = false,
 ): { value: string; label: string }[] {
   const out = [...EVENT_SOURCES];
   if (crmForms || source === CRM_SOURCE) out.push(CRM_EVENT_SOURCE);
+  if (whatsapp || source === WHATSAPP_SOURCE) out.push(WHATSAPP_EVENT_SOURCE);
   if (!KNOWN_EVENT_SOURCES.includes(source)) {
     out.push({ value: source, label: `(retired) ${source}` });
   }
   return out;
+}
+
+export function isWhatsapp(t: TriggerSpec): boolean {
+  return sourceOf(t) === WHATSAPP_SOURCE;
 }
 
 export function isCrm(t: TriggerSpec): boolean {
@@ -60,12 +92,15 @@ export function isCrm(t: TriggerSpec): boolean {
 function typeOwner(type: string): string {
   if (type.startsWith("studio.")) return STUDIO_SOURCE;
   if (type.startsWith("crm.")) return CRM_SOURCE;
+  if (type === WHATSAPP_CHANNEL_MESSAGE) return WHATSAPP_SOURCE;
   return "";
 }
 
 /** The source as an owner of typed events: Studio and CRM own theirs. */
 function sourceOwner(source: string): string {
-  return source === STUDIO_SOURCE || source === CRM_SOURCE ? source : "";
+  return source === STUDIO_SOURCE || source === CRM_SOURCE || source === WHATSAPP_SOURCE
+    ? source
+    : "";
 }
 
 export const STUDIO_EVENT_TYPES: { value: string; label: string }[] = [
@@ -140,6 +175,7 @@ export function setSource(
   if (source !== STUDIO_SOURCE) delete config.filter;
   if (typeOwner(type) !== sourceOwner(source)) delete config.event_type;
   if (source === CRM_SOURCE) config.event_type = CRM_FORM_SUBMITTED;
+  if (source === WHATSAPP_SOURCE) config.event_type = WHATSAPP_CHANNEL_MESSAGE;
   return patchAt(triggers, index, { config });
 }
 

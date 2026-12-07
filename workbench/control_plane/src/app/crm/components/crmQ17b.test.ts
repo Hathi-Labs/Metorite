@@ -248,9 +248,12 @@ describe("item 3: /crm opens on the first row that holds records", () => {
     expect(page).toMatch(/if \(landingPending\) return;/);
     expect(page).toMatch(/replaceView\(plan\.redirect\)/);
     expect(page).toMatch(/landingPending \? \(/);
-    // The page keeps the decision for its mount, and feeds it back.
-    expect(page).toMatch(/decided: landed,/);
-    expect(page).toMatch(/if \(plan\.decide\) setLanded\(true\);/);
+    // The page keeps the decision for its mount, and feeds it back. AH-6:
+    // the dashboard at /crm/home is a landing, so it decides too.
+    expect(page).toMatch(/decided: landed \|\| showHome,/);
+    // Only a dashboard with the gate on decides it, so with the Home off the
+    // bare /crm landing still runs.
+    expect(page).toMatch(/if \(plan\.decide \|\| \(homeView\.homeOn && !landed\)\) setLanded\(true\);/);
   });
 });
 

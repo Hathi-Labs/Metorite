@@ -50,14 +50,16 @@ import { EmptyState } from "@/components/EmptyState";
 import CardMenu from "@/components/studio/CardMenu";
 import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import RecordsStatus from "@/components/studio/RecordsStatus";
+import RevisionsPanel from "@/components/studio/RevisionsPanel";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Tabs from "@/components/Tabs";
 import { useOptionalSidebarFold } from "@/components/SidebarFold";
 import { autoFoldEnabled } from "@/lib/sidebarFold";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { shellChatOn } from "@/lib/shell/chatFlag";
 import { useViewMode } from "@/components/ViewModeProvider";
-import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, useAssistantFacts } from "@/lib/shell/assistant";
+import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, setAssistantMode, useAssistantFacts, useSheetFull } from "@/lib/shell/assistant";
 import { sendHeldBrief } from "@/lib/studio/buildHandoff";
 import { buildOutline, type OutlineTab } from "@/lib/studio/buildOutline";
 import { connectPanel, connectionsKey, getConnections, phoneProblemsCount, type ConnectionRow } from "@/lib/studio/connect";
@@ -69,12 +71,13 @@ import { useDraftEditor } from "@/lib/studio/useDraftEditor";
 import { useDraftFiles } from "@/lib/studio/useDraftFiles";
 import { sortedPaths } from "@/lib/studio/draftFiles";
 import type { LiveObject } from "@/lib/studio/draftEdit";
+import { applyRestored, filesBasedOnFor } from "@/lib/studio/revisions";
 import { useDraftWatch } from "@/lib/studio/draftWatch";
 import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
-import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, formSide, initialTabs, keepFiles, keepForms, openFile, openFilesView, openForm, problemsLineShown, problemsLineText, readFilesOpen, setFormSide, showTab, tabFile, tabForm, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
+import { APP_TAB, closeTab, dropFiles, FILES_VIEW, followSelected, followSheet, formSide, initialTabs, keepFiles, keepForms, openFile, openFilesView, openForm, phoneAppTabs, phonePick, phoneStart, PHONE_VIEWS, problemsLineShown, problemsLineText, readFilesOpen, setFormSide, setPhoneView, showTab, tabFile, tabForm, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
 import { partKey, partKeys, partOfKey, type FormPart } from "@/lib/studio/fileForms";
 import { heldPart } from "@/lib/studio/draftEditor";
 import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
@@ -180,6 +183,13 @@ function Ide({ pkg }: { pkg: string }) {
   const tab = ONE_IDE ? (ideForm !== null ? "form" : ideFile !== null || ideTabs.active === FILES_VIEW ? "files" : "preview") : tabPick === "files" && !files.branch ? "preview" : tabPick;
   const reportPending = useCallback((d: 1 | -1) => setPendingText((n) => Math.max(0, n + d)), []);
   const [phoneTab, setPhoneTab] = useState<string>("editor");
+  // ONE-1b: the phone switch, Chat or App. Chat is the shell sheet, so the IDE mounts no panel for it.
+  // The flag-on phone page needs the shell sheet, so with the shell chat off the flag-off page shows.
+  const onePhone = ONE_IDE && isMobile && shellChatOn();
+  const sheetShown = useSheetFull();
+  const [phone, setPhone] = useState(() => phoneStart(assistantState()));
+  const nextPhone = onePhone ? followSheet(phone, sheetShown) : phone;
+  if (nextPhone !== phone) setPhone(nextPhone);
   const [explorerOpen, setExplorerOpen] = useState(true);
   // ONE-1a: the fold of the member, read from the browser until the member presses the key or the rail.
   const [filesPick, setFilesPick] = useState<boolean | null>(null);
@@ -229,6 +239,12 @@ function Ide({ pkg }: { pkg: string }) {
     // Below the dock floor the dock would float over the page, so the shell's strip and sheet serve a phone.
     if (window.innerWidth >= DOCK_MIN_VIEWPORT && !assistantState().open) openAssistant();
   }, []);
+
+  // ONE-1b: on a phone the Chat view opens first. The shell's full sheet is the chat, as in the Workshop.
+  useEffect(() => {
+    // A sheet that the member dropped to the strip stays on the strip: nothing raises it without a tap.
+    if (onePhone && !assistantState().open) openAssistant({ mode: "full" });
+  }, [onePhone]);
 
   // The tabs, the Explorer and the Problems draw what the member edits. The facts below keep the STORED draft.
   const manifest = editor.shown;
@@ -305,7 +321,7 @@ function Ide({ pkg }: { pkg: string }) {
       else if (p.tab === "files") { files.select(null); setIdeTabs(openFilesView); }
       else if (p.part) { const part = p.part; setIdeTabs((s) => openForm(s, part)); }
       else { if (p.object) setObject(p.object); setIdeTabs((s) => showTab(s, APP_TAB)); }
-      if (isMobile) setPhoneTab("editor");
+      if (isMobile) { setPhoneTab("editor"); setPhone(phonePick); }
       return;
     }
     if (p.file) files.select(p.file);
@@ -342,7 +358,13 @@ function Ide({ pkg }: { pkg: string }) {
     </>
   );
 
-  const explorer = <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />;
+  const explorer = (
+    <>
+      <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />
+      {ONE_IDE ? <RevisionsPanel pkg={pkg} draft={draft} filesBasedOn={filesBasedOnFor(files.state.loaded)} dirty={editor.dirty || files.dirty}
+        onRestored={(next) => applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload })} /> : null}
+    </>
+  );
   const stale = (
     <>
       {watch.stale ? <p role="status" className="border-b border-border px-3 py-1 text-xs text-muted-foreground">{watch.stale}</p> : null}
@@ -365,7 +387,7 @@ function Ide({ pkg }: { pkg: string }) {
   const body = (
     <PendingTextContext.Provider value={reportPending}>
     <div className="min-h-0 flex-1 overflow-y-auto">
-      {tab === "preview" ? <PreviewTab manifest={manifest} hash={hash} pkg={pkg} object={object} onObject={setObject} /> : null}
+      {tab === "preview" ? <PreviewTab manifest={manifest} hash={hash} pkg={pkg} object={object} onObject={setObject} live={!!draft && !editor.dirty} /> : null}
       {tab === "data" ? <DataTab manifest={manifest} object={object} onObject={setObject} onChange={editor.edit} live={liveRows} locked={locked} /> : null}
       {tab === "views" ? <ViewsTab manifest={manifest} onChange={editor.edit} locked={locked} /> : null}
       {APP_FRAME && tab === "pages" ? <PagesTab manifest={manifest} onChange={editor.edit} locked={locked} focusPage={focusPage} /> : null}
@@ -428,6 +450,39 @@ function Ide({ pkg }: { pkg: string }) {
     </div>
   );
 
+  const problemsPanel = (
+    <ProblemsPanel problems={problems} open={phoneProblemsOpen} onToggle={() => setPhoneProblemsOpen((o) => !o)} fill
+      connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} />
+  );
+
+  if (onePhone) {
+    // ONE-1b: Chat opens the shell sheet and mounts no panel. App drops the sheet to the strip.
+    const count = phoneProblemsCount(problems.length, conns.data);
+    const sub = phoneAppTabs(PHONE_TABS.map((t) => (t.id === "problems" && count !== undefined ? { ...t, count } : t)), problemCount);
+    const subActive = sub.some((t) => t.id === phoneTab) ? phoneTab : "editor";
+    const onView = (id: string) => {
+      setPhone((s) => setPhoneView(s, id));
+      if (id === "chat") openAssistant({ mode: "full" });
+      else if (assistantState().open) setAssistantMode("peek");
+    };
+    return (
+      <Frame title={draft.name} actions={actions}>
+        <Tabs tabs={PHONE_VIEWS} activeTab={phone.view} onTabChange={onView} variant="segmented" chrome="inline" className="p-2" />
+        {phone.view === "app" ? (
+          <>
+            <Tabs tabs={sub} activeTab={subActive} onTabChange={setPhoneTab} variant="underline" chrome="inline" className="px-2" />
+            <div className="flex min-h-0 flex-1 flex-col">
+              {subActive === "explorer" ? <div className="min-h-0 flex-1 overflow-y-auto">{explorer}</div> : null}
+              {subActive === "editor" ? editorPane : null}
+              {subActive === "problems" ? problemsPanel : null}
+            </div>
+          </>
+        ) : null}
+        {dialog}
+      </Frame>
+    );
+  }
+
   if (isMobile) {
     // The Problems tab counts each problem and each missing connection, so a phone shows them before a tap.
     const count = phoneProblemsCount(problems.length, conns.data);
@@ -438,8 +493,7 @@ function Ide({ pkg }: { pkg: string }) {
         <div className="flex min-h-0 flex-1 flex-col">
           {phoneTab === "explorer" ? <div className="min-h-0 flex-1 overflow-y-auto">{explorer}</div> : null}
           {phoneTab === "editor" ? editorPane : null}
-          {phoneTab === "problems" ? <ProblemsPanel problems={problems} open={phoneProblemsOpen} onToggle={() => setPhoneProblemsOpen((o) => !o)} fill
-            connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} /> : null}
+          {phoneTab === "problems" ? problemsPanel : null}
         </div>
         {dialog}
         {remove.dialog}

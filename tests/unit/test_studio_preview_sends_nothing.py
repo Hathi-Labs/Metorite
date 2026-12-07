@@ -72,18 +72,21 @@ from tests.unit.test_studio_action_door import (  # noqa: F401
     world,
 )
 
+_REAL_LIVE_UNMET = invoke._live_unmet
 
-def _approve_every_org_row(manifest: Any, met: Any) -> Any:
-    """A STAND-IN for the live rule: ``resolve.first_unmet_need`` as for an
-    approved install whose admin approved each org row (WS-STU I9b-2)."""
+
+def _approve_every_org_row(manifest: Any, met: Any, *, org: str | None = None,
+                           may_use: Any = None) -> Any:
+    """A STAND-IN for the grant step of the live rule (WS-STU I9c). It runs
+    the REAL ``invoke._live_unmet``, with each name of ``met.org`` as one org
+    row with an id, and with a grant check that allows each server."""
     from gateway.connections.store import OrgAccount
 
     resolve = invoke._resolve
-    names = sorted(met.org)
     rows = {n: (OrgAccount(id=f"row-{n}", consent_id=f"consent-{n}", scopes=frozenset()),)
-            for n in names}
-    pins = {n: resolve.AccountPin(f"row-{n}", f"consent-{n}") for n in names}
-    return resolve.first_unmet_need(manifest, resolve.Met(org=rows, member=met.member), pins)
+            for n in sorted(met.org)}
+    return _REAL_LIVE_UNMET(manifest, resolve.Met(org=rows, member=met.member), org=org,
+                            may_use=lambda _p: True)
 
 
 TRIPWIRE = "outbound call in a preview"
@@ -325,7 +328,7 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(actions, "current_tenant", lambda: "org-a")
     # STU-I11a-f1: the member check. A cold cache reads the server list only.
-    async def _no_meta(_org):
+    async def _no_meta(_org, **_k):
         return []
 
     from gateway.connections import mcp as _mcp
@@ -339,7 +342,7 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
                     "identity": mcp_tools._identity(SimpleNamespace(url="")), "tools": [
             {"name": "get_issue", "description": "", "annotations": {"readOnlyHint": True}}]}))
 
-    async def _meta(_org):
+    async def _meta(_org, **_k):
         return [SimpleNamespace(name="github", enabled=True, always_confirm=False,
                                 agent_scope=("*",))]
 
@@ -528,14 +531,12 @@ def lp(pw, monkeypatch):
     monkeypatch.setattr(mcp_registry, "servers_for_org", _servers)
     monkeypatch.setattr(mcp_tools, "_approvals", _approvals)
     monkeypatch.setattr(invoke._resolve, "met_connections", _met)
-    # ⚠️ A STAND-IN for the decision that the owner has not made (the I11a
-    # row): an org row counts as met, as for an approved install. The real
-    # rule (``invoke._live_unmet``) never meets an ``org`` need of a draft, so
-    # the allowed path is unreachable today.
-    # ``test_with_the_real_rule_a_draft_sends_nothing`` holds that.
+    # ⚠️ A STAND-IN for the grant step of the rule (WS-STU I9c): the real rule
+    # on org rows with an id. ``_met`` gives plain names, which hold no id.
+    # ``test_with_the_real_rule_a_row_with_no_id_sends_nothing`` runs the real
+    # rule on them.
     pw.real_live_unmet = invoke._live_unmet
-    monkeypatch.setattr(invoke, "_live_unmet", lambda manifest, met: (
-        _approve_every_org_row(manifest, met)))
+    monkeypatch.setattr(invoke, "_live_unmet", _approve_every_org_row)
     monkeypatch.setattr(outbound_guard, "client_for", _client_for)
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     pw.raw, pw.server, pw.stacks = raw, server, stacks
@@ -589,13 +590,15 @@ class TestTheLivePreview:
         assert all(name in stack for name in ALLOWED_LIVE_PATH), stack
         assert "_sdk_call" in stack and "_sdk_list" not in stack
 
-    def test_with_the_real_rule_a_draft_sends_nothing(self, lp, monkeypatch):
-        """I9a: a draft never meets an ``org`` need, so the one allowed path
-        is closed today: 409, and no hit."""
+    def test_with_the_real_rule_a_row_with_no_id_sends_nothing(self, lp, monkeypatch):
+        """I9c: the owner with the grant counts only an org row with an id.
+        The fake met set holds a plain name, so the real rule answers 409
+        ``missing``, and nothing reaches the network."""
         monkeypatch.setattr(invoke, "_live_unmet", lp.real_live_unmet)
         lp.warm()
         r = _post(_gclient(lp), _live_pid(lp), "issue_a", {})
         assert (r.status_code, _code(r)) == (409, "needs_connection")
+        assert r.json()["detail"]["reason"] == "missing"
         assert lp.hits == []
 
     def test_a_cold_list_reaches_the_network_for_the_list_only(self, lp):

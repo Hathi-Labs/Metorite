@@ -34,6 +34,9 @@ FORMATS = ("deck", "report")
 #: DOC-6: the format of ``make_document`` that makes an Excel file
 #: (``acb_skills.spreadsheets``). It never reaches :func:`prepare`.
 SPREADSHEET = "spreadsheet"
+#: DATA-2e: the format that makes a CSV file of one dataset
+#: (``spreadsheets.make_csv``). It never reaches :func:`prepare`.
+CSV = "csv"
 #: The slide types of a deck.
 SLIDE_TYPES = ("cover", "section", "content", "quote", "closing")
 #: The visuals a slide or a section may hold: the image kinds of ``whatsapp_ui``.
@@ -193,11 +196,12 @@ def prepare(data: Any, *, today: date | None = None) -> dict[str, Any]:
         raise DocumentError('"data" must be an object')
     _scan(data, "data")
     fmt = str(data.get("format") or "").strip().lower()
-    if fmt == SPREADSHEET:
+    if fmt in (SPREADSHEET, CSV):
         # Only the web chat's make_document makes one. A WhatsApp document is
-        # a PDF, so the answer says so and sends nothing (DOC-6).
+        # a PDF, so the answer says so and sends nothing (DOC-6, DATA-2e).
+        what = "an Excel spreadsheet" if fmt == SPREADSHEET else "a CSV file"
         raise DocumentError(
-            "an Excel spreadsheet cannot be sent on WhatsApp yet. Nothing was "
+            f"{what} cannot be sent on WhatsApp yet. Nothing was "
             "exported. Say so, and offer it in the web chat")
     if fmt not in FORMATS:
         raise DocumentError(f'"format" must be one of: {", ".join(FORMATS)}')
@@ -238,6 +242,7 @@ def rendition(layout: dict[str, Any], filename: str) -> str:
 
 
 __all__ = [
+    "CSV",
     "FORMATS",
     "MAX_SECTIONS",
     "MAX_SLIDES",
@@ -267,14 +272,23 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
     An export, Excel or spreadsheet ask is {"format": "spreadsheet", "title",
     "sheets": [1-10 of {"name", "source", "columns", "where", "sort",
     "group_by", "totals"}]}. The server reads the records as the member and
-    writes ALL matching rows (up to 10,000), so do not read them first and
-    never type them in. source: {"type": "crm", "module": leads|deals|
+    writes ALL matching rows, so do not read them first and never type them
+    in. source: {"type": "crm", "module": leads|deals|
     contacts|organizations|a module name, filters "q", "owner" ("me"),
     "status_id", "created_from", "created_to", "updated_from", "updated_to",
     "custom": {key: value}} or {"type": "tasks", filters "project_id",
     "status_category", "assignees", "overdue", "due_before", "tags", "q",
-    "scope": "mine"} or {"type": "rows", "rows": [{key: value}]} (500 rows you
-    hold). One file takes one source type. columns: field names or {"field",
+    "scope": "mine"} or {"type": "dataset", "dataset": "dset_..."} (every
+    row of a data_fetch dataset) or {"type": "stored", "ref": "tr_...",
+    "path"} (the JSON rows of a stored tool result, such as an api_read
+    answer. "path" picks a list, as "data.invoices") or {"type": "rows",
+    "rows": [{key: value}]} (5,000 rows you hold). One file takes crm, or
+    tasks, or dataset, or rows and stored sources. A file holds at most
+    200,000 rows from a stored result, 100,000 from a dataset, 10,000 CRM
+    rows, 5,000 task rows. "format": "csv" with one dataset sheet holds a
+    whole dataset.
+    If "cut" or "partial" comes back, say it. columns:
+    field names or {"field",
     "header", "type": text|number|integer|currency|date|datetime}. where:
     [{"field", "equals"|"contains"|"in"|"empty": value}]. sort: ["-amount"].
     group_by: a field, with a subtotal for each group. totals: true. A wrong
@@ -308,12 +322,18 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
 
     from acb_skills.whatsapp_ui import current_run
 
-    if isinstance(spec, dict) and str(spec.get("format") or "").strip().lower() == SPREADSHEET:
+    fmt = str(spec.get("format") or "").strip().lower() if isinstance(spec, dict) else ""
+    if fmt == SPREADSHEET:
         # DOC-6: one tool for a PDF and an Excel file (option D, task 4144), so
         # the request carries no extra tool. The one XLSX writer builds it.
         from acb_skills.spreadsheets import make_file
 
         return await make_file({k: v for k, v in spec.items() if k != "format"})
+    if fmt == CSV:
+        # DATA-2e: a whole dataset as CSV, through the one CSV writer.
+        from acb_skills.spreadsheets import make_csv
+
+        return await make_csv({k: v for k, v in spec.items() if k != "format"})
     if current_run() is not None:
         return {"ok": False, "error": 'on WhatsApp, call whatsapp_ui kind "document"'}
     try:

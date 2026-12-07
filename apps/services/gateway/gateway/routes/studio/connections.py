@@ -15,14 +15,27 @@ do, so ``main.py`` mounts no second router and the gate
 ``asked``. The IDE draws one
 line for each name, with Connect on an unmet one.
 
+* ``reason`` is ``ok``, ``missing``, ``reconnect``, ``org_approval`` or
+  ``broken``. WS-STU I10a-3: the read upgrades ``missing`` to ``broken`` for a
+  ``member`` need when the caller holds an OWN member row of the name that is
+  not ``connected`` (``connections/store.own_broken_providers``). The read
+  asks the store once, and only when such a need is unmet and checkable. The
+  rule of the door (:func:`_need_reason`) does not change, so the door, the
+  sidebar and the ask read as before. An ``org`` need never reads ``broken``,
+  and a row of another member never counts (I9b-1).
+
 * ``met`` comes from ``package_host/resolve.met_connections``, the one read of
   a connection need (I1a). It reads the bound org of the session, and the org
   rows and the member rows of the caller only. The route adds no second query
   of the registry, and :func:`_met` is its one call. WS-STU I9a, I9b-1: each
   line reads the rule of the door for the draft (:func:`_need_reason`). A
   ``member`` need reads the rows of the caller, and one row must hold every
-  scope of the need. An ``org`` need of a draft always reads
-  ``org_approval``, whatever the org rows hold.
+  scope of the need. An ``org`` need of a draft reads ``org_approval``,
+  whatever the org rows hold. WS-STU I9c-2 (D9) is the one exception. With
+  ``STUDIO_LIVE_PREVIEW_ORGS`` on, an ``mcp:<server>`` org need of the
+  owner's own draft reads the connected org rows, when the owner holds the
+  grant ``integrations:use:mcp-<server>`` (:func:`_preview_owner`). Then a
+  connected row reads ``met`` True and ``reason`` ``ok``.
 * ``label`` comes from the connector list (IN-11) for a provider id. It is the
   server name for ``mcp:<server>``, and the id itself for an id that the list
   does not hold.
@@ -50,8 +63,9 @@ that the registry cannot hold (409 ``not_checkable``), a name that the member
 has now (409 ``already_met``), a name that the member may connect (409
 ``can_connect``), and a name that no connect of an admin can meet (409
 ``admin_cannot_connect``). ``already_met`` uses the rule of the line of the
-read (:func:`_need_met`, I9a, I9b-1). So an ``org`` need of a draft is never
-``already_met``, and the ask tells a caller nothing of the org rows.
+read (:func:`_need_met`, I9a, I9b-1). So an ``org`` need of a draft is
+``already_met`` only for the owner's met line of I9c-2. The ask tells no
+other caller anything of the org rows.
 ``can_connect`` uses the rule of the line too (:func:`_can_connect`), and
 :func:`_admin_can_meet` holds the last rule. It answers
 ``{"asked": true, "new": <bool>}``: ``new`` is False when a live ask of the
@@ -76,8 +90,10 @@ is not a list of text gives no row, the fail-closed reading of the door.
 
 Fences: ``tests/unit/test_studio_connect_in_place.py``,
 ``tests/unit/test_studio_connect_in_place_r8.py`` (R8),
-``tests/unit/test_studio_connection_ask.py`` and
-``tests/unit/test_studio_connection_ask_r8.py`` (R8).
+``tests/unit/test_studio_connection_ask.py``,
+``tests/unit/test_studio_connection_ask_r8.py`` (R8),
+``tests/unit/test_studio_preview_owner.py`` and
+``tests/unit/test_studio_preview_owner_r8.py`` (R8, I9c-2).
 """
 
 from __future__ import annotations
@@ -124,6 +140,11 @@ ALREADY_MET = "already_met"
 CAN_CONNECT = "can_connect"
 ADMIN_CANNOT_CONNECT = "admin_cannot_connect"
 TOO_MANY_ASKS = "too_many_asks"
+
+#: The reason of an unmet ``member`` line whose OWN row of the caller stopped
+#: working (WS-STU I10a-3). Only this read gives it, so it lives here and not
+#: in ``package_host/resolve.py``.
+REASON_BROKEN = "broken"
 
 BAD_ASK_TEXT = 'Send {"name": "<connection>"} with one name of the draft.'
 ASK_TOO_LARGE_TEXT = "The ask is too large. Send one name only."
@@ -211,27 +232,34 @@ def connection_needs(manifest: Any) -> tuple[Need, ...]:
 
 
 def _need_reason(name: str, whose: str, scopes: tuple[str, ...] | None,
-                 met: host_resolve.Met) -> str | None:
+                 met: host_resolve.Met,
+                 owner: frozenset[str] = frozenset()) -> str | None:
     """Why the need ``(name, whose, scopes)`` is unmet for the DRAFT of the
-    owner, or None when it is met (WS-STU I9a, I9b-1). Pure.
+    owner, or None when it is met (WS-STU I9a, I9b-1, I9c-2). Pure.
 
     THE one rule of this module. It is
     :func:`~gateway.package_host.resolve.need_reason`, the rule of the door. A
-    draft is never an approved install, so each ``org`` need reads
+    draft is never an approved install, so an ``org`` need reads
     ``org_approval``, whatever the org rows hold. That check comes first, so
     no line and no ask tells a caller whether an org account exists or which
     scopes it holds. A ``member`` need reads the rows of the caller only, and
-    one row must hold every scope of the need."""
-    return host_resolve.need_reason(name, whose, scopes, met, False)
+    one row must hold every scope of the need.
+
+    WS-STU I9c-2, the one exception: *owner* is :func:`_preview_owner` of the
+    owner's own draft. An ``mcp:<server>`` org need whose name it holds reads
+    the connected org rows of the server, as the owner's preview does
+    (``resolve.need_reason``). An empty *owner* keeps the rule above."""
+    return host_resolve.need_reason(name, whose, scopes, met, False, preview_owner=owner)
 
 
 def _need_met(name: str, whose: str, scopes: tuple[str, ...] | None,
-              met: host_resolve.Met) -> bool:
+              met: host_resolve.Met, owner: frozenset[str] = frozenset()) -> bool:
     """True when :func:`_need_reason` finds the need met (WS-STU I9a, I9b-1).
 
     The ``met`` of a line and the ``already_met`` refusal of an ask both read
-    this one rule. So an ``org`` need of a draft is never ``already_met``. Pure."""
-    return _need_reason(name, whose, scopes, met) is None
+    this one rule. So an ``org`` need of a draft is ``already_met`` only for
+    a name in *owner* (I9c-2). Pure."""
+    return _need_reason(name, whose, scopes, met, owner) is None
 
 
 def _can_connect(name: str, whose: str, user: UserContext) -> bool:
@@ -248,6 +276,20 @@ def _can_connect(name: str, whose: str, user: UserContext) -> bool:
             and console.may_connect(user, name))
 
 
+def _owner_line_connect(name: str, whose: str, user: UserContext,
+                        owner: frozenset[str]) -> bool:
+    """:func:`_can_connect` for a line that is NOT met (WS-STU I9c, D10).
+
+    The owner set never opens Connect. An ``org`` need whose name is in
+    *owner* gives False, so the IDE draws the ask line, as the I9b-1 line
+    did. A Connect on a draft's ``org`` need is the scope of I8f, and the
+    owner parked that row (answer 80c86f47). The ``can_connect`` of an unmet
+    line and the ``can_connect`` refusal of an ask both read this rule. Pure."""
+    if whose != "member" and name in owner:
+        return False
+    return _can_connect(name, whose, user)
+
+
 def _admin_can_meet(name: str, whose: str) -> bool:
     """True when the Connect of an admin can meet the need ``(name, whose)`` of
     another member (WS-STU I8b-1a). Pure.
@@ -262,7 +304,9 @@ def _admin_can_meet(name: str, whose: str) -> bool:
 
 def connection_rows(needs: Sequence[tuple[Any, ...]], met: host_resolve.Met,
                     user: UserContext,
-                    asked: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+                    asked: frozenset[str] = frozenset(),
+                    broken: frozenset[str] = frozenset(),
+                    owner: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """One row for each ``(name, as, scopes)``, in order. Pure: it reads no
     database. Each need has three items: a shorter one raises, so no need
     meets by default.
@@ -271,12 +315,25 @@ def connection_rows(needs: Sequence[tuple[Any, ...]], met: host_resolve.Met,
     (:func:`_need_reason`), for the DRAFT of the owner. A draft is never an
     approved install, so each ``org`` need reads ``org_approval`` and ``met``
     False, whatever the org rows hold (I9b-1). ``reason`` is ``ok``,
-    ``missing``, ``reconnect`` or ``org_approval``. ``asked`` (I8b-1a) is True
-    only on a line that is not met."""
+    ``missing``, ``reconnect``, ``org_approval`` or ``broken``. ``asked``
+    (I8b-1a) is True only on a line that is not met.
+
+    WS-STU I10a-3: a ``member`` line that reads ``missing`` and whose name is
+    in *broken* reads ``broken``, with ``met`` False. An ``org`` line keeps
+    ``org_approval`` and a ``reconnect`` line keeps ``reconnect``, whatever
+    *broken* holds.
+
+    WS-STU I9c-2: *owner* is :func:`_preview_owner`. Each line reads it
+    through :func:`_need_reason`, so a connected org row of a name in *owner*
+    reads ``met`` True and ``reason`` ``ok``. An unmet line of such a name
+    reads ``can_connect`` False (:func:`_owner_line_connect`, D10)."""
     rows: list[dict[str, Any]] = []
     for need in needs:
         name, whose, scopes = need[0], need[1], need[2]
-        reason = _need_reason(name, whose, scopes, met)
+        reason = _need_reason(name, whose, scopes, met, owner)
+        if (whose == "member" and reason == host_resolve.REASON_MISSING
+                and name in broken):
+            reason = REASON_BROKEN
         rows.append({
             "name": name,
             "label": _label(name),
@@ -285,26 +342,56 @@ def connection_rows(needs: Sequence[tuple[Any, ...]], met: host_resolve.Met,
             "reason": reason or "ok",
             "checkable": checkable(name),
             "setup_href": console.setup_href_for(name),
-            "can_connect": _can_connect(name, whose, user),
+            "can_connect": (_can_connect(name, whose, user) if reason is None
+                            else _owner_line_connect(name, whose, user, owner)),
             "asked": name in asked and reason is not None,
         })
     return rows
 
 
-async def _owned_needs(db: Any, user: UserContext, pid: str) -> tuple[Need, ...]:
+def _preview_owner(user: UserContext, manifest: Any) -> frozenset[str]:
+    """The names of the owner's draft that the owner's preview may meet with
+    a connected org row (WS-STU I9c-2, D9): ``resolve.preview_owner_names``,
+    the one builder. *manifest* is the draft of a package that
+    ``packages_store.get_package`` returned for ``user.email``, so *user* is
+    the owner (D1). The org and the grant check come from the session, never
+    from the request (R5). The set is empty while
+    ``STUDIO_LIVE_PREVIEW_ORGS`` does not hold the org. Pure."""
+    return host_resolve.preview_owner_names(user.organization_id, manifest,
+                                            user.has_permission)
+
+
+async def _owned_draft(db: Any, user: UserContext,
+                       pid: str) -> tuple[tuple[Need, ...], frozenset[str]]:
     """The ``(name, as, scopes)`` needs of the draft of the caller's package
-    *pid* (:func:`connection_needs`), or 404 for a package that the caller
-    does not own."""
+    *pid* (:func:`connection_needs`) and its :func:`_preview_owner` set, or
+    404 for a package that the caller does not own. ``get_package`` reads
+    the row with ``owner_email`` = the caller, in the bound org, so no other
+    member and no other org gets a set (WS-STU I9c-2)."""
     package = await store.get_package(db, user.email, pid)
     if package is None:
         raise _not_found()
-    return connection_needs(package.manifest)
+    return connection_needs(package.manifest), _preview_owner(user, package.manifest)
+
+
+async def _owned_needs(db: Any, user: UserContext, pid: str) -> tuple[Need, ...]:
+    """The needs of :func:`_owned_draft` only, or 404."""
+    return (await _owned_draft(db, user, pid))[0]
 
 
 async def _met(db: Any, user: UserContext) -> host_resolve.Met:
     """The one read of the met sets of the caller (I1a, split by I9a). No
     other line of this module calls ``met_connections``."""
     return await host_resolve.met_connections(db, viewer=user.email)
+
+
+def _own_missing(needs: Sequence[Need], met: host_resolve.Met) -> list[str]:
+    """The names of the ``member`` needs that read ``missing`` and that the
+    registry can hold (WS-STU I10a-3). Only these names may read ``broken``,
+    so the read of the own rows asks for these names only. Pure."""
+    return sorted({n for n, whose, scopes in needs
+                   if whose == "member" and checkable(n)
+                   and _need_reason(n, whose, scopes, met) == host_resolve.REASON_MISSING})
 
 
 @router.get("/packages/{package_id}/connections")
@@ -320,12 +407,16 @@ async def package_connections(
     if not connection_gate_on(user.organization_id):
         raise _not_found()
     async with _tenant_session() as db:
-        needs = await _owned_needs(db, user, pid)
+        needs, owner = await _owned_draft(db, user, pid)
         met = await _met(db, user) if needs else host_resolve.Met()
-        unmet = [n for n, whose, scopes in needs if not _need_met(n, whose, scopes, met)]
+        unmet = [n for n, whose, scopes in needs
+                 if not _need_met(n, whose, scopes, met, owner)]
         asked = (await attention.asked_by(db, str(user.organization_id), user.email, unmet)
                  if unmet else frozenset())
-    return {"connections": connection_rows(needs, met, user, asked)}
+        own = _own_missing(needs, met)
+        broken = (await connections_store.own_broken_providers(
+            db, str(user.organization_id), user.email, own) if own else frozenset())
+    return {"connections": connection_rows(needs, met, user, asked, broken, owner)}
 
 
 async def _ask_name(request: Request) -> str:
@@ -363,24 +454,26 @@ def _check_name(name: str, needs: tuple[Need, ...]) -> None:
 
 
 def _check_member(name: str, needs: tuple[Need, ...], met: host_resolve.Met,
-                  user: UserContext) -> None:
+                  user: UserContext, owner: frozenset[str] = frozenset()) -> None:
     """Refuse a name that the caller has now, may connect, or that no admin
     can connect. The last three checks of §8.2. Each one reads the needs of
     the name that are not met.
 
     WS-STU I9a, I9b-1: "has now" is the rule of the line of the read
     (:func:`_need_met`). An ``org`` need of a draft is never met, so the ask
-    never tells the caller whether an org row exists. A ``member`` need reads
+    never tells the caller whether an org row exists. The one exception is a
+    name in *owner* (I9c-2): the line of the owner reads that row, so the ask
+    of a met line answers ``already_met``. A ``member`` need reads
     the rows of the caller only, scopes included. "May connect" is the rule of the line
-    too (:func:`_can_connect`). So the ask never says "connect it yourself"
+    too (:func:`_owner_line_connect`, D10). So the ask never says "connect it yourself"
     where the line shows no Connect. Last, an ask that no admin can answer
     (:func:`_admin_can_meet`) stores no row: it would take a slot and show
     the admins an item that no connect clears."""
     unmet = [whose for n, whose, scopes in needs
-             if n == name and not _need_met(n, whose, scopes, met)]
+             if n == name and not _need_met(n, whose, scopes, met, owner)]
     if not unmet:
         raise _refused(409, ALREADY_MET, ALREADY_MET_TEXT)
-    if any(_can_connect(name, whose, user) for whose in unmet):
+    if any(_owner_line_connect(name, whose, user, owner) for whose in unmet):
         raise _refused(409, CAN_CONNECT, CAN_CONNECT_TEXT)
     if not any(_admin_can_meet(name, whose) for whose in unmet):
         raise _refused(409, ADMIN_CANNOT_CONNECT, ADMIN_CANNOT_CONNECT_TEXT)
@@ -410,9 +503,9 @@ async def ask_admin(
         raise _not_found()
     name = await _ask_name(request)
     async with _tenant_session() as db:
-        needs = await _owned_needs(db, user, pid)
+        needs, owner = await _owned_draft(db, user, pid)
         _check_name(name, needs)
-        _check_member(name, needs, await _met(db, user), user)
+        _check_member(name, needs, await _met(db, user), user, owner)
         try:
             new = await attention.ask(db, str(user.organization_id), user.email, name, pid)
         except attention.TooManyAsks:

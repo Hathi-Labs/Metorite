@@ -1517,8 +1517,18 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # pins with this test's own function, which gives main's pins exactly on
     # main's deps.py. The Opus diff-reviewer (GO-WITH-NITS) and an independent
     # Opus verifier (PASS) reviewed the change first.
-    (3, 12): "a9b7216be68670f57d6d9c5df5419b54b539bd700e990b9b6908fe97eb6b89db",
-    (3, 13): "83b461e7f4093c1c5507801c920c7e43851e6826934f3db0052ecb6068378040",
+    # STU-ONE-5 (2026-12-05, ai_studio.md §6.5 rule 11, task 5277): branch 0
+    # learns the scope `studio:write`. `_claim_call` refuses each pair of
+    # `agent_oauth.STUDIO_ROUTES`, a read too, with `write_scope` when the
+    # connection row lacks it, and a write of those pairs claims the cap with
+    # `studio:write` in place of `projects:write`. The pins before it were
+    # 3.12 ``a9b7216b…eb6b89db`` and 3.13 ``83b461e7…68378040``. CPython
+    # 3.12.16 gave the 3.12 pin with this test's own function. CPython
+    # 3.13.18 gave the 3.13 pin from the same texts, and it gave main's 3.13
+    # pin exactly on main's texts. This pin needs the diff-reviewer review and
+    # the independent verification.
+    (3, 12): "14adc41308dadb3ff41e35a0f58f7fe7bfb77c42aa675c7a466cfc009c5b6bf9",
+    (3, 13): "cf0dcb19629fa2d65a3aacc78fc40ea70ba561d1c9bd5bb606d1bcff6984c98a",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see

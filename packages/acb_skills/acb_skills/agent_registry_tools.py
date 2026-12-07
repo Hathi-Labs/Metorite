@@ -17,6 +17,10 @@ Nine tools do the same from the chat:
 * :func:`agent_registry_office` reads the roster, the cost, the recent
   activity or the avatars (``GET /observability/...``).
 * :func:`agent_registry_runs` reads the run history (``GET /observability/runs``).
+* :func:`agent_registry_machines` reads the agent machines and the room of
+  each for more agents (``GET /agent-machines``, MCAP-4, task 4491). The
+  route is dark behind ``AGENT_BOX_HEALTH_ORGS``, so a flag-off org gets 404
+  and the tool reads nothing.
 * :func:`agent_registry_set_avatar` gives an agent a character of the library
   (``PUT /observability/avatars/{name}``), with the body that the avatar
   picker sends.
@@ -145,6 +149,7 @@ __all__ = [
     "AGENT_REGISTRY_TOOLS",
     "agent_registry_config",
     "agent_registry_list",
+    "agent_registry_machines",
     "agent_registry_mutations",
     "agent_registry_office",
     "agent_registry_pull",
@@ -170,6 +175,8 @@ COST_PATH = "/observability/cost"
 ACTIVITY_PATH = "/observability/activity/recent"
 AVATARS_PATH = "/observability/avatars"
 RUNS_PATH = "/observability/runs"
+#: MCAP-4. The machine read of SW-77b (``agent_oauth.BOX_MACHINES_ROUTE``).
+MACHINES_PATH = "/agent-machines"
 #: The resolved rights of the member (``gateway.routes.admin.me.get_me``).
 ME_PATH = "/auth/me"
 
@@ -245,6 +252,14 @@ _VALUE_WORD = re.compile(r"[^\s,;]{0,200}")
 _PLAIN_VALUE = re.compile(r"^(?:-?\d{1,20}(?:\.\d{1,20})?|true|false|True|False|null|None|"
                           r"\"\"|''|\{|\[)?$")
 _REMOVED = "<secret removed>"
+#: A value that is the WHOLE marker (task 5381). A quoted marker needs the
+#: same quote after it. A bare marker needs the end of the value after it,
+#: and a quote is no end there, because the value opened no quote. A
+#: marker with text after it keeps a tail of the secret.
+_REMOVED_VALUE = re.compile(
+    r"(?P<q>[\"'])" + re.escape(_REMOVED) + r"(?P=q)"
+    r"|" + re.escape(_REMOVED) + r"(?![^\s&,;])"
+)
 
 _ON_WHATSAPP = (branded("Nothing was done. The Agent Registry belongs to the Metorite web app. Open "
                 "the assistant there to use it."))
@@ -290,6 +305,11 @@ _RUNS_NOTE = ("The block holds the run history of your organization. The errors 
 _AVATARS_NOTE = ("The block holds the avatars of the agents. A member of your organization "
                  "picked each one.")
 _SKILLS_NOTE = "The block holds the skill switches of the agent. An admin wrote each reason."
+_MACHINES_NOTE = ("The block holds the agent machines that you may see. Each machine sent "
+                  "its own values and its label. room_for is the count of more agents that "
+                  "the machine has room for, and room_limit names the limit that binds.")
+_MACHINES_OFF = ("The agent machines are not on for your organization, so nothing was read. "
+                 "Ask an admin of your organization.")
 _NO_FEATURE = ("You do not have the {page} page in your organization, so nothing was done. "
                "Ask an admin of your organization.")
 _FEATURE_PAGES = {REGISTRY_FEATURE: "Agent Registry", OFFICE_FEATURE: "Live Activity"}
@@ -405,8 +425,9 @@ def _scrub_line(line: str) -> str:
         rest = out[hit.end():]
         word = (_VALUE_WORD.match(rest) or _VALUE_WORD.match("")).group(0)
         # A number, a switch or an empty value holds no secret (``max_tokens: 100``).
-        # A value that the shape scrub removed already stays as it is.
-        if _PLAIN_VALUE.match(word.strip("\"'")) or rest.lstrip("\"'").startswith(_REMOVED):
+        # A value that the shape scrub removed already stays as it is, when
+        # the marker is the whole value.
+        if _PLAIN_VALUE.match(word.strip("\"'")) or _REMOVED_VALUE.match(rest):
             continue
         # The assignment can be anywhere in the line (``export KEY=V``,
         # ``set -x; TOKEN=V``). The rest of the line goes.
@@ -1034,6 +1055,53 @@ async def agent_registry_runs(agent: str = "", status: str = "", since_hours: in
                        asked=ask, noun="runs")
     return await _framed("RUN HISTORY", [_run_row(r) for r in page.items], "runs", _RUNS_NOTE,
                          shown=len(page.items), page=page.line)
+
+
+# ── agent_registry_machines (MCAP-4, task 4491) ─────────────────────────────
+
+
+#: The fields of a machine that the chat shows. The leases, the idle counts,
+#: the limits and the last switch stay on the Agents map.
+_MACHINE_FIELDS = ("host_label", "member_email", "offline", "reported_at", "room_for",
+                   "room_limit", "sessions", "mem_total_mb", "mem_free_mb",
+                   "mem_free_min_15m_mb", "cpu_count", "cpu_pct", "load_1m",
+                   "disk_busy_pct", "sign_in_state", "account_state", "quota_state", "os")
+
+
+def _machine_row(m: dict[str, Any]) -> dict[str, Any]:
+    """One machine. ``room_for`` stays when it is null, because null means
+    "not reported" and never 0."""
+    row = _pick(m, _MACHINE_FIELDS)
+    row["room_for"] = m.get("room_for") if isinstance(m.get("room_for"), int) else None
+    return row
+
+
+@annotate(read_only=True, idempotent=True, open_world=False)
+async def agent_registry_machines(offset: int = 0, limit: int = DEFAULT_ROWS) -> dict[str, Any]:
+    """List the agent machines that you may see, with the room of each for more agents and the limit that binds.
+
+    Args:
+        offset: the first row of the page.
+        limit: the rows of one page.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    # The route decides: AGENT_BOX_HEALTH_ORGS, the Projects feature, and the
+    # rows of the member or of the organization (SW-77b). It reads no input.
+    code, body = await _send("GET", MACHINES_PATH, member)
+    if code == 404:
+        return _refusal(_MACHINES_OFF, status=404)
+    if code != 200:
+        return _fail(code, body, member)
+    rows = body.get("machines") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        return _refusal(_SHAPE)
+    page = paged([r for r in rows if isinstance(r, dict)], offset, limit, default=DEFAULT_ROWS,
+                 maximum=MAX_ROWS, noun="machines")
+    return await _framed("AGENT MACHINES", [_machine_row(r) for r in page.items], "machines",
+                         _MACHINES_NOTE, total=page.total, shown=len(page.items),
+                         page=page.line, truncated=body.get("truncated") is True)
 
 
 # ── agent_registry_set_avatar ───────────────────────────────────────────────
@@ -2058,6 +2126,7 @@ async def agent_registry_remove(agent: str) -> dict[str, Any]:
 AGENT_REGISTRY_TOOLS = (
     agent_registry_list, agent_registry_skills, agent_registry_config,
     agent_registry_mutations, agent_registry_office, agent_registry_runs,
-    agent_registry_set_avatar, agent_registry_set_skills, agent_registry_rename,
+    agent_registry_machines, agent_registry_set_avatar, agent_registry_set_skills,
+    agent_registry_rename,
     agent_registry_register, agent_registry_pull, agent_registry_remove,
 )

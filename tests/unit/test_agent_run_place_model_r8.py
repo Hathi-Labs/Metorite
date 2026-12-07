@@ -37,6 +37,17 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
   ``test_another_connection_does_not_inherit``.
 * P6. ``G`` ``_runs_out``: drop ``agent_model``.
   ``test_a_claim_with_all_three_values_stores_them``.
+
+Task 3887 adds ``host_source`` to the run reads, by the one rule of the map
+read (``filters.box_checked_sql`` and ``filters.host_source_of``).
+:class:`TestTheHostSourceOfTheRunReads` holds it.
+
+* P9. ``G`` ``_RUN_SELECT``: drop ``box_checked``.
+  ``test_a_box_token_run_reads_checked_on_each_run_read``.
+* P10. ``F`` ``box_checked_sql``: drop the organization arm.
+  ``test_a_box_connection_of_another_organization_never_makes_checked``.
+* P11. ``G`` ``_runs_out``: send ``reported`` for each run.
+  ``test_a_run_with_no_machine_and_no_kind_reads_null``.
 """
 
 from __future__ import annotations
@@ -55,6 +66,7 @@ from acb_common import get_settings
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit import _tenant_ladder as _ladder
 from tests.unit.test_agent_run_exclusive import (
     ORIGIN,
     _agent,
@@ -122,6 +134,8 @@ def world(promoted):  # noqa: F811
         connection_id=ns.conn_box, client_name=BOX_NAME)
     assert box_via.startswith(agent_oauth.BOX_STAMP_PREFIX), box_via
     ns.box = _agent(ALICE, org, ns.conn_box, box_via)
+    # Task 3887: a box token of org B, for the organization arm of the proof.
+    ns.conn_box_b = _box_connection(promoted, promoted.org_b, CARA_B, "org-b-box")
     return ns
 
 
@@ -523,3 +537,125 @@ class TestTheSessionInherit:
         # The child takes the host and the kind, and never the model.
         assert rows == {"reviewer": ("VJ laptop", "computer", None),
                         "implementer": ("VJ laptop", "computer", None)}
+
+
+def _sources(answer: Any, run_id: str) -> list[Any]:
+    """``host_source`` of *run_id* in one answer of a run read."""
+    body = answer.json()
+    rows = body["rows"] if "rows" in body else [body["run"]]
+    return [r["host_source"] for r in rows if r["id"] == run_id]
+
+
+@_DB_GATE
+class TestTheHostSourceOfTheRunReads:
+    """Task 3887. ``get_agent_run``, ``list_agent_runs`` (and so the rows of
+    ``my_work``) and the run panel of a task give ``host_source``: ``checked``
+    only for a box token of the run's own organization, ``reported`` for an
+    agent's machine, and null for a run with no machine and no kind."""
+
+    async def _reads(self, w: Any, task: str, run_id: str, agent: Any) -> list[Any]:
+        """The source of the run on each of its reads, by a person and by the
+        agent: the run, the runs list and the runs of the task."""
+        found: list[Any] = []
+        async with _session(w.p) as call:
+            for user in (w.alice_person, agent):
+                for path in (f"/projects/agent-runs/{run_id}", "/projects/agent-runs",
+                             f"/projects/tasks/{task}/agent-runs"):
+                    answer = await call(user, "GET", path, None)
+                    assert answer.status_code == 200, (path, answer.text)
+                    found += _sources(answer, run_id)
+        assert len(found) == 6, found
+        return found
+
+    async def test_a_box_token_run_reads_checked_on_each_run_read(self, w):
+        task = _fresh(w)
+        async with _session(w.p) as call:
+            claimed = await call(_in_session(w.box, _key()), "POST",
+                                 f"/projects/tasks/{task}/claim", {"model": "Sonnet 5.5"})
+        assert claimed.status_code == 200, claimed.text
+        run_id = claimed.json()["agent_run_id"]
+        assert _place(w, run_id) == (BOX_NAME, "Sonnet 5.5", "server")
+        assert await self._reads(w, task, run_id, w.box) == ["checked"] * 6
+
+    async def test_an_agent_machine_reads_reported(self, w):
+        task = _fresh(w)
+        async with _session(w.p) as call:
+            claimed = await call(_in_session(w.alice, _key()), "POST",
+                                 f"/projects/tasks/{task}/claim", FULL)
+        run_id = claimed.json()["agent_run_id"]
+        assert await self._reads(w, task, run_id, w.alice) == ["reported"] * 6
+        # A kind alone is a machine too.
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET agent_host = NULL"
+                           " WHERE id = CAST(:i AS uuid)"), {"i": run_id})
+        assert await self._reads(w, task, run_id, w.alice) == ["reported"] * 6
+
+    async def test_a_run_with_no_machine_and_no_kind_reads_null(self, w):
+        task = _fresh(w)
+        async with _session(w.p) as call:
+            claimed = await call(_in_session(w.box, _key()), "POST",
+                                 f"/projects/tasks/{task}/claim", None)
+        run_id = claimed.json()["agent_run_id"]
+        # A box run with no machine: the proof alone names no machine.
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET agent_host = NULL, agent_host_kind = NULL"
+                           " WHERE id = CAST(:i AS uuid)"), {"i": run_id})
+        assert await self._reads(w, task, run_id, w.box) == [None] * 6
+        other = _fresh(w)
+        async with _session(w.p) as call:
+            plain = await call(_in_session(w.alice, _key()), "POST",
+                               f"/projects/tasks/{other}/claim", {"agent_label": "lane-1"})
+        plain_id = plain.json()["agent_run_id"]
+        assert _place(w, plain_id) == (None, None, None)
+        assert await self._reads(w, other, plain_id, w.alice) == [None] * 6
+
+    async def test_a_box_connection_of_another_organization_never_makes_checked(self, w):
+        """The organization arm. The run of org A points at a box token of
+        org B. The proof reads that row by id, and the arm refuses it. The
+        trigger ``pm_same_org_ref`` refuses such a row, so the test writes it
+        with the triggers off (``_tenant_ladder.triggers_off``), as a bad row
+        from before the trigger would be. The fixture deletes the runs."""
+        task = _fresh(w)
+        async with _session(w.p) as call:
+            claimed = await call(_in_session(w.alice, _key()), "POST",
+                                 f"/projects/tasks/{task}/claim", FULL)
+        run_id = claimed.json()["agent_run_id"]
+        with pytest.raises(DBAPIError, match="no agent_connection row of this organization"), \
+                w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:b AS uuid)"
+                           " WHERE id = CAST(:i AS uuid)"), {"b": w.conn_box_b, "i": run_id})
+        with w.p.admin_engine.begin() as c, _ladder.triggers_off(c, "pm_agent_runs"):
+            c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:b AS uuid)"
+                           " WHERE id = CAST(:i AS uuid)"), {"b": w.conn_box_b, "i": run_id})
+            [org_b] = c.execute(text(
+                "SELECT organization_id, credential FROM agent_connection"
+                " WHERE id = CAST(:b AS uuid)"), {"b": w.conn_box_b}).fetchall()
+        assert (str(org_b.organization_id), org_b.credential) == (w.org_b, "box")
+        found = []
+        async with _session(w.p) as call:
+            for path in (f"/projects/agent-runs/{run_id}", "/projects/agent-runs",
+                         f"/projects/tasks/{task}/agent-runs"):
+                answer = await call(w.alice_person, "GET", path, None)
+                assert answer.status_code == 200, (path, answer.text)
+                found += _sources(answer, run_id)
+        assert found == ["reported"] * 3
+        # The text alone, with no RLS: the admin role reads every row, and the
+        # organization arm still refuses the box token of org B.
+        from gateway.routes.projects import filters
+        with w.p.admin_engine.begin() as c:
+            proof = c.execute(text(
+                f"SELECT {filters.box_checked_sql('r')} FROM pm_agent_runs r"
+                " WHERE r.id = CAST(:i AS uuid)"), {"i": run_id}).scalar()
+            assert proof is False
+            # The same text with no organization arm would prove it, so the
+            # arm is what refuses it.
+            bare = filters.box_checked_sql("r").replace(
+                " AND bc.organization_id = r.organization_id", "")
+            assert bare != filters.box_checked_sql("r")
+            assert c.execute(text(f"SELECT {bare} FROM pm_agent_runs r"
+                                  " WHERE r.id = CAST(:i AS uuid)"), {"i": run_id}).scalar() is True
+            c.execute(text("UPDATE pm_agent_runs SET connection_id = CAST(:b AS uuid)"
+                           " WHERE id = CAST(:i AS uuid)"), {"b": w.conn_box, "i": run_id})
+            assert c.execute(text(
+                f"SELECT {filters.box_checked_sql('r')} FROM pm_agent_runs r"
+                " WHERE r.id = CAST(:i AS uuid)"), {"i": run_id}).scalar() is True

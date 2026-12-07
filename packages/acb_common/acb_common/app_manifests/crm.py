@@ -12,8 +12,10 @@ not build this table again.
 **What a row says.** Each row of class A, B or C names the chat tool that
 does it, or the slice of the CRM-M2 table that plans one (``planned``). A
 row of class X carries the reason why no door reaches it. Class X is for a
-route that no chat tool should ever send: a provider sign-in, a download, and
-the four admin acts of task 3959 (``_ADMIN_ACT``). Each other setup write is
+route that no chat tool should ever send: a provider sign-in, a download, the
+four admin acts of task 3959 (``_ADMIN_ACT``), and a page or an image of a web
+form for the browser whose link a read tool gives (``_FORM_PAGE``, task 5352).
+Each other setup write is
 class B or C, because the owner rule of chat parity (2026-11-01) gives the
 chat a tool for it.
 
@@ -111,6 +113,22 @@ _EXCEL = (
 _ADMIN_ACT = (
     "Destructive or an access write: an admin does it in CRM settings. The chat "
     "has no tool for it, and no door reaches it."
+)
+
+#: CRM-FORMS S13b (task 5349, S13 build notes B1 and B2): the approval of
+#: the thank-you mail is the act of the mailbox owner in the form editor.
+_MAIL_APPROVAL = (
+    "S13 build notes B1 and B2: only the CRM admin who owns the mailbox "
+    "approves the text of the thank-you mail, in the form editor. The chat has "
+    "no tool for it, and no door reaches it."
+)
+
+#: CRM-M10 S10b (task 5352, owner answer a235d46f on task 4943, point 3): the
+#: preview page and the QR image of a form stay in the app. The chat gives
+#: their links, and no chat tool sends them.
+_FORM_PAGE = (
+    "A page or an image for the browser. crm_get_form and crm_form_embed give "
+    "its link."
 )
 
 #: The exempt kind ``download`` of the chat parity table.
@@ -405,36 +423,37 @@ CRM = App(
         # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms
         # ship dark behind CRM_FORMS_ORGS. S10 (task 4943) gives each route its
         # chat tool. The S2 build notes record the raise of the ceiling.
-        Route("GET", "/crm/forms", "", "A", planned="CRM-M10 S10", off_door=_DOOR_READ),
-        Route("GET", "/crm/forms/targets", "", "A", planned="CRM-M10 S10",
-              off_door=_DOOR_READ),
-        Route("POST", "/crm/forms", "", "B", planned="CRM-M10 S10", off_door=_DOOR_WRITE),
-        Route("GET", "/crm/forms/{form_id}", "", "A", planned="CRM-M10 S10",
-              off_door=_DOOR_READ),
-        Route("PATCH", "/crm/forms/{form_id}", "", "B", planned="CRM-M10 S10",
+        # S10a (task 4943) gives the five reads their tools. No answer shows the
+        # token of a form. S10b (task 5352) gives the seven writes their tools,
+        # each on one card.
+        Route("GET", "/crm/forms", "crm_list_forms", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/targets", "crm_form_targets", "A", off_door=_DOOR_READ),
+        Route("POST", "/crm/forms", "crm_create_form", "B", off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/{form_id}", "crm_get_form", "A", off_door=_DOOR_READ),
+        Route("PATCH", "/crm/forms/{form_id}", "crm_update_form", "B", off_door=_DOOR_WRITE),
+        Route("POST", "/crm/forms/{form_id}/publish", "crm_publish_form", "C",
               off_door=_DOOR_WRITE),
-        Route("POST", "/crm/forms/{form_id}/publish", "", "C", planned="CRM-M10 S10",
+        Route("POST", "/crm/forms/{form_id}/pause", "crm_pause_form", "B",
               off_door=_DOOR_WRITE),
-        Route("POST", "/crm/forms/{form_id}/pause", "", "B", planned="CRM-M10 S10",
+        Route("POST", "/crm/forms/{form_id}/close", "crm_close_form", "C",
               off_door=_DOOR_WRITE),
-        Route("POST", "/crm/forms/{form_id}/close", "", "C", planned="CRM-M10 S10",
+        Route("POST", "/crm/forms/{form_id}/rotate-token", "crm_new_form_link", "C",
               off_door=_DOOR_WRITE),
-        Route("POST", "/crm/forms/{form_id}/rotate-token", "", "C", planned="CRM-M10 S10",
-              off_door=_DOOR_WRITE),
-        Route("DELETE", "/crm/forms/{form_id}", "", "C", planned="CRM-M10 S10",
-              off_door=_DOOR_WRITE),
-        Route("GET", "/crm/forms/{form_id}/submissions", "", "A", planned="CRM-M10 S10",
+        Route("DELETE", "/crm/forms/{form_id}", "crm_delete_form", "C", off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/{form_id}/submissions", "crm_form_submissions", "A",
               off_door=_DOOR_READ),
         # CRM-FORMS S3 (task 4937): the preview page of a form, from the renderer
-        # of the hosted page. S10 gives it its chat tool. The ceiling rises by one.
-        Route("GET", "/crm/forms/{form_id}/preview", "", "A", planned="CRM-M10 S10",
-              off_door=_DOOR_READ),
+        # of the hosted page. S10b (task 5352) makes it class X: crm_get_form
+        # gives its link.
+        Route("GET", "/crm/forms/{form_id}/preview", "", "X", reason=_FORM_PAGE),
         # CRM-FORMS S6 (task 4939): the codes, the links and the QR image of a
-        # form. S10 gives each its chat tool. The ceiling rises by two.
-        Route("GET", "/crm/forms/{form_id}/embed", "", "A", planned="CRM-M10 S10",
-              off_door=_DOOR_READ),
-        Route("GET", "/crm/forms/{form_id}/qr.svg", "", "A", planned="CRM-M10 S10",
-              off_door=_DOOR_READ),
+        # form. S10b (task 5352) makes the QR image class X: crm_form_embed
+        # gives its address.
+        Route("GET", "/crm/forms/{form_id}/embed", "crm_form_embed", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/{form_id}/qr.svg", "", "X", reason=_FORM_PAGE),
+        # CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
+        Route("POST", "/crm/forms/{form_id}/confirmation-mail/approve", "", "X",
+              reason=_MAIL_APPROVAL),
         # ── source-profile ──
         Route("GET", "/crm/source-profile", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
         # ── questions ──

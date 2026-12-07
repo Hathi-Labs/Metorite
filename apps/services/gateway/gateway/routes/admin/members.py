@@ -1471,6 +1471,10 @@ async def purge_member_rows(
     # (the list above), because calendar_entries.connection_id has no cascade.
     from gateway.calendar_sync.connections import purge_calendar_member
     await purge_calendar_member(db, org_id, addr)
+    # WS-DATA DATA-2a: the member's datasets, with their rows, through the one
+    # writer of the dataset store. It reads no flag.
+    from gateway.datasets import store as datasets_store
+    await datasets_store.purge_member(db, org_id, addr)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the

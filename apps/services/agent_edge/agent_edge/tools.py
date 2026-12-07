@@ -100,6 +100,7 @@ from acb_common import app_manifests, get_logger, get_settings
 # once. This module imports it, with a few private names kept, and stays the ONE mapping
 # module (EA3-9). Fence: tests/unit/test_door_values_single_copy.py.
 from acb_common.brand import BRANDS, branded, product_name
+from acb_common.capacity_advice import ROOM_LIMITS
 from acb_common.door_values import ISO_TIME_RE as _ISO_TIME_RE
 from acb_common.door_values import KEY_RE as _KEY_RE
 from acb_common.door_values import (
@@ -952,7 +953,7 @@ def assignee(value: Any) -> str | dict[str, str]:
         return text
     if text.startswith(_AGENT_PREFIX) and _AGENT_NAME_RE.fullmatch(text[len(_AGENT_PREFIX):]):
         return text
-    return {"untrusted_text": text}
+    return untrusted(text)
 
 
 def _assignees(value: Any) -> list[str | dict[str, str]]:
@@ -1424,6 +1425,11 @@ class Tool:
     #: organization of ``agent_oauth.dispatch_record_allowed``
     #: (:func:`offered`), and the gateway route reads the same flag.
     dispatch_record: bool = False
+    #: STU-ONE-5 (``ai_studio.md`` §6.5 rule 6). True for ``studio_pull``,
+    #: ``studio_check`` and ``studio_push``. Each shows only for an
+    #: organization of ``agent_oauth.studio_folder_allowed`` (:func:`offered`),
+    #: and the gateway routes read the same flag.
+    studio: bool = False
 
     def describe(self, organization_id: object = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
@@ -2662,13 +2668,19 @@ _WHOAMI_PROPERTIES: dict[str, Any] = {
     "left_out_projects": {"type": "array", "items": {"type": "string"}},
     "include_personal": {"type": "boolean"},
     "server_time": {"type": "string"},
+    #: BOX-ON-2 (task 4895). The name of the box, for a box token only, as
+    #: untrusted text. Null for every other credential. Optional, so a client
+    #: of the seven keys before it keeps working.
+    "connection_name": _UNTRUSTED_OR_NULL,
 }
 WHOAMI_KEYS: tuple[str, ...] = tuple(_WHOAMI_PROPERTIES)
+#: BOX-ON-2. The keys that a client may not find. Each call still sends them.
+WHOAMI_OPTIONAL_KEYS: frozenset[str] = frozenset({"connection_name"})
 
 _WHOAMI_OUTPUT: dict[str, Any] = {
     "type": "object",
     "properties": _WHOAMI_PROPERTIES,
-    "required": list(WHOAMI_KEYS),
+    "required": [k for k in WHOAMI_KEYS if k not in WHOAMI_OPTIONAL_KEYS],
     "additionalProperties": False,
 }
 
@@ -2697,7 +2709,39 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "left_out_projects": [str(p) for p in lookup.left_out_projects],
         "include_personal": bool(lookup.include_personal),
         "server_time": _server_time(),
+        "connection_name": box_connection_name(ctx.caller),
     }
+
+
+#: BOX-ON-2. The longest run of token characters that a shown box name may
+#: hold. The rule lives in ``agent_oauth.box_name_shown`` (BOX-ON-3).
+BOX_NAME_RUN_MAX = agent_oauth.BOX_NAME_RUN_MAX
+
+
+def box_connection_name(caller: Any) -> dict[str, str] | None:
+    """BOX-ON-2 (task 4895). The name of the box of *caller* (a
+    ``bearer.Caller``) as untrusted text, or ``None``.
+
+    Only a box token has one: the test is the credential of the connection
+    row, as :func:`is_box_runner` reads it. The name is the ``client_name``
+    of that row, which the token lookup read bound to the token's tenant. No
+    request value names it. ``agent_oauth.box_name_shown`` decides what shows.
+    It is the one rule of ``agent_runs._box_place`` too (BOX-ON-3).
+
+    ⚠️ The token check runs on the cleaned text BEFORE the cut to
+    :data:`AGENT_PLACE_MAX`. A cut first would shorten a token past the full
+    shape, and the rest of it would go out (BOX-ON-2 fix round 1). A whole
+    token, ``mbt_`` and 8 or more token characters, or a run of 24 or more
+    characters of ``[A-Za-z0-9_-]`` (fix round 2, a token body with no
+    prefix) gives ``None``. The clean drops a zero-width character first, so
+    a token split by one is caught. A token split by a space is two words
+    and no token. Fence: ``tests/unit/test_whoami_box_name.py``.
+    """
+    lookup = caller.lookup
+    if lookup.credential != agent_oauth.BOX_CREDENTIAL:
+        return None
+    shown = agent_oauth.box_name_shown(lookup.client_name, AGENT_PLACE_MAX)
+    return None if shown is None else untrusted(shown)
 
 
 WHOAMI = Tool(
@@ -2709,7 +2753,10 @@ WHOAMI = Tool(
         " use, the projects it is pinned to (an empty list means every project"
         " the member can see), the projects it leaves out with every project"
         " under them (a pinned project under one is still in), whether it may"
-        " read personal projects, and the server time in UTC.") + _UNTRUSTED_NOTE
+        " read personal projects, and the server time in UTC. For a box token,"
+        " connection_name is the name of the box. It is null for every other"
+        " connection, and for a box name that holds a run of 24 or more"
+        " letters, digits, '_' or '-'.") + _UNTRUSTED_NOTE
     ),
     required_scope=None,
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
@@ -3399,7 +3446,8 @@ _IDEMPOTENCY_PATTERN = "^[A-Za-z0-9._:-]{1,128}$"
 _RUNS_CURSOR_PATTERN = "^[0-9]{1,9}$"
 _RUNS_CURSOR_RE = re.compile(r"[0-9]{1,9}")
 
-#: The authors of an activity. A person writes a ``prompt`` only. SW-123
+#: The authors of an activity. A person writes a ``prompt``, or an
+#: ``addressed`` row when they take a question (task 5284). SW-123
 #: (``agent_coordination.md`` §5.13, FM 9): the server writes a line of its
 #: own, such as "Taken over by", with ``content.system``. It reads
 #: ``system``, never ``person``, so no agent takes it as a member's prompt.
@@ -3472,6 +3520,11 @@ _WAITING_SCHEMA = _object({
 #: of a session. ``agent_runs.AGENT_HOST_KINDS`` holds the same, and a pin
 #: test compares the two.
 HOST_KINDS: tuple[str, ...] = ("computer", "server", "cloud")
+#: SW-106 and task 3887. The source of the machine of a run: ``checked`` when
+#: the run's own connection is a box token, ``reported`` when the agent named
+#: it. ``filters.HOST_SOURCES`` of the gateway holds the same, and a pin test
+#: compares the two. Display data only: it grants nothing.
+HOST_SOURCES: tuple[str, ...] = ("checked", "reported")
 #: SW-59a (``agent_coordination.md`` SW-59 and §3.12.10). The roles of a
 #: session. ``agent_runs.AGENT_RUN_ROLES`` holds the same, and a pin test
 #: compares the two. Display data only: a role grants nothing.
@@ -3510,6 +3563,9 @@ _RUN_SCHEMA = _object({
     "agent_host": _UNTRUSTED_OR_NULL,
     "agent_model": _UNTRUSTED_OR_NULL,
     "agent_host_kind": {"type": ["string", "null"], "enum": [*HOST_KINDS, None]},
+    # Task 3887. Whether a box token proved the machine. A fixed word that the
+    # gateway derives, so (S). It is null when the run has no machine.
+    "host_source": {"type": ["string", "null"], "enum": [*HOST_SOURCES, None]},
     # SW-50. The box that the run runs on: the name of its box token
     # connection, from the server's own record, or null. A person named the
     # connection, so (U). Display data only.
@@ -3736,7 +3792,8 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
     The link is (S). The question and the line hold free text, so (U).
     SW-7b: ``agent_label`` is the name that an agent gave its session, so (U).
     SW-104: ``agent_host`` and ``agent_model`` are (U) for the same reason.
-    ``agent_host_kind`` leaves only as one of :data:`HOST_KINDS`. SW-59a:
+    ``agent_host_kind`` leaves only as one of :data:`HOST_KINDS`, and
+    ``host_source`` only as one of :data:`HOST_SOURCES` (task 3887). SW-59a:
     ``role`` leaves only as one of :data:`RUN_ROLES`. SW-107:
     ``dispatched_by_run_id`` leaves only in the shape of an id. SW-50:
     ``box`` is the name of the box token connection, so (U).
@@ -3763,6 +3820,8 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
         "agent_host": untrusted(host) if isinstance(host, str) else None,
         "agent_model": untrusted(model) if isinstance(model, str) else None,
         "agent_host_kind": kind if kind in HOST_KINDS else None,
+        "host_source": source if (source := row.get("host_source")) in HOST_SOURCES
+        else None,
         "box": untrusted(box) if isinstance(box, str) else None,
         "role": role if role in RUN_ROLES else None,
         "dispatched_by_run_id": _id(row.get("dispatched_by_run_id")),
@@ -6359,16 +6418,19 @@ PLAN_KEY = "plan"
 #: ``claim_task`` sends back as ``expected_version``. SW-104: the machine, its
 #: kind and the model of the row's run, as on the run wire, or null. SW-107:
 #: the run that dispatched the row's run, an id or null. SW-59a: the role of
-#: the row's run, one fixed word or null.
+#: the row's run, one fixed word or null. Task 3887: ``host_source`` of the
+#: row's run, ``checked``, ``reported`` or null.
 MY_WORK_ROW_KEYS: tuple[str, ...] = (
     "task_id", "task_number", "title", "status", "project_id", "version", "reason",
     "run_id", "held_by", "yours", "external_link",
-    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id", "role",
+    "agent_host", "agent_model", "agent_host_kind", "host_source", "dispatched_by_run_id",
+    "role",
 )
-#: SW-104, SW-107 and SW-59a. The keys of the run wire that a ``my_work`` row
-#: copies.
+#: SW-104, SW-107, SW-59a and task 3887. The keys of the run wire that a
+#: ``my_work`` row copies.
 _WORK_RUN_KEYS: tuple[str, ...] = (
-    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id", "role")
+    "agent_host", "agent_model", "agent_host_kind", "host_source", "dispatched_by_run_id",
+    "role")
 
 #: SW-7b (``agent_coordination.md`` §3.7 item 2). The most characters of
 #: ``agent_label``. The gateway cleans the value and caps it at the same
@@ -6414,6 +6476,7 @@ _MY_WORK_ROW_SCHEMA = _optional(_object({
     "agent_host": _RUN_SCHEMA["properties"]["agent_host"],
     "agent_model": _RUN_SCHEMA["properties"]["agent_model"],
     "agent_host_kind": _RUN_SCHEMA["properties"]["agent_host_kind"],
+    "host_source": _RUN_SCHEMA["properties"]["host_source"],
     "dispatched_by_run_id": _RUN_SCHEMA["properties"]["dispatched_by_run_id"],
     "role": _RUN_SCHEMA["properties"]["role"],
 }), GUIDANCE_REF_KEY, _GUIDANCE_REF_SCHEMA)
@@ -9269,6 +9332,482 @@ POST_PROJECT_UPDATE = Tool(
 )
 
 
+# ── studio_pull, studio_check and studio_push (STU-ONE-5) ────────────────────
+#
+# Spec: ``ai_studio.md`` §6.5, "The tool contract (ONE-5, task 5277)", and
+# ``external_agent_access.md`` §9.2 and §9.5 rule 4. A coding agent outside
+# Metorite reads the draft of a Studio app as a folder, checks a folder, and
+# saves a folder as a new draft revision. The edge joins nothing and
+# validates nothing: each tool calls one gateway route, and the gateway runs
+# the one join of ONE-3. ⚠️ No tool publishes, installs or shares. The member
+# opens the draft in Studio (``studio_url``) and publishes there. Each tool
+# needs ``studio:write``, and shows only for an organization of
+# ``agent_oauth.studio_folder_allowed``.
+
+STUDIO_PACKAGES_ROUTE = "/studio/packages"
+STUDIO_TREE_ROUTE = "/studio/packages/{package_id}/tree"
+STUDIO_TREE_CHECK_ROUTE = "/studio/packages/{package_id}/tree/check"
+STUDIO_FOLDER_CHECK_ROUTE = "/studio/folder/check"
+STUDIO_CREATE_ROUTE = "/studio/packages/tree"
+
+#: The longest ``new_name``. A copy of ``packages.MAX_FOLDER_NAME_CHARS`` of
+#: the gateway, which the edge may not import. ``test_mcp_edge_studio_folder.py``
+#: pins the two equal.
+STUDIO_NAME_MAX = 120
+#: The most files in one call. The gateway caps the bytes of the body.
+STUDIO_MAX_FILES = 500
+#: The longest path of one file of the folder.
+STUDIO_PATH_MAX = 300
+
+TEXT_STUDIO_OFF = "Studio folders are turned off for this organization."
+TEXT_STUDIO_NOT_FOUND = (
+    "No draft of this member has that id. Call studio_pull with no package_id to"
+    " list the drafts.")
+TEXT_STUDIO_STALE = (
+    "The draft changed since you read it. Nothing was saved. Call studio_pull"
+    " again, apply your change to the new folder, and send its tree_sha as base.")
+TEXT_STUDIO_INVALID = (
+    "The folder is not valid, so nothing was saved. Call studio_check with the"
+    " same files to see each problem with its file and its line.")
+TEXT_STUDIO_TOO_LARGE = "The folder is too large to send in one call. Nothing was saved."
+TEXT_STUDIO_MODULE = (
+    "A file under logic/ changed. Logic modules stay as they are in a folder save."
+    " Nothing was saved. Send the logic files as studio_pull gave them, or leave"
+    " them out.")
+TEXT_STUDIO_PATH = (
+    "A path of the folder has no place in a Studio app, so nothing was saved. Do"
+    " not use the folders screens/ or modules/. Use pages/ and logic/.")
+TEXT_STUDIO_CODE_OFF = (
+    "This member may not save code files in Studio, so nothing was saved. Send"
+    " only the JSON files, or ask an admin for the code right.")
+TEXT_STUDIO_LIMIT = (
+    "This member holds the most Studio apps that one member can hold. Nothing was"
+    " saved. Delete an app in Studio first.")
+TEXT_STUDIO_PICK = (
+    "Send package_id with base to save a draft, or new_name to make a new draft."
+    " Send one of the two, not both.")
+TEXT_STUDIO_BASE = "Send base, the tree_sha that studio_pull gave, with package_id."
+TEXT_STUDIO_NEW_NULL = (
+    "A new draft takes the whole folder. No file may be null, and app.json is"
+    " needed.")
+TEXT_STUDIO_TEXT = "A file or a path holds text that is not valid UTF-8."
+TEXT_STUDIO_KEY_REUSED = (
+    "This idempotency_key was used for a different push. Send a new key.")
+TEXT_STUDIO_KEY_UNKNOWN = branded(
+    "A call with this idempotency_key got no answer, so Metorite cannot tell if"
+    " it saved the folder. Call studio_pull before you use a new key.")
+
+_STUDIO_KEY_TEXTS = _KeyTexts(reused=TEXT_STUDIO_KEY_REUSED,
+                              unknown=TEXT_STUDIO_KEY_UNKNOWN)
+
+#: The 409 codes of the Studio folder routes, each with its fixed text. The
+#: edge reads the code to choose a text, and never sends the gateway's text.
+_STUDIO_CODES: Mapping[str, str] = {
+    "draft_changed": TEXT_STUDIO_STALE,
+    "module_read_only": TEXT_STUDIO_MODULE,
+    "path_collision": TEXT_STUDIO_PATH,
+    "package_limit": TEXT_STUDIO_LIMIT,
+}
+
+_PACKAGE_ID_INPUT: dict[str, Any] = {
+    "type": "string", "pattern": _UUID_PATTERN,
+    "description": "The id of a draft of this member. An id from studio_pull."}
+
+#: A free-form object, path to text or null. ``check_input`` refuses a null
+#: value under an ``additionalProperties`` rule, and null deletes a file
+#: here, so :func:`_studio_files` checks each key and value.
+_FILES_INPUT: dict[str, Any] = {"type": "object", "maxProperties": STUDIO_MAX_FILES}
+
+
+def studio_url(package_id: str) -> str:
+    """The Studio page of a draft, ``<app_public_url>/studio/build?pkg=<id>``
+    (§6.5 rule 7). The base is the base of :func:`task_url`. The member
+    previews and publishes there. The id is a UUID that the gateway gave."""
+    base = str(get_settings().app_public_url or "").rstrip("/")
+    return f"{base}/studio/build?pkg={package_id}"
+
+
+def _studio_files(args: Mapping[str, Any], *, whole: bool) -> dict[str, str | None]:
+    """The ``files`` input. Each text must hold valid UTF-8, because the
+    fingerprint and the gateway read it as UTF-8. With *whole* (a whole
+    folder), no file may be null."""
+    files = args.get("files")
+    if not isinstance(files, dict):
+        raise ToolError(TEXT_BAD_REQUEST)
+    for path, body in files.items():
+        if (not isinstance(path, str) or not path or len(path) > STUDIO_PATH_MAX
+                or not (body is None or isinstance(body, str))):
+            raise ToolError("The input 'files' maps each path to text, or to null.")
+        if whole and body is None:
+            raise ToolError(TEXT_STUDIO_NEW_NULL)
+        try:
+            path.encode("utf-8")
+            if body is not None:
+                body.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ToolError(TEXT_STUDIO_TEXT) from None
+    return dict(files)
+
+
+def _studio_answer(answer: Answer, *, saves: bool) -> Any:
+    """The body of one answer of a Studio folder route, or the fixed text of
+    its refusal. A 404 is a draft of no one the member knows, or the flag. A
+    409 has the text of its code. ``package_exists`` names the id of the
+    draft that holds the app id, only in the shape of an id. A 422 of a save
+    is :data:`TEXT_STUDIO_INVALID`. Every other answer takes the write
+    mapping of :func:`_written`."""
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if answer.status == 404:
+        raise ToolError(TEXT_STUDIO_NOT_FOUND)
+    if answer.status == 409 and code == "package_exists":
+        held = _id(detail.get("package_id")) if isinstance(detail, dict) else None
+        raise ToolError(
+            "This member has a draft with the id of this app.json"
+            + (f": {held}" if held else "") + ". Push to it with package_id, or change"
+            " the id in app.json. Nothing was saved.")
+    if answer.status == 409 and isinstance(code, str) and code in _STUDIO_CODES:
+        raise ToolError(_STUDIO_CODES[code])
+    if answer.status == 403 and isinstance(code, str):
+        raise ToolError(TEXT_STUDIO_CODE_OFF)
+    if answer.status == 413:
+        raise ToolError(TEXT_STUDIO_TOO_LARGE)
+    if saves and answer.status == 422:
+        raise ToolError(TEXT_STUDIO_INVALID)
+    return _written(answer, TEXT_STUDIO_NOT_FOUND)[1]
+
+
+async def _studio_write(ctx: Context, method: str, template: str, json_body: Mapping[str, Any],
+                        *, path_params: Mapping[str, str] | None = None,
+                        saves: bool, sent: _Sent | None = None) -> Any:
+    """One signed write of a Studio folder route, mapped by :func:`_studio_answer`."""
+    if sent is not None:
+        sent.post = True
+    try:
+        answer = await gateway_write(
+            ctx.key, ctx.caller.lookup, method, template, json_body=json_body,
+            path_params=path_params, query=[], session=ctx.session)
+    except GatewayNotSent:
+        raise _NotSent(TEXT_BUSY) from None
+    except GatewayUnreachable:
+        raise ToolError(TEXT_BUSY) from None
+    except RouteRefused:
+        raise ToolError(TEXT_BAD_REQUEST) from None
+    return _studio_answer(answer, saves=saves)
+
+
+def _problem_out(problem: Any) -> dict[str, Any] | None:
+    """One problem of a check: ``file`` and ``path`` as their own shape or
+    ``untrusted_text``, ``line`` as a number, and ``message`` as
+    ``untrusted_text`` (§6.5 rule 10). The message may echo a name of the
+    member's folder."""
+    if not isinstance(problem, dict):
+        return None
+    line = problem.get("line")
+    return {
+        "file": shaped(problem.get("file"), _STUDIO_PATH_RE),
+        "line": line if isinstance(line, int) and not isinstance(line, bool) else None,
+        "path": shaped(problem.get("path"), _JSON_PATH_RE),
+        "message": untrusted(problem.get("message")) or untrusted(""),
+    }
+
+
+#: A plain path of the folder, such as ``data/visit.json``. Any other text
+#: leaves as ``untrusted_text``.
+_STUDIO_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,299}")
+#: A JSON path of a problem, such as ``$.objects[2].fields``.
+_JSON_PATH_RE = re.compile(r"\$[A-Za-z0-9_.\[\]]{0,299}")
+
+
+# studio_pull
+
+_STUDIO_PULL_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {"package_id": {
+        **_PACKAGE_ID_INPUT,
+        "description": "The draft to read as a folder. Leave it out to list the drafts"
+                       " of this member."}},
+    "additionalProperties": False,
+}
+
+_STUDIO_ROW_SCHEMA = _object({
+    "id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL,
+    "updated_at": _NULLABLE_STRING, "studio_url": {"type": "string"},
+})
+
+_STUDIO_PULL_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {"type": "string"},
+        "tree_sha": {"type": "string"},
+        "files": {"type": "object", "additionalProperties": _UNTRUSTED_SCHEMA},
+        "studio_url": {"type": "string"},
+        "packages": {"type": "array", "items": _STUDIO_ROW_SCHEMA},
+    },
+    "additionalProperties": False,
+}
+
+
+async def _studio_get(ctx: Context, template: str,
+                      path_params: Mapping[str, str] | None = None) -> Any:
+    try:
+        answer = await gateway_get(ctx.key, ctx.caller.lookup, template,
+                                   path_params=path_params, query=[], session=ctx.session)
+    except GatewayUnreachable:
+        raise ToolError(TEXT_BUSY) from None
+    except RouteRefused:
+        raise ToolError(TEXT_STUDIO_NOT_FOUND) from None
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    if answer.status == 409 and isinstance(detail, dict) and detail.get("code") == "path_collision":
+        raise ToolError(TEXT_STUDIO_PATH)
+    return _body_of(answer, TEXT_STUDIO_NOT_FOUND)
+
+
+async def _studio_pull(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_pull``: one read. With ``package_id``, the folder of that
+    draft and its ``tree_sha``. With none, the drafts of the member."""
+    package_id = args.get("package_id")
+    if package_id is None:
+        body = await _studio_get(ctx, STUDIO_PACKAGES_ROUTE)
+        rows = body.get("packages") if isinstance(body, dict) else None
+        if not isinstance(rows, list):
+            raise ToolError(TEXT_BUSY)
+        out = []
+        for row in rows:
+            pid = _id(row.get("id")) if isinstance(row, dict) else None
+            if pid is None:
+                continue
+            out.append({"id": pid, "name": untrusted(row.get("name")),
+                        "updated_at": _str_or_none(row.get("updated_at")),
+                        "studio_url": studio_url(pid)})
+        return {"packages": out}
+    pid = str(package_id)
+    body = await _studio_get(ctx, STUDIO_TREE_ROUTE, {"package_id": pid})
+    files = body.get("files") if isinstance(body, dict) else None
+    sha = body.get("tree_sha") if isinstance(body, dict) else None
+    if not isinstance(files, list) or not isinstance(sha, str):
+        raise ToolError(TEXT_BUSY)
+    folder = {str(f["path"]): untrusted(f.get("text")) or untrusted("")
+              for f in files if isinstance(f, dict) and isinstance(f.get("path"), str)}
+    return {"package_id": pid, "tree_sha": sha, "files": folder, "studio_url": studio_url(pid)}
+
+
+STUDIO_PULL = Tool(
+    name="studio_pull",
+    title="Read a Studio app as a folder",
+    description=(
+        "Read the draft of a Studio app of this member as a folder: app.json,"
+        " data/<object>.json, pages/, logic/, workflows/, skill/ and AGENTS.md."
+        " With no package_id, list the drafts of this member. With package_id,"
+        " get files (path to text) and tree_sha. Change the files, then send"
+        " tree_sha back as base to studio_push. studio_url opens the draft in"
+        " Studio, where the member looks at the app and publishes it. This tool"
+        " changes nothing." + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.STUDIO_WRITE,
+    input_schema=_STUDIO_PULL_INPUT,
+    output_schema=_STUDIO_PULL_OUTPUT,
+    route=STUDIO_TREE_ROUTE,
+    params={"package_id": "package_id"},
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_pull,
+    routes=(STUDIO_TREE_ROUTE, STUDIO_PACKAGES_ROUTE),
+    studio=True,
+)
+
+
+# studio_check
+
+_STUDIO_CHECK_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {
+            **_PACKAGE_ID_INPUT,
+            "description": "The draft that the files change. Leave it out to check a"
+                           " whole folder that is not a draft yet."},
+        "files": {
+            **_FILES_INPUT,
+            "description": "With package_id: only the changed files, path to text, and"
+                           " null deletes a file. Without it: the whole folder, with"
+                           " app.json."},
+    },
+    "required": ["files"],
+    "additionalProperties": False,
+}
+
+_STUDIO_PROBLEM_SCHEMA = _object({
+    "file": _SHAPED_OR_NULL, "line": {"type": ["integer", "null"]},
+    "path": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA,
+})
+
+_STUDIO_CHECK_OUTPUT: dict[str, Any] = _object({
+    "ok": {"type": "boolean"},
+    "problems": {"type": "array", "items": _STUDIO_PROBLEM_SCHEMA},
+    "other_paths": {"type": "array", "items": _SHAPED_OR_NULL},
+})
+
+
+async def _studio_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_check``: one POST that writes nothing. The gateway joins the
+    folder and runs the validator."""
+    package_id = args.get("package_id")
+    files = _studio_files(args, whole=package_id is None)
+    if package_id is None:
+        body = await _studio_write(ctx, "POST", STUDIO_FOLDER_CHECK_ROUTE, {"files": files},
+                                   saves=False)
+    else:
+        body = await _studio_write(ctx, "POST", STUDIO_TREE_CHECK_ROUTE, {"files": files},
+                                   path_params={"package_id": str(package_id)}, saves=False)
+    if not isinstance(body, dict) or not isinstance(body.get("ok"), bool):
+        raise ToolError(TEXT_BUSY)
+    problems = [p for p in (_problem_out(x) for x in body.get("problems") or []) if p]
+    others = body.get("other_paths")
+    return {"ok": body["ok"] and not problems, "problems": problems,
+            "other_paths": [shaped(p, _STUDIO_PATH_RE) for p in others
+                            if isinstance(p, str)] if isinstance(others, list) else []}
+
+
+STUDIO_CHECK = Tool(
+    name="studio_check",
+    title="Check a Studio app folder",
+    description=(
+        branded("Check a folder of a Studio app, and save nothing. Metorite joins the files"
+        " into one app and runs the validator of Studio. With package_id, send only"
+        " the changed files of that draft, and null deletes a file. Without it,"
+        " send the whole folder with app.json. Each problem names its file, its"
+        " line, the JSON path and a message. other_paths lists the files that"
+        " Studio keeps and does not read.") + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.STUDIO_WRITE,
+    input_schema=_STUDIO_CHECK_INPUT,
+    output_schema=_STUDIO_CHECK_OUTPUT,
+    route=STUDIO_TREE_CHECK_ROUTE,
+    params={},
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_check,
+    routes=(),
+    method="POST",
+    edge_inputs=frozenset({"package_id", "files"}),
+    alt_writes=(("POST", STUDIO_FOLDER_CHECK_ROUTE),),
+    # It writes nothing, so it keeps the hints of a read (READ_ONLY_POST_TOOLS).
+    annotations=dict(READ_ANNOTATIONS),
+    studio=True,
+)
+
+
+# studio_push
+
+_STUDIO_PUSH_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {
+            **_PACKAGE_ID_INPUT,
+            "description": "The draft to save. Send base with it. Leave it out and send"
+                           " new_name to make a new draft."},
+        "base": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                 "description": "The tree_sha that studio_pull gave for this draft."},
+        "new_name": {"type": "string", "minLength": 1, "maxLength": STUDIO_NAME_MAX,
+                     "description": "The name of a new draft. The id comes from app.json."},
+        "files": {
+            **_FILES_INPUT,
+            "description": "With package_id: only the changed files, path to text, and"
+                           " null deletes a file. With new_name: the whole folder, with"
+                           " app.json."},
+        "idempotency_key": {
+            "type": "string", "pattern": idempotency.KEY_PATTERN,
+            "description": branded("8 to 128 letters, digits and . _ : -. Use a new key for"
+                           " each push. The same key again gives back the first push"
+                           " and saves no second one. Metorite keeps a key for 24"
+                           " hours.")},
+    },
+    "required": ["files", "idempotency_key"],
+    "additionalProperties": False,
+}
+
+_STUDIO_PUSH_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "package_id": {"type": "string"}, "tree_sha": {"type": "string"},
+        "studio_url": {"type": "string"}, "created": {"type": "boolean"},
+    },
+    "required": ["package_id", "studio_url", "created"],
+    "additionalProperties": False,
+}
+
+
+async def _send_push(ctx: Context, args: Mapping[str, Any], files: dict[str, str | None],
+                     sent: _Sent) -> dict[str, Any]:
+    """The one save of a push: ``PUT .../tree`` for a draft, or ``POST
+    /studio/packages/tree`` for a new draft. Answers the package id and the
+    new ``tree_sha``."""
+    if args.get("package_id") is not None:
+        pid = str(args["package_id"])
+        body = await _studio_write(
+            ctx, "PUT", STUDIO_TREE_ROUTE, {"base": str(args["base"]), "files": files},
+            path_params={"package_id": pid}, saves=True, sent=sent)
+    else:
+        body = await _studio_write(
+            ctx, "POST", STUDIO_CREATE_ROUTE, {"name": str(args["new_name"]), "files": files},
+            saves=True, sent=sent)
+        pid = _id(body.get("package_id")) if isinstance(body, dict) else None
+    sha = body.get("tree_sha") if isinstance(body, dict) else None
+    if pid is None or not isinstance(sha, str):
+        raise ToolError(TEXT_BUSY)
+    return {"package_id": pid, "tree_sha": sha}
+
+
+async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_push``: one save, and at most one save per key. It never
+    publishes. The edge checks the inputs before it claims the slot. A replay
+    returns the id of the first push with no read, as ``add_comment`` does."""
+    existing, new = args.get("package_id") is not None, args.get("new_name") is not None
+    if existing == new:
+        raise ToolError(TEXT_STUDIO_PICK)
+    if existing and args.get("base") is None:
+        raise ToolError(TEXT_STUDIO_BASE)
+    if new and (args.get("base") is not None or not str(args["new_name"]).strip()):
+        raise ToolError(TEXT_STUDIO_PICK)
+    files = _studio_files(args, whole=new)
+    claim = await _claim_slot(ctx, "studio_push", str(args["idempotency_key"]), args,
+                              _STUDIO_KEY_TEXTS)
+    if claim.earlier is not None:
+        return {"package_id": claim.earlier, "studio_url": studio_url(claim.earlier),
+                "created": False}
+    sent = _Sent()
+    done = await _keyed_write(claim, sent, lambda: _send_push(ctx, args, files, sent),
+                              lambda out: str(out["package_id"]))
+    return {**done, "studio_url": studio_url(done["package_id"]), "created": True}
+
+
+STUDIO_PUSH = Tool(
+    name="studio_push",
+    title="Save a Studio app folder as a draft",
+    description=(
+        "Save a folder of a Studio app as a new draft revision. It never publishes."
+        " To save a draft, send package_id, base (the tree_sha that studio_pull"
+        " gave) and only the changed files, and null deletes a file. When the draft"
+        " changed since you read it, nothing is saved: read it again. To make a new"
+        " private draft, send new_name and the whole folder. The id comes from"
+        " app.json. Then give the member studio_url: the member looks at the app in"
+        " Studio and publishes it there. Send a new idempotency_key for each push."
+        " The same key again returns the first push with created false."
+    ),
+    required_scope=agent_oauth.STUDIO_WRITE,
+    input_schema=_STUDIO_PUSH_INPUT,
+    output_schema=_STUDIO_PUSH_OUTPUT,
+    route=STUDIO_TREE_ROUTE,
+    params={},
+    not_found=TEXT_STUDIO_NOT_FOUND,
+    run=_studio_push,
+    routes=(),
+    method="PUT",
+    edge_inputs=frozenset({"package_id", "base", "new_name", "files", "idempotency_key"}),
+    alt_writes=(("POST", STUDIO_CREATE_ROUTE),),
+    annotations=dict(WRITE_ANNOTATIONS),
+    studio=True,
+)
+
+
 # ── claim_task (EA-6b, §9.2, EA3-34) ────────────────────────────────────────
 
 CLAIM_ROUTE = "/projects/tasks/{task_id}/claim"
@@ -11132,7 +11671,7 @@ def _map_count(value: Any) -> int:
 #: The fixed words of the kind of machine and of its source (SW-104, SW-106).
 #: A copy of ``AGENT_HOST_KINDS`` of the gateway, which the edge may not import.
 _MAP_HOST_KINDS = frozenset({"computer", "server", "cloud"})
-_MAP_HOST_SOURCES = frozenset({"checked", "reported"})
+_MAP_HOST_SOURCES = frozenset(HOST_SOURCES)
 #: SW-59a. The fixed words of the role of a session (:data:`RUN_ROLES`).
 _MAP_ROLES = frozenset(RUN_ROLES)
 #: SW-116. The kinds of a job. :data:`JOB_KINDS` is defined further down, so
@@ -11806,14 +12345,56 @@ async def _start_answer(ctx: Context, task_id: str, key: str,
 
 
 async def _post_activity(ctx: Context, run_id: str, payload: Mapping[str, Any], *,
-                         conflict: str = TEXT_RUN_CONFLICT) -> dict[str, Any]:
+                         conflict: str = TEXT_RUN_CONFLICT,
+                         audience: bool = False) -> dict[str, Any]:
     """POST one activity. The body of the answer: ``activity``, ``run`` and
-    ``created``."""
+    ``created``. Task 5270: with *audience*, also :data:`ASK_AUDIENCE_KEY`
+    when the gateway names who sees a question with no ``for``."""
     status, body = await _write(
         ctx, "POST", RUN_ACTIVITIES_ROUTE, TEXT_RUN_NOT_FOUND,
         path_params={"run_id": run_id}, json_body=payload, texts={409: conflict},
         coded=ACTIVITY_TEXTS)
-    return _activity_result(status, body)
+    result = _activity_result(status, body)
+    line = audience_line(body.get(FOR_ME_KEY)) if audience else None
+    if line is not None:
+        result[ASK_AUDIENCE_KEY] = line
+    return result
+
+
+#: Task 5270. The key of the gateway answer that lists who sees a question
+#: with no ``for`` in For me (``agent_runs.FOR_ME_KEY``).
+FOR_ME_KEY = "for_me"
+#: Task 5270. The key of the ``ask_on_task`` result that holds the line.
+ASK_AUDIENCE_KEY = "audience"
+#: Task 5270. The line of a question with no ``for``. ``{who}`` is the list
+#: of addresses that the gateway read.
+TEXT_NO_DECIDER = (
+    "No decider named: only {who} {verb} this question in For me. When the"
+    " decision belongs to another person, name that person in for.")
+#: An address that the line may hold: no space, one @, and at most 254
+#: characters. Any other value drops out, so the line holds no free text.
+_LINE_ADDRESS = re.compile(r"[^\s@]{1,64}@[^\s@]{1,189}")
+
+
+def audience_line(for_me: Any) -> str | None:
+    """Task 5270. The audience line of ``ask_on_task``, or ``None``.
+
+    The gateway sends ``for_me`` only for a question with no ``for``, in an
+    organization with For me on. Each value must look like an address, so
+    the line is server text with data in it and never a person's words."""
+    if not isinstance(for_me, list):
+        return None
+    seen: list[str] = []
+    for value in for_me:
+        if (isinstance(value, str) and _LINE_ADDRESS.fullmatch(value)
+                and value.lower() not in {s.lower() for s in seen}):
+            seen.append(value)
+    if not seen:
+        return None
+    if len(seen) == 1:
+        return TEXT_NO_DECIDER.format(who=seen[0], verb="sees")
+    who = ", ".join(seen[:-1]) + " and " + seen[-1]
+    return TEXT_NO_DECIDER.format(who=who, verb="see")
 
 
 def _activity_result(status: int, body: Any) -> dict[str, Any]:
@@ -12010,6 +12591,19 @@ ASK_AUDIENCE_TEXT = (
     " off, For me is off. The notification then goes to the member, the"
     " assignees and the watchers of the task and of its projects."
 )
+#: Task 5270 (owner ask). The rule of ``for`` in the ``ask_on_task`` text. On
+#: production, 123 of 477 questions in 5 days named nobody, and many were
+#: owner gates that only an org owner can answer. Fence:
+#: ``test_mcp_edge_agent_runs.py`` ``TestTheForOfAnAsk``.
+ASK_FOR_RULE = (
+    " Name the decider in for: the email of the person that the decision"
+    " belongs to. A question on an owner gate names an org owner in for. An"
+    " owner gate is a merge approval, a flag flip, a deploy, production,"
+    " secrets, money, or a member or role write. For a review, name the"
+    " reviewer. With For me on, a question with no for reaches only the task"
+    " creator, the assignees and the member of the run in For me, and the"
+    " answer names them in audience. "
+)
 #: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
 #: gateway wrote no question, so the call released a run that it started.
 TEXT_ASK_FOR_REFUSED = (
@@ -12058,6 +12652,9 @@ _POST_ACTIVITY_INPUT: dict[str, Any] = {
 _ACTIVITY_OUTPUT: dict[str, Any] = _object({
     "activity": _RUN_ACTIVITY_SCHEMA, "run": _RUN_SCHEMA, "created": {"type": "boolean"},
 })
+#: Task 5270. ``ask_on_task`` adds :data:`ASK_AUDIENCE_KEY` for a question
+#: with no ``for``. The key is absent when the question names a person.
+_ASK_OUTPUT: dict[str, Any] = _optional(_ACTIVITY_OUTPUT, ASK_AUDIENCE_KEY, {"type": "string"})
 
 
 def _activity_payload(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -12155,11 +12752,11 @@ _ASK_INPUT: dict[str, Any] = {
         "for": {
             "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
             "description": (
-                "Optional. The email of the person that the decision belongs to."
-                " When the decision belongs to another person, such as the owner"
-                " for a merge approval, a flip or money, or a reviewer for a"
-                " review, set for to that person's email. The person must be the"
-                " creator, an assignee, a watcher or the lead of the task, or an"
+                "The decider: the email of the person that the decision belongs to."
+                " Name an org owner for an owner gate, and the reviewer for a"
+                " review. With no for, only the task creator, the assignees and the"
+                " member of the run see the question in For me. The person must be"
+                " the creator, an assignee, a watcher or the lead of the task, or an"
                 " owner, admin or manager, and must be able to open the task."),
         },
     },
@@ -12238,7 +12835,8 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     waits = run.get("status") == "awaiting"
     try:
         return await _post_activity(
-            ctx, run_id, payload, conflict=TEXT_QUESTION_WAITS if waits else TEXT_RUN_CONFLICT)
+            ctx, run_id, payload, conflict=TEXT_QUESTION_WAITS if waits else TEXT_RUN_CONFLICT,
+            audience=True)
     except ToolError as error:
         if created and _refused(error):
             # The release route of `release_task`. A failed release still
@@ -12273,16 +12871,14 @@ ASK_ON_TASK = Tool(
         " Send external_link, an https link to your session, when you have one."
         " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
-        " record_outside_decision at once. When the decision belongs to another"
-        " person, such as the owner for a merge approval, a flip or money, or a"
-        " reviewer for a review, set for to that person's email. "
-        + ASK_AUDIENCE_TEXT
+        " record_outside_decision at once."
+        + ASK_FOR_RULE + ASK_AUDIENCE_TEXT
         + " The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_ASK_INPUT,
-    output_schema=_ACTIVITY_OUTPUT,
+    output_schema=_ASK_OUTPUT,
     route=RUN_ACTIVITIES_ROUTE,
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
@@ -14001,6 +14597,8 @@ _NULLABLE_NUMBER: dict[str, Any] = {"type": ["number", "null"]}
 _NULLABLE_BOOLEAN: dict[str, Any] = {"type": ["boolean", "null"]}
 #: MCAP-1. The closed OS words of a box.
 _BOX_OS_WORDS = frozenset(agent_oauth.BOX_OS_WORDS)
+#: MCAP-4. The closed words of ``room_limit``.
+_ROOM_LIMIT_WORDS = frozenset(ROOM_LIMITS)
 _MACHINE_SCHEMA = _object({
     "connection_id": _NULLABLE_STRING,
     "member": {"anyOf": [{"type": "string"}, _UNTRUSTED_SCHEMA, {"type": "null"}]},
@@ -14042,6 +14640,10 @@ _MACHINE_SCHEMA = _object({
         "sign_in": {"anyOf": [{"type": "null"}, {"type": "array", "items": {
             "type": "string", "enum": list(agent_oauth.BOX_LIMIT_SIGN_INS)}}]},
     })}]},
+    # MCAP-4 (§3.12.19). Room for N more agents and the limit that binds.
+    # The gateway computes both (capacity_advice.machine_room).
+    "room_for": _NULLABLE_INTEGER,
+    "room_limit": _NULLABLE_STRING,
     # FLEET-9 (§3.14 rule F7). The newest switch record of the box, or null.
     # The masked names are text of an orchestrator, so each leaves as
     # untrusted text.
@@ -14194,6 +14796,9 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         "os": _map_word(row.get("os"), _BOX_OS_WORDS),
         "host_label": _box_text(row.get("host_label")),
         "reporter_version": _box_text(row.get("reporter_version")),
+        # MCAP-4: room for N and its limit, or None out of its shape.
+        "room_for": _box_count(row.get("room_for")),
+        "room_limit": _map_word(row.get("room_limit"), _ROOM_LIMIT_WORDS),
         # FLEET-9: the newest switch of the box, or None.
         "last_switch": _box_switch(row.get("last_switch")),
         # LIMIT-1b: the key only when the gateway sends it, that is while
@@ -14233,6 +14838,9 @@ LIST_AGENT_MACHINES = Tool(
         " lease counts and the idle work counts. It also gives the totals, the"
         " CPU count and use, the busiest disk, the OS, the label and the"
         " reporter version, or null when the box did not send one."
+        " room_for is the count of more agents that the box has room for, and"
+        " room_limit names the limit that binds: ram, cpu, disk, quota, offline"
+        " or not_reported. room_for is null when the box sent no capacity."
         " last_switch is the newest account switch of the box that an agent of"
         " its member reported, or null. offline is"
         " true when the last report is older than 3 minutes. Each value is"
@@ -15425,7 +16033,8 @@ def with_session_input(schema: Mapping[str, Any]) -> dict[str, Any]:
 #: MCP-G15 follows it, on the same flag. ``delete_task`` of EA-6h is last.
 #: It shows only while the member's switch is on (:func:`listed_for`).
 #: WS-39 LP-1a: ``list_project_updates`` closes the reads, and
-#: ``post_project_update`` follows the four tools of MCP-G1.
+#: ``post_project_update`` follows the four tools of MCP-G1. STU-ONE-5: the
+#: three Studio folder tools follow ``post_project_update``.
 #: MCP-P1a: the four tools of the app door come last. They show only while
 #: ``agent_door_apps`` names an app, and ``app_write`` needs the writes flag.
 TOOLS: Mapping[str, Tool] = {t.name: t for t in (
@@ -15452,6 +16061,9 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # SW-27c1: dark behind `sequence_marks_orgs`.
     MARK_NUMBER,
     CREATE_PROJECT, UPDATE_PROJECT, PREVIEW_MOVE_TASKS, MOVE_TASKS, POST_PROJECT_UPDATE,
+    # STU-ONE-5: the Studio folder of a draft. Each needs studio:write, and
+    # shows only for an organization of studio_folder_allowed. None publishes.
+    STUDIO_PULL, STUDIO_CHECK, STUDIO_PUSH,
     # CIV-14b: one image onto a task. It shows only for an organization of
     # `mcp_image_upload_orgs`, and the gateway reads the flag too.
     UPLOAD_TASK_IMAGE,
@@ -15502,6 +16114,8 @@ def _off_text(tool: Tool, organization_id: object) -> str:
         return TEXT_BOX_HEALTH_OFF
     if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
         return TEXT_DISPATCH_RECORD_OFF
+    if tool.studio and not agent_oauth.studio_folder_allowed(organization_id):
+        return TEXT_STUDIO_OFF
     return TEXT_WRITES_OFF
 
 
@@ -15519,7 +16133,9 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     ``report_box_health`` only for an organization that
     ``agent_box_health_orgs`` names (SW-77a), and ``list_agent_machines``
     too (SW-77b). ``dispatch_task`` only for an organization that
-    ``agent_dispatch_record_orgs`` names (SW-108b-1)."""
+    ``agent_dispatch_record_orgs`` names (SW-108b-1). The three Studio folder
+    tools only for an organization of ``agent_oauth.studio_folder_allowed``
+    (STU-ONE-5)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -15533,6 +16149,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(organization_id):
         return False
     if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
+        return False
+    if tool.studio and not agent_oauth.studio_folder_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False
@@ -15552,8 +16170,15 @@ def _covered(tool: Tool, scopes: frozenset[str], organization_id: object = None)
     ``/mcp/readonly``, lists no write tool. Fence:
     ``tests/unit/test_mcp_edge_readonly.py``.
 
-    SW-77a: *scopes* that hold ``box:runner`` cover the box tools only."""
-    if tool.app_scope == "write" and not any(agent_oauth.covered_by(s) for s in scopes):
+    SW-77a: *scopes* that hold ``box:runner`` cover the box tools only.
+
+    STU-ONE-5 review P3: an opt-in scope (:data:`agent_oauth.OPT_IN_SCOPES`,
+    ``studio:write``) is not a write scope here. So ``studio:write`` alone
+    lists no ``app_write``. ``projects:write`` still lists it, so a call names
+    the app and gets the step-up 403 of §19.4. Fence:
+    ``tests/unit/test_mcp_edge_studio_folder.py``."""
+    if tool.app_scope == "write" and not any(
+            s not in agent_oauth.OPT_IN_SCOPES and agent_oauth.covered_by(s) for s in scopes):
         return False
     if agent_oauth.box_scopes_in(scopes) and not tool.box:
         # SW-77a: a runner token covers the box tools and nothing else, not

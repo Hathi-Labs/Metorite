@@ -449,6 +449,20 @@ CREATE POLICY customer_tenant_isolation ON customer
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE data_set_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE data_set_rows FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS data_set_rows_tenant_isolation ON data_set_rows;
+CREATE POLICY data_set_rows_tenant_isolation ON data_set_rows
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE data_sets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE data_sets FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS data_sets_tenant_isolation ON data_sets;
+CREATE POLICY data_sets_tenant_isolation ON data_sets
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE deal ENABLE ROW LEVEL SECURITY;
 ALTER TABLE deal FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS deal_tenant_isolation ON deal;
@@ -747,6 +761,20 @@ ALTER TABLE live_session ENABLE ROW LEVEL SECURITY;
 ALTER TABLE live_session FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live_session_tenant_isolation ON live_session;
 CREATE POLICY live_session_tenant_isolation ON live_session
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE mail_optout_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mail_optout_links FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS mail_optout_links_tenant_isolation ON mail_optout_links;
+CREATE POLICY mail_optout_links_tenant_isolation ON mail_optout_links
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE mail_suppressions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mail_suppressions FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS mail_suppressions_tenant_isolation ON mail_suppressions;
+CREATE POLICY mail_suppressions_tenant_isolation ON mail_suppressions
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
@@ -1097,6 +1125,13 @@ ALTER TABLE crm_consents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_consents FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_consents_tenant_isolation ON crm_consents;
 CREATE POLICY crm_consents_tenant_isolation ON crm_consents
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_form_mails ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_form_mails FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_form_mails_tenant_isolation ON crm_form_mails;
+CREATE POLICY crm_form_mails_tenant_isolation ON crm_form_mails
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
@@ -1993,5 +2028,26 @@ ALTER TABLE studio_code_favourites ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_code_favourites FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_code_favourites_tenant_isolation ON studio_code_favourites;
 CREATE POLICY studio_code_favourites_tenant_isolation ON studio_code_favourites
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channels ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channels FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channels_tenant_isolation ON team_channels;
+CREATE POLICY team_channels_tenant_isolation ON team_channels
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_participants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_participants FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_participants_tenant_isolation ON team_channel_participants;
+CREATE POLICY team_channel_participants_tenant_isolation ON team_channel_participants
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_policies FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_policies_tenant_isolation ON team_channel_policies;
+CREATE POLICY team_channel_policies_tenant_isolation ON team_channel_policies
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

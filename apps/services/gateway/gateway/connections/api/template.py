@@ -14,6 +14,18 @@ with ``api`` set. :func:`build` calls ``build_route_call`` of
 ``acb_common.app_manifests.base``, the builder that the door's ``build_call``
 calls too. There is no second builder.
 
+**The projection, the summary and the choices (API-10c-P).** A list op can
+name a :class:`Projection`: the gateway keeps only those fields of each row,
+before the size check. It can name a :class:`Summary`: the gateway walks the
+pages itself and gives sums, never rows. A query key can take a closed list
+of words (``choices``): the builder puts in the reviewed value of each word,
+so a value with a dot, such as ``Status.OverDue``, never comes from a caller.
+Each one is opt-in, and an op with none of them works as before.
+
+**The mail class (DATA-2b, ``datasets.md`` §4.4 point 2).** An op with the
+mark ``mail``, and each template of a mail provider (:func:`mail_source`),
+never fills a dataset. The fetch refuses it before any request.
+
 **Pure.** This module does no I/O and reads no setting, no environment and no
 credential. :func:`validate` is a pure function. It raises
 :class:`TemplateError`, and the error names the rule that failed.
@@ -59,6 +71,14 @@ credential. :func:`validate` is a pure function. It raises
 * ``total``: a total mark is on an op that is not a paged class A read.
 * ``shape_read``: a shape read is not a class A read with no required
   argument.
+* ``projection``: a projection is not on a class A read, names a bad key, or
+  a field twice, keeps a secret field, has a raw cap out of its range, or
+  does not hold the fields of the total mark (API-10c-P).
+* ``summary``: a summary is not on a paged read with a projection, or names
+  a field that the projection does not keep, or a bound out of its range
+  (API-10c-P).
+* ``query_choice``: a choice key is not a query key, a word does not fit the
+  shape of its key, or a value is not :data:`CHOICE_VALUE` (API-10c-P).
 * ``route``: the door's ``Route`` refuses the row.
 
 **The org rules (API-8a, §2.14).** :func:`validate_org` runs
@@ -75,8 +95,8 @@ rule names too:
 * ``method``: an op is not a GET of class A.
 * ``preset``: a shape is not a preset of :data:`SHAPE_PRESETS` for its
   place, or the bounds are not the bounds of the ``page_size`` keys.
-* ``org_op``: an op has paging, a total, a shape read, ``always_confirm`` or
-  secret fields. S3 has none of these.
+* ``org_op``: an op has paging, a total, a shape read, ``always_confirm``,
+  secret fields, a projection, a summary or a choice. S3 has none of these.
 * ``over_cap``: the template has more than :data:`MAX_ORG_OPS` ops, or an op
   has more than :data:`MAX_ORG_QUERY_KEYS` query keys.
 """
@@ -86,7 +106,7 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
@@ -173,19 +193,68 @@ HOST_SUFFIXES: tuple[str, ...] = (".my.salesforce.com",)
 HOST_PARTITIONS: tuple[str, ...] = (
     "develop", "sandbox", "scratch", "trailblaze", "demo", "patch")
 
-#: The largest answer cap of an op. It is the cap of
-#: ``outbound_guard.MAX_ANSWER_BYTES``. ``test_api_templates.py`` checks that
-#: the two agree. This module does not import the guard, because the guard
-#: holds the network code.
-MAX_ANSWER_CAP = 64 * 1024
+#: The largest answer of an op, in raw bytes (owner, task 5428: 1 MiB). It is
+#: the cap that a page or an answer must fit, and the default of each op.
+#: The guard reads 64 KiB by default (``outbound_guard.MAX_ANSWER_BYTES``), so
+#: ``api_egress.fetch`` passes the op's cap to the guard as ``max_bytes``. A
+#: chat answer of this size reaches the model as a preview and a handle of
+#: ``TOOL_RESULT_SPILL`` (``tool_result_spill.MAX_STORED_CHARS`` holds it
+#: whole). ``test_api_projection.py`` checks that the caps agree. This module
+#: does not import the guard, because the guard holds the network code.
+MAX_ANSWER_CAP = 1024 * 1024
 
-#: The gateway total reads at most this many pages (§2.3, §2.3a decision d).
-#: It equals the member limit of the call limiter, ten calls a minute.
-MAX_TOTAL_PAGES = 10
+# ── The bounds of a walk (API-10c-P, owner limits of task 5428) ───────────
+#
+# The gateway total and the summary walk read the pages themselves. A walk is
+# ONE call of the member's limiter, and each later page is one call of the
+# daily budget of the connection, inside the share of a walk (§2.16). No
+# bound counts pages. These bounds stop a walk, and each one says
+# ``partial``: the rows, the raw bytes, the seconds and the budget share.
+
+#: The most rows of one walk (owner: 100,000).
+WALK_MAX_ROWS = 100_000
+
+#: The most raw bytes of one walk, over all its pages. It is sized for
+#: :data:`WALK_MAX_ROWS` raw rows of 5 KiB each, the size of a large Zoho
+#: invoice row with custom fields. The walk holds one raw page at a time, so
+#: this bounds the network and the time, not the memory.
+WALK_MAX_BYTES = WALK_MAX_ROWS * 5 * 1024
+
+#: The time of a walk, in seconds (owner: 5 minutes). The walk starts no page
+#: whose guard deadline could end past it.
+WALK_SECONDS = 300
 
 #: The largest page size of an op. The spec names no number. API-1 takes 200,
 #: the largest page that a list read needs for the rung 1 demo.
 MAX_PAGE_SIZE = 200
+
+# ── The projection, the summary and the choices (API-10c-P) ─────────────────
+
+#: The most fields that a projection keeps.
+MAX_PROJECTION_FIELDS = 40
+
+#: The largest raw answer that a projected op reads, before the projection.
+#: It is below ``outbound_guard.MAX_ANSWER_CEILING`` (8 MiB).
+#: ``test_api_projection.py`` checks that the two agree. Only an op with a
+#: projection reads past :data:`MAX_ANSWER_CAP`, because only such an op
+#: brings the answer back under its cap before the size check.
+MAX_RAW_CAP = 4 * 1024 * 1024
+
+#: The longest time of one walk, in seconds. A walk stops before the next
+#: page when its time is gone, and says ``partial``.
+MAX_WALK_SECONDS = WALK_SECONDS
+
+#: The most groups of the top list of a summary.
+MAX_TOP = 20
+
+#: The most words of one choice key.
+MAX_CHOICES = 32
+
+#: The shape of the value that a choice word stands for. One or two words of
+#: ASCII letters, digits and ``_``, with one dot between them, such as
+#: ``Status.OverDue``. The chat never sends this value: it sends the word,
+#: and the gateway puts in the value of the reviewed template.
+CHOICE_VALUE = r"[A-Za-z][A-Za-z0-9_]{0,31}(?:\.[A-Za-z][A-Za-z0-9_]{0,31})?"
 
 #: The longest label, summary and title.
 MAX_TEXT = 200
@@ -202,6 +271,8 @@ _REGION = re.compile(r"[a-z]{2,8}")
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,31}")
 _HEADER = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_CHOICE_VALUE = re.compile(CHOICE_VALUE, re.ASCII)
+_GROUP_WORD = re.compile(r"[a-z][a-z_]{0,23}")
 
 #: A path is plain segments, whole placeholders and API versions, such as
 #: ``v62.0`` (API-11), and nothing else. A dot is refused everywhere else.
@@ -290,11 +361,75 @@ class Total:
     items: str
     #: The number field of each item.
     field: str
-    #: The most pages that the total reads. At most :data:`MAX_TOTAL_PAGES`.
-    max_pages: int = MAX_TOTAL_PAGES
+    #: The most rows that the total reads. At most :data:`WALK_MAX_ROWS`.
+    max_rows: int = WALK_MAX_ROWS
     #: The currency field of each item, or empty. With one, the gateway total
-    #: refuses a list of more than one currency (§2.3a, decision d).
+    #: gives one sum for each currency (API-10c-P), and no one total when the
+    #: list holds more than one.
     currency: str = ""
+
+
+@dataclass(frozen=True)
+class Projection:
+    """The fields of each row of a list op that the gateway keeps (API-10c-P).
+
+    The gateway drops every other field of each row of ``items`` BEFORE the
+    size check, so a page of large rows fits the answer cap. An op with no
+    projection keeps each field, as before (fail closed). An op opts in with
+    one line, such as ``projection=Projection(items="invoices",
+    fields=(...), raw_cap=2 * 1024 * 1024)``.
+    """
+
+    #: The key of the answer that holds the list of rows.
+    items: str
+    #: The fields of each row that the gateway keeps, in the order of the
+    #: columns of the answer.
+    fields: tuple[str, ...]
+    #: The largest raw answer that the gateway reads for this op, from
+    #: :data:`MAX_ANSWER_CAP` to :data:`MAX_RAW_CAP`. The answer after the
+    #: projection must still fit the op's ``answer_cap``.
+    raw_cap: int = MAX_ANSWER_CAP
+    #: The top-level keys of the answer that the gateway keeps beside the
+    #: list, such as ``page_context``. Each other key of the answer goes, so
+    #: a key that a later version of the API adds never reaches the chat.
+    keep: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class GroupBy:
+    """One grouping of a summary: the word that the caller sends, the field
+    that groups the rows, and the field that names a group."""
+
+    word: str
+    key: str
+    label: str
+
+
+@dataclass(frozen=True)
+class Summary:
+    """The summary walk of a projected list op (API-10c-P).
+
+    The gateway reads each page itself, adds one number field of
+    :attr:`fields` for each group of :attr:`by`, and puts each row in an age
+    bucket from the date field :attr:`age_from`. The model gets the sums,
+    never the rows. Each name is a field that the projection keeps.
+    """
+
+    #: The number fields that a caller may add up, such as ``balance``.
+    fields: tuple[str, ...]
+    #: The groupings that a caller may ask for.
+    by: tuple[GroupBy, ...]
+    #: The date field of the age buckets, or empty for no buckets.
+    age_from: str = ""
+    #: The currency field of each row, or empty. With one, the walk gives one
+    #: sum for each currency, and the file one total line for each.
+    currency: str = ""
+    #: The most rows of one walk. At most :data:`WALK_MAX_ROWS`.
+    max_rows: int = WALK_MAX_ROWS
+    #: The longest walk, in seconds. At most :data:`MAX_WALK_SECONDS`.
+    max_seconds: int = WALK_SECONDS
+    #: The most groups of the top list. At most :data:`MAX_TOP`.
+    top: int = 10
 
 
 @dataclass(frozen=True)
@@ -333,6 +468,20 @@ class Operation:
     #: builder refuses a count outside 1 to that value, as it refuses a page
     #: size of 0. The shape of the key must not allow a larger number.
     bounds: tuple[tuple[str, int], ...] = ()
+    #: The fields of each row that the gateway keeps (API-10c-P). ``None``
+    #: keeps each field.
+    projection: Projection | None = None
+    #: The summary walk of the op (API-10c-P), or ``None``.
+    summary: Summary | None = None
+    #: A query key whose value is one word of a closed list (API-10c-P). The
+    #: caller sends the word, and the builder puts in the value of the
+    #: template, such as ``Status.OverDue``. Each word fits the shape of its
+    #: key, so the closed grammar still holds each value that a caller sends.
+    choices: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    #: True when the answer of the op holds mail (DATA-2b, ``datasets.md``
+    #: §4.4 point 2). Such an op never fills a dataset. The mark only
+    #: refuses, so it is not part of ``connect.ops_hash``.
+    mail: bool = False
 
     @functools.cached_property
     def route(self) -> Route:
@@ -382,6 +531,62 @@ class Template:
         if self.sign_in.query_key:
             keys.add(self.sign_in.query_key)
         return frozenset(keys)
+
+
+# ── The mail class (DATA-2b, ``datasets.md`` §4.4 point 2) ──────────────────
+
+#: The hosts of a mail provider. A template whose host is one of them is a
+#: mail-provider connection, and it never fills a dataset. Microsoft Graph
+#: also serves files and calendars, but a Graph connection can read Outlook
+#: mail, so the whole host counts as mail (fail closed).
+MAIL_PROVIDER_HOSTS: frozenset[str] = frozenset({
+    "gmail.googleapis.com", "mail.google.com", "graph.microsoft.com",
+    "outlook.office.com", "outlook.office365.com", "outlook.live.com",
+    "api.fastmail.com", "api.nylas.com",
+})
+
+#: A DNS label or a word of a template id that names a mail provider or a mail
+#: protocol, such as ``imap.example.com``, ``mail.zoho.com`` or the template
+#: id ``gmail_inbox``.
+MAIL_WORDS: frozenset[str] = frozenset({
+    "mail", "email", "gmail", "outlook", "imap", "pop", "pop3", "smtp", "jmap",
+    "webmail", "exchange", "inbox", "mailbox",
+})
+
+_MAIL_SPLIT = re.compile(r"[^a-z0-9]+")
+
+
+def _host_of(origin: str) -> str:
+    """The host of an origin such as ``https://mail.zoho.com``, in lower case."""
+    text = str(origin or "").strip().lower()
+    text = text.split("://", 1)[-1]
+    return text.split("/", 1)[0].split(":", 1)[0].rstrip(".")
+
+
+def mail_host(origin: str) -> bool:
+    """True when the host of *origin* belongs to a mail provider: a host of
+    :data:`MAIL_PROVIDER_HOSTS`, or a DNS label of :data:`MAIL_WORDS`."""
+    host = _host_of(origin)
+    if not host:
+        return False
+    return host in MAIL_PROVIDER_HOSTS or any(
+        label in MAIL_WORDS for label in host.split("."))
+
+
+def mail_source(template: Template, op: Operation | None = None) -> bool:
+    """True when *template*, or its op *op*, is of the mail class (§4.4).
+
+    The class holds each op with the mark ``mail``, and each template of a
+    mail provider: a host of the provider, or a word of :data:`MAIL_WORDS` in
+    its id. A source of this class never fills a dataset. It reads the
+    reviewed template only, never a value of the caller."""
+    if op is not None and op.mail:
+        return True
+    words = set(_MAIL_SPLIT.split(template.id.lower()))
+    if words & MAIL_WORDS:
+        return True
+    return any(mail_host(origin) for _region, origin in template.hosts) or (
+        bool(template.host_suffix) and mail_host(template.host_suffix.lstrip(".")))
 
 
 # ── The validator ───────────────────────────────────────────────────────────
@@ -630,10 +835,99 @@ def _check_op(template: Template, op: Operation) -> None:
     for field in op.secret_fields:
         if not isinstance(field, str) or not _KEY.fullmatch(field):
             raise TemplateError("secret_in_field", where, "a secret field is a key")
+    _check_projection(where, op)
+    _check_summary(where, op)
+    _check_choices(where, op)
     try:
         op.route  # noqa: B018 - the door's Route checks the row
     except ValueError as exc:
         raise TemplateError("route", where, str(exc)) from None
+
+
+def _keys(values: Any) -> bool:
+    """True for a tuple of keys, each one named once."""
+    return (isinstance(values, tuple) and len(values) == len(set(values))
+            and all(isinstance(v, str) and _KEY.fullmatch(v) for v in values))
+
+
+def _check_projection(where: str, op: Operation) -> None:
+    """The projection of a list op (API-10c-P). It keeps a closed list of
+    keys, and never a secret field. The raw cap lets the guard read a page
+    that the projection then brings back under the answer cap."""
+    proj = op.projection
+    if proj is None:
+        return
+    if op.cls != "A" or op.method != "GET":
+        raise TemplateError("projection", where, "a projection is on a class A read")
+    if not isinstance(proj.items, str) or not _KEY.fullmatch(proj.items):
+        raise TemplateError("projection", where, "the list of a projection is a key")
+    if not _keys(proj.fields) or not 1 <= len(proj.fields) <= MAX_PROJECTION_FIELDS:
+        raise TemplateError("projection", where,
+                            f"a projection keeps 1 to {MAX_PROJECTION_FIELDS} keys, each once")
+    if set(proj.fields) & set(op.secret_fields):
+        raise TemplateError("projection", where, "a projection never keeps a secret field")
+    if (not isinstance(proj.keep, tuple) or (proj.keep and not _keys(proj.keep))
+            or proj.items in proj.keep or set(proj.keep) & set(op.secret_fields)):
+        raise TemplateError("projection", where,
+                            "a kept top-level key is a key, named once, never the list or a secret")
+    if not _positive(proj.raw_cap) or not op.answer_cap <= proj.raw_cap <= MAX_RAW_CAP:
+        raise TemplateError("over_cap", where,
+                            f"the raw cap is the answer cap to {MAX_RAW_CAP} bytes")
+    if op.total is not None:
+        named = {op.total.field, *([op.total.currency] if op.total.currency else [])}
+        if op.total.items != proj.items or not named <= set(proj.fields):
+            raise TemplateError("projection", where, "the projection keeps the fields of the total")
+
+
+def _check_summary(where: str, op: Operation) -> None:
+    """The summary walk (API-10c-P): a paged read with a projection, whose
+    each name is a field that the projection keeps."""
+    summ = op.summary
+    if summ is None:
+        return
+    if op.projection is None or op.paging is None or op.cls != "A":
+        raise TemplateError("summary", where, "a summary is on a paged read with a projection")
+    kept = set(op.projection.fields)
+    if not _keys(summ.fields) or not summ.fields or not set(summ.fields) <= kept:
+        raise TemplateError("summary", where, "a summary adds fields that the projection keeps")
+    words = [g.word for g in summ.by]
+    if not summ.by or len(words) != len(set(words)):
+        raise TemplateError("summary", where, "a summary names each grouping once")
+    for group in summ.by:
+        if not isinstance(group.word, str) or not _GROUP_WORD.fullmatch(group.word):
+            raise TemplateError("summary", where, "a grouping word is a short word")
+        if not {group.key, group.label} <= kept:
+            raise TemplateError("summary", where, "a grouping names fields that the projection keeps")
+    for name in (summ.age_from, summ.currency):
+        if name and (not isinstance(name, str) or name not in kept):
+            raise TemplateError("summary", where, "the date and the currency are kept fields")
+    if not _positive(summ.max_rows) or summ.max_rows > WALK_MAX_ROWS:
+        raise TemplateError("over_cap", where, f"a summary reads 1 to {WALK_MAX_ROWS} rows")
+    if not _positive(summ.max_seconds) or summ.max_seconds > MAX_WALK_SECONDS:
+        raise TemplateError("over_cap", where, f"a summary walks 1 to {MAX_WALK_SECONDS} seconds")
+    if not _positive(summ.top) or summ.top > MAX_TOP:
+        raise TemplateError("over_cap", where, f"a top list holds 1 to {MAX_TOP} groups")
+
+
+def _check_choices(where: str, op: Operation) -> None:
+    """Each choice key is a query key. Each word fits the shape of its key,
+    and each value is :data:`CHOICE_VALUE` (API-10c-P)."""
+    shapes = dict(op.query)
+    keys = [k for k, _ in op.choices]
+    if len(keys) != len(set(keys)):
+        raise TemplateError("query_choice", where, "a choice key is named twice")
+    for key, pairs in op.choices:
+        if key not in shapes:
+            raise TemplateError("query_choice", where, f"the choice {key!r} is not a query key")
+        words = [w for w, _ in pairs]
+        if not pairs or len(pairs) > MAX_CHOICES or len(words) != len(set(words)):
+            raise TemplateError("query_choice", where,
+                                f"a choice key has 1 to {MAX_CHOICES} words, each once")
+        for word, value in pairs:
+            if not isinstance(word, str) or not re.fullmatch(shapes[key], word):
+                raise TemplateError("query_choice", where, "a choice word fits the shape of its key")
+            if not isinstance(value, str) or not _CHOICE_VALUE.fullmatch(value):
+                raise TemplateError("query_choice", where, "a choice value is a closed word")
 
 
 @functools.lru_cache(maxsize=256)
@@ -655,6 +949,34 @@ def _size_shape_exceeds(pattern: str, size: int) -> bool:
     probes += ["0" * pad + str(size + 1) for pad in range(1, 6)]
     probes += ["9" * width for width in range(1, 25)]
     return any(compiled.fullmatch(p) and int(p) > size for p in probes)
+
+
+_SHAPE_TOKEN = re.compile(r"\[[^\]]+\]\{([0-9]{1,3})(?:,([0-9]{1,3}))?\}|\\-|.")
+
+
+def shape_most_chars(pattern: str) -> int:
+    """The most characters that a closed shape *pattern* can match: each
+    class token counts its largest count, and each literal counts one. The
+    closed grammar has no ``+``, ``*`` or group, so the sum is exact."""
+    most = 0
+    for token in _SHAPE_TOKEN.finditer(pattern):
+        low, high = token.group(1), token.group(2)
+        most += int(high or low) if low is not None else 1
+    return most
+
+
+def _size_digits_held(pattern: str, size: int) -> bool:
+    """True when the size shape *pattern* takes no more digits than *size*
+    has, and no leading zero (API-10c-P, owner task 5428).
+
+    The closed grammar has no alternation, so no shape takes 1 to 200 and
+    refuses 201. Such a shape bounds the digits, and the ONE builder bounds
+    the value: :func:`_check_size` refuses each number above the page size at
+    each call, before any request (fence: ``test_api_projection.py``,
+    ``test_the_invoice_page_takes_200_and_refuses_201``)."""
+    compiled = re.compile(pattern)
+    return (shape_most_chars(pattern) <= len(str(size))
+            and not any(compiled.fullmatch(p) for p in ("0", "00", "000", "0" + str(size))))
 
 
 def _check_bounds(where: str, op: Operation) -> None:
@@ -683,7 +1005,9 @@ def _check_paging_and_total(where: str, op: Operation) -> None:
             raise TemplateError("page", where, "the paging names query keys of the op")
         if paging.page_key == paging.size_key:
             raise TemplateError("page", where, "the page key and the size key differ")
-        if _size_shape_exceeds(dict(op.query)[paging.size_key], paging.size):
+        size_shape = dict(op.query)[paging.size_key]
+        if _size_shape_exceeds(size_shape, paging.size) and not _size_digits_held(
+                size_shape, paging.size):
             raise TemplateError("page", where,
                                 f"the shape of {paging.size_key!r} allows a page above {paging.size}")
     if op.total is not None:
@@ -693,8 +1017,8 @@ def _check_paging_and_total(where: str, op: Operation) -> None:
             raise TemplateError("total", where, "a total names keys of the answer")
         if op.total.currency and not _KEY.fullmatch(op.total.currency):
             raise TemplateError("total", where, "a currency field is a key of the answer")
-        if not _positive(op.total.max_pages) or op.total.max_pages > MAX_TOTAL_PAGES:
-            raise TemplateError("over_cap", where, f"a total reads 1 to {MAX_TOTAL_PAGES} pages")
+        if not _positive(op.total.max_rows) or op.total.max_rows > WALK_MAX_ROWS:
+            raise TemplateError("over_cap", where, f"a total reads 1 to {WALK_MAX_ROWS} rows")
 
 
 def validate(template: Template, client_hosts: ClientHosts) -> None:
@@ -778,9 +1102,10 @@ def _check_org_op(template: Template, op: Operation) -> None:
     if op.method != "GET" or op.cls != "A":
         raise TemplateError("method", where, "an op of an org template is a GET of class A")
     if (op.paging is not None or op.total is not None or op.shape_read or op.always_confirm
-            or op.secret_fields):
+            or op.secret_fields or op.projection is not None or op.summary is not None
+            or op.choices):
         raise TemplateError("org_op", where, "an op of an org template has no paging, total, "
-                            "shape read, confirm or secret field")
+                            "shape read, confirm, secret field, projection, summary or choice")
     if len(op.query) > MAX_ORG_QUERY_KEYS:
         raise TemplateError("over_cap", where, f"an op has at most {MAX_ORG_QUERY_KEYS} query keys")
     path_patterns = {SHAPE_PRESETS[name] for name in PATH_PRESETS}
@@ -838,7 +1163,24 @@ def build(template: Template, op_name: str, args: Mapping[str, Any]) -> Call:
             if key in template.reserved_keys():
                 raise BadCall(str(key), "context")
         _check_size(op, args)
-    return build_route_call(op.route, args)
+    return _with_choices(op, build_route_call(op.route, args))
+
+
+def _with_choices(op: Operation, built: Call) -> Call:
+    """*built* with each word of a choice key replaced by its value
+    (API-10c-P). The builder already held the word to the shape of its key.
+    A word that is not in the list raises :class:`BadCall` ``choice``."""
+    if not op.choices:
+        return built
+    table = {key: dict(pairs) for key, pairs in op.choices}
+    query: list[tuple[str, str]] = []
+    for key, value in built.query:
+        if key in table:
+            if value not in table[key]:
+                raise BadCall(key, "choice")
+            value = table[key][value]
+        query.append((key, value))
+    return replace(built, query=tuple(query))
 
 
 def _check_size(op: Operation, args: Mapping[str, Any]) -> None:
@@ -862,13 +1204,20 @@ def _check_size(op: Operation, args: Mapping[str, Any]) -> None:
 
 
 __all__ = [
+    "CHOICE_VALUE",
     "HOST_PARTITIONS",
     "HOST_SUFFIXES",
+    "MAIL_PROVIDER_HOSTS",
+    "MAIL_WORDS",
     "MAX_ANSWER_CAP",
+    "MAX_CHOICES",
     "MAX_ORG_OPS",
     "MAX_ORG_QUERY_KEYS",
     "MAX_PAGE_SIZE",
-    "MAX_TOTAL_PAGES",
+    "MAX_PROJECTION_FIELDS",
+    "MAX_RAW_CAP",
+    "MAX_TOP",
+    "MAX_WALK_SECONDS",
     "OP_CLASSES",
     "ORG_KEY_HEADERS",
     "ORG_KEY_SCHEMES",
@@ -879,15 +1228,23 @@ __all__ = [
     "SHAPE_PRESETS",
     "SIGN_INS",
     "TEMPLATE_ID_PATTERN",
+    "WALK_MAX_BYTES",
+    "WALK_MAX_ROWS",
+    "WALK_SECONDS",
     "ClientHosts",
+    "GroupBy",
     "Limits",
     "Operation",
     "Paging",
+    "Projection",
     "SignIn",
+    "Summary",
     "Template",
     "TemplateError",
     "Total",
     "build",
+    "mail_host",
+    "mail_source",
     "path_shape_is_closed",
     "preset_operation",
     "suffix_host",

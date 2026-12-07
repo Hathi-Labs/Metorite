@@ -99,6 +99,7 @@ RUN_PASSED: dict[str, str] = {
     "agent_host": "agent_host",
     "agent_model": "agent_model",
     "agent_host_kind": "agent_host_kind",
+    "host_source": "host_source",
     "box": "box",
     "role": "role",
     "dispatched_by_run_id": "dispatched_by_run_id",
@@ -189,6 +190,8 @@ CONTENT_DROPPED: dict[str, str] = {
     "review_changes": "The body holds the review request. SW-124 decides the wake kinds.",
     "read_at": "When the agent's read returned the answer. The run's state says it.",
     "rule_bound": "The stamp of SW-121. steers reads it, and the edge passes steers.",
+    # Task 5284.
+    "question": "The question that a person took (type addressed). It is the open one.",
 }
 
 
@@ -253,6 +256,16 @@ def _gateway_content_keys() -> set[str]:
     return keys
 
 
+#: Task 5270. A top-level key of the answer of the activity POST -> the key
+#: of the ``ask_on_task`` result that carries it.
+ACTIVITY_ANSWER_PASSED: dict[str, str] = {
+    "activity": "activity",
+    "run": "run",
+    "created": "created",
+    agent_runs.FOR_ME_KEY: tools.ASK_AUDIENCE_KEY,
+}
+
+
 #: SW-121d. A key of the run ``answer`` of the gateway -> the edge key.
 ANSWER_PASSED: dict[str, str] = {
     "id": "id",
@@ -305,6 +318,23 @@ class TestTheKeys:
         assert not stale, f"Content keys that the gateway no longer names: {stale}"
         assert not unknown, f"Pass these content keys, or drop them with a reason: {unknown}"
         assert set(CONTENT_PASSED.values()) <= set(tools.RUN_ACTIVITY_KEYS)
+
+    def test_each_key_of_the_activity_answer_is_passed(self):
+        """Task 5270. Each top-level key of the answer of the activity POST
+        reaches the edge. ``for_me`` reaches ``ask_on_task`` as its audience
+        line, plain server text with addresses in it (``tools.audience_line``).
+        Mutation: add a key to the return of ``post_agent_activity``."""
+        import inspect
+
+        src = inspect.getsource(agent_runs.post_agent_activity)
+        found = re.search(r'return \{(.*?)\}\s*$', src, re.S)
+        assert found is not None, "the answer literal of post_agent_activity moved"
+        keys = set(re.findall(r'"(\w+)"\s*:', found.group(1)))
+        keys |= {agent_runs.FOR_ME_KEY} if "FOR_ME_KEY:" in found.group(1) else set()
+        assert keys == set(ACTIVITY_ANSWER_PASSED), keys
+        edge = set(tools.ASK_ON_TASK.output_schema["properties"])
+        assert set(ACTIVITY_ANSWER_PASSED.values()) <= edge
+        assert tools.FOR_ME_KEY == agent_runs.FOR_ME_KEY
 
     def test_each_dropped_key_has_a_reason(self):
         for table in (RUN_DROPPED, ACTIVITY_DROPPED, CONTENT_DROPPED):

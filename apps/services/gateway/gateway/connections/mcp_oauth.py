@@ -38,7 +38,7 @@ import base64
 import json
 import secrets
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
@@ -46,6 +46,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from acb_auth.agent_oauth import s256
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded
+from acb_common.url_mask import holds_mask, mask_server_url
 from mcp.client.auth import OAuthFlowError
 from mcp.client.auth.utils import (
     build_oauth_authorization_server_metadata_discovery_urls,
@@ -543,7 +544,7 @@ def stored_client(credential: SourceCredential | None) -> StoredClient | None:
     return StoredClient(
         client_id=meta["client_id"], issuer=meta.get("issuer", ""),
         authorization_endpoint=meta.get("authorization_endpoint", ""),
-        token_endpoint=meta.get("token_endpoint", ""), resource=meta.get("resource", ""),
+        token_endpoint=meta.get("token_endpoint", ""), resource=resource_of(credential),
         secret=credential.client_secret)
 
 
@@ -763,6 +764,39 @@ async def exchange_code(
 #: provider codes, and these two are this module's own).
 NO_REFRESH_TOKEN = "no_refresh_token"
 NO_TOKEN_ENDPOINT = "no_token_endpoint"
+#: INT-SEC-1 release 2: the plain ``resource`` holds the mask and the blob
+#: holds no full resource. Nothing may send the mask, so only a new consent
+#: repairs the row.
+NO_RESOURCE = "no_resource"
+
+
+def resource_of(credential: SourceCredential) -> str:
+    """The RFC 8707 ``resource`` of *credential* (INT-SEC-1 release 2).
+
+    The sealed ``resource_url`` wins. Else ``provider_meta["resource"]``, the
+    shape of before. A value that holds the mask is no resource, so it gives
+    ``""`` and the caller sends nothing (fail closed)."""
+    if credential.resource_url:
+        return credential.resource_url
+    value = str(credential.provider_meta.get("resource") or "")
+    return "" if holds_mask(value) else value
+
+
+def seal_flow(credential: SourceCredential, pending: Pending) -> SourceCredential:
+    """*credential* as a consent of an org on ``MCP_URL_SEALED_ORGS`` keeps it
+    (INT-SEC-1 release 2, task 5356).
+
+    The full server URL and the full ``resource`` go into the sealed blob only
+    (``server_url`` and ``resource_url``). ``provider_meta["resource"]`` keeps
+    the mask, because the store copies the meta to a PLAIN column, and a
+    refresh merges it in again. The token endpoint still gets the full
+    resource: :func:`refresh` and :func:`stored_client` read
+    :func:`resource_of`."""
+    meta = dict(credential.provider_meta)
+    if pending.resource:
+        meta["resource"] = mask_server_url(pending.resource)
+    return replace(credential, server_url=pending.server_url,
+                   resource_url=pending.resource, provider_meta=meta)
 
 
 async def refresh(
@@ -781,8 +815,13 @@ async def refresh(
     * **No revoke of the old refresh token.** A provider that rotates ends
       the old token itself, and none of the six providers of §3.6.2 asks a
       client to revoke it. A reconnect and a delete still revoke (§3.6.4).
-    * ``provider_meta`` and ``client_secret`` carry over unchanged. The meta
-      holds public facts only, because the store copies it to a plain column.
+    * ``provider_meta``, ``client_secret`` and ``server_url`` (INT-SEC-1)
+      carry over unchanged. The meta holds public facts only, because the
+      store copies it to a plain column.
+    * INT-SEC-1 release 2: the ``resource`` is :func:`resource_of`, so the
+      sealed ``resource_url`` wins, and it carries over too. A plain resource
+      that holds the mask, with no sealed copy, is :data:`NO_RESOURCE`, and
+      nothing goes out.
     """
     meta: Mapping[str, str] = credential.provider_meta
     if not credential.refresh_token:
@@ -791,8 +830,11 @@ async def refresh(
     if not endpoint:
         raise OAuthFailed(NO_TOKEN_ENDPOINT)
     form = {"grant_type": "refresh_token", "refresh_token": credential.refresh_token}
-    if meta.get("resource"):
-        form["resource"] = meta["resource"]  # RFC 8707: the same audience
+    resource = resource_of(credential)
+    if meta.get("resource") and not resource:
+        raise OAuthFailed(NO_RESOURCE)
+    if resource:
+        form["resource"] = resource  # RFC 8707: the same audience
     headers = {
         "Content-Type": "application/x-www-form-urlencoded",
         "Accept": "application/json",
@@ -825,6 +867,9 @@ async def refresh(
         provider_meta=dict(meta),
         client_secret=credential.client_secret,
         issued_at=issued,
+        # INT-SEC-1: the sealed server URL of the row stays with its tokens.
+        server_url=credential.server_url,
+        resource_url=credential.resource_url,
     )
 
 
@@ -884,9 +929,11 @@ __all__ = [
     "redirect_uri",
     "refresh",
     "register",
+    "resource_of",
     "revocation_for",
     "revoke",
     "safe_code",
+    "seal_flow",
     "stored_client",
     "token_host",
 ]

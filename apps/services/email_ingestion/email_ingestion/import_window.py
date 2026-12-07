@@ -13,10 +13,22 @@ This module is the ONE owner of three rules. Do not copy them:
   connect, and the default is 1. :func:`since_for_months` turns the choice
   into the date that the callback writes to ``email_accounts.import_since``.
 * **The floor.** A member act (Process past emails, Clean older mail) can pass
-  an explicit ``since``. Its floor is the later of that ``since`` and the
-  ceiling. Every other sync takes the choice of the member: the later of
-  ``import_since`` and the ceiling. A row with ``import_since`` NULL connected
-  before EM-T6, and the ceiling alone binds it.
+  an explicit ``since``. Its floor is the later of that ``since`` and
+  ``now - max_days``. Every other sync takes the choice of the member: the
+  later of ``import_since`` and ``now - max_days``. A row with
+  ``import_since`` NULL connected before EM-T6, and ``now - max_days`` alone
+  binds it.
+
+``max_days`` is ``CEILING_DAYS`` (180) by default. Only
+``window_policy.window_max_days`` picks another value, up to
+``MAX_WINDOW_DAYS`` (730), for a mailbox with a chosen window (WS-17 HIST-1,
+§14.4.5 item 1, D-EM-54 and D-EM-56). This module does not import
+``html_tier.py``, and ``html_tier.py`` does not import this module.
+
+**History (WS-17 HIST-2, D-EM-74).** An extend of the window brings in
+older mail, and that mail is history. :func:`history_sql` is the ONE
+predicate of history, and :func:`sweep_floor` keeps the recurring sweep
+above ``history_before``. No other module writes a copy of either.
 
 The sync core passes the floor on every sync, deep or shallow, and drops a
 message older than the floor before it writes (:func:`below_floor`). Fence:
@@ -33,11 +45,15 @@ __all__ = [
     "DAYS_PER_MONTH",
     "DEFAULT_IMPORT_MONTHS",
     "MAX_IMPORT_MONTHS",
+    "MAX_WINDOW_DAYS",
+    "WINDOW_PRESET_MONTHS",
     "below_floor",
     "ceiling",
     "first_connect_columns",
+    "history_sql",
     "is_import_months",
     "since_for_months",
+    "sweep_floor",
     "sync_floor",
 ]
 
@@ -51,8 +67,19 @@ MAX_IMPORT_MONTHS = 6
 #: that was signed before EM-T6a (D-EM-11).
 DEFAULT_IMPORT_MONTHS = 1
 
-#: No sync writes a message older than this many days (D-EM-10).
-CEILING_DAYS = MAX_IMPORT_MONTHS * DAYS_PER_MONTH
+#: The floor of a mailbox with no chosen window: no sync writes a message
+#: older than this many days (D-EM-10, D-EM-54). It is a named constant, and
+#: it no longer comes from ``MAX_IMPORT_MONTHS`` (§14.4.5 item 1).
+CEILING_DAYS = 180
+
+#: The longest window that a member can choose: 24 months of 30 days
+#: (D-EM-56). Only ``window_policy.window_max_days`` gives it.
+MAX_WINDOW_DAYS = 730
+
+#: The preset windows of the estimate, in months of 30 days. D-EM-54 names
+#: 1, 3, 6 and 12 for the connect, and D-EM-74 adds 24 for an extend. A
+#: caller shows only the presets inside ``window_policy.window_max_days``.
+WINDOW_PRESET_MONTHS = (1, 3, 6, 12, 24)
 
 
 def _now(now: datetime | None) -> datetime:
@@ -121,14 +148,19 @@ def sync_floor(
     since: datetime | None,
     import_since: datetime | None,
     now: datetime | None = None,
+    max_days: int = CEILING_DAYS,
 ) -> datetime:
-    """The floor of one sync. It is never older than the ceiling.
+    """The floor of one sync. It is never older than ``now - max_days``.
 
     ``since`` is the explicit floor of a member act, or ``None``. With no
     ``since``, the choice of the member (``import_since``) binds. With neither,
-    the ceiling binds.
+    ``now - max_days`` binds. So the floor still rolls.
+
+    ``max_days`` is ``CEILING_DAYS`` by default. A caller passes
+    ``window_policy.window_max_days(row)`` and never a number of its own
+    (§14.4.5 item 1).
     """
-    top = ceiling(now)
+    top = _now(now) - timedelta(days=max_days)
     chosen = since if since is not None else import_since
     if chosen is None:
         return top
@@ -146,3 +178,41 @@ def below_floor(received_at: datetime | None, floor: datetime) -> bool:
     if received_at is None:
         return False
     return _aware(received_at) < _aware(floor)
+
+
+def sweep_floor(floor: datetime, history_before: datetime | None) -> datetime:
+    """The floor of the recurring sweep: the later of ``floor`` and
+    ``history_before`` (WS-17 HIST-2, §14.4.5b).
+
+    The extend act moves ``import_since`` earlier. Only the history run and a
+    deep sync may read below the old start, so the sweep keeps it as its
+    floor. A mailbox with ``history_before`` NULL keeps ``floor``."""
+    if history_before is None:
+        return floor
+    return max(_aware(floor), _aware(history_before))
+
+
+def history_sql(alias: str = "em") -> str:
+    """The SQL test that the ``email_messages`` row ``alias`` is history.
+
+    WS-17 HIST-2, §14.4.5b, D-EM-74. A message is history when both are true:
+
+    * ``received_at < history_before`` of its mailbox.
+    * ``created_at >= history_set_at`` of its mailbox. So a row that
+      Metorite held before the first extend never changes its treatment.
+
+    A mailbox with ``history_before`` NULL has no history. The row needs the
+    columns ``account_id``, ``received_at`` and ``created_at``. An automatic
+    path adds ``AND NOT <this>``. The text binds no parameter, and ``alias``
+    must be a plain name. Fence: ``tests/unit/test_email_history_extend.py``
+    (one owner) and its R8 file (the predicate itself).
+    """
+    if not alias.isidentifier():
+        raise ValueError("history_sql takes a plain table alias")
+    return (
+        "EXISTS (SELECT 1 FROM email_accounts hist_ea"
+        f" WHERE hist_ea.id = {alias}.account_id"
+        " AND hist_ea.history_before IS NOT NULL"
+        f" AND {alias}.received_at < hist_ea.history_before"
+        f" AND {alias}.created_at >= hist_ea.history_set_at)"
+    )

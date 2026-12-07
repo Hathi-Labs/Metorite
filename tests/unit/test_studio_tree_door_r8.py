@@ -442,6 +442,20 @@ async def _plan_report(org: str, pkg: str, oid: str) -> tuple[str, int]:
         return f"plan report failed: {type(exc).__name__}: {str(exc)[:200]}", -1
 
 
+def _skip_unless_stats_writable(world) -> None:
+    """Skip a ``never_analyzed`` case when the admin login may not wipe the planner
+    statistics (task 5377). Only a superuser may DELETE from ``pg_statistic`` and
+    UPDATE ``pg_class``, and Cloud SQL's ``postgres`` is not one (``r8_roles`` R7 note).
+    CI logs in as a superuser, so the case still runs there."""
+    with world.p.admin_engine.connect() as c:
+        writable = c.execute(text(
+            "SELECT has_table_privilege('pg_catalog.pg_statistic', 'DELETE') "
+            "AND has_table_privilege('pg_catalog.pg_class', 'UPDATE')")).scalar()
+    if not writable:
+        pytest.skip("the admin may not write pg_statistic or pg_class (no superuser, as on "
+                    "Cloud SQL), so it cannot make the never-analyzed state; CI runs this case")
+
+
 #: The most buffers that the read of 2,000 nodes may touch. The key lookups read about
 #: 20,000; the plan that failed on CI read 1,363,375.
 MAX_TREE_READ_BUFFERS = 100_000
@@ -450,6 +464,8 @@ MAX_TREE_READ_BUFFERS = 100_000
 @pytest.mark.parametrize("stats", ["stale", "never_analyzed"])
 def test_r8_two_thousand_nodes_answer_in_one_door_call(world, stats: str) -> None:
     """One root and 1,999 children: 2,000 nodes are not cut, and one more is."""
+    if stats == "never_analyzed":
+        _skip_unless_stats_writable(world)
 
     def prepare_stats() -> None:
         # STU-C18 finding (task 3308): a table that is filled in bulk keeps the planner
@@ -549,6 +565,8 @@ def test_r8_a_write_that_moves_a_2000_node_subtree_stays_cheap(world, stats: str
     edge set (a nested loop reads no extra buffers). At 2,000 edges that is cheap; the
     100,000-edge case stays open in task 3346.
     """
+    if stats == "never_analyzed":
+        _skip_unless_stats_writable(world)
     with world.p.admin_engine.begin() as c:
         for t in ("studio_records", "studio_record_hot"):
             c.execute(text(f"ALTER TABLE {t} SET (autovacuum_enabled = false)"))
@@ -645,6 +663,8 @@ def test_r8_the_scoped_read_of_2000_nodes_stays_cheap(world, stats: str) -> None
     reads 2,000 nodes. The scoped statement adds the row rule on each root and on each
     step: its plan must stay near the plain read (about 20,000 buffers), in both
     statistics states, as on the runner."""
+    if stats == "never_analyzed":
+        _skip_unless_stats_writable(world)
     with world.p.admin_engine.begin() as c:
         for t in ("studio_records", "studio_record_hot"):
             c.execute(text(f"ALTER TABLE {t} SET (autovacuum_enabled = false)"))

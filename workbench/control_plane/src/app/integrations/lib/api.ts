@@ -38,7 +38,16 @@ import {
   type RuleBody,
 } from "./whoCanUse";
 import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
+import {
+  MODEL_FAILED,
+  actMessage,
+  parseMcpModel,
+  type ActMessage,
+  type McpModel,
+  type VerdictBody,
+} from "./mcpModel";
 import { parseConnectionUsers, type ConnectionUsers } from "./usedBy";
+import { parseMcpBrief, parseMcpUse, type McpBrief, type McpUse } from "./mcpUse";
 import { productName } from "@/lib/brand";
 
 export class IntegrationsError extends Error {
@@ -128,6 +137,85 @@ export async function getConnectionUsers(id: string): Promise<ConnectionUsers | 
   // A failed read throws, so the caller tells it from a dark route (`null`).
   if (!res.ok) throw new Error("The list of what uses this connection did not load.");
   return parseConnectionUsers(await res.json().catch(() => null));
+}
+
+/**
+ * CSY-9: what the chat reads about one MCP server, from the gateway's
+ * `server_brief`. A failed read throws, and the panel says so.
+ */
+export async function getMcpBrief(name: string): Promise<McpBrief> {
+  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/brief`);
+  if (!res.ok) throw new Error("What the chat reads did not load.");
+  const out = parseMcpBrief(await res.json().catch(() => null));
+  if (!out) throw new Error("What the chat reads did not load.");
+  return out;
+}
+
+/** CSY-9: the chat use of one MCP server in 7 days (CSY-8). A failed read throws. */
+export async function getMcpUse(name: string): Promise<McpUse> {
+  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/use`);
+  if (!res.ok) throw new Error("The chat use did not load.");
+  const out = parseMcpUse(await res.json().catch(() => null));
+  if (!out) throw new Error("The chat use did not load.");
+  return out;
+}
+
+/**
+ * SEM-16a: the model of one MCP server, as a diff of its draft. `null` with the
+ * flag off. A failed read throws, and the panel says so.
+ */
+export async function getMcpModel(name: string): Promise<McpModel | null> {
+  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/model`);
+  if (!res.ok) throw new Error(MODEL_FAILED);
+  const body = await res.json().catch(() => null);
+  if (body && typeof body === "object" && (body as { state?: unknown }).state === "off") return null;
+  const out = parseMcpModel(body);
+  if (!out) throw new Error(MODEL_FAILED);
+  return out;
+}
+
+async function modelAct(res: Promise<Response>, ok: ActMessage): Promise<ActMessage> {
+  try {
+    const answer = await res;
+    const body = await answer.json().catch(() => ({}));
+    return actMessage(answer.status, (body as { detail?: unknown }).detail, ok);
+  } catch {
+    return "failed";
+  }
+}
+
+/** SEM-16a: Accept or Reject one item of a draft. Ids only. It never throws. */
+export function setMcpModelPart(name: string, version: number, body: VerdictBody): Promise<ActMessage> {
+  return modelAct(
+    fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/model/${encodeURIComponent(String(version))}/part`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ section: body.section, key: body.key, item_id: body.item_id, verdict: body.verdict }),
+    }),
+    body.verdict === "accept" ? "accepted" : "rejected",
+  );
+}
+
+/** SEM-16a: approve a draft. The gateway takes the role from the session. It never throws. */
+export function approveMcpModel(name: string, version: number): Promise<ActMessage> {
+  return modelAct(
+    fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/model/${encodeURIComponent(String(version))}/approve`, {
+      method: "POST",
+    }),
+    "approved",
+  );
+}
+
+/** SEM-16a: "Read it again". It never throws. */
+export async function readMcpModelAgain(name: string): Promise<ActMessage> {
+  try {
+    const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/model/read-again`, { method: "POST" });
+    const body = (await res.json().catch(() => ({}))) as { state?: unknown; detail?: unknown };
+    if (res.ok) return body.state === "live" ? "live" : "queued";
+    return actMessage(res.status, body.detail, "queued");
+  } catch {
+    return "failed";
+  }
 }
 
 export async function disconnect(id: string): Promise<void> {

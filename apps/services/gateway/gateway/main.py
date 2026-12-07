@@ -589,6 +589,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.email_send_later_loop_skipped", error=str(exc))
 
+    # Start the thank-you mail job of the web forms (routes/crm/form_mail_job.py;
+    # spec crm_conversational.md "S13c build notes" N1). It starts with no
+    # condition. Each tick checks CRM_FORMS_MAIL_ORGS first, so with the flag
+    # empty it reads nothing and sends nothing. Fence: test_crm_thank_you_send.py.
+    try:
+        from gateway.routes.crm.form_mail_job import start_form_mail_loop
+        _log.info("gateway.crm_form_mail_loop", started=await start_form_mail_loop())
+    except Exception as exc:
+        _log.warning("gateway.crm_form_mail_loop_skipped", error=str(exc))
+
     # Start the reminder loop (gateway/reminders/loop.py; spec
     # calendar_events_reminders.md §5.4, WS-66 RM-2). Every 60 s it fires the
     # reminders that are due, checks back, and reschedules. Dark by default:
@@ -698,6 +708,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
     try:
+        # The mail health kind and its seed hook register at import (DIG-2,
+        # gateway/mail_health.py, D254). Dark: the seed needs MAIL_HEALTH_ORGS
+        # or CRM_HEALTH_ORGS (DIG-6a).
+        # Its own try, for the reason above.
+        from gateway import mail_health as _mail_health  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.mail_health_jobs_skipped", error=type(exc).__name__)
+    try:
         # The write-back kind of GitHub issues registers at import (WS-SF
         # SF-8a, gateway/github_writeback.py). Dark: no hook enqueues it yet
         # (SF-8b), and GITHUB_WRITEBACK_ORGS ships empty. Its own try, as above.
@@ -744,6 +762,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _log.info("gateway.agent_run_sweep", started=agent_run_sweep_started)
     except Exception as exc:
         _log.warning("gateway.agent_run_sweep_skipped", error=str(exc))
+
+    # Start the sweep of expired datasets (gateway/datasets/sweep.py; spec
+    # datasets.md §5.4, WS-DATA DATA-2a). Every 15 minutes it deletes the
+    # expired and failed sets of each org. It reads no flag, so a set never
+    # outlives its life. With no set, a tick costs one indexed read an org.
+    try:
+        from gateway.datasets.sweep import start_dataset_sweep
+        _log.info("gateway.dataset_sweep", started=await start_dataset_sweep())
+    except Exception as exc:
+        _log.warning("gateway.dataset_sweep_skipped", error=type(exc).__name__)
 
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
@@ -924,6 +952,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # Stop the thank-you mail job and wait for a tick in progress.
+    try:
+        from gateway.routes.crm.form_mail_job import stop_form_mail_loop
+        await stop_form_mail_loop()
+    except Exception:
+        pass
+
     # Stop the reminder loop and wait for a tick in progress.
     try:
         from gateway.reminders.loop import stop_reminder_loop
@@ -964,6 +999,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.agent_run_sweep import stop_agent_run_sweep
         await stop_agent_run_sweep()
+    except Exception:
+        pass
+
+    # Stop the sweep of expired datasets and wait for a tick in progress.
+    try:
+        from gateway.datasets.sweep import stop_dataset_sweep
+        await stop_dataset_sweep()
     except Exception:
         pass
 
@@ -1840,9 +1882,30 @@ if _HAS_MAF:
             except Exception:
                 pass
 
+            # The thread of this run. The control plane always sends it.
+            _thread_id: str = (
+                input_data.get("thread_id") or input_data.get("threadId") or ""
+            )
+
+            # Task 5516 (WB-45): this route builds the agent itself, so the
+            # executor's tool gate never sees it. Mail can enter the run
+            # through a delegated agent, and a forward can sit in the thread.
+            # So no tool of this run writes a memory store or a note, with no
+            # condition. The generator below binds the hold, so a delegated
+            # run is refused too. No surface of the product calls this route.
+            from orchestrator._tool_injection import (
+                bind_store_write_hold,
+                withhold_store_writes,
+            )
+
+            withhold_store_writes(agent)
+
             protocol_runner = _AgentFrameworkAgent(agent=agent)
 
             async def event_generator():
+                # Task 5516: each run that this one starts copies the hold.
+                # It binds before the runner starts the agent.
+                bind_store_write_hold()
                 encoder = _EventEncoder()
                 # Expose the run's tier so delegated specialists inherit it. Set
                 # HERE (inside the streaming generator) so the tools' ContextVar
@@ -1876,9 +1939,7 @@ if _HAS_MAF:
             # Redis subscriber: client disconnects don't kill the run, and the
             # reconnect endpoint can replay missed events.  thread_id comes from
             # the AG-UI request body (the control plane always sends it).
-            _thread_id: str = (
-                input_data.get("thread_id") or input_data.get("threadId") or ""
-            )
+            # ``_thread_id`` is read above, before the agent's tools are set.
 
             # Authoritative persistence at run end (core_loop_unification
             # Phase 1/2): fold the run's Redis event log into the same row
@@ -1935,6 +1996,17 @@ if _HAS_MAF:
                         )
                         return
                     if not (user_id and _mem_conv_in):
+                        return
+                    # Task 4732: a thread that holds a forwarded WhatsApp
+                    # turn never goes to Mem0 (fail closed, no flag).
+                    from gateway.routes.whatsapp_channel.bot_run import (
+                        forward_blocks_memory,
+                    )
+                    if await forward_blocks_memory(_organization_id, _thread_id):
+                        _log.info(
+                            "copilot_chat.run_end_memory_extraction_skipped_forward",
+                            thread_id=(_thread_id or "")[:12],
+                        )
                         return
                     try:
                         from acb_memory import (

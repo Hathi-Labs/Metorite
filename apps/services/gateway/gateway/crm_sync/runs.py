@@ -97,13 +97,13 @@ _FINISH_SQL = (
 _LATEST_SQL = (
     f"SELECT {_RUN_COLUMNS} FROM crm_sync_runs "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "ORDER BY started_at DESC LIMIT 1"
+    "ORDER BY started_at DESC NULLS LAST LIMIT 1"
 )
 
 _RECENT_SQL = (
     f"SELECT {_RUN_COLUMNS} FROM crm_sync_runs "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "ORDER BY started_at DESC LIMIT :n"
+    "ORDER BY started_at DESC NULLS LAST LIMIT :n"
 )
 
 _LAST_OK_SQL = (
@@ -136,7 +136,7 @@ _CREDITS_24H_SQL = (
 _RESUMES_AT_SQL = (
     "SELECT min(started_at) + interval '24 hours' AS at FROM ("
     "SELECT started_at, COALESCE(sum(COALESCE(credits_used, 0)) OVER ("
-    "ORDER BY started_at DESC, id DESC "
+    "ORDER BY started_at DESC NULLS LAST, id DESC "
     "ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS newer "
     "FROM crm_sync_runs WHERE organization_id = CAST(:org AS uuid) "
     "AND started_at > now() - interval '24 hours') AS w "
@@ -147,17 +147,17 @@ _RESUMABLE_IMPORT_SQL = (
     "SELECT counts, estimate FROM crm_sync_runs "
     "WHERE organization_id = CAST(:org AS uuid) AND kind = 'import' "
     "AND status IN ('failed', 'stopped') " + _AFTER_RESET
-    + "ORDER BY started_at DESC LIMIT 1"
+    + "ORDER BY started_at DESC NULLS LAST LIMIT 1"
 )
 
 _DUE_SQL = (
     "SELECT now() AS db_now, "
     "       (SELECT finished_at FROM crm_sync_runs "
     "         WHERE organization_id = CAST(:org AS uuid) AND finished_at IS NOT NULL "
-    "         ORDER BY finished_at DESC LIMIT 1) AS last_finished, "
+    "         ORDER BY finished_at DESC NULLS LAST LIMIT 1) AS last_finished, "
     "       (SELECT credits_used FROM crm_sync_runs "
     "         WHERE organization_id = CAST(:org AS uuid) AND finished_at IS NOT NULL "
-    "         ORDER BY finished_at DESC LIMIT 1) AS last_credits, "
+    "         ORDER BY finished_at DESC NULLS LAST LIMIT 1) AS last_credits, "
     "       EXISTS (SELECT 1 FROM crm_sync_runs "
     "                WHERE organization_id = CAST(:org AS uuid) "
     "                  AND status = 'running' "

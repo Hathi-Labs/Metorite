@@ -530,6 +530,111 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
 }
 
 /**
+ * STU-I11b. The one MCP read of a draft, as `_USES_RE` of `acb_common/studio_manifest.py` names it:
+ * `mcp:<server>.<tool>`. The server is `MCP_SERVER_NAME`, and the tool is `MCP_TOOL_NAME`.
+ */
+const MCP_READ = /^mcp:[a-z0-9][a-z0-9-]{0,48}[a-z0-9]\.[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
+
+export interface LivePreviewDoorOptions {
+  /** The package uuid. */
+  packageId: string;
+  /** The `actions` of the draft. Only a plain action whose `uses` is the MCP read opens the read. */
+  actions: readonly DeclaredAction[] | undefined;
+  /** The refusing door of the app pane. It takes every other read and every run. */
+  base: StudioDataDoor;
+  /** Called once for each read that the gateway answers with `live_from`, with the server key. */
+  onLive: (server: string) => void;
+  /**
+   * Called once for each read that went to the network and gave no live answer: an empty read or a
+   * thrown one, with the server of the source. A read that never went to the network does not call it.
+   */
+  onNotLive?: (server: string) => void;
+  /** For a test. Default: the global `fetch`. */
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * STU-I11b. The door of the app pane of the Studio IDE when the working copy is the stored draft.
+ *
+ * ⚠️ THE ONE EXCEPTION. The app pane sends nothing, with one exception: a `read` whose source is
+ * `mcp:<server>.<tool>`, when the draft declares a plain action (no `set`) with exactly that `uses`.
+ * That read posts to the action route with `?preview=1`, so the gateway runs the live read of I11a
+ * (class A, behind `STUDIO_LIVE_PREVIEW_ORGS`) and writes nothing. The BFF signs a proof for EVERY
+ * POST to the action route, and a POST with no `preview=1` is a real write. So the URL ALWAYS holds
+ * `preview=1`. Every other read, every `run`, and each `object:`, `integration:`, `logic:`,
+ * `workflow:` and `manifest:` source goes to `base`. The door has no `ask` and no `spend`.
+ *
+ * A 200 with `live_from.server` gives ONE row `{result, truncated}` and calls `onLive`. A 200 with
+ * no `live_from` (a simulated answer) and a 403 `source_not_open` (the flag off) give no row. Each
+ * other status throws a `DoorReadError` with the plain sentence of `mapAnswer`.
+ */
+export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataDoor {
+  const { base } = opts;
+  const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  const ids = new Map<string, string>();
+  for (const a of opts.actions ?? []) {
+    if (!a || typeof a.id !== "string" || typeof a.uses !== "string") continue;
+    if (a.set !== undefined && a.set !== null) continue;
+    if (!ACTION_ID.test(a.id) || !MCP_READ.test(a.uses)) continue;
+    if (!ids.has(a.uses)) ids.set(a.uses, a.id);
+  }
+  const open = PACKAGE_ID.test(opts.packageId);
+
+  return {
+    scope: `${base.scope}:live`,
+    sample: true,
+
+    async read(source: StudioSource): Promise<Row[]> {
+      const action = source?.action;
+      const id = open && typeof action === "string" && MCP_READ.test(action) ? ids.get(action) : undefined;
+      if (!id) return base.read(source);
+      // `MCP_READ` holds the shape, so the server is the part between `mcp:` and the first dot.
+      const server = (action as string).slice(4).split(".")[0];
+      try {
+        const rows = await liveRead(source, id);
+        if (rows.length === 0) opts.onNotLive?.(server);
+        return rows;
+      } catch (e) {
+        opts.onNotLive?.(server);
+        throw e;
+      }
+    },
+
+    run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
+      return base.run(action, args, runOpts);
+    },
+  };
+
+  async function liveRead(source: StudioSource, id: string): Promise<Row[]> {
+    let status: number;
+    let body: unknown;
+    let wait: string | null;
+    try {
+      const res = await fetchImpl(actionUrl(opts.packageId, id) + "?preview=1", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(source.args ?? {}),
+      });
+      status = res.status;
+      body = await res.json().catch(() => ({}));
+      wait = res.headers?.get?.("Retry-After") ?? null;
+    } catch {
+      throw new DoorReadError(ACTION_FAILED, 0);
+    }
+    if (status >= 200 && status < 300) {
+      const from = isObject(body) && isObject(body.live_from) ? body.live_from.server : undefined;
+      if (!isObject(body) || typeof from !== "string") return [];
+      // The gateway resolves the stored draft. A server that is not the server of the source is no answer.
+      if (from !== (source.action as string).slice(4).split(".")[0]) return [];
+      opts.onLive(from);
+      return [{ result: body.result, truncated: body.truncated === true }];
+    }
+    if (status === 403 && detailOf(body).code === "source_not_open") return [];
+    throw new DoorReadError(mapAnswer(status, body, wait).message ?? ACTION_FAILED, status);
+  }
+}
+
+/**
  * Keep one door while the actions stay the same (STU-D2b fix round 1, P2-B). A page
  * reads the package again on focus, and the read gives a new object each time. A new
  * door would reset the edit store and the delete flow, so the door is keyed on the
@@ -584,6 +689,8 @@ export interface ObjectRow {
   rules: Array<Record<string, unknown>>;
   /** STU-AF5c. The record page of the manifest object (`RecordDef`). The store row has none, so `getPackage` copies it. */
   record?: { tabs?: unknown[] } | null;
+  /** STU-D22b-2. The parent of a notes object (D22b-1). The store row has none, so `getPackage` copies it. */
+  notes_of?: string | null;
 }
 
 /**
@@ -715,33 +822,47 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   if (!PACKAGE_ID.test(id)) throw new StudioOff();
   const body = await getJson(`/api/studio/packages/${id}`, fetchImpl);
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
-  const manifest = isObject(pkg.manifest) ? pkg.manifest : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
+  const access = packageAccess(pkg);
+  const detail = manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects);
+  // LOOK-4c-2: the owner's frame names the hash of its manifest. The draft pane (ONE-2) mounts no probe.
+  const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
+    ? pkg.manifest_hash : null;
+  return hash ? { ...detail, draftHash: hash } : detail;
+}
+
+/**
+ * The detail of a package from its manifest and its object rows. Pure. `getPackage` gives the rows of
+ * the store. The app pane of the Studio IDE (ONE-2, `lib/studio/draftFrame.ts`) gives rows that it
+ * makes from the DRAFT manifest, so both read the manifest the same way.
+ */
+export function manifestDetail(
+  id: string, name: string, access: PackageAccess, raw: unknown, objects: readonly ObjectRow[],
+): PackageDetail {
+  const manifest = isObject(raw) ? raw : {};
   const actions = Array.isArray(manifest.actions) ? (manifest.actions.filter(isObject) as unknown as DeclaredAction[]) : [];
   const views = Array.isArray(manifest.views) ? (manifest.views.filter(isObject) as unknown as ViewDef[]) : [];
   const pages = Array.isArray(manifest.pages) ? (manifest.pages.filter(isObject) as unknown as PageDef[]) : [];
   const nav = Array.isArray(manifest.nav) ? (manifest.nav.filter(isObject) as unknown as NavSection[]) : [];
   const objectAccess: Record<string, Record<string, unknown>[] | null> = {};
   const records = new Map<string, NonNullable<ObjectRow["record"]>>();
+  const notesOf = new Map<string, string>();
   const objectNames: string[] = [];
   for (const o of Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : []) {
     if (typeof o.name !== "string") continue;
     objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
     objectNames.push(o.name);
     if (isObject(o.record)) records.set(o.name, o.record as NonNullable<ObjectRow["record"]>);
+    if (typeof o.notes_of === "string" && o.notes_of) notesOf.set(o.name, o.notes_of);
   }
   // STU-AF5c: the record page reads `record` from the row, so the manifest's value goes on it by name.
+  // STU-D22b-2: the same for `notes_of`, so the Activity tab finds the comments of a record.
   const rows = objects.map((row) => {
     const record = records.get(row.name);
-    return record ? { ...row, record } : row;
+    const notes = notesOf.get(row.name);
+    return record || notes ? { ...row, ...(record ? { record } : {}), ...(notes ? { notes_of: notes } : {}) } : row;
   });
-  const access = packageAccess(pkg);
-  const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
-    ? pkg.manifest_hash : null;
-  return {
-    id, name: String(pkg.name ?? ""), access, actions, objects: rows, views, pages, nav, objectAccess, objectNames,
-    ...(hash ? { draftHash: hash } : {}),
-  };
+  return { id, name, access, actions, objects: rows, views, pages, nav, objectAccess, objectNames };
 }
 
 /**

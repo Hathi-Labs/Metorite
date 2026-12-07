@@ -863,6 +863,11 @@ async def _claim_call(
     :func:`_claim_write` for a write of ``MCP_WRITE_ROUTES``. A read of
     ``MCP_ROUTES`` needs neither. A refusal reason (401), or ``None``.
 
+    STU-ONE-5 (``ai_studio.md`` §6.5 rule 11): each pair of
+    ``agent_oauth.STUDIO_ROUTES``, a read too, needs ``studio:write`` on the
+    connection row, else ``"write_scope"``. A write of those pairs needs it
+    IN PLACE of ``projects:write``.
+
     A write of ``MCP_WRITE_ROUTES`` needs ``projects:write``. The ask of
     ``app_write`` (MCP-P1b-2, AD-4) needs any ``<app>:write`` of an app that
     the door serves (``agent_oauth.request_write_scope``), and the route
@@ -903,10 +908,16 @@ async def _claim_call(
         raise _box_only(agent_oauth.BOX_RUNNER_ONLY_CODE)
     if door is not None:
         return await _door_gate(connection, door, nonce, via, approval)
+    studio = pair in agent_oauth.STUDIO_ROUTES
+    if studio and agent_oauth.STUDIO_WRITE not in connection.scopes:
+        # STU-ONE-5: each pair of the Studio folder tools, a read too.
+        return "write_scope"
     if nonce is not None:
         scope: str | None = agent_oauth.PROJECTS_WRITE
         if pair == agent_oauth.REQUEST_ASK_ROUTE:
             scope = agent_oauth.request_write_scope(connection.scopes)
+        elif studio:
+            scope = agent_oauth.STUDIO_WRITE
         if scope is None:
             return "write_scope"
         return await _claim_write(connection, nonce, scope, batch, rows)

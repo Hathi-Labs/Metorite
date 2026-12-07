@@ -84,6 +84,9 @@ def gw(monkeypatch) -> _Gateway:
     monkeypatch.setattr(pt, "_current_user_email", lambda: ADMIN)
     # Task 5249: a write acts as the VERIFIED member of the run.
     monkeypatch.setattr(pt, "_run_member", lambda: ADMIN)
+    # Task 5266: the card names people with their hours, so the write acts
+    # only in the member's own solo chat. These cases run in one.
+    monkeypatch.setattr(pt, "_solo", lambda: True)
     monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: True)
     return g
 
@@ -108,6 +111,15 @@ async def test_an_approved_change_dry_runs_shows_one_card_and_writes_once(gw, ca
     assert len(real) == 1
     # The change goes onto the policy of now: a field left out stays.
     assert real[0][2]["policy"] == {**NOW, "hours_per_day": 6}
+
+
+async def test_a_chat_that_others_can_read_reads_no_schedule(gw, card, monkeypatch) -> None:
+    """Task 5266. Mutation: drop the solo check -> GET /auth/me goes out -> red."""
+    monkeypatch.setattr(pt, "_solo", lambda: False)
+    for changes in ({"hours_per_day": 6}, {}):
+        out = await pt.set_work_schedule(changes)
+        assert out == {"ok": False, "error": pt._W_NOT_SOLO}
+    assert gw.calls == [] and card.shown == []
 
 
 async def test_a_member_without_the_right_gets_no_card_and_no_put(gw, card) -> None:

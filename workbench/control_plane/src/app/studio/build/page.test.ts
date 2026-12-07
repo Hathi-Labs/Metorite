@@ -21,6 +21,8 @@
  * ONE-1a fix round: draw a second ProblemsPanel, drop `followSelected`, drop the Files branch pick, or
  *   pass `languageOf` with the flag off. The ONE-1a fences below turn red.
  * Fix round 1: add `addCommand(` to `CodeEditor`, drop `key={editorKey}`, use a bare `Input` for a label, or call `onRevert` with no question. The fences of P1-b to P2-a turn red.
+ * STU-I11b: import `createRealDoor`, `createDoorKeeper` or `getPackage` into a part, call `createLivePreviewDoor(`
+ *   twice, or drop `?preview=1` from it. "the app pane reaches the network only through createLivePreviewDoor" turns red.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -83,6 +85,19 @@ describe("/studio/build", () => {
     expect(lib("useDraftEditor.ts")).not.toMatch(/\bfetch\(/);
     expect(lib("draftEditor.ts")).toContain("saveDraft(");
     expect(page).toContain("useDraftEditor(");
+  });
+
+  it("the app pane reaches the network only through createLivePreviewDoor", () => {
+    // STU-I11b. The one exception to "no tab calls the network": a declared mcp read, with preview=1.
+    expect(all).not.toMatch(/\b(?:createRealDoor|createDoorKeeper|getPackage)\b/);
+    const pane = read("components/AppPreview.tsx");
+    expect(pane.match(/createLivePreviewDoor\(/g)).toHaveLength(1);
+    const door = readFileSync(new URL("../../../lib/studio/realDoor.ts", here), "utf8").replace(/\r\n/g, "\n");
+    const start = door.indexOf("export function createLivePreviewDoor(");
+    expect(start).toBeGreaterThan(0);
+    const body = door.slice(start, door.indexOf("\n}\n", start));
+    expect(body).toContain("?preview=1");
+    expect(body).not.toMatch(/\b(?:PUT|PATCH|DELETE)\b/);
   });
 
   it("leaves Publish out: Mira publishes after the plan card", () => {
@@ -358,7 +373,7 @@ describe("/studio/build", () => {
   it("shows the Problems line only through the layout rule (ONE-1a)", () => {
     expect(page).toContain("const panelShown = !ONE_IDE || (problemsLineShown(problemCount) && problemsOpen);");
     expect(page).toContain("const oneLine = !ONE_IDE || !problemsLineShown(problemCount) || problemsOpen ? null");
-    // One ProblemsPanel on the desktop and one on the phone, so the flag adds no copy of its props.
+    // One ProblemsPanel on the desktop and one shared by both phone branches (ONE-1b).
     expect(page.match(/<ProblemsPanel /g)).toHaveLength(2);
   });
   it("the tabs follow the file actions, and the Files branch opens the Files tab (ONE-1a)", () => {
@@ -373,5 +388,34 @@ describe("/studio/build", () => {
     expect(page).toContain("const foldKey = useFoldKeyLabel();");
     expect(page).toContain("noun: `the explorer (${foldKey})`");
     expect(page).not.toContain("(Ctrl+B)");
+  });
+  // ── ONE-1b: the phone switch, Chat and App ──
+  it("the phone switch opens the shell sheet and mounts no chat (ONE-1b)", () => {
+    expect(page).toContain('if (onePhone && !assistantState().open) openAssistant({ mode: "full" });');
+    expect(page).toContain("const problemsPanel = (");
+    expect(page.match(/\? problemsPanel : null/g)).toHaveLength(2);
+    expect(page).toContain('if (id === "chat") openAssistant({ mode: "full" });');
+    expect(page).toContain('else if (assistantState().open) setAssistantMode("peek");');
+    expect(page).not.toMatch(/AgentChat/);
+    expect(page).toContain("<Tabs tabs={PHONE_VIEWS}");
+  });
+  it("flag off keeps the phone page as before (ONE-1b)", () => {
+    expect(page).toContain("const onePhone = ONE_IDE && isMobile && shellChatOn();");
+    expect(page).toContain("if (onePhone) {");
+    expect(page).not.toContain("if (isMobile && ONE_IDE) {");
+    const off = page.slice(page.indexOf("  if (isMobile) {\n    // The Problems tab"), page.indexOf("  return (\n    <Frame title={draft.name} actions={actions}\n      rail="));
+    expect(off).toContain("<Tabs tabs={phoneTabs} activeTab={phoneTab} onTabChange={setPhoneTab} variant=\"segmented\"");
+    expect(off).not.toMatch(/PHONE_VIEWS|phone\.view|openAssistant/);
+    expect(page).toContain("const nextPhone = onePhone ? followSheet(phone, sheetShown) : phone;");
+  });
+  it("the Ide does not subscribe to the whole assistant (ONE-1b)", () => {
+    expect(page).not.toContain("useAssistant(");
+    expect(page).toContain("useSheetFull()");
+    expect(page).toContain("useState(() => phoneStart(assistantState()))");
+    const hook = read("../../../lib/shell/assistant.ts");
+    expect(hook).toContain("useSyncExternalStore(subscribe, getSheetFull, getServerSheetFull)");
+  });
+  it("a pick shows the App on the phone (ONE-1b)", () => {
+    expect(page).toContain('if (isMobile) { setPhoneTab("editor"); setPhone(phonePick); }');
   });
 });
