@@ -13,12 +13,26 @@ What it proves:
 - a custom (mirrored) module and Contacts export, grouped, with a total row;
 - 2,000 records give one whole file, and more than 10,000 give none.
 
+DATA-2e (task 5412, ``datasets.md`` §7) adds the ``dataset`` source and the
+``csv`` format. The read goes through the one store, as the run's Binding of
+``orchestrator/data_tools.py`` with its folded check, on the same database:
+
+- a set of 1,000 rows gives a file of 1,000 data rows, and the tool answer
+  holds none of them. A CSV of 1,000 rows holds every row, and a header
+  ``=cmd`` is guarded;
+- another member's handle and a handle of org B give "not found";
+- a revoked grant and a new consent id after a reconnect give "not found";
+- a room run where one member lacks the grant gives "not found", and the same
+  member's solo run reads the set (the positive control);
+- an expired set gives "not found".
+
 A hermetic fake agrees with any SQL it is handed, so these need the database.
 """
 
 from __future__ import annotations
 
 import io
+import json
 import uuid
 from typing import Any
 
@@ -38,6 +52,19 @@ from tests.unit.test_crm_modules_routes_r8 import (
     _record,
     _seed_org,
 )
+from tests.unit.test_data_query_r8 import (  # DATA-2e: the dataset fixtures, one copy
+    ALICE,
+    COLUMNS,
+    INVOICES,
+    _bound,
+    _Caller,
+    _connect,
+    _in,
+    _invoices_set,
+    _run_check,
+    db,  # noqa: F401 — a fixture
+    room,  # noqa: F401 — a fixture
+)
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -45,6 +72,12 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 
 pytestmark = _DB_GATE
+
+
+def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
+    from tests.unit import _r8_lists as r8_lists
+
+    assert "tests/unit/test_make_spreadsheet_r8.py" in r8_lists.must_run()
 
 _TABLES = (
     "crm_contacts", "crm_companies", "crm_module_records", "crm_field_defs",
@@ -368,3 +401,191 @@ async def test_a_search_that_finds_only_near_spellings_exports_nothing(
     out, book = await chat.export(user, spec)
     assert out["ok"] is False and "Near spellings" in out["error"], out
     assert book is None
+
+
+# ── DATA-2e: the dataset source and the csv format ──────────────────────────
+
+
+async def _data_file(ns: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *,
+                     org: str, member: str, has: Any, handle: str,
+                     fmt: str = "spreadsheet", **shape: Any) -> tuple[dict, list[Any]]:
+    """``make_document`` in a run of *member* whose dataset tools attached
+    with *has*, the folded check of the run. Returns the answer and the files."""
+    import importlib
+
+    from acb_common import bind_run_context
+    from acb_common._log import run_context_scope
+    from acb_skills import documents
+    from orchestrator import api_tools, data_tools
+
+    from tests.unit._maf_mcp_fakes import native_agent
+
+    wa = importlib.import_module("acb_skills.write_artifact")
+
+    async def _quiet(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(wa, "_notify", _quiet)
+    monkeypatch.setattr(wa, "mirror_to_blob_store", _quiet)
+    monkeypatch.setattr(api_tools, "_bound_org", lambda: org)
+    monkeypatch.setattr(api_tools, "_bound_member", lambda: member)
+    folder = tmp_path / uuid.uuid4().hex
+    folder.mkdir()
+    run = f"run-{uuid.uuid4().hex[:12]}"
+    spec = {"format": fmt, "title": "Invoices", "sheets": [
+        {"name": "Invoices", "source": {"type": "dataset", "dataset": handle}, **shape}]}
+    async with tenant_engine_scope(ns.app_url.render_as_string(hide_password=False)):
+        with run_context_scope(), wa.artifact_context_scope():
+            bind_run_context(run_id=run)
+            token = data_tools._RUN_BINDINGS.set(data_tools._RUN_BINDINGS.get())
+            try:
+                attached = await data_tools.attach(native_agent(), org=org, member=member,
+                                                   has=has)
+                assert attached == ["data_query"]
+                wa.bind_artifact_context(workspace_root=str(folder), session_id="s",
+                                         agent_name="orchestrator", run_id=run)
+                out = await documents.make_document(spec)
+            finally:
+                data_tools._RUN_BINDINGS.reset(token)
+    return out, sorted(folder.rglob("*.*"))
+
+
+def _yes(_perm: str) -> bool:
+    return True
+
+
+def _no_rows_in(out: dict[str, Any]) -> None:
+    said = json.dumps(out)
+    assert "INV-" not in said, "a row reached the tool answer"
+    assert not any(c in said for c in ("Acme", "Bharat Tools", "Cosmo")), said
+
+
+async def test_data2e_a_set_of_1000_rows_gives_a_file_of_1000_rows_and_no_row_to_the_model(
+    db, tmp_path, monkeypatch,  # noqa: F811 — a fixture
+) -> None:
+    alice = _Caller(db.org_a, "alice@dq.test")
+    handle = await _invoices_set(db, alice)
+    out, files = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                                  member="alice@dq.test", has=_yes, handle=handle)
+    assert out["ok"] is True and out["rows"] == 1000, out
+    (path,) = files
+    sheet = load_workbook(io.BytesIO(path.read_bytes())).worksheets[0]
+    lines = [[c.value for c in row] for row in sheet.iter_rows()]
+    assert lines[0] == [c["name"] for c in COLUMNS]
+    assert sorted(line[0] for line in lines[1:]) == sorted(r["invoice_number"] for r in INVOICES)
+    assert len(lines) == 1 + 1000
+    _no_rows_in(out)
+
+    # The top 10 of one branch first: the demo of task 5402 (a file, not a limit).
+    out, files = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                                  member="alice@dq.test", has=_yes, handle=handle,
+                                  where=[{"field": "branch_name", "equals": "Pune"}],
+                                  sort=["-balance"])
+    pune = [r for r in INVOICES if r["branch_name"] == "Pune"]
+    assert out["ok"] is True and out["rows"] == len(pune), out
+    _no_rows_in(out)
+
+
+async def test_data2e_a_csv_of_1000_rows_holds_every_row_and_guards_a_header(
+    db, tmp_path, monkeypatch,  # noqa: F811 — a fixture
+) -> None:
+    from gateway.datasets import store
+
+    alice = _Caller(db.org_a, "alice@dq.test")
+    conn = await _connect(db, db.org_a)
+    run = store.RunRef(agent_name="orchestrator", thread_id=f"t-{uuid.uuid4().hex[:12]}")
+    with _bound(run):
+        made = await _in(db, store.create_data_set, alice, run, source_kind="api",
+                         connection_id=conn.id, op="list_invoices", args={},
+                         columns=[*COLUMNS, {"name": "=cmd", "type": "text"}])
+    rows = [{**r, "=cmd": "=HYPERLINK(1)"} for r in INVOICES]
+    await _in(db, store.append_rows, alice, made.handle, rows)
+    await _in(db, store.finish_set, alice, made.handle, "ready", stopped_by=None)
+
+    out, files = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                                  member="alice@dq.test", has=_yes, handle=made.handle,
+                                  fmt="csv")
+    assert out["ok"] is True and out["rows"] == 1000, out
+    (path,) = files
+    assert path.suffix == ".csv"
+    lines = [line for line in path.read_bytes().decode("utf-8-sig").split("\r\n") if line]
+    assert lines[0].split(",")[-1] == "'=cmd", lines[0]
+    assert len(lines) == 1 + 1000
+    assert {line.split(",")[0] for line in lines[1:]} == {r["invoice_number"] for r in INVOICES}
+    assert all(line.endswith(",'=HYPERLINK(1)") for line in lines[1:])
+    _no_rows_in(out)
+
+
+async def test_data2e_another_member_and_another_org_get_not_found(
+    db, tmp_path, monkeypatch,  # noqa: F811 — a fixture
+) -> None:
+    alice = _Caller(db.org_a, "alice@dq.test")
+    handle = await _invoices_set(db, alice)
+    for org, member in ((db.org_a, "bob@dq.test"), (db.org_b, "alice@dq.test")):
+        for fmt in ("spreadsheet", "csv"):
+            out, files = await _data_file(db, tmp_path, monkeypatch, org=org, member=member,
+                                          has=_yes, handle=handle, fmt=fmt)
+            assert out == {"ok": False, "error": "Dataset not found. Nothing was exported."}
+            assert files == []
+
+
+async def test_data2e_a_revoked_grant_and_a_reconnect_give_not_found(
+    db, tmp_path, monkeypatch,  # noqa: F811 — a fixture
+) -> None:
+    alice = _Caller(db.org_a, "alice@dq.test")
+    handle = await _invoices_set(db, alice)
+    out, _ = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                              member="alice@dq.test", has=lambda _p: False, handle=handle)
+    assert out["error"] == "Dataset not found. Nothing was exported.", out
+
+    ok, _ = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                             member="alice@dq.test", has=_yes, handle=handle)
+    assert ok["ok"] is True, "the positive control"
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE integration_connections SET consent_id = gen_random_uuid() "
+                       "WHERE organization_id = CAST(:o AS uuid)"), {"o": db.org_a})
+    for fmt in ("spreadsheet", "csv"):
+        out, files = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                                      member="alice@dq.test", has=_yes, handle=handle, fmt=fmt)
+        assert out["error"] == "Dataset not found. Nothing was exported." and files == [], out
+
+
+async def test_data2e_a_room_member_without_the_grant_makes_the_file_not_found(
+    db, room, tmp_path, monkeypatch,  # noqa: F811 — a fixture
+) -> None:
+    pytest.importorskip("orchestrator")
+    handle = await _invoices_set(db, _Caller(db.org_a, ALICE))
+    solo, _ = await _data_file(db, tmp_path, monkeypatch, org=db.org_a, member=ALICE,
+                               has=await _run_check(db, None), handle=handle)
+    assert solo["ok"] is True and solo["rows"] == 1000, "the positive control"
+    folded = await _run_check(db, room)
+    for fmt in ("spreadsheet", "csv"):
+        out, files = await _data_file(db, tmp_path, monkeypatch, org=db.org_a, member=ALICE,
+                                      has=folded, handle=handle, fmt=fmt)
+        assert out["error"] == "Dataset not found. Nothing was exported." and files == [], out
+
+
+async def test_data2e_an_expired_set_gives_not_found(
+    db, tmp_path, monkeypatch,  # noqa: F811 — a fixture
+) -> None:
+    alice = _Caller(db.org_a, "alice@dq.test")
+    handle = await _invoices_set(db, alice)
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE data_sets SET created_at = now() - interval '3 days', "
+                       "expires_at = now() - interval '1 second' WHERE id = :h"), {"h": handle})
+    out, files = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                                  member="alice@dq.test", has=_yes, handle=handle)
+    assert out["error"] == "Dataset not found. Nothing was exported." and files == [], out
+
+
+async def test_data2e_a_partial_set_says_partial_in_the_file(
+    db, tmp_path, monkeypatch,  # noqa: F811 — a fixture
+) -> None:
+    alice = _Caller(db.org_a, "alice@dq.test")
+    handle = await _invoices_set(db, alice, state="partial")
+    out, files = await _data_file(db, tmp_path, monkeypatch, org=db.org_a,
+                                  member="alice@dq.test", has=_yes, handle=handle)
+    assert out["ok"] is True and out["partial"] == [{"sheet": "Invoices", "stopped_by": "time"}]
+    sheet = load_workbook(io.BytesIO(files[0].read_bytes())).worksheets[0]
+    last = [c.value for c in list(sheet.iter_rows())[-1]]
+    assert str(last[0]).startswith('Partial: the fetch of this dataset stopped at its bound "time"')

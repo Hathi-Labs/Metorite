@@ -369,3 +369,54 @@ def test_the_group_and_total_rows_use_the_noun_of_the_source() -> None:
     _, book = _make(_sheet(group_by="city", totals=True), table)
     labels = [r[0] for r in _grid(book.worksheets[0]) if r[0] and ":" in str(r[0])]
     assert labels == ["Goa: 1 customer", "Pune: 2 customers", "Total: 3 customers"]
+
+
+# ── DATA-2e: a slot held over the read, the dataset types and the note ──────
+
+
+async def test_a_held_slot_counts_the_read_and_the_build_as_one() -> None:
+    """``held_slot`` takes the slot BEFORE a large read, and ``run_in_slot``
+    takes it over, so the build takes no second slot. Mutation: let
+    ``run_in_slot`` take a slot of its own -> BUSY with one held -> red."""
+    async with xe.held_slot(True) as held:
+        assert held is not None and _free_slots() == xe.MAX_BUSY_EXPORTS - 1
+        with held_slots(1):
+            # Both slots are taken, and the build of the held read still runs.
+            assert await xe.run_in_slot(True, lambda: 5, held=held) == 5
+    assert _free_slots() == xe.MAX_BUSY_EXPORTS
+
+
+async def test_a_held_slot_frees_on_a_refusal_and_never_twice() -> None:
+    """A read that is refused frees its slot at the end of the block, and a
+    slot that the build thread freed is not freed again. Mutation: drop the
+    ``handed`` check -> the semaphore is released twice -> ValueError."""
+    with pytest.raises(ValueError, match="not found"):
+        async with xe.held_slot(True):
+            raise ValueError("Dataset not found.")
+    assert _free_slots() == xe.MAX_BUSY_EXPORTS
+    async with xe.held_slot(True) as held:
+        await xe.run_in_slot(True, lambda: None, held=held)
+    assert _free_slots() == xe.MAX_BUSY_EXPORTS
+    with held_slots(2), pytest.raises(xe.SpreadsheetError, match=re.escape(xe.BUSY_TEXT)):
+        async with xe.held_slot(True):
+            pass
+    async with xe.held_slot(False) as none:
+        assert none is None and _free_slots() == xe.MAX_BUSY_EXPORTS
+
+
+def test_a_type_of_the_source_is_the_default_and_a_column_type_wins() -> None:
+    table = xe.Table(fields=_fields("a", "b"), rows=[{"a": "7", "b": "8"}],
+                     types={"a": "number", "b": "number"})
+    plan = xe.parse_spec({"sheets": [{"source": {"type": "dataset"},
+                                      "columns": ["a", {"field": "b", "type": "text"}]}]})[0]
+    part = xe.shape(plan, table)
+    assert part.types == ["number", "text"] and part.lines[0][0] == [7, "8"]
+
+
+def test_a_note_is_the_last_line_of_its_sheet_and_is_guarded() -> None:
+    table = xe.Table(fields=_fields("n"), rows=[{"n": 1}], note="=cut at a bound")
+    built = xe.build([xe.parse_spec(_sheet())[0]], [table])
+    sheet = load_workbook(io.BytesIO(built.data)).worksheets[0]
+    last = list(sheet.iter_rows())[-1][0]
+    assert last.value == "=cut at a bound" and last.data_type == "s" and last.quotePrefix
+    assert last.font.b and built.rows == 1
