@@ -404,6 +404,17 @@ class TestTheOutput:
         assert cr.missed_package(ORG, "run-5530") is True
         assert cr.missed_package(ORG, "run-other") is False
 
+    async def test_an_import_error_of_a_name_gives_no_next_step(self, box, monkeypatch) -> None:
+        # Fix round 1: only a missing module counts, not a bad name.
+        from acb_skills.write_artifact import bind_artifact_context
+
+        monkeypatch.setattr(cr, "_MISSING_RUNS", {})
+        bind_artifact_context(session_id=THREAD, member=MEMBER, run_id="run-5530")
+        box["result"] = _Result(exit_code=1, stdout="", stderr=(
+            "ImportError: cannot import name 'X' from 'collections'"))
+        out = await cr.compute_run("from collections import X", [])
+        assert "next" not in out and cr.missed_package(ORG, "run-5530") is False
+
     async def test_another_failure_gives_no_next_step(self, box, monkeypatch) -> None:
         from acb_skills.write_artifact import bind_artifact_context
 

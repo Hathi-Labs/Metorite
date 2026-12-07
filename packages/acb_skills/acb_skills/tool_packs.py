@@ -7245,6 +7245,7 @@ class FindTools(FunctionMiddleware):
     Task 5530 (§12.4 decision 12): with *build_ask* set too, ONE search of the
     run whose *build_ask* says yes runs the hook BEFORE step 3. A sentence
     answers the search, and no tool joins. No sentence gives step 3 as before.
+    After that call, the hook never runs again in the run.
     """
 
     def __init__(
@@ -7264,7 +7265,9 @@ class FindTools(FunctionMiddleware):
         #: for the live list, ONE search of the run asks the gap hook BEFORE
         #: the rank. None: the rank of today.
         self._build_ask = build_ask
-        #: True after one search of the run took the build-ask path.
+        #: True after one search of the run took the build-ask path. Then
+        #: the gap hook never runs again in this run (fix round 1): no second
+        #: model call and no second gap row, also after a timeout.
         self.build_asked = False
         self.tool = find_tool(candidates.packs)
         self._lock = run_lock(record)
@@ -7479,6 +7482,8 @@ class FindTools(FunctionMiddleware):
         then the sentence of the gap hook when it gives one. A cancel of the
         run passes through. Each other fault gives :data:`FIND_NONE`."""
         none = self._none_text()
+        if self.build_asked:
+            return none
         told = await self._gap_sentence(query, live)
         return none if told is None else f"{none}\n\n{told}"
 

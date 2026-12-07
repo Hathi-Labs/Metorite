@@ -129,7 +129,9 @@ MISSING_PACKAGE = (
     "tools, call it once with a short query that says what the work must do. "
     "A new tool can install the package after the member approves it."
 )
-_MISSING_PACKAGE = re.compile(r"\b(?:ModuleNotFoundError|ImportError)\b|No module named")
+#: Only a module that is not there. An ``ImportError`` of a name inside a
+#: module that is there ("cannot import name") is a bug of the code.
+_MISSING_PACKAGE = re.compile(r"\bModuleNotFoundError\b|No module named")
 #: The runs whose compute_run failed for a missing package, by (org, run).
 #: ``orchestrator.tool_gap_path`` reads it (:func:`missed_package`). The
 #: oldest key goes at :data:`MISSING_RUNS_MAX` keys, so the memory stays

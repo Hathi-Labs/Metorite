@@ -156,16 +156,30 @@ BUILD_ASK_EVENT = "sandbox.tool.gap_build_ask"
 #: The words that may stand between the verb and "tool" in a build ask.
 _ASK_FILL = (r"(?:me|us|a|an|the|that|this|one|new|reusable|small|simple|custom|python|"
              r"own|my|our|quick|little|proper)")
-#: A build ask: "build a new reusable tool", "make me a QR tool". At most
-#: four fill words, then at most one other word, then "tool" or "tools".
+#: What may follow "tool" in a build ask: the end, a mark, or one of these
+#: words. So "a tool call", "a tool-tip" and "a Slack tool post" are no ask.
+_ASK_AFTER = (r"(?:$|[.,:;!?)]|\s+(?:that|which|to|for|so|and|please|called|named|in|with|"
+              r"using|from|it|now|here|of|as|i|we)\b)")
+#: A build ask: "build me a QR code tool", "make a new reusable tool". At
+#: most four fill words, then at most two other words, then "tool" or "tools".
 _BUILD_ASK = re.compile(
-    rf"\b(build|make|create|develop)\s+((?:{_ASK_FILL}\s+){{0,4}})(?:[\w-]{{1,24}}\s+)?tools?\b",
+    rf"\b(?:build|make|create|develop)\s+((?:{_ASK_FILL}\s+){{0,4}})"
+    rf"(?:[\w]{{1,24}}\s+){{0,2}}tools?(?=[^\w-]|$){_ASK_AFTER}",
     re.IGNORECASE)
-#: A "make" or "create" ask needs one of these fill words, so "make the tool
-#: call" is no ask. A "build" ask needs none.
+#: Each ask needs one of these fill words, so "build the export tool" and
+#: "build tools for this later" are no ask.
 _ASK_FRESH = frozenset({"a", "an", "new", "reusable", "custom", "me", "us", "own"})
-#: A negation just before the verb: "do not build a tool".
-_ASK_NEGATED = re.compile(r"(?:\bnot|n't|\bnever|\bno need to)\s+(?:\w+\s+)?$", re.IGNORECASE)
+#: A build ask of "that tool" or "this tool", when the same text says "I need
+#: a reusable tool" first.
+_ASK_BACK = re.compile(rf"\b(?:build|make|create|develop)\s+(?:that|this)\s+tool{_ASK_AFTER}",
+                       re.IGNORECASE)
+_ASK_NEED = re.compile(r"\b(?:need|want)\s+(?:a|an)\s+(?:new\s+|reusable\s+|custom\s+)+tool\b",
+                       re.IGNORECASE)
+#: A negation in the sentence before the verb: "I don't think you should
+#: build a tool".
+_ASK_NEGATED = re.compile(r"\bnot\b|n't\b|\bnever\b|\bno need\b", re.IGNORECASE)
+#: The end of a sentence.
+_SENTENCE_END = re.compile(r"[.!?\n]")
 
 GapHook = Callable[[str, Sequence[Any]], Awaitable[str | None]]
 
@@ -438,27 +452,36 @@ def inline_build_open(org: str, live: Sequence[Any]) -> bool:
 def explicit_build_ask(text: object) -> bool:
     """True when *text* asks to build a new tool (task 5530, §12.4 decision
     12). Pure. The caller passes the member's TYPED words of the turn only
-    (``assistant_profile.typed_words``), never a tool result or a query."""
+    (``assistant_profile.typed_words``), never a tool result or a query.
+
+    An ask needs a word of :data:`_ASK_FRESH`, or "that tool" after a need
+    of a new tool (:data:`_ASK_BACK`). A negation from the start of the
+    sentence to the verb cancels the ask."""
     words = " ".join(str(text or "").split())
+
+    def _negated(start: int) -> bool:
+        head = words[:start]
+        ends = [m.end() for m in _SENTENCE_END.finditer(head)]
+        return bool(_ASK_NEGATED.search(head[ends[-1] if ends else 0:]))
+
     for match in _BUILD_ASK.finditer(words):
-        verb = match.group(1).lower()
-        fill = {w.lower() for w in match.group(2).split()}
-        if verb != "build" and not fill & _ASK_FRESH:
-            continue
-        if _ASK_NEGATED.search(words[max(0, match.start() - 30):match.start()]):
-            continue
-        return True
+        fill = {w.lower() for w in match.group(1).split()}
+        if fill & _ASK_FRESH and not _negated(match.start()):
+            return True
+    if _ASK_NEED.search(words):
+        return any(not _negated(m.start()) for m in _ASK_BACK.finditer(words))
     return False
 
 
-def member_build_ask(org: str, run: str, live: Sequence[Any]) -> str | None:
+def member_build_ask(org: str, run: str, live: Sequence[Any], *,
+                     compute: bool = True) -> str | None:
     """Why this run asks for a new tool, or None (task 5530). ``typed``: the
     member's typed words of this turn hold a build ask
     (:func:`explicit_build_ask`). ``compute``: a ``compute_run`` of this run
     failed for a missing package. Both need ``build_tool`` in the request
     (:func:`build_tool_in`), so an org without the four switches sees no
-    change. *org* and *run* come from the run binding (R5). A fault reads as
-    None."""
+    change. *org* and *run* come from the run binding (R5). *compute* False
+    leaves out the ``compute`` reason. A fault reads as None."""
     if not build_tool_in(live):
         return None
     try:
@@ -471,7 +494,7 @@ def member_build_ask(org: str, run: str, live: Sequence[Any]) -> str | None:
     try:
         from acb_skills.compute_run import missed_package
 
-        if missed_package(org, run):
+        if compute and missed_package(org, run):
             return "compute"
     except Exception:  # fail closed
         pass
@@ -479,16 +502,32 @@ def member_build_ask(org: str, run: str, live: Sequence[Any]) -> str | None:
 
 
 def build_ask_open(live: Sequence[Any]) -> bool:
-    """True when :func:`member_build_ask` names a reason for the run on this
-    frame. ``FindTools`` calls it before its first rank of a run, so an ask
-    reaches the gap hook even when the rank finds loosely related tools."""
+    """True when the member's typed words ask for a new tool, for the run on
+    this frame. ``FindTools`` calls it before its rank, so an ask reaches the
+    gap hook even when the rank finds loosely related tools. The
+    ``compute`` reason never counts here: it acts only after an empty rank.
+    With no decide engine it is False, so the rank of today runs."""
     from acb_common.db import current_tenant
+    from acb_skills import decide_tools
     from acb_skills.write_artifact import artifact_context
 
     try:
+        if not decide_tools.typed_choices_on():
+            return False
         org = str(current_tenant() or "").strip().lower()
         run = str((artifact_context() or {}).get("run_id") or "").strip()
-        return bool(org and run and member_build_ask(org, run, live))
+        return bool(org and run and member_build_ask(org, run, live, compute=False))
+    except Exception:  # fail closed
+        return False
+
+
+def decide_tools_on() -> bool:
+    """True when the decide engine answers typed questions. A fault reads as
+    False."""
+    try:
+        from acb_skills import decide_tools
+
+        return decide_tools.typed_choices_on() is True
     except Exception:  # fail closed
         return False
 
@@ -581,7 +620,9 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
     # Task 5530 (§12.4 decision 12): a member who asked for a new tool, or a
     # compute_run of this run that missed a package, turns ONLY an unsure
     # pick into no_match. A sure pick of the engine stays.
-    asked = member_build_ask(org, run, live) if decision.outcome == "unsure" else None
+    # With no decide engine, nothing changes (fix round 1).
+    asked = (member_build_ask(org, run, live)
+             if decision.outcome == "unsure" and decide_tools_on() else None)
     if asked:
         decision = Decision("none", "no_match")
     candidates = candidates_of(decision, hits, tools, rows)
@@ -600,7 +641,9 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
         runnable = await _runnable_or_not(member, decision.app_id)
     # SBX-20b: a no_match pick names build_tool only when it is in the
     # request and the inline flag names the bound tenant.
-    build = decision.outcome == "no_match" and inline_build_open(org, live)
+    # Fix round 1: a no_match that the member ask made always goes to the
+    # card, so the member approves the build.
+    build = decision.outcome == "no_match" and not asked and inline_build_open(org, live)
     # Task 5530: build_tool in the request with no inline build: the card.
     card = decision.outcome == "no_match" and not build and build_tool_in(live)
     # i. The log line: no need text.

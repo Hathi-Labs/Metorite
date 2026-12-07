@@ -137,14 +137,16 @@ def _no_sandbox_word(*texts: str) -> None:
         assert "sandbox" not in text.lower(), text
 
 
-# ── done-when 6: flag off, nothing changes ──────────────────────────────────
+# ── done-when 6: flag off, the card build ──────────────────────────────────
 
 
 async def test_flag_off_changes_nothing(chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """Done-when 6 (decision 1). With the flag off, ``SAY_NO_MATCH`` is the
-    old text byte for byte, ``build_tool`` shows its card, the build is not
-    ``image_only`` and takes its lock, and the answer is ``SAVED``. Nothing
-    writes a failure row.
+    """Done-when 6 (decision 1, task 5530). With the flag off, ``SAY_NO_MATCH``
+    holds the text of task 5530 byte for byte. With ``build_tool`` in the
+    request, the no-match answer is ``SAY_BUILD_CARD`` (the cases of
+    ``test_the_no_match_sentence_names_build_tool_only_inline``).
+    ``build_tool`` shows its card, the build is not ``image_only`` and takes
+    its lock, and the answer is ``SAVED``. Nothing writes a failure row.
 
     Mutation: build image_only with the flag off, or skip the card -> red."""
     from acb_common import failure_log
@@ -292,7 +294,7 @@ async def test_a_pypi_build_shows_the_card_with_the_flag_on(inline: Any) -> None
     only, so a call with ``pypi`` true shows the card and takes its lock and
     the install hosts, with the flag on and no mark.
 
-    Mutation: drop ``pypi is not True`` from the inline rule -> red."""
+    Mutation: drop ``not pypi`` from the inline rule -> red."""
     w = inline
     w.files = package_files()
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS, pypi=True)
@@ -793,12 +795,11 @@ def _inline_rule_findings(fn: ast.AsyncFunctionDef) -> list[str]:
           and isinstance(rule.values[1].op, ast.Not)
           and getattr(rule.values[1].operand, "id", "") == "marked"
           # Task 5530: a PyPI need always shows the card.
-          and isinstance(rule.values[2], ast.Compare)
-          and getattr(rule.values[2].left, "id", "") == "pypi"
-          and [type(o) for o in rule.values[2].ops] == [ast.IsNot]
-          and getattr(rule.values[2].comparators[0], "value", None) is True)
+          and isinstance(rule.values[2], ast.UnaryOp)
+          and isinstance(rule.values[2].op, ast.Not)
+          and getattr(rule.values[2].operand, "id", "") == "pypi")
     if not ok:
-        found.append("inline is not `inline_on(...) and not marked and pypi is not True`")
+        found.append("inline is not `inline_on(...) and not marked and not pypi`")
     if _mark_reads(assigns.get("marked")) != {"session_is_marked", "run_read_outside_text"}:
         found.append("marked is not `egress.run_read_outside_text() or "
                      "await egress.session_is_marked()`")

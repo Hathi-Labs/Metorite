@@ -82,7 +82,8 @@ def _inline_on(monkeypatch: Any) -> None:
 @pytest.mark.parametrize("text", [
     ASK_1, ASK_2, "Can you build a tool that converts CSV to XLSX?",
     "make me a reusable QR tool", "Create a new tool for the invoice totals.",
-    "build tools for the PDF merge",
+    "build me a QR code tool", "please build a new reusable tool: qr_png",
+    "I need a reusable tool that turns a URL into a QR code PNG. Please build that tool",
 ])
 def test_an_explicit_build_ask_is_an_ask(text: str) -> None:
     assert tgp.explicit_build_ask(text) is True
@@ -93,6 +94,12 @@ def test_an_explicit_build_ask_is_an_ask(text: str) -> None:
     "write a summary with the tool", "Please do not build a new tool for this.",
     "don't make me a tool, just answer", "Which tool can build the report?",
     "create a lead with the CRM tool",
+    # Fix round 1 (reviewer 3).
+    "I don't think you should build a tool", "create a tool call", "build the export tool",
+    "make a new Slack tool post", "create a new tool-tip",
+    "we should build tools for this later", "build tools for the PDF merge",
+    "make a chart of my deals", "write a script to sum the deals",
+    "build a report of Q3 sales", "Please build that tool",
 ])
 def test_other_text_is_no_ask(text: str) -> None:
     assert tgp.explicit_build_ask(text) is False
@@ -110,7 +117,8 @@ async def test_ask_1_unsure_pick_gives_no_match_and_the_gap_id(monkeypatch) -> N
     [row] = world.records
     assert (row["answer"], row["outcome"], row["category"]) == ("none", "no_match", "other")
     assert (row["member"], row["thread_id"], row["run_id"]) == (fk.MEMBER, fk.THREAD, fk.RUN)
-    assert told == tgp.SAY_BUILD.format(gap_id=GAP)
+    # Fix round 1: the inline flag is on, but an ask always goes to the card.
+    assert told == tgp.SAY_BUILD_CARD.format(gap_id=GAP)
     [line] = world.logs.events(tgp.BUILD_ASK_EVENT)
     assert line == {"org": fk.ORG, "run": fk.RUN, "reason": "typed"}
 
@@ -124,11 +132,23 @@ async def test_with_the_inline_flag_off_the_gap_id_still_comes(monkeypatch) -> N
     assert told == tgp.SAY_BUILD_CARD.format(gap_id=GAP)
 
 
-async def test_no_engine_and_a_typed_ask_give_no_match(monkeypatch) -> None:
+async def test_no_engine_and_a_typed_ask_keep_unsure(monkeypatch) -> None:
+    """No classifier: a pick of None stays unsure (fix round 1)."""
     world = fk.install(monkeypatch, typed_on=False)
     with fk.in_run(), member_typed(ASK_2):
-        await tgp.gap_hook(QUERY, _live())
-    assert world.records[0]["outcome"] == "no_match"
+        told = await tgp.gap_hook(QUERY, _live())
+    assert world.records[0]["outcome"] == "unsure"
+    assert GAP not in str(told)
+
+
+async def test_typed_but_not_sent_words_count(monkeypatch) -> None:
+    """A tapped pill (``sent_words``) is no typed ask. Only ``typed_words``
+    counts (fix round 1)."""
+    world = fk.install(monkeypatch, picks=dict(UNSURE_PICKS))
+    with fk.in_run(), member_typed(ORDINARY, sent=ASK_2):
+        told = await tgp.gap_hook(QUERY, _live())
+    assert world.records[0]["outcome"] == "unsure"
+    assert GAP not in str(told)
 
 
 async def test_a_sure_pick_of_the_engine_stays(monkeypatch) -> None:
@@ -202,7 +222,8 @@ async def test_a_missing_package_of_compute_run_gives_no_match(monkeypatch) -> N
     monkeypatch.setattr(cr, "_MISSING_RUNS", {(fk.ORG, fk.RUN): None})
     with fk.in_run(), member_typed("Make a QR code of https://example.com."):
         await tgp.gap_hook(QUERY, _live())
-        assert tgp.build_ask_open(_live()) is True
+        # Fix round 1: the compute reason never runs the hook before the rank.
+        assert tgp.build_ask_open(_live()) is False
     assert world.records[0]["outcome"] == "no_match"
     assert world.logs.events(tgp.BUILD_ASK_EVENT)[0]["reason"] == "compute"
 
@@ -281,7 +302,7 @@ async def test_ask_2_the_rank_finds_tools_but_the_ask_gives_the_gap_id(monkeypat
     with fk.in_run(**{tp.PACK_RUN_KEY: RUN_KEY, tp.PACKS_KEY: record}):
         assert finder.rank(QUERY, _live(), record, tp.FIND_LIMIT), "non-vacuity: a rank"
     answer = await _find(finder, record, ASK_2, _live())
-    assert answer == f"{tp.FIND_NONE}\n\n{tgp.SAY_BUILD.format(gap_id=GAP)}"
+    assert answer == f"{tp.FIND_NONE}\n\n{tgp.SAY_BUILD_CARD.format(gap_id=GAP)}"
     assert hook.calls == 1 and finder.found == [] and finder.build_asked is True
     assert world.records[0]["outcome"] == "no_match"
 
@@ -304,6 +325,42 @@ async def test_no_ask_or_no_build_tool_keeps_the_rank(monkeypatch, typed, build)
     finder = _finder(record, hook, tgp.make_build_ask())
     await _find(finder, record, typed, _live(build=build))
     assert hook.calls == 0 and world.records == [] and finder.build_asked is False
+
+
+async def test_no_classifier_the_old_rank_path_runs(monkeypatch) -> None:
+    """No decide engine: the typed ask runs no hook before the rank (fix
+    round 1, reviewer 1)."""
+    world = fk.install(monkeypatch, typed_on=False)
+    record, hook = _record(), _Hook()
+    finder = _finder(record, hook, tgp.make_build_ask())
+    await _find(finder, record, ASK_2, _live())
+    assert hook.calls == 0 and world.records == [] and finder.build_asked is False
+
+
+async def test_the_hook_runs_once_after_a_timeout_and_an_empty_rank(monkeypatch) -> None:
+    """Fix round 1 (verifier P3): the pre-rank call times out, the rank finds
+    nothing, and the hook does not run a second time in the run."""
+    import asyncio
+
+    monkeypatch.setattr(tp, "FIND_GAP_TIMEOUT_S", 0.01)
+    record = _record()
+    calls: list[str] = []
+
+    async def _slow(query: str, live: Any) -> str:
+        calls.append(query)
+        await asyncio.sleep(1)
+        return "late"
+
+    async def _no_build(slug: str, ctx: Any, names: Any) -> Any:
+        return None
+
+    finder = tp.FindTools(candidates=tp.FindCandidates(), run_key=RUN_KEY, record=record,
+                          build=_no_build, measure=lambda items: 0, on_gap=_slow,
+                          build_ask=lambda live: True)
+    first = await _find(finder, record, ASK_2, _live())
+    second = await _find(finder, record, ASK_2, _live())
+    assert first == second == tp.FIND_NONE
+    assert len(calls) == 1
 
 
 async def test_a_fault_of_the_check_keeps_the_rank(monkeypatch) -> None:

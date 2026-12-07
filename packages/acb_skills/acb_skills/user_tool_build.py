@@ -2261,7 +2261,7 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         marked = egress.run_read_outside_text() or await egress.session_is_marked()
         # Task 5530 (§12.4 decision 12): an inline build uses the packages of
         # the image only, so a need of a PyPI package always shows the card.
-        inline = inline_on(org) and not marked and pypi is not True
+        inline = inline_on(org) and not marked and not pypi
         if inline:
             if not _claim_inline_run(org, run):
                 _log_build(org, run, gap, "refused_inline_used", 0, 0)

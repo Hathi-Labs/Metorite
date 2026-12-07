@@ -2,7 +2,8 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. The box side of `aroh-sandbox-1` is scripted
+- **Status:** ACTIVE, 2026-10-27. Task 5530 (2026-12-07) adds §12.4 decision
+  12: a member's typed build ask gives a gap id. The box side of `aroh-sandbox-1` is scripted
   in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). Task 5399
   (2026-12-06) adds `prove_compute.sh`, the box proof of a `compute` run
   (§4.6). PR 3929 merged as `d4a096fefe`. Nobody has run it on the box yet,
@@ -3551,10 +3552,16 @@ reserved at agent registration.
     `assistant_profile.typed_words` counts. The query, a tool result and
     `member_message` never count. A sure pick of the engine stays.
   - A `compute_run` of the same run that failed for a missing module counts
-    too. Its answer gets the fixed line `compute_run.MISSING_PACKAGE`.
-  - `FindTools` runs the hook BEFORE its rank, once in a run, when the same
-    check says yes. So loosely related tools cannot hide the gap. With no
-    sentence, the rank runs as before.
+    too, but only `ModuleNotFoundError`. Its answer gets the fixed line
+    `compute_run.MISSING_PACKAGE`.
+  - `FindTools` runs the hook BEFORE its rank, once in a run, when the
+    typed ask says yes and the decide engine is on. So loosely related tools
+    cannot hide the gap. After that call, the hook never runs again in the
+    run. With no sentence, the rank runs as before. The `compute` reason acts
+    only after an empty rank.
+  - With no decide engine, nothing changes.
+  - A `no_match` that the ask made always shows the card. It is never an
+    inline build.
   - With `build_tool` in the request and no inline build, the `no_match`
     sentence is `SAY_BUILD_CARD`. It names `build_tool` and the card. Each
     `no_match` sentence ends with `SAY_PLAIN`: the member never reads an id,
@@ -5781,9 +5788,11 @@ defaults of §0d.
 **SBX-20b (merged dark, PR 3415).** Tests are in `tests/unit/test_user_tool_inline_build.py`
 (SBX-F27) unless a file is named.
 
-6. Flag off: nothing changes (`test_flag_off_changes_nothing`). The SBX-F8 cases
-   of `test_tool_gap_detection.py` still pass. Task 5530 changed the text of
-   `SAY_NO_MATCH`, and added `SAY_BUILD_CARD` for the flag off (§12.4 decision 12).
+6. Flag off: the build shows its card (`test_flag_off_changes_nothing`). With
+   `build_tool` in the request, the no-match answer is `SAY_BUILD_CARD`, which
+   names `build_tool` and the card. Without `build_tool`, it is `SAY_NO_MATCH`.
+   Task 5530 set both texts (§12.4 decision 12). The SBX-F8 cases of
+   `test_tool_gap_detection.py` still pass.
 7. `test_inline_build_shows_no_card`.
 8. `test_a_marked_session_shows_the_build_card`.
 9. `test_inline_refuses_a_package_lock`.
