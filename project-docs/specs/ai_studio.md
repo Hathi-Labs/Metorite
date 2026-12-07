@@ -548,11 +548,13 @@ The Data, Views, Pages and Code tabs go. An object, a view or a page opens as a 
 - **The bar** holds the icon, the name, "Draft · only you", Run, a tests pill, History and Share. The tests pill says "No tests yet" until G10. "Build outside Studio", "Open app" and "Delete app" are in the "…" menu.
 - **History** holds the newest change with its Undo, and the versions of G17 with "Undo last step".
 - **Share** publishes through the G5 dialog. For a live app it shows the install card of the organization.
-- **Files** is a folder tree of the draft files, with "new" and "changed" marks after a turn of Mira. `app.json` follows. The manifest model is in one "Settings" node that starts closed and shows no empty branch.
+- **Files** is a folder tree of the draft files. `app.json` follows. The manifest model is in one "Settings" node that starts closed and shows no empty branch. A group under it only opens and closes.
+- **Marks** ("new" and "changed") and "Mira is working" follow a run of a build thread of THIS app. A save of the member makes no mark. A new file of Mira shows while another file is unsaved.
+- **Reads** say "loading" or "failed" with a Retry. The new-app words show only after a good read of an empty draft. An old read never replaces newer text (`lib/studio/draftFilesIo.ts`).
 - **The app** runs the saved screens in the sandboxed frame, or the declared app frame, on sample rows. The switch has Desktop, Phone and Select. Select puts the name of the clicked part in the composer of the dock, unsent.
-- **The strip** under the app says the console, the problem count and the compile time. A draft with no object is no problem here.
+- **The strip** under the app says the console, the problem count and the compile time. A draft with no object is no problem here. "Console clean" shows only after a good compile. The strip compiles in the browser on its own, apart from the check that Mira reads.
 
-The screen runs need `NEXT_PUBLIC_STUDIO_CODE_SCREENS`, and the tree needs `NEXT_PUBLIC_STUDIO_FILES`. The declared app frame needs `NEXT_PUBLIC_STUDIO_IDE_APP`. The dock needs the three shell flags of `navigation_shell.md`. Not built: the tests (G10), the build log in the dock (CF-6e) and a Select that reads inside the screen frame.
+The screen runs need `NEXT_PUBLIC_STUDIO_CODE_SCREENS`, and the tree needs `NEXT_PUBLIC_STUDIO_FILES`. The declared app frame needs `NEXT_PUBLIC_STUDIO_IDE_APP`. The dock needs the three shell flags of `navigation_shell.md`. A phone with no shell chat gets the page as before, with the versions and no App or Files tab. With the one IDE on, a new app takes a short title from the brief. Not built: the tests (G10), the build log in the dock (CF-6e) and a Select that reads inside the screen frame.
 
 **The route** is `/studio/build?pkg=<id>`. It is under `/studio`, so the access gate of `/studio` covers it. It is no nav pane. An org outside `STUDIO_ORGS` sees an empty state. The page reads the DRAFT manifest from `GET /studio/packages/{id}`, so it needs no new route.
 

@@ -234,6 +234,24 @@ test.describe("the Studio IDE shape", () => {
     await shot(page, "new-light-1440");
   });
 
+  test("desktop: the files are on the way, then fail", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await stub(page, { files: {}, sha: "f0" });
+    let fail = () => {};
+    const held = new Promise<void>((done) => { fail = done; });
+    await page.route(`**/api/studio/packages/${NEW_PKG}/files`, async (r) => {
+      await held;
+      await r.fulfill({ status: 500, json: {} });
+    });
+    await open(page, NEW_PKG);
+    await page.waitForTimeout(2_000);
+    await shot(page, "files-loading-1440");
+    fail();
+    await page.waitForTimeout(2_000);
+    await shot(page, "files-failed-1440");
+  });
+
   test("phone 390", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: "dark" });
