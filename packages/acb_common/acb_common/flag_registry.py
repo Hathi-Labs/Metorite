@@ -1691,6 +1691,21 @@ class FlagRegistry(BaseSettings):
     # package_host.md section 10.
     package_host_orgs: str = ""
 
+    # ── One grant at connection: reads with no card (PERM-1, task 5527) ──────
+    #
+    # PERM_READ_GRANT_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default. On, in a member's chat, a READ of a granted MCP server or API
+    # connection runs with no card, also after the chat read an untrusted
+    # answer. A run that holds the email pack keeps the read tools of each
+    # granted server, and the answer names each call that did not run.
+    # "Always confirm" on a server revokes its grant. Off, each rule stays as
+    # it was, byte for byte. The one reader is
+    # `acb_skills.permission_policy.read_grant_on`, on the run's org. A SIGHUP
+    # reload applies a change. A flip is gate `enforcement-flip`, after the
+    # preview of D218. Spec: agent_architecture.md §12.2 WS-8c item 34.
+    # Fence: tests/unit/test_perm_read_grant.py.
+    perm_read_grant_orgs: str = ""
+
     # PB-2 (D186, `orchestration_playbook.md` §5, §7): the organizations where
     # the edge lists the playbook prompts (`set_up_agent_team`, `plan_slices`,
     # `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`,

@@ -774,9 +774,13 @@ export function mcpDescription(row: Connection): string {
   return row.kind === "mcp" ? (row.detail?.description ?? "") : "";
 }
 
+// PERM-1 (task 5527): the switch is the revoke of the one grant at
+// connection (agent_architecture.md §12.2 WS-8c item 34). No column holds the
+// grant, so the help names the switch as the way to take it back.
 export const ALWAYS_CONFIRM_HELP =
   `With this off, the ${productName()} chat runs each tool of this server without asking. ` +
-  "With this on, each tool waits for a member to approve it.";
+  "With this on, each tool waits for a member to approve it. " +
+  "Turn this on to take back the grant that lets the chat read this server with no approval.";
 
 /** The switch of an MCP row. `null` on a row that is not an MCP server. */
 export function mcpAlwaysConfirm(row: Connection): boolean | null {
