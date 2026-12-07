@@ -11,7 +11,7 @@
  *
  * STU-I11b. The one exception: with `live`, the door is `createLivePreviewDoor` over the refusing
  * door. It sends ONE kind of call, a read of `mcp:<server>.<tool>` that the draft declares, with
- * `?preview=1`. A live answer adds the line "Live data from <server>. Nothing is sent." The line clears when a later live read is empty or fails. Its status node is always mounted, empty when no live answer stands. The gateway
+ * `?preview=1`. A live answer adds the line "Live data from <server>. Nothing is sent." The line clears when a later live read of the server on the line is empty or fails. Its status node is always mounted, empty when no live answer stands. The gateway
  * resolves the STORED draft, so `live` is true only while the working copy has no unsaved edit.
  *
  * The switch sets the frame to the desktop width or to 390 px. Phone gives the phone frame, not a
@@ -68,9 +68,9 @@ function draftActions(manifest: unknown): DeclaredAction[] | undefined {
   return Array.isArray(a) ? (a as DeclaredAction[]) : undefined;
 }
 
-/** STU-I11b-1. A live read that ends empty or fails clears the line of its own key, and no other. */
-export function clearLive(cur: { key: string; server: string } | null, key: string) {
-  return cur?.key === key ? null : cur;
+/** STU-I11b-1. A live read that ends empty or fails clears the line only when the key AND the server are those of the line. */
+export function clearLive(cur: { key: string; server: string } | null, key: string, server: string) {
+  return cur?.key === key && cur.server === server ? null : cur;
 }
 
 export default function AppPreview({ manifest, hash, pkg, live = false }: AppPreviewProps) {
@@ -85,7 +85,7 @@ export default function AppPreview({ manifest, hash, pkg, live = false }: AppPre
     if (!live) return base;
     return createLivePreviewDoor({
       packageId: pkg, actions: draftActions(manifest), base, onLive: (server) => setLiveFrom({ key, server }),
-      onNotLive: () => setLiveFrom((cur) => clearLive(cur, key)),
+      onNotLive: (server) => setLiveFrom((cur) => clearLive(cur, key, server)),
     });
   }, [key, pkg, manifest, live]);
   const liveServer = live && liveFrom?.key === key ? liveFrom.server : null;
@@ -99,7 +99,7 @@ export default function AppPreview({ manifest, hash, pkg, live = false }: AppPre
         <Tabs tabs={DEVICES} activeTab={device} onTabChange={(id) => setDevice(id === "phone" ? "phone" : "desktop")}
           variant="segmented" chrome="inline" />
         <span role="status" className="text-xs text-muted-foreground">{FRAME_SAMPLE_LABEL}</span>
-        {/* Always mounted, so a screen reader hears the line arrive. It keeps its row, so the frame stays still. */}
+        {/* Always mounted, so a screen reader hears the line arrive. In a narrow pane the line can still wrap to a second row. */}
         <span role="status" className="text-xs text-muted-foreground">{liveServer ? liveLine(liveServer) : ""}</span>
       </div>
       <div className={`flex min-h-0 flex-1 flex-col ${phone ? "items-center overflow-y-auto bg-muted py-3" : ""}`}>
