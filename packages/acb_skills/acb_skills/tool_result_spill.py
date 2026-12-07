@@ -506,7 +506,21 @@ def _record_spill(ref: str) -> None:
         refs.append(ref)
 
 
-def preview(text: str, ref: str, limit: int) -> str:
+def _spill_hint(function: Any, text: str) -> str:
+    """The extra line that a tool asks for before the footer of its preview.
+    A tool sets ``__spill_hint__`` on its function: it takes the text and
+    gives the line, or "". A fault gives "" (DATA-2f)."""
+    for item in (function, getattr(function, "func", None)):
+        hook = getattr(item, "__spill_hint__", None)
+        if callable(hook):
+            try:
+                return str(hook(text) or "")
+            except Exception:
+                return ""
+    return ""
+
+
+def preview(text: str, ref: str, limit: int, hint: str = "") -> str:
     """The preview of *text*: its head, an END line for each open frame, and
     the footer. The head is the text exactly as it was. A marker of a label
     that is not in ``FRAME_LABELS`` opens no frame (task 3849).
@@ -523,6 +537,8 @@ def preview(text: str, ref: str, limit: int) -> str:
     body = "".join(parts)
     if not body.endswith("\n"):
         body += "\n"
+    if hint:  # its own line: the footer line stays exact (``is_spill_footer``)
+        body += hint.strip().replace("\n", " ") + "\n"
     return body + _footer(ref, len(text), text, end, stored)
 
 
@@ -606,7 +622,8 @@ class SpillToolResults(FunctionMiddleware):
             ref = _keep(owner, text, untrusted, name)
             if ref is None:  # larger than the byte cap: the result stays whole
                 return
-            context.result = preview(text, ref, self.preview_chars)
+            context.result = preview(text, ref, self.preview_chars,
+                                     _spill_hint(function, text))
             _record_spill(ref)
         except Exception as exc:  # a spill fault leaves the result whole
             _log.warning("tool_result.spill_failed", tool=name, error=type(exc).__name__)

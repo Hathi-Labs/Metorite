@@ -4,11 +4,15 @@
 principle in chat on 2026-12-06: rows never pass through the model. The owner
 questions of §15 stay open, and each one has a default.
 
-Five slices are built, dark behind `DATASETS_ORGS`. DATA-2a (task 5408, migration 646) is the
+Six slices are built, dark behind `DATASETS_ORGS`. DATA-2a (task 5408, migration 646) is the
 store. DATA-2b (task 5409) is the fetch and the chat tool `data_fetch`.
 DATA-2c (task 5410) is the query and the chat tool `data_query`. DATA-2d
 (task 5411) is the `age` bucket of the query (§6.2). DATA-2e
 (task 5412) is the file: `make_document` reads a dataset source (§7).
+
+DATA-2f (task 5413) is built for the texts: the "too large" texts and the spill
+of `api_read` name `data_fetch` in a run that holds it. The measurement moved
+to task 5532.
 
 No other slice is built. The spec holds the state of each slice in §17.
 
@@ -268,8 +272,9 @@ copy, so it stays only when it measures better. The measure is the aging
 check of DATA-1a, run again over the recorded fixture. It asks 20 scripted
 follow-up questions over one fetch, with the 5396 path and with datasets. The
 dataset path must give more exact totals, with fewer context tokens a turn.
-DATA-2f records the baseline and the result on the task, and the owner
-approves the flip (D218.5).
+
+Task 5532 (moved from DATA-2f) records the baseline and the result.
+The owner approves the flip (D218.5).
 
 The measurement run calls a model, so it stays under USD 0.50
 (D247.3(b)). A run that costs more waits for the owner first.
@@ -883,7 +888,7 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-2c | 2 | The query: the dataset compiler of the one grammar, the shared jsonb casts, read-only, the time cap, groups and totals, and the chat tool `data_query` | HIGH (SQL) | AGENT-SAFE | `DATASETS_ORGS` | `test_data_query_compile.py` (new), `test_data_query_r8.py` (new), `test_studio_query_r8.py` | The sum of `balance` by customer equals the fixture sum. A hostile field name and a hostile value change no SQL text. A query of over 5 s ends with the fixed text. The Studio results do not change. In a room run, a room member without the grant sees "not found" | DATA-2a | 5410 |
 | DATA-2d | 2 | The `age` bucket for the dataset store only, a bucket list for each store, and the edges of §6.2 | STANDARD (shared seam) | AGENT-SAFE | none. It reaches the chat through `data_query`, which is dark behind `DATASETS_ORGS` | `test_studio_query.py` (extended), `test_crm_query_grammar.py` (extended) | The dataset list takes `age`. The Studio store and the CRM refuse it. An age of 90 is in `61-90`. A future date is `not due`. A null date is `no date` | — | 5411 |
 | DATA-2e | 2 | `make_document` reads a dataset source: XLSX through the DOC-6 writer with a measured cap, and CSV | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_xlsx_export.py` (extended), `test_make_spreadsheet.py` (extended), `test_make_spreadsheet_r8.py` (extended, R8) | A file of 1,000 rows holds every row, and no row reaches the model. Another member's handle gives "not found". The measured cap is in §11.2 | DATA-2a, DATA-2c | 5412 |
-| DATA-2f | 2 | The words of the tools, and the D247.3 measurement: the "too large" refusal of `api_read` and the spill footer of a list name `data_fetch` | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first | DATA-2b | 5413 |
+| DATA-2f | 2 | **Built for the texts (task 5413), dark.** The words of the tools: the "too large" refusal of `api_read` and the spill line of a list name `data_fetch`. The D247.3 measurement moved to task 5532 | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first | DATA-2b | 5413 |
 | DATA-2g | 2 | A report or document table binds a `data_query` result, and the server draws its rows (audit row 16) | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_write_artifact_tables.py` (new) | A table of 200 rows from a query shows each row. The model sends the query, never a row | DATA-2c | 5414 |
 | DATA-3a | 3 | Column types from the projection of any template, and the meaning ref from the meaning model | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended) | A second template gets typed columns. A column with a model field carries its ref, and no meaning text | DATA-2b, SEM-12 | 5415 |
 | DATA-3b | 3 | Sub-agents hold `data_fetch` and `data_query`, and the child build attaches the API tools with the parent's folded access. The risk note of `api_read` (audit row 7) is the work of 5396 | HIGH (permission) | AGENT-SAFE | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_api_connections_r8.py` (extended) | A job that names `data_query` runs. A child of org A cannot read a set of org B. A child cannot hold a tool that its parent does not hold | DATA-2b, DATA-2c | 5416 |

@@ -936,3 +936,145 @@ async def test_the_chat_tool_passes_the_walk_time_of_its_tool_limit(world, monke
     monkeypatch.setenv("COPILOT_TOOL_TIMEOUT_SECONDS", "200")
     await _call(agent, api_tools.READ_TOOL, connection="zoho_books", op="list_invoices", args={})
     assert seen[1]["walk_seconds"] == 160.0
+
+
+# ── DATA-2f (task 5413): the too-large texts name data_fetch ────────────────
+#
+# Mutation table. Each mutation was made by hand, and the named test failed.
+#
+# | # | Mutation | Test that fails |
+# |---|---|---|
+# | D1 | ``holds_fetch`` ignores ``Binding.fetch`` (flag only) | ``test_data2f_a_run_without_the_tool_keeps_each_text_as_it_was`` |
+# | D2 | ``holds_fetch`` ignores the flag | ``test_data2f_a_flag_that_turns_off_keeps_each_text_as_it_was`` |
+# | D3 | ``preview`` joins the hint into the footer line | ``test_data2f_the_spilled_answer_names_data_fetch_and_keeps_its_footer`` |
+# | D4 | ``spill_hint`` skips the plain-answer check | ``test_data2f_a_summary_answer_gets_no_hint`` |
+# | D5 | ``refusal_text`` skips the hint | ``test_data2f_the_too_large_texts_name_data_fetch_only_when_held`` |
+
+_BIG_NOTES = json.dumps({"code": 0, "invoice": {"invoice_id": "1", "notes": "n" * 5000}}).encode()
+
+
+def _data_flag(monkeypatch: pytest.MonkeyPatch, value: str = "*") -> None:
+    monkeypatch.setattr(get_settings(), "datasets_orgs", value, raising=False)
+
+
+async def _data_run(world, monkeypatch, *, flag: str = "*") -> Any:
+    """An agent attached with the run id bound, ``DATASETS_ORGS`` set to *flag*."""
+    bind_run_context(run_id="run-2f")
+    monkeypatch.setattr(_maf_mcp, "_person_present", lambda: True)
+    _data_flag(monkeypatch, flag)
+    return await _attach()
+
+
+async def _spilled(agent: Any, text: str, monkeypatch) -> str:
+    from acb_skills import tool_result_spill as spill
+
+    monkeypatch.setattr(spill, "_owner_key", lambda: ("org", "m@x.test", "thread"))
+    ctx = SimpleNamespace(function=_tools(agent)[api_tools.READ_TOOL], arguments={}, result=text)
+
+    async def _noop() -> None:
+        return None
+
+    await spill.SpillToolResults("on", 1000, 500).process(ctx, _noop)
+    return str(ctx.result)
+
+
+async def test_data2f_the_too_large_texts_name_data_fetch_only_when_held(
+        world, monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    exc = HTTPException(422, {"code": "answer_too_large", "page_argument": "page"})
+    off = api_tools.TOO_LARGE_TEXT.format(page=" with page")
+    # Held: the refusal and the 64 KiB text name the tool.
+    await _data_run(world, monkeypatch)
+    assert api_tools.refusal_text(exc) == f"{off} {api_tools.DATA_FETCH_HINT}"
+    assert "data_fetch" in api_tools.DATA_FETCH_HINT
+    plain = ('{"connection": "zoho_books", "op": "list_invoices", "status": 200, "data": '
+             + "x" * api_tools.NO_SPILL_ANSWER_CHARS + "}")
+    assert api_tools.fit_answer(plain, spill=False) == (
+        f"{api_tools.NO_SPILL_TOO_LARGE_TEXT} {api_tools.DATA_FETCH_HINT}")
+    # A summary answer is no list to fetch: the text stays.
+    other = '{"connection": "zoho_books", "op": "x", "sums": ' + "x" * 70000 + "}"
+    assert api_tools.fit_answer(other, spill=False) == api_tools.NO_SPILL_TOO_LARGE_TEXT
+
+
+async def test_data2f_a_run_without_the_tool_keeps_each_text_as_it_was(
+        world, monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    # The flag is on, but no data_fetch attached: the binding has fetch False.
+    bind_run_context(run_id="run-2f")
+    monkeypatch.setattr(_maf_mcp, "_person_present", lambda: True)
+    _data_flag(monkeypatch)
+    from orchestrator import data_tools
+
+    data_tools._keep_binding(data_tools.Binding(org=f.ORG_A, member="m@x.test",
+                                                has=lambda _p: True))
+    assert data_tools.holds_fetch() is False
+    exc = HTTPException(422, {"code": "answer_too_large", "page_argument": "page"})
+    assert api_tools.refusal_text(exc) == api_tools.TOO_LARGE_TEXT.format(page=" with page")
+    plain = ('{"connection": "c", "op": "o", "status": 200, "data": '
+             + "x" * api_tools.NO_SPILL_ANSWER_CHARS + "}")
+    assert api_tools.fit_answer(plain, spill=False) == api_tools.NO_SPILL_TOO_LARGE_TEXT
+    assert api_tools.spill_hint(plain) == ""
+    # The texts of today, byte for byte.
+    assert api_tools.TOO_LARGE_TEXT == (
+        "The answer is too large. Ask for a smaller page{page}, or use a narrower filter.")
+    assert api_tools.NO_SPILL_TOO_LARGE_TEXT == (
+        "The answer is too large for this chat. Ask for a summary, a smaller page or a "
+        "narrower filter.")
+
+
+async def test_data2f_a_flag_that_turns_off_keeps_each_text_as_it_was(
+        world, monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    await _data_run(world, monkeypatch)
+    _data_flag(monkeypatch, "")
+    exc = HTTPException(422, {"code": "answer_too_large"})
+    assert api_tools.refusal_text(exc) == api_tools.TOO_LARGE_TEXT.format(page="")
+
+
+async def test_data2f_with_the_flag_off_nothing_attaches_and_the_texts_stay(
+        world, monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    agent = await _data_run(world, monkeypatch, flag="")
+    assert "data_fetch" not in _tool_names(agent)
+    assert api_tools.refusal_text(HTTPException(422, {"code": "answer_too_large"})) == (
+        api_tools.TOO_LARGE_TEXT.format(page=""))
+    assert api_tools.spill_hint('{"connection": "c", "op": "o", "status": 200, "data": 1}') == ""
+
+
+async def test_data2f_the_spilled_answer_names_data_fetch_and_keeps_its_footer(
+        world, monkeypatch) -> None:
+    from acb_skills.tool_result_spill import is_spill_footer
+
+    agent = await _data_run(world, monkeypatch)
+    assert "data_fetch" in _tool_names(agent)
+    world.wire.answer = outbound_guard.Answer(status_code=200, body=_BIG_NOTES)
+    ctx = await _call(agent, api_tools.READ_TOOL, connection="zoho_books", op="get_invoice",
+                      args={"invoice_id": "1"})
+    answer = str(ctx.result)
+    spilled = await _spilled(agent, answer, monkeypatch)
+    lines = spilled.splitlines()
+    assert lines[-2] == api_tools.DATA_FETCH_HINT
+    assert api_tools.DATA_FETCH_HINT not in lines[-1]
+    ref = lines[-1].split()[2].rstrip(":")
+    assert is_spill_footer(lines[-1], ref)
+
+
+async def test_data2f_a_summary_answer_gets_no_hint(world, monkeypatch) -> None:
+    agent = await _data_run(world, monkeypatch)
+    text = '{"connection": "zoho_books", "op": "list_invoices", "sums": [' + "1," * 2000 + "1]}"
+    spilled = await _spilled(agent, text, monkeypatch)
+    assert api_tools.DATA_FETCH_HINT not in spilled
+    assert spilled.splitlines()[-1].startswith("[Stored result")
+
+
+async def test_data2f_a_run_without_the_tool_spills_with_no_hint(world, monkeypatch) -> None:
+    agent = await _data_run(world, monkeypatch, flag="")
+    world.wire.answer = outbound_guard.Answer(status_code=200, body=_BIG_NOTES)
+    ctx = await _call(agent, api_tools.READ_TOOL, connection="zoho_books", op="get_invoice",
+                      args={"invoice_id": "1"})
+    spilled = await _spilled(agent, str(ctx.result), monkeypatch)
+    assert "data_fetch" not in spilled

@@ -115,6 +115,18 @@ SUMS_PARTIAL = (" The sums below are partial: the walk stopped at {bound}. Say s
 #: The answer of ``api_read`` when it is larger than the chat takes whole.
 NO_SPILL_TOO_LARGE_TEXT = ("The answer is too large for this chat. Ask for a summary, a "
                            "smaller page or a narrower filter.")
+#: DATA-2f: the sentence that names ``data_fetch``. It joins a too-large text,
+#: and it is the line before the spill footer of a list answer. Only a run that
+#: holds ``data_fetch`` (``data_tools.holds_fetch``) gets it, so with
+#: ``DATASETS_ORGS`` off every text stays as it was.
+DATA_FETCH_HINT = ("For the whole list, call data_fetch. It stores every row, and data_query "
+                   "and make_document answer from it.")
+#: The head of a plain ``api_read`` answer (no total, no summary): its
+#: ``status`` and ``data`` keys follow ``connection`` and ``op``. The gate
+#: frames the answer first, so the spill finds it after the frame lines
+#: (:data:`_PLAIN_WINDOW` chars).
+_PLAIN_WINDOW = 4000
+_PLAIN_ANSWER = re.compile(r'\{"connection": "[^"]*", "op": "[^"]*", "status": [^,]*, "data": ')
 #: The most characters of an ``api_read`` answer when ``TOOL_RESULT_SPILL`` is
 #: not ``on`` (API-10c-P, owner task 5428). With the spill on, an answer up
 #: to the 1 MiB cap reaches the model as a preview and a handle
@@ -172,8 +184,8 @@ def refusal_text(exc: Any) -> str:
         return _FIXED_TEXTS[code]
     if code == "answer_too_large":
         page = extra.get("page_argument")
-        return TOO_LARGE_TEXT.format(
-            page=f" with {page}" if isinstance(page, str) and _KEY.fullmatch(page) else "")
+        return _with_fetch_hint(TOO_LARGE_TEXT.format(
+            page=f" with {page}" if isinstance(page, str) and _KEY.fullmatch(page) else ""))
     if code == "upstream_error":
         got = extra.get("status")
         return UPSTREAM_TEXT.format(status=f" (status {got})" if isinstance(got, int) else "")
@@ -193,6 +205,27 @@ _FIXED_TEXTS: Mapping[str, str] = {
     "no_summary": NO_SUMMARY_TEXT,
     "total_or_summary": TOTAL_OR_SUMMARY_TEXT,
 }
+
+
+def _holds_fetch() -> bool:
+    """True when this run holds ``data_fetch`` (DATA-2f). A fault gives False."""
+    try:
+        from orchestrator import data_tools
+
+        return data_tools.holds_fetch()
+    except Exception:
+        return False
+
+
+def _with_fetch_hint(text: str) -> str:
+    """*text*, and :data:`DATA_FETCH_HINT` when the run holds ``data_fetch``."""
+    return f"{text} {DATA_FETCH_HINT}" if _holds_fetch() else text
+
+
+def spill_hint(text: str) -> str:
+    """The line before the spill footer of a plain ``api_read`` answer, or ""
+    (DATA-2f). The spill calls it as ``__spill_hint__`` of ``api_read``."""
+    return DATA_FETCH_HINT if _PLAIN_ANSWER.search(text[:_PLAIN_WINDOW]) and _holds_fetch() else ""
 
 
 def _bad_summary_text(extra: Mapping[str, Any]) -> str:
@@ -326,7 +359,8 @@ def fit_answer(text: str, *, spill: bool) -> str:
     at the attach). The global mode alone is not enough: the spill attaches
     only to an agent that holds ``read_tool_result``."""
     if len(text) > NO_SPILL_ANSWER_CHARS and not spill:
-        return NO_SPILL_TOO_LARGE_TEXT
+        return (_with_fetch_hint(NO_SPILL_TOO_LARGE_TEXT) if _PLAIN_ANSWER.match(text)
+                else NO_SPILL_TOO_LARGE_TEXT)
     return text
 
 
@@ -452,6 +486,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
     # The risk note of each tool rides on its function (``egress._risk_of``).
     for fn in (api_find_operations, api_describe_operation, api_read):
         fn.__tool_risk__ = _risk(fn.__name__)
+    api_read.__spill_hint__ = spill_hint  # DATA-2f
 
     find = FunctionTool(
         name=FIND_TOOL, description=_FIND_DESCRIPTION, func=api_find_operations,
