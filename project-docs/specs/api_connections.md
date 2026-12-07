@@ -2149,8 +2149,9 @@ side of the fetch. The code is `routes/api_connections.fetch_for`.
   projection of 5396 and the secret fields go before a row is written.
 - **The column types (DATA-3a, task 5415).** `datasets/fetch.columns_of`
   reads `Projection.types` first. An untyped field falls back to the summary
-  rule, then to `text`. Each projected op of the Zoho Books template has its
-  types. The answer of `data_fetch` keeps its form: `columns` is
+  rule, then to `text`. The Zoho Books ops type their dates, flags and money
+  fields. A `money` type needs a currency field in the row, or a `bcy_*`
+  field, so a sum never adds two currencies. The answer of `data_fetch` keeps its form: `columns` is
   `{name: type}`.
 - **The wire cap.** The fetch asks the guard for its own wire cap a page,
   through the `max_bytes` argument (`outbound_guard.py`). The answer cap of 64

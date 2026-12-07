@@ -18,8 +18,7 @@ DATA-2g (task 5414) is the bound table. A `make_document` report table runs a
 `data_query` query, and the server draws up to 200 rows into the PDF (§7a).
 
 DATA-3a (task 5415) is built for the types half, dark behind the same flag.
-`Projection.types` gives each projected Zoho Books field its column type
-(§6.1). The meaning ref moved to task 5560.
+`Projection.types` gives the Zoho Books fields their column types (§6.1). The meaning ref moved to task 5560.
 
 No other slice is built. The spec holds the state of each slice in §17.
 
@@ -976,6 +975,8 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-2f | 2 | **Built for the texts (task 5413), dark.** The words of the tools: the "too large" refusal of `api_read` and the spill line of a list name `data_fetch`. The D247.3 measurement moved to task 5532 | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. ~~The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first~~ Moved to task 5532 | DATA-2b | 5413 |
 | DATA-2g | 2 | **Built (task 5414), dark.** A `make_document` report table binds a `data_query` result, and the server draws its rows (audit row 16, §7a) | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_document_dataset_tables.py` (new), `test_document_dataset_tables_r8.py` (new, R8), `test_wac_documents.py`, `test_genui_report_refusal.py`, `test_data_query_compile.py`, `test_data_query_limit.py`, `test_tool_schema_diet.py` | `make_document` format `report` only (§7a). A table of 200 rows from a query shows each row. The model sends the query, never a row. R8: a handle of org B, of another member, of a revoked grant, of a room member without the grant and of an expired set gives "not found". The flag off gives the off text. One table spends one `data_query` count | DATA-2c | 5414 |
 | DATA-3a | 3 | Column types from the projection of any template (`Projection.types`). ~~The meaning ref from the meaning model~~ Moved to task 5560 | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended), `test_api_projection.py` (extended) | `list_bills` of the Zoho Books template gets a typed column for each projected field. `ops_hash` does not change. ~~A column with a model field carries its ref, and no meaning text~~ Moved to task 5560 | DATA-2b | 5415 |
+| DATA-3a-ref | 3 | The meaning ref of a column: `ref: {entity, key, version}` from the approved meaning model. The entity is `projection.items`, and the key is the projected field name. No match gives no ref | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A column with a model field carries its ref, and no meaning text. A draft model gives no ref. A model of org B gives no ref to a set of org A | DATA-3a | 5560 |
+| DATA-3d | 3 | Paging and a typed projection on a Salesforce list op, so a second template can fill a set. An audit comes first | HIGH (egress) | AGENT-SAFE | `DATASETS_ORGS` | `test_api_projection.py` (extended), `test_data_fetch.py` (extended), `test_api_connect_salesforce.py` (extended) | A fetch of the Salesforce list op lands typed columns, and `fetch_for` no longer gives `NO_FETCH` for it | DATA-3a | 5561 |
 | DATA-3b | 3 | Sub-agents hold `data_fetch` and `data_query`, and the child build attaches the API tools with the parent's folded access. The risk note of `api_read` (audit row 7) is the work of 5396 | HIGH (permission) | AGENT-SAFE | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_api_connections_r8.py` (extended) | A job that names `data_query` runs. A child of org A cannot read a set of org B. A child cannot hold a tool that its parent does not hold | DATA-2b, DATA-2c | 5416 |
 | DATA-3c | 3 | The Salesforce mirror tool takes the `sum` and `average` measures of the one grammar (audit row 28) | HIGH (SQL) | AGENT-SAFE | `SALESFORCE_MIRROR_ORGS` (existing) | `test_mirror_chat_tools.py` (extended) | The sum of `Amount` by stage equals the fixture sum. A member sees no sum over a row that the member cannot read | MIR-4 | 5417 |
 | DATA-4a | 4 | `compute_run` takes a `dset_` input as a CSV file, with its own measured input cap | HIGH (sandbox, tenant data) | AGENT-SAFE | `COMPUTE_RUN_ORGS` and `DATASETS_ORGS` | `test_compute_run.py` (extended) | A run reads a 1,000-row set as CSV. A handle of another member gives "not found". An input over the cap is refused before a container starts | DATA-2a, 5399 | 5418 |
@@ -1014,11 +1015,14 @@ until DATA-5a adds its grant check.
 - Fences: `test_data_fetch.py` and `test_data_fetch_r8.py` (R8).
 
 **Built.** DATA-3a, the types half (task 5415), dark behind `DATASETS_ORGS`.
-`template.Projection.types` and its validator are built. Each projected
-Zoho Books op has its types. `fetch.columns_of` reads a declared type first.
+`template.Projection.types` and its validator are built. The Zoho Books
+ops type their dates, flags and money fields. `fetch.columns_of` reads a declared type first.
 `ops_hash(ZOHO_BOOKS)` does not change.
 
-The fences of DATA-3a are `test_data_fetch.py` and `test_api_projection.py`.
+A `money` field keeps a currency field of `xlsx_export.CURRENCY_KEYS` in its
+row, or it is a `bcy_*` field in the base currency. So a sum never adds two
+currencies. The fences of DATA-3a are `test_data_fetch.py` and
+`test_api_projection.py`.
 
 Two parts are not built in DATA-2b:
 
@@ -1094,6 +1098,10 @@ timeout 900 uv run pytest -q -rs tests/unit/test_document_dataset_tables_r8.py
 timeout 900 uv run pytest -q -rs tests/unit/test_data_query_r8.py
 # DATA-3a
 timeout 600 uv run pytest -q tests/unit/test_data_fetch.py tests/unit/test_api_projection.py
+# DATA-3a-ref
+timeout 900 uv run pytest -q -rs tests/unit/test_data_fetch.py tests/unit/test_data_fetch_r8.py
+# DATA-3d
+timeout 600 uv run pytest -q tests/unit/test_api_projection.py tests/unit/test_data_fetch.py tests/unit/test_api_connect_salesforce.py
 # DATA-3b
 timeout 900 uv run pytest -q tests/unit/test_subagent_contract.py tests/unit/test_api_connections_r8.py
 # DATA-3c

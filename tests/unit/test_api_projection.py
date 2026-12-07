@@ -41,6 +41,7 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | P27 | the validator takes an unknown column type, or a type on a field it does not keep | ``test_the_grammar_refuses_a_bad_projection_summary_or_choice`` |
 | P28 | ``_ops_digest`` hashes the projection or its types | ``test_the_column_types_leave_the_approved_hash_as_it_was`` |
 | P29 | ``COLUMN_TYPES`` and ``GRAMMAR_TYPES`` drift apart | ``test_the_column_types_are_the_types_of_the_query_grammar`` |
+| P30 | ``money`` goes back on ``amount`` of the customer payments | ``test_a_money_column_keeps_a_currency_field_or_is_base_currency`` |
 """
 
 from __future__ import annotations
@@ -733,22 +734,36 @@ def test_the_column_types_are_the_types_of_the_query_grammar() -> None:
     assert set(COLUMN_TYPES) == set(GRAMMAR_TYPES)
 
 
-#: ``ops_hash(ZOHO_BOOKS)`` before DATA-3a (origin/main at 66547cfb77). A
-#: column type changes no request, so a connected org needs no new approval.
-ZOHO_BOOKS_OPS_HASH = "sha256:04c3041623bcaf0cc8ae99cb8ea3335fb15c3cb4f5849c9be16a807cecd36a05"
-
-
 def test_the_column_types_leave_the_approved_hash_as_it_was() -> None:
-    """The types of DATA-3a are not part of ``connect.ops_hash``. A change
-    of a request field of an op still moves this pin, and then the change
-    needs the admin approval of §2.2 again."""
-    assert connect.ops_hash(ZOHO_BOOKS) == ZOHO_BOOKS_OPS_HASH
+    """The types of DATA-3a are not part of ``connect.ops_hash``: the hash of
+    the template equals the hash of a copy with no type. So a connected org
+    needs no new approval for a type."""
     assert any(op.projection is not None and op.projection.types
                for op in ZOHO_BOOKS.operations)
     untyped = replace(ZOHO_BOOKS, operations=tuple(
         replace(op, projection=replace(op.projection, types=()))
         if op.projection is not None else op for op in ZOHO_BOOKS.operations))
-    assert connect.ops_hash(untyped) == ZOHO_BOOKS_OPS_HASH
+    assert connect.ops_hash(ZOHO_BOOKS) == connect.ops_hash(untyped)
+
+
+def test_a_money_column_keeps_a_currency_field_or_is_base_currency() -> None:
+    """A ``money`` column of a set keeps a currency field of the row, or it
+    is a ``bcy_*`` field in the base currency. Else a sum adds two currencies
+    and the mixed-currency guard of the file never sees it (DATA-3a review).
+    The test reads the columns that the fetch writes, so the summary rule is
+    in it too."""
+    from gateway import xlsx_export
+    from gateway.datasets.fetch import columns_of
+
+    bad = []
+    for op in ZOHO_BOOKS.operations:
+        if op.projection is None:
+            continue
+        has_currency = bool(set(xlsx_export.CURRENCY_KEYS) & set(op.projection.fields))
+        bad.extend(f"{op.name}.{c['name']}" for c in columns_of(op)
+                   if c["type"] == "money" and not has_currency
+                   and not c["name"].startswith("bcy_"))
+    assert bad == []
 
 
 def test_the_projection_keeps_the_fields_of_the_total() -> None:

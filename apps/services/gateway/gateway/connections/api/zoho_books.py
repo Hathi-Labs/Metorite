@@ -406,6 +406,16 @@ def _typed(**names: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
 #: An id, a number of a document, a status and a time of day (``log_time``,
 #: ``total_hours``) stay text. A value that does not fit its type reads as
 #: null in a query, and never fails it.
+#:
+#: ``money`` goes only on a field of a row that keeps a currency field of
+#: ``xlsx_export.CURRENCY_KEYS``, or on a ``bcy_*`` field in the base
+#: currency. A sum of a money column then never adds two currencies in
+#: silence. So these fields stay text, as the totals of "The totals" above
+#: refuse them: ``amount`` and ``balance`` of a payment (no currency field),
+#: ``total`` of a journal (``currency_id`` only), ``total`` of a recurring
+#: expense (one cycle each), ``amount`` of a bank transaction (debits and
+#: credits together), ``current_balance`` of an account (no currency field)
+#: and ``rate`` of a project. ``test_api_projection.py`` fences the rule.
 _INVOICE_TYPES = _typed(date=("date", "due_date"), money=("total", "balance"))
 _ESTIMATE_TYPES = _typed(date=("date", "expiry_date", "accepted_date", "declined_date"),
                          money=("total",))
@@ -415,28 +425,25 @@ _SALES_RECEIPT_TYPES = _typed(date=("date",), money=("sub_total", "tax_total", "
 _RECURRING_INVOICE_TYPES = _typed(
     date=("start_date", "end_date", "last_sent_date", "next_invoice_date"))
 _CREDIT_NOTE_TYPES = _typed(date=("date",), money=("total", "balance"))
-_CUSTOMER_PAYMENT_TYPES = _typed(date=("date",), money=("amount", "bcy_amount"))
+_CUSTOMER_PAYMENT_TYPES = _typed(date=("date",), money=("bcy_amount",))
 _RETAINER_INVOICE_TYPES = _typed(date=("date", "last_payment_date"),
                                  money=("total", "balance"))
 _CONTACT_PERSON_TYPES = _typed(email=("email",), checkbox=("is_primary_contact",))
 _EXPENSE_TYPES = _typed(date=("date",), money=("total", "bcy_total"),
                         checkbox=("is_billable",))
 _RECURRING_EXPENSE_TYPES = _typed(date=("last_created_date", "next_expense_date"),
-                                  money=("total",), checkbox=("is_billable",))
+                                  checkbox=("is_billable",))
 _PURCHASE_ORDER_TYPES = _typed(date=("date", "delivery_date"), money=("total",))
 _BILL_TYPES = _typed(date=("date", "due_date"), money=("total", "balance"))
 _RECURRING_BILL_TYPES = _typed(date=("start_date", "end_date"))
 _VENDOR_CREDIT_TYPES = _typed(date=("date",), money=("total", "balance"))
-_VENDOR_PAYMENT_TYPES = _typed(date=("date",),
-                               money=("amount", "bcy_amount", "balance", "bcy_balance"))
+_VENDOR_PAYMENT_TYPES = _typed(date=("date",), money=("bcy_amount", "bcy_balance"))
 _BANK_ACCOUNT_TYPES = _typed(money=("balance", "bank_balance", "bcy_balance"),
                              number=("uncategorized_transactions",),
                              checkbox=("is_active", "is_primary_account"))
-_BANK_TRANSACTION_TYPES = _typed(date=("date",), money=("amount",))
-_ACCOUNT_TYPES = _typed(money=("current_balance",), number=("depth",),
-                        checkbox=("is_active", "is_system_account"))
-_JOURNAL_TYPES = _typed(date=("journal_date",), money=("total", "bcy_total"))
-_PROJECT_TYPES = _typed(money=("rate",))
+_BANK_TRANSACTION_TYPES = _typed(date=("date",))
+_ACCOUNT_TYPES = _typed(checkbox=("is_active", "is_system_account"))
+_JOURNAL_TYPES = _typed(date=("journal_date",), money=("bcy_total",))
 _TIME_ENTRY_TYPES = _typed(date=("log_date",), checkbox=("is_billable",))
 _USER_TYPES = _typed(email=("email",), checkbox=("is_current_user",))
 _TAX_TYPES = _typed(number=("tax_percentage",), checkbox=("is_default_tax", "is_value_added"))
@@ -1471,8 +1478,7 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="projects", fields=_PROJECT_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
-                                  types=_PROJECT_TYPES),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
             choices=(("filter_by", _STATUS_ACTIVE),),
         ),
         # projects.yml, GET /projects/{project_id}.

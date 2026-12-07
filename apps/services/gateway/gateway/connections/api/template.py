@@ -73,7 +73,10 @@ credential. :func:`validate` is a pure function. It raises
   argument.
 * ``projection``: a projection is not on a class A read, names a bad key, or
   a field twice, keeps a secret field, has a raw cap out of its range, or
-  does not hold the fields of the total mark (API-10c-P).
+  does not hold the fields of the total mark (API-10c-P). DATA-3a adds three
+  refusals of ``Projection.types``: an entry that is not a pair of names, a
+  type of a field that the projection does not keep or that comes twice,
+  and a type that is not of :data:`COLUMN_TYPES`.
 * ``summary``: a summary is not on a paged read with a projection, or names
   a field that the projection does not keep, or a bound out of its range
   (API-10c-P).

@@ -47,6 +47,7 @@ its test. Each row names a mutation and the test that it breaks.
 | F14 | a Redis fault of the limiter lets the fetch go | ``test_2_a_redis_fault_refuses_the_fetch_and_sends_nothing`` |
 | F15 | ``columns_of`` ignores ``Projection.types`` (DATA-3a) | ``test_8_list_bills_types_each_projected_field`` |
 | F16 | ``columns_of`` drops the summary rule of an untyped field | ``test_8_an_op_with_no_types_keeps_the_summary_rule`` |
+| F17 | ``columns_of`` reads the summary rule before the declared type | ``test_8_a_declared_type_wins_over_the_summary_rule`` |
 """
 
 from __future__ import annotations
@@ -795,6 +796,16 @@ def test_8_an_op_with_no_types_keeps_the_summary_rule() -> None:
     kinds = {c["name"]: c["type"] for c in df.columns_of(one)}
     assert kinds["date"] == "date" and kinds["balance"] == "money"
     assert kinds["customer_name"] == "text"
+
+
+def test_8_a_declared_type_wins_over_the_summary_rule() -> None:
+    """``balance`` is a summary field, so the rule gives ``money``. A declared
+    ``number`` on it wins. Mutation: the rule first -> ``money`` -> red."""
+    op = ZOHO_BOOKS.op("list_bills")
+    assert "balance" in op.summary.fields
+    typed = replace(op, projection=replace(op.projection, types=(("balance", "number"),)))
+    kinds = {c["name"]: c["type"] for c in df.columns_of(typed)}
+    assert kinds["balance"] == "number" and kinds["total"] == "money"
 
 
 async def test_8_a_fetch_of_list_bills_lands_typed_columns(monkeypatch) -> None:
