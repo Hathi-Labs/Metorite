@@ -1404,7 +1404,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-3 | A field has no CRM mapping | The choice "No CRM field (keep on the submission only)" | Stores the answer on the submission. It goes to no CRM field | `test_crm_public_form.py` | BUILT (UI). Server BUILT (S3) |
 | FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server BUILT (S2) |
 | FX-5 | A visitor types a bad phone, date or number | Under the field: "Enter a phone number with 10 digits." | Checks on the page and again on the server. 400 `invalid` with the field | `test_crm_public_form.py` | BUILT (S3) |
-| FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-1) |
+| FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | BUILT (UX-1d): 422 `choice_not_in_list`, and the editor shows the server message |
 | FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_public_form_r8.py` (server half) | Server half BUILT (S3): the post stores, the answer stays on the submission, and the outcome is `needs_fix`. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
 | FX-8 | A CRM field becomes required after publish | The same banner as FX-7 | Makes the lead with no value when the CRM allows it. Else stores and flags it | same file | GAP (CRM-M10-UX-1) |
 | FX-9 | The Deal stage or pipeline is deleted | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | Server half BUILT (S7, B4): the post stores, the deal starts in the start stage of the pipeline or of the default pipeline, and the outcome is `needs_fix`. S7 makes a deal, not a lead. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
@@ -1545,7 +1545,7 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | CRM-M10-UX-1a (task 5011) | The retry key: one key for each page load, and a replay that writes nothing (see UX-1a build notes) | HIGH (public door, migration 650) | FX-26, FX-27 | Gateway. BUILT 2026-12-07, in review, migration 650 |
 | CRM-M10-UX-1b (task 5557) | Store first and retry: the submission row goes in before the target write, and a job retries a failed write with back-off | HIGH (public door, a job, a migration for the outcome values) | FX-57 | Gateway |
 | CRM-M10-UX-1c (task 5558) | The owner notices and the fallback owner set at publish: the banners of FX-7 to FX-11 and the daily cap notice of FX-17 | HIGH (notices, owner rule) | FX-7 to FX-11 notices, FX-17 notice | Both |
-| CRM-M10-UX-1d (task 5559) | The picklist check at save: a dropdown value that the CRM list does not hold refuses the save | STANDARD | FX-6 | Gateway |
+| CRM-M10-UX-1d (task 5559) | The picklist check at save: a dropdown value that the CRM list does not hold refuses the save (see UX-1d build notes) | STANDARD | FX-6 | Gateway. BUILT 2026-12-07, in review, no migration |
 | CRM-M10-UX-2 (task 5012) | Submissions tab, status for each row, counts for each source tag, removed-field display, who may see | STANDARD (UI over the route of S2) | FX-14, FX-52, Flow 3.2, 3.5 | UI |
 | CRM-M10-UX-3 (task 5013) | Templates, clone, test mode switch in the editor, "closes on" date, "changes go live" warning, copy-to-change-target | STANDARD | FX-13, FX-15, Flow 1.1, 1.7 (UI half), 1.10, 1.11 | UI |
 | CRM-M10-UX-4 (task 5014) | Test submit: a post flagged `is_test` that makes a lead tagged "Test" and no mail | HIGH (a write on the public door) | Flow 1.7 | Both |
@@ -1578,6 +1578,28 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 - **A check before the lookup can refuse a replay.** The checks of the fill time, the consent version and the values run before the key lookup. So a replay of an old page can get 422 `reload`, for example after a change of the consent texts. The reload makes a new key. So a lost answer plus a change of the form can give a second submission.
 
 **Fence.** `tests/unit/test_crm_public_form_idem_r8.py` (R8, two orgs), `tests/unit/test_crm_public_form.py` (the key shape, the replay path, the backstop and the page script in node) and `tests/unit/test_crm_public_form_deal.py` (the replay of a deal form).
+
+#### UX-1d build notes (task 5559, 2026-12-07)
+
+**The check.** `forms.check_mappings` refuses a dropdown choice that the picklist of its CRM field does not hold. The answer is 422 `choice_not_in_list`, with the words of FX-6 and the list `choices`. A choice that names two options is 422 `choice_ambiguous`. A create, a PATCH, a publish and a resume run it. So a PATCH of a live or paused form gets the same code (FX-13).
+
+**In the list.** A choice names an active option by its `value` or by its `label`, with an exact match. A retired option is not in the list. The field studio makes the value `gold` for the label "Gold", so a check of the value only refuses each normal choice.
+
+**Two options.** A text can name two different active options: two options with one label, or the value of one option that is also the label of another. No record takes such a text. The admin renames an option in the CRM, or changes the form choice. A text that is the value and the label of one option is fine.
+
+**The post.** `public_form._create` gives the record the `value` of the option. The submission and the note keep the text that the visitor saw.
+
+**A picklist.** Only a custom field of the type `select` has a picklist. No fixed column of a lead or a deal form has one, so `industry` and `lead_source` take any text. A field with a Zoho source keeps its options after a cutover, so the check covers it. A Mirror org gets 409 `mirror_mode_create` before the check runs. No read reaches a Salesforce field.
+
+**A live form.** A list can change after the publish. No post runs the check, so the form keeps taking posts. The next PATCH of the form needs the fix, and pause and close still work.
+
+- **A choice that left the list, new person.** The full write fails. The minimal lead keeps only the name, the email, the phone, the mobile and the `description`. The other answers stay in the `description` and in the submission. The outcome is `needs_fix`.
+- **A choice that left the list, a person who exists.** A lead form adds a note and a task, and the outcome is `linked`. A deal form makes the minimal deal, and the outcome is `needs_fix`.
+- **A choice that names two options.** The post does not write that answer, and it writes the other answers. The outcome of a new record is `needs_fix`.
+
+**The editor.** `formsErrorMessage` shows the server message for `choice_not_in_list` and `choice_ambiguous`, because it names the choice. The words in `FORM_ERROR_WORDS` stand in for a refusal with no message.
+
+**Fence.** `tests/unit/test_crm_forms.py`, `tests/unit/test_crm_forms_r8.py` (R8, two orgs), `tests/unit/test_crm_public_form_r8.py` (the post) and `formsApi.test.ts` (the editor words).
 
 ##### Decisions (metorite-78, 2026-12-02, task 4963)
 
