@@ -1405,19 +1405,28 @@ Those kinds of restrictions should not be there across the app."
     of EM-G11d, OA-7b and item 34. It is BUILT dark behind the same flag,
     `PERM_READ_GRANT_ORGS`. With the flag off, each rule of before holds, byte for byte. A
     write and a send keep the card or the hold. The work does not change any write.
-    - **A platform read.** A platform tool whose annotation says `read_only` and not
-      `destructive` (`egress.is_platform_read`). The test reads the tool object, so a tool of
-      another repo that borrows a platform name is no read. An MCP tool, a store write and a
-      tool with no annotation are never a platform read. `web_search`, `fetch_page`,
+    - **A platform read.** A tool object that the platform owns (`egress._platform_owned`),
+      and whose annotation says `read_only` and not `destructive` (`egress.is_platform_read`).
+      The test reads the tool OBJECT, never a bare name. So a tool of an agent's repo is no
+      read, also when it borrows a platform name, and also with its own `read_only=True`
+      annotation. An MCP tool, a store write and a tool with no annotation are never a
+      platform read. `web_search`, `fetch_page`,
       `github_search` and `github_repo_search` are platform reads.
     - **The executor tool gate.** Step 3a of `decide()` gives a platform read the new code
       `TOOL_READ_GRANTED` (`"tool_read_granted"`), and the tool runs with no card.
-      `_permission_gate` sets the facts `perm_read_grant` and `perm_member_present` last,
-      from the bound run, so no tool argument writes them (R5). A run that no person
-      watches, a batch run and a request with a URL keep the card.
+      `_gate_injected_tool` reads the tool object at each call, and `_permission_gate` sets
+      the facts `perm_read_grant`, `perm_member_present` and `perm_platform_read` last, from
+      the bound run, so no tool argument writes them (R5). `decide()` reads only the fact
+      `perm_platform_read`, never the name. A run that no person watches, a batch run and a
+      request with a URL keep the card.
+    - **The member.** It is the member test of PERM-1 (item 33). The run binding verified
+      the member (`member_verified` is `"1"`, H-73), a person watches the run, and the run
+      does not refuse cards (`egress.run_refuses_cards`, which `_maf_mcp._refuses_cards`
+      reads too). So a WhatsApp turn keeps its rule of before, as item 33 says. An
+      unverified member keeps the card and the hold.
     - **A `no_egress` run that outside content holds.** It keeps its platform reads, and each
       write and send stays withheld (`egress.held_reads_open`). The run binding must name a
-      member, a person must watch the run, and the hold must come from outside content
+      verified member, a person must watch the run, and the hold must come from outside content
       (`egress.hold_is_for_mail`). `_apply_no_egress`, the injected set, the middleware of
       `EgressGuardProvider` and the drop of a held pack apply the one rule. The MCP servers
       of such a run still leave, so its reads are the platform reads. The note of the run

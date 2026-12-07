@@ -331,26 +331,25 @@ def _granted_platform_read(request: Any, tool_name: str, url: Any) -> bool:
 
     * ``perm_read_grant``: the flag names the run's org. ``_permission_gate``
       sets it last, from the bound tenant, so no tool argument writes it;
-    * ``perm_member_present``: a member started the run and a person watches
-      it (``egress.member_watches_run``). The gate sets it last too;
+    * ``perm_member_present``: a verified member started the run, a person
+      watches it, and it is no WhatsApp run (``egress.member_watches_run``).
+      The gate sets it last too;
+    * ``perm_platform_read``: the gate read the tool OBJECT with
+      ``egress.is_platform_read``. The object is the platform's own, and its
+      annotation says ``read_only`` and not ``destructive``. The gate sets it
+      last too. A bare name never decides, so a tool of an agent's repo that
+      borrows a platform name still asks the card;
     * no ``mcp_tool`` and no URL: an MCP read has its own rule
-      (:func:`_granted_read`), and a request with a URL keeps the card;
-    * the platform's annotation of *tool_name* says ``read_only`` and not
-      ``destructive`` (``egress.is_platform_read``). A write, a send, a store
-      write and a tool with no annotation still ask the card.
+      (:func:`_granted_read`), and a request with a URL keeps the card.
 
-    The accepted risk: outside text can steer the arguments of a read, such
-    as the query of ``web_search`` or the address of ``fetch_page``."""
+    A write, a send, a store write and a tool with no annotation still ask
+    the card. The accepted risk: outside text can steer the arguments of a
+    read, such as the query of ``web_search`` or the address of ``fetch_page``."""
     if _field(request, "perm_read_grant") is not True or url or not tool_name:
         return False
     if _field(request, "mcp_tool") or _field(request, "perm_member_present") is not True:
         return False
-    try:
-        from acb_skills.egress import is_platform_read
-
-        return bool(is_platform_read(tool_name))
-    except Exception:  # fail closed: the card asks
-        return False
+    return _field(request, "perm_platform_read") is True
 
 
 # ── Pure decision function (unit-testable, no SDK types) ─────────────────────

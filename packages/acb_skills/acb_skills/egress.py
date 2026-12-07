@@ -161,6 +161,7 @@ __all__ = [
     "run_clear_call",
     "run_holds_mail",
     "run_read_outside_text",
+    "run_refuses_cards",
     "session_is_known_marked",
     "session_is_marked",
     "session_mark_state",
@@ -1413,36 +1414,67 @@ EGRESS_HOLD_PLATFORM_READS_NOTE = (
 
 
 def is_platform_read(item: Any) -> bool:
-    """PERM-1b (task 5527): True when *item* only reads, by the platform's rule.
+    """PERM-1b (task 5527): True when the tool OBJECT *item* only reads, by the
+    platform's rule.
 
-    The annotation of the tool says ``read_only=True`` and not
-    ``destructive=True`` (:func:`_risk_of`, which fails closed for a tool of
-    another repo that borrows a platform name). An MCP tool, a store write
-    (:data:`STORE_WRITES`) and a tool with no annotation are never a platform
-    read. An MCP read has its own rule (``permission_policy._granted_read``).
+    The object must be the platform's own callable for its name
+    (:func:`_platform_owned`), so a tool of an agent's repo never counts, also
+    with its own ``read_only=True`` annotation, and also when it borrows a
+    platform name. Then its annotation must say ``read_only=True`` and not
+    ``destructive=True``. A bare name proves nothing, so it is never a read.
+    An MCP tool, a store write (:data:`STORE_WRITES`) and a tool with no
+    annotation are never a platform read. An MCP read has its own rule
+    (``permission_policy._granted_read``).
     """
-    if not isinstance(item, str) and _from_mcp(item):
+    if isinstance(item, str) or item is None or _from_mcp(item):
         return False
-    name = item if isinstance(item, str) else tool_name(item)
-    if not name or name in STORE_WRITES:
+    name = tool_name(item)
+    if not name or name in STORE_WRITES or not _platform_owned(item, name):
         return False
-    hints = _risk_of(None if isinstance(item, str) else item, name)
+    hints = _risk_of(item, name)
     return (isinstance(hints, Mapping) and hints.get("read_only") is True
             and hints.get("destructive") is not True)
 
 
+def run_refuses_cards() -> bool:
+    """True in a run that refuses each card: a WhatsApp run, and a stream that
+    does not show cards (``ask_tools.cards_refused``). A fault reads True.
+
+    THE one test. ``orchestrator._maf_mcp._refuses_cards`` (MCP-NC1, PERM-1)
+    reads it, and so does :func:`member_watches_run` (PERM-1b)."""
+    try:
+        from acb_skills.ask_tools import cards_refused
+        from acb_skills.whatsapp_ui import current_run
+
+        return current_run() is not None or bool(cards_refused())
+    except Exception:
+        return True
+
+
 def member_watches_run(ctx: Mapping[str, Any] | None = None) -> bool:
-    """PERM-1b: True when a member started the run on this frame and a person
-    watches it. The context names a member, the run is no batch run, and no
-    ``no_person_scope`` holds it. *ctx* is the server-bound artifact context.
-    Omit it to read this frame. A fault reads False."""
+    """PERM-1b: True when a VERIFIED member started the run on this frame and a
+    person watches it. It is the member test of PERM-1 (item 33, MCP-NC1).
+
+    * The artifact context names a member, and the run is no batch run.
+    * The run binding verified the member: ``member_verified`` is ``"1"`` and
+      ``user`` is set (H-73). Only the server binds them, never a request.
+    * No ``no_person_scope`` holds the run.
+    * The run does not refuse cards (:func:`run_refuses_cards`). So a WhatsApp
+      turn keeps its rule of before.
+
+    *ctx* is the server-bound artifact context. Omit it to read this frame. A
+    fault reads False."""
     try:
         bound = ctx if ctx is not None else _bound_context()
         if not (bound or {}).get("member") or (bound or {}).get("batch_thread") is True:
             return False
+        from acb_common import get_run_context
         from acb_common.no_person import no_person_present
 
-        return not no_person_present()
+        rc = get_run_context() or {}
+        if not str(rc.get("user") or "").strip() or str(rc.get("member_verified")) != "1":
+            return False
+        return not no_person_present() and not run_refuses_cards()
     except Exception:  # fail closed: no member, so the hold stays
         return False
 
@@ -1484,7 +1516,8 @@ def is_held_egress(item: Any) -> bool:
     return not (is_platform_read(item) and held_reads_open())
 
 
-def egress_hold_note(ctx: Mapping[str, Any] | None = None) -> str:
+def egress_hold_note(ctx: Mapping[str, Any] | None = None, *,
+                     reads_open: bool | None = None) -> str:
     """The note at the top of a ``no_egress`` run, for this run's reason.
 
     A held mail run reads :data:`EGRESS_HOLD_NOTE_MAIL_CARDS` while
@@ -1503,9 +1536,12 @@ def egress_hold_note(ctx: Mapping[str, Any] | None = None) -> str:
         # note stays as it was.
         return f"{note}\n{EGRESS_HOLD_READS_NOTE}" if _reads_granted() else note
     note = EGRESS_HOLD_NOTE_MAIL_CARDS if cards else EGRESS_HOLD_NOTE_MAIL
-    # PERM-1b: a held run that keeps its read tools says so. Off, the bytes
-    # of before.
-    return f"{note}\n{EGRESS_HOLD_PLATFORM_READS_NOTE}" if held_reads_open(ctx) else note
+    # PERM-1b: a held run that keeps its read tools says so. *reads_open* is
+    # the answer of the run boundary, which the hold uses too. False keeps the
+    # bytes of before. The flag is read again here, as the hold reads it at
+    # each request. None (another caller) reads the flag alone.
+    keeps = held_reads_open(ctx) if reads_open is not False else False
+    return f"{note}\n{EGRESS_HOLD_PLATFORM_READS_NOTE}" if keeps else note
 
 
 def _pack_hold_note(ctx: Mapping[str, Any] | None, cards: bool) -> str:
@@ -2709,7 +2745,8 @@ class EgressGuardProvider(ContextProvider):
         # The model reads what is held, and why, before it plans (owner
         # report of 2026-10-19). A fault here costs the note, never the hold.
         try:
-            context.extend_instructions(SOURCE_ID, egress_hold_note())
+            context.extend_instructions(
+                SOURCE_ID, egress_hold_note(reads_open=self._reads_open))
         except Exception as exc:
             _log.warning("egress.hold_note_failed", error=type(exc).__name__)
 

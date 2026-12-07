@@ -1148,6 +1148,7 @@ def _permission_gate(
     tool_name: str, call_kwargs: dict[str, Any] | None, *, surface: str,
     facts: dict[str, Any] | None = None,
     after_untrusted_answer: bool = False,
+    platform_read: bool = False,
 ) -> tuple[bool, str]:
     """Return (allowed, reason) for one tool call. Never raises. Logs EVERY decision.
 
@@ -1175,8 +1176,11 @@ def _permission_gate(
     fail-closed answer must not trust ``gate_error``: the MCP gate shows a
     card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2),
     ``mcp_member_run`` (MCP-NC1) and ``mcp_read_granted`` (PERM-1, task 5527:
-    ``permission_policy.MCP_NO_CARD_CODES``). The facts ``perm_read_grant``
-    and ``perm_member_present`` are set last, after *facts* (PERM-1b).
+    ``permission_policy.MCP_NO_CARD_CODES``). The facts ``perm_read_grant``,
+    ``perm_member_present`` and ``perm_platform_read`` are set last, after
+    *facts* (PERM-1b). *platform_read* is the answer of
+    ``egress.is_platform_read`` on the tool OBJECT, which only
+    :func:`_gate_injected_tool` holds. Each other caller passes False.
     """
     try:
         from acb_skills.permission_policy import (  # noqa: PLC0415
@@ -1202,6 +1206,7 @@ def _permission_gate(
         # PERM-1b (task 5527): the member fact of a platform read, set last
         # from the server-bound run, never from a tool argument (R5).
         request["perm_member_present"] = _perm_member_present()
+        request["perm_platform_read"] = platform_read is True
         ok, code, _ = decide(request)
         mode = os.environ.get(
             "AGENT_PERMISSION_MODE", "enforce"
@@ -1218,12 +1223,24 @@ def _permission_gate(
 
 
 def _perm_member_present() -> bool:
-    """PERM-1b: ``egress.member_watches_run`` for the run on this frame. A
-    fault reads False, so a platform read keeps the card."""
+    """PERM-1b: ``egress.member_watches_run`` for the run on this frame: a
+    verified member, a person, and no WhatsApp run. A fault reads False, so a
+    platform read keeps the card."""
     try:
         from acb_skills.egress import member_watches_run
 
         return member_watches_run() is True
+    except Exception:  # fail closed: the card asks
+        return False
+
+
+def _object_is_platform_read(fn: Any) -> bool:
+    """PERM-1b: ``egress.is_platform_read`` of the tool object *fn*. A fault
+    reads False, so the tool keeps the card."""
+    try:
+        from acb_skills.egress import is_platform_read
+
+        return is_platform_read(fn) is True
     except Exception:  # fail closed: the card asks
         return False
 
@@ -1249,8 +1266,11 @@ def _gate_injected_tool(fn: Any) -> Any:
     def _gate(
         call_kwargs: dict[str, Any] | None = None, marked: bool = False,
     ) -> tuple[bool, str]:
+        # PERM-1b: the read test reads the OBJECT at call time, so a tool of
+        # an agent's repo that borrows a platform name never counts.
         return _permission_gate(tool_name, call_kwargs, surface="injected_tool",
-                                after_untrusted_answer=marked)
+                                after_untrusted_answer=marked,
+                                platform_read=_object_is_platform_read(fn))
 
     # Task 2494: a mid-run steer never joins a tool result. The model reads it
     # as a user turn of its next call (`steer.SteerTurns`, attached by

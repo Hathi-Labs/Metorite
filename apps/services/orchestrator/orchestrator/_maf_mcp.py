@@ -3303,12 +3303,12 @@ def _refuses_cards() -> bool:
     ``mcp_confirm`` for a tool that does not say read-only, and
     :func:`_card_refusal` refuses it with ``no_card_channel``. A Redis fault
     of the session mark reads as clear there (``egress._card_can_show``), so
-    this check, not step 3a, keeps a write out of WhatsApp."""
+    this check, not step 3a, keeps a write out of WhatsApp. The one test is
+    ``egress.run_refuses_cards`` (PERM-1b reads it too)."""
     try:
-        from acb_skills.ask_tools import cards_refused
-        from acb_skills.whatsapp_ui import current_run
+        from acb_skills.egress import run_refuses_cards
 
-        return current_run() is not None or bool(cards_refused())
+        return run_refuses_cards()
     except Exception:
         return True
 
