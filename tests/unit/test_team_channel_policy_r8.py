@@ -29,7 +29,8 @@ Mutation table (R7). Each row names a mutation and a test that it breaks.
 | M1 | The migration and phase 4 drop FORCE and the policy | ``test_the_table_holds_force_rls_with_a_two_sided_policy``, ``test_dw10_an_admin_of_org_b_reaches_no_policy_of_org_a`` |
 | M2 | The policy FK names ``channel_id`` only, not the org | ``test_a_policy_of_another_orgs_channel_is_refused`` |
 | M3 | ``check_group_subject`` lets ``org`` or an email pass | ``test_dw2_a_subject_that_is_not_a_group_is_refused`` |
-| M4 | ``save_policy`` skips the lock of the group row | ``test_dw14_a_save_that_holds_the_group_lock_makes_a_delete_wait`` |
+| M4 | ``save_policy`` skips the lock of the group row | ``test_dw14_a_save_that_holds_the_group_lock_makes_a_delete_wait``, ``test_dw14_a_save_that_holds_the_group_lock_makes_a_member_write_wait`` |
+| M4b | ``save_policy`` locks with ``member`` (FOR SHARE), not ``save`` (A11) | ``test_dw14_a_save_that_holds_the_group_lock_makes_a_member_write_wait`` |
 | M5 | ``_check_limit_a`` skips the project check | ``test_dw6_a_project_that_the_group_cannot_read_is_refused`` |
 | M6 | ``bound_group_read`` builds ``Visibility(unrestricted=True)`` | ``test_dw8_data_org_read_of_a_member_does_not_widen_the_group`` |
 | M7 | ``_crm_admits`` reads ``groups`` as ``everyone`` | ``test_dw7_a_crm_kind_needs_the_crm_access_of_the_group`` |
@@ -936,6 +937,57 @@ async def test_dw14_a_save_that_holds_the_group_lock_makes_a_delete_wait(
                                "CAST(:o AS uuid)")
         _admin_sql(ns.p, ns.a, "DELETE FROM org_group WHERE organization_id = "
                                "CAST(:o AS uuid) AND slug = :s", s=EMPTY)
+
+
+@_DB_GATE
+async def test_dw14_a_save_that_holds_the_group_lock_makes_a_member_write_wait(
+        ns, monkeypatch) -> None:
+    """A11. A member write takes FOR SHARE, and two FOR SHARE locks do not
+    wait for each other. The save takes FOR NO KEY UPDATE, so the member
+    write waits, and after the commit it reads the policy and gets 403."""
+    from acb_common.db import bind_tenant, release_tenant
+    from fastapi import HTTPException
+    from gateway.routes.admin import groups
+    from gateway.team_channels import policy
+
+    admin = _ctx(_email("admin"), ns.a, _FULL)
+    roster = _ctx(_email("roster"), ns.a, _ROSTER)
+    add = groups.GroupMemberAdd(email=_email("newbie"), grant_center_access=False)
+    locked, release = asyncio.Event(), asyncio.Event()
+    real_read = policy.bound_group_read
+
+    async def _paused(*a: Any, **k: Any) -> Any:
+        locked.set()
+        await release.wait()
+        return await real_read(*a, **k)
+
+    monkeypatch.setattr(policy, "bound_group_read", _paused)
+    try:
+        async with tenant_engine_scope(ns.dsn):
+            token = bind_tenant(ns.a)
+            try:
+                put = asyncio.create_task(_http(
+                    admin, ns.a, "PUT", f"/admin/team-channels/{ns.ca}/policy", _body()))
+                await asyncio.wait_for(locked.wait(), 30)
+                write = asyncio.create_task(groups.add_group_member(GROUP, add, admin=roster))
+                assert await _still_waiting(write), "the member write ran inside the save"
+                release.set()
+                r = await asyncio.wait_for(put, 60)
+                with pytest.raises(HTTPException) as refused:
+                    await asyncio.wait_for(write, 60)
+            finally:
+                release.set()
+                release_tenant(token)
+        assert r.status_code == 200, r.text
+        assert refused.value.status_code == 403 and "Sales floor" in refused.value.detail
+        with ns.p.admin_engine.connect() as c:
+            assert c.execute(text(
+                "SELECT count(*) FROM org_group_member WHERE group_id = CAST(:g AS uuid)"),
+                {"g": ns.ids["gid"]}).scalar() == 1, "the newbie did not join"
+    finally:
+        _admin_sql(ns.p, ns.a, "DELETE FROM org_group_member WHERE group_id = "
+                               "CAST(:g AS uuid) AND user_id <> CAST(:u AS uuid)",
+                   g=ns.ids["gid"], u=ns.ids["team"])
 
 
 @_DB_GATE
