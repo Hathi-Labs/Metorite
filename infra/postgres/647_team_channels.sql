@@ -1,5 +1,5 @@
 -- ============================================================================
--- 645_team_channels.sql — the team channel record and its participants
+-- 647_team_channels.sql — the team channel record and its participants
 -- (CH-TEAM-1a, task 2442).
 --
 -- What:

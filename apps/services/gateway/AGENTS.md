@@ -1069,7 +1069,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - `store.query_set` runs the statement. It sets READ ONLY and a LOCAL `statement_timeout` of 5 s, then runs the read check, then the compile. A timeout raises `DataSetQueryTimeout`, and the caller shows the fixed text of §14.
    - The caller's `has_permission` is the folded check of the run. So a room member without the grant makes the read "not found" (§5.3). The chat tool is `orchestrator/data_tools.py`.
    - Fences: `test_data_query_compile.py`, `test_data_query_r8.py` (R8), `test_studio_query_r8.py`.
-22j. team_channels/ -- **The team channel record and its audience** (WS-47 CH-TEAM-1a, `whatsapp_assistant_channel.md` §19.3, migration 645). `store.py` is the ONE writer of `team_channel_participants` and of `team_channels.participants_version`.
+22j. team_channels/ -- **The team channel record and its audience** (WS-47 CH-TEAM-1a, `whatsapp_assistant_channel.md` §19.3, migration 647). `store.py` is the ONE writer of `team_channel_participants` and of `team_channels.participants_version`.
    - Each function runs in the caller's `tenant_session`. The package opens no connection, and it takes no org from an argument (R5).
    - A channel of another org never resolves. Each add or remove that changes the list raises `participants_version` in the same transaction.
    - `audience.channel_audience` maps each participant to an active member of the channel's org at read time. It copies no link. A `wa_id` maps only through an `active` row of `whatsapp_member_links`.

@@ -460,7 +460,7 @@ _TEAM_TABLES = ("team_channels", "team_channel_participants")
 
 def _seed_team_channel(conn, org: str) -> None:
     """One WhatsApp group channel with one participant (CH-TEAM-1a, migration
-    645). The provider id is unique for each call, because one provider id
+    647). The provider id is unique for each call, because one provider id
     binds one org only, across tenants."""
     cid = str(conn.execute(text(
         "INSERT INTO team_channels (organization_id, kind, provider_id, title, "
