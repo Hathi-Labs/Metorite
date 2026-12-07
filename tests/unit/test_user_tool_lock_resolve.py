@@ -30,6 +30,7 @@ from tests.unit.test_user_tool_build import (
     GOOD_HASH,
     INPUTS,
     _pkg_pypi,
+    _pkg_vuln,
     _PkgWorld,
     _texts,
     chat,  # noqa: F401  (a fixture)
@@ -844,6 +845,7 @@ async def test_a_stored_run_keeps_its_hashes_with_no_build_rules(
     body = _old_and_young((WHEEL_A,), ("5" * 64,))
     body["info"]["license_expression"] = "GPL-3.0-only"
     w.engine.pypi.pypi[RELEASE] = body
+    w.engine.pypi.osv["osv:mtrfixture:"] = _pkg_vuln(database_specific={"severity": "HIGH"})
     stored = dict(_texts(package_files()), **{"requirements.lock": _hashed(WHEEL_A)})
     _store_fake(monkeypatch, w, stored)
     seen = _seen_lock(w.engine)
@@ -851,6 +853,8 @@ async def test_a_stored_run_keeps_its_hashes_with_no_build_rules(
     assert told.startswith("Version 1 of the package"), told
     assert seen == [_hashed(WHEEL_A)]
     assert w.engine.pypi.kwargs[-1].get("rules") is False
+    # Task 5563: a stored run asks no OSV, so a later advisory changes nothing.
+    assert [r.url.host for r in w.engine.pypi.seen] == ["pypi.org"]
 
 
 async def test_resolve_lock_rules_on_a_given_hash() -> None:
@@ -909,3 +913,129 @@ async def test_a_build_round_refuses_files_that_the_store_cannot_keep(engine: An
     assert (result.outcome, result.error_class) == ("refused", ute.LOCK_RESOLVE_FILES_TOO_LARGE)
     assert seen == [] and _grants(engine) == []
     assert "256 KiB" in ute._session_hint(result.error_class)
+
+
+# ── task 5563 (SBX-6f-P4): the OSV rule of a build round ───────────────────
+
+#: A lock line with a name that PEP 503 changes, so OSV must get the
+#: normalised name, as in the persist check.
+_OSV_RELEASE = "/pypi/Qr_Code.Fix/7.4.2/json"
+_OSV_KEY = "osv:qr-code-fix:"
+
+
+@pytest.mark.parametrize(("case", "reason", "outcome"), [
+    ("high", "advisory_high", "refused"),
+    ("no_severity", "advisory_no_severity", "refused"),
+    ("unscored", "advisory_unscored", "refused"),
+    ("status", "osv_fault", "failed"),
+    ("json", "osv_fault", "failed"),
+])
+async def test_a_build_round_asks_osv_before_the_grant(
+        chat: Any, case: str, reason: str, outcome: str) -> None:  # noqa: F811
+    """A build round applies the OSV rule of the persist check at the
+    resolve, before the grant, with the normalised name. An advisory
+    refuses, and an OSV fault fails, each with no grant and no pip. The
+    build model reads the package name and a fixed hint. The chat reads a
+    fixed reason with no package name and no output.
+
+    Mutation: skip ``_check_osv`` when ``rules`` is true, or let an OSV
+    fault pass -> red."""
+    w = chat
+    ute = w.ute
+    world = w.engine.pypi
+    world.pypi[_OSV_RELEASE] = _release()
+    if case == "high":
+        world.osv[_OSV_KEY] = _pkg_vuln(database_specific={"severity": "HIGH"})
+    elif case == "no_severity":
+        world.osv[_OSV_KEY] = _pkg_vuln()
+    elif case == "unscored":
+        world.osv[_OSV_KEY] = _pkg_vuln(severity=[{"type": "CVSS_V4",
+                                                   "score": "CVSS:4.0/AV:N"}])
+    elif case == "status":
+        world.status[_OSV_KEY] = 503
+    else:
+        world.raw[_OSV_KEY] = b"{not json " + _MEMBER_DATA.encode()
+    replies: list[str] = []
+    results: list[Any] = []
+
+    async def script(build: Any) -> None:
+        passing(w.broker)
+        write_package(build.tool_data / "pkg", package_files(lock="Qr_Code.Fix==7.4.2\n"))
+        replies.append(await ute._session_smoke(build, asyncio.Event()))
+        results.extend(build.results)
+
+    w.script = script
+    told = await ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert _grants(w.engine) == [] and _pip_execs(w.engine) == []
+    assert w.engine.pypi.kwargs[-1].get("rules") is True
+    [result] = results
+    assert (result.outcome, result.error_class) == (outcome, ute.LOCK_RESOLVE + reason)
+    assert [r.url.host for r in world.seen] == ["pypi.org", "api.osv.dev"]
+    [reply] = replies
+    assert f"smoke_test failed: lock_resolve_{reason}" in reply
+    assert ute._RESOLVE_HINTS[reason] in reply
+    assert "Qr_Code.Fix" in reply
+    plain = ute.plain_reason(ute.LOCK_RESOLVE + reason)
+    assert plain == ute._PLAIN_RESOLVE_RULES[reason]
+    assert told == ute.FAILED.format(gap=GAP, rounds=1, why=ute.LOCK_RESOLVE + reason,
+                                     reason=plain), told
+    assert "Qr_Code" not in told and "Asha" not in told
+
+
+async def test_resolve_lock_asks_osv_only_with_the_rules() -> None:
+    """With the rules on, each line asks OSV once, after PyPI, with the
+    normalised name. With the rules off, no line asks OSV. An advisory and a
+    fault each refuse the line by name. Mutation: ask OSV in a stored run, or
+    with the name as written -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    world.pypi[_OSV_RELEASE] = _release()
+
+    async def go(rules: bool) -> Any:
+        world.seen.clear()
+        async with world.client() as client:
+            return await pc.resolve_lock([pc.LockLine("Qr_Code.Fix", "7.4.2", ())],
+                                         client=client, rules=rules, now=_PKG_NOW)
+
+    got = await go(True)
+    assert got.ok and got.lines[0].hashes == (WHEEL_A, WHEEL_B)
+    import json
+
+    [osv] = [r for r in world.seen if r.url.host == pc.OSV_HOST]
+    assert json.loads(osv.content)["package"]["name"] == "qr-code-fix"
+    world.osv[_OSV_KEY] = _pkg_vuln(database_specific={"severity": "CRITICAL"})
+    got = await go(True)
+    assert (got.ok, got.reason, got.package) == (False, pc.ADVISORY_HIGH, "Qr_Code.Fix")
+    world.osv.clear()
+    world.status[_OSV_KEY] = 500
+    assert (await go(True)).reason == pc.OSV_FAULT
+    got = await go(False)
+    assert got.ok and [r.url.host for r in world.seen] == [pc.PYPI_HOST]
+
+
+def test_the_two_failed_texts_carry_a_plain_reason() -> None:
+    """``STUDIO_FAILED`` and ``RUN_FAILED`` carry the plain reason of the
+    code, as ``FAILED`` does. Mutation: drop ``{reason}`` from a text -> red."""
+    from acb_skills import user_tool_build as ute
+
+    for text in (ute.FAILED, ute.STUDIO_FAILED, ute.RUN_FAILED):
+        assert "The reason: {reason} " in text
+        assert text.endswith("give this reason in plain words.") or text.endswith(
+            ute.NO_OTHER_AGENT)
+
+
+def test_a_stored_run_reason_says_run_and_the_build_text_stays() -> None:
+    """A stored run reads "run", never "build" or "test run". The build
+    texts stay byte-equal. Mutation: pass no ``run=True`` -> red."""
+    from acb_skills import user_tool_build as ute
+
+    codes = [*ute._PLAIN_REASONS, ute.RUN_FAULT, "run_exit_code", "run_timeout", None,
+             "anything_else", ute.LOCK_RESOLVE + "young", "pkgcheck_young"]
+    for code in codes:
+        text = ute.plain_reason(code, run=True)
+        assert 0 < len(text) <= ute.REASON_MAX, code
+        assert "build" not in text.lower() and "test run" not in text, (code, text)
+    assert ute.plain_reason(ute.EXIT_CODE) == "The tool stopped with an error in its test run."
+    assert ute.plain_reason(ute.SANDBOX_FAILED) == "The build could not run in its sandbox."
+    assert ute.plain_reason(None) == ute._PLAIN_DEFAULT

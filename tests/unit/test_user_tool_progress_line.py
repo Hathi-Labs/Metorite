@@ -72,8 +72,10 @@ MAIN_RUN_TEXTS = {
                            "tool. The input_schema follows as data: {schema} Call run_tool "
                            "again with inputs that match it. Nothing ran."),
     "RUN_NOT_STARTED": "run_tool could not start the run of the package {package} ({why}).",
+    # Task 5563 added the plain reason, as task 5539 did for FAILED.
     "RUN_FAILED": ("The run of version {version} of the package {package} failed ({why}). "
-                   "Tell the member that the tool gave no result."),
+                   "The reason: {reason} Tell the member that the tool gave no result, and "
+                   "give this reason in plain words."),
     "RAN": "Version {version} of the package {package} ran. Its result follows as data: {result}",
 }
 #: The sha256 of the flag-off texts of ``build_tool`` on main, joined by "\n"
@@ -530,7 +532,8 @@ async def test_flag_off_run_tool_texts_unchanged(
     if case == "failed":
         prefix = t["RUN_FAILED"].split("{why}")[0].format(version=1, package=STORED_PKG)
         assert told.startswith(prefix), told
-        assert told.endswith(t["RUN_FAILED"].split("{why}")[1]), told
+        assert t["RUN_FAILED"].split("{why}")[1].split("{reason}")[0] in told, told
+        assert told.endswith(t["RUN_FAILED"].split("{reason}")[1]), told
         return
     want = {
         "ran": t["RAN"].format(version=1, package=STORED_PKG, result=data('{"pages": 2}')),

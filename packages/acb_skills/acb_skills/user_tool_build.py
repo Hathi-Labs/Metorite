@@ -984,7 +984,8 @@ class ToolBuild:
         fails closed with a code that starts with :data:`LOCK_RESOLVE`.
 
         *build* is true for a build round. Then the resolve applies the
-        licence and age rules of the persist check, and the five files with
+        licence, age and OSV rules of the persist check (task 5563 added
+        OSV), and the five files with
         the resolved lock must fit the files cap of the store. A stored run
         passes False and keeps its stored hashes, as before."""
         from acb_skills import user_tool_pkgcheck as pc
@@ -1002,7 +1003,7 @@ class ToolBuild:
             # A rule of the lock refuses. A fault of PyPI or of the host fails.
             rules = {pc.BAD_NAME, pc.BAD_VERSION, pc.BAD_HASH, pc.DUPLICATE_NAME, pc.YANKED,
                      pc.NO_WHEEL, pc.HASH_UNKNOWN, pc.TOO_MANY_WHEELS, pc.LICENCE_OUTSIDE,
-                     pc.LICENCE_MISSING, pc.YOUNG}
+                     pc.LICENCE_MISSING, pc.YOUNG, *pc.ADVISORY_CODES}
             outcome = "refused" if reason in rules else "failed"
             # The name is of the lock that the model wrote. The session
             # model reads it in the frame of the output (_session_reply).
@@ -1974,17 +1975,40 @@ _PLAIN_RESOLVE_RULES: dict[str, str] = {
                         "was installed."),
     "young": ("A Python package of the tool is less than 14 days old on PyPI, so nothing "
               "was installed."),
+    # Task 5563: the OSV rule of a build round.
+    "advisory_high": ("A Python package of the tool has a known security problem, so "
+                      "nothing was installed."),
+    "advisory_no_severity": ("A Python package of the tool has a known security problem, "
+                             "so nothing was installed."),
+    "advisory_unscored": ("A Python package of the tool has a known security problem, so "
+                          "nothing was installed."),
+    "osv_fault": ("The security check of the Python packages of the tool did not answer, so "
+                  "nothing was installed."),
 }
 _PLAIN_PACKAGE = "The files of the tool did not pass the package check."
 _PLAIN_PKGCHECK = ("A Python package of the tool did not pass the safety check of its age, "
                    "its licence or its known security problems.")
 _PLAIN_DEFAULT = "The test run of the tool failed."
+#: Task 5563: the reasons of a stored run that differ from a build. A stored
+#: run is no build and no test run. Each other text drops "test " only.
+_PLAIN_RUN: dict[str, str] = {
+    SANDBOX_FAILED: "The run could not start in its sandbox.",
+    BUILD_BUDGET: "The run took too long.",
+    ROUNDS_EXHAUSTED: "The run of the tool failed.",
+}
 
 
-def plain_reason(code: str | None) -> str:
+def plain_reason(code: str | None, *, run: bool = False) -> str:
     """The plain reason of *code* for the chat (task 5539), at most
-    :data:`REASON_MAX` characters. It reads no output of the sandbox."""
+    :data:`REASON_MAX` characters. It reads no output of the sandbox.
+    *run* is true for a stored run (task 5563): the text then says "run",
+    never "build" or "test run"."""
     code = str(code or "")
+    if run:
+        key = "smoke_" + code[len("run_"):] if code.startswith("run_") else code
+        if key in _PLAIN_RUN:
+            return _PLAIN_RUN[key][:REASON_MAX]
+        return plain_reason(code).replace("test run", "run")[:REASON_MAX]
     if code.startswith("run_"):
         code = "smoke_" + code[len("run_"):]
     if code in _PLAIN_REASONS:
@@ -2736,8 +2760,10 @@ STUDIO_CODE = "build_tool refused: {why} Nothing started."
 STUDIO_DECLINED = "The member did not approve the build of the module ({why}). Nothing started."
 STUDIO_NOT_STARTED = ("build_tool could not start the build of the module {module} ({why}). "
                       "Nothing was written.")
+#: Task 5563: *reason* is :func:`plain_reason` of the code, as in :data:`FAILED`.
 STUDIO_FAILED = ("The build of the module {module} failed after {rounds} smoke round(s) "
-                 "({why}). Nothing was written. Tell the member that the module was not made.")
+                 "({why}). The reason: {reason} Nothing was written. Tell the member that "
+                 "the module was not made, and give this reason in plain words.")
 STUDIO_SAVED = ("The module {module} passed its smoke test in round {rounds}. It is saved in "
                 "the draft of the package {package}, under modules/{module}/. It does not run, "
                 "and nothing is live. The new based_on of the draft is {based_on}.")
@@ -2957,13 +2983,15 @@ async def _studio_build(target: _StudioTarget, start: Any, started: float) -> st
         except BuildStartFault:
             await stack.aclose()
             _studio_log(target, "build_failed", started, 0)
-            return STUDIO_FAILED.format(module=target.module, rounds=0, why=SANDBOX_FAILED)
+            return STUDIO_FAILED.format(module=target.module, rounds=0, why=SANDBOX_FAILED,
+                                        reason=plain_reason(SANDBOX_FAILED))
         passed, error_class = await _studio_session(stack, build, target)
         if passed:
             return await _studio_merge(target, build, started)
         _studio_log(target, "build_failed", started, build.rounds)
         return STUDIO_FAILED.format(module=target.module, rounds=build.rounds,
-                                    why=error_class or NO_PASS)
+                                    why=error_class or NO_PASS,
+                                    reason=plain_reason(error_class or NO_PASS))
 
 
 async def _studio_session(stack: contextlib.AsyncExitStack, build: ToolBuild,
@@ -3036,7 +3064,8 @@ async def _studio_merge(target: _StudioTarget, build: ToolBuild, started: float)
         _pins, refused = await _package_refusal(copy)
     if refused is not None or copy is None:
         _studio_log(target, "build_failed", started, rounds)
-        return STUDIO_FAILED.format(module=target.module, rounds=rounds, why=refused or NO_PASS)
+        return STUDIO_FAILED.format(module=target.module, rounds=rounds, why=refused or NO_PASS,
+                                    reason=plain_reason(refused or NO_PASS))
     held = await _studio_held(target.org, target.member)
     answer, outcome = STUDIO_WRITE_FAILED, "write_failed"
     try:
@@ -3126,8 +3155,10 @@ RUN_REFUSED_SCHEMA = ("run_tool refused: inputs do not match the input_schema of
 #: The most characters of the ``input_schema`` in :data:`RUN_REFUSED_SCHEMA`.
 SCHEMA_TEXT_MAX = 2000
 RUN_NOT_STARTED = "run_tool could not start the run of the package {package} ({why})."
-RUN_FAILED = ("The run of version {version} of the package {package} failed ({why}). Tell "
-              "the member that the tool gave no result.")
+#: Task 5563: *reason* is :func:`plain_reason` of the code, as in :data:`FAILED`.
+RUN_FAILED = ("The run of version {version} of the package {package} failed ({why}). The "
+              "reason: {reason} Tell the member that the tool gave no result, and give this "
+              "reason in plain words.")
 RAN = ("Version {version} of the package {package} ran. Its result follows as data: "
        "{result}")
 # The fixed codes of a package that cannot run.
@@ -3315,7 +3346,8 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
                  int((time.monotonic() - started) * 1000))
         if inline:
             return RUN_FAILED_INLINE
-        return RUN_FAILED.format(version=version, package=pid, why=SANDBOX_FAILED)
+        return RUN_FAILED.format(version=version, package=pid, why=SANDBOX_FAILED,
+                                 reason=plain_reason(SANDBOX_FAILED, run=True))
     wall_ms = int((time.monotonic() - started) * 1000)
     if result.passed:
         _log_run(org, run, pid, version, backend, "succeeded", wall_ms)
@@ -3326,7 +3358,8 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     else:
         _log_run(org, run, pid, version, backend, result.outcome, wall_ms)
         told = RUN_FAILED_INLINE if inline else RUN_FAILED.format(
-            version=version, package=pid, why=result.error_class or RUN_FAULT)
+            version=version, package=pid, why=result.error_class or RUN_FAULT,
+            reason=plain_reason(result.error_class or RUN_FAULT, run=True))
     return told + _cards_stopped_line(report)
 
 
@@ -3804,6 +3837,15 @@ _RESOLVE_HINTS: dict[str, str] = {
                         f"with one of these licences: {_pc_licences()}."),
     "young": ("Each wheel of this release is less than 14 days old on PyPI. Write an "
               "older version."),
+    # Task 5563: the OSV rule of a build round.
+    "advisory_high": ("OSV lists a high or critical security advisory for this release. "
+                      "Write a version with no such advisory, or choose another package."),
+    "advisory_no_severity": ("OSV lists a security advisory with no severity for this "
+                             "release. Write another version, or choose another package."),
+    "advisory_unscored": ("OSV lists a security advisory that the host cannot score for this "
+                          "release. Write another version, or choose another package."),
+    "osv_fault": ("OSV did not answer for this package, so nothing was installed. Try "
+                  "smoke_test again."),
 }
 _HINT_PYPI_FAULT = "PyPI did not answer, so nothing was installed. Try smoke_test again."
 

@@ -35,7 +35,8 @@ release, before the install. It uses the same client, limits and hosts as
 the check. It keeps the ``bdist_wheel`` files that are not yanked. A line
 that holds a hash already keeps that hash only when PyPI lists it as such a
 wheel, and else it refuses. A yanked release, a release with no wheel and
-each fault refuse.
+each fault refuse. In a build round it also applies the licence, age and
+OSV rules of the check before the grant (task 5563 added OSV).
 """
 from __future__ import annotations
 
@@ -112,6 +113,12 @@ OSV_PAGED = "osv_paged"
 YANKED = "yanked"
 NO_WHEEL = "no_wheel"
 TOO_MANY_WHEELS = "too_many_wheels"
+#: Task 5563: OSV gave no usable answer for a line of a build round. It
+#: stands for each OSV refusal that is not an advisory, so a fault of OSV
+#: never reads as a fault of PyPI.
+OSV_FAULT = "osv_fault"
+#: The advisory codes of OSV. In a build round they refuse the line.
+ADVISORY_CODES = frozenset({ADVISORY_HIGH, ADVISORY_NO_SEVERITY, ADVISORY_UNSCORED})
 
 #: The most wheel hashes of one resolved line. A release with more wheels
 #: refuses, so that a resolved lock stays inside the size of a package.
@@ -744,8 +751,9 @@ async def _resolve_one(client: httpx.AsyncClient, gate: asyncio.Semaphore, line:
                        done: dict[str, LockLine | str], now: datetime | None) -> None:
     """Resolve one line into *done*, as a :class:`LockLine` or a reason code.
     The key is the normalised name. With *now* (the rules of a build round),
-    the release must pass :func:`_check_licence`, and the line keeps only
-    the wheels that pass the age rule at *now*."""
+    the release must pass :func:`_check_licence`, the line keeps only the
+    wheels that pass the age rule at *now*, and OSV must list no advisory
+    that refuses (task 5563)."""
     key = normalise_name(line.name)
     async with gate:
         try:
@@ -773,6 +781,15 @@ async def _resolve_one(client: httpx.AsyncClient, gate: asyncio.Semaphore, line:
                 kept = tuple(h for h in kept if _old_enough(data["urls"], now, h))
                 if not kept:
                     raise _Refused(YOUNG)
+                # Task 5563: the OSV rule of the persist check, before the
+                # grant. An advisory keeps its code. Each other OSV refusal
+                # is OSV_FAULT. The name is normalised, as in check_lock.
+                try:
+                    await _check_osv(client, key, line.version)
+                except _Refused as refused:
+                    if refused.reason in ADVISORY_CODES:
+                        raise
+                    raise _Refused(OSV_FAULT) from refused
             done[key] = LockLine(line.name, line.version, kept)
         except _Refused as refused:
             done[key] = refused.reason
@@ -808,8 +825,11 @@ async def resolve_lock(lines: Sequence[LockLine], *,
     *rules* is true for a build round. Then each release must also pass the
     licence rule of :func:`check_lock` (:data:`LICENCE_OUTSIDE`,
     :data:`LICENCE_MISSING`), and each line keeps only the wheels that pass
-    its age rule. A line with no such wheel refuses :data:`YOUNG`. A stored
-    run passes False, so a wheel that PyPI adds later changes nothing.
+    its age rule. A line with no such wheel refuses :data:`YOUNG`. Then the
+    line asks OSV with the advisory rule of :func:`check_lock` (task 5563).
+    An advisory refuses with its own code. Each other OSV refusal refuses
+    :data:`OSV_FAULT`. A stored run passes False, so a wheel that PyPI adds
+    later changes nothing, and it asks no OSV.
     *now* is the clock of the age rule, in UTC by default. A *now* with no
     time zone raises ``ValueError`` before any call.
 
