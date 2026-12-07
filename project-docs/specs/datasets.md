@@ -465,6 +465,11 @@ dataset store adds a compiler for the shape, and no new grammar.
   source does (`spreadsheets.py`, `_stored`). A set over the XLSX cap of
   §11.2 is refused whole, and the refusal offers `"format": "csv"`. A set that
   gives fewer rows than its count is refused.
+- **The size check counts three things before the read.** It counts the rows,
+  the cells and the bytes (`DataSet.bytes`) of every dataset sheet of the
+  file. A sheet that repeats a set counts again. A set that names no columns
+  takes the columns of its rows. A sheet shows at most `MAX_COLUMNS` (100) of
+  them, so the check counts 100 columns for that set.
 - **A partial set says so.** The last line of the sheet, or of the CSV file,
   says `Partial` and names the bound of `stopped_by`. The tool answer holds
   `partial` with the sheet and the bound, and the note tells the model to say
@@ -480,6 +485,14 @@ dataset store adds a compiler for the shape, and no new grammar.
 
   A `type` in the spec wins over the column type. A money column of mixed
   currency writes no currency code. `spreadsheets.DATASET_TYPES` holds the map.
+- **No total over two currencies.** The writer reads the currency of a row
+  from `currency`, else from `currency_code`. Each Zoho Books op names
+  `currency_code` as `Total.currency`. A dataset sheet names its currency
+  column (`Table.currency_key`). A total or a group total of a money column
+  over more than one currency writes `mixed currencies`, and no sum. A group
+  by the currency column gives one total for each currency. This is the rule
+  of the API path (§11.2 row 4). The `stored` source gets the same fix,
+  because it uses the same writer.
 - **The `csv` format.** It takes one sheet whose source is a dataset, with
   `columns` and `where`. It writes the set page by page through the one CSV
   writer (`csv_export.csv_lines`), so one page of rows is in memory at a time.
@@ -496,6 +509,9 @@ dataset store adds a compiler for the shape, and no new grammar.
   the headers, the filters and the cap, and no cell. The quota of the chat
   dir (2,048 MB) takes a CSV file of a whole set. A dir over its quota gives
   its own refusal.
+- **Not built here.** `columns_of` types each projected field that is not a
+  summary, total or age field as `text`. So a number column of that kind gets
+  no total, unless the spec gives the column a `type`.
 
 ---
 
@@ -681,6 +697,13 @@ row. The stored bounds (200,000 rows and 2,000,000 cells) do not hold for a
 dataset. So an XLSX file takes 100,000 rows and 1,200,000 cells, and a CSV
 file streams.
 
+The peak RSS grows with the bytes of the rows, and not only with the rows.
+The two XLSX lines differ by 62 MB of row JSON and by 58 MB of RSS. So one
+XLSX file also reads at most 100 MB of row JSON over all its dataset sheets
+(`xlsx_export.MAX_DATASET_BYTES`). That is one full set, the measured worst
+case of 441 MB. Without it, ten sheets of one set of 10,000 rows of 10 KB
+pass the row and cell bounds and read about 1 GB.
+
 **The root, from the audit.** Data passes through the model for API
 connections, spreadsheet files, report tables, MCP results, mail lists and
 attachments. `compute_run` was the only general server-side step. This spec
@@ -699,7 +722,7 @@ point here.
 | A query | 5 seconds, 60 a minute for a member, 50 groups, 20 rows |
 | The answer of `data_fetch` | At most 2 KiB of data in one frame, with at most 5 preview rows |
 | One dataset input of `compute_run` | 16 MiB proposed. DATA-4a measures it first |
-| An XLSX file from a dataset | 100,000 rows and 1,200,000 cells (`xlsx_export.MAX_DATASET_ROWS`, `MAX_DATASET_CELLS`), measured on 2026-12-07. A CSV file streams the set to 200,000 rows |
+| An XLSX file from a dataset | 100,000 rows, 1,200,000 cells and 100 MB of row JSON over all its sheets (`xlsx_export.MAX_DATASET_ROWS`, `MAX_DATASET_CELLS`, `MAX_DATASET_BYTES`), measured on 2026-12-07. A CSV file streams the set to 200,000 rows |
 
 ---
 
