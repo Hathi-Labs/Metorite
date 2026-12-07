@@ -476,7 +476,7 @@ def _frame_lines(manifest: dict[str, Any], fence: bool) -> list[str]:
                    if isinstance(x, dict) and isinstance(x.get("rows"), list))
         counted = sum(1 for x in nav if isinstance(x, dict) and isinstance(x.get("rows"), list)
                       for r in x["rows"] if isinstance(r, dict) and r.get("count") is True)
-        lines.append(f"Nav: {len(nav)} sections, {rows} rows"
+        lines.append(f"Nav: {_plural(len(nav), 'section')}, {_plural(rows, 'row')}"
                      + (f", {counted} with a count" if counted else ""))
     return lines
 
@@ -510,7 +510,7 @@ def outline_text(manifest: Any, fence: bool = False) -> str:
         for o in objects:
             if isinstance(o, dict) and isinstance(o.get("name"), str):
                 count = len(o["fields"]) if isinstance(o.get("fields"), list) else 0
-                objs.append(f"{_name(o['name'], fence)} ({count} fields)")
+                objs.append(f"{_name(o['name'], fence)} ({_plural(count, 'field')})")
     skill = manifest.get("skill")
     skill_line = "Skill: none"
     if isinstance(skill, dict):
@@ -1285,7 +1285,8 @@ async def studio_plan(manifest: dict[str, Any],
     lines, files_hash = found
     title = f"Build {_name(doc.get('name', '?'), True)}?"
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
-    context = plan_card_text(doc, held=await _must_ask(), added=added, skipped=skipped,
+    held = await _must_ask()
+    context = plan_card_text(doc, held=held, added=added, skipped=skipped,
                              pieces=pieces, audience=audience, files=lines)
     if lines and len(context) > CARD_CLIP:
         # G16b decision B: a card that the channel cuts could hide a file.
@@ -1294,9 +1295,14 @@ async def studio_plan(manifest: dict[str, Any],
 
     # The run's own member may answer, and no other (PZ-32). The member is the
     # run's, never an input.
+    from acb_skills.studio_plan_card import plan_card_data
+
+    # STU-CF-R2: the sections of the card, so the member never reads the « » marks or an id.
+    plan = plan_card_data(doc, held=held, added=added, skipped=skipped, pieces=pieces,
+                          audience=audience, files=lines, runtime=runtime_kind(doc))
     answer = await ask_tools.request_confirmation(
         title, detail, context, non_interactive_default="deny", close_on_steer=True,
-        responder=_current_user_email() or None, fenced=True)
+        responder=_current_user_email() or None, fenced=True, plan=plan)
     extra: dict[str, Any] = {}
     if answer is True:
         decision = "approved"

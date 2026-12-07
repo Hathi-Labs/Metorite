@@ -101,7 +101,7 @@ function CheckTerminal({ step }: { step: ToolStep }) {
           <span className="text-term-prompt shrink-0 select-none font-medium">$</span>
           <span className="text-term-fg">check</span>
         </div>
-        {running && <div className="text-term-running animate-pulse">checking the screens…</div>}
+        {running && <div className="text-term-running motion-safe:animate-pulse">checking the screens…</div>}
         {!running && check.lines.map((l, i) => (
           <div
             key={i}
