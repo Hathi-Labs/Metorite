@@ -375,6 +375,11 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     assert "A plain list or form stays a manifest-only app." in rules
     assert 'door.read({action: "object:<o>.list"})' in rules
     assert 'door.run("object:<o>.create", row)' in rules
+    # The house pattern, and no ceiling (owner, 2026-12-07).
+    for line in ("HOUSE PATTERN FIRST", "AppShell, the left sidebar", "A record opens in a side Sheet",
+                 "NO CEILING", "The kit is where you start, not a limit",
+                 "StudioTable, StudioBoard, StudioForm and StudioDetail stay"):
+        assert line in rules, line
     # The design bar.
     for line in ("Use the tokens only", "Write no colour literal", "<Icon name=", "one main action",
                  "Show an empty state", "real label"):
