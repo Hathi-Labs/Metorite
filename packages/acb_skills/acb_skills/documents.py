@@ -236,6 +236,13 @@ def _over_header(columns: list[Any], rows: list[Any]) -> int:
     return sum(1 for r in rows if isinstance(r, list) and len(r) > len(columns))
 
 
+def _items(spec: dict[str, Any], key: str) -> list[Any]:
+    """The list at *key*, or none. :func:`prepare` refuses another shape, so
+    a scan of the raw spec must not raise on it first."""
+    items = spec.get(key)
+    return items if isinstance(items, list) else []
+
+
 def wide_rows(spec: Any) -> int:
     """Fix round 2: the count of rows, over every table visual of *spec*,
     that hold cells past the header. The page and the file cut them."""
@@ -243,7 +250,7 @@ def wide_rows(spec: Any) -> int:
     if not isinstance(spec, dict):
         return n
     for key in ("slides", "sections"):
-        for item in spec.get(key) or []:
+        for item in _items(spec, key):
             visual = item.get("visual") if isinstance(item, dict) else None
             if (isinstance(visual, dict)
                     and str(visual.get("kind") or "").strip().lower() == "table"
@@ -265,7 +272,7 @@ def full_tables(spec: Any) -> list[tuple[str, list[Any], list[Any]]]:
     if not isinstance(spec, dict):
         return out
     for key in ("slides", "sections"):
-        for item in spec.get(key) or []:
+        for item in _items(spec, key):
             visual = item.get("visual") if isinstance(item, dict) else None
             if (isinstance(visual, dict)
                     and str(visual.get("kind") or "").strip().lower() == "table"

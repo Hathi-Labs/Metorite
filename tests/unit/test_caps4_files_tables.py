@@ -155,6 +155,22 @@ def test_make_document_saves_the_pdf_and_the_excel_file_under_one_stem(monkeypat
     assert "1 rows had cells past the header. The PDF holds the header" in out["note"]
 
 
+@pytest.mark.parametrize("spec", [
+    {"format": "report", "title": "x", "sections": 5},
+    {"format": "deck", "title": "x", "slides": 7},
+])
+def test_a_spec_whose_list_is_not_a_list_is_refused_and_never_raises(spec: dict) -> None:
+    """The scans of the raw spec run before ``prepare``.
+
+    Mutation: iterate ``spec.get(key) or []`` again, and a number raises
+    ``TypeError`` out of the tool."""
+    import asyncio
+
+    assert documents.full_tables(spec) == [] and documents.wide_rows(spec) == 0
+    out = asyncio.run(documents.make_document(spec))
+    assert out["ok"] is False and out["error"]
+
+
 def test_a_row_wider_than_the_header_is_cut_and_said() -> None:
     """Fix round 1: a row with more cells than the header is cut to the
     header, on the page and in the Excel file, and the subtitle says so.
