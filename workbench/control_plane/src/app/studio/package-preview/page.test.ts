@@ -30,10 +30,10 @@ describe("/studio/package-preview", () => {
     expect(page).toContain("{INSTALL_WORDS_ON ? null : <PackageLifetimeBar pkg={pkg} />}");
   });
 
-  // STU-LAND (task 5554). Mutation: drop `INSTALL_WORDS_ON ?` from the owner bar -> red.
+  // STU-LAND (task 5554). Mutation: drop `INSTALL_WORDS_ON &&` from the owner bar -> red.
   it("draws the install button and the end date in the app bar only with the plain-words flag (STU-UX-1)", () => {
     expect(page).toContain('import AppInstallBar from "@/components/studio/AppInstallBar"');
-    expect(page).toContain("{INSTALL_WORDS_ON ? <AppInstallBar pkg={pkg}");
+    expect(page).toContain("{INSTALL_WORDS_ON && <AppInstallBar pkg={pkg}");
     expect(page.match(/<AppInstallBar /g)).toHaveLength(1);
   });
 

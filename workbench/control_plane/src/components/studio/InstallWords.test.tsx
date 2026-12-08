@@ -165,7 +165,7 @@ describe("the mount", () => {
     for (const file of ["AppFrame.tsx", "page.tsx"]) {
       const src = read(file);
       const bar = src.slice(src.indexOf("controls.owner ? ("), src.indexOf("<DeletePackageButton"));
-      expect(bar, file).toContain("{INSTALL_WORDS_ON ? <AppInstallBar pkg={pkg}");
+      expect(bar, file).toContain("{INSTALL_WORDS_ON && <AppInstallBar pkg={pkg}");
       expect(src.match(/<AppInstallBar /g)?.length, file).toBe(1);
       // With the flag off, the panel and the bar of before, and never both at once.
       for (const mount of src.match(/[^\n]*<(?:InstallConsent|PackageLifetimeBar) [^\n]*/g) ?? []) {

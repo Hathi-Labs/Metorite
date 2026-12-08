@@ -770,7 +770,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
   // the owner bar. Off, the toolbar holds the install panel and the end-date bar, as before.
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
-      {INSTALL_WORDS_ON ? <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} /> : null}
+      {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />}
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>

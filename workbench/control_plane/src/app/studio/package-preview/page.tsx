@@ -155,7 +155,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // the owner bar. Off, the page holds the install panel and the end-date bar, as before.
   const ownerBar = controls.owner ? (
     <>
-      {INSTALL_WORDS_ON ? <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} labels={objectLabels(detail.data?.objects ?? [])} /> : null}
+      {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} labels={objectLabels(detail.data?.objects ?? [])} />}
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
