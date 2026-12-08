@@ -32,6 +32,7 @@ import { CONNECTOR_NOTICE_DRAFT_MARK, CONNECTOR_NOTICE_PARAGRAPHS, CONNECTOR_NOT
 import type { Connection } from "../lib/connections";
 import {
   EXPIRED_TEXT,
+  KIND_FACT_LABEL,
   URL_CLASH_TEXT,
   accessChoices,
   approveBlock,
@@ -270,7 +271,7 @@ export function ApproveStep({
         <>
       <dl className="flex flex-col gap-1 rounded-lg border border-border px-3 py-2">
         <Fact label="Machine" value={lookup.machine} />
-        <Fact label="Kind" value={kindLabel(lookup.kind)} />
+        <Fact label={KIND_FACT_LABEL} value={kindLabel(lookup.kind)} />
         <Fact label="Version" value={lookup.version} />
         {isBcKind(lookup.kind) ? null : <Fact label="Tally release" value={lookup.tally_release} />}
         <Fact label="Companies" value={lookup.companies?.join(", ")} />

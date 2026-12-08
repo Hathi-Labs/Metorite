@@ -481,9 +481,11 @@ class FlagRegistry(BaseSettings):
     #
     # BC_CONNECTOR_ORGS (integrations_console.md §3.8.15.7): a comma list of
     # organization ids, or `*` for each one. Empty means off, the default.
-    # Off for an org, a `business-central` pairing or row acts as if it does
-    # not exist: the lookup and the approve answer 404, the run read and the
-    # meta read drop the row, and `outbound_guard.client_for` refuses it.
+    # Off for an org, a `business-central` row does not run. No chat and no
+    # agent gets it as a tool: `outbound_guard.client_for` refuses it, and the
+    # run read and the meta read drop it. The run read does not check its
+    # health. The lookup and the approve of such a pairing answer 404. The
+    # console still lists the row.
     # The Tally kind does not change. `LINK_CONNECTOR_ORGS` stays the gate of
     # every kind. The one reader is
     # `acb_auth.connector_pairing.bc_connector_allowed`, and each request

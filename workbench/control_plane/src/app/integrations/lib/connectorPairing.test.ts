@@ -135,10 +135,16 @@ describe("the name", () => {
 });
 
 describe("the kind of program (BC-OP-4a)", () => {
-  it("names Business Central in words and keeps another kind as sent", () => {
+  it("names the Tally kind in words", () => {
+    expect(kindLabel("tally")).toBe("TallyPrime");
+    expect(kindLabel(" TALLY ")).toBe("TallyPrime");
+  });
+  it("names the Business Central kind in words", () => {
     expect(kindLabel("business-central")).toBe("Business Central (on-premises)");
     expect(kindLabel(" Business-Central ")).toBe("Business Central (on-premises)");
-    expect(kindLabel("tally")).toBe("tally");
+  });
+  it("keeps an unknown kind as the server sent it", () => {
+    expect(kindLabel("sap")).toBe("sap");
     expect(kindLabel(undefined)).toBe("");
   });
   it("knows the BC kind only by its exact value, in any case", () => {
@@ -147,7 +153,7 @@ describe("the kind of program (BC-OP-4a)", () => {
     expect(isBcKind(null)).toBe(false);
   });
   it("gives the placeholders of the kind", () => {
-    expect(namePlaceholders("business-central")).toEqual({ name: "bc-office", label: "Office Business Central" });
+    expect(namePlaceholders("business-central")).toEqual({ name: "bc-office", label: "Office BC" });
     expect(namePlaceholders("tally")).toEqual({ name: "tally-office", label: "Office Tally" });
   });
 });

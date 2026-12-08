@@ -228,10 +228,12 @@ flip stays OWNER-GATE (`enforcement-flip`).
 
 `BC_CONNECTOR_ORGS` opens the Business Central kind of a local connector
 (`integrations_console.md` §3.8.15.7, BC-OP-4a). Off for an org, a
-`business-central` pairing or row acts as if it does not exist. The lookup
-and the approve of such a pairing answer 404. The run read and the meta read
-drop such a row, and `outbound_guard.client_for` refuses it. The Tally kind
-does not change. `*` lists every org, and the default is empty.
+`business-central` row does not run. No chat and no agent gets it as a tool,
+because `outbound_guard.client_for` refuses it and the run read and the meta
+read drop it. The run read does not check its health. An admin cannot look
+up or approve a `business-central` pairing, and both routes answer 404. The
+console still lists the row. The Tally kind does not change. `*` lists every
+org, and the default is empty.
 
 Its one reader is `acb_auth.connector_pairing.bc_connector_allowed`. Each
 request asks it, so a reload applies at once in the gateway. The edge does not

@@ -237,8 +237,12 @@ export const BC_KIND = "business-central";
 
 /** The words of a kind. A kind with no entry shows as the server sent it. */
 const KIND_LABEL: Record<string, string> = {
+  tally: "TallyPrime",
   [BC_KIND]: "Business Central (on-premises)",
 };
+
+/** The member word for the kind of a local connector (UX_RUBRIC U2: not "Kind"). */
+export const KIND_FACT_LABEL = "Connects to";
 
 export function isBcKind(kind: string | null | undefined): boolean {
   return (kind ?? "").trim().toLowerCase() === BC_KIND;
@@ -253,7 +257,7 @@ export function kindLabel(kind: string | null | undefined): string {
 /** The placeholders of the Name and the Label fields, by kind. */
 export function namePlaceholders(kind: string | null | undefined): { name: string; label: string } {
   return isBcKind(kind)
-    ? { name: "bc-office", label: "Office Business Central" }
+    ? { name: "bc-office", label: "Office BC" }
     : { name: "tally-office", label: "Office Tally" };
 }
 

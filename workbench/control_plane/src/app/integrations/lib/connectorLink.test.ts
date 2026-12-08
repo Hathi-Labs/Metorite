@@ -152,7 +152,12 @@ describe("a link row of the Business Central kind (BC-OP-4a)", () => {
   });
   it("shows the kind in words in the facts of the sheet", () => {
     const facts = detailRows(link({ detail: bc }));
-    expect(facts).toContainEqual({ label: "Kind", value: "Business Central (on-premises)" });
+    expect(facts).toContainEqual({ label: "Connects to", value: "Business Central (on-premises)" });
     expect(facts.map((f) => f.label)).not.toContain("Connector kind");
+    expect(facts.map((f) => f.label)).not.toContain("Kind");
+  });
+  it("shows TallyPrime, never the raw id, for a Tally row", () => {
+    const facts = detailRows(link({ detail: { ...bc, connector_kind: "tally" } }));
+    expect(facts).toContainEqual({ label: "Connects to", value: "TallyPrime" });
   });
 });
