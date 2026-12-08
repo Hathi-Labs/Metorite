@@ -111,6 +111,21 @@ describe("the line of an email card", () => {
   });
   const line = (s: ConfirmationQueueState) => receiptText(s.receipts[0]);
 
+  // Review of 5b2c1cff19. Mutation: drop an outcome from OUTCOMES, and the
+  // member reads the line of a plain 409 ("Nothing waits on this answer now").
+  it("reads the 409 of a newer card that sent the mail or answered it", () => {
+    const sent = cardActOf(REFUSED("newer_sent", { at: AT }));
+    expect(sent).toMatchObject({ outcome: "newer_sent", at: AT });
+    expect(cardActText(sent!, LABEL)).toBe(`Not sent · ${LABEL}. A newer card already sent this mail at ${hhmm(AT)}. Check Sent.`);
+    const twin = cardActOf(REFUSED("newer_answered"));
+    expect(twin?.outcome).toBe("newer_answered");
+    expect(cardActText(twin!, LABEL)).toBe(`Not sent · ${LABEL}. A newer card of this mail was already answered. Check Sent before you ask again.`);
+    expect(respondFailure(409, REFUSED("newer_sent", { at: AT }))).toBe("answered");
+    const line = confirmationReducer(pressed(), settleAnswer(card, "answered", "x", sent!));
+    expect(line.receipts[0].kind).toBe("refused");
+    expect(receiptText(line.receipts[0])).not.toContain("Nothing waits on this answer");
+  });
+
   // Mutation: draw the mail line as "Applying…" and then "Approved".
   it("reads Sending, then You pressed Send on a live card, never Approved", () => {
     const sending = pressed();

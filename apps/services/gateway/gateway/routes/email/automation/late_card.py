@@ -23,8 +23,8 @@ statement, never a read and then a write:
    act. With no waiting row, the press asks for the mark once more, because
    another press can sit between its claim and its mark (review P2-a).
    A word that mixes scripts refuses, as a held live card does (H-393, review
-   P1-b). A newer card that sent a mail to the same people, or an approved
-   twin of the card (HRD-22b ``twin_ran``), stops it (review P1-a).
+   P1-b). A newer card that sent the same mail, or an approved twin of the
+   card (HRD-22b ``twin_ran``), stops it and closes its row (review P1-a).
 2. THE claim: ``pending_ask.move_ask`` moves the row from waiting to
    ``answered`` in ONE Postgres statement. Two presses at the same moment
    race on that row lock, and exactly one gets the row back. The loser never
@@ -223,63 +223,115 @@ async def _waiting_row(org: str, me: str, card_id: str, thread_id: str
     return row
 
 
-def _to_of(kind: str, answer: str) -> set[str]:
-    """The ticked To of a reply or new-mail answer, in lower case."""
+def _subject_key(subject: str) -> str:
+    """A subject as the newer-card check compares it: no case, one space."""
+    return " ".join(str(subject or "").split()).casefold()
+
+
+def _mail_key(kind: str, answer: str) -> tuple[str, str, frozenset[str]] | None:
+    """What makes two sends of a chat the SAME mail, or None when *answer* is
+    no send of *kind*.
+
+    * A reply: the email it answers (``message_id``). Two replies to two
+      emails of the same person are two mails.
+    * A new mail: the subject, without case, and the people of To and Cc.
+      "Rates" to Kim and "Notes" to Kim are two mails. To Kim, Cc Lee and To
+      Lee, Cc Kim share people, so they can be one mail (review of 5b2c1cff19).
+    """
     from acb_skills.reply_card import parse_new_mail_answer, parse_reply_answer
 
-    choice = parse_new_mail_answer(answer) if kind == "new" else parse_reply_answer(answer)
-    return {a.strip().lower() for a in (choice.to if choice else ())}
+    if kind == "new":
+        mail = parse_new_mail_answer(answer)
+        if mail is None or mail.action != "send":
+            return None
+        people = frozenset(a.strip().lower() for a in (*mail.to, *mail.cc))
+        return ("new", _subject_key(mail.subject), people)
+    reply = parse_reply_answer(answer)
+    if reply is None or reply.action != "send":
+        return None
+    return ("reply", reply.message_id.strip().lower(), frozenset())
 
 
-def _sent_to_of(answer: str) -> set[str] | None:
-    """The To of an answer that SENT a mail: a reply or a new mail with action
-    ``send``. An empty set for any other answer. None for a form answer that
-    does not parse (it was cut when stored), so the caller fails closed."""
-    from acb_skills.reply_card import parse_new_mail_answer, parse_reply_answer
+def _same_mail(mine: tuple[str, str, frozenset[str]],
+               other: tuple[str, str, frozenset[str]]) -> bool:
+    if mine[0] != other[0] or mine[1] != other[1]:
+        return False
+    return mine[0] == "reply" or bool(mine[2] & other[2])
 
-    choice = parse_new_mail_answer(answer) or parse_reply_answer(answer)
-    if choice is not None:
-        return ({a.strip().lower() for a in choice.to} if choice.action == "send"
-                else set())
-    return None if '"reply"' in str(answer or "")[:40] else set()
+
+def _cut_form_answer(answer: str) -> bool:
+    """True for a stored form answer that does not parse: it was cut at the
+    limit of the column, so it can hold the same mail. The caller fails closed."""
+    from acb_skills.reply_card import looks_like_new_mail_answer, looks_like_reply_answer
+
+    head = str(answer or "")[:40]
+    return ('"reply"' in head and not looks_like_new_mail_answer(answer)
+            and not looks_like_reply_answer(answer))
 
 
 async def _refuse_newer(org: str, me: str, row: dict[str, Any], kind: str,
                         answer: str) -> None:
-    """Review P1-a: a stale parked card never sends a mail that a newer card
-    already sent. Two witnesses, before any claim, and each fails closed:
+    """A stale parked card never sends a mail that a newer card already sent
+    (review P1-a). Two witnesses, before any claim:
 
     1. ``late_approve.twin_ran`` (HRD-22b), as ``_resume_from_row`` asks: a twin
        of the card (the same title, detail and context, so the same people and
        subject) was approved after the card was asked, in any chat.
     2. ``pending_ask.answered_since``: an approved card of the same chat, after
-       this card was asked, sent a mail to one of the same To people.
+       this card was asked, sent THE SAME mail (:func:`_mail_key`). A reply to
+       another email, or a new mail with another subject or other people, is
+       another mail, and it does not stop this card (review of 5b2c1cff19).
 
-    The mark of a card is keyed by its own id, so it cannot see a newer card."""
+    A definitive answer closes the row of this card (:func:`_close_spent`), so
+    My Day drops it and a reload draws no Send. A fault is a 503, and the row
+    stays parked. The mark of a card is keyed by its own id, so it cannot see
+    a newer card."""
     from acb_skills.late_approve import twin_ran
     from orchestrator import pending_ask
 
+    rid = str(row.get("request_id") or "")
     if await twin_ran(org, me, row):
         _log.info("email.card_late_refused", reason="twin_ran")
+        await _close_spent(org, me, rid)
         raise refusal(NEWER_ANSWERED)
-    to = _to_of(kind, answer)
+    mine = _mail_key(kind, answer)
     try:
         rows = await asyncio.wait_for(asyncio.to_thread(
             pending_ask.answered_since, org, thread_id=str(row.get("thread_id") or ""),
-            member=me, since=str(row.get("asked_at") or ""),
-            request_id=str(row.get("request_id") or "")), 3.0)
+            member=me, since=str(row.get("asked_at") or ""), request_id=rid), 3.0)
     except Exception as exc:  # the class only: the rows hold the members' answers
         _log.warning("email.card_late_refused", reason="newer_unread",
                      error=type(exc).__name__)
         raise HTTPException(status_code=503, detail=UNCHECKED) from None
     for other in rows:
-        sent_to = _sent_to_of(str(other.get("answer") or ""))
-        if sent_to is None:
+        said = str(other.get("answer") or "")
+        if _cut_form_answer(said):
             _log.info("email.card_late_refused", reason="newer_unparsed")
+            await _close_spent(org, me, rid)
             raise refusal(NEWER_ANSWERED)
-        if sent_to & to:
+        theirs = _mail_key(kind, said)
+        if mine is not None and theirs is not None and _same_mail(mine, theirs):
             _log.info("email.card_late_refused", reason="newer_sent")
+            await _close_spent(org, me, rid)
             raise refusal(NEWER_SENT, at=str(other.get("answered_at") or ""))
+
+
+async def _close_spent(org: str, me: str, request_id: str) -> None:
+    """Close the row of a card that a newer card made spent. My Day then drops
+    it, and a reload draws no Send. A fault only logs: the refusal stands,
+    and the next press refuses again. Never raises."""
+    from orchestrator import pending_ask
+
+    try:
+        await asyncio.wait_for(asyncio.to_thread(
+            pending_ask.move_ask, org, request_id, to="closed",
+            from_states=pending_ask.WAITING), 3.0)
+    except Exception as exc:  # the class only
+        _log.warning("email.card_late_close_failed", error=type(exc).__name__)
+        return
+    from gateway.routes.shell import cache as feed_cache
+
+    await feed_cache.bump_member_safe(org, me)
 
 
 def _refuse_lookalike(kind: str, answer: str) -> None:

@@ -236,9 +236,10 @@ def test_the_draft_send_lock_admits_one_transaction(as_app, app_engine) -> None:
 
 async def test_a_stale_card_never_resends_what_a_newer_card_sent(email) -> None:
     """Review P1-a on the real table: X parks, a newer card Y of the same chat
-    sends to Kim (its row moves to ``answered`` with the send answer), then
-    the member presses X. ``pending_ask.answered_since`` runs as the app role,
-    and X sends nothing. Mutation: drop the thread or the time predicate."""
+    sends the same mail to Kim (its row moves to ``answered`` with the send
+    answer), then the member presses X. ``pending_ask.answered_since`` runs as
+    the app role, X sends nothing, and its row closes. Mutation: drop the
+    thread or the time predicate."""
     from gateway.routes.email.automation import late_card
 
     w = email["w"]
@@ -249,7 +250,7 @@ async def test_a_stale_card_never_resends_what_a_newer_card_sent(email) -> None:
         "kind": "confirmation", "question": "Email to kim, version 2",
         "payload": {"request_id": y, "title": "Email to kim, version 2"},
     })
-    sent = _answer().replace('"subject": "Rates"', '"subject": "Rates v2"')
+    sent = _answer()  # the same mail: the same subject, to the same people
     assert pending_ask.move_ask(w.org_a, y, to="answered", from_states=pending_ask.WAITING,
                                 answer=sent)
     with pytest.raises(HTTPException) as exc:
@@ -259,7 +260,7 @@ async def test_a_stale_card_never_resends_what_a_newer_card_sent(email) -> None:
     assert exc.value.status_code == 409
     assert exc.value.detail["outcome"] == late_card.NEWER_SENT
     assert email["sends"].mails == []
-    assert tuple(_row(email, x)) == ("parked", None)
+    assert _row(email, x)[0] == "closed", "a definitive refusal leaves the row waiting"
     # Another chat's newer send does not reach X: the read is of THIS thread.
     rows = pending_ask.answered_since(w.org_a, thread_id="another-thread", member=_ALICE,
                                       since="2000-01-01T00:00:00+00:00", request_id=x)

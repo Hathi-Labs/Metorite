@@ -611,19 +611,26 @@ async def test_a_late_send_writes_the_sent_record_of_the_chat(world, monkeypatch
 # ── 9. Review of the adversarial pass (P1-a, P1-b, P2-a, P2-c) ──────────────
 
 
-def _sent_answer(to: str = F.KNOWN, subject: str = "Rates, version 2") -> str:
+def _sent_answer(to: str = F.KNOWN, subject: str = "Rates", cc: tuple[str, ...] = ()) -> str:
     mail = {"kind": "new", "action": "send", "subject": subject, "body": TEXT,
-            "to": [to], "cc": [], "bcc": []}
+            "to": [to], "cc": list(cc), "bcc": []}
     return "APPROVE " + json.dumps({"reply": mail})
 
 
+def _reply_sent(message_id: str) -> str:
+    reply = {"action": "send", "reply_all": True, "body": "Thanks, Kim.", "to": [F.KNOWN],
+             "cc": [], "message_id": message_id}
+    return "APPROVE " + json.dumps({"reply": reply})
+
+
 async def test_a_stale_card_never_resends_a_mail_that_a_newer_card_sent(world) -> None:
-    """P1-a: X parks, a newer card Y of the chat sends to the same people,
-    then the member presses X. Mutation: drop ``_refuse_newer``, and Kim gets
-    the mail twice."""
+    """P1-a: X parks, a newer card Y of the chat sends THE SAME mail (the same
+    subject, to the same people), then the member presses X. Y is no twin,
+    because its card text differs. Mutation: drop ``_refuse_newer``, and Kim
+    gets the mail twice."""
     x = await _parked_card(world)
-    world["rows"].answered("b" * 32, _sent_answer(), title="Email to kim@contoso.test",
-                           detail="From Work · Rates, version 2")
+    world["rows"].answered("b" * 32, _sent_answer(subject="  RATES "),
+                           title="Email to kim@contoso.test", detail="From Work · RATES")
     detail = await _refused(x)
     assert detail["outcome"] == late_card.NEWER_SENT
     y_at = world["rows"].rows["b" * 32]["answered_at"]
@@ -631,7 +638,77 @@ async def test_a_stale_card_never_resends_a_mail_that_a_newer_card_sent(world) -
     assert detail["message"] == (f"A newer card already sent this mail at "
                                  f"{card_sent.clock_utc(y_at)}. It was not sent again.")
     assert world["sends"].mails == [], "the provider was called"
-    assert world["rows"].rows[x]["state"] == "parked", "the refusal moved the row"
+    # Review of 5b2c1cff19: a definitive refusal closes the row, so My Day
+    # drops the card and a reload draws no Send.
+    assert world["rows"].rows[x]["state"] == "closed"
+
+
+async def test_a_newer_mail_with_another_subject_does_not_stop_the_card(world) -> None:
+    """Review of 5b2c1cff19: "Rates" to Kim parks, the member sends "Notes" to
+    Kim, then presses Send on "Rates". It is another mail, so it goes.
+    Mutation: match on the people alone, and the "Rates" mail is lost."""
+    x = await _parked_card(world)
+    world["rows"].answered("b" * 32, _sent_answer(subject="Notes"),
+                           title="Email to kim@contoso.test", detail="From Work · Notes")
+    out = await _press(x)
+    assert out is not None and out["card"]["action"] == "send"
+    assert len(world["sends"].mails) == 1
+
+
+async def test_the_same_mail_with_the_people_moved_between_to_and_cc_stops_the_card(
+    world,
+) -> None:
+    """X is To Kim, Cc Geo. The newer send is To Geo, Cc Kim, with the same
+    subject. To and Cc together share people, so it is the same mail."""
+    x = await _parked_card(world)
+    world["rows"].answered("b" * 32, _sent_answer(to=F.COLLEAGUE, cc=(F.KNOWN,)),
+                           title="Email to geo@acme.test")
+    assert (await _refused(x))["outcome"] == late_card.NEWER_SENT
+    assert world["sends"].mails == []
+
+
+@pytest.mark.parametrize("same", [False, True])
+async def test_a_reply_is_stopped_only_by_a_newer_reply_to_the_same_email(
+    world, monkeypatch, same: bool,
+) -> None:
+    """Review of 5b2c1cff19: two parked reply cards answer two emails from
+    Kim. Send on one goes, and Send on the other must go too. Only a newer
+    reply to the SAME email stops a reply card. Mutation: match a reply on
+    its To, and the second reply is lost."""
+    sent: list[str] = []
+
+    async def act(req: Any, background: Any, user: Any, **_k: Any) -> dict[str, Any]:
+        sent.append(req.message_id)
+        return {"ok": True, "action": "send", "id": "m-1"}
+
+    monkeypatch.setattr(rc, "act_reply_card", act)
+    other_mail = "0c0c0c0c-0000-4000-8000-0000000000ff"
+    x = "a" * 32
+    world["rows"].park(x, title="Reply to Kim?", detail="Re: Quote")
+    world["rows"].answered("b" * 32, _reply_sent(F.MAIL if same else other_mail),
+                           title="Reply to Kim?", detail="Re: Invoice")
+    if same:
+        assert (await _refused(x, _reply_sent(F.MAIL)))["outcome"] == late_card.NEWER_SENT
+        assert sent == []
+    else:
+        out = await _press(x, _reply_sent(F.MAIL))
+        assert out is not None and sent == [F.MAIL]
+
+
+async def test_a_fault_of_the_newer_read_keeps_the_row_parked(world, monkeypatch) -> None:
+    """Only a definitive answer closes the row. A fault is a 503."""
+    from orchestrator import pending_ask
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("db down")
+
+    monkeypatch.setattr(pending_ask, "answered_since", broken)
+    x = await _parked_card(world)
+    with pytest.raises(HTTPException) as exc:
+        await _press(x)
+    assert exc.value.status_code == 503
+    assert world["rows"].rows[x]["state"] == "parked"
+    assert world["sends"].mails == []
 
 
 async def test_an_approved_twin_stops_the_stale_card(world) -> None:
@@ -643,6 +720,7 @@ async def test_an_approved_twin_stops_the_stale_card(world) -> None:
     detail = await _refused(x)
     assert detail["outcome"] == late_card.NEWER_ANSWERED
     assert world["sends"].mails == []
+    assert world["rows"].rows[x]["state"] == "closed"
 
 
 async def test_a_newer_card_to_other_people_does_not_stop_the_card(world) -> None:

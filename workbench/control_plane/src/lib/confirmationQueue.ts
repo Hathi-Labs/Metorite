@@ -602,7 +602,11 @@ function cardActKind(card: CardActResult): ConfirmationReceipt["kind"] {
       return "closed";
     case "unknown":
       return "notDone";
-    default:
+    case "newer_sent":
+    case "newer_answered":
+    case "not_sent":
+    case "expired":
+    case "answered":
       return "refused";
   }
 }

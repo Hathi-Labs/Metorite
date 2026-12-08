@@ -21975,13 +21975,16 @@ press sent nothing, and the old card read "Approved". The RESUME path of
    and its mark (review P2-a). The other press writes its mark at once after the claim,
    before the My Day bump.
 3a. **A newer card already sent it** (review P1-a). The mark of a card names that card
-   only, so it cannot see a newer card. Two witnesses run before the claim, and each
-   fails closed. `late_approve.twin_ran` (HRD-22b) finds an approved twin of the card,
-   with the same title, detail and context, in any chat. `pending_ask.answered_since`
-   finds an approved card of the same chat that sent a mail to one of the same To
-   people after this card was asked. Either one answers "A newer card already sent this
-   mail at 14:05", and nothing is sent. A stored answer that does not parse counts as a
-   possible twin.
+   only, so it cannot see a newer card. Two witnesses run before the claim.
+   `late_approve.twin_ran` (HRD-22b) finds an approved twin of the card, with the same
+   title, detail and context, in any chat. `pending_ask.answered_since` finds an approved
+   card of the same chat, after this card was asked, that sent THE SAME mail. For a
+   reply, the same mail answers the same email (`message_id`). For a new mail, it has
+   the same subject, with no case, and shares a person of To and Cc together. A reply to
+   another email, or a new mail with another subject, still goes (review of
+   5b2c1cff19). Either witness answers "A newer card already sent this mail at 14:05",
+   nothing is sent, and the row closes. My Day then drops it, and a reload draws no
+   Send. A fault of the read is a 503, and only then the row stays parked.
 3b. **A word that mixes scripts** (review P1-b, H-393). A live card of a held chat refuses
    such a word in the text or the subject. A late act has no run that can say whether
    the chat is held, so it refuses the word for each card, before the claim. Its words
@@ -22030,6 +22033,10 @@ press sent nothing, and the old card read "Approved". The RESUME path of
   The sent record closes this for the model only where `CHAT_CARD_RECORD_ORGS` names the
   org.
 - A held card (§21), a draft card and a WhatsApp card keep the old path.
+- The newer-card check has four limits. A card payload over 64 KB has no title to
+  compare, so `twin_ran` refuses it. `answered_since` does not see a held `rows` card
+  or a bare `APPROVE` of `send_draft`. It reads 50 rows at most. A stored answer cut at
+  20,000 characters does not parse, so it counts as the same mail.
 - The line of a live card says "You pressed Send". It does not change to "Sent 14:05",
   because no event of the run tells the chat when the mail went.
 
