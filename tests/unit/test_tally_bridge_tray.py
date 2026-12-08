@@ -411,7 +411,7 @@ def test_a_dev_macos_launch_starts_the_package_through_python():
     launch = tray_app.macos_launch("/py", False, lambda argv, wait: seen.append(argv) or 0)
     launch(Path("/t/u.txt"))
     assert seen == [
-        ["/py", "-m", "tally_bridge", "setup-link", "--macos", "--url-file", "/t/u.txt"]
+        ["/py", "-m", "tally_bridge", "setup-link", "--macos", "--url-file", str(Path("/t/u.txt"))]
     ]
 
 
