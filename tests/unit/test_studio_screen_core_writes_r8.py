@@ -345,6 +345,26 @@ class TestTheRefusals:
         assert _next_step(live, live.deal_a) != "Probe"
 
 
+class TestTheMention:
+    async def test_a_task_description_with_a_mention_is_422_and_notifies_no_one(self, live):
+        """The B2 fix review, P1: Projects notifies each @mention of a task
+        description. A screen writes with no card, so the door refuses it
+        before the app runs: no bell row and no change of the task."""
+        before = _one(live, "SELECT count(*) FROM pm_notifications")
+        r = await _write(live, OWNER, live.pkg, "task_edit", {
+            "id": live.task_mine, "values": {"description": f"Ask @{PEER} today"}})
+        assert r.status_code == 422, r.text
+        assert (r.json()["detail"]["code"], r.json()["detail"]["field"]) == (
+            "bad_args", "description")
+        assert _one(live, "SELECT count(*) FROM pm_notifications") == before
+        assert _audits(live, live.pkg)[-1]["outcome"] == "refused"
+
+    async def test_a_task_description_with_no_mention_lands(self, live):
+        r = await _write(live, OWNER, live.pkg, "task_edit", {
+            "id": live.task_mine, "values": {"description": "Ask the buyer today"}})
+        assert r.status_code == 200, r.text
+
+
 class TestTheWrites:
 
     async def test_the_owner_updates_a_deal_and_one_row_says_ran(self, live):

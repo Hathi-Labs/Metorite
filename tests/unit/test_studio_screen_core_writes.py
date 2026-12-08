@@ -311,6 +311,31 @@ class TestTheArgs:
             door_op.call_of(door, json.dumps(body).encode())
         assert caught.value.field == key
 
+    @pytest.mark.parametrize("op", [("projects", "tasks", "create"), ("projects", "tasks", "update")])
+    @pytest.mark.parametrize("text", ["Ask @ceo@acme.example", "@a.b@x.io first", "cc @PEER@Acme.Example."])
+    def test_a_task_description_with_a_mention_is_refused(self, op, text):
+        """The B2 fix review, P1: Projects notifies each @mention of a task
+        description and makes the person a watcher. A screen writes with no
+        card, so the door refuses the mention on both task rows."""
+        values: dict[str, Any] = {"description": text}
+        if op[2] == "create":
+            values = {"project_id": PROJECT, **values}
+        body: dict[str, Any] = {"values": values}
+        if op[2] == "update":
+            body["id"] = TASK
+        with pytest.raises(door_op.BadArgs) as caught:
+            door_op.call_of(self._door(op), json.dumps(body).encode())
+        assert caught.value.field == "description"
+
+    @pytest.mark.parametrize("op,text", [
+        (("projects", "tasks", "update"), "Mail ceo at acme dot example, or @ceo"),
+        (("crm", "deals", "update"), "Ask @ceo@acme.example"),
+    ])
+    def test_a_description_with_no_mention_or_off_projects_passes(self, op, text):
+        call, _ = door_op.call_of(self._door(op), json.dumps(
+            {"id": TASK if op[0] == "projects" else DEAL, "values": {"description": text}}).encode())
+        assert json.loads(call.body) == {"description": text}
+
     def test_each_allowed_key_passes_on_its_op(self):
         for op in app_manifests.SCREEN_WRITE_OPS:
             door = self._door(op)

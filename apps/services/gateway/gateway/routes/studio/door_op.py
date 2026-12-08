@@ -84,6 +84,7 @@ from acb_common.app_manifests import (
     screen_write_fields,
 )
 from acb_common.app_manifests.base import build_route_call, path_params
+from acb_common.mentions import mention_targets
 from fastapi import Request
 from fastapi.responses import Response
 
@@ -228,6 +229,12 @@ def is_screen_write(door: DoorOp) -> bool:
     return not door.name and door.route.method != "GET"
 
 
+#: A task route of Projects reads an @mention in a description, and then it
+#: notifies the person and makes them a watcher (WS-27v). A screen writes
+#: with no card, so it must never send a mention (STU-CF-R3 B2).
+MENTION_PATH = "/projects/tasks"
+
+
 def screen_write_args(door: DoorOp, body: dict[str, Any]) -> dict[str, Any]:
     """The args of the core write *door* from the body ``{id?, values}`` of
     the door call (STU-CF-R3 B2). An update names its record in ``id``, and
@@ -257,6 +264,10 @@ def screen_write_args(door: DoorOp, body: dict[str, Any]) -> dict[str, Any]:
     for key in sorted(required):
         if values.get(key) in (None, ""):
             raise BadArgs(key)
+    if door.route.path.startswith(MENTION_PATH) and mention_targets(
+        values.get("description") if isinstance(values.get("description"), str) else None
+    ):
+        raise BadArgs("description")
     args = dict(values)
     if names:
         if not isinstance(body["id"], str) or not body["id"]:

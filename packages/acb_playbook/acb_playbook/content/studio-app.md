@@ -82,6 +82,8 @@ The schemas come from the live manifest schema of Studio, the one that the tool 
      - A company: `name`, `website`, `industry`, `no_of_employees`, `annual_revenue`, `phone`, `email`, `address`, `description` and `linkedin_url`.
      - A contact: `first_name`, `last_name`, `email`, `phone`, `mobile`, `title`, `description` and `linkedin_url`.
      - A task: `title`, `description`, `importance`, `leveraged`, `estimate_mins`, `start_date`, `due_at`, `tags` and `status_id`. A task update can also send `expected_version`.
+   - A task `description` never holds an @mention of an email address. The door refuses it, because a mention notifies a person with no card.
+   - A `status_id` of a done or cancelled status closes the task. That ends an open agent run on the task and starts the workflows of the org, as the same move in the app does. Ask the viewer before you close a task.
    - A new task needs a `project_id` that the viewer can see. A task update cannot move the task to another project.
    - A value of null changes nothing.
    - When the app does not answer in time, the change may have saved. Show the sentence, and reload before the viewer tries again.
