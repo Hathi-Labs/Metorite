@@ -320,7 +320,7 @@ describe("the screen SDK (L1a D4, D5)", () => {
       expect(e).toMatchObject({ message: READ_REFUSED_WORDS, hint: STUDIO_CODE_ERRORS.door_refused, code: "door_refused" });
     }
     const gone = await refuse("The door has no such action.");
-    expect(gone.message).toBe(READ_REFUSED_WORDS);
+    expect((gone as Error).message).toBe(READ_REFUSED_WORDS);
   });
 
   it("stops a click on a link, and asks the parent", () => {
