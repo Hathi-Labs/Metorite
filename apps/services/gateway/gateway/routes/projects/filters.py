@@ -1970,6 +1970,24 @@ def app_lead_runs_allowed(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
+def agent_notices_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_NOTICES_ORGS`` holds the org, or holds ``*``.
+    Default OFF (WS-MCP SW-64, ``agent_coordination.md`` §3.11.1).
+
+    The one reader of the flag. Off, ``POST /projects/agent-runs/{id}/notices``
+    answers 404, and no answer carries ``notices`` or ``unread_notices``
+    (``agent_notices.py``). The org comes from the session, never from request
+    input (R5). It reads ``get_settings()`` on each call, so a flag reload
+    applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_notices_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 def held_by_of(hit: Any) -> dict[str, Any]:
     """The ``held_by`` of a task: who keeps it, through which client, since
     when, and whether the lease ended (EA-14a). ``stale`` here is the LEASE

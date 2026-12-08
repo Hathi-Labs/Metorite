@@ -120,6 +120,17 @@ needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
 `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_NOTICES_ORGS` turns on the notice channel of SW-64 for each org
+(`agent_coordination.md` §3.11.1). For a listed org, the run's member, the app
+lead and an owner or admin may post a steer or a pause through
+`POST /projects/agent-runs/{run_id}/notices`. The run's own agent then gets
+the unread notices on five tool results. `*` lists every org, and the default
+is empty. Empty means the route answers 404, and no answer carries `notices`
+or `unread_notices`. Its one reader is
+`gateway.routes.projects.filters.agent_notices_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AGENT_PERSON_REVIEW_ORGS` lets a member record a review verdict for each org
 (`software_factory.md` §5.3, SF-10c). A signed-in member sends the record to
 `POST /projects/agent-runs/{run_id}/jobs`, under an open run of that member.

@@ -3025,7 +3025,17 @@ async def list_task_agent_runs(
             ),
             {"tid": task_id},
         )).fetchone()
-        return {"rows": await _runs_out(db, list(rows)), "handoff": _handoff_out(note)}
+        out = {"rows": await _runs_out(db, list(rows)), "handoff": _handoff_out(note)}
+        # SW-64. The unread notices of the caller's own OPEN runs of the task,
+        # for `get_task_context`. It rides on this read, so the context makes
+        # no new gateway call. The key is absent while the flag is off.
+        from gateway.routes.projects import agent_notices
+
+        found = await agent_notices.notices_for(
+            db, user, [r for r in rows if r.status in OPEN_STATUSES])
+        if found is not None:
+            out[agent_notices.NOTICES_KEY] = [n for shown, _ in found.values() for n in shown]
+        return out
 
 
 #: SW-118. True in SQL when the activity ``a`` holds a handoff note with at
@@ -5480,6 +5490,18 @@ async def list_my_agent_runs(
         )).fetchall()
         more = len(rows) > limit
         out = await _runs_out(db, list(rows[:limit]))
+        # SW-64. Each row of the caller's OWN agent carries its unread count
+        # and its unread notices, for `my_work`. No key while the flag is off,
+        # and no key on a row of another session or of a person's read.
+        from gateway.routes.projects import agent_notices
+
+        found = await agent_notices.notices_for(
+            db, user, [r for r in rows[:limit] if r.status in OPEN_STATUSES])
+        for item in out if found else ():
+            if item["id"] in found:
+                shown, unread = found[item["id"]]
+                item[agent_notices.UNREAD_KEY] = unread
+                item[agent_notices.NOTICES_KEY] = shown
         if with_task and out:
             # One query for the page. The runs passed the visibility clause
             # above, so their tasks are the member's to read.
@@ -5684,18 +5706,29 @@ async def post_agent_activity(
         )
         if not written.created:
             response.status_code = 200
-        out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
+        # SW-64. A thought of the run's own agent that names a notice reads
+        # it, before the notices of this answer are read.
+        from gateway.routes.projects import agent_notices
+
+        await agent_notices.mark_read(db, run, user, payload.type, payload.body)
+        moved = await _load_run(db, run_id)
+        out_run = (await _runs_out(db, [moved]))[0]
         out_activity = _activity_out(written.activity)
         # Task 5270: after the write, because the audience reads the question.
         # A replay reads the state of now, not of the write, so it gets none.
         for_me = (await no_decider_audience(db, run, payload)
                   if written.created else None)
+        # SW-64. The unread notices ride the answer of the run's own agent.
+        notices = await agent_notices.notices_of_run(db, user, moved)
     if written.commented:
         await emit("pm.task.comment_added", {"task_id": out_run["task_id"]})
     # AP-BUG-3: an answer closed the question, so its bell rows are read.
     await _bump_cleared(user, written.cleared)
-    return {"activity": out_activity, "run": out_run, "created": written.created,
-            FOR_ME_KEY: for_me}
+    out = {"activity": out_activity, "run": out_run, "created": written.created,
+           FOR_ME_KEY: for_me}
+    if notices is not None:
+        out[agent_notices.NOTICES_KEY] = notices
+    return out
 
 
 async def _refuse_an_outside_answer(
