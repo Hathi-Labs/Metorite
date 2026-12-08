@@ -304,8 +304,13 @@ def test_r8_an_auto_or_pending_installed_version_gives_403_not_approved(
 # ``lower(a.owner_email) = :owner`` from ``_PRIVATE_OWNER_SCREEN_SQL`` -> the next two cases fail.
 
 
+@pytest.mark.parametrize("code_first", [True, False])
 def test_r8_the_owner_of_a_private_app_reads_its_screens_with_no_approval(
-        world, flags_on) -> None:  # noqa: F811
+        world, flags_on, monkeypatch, code_first: bool) -> None:  # noqa: F811
+    """STU-LAND (task 5554): the rule is dark behind STUDIO_CODE_FIRST_ORGS. On it, the owner
+    reads the screens of a version that waits. Off it, the owner gets 403 not_approved, as
+    on origin/main. Mutation: read the screens with the flag off -> the off arm is red."""
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a if code_first else "")
     ana = _user("ana", world.a, publish_right=True)
 
     async def go() -> Any:
@@ -319,8 +324,12 @@ def test_r8_the_owner_of_a_private_app_reads_its_screens_with_no_approval(
     pid, auto, pending = _run(world, go)
     assert _versions(world, pid)[0][3] == "pending"
     for got in (auto, pending):
-        assert not isinstance(got, HTTPException), got
-        assert got["files"] == SCREEN
+        if code_first:
+            assert not isinstance(got, HTTPException), got
+            assert got["files"] == SCREEN
+        else:
+            assert _is_http(got, 403, "not_approved"), got
+            assert "files" not in str(got.detail)
 
 
 def test_r8_the_private_owner_rule_never_reaches_a_shared_app_or_another_member(
