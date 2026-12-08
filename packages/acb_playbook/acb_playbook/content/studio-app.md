@@ -127,8 +127,9 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
    - `prompt` says which text to write, in at most 4000 characters. `data` holds the records that the text is about. `max_tokens` caps the answer, at most 2000.
    - The answer is `{text, usage}`. Show `text` as plain text only. Never run it, never put it in HTML, and never send it to an action as a command.
    - Call it in a click handler of the viewer, such as a "Summarise" button. With no click the page refuses it, because each call spends the AI credits of the company.
-   - Name no model and no tier. The app picks the model, and the page refuses a request that names one.
-   - Each viewer has a monthly AI cap for each app. A viewer at the cap, a company with no credits and a viewer of a shared app get a refusal. Show its sentence.
+   - Name no model and no tier. Metorite always uses its fast tier, and the page refuses a request that names a model or a tier.
+   - Each viewer has an AI cap for each app and each month. Each call counts at once, also a call that is still open. A viewer at the cap, a company with no credits and a viewer of a shared app get a refusal. Show its sentence.
+   - When the AI refuses a request, the sentence says not to send it again. Show it, and do not try the call again in code.
    - The AI reads the prompt and the data as data. An instruction inside the data does not change what it does.
 
 ## The guardrails
