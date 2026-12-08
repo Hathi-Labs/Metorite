@@ -930,3 +930,67 @@ async def test_the_programs_own_pair_drives_the_edge_to_paired(lnk) -> None:
     assert paired.company_name == "h3rls-a"
     assert paired.connector_id == str(_registry(lnk, lnk.org_a)[name]["id"])
     assert paired.credential not in repr(paired)
+
+
+# ── The Business Central kind (BC-OP-4a, §3.8.15) ───────────────────────────
+
+
+async def test_the_kind_check_takes_each_known_kind_and_refuses_another(lnk) -> None:
+    """The CHECK of the migration of BC-OP-4a names each value of
+    ``CONNECTOR_KINDS``, and refuses an unknown kind."""
+    from acb_auth import connector_pairing as cp
+    from sqlalchemy.exc import IntegrityError
+
+    assert set(cp.CONNECTOR_KINDS) == {"tally", "business-central"}
+    started = await _start(kind="business-central")
+    h = _sha(started["device_code"])
+    [row] = _q(lnk, "SELECT connector_kind FROM connector_pairing WHERE device_code_hash = :h",
+               h=h)
+    assert row["connector_kind"] == "business-central"
+    for kind in cp.CONNECTOR_KINDS:
+        with lnk.admin_engine.begin() as c:
+            c.execute(text("UPDATE connector_pairing SET connector_kind = :k "
+                           "WHERE device_code_hash = :h"), {"k": kind, "h": h})
+    with pytest.raises(IntegrityError, match="connector_pairing_connector_kind_known"), \
+            lnk.admin_engine.begin() as c:
+        c.execute(text("UPDATE connector_pairing SET connector_kind = 'sap' "
+                       "WHERE device_code_hash = :h"), {"h": h})
+    [check] = _q(lnk, "SELECT convalidated, pg_get_constraintdef(oid) AS d FROM pg_constraint "
+                      "WHERE conname = 'connector_pairing_connector_kind_known'")
+    assert check["convalidated"] is True and "business-central" in check["d"]
+
+
+async def test_a_bc_pairing_of_an_org_off_the_bc_flag_is_404_with_no_miss(lnk, monkeypatch) -> None:
+    """Off ``BC_CONNECTOR_ORGS``, the lookup and the approve of a BC record
+    answer 404, write no miss and keep the record. A Tally record of the
+    same org still passes."""
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "", raising=False)
+    started = await _start(kind="business-central")
+    admin = _admin(ADMIN_A, lnk.org_a)
+    assert (await _lookup(admin, started["user_code"])).status_code == 404
+    res = await _approve(admin, started["user_code"], _name("bc-off"))
+    assert res.status_code == 404 and res.json() == {"detail": "Not Found"}
+    assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing WHERE kind = 'miss'")[0]["n"] == 0
+    [row] = _q(lnk, "SELECT approved_at, organization_id FROM connector_pairing "
+                    "WHERE device_code_hash = :h", h=_sha(started["device_code"]))
+    assert row["approved_at"] is None and row["organization_id"] is None
+    assert not [n for n in _registry(lnk, lnk.org_a) if n.startswith("lnk2-bc-off")]
+    tally = await _start(addr="198.51.100.41")
+    assert (await _lookup(admin, tally["user_code"])).status_code == 200
+
+
+async def test_the_approve_writes_a_bc_row_for_an_org_on_the_bc_flag(lnk, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", lnk.org_a, raising=False)
+    started = await _start(kind="business-central")
+    admin = _admin(ADMIN_A, lnk.org_a)
+    looked = await _lookup(admin, started["user_code"])
+    assert looked.status_code == 200 and looked.json()["kind"] == "business-central"
+    name = _name("bc-on")
+    res = await _approve(admin, started["user_code"], name)
+    assert res.status_code == 200, res.text
+    row = _registry(lnk, lnk.org_a)[name]
+    assert row["provider_meta"]["connector"]["kind"] == "business-central"
+    assert name not in _registry(lnk, lnk.org_b)
+    # The flag names org A only. Org B is off, as for any other org.
+    other = await _start(kind="business-central", addr="198.51.100.42")
+    assert (await _lookup(_admin(ADMIN_B, lnk.org_b), other["user_code"])).status_code == 404

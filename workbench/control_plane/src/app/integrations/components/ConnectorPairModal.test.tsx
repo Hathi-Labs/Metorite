@@ -239,3 +239,26 @@ describe("the done step", () => {
     expect(html).toContain("Waiting for OFFICE-PC. The customer confirms there.");
   });
 });
+
+describe("the approval step of the Business Central kind (BC-OP-4a)", () => {
+  const BC: Lookup = { ...LOOKUP, kind: "business-central", machine: "BC-PC", tally_release: "6.6.3" };
+  const bcForm = { ...defaultForm("dana@acme.in", "BC-PC", "on", "business-central") };
+  it("names the kind in words and shows no Tally release", () => {
+    const html = approve({ lookup: BC, form: bcForm });
+    expect(html).toContain("Business Central (on-premises)");
+    expect(html).not.toContain("Tally release");
+    expect(html).not.toContain("6.6.3");
+  });
+  it("suggests a bc- name and the Business Central placeholders", () => {
+    expect(bcForm.name).toBe("bc-bc-pc");
+    const html = approve({ lookup: BC, form: { ...bcForm, name: "", label: "" } });
+    expect(html).toContain('placeholder="bc-office"');
+    expect(html).toContain('placeholder="Office Business Central"');
+  });
+  it("keeps the Tally words for the Tally kind", () => {
+    const html = approve({ form: { ...defaultForm("dana@acme.in", "OFFICE-PC", "on"), name: "", label: "" } });
+    expect(html).toContain('placeholder="tally-office"');
+    expect(html).toContain('placeholder="Office Tally"');
+    expect(html).not.toContain("Business Central");
+  });
+});

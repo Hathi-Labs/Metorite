@@ -289,6 +289,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the pairing of a program on a customer's machine. It opens a credential
     # path for the org, so only the owner writes it.
     "LINK_CONNECTOR_ORGS",
+    # integrations_console.md §3.8.15.7 BC-OP-4a: the orgs whose admins may
+    # approve and use the Business Central kind of a local connector. It
+    # opens a path to a customer's ERP data, so only the owner writes it.
+    "BC_CONNECTOR_ORGS",
     # WS-LNK LNK-5: LINK_DOWNLOAD_ON opens the public download of the program
     # on the agent edge, and CONNECTOR_DIST_DIR names the folder that holds the
     # files. A wrong folder serves files to the public, so only the owner

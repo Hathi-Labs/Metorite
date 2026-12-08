@@ -477,6 +477,23 @@ class FlagRegistry(BaseSettings):
     # nothing and no expiry ends the run, until the org is on it again.
     auto_park_orgs: str = ""
 
+    # ── Local connectors: the Business Central kind (BC-OP-4a, task 5607) ──
+    #
+    # BC_CONNECTOR_ORGS (integrations_console.md §3.8.15.7): a comma list of
+    # organization ids, or `*` for each one. Empty means off, the default.
+    # Off for an org, a `business-central` pairing or row acts as if it does
+    # not exist: the lookup and the approve answer 404, the run read and the
+    # meta read drop the row, and `outbound_guard.client_for` refuses it.
+    # The Tally kind does not change. `LINK_CONNECTOR_ORGS` stays the gate of
+    # every kind. The one reader is
+    # `acb_auth.connector_pairing.bc_connector_allowed`, and each request
+    # asks it, so a SIGHUP reload applies a change. The edge does not read it.
+    # A flip sends the books of a customer's ERP to the model vendors, so
+    # only the owner flips it (§3.8.15.7). Fences:
+    # tests/unit/test_connector_pairing.py,
+    # tests/unit/test_connector_link_transport.py.
+    bc_connector_orgs: str = ""
+
     brief_orgs: str = ""
 
     # `CALENDAR_HEALTH_ORGS` (DIG-6b, task 5257, email_app_master_plan.md
@@ -2577,6 +2594,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_owner_root_orgs
     app_requests_orgs
     assistant_chat_summary_orgs
+    bc_connector_orgs
     calendar_rsvp_orgs
     chat_continue_orgs
     chat_packs_batch_orgs

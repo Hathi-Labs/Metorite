@@ -32,6 +32,9 @@ import {
   parseLookup,
   successLine,
   suggestName,
+  isBcKind,
+  kindLabel,
+  namePlaceholders,
   type Lookup,
 } from "./connectorPairing";
 
@@ -121,6 +124,31 @@ describe("the name", () => {
     expect(nameProblem(suggestName("OFFICE-PC"))).toBeNull();
     expect(suggestName("OFFICE-PC")).toBe("tally-office-pc");
     expect(nameProblem(suggestName("!!"))).toBeNull();
+  });
+  it("suggests bc-<machine> for the Business Central kind (BC-OP-4a)", () => {
+    expect(suggestName("OFFICE-PC", "business-central")).toBe("bc-office-pc");
+    expect(suggestName("OFFICE-PC", "tally")).toBe("tally-office-pc");
+    expect(suggestName("!!", "business-central")).toBe("bc");
+    expect(nameProblem(suggestName("!!", "business-central"))).toBeNull();
+    expect(defaultForm("a@x.in", "OFFICE-PC", "on", "business-central").name).toBe("bc-office-pc");
+  });
+});
+
+describe("the kind of program (BC-OP-4a)", () => {
+  it("names Business Central in words and keeps another kind as sent", () => {
+    expect(kindLabel("business-central")).toBe("Business Central (on-premises)");
+    expect(kindLabel(" Business-Central ")).toBe("Business Central (on-premises)");
+    expect(kindLabel("tally")).toBe("tally");
+    expect(kindLabel(undefined)).toBe("");
+  });
+  it("knows the BC kind only by its exact value, in any case", () => {
+    expect(isBcKind("business-central")).toBe(true);
+    expect(isBcKind("tally")).toBe(false);
+    expect(isBcKind(null)).toBe(false);
+  });
+  it("gives the placeholders of the kind", () => {
+    expect(namePlaceholders("business-central")).toEqual({ name: "bc-office", label: "Office Business Central" });
+    expect(namePlaceholders("tally")).toEqual({ name: "tally-office", label: "Office Tally" });
   });
 });
 

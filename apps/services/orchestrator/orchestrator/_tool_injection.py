@@ -8892,8 +8892,20 @@ def _maf_servers(servers: list[Any], is_authorized: Any) -> list[Any]:
             transport=str(srv.transport),
             connection_id=str(getattr(srv, "connection_id", "") or ""),
             organization_id=str(getattr(srv, "organization_id", "") or ""),
+            # BC-OP-4a: the kind of a ``link`` row. A missed copy leaves it
+            # empty, and ``client_for`` would then pass a BC row of an org
+            # off ``BC_CONNECTOR_ORGS``. Fence: test_connector_link_injection.py.
+            connector_kind=_connector_kind(srv),
         ))
     return out
+
+
+def _connector_kind(srv: Any) -> str:
+    """``srv.connector["kind"]`` of a registry row, or an empty text."""
+    facts = getattr(srv, "connector", None)
+    if not isinstance(facts, dict):
+        return ""
+    return str(facts.get("kind") or "")
 
 
 async def _close_mcp_tools(opened: list[Any]) -> None:

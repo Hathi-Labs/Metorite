@@ -368,8 +368,11 @@ async def test_a_link_row_sends_its_display_facts_and_no_secret(monkeypatch) -> 
     blob = repr(rows["tally-office"].model_dump())
     assert "deadbeef" not in blob and "mlc_" not in blob and "credential" not in blob
     assert "machine" not in rows["fresh"].detail
-    # The domain and the kind stay in the row, and the console never gets them.
+    # The domain stays in the row, and the console never gets it.
     assert "domain" not in detail and "kind" not in detail and "notice_version" not in detail
+    # BC-OP-4a (BC-D3): the kind goes as ``connector_kind``, never as ``kind``.
+    assert detail["connector_kind"] == "tally"
+    assert "connector_kind" not in rows["fresh"].detail
 
 
 async def _link_rows(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",

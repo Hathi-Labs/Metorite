@@ -17,6 +17,7 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
 import { OPS_CHANGED_CODE, apiDisconnectCopy, newReadsLine } from "./apiConnect";
+import { kindLabel } from "./connectorPairing";
 import { ROLE_REFUSAL } from "./honest";
 import {
   USERS_UNREAD_LINE,
@@ -635,10 +636,15 @@ export function detailRows(row: Connection): { label: string; value: string }[] 
       ([key]) =>
         key !== "key_names" && key !== "always_confirm" && key !== "read_only_key" && key !== "description" && key !== "copy_at",
     )
-    .map(([key, value]) => ({
-    label: key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
-    value: String(value),
-  }));
+    .map(([key, value]) =>
+      // BC-OP-4a (BC-D3): the kind of a local connector, in words.
+      key === "connector_kind"
+        ? { label: "Kind", value: kindLabel(String(value)) }
+        : {
+            label: key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
+            value: String(value),
+          },
+    );
 }
 
 export interface ConfirmCopy {
