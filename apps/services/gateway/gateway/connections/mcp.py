@@ -1423,17 +1423,52 @@ async def _link_health(org: str, conn: store.Connection) -> Any:
     (``redis_slots``), and never across a DB call. A Redis fault logs the
     class name only, and gives :data:`_HEALTH_FAULT`. The caller then drops
     the row."""
+    return await _read_link_health(org, conn.id, conn.provider[len(PREFIX):])
+
+
+async def _read_link_health(org: str, connection_id: str, name: str) -> Any:
+    """The one ``read_health`` of :func:`_link_health`, by id and name."""
     from acb_auth import connector_link
 
     from gateway.connections.link_transport import redis_slots
 
     try:
         async with redis_slots():
-            return await connector_link.read_health(org, conn.id)
+            return await connector_link.read_health(org, connection_id)
     except Exception as exc:  # the class only: a message can echo a value
-        _log.warning("mcp.link_health_unavailable", name=conn.provider[len(PREFIX):],
-                     error=type(exc).__name__)
+        _log.warning("mcp.link_health_unavailable", name=name, error=type(exc).__name__)
         return _HEALTH_FAULT
+
+
+@dataclass(frozen=True, slots=True)
+class LinkView:
+    """What the console list shows of a ``link`` row (LNK-4c, §3.8.6): the
+    ``last_error`` code, the poll time and the age of the program's copy."""
+
+    code: str | None
+    polled_at: datetime | None
+    copy_at: str | None
+
+
+async def link_view(org: str, srv: StoredServer, now: float | None = None) -> LinkView | None:
+    """The :class:`LinkView` of a ``connected`` ``link`` row, or ``None``.
+
+    ``None`` means: the org is off ``LINK_CONNECTOR_ORGS`` (no Redis read),
+    or a Redis fault. The code is the one of :func:`_link_code`, so the
+    console and the run read share one mapping."""
+    from acb_auth import connector_pairing
+
+    if not connector_pairing.link_connector_allowed(org):
+        return None
+    health = await _read_link_health(org, srv.connection_id, srv.name)
+    if health is _HEALTH_FAULT:
+        return None
+    when = time.time() if now is None else now
+    return LinkView(
+        code=_link_code(health, when),
+        polled_at=_poll_time(health.at) if health is not None else None,
+        copy_at=health.copy_at if health is not None else None,
+    )
 
 
 def _link_live(row: store.Connection, health: Any, now: float) -> bool:

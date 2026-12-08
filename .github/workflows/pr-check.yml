@@ -1063,6 +1063,53 @@ jobs:
           echo "::error::This PR changes workbench/control_plane/src, and no line of its body starts with 'Visual review:'. Name the four captures (light, compact, a changed accent, 390 px), or write 'Visual review: no UI change'. Then edit the PR body and rerun the failed jobs of this run: gh run rerun <run id> --failed (or the button Re-run failed jobs). Rule: workbench/control_plane/DESIGN_SYSTEM.md section 11."
           exit 1
 
+      # The UX gate (task 5593, STU-UX-2, owner 2026-12-08). A PR that changes
+      # workbench/control_plane/src names its UX review in its body: a line
+      # that starts "UX review:". A reviewer who did not build the change
+      # scores the captures against workbench/control_plane/UX_RUBRIC.md.
+      # Two-speed (engineering_practice.md section 7a): with no line, the step
+      # WARNS in build and BLOCKS when the PR carries the `harden` label. So it
+      # turns no open PR red in build. The label and the body are read LIVE,
+      # as in the Visual review step. The event decides when the API fails.
+      # Fence: tests/unit/test_fence_lists.py.
+      - name: UX review line (a frontend PR, advisory in build, blocking with the `harden` label)
+        if: "!cancelled()"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          if [ ! -f "${GITHUB_EVENT_PATH:-}" ]; then echo "no pull request event, so no body to check"; exit 0; fi
+          ev() { python3 -c 'import json, os, sys; p = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8")).get("pull_request") or {}; k = sys.argv[1]; print(str(p.get("number") or "") if k == "number" else "\n".join((l or {}).get("name", "") for l in p.get("labels") or []) if k == "labels" else (p.get("body") or ""))' "$1"; }
+          pj() { python3 -c 'import json, sys; p = json.load(sys.stdin); k = sys.argv[1]; print("\n".join((l or {}).get("name", "") for l in p.get("labels") or []) if k == "labels" else (p.get("body") or ""))' "$1"; }
+          frontend=true
+          # The same diff as the Visual review step: HEAD^1..HEAD on the merge ref.
+          if parent="$(git rev-parse -q --verify HEAD^2 >/dev/null 2>&1 && git rev-parse -q --verify HEAD^1 2>/dev/null)" \
+            && { git cat-file -e "$parent^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$parent" 2>/dev/null; } \
+            && files="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)"; then
+            grep -q '^workbench/control_plane/src/' <<< "$files" || frontend=false
+          fi
+          $frontend || { echo "no change under workbench/control_plane/src"; exit 0; }
+          pr="$(ev number)"
+          if [ -n "${GH_TOKEN:-}" ] && [ -n "$pr" ] && live="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" 2>/dev/null)" \
+            && body="$(pj body <<< "$live" 2>/dev/null)" && labels="$(pj labels <<< "$live" 2>/dev/null)"; then
+            echo "read the live body and labels of PR ${pr}"
+          else
+            body="$(ev body)"
+            labels="$(ev labels)"
+            echo "the live body is not available, so the body and labels of the event are checked"
+          fi
+          if grep -qE '^UX review:[[:space:]]*[^[:space:]<]' <<< "$body"; then
+            echo "the body names its UX review"
+            exit 0
+          fi
+          msg="This PR changes workbench/control_plane/src, and no line of its body starts with 'UX review:'. Score the captures against workbench/control_plane/UX_RUBRIC.md (a reviewer who did not build the change), and write the P0 to P3 count, or 'UX review: no UI change'. Then edit the PR body and rerun the failed jobs: gh run rerun <run id> --failed."
+          if grep -qx harden <<< "$labels"; then
+            echo "::error::${msg} The PR carries the harden label, so this blocks."
+            exit 1
+          fi
+          echo "::warning::${msg} It is advisory while the feature is in build. It blocks with the harden label."
+          exit 0
+
   # The operator console had tests but NO CI running them — a fence that never
   # runs is advisory by accident (R7). Same shape as the workbench job; its
   # suite carries CP-2g's purge-route ORDER pin (tenant before registry,
