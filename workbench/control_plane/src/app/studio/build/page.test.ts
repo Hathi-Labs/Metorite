@@ -475,8 +475,10 @@ describe("/studio/build: the one IDE and its leaves (STU-CF-R2)", () => {
   });
 
   // F6. Mutation: give the dock the clean name with the flag off.
-  it("gives the dock the stored name with the one IDE off", () => {
-    expect(page).toContain('name: !draft ? "" : ONE_IDE ? cleanAppName(draft.name, draft.manifest) : draft.name');
+  // STU-LAND (task 5554): the build mode of the dock is part of the one IDE, so with it off the
+  // dock gets no build at all (`wiring.test.ts`). With it on, the dock gets the clean name.
+  it("gives the dock the clean name, and only with the one IDE on", () => {
+    expect(page).toContain('useAssistantBuild(ONE_IDE && !watch.off ? { pkg, name: !draft ? "" : cleanAppName(draft.name, draft.manifest) } : null);');
   });
 
   // F8. Mutation: drop the versions from the page as before, or the hide of the two tabs.
