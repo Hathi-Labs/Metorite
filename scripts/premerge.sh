@@ -261,6 +261,8 @@ if [ -n "$pf_ids" ]; then
     # Run only the failed files, on $BASE, in a throwaway worktree, with the Python of this checkout.
     pf_wt="$(mktemp -d)"
     pf_py="$( [ -x .venv/bin/python ] && .venv/bin/python -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+    # A kill during the base run must not leave the worktree behind. The trap of step 2 replaces this one.
+    trap 'git worktree remove --force "$pf_wt/b" >/dev/null 2>&1; rm -rf "$pf_wt"; git worktree prune 2>/dev/null; true' EXIT
     if git worktree add -q --detach "$pf_wt/b" "$BASE" >/dev/null 2>&1; then
       pf_rc=0
       # shellcheck disable=SC2046
@@ -272,6 +274,7 @@ if [ -n "$pf_ids" ]; then
       git worktree remove --force "$pf_wt/b" >/dev/null 2>&1 || true
     fi
     rm -rf "$pf_wt"
+    trap - EXIT
   fi
   pf_note "These process-fence tests FAIL in $pf_src:"
   while IFS= read -r t; do
