@@ -15,12 +15,17 @@ from pathlib import Path
 import pytest
 from defusedxml import ElementTree as SafeET
 
+REPO = Path(__file__).resolve().parents[2]
+ROOT = REPO / "apps" / "connectors" / "tally_bridge"
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tally_bridge.localcopy import CopyStore, MemoryKeyProvider
-from tally_bridge.localcopy import store as store_mod
-from tally_bridge.localcopy.sync import sync_company
-from tally_bridge.reader import envelope, heavy
-from test_tally_bridge_copy import (
+
+from tally_bridge.localcopy import CopyStore, MemoryKeyProvider  # noqa: E402
+from tally_bridge.localcopy import store as store_mod  # noqa: E402
+from tally_bridge.localcopy.sync import sync_company  # noqa: E402
+from tally_bridge.reader import envelope, heavy, records  # noqa: E402
+from tally_bridge.reader.parse import parse_answer  # noqa: E402
+from test_tally_bridge_copy import (  # noqa: E402
     CO,
     G1,
     G2,
@@ -149,3 +154,156 @@ def test_the_sync_sends_the_names_request_with_the_opening_only(store):
         assert "ClosingBalance" not in req.findtext(".//COLLECTION/FETCH")
         assert req.find("BODY/DESC/STATICVARIABLES/SVFROMDATE") is None
         assert req.find("BODY/DESC/STATICVARIABLES/SVTODATE") is None
+
+
+# --- TLY-4b repair round 1: the guards ---------------------------------------------
+
+NOTE_KEY = "balances_note"
+
+
+def _find(books, store) -> dict:
+    return _ok(_call(books, store, "find_ledgers", {"query": ""}))
+
+
+def test_books_that_start_before_the_copy_window_give_no_balance(store):
+    books = Books()
+    books.books_from = date(2024, 4, 1)  # the window starts on 2025-04-01
+    books.put(G1, date(2026, 1, 3), "Sales", "101", 10)
+    asyncio.run(sync_company(books, store, CO, today=TODAY))
+    books.up = False
+    body = _find(books, store)
+    assert all(x["closing"] is None for x in body["ledgers"])
+    assert "starts on 2025-04-01, after the books start on 2024-04-01" in body[NOTE_KEY]
+    args = {"ledger": "Alpha Traders", "from_date": "2026-01-01", "to_date": "2026-01-31"}
+    assert "gives no balance" in _err(_call(books, store, "ledger_statement", args))
+
+
+def test_a_copy_that_does_not_know_booksfrom_gives_no_balance(store):
+    books = Books()
+    asyncio.run(sync_company(books, store, CO, today=TODAY))
+    snap = store.load(CO)
+    snap.books_from = None  # a copy made before TLY-4b
+    store.save(snap)
+    books.up = False
+    body = _find(books, store)
+    assert all(x["closing"] is None for x in body["ledgers"])
+    assert "does not know when the books start" in body[NOTE_KEY]
+
+
+def test_a_voucher_that_does_not_sum_to_zero_stops_every_balance(store):
+    books = Books()
+    books.put(G1, date(2026, 1, 3), "Sales", "101", 10)
+    asyncio.run(sync_company(books, store, CO, today=TODAY))
+    snap = store.load(CO)
+    snap.vouchers[G1].entries.pop()  # drop the Sales row
+    store.save(snap)
+    books.up = False
+    body = _find(books, store)
+    assert all(x["closing"] is None for x in body["ledgers"])
+    assert "cannot read in full" in body[NOTE_KEY]
+
+
+def test_a_sub_rupee_rounding_gap_is_allowed(store):
+    books = Books()
+    books.put(G1, date(2026, 1, 3), "Sales", "101", 10)
+    asyncio.run(sync_company(books, store, CO, today=TODAY))
+    snap = store.load(CO)
+    snap.vouchers[G1].entries[1] = type(snap.vouchers[G1].entries[1])(
+        "Sales", records.parse_amount("100.40")
+    )
+    store.save(snap)
+    books.up = False
+    assert NOTE_KEY not in _find(books, store)
+
+
+ITEM_INVOICE = b"""<ENVELOPE><BODY><DATA><COLLECTION><VOUCHER VCHTYPE="Sales">
+<GUID>g-item</GUID><DATE>20260120</DATE><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+<VOUCHERNUMBER>9</VOUCHERNUMBER><PARTYLEDGERNAME>Alpha Traders</PARTYLEDGERNAME>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>Alpha Traders</LEDGERNAME><AMOUNT>-118.00</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>GST</LEDGERNAME><AMOUNT>18.00</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Bolt</STOCKITEMNAME><AMOUNT>100.00</AMOUNT>
+<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>Sales</LEDGERNAME><AMOUNT>100.00</AMOUNT>
+</ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>
+</VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>"""
+
+
+def test_an_item_invoice_reads_its_nested_ledger_rows():
+    (v,) = records.vouchers(parse_answer(ITEM_INVOICE))
+    assert sorted(e.ledger for e in v.entries) == ["Alpha Traders", "GST", "Sales"]
+    assert (
+        sum((e.amount.value if e.amount.side == "Cr" else -e.amount.value for e in v.entries), 0)
+        == 0
+    )
+
+
+def test_the_copy_request_asks_the_allocations_and_the_two_flags():
+    fetch = SafeET.fromstring(
+        envelope.vouchers_since(0, date(2026, 1, 1), date(2026, 1, 31), company=CO)
+    ).findtext(".//COLLECTION/FETCH")
+    for field in ("AllInventoryEntries.AccountingAllocations", "IsCancelled", "IsOptional"):
+        assert field in fetch
+
+
+def test_an_item_invoice_gives_the_right_closing_of_the_sales_ledger(store):
+    books = Books()
+    asyncio.run(sync_company(books, store, CO, today=TODAY))
+    snap = store.load(CO)
+    (v,) = records.vouchers(parse_answer(ITEM_INVOICE))
+    snap.vouchers[v.guid] = v
+    # The fixture has no Sales ledger, so add one with an opening of Cr 1000.
+    snap.ledgers.append(
+        records.Ledger(
+            "Sales",
+            "Sales Accounts",
+            records.parse_amount("1000.00"),
+            records.parse_amount(""),
+            False,
+        )
+    )
+    store.save(snap)
+    books.up = False
+    body = _find(books, store)
+    row = next(x for x in body["ledgers"] if x["name"] == "Sales")
+    assert row["closing"] == {"amount": "1100.00", "side": "Cr"}
+    assert NOTE_KEY not in body
+
+
+def test_a_cancelled_and_an_optional_voucher_are_skipped(store):
+    books = Books()
+    books.put(G1, date(2026, 1, 3), "Sales", "101", 10)
+    books.put(G2, date(2026, 1, 15), "Sales", "102", 11, "50.00")
+    asyncio.run(sync_company(books, store, CO, today=TODAY))
+    snap = store.load(CO)
+    # G1 is cancelled, and a third voucher is optional.
+    v1 = snap.vouchers[G1]
+    snap.vouchers[G1] = type(v1)(
+        *[getattr(v1, f) for f in v1.__dataclass_fields__ if f not in ("cancelled", "optional")],
+        cancelled=True,
+    )
+    v2 = snap.vouchers[G2]
+    snap.vouchers[G2] = type(v2)(
+        *[getattr(v2, f) for f in v2.__dataclass_fields__ if f not in ("cancelled", "optional")],
+        optional=True,
+    )
+    store.save(snap)
+    books.up = False
+    body = _find(books, store)
+    assert next(x for x in body["ledgers"] if x["name"] == "Alpha Traders")["closing"] == {
+        "amount": "10000.00",
+        "side": "Dr",
+    }
+    args = {"ledger": "Alpha Traders", "from_date": "2026-01-01", "to_date": "2026-01-31"}
+    st = _ok(_call(books, store, "ledger_statement", args))
+    assert st["rows"] == [] and st["closing"] == {"amount": "10000.00", "side": "Dr"}
+
+
+def test_the_cancelled_flags_survive_a_save_and_a_load():
+    xml = ITEM_INVOICE.replace(
+        b"<GUID>", b"<ISCANCELLED>Yes</ISCANCELLED><ISOPTIONAL>No</ISOPTIONAL><GUID>"
+    )
+    (v,) = records.vouchers(parse_answer(xml))
+    assert v.cancelled and not v.optional
+    back = store_mod._voucher_in(store_mod._voucher_out(v))
+    assert back.cancelled and not back.optional

@@ -387,6 +387,11 @@ VOUCHER_FETCH = (
     "Narration",
     "AllLedgerEntries",
     "AllInventoryEntries",
+    # TLY-4b: the ledger rows of an item invoice, and the two flags that make
+    # a voucher move no balance. RERECORD.md holds the check on a real Tally.
+    "AllInventoryEntries.AccountingAllocations",
+    "IsCancelled",
+    "IsOptional",
 )
 
 

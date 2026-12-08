@@ -56,7 +56,13 @@ from tally_bridge.tools.common import (
     pick_company,
     refuse,
 )
-from tally_bridge.tools.fromcopy import closing_on_copy, copy_ages, source_of, tally_or_copy
+from tally_bridge.tools.fromcopy import (
+    balance_gap,
+    closing_on_copy,
+    copy_ages,
+    source_of,
+    tally_or_copy,
+)
 from tally_bridge.tools.reports import register_report_tools
 
 FIND_LIMIT = 50
@@ -230,8 +236,9 @@ def build_read_server(
                 )
             else:
                 # Opening plus the copied entries (TLY-4b). No opening: not given.
-                for led in shown:
-                    got = closing_on_copy(snap, led)
+                balances_note = balance_gap(snap)
+                for led in shown if balances_note is None else []:
+                    got = closing_on_copy(snap, led, guarded=True)
                     if got is not None:
                         closing[led.name] = _amount(got)
             rows = [

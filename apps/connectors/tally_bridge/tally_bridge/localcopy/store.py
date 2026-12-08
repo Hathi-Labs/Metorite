@@ -43,6 +43,10 @@ class Snapshot:
     max_alter_id: int = 0
     ledgers: list[Ledger] = field(default_factory=list)
     vouchers: dict[str, Voucher] = field(default_factory=dict)
+    # TLY-4b. BOOKSFROM of the company, and the first day the copy covers.
+    # Both None in a copy made before TLY-4b: the copy then gives no balance.
+    books_from: date | None = None
+    window_start: date | None = None
 
     def age_minutes(self, now: datetime | None = None) -> int:
         now = now or datetime.now(UTC)
@@ -73,6 +77,8 @@ def _voucher_out(v: Voucher) -> dict[str, Any]:
         "party": v.party,
         "narration": v.narration,
         "alter_id": v.alter_id,
+        "cancelled": v.cancelled,
+        "optional": v.optional,
         "entries": [[e.ledger, _amount(e.amount)] for e in v.entries],
         "stock": [[s.item, s.quantity, s.rate, _amount(s.amount)] for s in v.stock],
     }
@@ -89,6 +95,8 @@ def _voucher_in(d: dict[str, Any]) -> Voucher:
         [Entry(e[0], _amount_of(e[1])) for e in d["entries"]],
         [StockEntry(s[0], s[1], s[2], _amount_of(s[3])) for s in d["stock"]],
         int(d.get("alter_id", 0)),
+        bool(d.get("cancelled", False)),
+        bool(d.get("optional", False)),
     )
 
 
@@ -98,6 +106,8 @@ def to_json(s: Snapshot) -> bytes:
             "company": s.company,
             "copied_at": s.copied_at.isoformat(),
             "max_alter_id": s.max_alter_id,
+            "books_from": _day(s.books_from),
+            "window_start": _day(s.window_start),
             "ledgers": [
                 # A closing that Tally did not give is null, never a zero (TLR-6).
                 [
@@ -143,6 +153,8 @@ def from_json(raw: bytes) -> Snapshot:
         max_alter_id=int(d["max_alter_id"]),
         ledgers=[_ledger_in(x) for x in d["ledgers"]],
         vouchers={v.guid: v for v in vouchers},
+        books_from=date.fromisoformat(d["books_from"]) if d.get("books_from") else None,
+        window_start=date.fromisoformat(d["window_start"]) if d.get("window_start") else None,
     )
 
 
