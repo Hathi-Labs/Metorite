@@ -137,6 +137,14 @@ export const KIND_COPY: Readonly<
   },
 };
 
+/**
+ * EOS-5. The line under the stalled heading when the group holds a
+ * `quiet_blocking` row. That run has no recovery record, and its agent can
+ * still come back, so the line must not invite a close of a live run.
+ */
+export const STALLED_QUIET_HINT =
+  "A row that says it blocks open work has no recovery record yet, and it offers no Resume. Unless the row says its connection ended, the agent may still come back. Ask the owner of the run before you close it. On any other row, no session came back after one nudge. There, Resume asks the same agent client to continue, and Close the run frees the task.";
+
 /** The label of each act. One act has one label, everywhere. */
 export const ACTION_LABEL: Readonly<Record<AttentionAction, string>> = {
   resume: "Resume",
@@ -228,12 +236,17 @@ export interface AttentionGroup {
 
 /** The sections with rows, in the order of `ATTENTION_KINDS`. */
 export function attentionGroups(page: AttentionPage): AttentionGroup[] {
-  return ATTENTION_KINDS.map((kind) => ({
-    kind,
-    ...KIND_COPY[kind],
-    rows: page.rows.filter((r) => r.kind === kind),
-    count: page.counts[kind],
-  })).filter((group) => group.rows.length > 0);
+  return ATTENTION_KINDS.map((kind) => {
+    const rows = page.rows.filter((r) => r.kind === kind);
+    const quiet = kind === "stalled" && rows.some((r) => r.reason === "quiet_blocking");
+    return {
+      kind,
+      ...KIND_COPY[kind],
+      ...(quiet ? { hint: STALLED_QUIET_HINT } : {}),
+      rows,
+      count: page.counts[kind],
+    };
+  }).filter((group) => group.rows.length > 0);
 }
 
 /** A stable key for a row: one run, or one link. */
@@ -253,6 +266,15 @@ function client(row: AttentionRow): string {
   return row.client_name || clientName(row.client_via) || "The agent";
 }
 
+/**
+ * The age of a quiet row. It is listed from 30 minutes, so under 2 hours it
+ * reads in minutes. Whole hours would say "under an hour", then "1 hour".
+ */
+function quietFor(hours: number | null | undefined): string {
+  if (typeof hours !== "number" || !Number.isFinite(hours) || hours >= 2) return waitedFor(hours);
+  return `${Math.round(hours * 60)} minutes`;
+}
+
 /** Why the row is here, and since when, in one line. */
 export function rowDetail(row: AttentionRow): string {
   if (row.kind === "no_lead") {
@@ -261,15 +283,18 @@ export function rowDetail(row: AttentionRow): string {
   }
   const age = waitedFor(row.age_hours);
   if (row.kind === "stalled") {
+    // EOS-5. An early quiet run that blocks open work has no recovery record
+    // yet, so the line says what it holds up. The wire does not say whether
+    // an answer waits unread, so the line names no author of the silence.
+    if (row.reason === "quiet_blocking") {
+      const n = typeof row.blocks_open === "number" ? row.blocks_open : 0;
+      return `No activity on the run of ${client(row)} for ${quietFor(row.age_hours)}. It blocks ${n === 1 ? "1 open task" : `${n} open tasks`}.`;
+    }
     const said =
       row.reason === "answer_unread"
         ? `${client(row)} did not read the answer for ${age}.`
         : `${client(row)} sent nothing for ${age}.`;
-    // EOS-5. An early quiet run that blocks open work has no recovery record
-    // yet, so the line says what it holds up.
-    if (row.reason !== "quiet_blocking") return said;
-    const n = typeof row.blocks_open === "number" ? row.blocks_open : 0;
-    return `${said} It blocks ${n === 1 ? "1 open task" : `${n} open tasks`}.`;
+    return said;
   }
   if (row.kind === "dangling") {
     const why =

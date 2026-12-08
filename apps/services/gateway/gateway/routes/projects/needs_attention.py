@@ -31,7 +31,9 @@ names one task and the one next action that ends it:
 EOS-5 (task 5465, ``agent_coordination.md`` §3.3). While
 ``AGENT_BLOCKER_NUDGE_ORGS`` holds the org, the ``stalled`` kind also lists
 each early quiet blocking run (``filters.quiet_blocking_clause``) with the
-reason ``quiet_blocking``, derived on read. Its one act is Close the run,
+reason ``quiet_blocking``, derived on read. The row stays after the lease ends
+or the connection is revoked, until a recovery record replaces it. Its one act
+is Close the run,
 because it has no recovery record and Resume refuses it. Each stalled row
 then carries ``blocks_open``, the open tasks it blocks that the reader can
 see, and the kind sorts by it, the most first, before the cap.
@@ -226,6 +228,10 @@ def quiet_blocking_sql(scope_sql: str, vis: Any, *, skip_paused: bool) -> str:
     ``filters.quiet_blocking_clause``, which the sweep reads for its bell. It
     is derived on read and writes nothing.
 
+    The list passes ``only_in_lease=False``. So a run stays listed after its
+    lease ends or its connection is revoked, until the recovery record of the
+    second miss takes over. The early bell of the sweep keeps the lease test.
+
     A blocked task counts only when the reader can see it, so a run whose
     blocked tasks are all hidden gives no row. A run with an open recovery
     record is a stalled row already, so it is left out here. Binds ``:me``,
@@ -233,7 +239,7 @@ def quiet_blocking_sql(scope_sql: str, vis: Any, *, skip_paused: bool) -> str:
     :func:`stalled_sql` with ``blocks``."""
     rule = quiet_blocking_clause(
         skip_paused=skip_paused, task_status="s",
-        blocked_where=task_visibility_clause(vis, "bt"),
+        blocked_where=task_visibility_clause(vis, "bt"), only_in_lease=False,
     )
     return (
         f"SELECT {_TASK_COLUMNS},"

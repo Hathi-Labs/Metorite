@@ -1463,22 +1463,26 @@ def blocked_open_from_sql(task: str, task_status: str) -> str:
 
 def quiet_blocking_clause(
     *, skip_paused: bool, blocked_where: str = "TRUE", task_status: str = "ts",
+    only_in_lease: bool = True,
 ) -> str:
     """The ONE SQL text of an early quiet blocking run (EOS-5), over the run
     ``r``, its task ``t`` and the task status *task_status*.
 
     The run is ``in_progress`` and reads ``stale``, so a ``waiting`` run and
     an ``awaiting`` run never match. Its life clock is older than
-    :data:`BLOCKER_NUDGE_QUIET_S`. Its lease still holds and its connection
-    is live (NOT :func:`holder_free_sql`): after the lease, the first miss of
-    SW-10a takes over. Its task is not closed, and it blocks at least one
+    :data:`BLOCKER_NUDGE_QUIET_S`. With *only_in_lease* (the sweep), its lease
+    still holds and its connection is live (NOT :func:`holder_free_sql`):
+    after the lease, the first miss of SW-10a takes over. Needs attention
+    passes False, so a run does not leave the list at the lease end or at a
+    revoke. The list drops it when a recovery record opens. Its task is not
+    closed, and it blocks at least one
     open task (:func:`blocked_open_from_sql`) that passes *blocked_where*.
 
     With *skip_paused* (LIMIT-1b on for the org), a run that reads paused
     (``limit_pause.paused_limit_sql``, the display rule) never matches.
 
     The sweep sends its bell by this text, and Needs attention lists its
-    stalled row by it, so the two cannot disagree. Built when a caller runs,
+    stalled row by it, so the two differ in *only_in_lease* only. Built when a caller runs,
     because :func:`holder_free_sql` reads the lease then.
     """
     paused = ""
@@ -1486,11 +1490,12 @@ def quiet_blocking_clause(
         from gateway.routes.projects.limit_pause import paused_limit_sql
 
         paused = f" AND {paused_limit_sql('r')} IS NULL"
+    in_lease = f" AND NOT {holder_free_sql('r')}" if only_in_lease else ""
     return (
         "(r.status = 'in_progress'"
         f" AND ({AGENT_RUN_STATE_SQL}) = 'stale'"
         f" AND {run_life_at_sql('r')} < now() - make_interval(secs => {BLOCKER_NUDGE_QUIET_S})"
-        f" AND NOT {holder_free_sql('r')}"
+        f"{in_lease}"
         f" AND NOT {task_closed_sql('r')}"
         f" AND EXISTS (SELECT 1{blocked_open_from_sql('t', task_status)}"
         f" AND ({blocked_where}))"

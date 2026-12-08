@@ -84,6 +84,7 @@ is ``routes/projects/authority.py``:
 from __future__ import annotations
 
 import inspect
+import json
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -99,7 +100,12 @@ from gateway.routes.projects import agent_runs, filters, needs_attention
 from sqlalchemy import text
 
 from tests.unit import _agent_board_r8 as b
-from tests.unit.test_agent_run_sweep_r8 import _age_strand, _insert_run, _sweep_org
+from tests.unit.test_agent_run_sweep_r8 import (
+    _age_run,
+    _age_strand,
+    _insert_run,
+    _sweep_org,
+)
 from tests.unit.test_agent_runs_r8 import _key, _rows
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -1289,8 +1295,12 @@ class TestTheQuietBlockingShape:
         quiet = needs_attention.quiet_blocking_sql("TRUE", _Vis(), skip_paused=False)
         rule = filters.quiet_blocking_clause(
             skip_paused=False, task_status="s",
-            blocked_where=needs_attention.task_visibility_clause(_Vis(), "bt"))
+            blocked_where=needs_attention.task_visibility_clause(_Vis(), "bt"),
+            only_in_lease=False)
         assert rule in quiet
+        # The list keeps a run after its lease. The bell of the sweep does not.
+        assert filters.holder_free_sql("r") not in quiet
+        assert filters.holder_free_sql("r") in filters.quiet_blocking_clause(skip_paused=False)
         assert filters.open_recovery_sql("s3", "r") in quiet
         whole = needs_attention.stalled_kind_sql("TRUE", _Vis(), blocks=True, skip_paused=False)
         assert quiet in whole and "k.blocks_open DESC" in whole
@@ -1322,7 +1332,10 @@ def _nudge_on(w: Any, monkeypatch: Any) -> None:
 class TestTheQuietBlockingRow:
     """R8. The mutations: Q1 no union of the quiet rows, Q2 no sort by
     ``blocks_open`` (or the sort after the cap), Q3 no visibility on the
-    counted tasks, Q4 a quiet row offers Resume, Q5 no flag check."""
+    counted tasks, Q4 a quiet row offers Resume, Q5 no flag check, Q6 the
+    list keeps ``only_in_lease`` (a gap after the lease or a revoke), Q7 no
+    ``NOT EXISTS`` of the recovery record (two rows), Q8 ``needs_attention``
+    passes ``skip_paused=False``."""
 
     async def test_q1_flag_on_lists_the_quiet_run_sorted_by_what_it_blocks(
             self, w, monkeypatch):
@@ -1420,3 +1433,101 @@ class TestTheQuietBlockingRow:
             assert [r["task_id"] for r in body["rows"] if r["kind"] == "stalled"] == [
                 quiet_task]
         assert _snapshot(w) == before
+
+    async def test_q6_no_gap_from_the_lease_end_to_the_recovery_record(
+            self, w, monkeypatch):
+        """The clock moves: 35 quiet minutes, the lease end, the first miss,
+        then the second miss. One stalled row of the run at each step."""
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        rid = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE)
+        _nudge_on(w, monkeypatch)
+
+        async def rows() -> list[tuple[str, str, list[str]]]:
+            body = await _list(w, w.alice, proj)
+            got = [(r["run_id"], r["reason"], r["actions"])
+                   for r in body["rows"] if r["kind"] == "stalled"]
+            assert body["counts"]["stalled"] == len(got)
+            return got
+
+        quiet = [(rid, "quiet_blocking", ["close_run"])]
+        assert await rows() == quiet
+        _age_run(w, rid, LEASE + 300)
+        assert await rows() == quiet  # past the lease, before any tick
+        assert (await _sweep_org(w)).nudged == 1
+        assert await rows() == quiet  # the first miss: no recovery record yet
+        _age_strand(w, rid, LEASE + 60)
+        assert (await _sweep_org(w)).recovered == 1
+        assert await rows() == [(rid, "agent_quiet", ["resume", "close_run"])]
+
+    async def test_q6_a_revoked_connection_keeps_the_row_and_close_takes_it(
+            self, w, monkeypatch):
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        conn = b._seed_connection(w.p, w.a, ALICE)
+        rid = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE, connection=conn)
+        _nudge_on(w, monkeypatch)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE agent_connection SET revoked_at = now()"
+                           " WHERE id = CAST(:i AS uuid)"), {"i": conn})
+        for ticked in (False, True):
+            if ticked:
+                assert (await _sweep_org(w)).nudged == 1  # the first miss
+            [row] = [r for r in (await _list(w, w.alice, proj))["rows"]
+                     if r["kind"] == "stalled"]
+            assert (row["run_id"], row["reason"]) == (rid, "quiet_blocking")
+            assert row["connection_gone"] is True and row["can_resume"] is False
+            assert row["actions"] == ["close_run"]
+        closed = await _post(w, w.alice, f"/projects/agent-runs/{rid}/release")
+        assert closed.status_code == 200, closed.text
+        assert [r for r in (await _list(w, w.alice, proj))["rows"]
+                if r["kind"] == "stalled"] == []
+
+    async def test_q7_a_run_past_its_lease_takes_close_the_run(self, w, monkeypatch):
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        rid = _insert_run(w, quiet_task, idle_s=LEASE + 300, member=ALICE)
+        _nudge_on(w, monkeypatch)
+        [row] = [r for r in (await _list(w, w.alice, proj))["rows"] if r["kind"] == "stalled"]
+        assert row["actions"] == ["close_run"]
+        closed = await _post(w, w.alice, f"/projects/agent-runs/{rid}/release")
+        assert closed.status_code == 200, closed.text
+        assert [r for r in (await _list(w, w.alice, proj))["rows"]
+                if r["kind"] == "stalled"] == []
+
+    async def test_q8_a_paused_run_is_not_listed(self, w, monkeypatch):
+        """LIMIT-1b on for the org: a run whose machine reported a limit is
+        not listed. The flag off is the positive control."""
+        proj = _project(w)
+        quiet_task = _task(w, proj)
+        _link(w, quiet_task, _task(w, proj))
+        conn = b._seed_connection(w.p, w.a, ALICE)
+        rid = _insert_run(w, quiet_task, idle_s=QUIET_35, member=ALICE, connection=conn)
+        limit = {"kind": "subscription", "since": None, "resets_at": None,
+                 "account_masked": None, "lanes": ["Lane-1"]}
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET agent_host = 'VJ PC',"
+                           " agent_label = 'lane-1' WHERE id = CAST(:r AS uuid)"), {"r": rid})
+            c.execute(text("DELETE FROM agent_box_health"))
+            c.execute(text(
+                "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+                " host_label, limits, limits_at) VALUES (CAST(:o AS uuid), CAST(:c AS uuid),"
+                " :m, 'vj pc', CAST(:l AS jsonb), now())"),
+                {"o": w.a, "c": conn, "m": ALICE, "l": json.dumps([limit])})
+        _nudge_on(w, monkeypatch)
+
+        async def listed() -> list[str]:
+            return [r["run_id"] for r in (await _list(w, w.alice, proj))["rows"]
+                    if r["kind"] == "stalled"]
+
+        try:
+            monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", w.a)
+            assert await listed() == []
+            monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+            assert await listed() == [rid]
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))

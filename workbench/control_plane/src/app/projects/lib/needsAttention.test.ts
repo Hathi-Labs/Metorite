@@ -22,6 +22,7 @@ import {
   CANNOT_ACT,
   CONNECTION_GONE,
   EMPTY_COPY,
+  STALLED_QUIET_HINT,
   attentionGroups,
   attentionPage,
   badgeText,
@@ -214,18 +215,41 @@ describe("the words of a row", () => {
   it("says what an early quiet blocking run holds up (EOS-5)", () => {
     const quiet = row({
       reason: "quiet_blocking",
+      age_hours: 0.58, // 35 minutes, as the server rounds it
       blocks_open: 3,
       action: "close_run",
       actions: ["close_run"],
       can_resume: false,
     });
-    expect(rowDetail(quiet)).toBe("Claude Code sent nothing for 3 hours. It blocks 3 open tasks.");
-    expect(rowDetail(row({ reason: "quiet_blocking", blocks_open: 1 }))).toBe(
-      "Claude Code sent nothing for 3 hours. It blocks 1 open task.",
+    expect(rowDetail(quiet)).toBe(
+      "No activity on the run of Claude Code for 35 minutes. It blocks 3 open tasks.",
     );
+    // Under 2 hours reads in minutes, and from 2 hours in hours.
+    expect(rowDetail({ ...quiet, age_hours: 1.5, blocks_open: 1 })).toBe(
+      "No activity on the run of Claude Code for 90 minutes. It blocks 1 open task.",
+    );
+    expect(rowDetail({ ...quiet, age_hours: 3.4 })).toContain("for 3 hours.");
     // The server offers Close the run only, because Resume refuses a run
     // with no recovery record.
     expect(rowActions(quiet)).toEqual(["close_run"]);
+  });
+
+  it("words the stalled hint for a quiet row, and keeps it with none (EOS-5)", () => {
+    const hint = (rows: AttentionRow[]) =>
+      attentionGroups(
+        attentionPage({ rows, counts: { stalled: rows.length }, total: rows.length }),
+      )[0].hint;
+    // With no quiet row (the flag is off), the text is as before.
+    expect(hint([stalled])).toBe(
+      "An agent stopped working, and no session came back after one nudge. Resume asks the same agent client to continue. Close the run frees the task for anyone.",
+    );
+    const quiet = row({ reason: "quiet_blocking", run_id: "r2" });
+    for (const rows of [[quiet], [stalled, quiet]]) {
+      expect(hint(rows)).toBe(STALLED_QUIET_HINT);
+    }
+    expect(STALLED_QUIET_HINT).toContain("may still come back");
+    expect(STALLED_QUIET_HINT).toContain("Ask the owner of the run before you close it.");
+    expect(STALLED_QUIET_HINT).not.toContain("An agent stopped working");
   });
 
   it("names the owner, the caller as You, and no owner", () => {

@@ -246,6 +246,8 @@ Needs attention sorts these runs by the number of tasks they block. A `waiting` 
 - **The marker.** The sweep writes one `system` row on the task timeline. Its meta holds the run and the life clock of the run. The row moves no clock of the run, so the lease does not change. A new activity moves the life clock, so a later quiet spell may get one more nudge.
 - **One bell.** The sweep takes `pg_try_advisory_xact_lock` on the run, then reads the marker again. So two sweep processes send one bell.
 - **Needs attention.** With the flag on, the `stalled` kind also lists these runs with the reason `quiet_blocking`. Each stalled row carries `blocks_open`, the open blocked tasks that the reader can see. The kind sorts by `blocks_open`, the most first, before the cap. A quiet row offers Close the run only, because Resume refuses a run with no recovery record.
+- **No gap in the list.** The early bell needs a lease that holds, and the list does not. A quiet blocking run stays listed after its lease ends, or after a member revokes its connection. The recovery record of the second miss then replaces its row, so the run shows once.
+- **One side effect.** The marker is a timeline row, so it also moves `pm_tasks.updated_at` of the task.
 
 **Two clocks, two meanings.** The 5-minute **stale band** says whether an agent works on the task now. It is display only. The 2-hour **lease** says whether the run still keeps the task.
 
