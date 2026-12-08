@@ -74,7 +74,7 @@ def test_replay_pr_3953_names_the_field_parity_failures_new(tmp_path):
         ' "tests/unit/test_projects_field_parity.py", "tests/unit/test_projects_ui_actions.py"]}}',
         encoding="utf-8")
     base = _FIX / "pr3953_base_c6d3c67e05_failed.txt"
-    res = _helper(tmp_path, _FIX / "pr3953_lint_failed.log", f"cat {base.as_posix()}", fences)
+    res = _helper(tmp_path, _FIX / "pr3953_lint_failed.txt", f"cat {base.as_posix()}", fences)
     assert res.returncode == 0, res.stderr
     got = dict(reversed(ln.split("\t")) for ln in res.stdout.splitlines())
     assert got == {
