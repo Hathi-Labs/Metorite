@@ -23,6 +23,10 @@
  * proof. No other browser header reaches the gateway. It forwards `Retry-After`, so
  * a 503 of a busy org keeps its wait.
  *
+ * STU-CF-R3 A2: it also signs a POST to `apps/<id>/screen/writes`, the direct writes of a custom
+ * screen, with a `v1` proof and no view. The parent page of the screen sends it only after a click of
+ * the viewer. The gateway answers 404 while `STUDIO_SCREEN_SDK_ORGS` leaves the org out.
+ *
  * STU-L1c D1: it signs NO call whose query holds the key `ask` or the key
  * `request_id`, with any value (`askedCall`). It still forwards the query. So the
  * gateway treats the call as delegated (a card, B2c-2a), or refuses it with

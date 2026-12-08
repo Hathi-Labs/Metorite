@@ -9,7 +9,10 @@ import { DoorReadError } from "@/lib/studio/realDoor";
 
 import {
   APP_METHOD_NAMES,
+  BATCH_CAP_REASON,
+  BATCH_CLICK_REASON,
   BridgeCallError,
+  CLICK_WINDOW_MS,
   CURSOR_REASON,
   SDK_OFF_REASON,
   makeCursor,
@@ -210,7 +213,7 @@ function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | nul
 }
 
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
-function runScreenSdk(nonce = "n-screen") {
+function runScreenSdk(nonce = "n-screen", env: { now?: () => number; navigator?: unknown } = {}) {
   // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
   class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
@@ -242,7 +245,9 @@ function runScreenSdk(nonce = "n-screen") {
     },
     clearTimeout,
     setInterval: (fn: () => void, ms: number) => intervals.push({ fn, ms }),
-    Date,
+    // STU-CF-R3 A2: a test may give the frame its clock and its `navigator`.
+    Date: env.now ? { now: env.now } : Date,
+    ...(env.navigator !== undefined ? { navigator: env.navigator } : {}),
     Promise,
     Object,
     Error,
@@ -430,7 +435,9 @@ describe("the screen SDK (L1a D4, D5)", () => {
     const runs = posted.filter((m) => m.method === "door.run");
     expect(runs.map((m) => m.args)).toEqual([["object:visit.create", { data: { site: "A" } }], ["object:visit.delete"]]);
     expect(runs[0]).toMatchObject({ __ccsdk: true, slug: "fixture", mode: "screen", nonce: "n-run" });
-    expect(Object.keys(runs[0]).sort()).toEqual(["__ccsdk", "args", "id", "method", "mode", "nonce", "slug"]);
+    // STU-CF-R3 A2: each call also holds the click mark `act`, and a `door.run` sends it false.
+    expect(Object.keys(runs[0]).sort()).toEqual(["__ccsdk", "act", "args", "id", "method", "mode", "nonce", "slug"]);
+    expect(runs.map((m) => m.act)).toEqual([false, false]);
   });
 
   it("waits 360 s for door.run (300 s plus two calls), and 30 s for each other call, then rejects with timeout", async () => {
@@ -1033,5 +1040,201 @@ describe("the screen SDK reads (STU-CF-R3)", () => {
       ["records.list", ["deals", { owner: "me" }], "n-r3"],
       ["records.get", ["deals", "d1"], "n-r3"],
     ]);
+  });
+});
+
+// STU-CF-R3 A2 (task 5549, `ai_studio.md` §14 Group R3, choice 3). Mutations, each turns a named case red:
+//   - `clicked` answers true with no `act` -> "no click opens the card".
+//   - drop the parent activation check -> "a frame mark with no activation of the parent opens the card".
+//   - drop the 50 cap -> "a batch of 51 is refused with the fixed text".
+//   - drop the `viewer()` check of a write -> "with the org off, a write gets the fixed refusal".
+//   - post `act: true` at each call of the frame -> "the frame marks only a write in a trusted click".
+describe("the screen writes (STU-CF-R3 A2)", () => {
+  const VIEWER = { name: "Ana", email: "ana@acme.test", role: "employee", org_name: "Acme" };
+  type Op = { object: string; verb: string; id?: string; data?: Record<string, unknown> };
+  function rig(opts: { on?: boolean; active?: boolean; fails?: unknown } = {}) {
+    const writes: Op[][] = [];
+    const asks: { action: string; args: Record<string, unknown> }[] = [];
+    const host: ScreenSdkHost = {
+      me: async () => (opts.on === false ? null : VIEWER),
+      core: async () => ({ result: null, truncated: false }),
+      write: async (ops) => {
+        writes.push(ops.map((o) => ({ ...o })));
+        if (opts.fails) throw opts.fails;
+        return { writes: ops.map((o, i) => ({ object: o.object, op: o.verb, id: o.id ?? `new${i}` })) };
+      },
+    };
+    const ask: ScreenAskHandler = async (action, args) => {
+      asks.push({ action, args });
+      return { ok: true, data: { record: { id: "card1" } } };
+    };
+    const d = screenDispatcher({
+      door: quickDoor(async () => []), navigate: () => undefined, sdk: host, ask,
+      activation: () => opts.active !== false,
+    });
+    return { d, writes, asks };
+  }
+  const updates = (n: number) => Array.from({ length: n }, (_, i) => ({ op: "update", id: `r${i}`, values: { status: "Approved" } }));
+
+  it("a click in the window writes at once with no card", async () => {
+    const r = rig();
+    const out = await r.d({ method: "data.update", args: ["visit", "v1", { status: "Approved" }], act: true });
+    expect(out).toEqual({ ok: true, id: "v1", direct: true });
+    expect(r.writes).toEqual([[{ object: "visit", verb: "update", id: "v1", data: { status: "Approved" } }]]);
+    expect(r.asks).toEqual([]);
+    await r.d({ method: "data.create", args: ["visit", { site: "A" }], act: true });
+    await r.d({ method: "data.remove", args: ["visit", "v2"], act: true });
+    expect(r.writes.slice(1)).toEqual([[{ object: "visit", verb: "create", data: { site: "A" } }], [{ object: "visit", verb: "delete", id: "v2" }]]);
+  });
+
+  it("no click opens the card, and counts in the asks of the mount", async () => {
+    const r = rig();
+    const out = await r.d({ method: "data.update", args: ["visit", "v1", { status: "Approved" }] });
+    expect(out).toEqual({ ok: true, id: "card1", direct: false });
+    expect(r.asks).toEqual([{ action: "object:visit.update", args: { id: "v1", data: { status: "Approved" } } }]);
+    expect(r.writes).toEqual([]);
+    await r.d({ method: "data.remove", args: ["visit", "v2"], act: false });
+    expect(r.asks[1]).toEqual({ action: "object:visit.delete", args: { id: "v2" } });
+    for (let i = 2; i < SCREEN_CALL_LIMITS.asks_per_mount; i += 1) await r.d({ method: "data.create", args: ["visit", {}] });
+    expect(await codeOf(r.d({ method: "data.create", args: ["visit", {}] }))).toBe("runtime_busy");
+    expect(r.asks).toHaveLength(5);
+  });
+
+  it("a frame mark with no activation of the parent opens the card", async () => {
+    const r = rig({ active: false });
+    await r.d({ method: "data.update", args: ["visit", "v1", {}], act: true });
+    expect(r.writes).toEqual([]);
+    expect(r.asks).toHaveLength(1);
+  });
+
+  it("with the org off, a write gets the fixed refusal, and door.run keeps the card and its cap", async () => {
+    const r = rig({ on: false });
+    for (const call of [
+      { method: "data.update", args: ["visit", "v1", {}], act: true },
+      { method: "data.create", args: ["visit", {}] },
+      { method: "data.batch", args: ["visit", updates(2)], act: true },
+    ]) {
+      await expect(r.d(call)).rejects.toMatchObject({ code: "door_refused", reason: SDK_OFF_REASON });
+    }
+    expect(r.writes).toEqual([]);
+    expect(r.asks).toEqual([]);
+    // `door.run` is as before R3: a card, with `act` too, and the sixth of one mount is busy.
+    for (let i = 0; i < SCREEN_CALL_LIMITS.asks_per_mount; i += 1) {
+      await r.d({ method: "door.run", args: ["object:visit.create", { data: {} }], act: true });
+    }
+    expect(r.asks).toHaveLength(5);
+    expect(await codeOf(r.d({ method: "door.run", args: ["object:visit.create", { data: {} }], act: true }))).toBe("runtime_busy");
+    expect(r.writes).toEqual([]);
+  });
+
+  it("door.run never writes direct, also with the org on and a click", async () => {
+    const r = rig();
+    await r.d({ method: "door.run", args: ["object:visit.update", { id: "v1", data: {} }], act: true });
+    expect(r.writes).toEqual([]);
+    expect(r.asks).toHaveLength(1);
+  });
+
+  it("a batch of 20 in a click is ONE write of the host, in order", async () => {
+    const r = rig();
+    const out = await r.d({ method: "data.batch", args: ["visit", updates(20)], act: true }) as { ok: boolean; writes: unknown[] };
+    expect(r.writes).toHaveLength(1);
+    expect(r.writes[0]).toEqual(updates(20).map((u) => ({ object: "visit", verb: "update", id: u.id, data: u.values })));
+    expect(out.ok).toBe(true);
+    expect(out.writes).toHaveLength(20);
+    expect(r.asks).toEqual([]);
+  });
+
+  it("a batch of 51 is refused with the fixed text, and a batch with no click too", async () => {
+    const r = rig();
+    await expect(r.d({ method: "data.batch", args: ["visit", updates(51)], act: true }))
+      .rejects.toMatchObject({ code: "door_refused", reason: BATCH_CAP_REASON });
+    await expect(r.d({ method: "data.batch", args: ["visit", updates(2)] }))
+      .rejects.toMatchObject({ code: "door_refused", reason: BATCH_CLICK_REASON });
+    expect(r.writes).toEqual([]);
+    expect(r.asks).toEqual([]);
+    expect(await codeOf(r.d({ method: "data.batch", args: ["visit", updates(50)], act: true }))).toBe("ok");
+  });
+
+  it("a bad op of a batch names its index, and nothing is written", async () => {
+    const r = rig();
+    const ops = [...updates(3), { op: "update", values: {} }];
+    await expect(r.d({ method: "data.batch", args: ["visit", ops], act: true })).rejects.toMatchObject({ code: "door_refused", index: 3 });
+    for (const bad of [{ op: "remove", id: "x", values: {} }, { op: "create", id: "x", values: {} }, { op: "drop", id: "x" }, { op: "update", id: "x", values: {}, org: "x" }]) {
+      await expect(r.d({ method: "data.batch", args: ["visit", [bad]], act: true })).rejects.toMatchObject({ index: 0 });
+    }
+    expect(r.writes).toEqual([]);
+  });
+
+  it("a refusal of the door names the index of its op", async () => {
+    const r = rig({ fails: new DoorReadError("Field `status` is too long.", 422, 7) });
+    const p = r.d({ method: "data.batch", args: ["visit", updates(20)], act: true });
+    await expect(p).rejects.toMatchObject({ code: "door_refused", reason: "Field `status` is too long.", index: 7 });
+    expect(bridgeErrorReply(await p.catch((e: unknown) => e))).toMatchObject({ code: "door_refused", index: 7 });
+  });
+
+  it("the listener passes the act mark of the frame, and only a true one", async () => {
+    const seen: unknown[] = [];
+    const win = { postMessage: () => undefined } as unknown as Window;
+    const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+    const dispatcher = async (call: { act?: boolean }) => { seen.push(call.act); return null; };
+    const l = createBridgeListener({ slug: "s", nonce: "n", getFrame: () => frame, current: () => ({ dispatcher }) });
+    for (const act of [true, "yes", 1, undefined]) {
+      l.onMessage({ source: win, data: { __ccsdk: true, id: "x", method: "data.update", args: [], act, slug: "s", nonce: "n" } } as unknown as MessageEvent);
+    }
+    expect(seen).toEqual([true, false, false, false]);
+  });
+
+  it("the frame marks only a write in a trusted click or key of the last 5 s", () => {
+    let t = 1_000_000;
+    const { win, posted, listeners } = runScreenSdk("n-a2", { now: () => t });
+    const cc = win.cc as { data(o: string): Record<string, (...a: unknown[]) => Promise<unknown>> };
+    const acts = () => posted.map((m) => [m.method, m.act]);
+    // On load there is no click.
+    void cc.data("visit").update("v1", {});
+    // A click that screen code makes is not trusted.
+    listeners.pointerdown?.forEach((fn) => fn({ isTrusted: false }));
+    void cc.data("visit").batch([]);
+    listeners.click?.forEach((fn) => fn({ isTrusted: true }));
+    void cc.data("visit").create({});
+    t += CLICK_WINDOW_MS;
+    void cc.data("visit").remove("v1");
+    t += 1;
+    void cc.data("visit").update("v1", {});
+    listeners.keydown?.forEach((fn) => fn({ isTrusted: true }));
+    void cc.data("visit").batch([]);
+    // A read never carries the mark.
+    void cc.data("visit").list();
+    expect(acts()).toEqual([
+      ["data.update", false], ["data.batch", false], ["data.create", true], ["data.remove", true],
+      ["data.update", false], ["data.batch", true], ["data.list", false],
+    ]);
+    expect(CLICK_WINDOW_MS).toBe(5000);
+  });
+
+  it("the frame reads the transient activation that it took before screen code ran", () => {
+    let active = false;
+    class UserActivation {
+      get isActive(): boolean { return active; }
+    }
+    const nav = { userActivation: new UserActivation() };
+    const { win, posted, screen } = runScreenSdk("n-ua", { navigator: nav });
+    const cc = win.cc as { data(o: string): Record<string, (...a: unknown[]) => Promise<unknown>> };
+    void cc.data("visit").update("v1", {});
+    active = true;
+    void cc.data("visit").update("v1", {});
+    active = false;
+    // A screen that replaces the getter or the object later changes nothing.
+    screen("navigator.userActivation = { isActive: true };");
+    Object.defineProperty(UserActivation.prototype, "isActive", { get: () => true });
+    void cc.data("visit").update("v1", {});
+    expect(posted.map((m) => m.act)).toEqual([false, true, false]);
+  });
+
+  it("the frame passes the index of a refusal to the screen", async () => {
+    const { win, posted, reply } = runScreenSdk("n-ix");
+    const cc = win.cc as { data(o: string): Record<string, (...a: unknown[]) => Promise<unknown>> };
+    const p = cc.data("visit").batch([{ op: "remove", id: "v1" }]);
+    reply({ __ccsdk: true, id: posted[0].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", reason: "Gone.", index: 0 });
+    await expect(p).rejects.toMatchObject({ code: "door_refused", reason: "Gone.", index: 0 });
   });
 });

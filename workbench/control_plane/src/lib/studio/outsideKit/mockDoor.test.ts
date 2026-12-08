@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
-import { createMockDoor, installMockDoor, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
+import { createMockDoor, installMockDoor, MOCK_BATCH_MAX, MOCK_BATCH_REASON, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
 const VISITS: MockRow[] = [
   { id: "v1", title: "Install the press", status: "Planned" },
@@ -130,5 +130,47 @@ describe("the mock door", () => {
     const src = readFileSync(new URL("./mockDoor.ts", import.meta.url), "utf-8");
     expect(src).not.toMatch(/^import /m);
     expect(src).not.toMatch(/\bfetch\(/);
+  });
+});
+
+// STU-CF-R3 A2. The writes of `cc.data(o)` on the mock: the same cap of 50, all or none.
+// Mutation: apply a batch on the live rows -> "a refused batch changes no row" turns red.
+describe("the mock writes of the screen SDK (STU-CF-R3 A2)", () => {
+  type Data = Record<string, (...a: unknown[]) => Promise<Record<string, unknown>>>;
+  const setup = () => {
+    const target: { cc?: unknown } = {};
+    installMockDoor({ visit: VISITS }, target);
+    const cc = target.cc as { data(o: string): Data };
+    return cc.data("visit");
+  };
+
+  it("creates, updates and removes at once, with the id", async () => {
+    const visit = setup();
+    expect(await visit.create({ title: "New" })).toEqual({ ok: true, id: "s3", direct: true });
+    expect(await visit.update("v1", { status: "Closed" })).toEqual({ ok: true, id: "v1", direct: true });
+    expect(await visit.remove("v2")).toEqual({ ok: true, id: "v2", direct: true });
+    const page = await visit.list() as { rows: MockRow[] };
+    expect(page.rows).toEqual([{ id: "v1", title: "Install the press", status: "Closed" }, { id: "s3", title: "New" }]);
+    await expect(visit.update("nope", {})).rejects.toMatchObject({ code: "door_refused", reason: "That record is gone." });
+  });
+
+  it("runs a batch all or none, and a refusal names its index", async () => {
+    const visit = setup();
+    const out = await visit.batch([{ op: "update", id: "v1", values: { status: "Done" } }, { op: "create", values: { title: "B" } }]);
+    expect(out).toEqual({ ok: true, writes: [{ object: "visit", op: "update", id: "v1" }, { object: "visit", op: "create", id: "s3" }] });
+    const before = await visit.list();
+    await expect(visit.batch([{ op: "remove", id: "v1" }, { op: "update", id: "nope", values: {} }]))
+      .rejects.toMatchObject({ code: "door_refused", index: 1 });
+    expect(await visit.list()).toEqual(before);
+  });
+
+  it("a refused batch changes no row, and 51 writes are refused", async () => {
+    const visit = setup();
+    const many = Array.from({ length: MOCK_BATCH_MAX + 1 }, () => ({ op: "update", id: "v1", values: { status: "X" } }));
+    await expect(visit.batch(many)).rejects.toMatchObject({ reason: MOCK_BATCH_REASON });
+    await expect(visit.batch([{ op: "drop", id: "v1" }])).rejects.toMatchObject({ index: 0 });
+    expect((await visit.get("v1"))?.status).toBe("Planned");
+    expect(MOCK_BATCH_MAX).toBe(50);
+    expect((await visit.batch(many.slice(1))).ok).toBe(true);
   });
 });

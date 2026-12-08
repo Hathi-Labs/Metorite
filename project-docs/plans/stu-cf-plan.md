@@ -209,8 +209,8 @@ Take A1 and B1 first, because they only read. A2 holds the change of the
 consent rule, so it comes second. The chat-tool actions stay with task 5550
 (R4). A later CF-3 slice takes select-to-edit in the preview.
 
-**Status, 2026-12-07:** R3-A1 and R3-B1 are BUILT on `stu-local-sdk`, dark
-behind `STUDIO_SCREEN_SDK_ORGS`. A2, B2, C, D and E are open.
+**Status, 2026-12-07:** R3-A1, R3-B1 and R3-A2 are BUILT on `stu-local-sdk`, dark
+behind `STUDIO_SCREEN_SDK_ORGS`. B2, C, D and E are open.
 
 ### Follow-up docs slice
 

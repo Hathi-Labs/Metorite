@@ -16,7 +16,8 @@
  * The door of the frame reads through `cc.door.read`, so each read goes through
  * the broker of the parent, as the viewer (D4). STU-L1c D2: `run` goes through
  * `cc.door.run`. The parent asks the member on a card, and the frame gets the
- * answer of the write after Approve, or a refusal. The frame never writes direct.
+ * answer of the write after Approve, or a refusal. `cc.door.run` never writes direct.
+ * STU-CF-R3 A2: `cc.data(o)` writes direct after a click of the viewer (`ScreenObject`).
  * This file runs only in the frame. No page of the app imports it.
  * Fence: `frameRuntime.test.ts` and `e2e/studio-custom-screen.spec.ts`.
  */
@@ -54,17 +55,52 @@ interface ScreenPage {
   next: string | null;
 }
 
-/** STU-CF-R3 A1. The records of one object of the app. */
+/**
+ * STU-CF-R3 A2. One write of a batch. `values` are the fields that the write sets. A null clears a
+ * field of an update.
+ */
+type ScreenBatchOp =
+  | { op: "create"; values: Record<string, unknown> }
+  | { op: "update"; id: string; values: Record<string, unknown> }
+  | { op: "remove"; id: string };
+
+/**
+ * STU-CF-R3 A2. The answer of one write. `direct` is true when the write ran at once after a click
+ * of the viewer, and false when the viewer approved it on a card. `id` is the id of the record.
+ */
+interface ScreenWriteResult {
+  ok: boolean;
+  id: string | null;
+  direct: boolean;
+}
+
+/** STU-CF-R3 A2. The answer of a batch: the object, the op and the id of each write, in order. */
+interface ScreenBatchResult {
+  ok: boolean;
+  writes: { object: string; op: string; id: string | null }[];
+}
+
+/**
+ * STU-CF-R3 A1 and A2. The records of one object of the app.
+ * Call each write in a click handler of the viewer. In the 5 s after a click or a key of the viewer,
+ * `create`, `update` and `remove` write at once. Else they show a card, and the viewer approves the
+ * write. `batch` runs at most 50 writes, all or none, and only in a click: else it is refused. A
+ * refusal of a batch names the `index` of the write that the door refused, and nothing is written.
+ */
 interface ScreenObject {
   list(query?: ScreenListQuery): Promise<ScreenPage>;
   get(id: string): Promise<Record<string, unknown> | null>;
+  create(values: Record<string, unknown>): Promise<ScreenWriteResult>;
+  update(id: string, values: Record<string, unknown>): Promise<ScreenWriteResult>;
+  remove(id: string): Promise<ScreenWriteResult>;
+  batch(ops: ScreenBatchOp[]): Promise<ScreenBatchResult>;
 }
 
 /**
  * STU-CF-R3 B1. The answer of one core read: the JSON of the app, cut to 50 rows.
- * A list page holds at most 50 rows. The door sets `page_size` to 50 when a list sends more or none,
- * so count `page` in pages of 50. More pages exist while `page * 50 < result.total`. Send `page_size`
- * as a whole number: the door refuses other text. `truncated` only means that the door cut this
+ * A list page holds at most 50 rows. The door sets `page_size` to 50 when a list sends more or none.
+ * More pages exist while `page * page_size < result.total`, where `page_size` is at most 50. Send
+ * `page_size` as a whole number: the door refuses other text. `truncated` only means that the door cut this
  * answer. For the calendar, ask for a shorter window.
  */
 interface ScreenCoreAnswer {

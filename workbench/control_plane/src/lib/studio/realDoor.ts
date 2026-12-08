@@ -44,7 +44,7 @@
 import { WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type CoreAnswer, type DoorAnswer, type Row, type RunOptions, type ScreenSdkHost,
-  type ScreenViewer, type StudioDataDoor, type StudioSource,
+  type ScreenViewer, type ScreenWriteAnswer, type ScreenWriteOp, type StudioDataDoor, type StudioSource,
   withMeta, withRecordMeta,
 } from "./dataDoor";
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
@@ -418,11 +418,25 @@ export function doorAnswer(status: number, body: unknown, retryAfter?: string | 
 
 /** A read that failed. The message is a plain sentence, and `status` is the HTTP status. */
 export class DoorReadError extends Error {
-  constructor(message: string, readonly status: number) {
+  /** STU-CF-R3 A2. The index of the op of a screen batch that the door refused, when one did. */
+  readonly index?: number;
+  constructor(message: string, readonly status: number, index?: number) {
     super(message);
     this.name = "DoorReadError";
+    if (typeof index === "number") this.index = index;
   }
 }
+
+/** STU-CF-R3 A2. The route of the direct writes of a custom screen, through the BFF. */
+export function screenWritesUrl(packageId: string): string {
+  return `/api/studio/apps/${packageId}/screen/writes`;
+}
+
+/** STU-CF-R3 A2. The most ops of one screen batch: `MAX_WRITES_PER_BATCH` of `studio_rules.py`. */
+export const SCREEN_BATCH_MAX = 50;
+/** STU-CF-R3 A2. The refusal of a batch of no op or of more than {@link SCREEN_BATCH_MAX} ops. */
+export const BATCH_SIZE_SENTENCE = `A batch holds 1 to ${SCREEN_BATCH_MAX} writes, so split it into batches of ${SCREEN_BATCH_MAX} or fewer.`;
+const SCREEN_VERBS = new Set(["create", "update", "delete"]);
 
 export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
   if (!PACKAGE_ID.test(opts.packageId)) throw new Error("A package id is a uuid.");
@@ -477,6 +491,40 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       }
       const b = isObject(out.body) ? out.body : {};
       return { result: b.result ?? null, truncated: b.truncated === true };
+    },
+    // STU-CF-R3 A2. The direct writes of a screen: ONE post of every op, all or none. Each op names a
+    // verb of an object, and the door maps it to the declared plain action of the manifest, as `run`
+    // does. The BFF signs the proof (`studioActionPath`). No op reaches the network when one of them
+    // names no declared action.
+    async write(ops: readonly ScreenWriteOp[]): Promise<ScreenWriteAnswer> {
+      if (!Array.isArray(ops) || ops.length < 1 || ops.length > SCREEN_BATCH_MAX) {
+        throw new DoorReadError(BATCH_SIZE_SENTENCE, 0);
+      }
+      const body: Record<string, unknown>[] = [];
+      ops.forEach((op, i) => {
+        const id = op && SCREEN_VERBS.has(op.verb) ? verbs[`object:${op.object}.${op.verb}`] : undefined;
+        if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403, i);
+        body.push({ action: id, ...(op.id !== undefined ? { id: op.id } : {}), ...(op.data !== undefined ? { data: op.data } : {}) });
+      });
+      const res = await fetchImpl(screenWritesUrl(opts.packageId), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ops: body }),
+      });
+      const parsed: unknown = await res.json().catch(() => ({}));
+      if (res.status !== 200) {
+        const index = detailOf(parsed).index;
+        const said = mapAnswer(res.status, parsed, res.headers?.get?.("Retry-After") ?? null).message ?? ACTION_FAILED;
+        throw new DoorReadError(said, res.status, typeof index === "number" && Number.isInteger(index) ? index : undefined);
+      }
+      const rows = isObject(parsed) && Array.isArray(parsed.writes) ? parsed.writes : [];
+      return {
+        writes: rows.filter(isObject).map((w) => ({
+          object: typeof w.object === "string" ? w.object : "",
+          op: typeof w.op === "string" ? w.op : "",
+          id: typeof w.id === "string" ? w.id : null,
+        })),
+      };
     },
   };
 

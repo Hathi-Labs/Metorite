@@ -208,6 +208,26 @@ export interface ScreenSdkHost {
   me(): Promise<ScreenViewer | null>;
   /** One read of a core app as the viewer. `uses` is `core:<app>.<kind>.<verb>`. */
   core(uses: string, args: Record<string, unknown>): Promise<CoreAnswer>;
+  /**
+   * STU-CF-R3 A2. The direct writes of a screen on the app's own objects, all or none, in ONE call
+   * to `POST /studio/apps/<id>/screen/writes`. Only the dispatcher calls it, and only after a click
+   * of the viewer. It throws a `DoorReadError` with the sentence of the refusal, and with the index
+   * of the op that the gateway refused.
+   */
+  write?(ops: readonly ScreenWriteOp[]): Promise<ScreenWriteAnswer>;
+}
+
+/** STU-CF-R3 A2. One write of a screen: the verb of an object of the app, and its id or its data. */
+export interface ScreenWriteOp {
+  object: string;
+  verb: "create" | "update" | "delete";
+  id?: string;
+  data?: Record<string, unknown>;
+}
+
+/** STU-CF-R3 A2. The answer of the writes that ran: the object, the op and the id of each, in order. */
+export interface ScreenWriteAnswer {
+  writes: { object: string; op: string; id: string | null }[];
 }
 
 /**

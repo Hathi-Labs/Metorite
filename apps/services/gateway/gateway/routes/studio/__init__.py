@@ -10,7 +10,8 @@ routes (``packages.py``) on it too. STU-AF-10a adds the saved views
 approver (``tool_gaps.py``) in the same way. STU-D13b adds the serve route
 of a record file (``files.py``) in the same way. STU-J7a adds the admin
 routes of the code right (``code_settings.py``) in the same way. STU-CF-R3 adds the
-viewer of a custom screen (``screen_sdk.py``) in the same way. Each route is gated on
+viewer of a custom screen (``screen_sdk.py``) and the direct writes of a screen
+(``screen_writes.py``, R3-A2) in the same way. Each route is gated on
 ``STUDIO_ORGS`` (default OFF), and on the ``studio`` feature (J1).
 """
 
@@ -21,6 +22,7 @@ from gateway.routes.studio import files as _files  # noqa: F401
 from gateway.routes.studio import invoke as _invoke  # noqa: F401
 from gateway.routes.studio import packages as _packages  # noqa: F401
 from gateway.routes.studio import screen_sdk as _screen_sdk  # noqa: F401
+from gateway.routes.studio import screen_writes as _screen_writes  # noqa: F401
 from gateway.routes.studio import skills as _skills  # noqa: F401
 from gateway.routes.studio import tool_gaps as _tool_gaps  # noqa: F401
 from gateway.routes.studio import views as _views  # noqa: F401

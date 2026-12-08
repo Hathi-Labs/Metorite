@@ -452,6 +452,32 @@ def test_the_direct_path_is_the_only_door_write() -> None:
         assert name not in whole
 
 
+def test_the_screen_writes_route_is_the_one_other_direct_write() -> None:
+    """STU-CF-R3 A2. The direct writes of a custom screen are the one other
+    route of ``routes/studio`` that calls ``apply_writes``. It reads the proof
+    through the door's ``_is_direct``, once, after the flag and before the
+    body, and it calls ``apply_writes`` once, after the check of each op."""
+    from gateway.routes.studio import screen_writes
+
+    studio = Path(invoke.__file__).parent
+    callers = {p.name: p.read_text(encoding="utf-8").count("apply_writes(")
+               for p in studio.glob("*.py")}
+    assert {k: v for k, v in callers.items() if v} == {"invoke.py": 1, "screen_writes.py": 1}
+    route = inspect.getsource(screen_writes.screen_writes)
+    assert route.count("_is_direct(") == 1
+    assert route.index("screen_sdk_allowed(") < route.index("_is_direct(") < route.index(
+        "_read_body(") < route.index("_second_check(") < route.index("_apply(")
+    whole = Path(screen_writes.__file__).read_text(encoding="utf-8")
+    assert "is_direct_proof(" not in whole
+    # The BFF signs the path, and a proof of one path never opens the other.
+    gateway_ts = (ROOT / "workbench/control_plane/src/lib/gateway.ts").read_text(encoding="utf-8")
+    assert 'path[2] === "screen" && path[3] === "writes"' in gateway_ts
+    writes = PATH.replace("/actions/add", "/screen/writes")
+    assert _check(_signed(path=writes), path=writes)
+    assert not _check(_signed(path=writes))
+    assert not _check(_signed(), path=writes)
+
+
 def test_the_audit_is_in_the_write_session() -> None:
     src = inspect.getsource(invoke._run_object_write)
     assert "record_app_audit_in(db," in src

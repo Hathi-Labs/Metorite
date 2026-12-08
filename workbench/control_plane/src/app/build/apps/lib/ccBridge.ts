@@ -58,7 +58,9 @@ import { useEffect, useRef } from "react";
 
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
-import { type Row, type ScreenSdkHost, type ScreenViewer, type StudioDataDoor, type StudioSource, rowsMeta } from "@/lib/studio/dataDoor";
+import {
+  type Row, type ScreenSdkHost, type ScreenViewer, type ScreenWriteOp, type StudioDataDoor, type StudioSource, rowsMeta,
+} from "@/lib/studio/dataDoor";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 
@@ -392,6 +394,13 @@ export function buildAppSrcDoc(
  * (`list` only). Each one posts its method and its plain args on the same nonce channel, and the
  * frame names no identity, no org, no action id and no offset. The parent answers each one as the
  * viewer, and with `STUDIO_SCREEN_SDK_ORGS` off it answers one fixed refusal ({@link SDK_OFF_REASON}).
+ *
+ * STU-CF-R3 A2: `data(object)` also holds `create`, `update`, `remove` and `batch`. Each one posts
+ * `act: true` only when the viewer clicked or pressed a key in the frame in the last
+ * {@link CLICK_WINDOW_MS}, or while the frame has a transient user activation. The SDK takes the
+ * reader of `navigator.userActivation`, `Date.now` and its listeners before any screen code runs.
+ * ⚠️ The frame is untrusted, so `act` is a claim. It only stops a screen that writes on load. The
+ * parent checks its own activation too ({@link parentActivation}), and the gateway holds the walls.
  */
 const SCREEN_SDK = `
 <script>
@@ -410,15 +419,35 @@ const SCREEN_SDK = `
     var NONCE = __NONCE__;
     var TIMEOUT_MS = __TIMEOUT__;
     var APPROVAL_MS = __APPROVAL_TIMEOUT__;
+    var ACT_MS = __ACT_MS__;
     var seq = 0;
     var pending = Object.create(null);
-    function fail(code, message, reason) {
+    // STU-CF-R3 A2. The click guard, taken before any screen code runs: the reader of the
+    // transient activation, the clock, and the time of the last trusted click or key.
+    var nowMs = Date.now;
+    var lastGesture = -1;
+    var uaActive = null;
+    try {
+      var ua = typeof navigator !== "undefined" ? navigator.userActivation : null;
+      var uaGet = ua ? Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ua), "isActive") : null;
+      if (uaGet && typeof uaGet.get === "function") uaActive = Function.prototype.bind.call(Function.prototype.call, uaGet.get, ua);
+    } catch (e) { uaActive = null; }
+    function gesture(ev) { if (ev && ev.isTrusted === true) lastGesture = nowMs(); }
+    window.addEventListener("pointerdown", gesture, true);
+    window.addEventListener("click", gesture, true);
+    window.addEventListener("keydown", gesture, true);
+    function clicked() {
+      try { if (uaActive && uaActive() === true) return true; } catch (e) {}
+      return lastGesture >= 0 && nowMs() - lastGesture <= ACT_MS;
+    }
+    function fail(code, message, reason, index) {
       var e = new Error(String(message));
       e.code = code;
       if (reason) e.reason = String(reason);
+      if (typeof index === "number") e.index = index;
       return e;
     }
-    function call(method, args, ms) {
+    function call(method, args, ms, act) {
       return new Promise(function (resolve, reject) {
         var id = "cc-screen-" + (++seq) + "-" + Date.now();
         var timer = setTimeout(function () {
@@ -427,7 +456,7 @@ const SCREEN_SDK = `
         }, ms || TIMEOUT_MS);
         pending[id] = { resolve: resolve, reject: reject, timer: timer };
         try {
-          send({ __ccsdk: true, id: id, method: method, args: args || [], slug: SLUG, mode: MODE, nonce: NONCE }, "*");
+          send({ __ccsdk: true, id: id, method: method, args: args || [], act: act === true, slug: SLUG, mode: MODE, nonce: NONCE }, "*");
         } catch (e) {
           clearTimeout(timer);
           delete pending[id];
@@ -443,7 +472,7 @@ const SCREEN_SDK = `
       if (!p) return;
       delete pending[d.id];
       clearTimeout(p.timer);
-      if (d.error != null) p.reject(fail(d.code || "door_refused", d.error, d.reason));
+      if (d.error != null) p.reject(fail(d.code || "door_refused", d.error, d.reason, d.index));
       else p.resolve(d.result);
     });
     window.addEventListener("pagehide", function () {
@@ -514,7 +543,11 @@ const SCREEN_SDK = `
         var name = String(object);
         return Object.freeze({
           list: function (query) { return call("data.list", query === undefined ? [name] : [name, query]); },
-          get: function (id) { return call("data.get", [name, id]); }
+          get: function (id) { return call("data.get", [name, id]); },
+          create: function (values) { var a = clicked(); return call("data.create", [name, values], APPROVAL_MS, a); },
+          update: function (id, values) { var a = clicked(); return call("data.update", [name, id, values], APPROVAL_MS, a); },
+          remove: function (id) { var a = clicked(); return call("data.remove", [name, id], APPROVAL_MS, a); },
+          batch: function (ops) { var a = clicked(); return call("data.batch", [name, ops], TIMEOUT_MS, a); }
         });
       },
       records: Object.freeze({
@@ -544,6 +577,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     .replace("__NONCE__", () => safeScriptJson(opts.nonce))
     .replace("__TIMEOUT__", () => String(SCREEN_CALL_LIMITS.call_seconds * 1000))
     .replace("__APPROVAL_TIMEOUT__", () => String(runSeconds(SCREEN_CALL_LIMITS) * 1000))
+    .replace("__ACT_MS__", () => String(CLICK_WINDOW_MS))
     .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS))
     .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout));
 }
@@ -637,6 +671,12 @@ export const APP_METHOD_NAMES: readonly string[] = Object.freeze([
 export interface BridgeCall {
   method: string;
   args: unknown[];
+  /**
+   * STU-CF-R3 A2. True when the frame says that the viewer clicked or pressed a key in it in the last
+   * {@link CLICK_WINDOW_MS}. A claim of untrusted code: only a write reads it, and only to choose
+   * between a direct write and the card.
+   */
+  act?: boolean;
 }
 
 /**
@@ -654,11 +694,14 @@ export type BridgeDispatcher = ((call: BridgeCall) => Promise<unknown>) & { disp
 export class BridgeCallError extends Error {
   readonly code: StudioCodeError;
   readonly reason?: string;
-  constructor(code: StudioCodeError, reason?: string) {
+  /** STU-CF-R3 A2. The index of the op of a batch that the door refused, when one did. */
+  readonly index?: number;
+  constructor(code: StudioCodeError, reason?: string, index?: number) {
     super(STUDIO_CODE_ERRORS[code]);
     this.name = "BridgeCallError";
     this.code = code;
     if (reason) this.reason = reason;
+    if (typeof index === "number") this.index = index;
   }
 }
 
@@ -788,10 +831,10 @@ export function readQueue(n: number, cap: number): ReadQueue {
 /** A refusal of the door, as a screen call reads it (D4). */
 export function doorRefusal(err: unknown): BridgeCallError {
   if (err instanceof BridgeCallError) return err;
-  const e = err as { name?: unknown; status?: unknown; message?: unknown } | null;
+  const e = err as { name?: unknown; status?: unknown; message?: unknown; index?: unknown } | null;
   if (e && e.name === "DoorReadError" && e.status === 503) return new BridgeCallError("runtime_busy");
   const reason = e && typeof e.message === "string" && e.message ? e.message : undefined;
-  return new BridgeCallError("door_refused", reason);
+  return new BridgeCallError("door_refused", reason, typeof e?.index === "number" ? e.index : undefined);
 }
 
 function readSource(raw: unknown): StudioSource {
@@ -829,6 +872,32 @@ export const NO_ASK_REASON = "This screen cannot ask for a change here.";
 
 /** STU-CF-R3. The one refusal of `cc.me`, `cc.data` and `cc.records` while the screen SDK is off. */
 export const SDK_OFF_REASON = "This screen cannot read that here yet.";
+/**
+ * STU-CF-R3 A2. The window of the click guard: a write of a screen is direct only when the viewer
+ * clicked or pressed a key in the frame in the last 5 s. 5 s is the transient user activation of
+ * Chromium, so the frame mark and the mark of the parent ({@link parentActivation}) agree.
+ */
+export const CLICK_WINDOW_MS = 5_000;
+/** STU-CF-R3 A2. The most ops of one `cc.data(o).batch`: `MAX_WRITES_PER_BATCH` of `studio_rules.py`. */
+export const BATCH_MAX = 50;
+/** STU-CF-R3 A2. The fixed refusal of a batch of more than {@link BATCH_MAX} ops. Nothing runs. */
+export const BATCH_CAP_REASON = "A batch holds at most 50 writes, so split it into batches of 50 or fewer.";
+/** STU-CF-R3 A2. The refusal of a batch with no click. A batch has no card, so it never asks. */
+export const BATCH_CLICK_REASON = "A batch runs only in a click of the viewer.";
+/** STU-CF-R3 A2. The refusal of an op of a batch of the wrong shape. */
+export const BATCH_OP_REASON = "Each write of a batch is {op: \"create\", values}, {op: \"update\", id, values} or {op: \"remove\", id}.";
+
+/**
+ * STU-CF-R3 A2. The activation of the PARENT page: true while the browser holds a transient user
+ * activation. A click in a frame of the page activates the page too (HTML, activation notification).
+ * With no `navigator.userActivation`, there is no signal of the parent, and the frame mark decides.
+ */
+export function parentActivation(): boolean {
+  const nav = (globalThis as { navigator?: { userActivation?: { isActive?: unknown } } }).navigator;
+  const active = nav?.userActivation?.isActive;
+  return typeof active === "boolean" ? active : true;
+}
+
 /** STU-CF-R3 A1. The refusal of a cursor that another list made. */
 export const CURSOR_REASON = "That cursor belongs to another list. Start the list again with no cursor.";
 /** STU-CF-R3 A1. The most rows of one page of `cc.data(o).list`, as `PAGE_MAX` of `acb_common/paging.py`. */
@@ -849,6 +918,8 @@ export const RECORD_KINDS: Readonly<Record<string, { app: string; idKey: string 
 });
 
 const OBJECT_NAME = /^[a-z][a-z0-9_]{0,47}$/;
+/** The methods that can open a card, so each one waits as long as a `door.run`. */
+const CARD_METHODS = new Set(["door.run", "data.create", "data.update", "data.remove"]);
 const LIST_KEYS = new Set(["where", "order", "limit", "cursor"]);
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
@@ -936,6 +1007,11 @@ export interface ScreenDispatcherOptions {
   ask?: ScreenAskHandler;
   /** Opens an in-app href in the parent, such as `router.push`. */
   navigate: (href: string) => void;
+  /**
+   * STU-CF-R3 A2. The activation of the parent page, read at each write. Default:
+   * {@link parentActivation}. A direct write needs the click mark of the frame AND this.
+   */
+  activation?: () => boolean;
   /** For a test. Default: `Date.now`. */
   now?: () => number;
   /** For a test. Default: {@link SCREEN_CALL_LIMITS}. */
@@ -956,8 +1032,14 @@ export type ScreenDispatcher = BridgeDispatcher & {
  * the viewer from `sdk` first, and gets {@link SDK_OFF_REASON} with no host or with the
  * org off. `me` reads no arg of the frame. A cursor of `data.list` is made here, and a
  * cursor of another list is refused. A `door.run` goes to
- * the ask handler of the cell, never to `door.run` of the door, so no screen write
- * is direct. One ask runs at a time, at most `asks_per_mount` run for the frame, and
+ * the ask handler of the cell, never to `door.run` of the door, so no `door.run` is direct.
+ *
+ * STU-CF-R3 A2: `data.create`, `data.update`, `data.remove` and `data.batch` write the app's own
+ * objects. With the org on and a click ({@link CLICK_WINDOW_MS}, the `act` mark of the frame and
+ * {@link parentActivation}), each one is ONE direct call of `sdk.write`, all or none, one at a time.
+ * Without the click, a create, an update or a remove opens the card of the ask handler, as `door.run`
+ * does, and counts in `asks_per_mount`. A batch has no card: with no click it gets
+ * {@link BATCH_CLICK_REASON}. A batch of more than {@link BATCH_MAX} ops gets {@link BATCH_CAP_REASON}. One ask runs at a time, at most `asks_per_mount` run for the frame, and
  * each waits at most `runSeconds` (D5). The ask handler holds the 300 s wait itself. `dispose` aborts an open ask, and the
  * handler then declines its request (D6). Each call passes the limits of §19.10:
  * 20 calls a second, arguments at most 1 MiB, an answer at most 4 MiB, 30 s,
@@ -984,6 +1066,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   let asks = 0;
   // STU-CF-R3 A1. The key of the cursors of this frame.
   const key = cursorKey();
+  // STU-CF-R3 A2. One direct write of the frame at a time, and at most 8 wait.
+  const writes = readQueue(1, lim.reads_waiting);
+  const activeParent = opts.activation ?? parentActivation;
   /** The viewer of the session, or the fixed refusal while the screen SDK is off. */
   const viewer = async (): Promise<ScreenViewer> => {
     const host = opts.sdk;
@@ -1027,7 +1112,70 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     }, gone);
     return sized({ result: out.result, truncated: out.truncated }, gone);
   };
-  const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
+  /** STU-L1c D5. One `door.run` card: one open at a time, and at most `asks_per_mount` a mount. */
+  const card = async (action: string, body: Record<string, unknown>, gone: AbortSignal): Promise<unknown> => {
+    const ask = opts.ask;
+    if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
+    if (asking || asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
+    asking = true;
+    asks += 1;
+    try {
+      const out = await ask(action, body, gone);
+      if (gone.aborted) throw gone.reason;
+      if (jsonBytes(out) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
+      return out;
+    } finally {
+      asking = false;
+    }
+  };
+  /** STU-CF-R3 A2. The click guard: the mark of the frame AND the activation of the parent. */
+  const clicked = (act: boolean): boolean => act && activeParent() === true;
+  const recordId = (raw: unknown): string => {
+    if (typeof raw !== "string" || !raw || raw.length > 64) throw new BridgeCallError("door_refused", "A write names the id of one record.");
+    return raw;
+  };
+  /** STU-CF-R3 A2. One op of `cc.data(o).batch`, as the host takes it. */
+  const batchOp = (object: string, raw: unknown, i: number): ScreenWriteOp => {
+    const bad = () => new BridgeCallError("door_refused", BATCH_OP_REASON, i);
+    if (!isPlainObject(raw)) throw bad();
+    const { op, id, values } = raw;
+    if (Object.keys(raw).some((k) => k !== "op" && k !== "id" && k !== "values")) throw bad();
+    if (op === "create" && id === undefined && isPlainObject(values)) return { object, verb: "create", data: values };
+    if (op === "update" && typeof id === "string" && id && id.length <= 64 && isPlainObject(values)) {
+      return { object, verb: "update", id, data: values };
+    }
+    if (op === "remove" && typeof id === "string" && id && id.length <= 64 && values === undefined) return { object, verb: "delete", id };
+    throw bad();
+  };
+  /** STU-CF-R3 A2. ONE direct call of the host for *ops*, in the write queue. */
+  const direct = (ops: ScreenWriteOp[], gone: AbortSignal) => writes.run(async () => {
+    const host = opts.sdk;
+    if (!host?.write) throw new BridgeCallError("door_refused", SDK_OFF_REASON);
+    try {
+      return await host.write(ops);
+    } catch (err) {
+      throw doorRefusal(err);
+    }
+  }, gone);
+  /**
+   * STU-CF-R3 A2. One create, update or remove: direct after a click, else the card of `door.run`.
+   * Both answer `{ok, id, direct}`. `id` is the id of the record, or null when the card gave none.
+   */
+  const oneWrite = async (op: ScreenWriteOp, act: boolean, gone: AbortSignal) => {
+    await viewer();
+    if (clicked(act)) {
+      const out = await direct([op], gone);
+      return sized({ ok: true, id: out.writes[0]?.id ?? null, direct: true }, gone);
+    }
+    const body: Record<string, unknown> = op.verb === "create" ? { data: op.data }
+      : op.verb === "update" ? { id: op.id, data: op.data } : { id: op.id };
+    const out = await card(`object:${op.object}.${op.verb}`, body, gone) as { ok?: unknown; data?: unknown } | null;
+    const data = (out && typeof out === "object" && isPlainObject(out.data) ? out.data : {}) as Record<string, unknown>;
+    const rec = isPlainObject(data.record) ? data.record : null;
+    const id = typeof rec?.id === "string" ? rec.id : typeof data.id === "string" ? data.id : op.id ?? null;
+    return sized({ ok: out?.ok !== false, id, direct: false }, gone);
+  };
+  const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal, act: boolean) => Promise<unknown>>> = {
     // STU-CF-R3 A1. The frame names nothing: the answer is the session viewer, and no arg is read.
     "me": async (_args, gone) => {
       const v = await viewer();
@@ -1102,19 +1250,39 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     },
     "door.run": async (args, gone) => {
       const { action, args: body } = runArgs(args);
-      const ask = opts.ask;
-      if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
-      if (asking || asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
-      asking = true;
-      asks += 1;
-      try {
-        const out = await ask(action, body, gone);
-        if (gone.aborted) throw gone.reason;
-        if (jsonBytes(out) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
-        return out;
-      } finally {
-        asking = false;
-      }
+      return card(action, body, gone);
+    },
+    // STU-CF-R3 A2. The writes of an object of the app: direct after a click, else the card.
+    "data.create": async (args, gone, act) => {
+      const object = objectName(args[0]);
+      const values = args[1];
+      if (!isPlainObject(values) || args.length > 2) throw new BridgeCallError("door_refused", "A create sends the values of the record.");
+      return oneWrite({ object, verb: "create", data: values }, act, gone);
+    },
+    "data.update": async (args, gone, act) => {
+      const object = objectName(args[0]);
+      const id = recordId(args[1]);
+      const values = args[2];
+      if (!isPlainObject(values) || args.length > 3) throw new BridgeCallError("door_refused", "An update sends the id and the values that change.");
+      return oneWrite({ object, verb: "update", id, data: values }, act, gone);
+    },
+    "data.remove": async (args, gone, act) => {
+      const object = objectName(args[0]);
+      const id = recordId(args[1]);
+      if (args.length > 2) throw new BridgeCallError("door_refused", "A remove names the id of one record.");
+      return oneWrite({ object, verb: "delete", id }, act, gone);
+    },
+    "data.batch": async (args, gone, act) => {
+      const object = objectName(args[0]);
+      const list = args[1];
+      if (!Array.isArray(list) || args.length > 2) throw new BridgeCallError("door_refused", BATCH_OP_REASON);
+      if (list.length > BATCH_MAX) throw new BridgeCallError("door_refused", BATCH_CAP_REASON);
+      if (list.length === 0) throw new BridgeCallError("door_refused", BATCH_OP_REASON);
+      const ops = list.map((raw, i) => batchOp(object, raw, i));
+      await viewer();
+      if (!clicked(act)) throw new BridgeCallError("door_refused", BATCH_CLICK_REASON);
+      const out = await direct(ops, gone);
+      return sized({ ok: true, writes: out.writes }, gone);
     },
     "nav.open": async (args) => {
       const href = args[0];
@@ -1134,8 +1302,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     const gone = new AbortController();
     live.add(gone);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit.
-    const seconds = call.method === "door.run" ? runSeconds(lim) : lim.call_seconds;
+    // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit. So does a
+    // write of STU-CF-R3 A2 that can open the card.
+    const seconds = CARD_METHODS.has(call.method) ? runSeconds(lim) : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");
@@ -1144,7 +1313,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       }, seconds * 1000);
     });
     try {
-      return await Promise.race([method(call.args, gone.signal), late]);
+      return await Promise.race([method(call.args, gone.signal, call.act === true), late]);
     } finally {
       clearTimeout(timer);
       live.delete(gone);
@@ -1157,6 +1326,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       for (const g of [...live]) g.abort(new BridgeCallError("runtime_busy"));
       live.clear();
       reads.dispose();
+      writes.dispose();
     },
     stats: () => ({ ...reads.size(), disposed }),
   });
@@ -1167,9 +1337,12 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
  * sentence and the reason of the door. Each other error keeps the plain message
  * that the App Runtime SDK has always read.
  */
-export function bridgeErrorReply(err: unknown): { error: string; code?: StudioCodeError; reason?: string } {
+export function bridgeErrorReply(err: unknown): { error: string; code?: StudioCodeError; reason?: string; index?: number } {
   if (err instanceof BridgeCallError) {
-    return { error: err.message, code: err.code, ...(err.reason ? { reason: err.reason } : {}) };
+    return {
+      error: err.message, code: err.code, ...(err.reason ? { reason: err.reason } : {}),
+      ...(typeof err.index === "number" ? { index: err.index } : {}),
+    };
   }
   return { error: err instanceof Error ? err.message : String(err) };
 }
@@ -1179,6 +1352,8 @@ interface CcSdkRequest {
   id: string;
   method: string;
   args: unknown[];
+  /** STU-CF-R3 A2. The click claim of the screen SDK. */
+  act?: unknown;
   slug?: string;
   mode?: string;
 }
@@ -1488,7 +1663,7 @@ export function createBridgeListener(opts: BridgeListenerOptions): { onMessage: 
     // sandboxed srcDoc WITHOUT allow-same-origin, so it has an opaque origin
     // ("null") that cannot be named as a targetOrigin. The reply still goes
     // only to that specific window (ev.source), which we captured above.
-    const reply = (payload: { result?: unknown; error?: string; code?: string; reason?: string }) => {
+    const reply = (payload: { result?: unknown; error?: string; code?: string; reason?: string; index?: number }) => {
       try {
         (source as Window).postMessage({ __ccsdk: true, id: data.id, ...payload }, "*");
       } catch {
@@ -1497,7 +1672,7 @@ export function createBridgeListener(opts: BridgeListenerOptions): { onMessage: 
     };
 
     const run = cur.dispatcher
-      ? cur.dispatcher({ method: data.method, args: data.args })
+      ? cur.dispatcher({ method: data.method, args: data.args, act: data.act === true })
       : dispatch(slug, data, cur.onToolConfirm);
     // Answer only while that window is still the live frame of the page.
     const stillOurs = () => !disposed && (getFrame()?.contentWindow ?? null) === source;

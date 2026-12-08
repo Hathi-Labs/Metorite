@@ -240,8 +240,10 @@ export function ccTypes(prog = program()) {
     `${HEADER("src/lib/studio/screenRuntime.ts")}` +
     "// The window.cc of a custom screen. It is the only way out of the frame.\n" +
     "// A list of cc.records gives at most 50 rows a page. The door sets page_size to 50 when a\n" +
-    "// list sends more or none, so count page in pages of 50. More pages exist while\n" +
-    "// page * 50 < result.total. Send page_size as a whole number: the door refuses other text.\n" +
+    "// list sends more or none. More pages exist while page * page_size < result.total, where\n" +
+    "// page_size is at most 50. Send page_size as a whole number: the door refuses other text.\n" +
+    "// Call a write of cc.data in a click handler of the viewer. In the 5 s after a click it writes\n" +
+    "// at once, and else it shows a card. A batch runs at most 50 writes, all or none, in a click only.\n" +
     "// truncated only means that the door cut this answer. For the calendar, ask for a shorter window.\n\n" +
     body +
     "\ndeclare global {\n  interface Window {\n    cc: ScreenSdk;\n  }\n}\n"

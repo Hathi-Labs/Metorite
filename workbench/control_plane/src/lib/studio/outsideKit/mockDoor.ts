@@ -29,6 +29,17 @@
  *
  * The mock applies no `where` and no `order`. The real door does, as the viewer.
  *
+ * It also puts the writes of the screen SDK on `cc.data(object)` (STU-CF-R3 A2), on the same rows:
+ *
+ *     await cc.data("visit").create({ title: "New" })            // {ok, id, direct: true}
+ *     await cc.data("visit").update("v1", { status: "Closed" })   // a null clears a field
+ *     await cc.data("visit").remove("v1")
+ *     await cc.data("visit").batch([{ op: "update", id: "v1", values: { status: "Closed" } }])
+ *
+ * The mock has no click and no card, so each write runs at once. A batch holds at most 50 writes,
+ * all or none, as on Metorite. A refused write rejects with `code`, `reason` and, in a batch, the
+ * `index` of the write, and no row changes.
+ *
  * This file imports nothing, so the copy in the kit runs alone.
  * Fence: `mockDoor.test.ts` beside it.
  */
@@ -66,11 +77,64 @@ const isPlain = (v: unknown): v is MockRow => !!v && typeof v === "object" && !A
 /** A copy of a row, so a screen that changes a row it read changes no sample. */
 const copy = (row: MockRow): MockRow => JSON.parse(JSON.stringify(row)) as MockRow;
 
+type MockStores = Map<string, { rows: MockRow[]; next: number }>;
+
+/** The rows of each door, for the writes of the screen SDK. */
+const STORES = new WeakMap<MockDoor, MockStores>();
+
+/** The most writes of one batch, as `MAX_WRITES_PER_BATCH` of the real door. */
+export const MOCK_BATCH_MAX = 50;
+/** The refusal of a batch of more than {@link MOCK_BATCH_MAX} writes. Nothing is written. */
+export const MOCK_BATCH_REASON = "A batch holds at most 50 writes, so split it into batches of 50 or fewer.";
+/** The refusal of a write of a batch of the wrong shape. */
+export const MOCK_BATCH_OP_REASON = "Each write of a batch is {op: \"create\", values}, {op: \"update\", id, values} or {op: \"remove\", id}.";
+
+/** A refusal, as the real bridge rejects it: `code`, `reason` and the `index` of the write of a batch. */
+function refused(reason: string, index?: number): Error {
+  const err = new Error(reason) as Error & { code: string; reason: string; index?: number };
+  err.code = "door_refused";
+  err.reason = reason;
+  if (typeof index === "number") err.index = index;
+  return err;
+}
+
+/**
+ * One write on *stores*: `create`, `update` or `delete` of *object*. It answers the id of the record,
+ * or throws the sentence of the refusal. A patch joins the stored record, and a null clears a field.
+ */
+function applyWrite(stores: MockStores, object: string, verb: string, id: unknown, data: unknown): string {
+  const store = stores.get(object);
+  if (!store || !["create", "update", "delete"].includes(verb)) throw new Error(MOCK_REFUSAL);
+  if (verb === "delete") {
+    const at = store.rows.findIndex((r) => r.id === id);
+    if (at < 0) throw new Error(GONE);
+    store.rows.splice(at, 1);
+    return String(id);
+  }
+  const at = verb === "update" ? store.rows.findIndex((r) => r.id === id) : -1;
+  if (verb === "update" && at < 0) throw new Error(GONE);
+  if (!isPlain(data)) throw new Error("The write has no data.");
+  let value: MockRow = copy(data);
+  if (at >= 0) {
+    const { id: _id, ...rest } = store.rows[at];
+    void _id;
+    value = { ...rest, ...value };
+  }
+  for (const k of Object.keys(value)) if (value[k] === null || k === "id") delete value[k];
+  if (at >= 0) {
+    store.rows[at] = { id: store.rows[at].id, ...value };
+    return String(store.rows[at].id);
+  }
+  const made = `s${store.next++}`;
+  store.rows.push({ id: made, ...value });
+  return made;
+}
+
 /** A door over `{object name: rows}`. Each door keeps its own copy of the rows. */
 export function createMockDoor(samples: Record<string, readonly MockRow[]>): MockDoor {
-  const stores = new Map<string, { rows: MockRow[]; next: number }>();
+  const stores: MockStores = new Map();
   for (const [name, rows] of Object.entries(samples)) stores.set(name, { rows: rows.map(copy), next: rows.length + 1 });
-  return {
+  const door: MockDoor = {
     async read(source: MockSource): Promise<MockRow[]> {
       const m = VERB.exec(String(source?.action ?? ""));
       const rows = m ? stores.get(m[1])?.rows ?? [] : [];
@@ -80,29 +144,55 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>): Moc
     },
     async run(action: string, args?: Record<string, unknown>): Promise<MockResult> {
       const m = VERB.exec(String(action));
-      const store = m ? stores.get(m[1]) : undefined;
-      if (!m || !store || !["create", "update", "delete"].includes(m[2])) return { ok: false, message: MOCK_REFUSAL };
-      if (m[2] === "delete") {
-        const at = store.rows.findIndex((r) => r.id === args?.id);
-        if (at < 0) return { ok: false, message: GONE };
-        store.rows.splice(at, 1);
-        return { ok: true, message: MOCK_KEPT };
+      if (!m) return { ok: false, message: MOCK_REFUSAL };
+      try {
+        applyWrite(stores, m[1], m[2], args?.id, args?.data);
+      } catch (err) {
+        return { ok: false, message: (err as Error).message };
       }
-      const at = m[2] === "update" ? store.rows.findIndex((r) => r.id === args?.id) : -1;
-      if (m[2] === "update" && at < 0) return { ok: false, message: GONE };
-      const data = args?.data;
-      if (!isPlain(data)) return { ok: false, message: "The write has no data." };
-      let value: MockRow = copy(data);
-      if (at >= 0) {
-        // A patch joins the stored record, and a null clears the field.
-        const { id: _id, ...rest } = store.rows[at];
-        void _id;
-        value = { ...rest, ...value };
-      }
-      for (const k of Object.keys(value)) if (value[k] === null || k === "id") delete value[k];
-      if (at >= 0) store.rows[at] = { id: store.rows[at].id, ...value };
-      else store.rows.push({ id: `s${store.next++}`, ...value });
       return { ok: true, message: MOCK_KEPT };
+    },
+  };
+  STORES.set(door, stores);
+  return door;
+}
+
+/** The writes of `cc.data(object)` on the rows of *door*. A batch is all or none. */
+function mockWrites(door: MockDoor, object: string) {
+  const stores = (): MockStores => {
+    const found = STORES.get(door);
+    if (!found) throw refused(MOCK_REFUSAL);
+    return found;
+  };
+  const one = (verb: string, id: unknown, data: unknown) => {
+    try {
+      return { ok: true, id: applyWrite(stores(), object, verb, id, data), direct: true };
+    } catch (err) {
+      throw refused((err as Error).message);
+    }
+  };
+  return {
+    create: async (values: Record<string, unknown>) => one("create", undefined, values),
+    update: async (id: string, values: Record<string, unknown>) => one("update", id, values),
+    remove: async (id: string) => one("delete", id, undefined),
+    batch: async (ops: readonly Record<string, unknown>[]) => {
+      if (!Array.isArray(ops) || ops.length === 0) throw refused(MOCK_BATCH_OP_REASON);
+      if (ops.length > MOCK_BATCH_MAX) throw refused(MOCK_BATCH_REASON);
+      const all = stores();
+      // All or none: the batch runs on a copy, and the copy replaces the rows only at the end.
+      const draft: MockStores = new Map();
+      for (const [name, s] of all) draft.set(name, { rows: s.rows.map(copy), next: s.next });
+      const writes = ops.map((op, i) => {
+        const verb = op?.op === "remove" ? "delete" : op?.op;
+        if (verb !== "create" && verb !== "update" && verb !== "delete") throw refused(MOCK_BATCH_OP_REASON, i);
+        try {
+          return { object, op: verb, id: applyWrite(draft, object, verb, op.id, op.values) };
+        } catch (err) {
+          throw refused((err as Error).message, i);
+        }
+      });
+      for (const [name, s] of draft) all.set(name, s);
+      return { ok: true, writes };
     },
   };
 }
@@ -213,6 +303,7 @@ function mockSdk(door: MockDoor, opts: MockSdkOptions) {
       list: async (query?: Record<string, unknown>) =>
         mockPage(await door.read({ action: `object:${object}.list` }), query),
       get: async (id: string) => (await door.read({ action: `object:${object}.get`, args: { id } }))[0] ?? null,
+      ...mockWrites(door, object),
     }),
     records,
   };

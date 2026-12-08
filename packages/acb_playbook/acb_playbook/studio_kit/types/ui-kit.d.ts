@@ -679,6 +679,7 @@ export interface RunOptions {
 export interface ScreenSdkHost {
     me(): Promise<ScreenViewer | null>;
     core(uses: string, args: Record<string, unknown>): Promise<CoreAnswer>;
+    write?(ops: readonly ScreenWriteOp[]): Promise<ScreenWriteAnswer>;
 }
 
 export interface ScreenViewer {
@@ -686,6 +687,21 @@ export interface ScreenViewer {
     email: string;
     role: string | null;
     org_name: string | null;
+}
+
+export interface ScreenWriteAnswer {
+    writes: {
+        object: string;
+        op: string;
+        id: string | null;
+    }[];
+}
+
+export interface ScreenWriteOp {
+    object: string;
+    verb: "create" | "update" | "delete";
+    id?: string;
+    data?: Record<string, unknown>;
 }
 
 export declare function Select(props: SelectProps): ReactElement;

@@ -48,7 +48,7 @@ import { recordTabs } from "./recordPageModel";
 import {
   AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, RUNS_KEYS, RUNS_LIMIT, runsBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, createLivePreviewDoor, verbMap,
-  NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
+  NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions, BATCH_SIZE_SENTENCE, SCREEN_BATCH_MAX, screenWritesUrl,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
   type ObjectRow,
 } from "./realDoor";
@@ -1191,5 +1191,54 @@ describe("the screen SDK host (STU-CF-R3)", () => {
 
   it("a viewer keeps the core reads, and no write", () => {
     expect(readActions(CORE_ACTIONS).map((a) => a.id)).toEqual(["find", "peek", "tally", "deals", "task"]);
+  });
+});
+
+// STU-CF-R3 A2 (task 5549). The direct writes of a screen on the real door.
+// Mutation: post an op whose verb the manifest does not declare -> "a write maps each op" turns red.
+// Mutation: drop the index of a refusal -> "a refusal keeps the index of its op" turns red.
+describe("the screen writes host (STU-CF-R3 A2)", () => {
+  it("a write maps each op to its declared plain action, and posts ONE body to the screen route", async () => {
+    const { impl, calls } = fakeFetch(200, { writes: [{ object: "visit", op: "update", id: "v1" }, { object: "visit", op: "create", id: "n1" }] });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    const out = await door.sdk?.write?.([
+      { object: "visit", verb: "update", id: "v1", data: { status: "ok" } },
+      { object: "visit", verb: "create", data: { site: "A" } },
+      { object: "visit", verb: "delete", id: "v2" },
+    ]);
+    expect(calls).toEqual([{ url: screenWritesUrl(PKG), body: { ops: [
+      { action: "change", id: "v1", data: { status: "ok" } },
+      { action: "add", data: { site: "A" } },
+      { action: "remove", id: "v2" },
+    ] } }]);
+    expect(screenWritesUrl(PKG)).toBe(`/api/studio/apps/${PKG}/screen/writes`);
+    expect(out?.writes).toEqual([{ object: "visit", op: "update", id: "v1" }, { object: "visit", op: "create", id: "n1" }]);
+  });
+
+  it("an op with no declared action, or a batch past the cap, reaches no network", async () => {
+    const { impl, calls } = fakeFetch(200, { writes: [] });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await expect(door.sdk?.write?.([{ object: "visit", verb: "update", id: "v1" }, { object: "other", verb: "update", id: "x" }]))
+      .rejects.toMatchObject({ message: NOT_DECLARED_SENTENCE, index: 1 });
+    const many = Array.from({ length: SCREEN_BATCH_MAX + 1 }, () => ({ object: "visit", verb: "delete" as const, id: "v1" }));
+    await expect(door.sdk?.write?.(many)).rejects.toMatchObject({ message: BATCH_SIZE_SENTENCE });
+    await expect(door.sdk?.write?.([])).rejects.toMatchObject({ message: BATCH_SIZE_SENTENCE });
+    expect(SCREEN_BATCH_MAX).toBe(50);
+    expect(calls).toEqual([]);
+    // A viewer's door holds the reads only, so each write stops here.
+    const viewer = createRealDoor({ packageId: PKG, actions: readActions(ACTIONS), fetchImpl: impl });
+    await expect(viewer.sdk?.write?.([{ object: "visit", verb: "update", id: "v1" }])).rejects.toMatchObject({ index: 0 });
+    expect(calls).toEqual([]);
+  });
+
+  it("a refusal keeps the index of its op and the sentence of the door", async () => {
+    const { impl } = fakeFetch(422, { detail: { code: "field_invalid", message: "Field `site` is too long.", index: 7 } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await expect(door.sdk?.write?.([{ object: "visit", verb: "update", id: "v1", data: {} }]))
+      .rejects.toMatchObject({ name: "DoorReadError", status: 422, index: 7, message: "Field `site` is too long." });
+    const ro = fakeFetch(403, { detail: { code: "read_only", message: "no" } });
+    const viewer = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: ro.impl });
+    await expect(viewer.sdk?.write?.([{ object: "visit", verb: "delete", id: "v1" }]))
+      .rejects.toMatchObject({ status: 403, message: READ_ONLY_SENTENCE });
   });
 });
