@@ -22,6 +22,7 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 from tally_bridge import brand
+from tally_bridge.plugins import catalog
 
 # Metorite stops waiting for one tool call at 30 seconds (brief section 3).
 METORITE_CALL_LIMIT_S = 30.0
@@ -120,6 +121,7 @@ class Settings:
         if self.public_host and ("/" in self.public_host or ":" in self.public_host):
             raise SettingsError("PUBLIC_HOST is a host name only, with no scheme, path or port.")
         _check_bc(self)
+        _check_offered(self)
         return self
 
 
@@ -166,6 +168,18 @@ def _check_bc(s: Settings) -> None:
         )
     if s.bc_url:
         _check_bc_url(s.bc_url, s.bc_tls)
+
+
+def _check_offered(s: Settings) -> None:
+    """CONN-2 (§3.8.16.2, CONN-D4 and CONN-D5): the kind must be one that this
+    system offers, and macOS has no Windows sign-in. On a dev box or a CI
+    runner (``catalog.DEV``), each kind of ``KINDS`` stays valid, because the
+    catalog does not hold the BC row yet (BC-OP-4b adds it)."""
+    system = catalog.this_system()
+    if system != catalog.DEV and s.kind not in catalog.offered(system):
+        raise SettingsError(f"KIND {s.kind} is not offered on this computer.")
+    if system == catalog.MACOS and s.bc_auth == "windows":
+        raise SettingsError("BC_AUTH windows works on Windows only. Use basic on macOS.")
 
 
 def _check_bc_url(url: str, tls: str) -> None:

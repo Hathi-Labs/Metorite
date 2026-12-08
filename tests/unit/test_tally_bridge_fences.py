@@ -206,3 +206,122 @@ def test_the_settings_import_nothing_of_bc():
     can form when a reader module imports the settings."""
     bad = {m for m in _imports(PKG / "settings.py") if m.startswith("tally_bridge.bc")}
     assert not bad, bad
+
+
+# --- CONN-2: the plug-in seam (integrations_console.md §3.8.16.5) -------------
+
+
+def _full_imports(path: Path) -> set[str]:
+    """Each module that *path* imports, with ``from a import b`` read as both
+    ``a`` and ``a.b``, so ``from tally_bridge import bc`` counts as the bc
+    package. A relative import counts as ``.<module>``."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = ("." * node.level) + (node.module or "")
+            names.add(base)
+            names |= {f"{base}.{a.name}".replace("..", ".") for a in node.names}
+    return names
+
+
+def _is_kind(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Attribute) and node.attr == "kind") or (
+        isinstance(node, ast.Name) and node.id == "kind"
+    )
+
+
+def _is_text(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return any(_is_text(e) for e in node.elts)
+    return False
+
+
+def _kind_compares(path: Path) -> list[int]:
+    """The lines where a Compare has ``kind`` or ``<x>.kind`` on one side and
+    a text value on another."""
+    hits = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Compare):
+            sides = [node.left, *node.comparators]
+            if any(_is_kind(s) for s in sides) and any(_is_text(s) for s in sides):
+                hits.append(node.lineno)
+    return hits
+
+
+#: The two files of CONN-D2 that read the plug-in of ``settings.kind``.
+_KIND_SITES = ("__main__.py", "linkcli.py")
+#: ``linkcli.bc_store`` (BC-OP-2) builds the store of the BC credential. A
+#: credential store is not a part of a plug-in, and CONN-3a adds its
+#: ``--macos`` branch there (§3.8.16.1 CONN-D5). Every other bc module is out.
+#: Write it as ``from tally_bridge.bc.credentials import ...``.
+_BC_ALLOWED = "tally_bridge.bc.credentials"
+
+
+def test_the_entry_point_and_linkcli_do_not_compare_the_kind_to_a_text():
+    """CONN-D2: no ``if`` on the kind at a site. The plug-in record answers."""
+    hits = {name: _kind_compares(PKG / name) for name in _KIND_SITES}
+    assert not any(hits.values()), hits
+
+
+def test_the_entry_point_imports_the_plugins_and_no_bc_module():
+    assert any(m.startswith("tally_bridge.plugins") for m in _full_imports(PKG / "__main__.py"))
+    bad = {
+        f"{name}: {m}"
+        for name in _KIND_SITES
+        for m in _full_imports(PKG / name)
+        if (m == "tally_bridge.bc" or m.startswith("tally_bridge.bc."))
+        and not (m == _BC_ALLOWED or m.startswith(_BC_ALLOWED + "."))
+    }
+    assert not bad, bad
+
+
+def test_the_catalog_imports_nothing_of_the_program():
+    """CONN-D3: ``settings.py`` imports the catalog, so the catalog imports
+    nothing of the program, and no import cycle can form."""
+    bad = {
+        m for m in _full_imports(PKG / "plugins" / "catalog.py")
+        if m.startswith((".", "tally_bridge"))
+    }
+    assert not bad, bad
+
+
+def test_the_settings_and_the_readers_import_no_factories_and_no_tools():
+    """CONN-D3: the factories import the readers and the tools, so neither
+    imports the factories, and the settings and the readers import no tools."""
+    files = [PKG / "settings.py", *_py_files(PKG / "reader"), *_py_files(PKG / "bc" / "reader")]
+    bad = {
+        f"{f.relative_to(PKG)}: {m}"
+        for f in files
+        for m in _full_imports(f)
+        if m.startswith("tally_bridge.plugins.factories")
+        or ".tools" in m
+        or m.startswith("tally_bridge.tools")
+    }
+    assert not bad, bad
+
+
+def test_the_plugins_import_no_transport_and_no_setup_page():
+    bad = {
+        f"{f.relative_to(PKG)}: {m}"
+        for f in _py_files(PKG / "plugins")
+        for m in _full_imports(f)
+        if m.startswith(("tally_bridge.transport", "tally_bridge.setup"))
+    }
+    assert not bad, bad
+
+
+def test_only_the_entry_point_imports_the_factories():
+    """CONN-D2: the factories load a reader and tools. Only ``__main__.py``
+    imports them."""
+    bad = {
+        str(f.relative_to(PKG))
+        for f in _py_files(PKG)
+        if f.name != "__main__.py" and f.parent != PKG / "plugins"
+        and any(m.startswith("tally_bridge.plugins.factories") for m in _full_imports(f))
+    }
+    assert not bad, bad

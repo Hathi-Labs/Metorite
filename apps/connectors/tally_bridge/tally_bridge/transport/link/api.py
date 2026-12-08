@@ -19,9 +19,16 @@ CALL_TIMEOUT_S = 15.0
 
 
 class LinkApi:
-    def __init__(self, base_url: str, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+        kind: str = p.KIND,
+    ) -> None:
         self._base = base_url.rstrip("/")
         self._transport = transport
+        #: CONN-2 (BC-D2): the kind of the settings, which the pairing start sends.
+        self._kind = kind
 
     def _client(self, timeout: float) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -56,7 +63,8 @@ class LinkApi:
 
     async def pair_start(self, domain: str, machine: str, version: str) -> p.PairStart:
         answer = await self._post(
-            p.PAIR_START, {"domain": domain, "machine": machine, "version": version, "kind": p.KIND}
+            p.PAIR_START,
+            {"domain": domain, "machine": machine, "version": version, "kind": self._kind},
         )
         if answer.status_code != 200:
             raise p.LinkError(f"The pairing start answered HTTP {answer.status_code}.")

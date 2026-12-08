@@ -151,6 +151,55 @@ def test_titles_name_the_state():
     }
 
 
+def test_the_status_file_may_carry_the_kind_and_no_more(tmp_path):
+    """CONN-2: ``kind`` joins the file only when the service names it. The
+    state rule does not read it."""
+    with_kind = st.snapshot(False, "linked", NOW, kind="tally")
+    assert set(with_kind) == {"v", "at", "tally_up", "link", "kind"}
+    assert st.state_of(with_kind, NOW) == st.TALLY_CLOSED
+
+    async def go():
+        stop = asyncio.Event()
+        path = tmp_path / st.STATUS_FILE
+
+        async def up():
+            stop.set()
+            return False
+
+        await st.status_loop(path, up, lambda: "off", stop, every_s=0.01, kind="tally")
+        return path
+
+    path = asyncio.run(go())
+    assert not path.exists()  # deleted at the stop, as before
+
+
+@pytest.mark.parametrize(("kind", "words"), [
+    ("tally", "TallyPrime is closed"),
+    (None, "TallyPrime is closed"),
+    ("no-such-kind", "TallyPrime is closed"),
+])
+def test_the_closed_title_follows_the_plugin(tmp_path, kind, words):
+    path = tmp_path / st.STATUS_FILE
+    tray = tray_app.Tray(path, lambda: None, now=lambda: NOW)
+    st.write_status(path, st.snapshot(False, "linked", NOW, kind=kind))
+    assert tray.tick() == st.TALLY_CLOSED
+    assert tray.closed == words
+    assert tray_app.title(tray.state, tray.closed).split(": ")[1] == words
+
+
+def test_the_closed_title_takes_the_words_of_a_plugin(monkeypatch):
+    from tally_bridge.plugins import catalog
+
+    other = catalog.Plugin("other", "Other", frozenset({catalog.WINDOWS}), "Other does not answer")
+    monkeypatch.setitem(catalog._BY_KIND, "other", other)
+    assert st.closed_words({"kind": "other"}) == "Other does not answer"
+    assert tray_app.title(st.TALLY_CLOSED, st.closed_words({"kind": "other"})).endswith(
+        ": Other does not answer"
+    )
+    # The other states keep their words.
+    assert tray_app.title(st.CONNECTED, "Other does not answer").endswith(": Connected")
+
+
 def _launch_writing(url, code=0):
     def launch(url_file):
         Path(url_file).write_text(url, encoding="utf-8")
